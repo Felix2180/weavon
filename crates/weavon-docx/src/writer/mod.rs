@@ -94,6 +94,17 @@ impl BinaryWriter for DocxWriter {
                 .filter(|name| !name.is_empty())
                 .map(weavon_ast::Text::into_string),
         );
+        let live_citations =
+            native
+                && (options.variables.0.contains_key("docx-live-fields")
+                    || doc.meta.0.get("docx-live-fields").is_some_and(|value| {
+                        !matches!(value, weavon_ast::MetaValue::MetaBool(false))
+                    }));
+        let citation_items = if live_citations {
+            crate::csl::item_data(&doc.meta, context)
+        } else {
+            HashMap::new()
+        };
         let mut renderer = Renderer {
             options,
             context,
@@ -127,11 +138,14 @@ impl BinaryWriter for DocxWriter {
             ids: reference.word_ids(),
             native,
             replay,
-            live_citations: native
-                && (options.variables.0.contains_key("docx-live-fields")
-                    || doc.meta.0.get("docx-live-fields").is_some_and(|value| {
-                        !matches!(value, weavon_ast::MetaValue::MetaBool(false))
-                    })),
+            live_citations,
+            citation_items,
+            citation_count: 0,
+            cross_refs: if live_citations {
+                cross_refs(&doc.blocks)
+            } else {
+                HashMap::new()
+            },
         };
         let document = renderer.document(doc, &reference.section)?;
         renderer.finish(reference, document, &doc.meta, clock)
@@ -192,7 +206,55 @@ struct Renderer<'a> {
     ids: IdAllocator,
     native: bool,
     replay: Option<Replay>,
+    /// Native mode with `docx-live-fields`: live citation, `REF` and `SEQ`
+    /// fields.
     live_citations: bool,
+    /// The CSL JSON of each reference in the metadata, by `id`, for the
+    /// `itemData` of live citation fields.
+    citation_items: HashMap<String, String>,
+    /// The number of live citation fields so far.
+    citation_count: usize,
+    /// With live fields: the identifiers that an internal link can refer to
+    /// with a `REF` field.
+    cross_refs: HashMap<String, CrossRef>,
+}
+
+/// The target of a live `REF` field.
+enum CrossRef {
+    /// A figure or a table with a numbered caption. The field shows the
+    /// caption label, for example `Figure 1`.
+    Caption,
+    /// A heading. The field shows the heading text.
+    Heading(weavon_ast::Text),
+}
+
+/// Returns the figures and tables with a caption, and the headings, by
+/// identifier.
+fn cross_refs(blocks: &[Block]) -> HashMap<String, CrossRef> {
+    struct Finder(HashMap<String, CrossRef>);
+    impl weavon_ast::walk::Visitor for Finder {
+        fn block(&mut self, block: &Block) {
+            let (id, target) = match block {
+                Block::Figure(b) if !b.1.long.is_empty() => (&b.0.id, CrossRef::Caption),
+                Block::Table(table) if !table.caption.long.is_empty() => {
+                    (&table.attr.id, CrossRef::Caption)
+                }
+                Block::Header(b) => (
+                    &b.1.id,
+                    CrossRef::Heading(weavon_core::shared::stringify(&b.2)),
+                ),
+                _ => return,
+            };
+            if !id.is_empty() {
+                self.0.entry(id.to_string()).or_insert(target);
+            }
+        }
+    }
+    let mut finder = Finder(HashMap::new());
+    for block in blocks {
+        weavon_ast::walk::Walkable::query(block, &mut finder);
+    }
+    finder.0
 }
 
 impl Renderer<'_> {

@@ -266,6 +266,75 @@ fn criticmarkup_pairs_only_a_deletion_directly_before_an_insertion() {
     );
 }
 
+/// Returns the start or the end mark of a Word comment, as the DOCX reader
+/// gives it.
+fn comment_mark(class: &str, id: &str, text: &str) -> Inline {
+    let mut pairs = vec![("comment-id".into(), id.into())];
+    if class == "comment-start" {
+        pairs.push(("author".into(), "Ada".into()));
+    }
+    let content = if text.is_empty() {
+        Vec::new()
+    } else {
+        vec![str(text)]
+    };
+    Inline::span(Attr::new("", vec![class.into()], pairs), content)
+}
+
+#[test]
+fn criticmarkup_writes_word_comments_as_highlights_and_comments() {
+    let blocks = vec![para(vec![
+        comment_mark("comment-start", "1", "note"),
+        span("mark", "hl"),
+        comment_mark("comment-end", "1", ""),
+        Inline::Space,
+        comment_mark("comment-start", "2", "alone"),
+        comment_mark("comment-end", "2", ""),
+        Inline::Space,
+        comment_mark("comment-start", "3", "plain"),
+        str("text"),
+        comment_mark("comment-end", "3", ""),
+    ])];
+    assert_eq!(
+        write_with(
+            Variant::Markdown,
+            gfm_with(Extension::XCriticmarkup),
+            blocks
+        ),
+        "{==hl==}{>>note<<} {>>alone<<} {==text==}{>>plain<<}"
+    );
+}
+
+#[test]
+fn criticmarkup_keeps_overlapping_word_comments_as_spans() {
+    let blocks = vec![para(vec![
+        comment_mark("comment-start", "1", "one"),
+        str("a"),
+        comment_mark("comment-start", "2", "two"),
+        str("b"),
+        comment_mark("comment-end", "1", ""),
+        str("c"),
+        comment_mark("comment-end", "2", ""),
+    ])];
+    let out = write_with(
+        Variant::Markdown,
+        gfm_with(Extension::XCriticmarkup),
+        blocks.clone(),
+    );
+    assert!(!out.contains("{>>"), "{out}");
+    assert!(out.contains("comment-start"), "{out}");
+    // Without the extension, a Word comment keeps the span form.
+    let out = write_with(
+        Variant::Markdown,
+        weavon_core::default_extensions("markdown"),
+        vec![para(vec![
+            comment_mark("comment-start", "1", "note"),
+            comment_mark("comment-end", "1", ""),
+        ])],
+    );
+    assert!(out.contains("comment-start"), "{out}");
+}
+
 #[test]
 fn llm_markdown_has_no_attributes_raw_html_or_fenced_divs() {
     let id_attr = Attr::new("intro", vec!["lead".into()], vec![("k".into(), "v".into())]);

@@ -705,6 +705,8 @@ dependencies = [
  "weavon-data",
  "weavon-highlight",
  "weavon-layout",
+ "weavon-markdown",
+ "weavon-markdown-writer",
  "weavon-math",
  "weavon-templates",
  "weavon-vector",

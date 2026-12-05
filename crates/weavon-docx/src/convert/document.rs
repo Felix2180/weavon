@@ -255,6 +255,67 @@ pub(super) fn drop_unmatched_comment_ends(doc: &mut Pandoc) {
     weavon_ast::walk::walk_mut(doc, &mut Ends(starts.0));
 }
 
+/// Joins the parts of one tracked change, as Pandoc 3.13 does. Word puts a
+/// change inside a hyperlink, and splits a change into elements with the
+/// same author and date. Thus `[{++link++}](url)` becomes `{++[link](url)++}`,
+/// and two adjacent `insertion` or `deletion` spans with the same attributes
+/// become one span.
+pub(super) fn join_change_spans(blocks: &mut Vec<Block>) {
+    struct Joiner;
+    impl weavon_ast::walk::VisitorMut for Joiner {
+        fn inlines(&mut self, inlines: &mut Vec<Inline>) {
+            if !inlines
+                .iter()
+                .any(|inline| matches!(inline, Inline::Span(_) | Inline::Link(_)))
+            {
+                return;
+            }
+            let mut out: Vec<Inline> = Vec::with_capacity(inlines.len());
+            for inline in std::mem::take(inlines) {
+                let inline = lift_change_from_link(inline);
+                if let (Some(Inline::Span(last)), Inline::Span(next)) = (out.last_mut(), &inline)
+                    && is_change(&last.0)
+                    && last.0 == next.0
+                {
+                    let Inline::Span(next) = inline else {
+                        continue;
+                    };
+                    let (_, children) = *next;
+                    last.1.extend(children);
+                    continue;
+                }
+                out.push(inline);
+            }
+            *inlines = out;
+        }
+    }
+    weavon_ast::walk::walk_mut(blocks, &mut Joiner);
+}
+
+/// Returns `true` for the attributes of an `insertion` or `deletion` span.
+fn is_change(attr: &weavon_ast::Attr) -> bool {
+    attr.id.is_empty()
+        && matches!(attr.classes.as_slice(), [class] if class == "insertion" || class == "deletion")
+}
+
+/// Moves a change span out of a link when the span is the whole link
+/// content: `Link [Span change xs]` becomes `Span change [Link xs]`.
+fn lift_change_from_link(inline: Inline) -> Inline {
+    let Inline::Link(mut link) = inline else {
+        return inline;
+    };
+    let lift = matches!(link.1.as_slice(), [Inline::Span(span)] if is_change(&span.0));
+    if !lift {
+        return Inline::Link(link);
+    }
+    let Some(Inline::Span(span)) = link.1.pop() else {
+        return Inline::Link(link);
+    };
+    let (attr, children) = *span;
+    link.1 = children;
+    Inline::span(attr, vec![Inline::Link(link)])
+}
+
 fn is_comment_end(inline: &Inline) -> bool {
     matches!(inline, Inline::Span(b)
         if b.1.is_empty() && b.0.classes.as_slice() == ["comment-end"])

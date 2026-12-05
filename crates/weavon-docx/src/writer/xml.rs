@@ -117,6 +117,14 @@ impl Xml {
         Ok(())
     }
 
+    /// Removes `suffix` from the end of the buffer, if the buffer ends
+    /// with it.
+    pub(super) fn truncate_suffix(&mut self, suffix: &str) {
+        if self.content.ends_with(suffix) {
+            self.content.truncate(self.content.len() - suffix.len());
+        }
+    }
+
     /// Returns `true` when the buffer ends with `suffix`.
     pub(super) fn ends_with(&self, suffix: &str) -> bool {
         self.content.ends_with(suffix)

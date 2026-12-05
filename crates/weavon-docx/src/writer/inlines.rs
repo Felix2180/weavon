@@ -1,11 +1,13 @@
 use std::fmt::Write;
 
-use weavon_ast::{Attr, Inline, MathType, QuoteType, Target};
+use weavon_ast::{Attr, Citation, Inline, MathType, QuoteType, Target};
+use weavon_core::shared::stringify;
 use weavon_core::{LogMessage, Result};
 
-use super::Renderer;
 use super::styles::{Kind, Styles};
 use super::xml::{Xml, bookmark_end, size_error};
+use super::{CrossRef, Renderer};
+use crate::csl;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Run<'a> {
@@ -208,6 +210,14 @@ impl Renderer<'_> {
                 }
                 rest = &rest[count..];
             } else {
+                if let (Piece::Inline(Inline::Span(mark)), Some(Piece::Inline(Inline::Span(note)))) =
+                    (piece, tail.first())
+                    && self.ranged_comment(out, mark, note, run, depth + 1)?
+                {
+                    rest = &tail[1..];
+                    self.budget.check()?;
+                    continue;
+                }
                 if let Piece::Inline(inline) = piece {
                     self.inline(out, inline, run, depth + 1)?;
                     if matches!(inline, Inline::Span(b) if b.0.classes == ["csl-left-margin"])
@@ -297,32 +307,8 @@ impl Renderer<'_> {
             Inline::Cite(b) => {
                 let (citations, children) = &**b;
                 if self.live_citations && !citations.is_empty() {
-                    let mut writer = weavon_ast::json::JsonWriter::new();
-                    writer.object(|w| {
-                        w.field("citationItems", |w| {
-                            w.array(|w| {
-                                for cite in citations {
-                                    let prefix = weavon_core::shared::stringify(&cite.prefix);
-                                    let suffix = weavon_core::shared::stringify(&cite.suffix);
-                                    w.item(|w| {
-                                        w.object(|w| {
-                                            w.field_str("id", cite.id.as_str())
-                                                .field_str("prefix", prefix.as_str())
-                                                .field_str("suffix", suffix.as_str());
-                                        });
-                                    });
-                                }
-                            });
-                        });
-                    });
-                    let payload = writer.into_string();
-                    return self.field(
-                        out,
-                        &format!("ADDIN ZOTERO_ITEM CSL_CITATION {payload}"),
-                        children,
-                        run,
-                        depth,
-                    );
+                    let instruction = self.citation_instruction(citations, children);
+                    return self.field(out, &instruction, children, run, depth);
                 }
                 return self.inlines(out, children, run, depth);
             }
@@ -350,7 +336,7 @@ impl Renderer<'_> {
         Ok(())
     }
 
-    fn span(
+    pub(super) fn span(
         &mut self,
         out: &mut Xml,
         attr: &Attr,
@@ -368,10 +354,10 @@ impl Renderer<'_> {
                     .cloned()
             });
             let fresh = self.field_instruction(attr);
-            if let Some(instruction) = attr
+            let given = attr
                 .get("instruction")
-                .or(saved.as_deref())
-                .or(fresh.as_deref())
+                .map(|instruction| self.retarget(instruction));
+            if let Some(instruction) = given.as_deref().or(saved.as_deref()).or(fresh.as_deref())
                 && instruction.split_whitespace().next().is_some_and(|word| {
                     ["REF", "PAGEREF", "SEQ", "ADDIN"]
                         .iter()
@@ -390,6 +376,72 @@ impl Renderer<'_> {
             return Ok(());
         }
         self.plain_span(out, attr, children, run, depth)
+    }
+
+    /// Returns the instruction of a live Zotero citation field for a `Cite`.
+    /// The `citationID` is the same for the same document, so that the
+    /// output does not change from one run to the next.
+    fn citation_instruction(&mut self, citations: &[Citation], children: &[Inline]) -> String {
+        let texts: Vec<_> = citations
+            .iter()
+            .map(|citation| csl::CitationText {
+                citation,
+                prefix: stringify(&citation.prefix).into_string(),
+                suffix: stringify(&citation.suffix).into_string(),
+            })
+            .collect();
+        let display = stringify(children);
+        self.citation_count += 1;
+        let mut seed = self.citation_count.to_string();
+        for citation in citations {
+            seed.push('\n');
+            seed.push_str(&citation.id);
+        }
+        let hash = weavon_archive::media::sha1_hex(seed.as_bytes());
+        let citation_id = hash.get(..8).unwrap_or(&hash);
+        let items = &self.citation_items;
+        csl::encode(citation_id, &texts, &display, &|id| items.get(id).cloned())
+    }
+
+    /// Returns the live `REF` field of an internal link, with live fields
+    /// on: a link to a numbered figure or table gives a field that shows
+    /// the caption label (`Figure 1`), and a link to a heading with the
+    /// heading text gives a field that shows the heading text. Word updates
+    /// the field text, and the field is still a link (`\h`).
+    fn cross_reference(&self, target: &Target, children: &[Inline]) -> Option<String> {
+        if !self.live_citations {
+            return None;
+        }
+        let id = target.url.strip_prefix('#')?;
+        let bookmark = match self.cross_refs.get(id)? {
+            CrossRef::Caption => self.bookmark_target(&format!("ref_{id}")),
+            CrossRef::Heading(text) if *text == stringify(children) => self.bookmark_target(id),
+            CrossRef::Heading(_) => return None,
+        };
+        Some(format!("REF {bookmark} \\h"))
+    }
+
+    /// Returns `instruction` with the bookmark of a `REF` or `PAGEREF`
+    /// field as the writer names it, so that the field and its target stay
+    /// together when the writer gives the target a new name.
+    fn retarget(&self, instruction: &str) -> String {
+        let mut words = instruction.split_whitespace();
+        let (Some(command), Some(name)) = (words.next(), words.next()) else {
+            return instruction.to_owned();
+        };
+        if !["REF", "PAGEREF"]
+            .iter()
+            .any(|kind| kind.eq_ignore_ascii_case(command))
+            || name.starts_with('\\')
+        {
+            return instruction.to_owned();
+        }
+        let mut out = format!("{command} {}", self.bookmark_target(name));
+        for word in words {
+            out.push(' ');
+            out.push_str(word);
+        }
+        out
     }
 
     fn field_instruction(&self, attr: &Attr) -> Option<String> {
@@ -479,6 +531,12 @@ impl Renderer<'_> {
         run: Run<'_>,
         depth: usize,
     ) -> Result<()> {
+        if let Some(instruction) = self.cross_reference(target, children) {
+            let bookmark = self.bookmark(out, &attr.id);
+            self.field(out, &instruction, children, run.with_attr(attr), depth)?;
+            bookmark_end(out, bookmark);
+            return Ok(());
+        }
         let bookmark = self.bookmark(out, &attr.id);
         out.raw("<w:hyperlink");
         if let Some(anchor) = target.url.strip_prefix('#') {

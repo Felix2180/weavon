@@ -21,5 +21,9 @@ weavon-math = { workspace = true }
 weavon-templates = { workspace = true }
 weavon-vector = { workspace = true }
 
+[dev-dependencies]
+weavon-markdown = { workspace = true }
+weavon-markdown-writer = { workspace = true }
+
 [lints]
 workspace = true

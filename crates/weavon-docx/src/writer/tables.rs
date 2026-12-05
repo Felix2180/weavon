@@ -369,8 +369,11 @@ impl Renderer<'_> {
             "TableCaption"
         };
         flow.style = Some(style);
-        if !self.options.extensions.contains(Extension::NativeNumbering) || caption.long.is_empty()
-        {
+        // Live fields number each caption with a `SEQ` field, as
+        // `native_numbering` does, unless the caption has its own field.
+        let numbered = self.options.extensions.contains(Extension::NativeNumbering)
+            || (self.live_citations && !has_seq_field(&caption.long));
+        if !numbered || caption.long.is_empty() {
             return self.blocks(out, &caption.long, flow, depth);
         }
         let (term, field_name, number) = if figure {
@@ -405,6 +408,23 @@ impl Renderer<'_> {
         out.raw("</w:p>");
         self.blocks(out, remainder, flow, depth)
     }
+}
+
+/// Returns `true` when a caption has a `SEQ` field of its own: a
+/// `word-field` span from the native DOCX reader.
+fn has_seq_field(blocks: &[Block]) -> bool {
+    blocks.iter().any(|block| match block {
+        Block::Plain(inlines) | Block::Para(inlines) => inlines.iter().any(|inline| {
+            matches!(inline, Inline::Span(b) if b.0.has_class("word-field")
+            && b.0.get("instruction").is_some_and(|instruction| {
+                instruction
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|word| word.eq_ignore_ascii_case("SEQ"))
+            }))
+        }),
+        _ => false,
+    })
 }
 
 fn alignment(align: Alignment) -> Option<&'static str> {

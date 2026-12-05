@@ -374,7 +374,7 @@ fn revision_mode_controls_docx_replay() {
         let files = entries(&output);
         let xml = std::str::from_utf8(&files["word/document.xml"]).unwrap();
         assert!(xml.contains(kept), "{xml}");
-        for marker in [removed, "<w:ins", "<w:del"] {
+        for marker in [removed, "<w:ins ", "<w:del "] {
             assert!(!xml.contains(marker), "{xml}");
         }
     }

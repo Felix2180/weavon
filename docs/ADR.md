@@ -1112,9 +1112,20 @@ and the [local licence](../third_party/licences/typst-codex.txt).
       comments. The DOCX writer maps them to `<w:ins>`, `<w:del>`, and comment
       ranges. A range normalizer splits the overlapping comments and
       insertions that Google Docs exports, so the output is valid OOXML. The
-      DOCX writer applies named table styles from `--reference-doc`.
-      `--docx-live-fields=crossref|zotero|all` writes Word `SEQ` and `REF`
-      fields and Zotero citation fields.
+      DOCX writer applies named table styles from `--reference-doc`. A
+      highlight with a comment (`{==text==}{>>note<<}`) becomes one Word
+      comment with the highlighted text as its range. The Markdown writer
+      writes a Word comment as CriticMarkup when no other comment overlaps
+      it. In native mode, `--docx-live-fields` writes live Word fields: a
+      Zotero citation field (`ADDIN ZOTERO_ITEM CSL_CITATION`) for each
+      citation, with the locator, the label, the citation mode and the CSL
+      JSON of the reference; a `SEQ` field in each figure and table
+      caption; and a `REF` field with `\h` for a link to a numbered figure,
+      a numbered table, or a heading with the same text. The native reader
+      reads Zotero and Mendeley citation fields back into citations, and
+      keeps `REF`, `PAGEREF` and `SEQ` fields as `word-field` spans that the
+      writer writes again. Compat mode reads citation fields with the rules
+      of Pandoc 3.13.
   13. **Embedding controls and determinism.** `CancelToken` is an atomic flag
       that the pipeline checks at each `Context::check_deadline()` point.
       `ProgressSink` gets stage events (read, filter, citeproc, write) and the

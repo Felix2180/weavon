@@ -7,8 +7,10 @@
 //!
 //! Native mode and the `x_criticmarkup` extension write tracked changes on
 //! each run, on paragraph marks and on `insertion` and `deletion` divs. They
-//! also check each `date` pair. The `x_criticmarkup` extension turns a
-//! `comment` span into a Word comment. Callout boxes need native mode.
+//! also check each `date` pair, and put the adjacent runs of one change in
+//! one element. The `x_criticmarkup` extension turns a `comment` span into a
+//! Word comment, and a `mark` span directly before it into the comment
+//! range. Callout boxes need native mode.
 
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -67,6 +69,9 @@ pub(super) struct Change {
     kind: ChangeKind,
     author: String,
     date: Option<String>,
+    /// The number of the span or div of the change, from
+    /// [`Collab::serial`].
+    serial: u64,
 }
 
 impl Renderer<'_> {
@@ -82,10 +87,12 @@ impl Renderer<'_> {
         } else {
             self.collab.date.clone()
         };
+        self.collab.serial += 1;
         Some(Change {
             kind,
             author: attr.get("author").unwrap_or(DEFAULT_AUTHOR).to_owned(),
             date,
+            serial: self.collab.serial,
         })
     }
 
@@ -148,15 +155,27 @@ impl Renderer<'_> {
             return write(self, out);
         };
         let tag = change.kind.tag();
-        let _ = write!(out, "<{tag}");
-        self.change_attributes(out, &change.author, change.date.as_deref());
-        out.raw(">");
+        let close = match change.kind {
+            ChangeKind::Insertion => "</w:ins>",
+            ChangeKind::Deletion => "</w:del>",
+        };
+        // The runs of one change that follow each other go in one element,
+        // so that Word shows one revision and a reader gets one span.
+        let place = (std::ptr::from_ref::<Xml>(out).addr(), change.serial);
+        if self.collab.last_close == Some((place.0, out.len(), place.1)) && out.ends_with(close) {
+            out.truncate_suffix(close);
+        } else {
+            let _ = write!(out, "<{tag}");
+            self.change_attributes(out, &change.author, change.date.as_deref());
+            out.raw(">");
+        }
         let start = out.len();
         let result = write(self, out);
         if change.kind == ChangeKind::Deletion {
             out.replace_from(start, DELETED_TEXT)?;
         }
-        let _ = write!(out, "</{tag}>");
+        out.raw(close);
+        self.collab.last_close = Some((place.0, out.len(), place.1));
         self.collab.change = Some(change);
         result
     }
@@ -318,6 +337,31 @@ impl Renderer<'_> {
         Ok(true)
     }
 
+    /// Writes a CriticMarkup highlight with a comment, `{==text==}{>>note<<}`:
+    /// a `mark` span directly before a `comment` span. The comment range is
+    /// the highlighted text, and the text keeps its highlight. Returns
+    /// `false`, and writes nothing, when `x_criticmarkup` is off or the spans
+    /// are of other kinds.
+    pub(super) fn ranged_comment(
+        &mut self,
+        out: &mut Xml,
+        mark: &(Attr, Vec<Inline>),
+        note: &(Attr, Vec<Inline>),
+        run: Run<'_>,
+        depth: usize,
+    ) -> Result<bool> {
+        if !self.collab.comment_spans || !mark.0.has_class("mark") || !note.0.has_class("comment") {
+            return Ok(false);
+        }
+        let id = self.word_id();
+        self.comment_text(id, &note.0, &note.1, depth)?;
+        let _ = write!(out, "<w:commentRangeStart w:id=\"{id}\" />");
+        self.span(out, &mark.0, &mark.1, run, depth)?;
+        let _ = write!(out, "<w:commentRangeEnd w:id=\"{id}\" />");
+        self.comment_reference(out, id, run);
+        Ok(true)
+    }
+
     /// Writes a callout `Div` as a table with one shaded cell, a colored
     /// left border and a bold title. Returns `false`, and writes nothing,
     /// outside native mode or for a div that is not a callout.
@@ -418,6 +462,12 @@ pub(super) struct Collab {
     span_ids: (u64, u64),
     /// The invalid `date` values that already have a warning.
     invalid_dates: HashSet<String>,
+    /// The number of the last change span or div.
+    serial: u64,
+    /// The buffer address, the buffer length and the change serial at the
+    /// end of the last change element. A run of the same change at that
+    /// place goes into the same element.
+    last_close: Option<(usize, usize, u64)>,
 }
 
 impl Collab {
@@ -437,6 +487,8 @@ impl Collab {
             change: None,
             span_ids: (0, 0),
             invalid_dates: HashSet::new(),
+            serial: 0,
+            last_close: None,
         }
     }
 

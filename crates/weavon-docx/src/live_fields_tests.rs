@@ -1,0 +1,1126 @@
+//! Tests of live Word fields (Zotero and Mendeley citations, `REF` and
+//! `SEQ`) and of the `x_criticmarkup` round trip through DOCX.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use weavon_archive::zip::{Archive, ArchiveLimits};
+use weavon_ast::walk::{Visitor, Walkable};
+use weavon_ast::{
+    Attr, Block, Caption, Citation, CitationMode, Inline, Meta, MetaValue, Pandoc, Target, Text,
+};
+use weavon_core::shared::stringify;
+use weavon_core::{
+    BinaryWriter, CompatMode, Context, Extension, Reader, ReaderOptions, Sources, TrackChanges,
+    Writer, WriterOptions,
+};
+
+use crate::reader_tests::{Parts, docx};
+
+const GIF: &str = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+fn words(value: &str) -> Vec<Inline> {
+    let mut out = Vec::new();
+    for (index, word) in value.split(' ').enumerate() {
+        if index > 0 {
+            out.push(Inline::Space);
+        }
+        if !word.is_empty() {
+            out.push(Inline::Str(word.into()));
+        }
+    }
+    out
+}
+
+fn native() -> Context {
+    Context::pure().with_compat(CompatMode::Native)
+}
+
+fn live(blocks: Vec<Block>) -> Pandoc {
+    let mut meta = Meta::default();
+    meta.insert("docx-live-fields", MetaValue::MetaBool(true));
+    Pandoc { meta, blocks }
+}
+
+fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> Vec<u8> {
+    let mut options = options.clone();
+    options.native_features = context.compat_mode().is_native();
+    crate::writer::DocxWriter
+        .write(doc, &options, context)
+        .unwrap()
+}
+
+fn write_native(doc: &Pandoc) -> Vec<u8> {
+    write(doc, &WriterOptions::default(), &mut native())
+}
+
+fn critic_options() -> WriterOptions {
+    let mut options = WriterOptions::default();
+    options.extensions.enable(Extension::XCriticmarkup);
+    options
+}
+
+fn part(bytes: &[u8], name: &str) -> String {
+    let mut archive = Archive::open(bytes, ArchiveLimits::default()).unwrap();
+    String::from_utf8(archive.read(name).unwrap().unwrap()).unwrap()
+}
+
+fn document_xml(bytes: &[u8]) -> String {
+    part(bytes, "word/document.xml")
+}
+
+fn read(bytes: &[u8], context: &mut Context, options: &ReaderOptions) -> Pandoc {
+    crate::convert::read_docx(bytes, options, context).unwrap()
+}
+
+fn read_native(bytes: &[u8], track_changes: TrackChanges) -> Pandoc {
+    let mut options = ReaderOptions::default();
+    options.track_changes = track_changes;
+    read(bytes, &mut native(), &options)
+}
+
+/// Returns the instructions of the complex fields in an XML part.
+fn instructions(xml: &str) -> Vec<String> {
+    xml.split("<w:instrText xml:space=\"preserve\">")
+        .skip(1)
+        .filter_map(|rest| rest.split("</w:instrText>").next())
+        .map(|text| {
+            text.replace("&quot;", "\"")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&")
+                .trim()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// Returns the value of each `name="…"` attribute in an XML part.
+fn attribute_values(xml: &str, name: &str) -> Vec<String> {
+    let needle = format!("{name}=\"");
+    xml.split(&needle)
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Collects each inline of a kind, in document order.
+struct Collect<F: FnMut(&Inline) -> bool> {
+    keep: F,
+    found: Vec<Inline>,
+}
+
+impl<F: FnMut(&Inline) -> bool> Visitor for Collect<F> {
+    fn inline(&mut self, inline: &Inline) {
+        if (self.keep)(inline) {
+            self.found.push(inline.clone());
+        }
+    }
+}
+
+fn collect(doc: &Pandoc, keep: impl FnMut(&Inline) -> bool) -> Vec<Inline> {
+    let mut collector = Collect {
+        keep,
+        found: Vec::new(),
+    };
+    for block in &doc.blocks {
+        block.query(&mut collector);
+    }
+    collector.found
+}
+
+fn cites(doc: &Pandoc) -> Vec<(Vec<Citation>, Vec<Inline>)> {
+    collect(doc, |inline| matches!(inline, Inline::Cite(_)))
+        .into_iter()
+        .filter_map(|inline| match inline {
+            Inline::Cite(b) => Some(*b),
+            _ => None,
+        })
+        .collect()
+}
+
+fn spans(doc: &Pandoc, class: &str) -> Vec<(Attr, Vec<Inline>)> {
+    collect(
+        doc,
+        |inline| matches!(inline, Inline::Span(b) if b.0.has_class(class)),
+    )
+    .into_iter()
+    .filter_map(|inline| match inline {
+        Inline::Span(b) => Some(*b),
+        _ => None,
+    })
+    .collect()
+}
+
+fn citation(id: &str, prefix: &str, suffix: &str, mode: CitationMode) -> Citation {
+    Citation {
+        id: id.into(),
+        prefix: words(prefix),
+        suffix: words(suffix),
+        mode,
+        note_num: 0,
+        hash: 0,
+    }
+}
+
+fn reference(id: &str, title: &str) -> MetaValue {
+    let mut map = std::collections::BTreeMap::new();
+    map.insert("id".into(), MetaValue::MetaString(id.into()));
+    map.insert("type".into(), MetaValue::MetaString("book".into()));
+    map.insert("title".into(), MetaValue::MetaInlines(words(title)));
+    MetaValue::MetaMap(map)
+}
+
+#[test]
+fn zotero_citations_round_trip_through_live_fields() {
+    let citations = vec![
+        citation(
+            "smith",
+            "see",
+            ", pp. 42-45, and more",
+            CitationMode::NormalCitation,
+        ),
+        citation("jones", "", ", chap. 3", CitationMode::SuppressAuthor),
+        citation("lee", "", ", 12", CitationMode::NormalCitation),
+        citation("smith", "", "", CitationMode::AuthorInText),
+    ];
+    let display = words("(see Smith 2020, 42–45, and more; 2019, chap. 3; Lee, 12)");
+    let mut doc = live(vec![Block::Para(vec![Inline::cite(
+        citations.clone(),
+        display.clone(),
+    )])]);
+    doc.meta.insert(
+        "references",
+        MetaValue::MetaList(vec![reference("smith", "A Book")]),
+    );
+    let bytes = write_native(&doc);
+    let xml = document_xml(&bytes);
+    let fields = instructions(&xml);
+    assert_eq!(fields.len(), 1, "{xml}");
+    let instruction = &fields[0];
+    let json = instruction
+        .strip_prefix("ADDIN ZOTERO_ITEM CSL_CITATION ")
+        .expect(instruction);
+    let tape = weavon_ast::json::parse_value(json, 64).unwrap();
+    let root = tape.root();
+    assert_eq!(
+        root.lookup("citationID")
+            .and_then(|id| id.as_str())
+            .map(str::len),
+        Some(8)
+    );
+    assert!(
+        root.lookup("schema")
+            .is_some_and(|value| value.as_str().is_some())
+    );
+    let properties = root.lookup("properties").unwrap();
+    assert_eq!(
+        properties.lookup("plainCitation").and_then(|v| v.as_str()),
+        Some(stringify(&display).as_str())
+    );
+    let items: Vec<_> = root.lookup("citationItems").unwrap().items().collect();
+    let text = |item: usize, key: &str| {
+        items[item]
+            .lookup(key)
+            .map(|value| value.to_compact_json())
+            .unwrap_or_default()
+    };
+    assert_eq!(text(0, "prefix"), "\"see\"");
+    assert_eq!(text(0, "locator"), "\"42-45\"");
+    assert_eq!(text(0, "label"), "\"page\"");
+    assert_eq!(text(0, "suffix"), "\", and more\"");
+    assert!(text(0, "itemData").contains("\"title\":\"A Book\""));
+    assert_eq!(text(1, "suppress-author"), "true");
+    assert_eq!(text(1, "label"), "\"chapter\"");
+    assert_eq!(text(2, "locator"), "\"12\"");
+    assert_eq!(text(2, "label"), "");
+    assert_eq!(text(3, "author-only"), "true");
+    assert_eq!(text(3, "itemData"), text(0, "itemData"));
+    // The field shows the citation text until Word updates it.
+    assert!(xml.contains("w:fldCharType=\"separate\""));
+    assert!(xml.contains("Smith"));
+
+    let back = read_native(&bytes, TrackChanges::AcceptChanges);
+    let read = cites(&back);
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].0, citations);
+    assert_eq!(read[0].1, display);
+    let references = back.meta.get("references").expect("references");
+    let MetaValue::MetaList(references) = references else {
+        panic!("{references:?}");
+    };
+    assert_eq!(references.len(), 1);
+
+    // The second round trip gives the same field.
+    let again = write_native(&live(back.blocks));
+    let again_fields = instructions(&document_xml(&again));
+    let strip_data = |field: &str| {
+        let tape = weavon_ast::json::parse_value(
+            field
+                .strip_prefix("ADDIN ZOTERO_ITEM CSL_CITATION ")
+                .unwrap(),
+            64,
+        )
+        .unwrap();
+        tape.root()
+            .lookup("citationItems")
+            .unwrap()
+            .items()
+            .map(|item| {
+                item.entries()
+                    .filter(|(key, _)| *key != "itemData")
+                    .map(|(key, value)| format!("{key}={}", value.to_compact_json()))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(strip_data(&again_fields[0]), strip_data(instruction));
+}
+
+#[test]
+fn citations_stay_plain_text_without_live_fields_or_in_compat_mode() {
+    let cite = Inline::cite(
+        vec![citation("smith", "", "", CitationMode::NormalCitation)],
+        words("(Smith 2020)"),
+    );
+    let plain = Pandoc {
+        meta: Meta::default(),
+        blocks: vec![Block::Para(vec![cite.clone()])],
+    };
+    let xml = document_xml(&write_native(&plain));
+    assert!(!xml.contains("ZOTERO"), "{xml}");
+    let compat = write(
+        &live(vec![Block::Para(vec![cite])]),
+        &WriterOptions::default(),
+        &mut Context::pure(),
+    );
+    let xml = document_xml(&compat);
+    assert!(!xml.contains("ZOTERO"), "{xml}");
+    assert!(!xml.contains("fldChar"), "{xml}");
+}
+
+/// A paragraph with one complex field. The instruction is split into the
+/// given fragments, each in its own `w:instrText` run.
+fn field(label: &str, fragments: &[&str], result: &str) -> String {
+    let mut out = format!(
+        r#"<w:p><w:r><w:t xml:space="preserve">{label} </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r>"#
+    );
+    for fragment in fragments {
+        let escaped = fragment
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('"', "&quot;");
+        out.push_str(&format!(
+            r#"<w:r><w:instrText xml:space="preserve">{escaped}</w:instrText></w:r>"#
+        ));
+    }
+    out.push_str(&format!(
+        r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>{result}</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#
+    ));
+    out
+}
+
+/// Returns the citations of each paragraph, or the paragraph text when it
+/// has no citation.
+fn paragraph_cites(doc: &Pandoc) -> Vec<Result<Vec<Citation>, String>> {
+    doc.blocks
+        .iter()
+        .map(|block| {
+            let Block::Para(inlines) = block else {
+                return Err(String::new());
+            };
+            inlines
+                .iter()
+                .find_map(|inline| match inline {
+                    Inline::Cite(b) => Some(b.0.clone()),
+                    _ => None,
+                })
+                .ok_or_else(|| stringify(inlines).into_string())
+        })
+        .collect()
+}
+
+#[test]
+fn native_reader_takes_zotero_and_mendeley_fields_split_over_runs() {
+    let body = [
+        field(
+            "zotero",
+            &[
+                " ADDIN ZOTERO_ITEM CSL_CITATION {\"citationID\":\"x\",\"citationItems\":[",
+                "{\"id\":\"a\",\"prefix\":\"see\",\"locator\":\"5\",\"label\":\"page\"},",
+                "{\"id\":7,\"suppress-author\":true}]} ",
+            ],
+            "(see A, p. 5; 2020)",
+        ),
+        field(
+            "mendeley",
+            &[
+                "ADDIN CSL_CITATION {\"citationItems\":[{\"itemData\":{\"id\":\"ITEM-1\",\"type\":\"book\",\"title\":\"T\"},\"suppress-author\":1}],\"schema\":\"s\"}",
+            ],
+            "(2021)",
+        ),
+        field(
+            "broken",
+            &["ADDIN ZOTERO_ITEM CSL_CITATION {\"citationItems\":[{\"id\":"],
+            "(Broken)",
+        ),
+        field(
+            "deep",
+            &[&format!(
+                "ADDIN ZOTERO_ITEM CSL_CITATION {}",
+                "[".repeat(300) + &"]".repeat(300)
+            )],
+            "(Deep)",
+        ),
+        field(
+            "large",
+            &[
+                "ADDIN ZOTERO_ITEM CSL_CITATION {\"citationItems\":[{\"id\":\"",
+                &"a".repeat(crate::csl::MAX_INSTRUCTION_BYTES),
+                "\"}]}",
+            ],
+            "(Large)",
+        ),
+    ]
+    .concat();
+    let bytes = docx(&body, &Parts::default());
+    // Native mode reads citations also without the `citations` extension.
+    let doc = read(&bytes, &mut native(), &ReaderOptions::default());
+    let found = paragraph_cites(&doc);
+    assert_eq!(
+        found[0],
+        Ok(vec![
+            citation("a", "see", ", p. 5", CitationMode::NormalCitation),
+            citation("7", "", "", CitationMode::SuppressAuthor),
+        ])
+    );
+    assert_eq!(
+        found[1],
+        Ok(vec![citation(
+            "ITEM-1",
+            "",
+            "",
+            CitationMode::SuppressAuthor
+        )])
+    );
+    assert_eq!(found[2], Err("broken (Broken)".into()));
+    assert_eq!(found[3], Err("deep (Deep)".into()));
+    assert_eq!(found[4], Err("large (Large)".into()));
+    assert!(doc.meta.get("references").is_some());
+}
+
+#[test]
+fn compat_reader_applies_the_pandoc_3_13_citation_rules() {
+    let body = [
+        field("lower", &["addin ZOTERO_ITEM CSL_CITATION {\"citationItems\":[{\"id\":\"a\"}]}"], "(X)"),
+        field(
+            "number",
+            &["ADDIN ZOTERO_ITEM CSL_CITATION {\"citationItems\":[{\"id\":\"a\",\"suppress-author\":1}]}"],
+            "(X)",
+        ),
+        field(
+            "author",
+            &["ADDIN ZOTERO_ITEM CSL_CITATION {\"citationItems\":[{\"id\":\"a\",\"author-only\":true}]}"],
+            "(X)",
+        ),
+        field(
+            "locator",
+            &["ADDIN ZOTERO_ITEM CSL_CITATION {\"citationItems\":[{\"id\":5.0,\"locator\":5}]}"],
+            "(X)",
+        ),
+        field(
+            "empty",
+            &["ADDIN ZOTERO_ITEM CSL_CITATION {\"citationItems\":[{\"id\":\"a\",\"locator\":\"\",\"label\":\"page\"}]}"],
+            "(X)",
+        ),
+        field(
+            "trailing",
+            &["ADDIN ZOTERO_ITEM CSL_CITATION {\"citationItems\":[{\"id\":\"a\"}]} x"],
+            "(X)",
+        ),
+        field(
+            "nodata",
+            &["ADDIN ZOTERO_ITEM CSL_CITATION {\"citationItems\":[{\"itemData\":{\"id\":\"b\"}}]}"],
+            "(X)",
+        ),
+        field("array", &["ADDIN CSL_CITATION [{\"id\":\"a\"}]"], "(X)"),
+        field(
+            "none",
+            &["ADDIN ZOTERO_ITEM CSL_CITATION {\"citationItems\":[]}"],
+            "(X)",
+        ),
+    ]
+    .concat();
+    let bytes = docx(&body, &Parts::default());
+    let mut options = ReaderOptions::default();
+    options.extensions.enable(Extension::Citations);
+    let doc = read(&bytes, &mut Context::pure(), &options);
+    let found = paragraph_cites(&doc);
+    let comma = |rest: &[Inline]| {
+        let mut out = vec![Inline::Str(",".into()), Inline::Space];
+        out.extend_from_slice(rest);
+        out
+    };
+    let expected = vec![
+        Err("lower (X)".into()),
+        Err("number (X)".into()),
+        Ok(vec![citation("a", "", "", CitationMode::AuthorInText)]),
+        Ok(vec![Citation {
+            suffix: comma(&[Inline::Str("5".into()), Inline::Space]),
+            ..citation("5", "", "", CitationMode::NormalCitation)
+        }]),
+        Ok(vec![Citation {
+            suffix: comma(&[Inline::Str("page".into()), Inline::Space]),
+            ..citation("a", "", "", CitationMode::NormalCitation)
+        }]),
+        Err("trailing (X)".into()),
+        Err("nodata (X)".into()),
+        Ok(vec![citation("a", "", "", CitationMode::NormalCitation)]),
+        Ok(Vec::new()),
+    ];
+    assert_eq!(found, expected);
+    // Without the extension, compat mode keeps the field text.
+    let doc = read(&bytes, &mut Context::pure(), &ReaderOptions::default());
+    assert!(cites(&doc).is_empty());
+}
+
+fn link(text: &str, target: &str) -> Inline {
+    Inline::link(
+        Attr::default(),
+        words(text),
+        Target::new(target, Text::default()),
+    )
+}
+
+fn cross_ref_doc() -> Pandoc {
+    let caption = |text: &str| Caption {
+        short: None,
+        long: vec![Block::Plain(words(text))],
+    };
+    let table = {
+        let row = weavon_ast::Row {
+            attr: Attr::default(),
+            cells: vec![weavon_ast::Cell {
+                attr: Attr::default(),
+                align: weavon_ast::Alignment::AlignDefault,
+                row_span: 1,
+                col_span: 1,
+                content: vec![Block::Plain(words("cell"))],
+            }],
+        };
+        weavon_ast::Table {
+            attr: Attr::new("tbl:bar", vec![], vec![]),
+            caption: caption("Table text"),
+            col_specs: vec![weavon_ast::ColSpec {
+                align: weavon_ast::Alignment::AlignDefault,
+                width: weavon_ast::ColWidth::ColWidthDefault,
+            }],
+            head: weavon_ast::TableHead {
+                attr: Attr::default(),
+                rows: Vec::new(),
+            },
+            bodies: vec![weavon_ast::TableBody {
+                attr: Attr::default(),
+                row_head_columns: 0,
+                head: Vec::new(),
+                body: vec![row],
+            }],
+            foot: weavon_ast::TableFoot {
+                attr: Attr::default(),
+                rows: Vec::new(),
+            },
+        }
+    };
+    live(vec![
+        Block::header(1, Attr::new("sec:intro", vec![], vec![]), words("Intro")),
+        Block::Para(
+            [
+                words("See "),
+                vec![link("Figure 1", "#fig:foo")],
+                words(" and "),
+                vec![link("Table 1", "#tbl:bar")],
+                words(" in "),
+                vec![link("Intro", "#sec:intro")],
+                words(" and "),
+                vec![link("the start", "#sec:intro")],
+            ]
+            .concat(),
+        ),
+        Block::figure(
+            Attr::new("fig:foo", vec![], vec![]),
+            caption("Figure text"),
+            vec![Block::Plain(vec![Inline::image(
+                Attr::default(),
+                words("Drawing"),
+                Target::new(GIF, Text::default()),
+            )])],
+        ),
+        Block::Table(Box::new(table)),
+    ])
+}
+
+#[test]
+fn live_ref_and_seq_fields_round_trip() {
+    let bytes = write_native(&cross_ref_doc());
+    let xml = document_xml(&bytes);
+    let bookmarks = attribute_values(&xml, "w:name");
+    let fields = instructions(&xml);
+    let refs: Vec<_> = fields.iter().filter(|f| f.starts_with("REF ")).collect();
+    assert_eq!(refs.len(), 3, "{fields:?}");
+    for field in &refs {
+        let mut words = field.split_whitespace();
+        assert_eq!(words.next(), Some("REF"));
+        let target = words.next().unwrap();
+        assert!(
+            bookmarks.iter().any(|name| name == target),
+            "{target}: {bookmarks:?}"
+        );
+        assert_eq!(words.next(), Some("\\h"));
+    }
+    for seq in [r"SEQ Figure \* ARABIC", r"SEQ Table \* ARABIC"] {
+        assert!(xml.contains(&format!("w:instr=\"{seq} \"")), "{seq}: {xml}");
+    }
+    // A link to a heading with other text stays a hyperlink.
+    assert_eq!(xml.matches("<w:hyperlink").count(), 1, "{xml}");
+    // The field result is the visible label.
+    assert!(xml.contains(">Figure 1</w:t>"), "{xml}");
+
+    let back = read_native(&bytes, TrackChanges::AcceptChanges);
+    let ref_spans: Vec<_> = spans(&back, "word-field")
+        .into_iter()
+        .filter(|(attr, _)| {
+            attr.get("instruction")
+                .is_some_and(|i| i.starts_with("REF "))
+        })
+        .collect();
+    assert_eq!(ref_spans.len(), 3);
+    let anchors: Vec<_> = spans(&back, "anchor")
+        .into_iter()
+        .map(|(attr, _)| attr.id.into_string())
+        .collect();
+    for (attr, content) in &ref_spans {
+        let [Inline::Link(link)] = content.as_slice() else {
+            panic!("{content:?}");
+        };
+        let target = link.2.url.strip_prefix('#').unwrap();
+        assert!(attr.get("instruction").unwrap().contains(target));
+        assert!(
+            anchors.iter().any(|anchor| anchor == target),
+            "{target}: {anchors:?}"
+        );
+    }
+    assert_eq!(stringify(&ref_spans[0].1).as_str(), "Figure 1");
+    // The caption keeps its text without the label and the separator.
+    let captions: Vec<_> = back
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Figure(b) => Some(weavon_core::shared::stringify_blocks(&b.1.long)),
+            Block::Table(table) => Some(weavon_core::shared::stringify_blocks(&table.caption.long)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        captions.iter().map(Text::as_str).collect::<Vec<_>>(),
+        ["Figure text", "Table text"]
+    );
+
+    // The second round trip keeps each field with its bookmark.
+    let again = write_native(&live(back.blocks));
+    let xml = document_xml(&again);
+    let bookmarks = attribute_values(&xml, "w:name");
+    let fields = instructions(&xml);
+    let refs: Vec<_> = fields.iter().filter(|f| f.starts_with("REF ")).collect();
+    assert_eq!(refs.len(), 3, "{fields:?}");
+    for field in refs {
+        let target = field.split_whitespace().nth(1).unwrap();
+        assert!(
+            bookmarks.iter().any(|name| name == target),
+            "{target}: {bookmarks:?}"
+        );
+    }
+    assert_eq!(xml.matches(r"SEQ Figure \* ARABIC").count(), 1, "{xml}");
+}
+
+#[test]
+fn internal_links_stay_hyperlinks_without_live_fields() {
+    let mut doc = cross_ref_doc();
+    doc.meta = Meta::default();
+    let xml = document_xml(&write_native(&doc));
+    assert!(!xml.contains("REF "), "{xml}");
+    assert!(!xml.contains("SEQ "), "{xml}");
+    assert_eq!(xml.matches("<w:hyperlink").count(), 4, "{xml}");
+}
+
+#[test]
+fn compat_mode_reads_ref_and_seq_fields_as_pandoc_does() {
+    let body = [
+        field("ref", &[" REF _Ref1 \\h "], "Figure 1"),
+        field("seq", &[" SEQ Figure \\* ARABIC "], "7"),
+    ]
+    .concat();
+    let bytes = docx(&body, &Parts::default());
+    let doc = read(&bytes, &mut Context::pure(), &ReaderOptions::default());
+    assert!(spans(&doc, "word-field").is_empty());
+    let links = collect(&doc, |inline| matches!(inline, Inline::Link(_)));
+    assert_eq!(links.len(), 1);
+    assert_eq!(
+        doc.blocks[1],
+        Block::Para(vec![
+            Inline::Str("seq".into()),
+            Inline::Space,
+            Inline::Str("7".into())
+        ])
+    );
+    let doc = read(&bytes, &mut native(), &ReaderOptions::default());
+    let fields = spans(&doc, "word-field");
+    assert_eq!(fields.len(), 2);
+    assert_eq!(
+        fields[1].0.get("instruction"),
+        Some(r"SEQ Figure \* ARABIC")
+    );
+}
+
+fn change(class: &str, author: Option<&str>, inlines: Vec<Inline>) -> Inline {
+    let mut pairs = Vec::new();
+    if let Some(author) = author {
+        pairs.push(("author".into(), author.into()));
+        pairs.push(("date".into(), "2026-11-30T12:00:00Z".into()));
+    }
+    Inline::span(Attr::new("", vec![class.into()], pairs), inlines)
+}
+
+fn critic_span(class: &str, inlines: Vec<Inline>) -> Inline {
+    Inline::span(Attr::new("", vec![class.into()], Vec::new()), inlines)
+}
+
+/// The CriticMarkup of `critic_doc`, as the Markdown reader reads it.
+const CRITIC_MARKDOWN: &str = "{++added **bold** & [link](https://example.com) `a<b`++} {--gone *it*--} {~~old~>new~~} {==hl & \"q\"==}{>>note <&> \"q\"<<} {>>alone<<} end.\n";
+
+fn critic_doc() -> Pandoc {
+    let inserted = [
+        words("added "),
+        vec![Inline::Strong(vec![Inline::Str("bold".into())])],
+        words(" & "),
+        vec![link("link", "https://example.com")],
+        vec![Inline::Space],
+        vec![Inline::code(Attr::default(), "a<b".into())],
+    ]
+    .concat();
+    let quoted = vec![Inline::Quoted(
+        weavon_ast::QuoteType::DoubleQuote,
+        vec![Inline::Str("q".into())],
+    )];
+    Pandoc {
+        meta: Meta::default(),
+        blocks: vec![Block::Para(
+            [
+                vec![critic_span("insertion", inserted), Inline::Space],
+                vec![
+                    critic_span(
+                        "deletion",
+                        [
+                            words("gone "),
+                            vec![Inline::Emph(vec![Inline::Str("it".into())])],
+                        ]
+                        .concat(),
+                    ),
+                    Inline::Space,
+                ],
+                vec![
+                    critic_span("deletion", words("old")),
+                    critic_span("insertion", words("new")),
+                    Inline::Space,
+                ],
+                vec![
+                    critic_span("mark", [words("hl & "), quoted.clone()].concat()),
+                    critic_span("comment", [words("note <&> "), quoted].concat()),
+                    Inline::Space,
+                    critic_span("comment", words("alone")),
+                ],
+                words(" end."),
+            ]
+            .concat(),
+        )],
+    }
+}
+
+#[test]
+fn criticmarkup_writes_word_revisions_and_ranged_comments() {
+    let bytes = write(&critic_doc(), &critic_options(), &mut native());
+    let xml = document_xml(&bytes);
+    // One insertion element for the runs before the link, one in the link
+    // and one after it.
+    assert_eq!(xml.matches("<w:ins ").count(), 4, "{xml}");
+    assert_eq!(xml.matches("<w:del ").count(), 2, "{xml}");
+    assert!(xml.contains("<w:delText xml:space=\"preserve\">old</w:delText></w:r></w:del><w:ins "));
+    assert!(xml.contains("<w:delText xml:space=\"preserve\">it</w:delText>"));
+    assert!(xml.contains("a&lt;b"));
+    // The highlight is the range of the first comment.
+    let start = xml.find("<w:commentRangeStart w:id=").unwrap();
+    let highlight = xml.find("<w:highlight w:val=\"yellow\" />").unwrap();
+    let end = xml.find("<w:commentRangeEnd w:id=").unwrap();
+    assert!(start < highlight && highlight < end, "{xml}");
+    assert_eq!(xml.matches("<w:commentReference ").count(), 2);
+    let comments = part(&bytes, "word/comments.xml");
+    assert_eq!(comments.matches("<w:comment ").count(), 2, "{comments}");
+    assert!(comments.contains("note &lt;&amp;&gt;"), "{comments}");
+    assert!(comments.contains("alone"), "{comments}");
+}
+
+#[test]
+fn criticmarkup_survives_a_docx_round_trip() {
+    let bytes = write(&critic_doc(), &critic_options(), &mut native());
+    let all = read_native(&bytes, TrackChanges::AllChanges);
+    let Block::Para(inlines) = &all.blocks[0] else {
+        panic!("{:?}", all.blocks);
+    };
+    // The parts of the insertion join into one span, with the link inside.
+    let Inline::Span(insertion) = &inlines[0] else {
+        panic!("{inlines:?}");
+    };
+    assert!(insertion.0.has_class("insertion"));
+    assert_eq!(insertion.0.get("author"), Some("unknown"));
+    assert_eq!(stringify(&insertion.1).as_str(), "added bold & link a<b");
+    assert!(
+        insertion
+            .1
+            .iter()
+            .any(|inline| matches!(inline, Inline::Link(_)))
+    );
+    assert!(
+        insertion
+            .1
+            .iter()
+            .any(|inline| matches!(inline, Inline::Strong(_)))
+    );
+    let deletions: Vec<_> = spans(&all, "deletion")
+        .into_iter()
+        .map(|(_, content)| stringify(&content).into_string())
+        .collect();
+    assert_eq!(deletions, ["gone it", "old"]);
+    let starts = spans(&all, "comment-start");
+    let ends = spans(&all, "comment-end");
+    assert_eq!(starts.len(), 2);
+    assert_eq!(ends.len(), 2);
+    assert_eq!(
+        stringify(&starts[0].1).as_str(),
+        "note <&> \u{201c}q\u{201d}"
+    );
+    assert_eq!(stringify(&starts[1].1).as_str(), "alone");
+    let marks: Vec<_> = spans(&all, "mark")
+        .into_iter()
+        .map(|(_, content)| stringify(&content).into_string())
+        .collect();
+    assert_eq!(marks, ["hl & \u{201c}q\u{201d}"]);
+
+    // The same document again gives the same revisions and comments.
+    let again = write(&all, &critic_options(), &mut native());
+    let first = document_xml(&bytes);
+    let second = document_xml(&again);
+    for tag in [
+        "<w:ins ",
+        "<w:del ",
+        "<w:commentRangeStart ",
+        "<w:commentReference ",
+    ] {
+        assert_eq!(
+            first.matches(tag).count(),
+            second.matches(tag).count(),
+            "{tag}: {second}"
+        );
+    }
+
+    let text = |doc: &Pandoc| {
+        weavon_core::shared::stringify_blocks(&doc.blocks)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let accepted = read_native(&bytes, TrackChanges::AcceptChanges);
+    assert_eq!(
+        text(&accepted),
+        "added bold & link a<b new hl & \u{201c}q\u{201d} end."
+    );
+    assert!(spans(&accepted, "comment-start").is_empty());
+    let rejected = read_native(&bytes, TrackChanges::RejectChanges);
+    assert_eq!(text(&rejected), "gone it old hl & \u{201c}q\u{201d} end.");
+}
+
+#[test]
+fn authors_and_dates_survive_a_docx_round_trip() {
+    let comment = |class: &str, id: &str, text: &str| {
+        let mut pairs = vec![("comment-id".into(), id.into())];
+        if class == "comment-start" {
+            pairs.push(("author".into(), "Grace".into()));
+            pairs.push(("date".into(), "2026-12-01T08:30:00Z".into()));
+        }
+        Inline::span(Attr::new("", vec![class.into()], pairs), words(text))
+    };
+    let doc = Pandoc {
+        meta: Meta::default(),
+        blocks: vec![
+            Block::Para(vec![
+                change("insertion", Some("Ada"), words("new & <text>")),
+                Inline::Space,
+                change("deletion", Some("Ada"), words("old \"text\"")),
+                change("insertion", Some("Ada"), words("next")),
+                Inline::Space,
+                comment("comment-start", "1", "first"),
+                Inline::Str("a".into()),
+                comment("comment-start", "2", "second"),
+                Inline::Str("b".into()),
+                comment("comment-end", "1", ""),
+                Inline::Str("c".into()),
+                comment("comment-end", "2", ""),
+            ]),
+            Block::div(
+                Attr::new(
+                    "",
+                    vec!["insertion".into()],
+                    vec![("author".into(), "Ada".into())],
+                ),
+                vec![Block::Para(words("one")), Block::Para(words("two"))],
+            ),
+        ],
+    };
+    let bytes = write_native(&doc);
+    let xml = document_xml(&bytes);
+    assert!(
+        xml.contains("w:author=\"Ada\" w:date=\"2026-11-30T12:00:00Z\""),
+        "{xml}"
+    );
+    assert!(xml.contains("new &amp; &lt;text&gt;"), "{xml}");
+    // Each paragraph of the inserted div has an inserted mark.
+    assert_eq!(xml.matches("<w:rPr><w:ins ").count(), 2, "{xml}");
+    let comments = part(&bytes, "word/comments.xml");
+    assert_eq!(
+        comments
+            .matches("w:author=\"Grace\" w:date=\"2026-12-01T08:30:00Z\"")
+            .count(),
+        2,
+        "{comments}"
+    );
+
+    let back = read_native(&bytes, TrackChanges::AllChanges);
+    for (attr, _) in spans(&back, "insertion")
+        .into_iter()
+        .chain(spans(&back, "deletion"))
+    {
+        assert_eq!(attr.get("author"), Some("Ada"));
+    }
+    let dated: Vec<_> = spans(&back, "insertion")
+        .into_iter()
+        .filter_map(|(attr, content)| {
+            attr.get("date")
+                .map(|date| (date.to_owned(), stringify(&content).into_string()))
+        })
+        .collect();
+    assert!(dated.contains(&("2026-11-30T12:00:00Z".into(), "new & <text>".into())));
+    // The overlapping comments keep their order of marks.
+    let marks: Vec<String> = collect(&back, |inline| {
+        matches!(inline, Inline::Span(b)
+            if b.0.has_class("comment-start") || b.0.has_class("comment-end"))
+    })
+    .into_iter()
+    .filter_map(|inline| match inline {
+        Inline::Span(b) => Some(format!("{}:{}", b.0.classes[0], stringify(&b.1))),
+        _ => None,
+    })
+    .collect();
+    assert_eq!(
+        marks,
+        [
+            "comment-start:first",
+            "comment-start:second",
+            "comment-end:",
+            "comment-end:"
+        ]
+    );
+    for (attr, _) in spans(&back, "comment-start") {
+        assert_eq!(attr.get("author"), Some("Grace"));
+        assert_eq!(attr.get("date"), Some("2026-12-01T08:30:00Z"));
+    }
+    // The multi-paragraph insertion reads back as two inserted paragraphs.
+    let inserted: Vec<_> = spans(&back, "insertion")
+        .into_iter()
+        .map(|(_, content)| stringify(&content).into_string())
+        .collect();
+    assert!(inserted.contains(&"one".to_owned()), "{inserted:?}");
+    assert!(inserted.contains(&"two".to_owned()), "{inserted:?}");
+    assert_eq!(spans(&back, "paragraph-insertion").len(), 2);
+
+    // A second write keeps the authors and the dates.
+    let again = document_xml(&write_native(&back));
+    assert_eq!(
+        again
+            .matches("w:author=\"Ada\" w:date=\"2026-11-30T12:00:00Z\"")
+            .count(),
+        xml.matches("w:author=\"Ada\" w:date=\"2026-11-30T12:00:00Z\"")
+            .count(),
+        "{again}"
+    );
+}
+
+/// An insertion or deletion element with one run.
+fn revision(tag: &str, id: u8, author: &str, date: &str, text: &str) -> String {
+    let date = if date.is_empty() {
+        String::new()
+    } else {
+        format!(" w:date=\"{date}\"")
+    };
+    let element = if tag == "del" { "delText" } else { "t" };
+    format!(
+        r#"<w:{tag} w:id="{id}" w:author="{author}"{date}><w:r><w:{element} xml:space="preserve">{text}</w:{element}></w:r></w:{tag}>"#
+    )
+}
+
+#[test]
+fn compat_reader_joins_change_parts_as_pandoc_does() {
+    let ins = |id, author, text| revision("ins", id, author, "", text);
+    let paragraphs = [
+        [ins(1, "A", "one "), ins(2, "A", "two")].concat(),
+        [
+            revision("ins", 1, "A", "2020-01-01T00:00:00Z", "one "),
+            ins(2, "A", "two"),
+        ]
+        .concat(),
+        [ins(1, "A", "one "), ins(2, "B", "two")].concat(),
+        [
+            revision("del", 1, "A", "", "one "),
+            revision("del", 2, "A", "", "two"),
+        ]
+        .concat(),
+        format!(
+            r#"<w:hyperlink w:anchor="x"><w:r><w:t xml:space="preserve">plain </w:t></w:r>{}</w:hyperlink>"#,
+            ins(1, "A", "ins")
+        ),
+        format!(
+            r#"<w:hyperlink w:anchor="x">{}</w:hyperlink>{}"#,
+            ins(1, "A", "ins"),
+            ins(2, "A", " after")
+        ),
+        format!(
+            r#"{}<w:bookmarkStart w:id="9" w:name="bm"/><w:bookmarkEnd w:id="9"/>{}"#,
+            ins(1, "A", "x"),
+            ins(2, "A", "y")
+        ),
+    ];
+    let body: String = paragraphs
+        .iter()
+        .map(|content| format!("<w:p>{content}</w:p>"))
+        .collect();
+    let bytes = docx(&body, &Parts::default());
+    let mut options = ReaderOptions::default();
+    options.track_changes = TrackChanges::AllChanges;
+    let doc = read(&bytes, &mut Context::pure(), &options);
+    let Some(Writer::Text(writer)) = weavon_markdown_writer::writer("markdown") else {
+        panic!("Expected a text writer");
+    };
+    let mut writer_options = WriterOptions::default();
+    writer_options.extensions = weavon_core::default_extensions("markdown");
+    writer_options.wrap_text = weavon_core::WrapOption::WrapNone;
+    let markdown = writer
+        .write(&doc, &writer_options, &mut Context::pure())
+        .unwrap();
+    // The oracle output of Pandoc 3.13 for the same document.
+    assert_eq!(
+        markdown.as_str(),
+        concat!(
+            "[one two]{.insertion author=\"A\"}\n\n",
+            "[one ]{.insertion author=\"A\" date=\"2020-01-01T00:00:00Z\"}[two]{.insertion author=\"A\"}\n\n",
+            "[one ]{.insertion author=\"A\"}[two]{.insertion author=\"B\"}\n\n",
+            "[one two]{.deletion author=\"A\"}\n\n",
+            "[plain [ins]{.insertion author=\"A\"}](#x)\n\n",
+            "[[ins](#x) after]{.insertion author=\"A\"}\n\n",
+            "[x]{.insertion author=\"A\"}[y]{.insertion author=\"A\"}\n",
+        )
+    );
+}
+
+fn markdown_reader() -> Reader {
+    weavon_markdown::reader("markdown").unwrap()
+}
+
+fn read_markdown(text: &str) -> Pandoc {
+    let Reader::Text(reader) = markdown_reader() else {
+        panic!("Expected a text reader");
+    };
+    let mut options = ReaderOptions::default();
+    options.extensions = weavon_core::default_extensions("markdown");
+    options.extensions.enable(Extension::XCriticmarkup);
+    reader
+        .read(&Sources::from_text(text), &options, &mut native())
+        .unwrap()
+}
+
+fn write_markdown(doc: &Pandoc) -> String {
+    let Some(Writer::Text(writer)) = weavon_markdown_writer::writer("markdown") else {
+        panic!("Expected a text writer");
+    };
+    let mut options = WriterOptions::default();
+    options.extensions = weavon_core::default_extensions("markdown");
+    options.extensions.enable(Extension::XCriticmarkup);
+    options.wrap_text = weavon_core::WrapOption::WrapNone;
+    writer
+        .write(doc, &options, &mut native())
+        .unwrap()
+        .into_string()
+}
+
+#[test]
+fn criticmarkup_markdown_round_trips_through_docx() {
+    let doc = read_markdown(CRITIC_MARKDOWN);
+    let bytes = write(&doc, &critic_options(), &mut native());
+    let back = read_native(&bytes, TrackChanges::AllChanges);
+    let markdown = write_markdown(&back);
+    assert_eq!(
+        markdown,
+        "{++added **bold** & [link](https://example.com) `a<b`++} {--gone *it*--} {~~old~>new~~} {==hl & \"q\"==}{>>note \\<&\\> \"q\"<<} {>>alone<<} end.\n"
+    );
+    // The Markdown of the round trip gives the same DOCX revisions.
+    let again = write(&read_markdown(&markdown), &critic_options(), &mut native());
+    assert_eq!(
+        document_xml(&again).matches("<w:ins ").count(),
+        document_xml(&bytes).matches("<w:ins ").count()
+    );
+}
+
+#[test]
+fn citations_markdown_round_trips_through_docx() {
+    let source = "---\ndocx-live-fields: true\n---\n\nSee [see @smith, pp. 42-45, and more] and @smith [-@jones; @lee, 12].\n";
+    let doc = read_markdown(source);
+    let bytes = write_native(&doc);
+    let back = read_native(&bytes, TrackChanges::AcceptChanges);
+    let markdown = write_markdown(&Pandoc {
+        meta: Meta::default(),
+        blocks: back.blocks,
+    });
+    assert_eq!(
+        markdown,
+        "See [see @smith, pp. 42-45, and more] and @smith [-@jones; @lee, 12].\n"
+    );
+}
+
+#[test]
+fn compat_docx_output_has_no_native_fields_or_revisions() {
+    let mut doc = cross_ref_doc();
+    doc.blocks.extend(critic_doc().blocks);
+    doc.blocks.push(Block::Para(vec![Inline::cite(
+        vec![citation("smith", "", "", CitationMode::NormalCitation)],
+        words("(Smith)"),
+    )]));
+    let compat = write(&doc, &WriterOptions::default(), &mut Context::pure());
+    let xml = document_xml(&compat);
+    // Compat mode writes the change spans as Pandoc 3.13 does, and the
+    // comment spans stay text.
+    for marker in ["ZOTERO", "REF ", "SEQ ", "commentRangeStart"] {
+        assert!(!xml.contains(marker), "{marker}: {xml}");
+    }
+    // The compat output does not depend on the native metadata switch.
+    let mut plain = doc.clone();
+    plain.meta = Meta::default();
+    let without = write(&plain, &WriterOptions::default(), &mut Context::pure());
+    assert_eq!(document_xml(&without), xml);
+}

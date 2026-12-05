@@ -23,7 +23,7 @@ use weavon_core::{
 use self::blocks::{is_caption_style, is_source_code_style};
 use self::document::{
     apply_identifiers_and_bookmarks, drop_unmatched_comment_ends, extract_metadata,
-    nest_comment_ends,
+    join_change_spans, nest_comment_ends,
 };
 use self::fields::is_caption_label;
 use self::formatting::flatten_code_inlines;
@@ -234,6 +234,9 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
     if !references.is_empty() {
         meta.insert("references", MetaValue::MetaList(references));
     }
+    // Pandoc 3.13 joins the parts of a change before it removes the
+    // bookmarks that no link uses.
+    join_change_spans(&mut blocks);
     apply_identifiers_and_bookmarks(&mut blocks, options, has_anchors, has_notes, native);
     let mut doc = Pandoc { meta, blocks };
     if options.track_changes == TrackChanges::AllChanges {
@@ -263,6 +266,31 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         context.office_shadow = Some(shadow);
     }
     Ok(doc)
+}
+
+/// Removes the separator after a caption label, as in `Figure 1: Text`,
+/// in native mode. The reader drops the label, and the DOCX writer writes
+/// the label and the separator again. Empty bookmark spans before the
+/// separator stay.
+fn strip_caption_separator(inlines: &mut Vec<Inline>) {
+    let start = inlines
+        .iter()
+        .position(|inline| !matches!(inline, Inline::Span(b) if b.1.is_empty()))
+        .unwrap_or(inlines.len());
+    let Some(Inline::Str(text)) = inlines.get_mut(start) else {
+        return;
+    };
+    let Some(rest) = text.strip_prefix(':') else {
+        return;
+    };
+    if rest.is_empty() {
+        inlines.remove(start);
+        if matches!(inlines.get(start), Some(Inline::Space)) {
+            inlines.remove(start);
+        }
+    } else {
+        *text = rest.into();
+    }
 }
 
 enum PartSource<'a> {
@@ -758,6 +786,9 @@ impl<'a, 'b> Converter<'a, 'b> {
         resolved.clear();
         self.raw_scratch = resolved;
         self.run_atoms.truncate(atom_start);
+        if label_end.is_some() && self.context.compat_mode().is_native() {
+            strip_caption_separator(&mut inlines);
+        }
 
         if self.options.track_changes == TrackChanges::AllChanges {
             match &mark_change {

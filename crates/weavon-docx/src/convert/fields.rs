@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
-use weavon_ast::json::{JsonValue, JsonWriter, parse_value};
-use weavon_ast::{Attr, Citation, CitationMode, Inline, Text};
+use weavon_ast::json::{JsonWriter, parse_value};
+use weavon_ast::{Attr, Citation, Inline, Text};
 use weavon_core::{Error, Result};
 
 use super::Converter;
 use super::formatting::{normalize_inline_list, tokenize_text_preserving_edges};
 use super::runs::{RawInline, strip_hyperlink_underline};
+use crate::csl;
 
 fn has_any_field(items: &[RawInline]) -> bool {
     items.iter().any(|item| match item {
@@ -48,6 +49,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         }
         let mut out: Vec<RawInline> = Vec::with_capacity(items.len());
         let mut stack: Vec<ActiveFieldSlot> = Vec::new();
+        let native = self.context.compat_mode().is_native();
 
         for item in items {
             match item {
@@ -70,8 +72,12 @@ impl<'a, 'b> Converter<'a, 'b> {
                     }
                 }
                 RawInline::FldInstr(text) => {
+                    // Native mode keeps at most one byte more than the
+                    // largest citation instruction, so that a very large
+                    // field cannot use much memory and keeps its result.
                     if let Some(top) = stack.last_mut()
                         && !top.in_result
+                        && (!native || top.instr.len() <= csl::MAX_INSTRUCTION_BYTES)
                     {
                         top.instr.push_str(&text);
                     }
@@ -141,8 +147,12 @@ impl<'a, 'b> Converter<'a, 'b> {
     ) -> Vec<RawInline> {
         let trimmed = instr.trim();
         let upper = trimmed.to_ascii_uppercase();
+        let native = self.context.compat_mode().is_native();
 
-        if self.shadow.is_some()
+        // Native mode keeps each `REF`, `PAGEREF` and `SEQ` field as a
+        // `word-field` span with its instruction, so that the DOCX writer
+        // can write the live field again.
+        if (self.shadow.is_some() || native)
             && matches!(
                 upper.split_whitespace().next(),
                 Some("SEQ" | "REF" | "PAGEREF")
@@ -209,18 +219,25 @@ impl<'a, 'b> Converter<'a, 'b> {
             }];
         }
 
-        let zotero = upper.starts_with("ADDIN ZOTERO_ITEM CSL_CITATION");
-        if (self.citations_enabled() || (self.shadow.is_some() && zotero))
-            && upper.starts_with("ADDIN ")
-        {
-            if upper.starts_with("ADDIN ZOTERO_BIBL")
-                || upper.starts_with("ADDIN MENDELEY BIBLIOGRAPHY")
-                || upper.contains("CSL_BIBLIOGRAPHY")
+        // Native mode reads Zotero and Mendeley citations also without the
+        // `citations` extension, with the rules of `csl::Rules::Native`.
+        let rules = if native {
+            csl::Rules::Native
+        } else {
+            csl::Rules::Pandoc
+        };
+        if upper.starts_with("ADDIN ") {
+            if self.citations_enabled()
+                && (upper.starts_with("ADDIN ZOTERO_BIBL")
+                    || upper.starts_with("ADDIN MENDELEY BIBLIOGRAPHY")
+                    || upper.contains("CSL_BIBLIOGRAPHY"))
             {
                 return Vec::new();
             }
-            if let Some(cite) = self.parse_csl_citation(trimmed, &mut result) {
-                return vec![if zotero && self.shadow.is_some() {
+            if (self.citations_enabled() || native || self.shadow.is_some())
+                && let Some(cite) = self.parse_csl_citation(trimmed, &mut result, rules)
+            {
+                return vec![if self.shadow.is_some() {
                     self.preserve_field(trimmed, vec![cite], true)
                 } else {
                     RawInline::Inline(cite)
@@ -238,7 +255,12 @@ impl<'a, 'b> Converter<'a, 'b> {
         zotero: bool,
     ) -> RawInline {
         let Some(shadow) = &mut self.shadow else {
-            return RawInline::Inline(Inline::span(Attr::default(), content));
+            let attr = Attr::new(
+                "",
+                vec!["word-field".into()],
+                vec![("instruction".into(), instruction.into())],
+            );
+            return RawInline::Inline(Inline::span(attr, content));
         };
         let fields = if zotero {
             &mut shadow.zotero_fields
@@ -257,119 +279,124 @@ impl<'a, 'b> Converter<'a, 'b> {
         ))
     }
 
-    fn parse_csl_citation(&mut self, instr: &str, result: &mut Vec<RawInline>) -> Option<Inline> {
-        let json_start = instr.find('{')?;
-        let tape = parse_value(&instr[json_start..], self.context.limits.max_nesting_depth).ok()?;
-        let val = tape.root();
-        let items = val.lookup("citationItems")?.as_array()?;
-        let mut citations = Vec::new();
-        let i64_to_text = |n: i64| {
-            use std::fmt::Write;
-            let mut out = Text::default();
-            let _ = write!(out, "{n}");
-            out
-        };
-        let id_from = |v: JsonValue<'_>| {
-            v.as_str()
-                .map(Text::new)
-                .or_else(|| v.as_i64().map(i64_to_text))
-        };
+    /// Parses a Zotero or Mendeley citation field into a `Cite` with the
+    /// visible field result as its content. Returns `None`, so that the
+    /// result stays as plain text, when the field is not a citation or its
+    /// JSON is not valid.
+    fn parse_csl_citation(
+        &mut self,
+        instr: &str,
+        result: &mut Vec<RawInline>,
+        rules: csl::Rules,
+    ) -> Option<Inline> {
+        let max_depth = self.context.limits.max_nesting_depth;
+        let items = csl::parse(instr, max_depth, rules)?;
+        let mut citations = Vec::with_capacity(items.len());
         for item in items {
-            let id = item
-                .lookup("id")
-                .and_then(id_from)
-                .or_else(|| {
-                    item.lookup("itemData")
-                        .and_then(|d| d.lookup("id"))
-                        .and_then(id_from)
-                })
-                .unwrap_or_default();
-            if id.is_empty() {
-                continue;
-            }
-            if let Some(item_data) = item.lookup("itemData") {
-                let mut writer = JsonWriter::new();
-                writer.array(|w| {
-                    w.item(|w| {
-                        if item_data.is_object() {
-                            w.object(|w| {
-                                // Pandoc keys each reference by the citationItem's `id`.
-                                w.field_str("id", &id);
-                                for (key, value) in item_data.entries() {
-                                    if key != "id" {
-                                        w.field(key, |w| {
-                                            w.value(value);
-                                        });
-                                    }
-                                }
-                            });
-                        } else {
-                            w.value(item_data);
-                        }
-                    });
-                });
-                let arr_json = writer.into_string();
-                if let Ok(refs) = weavon_citeproc::csljson::read_references(
-                    &arr_json,
-                    self.context.limits.max_nesting_depth,
-                ) {
-                    for r in refs {
-                        let ref_id = Text::new(&r.id);
-                        self.references
-                            .insert(ref_id, weavon_citeproc::csljson::reference_to_meta(&r));
-                    }
-                }
+            if let Some(data) = &item.item_data {
+                self.add_reference(&item.id, data);
             }
             let prefix = item
-                .lookup("prefix")
-                .and_then(|v| v.as_str())
+                .prefix
+                .as_deref()
                 .map(|s| normalize_inline_list(tokenize_text_preserving_edges(s)))
                 .unwrap_or_default();
-            let mut suffix_inlines = Vec::new();
-            if let Some(locator) = item.lookup("locator").and_then(|v| v.as_str())
-                && !locator.is_empty()
-            {
-                suffix_inlines.push(Inline::Str(",".into()));
-                suffix_inlines.push(Inline::Space);
-                if let Some(label) = item.lookup("label").and_then(|v| v.as_str())
-                    && !label.is_empty()
-                {
-                    suffix_inlines.extend(tokenize_text_preserving_edges(label));
-                    suffix_inlines.push(Inline::Space);
-                }
-                suffix_inlines.extend(tokenize_text_preserving_edges(locator));
-                suffix_inlines.push(Inline::Space);
-            }
-            if let Some(suf) = item.lookup("suffix").and_then(|v| v.as_str())
-                && !suf.is_empty()
-            {
-                suffix_inlines.extend(tokenize_text_preserving_edges(suf));
-            }
-            let suffix = normalize_inline_list(suffix_inlines);
-            let mode = if item
-                .lookup("suppress-author")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-            {
-                CitationMode::SuppressAuthor
-            } else {
-                CitationMode::NormalCitation
+            let suffix = match rules {
+                csl::Rules::Pandoc => pandoc_suffix(&item),
+                csl::Rules::Native => native_suffix(&item),
             };
             citations.push(Citation {
-                id,
+                id: item.id,
                 prefix,
                 suffix,
-                mode,
+                mode: item.mode,
                 note_num: 0,
                 hash: 0,
             });
         }
-        if citations.is_empty() {
-            return None;
-        }
         let display_inlines = self.render_raw_inlines(result);
         Some(Inline::cite(citations, display_inlines))
     }
+
+    /// Adds the `itemData` reference of a citation item to the `references`
+    /// metadata. Pandoc keys each reference by the `id` of the item.
+    fn add_reference(&mut self, id: &str, data: &str) {
+        let max_depth = self.context.limits.max_nesting_depth;
+        let Ok(tape) = parse_value(data, max_depth) else {
+            return;
+        };
+        let mut writer = JsonWriter::new();
+        writer.array(|w| {
+            w.item(|w| {
+                w.object(|w| {
+                    w.field_str("id", id);
+                    for (key, value) in tape.root().entries() {
+                        if key != "id" {
+                            w.field(key, |w| {
+                                w.value(value);
+                            });
+                        }
+                    }
+                });
+            });
+        });
+        if let Ok(refs) =
+            weavon_citeproc::csljson::read_references(&writer.into_string(), max_depth)
+        {
+            for r in refs {
+                self.references.insert(
+                    Text::new(&r.id),
+                    weavon_citeproc::csljson::reference_to_meta(&r),
+                );
+            }
+        }
+    }
+}
+
+/// The suffix of a citation item as Pandoc 3.13 makes it: a comma, the
+/// label, the locator and a space before the `suffix` text, for example
+/// `, page 42 ` for the locator `42` with the label `page`.
+fn pandoc_suffix(item: &csl::Item) -> Vec<Inline> {
+    let mut inlines = Vec::new();
+    if let Some(locator) = &item.locator {
+        inlines.push(Inline::Str(",".into()));
+        inlines.push(Inline::Space);
+        if let Some(label) = &item.label {
+            inlines.extend(tokenize_text_preserving_edges(label));
+            inlines.push(Inline::Space);
+        }
+        inlines.extend(tokenize_text_preserving_edges(locator));
+        inlines.push(Inline::Space);
+    }
+    if let Some(suffix) = &item.suffix {
+        inlines.extend(tokenize_text_preserving_edges(suffix));
+    }
+    normalize_inline_list(inlines)
+}
+
+/// The suffix of a citation item in native mode: the locator with the short
+/// label that Pandoc Markdown uses, then the `suffix` text as it is. For
+/// example, the locator `42-45` with the label `page` and the suffix
+/// `, and more` give `, pp. 42-45, and more`. The DOCX writer splits this
+/// text into the same values again.
+fn native_suffix(item: &csl::Item) -> Vec<Inline> {
+    let mut text = String::new();
+    if let Some(locator) = item
+        .locator
+        .as_deref()
+        .filter(|locator| !locator.is_empty())
+    {
+        text.push_str(", ");
+        if let Some(label) = item.label.as_deref().filter(|label| !label.is_empty()) {
+            text.push_str(csl::short_label(label, locator));
+            text.push(' ');
+        }
+        text.push_str(locator);
+    }
+    if let Some(suffix) = &item.suffix {
+        text.push_str(suffix);
+    }
+    normalize_inline_list(tokenize_text_preserving_edges(&text))
 }
 
 #[derive(Default)]

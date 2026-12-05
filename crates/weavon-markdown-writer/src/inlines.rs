@@ -209,9 +209,11 @@ impl W<'_> {
         let (cut_first, cut_last) = std::mem::take(&mut self.cut_list);
         let mut out = empty();
         let mut at_start = line_start;
-        let mut skip = false;
+        // The index of the next inline to render; a CriticMarkup form can
+        // use more than one inline.
+        let mut skip = 0;
         for (index, inline) in inlines.iter().enumerate() {
-            if std::mem::take(&mut skip) {
+            if index < skip {
                 continue;
             }
             let inline = match inline {
@@ -224,9 +226,15 @@ impl W<'_> {
                 cut_last && index + 1 == inlines.len(),
             );
             if let Some((old, new)) = self.critic_substitution(inline, next) {
-                skip = true;
+                skip = index + 2;
                 at_start = false;
                 out += self.critic_pair(old, new)?;
+                continue;
+            }
+            if let Some((range, note, end)) = self.critic_comment(inlines, index) {
+                skip = end + 1;
+                at_start = false;
+                out += self.critic_note(range, note)?;
                 continue;
             }
             let doc = match inline {
@@ -1306,6 +1314,67 @@ impl W<'_> {
         ))
     }
 
+    /// Returns the range, the text and the index of the end mark of a
+    /// comment that CriticMarkup can show, with `x_criticmarkup`: a
+    /// `comment-start` span at `index` with the comment text, and the
+    /// `comment-end` span of the same comment later in the same list. The
+    /// DOCX reader gives these spans for a Word comment. No other comment
+    /// mark can be in the range, because CriticMarkup comments do not
+    /// overlap. Such a comment keeps its span form.
+    fn critic_comment<'i>(
+        &self,
+        inlines: &'i [Inline],
+        index: usize,
+    ) -> Option<(&'i [Inline], &'i [Inline], usize)> {
+        if !self.has(Extension::XCriticmarkup) || self.plain() {
+            return None;
+        }
+        let Some(Inline::Span(start)) = inlines.get(index) else {
+            return None;
+        };
+        if !start.0.has_class("comment-start") {
+            return None;
+        }
+        let key = comment_key(&start.0)?;
+        let rest = inlines.get(index + 1..)?;
+        let offset = rest.iter().position(|inline| {
+            matches!(inline, Inline::Span(b)
+                if b.0.has_class("comment-end") && comment_key(&b.0) == Some(key))
+        })?;
+        let range = &rest[..offset];
+        if has_comment_mark(range) || has_comment_mark(&start.1) {
+            return None;
+        }
+        Some((range, &start.1, index + 1 + offset))
+    }
+
+    /// Renders a comment as CriticMarkup: `{==range==}{>>note<<}`, or
+    /// `{>>note<<}` when the range is empty. A highlight that covers the
+    /// whole range is the `{==…==}` form itself.
+    fn critic_note(&mut self, range: &[Inline], note: &[Inline]) -> Result<Doc> {
+        let note = literal("{>>") + self.inline_list(note, false)? + literal("<<}");
+        if range.is_empty() {
+            return Ok(note);
+        }
+        // The `{==…==}` form is the highlight, so a highlight span in the
+        // range gives only its content.
+        let range: Vec<Inline> = range
+            .iter()
+            .flat_map(|inline| match inline {
+                Inline::Span(b)
+                    if b.0.id.is_empty()
+                        && b.0.attributes.is_empty()
+                        && b.0.classes.as_slice() == ["mark"] =>
+                {
+                    b.1.clone()
+                }
+                inline => vec![inline.clone()],
+            })
+            .collect();
+        let range = self.inline_list(&range, false)?;
+        Ok(literal("{==") + range + literal("==}") + note)
+    }
+
     /// Renders a CriticMarkup substitution: `{~~old~>new~~}`.
     fn critic_pair(&mut self, old: &[Inline], new: &[Inline]) -> Result<Doc> {
         let old = self.inline_list(old, false)?;
@@ -1383,6 +1452,33 @@ fn critic_marks(kind: &str) -> (&'static str, &'static str) {
         "mark" => ("{==", "==}"),
         _ => ("{>>", "<<}"),
     }
+}
+
+/// Returns the key that pairs the start and the end mark of a comment:
+/// the `comment-id` attribute, or the `id` attribute, or the identifier.
+fn comment_key(attr: &Attr) -> Option<&str> {
+    attr.get("comment-id")
+        .or_else(|| attr.get("id"))
+        .or_else(|| (!attr.id.is_empty()).then_some(attr.id.as_str()))
+}
+
+/// Returns `true` when the inlines contain a comment mark at any depth.
+fn has_comment_mark(inlines: &[Inline]) -> bool {
+    struct Finder(bool);
+    impl weavon_ast::walk::Visitor for Finder {
+        fn inline(&mut self, inline: &Inline) {
+            if let Inline::Span(b) = inline
+                && (b.0.has_class("comment-start") || b.0.has_class("comment-end"))
+            {
+                self.0 = true;
+            }
+        }
+    }
+    let mut finder = Finder(false);
+    for inline in inlines {
+        weavon_ast::walk::Walkable::query(inline, &mut finder);
+    }
+    finder.0
 }
 
 /// Returns the content of a span of the CriticMarkup kind `kind`.
