@@ -2550,3 +2550,57 @@ targets:
         "{untrusted_html}"
     );
 }
+
+/// Regression: `-t chunkedhtml -o DIR` wrote the ZIP archive to the file
+/// `DIR`. Pandoc 3.13 makes the folder `DIR` with the files, and writes a
+/// ZIP archive only for an output path with the extension `.zip`.
+#[test]
+fn chunkedhtml_output_without_zip_extension_is_a_folder() {
+    let work = Work::new("chunkedhtml-folder");
+    work.write("in.md", "# A\n\ntext\n\n# B\n\nmore\n");
+    for mode in ["--compat=pandoc-3.13", "--compat=native"] {
+        let dir = format!("site{}", mode.len());
+        let run = work.run(
+            &[
+                mode,
+                "in.md",
+                "-t",
+                "chunkedhtml",
+                "-o",
+                &format!("out/{dir}"),
+            ],
+            "",
+        );
+        assert_eq!(run.code, 0, "{mode}: {}", run.stderr);
+        for name in ["index.html", "sitemap.json", "1-a.html", "2-b.html"] {
+            assert!(
+                work.path(&format!("out/{dir}/{name}")).is_file(),
+                "{mode}: missing {name}"
+            );
+        }
+        // An existing path is an error, as in Pandoc, and stays unchanged.
+        let again = work.run(
+            &[
+                mode,
+                "in.md",
+                "-t",
+                "chunkedhtml",
+                "-o",
+                &format!("out/{dir}"),
+            ],
+            "",
+        );
+        assert_eq!(again.code, 1, "{mode}: {}", again.stderr);
+        assert!(
+            again.stderr.contains(&format!(
+                "out/{dir}: createDirectory: already exists (File exists)"
+            )),
+            "{mode}: {}",
+            again.stderr
+        );
+        assert!(!work.read(&format!("out/{dir}/2-b.html")).is_empty());
+    }
+    let run = work.run(&["in.md", "-t", "chunkedhtml", "-o", "site.ZIP"], "");
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(work.read("site.ZIP").starts_with(b"PK\x03\x04"));
+}

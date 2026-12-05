@@ -796,7 +796,12 @@ pub(crate) fn run_with(
     }
     match result {
         Ok(Converted::Streamed) => Ok(()),
-        Ok(Converted::Bytes(bytes)) => {
+        Ok(converted @ (Converted::Bytes(_) | Converted::ChunkedHtml(_))) => {
+            let (bytes, chunked) = match converted {
+                Converted::ChunkedHtml(bytes) => (bytes, true),
+                Converted::Bytes(bytes) => (bytes, false),
+                Converted::Streamed => (Vec::new(), false),
+            };
             if settings.native.mode.is_native() {
                 native_steps::print_diagnostics(&settings.native, &context, None);
             }
@@ -805,10 +810,11 @@ pub(crate) fn run_with(
                 *slot = Some(bytes);
                 return Ok(());
             }
-            write_output(
-                settings.output_file.as_deref().filter(|path| *path != "-"),
-                &bytes,
-            )
+            let path = settings.output_file.as_deref().filter(|path| *path != "-");
+            match path {
+                Some(dir) if chunked && !is_zip_path(dir) => write_chunked_html_dir(dir, &bytes),
+                _ => write_output(path, &bytes),
+            }
         }
         Err(error) => {
             if settings.native.mode.is_native() {
@@ -919,6 +925,9 @@ fn emit_loss_report(
 /// the output sink.
 enum Converted {
     Bytes(Vec<u8>),
+    /// The ZIP archive of `chunkedhtml`. As in Pandoc, an output path
+    /// without the `.zip` extension gets a folder with the files.
+    ChunkedHtml(Vec<u8>),
     Streamed,
 }
 
@@ -926,7 +935,7 @@ enum Converted {
 impl Converted {
     fn into_bytes(self) -> Vec<u8> {
         match self {
-            Converted::Bytes(bytes) => bytes,
+            Converted::Bytes(bytes) | Converted::ChunkedHtml(bytes) => bytes,
             Converted::Streamed => Vec::new(),
         }
     }
@@ -1011,6 +1020,61 @@ fn write_output(output: Option<&str>, bytes: &[u8]) -> Result<()> {
         }
         None => crate::write_stdout(bytes),
     }
+}
+
+/// Returns `true` when `path` has the extension `.zip` (any case).
+fn is_zip_path(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+}
+
+/// Writes the files of the `chunkedhtml` archive `zip` into the new folder
+/// `dir`, as Pandoc does. An existing `dir` is an error, so no file is
+/// replaced. An entry with an absolute path or a `..` part is an error.
+fn write_chunked_html_dir(dir: &str, zip: &[u8]) -> Result<()> {
+    use weavon_archive::zip::{Archive, ArchiveLimits};
+    create_parent_dirs(dir)?;
+    std::fs::create_dir(dir).map_err(|error| io_error(dir, "createDirectory", &error))?;
+    let archive_error =
+        |error: weavon_archive::zip::ArchiveError| Error::Io(format!("{dir}: {error}").into());
+    let mut archive = Archive::open(zip, ArchiveLimits::default()).map_err(archive_error)?;
+    let names: Vec<String> = archive
+        .entry_names()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    for name in names {
+        if name.ends_with('/') {
+            continue;
+        }
+        let safe = !name.is_empty()
+            && !name.starts_with('/')
+            && !name.contains(['\\', ':'])
+            && name.split('/').all(|part| !matches!(part, "" | "." | ".."));
+        if !safe {
+            return Err(Error::Io(
+                format!("{dir}: unsafe path in the chunkedhtml archive: {name}").into(),
+            ));
+        }
+        let path = Path::new(dir).join(&name);
+        let shown = path.to_string_lossy().into_owned();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| io_error(&parent.to_string_lossy(), "createDirectory", &error))?;
+        }
+        let contents = archive
+            .read(&name)
+            .map_err(archive_error)?
+            .unwrap_or_default();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .and_then(|mut file| file.write_all(&contents))
+            .map_err(|error| write_error(&shown, "withFile", &error))?;
+    }
+    Ok(())
 }
 
 /// Streams Pandoc JSON directly into a 64 KiB buffered writer without
@@ -2289,6 +2353,9 @@ fn convert_with_cache(
     };
     if process_exits {
         std::mem::forget(doc);
+    }
+    if to_spec.name == "chunkedhtml" {
+        return Ok(Converted::ChunkedHtml(bytes));
     }
     Ok(Converted::Bytes(bytes))
 }
