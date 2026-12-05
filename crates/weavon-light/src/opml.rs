@@ -618,12 +618,24 @@ pub(crate) fn write(
     let Some(template) = &options.template else {
         return Ok(output.into());
     };
+    // Pandoc 3.13 puts the metadata text in the template as it is, so
+    // `title: R&D` gives XML that is not well-formed. Native mode escapes it.
+    let native = options.native_features;
+    let text = |plain: weavon_ast::Text| {
+        if native {
+            let mut escaped = String::with_capacity(plain.len());
+            xml::escape_xml_text(&plain, &mut escaped);
+            literal(escaped)
+        } else {
+            literal(plain)
+        }
+    };
     let mut vars = meta_context::meta_to_context(
         &doc.meta,
         &options.variables,
         context.limits.max_nesting_depth,
-        &mut |blocks| Ok(literal(weavon_core::shared::stringify_blocks(blocks))),
-        &mut |xs| Ok(literal(weavon_core::shared::stringify(xs))),
+        &mut |blocks| Ok(text(weavon_core::shared::stringify_blocks(blocks))),
+        &mut |xs| Ok(text(weavon_core::shared::stringify(xs))),
     )?;
     let date = doc
         .meta

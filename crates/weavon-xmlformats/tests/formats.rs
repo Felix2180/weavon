@@ -1235,3 +1235,39 @@ fn fb2_nested_small_capitals_take_linear_time() {
     let elapsed = worker.join().unwrap();
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
+
+/// Regression: FB2 joined the keywords with no separator
+/// (`alphabetagamma`). Pandoc 3.13 writes no keywords, so compat mode now
+/// writes none. Native mode joins the items with a comma.
+#[test]
+fn fb2_keywords_have_a_separator_in_native_mode_and_none_in_compat_mode() {
+    let mut meta = Meta::default();
+    meta.insert("title", MetaValue::MetaString("T".into()));
+    meta.insert(
+        "keywords",
+        MetaValue::MetaList(
+            ["alpha", "beta", "gamma"]
+                .into_iter()
+                .map(|word| MetaValue::MetaInlines(vec![Inline::Str(word.into())]))
+                .collect(),
+        ),
+    );
+    let doc = Pandoc {
+        meta,
+        blocks: vec![Block::Para(vec![Inline::Str("text".into())])],
+    };
+    let compat = write("fb2", &doc, &mut Context::pure()).unwrap();
+    assert!(!compat.contains("<keywords>"), "{compat}");
+    let mut options = WriterOptions::default();
+    options.native_features = true;
+    let native = writer("fb2")
+        .unwrap()
+        .write(&doc, &options, &mut Context::pure())
+        .unwrap()
+        .into_bytes();
+    let native = String::from_utf8(native).unwrap();
+    assert!(
+        native.contains("<keywords>alpha, beta, gamma</keywords>"),
+        "{native}"
+    );
+}

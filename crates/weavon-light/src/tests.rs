@@ -427,3 +427,55 @@ fn t2t_date_macros_use_the_host_clock() -> weavon_core::Result<()> {
     );
     Ok(())
 }
+
+/// Regression: native mode put `title: R&D` in the OPML head as it is, which
+/// is not well-formed XML. Compat mode keeps the Pandoc 3.13 output.
+#[test]
+fn opml_native_escapes_the_metadata_of_the_head() {
+    let mut meta = Meta::default();
+    meta.insert("title", MetaValue::MetaString("R&D <x>".into()));
+    meta.insert("author", MetaValue::MetaString("A & B".into()));
+    let doc = Pandoc {
+        meta,
+        blocks: vec![Block::header(
+            1,
+            Attr::default(),
+            vec![Inline::Str("H".into())],
+        )],
+    };
+    let mut options = WriterOptions::default();
+    options.template = Some(
+        Template::compile(
+            "opml",
+            weavon_data::default_template("opml").expect("Missing template."),
+            128,
+            &mut |_| Err(()),
+        )
+        .expect("Cannot compile template."),
+    );
+    let mut write = |native: bool| {
+        options.native_features = native;
+        let bytes = writer("opml")
+            .expect("Missing writer.")
+            .write(&doc, &options, &mut Context::pure())
+            .expect("Cannot write document.")
+            .into_bytes();
+        String::from_utf8(bytes).expect("UTF-8")
+    };
+    let native = write(true);
+    assert!(
+        native.contains("<title>R&amp;D &lt;x&gt;</title>"),
+        "{native}"
+    );
+    assert!(
+        native.contains("<ownerName>A &amp; B</ownerName>"),
+        "{native}"
+    );
+    weavon_archive::xml::parse(
+        &native,
+        &weavon_archive::xml::XmlLimits::default(),
+        weavon_archive::xml::XmlOptions::default(),
+    )
+    .expect("well-formed XML");
+    assert!(write(false).contains("<title>R&D <x></title>"));
+}

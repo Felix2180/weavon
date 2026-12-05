@@ -121,7 +121,25 @@ impl Write<'_> {
         if let Some(MetaValue::MetaBlocks(abstract_)) = doc.meta.get("abstract") {
             info.push(compact_tag("annotation", "", self.blocks(abstract_, 0)?));
         }
-        for key in ["keywords", "date", "lang"] {
+        // Pandoc 3.13 writes no keywords. Native mode writes the items of a
+        // list with a comma between them, the usual form in FB2 files.
+        if self.opts.native_features
+            && let Some(value) = doc.meta.get("keywords")
+        {
+            let keywords = match value {
+                MetaValue::MetaList(items) => items
+                    .iter()
+                    .map(|item| stringify_meta(item).trim().to_owned())
+                    .filter(|item| !item.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                other => stringify_meta(other).to_string(),
+            };
+            if !keywords.is_empty() {
+                info.push(compact_tag("keywords", "", self.esc(&keywords)));
+            }
+        }
+        for key in ["date", "lang"] {
             if let Some(value) = doc.meta.get(key) {
                 info.push(compact_tag(key, "", self.esc(&stringify_meta(value))));
             }
