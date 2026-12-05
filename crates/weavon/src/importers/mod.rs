@@ -23,7 +23,7 @@ use weavon_ast::callout::{Callout, CalloutCollapse, CalloutKind};
 use weavon_ast::{Inline, MetaValue, Pandoc, Text};
 use weavon_core::shared::sha256_hex;
 use weavon_core::{
-    Context, Error, Extension, MediaItem, Reader, ReaderOptions, Result, Sources,
+    Context, Diagnostic, Error, Extension, MediaItem, Reader, ReaderOptions, Result, Sources,
     default_extensions,
 };
 
@@ -228,7 +228,7 @@ pub(crate) fn percent_decode_str(raw: &str) -> String {
 /// Resolves a relative link path against a virtual archive directory, clamping
 /// safely inside the archive root (`None` if traversal escapes root).
 pub(crate) fn resolve_virtual_path(base_dir: &str, rel: &str) -> Option<String> {
-    if rel.starts_with('/') || rel.contains('\\') || rel.contains('\0') {
+    if rel.starts_with('/') || rel.contains('\\') || rel.contains('\0') || rel.contains(':') {
         return None;
     }
     let mut parts: Vec<&str> = if base_dir.is_empty() {
@@ -255,11 +255,34 @@ pub(crate) fn is_external_or_special_url(url: &str) -> bool {
         return true;
     }
     trimmed.split_once(':').is_some_and(|(scheme, _)| {
-        !scheme.is_empty()
+        scheme.len() > 1
             && scheme
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
     })
+}
+
+/// Emits a structured warning when a ZIP archive image URL escapes the archive root.
+pub(crate) fn warn_escaping_archive_image(context: &mut Context, raw_url: &str) {
+    context.emit_diagnostic(Diagnostic::warning(
+        "unsafe-archive-image-path",
+        format!(
+            "archive image URL '{raw_url}' escapes archive root and was cleared to prevent host filesystem reads"
+        ),
+    ));
+}
+
+/// Seeds media deduplication tables from any entries already present in `context.media`.
+pub(crate) fn init_media_dedup(context: &Context) -> (HashMap<String, Text>, HashSet<String>) {
+    let mut hash_to_key = HashMap::new();
+    let mut used_keys = HashSet::new();
+    for (key, item) in context.media.iter() {
+        used_keys.insert(key.to_string());
+        hash_to_key
+            .entry(sha256_hex(&item.contents))
+            .or_insert_with(|| key.clone());
+    }
+    (hash_to_key, used_keys)
 }
 
 /// Builds a canonical Weavon callout `Div` that also carries `callout-<kind>`.
@@ -308,12 +331,20 @@ pub(crate) fn store_dedup_media(
         Some(ext) => format!("media/{base}.{ext}"),
         None => format!("media/{base}"),
     };
+    let is_taken = |cand: &str, used: &HashSet<String>, ctx: &Context| {
+        !is_safe_media_path(cand) || used.contains(cand) || ctx.media.get(cand).is_some()
+    };
     let mut candidate = make_path(&slug);
-    if !is_safe_media_path(&candidate) || used_keys.contains(&candidate) {
+    if is_taken(&candidate, used_keys, context) {
         let short_hash = &digest[..12.min(digest.len())];
         candidate = make_path(&format!("{slug}-{short_hash}"));
-        if !is_safe_media_path(&candidate) || used_keys.contains(&candidate) {
+        if is_taken(&candidate, used_keys, context) {
             candidate = make_path(&digest[..16.min(digest.len())]);
+            let mut suffix = 1usize;
+            while is_taken(&candidate, used_keys, context) {
+                candidate = make_path(&format!("{}-{suffix}", &digest[..16.min(digest.len())]));
+                suffix += 1;
+            }
         }
     }
     used_keys.insert(candidate.clone());

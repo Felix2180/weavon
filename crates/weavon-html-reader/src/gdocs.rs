@@ -13,7 +13,9 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use weavon_archive::media::decode_percent_bytes;
-use weavon_ast::Text;
+use weavon_ast::{Inline, Text};
+use weavon_core::shared::{IdentifierSet, auto_identifier};
+use weavon_core::{Extension, Extensions};
 use weavon_tagsoup::{
     BorrowedTokenKind, BorrowedTokens, escape_into, render_close, render_comment, render_open,
 };
@@ -25,74 +27,81 @@ const MAX_STACK_DEPTH: usize = 512;
 const MAX_REDIRECT_URL_BYTES: usize = 8_192;
 
 /// Semantic inline formatting derived from Google Docs CSS classes and inline styles.
+///
+/// Uses tri-state `Option<bool>` fields so an inline declaration such as
+/// `font-style: normal` or `font-weight: 400` clears an inherited class style.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct InlineStyle {
-    bold: bool,
-    normal_weight: bool,
-    italic: bool,
-    strike: bool,
-    mono: bool,
+    bold: Option<bool>,
+    italic: Option<bool>,
+    strike: Option<bool>,
+    mono: Option<bool>,
 }
 
 impl InlineStyle {
     fn merge(&mut self, other: Self) {
-        if other.bold {
-            self.bold = true;
-            self.normal_weight = false;
+        if other.bold.is_some() {
+            self.bold = other.bold;
         }
-        if other.normal_weight {
-            self.normal_weight = true;
-            self.bold = false;
+        if other.italic.is_some() {
+            self.italic = other.italic;
         }
-        self.italic |= other.italic;
-        self.strike |= other.strike;
-        self.mono |= other.mono;
+        if other.strike.is_some() {
+            self.strike = other.strike;
+        }
+        if other.mono.is_some() {
+            self.mono = other.mono;
+        }
     }
 
     fn semantic_tags(self) -> Vec<&'static str> {
         let mut tags = Vec::new();
-        if self.bold && !self.normal_weight {
+        if self.bold == Some(true) {
             tags.push("strong");
         }
-        if self.italic {
+        if self.italic == Some(true) {
             tags.push("em");
         }
-        if self.strike {
+        if self.strike == Some(true) {
             tags.push("del");
         }
-        if self.mono {
+        if self.mono == Some(true) {
             tags.push("code");
         }
         tags
     }
 }
 
-/// Returns `true` when `input` carries Google Docs HTML export or clipboard markers.
+/// Returns `true` when `input` carries real Google Docs HTML export or clipboard markers.
+///
+/// Ordinary HTML pages that merely contain a `google.com/url?q=` redirect link
+/// are NOT classified as Google Docs HTML so their styles and markup stay intact.
 pub fn is_google_docs_html(input: &str) -> bool {
-    if input.contains("docs-internal-guid-")
-        || input.contains("google.com/url?q=")
-        || input.contains("lst-kix_")
+    if input.contains("docs-internal-guid-") || input.contains("lst-kix_") {
+        return true;
+    }
+    let has_style = contains_ascii_ci(input, "<style");
+    if input.contains("doc-content") && has_style {
+        return true;
+    }
+    let has_gdocs_css =
+        has_style && (input.contains(".c0{") || input.contains(".c1{") || input.contains(".c0 {"));
+    let has_gdocs_struct = input.contains("id=\"h.")
+        || input.contains("id='h.")
+        || input.contains("id=\"cmnt_ref")
+        || input.contains("href=\"#cmnt");
+    if has_gdocs_css
+        && (has_gdocs_struct
+            || input.contains("class=\"c0\"")
+            || input.contains("class=\"c1\"")
+            || input.contains("class=\"c2\"")
+            || input.contains("google.com/url?q="))
     {
         return true;
     }
-    let has_doc_content = input.contains("doc-content") && input.contains("<style");
-    if has_doc_content {
-        return true;
-    }
-    let has_gdocs_head = contains_ascii_ci(input, "content=\"text/html; charset=utf-8\"")
-        || contains_ascii_ci(input, "content='text/html; charset=utf-8'")
-        || (contains_ascii_ci(input, "<style")
-            && (input.contains(".c0{") || input.contains(".c1{") || input.contains(".c0 {")));
-    if !has_gdocs_head {
-        return false;
-    }
-    input.contains("id=\"h.")
-        || input.contains("id='h.")
-        || input.contains("id=\"cmnt_ref")
-        || input.contains("href=\"#cmnt")
-        || input.contains("class=\"c0\"")
-        || input.contains("class=\"c1\"")
-        || input.contains("class=\"c2\"")
+    let has_utf8_meta = contains_ascii_ci(input, "content=\"text/html; charset=utf-8\"")
+        || contains_ascii_ci(input, "content='text/html; charset=utf-8'");
+    has_utf8_meta && has_gdocs_struct
 }
 
 /// Rewrites Google Docs HTML into clean semantic HTML before standard parsing.
@@ -110,6 +119,7 @@ pub fn is_google_docs_html(input: &str) -> bool {
 pub fn normalize_google_docs_html(input: &str) -> String {
     let tokens = weavon_tagsoup::tokenize_borrowed(input);
     let css_map = extract_css_styles(&tokens);
+    let heading_id_map = extract_heading_id_map(&tokens);
     let mut out = String::with_capacity(input.len());
 
     enum StackEntry {
@@ -217,7 +227,7 @@ pub fn normalize_google_docs_html(input: &str) -> String {
                     continue;
                 }
 
-                let cleaned = clean_element_attrs(&lower, attrs);
+                let cleaned = clean_element_attrs(&lower, attrs, &heading_id_map);
                 render_open(name, &cleaned, &mut out);
                 if !is_void_or_decl(&lower) && stack.len() < MAX_STACK_DEPTH {
                     stack.push(StackEntry::Emit(lower));
@@ -397,8 +407,7 @@ fn is_gdocs_guid_b(
     if attr_value(attrs, "id").is_some_and(|id| id.starts_with("docs-internal-guid-")) {
         return true;
     }
-    let style = resolve_inline_style(attrs, css_map);
-    style.normal_weight
+    resolve_inline_style(attrs, css_map).bold == Some(false)
 }
 
 fn resolve_inline_style(
@@ -504,21 +513,30 @@ fn parse_declarations(decls: &str) -> InlineStyle {
                     val.as_str(),
                     "bold" | "bolder" | "600" | "700" | "800" | "900"
                 ) {
-                    style.bold = true;
-                    style.normal_weight = false;
-                } else if matches!(val.as_str(), "normal" | "400") {
-                    style.normal_weight = true;
-                    style.bold = false;
+                    style.bold = Some(true);
+                } else if matches!(
+                    val.as_str(),
+                    "normal" | "lighter" | "100" | "200" | "300" | "400" | "500"
+                ) {
+                    style.bold = Some(false);
                 }
             }
-            "font-style" if val == "italic" || val == "oblique" => {
-                style.italic = true;
+            "font-style" => {
+                if val == "italic" || val == "oblique" {
+                    style.italic = Some(true);
+                } else if val == "normal" {
+                    style.italic = Some(false);
+                }
             }
-            "text-decoration" | "text-decoration-line" if val.contains("line-through") => {
-                style.strike = true;
+            "text-decoration" | "text-decoration-line" => {
+                if val.contains("line-through") {
+                    style.strike = Some(true);
+                } else if matches!(val.as_str(), "none" | "underline" | "overline") {
+                    style.strike = Some(false);
+                }
             }
-            "font-family" if is_monospace_font_family(&val) => {
-                style.mono = true;
+            "font-family" if !val.is_empty() => {
+                style.mono = Some(is_monospace_font_family(&val));
             }
             _ => {}
         }
@@ -571,9 +589,126 @@ fn is_heading_tag(lower: &str) -> bool {
     matches!(lower, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
 }
 
+fn extract_heading_id_map(tokens: &BorrowedTokens<'_>) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let mut ids = IdentifierSet::new();
+    let auto_ext = Extensions::from_list(&[Extension::AutoIdentifiers]);
+    let mut skip_stack: Vec<String> = Vec::new();
+    let mut idx = 0usize;
+
+    while idx < tokens.tokens.len() {
+        match &tokens.tokens[idx].kind {
+            BorrowedTokenKind::Open(name, range) => {
+                let lower = name.to_ascii_lowercase();
+                let attrs = tokens.attrs.get(range.as_range()).unwrap_or(&[]);
+                if !skip_stack.is_empty() {
+                    if !is_void_or_decl(&lower) && skip_stack.len() < MAX_STACK_DEPTH {
+                        skip_stack.push(lower);
+                    }
+                    idx += 1;
+                    continue;
+                }
+                if lower == "style"
+                    || (lower == "sup" && is_comment_sup(tokens, idx))
+                    || (lower == "a" && is_comment_anchor_attrs(attrs))
+                {
+                    skip_stack.push(lower);
+                    idx += 1;
+                    continue;
+                }
+                if is_heading_tag(&lower) {
+                    let raw_id = attr_value(attrs, "id");
+                    if let Some(explicit) = raw_id
+                        && !explicit.is_empty()
+                        && !is_gdocs_heading_id(explicit)
+                        && !explicit.starts_with("docs-internal-guid-")
+                    {
+                        ids.register(explicit);
+                    } else {
+                        let text = collect_heading_text(tokens, idx, &lower);
+                        let inlines = plain_text_inlines(&text);
+                        let base = auto_identifier(&inlines, auto_ext);
+                        let slug = ids.unique(&base);
+                        if let Some(gdocs_id) = raw_id
+                            && is_gdocs_heading_id(gdocs_id)
+                        {
+                            map.insert(gdocs_id.to_owned(), slug.into_string());
+                        }
+                    }
+                }
+            }
+            BorrowedTokenKind::Close(name) => {
+                let lower = name.to_ascii_lowercase();
+                if let Some(pos) = skip_stack.iter().rposition(|tag| tag == &lower) {
+                    skip_stack.truncate(pos);
+                }
+            }
+            BorrowedTokenKind::Text(_) | BorrowedTokenKind::Comment(_) => {}
+        }
+        idx += 1;
+    }
+    map
+}
+
+fn collect_heading_text(tokens: &BorrowedTokens<'_>, start: usize, heading_tag: &str) -> String {
+    let mut text = String::new();
+    let mut skip_stack: Vec<String> = Vec::new();
+    let mut i = start + 1;
+    while i < tokens.tokens.len() {
+        match &tokens.tokens[i].kind {
+            BorrowedTokenKind::Open(name, range) => {
+                let lower = name.to_ascii_lowercase();
+                let attrs = tokens.attrs.get(range.as_range()).unwrap_or(&[]);
+                if !skip_stack.is_empty() {
+                    if !is_void_or_decl(&lower) && skip_stack.len() < MAX_STACK_DEPTH {
+                        skip_stack.push(lower);
+                    }
+                    i += 1;
+                    continue;
+                }
+                if is_heading_tag(&lower) {
+                    break;
+                }
+                if lower == "style"
+                    || (lower == "sup" && is_comment_sup(tokens, i))
+                    || (lower == "a" && is_comment_anchor_attrs(attrs))
+                {
+                    skip_stack.push(lower);
+                }
+            }
+            BorrowedTokenKind::Close(name) => {
+                let lower = name.to_ascii_lowercase();
+                if let Some(pos) = skip_stack.iter().rposition(|tag| tag == &lower) {
+                    skip_stack.truncate(pos);
+                } else if lower == heading_tag {
+                    break;
+                }
+            }
+            BorrowedTokenKind::Text(t) if skip_stack.is_empty() => {
+                text.push_str(t);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    text
+}
+
+fn plain_text_inlines(text: &str) -> Vec<Inline> {
+    let mut inlines = Vec::new();
+    for word in text.split_whitespace() {
+        if !inlines.is_empty() {
+            inlines.push(Inline::Space);
+        }
+        inlines.push(Inline::Str(Text::from(word)));
+    }
+    inlines
+}
+
 fn clean_element_attrs(
     tag_lower: &str,
     attrs: &[(Cow<'_, str>, Cow<'_, str>)],
+    heading_id_map: &HashMap<String, String>,
 ) -> Vec<(Text, Text)> {
     let mut out = Vec::with_capacity(attrs.len());
     for (k, v) in attrs {
@@ -602,7 +737,14 @@ fn clean_element_attrs(
         }
         if key_lower == "href" && tag_lower == "a" {
             let unwrapped = unwrap_google_redirect(v);
-            out.push((Text::from("href"), Text::from(unwrapped.as_ref())));
+            let final_href = if let Some(target_id) = unwrapped.strip_prefix('#')
+                && let Some(slug) = heading_id_map.get(target_id)
+            {
+                Cow::Owned(format!("#{slug}"))
+            } else {
+                unwrapped
+            };
+            out.push((Text::from("href"), Text::from(final_href.as_ref())));
             continue;
         }
         out.push((Text::from(k.as_ref()), Text::from(v.as_ref())));
@@ -637,10 +779,11 @@ mod tests {
             r#"<b id="docs-internal-guid-abc123" style="font-weight:normal;"><p>Hi</p></b>"#
         ));
         assert!(is_google_docs_html(
-            r#"<a href="https://www.google.com/url?q=https%3A%2F%2Fweavon.org&sa=D">Weavon</a>"#
-        ));
-        assert!(is_google_docs_html(
             r#"<html><head><meta content="text/html; charset=UTF-8" http-equiv="content-type"><style type="text/css">.c0{font-weight:700}</style></head><body class="c1 doc-content"><h1 id="h.abc123" class="c0">Hi</h1></body></html>"#
+        ));
+        // Ordinary HTML containing a single google.com/url?q= link must NOT trigger full cleanup.
+        assert!(!is_google_docs_html(
+            r#"<html><head><style>.lead{color:#333}</style></head><body><p class="lead"><a href="https://www.google.com/url?q=https%3A%2F%2Fweavon.org&sa=D">Weavon</a></p></body></html>"#
         ));
         assert!(!is_google_docs_html(
             r#"<html><head><title>Plain</title></head><body><h1 id="intro">Hello</h1><p class="lead">World</p></body></html>"#
@@ -649,17 +792,31 @@ mod tests {
 
     #[test]
     fn normalizes_spans_links_comments_and_heading_ids() {
-        let html = r##"<html><head><meta content="text/html; charset=UTF-8" http-equiv="content-type"><style type="text/css">.c0{color:#000}.c1{font-weight:700}.c2{font-style:italic}.c3{text-decoration:line-through}.c4{font-family:"Courier New"}</style></head><body class="c0 doc-content"><h1 class="c0" id="h.30j0zll"><span class="c1">Overview</span></h1><p class="c0"><span class="c1">Bold</span> <span class="c2">Italic</span> <span class="c3">Strike</span> <span class="c4">code_fn()</span><sup class="c0"><a href="#cmnt1" id="cmnt_ref1">[a]</a></sup> <a class="c0" href="https://www.google.com/url?q=https%3A%2F%2Fexample.com%2Fguide&sa=D&ust=99">Guide</a></p></body></html>"##;
+        let html = r##"<html><head><meta content="text/html; charset=UTF-8" http-equiv="content-type"><style type="text/css">.c0{color:#000}.c1{font-weight:700}.c2{font-style:italic}.c3{text-decoration:line-through}.c4{font-family:"Courier New"}</style></head><body class="c0 doc-content"><h1 class="c0" id="h.30j0zll"><span class="c1">Overview</span></h1><h2 class="c0" id="h.dup1">Overview</h2><p class="c0"><a href="#h.30j0zll">Top</a> <a href="#h.dup1">Second</a> <span class="c1">Bold</span> <span class="c2">Italic</span> <span class="c2" style="font-style:normal">ResetItalic</span> <span class="c3">Strike</span> <span class="c3" style="text-decoration:none">ResetStrike</span> <span class="c4">code_fn()</span><sup class="c0"><a href="#cmnt1" id="cmnt_ref1">[a]</a></sup> <a class="c0" href="https://www.google.com/url?q=https%3A%2F%2Fexample.com%2Fguide&sa=D&ust=99">Guide</a></p></body></html>"##;
         let out = normalize_google_docs_html(html);
         assert!(out.contains("<h1><strong>Overview</strong></h1>"), "{out}");
+        assert!(out.contains(r##"<a href="#overview">Top</a>"##), "{out}");
+        assert!(
+            out.contains(r##"<a href="#overview-1">Second</a>"##),
+            "{out}"
+        );
         assert!(out.contains("<strong>Bold</strong>"), "{out}");
         assert!(out.contains("<em>Italic</em>"), "{out}");
+        assert!(
+            !out.contains("<em>ResetItalic</em>") && out.contains("ResetItalic"),
+            "inline font-style:normal must clear class italic: {out}"
+        );
         assert!(out.contains("<del>Strike</del>"), "{out}");
+        assert!(
+            !out.contains("<del>ResetStrike</del>") && out.contains("ResetStrike"),
+            "inline text-decoration:none must clear class strike: {out}"
+        );
         assert!(out.contains("<code>code_fn()</code>"), "{out}");
         assert!(out.contains(r#"href="https://example.com/guide""#), "{out}");
         assert!(!out.contains("cmnt1"), "{out}");
         assert!(!out.contains("cmnt_ref1"), "{out}");
         assert!(!out.contains("class=\"c0\""), "{out}");
         assert!(!out.contains("h.30j0zll"), "{out}");
+        assert!(!out.contains("h.dup1"), "{out}");
     }
 }

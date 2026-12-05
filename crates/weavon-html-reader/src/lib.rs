@@ -65,8 +65,7 @@ fn read_html(
 ) -> Result<Pandoc> {
     let limits = context.limits;
     let track = context.track_source_spans();
-    let native_features = context.compat_mode().is_native() || options.native_features;
-    let normalized = (native_features && gdocs::is_google_docs_html(input))
+    let normalized = (context.compat_mode().is_native() && gdocs::is_google_docs_html(input))
         .then(|| gdocs::normalize_google_docs_html(input));
     let effective = normalized.as_deref().unwrap_or(input);
     let mut iframes = iframe::Iframes::new(context);
@@ -1422,9 +1421,9 @@ mod gdocs_integration_tests {
         assert!(!native_json.contains("cmnt"), "{native_json}");
         assert!(!native_json.contains(r#""c0""#), "{native_json}");
 
-        // Pandoc 3.13 compat mode: 100% untouched Pandoc output.
+        // Pandoc 3.13 compat mode: 100% untouched Pandoc output even when native_features is set.
         let mut compat_ctx = Context::pure().with_compat(CompatMode::Pandoc3_13);
-        let compat_doc = read_html(gdocs, "", &opts, &mut compat_ctx)
+        let compat_doc = read_html(gdocs, "", &native_opts, &mut compat_ctx)
             .ok()
             .unwrap_or_default();
         let compat_json = json::value_to_json(&compat_doc.blocks);
@@ -1433,6 +1432,31 @@ mod gdocs_integration_tests {
         assert!(compat_json.contains(r#""c0""#), "{compat_json}");
         assert!(compat_json.contains("cmnt1"), "{compat_json}");
         assert!(!compat_json.contains(r#""t":"Strong""#), "{compat_json}");
+    }
+
+    #[test]
+    fn google_docs_heading_links_rewrite_to_generated_slug_in_read_html() {
+        let gdocs = concat!(
+            r#"<html><head><style>.c0{font-style:italic}</style></head><body class="doc-content">"#,
+            r#"<h1 id="h.abc999">Project Plan</h1>"#,
+            r##"<p><a href="#h.abc999">Jump</a> <span class="c0" style="font-style:normal">Plain</span></p>"##,
+            r#"</body></html>"#,
+        );
+        let mut opts = ReaderOptions::default();
+        opts.extensions = Extensions::from_list(&[
+            Extension::AutoIdentifiers,
+            Extension::NativeDivs,
+            Extension::NativeSpans,
+        ]);
+        let mut ctx = Context::pure().with_compat(CompatMode::Native);
+        let doc = read_html(gdocs, "", &opts, &mut ctx)
+            .ok()
+            .unwrap_or_default();
+        let out = json::value_to_json(&doc.blocks);
+        assert!(out.contains(r#""project-plan""#), "{out}");
+        assert!(out.contains(r##""#project-plan""##), "{out}");
+        assert!(!out.contains("h.abc999"), "{out}");
+        assert!(!out.contains(r#""t":"Emph""#), "{out}");
     }
 
     #[test]

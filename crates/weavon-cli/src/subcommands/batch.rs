@@ -42,7 +42,7 @@ use weavon_yaml::{
     Value as YamlValue,
 };
 
-use super::assets::{self, AssetOptimizer};
+use super::assets::{self, AssetOptimizer, AssetReadPolicy};
 use super::document::{native_context, note};
 use crate::node::NodeExt;
 use crate::settings::Settings;
@@ -448,7 +448,7 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
         );
     let cache = BatchCache::new();
     let sandboxed = cli.sandbox || !trusted;
-    let (mut assembled, book_extensions) = assemble_book(
+    let (mut assembled, book_extensions, mut book_media) = assemble_book(
         &config,
         &project_dir,
         &canonical_project_root,
@@ -472,27 +472,40 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
     })?;
 
     let optimize_assets = cli.optimize_assets || config.optimize_assets.unwrap_or(false);
-    let mut optimized_media = weavon::MediaBag::default();
+    let mut emitted_asset_urls = HashSet::new();
     let mut asset_summary: Option<String> = None;
     if optimize_assets {
         let max_w = cli
             .max_image_width
             .or(config.max_image_width)
             .unwrap_or(assets::DEFAULT_MAX_IMAGE_WIDTH);
+        let read_policy = if cli.sandbox {
+            AssetReadPolicy::MediaOnly
+        } else {
+            AssetReadPolicy::ConfinedRoots(vec![canonical_project_root.clone()])
+        };
         let optimizer = AssetOptimizer::new(
             approved_output_root.join("assets"),
             approved_output_root.clone(),
-            vec![canonical_project_root.clone()],
+            read_policy,
             max_w,
         );
-        let mut opt_ctx = book_context(&project_dir, &canonical_project_root, offline, &cache);
+        let mut opt_ctx = book_context(
+            &project_dir,
+            &canonical_project_root,
+            sandboxed,
+            offline,
+            &cache,
+        );
+        opt_ctx.media = std::mem::take(&mut book_media);
         optimizer.optimize_document(
             &mut assembled,
             Path::new(&project_dir),
             &approved_output_root,
             &mut opt_ctx,
         )?;
-        optimized_media = opt_ctx.media;
+        book_media = opt_ctx.media;
+        emitted_asset_urls = optimizer.emitted_root_urls();
         asset_summary = optimizer.stats().summary_line();
     }
 
@@ -526,13 +539,15 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
                 book_extensions,
                 &config,
                 plan,
+                &approved_output_root,
                 &chapters,
                 &project_dir,
                 &canonical_project_root,
                 sandboxed,
                 offline,
                 &cache,
-                &optimized_media,
+                &book_media,
+                &emitted_asset_urls,
             )
             .map_err(|err| err.to_string());
             if outcome.is_err() && !keep_going {
@@ -773,6 +788,19 @@ pub(super) fn resolve_real_path(path: &Path) -> std::io::Result<PathBuf> {
         }
     }
     Ok(resolved)
+}
+
+pub(super) fn resolve_real_path_pub(path: &Path) -> std::io::Result<PathBuf> {
+    resolve_real_path(path)
+}
+
+pub(super) fn ensure_within_root_pub(
+    canonical_root: &Path,
+    candidate: &Path,
+    label: &str,
+    display: &str,
+) -> Result<PathBuf> {
+    ensure_within_root(canonical_root, candidate, label, display)
 }
 
 fn ensure_within_root(
@@ -1146,7 +1174,7 @@ fn assemble_book(
     sandboxed: bool,
     offline: bool,
     cache: &Arc<BatchCache>,
-) -> Result<(Pandoc, Extensions)> {
+) -> Result<(Pandoc, Extensions, weavon::MediaBag)> {
     let mut context = book_context(
         project_dir,
         canonical_project_root,
@@ -1301,7 +1329,7 @@ fn assemble_book(
         )?;
     }
 
-    Ok((assembled, extensions))
+    Ok((assembled, extensions, context.media))
 }
 
 fn run_cached_citeproc(
@@ -1482,6 +1510,13 @@ fn strip_speaker_notes(blocks: &mut Vec<Block>) {
     }
 }
 
+fn is_self_contained_binary_target(format: &str) -> bool {
+    matches!(
+        format,
+        "pdf" | "epub" | "epub2" | "epub3" | "docx" | "odt" | "pptx"
+    )
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "target emission takes the assembled document, config, plan, roots, media, and shared cache"
@@ -1491,13 +1526,15 @@ fn emit_book_target(
     extensions: Extensions,
     config: &ResolvedConfig,
     plan: &TargetPlan,
+    approved_output_root: &Path,
     chapters: &[String],
     project_dir: &str,
     canonical_project_root: &Path,
     sandboxed: bool,
     offline: bool,
     cache: &Arc<BatchCache>,
-    optimized_media: &weavon::MediaBag,
+    book_media: &weavon::MediaBag,
+    emitted_asset_urls: &HashSet<String>,
 ) -> Result<String> {
     let target = &plan.target;
     let out_path = &plan.output_path;
@@ -1508,11 +1545,17 @@ fn emit_book_target(
         offline,
         cache,
     );
-    for (k, v) in optimized_media.iter() {
+    for (k, v) in book_media.iter() {
         ctx.media.insert(k.clone(), v.clone());
     }
     let mut doc = assembled.clone();
     let format = target.format.as_str();
+
+    if !is_self_contained_binary_target(format)
+        && let Some(parent) = out_path.parent().filter(|p| !p.as_os_str().is_empty())
+    {
+        assets::rebase_asset_urls(&mut doc, approved_output_root, parent, emitted_asset_urls);
+    }
 
     if let Some(diag_out) = DiagramOutput::for_writer(format) {
         if extensions.contains(Extension::XDiagrams) {
@@ -2277,10 +2320,11 @@ pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i
             .native
             .max_image_width
             .unwrap_or(assets::DEFAULT_MAX_IMAGE_WIDTH);
+        let read_policy = batch_asset_read_policy(&settings, &inputs);
         Arc::new(AssetOptimizer::new(
             approved_output_root.join("assets"),
             approved_output_root.clone(),
-            Vec::new(),
+            read_policy,
             max_w,
         ))
     });
@@ -2356,6 +2400,43 @@ pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i
         started.elapsed().as_millis()
     ));
     Ok(i32::from(failed > 0 || converted < jobs.len()))
+}
+
+fn batch_asset_read_policy(settings: &Settings, inputs: &[String]) -> AssetReadPolicy {
+    if settings.sandbox {
+        return AssetReadPolicy::MediaOnly;
+    }
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut push_root = |path: &Path| {
+        if let Ok(canonical) = std::fs::canonicalize(path)
+            && !roots.contains(&canonical)
+        {
+            roots.push(canonical);
+        }
+    };
+    for input in inputs {
+        if input.contains(['*', '?']) {
+            let (base, _) = split_glob(input);
+            push_root(Path::new(&base));
+        } else {
+            let path = Path::new(input);
+            if path.is_dir() {
+                push_root(path);
+            } else {
+                let parent = path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."));
+                push_root(parent);
+            }
+        }
+    }
+    for dir in &settings.resource_path {
+        if !dir.is_empty() {
+            push_root(Path::new(dir));
+        }
+    }
+    AssetReadPolicy::ConfinedRoots(roots)
 }
 
 fn convert_one(

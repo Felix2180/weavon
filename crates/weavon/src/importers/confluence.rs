@@ -15,14 +15,16 @@ use std::collections::{HashMap, HashSet};
 use weavon_archive::xml::{XmlElement, XmlLimits, XmlNode, XmlOptions};
 use weavon_ast::callout::CalloutKind;
 use weavon_ast::walk::walk_inlines_mut;
-use weavon_ast::{Inline, Meta, MetaValue, Pandoc, Text};
+use weavon_ast::{Attr, Block, Inline, Meta, MetaValue, Pandoc, Text};
+use weavon_core::shared::{stringify, stringify_meta};
 use weavon_core::{Context, ReaderOptions, Result};
 use weavon_tagsoup::{BorrowedTokenKind, BorrowedTokens, escape_into, render_close, render_open};
 
 use super::{
-    ZipBudget, decode_text, escape_html_attr, escape_html_text, is_external_or_special_url,
-    is_zip_bytes, meta_inlines, percent_decode_str, read_html_fragment, resolve_virtual_path,
-    slugify, store_dedup_media, unpack_zip_entries,
+    ZipBudget, decode_text, escape_html_attr, escape_html_text, init_media_dedup,
+    is_external_or_special_url, is_zip_bytes, meta_inlines, percent_decode_str, read_html_fragment,
+    resolve_virtual_path, slugify, store_dedup_media, unpack_zip_entries,
+    warn_escaping_archive_image,
 };
 
 /// Maximum recursion depth when walking Confluence XML DOM trees.
@@ -107,8 +109,7 @@ fn read_confluence_zip(
     });
 
     media_entries.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut hash_to_key: HashMap<String, Text> = HashMap::new();
-    let mut used_keys: HashSet<String> = HashSet::new();
+    let (mut hash_to_key, mut used_keys) = init_media_dedup(context);
     let mut media_lookup: HashMap<String, Text> = HashMap::new();
     for (raw_path, data) in media_entries {
         let filename = raw_path.rsplit('/').next().unwrap_or(&raw_path);
@@ -127,53 +128,179 @@ fn read_confluence_zip(
             .or_insert(key);
     }
 
-    let mut combined = Pandoc::default();
-    for (idx, (path, data)) in pages.iter().enumerate() {
+    struct ParsedPage {
+        path: String,
+        title: String,
+        slug: String,
+        doc: Pandoc,
+    }
+
+    let mut parsed_pages = Vec::with_capacity(pages.len());
+    let mut used_slugs: HashSet<String> = HashSet::new();
+    let mut page_lookup: HashMap<String, String> = HashMap::new();
+
+    for (path, data) in &pages {
         let text = decode_text(data);
-        let mut part = read_confluence_text(&text, options, context)?;
-        let base_dir = match path.rsplit_once('/') {
+        let doc = read_confluence_text(&text, options, context)?;
+        let title = confluence_page_title(path, &doc);
+        let base_slug = slugify(&title);
+        let mut slug = base_slug.clone();
+        let mut n = 1usize;
+        while !used_slugs.insert(slug.clone()) {
+            slug = format!("{base_slug}-{n}");
+            n += 1;
+        }
+        let anchor = format!("#{slug}");
+        page_lookup.insert(path.clone(), anchor.clone());
+        page_lookup.insert(path.to_ascii_lowercase(), anchor.clone());
+        if let Some(base_name) = path.rsplit('/').next() {
+            page_lookup
+                .entry(base_name.to_owned())
+                .or_insert_with(|| anchor.clone());
+            page_lookup
+                .entry(base_name.to_ascii_lowercase())
+                .or_insert(anchor);
+        }
+        parsed_pages.push(ParsedPage {
+            path: path.clone(),
+            title,
+            slug,
+            doc,
+        });
+    }
+
+    let mut combined = Pandoc::default();
+    for (idx, mut page) in parsed_pages.into_iter().enumerate() {
+        let base_dir = match page.path.rsplit_once('/') {
             Some((d, _)) => d,
             None => "",
         };
-        rewrite_confluence_media(&mut part, base_dir, &media_lookup);
+        rewrite_confluence_links(
+            &mut page.doc,
+            base_dir,
+            &page_lookup,
+            &media_lookup,
+            context,
+        );
+        ensure_confluence_page_anchor(&mut page.doc, &page.title, &page.slug);
         if idx == 0 {
-            combined.meta = part.meta;
+            combined.meta = page.doc.meta;
         } else {
-            for (k, v) in part.meta.0 {
+            for (k, v) in page.doc.meta.0 {
                 combined.meta.0.entry(k).or_insert(v);
             }
         }
-        combined.blocks.extend(part.blocks);
+        combined.blocks.extend(page.doc.blocks);
     }
 
     Ok(combined)
 }
 
-fn rewrite_confluence_media(
+fn confluence_page_title(path: &str, doc: &Pandoc) -> String {
+    if let Some(Block::Header(h)) = doc.blocks.first() {
+        let text = stringify(&h.2).into_string();
+        if !text.trim().is_empty() {
+            return text.trim().to_owned();
+        }
+    }
+    if let Some(meta_title) = doc.meta.get("title") {
+        let text = stringify_meta(meta_title).into_string();
+        if !text.trim().is_empty() {
+            return text.trim().to_owned();
+        }
+    }
+    let filename = path.rsplit('/').next().unwrap_or(path);
+    filename
+        .rsplit_once('.')
+        .map_or(filename, |(s, _)| s)
+        .to_owned()
+}
+
+fn ensure_confluence_page_anchor(doc: &mut Pandoc, title: &str, slug: &str) {
+    if let Some(Block::Header(h)) = doc.blocks.first_mut() {
+        h.1.id = Text::from(slug);
+        return;
+    }
+    if !title.is_empty() {
+        let mut inlines = Vec::new();
+        for word in title.split_whitespace() {
+            if !inlines.is_empty() {
+                inlines.push(Inline::Space);
+            }
+            inlines.push(Inline::Str(Text::from(word)));
+        }
+        doc.blocks.insert(
+            0,
+            Block::header(1, Attr::new(slug, Vec::new(), Vec::new()), inlines),
+        );
+    }
+}
+
+fn rewrite_confluence_links(
     doc: &mut Pandoc,
     base_dir: &str,
+    page_lookup: &HashMap<String, String>,
     media_lookup: &HashMap<String, Text>,
+    context: &mut Context,
 ) {
     walk_inlines_mut(doc, |inline| match inline {
-        Inline::Image(b) | Inline::Link(b) => {
+        Inline::Image(b) => {
             let (_, _, target) = &mut **b;
-            if is_external_or_special_url(&target.url) {
+            let raw_url = target.url.to_string();
+            if is_external_or_special_url(&raw_url) {
                 return;
             }
-            let decoded = percent_decode_str(&target.url);
-            if let Some(resolved) = resolve_virtual_path(base_dir, &decoded)
-                && let Some(key) = media_lookup
-                    .get(&resolved)
-                    .or_else(|| media_lookup.get(&resolved.to_ascii_lowercase()))
-            {
-                target.url = key.clone();
+            let path_part = raw_url.split(['?', '#']).next().unwrap_or(&raw_url);
+            let decoded = percent_decode_str(path_part);
+            let Some(resolved) = resolve_virtual_path(base_dir, &decoded) else {
+                warn_escaping_archive_image(context, &raw_url);
+                target.url = Text::default();
                 return;
-            }
+            };
             if let Some(key) = media_lookup
-                .get(&decoded)
+                .get(&resolved)
+                .or_else(|| media_lookup.get(&resolved.to_ascii_lowercase()))
+                .or_else(|| media_lookup.get(&decoded))
                 .or_else(|| media_lookup.get(&decoded.to_ascii_lowercase()))
             {
                 target.url = key.clone();
+            }
+        }
+        Inline::Link(b) => {
+            let (_, _, target) = &mut **b;
+            let raw_url = target.url.to_string();
+            if is_external_or_special_url(&raw_url) {
+                return;
+            }
+            let (path_part, frag) = match raw_url.split_once('#') {
+                Some((p, f)) => (p, Some(f)),
+                None => (raw_url.as_str(), None),
+            };
+            let decoded = percent_decode_str(path_part);
+            let Some(resolved) = resolve_virtual_path(base_dir, &decoded) else {
+                return;
+            };
+            if let Some(key) = media_lookup
+                .get(&resolved)
+                .or_else(|| media_lookup.get(&resolved.to_ascii_lowercase()))
+                .or_else(|| media_lookup.get(&decoded))
+                .or_else(|| media_lookup.get(&decoded.to_ascii_lowercase()))
+            {
+                target.url = key.clone();
+                return;
+            }
+            if let Some(anchor) = page_lookup
+                .get(&resolved)
+                .or_else(|| page_lookup.get(&resolved.to_ascii_lowercase()))
+                .or_else(|| page_lookup.get(&decoded))
+                .or_else(|| page_lookup.get(&decoded.to_ascii_lowercase()))
+            {
+                target.url = match frag {
+                    Some(f) if !f.is_empty() => {
+                        Text::from(format!("#{}", slugify(&percent_decode_str(f))))
+                    }
+                    _ => Text::from(anchor.as_str()),
+                };
             }
         }
         _ => {}
@@ -1209,9 +1336,11 @@ fn parse_confluence_page_metadata(text: &str) -> (Option<String>, Option<String>
 
     let author = lower.find("created by ").and_then(|pos| {
         let rest = &normalized[pos + "created by ".len()..];
-        let end = rest
-            .find(',')
-            .or_else(|| rest.to_ascii_lowercase().find(" on "))
+        let rest_lower = rest.to_ascii_lowercase();
+        let end = [rest_lower.find(" on "), rest.find(',')]
+            .into_iter()
+            .flatten()
+            .min()
             .unwrap_or(rest.len());
         let name = rest[..end].trim();
         (!name.is_empty()).then(|| name.to_owned())

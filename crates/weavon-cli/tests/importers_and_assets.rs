@@ -448,3 +448,222 @@ fn weavon_build_batch_optimize_assets_flag_deduplicates_across_files() {
         "{html2}"
     );
 }
+
+#[test]
+fn weavon_build_sandbox_optimize_assets_blocks_host_fs_reads_and_non_images() {
+    let work = Work::new("sandbox-assets");
+    let big_png = make_synthetic_png(1200, 600);
+    work.write("docs/host.png", &big_png);
+    work.write("docs/fake.png", b"definitely not a real PNG image");
+    work.write(
+        "docs/page.md",
+        "# Page\n\n![Host](host.png)\n\n![Fake](fake.png)\n",
+    );
+
+    // 1. Under --sandbox, host filesystem PNG must NOT be read or copied into site/assets.
+    let sandbox_res = run_in(
+        &work.0,
+        &[
+            "build",
+            "docs",
+            "--output-dir",
+            "site-sandbox",
+            "--optimize-assets",
+            "--sandbox",
+        ],
+    );
+    assert_eq!(sandbox_res.code, 0, "stderr: {}", sandbox_res.stderr);
+    assert!(
+        !work.path("site-sandbox/assets").exists(),
+        "sandbox mode must not read host images into assets/"
+    );
+    let sandbox_html =
+        std::fs::read_to_string(work.path("site-sandbox/page.html")).expect("sandbox html");
+    assert!(sandbox_html.contains("host.png"), "{sandbox_html}");
+
+    // 2. Non-sandbox mode optimizes the real host.png, but NEVER copies fake.png into assets/.
+    let normal_res = run_in(
+        &work.0,
+        &[
+            "build",
+            "docs",
+            "--output-dir",
+            "site-normal",
+            "--optimize-assets",
+            "--max-image-width",
+            "400",
+        ],
+    );
+    assert_eq!(normal_res.code, 0, "stderr: {}", normal_res.stderr);
+    let emitted: Vec<PathBuf> = std::fs::read_dir(work.path("site-normal/assets"))
+        .expect("read site-normal/assets")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| !n.starts_with("._"))
+        })
+        .collect();
+    assert_eq!(
+        emitted.len(),
+        1,
+        "only verified host.png should be emitted, never fake.png: {emitted:?}"
+    );
+    let normal_html =
+        std::fs::read_to_string(work.path("site-normal/page.html")).expect("normal html");
+    assert!(
+        normal_html.contains("fake.png"),
+        "non-image reference must remain untouched: {normal_html}"
+    );
+
+    // 3. Under --sandbox, images already in context.media (e.g. from Notion ZIP) ARE optimized.
+    let mut zw = ArchiveWriter::new();
+    zw.write_deflated(
+        "Spec 4a1b2c3d4e5f60718293a4b5c6d7e8f9.md",
+        b"# Spec\n\n![Pic](Spec%204a1b2c3d4e5f60718293a4b5c6d7e8f9/Pic.png)\n",
+    )
+    .expect("add md");
+    zw.write_deflated("Spec 4a1b2c3d4e5f60718293a4b5c6d7e8f9/Pic.png", &big_png)
+        .expect("add png");
+    work.write("exports/notion.zip", zw.finish().expect("finish zip"));
+
+    let sandbox_zip = run_in(
+        &work.0,
+        &[
+            "build",
+            "exports/notion.zip",
+            "-f",
+            "notion",
+            "--output-dir",
+            "site-sandbox-zip",
+            "--optimize-assets",
+            "--max-image-width",
+            "400",
+            "--sandbox",
+        ],
+    );
+    assert_eq!(sandbox_zip.code, 0, "stderr: {}", sandbox_zip.stderr);
+    let zip_emitted: Vec<PathBuf> = std::fs::read_dir(work.path("site-sandbox-zip/assets"))
+        .expect("read site-sandbox-zip/assets")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| !n.starts_with("._"))
+        })
+        .collect();
+    assert_eq!(zip_emitted.len(), 1, "{zip_emitted:?}");
+    let zip_bytes = std::fs::read(&zip_emitted[0]).expect("read optimized zip asset");
+    let size = image_size(&zip_bytes, 96).expect("png size");
+    assert_eq!((size.width, size.height), (400, 200));
+}
+
+#[test]
+fn weavon_build_book_preserves_importer_media_and_rebases_nested_html_target() {
+    let work = Work::new("book-media-nested");
+    let big_png = make_synthetic_png(1200, 600);
+
+    let mut zw = ArchiveWriter::new();
+    zw.write_deflated(
+        "Chapter 4a1b2c3d4e5f60718293a4b5c6d7e8f9.md",
+        b"# Chapter One\n\n![Diagram](Chapter%204a1b2c3d4e5f60718293a4b5c6d7e8f9/Diagram.png)\n",
+    )
+    .expect("add md");
+    zw.write_deflated(
+        "Chapter 4a1b2c3d4e5f60718293a4b5c6d7e8f9/Diagram.png",
+        &big_png,
+    )
+    .expect("add png");
+    work.write("notion_ch.zip", zw.finish().expect("finish zip"));
+
+    work.write(
+        "weavon.yaml",
+        concat!(
+            "title: Nested Book\n",
+            "from: notion\n",
+            "output-dir: dist\n",
+            "optimize_assets: true\n",
+            "max_image_width: 400\n",
+            "chapters:\n",
+            "  - notion_ch.zip\n",
+            "targets:\n",
+            "  - format: html\n",
+            "    output-file: guide/index.html\n",
+            "  - format: pdf\n",
+            "    output-file: book.pdf\n",
+        ),
+    );
+
+    let res = run_in(&work.0, &["build", "--trust-config"]);
+    assert_eq!(res.code, 0, "stderr: {}", res.stderr);
+
+    let emitted: Vec<PathBuf> = std::fs::read_dir(work.path("dist/assets"))
+        .expect("read dist/assets")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| !n.starts_with("._"))
+        })
+        .collect();
+    assert_eq!(emitted.len(), 1, "{emitted:?}");
+    let asset_name = emitted[0]
+        .file_name()
+        .expect("filename")
+        .to_string_lossy()
+        .into_owned();
+    let opt_bytes = std::fs::read(&emitted[0]).expect("read opt png");
+    let size = image_size(&opt_bytes, 96).expect("png size");
+    assert_eq!((size.width, size.height), (400, 200));
+
+    let nested_html =
+        std::fs::read_to_string(work.path("dist/guide/index.html")).expect("read guide/index.html");
+    assert!(
+        nested_html.contains(&format!("../assets/{asset_name}")),
+        "nested HTML target must rebase asset URL to ../assets/: {nested_html}"
+    );
+    let pdf_bytes = std::fs::read(work.path("dist/book.pdf")).expect("read book.pdf");
+    assert!(pdf_bytes.starts_with(b"%PDF-"), "expected valid PDF output");
+}
+
+#[cfg(unix)]
+#[test]
+fn weavon_build_optimize_assets_rejects_escaping_assets_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let work = Work::new("symlink-escape");
+    let outside = work.path("outside");
+    std::fs::create_dir_all(&outside).expect("create outside dir");
+    std::fs::create_dir_all(work.path("dist")).expect("create dist dir");
+    symlink(&outside, work.path("dist/assets")).expect("create escaping symlink");
+
+    let png = make_synthetic_png(800, 400);
+    work.write("docs/hero.png", &png);
+    work.write("docs/index.md", "# Home\n\n![Hero](hero.png)\n");
+
+    let res = run_in(
+        &work.0,
+        &[
+            "build",
+            "docs",
+            "--output-dir",
+            "dist",
+            "--optimize-assets",
+            "--max-image-width",
+            "400",
+        ],
+    );
+    assert_ne!(
+        res.code, 0,
+        "escaping assets/ symlink must be rejected; stderr: {}",
+        res.stderr
+    );
+    let outside_entries: Vec<_> = std::fs::read_dir(&outside)
+        .expect("read outside")
+        .filter_map(|e| e.ok())
+        .collect();
+    assert!(
+        outside_entries.is_empty(),
+        "no files may be written outside approved output root: {outside_entries:?}"
+    );
+}

@@ -15,7 +15,7 @@
 //! Strict image-dimension (`MAX_IMAGE_DIM`, `MAX_IMAGE_PIXELS`) and byte-size
 //! (`MAX_ASSET_INPUT_BYTES`) budgets protect against image bombs and OOMs.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
@@ -27,7 +27,8 @@ use weavon::ast::walk::walk_inlines_mut;
 use weavon::ast::{Inline, Pandoc, Text};
 use weavon::shared::sha256_hex;
 use weavon::{Context, Error, MediaItem, Result};
-use weavon_archive::media::{image_size_and_mime, mime_from_extension};
+use weavon_archive::image::{ImageType, image_type};
+use weavon_archive::media::image_size_and_mime;
 
 /// Default maximum width (in pixels) before raster images are downscaled.
 pub(crate) const DEFAULT_MAX_IMAGE_WIDTH: u32 = 1_600;
@@ -108,11 +109,23 @@ struct OptimizerState {
     stats: AssetOptStats,
 }
 
+/// Filesystem read policy for [`AssetOptimizer`].
+#[derive(Debug, Clone)]
+pub(crate) enum AssetReadPolicy {
+    /// `--sandbox` mode: never read host filesystem paths via `std::fs`;
+    /// optimize only images already present in `context.media`.
+    MediaOnly,
+    /// Non-sandbox mode: allow reading regular image files only when their
+    /// canonical path falls under one of these canonical root directories.
+    /// An empty root list denies all filesystem reads (fail-closed).
+    ConfinedRoots(Vec<PathBuf>),
+}
+
 /// Thread-safe asset optimizer shared across parallel `weavon build` workers.
 pub(crate) struct AssetOptimizer {
     assets_dir: PathBuf,
     approved_output_root: PathBuf,
-    allowed_read_roots: Vec<PathBuf>,
+    read_policy: AssetReadPolicy,
     max_image_width: u32,
     state: Mutex<OptimizerState>,
 }
@@ -122,13 +135,13 @@ impl AssetOptimizer {
     pub(crate) fn new(
         assets_dir: PathBuf,
         approved_output_root: PathBuf,
-        allowed_read_roots: Vec<PathBuf>,
+        read_policy: AssetReadPolicy,
         max_image_width: u32,
     ) -> Self {
         Self {
             assets_dir,
             approved_output_root,
-            allowed_read_roots,
+            read_policy,
             max_image_width: max_image_width.clamp(1, MAX_IMAGE_DIM),
             state: Mutex::new(OptimizerState {
                 by_hash: HashMap::new(),
@@ -140,6 +153,19 @@ impl AssetOptimizer {
     /// Returns a snapshot of accumulated optimization statistics.
     pub(crate) fn stats(&self) -> AssetOptStats {
         self.state.lock().map(|s| s.stats).unwrap_or_default()
+    }
+
+    /// Returns the set of root-relative asset URLs (`assets/<file_name>`) emitted so far.
+    pub(crate) fn emitted_root_urls(&self) -> HashSet<String> {
+        self.state
+            .lock()
+            .map(|s| {
+                s.by_hash
+                    .values()
+                    .map(|asset| format!("assets/{}", asset.file_name))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Optimizes and deduplicates all local `Inline::Image` references in `doc`.
@@ -196,15 +222,20 @@ impl AssetOptimizer {
             return Ok(None);
         }
 
-        // Load original bytes from context.media or safely from disk.
-        let (original_bytes, ext_hint) = if let Some(item) = context.media.get(clean_ref) {
-            (item.contents.clone(), safe_ext_from_path(clean_ref))
+        // Load original bytes from context.media or safely from disk (never via std::fs in sandbox).
+        let original_bytes = if let Some(item) = context.media.get(clean_ref) {
+            item.contents.clone()
         } else {
             let Some(bytes) = self.read_local_asset(clean_ref, source_dir)? else {
                 return Ok(None);
             };
-            (bytes, safe_ext_from_path(clean_ref))
+            bytes
         };
+
+        // Never copy unrecognized or non-image file bytes into `assets/`.
+        if detect_verified_image(&original_bytes).is_none() {
+            return Ok(None);
+        }
 
         let before_len = original_bytes.len() as u64;
         let digest = sha256_hex(&original_bytes);
@@ -221,27 +252,14 @@ impl AssetOptimizer {
                 guard.stats.deduplicated += 1;
                 existing
             } else {
-                let (optimized, out_ext, mime, did_resize) = optimize_image_bytes(
-                    &original_bytes,
-                    ext_hint.as_deref(),
-                    self.max_image_width,
-                );
-                let short_hash = &digest[..16.min(digest.len())];
-                let file_name = match out_ext {
-                    Some(ext) => format!("{short_hash}.{ext}"),
-                    None => short_hash.to_owned(),
+                let Some((optimized, out_ext, mime, did_resize)) =
+                    optimize_image_bytes(&original_bytes, self.max_image_width)
+                else {
+                    return Ok(None);
                 };
-                let dest_path = self.assets_dir.join(&file_name);
-                if !dest_path.starts_with(&self.approved_output_root) {
-                    return Err(Error::Option(
-                        format!(
-                            "weavon build: optimized asset '{}' escapes output directory",
-                            dest_path.display()
-                        )
-                        .into(),
-                    ));
-                }
-                super::batch::write_bytes_atomic_pub(&dest_path, &optimized)?;
+                let short_hash = &digest[..16.min(digest.len())];
+                let file_name = format!("{short_hash}.{out_ext}");
+                self.emit_asset_confined(&file_name, &optimized)?;
 
                 guard.stats.unique += 1;
                 if did_resize {
@@ -262,8 +280,12 @@ impl AssetOptimizer {
             }
         };
 
-        let full_asset_path = self.assets_dir.join(&emitted.file_name);
-        let rel_url = relative_posix_path(output_file_dir, &full_asset_path);
+        let resolved_out_dir = super::batch::resolve_real_path_pub(output_file_dir)
+            .unwrap_or_else(|_| output_file_dir.to_path_buf());
+        let resolved_assets_dir = super::batch::resolve_real_path_pub(&self.assets_dir)
+            .unwrap_or_else(|_| self.assets_dir.clone());
+        let full_asset_path = resolved_assets_dir.join(&emitted.file_name);
+        let rel_url = relative_posix_path(&resolved_out_dir, &full_asset_path);
         context.media.insert(
             Text::from(rel_url.as_str()),
             MediaItem {
@@ -274,7 +296,137 @@ impl AssetOptimizer {
         Ok(Some(rel_url))
     }
 
+    /// Verifies symlink-safe confinement inside `approved_output_root` before
+    /// creating `assets/` or writing any temporary or final asset file.
+    fn emit_asset_confined(&self, file_name: &str, bytes: &[u8]) -> Result<()> {
+        let mut name_comps = Path::new(file_name).components();
+        let valid_name = matches!(name_comps.next(), Some(Component::Normal(_)))
+            && name_comps.next().is_none()
+            && !file_name.contains(['/', '\\', '\0']);
+        if !valid_name {
+            return Err(Error::Option(
+                format!("weavon build: invalid optimized asset filename '{file_name}'").into(),
+            ));
+        }
+
+        let canonical_root = super::batch::resolve_real_path_pub(&self.approved_output_root)
+            .map_err(|error| {
+                weavon::error::io_error(
+                    &self.approved_output_root.to_string_lossy(),
+                    "canonicalize",
+                    &error,
+                )
+            })?;
+
+        // Check lexical & symlink-resolved confinement BEFORE any directory creation.
+        let resolved_assets = super::batch::ensure_within_root_pub(
+            &canonical_root,
+            &self.assets_dir,
+            "assets directory",
+            &self.assets_dir.to_string_lossy(),
+        )?;
+
+        // Reject any pre-existing symlink on intermediate directories or `assets/` itself
+        // underneath the approved output root.
+        let rel_assets = self
+            .assets_dir
+            .strip_prefix(&self.approved_output_root)
+            .or_else(|_| self.assets_dir.strip_prefix(&canonical_root))
+            .map_err(|_| {
+                Error::Option(
+                    format!(
+                        "weavon build: assets directory '{}' escapes output directory '{}'",
+                        self.assets_dir.display(),
+                        canonical_root.display()
+                    )
+                    .into(),
+                )
+            })?;
+        let mut probe = canonical_root.clone();
+        for comp in rel_assets.components() {
+            match comp {
+                Component::Normal(seg) => {
+                    probe.push(seg);
+                    if let Ok(meta) = std::fs::symlink_metadata(&probe)
+                        && meta.file_type().is_symlink()
+                    {
+                        return Err(Error::Option(
+                            format!(
+                                "weavon build: assets directory '{}' traverses symlink '{}'",
+                                self.assets_dir.display(),
+                                probe.display()
+                            )
+                            .into(),
+                        ));
+                    }
+                }
+                Component::CurDir => {}
+                _ => {
+                    return Err(Error::Option(
+                        format!(
+                            "weavon build: assets directory '{}' escapes output directory",
+                            self.assets_dir.display()
+                        )
+                        .into(),
+                    ));
+                }
+            }
+        }
+
+        std::fs::create_dir_all(&resolved_assets).map_err(|error| {
+            weavon::error::io_error(
+                &resolved_assets.to_string_lossy(),
+                "createDirectory",
+                &error,
+            )
+        })?;
+
+        let canon_root_after = std::fs::canonicalize(&canonical_root).map_err(|error| {
+            weavon::error::io_error(&canonical_root.to_string_lossy(), "canonicalize", &error)
+        })?;
+        let canon_assets = std::fs::canonicalize(&resolved_assets).map_err(|error| {
+            weavon::error::io_error(&resolved_assets.to_string_lossy(), "canonicalize", &error)
+        })?;
+        if !canon_assets.starts_with(&canon_root_after) {
+            return Err(Error::Option(
+                format!(
+                    "weavon build: assets directory '{}' escapes output directory '{}'",
+                    canon_assets.display(),
+                    canon_root_after.display()
+                )
+                .into(),
+            ));
+        }
+
+        let dest_path = canon_assets.join(file_name);
+        if let Ok(meta) = std::fs::symlink_metadata(&dest_path)
+            && meta.file_type().is_symlink()
+        {
+            return Err(Error::Option(
+                format!(
+                    "weavon build: refusing to overwrite symlink asset '{}'",
+                    dest_path.display()
+                )
+                .into(),
+            ));
+        }
+        super::batch::ensure_within_root_pub(
+            &canon_root_after,
+            &dest_path,
+            "optimized asset",
+            &dest_path.to_string_lossy(),
+        )?;
+        super::batch::write_bytes_atomic_pub(&dest_path, bytes)
+    }
+
     fn read_local_asset(&self, rel_path: &str, source_dir: &Path) -> Result<Option<Vec<u8>>> {
+        let allowed_roots = match &self.read_policy {
+            AssetReadPolicy::MediaOnly => return Ok(None),
+            AssetReadPolicy::ConfinedRoots(roots) => roots,
+        };
+        if allowed_roots.is_empty() {
+            return Ok(None);
+        }
         let decoded = weavon_archive::media::decode_percent_bytes(rel_path, 4_096)
             .and_then(|b| String::from_utf8(b).ok())
             .unwrap_or_else(|| rel_path.to_owned());
@@ -290,12 +442,7 @@ impl AssetOptimizer {
         let Ok(canonical) = std::fs::canonicalize(&full) else {
             return Ok(None);
         };
-        if !self.allowed_read_roots.is_empty()
-            && !self
-                .allowed_read_roots
-                .iter()
-                .any(|root| canonical.starts_with(root))
-        {
+        if !allowed_roots.iter().any(|root| canonical.starts_with(root)) {
             return Ok(None);
         }
         let Ok(meta) = std::fs::metadata(&canonical) else {
@@ -311,6 +458,37 @@ impl AssetOptimizer {
     }
 }
 
+/// Rebases root-relative optimized asset URLs (`assets/<hash>.<ext>`) inside `doc`
+/// so they are relative to `target_dir` (e.g. `../assets/<hash>.png` for `guide/index.html`).
+pub(crate) fn rebase_asset_urls(
+    doc: &mut Pandoc,
+    output_root: &Path,
+    target_dir: &Path,
+    emitted_root_urls: &HashSet<String>,
+) {
+    if emitted_root_urls.is_empty() {
+        return;
+    }
+    let resolved_root = super::batch::resolve_real_path_pub(output_root)
+        .unwrap_or_else(|_| output_root.to_path_buf());
+    let resolved_target = super::batch::resolve_real_path_pub(target_dir)
+        .unwrap_or_else(|_| target_dir.to_path_buf());
+    if resolved_target == resolved_root {
+        return;
+    }
+    walk_inlines_mut(doc, |inline| {
+        if let Inline::Image(b) = inline {
+            let (_, _, target) = &mut **b;
+            let url = target.url.as_str();
+            if emitted_root_urls.contains(url) {
+                let full_asset = resolved_root.join(url);
+                let rebased = relative_posix_path(&resolved_target, &full_asset);
+                target.url = Text::from(rebased);
+            }
+        }
+    });
+}
+
 fn is_non_local_url(url: &str) -> bool {
     let trimmed = url.trim();
     if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
@@ -322,17 +500,6 @@ fn is_non_local_url(url: &str) -> bool {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
     })
-}
-
-fn safe_ext_from_path(path: &str) -> Option<String> {
-    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    let (_, ext) = name.rsplit_once('.')?;
-    let lower = ext.to_ascii_lowercase();
-    if !lower.is_empty() && lower.len() <= 16 && lower.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        Some(lower)
-    } else {
-        None
-    }
 }
 
 /// Computes a POSIX relative path from `from_dir` to `to_file`.
@@ -376,23 +543,112 @@ pub(crate) struct RgbaImage {
     pub data: Vec<u8>,
 }
 
+/// Metadata extracted from a verified image file signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct VerifiedImage {
+    pub dims: Option<(u32, u32)>,
+    pub mime: &'static str,
+    pub ext: &'static str,
+}
+
+/// Verifies that `bytes` begins with a recognized image format signature.
+///
+/// Never trusts filename extensions alone so unrecognized/non-image files are
+/// never copied into `<output_dir>/assets/`.
+pub(crate) fn detect_verified_image(bytes: &[u8]) -> Option<VerifiedImage> {
+    match image_type(bytes) {
+        Some(ImageType::Png) => {
+            if bytes.len() < 24 || &bytes[12..16] != b"IHDR" {
+                return None;
+            }
+            let (dims, _) = image_size_and_mime(bytes, None);
+            let (w, h) = dims?;
+            if w == 0 || h == 0 {
+                return None;
+            }
+            Some(VerifiedImage {
+                dims: Some((w, h)),
+                mime: "image/png",
+                ext: "png",
+            })
+        }
+        Some(ImageType::Jpeg) => {
+            let (dims, _) = image_size_and_mime(bytes, None);
+            Some(VerifiedImage {
+                dims,
+                mime: "image/jpeg",
+                ext: "jpg",
+            })
+        }
+        Some(ImageType::Gif) => {
+            if bytes.len() < 10 {
+                return None;
+            }
+            let (dims, _) = image_size_and_mime(bytes, None);
+            Some(VerifiedImage {
+                dims,
+                mime: "image/gif",
+                ext: "gif",
+            })
+        }
+        Some(ImageType::Svg) => {
+            let (dims, _) = image_size_and_mime(bytes, None);
+            Some(VerifiedImage {
+                dims,
+                mime: "image/svg+xml",
+                ext: "svg",
+            })
+        }
+        Some(ImageType::Webp) => {
+            if bytes.len() < 30 {
+                return None;
+            }
+            let (dims, _) = image_size_and_mime(bytes, None);
+            Some(VerifiedImage {
+                dims,
+                mime: "image/webp",
+                ext: "webp",
+            })
+        }
+        Some(ImageType::Tiff) => Some(VerifiedImage {
+            dims: None,
+            mime: "image/tiff",
+            ext: "tif",
+        }),
+        _ => {
+            if bytes.len() >= 26 && bytes.starts_with(b"BM") {
+                let dib_size = u32::from_le_bytes([bytes[14], bytes[15], bytes[16], bytes[17]]);
+                let raw_w = i32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]);
+                let raw_h = i32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]);
+                if dib_size >= 12 && raw_w > 0 && raw_h != 0 {
+                    return Some(VerifiedImage {
+                        dims: Some((raw_w.unsigned_abs(), raw_h.unsigned_abs())),
+                        mime: "image/bmp",
+                        ext: "bmp",
+                    });
+                }
+            }
+            None
+        }
+    }
+}
+
 /// Optimizes raw image bytes.
 ///
-/// Returns `(output_bytes, output_ext, mime_type, was_resized_or_shrunk)`.
+/// Returns `Some((output_bytes, output_ext, mime_type, was_resized_or_shrunk))`
+/// for verified image bytes, or `None` for unrecognized/non-image inputs.
 pub(crate) fn optimize_image_bytes(
     bytes: &[u8],
-    ext_hint: Option<&str>,
     max_width: u32,
-) -> (Vec<u8>, Option<String>, &'static str, bool) {
-    let (dims, detected_mime) = image_size_and_mime(bytes, ext_hint);
-    let mime = detected_mime
-        .or_else(|| ext_hint.and_then(mime_from_extension))
-        .unwrap_or("application/octet-stream");
-    let fallback_ext = ext_hint
-        .map(str::to_owned)
-        .or_else(|| ext_for_mime(mime).map(str::to_owned));
+) -> Option<(Vec<u8>, &'static str, &'static str, bool)> {
+    let VerifiedImage {
+        dims,
+        mime,
+        ext: canonical_ext,
+    } = detect_verified_image(bytes)?;
 
     // PNG path: downscale when wider than `max_width`, or recompress large PNGs at level 9.
+    // Animated PNGs (`acTL`) are rejected by `decode_png_rgba8` so they stay byte-exact.
     if bytes.starts_with(&PNG_SIGNATURE) {
         if let Some((w, h)) = dims
             && w > max_width
@@ -403,7 +659,7 @@ pub(crate) fn optimize_image_bytes(
             let target_h = ((u64::from(h) * u64::from(max_width)) / u64::from(w)).max(1) as u32;
             let resized = downscale_rgba(&img, max_width, target_h);
             if let Some(encoded) = encode_png_best(&resized) {
-                return (encoded, Some("png".to_owned()), "image/png", true);
+                return Some((encoded, "png", "image/png", true));
             }
         }
         if bytes.len() > PNG_RECOMPRESS_THRESHOLD
@@ -411,9 +667,9 @@ pub(crate) fn optimize_image_bytes(
             && let Some(encoded) = encode_png_best(&img)
             && encoded.len() < bytes.len()
         {
-            return (encoded, Some("png".to_owned()), "image/png", true);
+            return Some((encoded, "png", "image/png", true));
         }
-        return (bytes.to_vec(), Some("png".to_owned()), "image/png", false);
+        return Some((bytes.to_vec(), "png", "image/png", false));
     }
 
     // Uncompressed BMP path: convert/downscale to compressed PNG.
@@ -430,25 +686,12 @@ pub(crate) fn optimize_image_bytes(
         if let Some(encoded) = encode_png_best(&out_img)
             && (out_img.width < dims.map_or(u32::MAX, |(w, _)| w) || encoded.len() < bytes.len())
         {
-            return (encoded, Some("png".to_owned()), "image/png", true);
+            return Some((encoded, "png", "image/png", true));
         }
     }
 
-    // Other formats (JPEG, SVG, GIF, WebP): preserve byte-exact (still content-deduplicated).
-    (bytes.to_vec(), fallback_ext, mime, false)
-}
-
-fn ext_for_mime(mime: &str) -> Option<&'static str> {
-    match mime {
-        "image/png" => Some("png"),
-        "image/jpeg" => Some("jpg"),
-        "image/gif" => Some("gif"),
-        "image/svg+xml" => Some("svg"),
-        "image/webp" => Some("webp"),
-        "image/bmp" => Some("bmp"),
-        "image/tiff" => Some("tif"),
-        _ => None,
-    }
+    // Other verified image formats (JPEG, SVG, GIF, WebP, TIFF): preserve byte-exact.
+    Some((bytes.to_vec(), canonical_ext, mime, false))
 }
 
 /// Decodes a non-interlaced PNG image into straight 8-bit RGBA pixels.
@@ -499,6 +742,8 @@ pub(crate) fn decode_png_rgba8(bytes: &[u8]) -> Option<RgbaImage> {
     while pos < bytes.len() {
         let (ctype, data, next_pos) = read_png_chunk(bytes, pos)?;
         match ctype {
+            // Animated PNG (APNG): skip re-encoding so animation frames are preserved verbatim.
+            b"acTL" | b"fcTL" | b"fdAT" => return None,
             b"PLTE" => {
                 if data.is_empty() || !data.len().is_multiple_of(3) || data.len() > 768 {
                     return None;
@@ -660,19 +905,30 @@ fn decode_png_row(
             }
         }
         (2, 8) => {
-            let trns_rgb = trns.filter(|t| t.len() >= 6).map(|t| [t[1], t[3], t[5]]);
+            let trns_rgb = trns.filter(|t| t.len() >= 6).map(|t| {
+                [
+                    u16::from_be_bytes([t[0], t[1]]),
+                    u16::from_be_bytes([t[2], t[3]]),
+                    u16::from_be_bytes([t[4], t[5]]),
+                ]
+            });
             for px in line.get(..width * 3)?.as_chunks::<3>().0 {
-                let alpha = if trns_rgb == Some([px[0], px[1], px[2]]) {
-                    0
-                } else {
-                    255
-                };
+                let alpha =
+                    if trns_rgb == Some([u16::from(px[0]), u16::from(px[1]), u16::from(px[2])]) {
+                        0
+                    } else {
+                        255
+                    };
                 out.extend_from_slice(&[px[0], px[1], px[2], alpha]);
             }
         }
         (2, 16) => {
+            let trns_rgb16 = trns
+                .filter(|t| t.len() >= 6)
+                .map(|t| [t[0], t[1], t[2], t[3], t[4], t[5]]);
             for px in line.get(..width * 6)?.as_chunks::<6>().0 {
-                out.extend_from_slice(&[px[0], px[2], px[4], 255]);
+                let alpha = if trns_rgb16 == Some(*px) { 0 } else { 255 };
+                out.extend_from_slice(&[px[0], px[2], px[4], alpha]);
             }
         }
         (4, 8) => {
@@ -686,16 +942,20 @@ fn decode_png_row(
             }
         }
         (0, 8) => {
-            let trns_g = trns.filter(|t| t.len() >= 2).map(|t| t[1]);
+            let trns_g = trns
+                .filter(|t| t.len() >= 2)
+                .map(|t| u16::from_be_bytes([t[0], t[1]]));
             for &g in line.get(..width)? {
-                let a = if trns_g == Some(g) { 0 } else { 255 };
+                let a = if trns_g == Some(u16::from(g)) { 0 } else { 255 };
                 out.extend_from_slice(&[g, g, g, a]);
             }
         }
         (0, 16) => {
+            let trns_g16 = trns.filter(|t| t.len() >= 2).map(|t| [t[0], t[1]]);
             for px in line.get(..width * 2)?.as_chunks::<2>().0 {
                 let g = px[0];
-                out.extend_from_slice(&[g, g, g, 255]);
+                let a = if trns_g16 == Some(*px) { 0 } else { 255 };
+                out.extend_from_slice(&[g, g, g, a]);
             }
         }
         (0, 1 | 2 | 4) => {
@@ -795,6 +1055,7 @@ fn decode_bmp_rgba8(bytes: &[u8]) -> Option<RgbaImage> {
     }
 
     let mut rgba = vec![0u8; w_usize.checked_mul(h_usize)?.checked_mul(4)?];
+    let mut any_nonzero_alpha = false;
     for y in 0..h_usize {
         let src_y = if top_down { y } else { h_usize - 1 - y };
         let src_row = &bytes[pixel_offset + src_y * row_stride..][..w_usize * bytes_per_px];
@@ -804,7 +1065,11 @@ fn decode_bmp_rgba8(bytes: &[u8]) -> Option<RgbaImage> {
             let g = src_row[x * bytes_per_px + 1];
             let r = src_row[x * bytes_per_px + 2];
             let a = if bytes_per_px == 4 {
-                src_row[x * bytes_per_px + 3]
+                let raw_a = src_row[x * bytes_per_px + 3];
+                if raw_a != 0 {
+                    any_nonzero_alpha = true;
+                }
+                raw_a
             } else {
                 255
             };
@@ -815,6 +1080,13 @@ fn decode_bmp_rgba8(bytes: &[u8]) -> Option<RgbaImage> {
         }
     }
 
+    // 32-bit BI_RGB BMPs whose 4th byte is uniformly 0 are opaque XRGB, not fully transparent.
+    if bytes_per_px == 4 && !any_nonzero_alpha {
+        for px in rgba.as_chunks_mut::<4>().0 {
+            px[3] = 255;
+        }
+    }
+
     Some(RgbaImage {
         width,
         height,
@@ -822,7 +1094,8 @@ fn decode_bmp_rgba8(bytes: &[u8]) -> Option<RgbaImage> {
     })
 }
 
-/// Downscales an RGBA image using exact integer box/area averaging.
+/// Downscales an RGBA image using alpha-premultiplied integer box/area averaging
+/// so transparent edges never bleed dark halos into neighboring colors.
 pub(crate) fn downscale_rgba(src: &RgbaImage, dst_w: u32, dst_h: u32) -> RgbaImage {
     let sw = src.width as usize;
     let sh = src.height as usize;
@@ -845,19 +1118,27 @@ pub(crate) fn downscale_rgba(src: &RgbaImage, dst_w: u32, dst_h: u32) -> RgbaIma
                 let row_off = sy * sw * 4;
                 for sx in x0..x1 {
                     let off = row_off + sx * 4;
-                    sum_r += u64::from(src.data[off]);
-                    sum_g += u64::from(src.data[off + 1]);
-                    sum_b += u64::from(src.data[off + 2]);
-                    sum_a += u64::from(src.data[off + 3]);
+                    let a = u64::from(src.data[off + 3]);
+                    sum_r += u64::from(src.data[off]) * a;
+                    sum_g += u64::from(src.data[off + 1]) * a;
+                    sum_b += u64::from(src.data[off + 2]) * a;
+                    sum_a += a;
                     count += 1;
                 }
             }
-            let half = count / 2;
             let dst_off = (dy * dw + dx) * 4;
-            dst[dst_off] = ((sum_r + half) / count) as u8;
-            dst[dst_off + 1] = ((sum_g + half) / count) as u8;
-            dst[dst_off + 2] = ((sum_b + half) / count) as u8;
-            dst[dst_off + 3] = ((sum_a + half) / count) as u8;
+            if sum_a == 0 {
+                dst[dst_off] = 0;
+                dst[dst_off + 1] = 0;
+                dst[dst_off + 2] = 0;
+                dst[dst_off + 3] = 0;
+            } else {
+                let half_a = sum_a / 2;
+                dst[dst_off] = ((sum_r + half_a) / sum_a).min(255) as u8;
+                dst[dst_off + 1] = ((sum_g + half_a) / sum_a).min(255) as u8;
+                dst[dst_off + 2] = ((sum_b + half_a) / sum_a).min(255) as u8;
+                dst[dst_off + 3] = ((sum_a + count / 2) / count).min(255) as u8;
+            }
         }
     }
 
@@ -987,9 +1268,11 @@ mod tests {
     #[test]
     fn downscales_oversized_png_and_roundtrips_valid_dimensions() {
         let big = synthetic_gradient_png(2400, 1200);
-        let (opt, ext, mime, resized) = optimize_image_bytes(&big, Some("png"), 1200);
+        let Some((opt, ext, mime, resized)) = optimize_image_bytes(&big, 1200) else {
+            panic!("expected verified PNG optimization");
+        };
         assert!(resized);
-        assert_eq!(ext.as_deref(), Some("png"));
+        assert_eq!(ext, "png");
         assert_eq!(mime, "image/png");
         assert!(opt.len() < big.len(), "{} vs {}", opt.len(), big.len());
         let decoded = decode_png_rgba8(&opt).unwrap_or(RgbaImage {
@@ -1001,12 +1284,107 @@ mod tests {
     }
 
     #[test]
-    fn keeps_non_png_formats_byte_exact() {
+    fn keeps_non_png_formats_byte_exact_and_rejects_non_images() {
         let svg = br#"<svg width="2000" height="1000" xmlns="http://www.w3.org/2000/svg"></svg>"#;
-        let (opt, ext, mime, resized) = optimize_image_bytes(svg, Some("svg"), 1600);
+        let Some((opt, ext, mime, resized)) = optimize_image_bytes(svg, 1600) else {
+            panic!("expected verified SVG");
+        };
         assert!(!resized);
         assert_eq!(opt, svg);
-        assert_eq!(ext.as_deref(), Some("svg"));
+        assert_eq!(ext, "svg");
         assert_eq!(mime, "image/svg+xml");
+
+        // Unrecognized/non-image bytes must never be emitted into assets/.
+        assert!(optimize_image_bytes(b"root:x:0:0:root:/root:/bin/sh", 1600).is_none());
+        assert!(optimize_image_bytes(b"<html><body>not an image</body></html>", 1600).is_none());
+    }
+
+    #[test]
+    fn apng_is_preserved_verbatim_without_reencoding() {
+        let base = synthetic_gradient_png(200, 100);
+        // Inject an `acTL` chunk immediately after `IHDR` (offset 8 + 25 = 33).
+        let mut apng = Vec::with_capacity(base.len() + 20);
+        apng.extend_from_slice(&base[..33]);
+        let actl_data = [0, 0, 0, 2, 0, 0, 0, 0]; // 2 frames, infinite loop
+        write_png_chunk(&mut apng, *b"acTL", &actl_data);
+        apng.extend_from_slice(&base[33..]);
+
+        let Some((opt, ext, mime, resized)) = optimize_image_bytes(&apng, 50) else {
+            panic!("expected verified APNG");
+        };
+        assert!(!resized, "APNG must not be resized or re-encoded");
+        assert_eq!(ext, "png");
+        assert_eq!(mime, "image/png");
+        assert_eq!(opt, apng, "APNG bytes must be preserved verbatim");
+    }
+
+    #[test]
+    fn sixteen_bit_png_trns_transparency_key_is_preserved() {
+        // 2x1 16-bit RGB PNG where pixel 0 matches tRNS key and pixel 1 does not.
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        let row: [u8; 13] = [
+            0, // None filter
+            0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, // pixel 0: matches tRNS
+            0x12, 0x35, 0x56, 0x78, 0x9A, 0xBC, // pixel 1: differs in low byte -> opaque!
+        ];
+        assert!(encoder.write_all(&row).is_ok());
+        let idat = encoder.finish().unwrap_or_default();
+
+        let mut png = PNG_SIGNATURE.to_vec();
+        let mut ihdr = [0u8; 13];
+        ihdr[0..4].copy_from_slice(&2u32.to_be_bytes());
+        ihdr[4..8].copy_from_slice(&1u32.to_be_bytes());
+        ihdr[8] = 16; // 16-bit
+        ihdr[9] = 2; // RGB
+        write_png_chunk(&mut png, *b"IHDR", &ihdr);
+        write_png_chunk(&mut png, *b"tRNS", &[0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC]);
+        write_png_chunk(&mut png, *b"IDAT", &idat);
+        write_png_chunk(&mut png, *b"IEND", &[]);
+
+        let decoded = decode_png_rgba8(&png).unwrap_or(RgbaImage {
+            width: 0,
+            height: 0,
+            data: Vec::new(),
+        });
+        assert_eq!(
+            decoded.data,
+            vec![0x12, 0x56, 0x9A, 0, 0x12, 0x56, 0x9A, 255]
+        );
+    }
+
+    #[test]
+    fn thirty_two_bit_xrgb_bmp_with_zero_alpha_is_treated_as_opaque() {
+        // Build a minimal 2x1 32-bit BI_RGB BMP where all 4th bytes are 0 (XRGB).
+        let mut bmp = vec![0u8; 54 + 8];
+        bmp[0..2].copy_from_slice(b"BM");
+        let file_size = bmp.len() as u32;
+        bmp[2..6].copy_from_slice(&file_size.to_le_bytes());
+        bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+        bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+        bmp[18..22].copy_from_slice(&2i32.to_le_bytes());
+        bmp[22..26].copy_from_slice(&1i32.to_le_bytes());
+        bmp[26..28].copy_from_slice(&1u16.to_le_bytes());
+        bmp[28..30].copy_from_slice(&32u16.to_le_bytes());
+        // Pixel 0: B=10, G=20, R=30, X=0; Pixel 1: B=40, G=50, R=60, X=0.
+        bmp[54..62].copy_from_slice(&[10, 20, 30, 0, 40, 50, 60, 0]);
+
+        let decoded = decode_bmp_rgba8(&bmp).unwrap_or(RgbaImage {
+            width: 0,
+            height: 0,
+            data: Vec::new(),
+        });
+        assert_eq!(decoded.data, vec![30, 20, 10, 255, 60, 50, 40, 255]);
+    }
+
+    #[test]
+    fn downscale_uses_alpha_premultiplied_weighting() {
+        // 2x1 image: opaque white + transparent black -> should stay pure white (255,255,255,128).
+        let src = RgbaImage {
+            width: 2,
+            height: 1,
+            data: vec![255, 255, 255, 255, 0, 0, 0, 0],
+        };
+        let dst = downscale_rgba(&src, 1, 1);
+        assert_eq!(dst.data, vec![255, 255, 255, 128]);
     }
 }

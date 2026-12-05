@@ -24,9 +24,10 @@ use weavon_core::{Context, Extension, ReaderOptions, Result, default_extensions}
 use weavon_tagsoup::{BorrowedTokenKind, escape_into, render_close, render_open};
 
 use super::{
-    ZipBudget, decode_text, escape_html_attr, is_external_or_special_url, is_zip_bytes,
-    make_callout_block, meta_inlines, percent_decode_str, read_html_fragment, resolve_virtual_path,
-    slugify, store_dedup_media, unpack_zip_entries,
+    ZipBudget, decode_text, escape_html_attr, init_media_dedup, is_external_or_special_url,
+    is_zip_bytes, make_callout_block, meta_inlines, percent_decode_str, read_html_fragment,
+    resolve_virtual_path, slugify, store_dedup_media, unpack_zip_entries,
+    warn_escaping_archive_image,
 };
 
 /// Maximum recursion depth for nested `<aside>` / `<details>` blocks in Notion Markdown.
@@ -208,8 +209,7 @@ fn read_notion_zip(bytes: &[u8], options: &ReaderOptions, context: &mut Context)
 
     // Store all media files in context.media with content-hash deduplication.
     media_entries.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut hash_to_key: HashMap<String, Text> = HashMap::new();
-    let mut used_media_keys: HashSet<String> = HashSet::new();
+    let (mut hash_to_key, mut used_media_keys) = init_media_dedup(context);
     let mut media_lookup: HashMap<String, Text> = HashMap::new();
     for (raw_path, data) in media_entries {
         let filename = raw_path.rsplit('/').next().unwrap_or(&raw_path);
@@ -248,7 +248,14 @@ fn read_notion_zip(bytes: &[u8], options: &ReaderOptions, context: &mut Context)
             Some((dir, _)) => dir,
             None => "",
         };
-        rewrite_notion_links(&mut part, base_dir, &page_lookup, &media_lookup);
+        rewrite_notion_links(
+            &mut part,
+            base_dir,
+            &page_lookup,
+            &media_lookup,
+            true,
+            context,
+        );
         ensure_page_anchor(&mut part, &entry.title, &entry.slug);
 
         if idx == 0 {
@@ -279,7 +286,7 @@ fn read_notion_single(
     };
     let empty_pages = HashMap::new();
     let empty_media = HashMap::new();
-    rewrite_notion_links(&mut doc, "", &empty_pages, &empty_media);
+    rewrite_notion_links(&mut doc, "", &empty_pages, &empty_media, false, context);
     Ok(doc)
 }
 
@@ -325,11 +332,22 @@ fn ensure_page_anchor(doc: &mut Pandoc, title: &str, slug: &str) {
     }
 }
 
+fn is_notion_page_path(path: &str) -> bool {
+    let clean = path.split('?').next().unwrap_or(path);
+    let lower = clean.to_ascii_lowercase();
+    lower.ends_with(".md")
+        || lower.ends_with(".markdown")
+        || lower.ends_with(".html")
+        || lower.ends_with(".htm")
+}
+
 fn rewrite_notion_links(
     doc: &mut Pandoc,
     base_dir: &str,
     page_lookup: &HashMap<String, String>,
     media_lookup: &HashMap<String, Text>,
+    in_zip: bool,
+    context: &mut Context,
 ) {
     walk_inlines_mut(doc, |inline| match inline {
         Inline::Image(b) => {
@@ -340,6 +358,8 @@ fn rewrite_notion_links(
                 page_lookup,
                 media_lookup,
                 true,
+                in_zip,
+                context,
             ));
         }
         Inline::Link(b) => {
@@ -350,6 +370,8 @@ fn rewrite_notion_links(
                 page_lookup,
                 media_lookup,
                 false,
+                in_zip,
+                context,
             ));
         }
         _ => {}
@@ -362,6 +384,8 @@ fn rewrite_target(
     page_lookup: &HashMap<String, String>,
     media_lookup: &HashMap<String, Text>,
     is_image: bool,
+    in_zip: bool,
+    context: &mut Context,
 ) -> String {
     if is_external_or_special_url(raw_url) {
         return raw_url.to_owned();
@@ -370,48 +394,61 @@ fn rewrite_target(
         Some((p, f)) => (p, Some(f)),
         None => (raw_url, None),
     };
+
+    // Standalone (non-ZIP) `.md`/`.html`: keep local image and attachment paths intact
+    // on disk; only clean Notion UUID suffixes on page links.
+    if !in_zip {
+        if !is_image && is_notion_page_path(path_part) && has_notion_uuid_in_path(raw_url) {
+            return clean_notion_path(raw_url);
+        }
+        return raw_url.to_owned();
+    }
+
     let decoded = percent_decode_str(path_part);
     let resolved = resolve_virtual_path(base_dir, &decoded);
 
-    // Check bundled media first.
-    let lookup_media = |candidate: &str| -> Option<String> {
-        media_lookup
-            .get(candidate)
-            .or_else(|| media_lookup.get(&candidate.to_ascii_lowercase()))
-            .or_else(|| media_lookup.get(&clean_notion_path(candidate)))
-            .map(ToString::to_string)
-    };
-    if let Some(res) = &resolved
-        && let Some(found) = lookup_media(res)
-    {
-        return found;
-    }
-    if let Some(found) = lookup_media(&decoded) {
-        return found;
+    // Neutralize escaping relative image paths inside ZIP archives so downstream
+    // binary writers cannot resolve `../` paths against the host filesystem.
+    if is_image && resolved.is_none() {
+        warn_escaping_archive_image(context, raw_url);
+        return String::new();
     }
 
-    // Check bundled pages (for links).
-    if !is_image {
-        let lookup_page = |candidate: &str| -> Option<String> {
-            page_lookup
+    if let Some(res) = &resolved {
+        // Check bundled media first.
+        let lookup_media = |candidate: &str| -> Option<String> {
+            media_lookup
                 .get(candidate)
-                .or_else(|| page_lookup.get(&candidate.to_ascii_lowercase()))
-                .or_else(|| page_lookup.get(&clean_notion_path(candidate)))
-                .cloned()
+                .or_else(|| media_lookup.get(&candidate.to_ascii_lowercase()))
+                .or_else(|| media_lookup.get(&clean_notion_path(candidate)))
+                .map(ToString::to_string)
         };
-        if let Some(res) = &resolved
-            && let Some(anchor) = lookup_page(res)
-        {
-            return anchor;
+        if let Some(found) = lookup_media(res).or_else(|| lookup_media(&decoded)) {
+            return found;
         }
-        if let Some(anchor) = lookup_page(&decoded) {
-            return anchor;
-        }
-    }
 
-    // Single-file or external relative Notion link with 32-hex UUID suffix.
-    if has_notion_uuid_in_path(raw_url) {
-        return clean_notion_path(raw_url);
+        // Check bundled pages (for links), preserving `#fragment` when present.
+        if !is_image {
+            let lookup_page = |candidate: &str| -> Option<String> {
+                page_lookup
+                    .get(candidate)
+                    .or_else(|| page_lookup.get(&candidate.to_ascii_lowercase()))
+                    .or_else(|| page_lookup.get(&clean_notion_path(candidate)))
+                    .cloned()
+            };
+            if let Some(anchor) = lookup_page(res).or_else(|| lookup_page(&decoded)) {
+                return match frag {
+                    Some(f) if !f.is_empty() => {
+                        format!("#{}", slugify(&percent_decode_str(f)))
+                    }
+                    _ => anchor,
+                };
+            }
+        }
+
+        if has_notion_uuid_in_path(raw_url) {
+            return clean_notion_path(raw_url);
+        }
     }
 
     match frag {

@@ -362,3 +362,200 @@ fn notion_and_confluence_are_native_only_formats() {
         ));
     }
 }
+
+#[test]
+fn zip_escaping_relative_image_urls_are_neutralized_with_warning() {
+    let notion_zip = make_zip(&[(
+        "Spec 4a1b2c3d4e5f60718293a4b5c6d7e8f9.md",
+        b"# Spec\n\n![Leak](../secret.png)\n",
+    )]);
+    let mut ctx = Context::pure().with_compat(CompatMode::Native);
+    let doc = read_notion(&notion_zip, &ReaderOptions::default(), &mut ctx)
+        .ok()
+        .unwrap_or_default();
+    let images = collect_images(&doc);
+    assert_eq!(images, vec![""], "escaping image URL must be cleared");
+    assert!(
+        ctx.diagnostics()
+            .iter()
+            .any(|d| d.code == "unsafe-archive-image-path"),
+        "expected warning diagnostic: {:?}",
+        ctx.diagnostics()
+    );
+
+    let conf_zip = make_zip(&[(
+        "index.html",
+        br#"<html><body><h1>Home</h1><p><img src="../../etc/secret.png" alt="Leak"/></p></body></html>"#,
+    )]);
+    let mut conf_ctx = Context::pure().with_compat(CompatMode::Native);
+    let conf_doc = read_confluence(&conf_zip, &ReaderOptions::default(), &mut conf_ctx)
+        .ok()
+        .unwrap_or_default();
+    let conf_images = collect_images(&conf_doc);
+    assert_eq!(conf_images, vec![""], "escaping image URL must be cleared");
+    assert!(
+        conf_ctx
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == "unsafe-archive-image-path"),
+        "expected warning diagnostic: {:?}",
+        conf_ctx.diagnostics()
+    );
+}
+
+#[test]
+fn multi_archive_import_does_not_overwrite_colliding_media_keys() {
+    let mut png_two = SAMPLE_PNG.to_vec();
+    png_two.extend_from_slice(b"extra");
+
+    let zip1 = make_zip(&[
+        ("One.md", b"# One\n\n![Hero](hero.png)\n"),
+        ("hero.png", SAMPLE_PNG),
+    ]);
+    let zip2 = make_zip(&[
+        ("Two.md", b"# Two\n\n![Hero](hero.png)\n"),
+        ("hero.png", &png_two),
+    ]);
+
+    let mut ctx = Context::pure().with_compat(CompatMode::Native);
+    let doc1 = read_notion(&zip1, &ReaderOptions::default(), &mut ctx)
+        .ok()
+        .unwrap_or_default();
+    let doc2 = read_notion(&zip2, &ReaderOptions::default(), &mut ctx)
+        .ok()
+        .unwrap_or_default();
+
+    assert_eq!(
+        ctx.media.len(),
+        2,
+        "both distinct hero.png assets must exist"
+    );
+    let img1 = collect_images(&doc1);
+    let img2 = collect_images(&doc2);
+    assert_eq!(img1.len(), 1);
+    assert_eq!(img2.len(), 1);
+    assert_ne!(img1[0], img2[0], "second archive must get distinct key");
+    assert_eq!(
+        ctx.media
+            .get(img1[0].as_str())
+            .map(|m| m.contents.as_slice()),
+        Some(SAMPLE_PNG)
+    );
+    assert_eq!(
+        ctx.media
+            .get(img2[0].as_str())
+            .map(|m| m.contents.as_slice()),
+        Some(png_two.as_slice())
+    );
+}
+
+#[test]
+fn notion_preserves_link_fragments_and_standalone_attachment_paths() {
+    let zip = make_zip(&[
+        (
+            "Spec 4a1b2c3d4e5f60718293a4b5c6d7e8f9.md",
+            b"# Spec\n\nSee [Setup](Guide%200123456789abcdef0123456789abcdef.md#Quick%20Start).\n",
+        ),
+        (
+            "Guide 0123456789abcdef0123456789abcdef.md",
+            b"# Guide\n\n## Quick Start\n\nBody.\n",
+        ),
+    ]);
+    let mut ctx = Context::pure().with_compat(CompatMode::Native);
+    let doc = read_notion(&zip, &ReaderOptions::default(), &mut ctx)
+        .ok()
+        .unwrap_or_default();
+    let links = collect_links(&doc);
+    assert!(
+        links.iter().any(|u| u == "#quick-start"),
+        "expected fragment preserved: {links:?}"
+    );
+
+    // Standalone (non-ZIP) markdown must leave local attachment/image paths intact.
+    let standalone_md = concat!(
+        "# Standalone\n\n",
+        "![Hero](Spec%204a1b2c3d4e5f60718293a4b5c6d7e8f9/Hero%20aaaa1111bbbb2222cccc3333dddd4444.png)\n\n",
+        "[PDF](Spec%204a1b2c3d4e5f60718293a4b5c6d7e8f9/Report%20aaaa1111bbbb2222cccc3333dddd4444.pdf)\n\n",
+        "[Other](Other%200123456789abcdef0123456789abcdef.md)\n",
+    );
+    let mut standalone_ctx = Context::pure().with_compat(CompatMode::Native);
+    let standalone_doc = read_notion(
+        standalone_md.as_bytes(),
+        &ReaderOptions::default(),
+        &mut standalone_ctx,
+    )
+    .ok()
+    .unwrap_or_default();
+    let imgs = collect_images(&standalone_doc);
+    assert_eq!(
+        imgs,
+        vec!["Spec%204a1b2c3d4e5f60718293a4b5c6d7e8f9/Hero%20aaaa1111bbbb2222cccc3333dddd4444.png"]
+    );
+    let slinks = collect_links(&standalone_doc);
+    assert!(
+        slinks.iter().any(|u| u
+            == "Spec%204a1b2c3d4e5f60718293a4b5c6d7e8f9/Report%20aaaa1111bbbb2222cccc3333dddd4444.pdf"),
+        "standalone attachment link must stay intact: {slinks:?}"
+    );
+    assert!(
+        slinks.iter().any(|u| u == "other.md"),
+        "standalone page link should still clean UUID: {slinks:?}"
+    );
+}
+
+#[test]
+fn confluence_author_without_comma_and_zip_intra_page_links() {
+    let html = concat!(
+        r#"<html><body><div id="page"><div id="main">"#,
+        r#"<h1 id="title-heading"><span id="title-text">Single Author</span></h1>"#,
+        r#"<div class="page-metadata">Created by Alice on Mar 10, 2026</div>"#,
+        r#"<div id="main-content"><p>Body.</p></div>"#,
+        r#"</div></div></body></html>"#,
+    );
+    let mut ctx = Context::pure().with_compat(CompatMode::Native);
+    let doc = read_confluence(html.as_bytes(), &ReaderOptions::default(), &mut ctx)
+        .ok()
+        .unwrap_or_default();
+    assert_eq!(
+        doc.meta
+            .get("author")
+            .map(|v| stringify_meta(v).into_string())
+            .as_deref(),
+        Some("Alice")
+    );
+    assert_eq!(
+        doc.meta
+            .get("date")
+            .map(|v| stringify_meta(v).into_string())
+            .as_deref(),
+        Some("Mar 10, 2026")
+    );
+
+    // Confluence ZIP intra-page HTML links rewrite to `#<page-slug>` anchors.
+    let conf_zip = make_zip(&[
+        (
+            "index.html",
+            br#"<html><body><h1>Space Home</h1><p>Read <a href="Architecture_12345.html">Architecture</a>.</p></body></html>"#,
+        ),
+        (
+            "Architecture_12345.html",
+            br#"<html><body><h1>Architecture Guide</h1><p>Details.</p></body></html>"#,
+        ),
+    ]);
+    let mut zip_ctx = Context::pure().with_compat(CompatMode::Native);
+    let zip_doc = read_confluence(&conf_zip, &ReaderOptions::default(), &mut zip_ctx)
+        .ok()
+        .unwrap_or_default();
+    let links = collect_links(&zip_doc);
+    assert!(
+        links.iter().any(|u| u == "#architecture-guide"),
+        "expected bundled page link rewritten to #architecture-guide: {links:?}"
+    );
+    assert!(
+        zip_doc
+            .blocks
+            .iter()
+            .any(|b| matches!(b, Block::Header(h) if h.1.id == "architecture-guide")),
+        "expected target page heading to carry matching anchor id"
+    );
+}
