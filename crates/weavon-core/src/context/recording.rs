@@ -98,6 +98,11 @@ impl<H: Host> Host for RecordingHost<H> {
         self.inner.read_file_limited(path, max_bytes)
     }
 
+    fn read_font(&mut self, path: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
+        self.log.record(path);
+        self.inner.read_font(path, max_bytes)
+    }
+
     fn file_exists(&mut self, path: &str) -> bool {
         self.log.record(path);
         self.inner.file_exists(path)

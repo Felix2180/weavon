@@ -829,6 +829,25 @@ impl<'a> Face<'a> {
         Some(cids)
     }
 
+    /// Returns the character collection (`Registry`, `Ordering` and
+    /// `Supplement`) of a CID-keyed `CFF ` face, from the `ROS` operator of
+    /// the Top DICT. Returns `None` when the face is not CID-keyed, when the
+    /// Top DICT is damaged, or when `ROS` names a standard string, which no
+    /// real character collection uses.
+    pub fn cid_system_info(&self) -> Option<CidSystemInfo> {
+        if !self.idx.cid_keyed {
+            return None;
+        }
+        let cff = self.opt_table(self.idx.cff);
+        let top = cff_top_dict(cff)?;
+        let [registry, ordering, supplement] = top.ros_operands?;
+        Some(CidSystemInfo {
+            registry: cff_custom_string(cff, top.strings, registry)?,
+            ordering: cff_custom_string(cff, top.strings, ordering)?,
+            supplement,
+        })
+    }
+
     /// Returns the kind of outlines of the font.
     pub fn outline_format(&self) -> OutlineFormat {
         self.idx.outline
@@ -1205,33 +1224,101 @@ impl<'a> Face<'a> {
     }
 }
 
-/// Returns the byte size of the CFF INDEX at `pos`, and the bounds of its
-/// first element.
-fn cff_index(cff: &[u8], pos: usize) -> Option<(usize, Option<(usize, usize)>)> {
-    let count = usize::from(u16_at(cff, pos)?);
-    if count == 0 {
-        return Some((2, None));
+/// The header of a CFF INDEX with at least one element.
+struct CffIndex {
+    pos: usize,
+    count: usize,
+    off_size: usize,
+    /// The position one byte before the data (offsets are 1-based).
+    data: usize,
+}
+
+impl CffIndex {
+    /// Reads the header of the CFF INDEX at `pos`. Returns `Ok(None)` for
+    /// an empty INDEX (2 bytes).
+    fn at(cff: &[u8], pos: usize) -> Option<Option<Self>> {
+        let count = usize::from(u16_at(cff, pos)?);
+        if count == 0 {
+            return Some(None);
+        }
+        let off_size = usize::from(u8_at(cff, pos + 2)?);
+        if !(1..=4).contains(&off_size) {
+            return None;
+        }
+        let data = (pos + 3 + (count + 1) * off_size).checked_sub(1)?;
+        Some(Some(CffIndex {
+            pos,
+            count,
+            off_size,
+            data,
+        }))
     }
-    let off_size = usize::from(u8_at(cff, pos + 2)?);
-    if !(1..=4).contains(&off_size) {
-        return None;
-    }
-    let offset = |k: usize| -> Option<usize> {
-        let bytes = slice(cff, pos + 3 + k * off_size, off_size)?;
+
+    /// Returns offset `k` (from 0 to `count`) of the INDEX.
+    fn offset(&self, cff: &[u8], k: usize) -> Option<usize> {
+        let bytes = slice(cff, self.pos + 3 + k * self.off_size, self.off_size)?;
         Some(
             bytes
                 .iter()
                 .fold(0usize, |acc, b| (acc << 8) | usize::from(*b)),
         )
+    }
+
+    /// Returns the bounds of element `k`.
+    fn item(&self, cff: &[u8], k: usize) -> Option<(usize, usize)> {
+        if k >= self.count {
+            return None;
+        }
+        let (start, end) = (self.offset(cff, k)?, self.offset(cff, k + 1)?);
+        if start == 0 || end < start {
+            return None;
+        }
+        Some((self.data.checked_add(start)?, self.data.checked_add(end)?))
+    }
+}
+
+/// Returns the byte size of the CFF INDEX at `pos`, and the bounds of its
+/// first element.
+fn cff_index(cff: &[u8], pos: usize) -> Option<(usize, Option<(usize, usize)>)> {
+    let Some(index) = CffIndex::at(cff, pos)? else {
+        return Some((2, None));
     };
-    // The data starts one byte before the first offset (offsets are 1-based).
-    let data = (pos + 3 + (count + 1) * off_size).checked_sub(1)?;
-    let (first, second, last) = (offset(0)?, offset(1)?, offset(count)?);
-    if first == 0 || second < first || last < second {
+    let first = index.item(cff, 0)?;
+    let end = index.data.checked_add(index.offset(cff, index.count)?)?;
+    if end < first.1 {
         return None;
     }
-    let size = data.checked_add(last)?.checked_sub(pos)?;
-    Some((size, Some((data + first, data + second))))
+    Some((end.checked_sub(pos)?, Some(first)))
+}
+
+/// The number of standard strings of CFF (SIDs 0 to 390). A larger SID
+/// selects an element of the String INDEX.
+const CFF_STANDARD_STRINGS: u16 = 391;
+
+/// Returns the custom string `sid` of a `CFF ` table from its String INDEX
+/// at `strings`. A standard string (SID below 391) gives `None`.
+fn cff_custom_string(cff: &[u8], strings: usize, sid: i64) -> Option<String> {
+    let sid = u16::try_from(sid).ok()?.checked_sub(CFF_STANDARD_STRINGS)?;
+    let index = CffIndex::at(cff, strings)??;
+    let (start, end) = index.item(cff, usize::from(sid))?;
+    let bytes = cff.get(start..end)?;
+    bytes
+        .iter()
+        .all(u8::is_ascii_graphic)
+        .then(|| String::from_utf8_lossy(bytes).into_owned())
+}
+
+/// The character collection of a CID-keyed `CFF ` font: the operands of the
+/// `ROS` operator of the Top DICT. A PDF gives these values in the
+/// `/CIDSystemInfo` of the font.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CidSystemInfo {
+    /// The issuer of the character collection, for example `Adobe`.
+    pub registry: String,
+    /// The name of the character collection, for example `Japan1`.
+    pub ordering: String,
+    /// The version of the character collection.
+    pub supplement: i64,
 }
 
 /// The values of a CFF Top DICT that the face reads.
@@ -1239,8 +1326,13 @@ fn cff_index(cff: &[u8], pos: usize) -> Option<(usize, Option<(usize, usize)>)> 
 pub(crate) struct TopDict {
     /// The DICT has the `ROS` operator (`12 30`): the font is CID-keyed.
     pub(crate) ros: bool,
+    /// The registry SID, the ordering SID and the supplement of `ROS`,
+    /// when the operator has these three operands.
+    pub(crate) ros_operands: Option<[i64; 3]>,
     /// The offset of the charset from the start of the `CFF ` table.
     pub(crate) charset: Option<usize>,
+    /// The offset of the String INDEX from the start of the `CFF ` table.
+    pub(crate) strings: usize,
 }
 
 /// The largest number of operands before one DICT operator.
@@ -1250,10 +1342,14 @@ const MAX_DICT_OPERANDS: usize = 48;
 pub(crate) fn cff_top_dict(cff: &[u8]) -> Option<TopDict> {
     let header = usize::from(u8_at(cff, 2)?);
     let (names, _) = cff_index(cff, header)?;
-    let (_, top) = cff_index(cff, header.checked_add(names)?)?;
+    let top_pos = header.checked_add(names)?;
+    let (top_size, top) = cff_index(cff, top_pos)?;
     let (start, end) = top?;
     let dict = cff.get(start..end)?;
-    let mut out = TopDict::default();
+    let mut out = TopDict {
+        strings: top_pos.checked_add(top_size)?,
+        ..TopDict::default()
+    };
     let mut operands: Vec<i64> = Vec::new();
     let mut pos = 0;
     while let Some(&b0) = dict.get(pos) {
@@ -1266,7 +1362,15 @@ pub(crate) fn cff_top_dict(cff: &[u8]) -> Option<TopDict> {
                     (i64::from(b0), 1)
                 };
                 match op {
-                    1230 => out.ros = true,
+                    1230 => {
+                        out.ros = true;
+                        out.ros_operands = match operands.as_slice() {
+                            &[registry, ordering, supplement] => {
+                                Some([registry, ordering, supplement])
+                            }
+                            _ => None,
+                        };
+                    }
                     15 => {
                         out.charset = operands.last().and_then(|&v| usize::try_from(v).ok());
                     }
@@ -1338,10 +1442,11 @@ fn cff_charset(cff: &[u8], offset: usize, num_glyphs: u16) -> Option<Vec<u16>> {
                     u16_at(cff, pos + 2)?
                 };
                 pos += if format == 1 { 3 } else { 4 };
+                // A range with more glyphs than the font has left is damaged.
+                if usize::from(left) >= count - out.len() {
+                    return None;
+                }
                 for k in 0..=left {
-                    if out.len() >= count {
-                        break;
-                    }
                     out.push(first.checked_add(k)?);
                 }
             }

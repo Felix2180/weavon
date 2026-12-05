@@ -463,6 +463,12 @@ impl<H: Host> Host for PolicyHost<H> {
         })
     }
 
+    fn read_font(&mut self, path: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
+        self.read_checked(path, |inner, canonical| {
+            inner.read_font(canonical, max_bytes)
+        })
+    }
+
     fn file_exists(&mut self, path: &str) -> bool {
         self.permitted(path, Access::Read)
             .is_ok_and(|canonical| self.inner.file_exists(&canonical))

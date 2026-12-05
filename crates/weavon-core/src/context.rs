@@ -221,6 +221,15 @@ pub trait Host: Send {
         Ok(bytes)
     }
 
+    /// Reads a font file of at most `max_bytes` bytes for a font loader.
+    ///
+    /// A host that limits file access can permit a font file here only, so
+    /// that an image, an include or a package of a document cannot read
+    /// it. The default calls [`Host::read_file_limited`].
+    fn read_font(&mut self, path: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
+        self.read_file_limited(path, max_bytes)
+    }
+
     /// Reads a regular file, rejecting directories, FIFOs, sockets, and devices
     /// on the opened file handle without blocking. When `max_bytes` is `Some`,
     /// stops after `max_bytes + 1` bytes.

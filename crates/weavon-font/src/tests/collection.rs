@@ -246,6 +246,43 @@ fn standalone_sfnt_extracts_one_face_of_a_collection() {
     );
 }
 
+/// The big-endian `u32` sum of `data`, zero padded.
+fn u32_sum(data: &[u8]) -> u32 {
+    data.chunks(4).fold(0u32, |sum, chunk| {
+        let mut word = [0u8; 4];
+        word[..chunk.len()].copy_from_slice(chunk);
+        sum.wrapping_add(u32::from_be_bytes(word))
+    })
+}
+
+/// The table checksums and `head.checkSumAdjustment` of an extracted face
+/// follow the OpenType rule: both count `checkSumAdjustment` as 0, and the
+/// sum of the whole file is `0xB1B0AFBA`.
+#[test]
+fn standalone_sfnt_writes_valid_checksums() {
+    let data = regular_and_bold(1);
+    let face = Face::parse_index(&data, 1, &FontLimits::default()).expect("face 1");
+    let sfnt = face.standalone_sfnt().expect("extracted face");
+    let word =
+        |pos: usize| u32::from_be_bytes([sfnt[pos], sfnt[pos + 1], sfnt[pos + 2], sfnt[pos + 3]]);
+    let tables = usize::from(u16::from_be_bytes([sfnt[4], sfnt[5]]));
+    let mut saw_head = false;
+    for i in 0..tables {
+        let record = 12 + 16 * i;
+        let (stored, offset, length) = (word(record + 4), word(record + 8), word(record + 12));
+        let start = usize::try_from(offset).expect("offset");
+        let mut table = sfnt[start..start + usize::try_from(length).expect("length")].to_vec();
+        if sfnt[record..record + 4] == *b"head" {
+            saw_head = true;
+            assert_ne!(word(start + 8), 0, "the face has a checkSumAdjustment");
+            table[8..12].fill(0);
+        }
+        assert_eq!(stored, u32_sum(&table), "table {i}");
+    }
+    assert!(saw_head);
+    assert_eq!(u32_sum(&sfnt), 0xB1B0_AFBA);
+}
+
 #[test]
 fn face_data_parses_collection_faces_that_share_bytes() {
     let data = Arc::new(regular_and_bold(2));
@@ -303,6 +340,16 @@ fn damaged_collection_headers_give_errors() {
             "a face offset is outside the file"
         ))
     );
+    // In version 2.0, a face offset in the `DSIG` fields of the header.
+    let mut dsig = regular_and_bold(2);
+    dsig[12..16].copy_from_slice(&(12u32 + 4 * 2).to_be_bytes());
+    assert_eq!(
+        header(&dsig),
+        Some(FontError::BadCollection(
+            "a face offset is outside the file"
+        ))
+    );
+    assert!(Collection::parse(&regular_and_bold(2), &limits).is_ok());
     // A face that is itself a collection.
     let mut nested = good.clone();
     let dir =
@@ -446,11 +493,19 @@ fn cid_map_reads_each_charset_format() {
     );
     // Format 2: ranges with a 16-bit count.
     assert_eq!(cids(4, &[2, 0, 1, 0, 2]), Some(vec![0, 1, 2, 3]));
+    // A range with more glyphs than the font has left gives None.
+    assert_eq!(cids(4, &[1, 0, 100, 3]), None);
+    assert_eq!(cids(4, &[2, 0, 1, 0, 3]), None);
+    assert_eq!(cids(5, &[1, 0, 100, 2, 0, 50, 1]), None);
     // A truncated charset, an unknown format and a repeated CID give None.
     assert_eq!(cids(4, &[0, 0, 7]), None);
     assert_eq!(cids(2, &[3, 0, 1]), None);
     assert_eq!(cids(3, &[0, 0, 7, 0, 7]), None);
     // A name-keyed font has no CID map.
+    // The ROS of the test font names standard strings (SID 0).
+    let data = cff_face(4, cff_with_charset(&[2, 0, 1, 0, 2]));
+    let face = Face::parse(&data, &limits).expect("cff face");
+    assert_eq!(face.cid_system_info(), None);
     let named = cff_face(1, {
         let mut out = vec![1, 0, 4, 1];
         out.extend([0, 1, 1, 1, 2, b'A', 0, 1, 1, 1, 3, 139, 17]);
@@ -459,4 +514,40 @@ fn cid_map_reads_each_charset_format() {
     let face = Face::parse(&named, &limits).expect("named face");
     assert!(!face.is_cid_keyed_cff());
     assert_eq!(face.cid_map(), None);
+}
+
+/// A CID-keyed `CFF ` table whose `ROS` names the custom strings `Adobe`
+/// and `Japan1` (SIDs 391 and 392) and the supplement 6.
+fn cff_with_ros() -> Vec<u8> {
+    // ROS: 391 and 392 as 2-byte integers (248 27, 248 28), 6 as 145.
+    let top = [248, 27, 248, 28, 145, 12, 30];
+    let mut out = vec![1, 0, 4, 1];
+    out.extend([0, 1, 1, 1, 2, b'A']);
+    out.extend([0, 1, 1, 1, 1 + u8::try_from(top.len()).unwrap_or(0)]);
+    out.extend(top);
+    // String INDEX: "Adobe" and "Japan1". Then an empty Global Subr INDEX.
+    out.extend([0, 2, 1, 1, 6, 12]);
+    out.extend(b"AdobeJapan1");
+    out.extend([0, 0]);
+    out
+}
+
+#[test]
+fn cid_system_info_reads_the_ros_of_the_top_dict() {
+    let limits = FontLimits::default();
+    let data = cff_face(1, cff_with_ros());
+    let face = Face::parse(&data, &limits).expect("cff face");
+    assert!(face.is_cid_keyed_cff());
+    assert_eq!(
+        face.cid_system_info(),
+        Some(CidSystemInfo {
+            registry: "Adobe".to_owned(),
+            ordering: "Japan1".to_owned(),
+            supplement: 6,
+        })
+    );
+    // A TrueType font has no character collection.
+    let single = main_font();
+    let face = Face::parse(&single, &limits).expect("single");
+    assert_eq!(face.cid_system_info(), None);
 }

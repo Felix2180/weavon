@@ -20,7 +20,7 @@ use std::fmt::{self, Write as _};
 use weavon_core::shared::{civil_date, sha256_parts};
 use weavon_core::{Context, Diagnostic, Error, Result};
 use weavon_data::fonts::srgb_v2_icc;
-use weavon_font::{GlyphId, subset_truetype, to_unicode_cmap};
+use weavon_font::{CidSystemInfo, GlyphId, subset_truetype, to_unicode_cmap};
 
 use super::DocInfo;
 use super::font::{Face, Fonts};
@@ -616,6 +616,24 @@ struct FaceObjects {
     italic_angle: f64,
     /// The subset glyph ID of each glyph, or `None` when the IDs stay.
     map: Option<BTreeMap<GlyphId, u16>>,
+    /// The `/CIDSystemInfo` dictionary: the character collection of a
+    /// CID-keyed CFF face, else `Adobe-Identity-0`.
+    system_info: String,
+}
+
+/// Returns the `/CIDSystemInfo` dictionary of a character collection.
+fn cid_system_info(info: Option<CidSystemInfo>) -> String {
+    let info = info.unwrap_or_else(|| CidSystemInfo {
+        registry: "Adobe".to_owned(),
+        ordering: "Identity".to_owned(),
+        supplement: 0,
+    });
+    let mut out = String::from("<< /Registry ");
+    push_literal(&mut out, info.registry.as_bytes());
+    out.push_str(" /Ordering ");
+    push_literal(&mut out, info.ordering.as_bytes());
+    let _ = write!(out, " /Supplement {} >>", info.supplement);
+    out
 }
 
 /// Writes the fonts of each used resource. Returns the font resource
@@ -685,8 +703,8 @@ fn write_fonts(
         file.object(
             cid,
             &format!(
-                "<< /Type /Font /Subtype /{subtype} /BaseFont /{name} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {descriptor} 0 R /W {}{map} >>",
-                objects.widths
+                "<< /Type /Font /Subtype /{subtype} /BaseFont /{name} /CIDSystemInfo {} /FontDescriptor {descriptor} 0 R /W {}{map} >>",
+                objects.system_info, objects.widths
             ),
         )?;
         file.object(
@@ -841,6 +859,7 @@ fn embed_face(file: &mut PdfFile, face: &Face, context: &mut Context) -> Result<
         })),
         italic_angle: f64::from(metrics.italic_angle),
         map,
+        system_info: cid_system_info(if cff { data.cid_system_info() } else { None }),
     })
 }
 
@@ -1141,6 +1160,23 @@ fn write_outlines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cid_system_info_gives_the_character_collection_of_the_face() {
+        assert_eq!(
+            cid_system_info(None),
+            "<< /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>"
+        );
+        let japan = CidSystemInfo {
+            registry: "Adobe".to_owned(),
+            ordering: "Japan1".to_owned(),
+            supplement: 6,
+        };
+        assert_eq!(
+            cid_system_info(Some(japan)),
+            "<< /Registry (Adobe) /Ordering (Japan1) /Supplement 6 >>"
+        );
+    }
 
     #[test]
     fn formats_numbers_dates_and_strings() {

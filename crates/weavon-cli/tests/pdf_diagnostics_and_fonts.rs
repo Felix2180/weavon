@@ -697,6 +697,67 @@ fn sandbox_font_permission_does_not_extend_to_other_document_paths() {
     );
 }
 
+/// An image that names a font file of `-V mainfont` stays blocked under
+/// `--sandbox`: only the font loader reads the font file. The EPUB writer
+/// does not package it.
+#[test]
+fn sandbox_blocks_an_image_that_names_a_caller_font() {
+    let fixture = Fixture::new("sandbox-font-image");
+    // A relative path: the image and `mainfont` name the same text, and a
+    // space in the temporary folder does not change the image URL.
+    fs::write(fixture.path("font.ttf"), COUSINE).unwrap();
+    fs::write(fixture.path("image.md"), "![font](font.ttf)\n").unwrap();
+    let output = Command::new(WEAVON)
+        .current_dir(&fixture.0)
+        .args(["image.md", "--sandbox", "-V", "mainfont=font.ttf"])
+        .args(["-o", "out.epub"])
+        .output()
+        .unwrap();
+    let errors = stderr(&output);
+    assert!(output.status.success(), "{errors}");
+    assert!(
+        errors.contains("Could not fetch resource font.ttf"),
+        "{errors}"
+    );
+    // The names of the ZIP entries are not compressed.
+    let epub = fs::read(fixture.path("out.epub")).unwrap();
+    assert!(
+        !epub.windows(11).any(|w| w == b"EPUB/media/"),
+        "the EPUB packages the font file"
+    );
+}
+
+/// A font pack link in the data folder that points outside the font pack
+/// folder loads without `--sandbox`, but not with it.
+#[cfg(unix)]
+#[test]
+fn sandbox_blocks_a_font_pack_link_to_a_file_outside_the_font_pack_folder() {
+    let fixture = Fixture::new("sandbox-pack-link");
+    let fonts = fixture.path("data").join("fonts");
+    fs::create_dir_all(&fonts).unwrap();
+    let outside = fixture.path("outside.ttf");
+    fs::write(&outside, synthetic_cjk_font()).unwrap();
+    std::os::unix::fs::symlink(&outside, fonts.join("NanumGothic-Regular.ttf")).unwrap();
+    assert_synthetic_font_embeds(&fixture, &[]);
+
+    let output = fixture.convert(&["--sandbox"]);
+    let errors = stderr(&output);
+    assert!(output.status.success(), "{errors}");
+    assert!(errors.contains("W_PDF_GLYPH_MISSING"), "{errors}");
+    let pdf = fs::read(fixture.path("out.pdf")).unwrap();
+    assert!(!String::from_utf8_lossy(&pdf).contains(SYNTHETIC_NAME));
+
+    // A link to a file in the font pack folder loads with `--sandbox`.
+    fs::remove_file(fonts.join("NanumGothic-Regular.ttf")).unwrap();
+    fs::rename(&outside, fonts.join("real.ttf")).unwrap();
+    std::os::unix::fs::symlink(
+        fonts.join("real.ttf"),
+        fonts.join("NanumGothic-Regular.ttf"),
+    )
+    .unwrap();
+    assert_synthetic_font_embeds(&fixture, &["--sandbox"]);
+}
+
 /// The path of the Cousine font in the source tree.
 const COUSINE_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),

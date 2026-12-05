@@ -407,6 +407,15 @@ pub(crate) fn build_sfnt_version(
     mut tables: Vec<([u8; 4], Vec<u8>)>,
 ) -> Result<Vec<u8>, FontError> {
     tables.sort_by_key(|t| t.0);
+    // The `head` checksum and the file checksum count
+    // `checkSumAdjustment` (bytes 8..12 of `head`) as 0.
+    for (t, data) in &mut tables {
+        if *t == tag::HEAD
+            && let Some(adjustment) = data.get_mut(8..12)
+        {
+            adjustment.fill(0);
+        }
+    }
     let n = to_u16(tables.len(), tag::SFNT)?;
     let (range, sel, shift) = search_params(n, 16);
     let total = tables

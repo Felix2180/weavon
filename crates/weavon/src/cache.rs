@@ -834,6 +834,16 @@ impl<H: Host> Host for CachedHost<H> {
         }
     }
 
+    /// A host that is not sandboxed reads a font as a file, so the cache
+    /// serves it. A sandboxed host decides alone which fonts read.
+    fn read_font(&mut self, path: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
+        if self.inner.is_sandboxed() {
+            self.inner.read_font(path, max_bytes)
+        } else {
+            self.read_file_limited(path, max_bytes)
+        }
+    }
+
     fn file_exists(&mut self, path: &str) -> bool {
         self.inner.file_exists(path)
     }

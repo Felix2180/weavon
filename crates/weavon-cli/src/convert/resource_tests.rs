@@ -423,6 +423,62 @@ fn the_sandbox_reads_only_named_regular_files() {
     );
 }
 
+/// A font file that the caller names reads only through the font loader
+/// (`read_font`): an image or an include that names it stays blocked.
+#[test]
+fn the_sandbox_reads_caller_fonts_only_as_fonts() {
+    use weavon::Host;
+    let dir = std::env::temp_dir().join(format!("weavon-sandbox-font-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let font = dir.join("font.ttf").to_string_lossy().into_owned();
+    std::fs::write(&font, b"font").unwrap();
+    let mut settings = Settings::default();
+    settings.variables.push((
+        "mainfont".into(),
+        crate::settings::VarValue::Text(font.clone()),
+    ));
+    let mut host = SandboxHost::new(&settings, &[], "/u");
+    assert_eq!(host.read_font(&font, 10).unwrap(), b"font");
+    assert_eq!(
+        host.read_font(&font, 1).unwrap_err().kind(),
+        std::io::ErrorKind::FileTooLarge
+    );
+    assert!(host.read_file(&font).is_err());
+    assert!(host.read_file_limited(&font, 10).is_err());
+    assert!(!host.file_exists(&font));
+    assert!(host.path_kind(&font, true).is_err());
+    let other = dir.join("other.ttf").to_string_lossy().into_owned();
+    std::fs::write(&other, b"other").unwrap();
+    assert!(host.read_font(&other, 10).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A font pack reads only when it stays in the font pack folder after all
+/// links: a link to a file in another folder gives "not found".
+#[cfg(unix)]
+#[test]
+fn the_sandbox_confines_font_packs_to_the_font_pack_folder() {
+    use weavon::Host;
+    let dir = std::env::temp_dir().join(format!("weavon-sandbox-pack-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let fonts = dir.join("data").join("fonts");
+    std::fs::create_dir_all(&fonts).unwrap();
+    std::fs::write(dir.join("outside.ttf"), b"outside").unwrap();
+    std::fs::write(fonts.join("inside.ttf"), b"inside").unwrap();
+    let data = dir.join("data").to_string_lossy().into_owned();
+    let packs = weavon_pdf::embedded_font_pack_paths(&data);
+    std::os::unix::fs::symlink(dir.join("outside.ttf"), &packs[0]).unwrap();
+    std::os::unix::fs::symlink(fonts.join("inside.ttf"), &packs[1]).unwrap();
+    let mut host = SandboxHost::new(&Settings::default(), &[], &data);
+    assert_eq!(
+        host.read_font(&packs[0], 100).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert_eq!(host.read_font(&packs[1], 100).unwrap(), b"inside");
+    assert!(host.read_file(&packs[1]).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Pandoc 3.13 with `--sandbox`: `SOURCE_DATE_EPOCH` gives no
 /// `pdf-trailer-id`, and `\today` of the LaTeX reader is 1970-01-01.
 /// The filter search keeps `PATH`.

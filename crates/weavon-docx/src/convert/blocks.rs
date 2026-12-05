@@ -165,12 +165,12 @@ impl<'a, 'b> Converter<'a, 'b> {
 
             // `trim_para_edges` gives an empty list. Pandoc 3.13 keeps such
             // a heading (it counts for the identifiers of later headings)
-            // and such a leading metadata paragraph.
+            // and such a leading metadata paragraph, also with a bottom
+            // border: neither gives a horizontal rule.
             if p.inlines
                 .iter()
                 .all(|i| matches!(i, Inline::Space | Inline::SoftBreak | Inline::LineBreak))
                 && !(self.keep_heading_edges()
-                    && !p.rule
                     && (heading_info(&p.style_names).is_some()
                         || (allow_meta
                             && meta_style_key(&p.style_names).is_some()

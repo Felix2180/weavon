@@ -454,21 +454,25 @@ pub(super) fn abbreviations(
 /// caller names them: a `-V` or `-M` value (or a `variables` or `metadata`
 /// key of a defaults file) of `mainfont`, `monofont`, `CJKmainfont` or
 /// `pdf-font`, and the font packs of the user data folder. Metadata in the
-/// document itself never permits a file.
+/// document itself never permits a file. Only the font loader reads these
+/// files ([`weavon::Host::read_font`]): an image or an include that names
+/// one stays blocked.
 #[derive(Debug, Default)]
 pub struct SandboxHost {
     permitted: BTreeSet<String>,
     /// The font files that the caller names. Only regular files read.
     fonts: BTreeSet<String>,
+    /// The font packs of the user data folder. A pack reads only when it is
+    /// a regular file in the font pack folder after all links.
+    font_packs: BTreeSet<String>,
     extract_media: Option<String>,
 }
 
 /// Returns the font files that the caller names for the embedded PDF engine:
 /// the `-V` and `-M` values of [`weavon_pdf::EMBEDDED_FONT_FIELDS`] (also
-/// from a defaults file) that name font files, and the font packs of the
-/// user data folder. The document metadata is not in `settings`, so it
-/// never adds a file.
-fn caller_font_files(settings: &Settings, data_dir: &str) -> BTreeSet<String> {
+/// from a defaults file) that name font files. The document metadata is not
+/// in `settings`, so it never adds a file.
+fn caller_font_files(settings: &Settings) -> BTreeSet<String> {
     fn json_texts(value: &VarJson, out: &mut Vec<String>) {
         match value {
             VarJson::String(text) => out.push(text.clone()),
@@ -502,8 +506,23 @@ fn caller_font_files(settings: &Settings, data_dir: &str) -> BTreeSet<String> {
     values
         .iter()
         .filter_map(|value| weavon_pdf::embedded_font_path(value))
-        .chain(weavon_pdf::embedded_font_pack_paths(data_dir))
         .collect()
+}
+
+/// Reads the font pack `path` when it is a regular file in its folder (the
+/// font pack folder) after all links are resolved. A link in the font pack
+/// folder to a file in another folder gives "not found".
+fn read_font_pack(path: &str, max_bytes: usize) -> std::io::Result<Vec<u8>> {
+    let folder = Path::new(path)
+        .parent()
+        .ok_or(std::io::ErrorKind::NotFound)?
+        .canonicalize()?;
+    let file = Path::new(path).canonicalize()?;
+    if !file.starts_with(&folder) {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    let file = file.to_str().ok_or(std::io::ErrorKind::NotFound)?;
+    weavon::Host::read_regular_file(&mut weavon::NativeHost, file, Some(max_bytes))
 }
 
 impl SandboxHost {
@@ -570,19 +589,16 @@ impl SandboxHost {
         }
         SandboxHost {
             permitted,
-            fonts: caller_font_files(settings, data_dir),
+            fonts: caller_font_files(settings),
+            font_packs: weavon_pdf::embedded_font_pack_paths(data_dir)
+                .into_iter()
+                .collect(),
             extract_media: settings.extract_media.clone(),
         }
     }
 
-    /// Returns true when the caller names `path` as a font file and it is a
-    /// regular file (after links), so a device or a pipe never opens.
-    fn is_permitted_font(&self, path: &str) -> bool {
-        self.fonts.contains(path) && Path::new(path).is_file()
-    }
-
     fn check_read(&self, path: &str) -> std::io::Result<()> {
-        if !self.permitted.contains(path) && !self.is_permitted_font(path) {
+        if !self.permitted.contains(path) {
             return Err(std::io::ErrorKind::NotFound.into());
         }
         if cfg!(windows) && Path::new(path).is_dir() {
@@ -608,14 +624,27 @@ impl weavon::Host for SandboxHost {
         weavon::read_real_file_limited(path, max_bytes)
     }
 
+    /// Reads a font file that the caller names, or a font pack of the user
+    /// data folder. Only regular files read, so a device or a pipe never
+    /// opens.
+    fn read_font(&mut self, path: &str, max_bytes: usize) -> std::io::Result<Vec<u8>> {
+        if self.fonts.contains(path) {
+            weavon::Host::read_regular_file(&mut weavon::NativeHost, path, Some(max_bytes))
+        } else if self.font_packs.contains(path) {
+            read_font_pack(path, max_bytes)
+        } else {
+            Err(std::io::ErrorKind::NotFound.into())
+        }
+    }
+
     /// Only a named regular file exists, so a check never blocks on a device.
     fn file_exists(&mut self, path: &str) -> bool {
-        (self.permitted.contains(path) || self.fonts.contains(path)) && Path::new(path).is_file()
+        self.permitted.contains(path) && Path::new(path).is_file()
     }
 
     /// Gives the kind of a named file only.
     fn path_kind(&mut self, path: &str, follow_links: bool) -> std::io::Result<weavon::PathKind> {
-        if !self.permitted.contains(path) && !self.is_permitted_font(path) {
+        if !self.permitted.contains(path) {
             return Err(std::io::ErrorKind::NotFound.into());
         }
         weavon::Host::path_kind(&mut weavon::NativeHost, path, follow_links)

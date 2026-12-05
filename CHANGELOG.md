@@ -9,7 +9,10 @@ This file records each notable change to Weavon. The version numbers follow
   versions 1.0 and 2.0) in `weavon-font`. `Collection` lists the faces and
   selects a face by weight, slope and width. `Face::parse_index` and
   `FaceData::new_index` read one face. `Face::standalone_sfnt` extracts one
-  face as a standalone font.
+  face as a standalone font, with valid table checksums and
+  `head.checkSumAdjustment`. `Face::cid_system_info` reads the `ROS`
+  (Registry, Ordering and Supplement) of a CID-keyed CFF font. A damaged
+  `ttcf` 2.0 header or CFF charset range gives an error.
 - Accept font collections in `--pdf-engine=embedded` for `mainfont`,
   `monofont`, `CJKmainfont` and `pdf-font`. Add `#N` to a path to select
   face N, for example `-V mainfont=/fonts/msyh.ttc#1`. Without an index,
@@ -17,14 +20,19 @@ This file records each notable change to Weavon. The version numbers follow
   collection.
 - Embed CID-keyed CFF fonts (for example Hiragino and Noto Sans CJK) in the
   embedded PDF engine. The glyphs go into the PDF by CID, from the charset
-  of the font.
+  of the font. The `/CIDSystemInfo` of the PDF gives the `ROS` of the font.
+  A bold face comes only from the file of the selected `mainfont`.
 - Permit the font files that the command line names under `--sandbox`: a
   `-V` or `-M` value (also from a defaults file) of `mainfont`, `monofont`,
   `CJKmainfont` or `pdf-font`, and the font packs of the user data folder.
-  A font path in the metadata of the document stays blocked.
+  A font path in the metadata of the document stays blocked. Only the font
+  loader reads these files (the new `Host::read_font`): an image or an
+  include that names one stays blocked. A font pack reads only when it
+  stays in the font pack folder after all links.
 - Match Pandoc 3.13 in the DOCX reader: a heading and a leading metadata
   paragraph keep their edge spaces and line breaks, and an empty heading
-  stays. An empty heading takes an identifier, so the identifiers of later
+  stays, also with a bottom border (with no horizontal rule). An empty
+  heading takes an identifier, so the identifiers of later
   headings and the links to them now match. Native mode still trims them.
 
 ## [0.2.0] - 2026-12-04

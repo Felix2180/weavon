@@ -28,7 +28,7 @@ mod text;
 
 pub use collection::{Collection, FaceStyle};
 pub use error::{FontError, FontLimits};
-pub use face::{Face, GlyphId, OutlineFormat, PathSink, Rect, VMetrics};
+pub use face::{CidSystemInfo, Face, GlyphId, OutlineFormat, PathSink, Rect, VMetrics};
 pub use facedata::FaceData;
 pub use shape::{FontStack, ShapedGlyph, ShapedRun, shape};
 pub use subset::{GlyphSet, SubsetFont, subset_truetype, to_unicode_cmap};

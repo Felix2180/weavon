@@ -214,10 +214,12 @@ fn directories(data: &[u8], limits: &FontLimits) -> Result<(Vec<usize>, Option<u
         return Err(FontError::TooManyFaces(count));
     }
     let count = usize::try_from(count).map_err(|_| FontError::TooManyFaces(count))?;
-    // The face directories come after the offset array.
+    // The face directories come after the offset array and, in version
+    // 2.0, after the three `DSIG` fields (12 bytes).
+    let dsig_fields = if major == 2 { 12 } else { 0 };
     let header_end = count
         .checked_mul(4)
-        .and_then(|n| n.checked_add(12))
+        .and_then(|n| n.checked_add(12 + dsig_fields))
         .ok_or(truncated.clone())?;
     if data.len() < header_end {
         return Err(truncated.clone());

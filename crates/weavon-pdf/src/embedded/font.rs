@@ -337,6 +337,9 @@ impl Fonts {
             .collect();
         let mut main = None;
         let mut main_bold = None;
+        // True while the faces come from the file of the selected `mainfont`:
+        // only that file gives the bold face of `mainfont`.
+        let mut in_main_file = false;
         let mut mono = None;
         let mut fallbacks = Vec::new();
         for (role, data) in extras {
@@ -350,13 +353,15 @@ impl Fonts {
                 mono: fixed,
             });
             let index = faces.len() - 1;
+            let selects_main = role == Role::Main && main.is_none();
             match role {
-                Role::Main if main.is_none() => main = Some(index),
-                Role::MainBold if main_bold.is_none() => main_bold = Some(index),
+                Role::Main if selects_main => main = Some(index),
+                Role::MainBold if in_main_file && main_bold.is_none() => main_bold = Some(index),
                 Role::Mono if mono.is_none() => mono = Some(index),
                 Role::MainBold => {}
                 _ => fallbacks.push(index),
             }
+            in_main_file = selects_main || (in_main_file && role == Role::MainBold);
         }
         let chain = |first: &[Option<usize>], core: &[usize]| -> Vec<usize> {
             first
@@ -910,7 +915,7 @@ fn read_faces(
     let max = limits.max_collection_bytes;
     let bytes = context
         .host()
-        .read_file_limited(&file.path, max)
+        .read_font(&file.path, max)
         .map_err(|error| FontLoadError {
             reason: match error.kind() {
                 std::io::ErrorKind::NotFound => "the file is not found or not permitted".to_owned(),
@@ -1111,6 +1116,28 @@ mod tests {
         }
         out.extend(body);
         out
+    }
+
+    /// Only the file of the selected `mainfont` gives the bold face of
+    /// `mainfont`: the bold face of a later collection is not paired.
+    #[test]
+    fn main_bold_comes_from_the_selected_mainfont_file() {
+        let core = core_faces().unwrap();
+        let (cousine, arimo, arimo_bold) = (&core[2], &core[0], &core[1]);
+        // The faces of the extras have the indices 3, 4 and 5.
+        let fonts = Fonts::with_extras(vec![
+            (Role::Main, Arc::clone(cousine)),
+            (Role::Main, Arc::clone(arimo)),
+            (Role::MainBold, Arc::clone(arimo_bold)),
+        ])
+        .unwrap();
+        assert_eq!(fonts.stacks[1].1, [3, 1, 0, 4]);
+        let fonts = Fonts::with_extras(vec![
+            (Role::Main, Arc::clone(arimo)),
+            (Role::MainBold, Arc::clone(arimo_bold)),
+        ])
+        .unwrap();
+        assert_eq!(fonts.stacks[1].1, [4, 3, 1, 0]);
     }
 
     #[test]

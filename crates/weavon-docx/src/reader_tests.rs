@@ -1497,6 +1497,46 @@ fn heading_edges_and_empty_headings_follow_pandoc_in_compat_mode() {
     assert_eq!(headings[0], &heading("intro", text("Intro")));
 }
 
+/// Pandoc 3.13 keeps an empty heading and an empty leading metadata
+/// paragraph with a bottom border, and gives no horizontal rule for them.
+/// The next heading gets the identifier `section-1`. Native mode drops the
+/// empty heading and gives the rule.
+#[test]
+fn empty_headings_with_a_bottom_border_stay_in_compat_mode() {
+    let border =
+        r#"<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="auto"/></w:pBdr>"#;
+    let body = [
+        format!(r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/>{border}</w:pPr></w:p>"#),
+        paragraph(r#"<w:pStyle w:val="Heading1"/>"#, "Section"),
+    ]
+    .concat();
+    let compat = read_in_mode(&body, weavon_core::CompatMode::Pandoc3_13);
+    assert_eq!(
+        compat.blocks,
+        vec![
+            heading("section", vec![]),
+            heading("section-1", text("Section")),
+        ]
+    );
+    let native = read_in_mode(&body, weavon_core::CompatMode::Native);
+    assert_eq!(
+        native.blocks,
+        vec![Block::HorizontalRule, heading("section", text("Section"))]
+    );
+
+    let body = [
+        format!(r#"<w:p><w:pPr><w:pStyle w:val="Title"/>{border}</w:pPr></w:p>"#),
+        paragraph("", "Body"),
+    ]
+    .concat();
+    let compat = read_in_mode(&body, weavon_core::CompatMode::Pandoc3_13);
+    assert_eq!(
+        compat.meta.0.get("title"),
+        Some(&weavon_ast::MetaValue::MetaInlines(vec![]))
+    );
+    assert_eq!(compat.blocks, vec![Block::Para(text("Body"))]);
+}
+
 /// Pandoc 3.13 keeps the edge spaces of the leading metadata paragraphs and
 /// a metadata paragraph with only a space. Native mode trims them.
 #[test]
