@@ -106,14 +106,17 @@ impl Os {
         let Some(variables) = &self.replaced else {
             return command.to_string();
         };
-        let mut text = String::from("exec /usr/bin/env -i --");
-        for (name, value) in variables {
-            text.push(' ');
-            text.push_str(&shell_quote(&format!("{name}={value}")));
+        #[cfg(windows)]
+        {
+            let current: Vec<String> = std::env::vars_os()
+                .map(|(name, _)| os_text(&name))
+                .collect();
+            cmd_command(&current, variables, command)
         }
-        text.push_str(" /bin/sh -c ");
-        text.push_str(&shell_quote(command));
-        text
+        #[cfg(not(windows))]
+        {
+            posix_command(&env_program(), variables, command)
+        }
     }
 
     /// Runs a program with arguments, writes `input` to its standard input,
@@ -235,6 +238,53 @@ fn temporary_file(directory: &str) -> io::Result<(String, std::fs::File)> {
 }
 
 /// A word in single quotes for `/bin/sh`.
+/// Returns the first `env` in a folder of the `PATH` variable of this
+/// process, or `/usr/bin/env`. A Nix build sandbox has no `/usr/bin/env`.
+#[cfg(not(windows))]
+fn env_program() -> String {
+    std::env::var_os("PATH")
+        .and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|folder| folder.join("env"))
+                .find(|path| path.is_file())
+        })
+        .and_then(|path| path.to_str().map(str::to_owned))
+        .unwrap_or_else(|| "/usr/bin/env".to_owned())
+}
+
+/// A POSIX shell command that runs `command` with only `variables`.
+#[cfg_attr(windows, allow(dead_code))]
+fn posix_command(env: &str, variables: &Variables, command: &str) -> String {
+    let mut text = format!("exec {} -i --", shell_quote(env));
+    for (name, value) in variables {
+        text.push(' ');
+        text.push_str(&shell_quote(&format!("{name}={value}")));
+    }
+    text.push_str(" /bin/sh -c ");
+    text.push_str(&shell_quote(command));
+    text
+}
+
+/// A `cmd.exe` command that runs `command` with only `variables`: it
+/// clears each variable of `current` that `variables` does not set, then
+/// sets `variables`. `cmd.exe` reads `%NAME%` in `command` before the
+/// `set` commands run, so such a reference gives the value of the process.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn cmd_command(current: &[String], variables: &Variables, command: &str) -> String {
+    let mut text = String::new();
+    for name in current {
+        // `cmd.exe` keeps names such as `=C:` for the folder of each drive.
+        if !name.is_empty() && !name.starts_with('=') && !variables.contains_key(name) {
+            text.push_str(&format!("set \"{name}=\" & "));
+        }
+    }
+    for (name, value) in variables {
+        text.push_str(&format!("set \"{name}={value}\" & "));
+    }
+    text.push_str(command);
+    text
+}
+
 fn shell_quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
@@ -266,4 +316,42 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
 #[cfg(not(unix))]
 fn exit_code(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or(-1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn variables() -> Variables {
+        Variables::from([
+            ("A".to_owned(), "x y".to_owned()),
+            ("B".to_owned(), "it's".to_owned()),
+        ])
+    }
+
+    #[test]
+    fn the_posix_command_runs_the_shell_with_only_the_variables() {
+        assert_eq!(
+            posix_command("/nix/store/coreutils/bin/env", &variables(), "echo $A"),
+            "exec '/nix/store/coreutils/bin/env' -i -- 'A=x y' 'B=it'\\''s' /bin/sh -c 'echo $A'"
+        );
+    }
+
+    #[test]
+    fn the_windows_command_clears_the_other_variables_and_uses_no_posix_tools() {
+        let current = ["PATH".to_owned(), "A".to_owned(), "=C:".to_owned()];
+        let command = cmd_command(&current, &variables(), "echo %A%");
+        assert_eq!(
+            command,
+            "set \"PATH=\" & set \"A=x y\" & set \"B=it's\" & echo %A%"
+        );
+        assert!(!command.contains("/usr/bin/env") && !command.contains("/bin/sh"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_env_program_is_a_file() {
+        let env = env_program();
+        assert!(env == "/usr/bin/env" || std::path::Path::new(&env).is_file());
+    }
 }

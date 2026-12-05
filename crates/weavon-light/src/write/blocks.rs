@@ -247,7 +247,12 @@ impl<'a, 'd> State<'a, 'd> {
                     html_attribute(&mut opening, "class", &attr.classes.join(" "));
                 }
                 for (name, value) in &attr.attributes {
-                    html_attribute(&mut opening, name, value);
+                    // Pandoc 3.13 applies the HTML5 writer rule: other names get a `data-` prefix.
+                    if weavon_html::shared::is_html5_attribute(name) {
+                        html_attribute(&mut opening, name, value);
+                    } else {
+                        html_attribute(&mut opening, &format!("data-{name}"), value);
+                    }
                 }
                 opening.push('>');
                 let blanks = if matches!(blocks.as_slice(), [Block::Plain(_)]) {
@@ -787,14 +792,32 @@ fn list_marker(attr: weavon_ast::ListAttributes, value: i64, format: Format) -> 
     }
 }
 
+/// Returns true when Textile cannot write the list as list markup: an item
+/// has more than one block that is not a list, or a nested list at any depth
+/// needs HTML. Pandoc 3.13 then writes the whole list as HTML.
 fn complex_list(items: &[Vec<Block>]) -> bool {
-    items.iter().any(|item| {
-        item.iter()
-            .filter(|block| !matches!(block, Block::BulletList(_) | Block::OrderedList(..)))
-            .take(2)
-            .count()
-            > 1
-    })
+    let mut lists = vec![items];
+    while let Some(items) = lists.pop() {
+        for item in items {
+            let other = item
+                .iter()
+                .filter(|block| !matches!(block, Block::BulletList(_) | Block::OrderedList(..)))
+                .take(2)
+                .count();
+            if other > 1 {
+                return true;
+            }
+            for block in item {
+                match block {
+                    Block::BulletList(nested) => lists.push(nested),
+                    Block::OrderedList(b) if needs_textile_list_style(b.0) => return true,
+                    Block::OrderedList(b) => lists.push(&b.1),
+                    _ => {}
+                }
+            }
+        }
+    }
+    false
 }
 
 fn needs_textile_list_style(attr: weavon_ast::ListAttributes) -> bool {

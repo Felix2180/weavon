@@ -1005,3 +1005,41 @@ fn tex_environments_between_blank_lines_grow_linearly() {
         "the raw TeX environment step test failed"
     );
 }
+
+/// Returns a grid table with `columns` columns, a header row and one body row.
+fn wide_grid_table(columns: usize) -> String {
+    let border = format!("+{}\n", "-+".repeat(columns));
+    let rule = format!("+{}\n", "=+".repeat(columns));
+    let row = format!("|{}\n", "a|".repeat(columns));
+    format!("{border}{row}{rule}{row}{border}")
+}
+
+#[test]
+fn wide_grid_tables_grow_linearly() {
+    // Each corner of the last border line used to walk the rest of the
+    // line: 20,000 columns took 10 seconds.
+    let small = read_steps(&wide_grid_table(1250)).max(1);
+    let large = read_steps(&wide_grid_table(5000));
+    // 4x input: linear is ~4x, quadratic would be ~16x.
+    assert!(
+        large <= small.saturating_mul(6),
+        "wide grid tables grew faster than linear: {small} then {large}"
+    );
+    let start = Instant::now();
+    let _ = read_steps(&wide_grid_table(5000));
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "a 5,000-column grid table took {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn grid_table_scan_stops_at_an_expired_deadline() {
+    let mut options = ReaderOptions::default();
+    options.extensions = default_extensions("markdown");
+    let mut context = Context::pure();
+    context.set_deadline(Some(Instant::now() - Duration::from_secs(1)));
+    let result = crate::read_markdown(&wide_grid_table(5000), "", &options, &mut context);
+    assert!(result.is_err(), "expected expired deadline error");
+}

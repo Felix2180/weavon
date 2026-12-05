@@ -128,13 +128,27 @@ fn stage_fixtures(args: &[String], repo_root: &Path, work_dir: &Path) -> Result<
     Ok(())
 }
 
+/// Returns the first `name` in a folder of the `PATH` variable of this
+/// process, or `fallback`. A Nix build sandbox has no `/usr/bin` tools, but
+/// its `PATH` has them.
+#[cfg(unix)]
+fn system_tool(name: &str, fallback: &str) -> std::path::PathBuf {
+    std::env::var_os("PATH")
+        .and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|folder| folder.join(name))
+                .find(|path| path.is_file())
+        })
+        .unwrap_or_else(|| fallback.into())
+}
+
 /// Stops the program and each process that it started.
 fn kill_tree(child: &mut Child) {
     // The program runs in its own process group, and the group identifier is its process identifier.
     #[cfg(unix)]
     {
         let group = format!("-{}", child.id());
-        let _ = Command::new("/bin/kill")
+        let _ = Command::new(system_tool("kill", "/bin/kill"))
             .args(["-9", "--", &group])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -484,7 +498,7 @@ mod tests {
     fn the_launcher_adds_no_variables_to_the_child_environment() {
         let dir = work_dir("fixed-env");
         let program = Program {
-            binary: "/usr/bin/env".into(),
+            binary: system_tool("env", "/usr/bin/env"),
             ..shell(20_000)
         };
         let outcome = program.run(&[], b"", &BTreeMap::new(), &dir).unwrap();
@@ -514,7 +528,7 @@ mod tests {
         fn new() -> std::io::Result<PrivateDir> {
             // Not `temp_dir()`: it can be on an exFAT volume, which has no named pipes.
             // On macOS the folder of the user, not `/tmp`: the build sandbox can write only that one.
-            let base = Command::new("/usr/bin/getconf")
+            let base = Command::new(system_tool("getconf", "/usr/bin/getconf"))
                 .arg("DARWIN_USER_TEMP_DIR")
                 .output()
                 .ok()
@@ -527,7 +541,7 @@ mod tests {
                 .filter(|path| !path.is_empty())
                 .unwrap_or_else(|| "/tmp".to_owned());
             let template = format!("{}/weavon-harness.XXXXXX", base.trim_end_matches('/'));
-            let output = Command::new("/usr/bin/mktemp")
+            let output = Command::new(system_tool("mktemp", "/usr/bin/mktemp"))
                 .args(["-d", &template])
                 .output()?;
             assert!(output.status.success());
@@ -553,7 +567,7 @@ mod tests {
         let private = PrivateDir::new().unwrap();
         let fifo = private.0.join("fifo");
         assert!(
-            Command::new("/usr/bin/mkfifo")
+            Command::new(system_tool("mkfifo", "/usr/bin/mkfifo"))
                 .args(["-m", "600"])
                 .arg(&fifo)
                 .status()

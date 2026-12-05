@@ -1,0 +1,432 @@
+[
+ {
+  "name": "typst-span-label",
+  "args": [
+   "-t",
+   "typst"
+  ],
+  "input": "a [y]{#x} b\n\nc []{#e} d\n\n[]{#f .comment-end} g\n\n[t]{#z .cls} h\n",
+  "expected": {
+   "code": 0,
+   "stdout": "a y<x> b\n\nc <e> d\n\n​<f> g\n\n​t<z> h\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "typst-span-positions",
+  "args": [
+   "-t",
+   "typst"
+  ],
+  "input": "[y]{#a} b\n\n*[y]{#b} c*\n\nd\\\n[y]{#c} e\n\n# [y]{#d} h\n\n- [y]{#e} i\n\nf [y]{#f}\n\ng[y]{#g}h\n\n[y]{#h}[z]{#i}\n\n**x**[y]{#j}\n\n> [y]{#k}\n\n| t |\n|---|\n| [y]{#l} |\n\n[[y]{#m}]{#n}\n",
+  "expected": {
+   "code": 0,
+   "stdout": "​y<a> b\n\n#emph[​y<b> c]\n\nd \\ y<c> e\n\n= ​y<d> h\n<y-h>\n- ​y<e> i\n\nf y<f>\n\ngy<g>h\n\n​y<h>z<i>\n\n#strong[x]y<j>\n\n#quote(block: true)[\n​y<k>\n]\n\n#figure(\n  align(center)[#table(\n    columns: 1,\n    align: (auto,),\n    table.header([t],),\n    table.hline(),\n    [​y<l>],\n  )]\n  , kind: table\n  )\n\n​​y<m><n>\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "asciidoc-empty-span",
+  "args": [
+   "-t",
+   "asciidoc"
+  ],
+  "input": "a [y]{#x} b\n\nc []{#e} d\n\n[]{#f .comment-end} g\n\n[t]{#z .cls} h\n",
+  "expected": {
+   "code": 0,
+   "stdout": "a [#x]#y# b\n\nc [#e]## d\n\n[#f .comment-end]## g\n\n[#z .cls]#t# h\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "asciidoc-empty-span-classes",
+  "args": [
+   "-t",
+   "asciidoc"
+  ],
+  "input": "[]{#f .comment-start} g\n\n[]{#f .foo} h\n\n[]{#f .comment-end .x} i\n\n[]{.comment-end} j\n\n[x]{#f .comment-end} k\n\n[]{#e k=v} l\n\n[]{#e} m\n",
+  "expected": {
+   "code": 0,
+   "stdout": "[#f .comment-start]## g\n\n[#f .foo]## h\n\n[#f .comment-end .x]## i\n\n[.comment-end]## j\n\n[#f .comment-end]#x# k\n\n[#e]## l\n\n[#e]## m\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "org-empty-span",
+  "args": [
+   "-t",
+   "org"
+  ],
+  "input": "a [y]{#x} b\n\nc []{#e} d\n\n[]{#f .comment-end} g\n\n[t]{#z .cls} h\n",
+  "expected": {
+   "code": 0,
+   "stdout": "a y b\n\nc <<e>> d\n\ng\n\nt h\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "org-empty-span-classes",
+  "args": [
+   "-t",
+   "org"
+  ],
+  "input": "[]{#f .comment-start} g\n\n[]{#f .foo} h\n\n[]{#f .comment-end .x} i\n\n[]{.comment-end} j\n\n[x]{#f .comment-end} k\n\n[]{#e k=v} l\n\n[]{#e} m\n",
+  "expected": {
+   "code": 0,
+   "stdout": "g\n\nh\n\ni\n\nj\n\nx k\n\nl\n\n<<e>> m\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "fb2-small-caps",
+  "args": [
+   "-t",
+   "fb2"
+  ],
+  "input": "x [a `code` [link](http://x.y \"ti\") b^sup^ ß ǆ $m$ \"q\"^[note text]]{.smallcaps}\n\n*[Mixed Ünï]{.smallcaps}*\n",
+  "expected": {
+   "code": 0,
+   "stdout": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<FictionBook xmlns=\"http://www.gribuser.ru/xml/fictionbook/2.0\" xmlns:l=\"http://www.w3.org/1999/xlink\"><description><title-info><genre>unrecognised</genre></title-info><document-info><program-used>pandoc</program-used></document-info></description><body><title><p /></title><section><p>x A <code>code</code> <a l:href=\"http://x.y\">LINK</a> B<sup>SUP</sup> SS Ǆ <code>m</code> “Q”<a l:href=\"#n1\" type=\"note\">[1]</a></p><p><emphasis>MIXED ÜNÏ</emphasis></p></section></body><body name=\"notes\"><section id=\"n1\"><title><p>1</p></title><p>NOTE TEXT</p></section></body></FictionBook>\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "mediawiki-data-attributes",
+  "args": [
+   "-t",
+   "mediawiki"
+  ],
+  "input": "[x]{#i .c foo=bar title=t style=\"s\" data-a=1 aria-b=2 x:y=3 source=s onclick=z lang=en hidden=h}\n\n::: {foo=bar width=3}\nd\n:::\n\n::: {#d .c foo=bar}\nx\n:::\n",
+  "expected": {
+   "code": 0,
+   "stdout": "<span id=\"i\" class=\"c\" data-foo=\"bar\" title=\"t\" style=\"s\" data-a=\"1\" aria-b=\"2\" x:y=\"3\" data-source=\"s\" onclick=\"z\" lang=\"en\" hidden=\"h\">x</span>\n\n<div data-foo=\"bar\" width=\"3\">\nd\n\n</div>\n\n<div id=\"d\" class=\"c\" data-foo=\"bar\">\nx\n\n</div>\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "textile-data-attributes",
+  "args": [
+   "-t",
+   "textile"
+  ],
+  "input": "[x]{#i .c foo=bar title=t style=\"s\" data-a=1 aria-b=2 x:y=3 source=s onclick=z lang=en hidden=h}\n\n::: {foo=bar width=3}\nd\n:::\n\n::: {#d .c foo=bar}\nx\n:::\n",
+  "expected": {
+   "code": 0,
+   "stdout": "x\n\n<div data-foo=\"bar\" width=\"3\">\n\nd\n\n\n</div>\n\n<div id=\"d\" class=\"c\" data-foo=\"bar\">\n\nx\n\n\n</div>\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "textile-nested-alpha-list",
+  "args": [
+   "-t",
+   "textile"
+  ],
+  "input": "1. one\n\n    a. nested\n    b. two\n\n2. three\n",
+  "expected": {
+   "code": 0,
+   "stdout": "<ol style=\"list-style-type: decimal;\">\n<li><p>one</p>\n<ol style=\"list-style-type: lower-alpha;\">\n<li>nested</li>\n<li>two</li>\n</ol>\n</li>\n<li><p>three</p></li>\n</ol>\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "textile-nested-alpha-after-two",
+  "args": [
+   "-t",
+   "textile"
+  ],
+  "input": "1. one\n2. two\n\n    a. nested\n",
+  "expected": {
+   "code": 0,
+   "stdout": "<ol style=\"list-style-type: decimal;\">\n<li><p>one</p></li>\n<li><p>two</p>\n<ol style=\"list-style-type: lower-alpha;\">\n<li>nested</li>\n</ol>\n</li>\n</ol>\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "textile-deep-alpha-list",
+  "args": [
+   "-t",
+   "textile"
+  ],
+  "input": "1. one\n\n    - b\n\n        a. deep\n",
+  "expected": {
+   "code": 0,
+   "stdout": "<ol style=\"list-style-type: decimal;\">\n<li><p>one</p>\n<ul>\n<li><p>b</p>\n<ol style=\"list-style-type: lower-alpha;\">\n<li>deep</li>\n</ol>\n</li>\n</ul>\n</li>\n</ol>\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "textile-bullet-with-roman",
+  "args": [
+   "-t",
+   "textile"
+  ],
+  "input": "- one\n\n    i. nested\n",
+  "expected": {
+   "code": 0,
+   "stdout": "<ul>\n<li><p>one</p>\n<ol style=\"list-style-type: lower-roman;\">\n<li>nested</li>\n</ol>\n</li>\n</ul>\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "textile-simple-nested-list",
+  "args": [
+   "-t",
+   "textile"
+  ],
+  "input": "1. one\n\n    1. nested\n",
+  "expected": {
+   "code": 0,
+   "stdout": "# one\n## nested\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "commonmark-caption-notes",
+  "args": [
+   "-t",
+   "commonmark"
+  ],
+  "input": ": Cap[^1] and *em*[^3]\n\n| a | b |\n|---|---|\n| x[^4] | 2 |\n\nAfter[^2].\n\n[^1]: The note.\n[^2]: Other.\n[^3]: Third *em* `c`.\n\n    Second para.\n[^4]: Cell.\n",
+  "expected": {
+   "code": 0,
+   "stdout": "<table>\n<caption>Cap<a href=\"#fn1\" class=\"footnote-ref\" id=\"fnref1\"\nrole=\"doc-noteref\"><sup>1</sup></a> and <em>em</em><a href=\"#fn2\"\nclass=\"footnote-ref\" id=\"fnref2\"\nrole=\"doc-noteref\"><sup>2</sup></a></caption>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>x<a href=\"#fn3\" class=\"footnote-ref\" id=\"fnref3\"\nrole=\"doc-noteref\"><sup>3</sup></a></td>\n<td>2</td>\n</tr>\n</tbody>\n</table>\n<section id=\"footnotes\" class=\"footnotes footnotes-end-of-document\"\nrole=\"doc-endnotes\">\n<hr />\n<ol>\n<li id=\"fn1\"><p>The note.<a href=\"#fnref1\" class=\"footnote-back\"\nrole=\"doc-backlink\">↩︎</a></p></li>\n<li id=\"fn2\"><p>Third <em>em</em> <code>c</code>.</p>\n<p>Second para.<a href=\"#fnref2\" class=\"footnote-back\"\nrole=\"doc-backlink\">↩︎</a></p></li>\n<li id=\"fn3\"><p>Cell.<a href=\"#fnref3\" class=\"footnote-back\"\nrole=\"doc-backlink\">↩︎</a></p></li>\n</ol>\n</section>\n\nAfter[3].\n\n[1] The note.\n\n[2] Third *em* `c`.\n\nSecond para.\n\n[3] Other.\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "markdown-strict-caption-notes",
+  "args": [
+   "-t",
+   "markdown_strict"
+  ],
+  "input": ": Cap[^1] and *em*[^3]\n\n| a | b |\n|---|---|\n| x[^4] | 2 |\n\nAfter[^2].\n\n[^1]: The note.\n[^2]: Other.\n[^3]: Third *em* `c`.\n\n    Second para.\n[^4]: Cell.\n",
+  "expected": {
+   "code": 0,
+   "stdout": "<table>\n<caption>Cap<a href=\"#fn1\" class=\"footnote-ref\" id=\"fnref1\"\nrole=\"doc-noteref\"><sup>1</sup></a> and <em>em</em><a href=\"#fn2\"\nclass=\"footnote-ref\" id=\"fnref2\"\nrole=\"doc-noteref\"><sup>2</sup></a></caption>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>x<a href=\"#fn3\" class=\"footnote-ref\" id=\"fnref3\"\nrole=\"doc-noteref\"><sup>3</sup></a></td>\n<td>2</td>\n</tr>\n</tbody>\n</table>\n<section id=\"footnotes\" class=\"footnotes footnotes-end-of-document\"\nrole=\"doc-endnotes\">\n<hr />\n<ol>\n<li id=\"fn1\"><p>The note.<a href=\"#fnref1\" class=\"footnote-back\"\nrole=\"doc-backlink\">↩︎</a></p></li>\n<li id=\"fn2\"><p>Third <em>em</em> <code>c</code>.</p>\n<p>Second para.<a href=\"#fnref2\" class=\"footnote-back\"\nrole=\"doc-backlink\">↩︎</a></p></li>\n<li id=\"fn3\"><p>Cell.<a href=\"#fnref3\" class=\"footnote-back\"\nrole=\"doc-backlink\">↩︎</a></p></li>\n</ol>\n</section>\n\nAfter[3].\n\n[1] The note.\n\n[2] Third *em* `c`.\n\nSecond para.\n\n[3] Other.\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "gfm-caption-notes",
+  "args": [
+   "-t",
+   "gfm"
+  ],
+  "input": ": Cap[^1] and *em*[^3]\n\n| a | b |\n|---|---|\n| x[^4] | 2 |\n\nAfter[^2].\n\n[^1]: The note.\n[^2]: Other.\n[^3]: Third *em* `c`.\n\n    Second para.\n[^4]: Cell.\n",
+  "expected": {
+   "code": 0,
+   "stdout": "| a     | b   |\n|-------|-----|\n| x[^3] | 2   |\n\nCap[^1] and *em*[^2]\n\nAfter[^4].\n\n[^1]: The note.\n\n[^2]: Third *em* `c`.\n\n    Second para.\n\n[^3]: Cell.\n\n[^4]: Other.\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "markdown-caption-notes",
+  "args": [
+   "-t",
+   "markdown"
+  ],
+  "input": ": Cap[^1] and *em*[^3]\n\n| a | b |\n|---|---|\n| x[^4] | 2 |\n\nAfter[^2].\n\n[^1]: The note.\n[^2]: Other.\n[^3]: Third *em* `c`.\n\n    Second para.\n[^4]: Cell.\n",
+  "expected": {
+   "code": 0,
+   "stdout": "  a       b\n  ------- ---\n  x[^3]   2\n\n  : Cap[^1] and *em*[^2]\n\nAfter[^4].\n\n[^1]: The note.\n\n[^2]: Third *em* `c`.\n\n    Second para.\n\n[^3]: Cell.\n\n[^4]: Other.\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "texinfo-title-quotes",
+  "args": [
+   "-t",
+   "texinfo",
+   "-s"
+  ],
+  "input": "---\ntitle: A \"q\" and 's' title\n---\n\nText.\n",
+  "expected": {
+   "code": 0,
+   "stdout": "\\input texinfo  @c -*-texinfo-*-\n@settitle A ``q'' and `s' title\n\n@documentencoding UTF-8\n\n@ifnottex\n@paragraphindent 0\n@end ifnottex\n@titlepage\n@title A ``q'' and `s' title\n@end titlepage\n\n@node Top\n@top A ``q'' and `s' title\n\nText.\n\n@bye\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "texinfo-title-markup",
+  "args": [
+   "-t",
+   "texinfo"
+  ],
+  "input": "---\ntitle: A *b* `c{}` @ x--y \"q\" and [l](http://u) $m$\n---\n\nText.\n",
+  "expected": {
+   "code": 0,
+   "stdout": "@node Top\n@top A @emph{b} @code{c@{@}} @@ x--y ``q'' and @uref{http://u,l}\n@math{m}\n\nText.\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "texinfo-title-blocks",
+  "args": [
+   "-t",
+   "texinfo"
+  ],
+  "input": "---\ntitle: |\n  One *para*\n---\n\nText.\n",
+  "expected": {
+   "code": 0,
+   "stdout": "@node Top\n@top One @emph{para}\n\nText.\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "texinfo-title-two-blocks",
+  "args": [
+   "-t",
+   "texinfo"
+  ],
+  "input": "---\ntitle: |\n  One\n\n  Two\n---\n\nText.\n",
+  "expected": {
+   "code": 0,
+   "stdout": "@node Top\n@top Top\n\nText.\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "dokuwiki-note-table",
+  "args": [
+   "-t",
+   "dokuwiki"
+  ],
+  "input": "Text[^1].\n\n[^1]: Note.\n\n    | a | b |\n    |---|---|\n    | 1 | 2 |\n",
+  "expected": {
+   "code": 0,
+   "stdout": "Text((Note.\n\n^a^b^\n|1|2|\n)).\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "dokuwiki-note-table-in-list",
+  "args": [
+   "-t",
+   "dokuwiki"
+  ],
+  "input": "- A[^1].\n\n[^1]: Note.\n\n    | a | b |\n    |---|---|\n    | 1 | 2 |\n",
+  "expected": {
+   "code": 0,
+   "stdout": "  * A((Note.\n^a^b^\n|1|2|\n)).\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "dokuwiki-note-rule",
+  "args": [
+   "-t",
+   "dokuwiki"
+  ],
+  "input": "A[^1].\n\n[^1]: Note.\n\n    ---\n",
+  "expected": {
+   "code": 0,
+   "stdout": "A((Note.\n\n\n----\n)).\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "dokuwiki-note-rule-in-list",
+  "args": [
+   "-t",
+   "dokuwiki"
+  ],
+  "input": "- A[^1].\n\n[^1]: Note.\n\n    ---\n",
+  "expected": {
+   "code": 0,
+   "stdout": "  * A((Note.\n\n----\n)).\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "dokuwiki-note-heading",
+  "args": [
+   "-t",
+   "dokuwiki"
+  ],
+  "input": "A[^1].\n\n[^1]: Note.\n\n    # H\n",
+  "expected": {
+   "code": 0,
+   "stdout": "A((Note.\n\n====== H ======\n)).\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "dokuwiki-note-comment",
+  "args": [
+   "-t",
+   "dokuwiki"
+  ],
+  "input": "A[^1].\n\n[^1]: Note.\n\n    <!-- c -->\n",
+  "expected": {
+   "code": 0,
+   "stdout": "A((Note.\n\n)).\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "dokuwiki-note-empty-div",
+  "args": [
+   "-t",
+   "dokuwiki"
+  ],
+  "input": "A[^1].\n\n[^1]: Note.\n\n    ::: x\n    :::\n",
+  "expected": {
+   "code": 0,
+   "stdout": "A((Note.\n\n\n)).\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "dokuwiki-note-figure",
+  "args": [
+   "-t",
+   "dokuwiki"
+  ],
+  "input": "A[^1].\n\n[^1]: Note.\n\n    ![cap](i.png)\n",
+  "expected": {
+   "code": 0,
+   "stdout": "A((Note.\n\n{{i.png|cap}}\ncap\n\n)).\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "dokuwiki-note-paragraphs",
+  "args": [
+   "-t",
+   "dokuwiki"
+  ],
+  "input": "A[^1].\n\n[^1]: P1.\n\n    P2.\n",
+  "expected": {
+   "code": 0,
+   "stdout": "A((P1.\n\nP2.\n)).\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "tei-figures",
+  "args": [
+   "-t",
+   "tei"
+  ],
+  "input": "![](i.png){width=50% height=3cm}\n\n![cap](i.png){width=50.5% height=20px}\n\nx ![](i.png){width=50%} ![](i.png){width=10em height=2in}\n\n![](i.png){width=abc height=7}\n\n![](i.png){width=1.5in}\n",
+  "expected": {
+   "code": 0,
+   "stdout": "<p><figure>\n  <graphic url=\"i.png\" width=\"50.0%\" height=\"3cm\" />\n</figure></p>\n<p><figure>\n  <head>cap</head>\n  <graphic url=\"i.png\" width=\"50.5%\" height=\"20px\" />\n</figure></p>\n<p>cap</p>\n<p>x <figure>\n  <graphic url=\"i.png\" width=\"50.0%\" />\n</figure> <figure>\n  <graphic url=\"i.png\" width=\"10em\" height=\"2in\" />\n</figure></p>\n<p><figure>\n  <graphic url=\"i.png\" height=\"7px\" />\n</figure></p>\n<p><figure>\n  <graphic url=\"i.png\" width=\"1.5in\" />\n</figure></p>\n",
+   "stderr": ""
+  }
+ },
+ {
+  "name": "opendocument-empty-span-bookmark",
+  "args": [
+   "-t",
+   "opendocument"
+  ],
+  "input": "[]{#x}\n\n[**x**]{#z}\n\n[]{#w .comment-end}\n\n[]{#c custom-style=\"Foo\"}\n\n[`<b>`{=html}]{#y}\n\n[]{#a lang=fr}\n\n# {#h}\n",
+  "expected": {
+   "code": 0,
+   "stdout": "<text:p text:style-name=\"Text_20_body\"><text:bookmark text:name=\"x\" /></text:p>\n<text:p text:style-name=\"Text_20_body\"><text:bookmark-start text:name=\"z\" /><text:span text:style-name=\"Strong_20_Emphasis\">x</text:span><text:bookmark-end text:name=\"z\" /></text:p>\n<text:p text:style-name=\"Text_20_body\"><text:bookmark text:name=\"w\" /></text:p>\n<text:p text:style-name=\"Text_20_body\"><text:bookmark-start text:name=\"c\" /><text:span text:style-name=\"Foo\"></text:span><text:bookmark-end text:name=\"c\" /></text:p>\n<text:p text:style-name=\"Text_20_body\"><text:bookmark text:name=\"y\" /></text:p>\n<text:p text:style-name=\"Text_20_body\"><text:bookmark text:name=\"a\" /></text:p>\n<text:h text:style-name=\"Heading_20_1\" text:outline-level=\"1\"><text:bookmark-start text:name=\"h\" /><text:bookmark-end text:name=\"h\" /></text:h>\n",
+   "stderr": ""
+  }
+ }
+]

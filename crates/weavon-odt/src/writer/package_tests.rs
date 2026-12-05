@@ -582,3 +582,244 @@ fn keywords_keep_only_inline_and_block_list_items() -> Result<()> {
     }
     Ok(())
 }
+
+/// Returns the start of a PNG file: the IHDR chunk and an optional pHYs chunk in dots per metre. The CRC fields are zero.
+fn png_header(width: u32, height: u32, dots_per_metre: Option<(u32, u32)>) -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    png.extend(width.to_be_bytes());
+    png.extend(height.to_be_bytes());
+    png.extend([8, 2, 0, 0, 0, 0, 0, 0, 0]);
+    if let Some((x, y)) = dots_per_metre {
+        png.extend(b"\0\0\0\x09pHYs");
+        png.extend(x.to_be_bytes());
+        png.extend(y.to_be_bytes());
+        png.extend([1, 0, 0, 0, 0]);
+    }
+    png
+}
+
+/// Writes one ODT package with one image for each case and returns the `draw:frame` start tags.
+fn frames(cases: &[(&str, &[(&str, &str)])], dpi: i64) -> Result<Vec<String>> {
+    let mut context = Context::pure();
+    for (name, dots) in [
+        ("a.png", None),
+        ("b.png", Some((3780, 3780))),
+        ("c.png", Some((5000, 5000))),
+        ("d.png", Some((3770, 3770))),
+        ("e.png", Some((3780, 7560))),
+    ] {
+        context.media.insert(
+            name,
+            MediaItem {
+                contents: png_header(100, 50, dots),
+                mime_type: "image/png".into(),
+            },
+        );
+    }
+    let blocks = cases
+        .iter()
+        .map(|(name, attributes)| {
+            let attributes = attributes
+                .iter()
+                .map(|(key, value)| ((*key).into(), (*value).into()))
+                .collect();
+            Block::Para(vec![Inline::image(
+                Attr::new("", Vec::new(), attributes),
+                Vec::new(),
+                Target::new(*name, ""),
+            )])
+        })
+        .collect();
+    let doc = Pandoc {
+        blocks,
+        ..Pandoc::default()
+    };
+    let mut options = WriterOptions::default();
+    options.dpi = dpi;
+    let odt = write_odt(&doc, &options, &mut context)?;
+    let mut zip = Archive::open(&odt, ArchiveLimits::default()).map_err(zip_error)?;
+    let content = xml_part(&mut zip, "content.xml")?;
+    Ok(content
+        .match_indices("<draw:frame ")
+        .filter_map(|(start, _)| {
+            let rest = content.get(start..)?;
+            let end = rest.find('>')?;
+            let tag = rest.get(..end)?;
+            // Remove the frame name and anchor: only the size attributes differ.
+            Some(tag.split_once("as-char\"")?.1.trim().to_owned())
+        })
+        .collect())
+}
+
+/// An image name, its attributes and the size attributes of its frame.
+type FrameCase = (
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    &'static str,
+);
+
+#[test]
+fn image_frame_sizes_match_pandoc() -> Result<()> {
+    // Each expected value is the output of Pandoc 3.13 for the same input.
+    let cases: &[FrameCase] = &[
+        ("a.png", &[], r#"svg:width="100.0pt" svg:height="50.0pt""#),
+        (
+            "a.png",
+            &[("width", "50%")],
+            r#"style:rel-width="50.0%" style:rel-height="scale" svg:width="100.0pt" svg:height="50.0pt""#,
+        ),
+        (
+            "a.png",
+            &[("height", "50%")],
+            r#"style:rel-width="scale" style:rel-height="50.0%" svg:width="100.0pt" svg:height="50.0pt""#,
+        ),
+        (
+            "a.png",
+            &[("width", "50%"), ("height", "1in")],
+            r#"svg:width="3.25in" svg:height="1.625in""#,
+        ),
+        (
+            "a.png",
+            &[("width", "1in"), ("height", "50%")],
+            r#"svg:width="1in" svg:height="0.5in""#,
+        ),
+        (
+            "a.png",
+            &[("width", "10em")],
+            r#"svg:width="1.71875in" svg:height="0.859375in""#,
+        ),
+        (
+            "a.png",
+            &[("height", "10em")],
+            r#"svg:width="3.4375in" svg:height="1.71875in""#,
+        ),
+        (
+            "a.png",
+            &[("width", "200px")],
+            r#"svg:width="2.08333in" svg:height="1.0416666666666667in""#,
+        ),
+        (
+            "a.png",
+            &[("width", "200")],
+            r#"svg:width="2.08333in" svg:height="1.0416666666666667in""#,
+        ),
+        (
+            "a.png",
+            &[("width", "1.9")],
+            r#"svg:width="0.01042in" svg:height="5.208333333333333e-3in""#,
+        ),
+        (
+            "a.png",
+            &[("width", "3cm")],
+            r#"svg:width="1.1811in" svg:height="0.5905511810999999in""#,
+        ),
+        (
+            "a.png",
+            &[("height", "7.5mm")],
+            r#"svg:width="0.5905511811in" svg:height="0.29528in""#,
+        ),
+        (
+            "a.png",
+            &[("width", "7.5mm"), ("height", "1in")],
+            r#"svg:width="0.29528in" svg:height="1in""#,
+        ),
+        (
+            "a.png",
+            &[("width", "2.5pc")],
+            r#"svg:width="0.41667in" svg:height="0.20833333333333334in""#,
+        ),
+        (
+            "a.png",
+            &[("width", "1 inch")],
+            r#"svg:width="1in" svg:height="0.5in""#,
+        ),
+        (
+            "a.png",
+            &[("width", "abc"), ("height", "1in")],
+            r#"svg:width="2.0in" svg:height="1in""#,
+        ),
+        (
+            "a.png",
+            &[("width", ".5in")],
+            r#"svg:width="100.0pt" svg:height="50.0pt""#,
+        ),
+        (
+            "a.png",
+            &[("width", "1e8in")],
+            r#"svg:width="100.0pt" svg:height="50.0pt""#,
+        ),
+        ("b.png", &[], r#"svg:width="75.0pt" svg:height="37.5pt""#),
+        (
+            "c.png",
+            &[],
+            r#"svg:width="56.69291338582677pt" svg:height="28.346456692913385pt""#,
+        ),
+        (
+            "d.png",
+            &[],
+            r#"svg:width="75.78947368421052pt" svg:height="37.89473684210526pt""#,
+        ),
+        ("e.png", &[], r#"svg:width="75.0pt" svg:height="18.75pt""#),
+        (
+            "e.png",
+            &[("width", "1in")],
+            r#"svg:width="1in" svg:height="0.25in""#,
+        ),
+        (
+            "c.png",
+            &[("width", "50%")],
+            r#"style:rel-width="50.0%" style:rel-height="scale" svg:width="56.69291338582677pt" svg:height="28.346456692913385pt""#,
+        ),
+    ];
+    let inputs: Vec<_> = cases
+        .iter()
+        .map(|(name, attrs, _)| (*name, *attrs))
+        .collect();
+    let found = frames(&inputs, 96)?;
+    assert_eq!(found.len(), cases.len());
+    for ((name, attrs, expected), found) in cases.iter().zip(&found) {
+        assert_eq!(found, expected, "image {name} with {attrs:?}");
+    }
+    // The pixel lengths use the writer dots per inch.
+    let found = frames(&[("a.png", &[("width", "200px")])], 150)?;
+    assert_eq!(
+        found,
+        [r#"svg:width="1.33333in" svg:height="0.6666666666666666in""#]
+    );
+    Ok(())
+}
+
+#[test]
+fn empty_span_with_an_id_is_a_point_bookmark() -> Result<()> {
+    let span = |id: &str, classes: Vec<&str>, inlines: Vec<Inline>| {
+        Inline::Span(Box::new((
+            Attr::new(
+                id,
+                classes.into_iter().map(Into::into).collect(),
+                Vec::new(),
+            ),
+            inlines,
+        )))
+    };
+    let doc = Pandoc {
+        blocks: vec![
+            Block::Para(vec![span("x", Vec::new(), Vec::new())]),
+            Block::Para(vec![span("y", vec!["comment-end"], Vec::new())]),
+            Block::Para(vec![span("z", Vec::new(), vec![Inline::Str("t".into())])]),
+        ],
+        ..Pandoc::default()
+    };
+    let xml = write_fodt(&doc, &WriterOptions::default(), &mut Context::pure())?;
+    // Pandoc 3.13 output.
+    assert!(xml.contains(
+        r#"<text:p text:style-name="Text_20_body"><text:bookmark text:name="x" /></text:p>"#
+    ));
+    assert!(xml.contains(r#"<text:bookmark text:name="y" />"#));
+    assert!(
+        xml.contains(
+            r#"<text:bookmark-start text:name="z" />t<text:bookmark-end text:name="z" />"#
+        )
+    );
+    assert!(!xml.contains(r#"<text:bookmark-start text:name="x" />"#));
+    Ok(())
+}

@@ -184,7 +184,15 @@ impl Renderer<'_> {
                 if let Some(style) = attr.get("custom-style") {
                     content = span(style, content);
                 }
-                bookmark(&attr.id, content)
+                if content.is_empty() && !attr.id.is_empty() {
+                    // Pandoc 3.13 writes one point bookmark for a span without content.
+                    text(format!(
+                        "<text:bookmark text:name=\"{}\" />",
+                        escaped(&attr.id)
+                    ))
+                } else {
+                    bookmark(&attr.id, content)
+                }
             }
             Inline::Link(b) => {
                 let (_, inlines, target) = &**b;

@@ -125,7 +125,10 @@ impl Grid {
 
     /// Traces the cell with the top-left corner at (`top`, `left`): right along the top border, down the right border, left along the bottom border and up the left border.
     fn scan_cell(&self, top: usize, left: usize) -> Option<Trace> {
-        if self.at(top, left) != Some('+') {
+        // Every cell needs a left border on the next line: a `|` or the `+`
+        // of its bottom border. This rejects each corner of the last border
+        // line, and each corner above a broken row, without a walk along the line.
+        if self.at(top, left) != Some('+') || !matches!(self.at(top + 1, left), Some('|' | '+')) {
             return None;
         }
         let width = self.rows.get(top).map_or(0, Vec::len);
@@ -353,7 +356,7 @@ pub(super) fn grid_table<L: AsRef<str>>(
             .map(|(y, text)| y == 0 || is_rule_line(text, '='))
             .collect(),
     );
-    let (cells, ys, xs) = grid_cells(&grid);
+    let (cells, ys, xs) = grid_cells(&grid, parser)?;
     if cells.is_empty() {
         return None;
     }
@@ -493,19 +496,29 @@ pub(super) fn span(end: usize, start: usize) -> i64 {
 
 /// Finds all cells of a grid, sorted by top line and then by left column.
 /// Also returns the sorted row border lines and column border columns. These come from each `+` on a traced cell border, also where no cell starts or ends.
-fn grid_cells(grid: &Grid) -> (Vec<GridCell>, Vec<usize>, Vec<usize>) {
+/// Returns None when the parser deadline or an abort condition trips during the scan.
+fn grid_cells(
+    grid: &Grid,
+    parser: &mut dyn CellParser,
+) -> Option<(Vec<GridCell>, Vec<usize>, Vec<usize>)> {
     let mut corners: BTreeSet<(usize, usize)> = BTreeSet::new();
     let mut row_borders: BTreeSet<usize> = BTreeSet::from([0]);
     let mut col_borders: BTreeSet<usize> = BTreeSet::from([0]);
     // For each display column, the line above which cells already cover the column.
     let mut done: Vec<usize> = vec![0; grid.marks.len() + 1];
+    // The corners where a scan found no cell. A later cell can add the same corner again.
+    let mut failed: BTreeSet<(usize, usize)> = BTreeSet::new();
     let mut cells = Vec::new();
     corners.insert((0, 0));
     while let Some((top, left)) = corners.pop_first() {
-        if done.get(left).is_none_or(|covered| top < *covered) {
+        if !parser.can_read() {
+            return None;
+        }
+        if done.get(left).is_none_or(|covered| top < *covered) || failed.contains(&(top, left)) {
             continue;
         }
         let Some(trace) = grid.scan_cell(top, left) else {
+            failed.insert((top, left));
             continue;
         };
         row_borders.extend(trace.row_borders);
@@ -523,11 +536,11 @@ fn grid_cells(grid: &Grid) -> (Vec<GridCell>, Vec<usize>, Vec<usize>) {
         });
     }
     cells.sort_by_key(|cell| (cell.top, cell.left));
-    (
+    Some((
         cells,
         row_borders.into_iter().collect(),
         col_borders.into_iter().collect(),
-    )
+    ))
 }
 
 /// Builds the column specifications of a grid table from the column borders and the alignment line.

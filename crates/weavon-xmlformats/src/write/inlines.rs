@@ -1,4 +1,5 @@
 use super::*;
+use weavon_html::shared::Dimension;
 
 impl Write<'_> {
     pub(super) fn code(&mut self, a: &Attr, value: &str) -> Result<Doc> {
@@ -161,7 +162,18 @@ impl Write<'_> {
                 (["emphasis", "sc", "", "smallcaps"], "smallcaps", content)
             }
         };
-        let content = self.inlines(content)?;
+        let content = if self.fb() && matches!(inline, Inline::SmallCaps(_)) {
+            // FB2 has no small capitals: Pandoc 3.13 writes the text in capitals.
+            let mut upper = content.clone();
+            weavon_ast::walk::walk_inlines_mut(&mut upper, |inline| {
+                if let Inline::Str(text) = inline {
+                    *text = text.to_uppercase();
+                }
+            });
+            self.inlines(&upper)?
+        } else {
+            self.inlines(content)?
+        };
         Ok(if self.dialect.docbook() {
             tagged(
                 tag[0],
@@ -433,9 +445,11 @@ impl Write<'_> {
         }
         if self.dialect == Dialect::Tei {
             let mut attrs = self.attr("url", &target.url) + &self.id(&a.id);
+            // Pandoc 3.13 writes each valid length in CSS form, for example
+            // `50.0%` or `7px`, and drops an invalid length.
             for key in ["width", "height"] {
-                if let Some(value) = a.get(key) {
-                    attrs.push_str(&self.attr(key, value));
+                if let Some(value) = a.get(key).and_then(Dimension::parse) {
+                    attrs.push_str(&self.attr(key, &value.css()));
                 }
             }
             let description = if target.title.is_empty() {
@@ -443,14 +457,15 @@ impl Write<'_> {
             } else {
                 tagged("figDesc", "", self.esc(&target.title))
             };
+            let head = if alt.is_empty() {
+                Doc::default()
+            } else {
+                tagged("head", "", self.inlines(alt)?)
+            };
             return Ok(container(
                 "figure",
                 "",
-                vcat([
-                    tagged("head", "", self.inlines(alt)?),
-                    empty_tag("graphic", &attrs),
-                    description,
-                ]),
+                vcat([head, empty_tag("graphic", &attrs), description]),
             ));
         }
         let tag = if block { "graphic" } else { "inline-graphic" };

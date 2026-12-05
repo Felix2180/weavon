@@ -6,8 +6,10 @@ use weavon_archive::media::{
     base64_encode, decode_data_uri, extension_for_mime, image_size_and_mime,
 };
 use weavon_archive::xml::{self, XmlLimits, XmlOptions};
+use weavon_ast::json::show_double;
 use weavon_ast::{Attr, Inline, MathType, Target};
 use weavon_core::{Context, LogMessage, Result};
+use weavon_html::shared::{Dimension, Unit, show_fixed};
 use weavon_layout::{Doc, text};
 
 use super::document_parts::{OOO, XLINK, XML};
@@ -96,6 +98,7 @@ impl Renderer<'_> {
         self.image_count += 1;
         let mut width = attr.get("width").map(str::to_owned);
         let mut height = attr.get("height").map(str::to_owned);
+        let mut relative = None;
         let mut reference = self.href(&target.url).into_owned();
         let mut embedded = None;
         if self.format != Format::Fragment {
@@ -118,27 +121,21 @@ impl Renderer<'_> {
                         .or_else(|| mime.map(weavon_ast::Text::into_string))
                         .unwrap_or_else(|| "application/octet-stream".into());
                     if let Some((w, h)) = size {
-                        let ratio = f64::from(w) / f64::from(h);
                         let (x_dpi, y_dpi) = if svg {
                             (96.0, 96.0)
                         } else {
                             image_density(&bytes).unwrap_or((72.0, 72.0))
                         };
-                        match (&width, &height) {
-                            (None, None) => {
-                                width = Some(format!(
-                                    "{}pt",
-                                    image_points((f64::from(w) * 72.0 / x_dpi).max(1.0), svg)
-                                ));
-                                height = Some(format!(
-                                    "{}pt",
-                                    image_points((f64::from(h) * 72.0 / y_dpi).max(1.0), svg)
-                                ));
-                            }
-                            (Some(w), None) => height = scaled(w, 1.0 / ratio),
-                            (None, Some(h)) => width = scaled(h, ratio),
-                            _ => {}
-                        }
+                        let natural = (
+                            (f64::from(w) * 72.0 / x_dpi).max(1.0),
+                            (f64::from(h) * 72.0 / y_dpi).max(1.0),
+                        );
+                        (width, height, relative) = frame_size(
+                            width.as_deref(),
+                            height.as_deref(),
+                            natural,
+                            self.options.dpi.max(1) as f64,
+                        );
                     } else {
                         let reason = if svg {
                             "could not determine SVG size".to_owned()
@@ -195,6 +192,10 @@ impl Renderer<'_> {
             "draw:name=\"img{}\" text:anchor-type=\"as-char\"",
             self.image_count
         );
+        if let Some((rel_width, rel_height)) = relative {
+            attrs.push_str(&attribute("style:rel-width", &rel_width));
+            attrs.push_str(&attribute("style:rel-height", &rel_height));
+        }
         if let Some(width) = width {
             attrs.push_str(&attribute("svg:width", &width));
         }
@@ -205,11 +206,75 @@ impl Renderer<'_> {
     }
 }
 
-fn image_points(points: f64, svg: bool) -> String {
-    if svg && points.fract() != 0.0 {
-        points.to_string()
-    } else {
-        format!("{points:.1}")
+/// A length of an image `width` or `height` attribute.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Length {
+    /// A length in inches.
+    Inches(f64),
+    /// A percentage of the text width.
+    Percent(f64),
+}
+
+impl Length {
+    /// Parses a length as Pandoc 3.13 does. A number without a unit counts
+    /// whole pixels. Returns None for other text, for example `.5in`,
+    /// `1e8in` or `5ex`.
+    fn parse(text: &str, dpi: f64) -> Option<Length> {
+        Some(match Dimension::parse(text)? {
+            Dimension::Pixel(digits) => Length::Inches(digits.parse::<f64>().ok()? / dpi),
+            Dimension::Length(value, unit) => match unit {
+                Unit::Centimeter => Length::Inches(value * 0.393_700_787_4),
+                Unit::Millimeter => Length::Inches(value * 0.039_370_078_74),
+                Unit::Inch => Length::Inches(value),
+                Unit::Point => Length::Inches(value / 72.0),
+                Unit::Pica => Length::Inches(value / 6.0),
+                Unit::Em => Length::Inches(value * 0.171_875),
+                Unit::Percent => Length::Percent(value),
+            },
+        })
+    }
+
+    /// Returns the length in inches. A percentage counts against a text width of 6.5 inches.
+    fn inches(self) -> f64 {
+        match self {
+            Length::Inches(inches) => inches,
+            Length::Percent(percent) => percent / 100.0 * 6.5,
+        }
+    }
+}
+
+/// Computes the `svg:width`, `svg:height` and the optional `style:rel-width`
+/// and `style:rel-height` of an image frame from the `width` and `height`
+/// attributes and the natural size of the image in points, as Pandoc 3.13 does.
+/// A given length shows at most 5 decimals; a length that the other dimension
+/// and the aspect ratio give shows in full precision.
+fn frame_size(
+    width: Option<&str>,
+    height: Option<&str>,
+    natural: (f64, f64),
+    dpi: f64,
+) -> (Option<String>, Option<String>, Option<(String, String)>) {
+    let width = width.and_then(|text| Length::parse(text, dpi));
+    let height = height.and_then(|text| Length::parse(text, dpi));
+    let ratio = natural.0 / natural.1;
+    let points = |value: f64| Some(format!("{}pt", show_double(value)));
+    let given = |inches: f64| Some(format!("{}in", show_fixed(inches)));
+    let derived = |inches: f64| Some(format!("{}in", show_double(inches)));
+    match (width, height) {
+        (None, None) => (points(natural.0), points(natural.1), None),
+        (Some(Length::Percent(percent)), None) => (
+            points(natural.0),
+            points(natural.1),
+            Some((format!("{}%", show_double(percent)), "scale".into())),
+        ),
+        (None, Some(Length::Percent(percent))) => (
+            points(natural.0),
+            points(natural.1),
+            Some(("scale".into(), format!("{}%", show_double(percent)))),
+        ),
+        (Some(Length::Inches(w)), Some(Length::Inches(h))) => (given(w), given(h), None),
+        (Some(w), _) => (given(w.inches()), derived(w.inches() / ratio), None),
+        (None, Some(h)) => (derived(h.inches() * ratio), given(h.inches()), None),
     }
 }
 
@@ -335,8 +400,8 @@ fn image_density(bytes: &[u8]) -> Option<(f64, f64)> {
             ..,
         ] => {
             let scale = match unit {
-                1 => 1.0,
-                2 => 2.54,
+                1 => (1, 1),
+                2 => (254, 100),
                 _ => return None,
             };
             (
@@ -373,7 +438,7 @@ fn image_density(bytes: &[u8]) -> Option<(f64, f64)> {
                     break (
                         u32::from_be_bytes([*x1, *x2, *x3, *x4]),
                         u32::from_be_bytes([*y1, *y2, *y3, *y4]),
-                        0.0254,
+                        (254, 10_000),
                     );
                 }
                 if kind.starts_with(b"IDAT") {
@@ -384,19 +449,11 @@ fn image_density(bytes: &[u8]) -> Option<(f64, f64)> {
         }
         _ => return None,
     };
-    (x > 0 && y > 0).then_some((f64::from(x) * scale, f64::from(y) * scale))
-}
-
-fn scaled(dimension: &str, ratio: f64) -> Option<String> {
-    let unit_start = dimension
-        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-        .unwrap_or(dimension.len());
-    let (number, unit) = dimension.split_at(unit_start);
-    if unit == "%" {
-        return None;
-    }
-    let value = number.parse::<f64>().ok()? * ratio;
-    value.is_finite().then(|| format!("{value:.1}{unit}"))
+    // Pandoc 3.13 drops the fraction of the dots per inch: 3780 dots per metre give 96, not 96.012.
+    let (numerator, denominator) = scale;
+    let dpi = |dots: u32| u64::from(dots) * numerator / denominator;
+    let (x, y) = (dpi(x), dpi(y));
+    (x > 0 && y > 0).then_some((x as f64, y as f64))
 }
 
 fn fetch(context: &mut Context, url: &str) -> Option<(Vec<u8>, Option<weavon_ast::Text>)> {

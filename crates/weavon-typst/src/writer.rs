@@ -130,6 +130,17 @@ pub(super) fn write(
     context.render_template(template, &vars, width)
 }
 
+/// Where an inline is in its list.
+#[derive(Clone, Copy)]
+struct Position {
+    /// True for the first inline of a list that starts a line.
+    line_start: bool,
+    /// True for the first inline of a list.
+    first: bool,
+    /// True when the inline before it is not a space or a line break.
+    attached: bool,
+}
+
 struct Renderer<'a> {
     options: &'a WriterOptions,
     context: &'a mut Context,
@@ -432,20 +443,24 @@ impl Renderer<'_> {
                             Inline::Space | Inline::SoftBreak | Inline::LineBreak
                         )
                     });
-                    self.inline(inline, start && index == 0, attached, depth - 1)?
+                    let position = Position {
+                        line_start: start && index == 0,
+                        first: index == 0,
+                        attached,
+                    };
+                    self.inline(inline, position, depth - 1)?
                 },
             );
         }
         Ok(hcat(docs))
     }
 
-    fn inline(
-        &mut self,
-        inline: &Inline,
-        line_start: bool,
-        attached: bool,
-        depth: usize,
-    ) -> Result<Doc> {
+    fn inline(&mut self, inline: &Inline, position: Position, depth: usize) -> Result<Doc> {
+        let Position {
+            line_start,
+            first,
+            attached,
+        } = position;
         let smart = self.options.extensions.contains(Extension::Smart);
         let mut mark = |name, body: &[Inline]| -> Result<Doc> {
             Ok(surround(
@@ -519,7 +534,7 @@ impl Renderer<'_> {
             Inline::Note(blocks) => surround("#footnote[", self.blocks(blocks, depth)?, "]"),
             Inline::Span(b) => {
                 let (attr, inlines) = &**b;
-                self.span(attr, inlines, depth)?
+                self.span(attr, inlines, first, depth)?
             }
             Inline::Cite(b) if self.options.extensions.contains(Extension::Citations) => {
                 let (citations, _) = &**b;
@@ -554,7 +569,8 @@ impl Renderer<'_> {
         })
     }
 
-    fn span(&mut self, attr: &Attr, inlines: &[Inline], depth: usize) -> Result<Doc> {
+    /// Writes a span. `first` is true when the span is the first inline of its list.
+    fn span(&mut self, attr: &Attr, inlines: &[Inline], first: bool, depth: usize) -> Result<Doc> {
         let mut body = self.inlines(inlines, depth)?;
         if attr.has_class("mark") {
             body = surround("#highlight[", body, "]");
@@ -576,8 +592,13 @@ impl Renderer<'_> {
         }
         Ok(if attr.id.is_empty() {
             body
-        } else {
+        } else if first || self.options.native_features {
+            // A zero-width space keeps the label on the span and not on the
+            // element before it. Pandoc 3.13 writes it only for the first
+            // inline of a list.
             surround("\u{200b}", body, label(&attr.id, true))
+        } else {
+            surround("", body, label(&attr.id, true))
         })
     }
 

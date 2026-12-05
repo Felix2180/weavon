@@ -1,4 +1,5 @@
 use super::*;
+use crate::attributes::is_html5_attribute_name;
 
 fn render(blocks: Vec<Block>, options: &WriterOptions) -> Result<Text> {
     let doc = Pandoc {

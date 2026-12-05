@@ -1,8 +1,8 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use weavon_ast::{Block, Inline, ListNumberStyle, MathType, Pandoc, QuoteType, Table};
-use weavon_core::shared::{sections::make_sections, stringify_meta};
+use weavon_ast::{Block, Inline, ListNumberStyle, MathType, MetaValue, Pandoc, QuoteType, Table};
+use weavon_core::shared::sections::make_sections;
 use weavon_core::{Context, Result, WrapOption, WriterOptions};
 use weavon_layout::{Doc, blankline, chomp, cr, hcat, inside, literal, space, text, vcat};
 use weavon_templates::Val;
@@ -75,12 +75,26 @@ pub(super) fn write(
         render.names.insert(node.id.to_owned(), node.name.clone());
     }
 
-    let title = doc
-        .meta
-        .get("title")
-        .map_or_else(|| "Top".into(), stringify_meta);
+    // Pandoc 3.13 writes the title inlines with the Texinfo writer, for
+    // example ``q'' for a quotation. A title without inlines gives `Top`.
+    let title = match doc.meta.get("title") {
+        Some(MetaValue::MetaInlines(items)) => items.clone(),
+        Some(MetaValue::MetaString(text)) => vec![Inline::Str(text.clone())],
+        Some(MetaValue::MetaBlocks(blocks)) => match blocks.as_slice() {
+            [Block::Para(items) | Block::Plain(items)] => items.clone(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    let title = if title.is_empty() {
+        literal("Top")
+    } else {
+        let title = render.inlines(&title);
+        super::check_layout(&title, context.limits.max_input_size)?;
+        title
+    };
     let mut parts = vec![
-        literal(format!("@node Top\n@top {}", escape(&title))),
+        literal("@node Top") + cr() + literal("@top ") + title,
         blankline(),
     ];
     let (preamble, mut final_line) = render.document_blocks(&sections);

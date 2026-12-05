@@ -389,6 +389,10 @@ impl W<'_> {
         } else {
             (None, false)
         };
+        // Pandoc 3.13 writes the caption before the cells, so the notes of
+        // the caption come first. An HTML table also writes the caption in
+        // Markdown first: its notes stay in the note list.
+        let caption_doc = self.caption_doc(table)?;
         let Some(kind) = kind else {
             let spans_ok = !plain_ok && columns > 0;
             let lines = if spans_ok && self.has(Extension::GridTables) {
@@ -407,9 +411,9 @@ impl W<'_> {
                     weavon_native::show_block(block, depth)
                 };
                 self.messages.push(LogMessage::BlockNotRendered(message));
-                return Ok(literal("[TABLE]") + self.caption_doc(table)?);
+                return Ok(literal("[TABLE]") + caption_doc);
             };
-            return Ok(literal(lines.join("\n")) + cr() + self.caption_doc(table)?);
+            return Ok(literal(lines.join("\n")) + cr() + caption_doc);
         };
         let lines = match kind {
             Kind::Simple => self.simple_lines(&g)?,
@@ -419,7 +423,6 @@ impl W<'_> {
             Kind::Grid => self.grid_lines(&g)?,
         };
         let body = literal(lines.join("\n")) + cr();
-        let caption_doc = self.caption_doc(table)?;
         Ok(if indented {
             cr() + nest(2, body + caption_doc) + blankline()
         } else {

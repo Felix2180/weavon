@@ -300,6 +300,16 @@ pub fn show_fixed(value: f64) -> String {
     format!("{rounded}")
 }
 
+/// Returns `true` when HTML5 permits the attribute name without a `data-`
+/// prefix, as in Pandoc 3.13: a name of the HTML5 attribute list, or a name
+/// that starts with `data-` or `aria-` or that contains a `:`.
+pub fn is_html5_attribute(key: &str) -> bool {
+    key.starts_with("data-")
+        || key.starts_with("aria-")
+        || key.contains(':')
+        || crate::attributes::is_html5_attribute_name(key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

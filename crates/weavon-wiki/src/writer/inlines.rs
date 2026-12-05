@@ -150,6 +150,10 @@ impl Writer<'_> {
                         let mut content = String::new();
                         for block in blocks {
                             let text = self.block(block, depth + 1)?;
+                            // Pandoc 3.13 writes a blank line before a rule in a list.
+                            if matches!(block, Block::HorizontalRule) {
+                                content.push('\n');
+                            }
                             content.push_str(text.trim_end_matches('\n'));
                             content.push('\n');
                         }
@@ -158,11 +162,8 @@ impl Writer<'_> {
                         self.blocks(blocks, depth + 1)?
                     };
                     content.truncate(content.trim_end_matches('\n').len());
-                    if matches!(blocks.last(), Some(Block::Para(_))) && !self.in_list
-                        || matches!(blocks.last(), Some(Block::CodeBlock(..))) && self.in_list
-                    {
-                        content.push('\n');
-                    }
+                    let newlines = self.doku_note_newlines(blocks);
+                    content.extend(std::iter::repeat_n('\n', newlines));
                     format!("(({content}))")
                 }
                 Wiki::Jira => {
@@ -195,6 +196,45 @@ impl Writer<'_> {
                 }
             }
         })
+    }
+
+    /// Returns the number of newlines before the `))` of a DokuWiki note, as
+    /// in Pandoc 3.13. Pandoc joins the blocks of the note with a newline
+    /// and keeps the newline at the end of the last block: a paragraph ends
+    /// with a newline outside a list, a table or a code block also in a
+    /// list. A block that gives no text adds its newlines to those before it.
+    fn doku_note_newlines(&self, blocks: &[Block]) -> usize {
+        let keeps = |block: &Block| match block {
+            Block::RawBlock(b) => {
+                b.0 == "dokuwiki"
+                    || b.0 == "html" && self.options.extensions.contains(Extension::RawHtml)
+            }
+            Block::Div(b) => !b.1.is_empty(),
+            _ => true,
+        };
+        let mut newlines = 0;
+        for (index, block) in blocks.iter().enumerate().rev() {
+            newlines += match (block, self.in_list) {
+                (Block::Plain(_) | Block::RawBlock(..), _) => 0,
+                (Block::Figure(..), false) => 2,
+                (_, false) => 1,
+                (
+                    Block::Table(_)
+                    | Block::CodeBlock(..)
+                    | Block::HorizontalRule
+                    | Block::Header(..),
+                    true,
+                ) => 1,
+                (_, true) => 0,
+            };
+            if keeps(block) {
+                break;
+            }
+            if index > 0 {
+                newlines += 1;
+            }
+        }
+        newlines
     }
 
     pub(super) fn line_break(&self) -> &'static str {

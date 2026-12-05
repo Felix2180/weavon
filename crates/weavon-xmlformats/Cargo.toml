@@ -15,6 +15,7 @@ weavon-ast = { workspace = true }
 weavon-citeproc = { workspace = true }
 weavon-core = { workspace = true }
 weavon-data = { workspace = true }
+weavon-html = { workspace = true }
 weavon-layout = { workspace = true }
 weavon-math = { workspace = true }
 weavon-templates = { workspace = true }

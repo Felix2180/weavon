@@ -140,7 +140,7 @@ impl Renderer<'_> {
                 if attr.id.is_empty() && attr.classes.is_empty() {
                     return self.inlines(body, in_link, in_table);
                 }
-                if body.is_empty() && !attr.id.is_empty() {
+                if body.is_empty() && !attr.id.is_empty() && self.options.native_features {
                     return literal(format!("[[{}]]", attr.id));
                 }
                 let mut styles = Vec::new();

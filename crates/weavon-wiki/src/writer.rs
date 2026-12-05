@@ -10,6 +10,7 @@ use weavon_ast::{Alignment, Attr, Block, Inline, Pandoc, Row, Table, Text};
 use weavon_core::shared::meta_context::meta_to_context;
 use weavon_core::shared::stringify;
 use weavon_core::{Context, Error, Extension, LogMessage, Result, WriterOptions};
+use weavon_html::shared::is_html5_attribute;
 use weavon_layout::literal;
 use weavon_templates::Val;
 
@@ -823,13 +824,14 @@ fn html_attr(attr: &Attr) -> String {
         let _ = write!(out, " class=\"{}\"", escape_html(&attr.classes.join(" ")));
     }
     for (key, value) in &attr.attributes {
-        let key = match key.as_str() {
-            "source" => "data-source",
-            "entry-spacing" => "data-entry-spacing",
-            "line-spacing" => "data-line-spacing",
-            _ => key,
-        };
-        let _ = write!(out, " {}=\"{}\"", escape_html(key), escape_html(value));
+        // Pandoc 3.13 applies the HTML5 writer rule: other names get a `data-` prefix.
+        let prefix = if is_html5_attribute(key) { "" } else { "data-" };
+        let _ = write!(
+            out,
+            " {prefix}{}=\"{}\"",
+            escape_html(key),
+            escape_html(value)
+        );
     }
     out
 }

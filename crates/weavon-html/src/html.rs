@@ -14,9 +14,8 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use crate::attributes::{
-    is_html4_heading_attribute, is_html5_attribute_name, is_section_attribute,
-};
+use crate::attributes::{is_html4_heading_attribute, is_section_attribute};
+use crate::shared::is_html5_attribute;
 use crate::slides::{self, SlideFormat, Slides};
 use crate::standalone::{TocEntry, without_links_and_notes};
 use crate::{EpubChapter, Version};
@@ -995,14 +994,6 @@ fn tag_start_escaped(out: &mut Sink, name: &str, attrs: &[(String, String)]) {
         out.space();
         out.text_parts(&[key, "=\"", value, "\""]);
     }
-}
-
-/// Returns `true` when HTML5 permits the attribute name without a `data-` prefix.
-fn is_html5_attribute(key: &str) -> bool {
-    key.starts_with("data-")
-        || key.starts_with("aria-")
-        || key.contains(':')
-        || is_html5_attribute_name(key)
 }
 
 #[cfg(test)]
