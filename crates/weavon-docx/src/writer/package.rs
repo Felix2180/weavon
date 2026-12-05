@@ -609,12 +609,9 @@ fn pandoc_page_points(root: &XmlElement) -> Option<i64> {
     let width = value("pgSz", "w")?;
     let left = value("pgMar", "left")?;
     let right = value("pgMar", "right")?;
-    Some(
-        width
-            .saturating_sub(left)
-            .saturating_sub(right)
-            .div_euclid(20),
-    )
+    let text_twips = i128::from(width) - i128::from(left) - i128::from(right);
+    let points = text_twips.div_euclid(20);
+    Some(i64::try_from(points).unwrap_or(if points < 0 { i64::MIN } else { i64::MAX }))
 }
 
 /// Reads an integer as the Haskell `read` function does: spaces around the

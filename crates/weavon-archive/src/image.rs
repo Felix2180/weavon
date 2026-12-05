@@ -195,7 +195,12 @@ fn jpeg_size(bytes: &[u8]) -> Option<ImageSize> {
                             let value = u32::from(u16::from_be_bytes(take(segment, offset)?));
                             Some(value * multiplier / divisor)
                         };
-                        dpi = (density(8)?, density(10)?);
+                        if let (Some(x), Some(y)) = (density(8), density(10))
+                            && x > 0
+                            && y > 0
+                        {
+                            dpi = (x, y);
+                        }
                     }
                 } else if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) {
                     size = Some(ImageSize::pixels(

@@ -46,7 +46,11 @@ impl Renderer<'_> {
         // writes a negative width, which Word cannot read.
         let equal = !self.native
             && table.col_specs.iter().any(|spec| {
-                !matches!(spec.width, ColWidth::ColWidth(width) if width.is_finite() && width > 0.0)
+                !matches!(
+                    spec.width,
+                    ColWidth::ColWidth(width)
+                        if width.is_finite() && width > 0.0 && (width * 7920.0).is_finite()
+                )
             });
         // Native mode takes a missing `custom-style` from the metadata field
         // `default-table-style`.
@@ -70,7 +74,11 @@ impl Renderer<'_> {
                 .col_specs
                 .iter()
                 .filter_map(|spec| match spec.width {
-                    ColWidth::ColWidth(width) if width.is_finite() && width >= 0.0 => Some(width),
+                    ColWidth::ColWidth(width)
+                        if width.is_finite() && width >= 0.0 && (width * 7920.0).is_finite() =>
+                    {
+                        Some(width)
+                    }
                     _ => None,
                 })
                 .sum();
