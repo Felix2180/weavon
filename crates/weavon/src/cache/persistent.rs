@@ -143,7 +143,7 @@ pub struct DepDigest {
 
 impl DepDigest {
     /// Hashes a regular file at `path`. Returns `None` if the file does not
-    /// exist, is not a regular file, exceeds [`MAX_DEP_FILE_BYTES`], or cannot
+    /// exist, is not a regular file, exceeds `MAX_DEP_FILE_BYTES`, or cannot
     /// be read.
     pub fn from_path(path: impl AsRef<Path>) -> Option<Self> {
         let path = path.as_ref();
@@ -158,7 +158,7 @@ impl DepDigest {
 /// Computes the SHA-256 hex digest of a regular file's contents.
 ///
 /// Returns `None` if `path` is missing, not a regular file, larger than
-/// [`MAX_DEP_FILE_BYTES`], or unreadable. Reads are strictly bounded to
+/// `MAX_DEP_FILE_BYTES`, or unreadable. Reads are strictly bounded to
 /// `MAX_DEP_FILE_BYTES + 1` bytes so a growing or special file cannot exhaust
 /// memory.
 pub fn hash_file_content(path: &Path) -> Option<String> {
@@ -364,7 +364,7 @@ impl PersistentCache {
     }
 
     /// Looks up a cached rendered diagram SVG by content-addressed hex key and
-    /// verifies that it passes [`crate::diagrams::is_safe_svg`] for
+    /// verifies that it passes `is_safe_svg` for
     /// `expected_ids`.
     pub fn get_diagram(&self, key: &str, expected_ids: &str) -> Option<String> {
         let payload = match self.read_envelope("diagrams", key) {

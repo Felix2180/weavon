@@ -2,7 +2,7 @@
 //!
 //! Handles:
 //! - Notion Markdown+CSV and HTML ZIP exports (including nested inner `Export-*.zip`
-//!   archives up to [`super::MAX_ZIP_DEPTH`]) with strict ZIP-bomb and path-traversal
+//!   archives up to `MAX_ZIP_DEPTH`) with strict ZIP-bomb and path-traversal
 //!   rejection,
 //! - Single Notion-exported `.md` and `.html` files,
 //! - Stripping 32-hex Notion UUID suffixes from filenames, directories, internal
@@ -37,7 +37,7 @@ const MAX_BLOCK_NESTING: usize = 16;
 ///
 /// # Errors
 ///
-/// Returns [`Error::Parse`] if a ZIP archive is corrupt, violates configured
+/// Returns [`weavon_core::Error::Parse`] if a ZIP archive is corrupt, violates configured
 /// archive limits, or contains path-traversal entries.
 pub fn read_notion(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
     if is_zip_bytes(bytes) {

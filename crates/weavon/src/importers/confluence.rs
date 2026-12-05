@@ -35,7 +35,7 @@ const MAX_XML_WALK_DEPTH: usize = 256;
 ///
 /// # Errors
 ///
-/// Returns [`Error::Parse`] if a ZIP archive is corrupt or violates archive
+/// Returns [`weavon_core::Error::Parse`] if a ZIP archive is corrupt or violates archive
 /// safety limits, or if HTML parsing exceeds configured limits.
 pub fn read_confluence(
     bytes: &[u8],
