@@ -1,12 +1,14 @@
 <p align="center">
   <a href="https://weavon.org/">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/weavon-banner-dark.png">
-      <source media="(prefers-color-scheme: light)" srcset="assets/weavon-banner-light.png">
-      <img src="assets/weavon-banner-light.png" width="840" alt="weavon, Drop-in Pandoc 3.13 in 9.26 MB of Rust">
+      <source media="(prefers-color-scheme: dark)" srcset="assets/weavon-wordmark-dark.png">
+      <source media="(prefers-color-scheme: light)" srcset="assets/weavon-wordmark-light.png">
+      <img src="assets/weavon-wordmark-light.png" width="280" alt="weavon">
     </picture>
   </a>
 </p>
+
+<p align="center">Drop-in Pandoc 3.13 in 9.26 MB of Rust.</p>
 
 <p align="center">
   <a href="https://weavon.org/"><strong>Website</strong></a> ·
