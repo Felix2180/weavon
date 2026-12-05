@@ -2258,7 +2258,7 @@ fn convert_with_cache(
         );
         report_template_messages(context);
         let pdf_bytes = result?;
-        if let Some(standard) = settings.native.pdf_check {
+        if let Some(standard) = effective_pdf_check_standard(&settings.native) {
             run_pdf_compliance_gate(&pdf_bytes, standard, settings, context)?;
         }
         return Ok(Converted::Bytes(pdf_bytes));
@@ -2309,7 +2309,7 @@ fn convert_with_cache(
         );
         report_template_messages(context);
         let pdf_bytes = result?;
-        if let Some(standard) = settings.native.pdf_check {
+        if let Some(standard) = effective_pdf_check_standard(&settings.native) {
             run_pdf_compliance_gate(&pdf_bytes, standard, settings, context)?;
         }
         return Ok(Converted::Bytes(pdf_bytes));
@@ -2374,6 +2374,20 @@ fn convert_with_cache(
         return Ok(Converted::ChunkedHtml(bytes));
     }
     Ok(Converted::Bytes(bytes))
+}
+
+fn effective_pdf_check_standard(
+    native: &crate::native::NativeSettings,
+) -> Option<weavon_pdf::ComplianceStandard> {
+    let requested = native.pdf_check?;
+    if native.pdf_check_explicit {
+        return Some(requested);
+    }
+    match native.pdf_standard.as_deref() {
+        Some("a-2u" | "a-2b") => Some(weavon_pdf::ComplianceStandard::PdfA2u),
+        Some("ua-1") => Some(weavon_pdf::ComplianceStandard::PdfUa1),
+        _ => Some(requested),
+    }
 }
 
 fn run_pdf_compliance_gate(

@@ -126,6 +126,8 @@ pub struct NativeSettings {
     pub pdf_bates: Option<String>,
     /// `--pdf-check[=pdfa-2u|pdfua-1|all]` runs built-in PDF/A-2u & PDF/UA-1 compliance checks.
     pub pdf_check: Option<weavon_pdf::ComplianceStandard>,
+    /// True when `--pdf-check=<STANDARD>` was passed explicitly (rather than bare `--pdf-check`).
+    pub pdf_check_explicit: bool,
 }
 
 /// The native options of a conversion. Compat mode does not know them.
@@ -529,18 +531,22 @@ pub fn apply(native: &mut NativeSettings, action: &NativeAction) -> Result<()> {
             native.pdf_bates = Some(value.trim().to_owned());
         }
         "pdf-check" => {
-            let standard = match action.value.as_deref() {
-                None => weavon_pdf::ComplianceStandard::All,
-                Some(raw) => weavon_pdf::ComplianceStandard::parse(raw).ok_or_else(|| {
-                    Error::Option(
-                        format!(
-                            "Unknown --pdf-check value '{raw}'. The values are pdfa-2u, pdfua-1 and all."
+            let (standard, explicit) = match action.value.as_deref() {
+                None => (weavon_pdf::ComplianceStandard::All, false),
+                Some(raw) => (
+                    weavon_pdf::ComplianceStandard::parse(raw).ok_or_else(|| {
+                        Error::Option(
+                            format!(
+                                "Unknown --pdf-check value '{raw}'. The values are pdfa-2u, pdfua-1 and all."
+                            )
+                            .into(),
                         )
-                        .into(),
-                    )
-                })?,
+                    })?,
+                    true,
+                ),
             };
             native.pdf_check = Some(standard);
+            native.pdf_check_explicit = explicit;
         }
         _ => {}
     }
