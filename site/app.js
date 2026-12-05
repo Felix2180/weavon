@@ -1,7 +1,8 @@
-// Shared behavior of each Weavon page: light/dark theme toggle, masthead
-// scroll state, subpage chapter bar, sliding-pill segmented controls, copy
-// buttons, comparison chart switchers, and smooth FAQ accordions.
-// Zero scroll-reveal hiding: every section renders at full opacity immediately.
+// Shared behavior of each Weavon page: light/dark theme toggle, topbar
+// scroll state, the chapter rail, the quick jump palette, sliding-pill
+// segmented controls, copy buttons, comparison chart switchers, and smooth
+// FAQ accordions. Every section renders at full opacity immediately, and no
+// scroll handler reads layout.
 
 const root = document.documentElement;
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -121,82 +122,194 @@ function setupHeader() {
 }
 
 function setupChapters() {
-  const bar = document.querySelector(".chapter-nav");
-  if (!bar) {
+  const nav = document.querySelector(".chapter-nav");
+  if (!nav || !("IntersectionObserver" in window)) {
     return;
   }
-  const header = document.querySelector(".topbar");
-  const measure = () => {
-    const top = header && getComputedStyle(header).position === "sticky" ? header.offsetHeight : 0;
-    root.style.setProperty("--topbar-real", `${top}px`);
-    root.style.setProperty("--sticky-h", `${top + bar.offsetHeight}px`);
-  };
-  measure();
-  if ("ResizeObserver" in window) {
-    const ro = new ResizeObserver(measure);
-    [header, bar].forEach((el) => el && ro.observe(el));
-  }
-  window.addEventListener("resize", measure, { passive: true });
-  const strip = bar.querySelector(".chapter-links");
-  const links = [...strip.querySelectorAll('a[href^="#"]')];
+  const strip = nav.querySelector(".chapter-links");
+  const links = [...nav.querySelectorAll('a[href^="#"]')];
   const byId = new Map(links.map((a) => [a.getAttribute("href").slice(1), a]));
-  const sections = [...document.querySelectorAll("main section[id]")].map((section) => ({
-    el: section.querySelector(".press-rule, h2") ?? section,
-    link: byId.get(section.id) ?? null,
-  }));
-  const ink = document.createElement("span");
-  ink.className = "chapter-ink";
-  ink.setAttribute("aria-hidden", "true");
-  strip.append(ink);
+  const targets = [...byId.keys()].map((id) => document.getElementById(id)).filter(Boolean);
+  const order = new Map(targets.map((el, index) => [el, index]));
+  const seen = new Set();
   let active = null;
-  let frame = 0;
-
-  const placeInk = () => {
-    if (!active) {
-      ink.style.opacity = "0";
-      return;
-    }
-    ink.style.opacity = "1";
-    ink.style.setProperty("--x", `${active.offsetLeft}px`);
-    ink.style.setProperty("--y", `${active.offsetTop + active.offsetHeight}px`);
-    ink.style.setProperty("--w", `${active.offsetWidth}px`);
-  };
   const setActive = (link) => {
-    if (link === active) {
+    if (!link || link === active) {
       return;
     }
     active?.removeAttribute("aria-current");
     active = link;
-    active?.setAttribute("aria-current", "true");
-    bar.classList.toggle("has-active", Boolean(active));
-    placeInk();
+    active.setAttribute("aria-current", "true");
+    if (strip.scrollWidth > strip.clientWidth) {
+      strip.scrollTo({ left: Math.max(0, link.parentElement.offsetLeft - 24), behavior: reduceMotion.matches ? "auto" : "smooth" });
+    }
   };
-  const update = () => {
-    frame = 0;
-    const line = bar.getBoundingClientRect().bottom + 48;
-    let current = null;
-    for (const item of sections) {
-      if (item.el.getBoundingClientRect().top <= line) {
-        current = item.link;
+  const io = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (entry.isIntersecting) {
+        seen.add(entry.target);
+      } else {
+        seen.delete(entry.target);
       }
     }
-    const atEnd = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
-    const lastSection = sections[sections.length - 1];
-    setActive(atEnd && lastSection?.link ? lastSection.link : current);
-  };
-  const kick = () => {
-    if (!frame) {
-      frame = requestAnimationFrame(update);
+    let first = null;
+    for (const el of seen) {
+      if (!first || order.get(el) < order.get(first)) {
+        first = el;
+      }
     }
+    if (first) {
+      setActive(byId.get(first.id));
+    }
+  }, { rootMargin: "-18% 0px -72% 0px" });
+  targets.forEach((el) => io.observe(el));
+}
+
+// Quick jump: every page, every guide, the sections of this page, and the
+// commands a page script adds with addCommands().
+const pageCommands = [];
+export function addCommands(list) {
+  pageCommands.push(...list);
+}
+
+let pal = null;
+export function paletteOpen() {
+  return Boolean(pal?.open);
+}
+
+function setupPalette() {
+  pal = document.getElementById("pal");
+  if (!pal) {
+    return;
+  }
+  const input = document.getElementById("palIn");
+  const list = document.getElementById("palList");
+  const here = new URL(location.href).pathname.split("/").pop() || "index.html";
+  const pages = JSON.parse(pal.dataset.pages || "[]")
+    .filter(([href]) => (href === "./" ? "index.html" : href.replace("./", "")) !== here)
+    .map(([href, label]) => ({ t: label, g: "Pages", f: () => { location.href = href; } }));
+  const go = (el) => el.scrollIntoView({ behavior: reduceMotion.matches ? "auto" : "smooth", block: "start" });
+  const sections = document.body.classList.contains("home")
+    ? []
+    : [...document.querySelectorAll("main section[id]")]
+      .map((el) => ({ el, h: el.querySelector(":scope > h2, :scope > .container > h2, .race-h") }))
+      .filter(({ h }) => h && h.textContent.trim())
+      .map(({ el, h }) => ({ t: h.firstChild.textContent.trim(), g: "On this page", f: () => go(el) }));
+  const base = [{ t: "Switch light and dark", g: "Commands", k: "d", f: () => toggleTheme() }];
+  let items = [];
+  let selected = 0;
+
+  const all = () => [...pageCommands.map((c) => ({ g: "This page", ...c })), ...sections, ...base, ...pages];
+  const render = () => {
+    const q = input.value.trim().toLowerCase();
+    const words = q.split(/\s+/).filter(Boolean);
+    items = all().filter((c) => words.every((w) => c.t.toLowerCase().includes(w)));
+    selected = Math.min(selected, Math.max(0, items.length - 1));
+    const rows = [];
+    let group = null;
+    items.forEach((c, i) => {
+      if (!q && c.g !== group) {
+        group = c.g;
+        const head = document.createElement("li");
+        head.className = "pal-group";
+        head.setAttribute("role", "presentation");
+        head.textContent = group;
+        rows.push(head);
+      }
+      const li = document.createElement("li");
+      const b = document.createElement("button");
+      b.type = "button";
+      b.setAttribute("role", "option");
+      b.setAttribute("aria-selected", i === selected ? "true" : "false");
+      const label = document.createElement("span");
+      label.textContent = c.t;
+      b.append(label);
+      if (c.k) {
+        const key = document.createElement("kbd");
+        key.textContent = c.k;
+        b.append(key);
+      } else if (q) {
+        const tag = document.createElement("span");
+        tag.className = "pal-k";
+        tag.textContent = c.g;
+        b.append(tag);
+      }
+      b.addEventListener("click", () => run(c));
+      b.addEventListener("pointermove", () => {
+        if (selected !== i) {
+          selected = i;
+          mark();
+        }
+      });
+      li.append(b);
+      rows.push(li);
+    });
+    list.replaceChildren(...rows);
   };
-  window.addEventListener("scroll", kick, { passive: true });
-  window.addEventListener("resize", () => {
-    placeInk();
-    kick();
-  }, { passive: true });
-  document.fonts?.ready.then(placeInk);
-  requestAnimationFrame(() => ink.classList.add("is-live"));
-  update();
+  const mark = () => {
+    list.querySelectorAll('[role="option"]').forEach((b, i) => {
+      b.setAttribute("aria-selected", i === selected ? "true" : "false");
+      if (i === selected) {
+        b.scrollIntoView({ block: "nearest" });
+      }
+    });
+  };
+  const open = () => {
+    if (pal.open) {
+      return;
+    }
+    input.value = "";
+    selected = 0;
+    render();
+    pal.showModal();
+    input.focus();
+  };
+  const run = (c) => {
+    pal.close();
+    c.f();
+  };
+  input.addEventListener("input", () => {
+    selected = 0;
+    render();
+  });
+  input.addEventListener("keydown", (e) => {
+    const count = Math.max(1, items.length);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      selected = (selected + (e.key === "ArrowDown" ? 1 : -1) + count) % count;
+      mark();
+    } else if (e.key === "Enter" && items[selected]) {
+      e.preventDefault();
+      run(items[selected]);
+    }
+  });
+  pal.addEventListener("click", (e) => {
+    if (e.target === pal) {
+      pal.close();
+    }
+  });
+  document.getElementById("palBtn")?.addEventListener("click", open);
+  addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if (pal.open) {
+        pal.close();
+      } else {
+        open();
+      }
+      return;
+    }
+    const tag = (e.target.tagName || "").toLowerCase();
+    if (pal.open || e.metaKey || e.ctrlKey || e.altKey || tag === "input" || tag === "textarea" || tag === "select" || e.target.isContentEditable) {
+      return;
+    }
+    if (e.key === "/") {
+      e.preventDefault();
+      open();
+    } else if (e.key === "d") {
+      toggleTheme();
+    }
+  });
 }
 
 const ACTIVE_ATTRS = ["aria-selected", "aria-checked", "aria-pressed"];
@@ -492,6 +605,7 @@ function setupFaq() {
 setupTheme();
 setupHeader();
 setupChapters();
+setupPalette();
 setupTabs();
 setupCopy();
 setupCodeBlocks();

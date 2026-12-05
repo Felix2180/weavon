@@ -222,13 +222,6 @@ def fill(text: str) -> str:
 # Components
 
 
-def chapter_nav(chapters: list[tuple[str, str]]) -> str:
-    """Sticky chapter bar for long report and install subpages."""
-    links = "".join(f'<a href="#{slug}">{escape(label)}</a>' for slug, label in chapters)
-    return f'<nav class="chapter-nav" aria-label="On this page"><div class="container chapter-nav-inner"><div class="chapter-links">{links}</div></div></nav>'
-
-
-BENCH_CHAPTERS = [("compare", "Compare"), ("wall-time", "Wall time"), ("corpus", "Corpus"), ("memory", "Memory"), ("size", "Binary size")]
 INSTALL_CHAPTERS = [("steps", "Command line"), ("packages", "Package managers"), ("ci", "CI and editors"), ("bindings", "Bindings")]
 
 
@@ -558,8 +551,8 @@ def workload_speedup_svg(compact: bool = False) -> str:
             f'<g class="svg-bar-row" style="--i:{idx}" tabindex="0">'
             f"<title>{escape(name)}. Weavon {w_ms:,.2f} ms, Pandoc {p_ms:,.2f} ms, {factor:.1f} times faster.</title>"
             f'<text x="{x0 - 12:.0f}" y="{cy + 4:.1f}" text-anchor="end" font-size="12.5" class="svg-bar-name">{escape(name)}</text>'
-            f'<rect x="{x0:.0f}" y="{cy - 9:.1f}" width="{x1 - x0:.0f}" height="18" rx="4" class="svg-bar-track"/>'
-            f'<rect x="{x0:.0f}" y="{cy - 9:.1f}" width="{bw:.1f}" height="18" rx="4" class="svg-bar-fill"/>'
+            f'<rect x="{x0:.0f}" y="{cy - 9:.1f}" width="{x1 - x0:.0f}" height="18" rx="1" class="svg-bar-track"/>'
+            f'<rect x="{x0:.0f}" y="{cy - 9:.1f}" width="{bw:.1f}" height="18" rx="1" class="svg-bar-fill"/>'
             f'<text x="{x0 + bw + 8:.1f}" y="{cy + 4:.1f}" font-size="12.5" class="svg-bar-val">{factor:.1f}x</text>'
             "</g>"
         )
@@ -1158,12 +1151,13 @@ ICON_MOON = icons.icon("moon", "icon icon-moon")
 def install_widget(widget_id: str, tabs: list[tuple], *, compact: bool = False, extra_menu: str = "") -> str:
     """OS-aware tabbed install pill with `--as-pandoc` toggle and optional More menu."""
     buttons, panels = [], []
+    short = {"unix": "sh", "brew": "brew", "cargo": "cargo", "windows": "ps1", "pip": "pip", "npm": "npm", "docker": "docker"}
     for index, (key, label, base_cmd, pandoc_cmd, note, system) in enumerate(tabs):
         selected = "true" if index == 0 else "false"
         os_attr = f' data-os="{system}"' if system else ""
         buttons.append(
             f'<button type="button" role="tab" id="{widget_id}-tab-{key}" aria-controls="{widget_id}-{key}" aria-selected="{selected}"{os_attr}>'
-            f'{escape(label)}</button>'
+            f'{escape(short.get(key, label))}</button>'
         )
         note_html = ""
         prompt = "PS&gt; " if key == "windows" else "$ "
@@ -1199,7 +1193,6 @@ def header(page: str) -> str:
         current = ' aria-current="page"' if target == page else ""
         extra = ' class="opt-overview"' if target == "index.html" else ""
         links.append(f'<a href="{href}"{extra}{current}>{label}</a>')
-    jump = '\n<button type="button" class="kbd" id="palBtn" aria-label="Open quick jump (Command K)" aria-keyshortcuts="Meta+K">⌘K</button>' if page == "index.html" else ""
     return f"""<a class="skip-link" href="#main">Skip to content</a>
 <div class="scroll-progress" aria-hidden="true"></div>
 <header class="topbar site-header">
@@ -1207,24 +1200,37 @@ def header(page: str) -> str:
 <a class="brand" href="./" aria-label="Weavon home">{INLINE_MARK}</a>
 <nav class="nav site-nav" aria-label="Main">{"".join(links)}</nav>
 <div class="topbar-actions">
-<a class="icon-btn" href="{REPO}" aria-label="Weavon source code on GitHub">{ICON_REPO}</a>
-<button type="button" class="icon-btn theme-switch" id="theme-toggle" aria-label="Switch color theme" aria-pressed="false">{ICON_MOON}{ICON_SUN}</button>{jump}
+<a class="nav-ext" href="{REPO}" aria-label="Weavon source code on GitHub">GitHub</a>
+<button type="button" class="icon-btn theme-switch" id="theme-toggle" aria-label="Switch color theme" aria-pressed="false" aria-keyshortcuts="D">{ICON_MOON}{ICON_SUN}</button>
+<button type="button" class="kbd" id="palBtn" aria-label="Open quick jump (Command K)" aria-keyshortcuts="Meta+K">⌘K</button>
 </div>
 </div>
 </header>"""
 
 
+PEEK_FACE, PEEK_PAWS = brand.panda_face_parts()
+
+
+def colophon_static() -> str:
+    """The footer lead of every inner page: the outline wordmark and a panda resting on the rule."""
+    return f"""<div class="container colo-lite" aria-hidden="true">
+<div class="colo-word">weavon</div>
+<div class="colo-line"><svg class="colo-panda" viewBox="0 0 256 256" focusable="false"><defs><clipPath id="coloClip"><rect x="-200" y="-300" width="656" height="{300 + brand.RULE_Y}"/></clipPath></defs><g clip-path="url(#coloClip)"><g class="colo-rise"><g class="np">{PEEK_FACE}</g></g></g><g class="np">{PEEK_PAWS}</g></svg></div>
+</div>"""
+
+
 def footer(lead: str = "") -> str:
-    """The shared footer. `lead` is optional markup above the links, on the homepage the colophon."""
+    """The shared footer: a colophon lead, a Swiss link grid, and the legal line."""
     primary = "".join(f'<a href="{escape(href)}">{escape(label)}</a>' for href, label in FOOTER_PRIMARY)
     more = "".join(f'<a href="{escape(href)}">{escape(label)}</a>' for href, label in FOOTER_MORE)
     klass = "footer site-footer colo" if lead else "footer site-footer"
-    top = f"{lead}\n" if lead else ""
+    top = lead or colophon_static()
     return f"""<footer class="{klass}">
-{top}<div class="container footer-inner">
+{top}
+<div class="container footer-inner">
 <p class="brand brand-sm" aria-label="Weavon">{INLINE_MARK}</p>
 <nav class="footer-nav" aria-label="Footer">{primary}</nav>
-<details class="footer-more fold">
+<details class="footer-more fold" open>
 <summary>Guides and feeds</summary>
 <nav class="footer-more-nav" aria-label="Guides and feeds">{more}</nav>
 </details>
@@ -1233,6 +1239,17 @@ def footer(lead: str = "") -> str:
 <span>Weavon {D.WEAVON_VERSION}, MIT or Apache-2.0. Independent project, design owed to John MacFarlane and the Pandoc contributors. See <code>THIRD_PARTY_NOTICES.md</code>.</span>
 </div>
 </footer>"""
+
+
+def palette() -> str:
+    """The quick jump dialog of every page. `app.js` fills it from `data-pages` and the page sections."""
+    pages = [["./", "Overview"]] + [[href, label] for href, label in FOOTER_PRIMARY[1:5] + FOOTER_MORE if href.endswith(".html")]
+    pages.append([REPO, "GitHub"])
+    data = escape(json.dumps(pages, separators=(",", ":"), ensure_ascii=False), quote=True)
+    return f"""<dialog class="pal" id="pal" aria-label="Quick jump" data-pages="{data}">
+<input id="palIn" type="text" placeholder="Jump to a page or section" autocomplete="off" spellcheck="false" aria-label="Filter commands" aria-controls="palList">
+<ul id="palList" role="listbox" aria-label="Commands"></ul>
+</dialog>"""
 
 
 def head(page: str, title: str, description: str, og_type: str, graph: list[dict] | None, scripts: list[str], robots: str = "index,follow,max-image-preview:large,max-snippet:-1", base: str | None = None, styles: tuple[str, ...] = ("styles.css",), fonts: tuple[str, ...] = tuple(FONTS)) -> str:
@@ -1292,10 +1309,12 @@ def head(page: str, title: str, description: str, og_type: str, graph: list[dict
 def page_html(page: str, spec: dict, main: str, graph: list[dict]) -> str:
     return (
         head(page, spec["title"], spec["description"], spec.get("og_type", "article"), graph, spec.get("scripts", []))
-        + "\n<body>\n"
+        + f'\n<body class="{spec.get("body_class", "doc-page")}">\n'
         + header(page)
         + f'\n<main id="main">\n{main}\n</main>\n'
         + footer()
+        + "\n"
+        + palette()
         + "\n</body>\n</html>\n"
     )
 
@@ -1308,7 +1327,7 @@ def faq_items(faqs: list[tuple[str, str]]) -> str:
     )
 
 
-def faq_html(faqs: list[tuple[str, str]], title: str = "Common questions") -> str:
+def faq_html(faqs: list[tuple[str, str]], title: str = "Questions") -> str:
     items = faq_items(faqs)
     return f'<section class="band" id="faq" aria-labelledby="faq-title">\n<h2 class="band-title" id="faq-title">{title}</h2>\n<div class="faq-list faq">\n{items}\n</div>\n</section>'
 
@@ -1482,33 +1501,52 @@ def item_list(page: str, name: str, items: list[tuple[str, str]]) -> dict:
 # Pages
 
 
-def article_main(spec: dict, body: str) -> str:
+SECTION_RE = re.compile(r'<section id="([A-Za-z0-9-]+)"[^>]*>\s*<h2[^>]*>(.*?)</h2>', re.DOTALL)
+
+
+def toc_label(title: str) -> str:
+    """A short chapter label: the section title without markup."""
+    return re.sub(r"<[^>]+>", "", re.sub(r'<span class="h-count.*?</span>', "", title)).strip()
+
+
+def toc_html(chapters: list[tuple[str, str]]) -> str:
+    """The chapter rail. It sticks beside the text on wide screens and scrolls sideways on phones."""
+    links = "".join(
+        f'<li><a href="#{slug}"><span class="toc-n num" aria-hidden="true">{index:02d}</span><span class="toc-t">{escape(label)}</span></a></li>'
+        for index, (slug, label) in enumerate(chapters, 1)
+    )
+    return f'<nav class="chapter-nav" aria-label="On this page"><ol class="chapter-links">{links}</ol></nav>'
+
+
+def mast(spec: dict, extra: str = "") -> str:
+    """The page masthead: a breadcrumb rule and the monumental title."""
+    crumb = escape(spec.get("crumb", ""))
+    return f"""<header class="mast">
+<div class="container mast-in">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="./">Weavon</a><span aria-current="page">{crumb}</span></nav>
+<h1 class="mast-h1">{spec["h1"]}</h1>
+{extra}</div>
+</header>"""
+
+
+def article_main(spec: dict, body: str, lead: str = "") -> str:
+    """A guide, report, or install page: masthead, optional full-bleed lead, chapter rail, and text column."""
     faqs = faq_html(spec["faqs"]) if spec.get("faqs") else ""
-    chapters = chapter_nav(spec["chapters"]) if spec.get("chapters") else ""
+    short = spec.get("toc", {})
+    chapters = spec.get("chapters") or [
+        (slug, short.get(slug, toc_label(title))) for slug, title in SECTION_RE.findall(body) if slug not in ("related", "filter")
+    ]
+    if spec.get("faqs"):
+        chapters = [*chapters, ("faq", "Questions")] if not spec.get("chapters") else chapters
     if "widget" in spec:
-        head_html = f"""<header class="page-head install-head">
-<h1>{spec["h1"]}</h1>
-<div class="install-stage">{install_widget("install-widget", spec["widget"])}</div>
-</header>"""
-    else:
-        head_html = f"""<header class="page-head">
-<div class="page-head-copy">
-<h1>{spec["h1"]}</h1>
-</div>
-</header>"""
-    if chapters:
-        return f"""<div class="wrap">
-{head_html}
-</div>
-{chapters}
-<div class="wrap">
-<div class="article">
-{body}
-{faqs}
-</div>
-</div>"""
-    return f"""<div class="wrap">
-{head_html}
+        lead = f"""<section class="inv slab lead-band install-band" aria-label="Install command">
+<div class="container">{install_widget("install-widget", spec["widget"])}</div>
+</section>""" + lead
+    rail = f'<aside class="toc">{toc_html(chapters)}</aside>' if chapters else ""
+    return f"""{mast(spec)}
+{lead}
+<div class="container doc-grid{'' if rail else ' no-rail'}">
+{rail}
 <div class="article">
 {body}
 {faqs}
@@ -1551,7 +1589,7 @@ def render_article(page: str, spec: dict) -> str:
             )
         else:
             raise SystemExit(f"unknown graph type {kind}")
-    main = spec["main"] if "main" in spec else article_main(spec, body)
+    main = spec["main"] if "main" in spec else article_main(spec, body, spec.get("lead", ""))
     return page_html(page, spec, main, graph)
 
 
@@ -1711,29 +1749,43 @@ env -u GHCRTS python3 tools/bench/run.py --program target/dist/weavon \\
 </section>"""
 
 
-def dashboard_body(latest: dict) -> str:
+def ledger(cells: list[tuple[str, str]], label: str) -> str:
+    """A full-width row of monumental figures. Each cell is (value, caption)."""
+    items = "".join(f'<div class="lg-cell"><dt>{escape(cap)}</dt><dd class="num">{value}</dd></div>' for value, cap in cells)
+    return f'<section class="ledger" aria-label="{escape(label)}"><div class="container"><dl class="lg-grid">{items}</dl></div></section>'
+
+
+def dashboard_lead(latest: dict) -> str:
     s = latest["summary"]
 
     def figure(label: str, value: str) -> str:
-        return f"<div><dt>{escape(label)}</dt><dd>{value}</dd></div>"
+        return f'<div><dt>{escape(label)}</dt><dd class="num">{value}</dd></div>'
 
     def ratio(c: dict, key: str = "passing") -> str:
-        return f'{fmt_int(c[key])} of {fmt_int(c["total"])}'
+        return f'{fmt_int(c[key])} / {fmt_int(c["total"])}'
 
     figures = "".join(
         [
-            figure("Conformance units", ratio(s["conformance"])),
             figure("Input formats", ratio(s["inputFormats"])),
             figure("Output formats", ratio(s["outputFormats"])),
             figure("Extensions", ratio(s["extensions"])),
             figure("Options", ratio(s["options"])),
             figure("Pandoc test suite", ratio(s["pandocTestSuite"])),
             figure("Real documents", ratio(s["corpus"])),
-            figure("Server matrix units", f'{fmt_int(s["server"]["matrixEqual"])} of {fmt_int(s["server"]["matrixTotal"])}'),
-            figure("Lua API names", f'{s["lua"]["equal"]} of {s["lua"]["total"]}'),
+            figure("Server matrix units", f'{fmt_int(s["server"]["matrixEqual"])} / {fmt_int(s["server"]["matrixTotal"])}'),
+            figure("Lua API names", f'{s["lua"]["equal"]} / {s["lua"]["total"]}'),
         ]
     )
+    return f"""<section class="ledger ledger-rings" id="summary" aria-labelledby="summary-title">
+<div class="container">
+<h2 class="sr-only" id="summary-title">Summary</h2>
+<!--rings-->
+<dl class="summary-figures">{figures}</dl>
+</div>
+</section>"""
 
+
+def dashboard_body(latest: dict) -> str:
     def checks(entry: dict) -> str:
         if not entry["checks"]:
             return code_paths(entry.get("reason", ""))
@@ -1747,32 +1799,33 @@ def dashboard_body(latest: dict) -> str:
             slug, label = STATUS[entry["status"]]
             body.append(
                 f'<tr data-status="{slug}"><th scope="row"><code>{escape(entry["name"])}</code></th>'
-                f'<td class="status status-{slug}">{label}</td><td>{checks(entry)}</td></tr>'
+                f'<td class="status status-{slug}"><span class="st" aria-hidden="true"></span>{label}</td><td>{checks(entry)}</td></tr>'
             )
         return (
-            f'<section id="{key}" aria-labelledby="{key}-title"><h2 id="{key}-title">{title}</h2>'
+            f'<section id="{key}" class="matrix" aria-labelledby="{key}-title"><h2 id="{key}-title">{title}<span class="h-count num" data-count>{len(rows)}</span></h2>'
             f'<div class="table-scroll"><table id="table-{key}" data-filterable><caption class="sr-only">{caption}</caption>'
             '<thead><tr><th scope="col">Name</th><th scope="col">Status</th><th scope="col">Units equal to Pandoc 3.13</th></tr></thead>'
             f'<tbody>{"".join(body)}</tbody></table></div></section>'
         )
 
-    server = s["server"]
+    all_rows = [entry for key in ("inputFormats", "outputFormats", "extensions", "options") for entry in latest[key]]
+    tally = {slug: sum(STATUS[e["status"]][0] == slug for e in all_rows) for slug in ("pass", "partial", "na")}
+    status_seg = "".join(
+        f'<button type="button" role="radio" aria-checked="{"true" if key == "all" else "false"}" data-v="{key}">{label}<span class="num">{count}</span></button>'
+        for key, label, count in (("all", "All", len(all_rows)), ("pass", "Pass", tally["pass"]), ("partial", "Partial", tally["partial"]), ("na", "Not applicable", tally["na"]))
+    )
+    server = latest["summary"]["server"]
     server_rows = "".join(
         f'<li><code>{g["id"]}</code> covers {g["units"]} {"unit" if g["units"] == 1 else "units"}. {escape(g["reason"])}</li>'
         for g in server["deliberateGroups"]
     )
     diff_rows = [[inline(a), inline(b), inline(c)] for a, b, c in D.DIFFERENCES]
-    return f"""<section id="summary" aria-labelledby="summary-title">
-<h2 id="summary-title">Summary</h2>
-<!--rings-->
-<dl class="summary-figures">{figures}</dl>
-</section>
-<section id="filter" aria-labelledby="filter-title">
-<h2 id="filter-title">Filter the tables</h2>
+    return f"""<section id="filter" class="filter-bar" aria-labelledby="filter-title">
+<h2 class="sr-only" id="filter-title">Filter the tables</h2>
 <div class="filters">
-<label class="field"><span>Name or text</span><input id="filter-text" type="search" placeholder="docx" autocomplete="off"></label>
-<label class="field"><span>Status</span><span class="select-wrap"><select id="filter-status"><option value="all">All</option><option value="pass">Pass</option><option value="partial">Partial</option><option value="na">Not applicable</option></select>{icons.icon("chevron", "icon select-chevron")}</span></label>
-<p id="filter-count" class="filter-count" aria-live="polite"></p>
+<label class="search"><span class="sr-only">Name or text</span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg><input id="filter-text" type="search" placeholder="Filter by name, docx" autocomplete="off" spellcheck="false"></label>
+<div class="seg" role="radiogroup" aria-label="Status" id="filter-status">{status_seg}</div>
+<p id="filter-count" class="filter-count num" aria-live="polite"></p>
 </div>
 <noscript><p class="noscript-note">The filter needs JavaScript. All tables below are complete static HTML.</p></noscript>
 </section>
@@ -1782,9 +1835,66 @@ def dashboard_body(latest: dict) -> str:
 {section("options", "Options", "Command-line options and their parity units.")}
 <section id="deliberate" aria-labelledby="deliberate-title">
 <h2 id="deliberate-title">Deliberate differences</h2>
-<ul class="prose">{server_rows}</ul>
+<ul class="prose ruled">{server_rows}</ul>
 {table("table-differences", "Differences that a user can see, and what to do.", [("Area", False), ("Difference", False), ("What to do", False)], diff_rows)}
 </section>"""
+
+
+def bench_lead() -> str:
+    """The benchmark report lead: the headline ledger and the inverted live race."""
+    data = site_home.bench_data()
+    caps = facts_tokens()
+    equal = competitor_counts()["weavon_equal"]
+    cells = [
+        (f'{max(speedups()):.1f}<i>×</i>', "Peak speedup over Pandoc 3.13"),
+        (caps["weavon_mb"].replace(" MB", "<i>MB</i>"), "Stripped binary"),
+        (f'{caps["rss_max"]}<i>×</i>', "Lower peak memory"),
+        (f'{equal}<i>/</i>{len(D.COMPETITOR_CASES)}', "Byte-equal workloads"),
+    ]
+    index = next(i for i, case in enumerate(data["cases"]) if case["k"] == site_home.DEFAULT_CASE)
+    case = data["cases"][index]
+    items = "".join(
+        f'<li><button type="button" role="radio" aria-checked="{"true" if i == index else "false"}" tabindex="{0 if i == index else -1}" data-i="{i}">'
+        f'<span>{c["k"]}</span><span class="num">{c["x"]:.1f}×</span></button></li>'
+        for i, c in enumerate(data["cases"])
+    )
+    times = [row[0] if row else None for row in case["r"]]
+    longest = max(t for t in times if t is not None)
+    lanes = []
+    for (key, flag), tool, value in zip(site_home.LANES, data["tools"], times):
+        klass = "rl" + (f" {flag}" if flag else "") + (" na" if value is None else "")
+        scale = 0 if value is None else max(0.008, value / longest)
+        shown = "n/a" if value is None else f"{value:,.2f} ms"
+        glider = f'<span class="rl-gw" aria-hidden="true">{site_home.glider()}</span>' if flag == "me" else ""
+        lanes.append(
+            f'<div class="{klass}" style="--s:{scale:.4f}"><div class="rl-n">{key}<small class="num">{tool["v"]}</small></div>'
+            f'<div class="rl-track"><span class="rl-bar"></span>{glider}</div><div class="rl-val num">{shown}</div></div>'
+        )
+    metric = "".join(
+        f'<button type="button" role="radio" aria-checked="{"true" if k == "time" else "false"}" tabindex="{0 if k == "time" else -1}" data-k="{k}">{k}</button>'
+        for k in ("time", "rss", "size")
+    )
+    payload = escape(json.dumps(data, separators=(",", ":")), quote=True)
+    return f"""{ledger(cells, "Headline results")}
+<section class="inv slab race-band" id="race" aria-labelledby="race-title" data-race="{payload}">
+<div class="container">
+<div class="race-head">
+<h2 class="race-h" id="race-title">race</h2>
+<div class="race-ctl"><div class="seg" role="radiogroup" aria-label="Metric">{metric}</div>
+<button class="race-replay" id="raceReplay" type="button">{site_home.REPLAY_SVG}<span>replay</span></button></div>
+</div>
+<div class="race-grid">
+<ul class="race-wl" role="radiogroup" aria-label="Workload">{items}</ul>
+<div class="race-main">
+<p class="race-ro"><b class="num" id="raceRo">{case["x"]:.1f}×</b><span id="raceLbl">faster than pandoc</span></p>
+<div class="race-lanes">{"".join(lanes)}</div>
+</div>
+</div>
+</div>
+</section>"""
+
+
+ARROW_SVG = '<svg class="io-arrow" viewBox="0 0 28 12" aria-hidden="true"><path d="M1 6h24M20 1.5 25.5 6 20 10.5"/></svg>'
 
 
 def playground_main() -> str:
@@ -1794,45 +1904,47 @@ def playground_main() -> str:
         for index, (key, label) in enumerate(tabs)
     )
     chevron = icons.icon("chevron", "icon select-chevron")
-    return f"""<div class="wrap">
-<header class="tool-head">
-<div class="tool-head-copy">
-<h1>{site_copy.PLAYGROUND["h1"]}</h1>
-</div>
+    return f"""<div class="studio" id="playground">
+<header class="container studio-head">
+<h1 class="studio-h1">{site_copy.PLAYGROUND["h1"]}</h1>
+<div class="tab-list studio-modes" role="tablist" id="pg-modes" aria-label="Operation">{tab_html}</div>
 </header>
-<noscript><p class="noscript-note">The playground needs JavaScript and WebAssembly. <a href="./install.html">Install Weavon</a> to run the same conversions on the command line, or read the <a href="./dashboard.html">compatibility report</a>.</p></noscript>
-<div class="tool" id="playground">
+<noscript><div class="container"><p class="noscript-note">The playground needs JavaScript and WebAssembly. <a href="./install.html">Install Weavon</a> to run the same conversions on the command line, or read the <a href="./dashboard.html">compatibility report</a>.</p></div></noscript>
+<div class="container tool">
 <div class="tool-controls">
 <div class="toolbar">
-<div class="tab-list" role="tablist" id="pg-modes" aria-label="Operation">{tab_html}</div>
-<label class="field"><span>Example</span><span class="select-wrap"><select id="pg-preset"></select>{chevron}</span></label>
-<label class="check"><input id="pg-auto" type="checkbox" checked> Auto-run</label>
-<button id="pg-run" class="button btn-primary" type="button" disabled aria-keyshortcuts="Control+Enter Meta+Enter">Run</button>
-</div>
+<label class="field field-inline"><span>Example</span><span class="select-wrap"><select id="pg-preset"></select>{chevron}</span></label>
 <div class="options" role="tabpanel" id="pg-opt-convert" aria-labelledby="pg-tab-convert">
-<label class="field"><span>From</span><span class="select-wrap"><select id="pg-from">
+<div class="io-bar">
+<label class="field field-inline"><span class="sr-only">From</span><span class="select-wrap"><select id="pg-from" aria-label="From">
 <option value="markdown">Pandoc Markdown</option><option value="commonmark">CommonMark</option><option value="gfm">GitHub Markdown</option><option value="commonmark_x">CommonMark with extensions</option><option value="html">HTML</option><option value="json">Pandoc JSON</option><option value="pdf" data-native="true">PDF (open a file)</option><option value="auto" data-native="true">Detect the format</option>
 </select>{chevron}</span></label>
-<label class="field"><span>To</span><span class="select-wrap"><select id="pg-to">
+{ARROW_SVG}
+<label class="field field-inline"><span class="sr-only">To</span><span class="select-wrap"><select id="pg-to" aria-label="To">
 <option value="html">HTML (MathML)</option><option value="html-svg" data-native="true">HTML with SVG math</option><option value="markdown">Pandoc Markdown</option><option value="commonmark">CommonMark</option><option value="gfm">GitHub Markdown</option><option value="plain">Plain text</option><option value="json">Pandoc JSON</option><option value="pdf" data-native="true">PDF 1.7</option>
 </select>{chevron}</span></label>
+</div>
 <label class="check"><input id="pg-standalone" type="checkbox"> Standalone</label>
 <label class="check"><input id="pg-main" type="checkbox" data-native="true"> Main content only</label>
-<label class="check"><input id="pg-compat" type="checkbox"> Pandoc 3.13 compat mode</label>
+<label class="check"><input id="pg-compat" type="checkbox"> Pandoc 3.13 compat</label>
 </div>
 <div class="options" role="tabpanel" id="pg-opt-diff" aria-labelledby="pg-tab-diff">
-<label class="field"><span>Output</span><span class="select-wrap"><select id="pg-diff-to"><option value="html">HTML with ins and del</option><option value="criticmarkup">CriticMarkup</option><option value="markdown">Markdown</option><option value="json">JSON</option><option value="pdf">PDF redline</option></select>{chevron}</span></label>
+<label class="field field-inline"><span>Output</span><span class="select-wrap"><select id="pg-diff-to"><option value="html">HTML with ins and del</option><option value="criticmarkup">CriticMarkup</option><option value="markdown">Markdown</option><option value="json">JSON</option><option value="pdf">PDF redline</option></select>{chevron}</span></label>
 </div>
 <div class="options" role="tabpanel" id="pg-opt-chunk" aria-labelledby="pg-tab-chunk">
-<label class="field"><span>Maximum tokens</span><input id="pg-max-tokens" type="number" min="8" max="8192" value="512"></label>
-<label class="field"><span>Overlap tokens</span><input id="pg-overlap" type="number" min="0" max="4096" value="0"></label>
+<label class="field field-inline"><span>Max tokens</span><input id="pg-max-tokens" type="number" min="8" max="8192" value="512"></label>
+<label class="field field-inline"><span>Overlap</span><input id="pg-overlap" type="number" min="0" max="4096" value="0"></label>
 </div>
 <div class="options" role="tabpanel" id="pg-opt-lint" aria-labelledby="pg-tab-lint">
-<label class="field"><span>Format</span><span class="select-wrap"><select id="pg-lint-format"><option value="human">Human</option><option value="sarif">SARIF 2.1.0</option><option value="json">JSON</option></select>{chevron}</span></label>
+<label class="field field-inline"><span>Format</span><span class="select-wrap"><select id="pg-lint-format"><option value="human">Human</option><option value="sarif">SARIF 2.1.0</option><option value="json">JSON</option></select>{chevron}</span></label>
 </div>
-<div class="options" role="tabpanel" id="pg-opt-sniff" aria-labelledby="pg-tab-sniff">
+<div class="options" role="tabpanel" id="pg-opt-sniff" aria-labelledby="pg-tab-sniff"></div>
+<div class="toolbar-end">
+<p id="pg-status" class="tool-status" role="status" aria-live="polite">The playground needs JavaScript.</p>
+<label class="check"><input id="pg-auto" type="checkbox" checked> Auto</label>
+<button id="pg-run" class="button btn-primary" type="button" disabled aria-keyshortcuts="Control+Enter Meta+Enter">Run</button>
 </div>
-<div class="tool-status-bar"><p id="pg-status" class="tool-status" role="status" aria-live="polite">The playground needs JavaScript.</p></div>
+</div>
 </div>
 <div class="panes">
 <section class="pane" id="pg-pane-single" aria-labelledby="pg-input-title">
@@ -1856,7 +1968,7 @@ def playground_main() -> str:
 <div class="tab-list" role="tablist" id="pg-views" aria-label="Output view" hidden><button type="button" role="tab" id="pg-view-source" aria-controls="pg-out-source" aria-selected="true">Source</button><button type="button" role="tab" id="pg-view-preview" aria-controls="pg-out-preview" aria-selected="false">Preview</button></div>
 <div class="pane-actions">
 <button type="button" class="pane-button" id="pg-swap" hidden>Swap</button>
-<button type="button" class="pane-button" id="pg-copy" disabled><span class="copy-label">Copy output</span></button>
+<button type="button" class="pane-button" id="pg-copy" disabled><span class="copy-label">Copy</span></button>
 <a id="pg-download" class="pane-button" download="weavon-output.html" href="#" aria-disabled="true">Download</a>
 </div></div>
 <div class="output-body">
@@ -1886,6 +1998,8 @@ def render_index() -> str:
         + footer(site_home.colophon())
         + "\n"
         + site_home.home_extras()
+        + "\n"
+        + palette()
         + "\n</body>\n</html>\n"
     )
 
@@ -1893,7 +2007,9 @@ def render_index() -> str:
 def render_benchmarks(data: dict) -> str:
     spec = dict(site_copy.BENCHMARKS)
     spec["body"] = benchmarks_body(data)
-    spec["chapters"] = BENCH_CHAPTERS
+    spec["lead"] = bench_lead()
+    spec["scripts"] = ["bench.js"]
+    spec["toc"] = {"compare": "Compare tools", "wall-time": "Wall time", "corpus": "Real documents", "memory": "Peak memory", "size": "Binary size", "in-process": "In one process", "release": "Release 0.1.0", "method": "Reproduce"}
     spec["dataset"] = dataset(
         "benchmarks.html",
         f"Weavon {D.WEAVON_VERSION} benchmarks against Pandoc 3.13",
@@ -1907,6 +2023,7 @@ def render_benchmarks(data: dict) -> str:
 def render_dashboard(latest: dict) -> str:
     spec = dict(site_copy.DASHBOARD)
     spec["body"] = dashboard_body(latest)
+    spec["lead"] = fill(dashboard_lead(latest))
     spec["dataset"] = dataset(
         "dashboard.html",
         "Weavon compatibility report for Pandoc 3.13",
@@ -1920,6 +2037,7 @@ def render_dashboard(latest: dict) -> str:
 def render_playground() -> str:
     spec = dict(site_copy.PLAYGROUND)
     spec["main"] = playground_main()
+    spec["body_class"] = "tool-page"
     spec["webapp"] = {
         "@type": "WebApplication",
         "@id": f"{ORIGIN}playground.html#app",
@@ -1958,20 +2076,23 @@ def render_embedded_pdf() -> str:
 
 
 def render_404() -> str:
-    links = "".join(f'<li><a href="{href}">{label}</a></li>' for href, label in FOOTER_PRIMARY[:5] + FOOTER_MORE[:8])
+    links = "".join(
+        f'<li><a href="{href}"><span>{label}</span>{icons.icon("arrow")}</a></li>' for href, label in FOOTER_PRIMARY[:5]
+    )
     copy = site_copy.NOT_FOUND
     main = f"""<div class="container not-found">
-<div class="not-found-code" aria-hidden="true">404</div>
+<div class="nf-code" aria-hidden="true"><span>4</span><span class="nf-o">0</span><span>4</span></div>
 <h1>{copy["h1"]}</h1>
-<p>{copy["text"]}</p>
-<ul class="gl-list">{links}</ul>
+<ul class="nf-list">{links}</ul>
 </div>"""
     return (
         head("404.html", copy["title"], copy["description"], "website", None, [], robots="noindex,follow", base="/")
-        + "\n<body>\n"
+        + '\n<body class="doc-page nf-page">\n'
         + header("404.html")
         + f'\n<main id="main">\n{main}\n</main>\n'
         + footer()
+        + "\n"
+        + palette()
         + "\n</body>\n</html>\n"
     )
 
@@ -2125,7 +2246,12 @@ def outputs() -> dict[str, str | bytes]:
     }
     for page, spec in site_copy.ARTICLES.items():
         if page == "install.html":
-            spec = {**spec, "widget": site_copy.INSTALL_TABS, "chapters": INSTALL_CHAPTERS}
+            extra = [
+                ("pip", "pip", site_copy.PYTHON_INSTALL, "", None, None),
+                ("npm", "npm", site_copy.NODE_INSTALL, "", None, None),
+                ("docker", "Docker", site_copy.DOCKER_RUN, "", None, None),
+            ]
+            spec = {**spec, "widget": [*site_copy.INSTALL_TABS, *extra], "chapters": INSTALL_CHAPTERS}
         files[page] = render_article(page, spec)
     files.update(
         {

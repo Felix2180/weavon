@@ -2,7 +2,7 @@
 // live WebAssembly converter, spec diorama, installers, footer panda, section
 // dock, and quick jump. Zero always-on idle loops, zero per-scroll layout reads.
 
-import { copyText, selectTab, toggleTheme } from "./app.js";
+import { addCommands, copyText, paletteOpen, selectTab } from "./app.js";
 
 const $ = (selector, scope = document) => scope.querySelector(selector);
 const $$ = (selector, scope = document) => [...scope.querySelectorAll(selector)];
@@ -1391,119 +1391,28 @@ setActive("hero");
 measureLayout();
 onScroll();
 
-/* ---------- quick jump ---------- */
-const pal = $("#pal");
-const palInput = $("#palIn");
-const palList = $("#palList");
+/* ---------- quick jump: the shared palette in app.js plus the homepage commands ---------- */
 const go = (id) => document.getElementById(id)?.scrollIntoView({ behavior: reduce ? "auto" : "smooth" });
-const visit = (href) => { window.location.href = href; };
-const COMMANDS = [
+addCommands([
   { t: "bench", k: "1", f: () => go("bench") },
   { t: "try", k: "2", f: () => go("try") },
   { t: "spec", k: "3", f: () => go("spec") },
   { t: "install", k: "4", f: () => go("install") },
   { t: "replay bench", k: "r", f: () => { go("bench"); runRace(); } },
-  { t: "invert colors", k: "d", f: () => toggleTheme() },
-  { t: "shuffle format deck", k: "", f: () => { go("hero"); setTimeout(() => bringFront(D.order[0], "cmd"), 260); } },
-  { t: "copy install command", k: "", f: () => copyText($("#heroTerm .copy"), heroCmd.dataset.fullCmd || heroCmd.textContent) },
-  { t: "playground", k: "", f: () => visit("./playground.html") },
-  { t: "benchmarks", k: "", f: () => visit("./benchmarks.html") },
-  { t: "compatibility", k: "", f: () => visit("./dashboard.html") },
-  { t: "install guide", k: "", f: () => visit("./install.html") },
-  { t: "github", k: "", f: () => visit("https://github.com/weavon/weavon") },
-];
-let palSelected = 0;
-let palItems = [];
-function palRender() {
-  const q = palInput.value.trim().toLowerCase();
-  palItems = COMMANDS.filter((c) => !q || c.t.includes(q));
-  palSelected = Math.min(palSelected, Math.max(0, palItems.length - 1));
-  palList.replaceChildren(...palItems.map((c, i) => {
-    const li = document.createElement("li");
-    const b = document.createElement("button");
-    b.type = "button";
-    b.setAttribute("role", "option");
-    b.setAttribute("aria-selected", i === palSelected ? "true" : "false");
-    const label = document.createElement("span");
-    label.textContent = c.t;
-    const key = document.createElement("kbd");
-    key.textContent = c.k;
-    b.append(label, key);
-    b.addEventListener("click", () => palRun(c));
-    b.addEventListener("mousemove", () => {
-      if (palSelected !== i) {
-        palSelected = i;
-        palRender();
-      }
-    });
-    li.append(b);
-    return li;
-  }));
-}
-function palOpen() {
-  if (pal.open) {
-    return;
-  }
-  palInput.value = "";
-  palSelected = 0;
-  palRender();
-  pal.showModal();
-  palInput.focus();
-}
-function palRun(c) {
-  pal.close();
-  c.f();
-}
-palInput.addEventListener("input", () => {
-  palSelected = 0;
-  palRender();
-});
-palInput.addEventListener("keydown", (e) => {
-  const count = Math.max(1, palItems.length);
-  if (e.key === "ArrowDown") {
-    e.preventDefault();
-    palSelected = (palSelected + 1) % count;
-    palRender();
-  } else if (e.key === "ArrowUp") {
-    e.preventDefault();
-    palSelected = (palSelected - 1 + count) % count;
-    palRender();
-  } else if (e.key === "Enter" && palItems[palSelected]) {
-    e.preventDefault();
-    palRun(palItems[palSelected]);
-  }
-});
-pal.addEventListener("click", (e) => {
-  if (e.target === pal) {
-    pal.close();
-  }
-});
-$("#palBtn").addEventListener("click", palOpen);
+  { t: "shuffle format deck", f: () => { go("hero"); setTimeout(() => bringFront(D.order[0], "cmd"), 260); } },
+  { t: "copy install command", f: () => copyText($("#heroTerm .copy"), heroCmd.dataset.fullCmd || heroCmd.textContent) },
+]);
 addEventListener("keydown", (e) => {
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-    e.preventDefault();
-    if (pal.open) {
-      pal.close();
-    } else {
-      palOpen();
-    }
-    return;
-  }
   const tag = (e.target.tagName || "").toLowerCase();
-  if (tag === "input" || tag === "textarea" || tag === "select" || e.target.isContentEditable || e.metaKey || e.ctrlKey || e.altKey || pal.open) {
+  if (paletteOpen() || tag === "input" || tag === "textarea" || tag === "select" || e.target.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) {
     return;
   }
   const jumps = { 0: "hero", 1: "bench", 2: "try", 3: "spec", 4: "install" };
   if (jumps[e.key]) {
     e.preventDefault();
     go(jumps[e.key]);
-  } else if (e.key === "/") {
-    e.preventDefault();
-    palOpen();
   } else if (e.key === "r") {
     go("bench");
     runRace();
-  } else if (e.key === "d") {
-    toggleTheme();
   }
 });

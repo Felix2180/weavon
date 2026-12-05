@@ -255,7 +255,7 @@ def bench(data: dict) -> str:
         shown = "n/a" if value is None else f"{fmt(value, 2)} ms"
         extra = glider() if flag == "me" else ""
         lanes.append(
-            f'<div class="{klass}"><div class="nm">{key}</div>'
+            f'<div class="{klass}"><div class="nm">{key}<small class="num">{tool["v"]}</small></div>'
             f'<div class="track"><span class="lbar" style="transform:scaleX({scale})"></span>{extra}</div><div class="val num">{shown}</div></div>'
         )
     metric = tab_buttons([("time", "time", {}), ("rss", "rss", {}), ("size", "size", {})], "time", role="radio")
@@ -470,14 +470,10 @@ def colophon() -> str:
 
 
 def home_extras() -> str:
-    """The section dock, the quick jump dialog, the cursor, and the shared SVG patterns."""
+    """The section dock and the shared SVG patterns. `build_site.py` adds the shared quick jump dialog."""
     dock = "".join(
         f'<a href="#{slug}" data-sec="{slug}" aria-label="{label}"{" class=on" if i == 0 else ""}><b aria-hidden="true">0{i}</b><span class="lbl">{label}</span></a>'
         for i, (slug, label) in enumerate([("hero", "weavon"), ("bench", "bench"), ("try", "try"), ("spec", "spec"), ("install", "install")])
     )
     return f"""<nav class="sec-dock" id="secDock" aria-label="Sections"><span class="knob" aria-hidden="true"></span>{dock}</nav>
-<dialog class="pal" id="pal" aria-label="Quick jump">
-<input id="palIn" type="text" placeholder="jump to" autocomplete="off" spellcheck="false" aria-label="Filter commands" aria-controls="palList">
-<ul id="palList" role="listbox" aria-label="Commands"></ul>
-</dialog>
 <svg class="defs" aria-hidden="true" focusable="false"><defs><pattern id="ht-i2" width="7" height="7" patternUnits="userSpaceOnUse"><circle class="ht-dot" cx="3.5" cy="3.5" r="1"/></pattern></defs></svg>"""
