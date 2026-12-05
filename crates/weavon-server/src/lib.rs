@@ -22,7 +22,10 @@ mod v1;
 pub mod ws;
 
 pub use cgi::run_cgi;
-pub use cli::{ServerArgError, ServerCliAction, parse_server_args};
+pub use cli::{
+    NATIVE_DEFAULT_BIND_ADDR, ServerArgError, ServerCliAction, parse_native_server_args,
+    parse_server_args,
+};
 pub use lsp::{run_lsp_stdio, serve_lsp};
 pub use mcp::{McpConfig, McpServer, bind_mcp_http, run_mcp_stdio};
 pub use preview::{PreviewConfig, PreviewFormat, PreviewHandle, start_preview};

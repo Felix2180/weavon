@@ -22,7 +22,12 @@ pub fn option_hint(typed: &str) -> Option<String> {
     did_you_mean(name, known).map(|near| format!("Did you mean '--{near}'?"))
 }
 
-/// Returns the hint line for an unknown format or extension.
+/// The hint for a missing PDF program, for example `pdflatex`.
+pub const PDF_ENGINE_HINT: &str =
+    "Use --pdf-engine=embedded to make the PDF with the built-in engine, which needs no TeX.";
+
+/// Returns the hint line for an unknown format or extension, or for a
+/// missing PDF program ([`PDF_ENGINE_HINT`]).
 ///
 /// `args` are the arguments of the command line. An extension name ends at
 /// a `+` or a `-`, so `markdown+fenced-divs` gives the unknown extension
@@ -31,6 +36,7 @@ pub fn option_hint(typed: &str) -> Option<String> {
 pub fn error_hint(error: &Error, args: &[String]) -> Option<String> {
     let mode = CompatMode::Native;
     let near = match error {
+        Error::PdfProgramNotFound(_) => return Some(PDF_ENGINE_HINT.to_owned()),
         Error::UnknownReader(name) => did_you_mean(
             name,
             input_formats().chain(formats::native_reader_names().iter().copied()),
@@ -108,5 +114,9 @@ mod tests {
             Some("Did you mean 'fenced_divs'?")
         );
         assert_eq!(hint(Error::App("x".into()), &[]), None);
+        assert_eq!(
+            hint(Error::PdfProgramNotFound("'pdflatex'".into()), &[]).as_deref(),
+            Some(PDF_ENGINE_HINT)
+        );
     }
 }

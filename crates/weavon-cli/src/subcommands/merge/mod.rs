@@ -34,7 +34,7 @@ use super::batch::{output_extension, resolve_real_path, write_bytes_atomic};
 use super::document::{note, write_output};
 use crate::convert::{decode, format_from_extension, native_format_spec};
 use data::{DataLoadOptions, MAX_DATA_FILE_BYTES, MergeRow, MergeValue, load_dataset};
-use template::{CompiledTemplate, MAX_RENDERED_BYTES, RowContext};
+use template::{CompiledTemplate, Escape, MAX_RENDERED_BYTES, RowContext};
 
 /// Default maximum number of worker threads when `--jobs` is omitted.
 const MAX_DEFAULT_JOBS: usize = 8;
@@ -203,6 +203,14 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         .pdf_engine
         .as_deref()
         .unwrap_or(weavon_pdf::EMBEDDED_ENGINE);
+    for css in &cli.css {
+        if !css.starts_with("http://") && !css.starts_with("https://") && !Path::new(css).is_file()
+        {
+            return Err(Error::Option(
+                format!("weavon merge: --css file '{css}' does not exist.").into(),
+            ));
+        }
+    }
 
     // Load template and data upfront using bounded local reads.
     let mut load_ctx = Context::new(Box::new(ConfiguredNativeHost::new(NetworkPolicy::Disabled)));
@@ -220,7 +228,16 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         ));
     }
     let template_source = decode(template_path, &template_bytes, &mut load_ctx);
-    let compiled_doc = CompiledTemplate::compile(&template_source, template_path)?;
+    // `{{field}}` escapes the data for the format of the template, as the
+    // reader of each row finds it.
+    let template_format = match cli.from.as_deref() {
+        Some(spec) => parse_format_spec(spec)?.name.to_string(),
+        None => format_from_extension(template_path)
+            .unwrap_or_else(|| sniff_format(template_source.as_bytes()).format)
+            .to_owned(),
+    };
+    let compiled_doc = CompiledTemplate::compile(&template_source, template_path)?
+        .with_escape(Escape::for_format(&template_format));
 
     let data_bytes = read_local_file(data_path, MAX_DATA_FILE_BYTES, &mut load_ctx)?;
     let data_opts = DataLoadOptions {
@@ -1129,6 +1146,12 @@ fn write_target_document(
     shared: &RenderShared<'_>,
     ctx: &mut Context,
 ) -> Result<Vec<u8>> {
+    let mut row_vars = row_vars;
+    // The default templates write `<meta name="generator" content="pandoc
+    // $pandoc-version$">`, as a conversion of the command line does.
+    if row_vars.get("pandoc-version").is_none() {
+        row_vars.insert("pandoc-version", Val::text(weavon::PANDOC_VERSION));
+    }
     if target_spec.name == "pdf" {
         return write_pdf_document(doc, row_vars, shared, ctx);
     }

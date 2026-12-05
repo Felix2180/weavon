@@ -396,9 +396,16 @@ fn report_keeps_each_message_and_shows_only_the_permitted_levels() {
     assert_eq!(shown.lock().unwrap().len(), 2);
 
     context.state.verbosity = Verbosity::Error;
-    context.report(warning);
+    context.report(warning.clone());
     assert_eq!(shown.lock().unwrap().len(), 2);
     assert_eq!(context.log().len(), 4);
+
+    context.state.verbosity = Verbosity::Info;
+    context.set_show_messages(false);
+    assert!(!context.shows_messages());
+    context.report(warning);
+    assert_eq!(shown.lock().unwrap().len(), 2);
+    assert_eq!(context.log().len(), 5);
 }
 
 #[test]

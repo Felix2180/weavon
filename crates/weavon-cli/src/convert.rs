@@ -755,6 +755,16 @@ pub(crate) fn run_with(
         .collect();
     context.state.no_check_certificate = settings.no_check_certificate;
     context.set_compat_mode(settings.native.mode);
+    // `--diagnostics=json` and `sarif` write each log message in the one
+    // document of `native_steps::print_diagnostics`, not as text.
+    if settings.native.mode.is_native()
+        && matches!(
+            settings.native.diagnostics,
+            Some(weavon::DiagnosticFormat::Json | weavon::DiagnosticFormat::Sarif)
+        )
+    {
+        context.set_show_messages(false);
+    }
 
     let can_stream_json = output.is_none();
     // `--loss-report` is a native option, so compat mode never sets it.
@@ -802,10 +812,16 @@ pub(crate) fn run_with(
                 Converted::Bytes(bytes) => (bytes, false),
                 Converted::Streamed => (Vec::new(), false),
             };
+            // A `--fail-if-warnings` error goes into the same diagnostics.
+            let finalized = finalize_log_and_warnings(&settings, &context);
             if settings.native.mode.is_native() {
-                native_steps::print_diagnostics(&settings.native, &context, None);
+                native_steps::print_diagnostics(
+                    &settings.native,
+                    &context,
+                    finalized.as_ref().err(),
+                );
             }
-            finalize_log_and_warnings(&settings, &context)?;
+            finalized?;
             if let Some(slot) = output {
                 *slot = Some(bytes);
                 return Ok(());
@@ -1619,7 +1635,7 @@ fn convert_with_cache(
     let to = settings
         .to
         .clone()
-        .unwrap_or_else(|| guess_output_format(output, context));
+        .unwrap_or_else(|| guess_output_format(output, &mut *context));
     let from_spec = input::format_spec_with_mode(&from, mode)?;
     // Pandoc loads a custom reader script before it checks the extensions.
     // The script gets the options of each read when it reads.

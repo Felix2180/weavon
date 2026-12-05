@@ -2,6 +2,8 @@
 //!
 //! Supports:
 //! - Variable interpolation: `{{field}}`, `{{customer.name}}`, `{{this}}`,
+//!   with escapes for the template format (see [`Escape`]), and raw
+//!   interpolation with no escapes: `{{{field}}}`. Interpolation forms:
 //!   `{{../field}}`, `{{@index}}`, `{{@row}}`, `{{@first}}`, `{{@last}}`,
 //!   `{{@count}}`, `{{@key}}`, and built-in `{{slug}}` fallback.
 //! - Filters / helpers: `{{name | slug}}`, `{{name | upper}}`, `{{name | lower}}`,
@@ -71,11 +73,65 @@ struct Expr {
     filters: Vec<Filter>,
 }
 
+/// How `{{field}}` escapes a value, so that the data cannot add markup to
+/// the document. `{{{field}}}` never escapes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Escape {
+    /// No escapes, for example for `--filename`.
+    #[default]
+    None,
+    /// A backslash before each Markdown syntax character, for example
+    /// `\*x\*` for `*x*`.
+    Markdown,
+    /// HTML character references for `&`, `<`, `>`, `"` and `'`.
+    Html,
+    /// LaTeX commands for the special characters, for example `\%` for `%`.
+    Latex,
+}
+
+impl Escape {
+    /// Returns the escape for a template in the reader format `format`.
+    pub(super) fn for_format(format: &str) -> Self {
+        match format {
+            "html" | "html4" | "html5" => Self::Html,
+            "latex" => Self::Latex,
+            // These formats permit a backslash before each ASCII symbol.
+            "markdown" | "commonmark" | "commonmark_x" | "gfm" => Self::Markdown,
+            _ => Self::None,
+        }
+    }
+
+    fn apply(self, text: &str, out: &mut String) {
+        for ch in text.chars() {
+            match (self, ch) {
+                (Self::Markdown, _) if "\\`*_{}[]()<>#+-.!|~^$@&=:%".contains(ch) => {
+                    out.push('\\');
+                    out.push(ch);
+                }
+                (Self::Html, '&') => out.push_str("&amp;"),
+                (Self::Html, '<') => out.push_str("&lt;"),
+                (Self::Html, '>') => out.push_str("&gt;"),
+                (Self::Html, '"') => out.push_str("&quot;"),
+                (Self::Html, '\'') => out.push_str("&#39;"),
+                (Self::Latex, '\\') => out.push_str("\\textbackslash{}"),
+                (Self::Latex, '^') => out.push_str("\\textasciicircum{}"),
+                (Self::Latex, '~') => out.push_str("\\textasciitilde{}"),
+                (Self::Latex, '{' | '}' | '$' | '&' | '#' | '_' | '%') => {
+                    out.push('\\');
+                    out.push(ch);
+                }
+                _ => out.push(ch),
+            }
+        }
+    }
+}
+
 /// A compiled template AST node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Node {
     Text(String),
-    Var(Expr),
+    /// An interpolation; `true` for `{{{raw}}}`.
+    Var(Expr, bool),
     If {
         cond: Expr,
         then_branch: Vec<Node>,
@@ -97,6 +153,7 @@ enum Node {
 #[derive(Debug, Clone)]
 pub(super) struct CompiledTemplate {
     nodes: Vec<Node>,
+    escape: Escape,
 }
 
 /// Context metadata for a single row render.
@@ -132,7 +189,16 @@ impl CompiledTemplate {
                 .into(),
             ));
         }
-        Ok(Self { nodes })
+        Ok(Self {
+            nodes,
+            escape: Escape::None,
+        })
+    }
+
+    /// Returns the template with the escape of `{{field}}`.
+    pub(super) fn with_escape(mut self, escape: Escape) -> Self {
+        self.escape = escape;
+        self
     }
 
     /// Renders this template against one dataset row within `max_bytes` and
@@ -149,14 +215,13 @@ impl CompiledTemplate {
         }];
         let mut out = String::new();
         let mut remaining_steps = MAX_RENDER_STEPS;
-        render_nodes(
-            &self.nodes,
-            &mut frames,
-            ctx,
-            &mut out,
+        let mut state = RenderState {
+            out: &mut out,
             max_bytes,
-            &mut remaining_steps,
-        )?;
+            remaining_steps: &mut remaining_steps,
+            escape: self.escape,
+        };
+        render_nodes(&self.nodes, &mut frames, ctx, &mut state)?;
         Ok(out)
     }
 }
@@ -171,7 +236,8 @@ struct Token {
 #[derive(Debug)]
 enum TokenKind {
     Text(String),
-    Var(String),
+    /// An interpolation; `true` for `{{{raw}}}`.
+    Var(String, bool),
     OpenIf(String),
     OpenUnless(String),
     OpenEach(String),
@@ -251,7 +317,10 @@ fn tokenize(source: &str, name: &str) -> Result<Vec<Token>> {
             .unwrap_or_else(|| inner_raw.strip_prefix('~').unwrap_or(inner_raw))
             .trim();
 
-        let kind = classify_tag(inner, tag_line, name)?;
+        let kind = match classify_tag(inner, tag_line, name)? {
+            TokenKind::Var(expr, _) => TokenKind::Var(expr, triple),
+            kind => kind,
+        };
         let raw_display = format!("{{{{{inner}}}}}");
 
         if trim_left {
@@ -370,7 +439,7 @@ fn classify_tag(inner: &str, line: usize, name: &str) -> Result<TokenKind> {
         }
         return Ok(TokenKind::Close(kw.to_owned()));
     }
-    Ok(TokenKind::Var(inner.to_owned()))
+    Ok(TokenKind::Var(inner.to_owned(), false))
 }
 
 fn split_keyword(input: &str) -> (&str, &str) {
@@ -431,7 +500,7 @@ fn is_line_start_spaces(tokens: &[Token]) -> bool {
             | TokenKind::Else
             | TokenKind::Close(_)
             | TokenKind::Comment => return true,
-            TokenKind::Var(_) => return false,
+            TokenKind::Var(..) => return false,
         }
     }
     true
@@ -515,9 +584,9 @@ fn parse_nodes(
                 }
                 *cursor += 1;
             }
-            TokenKind::Var(raw_expr) => {
+            TokenKind::Var(raw_expr, raw) => {
                 let expr = parse_expr(raw_expr, token.line, name)?;
-                nodes.push(Node::Var(expr));
+                nodes.push(Node::Var(expr, *raw));
                 *cursor += 1;
             }
             TokenKind::OpenIf(raw_expr) => {
@@ -775,25 +844,36 @@ fn eval_condition(cond: &Expr, frames: &[Frame<'_>], row_ctx: RowContext<'_>) ->
     !text.is_empty()
 }
 
+/// The output of [`render_nodes`] and its limits.
+struct RenderState<'s> {
+    out: &'s mut String,
+    max_bytes: usize,
+    remaining_steps: &'s mut usize,
+    escape: Escape,
+}
+
 fn render_nodes<'a>(
     nodes: &[Node],
     frames: &mut Vec<Frame<'a>>,
     row_ctx: RowContext<'a>,
-    out: &mut String,
-    max_bytes: usize,
-    remaining_steps: &mut usize,
+    state: &mut RenderState<'_>,
 ) -> Result<()> {
     for node in nodes {
-        consume_step(remaining_steps)?;
+        consume_step(state.remaining_steps)?;
         match node {
-            Node::Text(text) => push_bounded(out, text, max_bytes)?,
-            Node::Var(expr) => {
+            Node::Text(text) => push_bounded(state.out, text, state.max_bytes)?,
+            Node::Var(expr, raw) => {
                 if let Some(val) = resolve_expr(expr, frames, row_ctx) {
                     let mut text = val.to_display_string();
                     for &filter in &expr.filters {
                         text = filter.apply(&text);
                     }
-                    push_bounded(out, &text, max_bytes)?;
+                    if !*raw && state.escape != Escape::None {
+                        let mut escaped = String::with_capacity(text.len());
+                        state.escape.apply(&text, &mut escaped);
+                        text = escaped;
+                    }
+                    push_bounded(state.out, &text, state.max_bytes)?;
                 }
             }
             Node::If {
@@ -802,23 +882,9 @@ fn render_nodes<'a>(
                 else_branch,
             } => {
                 if eval_condition(cond, frames, row_ctx) {
-                    render_nodes(
-                        then_branch,
-                        frames,
-                        row_ctx,
-                        out,
-                        max_bytes,
-                        remaining_steps,
-                    )?;
+                    render_nodes(then_branch, frames, row_ctx, state)?;
                 } else {
-                    render_nodes(
-                        else_branch,
-                        frames,
-                        row_ctx,
-                        out,
-                        max_bytes,
-                        remaining_steps,
-                    )?;
+                    render_nodes(else_branch, frames, row_ctx, state)?;
                 }
             }
             Node::Unless {
@@ -827,23 +893,9 @@ fn render_nodes<'a>(
                 else_branch,
             } => {
                 if !eval_condition(cond, frames, row_ctx) {
-                    render_nodes(
-                        then_branch,
-                        frames,
-                        row_ctx,
-                        out,
-                        max_bytes,
-                        remaining_steps,
-                    )?;
+                    render_nodes(then_branch, frames, row_ctx, state)?;
                 } else {
-                    render_nodes(
-                        else_branch,
-                        frames,
-                        row_ctx,
-                        out,
-                        max_bytes,
-                        remaining_steps,
-                    )?;
+                    render_nodes(else_branch, frames, row_ctx, state)?;
                 }
             }
             Node::Each {
@@ -856,15 +908,14 @@ fn render_nodes<'a>(
                 {
                     let total = items.len();
                     for (idx, item) in items.iter().enumerate() {
-                        consume_step(remaining_steps)?;
+                        consume_step(state.remaining_steps)?;
                         frames.push(Frame {
                             value: FrameValue::Value(item),
                             index: idx,
                             total,
                             key: None,
                         });
-                        let res =
-                            render_nodes(body, frames, row_ctx, out, max_bytes, remaining_steps);
+                        let res = render_nodes(body, frames, row_ctx, state);
                         frames.pop();
                         res?;
                     }
@@ -874,15 +925,14 @@ fn render_nodes<'a>(
                 {
                     let total = entries.len();
                     for (idx, (k, v)) in entries.iter().enumerate() {
-                        consume_step(remaining_steps)?;
+                        consume_step(state.remaining_steps)?;
                         frames.push(Frame {
                             value: FrameValue::Value(v),
                             index: idx,
                             total,
                             key: Some(k.as_str()),
                         });
-                        let res =
-                            render_nodes(body, frames, row_ctx, out, max_bytes, remaining_steps);
+                        let res = render_nodes(body, frames, row_ctx, state);
                         frames.pop();
                         res?;
                     }
@@ -898,46 +948,25 @@ fn render_nodes<'a>(
                         merged.insert(k.as_str(), v);
                     }
                     if merged.is_empty() {
-                        render_nodes(
-                            else_branch,
-                            frames,
-                            row_ctx,
-                            out,
-                            max_bytes,
-                            remaining_steps,
-                        )?;
+                        render_nodes(else_branch, frames, row_ctx, state)?;
                     } else {
                         let total = merged.len();
                         for (idx, (k, v)) in merged.into_iter().enumerate() {
-                            consume_step(remaining_steps)?;
+                            consume_step(state.remaining_steps)?;
                             frames.push(Frame {
                                 value: FrameValue::Value(v),
                                 index: idx,
                                 total,
                                 key: Some(k),
                             });
-                            let res = render_nodes(
-                                body,
-                                frames,
-                                row_ctx,
-                                out,
-                                max_bytes,
-                                remaining_steps,
-                            );
+                            let res = render_nodes(body, frames, row_ctx, state);
                             frames.pop();
                             res?;
                         }
                     }
                 }
                 _ => {
-                    render_nodes(
-                        else_branch,
-                        frames,
-                        row_ctx,
-                        out,
-                        max_bytes,
-                        remaining_steps,
-                    )?;
+                    render_nodes(else_branch, frames, row_ctx, state)?;
                 }
             },
         }
@@ -1129,7 +1158,10 @@ Escaped: \\{{literal}}
 ";
         let tpl = CompiledTemplate::compile(src, "invoice.md").unwrap_or_else(|e| {
             assert!(e.to_string().is_empty(), "{e}");
-            CompiledTemplate { nodes: Vec::new() }
+            CompiledTemplate {
+                nodes: Vec::new(),
+                escape: Escape::None,
+            }
         });
         let rendered = tpl
             .render(
@@ -1154,6 +1186,54 @@ Escaped: \\{{literal}}
     }
 
     #[test]
+    fn double_braces_escape_for_the_format_and_triple_braces_do_not() {
+        let mut row = MergeRow::new();
+        row.insert(
+            "v".into(),
+            MergeValue::String("<b>*x*</b> & 50%_{y}".into()),
+        );
+        let render = |escape: Escape| {
+            let tpl = CompiledTemplate::compile("{{v}}|{{{v}}}|{{v | upper}}", "t")
+                .map(|tpl| tpl.with_escape(escape))
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            tpl.render(
+                RowContext {
+                    row: &row,
+                    defaults: None,
+                    index: 0,
+                    total: 1,
+                },
+                MAX_RENDERED_BYTES,
+            )
+            .unwrap_or_else(|e| unreachable!("{e}"))
+        };
+        let raw = "<b>*x*</b> & 50%_{y}";
+        assert_eq!(
+            render(Escape::Markdown),
+            format!(
+                "\\<b\\>\\*x\\*\\</b\\> \\& 50\\%\\_\\{{y\\}}|{raw}|\\<B\\>\\*X\\*\\</B\\> \\& 50\\%\\_\\{{Y\\}}"
+            )
+        );
+        assert_eq!(
+            render(Escape::Html),
+            format!(
+                "&lt;b&gt;*x*&lt;/b&gt; &amp; 50%_{{y}}|{raw}|&lt;B&gt;*X*&lt;/B&gt; &amp; 50%_{{Y}}"
+            )
+        );
+        assert_eq!(
+            render(Escape::Latex),
+            format!("<b>*x*</b> \\& 50\\%\\_\\{{y\\}}|{raw}|<B>*X*</B> \\& 50\\%\\_\\{{Y\\}}")
+        );
+        assert_eq!(
+            render(Escape::None),
+            format!("{raw}|{raw}|<B>*X*</B> & 50%_{{Y}}")
+        );
+        assert_eq!(Escape::for_format("gfm"), Escape::Markdown);
+        assert_eq!(Escape::for_format("html5"), Escape::Html);
+        assert_eq!(Escape::for_format("rst"), Escape::None);
+    }
+
+    #[test]
     fn applies_filters_in_if_and_unless_conditions() {
         let mut row = MergeRow::new();
         row.insert("blank".into(), MergeValue::String("   \t\n ".into()));
@@ -1170,7 +1250,10 @@ Escaped: \\{{literal}}
         )
         .unwrap_or_else(|e| {
             assert!(e.to_string().is_empty(), "{e}");
-            CompiledTemplate { nodes: Vec::new() }
+            CompiledTemplate {
+                nodes: Vec::new(),
+                escape: Escape::None,
+            }
         });
 
         let rendered = tpl
@@ -1203,7 +1286,10 @@ Escaped: \\{{literal}}
         )
         .unwrap_or_else(|e| {
             assert!(e.to_string().is_empty(), "{e}");
-            CompiledTemplate { nodes: Vec::new() }
+            CompiledTemplate {
+                nodes: Vec::new(),
+                escape: Escape::None,
+            }
         });
 
         let err = tpl.render(
@@ -1240,7 +1326,10 @@ Escaped: \\{{literal}}
         )
         .unwrap_or_else(|e| {
             assert!(e.to_string().is_empty(), "{e}");
-            CompiledTemplate { nodes: Vec::new() }
+            CompiledTemplate {
+                nodes: Vec::new(),
+                escape: Escape::None,
+            }
         });
         let rendered = tpl
             .render(

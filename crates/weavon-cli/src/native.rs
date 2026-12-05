@@ -400,6 +400,29 @@ fn parse_mode(value: &str, origin: &str) -> Result<CompatMode> {
     })
 }
 
+/// Returns the form of the last `--diagnostics` option of a conversion
+/// command line when it is `json` or `sarif`. A subcommand, which has its
+/// own output, gives `None`.
+pub fn machine_diagnostics(args: &[String]) -> Option<DiagnosticFormat> {
+    if args
+        .first()
+        .is_some_and(|first| crate::subcommands::Subcommand::from_name(first).is_some())
+    {
+        return None;
+    }
+    let mut format = None;
+    let mut args = args.iter().take_while(|arg| *arg != "--");
+    while let Some(arg) = args.next() {
+        let value = match arg.strip_prefix("--diagnostics") {
+            Some("") => args.next().map(String::as_str),
+            Some(value) => value.strip_prefix('='),
+            None => continue,
+        };
+        format = value.and_then(DiagnosticFormat::parse);
+    }
+    format.filter(|format| *format != DiagnosticFormat::Human)
+}
+
 /// Applies one native option to the settings.
 ///
 /// # Errors
@@ -639,6 +662,23 @@ mod tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn machine_diagnostics_reads_the_last_option_of_a_conversion() {
+        let format = |list: &[&str]| machine_diagnostics(&args(list));
+        assert_eq!(
+            format(&["--diagnostics=json", "a.md"]),
+            Some(DiagnosticFormat::Json)
+        );
+        assert_eq!(
+            format(&["--diagnostics", "sarif"]),
+            Some(DiagnosticFormat::Sarif)
+        );
+        assert_eq!(format(&["--diagnostics=json", "--diagnostics=human"]), None);
+        assert_eq!(format(&["--", "--diagnostics=json"]), None);
+        assert_eq!(format(&["lint", "--diagnostics=json"]), None);
+        assert_eq!(format(&["a.md"]), None);
     }
 
     #[test]

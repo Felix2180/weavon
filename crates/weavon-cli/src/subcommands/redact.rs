@@ -224,11 +224,14 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let scrubs_metadata =
         rule.scrub_metadata || matches!(rule.profile, RedactProfile::Metadata | RedactProfile::All);
     let bytes = if spec.name == "pdf" {
-        weavon_pdf::write_embedded_pdf(
-            &doc,
-            &weavon_pdf::EmbeddedPdfOptions::default(),
-            &mut context,
-        )?
+        let mut options = weavon_pdf::EmbeddedPdfOptions::default();
+        if scrubs_metadata {
+            // PDF/UA-1 needs a title, and the engine takes the first heading
+            // when the title is missing. That heading can hold the removed
+            // text, so a scrubbed PDF claims only PDF/A-2u.
+            options.standards = Some(vec![weavon_pdf::PdfStandard::A2u]);
+        }
+        weavon_pdf::write_embedded_pdf(&doc, &options, &mut context)?
     } else {
         if matches!(
             spec.name.as_str(),
@@ -1138,7 +1141,7 @@ fn verify_pdf(
         let loc = format!("pdf:info:/{key}");
         verifier.scan_metadata_text(&loc, val, leaks);
         if verifier.scrubs_metadata()
-            && matches!(key.as_str(), "Author" | "Subject" | "Keywords")
+            && matches!(key.as_str(), "Title" | "Author" | "Subject" | "Keywords")
             && !val.trim().is_empty()
         {
             leaks.push(RedactionLeak {
@@ -1185,20 +1188,22 @@ fn scan_xmp_metadata(
         let dom_text = collect_xml_dom_text_and_attrs(&doc.root);
         verifier.scan_metadata_text(loc, &dom_text, leaks);
         if check_creator_scrubbed && verifier.scrubs_metadata() {
-            let mut has_creator = false;
-            walk_xml_elements(&doc.root, |elem| {
-                if is_ns_element(elem, &[DC_NS], Some("dc"), &["creator"])
-                    && !elem.all_text().trim().is_empty()
-                {
-                    has_creator = true;
-                }
-            });
-            if has_creator {
-                leaks.push(RedactionLeak {
-                    location: format!("{loc}:dc:creator"),
-                    category: "PDF_METADATA".to_owned(),
-                    detail: "XMP <dc:creator> survived despite metadata scrubbing.".to_owned(),
+            for name in ["creator", "title"] {
+                let mut present = false;
+                walk_xml_elements(&doc.root, |elem| {
+                    if is_ns_element(elem, &[DC_NS], Some("dc"), &[name])
+                        && !elem.all_text().trim().is_empty()
+                    {
+                        present = true;
+                    }
                 });
+                if present {
+                    leaks.push(RedactionLeak {
+                        location: format!("{loc}:dc:{name}"),
+                        category: "PDF_METADATA".to_owned(),
+                        detail: format!("XMP <dc:{name}> survived despite metadata scrubbing."),
+                    });
+                }
             }
         }
     } else {
@@ -1631,6 +1636,22 @@ fn extract_markup_text_and_attrs(src: &str) -> String {
             continue;
         }
         if bytes[pos] == b'<' {
+            // The redactor reads the text on each side of an image, a code
+            // span or a line break as different runs, so the text here gets
+            // a line break too. Thus `secret: <img src="u">.` does not give
+            // the assignment `secret: .`.
+            let name: String = src[pos + 1..]
+                .trim_start_matches('/')
+                .chars()
+                .take_while(char::is_ascii_alphanumeric)
+                .map(|ch| ch.to_ascii_lowercase())
+                .collect();
+            if matches!(
+                name.as_str(),
+                "img" | "br" | "hr" | "input" | "code" | "math" | "svg" | "video" | "audio"
+            ) {
+                text_out.push('\n');
+            }
             pos += 1;
             let mut quote: Option<u8> = None;
             let mut attr_start = 0usize;

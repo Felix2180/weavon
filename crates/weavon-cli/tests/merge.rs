@@ -1048,3 +1048,89 @@ fn merge_filters_in_conditionals_csv_col_collision_step_budget_xlsx_booleans_and
     assert!(sbx_md.contains("Row 1"), "{sbx_md}");
     assert!(!sbx_md.contains("SECRET_IFRAME"), "{sbx_md}");
 }
+
+#[test]
+fn merge_escapes_fields_keeps_raw_fields_checks_css_and_names_the_generator() {
+    let w = Work::new();
+    w.put(
+        "evil.csv",
+        "id,name,note\n1,<script>alert(1)</script>,*x* & [link](https://e.test)\n",
+    );
+
+    // 1. `{{field}}` cannot add markup in a Markdown or an HTML template.
+    //    `{{{field}}}` inserts the value as it is.
+    w.put("letter.md", "Hi {{name}}: {{note}}\n\nRaw: {{{note}}}\n");
+    w.put("letter.html", "<p>Hi {{name}}: {{note}}</p>\n");
+    for template in ["letter.md", "letter.html"] {
+        let out = format!("out-{template}");
+        w.run(&[
+            "merge",
+            template,
+            "--data",
+            "evil.csv",
+            "--output-dir",
+            &out,
+            "--filename",
+            "{{id}}.html",
+        ]);
+        let html = w.read_string(&format!("{out}/1.html"));
+        assert!(!html.contains("<script>"), "{template}: {html}");
+        assert!(
+            html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+            "{template}: {html}"
+        );
+        let greeting = html
+            .split("<p>Hi ")
+            .nth(1)
+            .and_then(|rest| rest.split("</p>").next())
+            .unwrap_or_default();
+        assert!(
+            greeting.contains("*x* &amp;") && greeting.contains("[link](https://e.test)"),
+            "{template}: {html}"
+        );
+        assert!(
+            html.contains(r#"<meta name="generator" content="pandoc 3.13" />"#),
+            "{template}: {html}"
+        );
+    }
+    let markdown = w.read_string("out-letter.md/1.html");
+    assert!(
+        markdown.contains("Raw: <em>x</em> &amp; <a href=\"https://e.test\">link</a>"),
+        "{markdown}"
+    );
+
+    // 2. A missing `--css` file is an error, and nothing is written.
+    let missing = w.command(&[
+        "merge",
+        "letter.md",
+        "--data",
+        "evil.csv",
+        "--output-dir",
+        "out-css",
+        "--css",
+        "missing.css",
+    ]);
+    assert!(!missing.status.success());
+    let stderr = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        stderr.contains("--css file 'missing.css' does not exist"),
+        "{stderr}"
+    );
+    assert!(!w.0.join("out-css").exists());
+    w.put("site.css", "body { color: navy; }\n");
+    w.run(&[
+        "merge",
+        "letter.md",
+        "--data",
+        "evil.csv",
+        "--output-dir",
+        "out-css-ok",
+        "--css",
+        "site.css",
+        "--css",
+        "https://cdn.example.test/x.css",
+        "--filename",
+        "{{id}}.html",
+    ]);
+    assert!(w.read_string("out-css-ok/1.html").contains("site.css"));
+}

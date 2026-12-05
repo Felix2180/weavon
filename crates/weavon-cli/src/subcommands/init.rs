@@ -68,9 +68,10 @@ profiles:
     standalone: true
 
   # A PDF from the built-in engine, so TeX is not necessary.
-  #   weavon notes.md --profile pdf --pdf-engine=embedded -o notes.pdf
+  #   weavon notes.md --profile pdf -o notes.pdf
   pdf:
     to: pdf
+    pdf-engine: embedded
 
   # Clean Markdown for language models and retrieval.
   #   weavon page.html --profile llm -o page.md
@@ -791,6 +792,21 @@ mod tests {
             "{:?}",
             config.unknown_key_warnings
         );
+    }
+
+    #[test]
+    fn the_starter_pdf_profile_selects_the_embedded_engine_without_trust() {
+        let mut host = weavon::NativeHost;
+        let dir = std::env::temp_dir().join(format!("weavon-init-pdf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        let path = dir.join(FILE_NAME);
+        std::fs::write(&path, STARTER).unwrap_or_default();
+        let config =
+            weavon::config::load_project_config(&path.to_string_lossy(), Some("pdf"), &mut host);
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = config.unwrap_or_default();
+        assert_eq!(config.pdf_engine.as_deref(), Some("embedded"));
+        assert!(config.unsafe_keys_present().is_empty());
     }
 
     #[test]

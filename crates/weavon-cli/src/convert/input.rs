@@ -137,7 +137,7 @@ pub(super) fn guess_format(inputs: &[String], default: &str, context: &mut Conte
 
 /// Picks the output format from the output file name. Pandoc prints the
 /// warning for an unknown extension but does not put it in the log.
-pub(super) fn guess_output_format(path: Option<&str>, context: &Context) -> String {
+pub(super) fn guess_output_format(path: Option<&str>, context: &mut Context) -> String {
     let Some(path) = path.filter(|p| *p != "-") else {
         return "html".to_owned();
     };
@@ -145,7 +145,10 @@ pub(super) fn guess_output_format(path: Option<&str>, context: &Context) -> Stri
         return format.to_owned();
     }
     let message = LogMessage::CouldNotDeduceFormat(vec![extension_of(path).into()], "html".into());
-    if message.level() <= context.state.verbosity {
+    if !context.shows_messages() {
+        // The machine-readable diagnostics take the message from the log.
+        context.report(message);
+    } else if message.level() <= context.state.verbosity {
         let _ = std::io::Write::write_all(&mut std::io::stderr(), message.render().as_bytes());
     }
     "html".to_owned()

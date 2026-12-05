@@ -33,18 +33,30 @@ impl fmt::Display for ServerArgError {
 impl std::error::Error for ServerArgError {}
 
 const HELP: &str = "Usage: pandoc [OPTION...]\n  -p NUMBER  --port=NUMBER     port number\n  -t NUMBER  --timeout=NUMBER  timeout (seconds)\n  -h         --help            help message\n  -v         --version         version info\n\n";
+const NATIVE_HELP: &str = "Usage: weavon server [OPTION...]\n  -p NUMBER  --port=NUMBER     port number\n  -t NUMBER  --timeout=NUMBER  timeout (seconds)\n             --host=ADDR       local address to listen on (default 127.0.0.1)\n             --bind=ADDR       same as --host\n  -h         --help            help message\n  -v         --version         version info\n\n";
 const TRY_HELP: &str = "Try --help for more information.\n";
+
+/// The local address of a native server with no `--host`. Only this
+/// computer can connect to it.
+pub const NATIVE_DEFAULT_BIND_ADDR: &str = "127.0.0.1";
 
 enum OptionValue<'a> {
     Port(&'a str),
     Timeout(&'a str),
+    Host(&'a str),
     Help,
     Version,
 }
 
-fn long_option(name: &str) -> Option<&'static str> {
-    let mut matches = ["port", "timeout", "help", "version"]
-        .into_iter()
+fn long_option(name: &str, native: bool) -> Option<&'static str> {
+    let names: &[&'static str] = if native {
+        &["port", "timeout", "host", "bind", "help", "version"]
+    } else {
+        &["port", "timeout", "help", "version"]
+    };
+    let mut matches = names
+        .iter()
+        .copied()
         .filter(|option| !name.is_empty() && option.starts_with(name));
     let first = matches.next()?;
     matches.next().is_none().then_some(first)
@@ -59,17 +71,22 @@ fn push_option<'a>(
     errors: &mut String,
 ) {
     let value = match name {
-        "port" | "timeout" => {
+        "port" | "timeout" | "host" | "bind" => {
             let Some(value) = attached.or_else(|| args.next()) else {
+                let argument = if matches!(name, "host" | "bind") {
+                    "ADDR"
+                } else {
+                    "NUMBER"
+                };
                 errors.push_str(&format!(
-                    "option `{spelling}' requires an argument NUMBER\n"
+                    "option `{spelling}' requires an argument {argument}\n"
                 ));
                 return;
             };
-            if name == "port" {
-                OptionValue::Port(value)
-            } else {
-                OptionValue::Timeout(value)
+            match name {
+                "port" => OptionValue::Port(value),
+                "timeout" => OptionValue::Timeout(value),
+                _ => OptionValue::Host(value),
             }
         }
         _ => {
@@ -88,7 +105,25 @@ fn push_option<'a>(
 }
 
 /// Parses server options after the executable name or the `server` subcommand.
+///
+/// The options and the messages are those of `pandoc-server` 3.13, and the
+/// server listens on all network interfaces (`0.0.0.0`).
 pub fn parse_server_args(args: &[String]) -> Result<ServerCliAction, ServerArgError> {
+    parse(args, false)
+}
+
+/// Parses the server options of native mode (`weavon server`).
+///
+/// Native mode adds `--host ADDR` and its alias `--bind ADDR`. With no
+/// `--host`, the server listens on [`NATIVE_DEFAULT_BIND_ADDR`], so only
+/// this computer can connect. `--host 0.0.0.0` accepts connections from
+/// the network, for example in a container. The help text starts with
+/// `Usage: weavon server`.
+pub fn parse_native_server_args(args: &[String]) -> Result<ServerCliAction, ServerArgError> {
+    parse(args, true)
+}
+
+fn parse(args: &[String], native: bool) -> Result<ServerCliAction, ServerArgError> {
     let mut args = args.iter().map(String::as_str);
     let mut options = Vec::new();
     let mut positionals = Vec::new();
@@ -103,7 +138,7 @@ pub fn parse_server_args(args: &[String]) -> Result<ServerCliAction, ServerArgEr
             let (name, attached) = long
                 .split_once('=')
                 .map_or((long, None), |(name, value)| (name, Some(value)));
-            if let Some(option) = long_option(name) {
+            if let Some(option) = long_option(name, native) {
                 push_option(
                     option,
                     &format!("--{name}"),
@@ -159,9 +194,16 @@ pub fn parse_server_args(args: &[String]) -> Result<ServerCliAction, ServerArgEr
     }
 
     let mut config = ServerConfig::default();
+    if native {
+        config.bind_addr = NATIVE_DEFAULT_BIND_ADDR.into();
+    }
     for option in options {
         match option {
-            OptionValue::Help => return Ok(ServerCliAction::Help(HELP.into())),
+            OptionValue::Help => {
+                return Ok(ServerCliAction::Help(
+                    if native { NATIVE_HELP } else { HELP }.into(),
+                ));
+            }
             OptionValue::Version => {
                 return Ok(ServerCliAction::Version(format!(
                     "weavon {} (compatible with Pandoc {})\nFeatures: +server\n",
@@ -171,6 +213,16 @@ pub fn parse_server_args(args: &[String]) -> Result<ServerCliAction, ServerArgEr
             }
             OptionValue::Port(value) => config.port = number(value)?,
             OptionValue::Timeout(value) => config.timeout_secs = number(value)?,
+            OptionValue::Host(value) => {
+                let value = value.trim();
+                if value.is_empty() {
+                    return Err(ServerArgError(
+                        "option `--host' requires an address, for example 127.0.0.1 or 0.0.0.0\n"
+                            .into(),
+                    ));
+                }
+                config.bind_addr = value.into();
+            }
         }
     }
     Ok(ServerCliAction::Run(config))
@@ -207,6 +259,42 @@ mod tests {
                 ..ServerConfig::default()
             }))
         );
+    }
+
+    #[test]
+    fn native_mode_listens_on_loopback_and_accepts_host_and_bind() {
+        let native = |args: &[&str]| {
+            parse_native_server_args(&args.iter().map(|arg| (*arg).into()).collect::<Vec<_>>())
+        };
+        let address = |action| match action {
+            Ok(ServerCliAction::Run(config)) => config.bind_addr,
+            other => unreachable!("{other:?}"),
+        };
+        assert_eq!(address(native(&[])), "127.0.0.1");
+        assert_eq!(address(parse(&[])), "0.0.0.0");
+        assert_eq!(address(native(&["--host", "0.0.0.0"])), "0.0.0.0");
+        assert_eq!(address(native(&["--bind=::1", "-p0"])), "::1");
+        assert_eq!(address(native(&["--ho=10.0.0.2"])), "10.0.0.2");
+        let Ok(ServerCliAction::Help(help)) = native(&["--help"]) else {
+            unreachable!("native help");
+        };
+        assert!(
+            help.starts_with("Usage: weavon server [OPTION...]\n"),
+            "{help}"
+        );
+        assert!(
+            help.contains("--host=ADDR") && help.contains("--bind=ADDR"),
+            "{help}"
+        );
+        assert_eq!(
+            parse(&["--host", "0.0.0.0"]).unwrap_err().to_string(),
+            "Unknown option: --host\nTry --help for more information.\n"
+        );
+        assert_eq!(
+            native(&["--host"]).unwrap_err().to_string(),
+            "option `--host' requires an argument ADDR\nTry --help for more information.\n"
+        );
+        assert!(native(&["--host="]).is_err());
     }
 
     #[test]

@@ -224,6 +224,7 @@ from: markdown  # /p/weavon.yaml
 to: pdf  # profile pdf in /p/weavon.yaml
 standalone: true  # /p/weavon.yaml
 output-file: /p/book.pdf  # profile pdf in /p/weavon.yaml
+toc: true  # /p/weavon.yaml
 columns: 100  # command line
 bibliography:  # /p/weavon.yaml
   - /p/refs.bib
@@ -446,4 +447,38 @@ targets:
         && t.template.is_none()
         && t.reference_doc.is_none()));
     assert!(cfg.unsafe_keys_present().is_empty());
+}
+
+#[test]
+fn raw_template_keys_include_in_header_and_program_engines_need_trust() {
+    let project = "pdf-engine: embedded\ntoc: true\nnumber-sections: true\n\
+                   include-in-header: [head.html]\n\
+                   variables:\n  header-includes: x\n  title-prefix: T\n\
+                   metadata:\n  include-before: y\n\
+                   profiles:\n  tex:\n    pdf-engine: xelatex\n";
+    let mut host = host(&[("/p/weavon.yaml", project)]);
+    let cfg = load_project_config("/p/weavon.yaml", None, &mut host).unwrap();
+    assert_eq!(cfg.pdf_engine.as_deref(), Some("embedded"));
+    assert_eq!((cfg.toc, cfg.number_sections), (Some(true), Some(true)));
+    assert_eq!(cfg.include_in_header, ["/p/head.html"]);
+    assert_eq!(
+        cfg.unsafe_keys_present(),
+        ["include-in-header", "variables.header-includes"]
+    );
+    let printed = format_resolved_config(&cfg);
+    for line in [
+        "toc: true  # /p/weavon.yaml\n",
+        "number-sections: true  # /p/weavon.yaml\n",
+        "pdf-engine: embedded  # /p/weavon.yaml\n",
+        "include-in-header:  # /p/weavon.yaml\n  - /p/head.html\n",
+    ] {
+        assert!(printed.contains(line), "{line}: {printed}");
+    }
+    let cfg = load_project_config("/p/weavon.yaml", Some("tex"), &mut host).unwrap();
+    assert_eq!(cfg.unsafe_keys_present()[1], "pdf-engine");
+    assert!(
+        cfg.unknown_key_warnings.is_empty(),
+        "{:?}",
+        cfg.unknown_key_warnings
+    );
 }

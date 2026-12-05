@@ -12,8 +12,8 @@ use std::collections::BTreeSet;
 use std::io::Write;
 
 use weavon::config::{
-    ConfigOrigin, ResolvedConfig, UNSAFE_KEYS, discover_config_path, format_resolved_config,
-    load_project_config, strip_charts, strip_include,
+    ConfigOrigin, EMBEDDED_PDF_ENGINE, RAW_TEMPLATE_KEYS, ResolvedConfig, UNSAFE_KEYS,
+    discover_config_path, format_resolved_config, load_project_config, strip_charts, strip_include,
 };
 use weavon::{DiagnosticFormat, Error, Host, Result, WrapOption};
 use weavon_yaml::{Kind, Limits, Node, Value};
@@ -251,7 +251,10 @@ fn warn_unknown_keys(config: &ResolvedConfig) {
 
 /// Removes the keys that run programs or read and write files from a
 /// project file that the user did not trust, and writes a warning for each
-/// key. `from` stays without its `+x_include` change.
+/// key. `from` stays without its `+x_include` change. The keys of
+/// [`RAW_TEMPLATE_KEYS`] in `variables` put raw text in the output, so
+/// they go too. Only `pdf-engine: embedded` stays, because that
+/// engine runs no program.
 pub fn restrict(mut config: ResolvedConfig) -> ResolvedConfig {
     let name = config
         .config_path
@@ -271,6 +274,20 @@ pub fn restrict(mut config: ResolvedConfig) -> ResolvedConfig {
     config.reference_doc = None;
     config.csl = None;
     config.bibliography.clear();
+    config.include_in_header.clear();
+    if config
+        .pdf_engine
+        .as_deref()
+        .is_some_and(|engine| engine != EMBEDDED_PDF_ENGINE)
+    {
+        config.pdf_engine = None;
+        config.origins.remove("pdf-engine");
+    }
+    for key in RAW_TEMPLATE_KEYS {
+        if config.variables.remove(*key).is_some() {
+            config.origins.remove(&format!("variables.{key}"));
+        }
+    }
     config.from = config
         .from
         .as_deref()
@@ -356,6 +373,16 @@ pub fn apply(config: &ResolvedConfig, settings: &mut Settings) {
     if let Some(standalone) = config.standalone {
         settings.standalone = standalone;
     }
+    if let Some(toc) = config.toc {
+        settings.toc = toc;
+    }
+    if let Some(number_sections) = config.number_sections {
+        settings.number_sections = number_sections;
+    }
+    set(&mut settings.pdf_engine, &config.pdf_engine);
+    settings
+        .include_in_header
+        .extend(config.include_in_header.iter().cloned());
     if let Some(columns) = config.columns {
         settings.columns = i64::try_from(columns).unwrap_or(i64::MAX);
     }
@@ -452,6 +479,10 @@ pub fn print(config: Option<ResolvedConfig>, parsed: &Parsed, settings: &Setting
         (Opt::Wrap, "wrap"),
         (Opt::Csl, "csl"),
         (Opt::ReferenceDoc, "reference-doc"),
+        (Opt::Toc, "toc"),
+        (Opt::NumberSections, "number-sections"),
+        (Opt::PdfEngine, "pdf-engine"),
+        (Opt::IncludeInHeader, "include-in-header"),
     ];
     for (opt, key) in pandoc_keys {
         if typed.contains(&opt) {
@@ -527,6 +558,16 @@ pub fn print(config: Option<ResolvedConfig>, parsed: &Parsed, settings: &Setting
     if changed.contains(&"standalone") || config.standalone.is_some() {
         config.standalone = Some(settings.standalone);
     }
+    if changed.contains(&"toc") || config.toc.is_some() {
+        config.toc = Some(settings.toc);
+    }
+    if changed.contains(&"number-sections") || config.number_sections.is_some() {
+        config.number_sections = Some(settings.number_sections);
+    }
+    config.pdf_engine.clone_from(&settings.pdf_engine);
+    config
+        .include_in_header
+        .clone_from(&settings.include_in_header);
     if changed.contains(&"columns") {
         config.columns = usize::try_from(settings.columns).ok();
     }

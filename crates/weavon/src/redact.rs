@@ -228,7 +228,37 @@ const CATEGORIES: [(&str, &str); 9] = [
 type Hit = (usize, usize, Category);
 
 impl Scrubber<'_> {
+    /// Returns the sensitive spans of `text`. The detectors also read the
+    /// percent-decoded text, so `alice%40example.com` in a URL is found.
     fn hits(&mut self, text: &str) -> Vec<Hit> {
+        self.hits_except(text, |_, _| false)
+    }
+
+    /// Returns the spans of [`Self::hits`] without each span of the decoded
+    /// text for which `skip` gives `true`.
+    fn hits_except(&mut self, text: &str, skip: impl Fn(usize, usize) -> bool) -> Vec<Hit> {
+        let mut hits = self.plain_hits(text);
+        let mut decoded = text.to_owned();
+        let mut origin: Vec<usize> = (0..=text.len()).collect();
+        // Two rounds also decode a double-encoded value such as `%2540`.
+        for _ in 0..2 {
+            let Some((next, next_origin)) = percent_decoded(&decoded) else {
+                break;
+            };
+            origin = next_origin.into_iter().map(|at| origin[at]).collect();
+            decoded = next;
+            let found = self.plain_hits(&decoded);
+            hits.extend(
+                found
+                    .into_iter()
+                    .map(|(start, end, category)| (origin[start], origin[end], category))
+                    .filter(|&(start, end, _)| !skip(start, end)),
+            );
+        }
+        merge_hits(hits)
+    }
+
+    fn plain_hits(&mut self, text: &str) -> Vec<Hit> {
         if self.exceeded || text.is_empty() {
             return Vec::new();
         }
@@ -277,6 +307,11 @@ impl Scrubber<'_> {
             let prefix = &text[..start];
             let prev = prefix.chars().next_back().unwrap_or(' ');
             let tail = &text[start..];
+            if (secrets || pii) && !word(prev) {
+                // A URI user and password go before the e-mail rule, so that
+                // `scheme://user:pass@host` is one secret and not an e-mail.
+                best = best_match(best, uri_credentials(tail, prefix), start, Category::Secret);
+            }
             if secrets && !word(prev) {
                 best = best_match(best, secret(tail), start, Category::Secret);
             }
@@ -312,6 +347,10 @@ impl Scrubber<'_> {
 
     fn text(&mut self, text: &mut Text) {
         let hits = self.hits(text);
+        self.replace_hits(text, hits);
+    }
+
+    fn replace_hits(&mut self, text: &mut Text, hits: Vec<Hit>) {
         if hits.is_empty() {
             return;
         }
@@ -582,7 +621,15 @@ impl Scrubber<'_> {
             kept.push_str(rest);
             *text = kept.into();
         }
-        self.text(text);
+        // `anchors` rewrites each `#fragment` of a raw link, so the decoded
+        // text of a fragment such as `#alice%40example.com` stays for it.
+        let fragments = raw_fragments(text);
+        let hits = self.hits_except(text, |start, end| {
+            fragments
+                .iter()
+                .any(|&(first, last)| first <= start && end <= last)
+        });
+        self.replace_hits(text, hits);
     }
 
     fn scan_inlines(&mut self, inlines: &mut [Inline]) {
@@ -663,21 +710,29 @@ impl Scrubber<'_> {
     }
 }
 
+/// Returns the span of each `#fragment` of an attribute value in raw markup,
+/// from the `#` to the end of the fragment.
+fn raw_fragments(text: &str) -> Vec<(usize, usize)> {
+    text.match_indices('#')
+        .filter(|&(start, _)| text[..start].trim_end().ends_with(['=', '"', '\'']))
+        .map(|(start, _)| {
+            let tail = &text[start + 1..];
+            let length = tail
+                .find(|ch: char| ch.is_whitespace() || "#\"'<>".contains(ch))
+                .unwrap_or(tail.len());
+            (start, start + 1 + length)
+        })
+        .collect()
+}
+
 fn rewrite_raw_fragments(text: &mut Text, replace: &mut impl FnMut(&str) -> Option<Text>) {
     let mut clean = String::new();
     let mut last = 0;
-    for (start, _) in text.match_indices('#') {
-        if !text[..start].trim_end().ends_with(['=', '"', '\'']) {
-            continue;
-        }
-        let tail = &text[start + 1..];
-        let length = tail
-            .find(|ch: char| ch.is_whitespace() || "#\"'<>".contains(ch))
-            .unwrap_or(tail.len());
-        if let Some(id) = replace(&tail[..length]) {
+    for (start, end) in raw_fragments(text) {
+        if let Some(id) = replace(&text[start + 1..end]) {
             clean.push_str(&text[last..start + 1]);
             clean.push_str(&id);
-            last = start + 1 + length;
+            last = end;
         }
     }
     if last != 0 {
@@ -911,6 +966,97 @@ impl VisitorMut for Scrubber<'_> {
             }
         }
         *blocks = kept;
+    }
+}
+
+/// Sorts the spans and joins the spans that overlap. A joined span keeps
+/// the category of its first span.
+fn merge_hits(mut hits: Vec<Hit>) -> Vec<Hit> {
+    hits.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
+    let mut merged: Vec<Hit> = Vec::with_capacity(hits.len());
+    for hit in hits {
+        match merged.last_mut() {
+            Some(last) if hit.0 < last.1 => last.1 = last.1.max(hit.1),
+            _ => merged.push(hit),
+        }
+    }
+    merged
+}
+
+/// Decodes each `%XX` escape of `text`. The second value gives, for each
+/// byte of the decoded text and for its end, the offset in `text`.
+/// Returns `None` when `text` has no escape. An escape that does not give
+/// UTF-8 text stays encoded unless it is ASCII.
+fn percent_decoded(text: &str) -> Option<(String, Vec<usize>)> {
+    if !text.contains('%') {
+        return None;
+    }
+    let decode = |ascii_only: bool| {
+        let bytes = text.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut origin = Vec::with_capacity(bytes.len() + 1);
+        let mut at = 0;
+        while at < bytes.len() {
+            let escaped = (bytes[at] == b'%')
+                .then(|| bytes.get(at + 1..at + 3))
+                .flatten()
+                .filter(|pair| pair.iter().all(u8::is_ascii_hexdigit))
+                .and_then(|pair| std::str::from_utf8(pair).ok())
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+                .filter(|byte| !ascii_only || byte.is_ascii());
+            origin.push(at);
+            match escaped {
+                Some(byte) => {
+                    out.push(byte);
+                    at += 3;
+                }
+                None => {
+                    out.push(bytes[at]);
+                    at += 1;
+                }
+            }
+        }
+        origin.push(bytes.len());
+        (out, origin)
+    };
+    let (bytes, origin) = decode(false);
+    let (decoded, origin) = match String::from_utf8(bytes) {
+        Ok(decoded) => (decoded, origin),
+        Err(_) => {
+            let (bytes, origin) = decode(true);
+            (String::from_utf8(bytes).ok()?, origin)
+        }
+    };
+    (decoded.len() != text.len()).then_some((decoded, origin))
+}
+
+/// Returns the length of the user and the password of a URI such as
+/// `postgres://user:pass@host`, from the start of the user name. `prefix`
+/// is the text before `s`. A URI with no password gives 0.
+fn uri_credentials(s: &str, prefix: &str) -> usize {
+    let Some(before) = prefix.strip_suffix("://") else {
+        return 0;
+    };
+    let scheme_length = before
+        .bytes()
+        .rev()
+        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+        .count();
+    let scheme = before[before.len() - scheme_length..]
+        .trim_start_matches(|c: char| !c.is_ascii_alphabetic());
+    if scheme.is_empty() {
+        return 0;
+    }
+    let length = s
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || b"-._~%!$&'()*+,;=:".contains(b))
+        .count();
+    if s.as_bytes().get(length) != Some(&b'@') {
+        return 0;
+    }
+    match s[..length].split_once(':') {
+        Some((_, password)) if !password.is_empty() => length,
+        _ => 0,
     }
 }
 
@@ -1439,6 +1585,12 @@ fn jwt(s: &str) -> Option<usize> {
 }
 
 fn assignment(s: &str) -> Option<usize> {
+    assignment_parts(s).map(|(_, end)| end)
+}
+
+/// Returns the start of the value and the end of a credential assignment
+/// such as `password = value`.
+fn assignment_parts(s: &str) -> Option<(usize, usize)> {
     let quote = s.chars().next().and_then(quote_pair);
     let key_start = quote.map_or(0, |(open, _)| open.len_utf8());
     let key_end = key_start
@@ -1476,7 +1628,8 @@ fn assignment(s: &str) -> Option<usize> {
         rest.find(|ch: char| ch.is_whitespace() || ",;)}]".contains(ch))
             .unwrap_or(rest.len())
     };
-    (end != 0).then_some(s.len() - rest.len() + end)
+    let value = s.len() - rest.len();
+    (end != 0).then_some((value, value + end))
 }
 
 fn quote_pair(open: char) -> Option<(char, char)> {
@@ -2251,7 +2404,37 @@ impl RedactionVerifier {
         };
         std::mem::swap(&mut detector.terms, &mut self.terms);
         std::mem::swap(&mut detector.patterns, &mut self.patterns);
-        let hits = detector.hits(text);
+        let mut pending = detector.hits(text);
+        let mut hits = Vec::new();
+        while let Some((start, end, category)) = pending.pop() {
+            // In written markup, a key and the next element can look like
+            // one assignment, for example `secret: ![logo](u?token=x)` or
+            // `secret: <img src="u">`. The redactor reads the key and the
+            // element as different nodes. An assignment value that starts
+            // with markup or holds a placeholder is thus not a secret, and
+            // only the value is checked again.
+            let value = matches!(category, Category::Secret)
+                .then(|| assignment_parts(&text[start..end]))
+                .flatten()
+                .filter(|&(value, length)| {
+                    let value = &text[start + value..end];
+                    length == end - start
+                        && (value.starts_with(['<', '[', '!']) || self.has_placeholder(value))
+                });
+            match value {
+                Some((value, _)) => {
+                    let inner = start + value;
+                    pending.extend(
+                        detector
+                            .hits(&text[inner..end])
+                            .into_iter()
+                            .map(|(s, e, c)| (inner + s, inner + e, c)),
+                    );
+                }
+                None => hits.push((start, end, category)),
+            }
+        }
+        hits.sort_by_key(|hit| hit.0);
         self.steps = detector.steps;
         let hit_limit = detector.exceeded;
         std::mem::swap(&mut detector.terms, &mut self.terms);
@@ -2286,6 +2469,11 @@ impl RedactionVerifier {
 
         let mut token_hits = Vec::new();
         self.redacted_tokens.matches(text, &mut token_hits);
+        if let Some((decoded, _)) = percent_decoded(text) {
+            let mut decoded_hits = Vec::new();
+            self.redacted_tokens.matches(&decoded, &mut decoded_hits);
+            token_hits.extend(decoded_hits);
+        }
         if token_hits.iter().any(|&end| end != 0) && !reported_categories.contains("TERM") {
             leaks.push(RedactionLeak {
                 location: location.to_owned(),
@@ -2293,6 +2481,17 @@ impl RedactionVerifier {
                 detail: "Previously redacted token survived in output.".to_owned(),
             });
         }
+    }
+
+    /// Returns `true` when `text` holds a placeholder: `[REDACTED`, also
+    /// with a Markdown escape or a category, or the `--replacement` text.
+    fn has_placeholder(&self, text: &str) -> bool {
+        text.contains("[REDACTED")
+            || self
+                .options
+                .replacement
+                .as_deref()
+                .is_some_and(|replacement| !replacement.is_empty() && text.contains(replacement))
     }
 
     /// Scans metadata text (such as PDF `/Info`, XMP, or DOCX `docProps/*.xml`)
@@ -2820,6 +3019,121 @@ mod tests {
             leaks.iter().any(|l| l.category == "VERIFIER_INCOMPLETE"),
             "expected VERIFIER_INCOMPLETE leak, got {leaks:?}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn percent_encoded_values_are_redacted_and_verified() -> Result<()> {
+        let pii = RedactOptions {
+            profile: RedactProfile::Pii,
+            ..typed()
+        };
+        assert_eq!(
+            engine("mailto:alice%40example.com", &pii).0,
+            "mailto:[REDACTED:EMAIL]"
+        );
+        assert_eq!(
+            engine("see bob%2540example.org now", &pii).0,
+            "see [REDACTED:EMAIL] now"
+        );
+        assert_eq!(
+            engine("100%25 sure, caf%C3%A9", &pii).0,
+            "100%25 sure, caf%C3%A9"
+        );
+        assert_eq!(percent_decoded("a%+1b%4"), None);
+        assert_eq!(
+            percent_decoded("x%41%C3%A9"),
+            Some(("xAé".to_owned(), vec![0, 1, 4, 7, 10]))
+        );
+
+        let mut doc = Pandoc {
+            blocks: vec![Block::Para(vec![Inline::link(
+                Attr::default(),
+                vec![Inline::Str("alice@example.com".into())],
+                weavon_ast::Target::new("https://example.org/?email=alice%40example.com", ""),
+            )])],
+            ..Pandoc::default()
+        };
+        let outcome = redact_document_with_tokens(&mut doc, &mut MediaBag::default(), &pii)?;
+        let mut url = String::new();
+        walk::walk_inlines_mut(&mut doc, |inline| {
+            if let Inline::Link(link) = inline {
+                url = link.2.url.to_string();
+            }
+        });
+        assert!(!url.contains("alice"), "{url}");
+        let mut verifier = RedactionVerifier::new(&pii, &outcome.redacted_tokens, &[])?;
+        let mut leaks = Vec::new();
+        verifier.scan_text("out", &url, &mut leaks);
+        assert!(leaks.is_empty(), "{leaks:?}");
+        verifier.scan_text(
+            "out",
+            "https://example.org/?email=alice%40example.com",
+            &mut leaks,
+        );
+        assert!(
+            leaks.iter().any(|leak| leak.category == "EMAIL"),
+            "{leaks:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn uri_credentials_are_one_secret_before_the_email_rule() {
+        for profile in [
+            RedactProfile::Pii,
+            RedactProfile::Secrets,
+            RedactProfile::All,
+        ] {
+            let options = RedactOptions { profile, ..typed() };
+            for (source, expected) in [
+                (
+                    "postgres://admin:SuperSecretPass123@db.internal:5432/prod",
+                    "postgres://[REDACTED:SECRET]@db.internal:5432/prod",
+                ),
+                (
+                    "(redis://:hunter2@cache:6379)",
+                    "(redis://[REDACTED:SECRET]@cache:6379)",
+                ),
+            ] {
+                assert_eq!(engine(source, &options).0, expected, "{profile:?}");
+            }
+            let user_only = "https://alice@example.org/x";
+            assert!(
+                !engine(user_only, &options).0.contains("SECRET"),
+                "{profile:?}"
+            );
+        }
+        let metadata = RedactOptions {
+            profile: RedactProfile::Metadata,
+            ..typed()
+        };
+        let source = "postgres://admin:pw@db/prod";
+        assert_eq!(engine(source, &metadata).0, source);
+    }
+
+    #[test]
+    fn verifier_accepts_assignments_whose_value_was_redacted() -> Result<()> {
+        let mut verifier = RedactionVerifier::new(&RedactOptions::default(), &[], &[])?;
+        for clean in [
+            "Image URL secret: ![logo](https://corp.com/img?token=\\[REDACTED\\] \"secret title\").",
+            "<p>Image URL secret: <img src=\"https://corp.com/img?token=[REDACTED]\" /></p>",
+            "secret: [REDACTED:SECRET]",
+            "password: https://x.org/?k=[REDACTED]",
+        ] {
+            let mut leaks = Vec::new();
+            verifier.scan_text("out", clean, &mut leaks);
+            assert!(leaks.is_empty(), "{clean}: {leaks:?}");
+        }
+        for leaked in [
+            "secret: hunter2",
+            "secret: ![x](u?t=[REDACTED]) ghp_1234567890abcdef1234567890abcdef1234",
+            "secret: [REDACTED] alice@example.com",
+        ] {
+            let mut leaks = Vec::new();
+            verifier.scan_text("out", leaked, &mut leaks);
+            assert!(!leaks.is_empty(), "{leaked}");
+        }
         Ok(())
     }
 }

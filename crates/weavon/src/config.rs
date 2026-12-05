@@ -48,7 +48,25 @@ pub const UNSAFE_KEYS: &[&str] = &[
     "bibliography",
     "template",
     "css",
+    "include-in-header",
 ];
+
+/// The template variables that put raw text in the output, for example a
+/// `<script>` element in the HTML head. The command line applies them from
+/// `variables` only from a trusted project file. A `metadata` value is
+/// text, which the writer escapes, so it stays.
+pub const RAW_TEMPLATE_KEYS: &[&str] = &["header-includes", "include-before", "include-after"];
+
+/// The `variables.NAME` key of each name of [`RAW_TEMPLATE_KEYS`].
+const RAW_VARIABLE_KEYS: &[&str] = &[
+    "variables.header-includes",
+    "variables.include-before",
+    "variables.include-after",
+];
+
+/// The PDF engine that runs no program. A project file that is not trusted
+/// can select only this engine.
+pub const EMBEDDED_PDF_ENGINE: &str = "embedded";
 
 /// The top-level keys of a project file for the "did you mean?" warning.
 /// The list has the native keys and the keys of a Pandoc defaults file.
@@ -244,6 +262,10 @@ pub struct ResolvedConfig {
     pub toc: Option<bool>,
     /// Enables numbered sections (`number-sections`).
     pub number_sections: Option<bool>,
+    /// The PDF engine (`pdf-engine`).
+    pub pdf_engine: Option<String>,
+    /// The files to put in the document head (`include-in-header`).
+    pub include_in_header: Vec<String>,
     /// Project-level style sheets (`css`).
     pub css: Vec<String>,
     /// Project-level custom template (`template`).
@@ -343,6 +365,13 @@ impl ResolvedConfig {
                 "css",
                 !self.css.is_empty() || self.targets.iter().any(|target| !target.css.is_empty()),
             ),
+            ("include-in-header", !self.include_in_header.is_empty()),
+            (
+                "pdf-engine",
+                self.pdf_engine
+                    .as_deref()
+                    .is_some_and(|engine| engine != EMBEDDED_PDF_ENGINE),
+            ),
             (
                 "from (x_include)",
                 self.from.as_deref().is_some_and(enables_include),
@@ -355,6 +384,11 @@ impl ResolvedConfig {
         for (key, is_present) in present {
             if is_present {
                 keys.push(key);
+            }
+        }
+        for (name, key) in RAW_TEMPLATE_KEYS.iter().zip(RAW_VARIABLE_KEYS) {
+            if self.variables.contains_key(*name) {
+                keys.push(*key);
             }
         }
         keys
@@ -504,8 +538,8 @@ pub fn discover_config_path(start_dir: &str, host: &mut dyn Host) -> Option<Stri
 /// in [`ResolvedConfig::unknown_key_warnings`].
 ///
 /// A relative path of `filters`, `lua-filters`, `csl`, `reference-doc`,
-/// `bibliography`, `output-file` and `output-dir` starts at the folder of
-/// the project file. A JSON filter with no folder part (for example
+/// `bibliography`, `include-in-header`, `output-file` and `output-dir`
+/// starts at the folder of the project file. A JSON filter with no folder part (for example
 /// `pandoc-crossref`) stays as it is, so the program search path finds it.
 pub fn load_project_config(
     path: &str,
@@ -619,6 +653,7 @@ fn resolve_paths(config: &mut ResolvedConfig, dir: &str) {
     config
         .bibliography
         .iter_mut()
+        .chain(config.include_in_header.iter_mut())
         .chain(config.lua_filters.iter_mut())
         .chain(config.chapters.iter_mut())
         .for_each(resolve);
@@ -932,6 +967,14 @@ fn apply(
             config.number_sections = Some(flag(path, key, node)?);
             key
         }
+        "pdf-engine" => {
+            config.pdf_engine = Some(text(path, key, node)?);
+            key
+        }
+        "include-in-header" => {
+            config.include_in_header = texts(path, key, node)?;
+            key
+        }
         "css" => {
             config.css = texts(path, key, node)?;
             key
@@ -1083,6 +1126,9 @@ pub fn format_resolved_config(cfg: &ResolvedConfig) -> String {
     scalar(&mut out, "output-dir", cfg.output_dir.clone(), false);
     scalar(&mut out, "title", cfg.title.clone(), false);
     scalar(&mut out, "search", flag(cfg.search), true);
+    scalar(&mut out, "toc", flag(cfg.toc), true);
+    scalar(&mut out, "number-sections", flag(cfg.number_sections), true);
+    scalar(&mut out, "pdf-engine", cfg.pdf_engine.clone(), false);
     scalar(&mut out, "columns", number(cfg.columns), true);
     scalar(&mut out, "wrap", cfg.wrap.clone(), false);
     scalar(&mut out, "clean", flag(cfg.clean), true);
@@ -1106,6 +1152,7 @@ pub fn format_resolved_config(cfg: &ResolvedConfig) -> String {
         ("author", &cfg.author),
         ("chapters", &cfg.chapters),
         ("bibliography", &cfg.bibliography),
+        ("include-in-header", &cfg.include_in_header),
         ("filters", &cfg.filters),
         ("lua-filters", &cfg.lua_filters),
     ] {

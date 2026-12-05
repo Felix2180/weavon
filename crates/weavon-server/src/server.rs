@@ -109,11 +109,14 @@ fn run(config: &ServerConfig) -> io::Result<()> {
     let service = Service::new(ServerLimits::default(), timeout, config)?;
     {
         let mut stderr = io::stderr().lock();
-        writeln!(
-            stderr,
-            "Starting server on port {}...",
-            listener.local_addr()?.port()
-        )?;
+        let address = listener.local_addr()?;
+        // Pandoc names only the port. Native mode also names the address,
+        // because it does not listen on each network interface.
+        if config.compat.is_native() {
+            writeln!(stderr, "Starting server on {address}...")?;
+        } else {
+            writeln!(stderr, "Starting server on port {}...", address.port())?;
+        }
         stderr.flush()?;
     }
     service.accept(listener, timeout, &AtomicBool::new(false))

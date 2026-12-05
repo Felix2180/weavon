@@ -19,10 +19,13 @@ pandoc-server.cgi
 
 You can also pass `--compat=pandoc-3.13` to `weavon server` to disable the native routes while keeping the `weavon` binary name.
 
+Native mode listens on `127.0.0.1`, so only the local computer can connect. Compat mode keeps the Pandoc 3.13 behaviour and listens on all network interfaces (`0.0.0.0`).
+
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `-p NUMBER`, `--port=NUMBER` | `3030` | TCP port to bind on `0.0.0.0`. Passing `0` picks an ephemeral port. |
+| `-p NUMBER`, `--port=NUMBER` | `3030` | TCP port. Passing `0` picks an ephemeral port. |
 | `-t NUMBER`, `--timeout=NUMBER` | `2` | Per-request conversion deadline in seconds. |
+| `--host=ADDR`, `--bind=ADDR` | `127.0.0.1` | Native mode only. Local address to listen on. Use `--host 0.0.0.0` in a container or to accept connections from the network. |
 | `-h`, `--help` | | Print usage text and exit. |
 | `-v`, `--version` | | Print version text and exit. |
 

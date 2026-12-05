@@ -600,6 +600,14 @@ pub(crate) fn standalone(
     let mut budget = crate::convert::file_budget();
     options.template =
         crate::convert::compile_template(None, &name, &mut budget, cx).map_err(text)?;
+    // The default templates write `<meta name="generator" content="pandoc
+    // $pandoc-version$">`, as a conversion of the command line does.
+    if options.variables.get("pandoc-version").is_none() {
+        options.variables.insert(
+            "pandoc-version",
+            weavon::templates::Val::text(weavon::PANDOC_VERSION),
+        );
+    }
     Ok(())
 }
 
@@ -917,6 +925,21 @@ mod tests {
             r#"{"input":"See [@a; @b].","bibliography":"@book{a, title={A}}"}"#,
         );
         assert!(cites.contains(r#"\"missing\":[\"b\"]"#), "{cites}");
+    }
+
+    #[test]
+    fn standalone_html_names_the_generator_version() {
+        let server = McpServer::new(McpConfig::default()).unwrap();
+        let html = call(
+            &server,
+            "convert",
+            r##"{"input":"# Hi","to":"html","standalone":true}"##,
+        );
+        let generator = format!(
+            r#"<meta name=\"generator\" content=\"pandoc {}\" />"#,
+            weavon::PANDOC_VERSION
+        );
+        assert!(html.contains(&generator), "{html}");
     }
 
     #[test]

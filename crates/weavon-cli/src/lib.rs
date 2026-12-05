@@ -219,8 +219,10 @@ fn server_program(program: &str) -> &str {
 /// The help text about the native routes. Only native mode adds it.
 #[cfg(feature = "server")]
 const NATIVE_SERVER_HELP: &str = "\
-Native mode also serves these routes, on all network interfaces (0.0.0.0)
-and on the same port as the Pandoc routes:
+Native mode listens on 127.0.0.1, so only this computer can connect. Use
+--host 0.0.0.0 to accept connections from the network, for example in a
+container. Native mode also serves these routes on the same address and
+port as the Pandoc routes:
   GET  /healthz       health check
   GET  /metrics       Prometheus metrics
   POST /v1/convert    raw input bytes in, raw output bytes out (PDF too)
@@ -235,11 +237,19 @@ Use --compat=pandoc-3.13 to turn off the native routes.
 fn run_server(program: &str, mode: CompatMode, arguments: &[String]) -> i32 {
     use weavon_server::ServerCliAction;
 
-    let result = match weavon_server::parse_server_args(arguments) {
+    // Compat mode keeps the Pandoc 3.13 options, help text and address.
+    let parsed = if mode.is_native() {
+        weavon_server::parse_native_server_args(arguments)
+    } else {
+        weavon_server::parse_server_args(arguments)
+    };
+    let result = match parsed {
         Ok(ServerCliAction::Run(config)) => weavon_server::run_server(&config.with_compat(mode)),
-        // Compat mode keeps the Pandoc 3.13 help text byte for byte.
         Ok(ServerCliAction::Help(mut text)) => {
             if mode.is_native() {
+                if program == "weavon-server" {
+                    text = text.replacen("weavon server", "weavon-server", 1);
+                }
                 text.push_str(NATIVE_SERVER_HELP);
             }
             write_stdout(text.as_bytes())
@@ -311,6 +321,16 @@ fn exit_code(result: Result<i32>, native_args: Option<&[String]>) -> i32 {
             .and_then(|args| native::hints::error_hint(&error, args))
             .map_or_else(String::new, |hint| format!("\n{hint}")),
     };
+    // `--diagnostics=json` and `sarif` keep standard error one document,
+    // also for an error before the conversion, such as a bad option.
+    if let Some(format) = native_args.and_then(|args| {
+        convert::native_steps::machine_format().or_else(|| native::machine_diagnostics(args))
+    }) {
+        let help = Some(hint.trim_start().to_owned()).filter(|hint| !hint.is_empty());
+        let text = convert::native_steps::render_error(&error, help, format);
+        let _ = std::io::stderr().write_all(text.as_bytes());
+        return error.exit_code();
+    }
     let _ = writeln!(std::io::stderr(), "{error}{hint}");
     error.exit_code()
 }
@@ -512,6 +532,7 @@ pub(crate) fn run_native(program: &str, rest: &[String]) -> Result<i32> {
     match native_settings(program, rest, &mut weavon::NativeHost)? {
         NativeRun::Exit(code) => Ok(code),
         NativeRun::Convert(settings, positional) => {
+            convert::native_steps::set_machine_format(settings.native.diagnostics);
             if settings.native.output_dir.is_some() {
                 return subcommands::batch::run_conversion_batch(*settings, positional);
             }

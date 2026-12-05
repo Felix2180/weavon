@@ -868,6 +868,115 @@ fn cli_redact_verify_false_positive_guards_and_xml_utf16_html_entities() {
 }
 
 #[test]
+fn cli_redact_verify_decodes_urls_splits_uri_credentials_and_keeps_title_out_of_pdf() {
+    let w = Work::new("redact-red-team");
+    let read = |name: &str| String::from_utf8(w.read(name)).unwrap();
+
+    // 1. A percent-encoded e-mail in a link URL is redacted, and the verifier
+    //    decodes URLs, so a surviving `alice%40example.com` fails.
+    w.write(
+        "pii.md",
+        b"[alice@example.com](https://example.org/?email=alice%40example.com)\n",
+    );
+    for (format, out) in [("markdown", "leak.md"), ("html", "leak.html")] {
+        let run = w.run(&[
+            "redact",
+            "pii.md",
+            "--profile",
+            "pii",
+            "--verify",
+            "-t",
+            format,
+            "-o",
+            out,
+        ]);
+        assert_eq!(run.code, 0, "{format}: {}", run.stderr);
+        assert!(!read(out).contains("alice"), "{format}: {}", read(out));
+    }
+    let pii = RedactOptions {
+        profile: weavon::redact::RedactProfile::Pii,
+        ..RedactOptions::default()
+    };
+    let leaked = b"<p><a href=\"https://example.org/?email=alice%40example.com\">x</a></p>";
+    let report = verify_redacted_output(leaked, "html", &pii, &[], &[]).unwrap();
+    assert!(
+        !report.passed && report.leaks.iter().any(|leak| leak.category == "EMAIL"),
+        "{:?}",
+        report.leaks
+    );
+
+    // 2. A URI user and password are one secret, not an e-mail address.
+    w.write(
+        "db.md",
+        b"DB: postgres://admin:SuperSecretPass123@db.internal:5432/prod\n",
+    );
+    for profile in ["pii", "secrets", "all"] {
+        let run = w.run(&[
+            "redact",
+            "db.md",
+            "--profile",
+            profile,
+            "--typed-placeholders",
+            "--verify",
+            "-o",
+            "db_out.md",
+        ]);
+        assert_eq!(run.code, 0, "{profile}: {}", run.stderr);
+        let text = read("db_out.md");
+        assert!(
+            text.contains("postgres://\\[REDACTED:SECRET\\]@db.internal:5432/prod"),
+            "{profile}: {text}"
+        );
+        assert!(!text.contains("admin") && !text.contains("EMAIL"), "{text}");
+    }
+
+    // 3. `secret:` before an image is not a surviving assignment once the
+    //    token in the image URL is redacted.
+    w.write(
+        "img.md",
+        b"Image URL secret: ![logo](https://corp.com/img?token=ghp_1234567890abcdef1234567890abcdef1234 \"secret title\").\n",
+    );
+    for (format, out) in [("markdown", "img_out.md"), ("html", "img_out.html")] {
+        let run = w.run(&[
+            "redact",
+            "img.md",
+            "--profile",
+            "all",
+            "--verify",
+            "-t",
+            format,
+            "-o",
+            out,
+        ]);
+        assert_eq!(run.code, 0, "{format}: {}", run.stderr);
+        assert!(!read(out).contains("ghp_"), "{format}: {}", read(out));
+    }
+
+    // 4. With metadata scrubbing, the PDF title does not come back from the
+    //    first heading, in `/Title` or in XMP `dc:title`.
+    w.write("title.md", b"# Quarterly Plan for Alice\n\nBody text.\n");
+    let run = w.run(&[
+        "redact",
+        "title.md",
+        "--profile",
+        "metadata",
+        "--verify",
+        "-o",
+        "title.pdf",
+    ]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let surface = weavon_pdf::extract_pdf_audit_surface(&w.read("title.pdf")).unwrap();
+    for (key, value) in &surface.info_entries {
+        assert!(
+            key != "Title" || value.trim().is_empty(),
+            "/Title survived: {value}"
+        );
+    }
+    let xmp = surface.xmp_metadata.unwrap_or_default();
+    assert!(!xmp.contains("Quarterly"), "{xmp}");
+}
+
+#[test]
 fn cli_pdf_assembly_config_dedup_validation_fifo_and_single_diagnostics() {
     let w = Work::new("assembly-edge");
     w.write("cover.md", b"COVER_ONLY\n");

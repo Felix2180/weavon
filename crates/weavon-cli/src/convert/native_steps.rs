@@ -18,8 +18,8 @@ use weavon::diagrams::{DiagramOptions, DiagramOutput, expand_diagrams_with_cache
 use weavon::include::{IncludeOptions, expand_includes};
 use weavon::rag::{clean_ast_for_llm, resolve_relative_urls};
 use weavon::{
-    Context, Diagnostic, DiagnosticFormat, Error, Extension, ReaderOptions, Result, Severity,
-    Verbosity, WEAVON_VERSION, render_human, render_json, render_sarif,
+    Context, Diagnostic, DiagnosticFormat, Error, Extension, LogMessage, ReaderOptions, Result,
+    Severity, SourceMap, Verbosity, WEAVON_VERSION, render_human, render_json, render_sarif,
 };
 
 use crate::native::NativeSettings;
@@ -346,28 +346,126 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
             return;
         }
     };
-    if let Some(error) = error {
-        let already_rendered = match format {
-            DiagnosticFormat::Human => diagnostics
+    if format == DiagnosticFormat::Human {
+        if let Some(error) = error
+            && diagnostics
                 .iter()
-                .any(|diagnostic| diagnostic.message == error.to_string()),
-            DiagnosticFormat::Json | DiagnosticFormat::Sarif => diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.severity == Severity::Error),
-        };
-        if already_rendered {
+                .any(|diagnostic| diagnostic.message == error.to_string())
+        {
             *SHOWN_ERROR.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
         }
+        let text = render_human(
+            diagnostics,
+            context.source_map(),
+            std::io::stderr().is_terminal(),
+        );
+        let _ = std::io::stderr().write_all(text.as_bytes());
+        return;
     }
-    let sources = context.source_map();
-    let text = match format {
-        DiagnosticFormat::Human => {
-            render_human(diagnostics, sources, std::io::stderr().is_terminal())
+    // One JSON document holds the log messages, the diagnostics and the
+    // error, so standard error has no other text.
+    let mut all: Vec<Diagnostic> = context
+        .log()
+        .iter()
+        .filter(|message| message.level() <= context.state.verbosity)
+        .map(log_diagnostic)
+        .collect();
+    all.extend(diagnostics.iter().cloned());
+    if let Some(error) = error {
+        if !diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == Severity::Error)
+        {
+            all.push(error_diagnostic(error, None));
         }
-        DiagnosticFormat::Json => render_json(diagnostics, sources),
-        DiagnosticFormat::Sarif => render_sarif(diagnostics, sources, WEAVON_VERSION),
-    };
+        *SHOWN_ERROR.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
+    }
+    let text = render_machine(&all, context.source_map(), format);
     let _ = std::io::stderr().write_all(text.as_bytes());
+}
+
+/// The `--diagnostics` form of the conversion of `weavon FILE...`, when it
+/// is `json` or `sarif`. [`crate::exit_code`] then writes an error that
+/// comes before the conversion in this form.
+static MACHINE_FORMAT: Mutex<Option<DiagnosticFormat>> = Mutex::new(None);
+
+/// Records the `--diagnostics` form of a conversion. A form other than
+/// `json` or `sarif` records nothing.
+pub(crate) fn set_machine_format(format: Option<DiagnosticFormat>) {
+    *MACHINE_FORMAT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) =
+        format.filter(|format| *format != DiagnosticFormat::Human);
+}
+
+/// Returns the form that [`set_machine_format`] recorded.
+pub(crate) fn machine_format() -> Option<DiagnosticFormat> {
+    *MACHINE_FORMAT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Returns an error as one JSON array or SARIF log with one result.
+/// `help` is the hint of the error, if any.
+pub(crate) fn render_error(
+    error: &Error,
+    help: Option<String>,
+    format: DiagnosticFormat,
+) -> String {
+    render_machine(&[error_diagnostic(error, help)], &SourceMap::new(), format)
+}
+
+fn render_machine(
+    diagnostics: &[Diagnostic],
+    sources: &SourceMap,
+    format: DiagnosticFormat,
+) -> String {
+    match format {
+        DiagnosticFormat::Sarif => render_sarif(diagnostics, sources, WEAVON_VERSION),
+        DiagnosticFormat::Json | DiagnosticFormat::Human => render_json(diagnostics, sources),
+    }
+}
+
+/// Returns a log message as a diagnostic. The code comes from the message
+/// type, for example `W_DUPLICATE_LINK_REFERENCE`.
+fn log_diagnostic(message: &LogMessage) -> Diagnostic {
+    let (prefix, severity) = match message.level() {
+        Verbosity::Error => ("E", Severity::Error),
+        Verbosity::Warning => ("W", Severity::Warning),
+        Verbosity::Info => ("I", Severity::Info),
+    };
+    Diagnostic::new(
+        variant_code(prefix, &format!("{message:?}")),
+        severity,
+        message.text().to_string(),
+    )
+}
+
+/// Returns the error of a run as a diagnostic, for example `E_IO` for a
+/// missing input file. A missing PDF program gets the hint of
+/// [`crate::native::hints::PDF_ENGINE_HINT`] when `help` is `None`.
+fn error_diagnostic(error: &Error, help: Option<String>) -> Diagnostic {
+    let mut diagnostic =
+        Diagnostic::error(variant_code("E", &format!("{error:?}")), error.to_string());
+    diagnostic.help = help.or_else(|| {
+        matches!(error, Error::PdfProgramNotFound(_))
+            .then(|| crate::native::hints::PDF_ENGINE_HINT.to_owned())
+    });
+    diagnostic
+}
+
+/// Returns `PREFIX_NAME` for the debug text of an enumeration value, with
+/// the variant name in upper snake case. For example, `E` and
+/// `UnknownReader("x")` give `E_UNKNOWN_READER`.
+fn variant_code(prefix: &str, debug: &str) -> String {
+    let mut code = prefix.to_owned();
+    for ch in debug.chars().take_while(char::is_ascii_alphanumeric) {
+        if ch.is_ascii_uppercase() {
+            code.push('_');
+        }
+        code.push(ch.to_ascii_uppercase());
+    }
+    code
 }
 
 /// Returns the diagnostics that a conversion without `--diagnostics` shows
@@ -388,6 +486,29 @@ fn shown_diagnostics(diagnostics: &[Diagnostic], verbosity: Verbosity) -> Vec<Di
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_messages_and_errors_get_stable_codes() {
+        assert_eq!(
+            variant_code("E", "UnknownReader(\"x\")"),
+            "E_UNKNOWN_READER"
+        );
+        assert_eq!(variant_code("E", "FailOnWarning"), "E_FAIL_ON_WARNING");
+        let message =
+            LogMessage::DuplicateLinkReference("[x]".into(), weavon::SourcePos::new("", 2, 1));
+        let diagnostic = log_diagnostic(&message);
+        assert_eq!(diagnostic.code, "W_DUPLICATE_LINK_REFERENCE");
+        assert_eq!(diagnostic.severity, Severity::Warning);
+        assert_eq!(diagnostic.message, message.text().to_string());
+        let error = error_diagnostic(&Error::PdfProgramNotFound("'pdflatex'".into()), None);
+        assert_eq!(error.code, "E_PDF_PROGRAM_NOT_FOUND");
+        assert_eq!(
+            error.help.as_deref(),
+            Some(crate::native::hints::PDF_ENGINE_HINT)
+        );
+        let json = render_error(&Error::Io("x: gone".into()), None, DiagnosticFormat::Json);
+        assert!(json.starts_with("[{\"code\":\"E_IO\""), "{json}");
+    }
 
     #[test]
     fn quiet_keeps_errors_and_drops_warnings() {

@@ -749,6 +749,8 @@ pub struct Context {
     deadline: Option<Instant>,
     log: Vec<LogMessage>,
     held: Vec<MessageHold>,
+    /// `false` keeps each new message out of the display of the host.
+    show_messages: bool,
     missing_translation: Option<(Text, Text)>,
     /// The loader of [`Context::set_lazy_translations`], until the first term lookup.
     pending_translations: Option<TranslationLoader>,
@@ -962,6 +964,7 @@ impl Context {
             deadline: None,
             log: Vec::new(),
             held: Vec::new(),
+            show_messages: true,
             missing_translation: None,
             pending_translations: None,
             compat: CompatMode::default(),
@@ -1182,6 +1185,19 @@ impl Context {
         self.held.pop().map_or_else(Vec::new, |hold| hold.messages)
     }
 
+    /// Sets whether [`Context::report`] shows each new message. The log
+    /// keeps the messages in both cases. A program that writes its messages
+    /// in another form, such as one JSON document, turns the display off.
+    pub fn set_show_messages(&mut self, show: bool) {
+        self.show_messages = show;
+    }
+
+    /// Returns `true` when [`Context::report`] shows the messages that the
+    /// verbosity level permits.
+    pub fn shows_messages(&self) -> bool {
+        self.show_messages
+    }
+
     /// Records a message and shows it when the verbosity level permits.
     /// During a hold, adds the message to the innermost hold only.
     pub fn report(&mut self, message: LogMessage) {
@@ -1189,7 +1205,7 @@ impl Context {
             hold.messages.push(message);
             return;
         }
-        if message.level() <= self.state.verbosity {
+        if self.show_messages && message.level() <= self.state.verbosity {
             self.host.show_log_message(&message);
         }
         self.log.push(message);

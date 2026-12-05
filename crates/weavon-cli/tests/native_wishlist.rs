@@ -1859,8 +1859,22 @@ fn server_help_names_the_native_routes_only_in_native_mode() {
     }
     let native = work.run(&["server", "--help"], "");
     assert_eq!(native.code, 0);
-    assert!(native.stdout.starts_with(PANDOC_SERVER_HELP));
+    assert!(
+        native
+            .stdout
+            .starts_with("Usage: weavon server [OPTION...]\n"),
+        "{}",
+        native.stdout
+    );
+    assert!(
+        !native.stdout.contains("pandoc [OPTION"),
+        "{}",
+        native.stdout
+    );
     for text in [
+        "--host=ADDR",
+        "--bind=ADDR",
+        "127.0.0.1",
         "/healthz",
         "/metrics",
         "/v1/convert",
@@ -1868,6 +1882,49 @@ fn server_help_names_the_native_routes_only_in_native_mode() {
     ] {
         assert!(native.stdout.contains(text), "{text}");
     }
+    // Compat mode keeps the Pandoc options, so `--host` is unknown there.
+    for run in compat_runs(&work, &["server", "--host", "0.0.0.0"], "") {
+        assert_eq!(
+            (run.code, run.stderr.as_str()),
+            (
+                6,
+                "Unknown option: --host\nTry --help for more information.\n"
+            )
+        );
+    }
+}
+
+#[cfg(feature = "server")]
+#[test]
+fn native_server_listens_on_loopback_unless_host_is_given() {
+    use std::io::{BufRead, BufReader};
+
+    let first_line = |args: &[&str]| {
+        let mut child = Command::new(WEAVON)
+            .args(args)
+            .env_remove("WEAVON_COMPAT")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the server starts");
+        let mut line = String::new();
+        let stderr = child.stderr.take().expect("stderr");
+        BufReader::new(stderr)
+            .read_line(&mut line)
+            .expect("the server writes its address");
+        let _ = child.kill();
+        let _ = child.wait();
+        line
+    };
+    let line = first_line(&["server", "--port", "0"]);
+    assert!(line.starts_with("Starting server on 127.0.0.1:"), "{line}");
+    let line = first_line(&["server", "--port=0", "--host", "0.0.0.0"]);
+    assert!(line.starts_with("Starting server on 0.0.0.0:"), "{line}");
+    let line = first_line(&["server", "--port=0", "--bind=127.0.0.1"]);
+    assert!(line.starts_with("Starting server on 127.0.0.1:"), "{line}");
+    let line = first_line(&["--compat=pandoc-3.13", "server", "--port=0"]);
+    assert!(line.starts_with("Starting server on port "), "{line}");
 }
 
 #[test]
@@ -2646,4 +2703,188 @@ fn chunk_rejects_a_zero_limit_and_a_large_overlap() {
         let run = work.run(args, "Some text.\n");
         assert_eq!(run.code, 0, "{args:?}: {}", run.stderr);
     }
+}
+
+#[test]
+fn an_untrusted_project_file_cannot_add_raw_head_or_body_text() {
+    let work = Work::new("trust-raw-template");
+    work.write("head.html", "<meta name=\"from-head-file\">\n");
+    work.write(
+        "weavon.yaml",
+        "to: html\nstandalone: true\ninclude-in-header: head.html\n\
+         variables:\n  header-includes: \"<script>alert(1)</script>\"\n  include-after: \"<script>after</script>\"\n\
+         metadata:\n  include-before: \"<script>before</script>\"\n  lang: en\n",
+    );
+    work.write("doc.md", "# Hi\n");
+    let run = work.run(&["doc.md"], "");
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(!run.stdout.contains("<script>"), "{}", run.stdout);
+    assert!(!run.stdout.contains("from-head-file"), "{}", run.stdout);
+    assert!(run.stdout.contains("lang=\"en\""), "{}", run.stdout);
+    // A metadata value is text, so the writer escapes it.
+    assert!(
+        run.stdout.contains("&lt;script&gt;before&lt;/script&gt;"),
+        "{}",
+        run.stdout
+    );
+    for key in [
+        "include-in-header",
+        "variables.header-includes",
+        "variables.include-after",
+    ] {
+        let warning = format!("weavon.yaml: '{key}' needs --trust-config and was skipped");
+        assert!(run.stderr.contains(&warning), "{}", run.stderr);
+    }
+    let run = work.run(&["doc.md", "--trust-config"], "");
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    for text in [
+        "<script>alert(1)</script>",
+        "<script>after</script>",
+        "from-head-file",
+    ] {
+        assert!(run.stdout.contains(text), "{text}: {}", run.stdout);
+    }
+}
+
+#[test]
+fn project_file_toc_numbering_and_pdf_engine_reach_the_conversion() {
+    let work = Work::new("config-wiring");
+    work.write(
+        "weavon.yaml",
+        "to: html\nstandalone: true\ntoc: true\nnumber-sections: true\n\
+         profiles:\n  pdf:\n    to: pdf\n    pdf-engine: embedded\n  tex:\n    pdf-engine: lualatex\n",
+    );
+    work.write("doc.md", "# One\n\n## Two\n\nText.\n");
+    let run = work.run(&["doc.md"], "");
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("id=\"TOC\""), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("class=\"header-section-number\""),
+        "{}",
+        run.stdout
+    );
+    let print = work.run(&["doc.md", "--profile", "pdf", "--print-config"], "");
+    assert_eq!(print.code, 0, "{}", print.stderr);
+    for text in [
+        "toc: true  # ",
+        "number-sections: true  # ",
+        "pdf-engine: embedded  # profile pdf in ",
+    ] {
+        assert!(print.stdout.contains(text), "{text}: {}", print.stdout);
+    }
+    let print = work.run(&["doc.md", "--toc=false", "--print-config"], "");
+    assert!(
+        print.stdout.contains("toc: false  # command line"),
+        "{}",
+        print.stdout
+    );
+    // The starter `pdf` profile makes a PDF with no TeX and no trust.
+    let output = run_without_path(&work, &["doc.md", "--profile", "pdf", "-o", "doc.pdf"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_pdf(&work.read("doc.pdf"));
+    // Another engine runs a program, so it needs --trust-config.
+    let run = work.run(&["doc.md", "--profile", "tex", "--print-config"], "");
+    assert!(!run.stdout.contains("pdf-engine"), "{}", run.stdout);
+    assert!(
+        run.stderr
+            .contains("weavon.yaml: 'pdf-engine' needs --trust-config and was skipped"),
+        "{}",
+        run.stderr
+    );
+    let run = work.run(
+        &[
+            "doc.md",
+            "--profile",
+            "tex",
+            "--print-config",
+            "--trust-config",
+        ],
+        "",
+    );
+    assert!(
+        run.stdout.contains("pdf-engine: lualatex  # "),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn a_missing_pdflatex_gets_the_embedded_engine_hint_only_in_native_mode() {
+    let work = Work::new("pdflatex-hint");
+    work.write("doc.md", "# Hi\n");
+    const PANDOC: &str =
+        "'pdflatex' not found. Please select a different --pdf-engine or install 'pdflatex'\n";
+    let native = run_without_path(&work, &["doc.md", "-o", "doc.pdf"]);
+    assert_eq!(native.status.code(), Some(47));
+    assert_eq!(
+        String::from_utf8_lossy(&native.stderr),
+        format!(
+            "{PANDOC}Use --pdf-engine=embedded to make the PDF with the built-in engine, which needs no TeX.\n"
+        )
+    );
+    let compat = run_without_path(&work, &["--compat=pandoc-3.13", "doc.md", "-o", "doc.pdf"]);
+    assert_eq!(compat.status.code(), Some(47));
+    assert_eq!(String::from_utf8_lossy(&compat.stderr), PANDOC);
+}
+
+#[test]
+fn machine_diagnostics_keep_standard_error_one_document() {
+    let work = Work::new("machine-diagnostics");
+    let json = |run: &Run| -> serde_json::Value {
+        serde_json::from_str(&run.stderr)
+            .unwrap_or_else(|error| unreachable!("{error}: {:?}", run.stderr))
+    };
+    // A fatal YAML error, a missing file and a bad option are one JSON array.
+    let run = work.run(&["--diagnostics=json", "-t", "html"], "---\nx: [\n---");
+    assert_ne!(run.code, 0);
+    let value = json(&run);
+    assert_eq!(value[0]["severity"], "error", "{value}");
+    assert!(
+        value[0]["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("YAML")),
+        "{value}"
+    );
+    let run = work.run(&["--diagnostics=json", "missing.md", "-t", "html"], "");
+    assert_eq!(run.code, 1);
+    assert_eq!(json(&run)[0]["code"], "E_IO");
+    let run = work.run(&["--diagnostics", "json", "--nosuch"], "");
+    assert_eq!(run.code, 6);
+    assert_eq!(json(&run)[0]["code"], "E_OPTION");
+    // A warning of the log goes into the array, not before it as text.
+    let run = work.run(
+        &["--diagnostics=json", "-t", "html"],
+        "[x]: a\n[x]: b\n\n[x]\n",
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(!run.stderr.contains("[WARNING]"), "{}", run.stderr);
+    let value = json(&run);
+    assert_eq!(value[0]["code"], "W_DUPLICATE_LINK_REFERENCE", "{value}");
+    // `--fail-if-warnings` adds its error to the same array.
+    let run = work.run(
+        &["--diagnostics=json", "--fail-if-warnings", "-t", "html"],
+        "[x]: a\n[x]: b\n\n[x]\n",
+    );
+    assert_ne!(run.code, 0);
+    let value = json(&run);
+    assert_eq!(value[0]["code"], "W_DUPLICATE_LINK_REFERENCE", "{value}");
+    assert_eq!(value[1]["code"], "E_FAIL_ON_WARNING", "{value}");
+    // SARIF holds the fatal error as one result of one log.
+    let run = work.run(&["--diagnostics=sarif", "-f", "bogus"], "x");
+    assert_eq!(run.code, 21);
+    let value = json(&run);
+    assert_eq!(value["version"], "2.1.0");
+    let results = &value["runs"][0]["results"];
+    assert_eq!(results[0]["ruleId"], "E_UNKNOWN_READER", "{value}");
+    assert_eq!(results[0]["level"], "error");
+    // Human diagnostics keep the text form.
+    let run = work.run(&["-t", "html"], "[x]: a\n[x]: b\n\n[x]\n");
+    assert_eq!(
+        run.stderr,
+        "[WARNING] Duplicate link reference '[x]' at line 2 column 1\n"
+    );
 }
