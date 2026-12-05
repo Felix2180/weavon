@@ -318,9 +318,10 @@ fn normalize_running_text(text: &str) -> String {
             .enumerate()
             .all(|(j, t)| j == idx || is_sep_token(t));
         let prev_is_page_prefix = idx > 0 && matches!(tokens[idx - 1], "page" | "p." | "pp.");
+        let prev_is_sep = idx > 0 && is_sep_token(tokens[idx - 1]);
         if !stripped.is_empty()
             && is_roman_numeral(stripped)
-            && (standalone_roman_line || prev_is_page_prefix)
+            && (standalone_roman_line || prev_is_page_prefix || prev_is_sep)
         {
             out.push(tok.replacen(stripped, "#", 1));
         } else {
@@ -897,6 +898,9 @@ fn find_horizontal_cut(
             || rule.x0 > bbox[2] + 10.0
             || rule.y0 > bbox[3] - 0.25 * reg_h
             || rule.y0 < bbox[1]
+            || table_boxes
+                .iter()
+                .any(|tb| rule.y0 >= tb[1] - 2.0 && rule.y0 <= tb[3] + 2.0)
         {
             continue;
         }

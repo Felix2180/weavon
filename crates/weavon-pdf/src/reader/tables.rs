@@ -339,7 +339,7 @@ pub(crate) fn ruled_table_bboxes(
 /// Verifies that every section and row of `table` satisfies the Pandoc grid
 /// occupancy invariant: `sum(col_span) + carried_row_spans == col_specs.len()`,
 /// with no overlapping spans and no `row_span` extending past its section end.
-#[cfg(any(test, debug_assertions))]
+#[allow(dead_code)]
 pub(crate) fn verify_table_grid_invariant(table: &Table) -> bool {
     let ncols = table.col_specs.len();
     let check_section = |rows: &[Row]| -> bool {

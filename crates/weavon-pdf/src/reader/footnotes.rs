@@ -512,7 +512,8 @@ fn rewrite_inlines(inlines: &mut Vec<Inline>, footnotes: &[FootnoteEntry], used:
                             && let Some(idx) = find_unused_footnote(&m, footnotes, used)
                             && !matched.contains(&idx)
                         {
-                            all_numeric &= m.bytes().all(|b| b.is_ascii_digit());
+                            all_numeric &=
+                                !part.starts_with('[') && m.bytes().all(|b| b.is_ascii_digit());
                             matched.push(idx);
                         } else {
                             all_ok = false;
