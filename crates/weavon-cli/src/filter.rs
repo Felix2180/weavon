@@ -193,24 +193,22 @@ pandocfilters or panflute), to a version for Pandoc 3.";
 /// the filter and the versions of Weavon.
 fn read_output(label: &str, text: &str, context: &mut Context) -> Result<Pandoc> {
     use weavon::ast::json::{
-        ApiCompatibility, api_compatibility, api_version, from_json_compat, from_json_with_limit,
-        show_version,
+        ApiCompatibility, api_compatibility, from_json_compat, from_json_with_limit, show_version,
     };
     let depth = context.limits.max_nesting_depth;
     let ours = show_version(&weavon::ast::API_VERSION);
-    let version = api_version(text, depth);
-    match api_compatibility(version.as_deref()) {
+    match api_compatibility(text, depth) {
         ApiCompatibility::Current | ApiCompatibility::Missing => {
             from_json_with_limit(text, depth).map_err(|error| failure(label, error.to_string()))
         }
-        ApiCompatibility::Legacy => {
+        ApiCompatibility::Legacy(version) => {
+            let version = show_version(&version);
             let doc = from_json_compat(text, depth).map_err(|error| {
                 failure(
                     label,
                     format!(
-                        "{error}\nThe filter wrote pandoc-api-version {}, which Weavon reads \
-                         with a change to version {ours}.",
-                        show_version(version.as_deref().unwrap_or_default())
+                        "{error}\nThe filter wrote pandoc-api-version {version}, which Weavon \
+                         reads with a change to version {ours}."
                     ),
                 )
             })?;
@@ -218,15 +216,21 @@ fn read_output(label: &str, text: &str, context: &mut Context) -> Result<Pandoc>
                 weavon::Diagnostic::info(
                     "I_FILTER_API",
                     format!(
-                        "the filter {label} wrote pandoc-api-version {}; Weavon changed the \
-                         document to version {ours}",
-                        show_version(version.as_deref().unwrap_or_default())
+                        "the filter {label} wrote pandoc-api-version {version}; Weavon changed \
+                         the document to version {ours}"
                     ),
                 )
                 .with_help(API_HELP),
             );
             Ok(doc)
         }
+        ApiCompatibility::Malformed(found) => Err(failure(
+            label,
+            format!(
+                "The filter wrote pandoc-api-version {found}, which is not a list of version \
+                 numbers.\nWeavon writes pandoc-api-version {ours} to filters.\n{API_HELP}"
+            ),
+        )),
         ApiCompatibility::Unsupported(found) => Err(failure(
             label,
             format!(

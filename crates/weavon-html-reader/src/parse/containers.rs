@@ -127,7 +127,9 @@ impl<'a> Parser<'a> {
                 match parser.peek() {
                     Some(BorrowedTokenKind::Open(tag, item_range)) if tag == "li" => {
                         let item_attributes = parser.attrs(*item_range);
+                        let start = parser.pos;
                         let item = parser.list_item(item_attributes)?;
+                        parser.record_span(Some(weavon_core::NodeKind::Item), start);
                         items.push(item);
                     }
                     Some(BorrowedTokenKind::Text(text)) if is_blank(text) => parser.pos += 1,

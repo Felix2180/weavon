@@ -100,3 +100,21 @@ fn elements_have_exact_spans() {
         "{entries:#?}"
     );
 }
+
+#[test]
+fn each_item_of_a_long_list_has_its_span() {
+    let items: Vec<String> = (0..2000).map(|k| format!("<li>item {k}</li>")).collect();
+    let text = format!("<ul>\n{}\n</ul>\n", items.join("\n"));
+    let (_, map) = read(&text, true);
+    for k in [0u32, 1, 1999] {
+        assert_eq!(
+            span_text(&map, &text, &[0, k]),
+            Some(items[k as usize].as_str())
+        );
+    }
+    let plain = span_text(&map, &text, &[0, 1999, 0]);
+    assert!(
+        plain.is_some_and(|s| s.starts_with("item 1999")),
+        "{plain:?}"
+    );
+}

@@ -726,7 +726,13 @@ impl State<'_> {
             name: path.into(),
             text: selected.into(),
         }]);
-        let mut included = reader.read(&sources, &options, context)?;
+        // The span table holds the spans of the parent file. An included
+        // file has other offsets, so its read records no spans.
+        let track = context.track_source_spans();
+        context.set_track_source_spans(false);
+        let included = reader.read(&sources, &options, context);
+        context.set_track_source_spans(track);
+        let mut included = included?;
         self.stack.push(path.to_owned());
         let mut blocks = std::mem::take(&mut included.blocks);
         let result = self.expand_list(&mut blocks, &parent_dir(path), &mut included.meta, context);

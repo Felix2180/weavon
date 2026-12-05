@@ -106,9 +106,11 @@ fn lint_findings_have_the_exact_range_of_their_node_in_markdown() {
     let source = "# One\n\nThree [x](#nope) é.\n\n### Three\n\n😀 [x](#nope)\n";
     let found = lint(&work, "doc.md", source);
     assert!(found.contains(&("W001".into(), 5, 1, 5, 10)), "{found:?}");
-    assert!(found.contains(&("W005".into(), 3, 7, 3, 17)), "{found:?}");
+    // A W005 finding has the range of the link destination, which its
+    // suggestion replaces.
+    assert!(found.contains(&("W005".into(), 3, 11, 3, 16)), "{found:?}");
     // The column counts characters: the emoji is one column.
-    assert!(found.contains(&("W005".into(), 7, 3, 7, 13)), "{found:?}");
+    assert!(found.contains(&("W005".into(), 7, 7, 7, 12)), "{found:?}");
 }
 
 #[test]
@@ -232,6 +234,25 @@ mod filters {
                     "Incompatible API versions: encoded with [{version}] but attempted to decode with [1,23,1,2]."
                 )),
                 "{version}"
+            );
+        }
+    }
+
+    #[test]
+    fn json_filters_of_malformed_api_versions_get_clear_errors() {
+        let work = Work::new("filter-malformed");
+        for version in ["null", r#""1.22""#, "[]"] {
+            let doc = format!(r#"{{"pandoc-api-version":{version},"meta":{{}},"blocks":[]}}"#);
+            let filter = work.filter("bad.sh", &doc);
+            let out = run(&work, &["--filter", &filter, "-t", "plain"], "x\n");
+            assert_eq!(out.status.code(), Some(83), "{version}");
+            let stderr = text(&out.stderr);
+            assert!(
+                stderr.contains(&format!(
+                    "The filter wrote pandoc-api-version {version}, which is not a list of \
+                     version numbers."
+                )),
+                "{stderr}"
             );
         }
     }

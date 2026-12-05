@@ -261,21 +261,48 @@ fn unit(utf8: bool) -> ColumnUnit {
     }
 }
 
-/// Returns the line and the column of a byte offset. The column counts
-/// UTF-16 code units, or bytes with `utf8`.
-fn position(text: &str, byte: usize, utf8: bool) -> (usize, usize) {
-    let at = LineIndex::new(text).lsp_position(text, byte, unit(utf8));
-    (at.line as usize, at.character as usize)
+/// A document text with its line index, which [`Doc`] builds once for
+/// each text. It changes byte offsets to LSP positions and back.
+struct Lines<'a> {
+    text: &'a str,
+    index: &'a LineIndex,
+    unit: ColumnUnit,
 }
 
-/// Returns the byte offset of a line and a column. A column after the end
-/// of a line is the end of the line, before a `\r\n`.
-fn offset(text: &str, line: usize, column: usize, utf8: bool) -> usize {
-    let at = LspPosition {
-        line: u32::try_from(line).unwrap_or(u32::MAX),
-        character: u32::try_from(column).unwrap_or(u32::MAX),
-    };
-    LineIndex::new(text).lsp_offset(text, at, unit(utf8))
+impl Lines<'_> {
+    /// Returns the line and the column of a byte offset. The column counts
+    /// UTF-16 code units, or bytes with the `utf-8` position encoding.
+    fn position(&self, byte: usize) -> (usize, usize) {
+        let at = self.index.lsp_position(self.text, byte, self.unit);
+        (at.line as usize, at.character as usize)
+    }
+
+    /// Returns the byte offset of a line and a column. A column after the
+    /// end of a line is the end of the line, before a `\r\n`.
+    fn offset(&self, line: usize, column: usize) -> usize {
+        let at = LspPosition {
+            line: u32::try_from(line).unwrap_or(u32::MAX),
+            character: u32::try_from(column).unwrap_or(u32::MAX),
+        };
+        self.index.lsp_offset(self.text, at, self.unit)
+    }
+
+    /// Returns an LSP range.
+    fn range(&self, start: usize, end: usize) -> String {
+        let ((l1, c1), (l2, c2)) = (self.position(start), self.position(end));
+        format!(
+            r#"{{"start":{{"line":{l1},"character":{c1}}},"end":{{"line":{l2},"character":{c2}}}}}"#
+        )
+    }
+
+    /// Returns an LSP text edit.
+    fn edit(&self, start: usize, end: usize, new_text: &str) -> String {
+        format!(
+            r#"{{"range":{},"newText":{}}}"#,
+            self.range(start, end),
+            json_str(new_text)
+        )
+    }
 }
 
 fn key_char(c: char) -> bool {
@@ -346,10 +373,37 @@ fn path_uri(path: &Path) -> String {
 
 struct Doc {
     text: String,
+    /// The line index of `text`.
+    lines: LineIndex,
     from: Option<String>,
     diagnostics: Vec<Diagnostic>,
     /// The parse of the last text, with the source spans of its nodes.
     parsed: Parsed,
+}
+
+impl Doc {
+    fn new(text: &str, from: Option<String>) -> Self {
+        Doc {
+            text: text.to_owned(),
+            lines: LineIndex::new(text),
+            from,
+            diagnostics: Vec::new(),
+            parsed: Parsed::default(),
+        }
+    }
+
+    fn set_text(&mut self, text: &str) {
+        text.clone_into(&mut self.text);
+        self.lines = LineIndex::new(text);
+    }
+
+    fn lines(&self, utf8: bool) -> Lines<'_> {
+        Lines {
+            text: &self.text,
+            index: &self.lines,
+            unit: unit(utf8),
+        }
+    }
 }
 
 /// The parts of a document that the reader found, with exact source
@@ -688,12 +742,7 @@ impl Lsp<'_> {
                     _ if uri.ends_with(".md") => Some("markdown"),
                     _ => None,
                 };
-                let doc = Doc {
-                    text: text.to_owned(),
-                    from: from.map(str::to_owned),
-                    diagnostics: Vec::new(),
-                    parsed: Parsed::default(),
-                };
+                let doc = Doc::new(text, from.map(str::to_owned));
                 self.docs.retain(|(u, _)| u != uri);
                 self.docs.push((uri.to_owned(), doc));
             }
@@ -704,7 +753,7 @@ impl Lsp<'_> {
                     .and_then(|changes| changes.items().last())
                     .and_then(|change| change.lookup("text")?.as_str());
                 if let (Some(doc), Some(text)) = (self.doc_mut(uri), text) {
-                    doc.text = text.to_owned();
+                    doc.set_text(text);
                 }
             }
             "textDocument/didSave" => {}
@@ -848,10 +897,11 @@ impl Lsp<'_> {
             }
             Err(error) => vec![Diagnostic::error("E_PARSE", error.to_string())],
         };
+        let lines = doc.lines(utf8);
         let items: Vec<String> = doc
             .diagnostics
             .iter()
-            .map(|d| diagnostic(d, &doc.text, utf8))
+            .map(|d| diagnostic(d, &lines))
             .collect();
         let params = format!(
             r#"{{"uri":{},"diagnostics":[{}]}}"#,
@@ -901,12 +951,11 @@ impl Lsp<'_> {
         let doc = self
             .doc(uri)
             .ok_or((rpc::INVALID_PARAMS, format!("unknown document {uri}")))?;
-        let (text, utf8) = (doc.text.as_str(), self.utf8);
-        let at = offset(
-            text,
+        let lines = doc.lines(self.utf8);
+        let text = lines.text;
+        let at = lines.offset(
             num_at(call.params, &["position", "line"]),
             num_at(call.params, &["position", "character"]),
-            utf8,
         );
         let items: Vec<String> = match call.method {
             "textDocument/documentSymbol" => {
@@ -917,11 +966,11 @@ impl Lsp<'_> {
                 } else {
                     headings(text)
                 };
-                return Ok(symbols(&heads, text, utf8, text.len()));
+                return Ok(symbols(&heads, &lines, text.len()));
             }
-            "textDocument/completion" => return Ok(self.completion(uri, text, at, cancel)),
+            "textDocument/completion" => return Ok(self.completion(uri, &lines, at, cancel)),
             "textDocument/definition" => self
-                .definition(uri, text, at, cancel)
+                .definition(uri, &lines, at, cancel)
                 .into_iter()
                 .map(|(target, (l1, c1, l2, c2))| {
                     format!(
@@ -948,7 +997,7 @@ impl Lsp<'_> {
                             && !after.is_some_and(|c| key_char(c) && !".:,".contains(c))
                     })
                     .map(|(found, _)| {
-                        format!(r#"{{"uri":{},"range":{}}}"#, json_str(uri), range(text, found - 1, found + key.len(), utf8))
+                        format!(r#"{{"uri":{},"range":{}}}"#, json_str(uri), lines.range(found - 1, found + key.len()))
                     })
                     .collect()
             }
@@ -960,7 +1009,7 @@ impl Lsp<'_> {
                         format!(
                             r#"{{"contents":{{"kind":"markdown","value":{}}},"range":{}}}"#,
                             json_str(&value),
-                            range(text, start, end, utf8)
+                            lines.range(start, end)
                         )
                     },
                 ));
@@ -971,13 +1020,13 @@ impl Lsp<'_> {
                     .then(|| format_markdown(text, &FmtOptions::default(), &mut cx).ok())
                     .flatten()
                     .filter(|result| result.changed)
-                    .map(|result| edit(text, 0, text.len(), &result.formatted, utf8))
+                    .map(|result| lines.edit(0, text.len(), &result.formatted))
                     .into_iter()
                     .collect()
             }
             "textDocument/codeAction" => {
                 let range = call.param("range");
-                let point = |key| offset(text, num_at(range, &[key, "line"]), num_at(range, &[key, "character"]), utf8);
+                let point = |key| lines.offset(num_at(range, &[key, "line"]), num_at(range, &[key, "character"]));
                 let (from, to) = (point("start"), point("end"));
                 doc.diagnostics
                     .iter()
@@ -988,9 +1037,9 @@ impl Lsp<'_> {
                             format!(
                                 r#"{{"title":{},"kind":"quickfix","isPreferred":true,"diagnostics":[{}],"edit":{{"changes":{{{}:[{}]}}}}}}"#,
                                 json_str(&format!("Replace with {fix}")),
-                                diagnostic(d, text, utf8),
+                                diagnostic(d, &lines),
                                 json_str(uri),
-                                edit(text, start, end, fix, utf8)
+                                lines.edit(start, end, fix)
                             )
                         })
                     })
@@ -1004,10 +1053,11 @@ impl Lsp<'_> {
     fn definition(
         &self,
         uri: &str,
-        text: &str,
+        lines: &Lines<'_>,
         at: usize,
         cancel: &CancelToken,
     ) -> Vec<(String, (usize, usize, usize, usize))> {
+        let text = lines.text;
         let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
         let line = &text[line_start..text[at..].find('\n').map_or(text.len(), |i| at + i)];
         let include = line
@@ -1040,13 +1090,13 @@ impl Lsp<'_> {
             return Vec::new();
         };
         if let Some((found, found_end)) = parsed.and_then(|parsed| parsed.anchor(key)) {
-            let (l1, c1) = position(text, found, self.utf8);
-            let (l2, c2) = position(text, found_end, self.utf8);
+            let (l1, c1) = lines.position(found);
+            let (l2, c2) = lines.position(found_end);
             return vec![(uri.to_owned(), (l1, c1, l2, c2))];
         }
         if let Some(&(_, found)) = labels(text).iter().find(|(label, _)| *label == key) {
-            let (l1, c1) = position(text, found, self.utf8);
-            let (l2, c2) = position(text, found + key.len(), self.utf8);
+            let (l1, c1) = lines.position(found);
+            let (l2, c2) = lines.position(found + key.len());
             return vec![(uri.to_owned(), (l1, c1, l2, c2))];
         }
         for (path, entries) in self.bibliography(uri, Some(cancel)) {
@@ -1088,7 +1138,8 @@ impl Lsp<'_> {
             .map(|e| format!("**@{}**: {} ({}). *{}*", e.key, e.author, e.year, e.title))
     }
 
-    fn completion(&self, uri: &str, text: &str, at: usize, cancel: &CancelToken) -> String {
+    fn completion(&self, uri: &str, lines: &Lines<'_>, at: usize, cancel: &CancelToken) -> String {
+        let text = lines.text;
         let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
         let before = &text[line_start..at];
         let word_start = before
@@ -1139,7 +1190,7 @@ impl Lsp<'_> {
                     r#"{{"label":{},"kind":{kind},"detail":{},"textEdit":{}}}"#,
                     json_str(label),
                     json_str(detail),
-                    edit(text, at - replace, at, label, self.utf8)
+                    lines.edit(at - replace, at, label)
                 )
             })
             .collect();
@@ -1147,23 +1198,7 @@ impl Lsp<'_> {
     }
 }
 
-/// Returns an LSP range.
-fn range(text: &str, start: usize, end: usize, utf8: bool) -> String {
-    let ((l1, c1), (l2, c2)) = (position(text, start, utf8), position(text, end, utf8));
-    format!(
-        r#"{{"start":{{"line":{l1},"character":{c1}}},"end":{{"line":{l2},"character":{c2}}}}}"#
-    )
-}
-
-fn edit(text: &str, start: usize, end: usize, new_text: &str, utf8: bool) -> String {
-    format!(
-        r#"{{"range":{},"newText":{}}}"#,
-        range(text, start, end, utf8),
-        json_str(new_text)
-    )
-}
-
-fn diagnostic(d: &Diagnostic, text: &str, utf8: bool) -> String {
+fn diagnostic(d: &Diagnostic, lines: &Lines<'_>) -> String {
     let (start, end) = d
         .primary
         .map_or((0, 0), |s| (s.start as usize, s.end as usize));
@@ -1175,14 +1210,14 @@ fn diagnostic(d: &Diagnostic, text: &str, utf8: bool) -> String {
     };
     format!(
         r#"{{"range":{},"severity":{severity},"code":{},"source":"weavon","message":{}}}"#,
-        range(text, start, end, utf8),
+        lines.range(start, end),
         json_str(&d.code),
         json_str(&d.message)
     )
 }
 
 /// Returns the heading outline as nested document symbols.
-fn symbols(heads: &[Heading], text: &str, utf8: bool, end: usize) -> String {
+fn symbols(heads: &[Heading], lines: &Lines<'_>, end: usize) -> String {
     let mut items = Vec::new();
     let mut i = 0;
     while let Some(head) = heads.get(i) {
@@ -1200,9 +1235,9 @@ fn symbols(heads: &[Heading], text: &str, utf8: bool, end: usize) -> String {
             r#"{{"name":{},"kind":15,"detail":"{}","range":{},"selectionRange":{},"children":{}}}"#,
             json_str(name),
             "#".repeat(head.level),
-            range(text, head.start, stop.max(head.end), utf8),
-            range(text, head.start, head.end, utf8),
-            symbols(&heads[i + 1..next], text, utf8, stop)
+            lines.range(head.start, stop.max(head.end)),
+            lines.range(head.start, head.end),
+            symbols(&heads[i + 1..next], lines, stop)
         ));
         i = next;
     }
@@ -1231,24 +1266,18 @@ mod tests {
     #[test]
     fn converts_positions_in_both_encodings() {
         let text = "a\n😀b\n";
-        assert_eq!(position(text, 7, false), (1, 3));
-        assert_eq!(position(text, 7, true), (1, 5));
-        assert_eq!(offset(text, 1, 2, false), 6);
-        assert_eq!(offset(text, 1, 4, true), 6);
-        assert_eq!(offset(text, 9, 0, false), text.len());
+        let doc = Doc::new(text, None);
+        let (utf16, utf8) = (doc.lines(false), doc.lines(true));
+        assert_eq!(utf16.position(7), (1, 3));
+        assert_eq!(utf8.position(7), (1, 5));
+        assert_eq!(utf16.offset(1, 2), 6);
+        assert_eq!(utf8.offset(1, 4), 6);
+        assert_eq!(utf16.offset(9, 0), text.len());
     }
 
     fn lsp_with(uri: &str, text: &str) -> Lsp<'static> {
         Lsp {
-            docs: vec![(
-                uri.to_owned(),
-                Doc {
-                    text: text.to_owned(),
-                    from: Some("markdown".into()),
-                    diagnostics: Vec::new(),
-                    parsed: Parsed::default(),
-                },
-            )],
+            docs: vec![(uri.to_owned(), Doc::new(text, Some("markdown".into())))],
             utf8: false,
             shutdown: false,
             preview: None,
@@ -1297,8 +1326,8 @@ mod tests {
         // A workspace root above the document permits its files.
         lsp.roots = vec![base.join("work")];
         assert_eq!(keys(&lsp), ["mine", "shared"]);
-        let definition =
-            lsp.definition(&uri, "!include ../../secret.bib\n", 2, &CancelToken::new());
+        let include = Doc::new("!include ../../secret.bib\n", None);
+        let definition = lsp.definition(&uri, &include.lines(false), 2, &CancelToken::new());
         assert!(definition.is_empty());
         // A cancelled request reads no file.
         let cancelled = CancelToken::new();
@@ -1457,6 +1486,29 @@ mod tests {
     }
 
     #[test]
+    fn the_outline_of_a_latex_document_environment_has_each_section() {
+        let uri = "untitled:doc.tex";
+        let text =
+            "\\documentclass{article}\\begin{document}\\section{One}\\section{Two}\\end{document}";
+        let out = session(&[
+            open(uri, "latex", text),
+            request(1, "textDocument/documentSymbol", uri, 0, 0),
+        ]);
+        let symbols = result(&out, 1);
+        // `\section{One}` is at columns 39 to 52 and `\section{Two}` at 52 to 65.
+        for (name, start, end) in [("One", 39, 52), ("Two", 52, 65)] {
+            let range = format!(
+                r##""name":"{name}","kind":15,"detail":"#","range":{{"start":{{"line":0,"character":{start}}},"end":{{"line":0,"character":"##
+            );
+            assert!(symbols.contains(&range), "{symbols}");
+            let selection = format!(
+                r#""selectionRange":{{"start":{{"line":0,"character":{start}}},"end":{{"line":0,"character":{end}}}}}"#
+            );
+            assert!(symbols.contains(&selection), "{symbols}");
+        }
+    }
+
+    #[test]
     fn lint_diagnostics_have_the_exact_range_of_their_node() {
         let uri = "untitled:doc.md";
         // The heading text `Three` is also on line 2, so a text search
@@ -1473,6 +1525,23 @@ mod tests {
                 r#""range":{"start":{"line":4,"character":0},"end":{"line":4,"character":9}}"#
             ),
             "{out}"
+        );
+    }
+
+    #[test]
+    fn the_quick_fix_of_a_fragment_link_replaces_only_the_destination() {
+        let uri = "untitled:doc.md";
+        let text = "# Intro\n\nSee [Read](#intrp).\n";
+        let action = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"textDocument/codeAction","params":{{"textDocument":{{"uri":"{uri}"}},"range":{{"start":{{"line":2,"character":0}},"end":{{"line":2,"character":19}}}},"context":{{"diagnostics":[]}}}}}}"#
+        );
+        let out = session(&[open(uri, "markdown", text), action]);
+        let fix = result(&out, 1);
+        assert!(
+            fix.contains(&format!(
+                r##""changes":{{"{uri}":[{{"range":{{"start":{{"line":2,"character":11}},"end":{{"line":2,"character":17}}}},"newText":"#intro"}}]}}"##
+            )),
+            "{fix}"
         );
     }
 

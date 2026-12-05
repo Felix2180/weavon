@@ -237,6 +237,42 @@ impl Linter<'_> {
         ))
     }
 
+    /// Returns the span of the first match of `needle` in the source text
+    /// of `outer` that comes after a character of `open` and before a
+    /// character of `close`, or at an end. A space in `open` or `close`
+    /// stands for any white space.
+    fn part(&self, outer: ByteSpan, needle: &str, open: &str, close: &str) -> Option<ByteSpan> {
+        if needle.is_empty() || Some(outer.file) != self.file {
+            return None;
+        }
+        let start = outer.start as usize;
+        let text = self.source?.get(start..outer.end as usize)?;
+        let delimiter =
+            |set: &str, c: char| set.contains(c) || set.contains(' ') && c.is_whitespace();
+        let (at, _) = text.match_indices(needle).find(|(at, _)| {
+            let before = text[..*at].chars().next_back();
+            let after = text[at + needle.len()..].chars().next();
+            before.is_none_or(|c| delimiter(open, c)) && after.is_none_or(|c| delimiter(close, c))
+        })?;
+        self.span(start + at, start + at + needle.len())
+    }
+
+    /// Adds `replacement` as the suggestion of `diagnostic` when `target`,
+    /// the text that it replaces, has a span. Else the help names the
+    /// replacement, and no edit can change the wrong text.
+    fn suggest(
+        &self,
+        diagnostic: Diagnostic,
+        target: Option<ByteSpan>,
+        replacement: String,
+    ) -> Diagnostic {
+        if target.is_some() {
+            return diagnostic.with_suggestion(replacement);
+        }
+        let help = diagnostic.help.clone().unwrap_or_default();
+        diagnostic.with_help(format!("{help} (did you mean {replacement}?)"))
+    }
+
     fn emit(&mut self, diagnostic: Diagnostic, span: Option<ByteSpan>) {
         self.out.push(match span {
             Some(span) => diagnostic.with_span(span),
@@ -343,11 +379,17 @@ impl Linter<'_> {
                 format!("the link target #{fragment} is not an identifier of the document"),
             )
             .with_help("link to an existing heading or element identifier");
+            // The finding has the span of the destination, so that the
+            // suggestion replaces only the destination of the link. In
+            // `[text](dest "title")` and `<a href="dest">`, the destination
+            // is the first match after `(`, `<`, `{`, a quote or `=`. A match
+            // in the text comes after `[` or a space, and the title is later.
+            let link = exact.or_else(|| self.find(&format!("]({url}")));
+            let destination = link.and_then(|link| self.part(link, url, "(<{\"'=", " )>}\"'"));
             if let Some(near) = weavon_core::did_you_mean(&target, ids.iter().copied()) {
-                diagnostic = diagnostic.with_suggestion(format!("#{near}"));
+                diagnostic = self.suggest(diagnostic, destination, format!("#{near}"));
             }
-            let span = exact.or_else(|| self.find(&format!("]({url}")));
-            self.emit(diagnostic, span);
+            self.emit(diagnostic, destination.or(link));
         }
     }
 
@@ -442,11 +484,15 @@ impl Linter<'_> {
                 format!("the citation @{id} is not in the bibliography"),
             )
             .with_help("add the entry to the bibliography, or fix the key");
+            // A citation can be one of several in brackets, so the finding
+            // has the span of its key.
+            let key = format!("@{id}");
+            let cite = exact.or_else(|| self.find(&key));
+            let key_span = cite.and_then(|cite| self.part(cite, &key, " [;-", " ];,"));
             if let Some(near) = weavon_core::did_you_mean(id, known.iter().map(String::as_str)) {
-                diagnostic = diagnostic.with_suggestion(format!("@{near}"));
+                diagnostic = self.suggest(diagnostic, key_span, format!("@{near}"));
             }
-            let span = exact.or_else(|| self.find(&format!("@{id}")));
-            self.emit(diagnostic, span);
+            self.emit(diagnostic, key_span.or(cite));
         }
     }
 

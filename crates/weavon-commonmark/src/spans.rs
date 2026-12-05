@@ -70,29 +70,108 @@ impl SpanMap {
         SourceSpan::from_range(start..end)
     }
 
-    /// Returns the span of an inline: `range` holds offsets into the inline
-    /// text after the first `origin` bytes of the block content.
-    pub(crate) fn inline_span(
+    /// Returns the spans of the inlines of one block, in the order of
+    /// `ranges`. Each range holds offsets into the inline text after the
+    /// first `origin` bytes of the block content. An inline without a span
+    /// is left out.
+    ///
+    /// The function maps the endpoints in increasing order with a cursor
+    /// that only moves forward on each line, so a line with many inlines
+    /// takes linear time.
+    pub(crate) fn inline_spans(
         &self,
         content: &str,
         anchors: &[Anchor],
         origin: usize,
-        range: Range<usize>,
-    ) -> Option<SourceSpan> {
-        let start = self.content_offset(content, anchors, origin + range.start)?;
-        let end = self.content_offset(content, anchors, origin + range.end)?;
-        SourceSpan::from_range(start..end.max(start))
+        ranges: Vec<(NodeKind, Range<usize>)>,
+    ) -> Vec<(NodeKind, SourceSpan)> {
+        let mut points: Vec<usize> = ranges
+            .iter()
+            .flat_map(|(_, range)| [origin + range.start, origin + range.end])
+            .collect();
+        points.sort_unstable();
+        points.dedup();
+        let mut cursor: Option<Cursor> = None;
+        let offsets: Vec<Option<usize>> = points
+            .iter()
+            .map(|&at| {
+                let index = anchors.partition_point(|a| a.offset <= at).checked_sub(1)?;
+                if cursor.as_ref().is_none_or(|c| c.anchor != index) {
+                    cursor = Some(self.cursor(anchors, index)?);
+                }
+                let cursor = cursor.as_mut()?;
+                cursor.advance(self, content, at)
+            })
+            .collect();
+        let offset_of = |at: usize| offsets[points.binary_search(&at).ok()?];
+        ranges
+            .into_iter()
+            .filter_map(|(kind, range)| {
+                let start = offset_of(origin + range.start)?;
+                let end = offset_of(origin + range.end)?;
+                Some((kind, SourceSpan::from_range(start..end.max(start))?))
+            })
+            .collect()
     }
 
-    /// Maps an offset of the block content to an offset of the input.
-    fn content_offset(&self, content: &str, anchors: &[Anchor], at: usize) -> Option<usize> {
-        let index = anchors.partition_point(|a| a.offset <= at).checked_sub(1)?;
+    /// Returns a cursor at the start of the line of an anchor.
+    fn cursor(&self, anchors: &[Anchor], index: usize) -> Option<Cursor> {
         let anchor = anchors[index];
-        let chars = content.get(anchor.offset..at)?.chars().count();
-        self.offset(Point {
-            line: anchor.point.line,
-            col: anchor.point.col + chars,
+        let row = self
+            .lines
+            .line_range(&self.text, anchor.point.line.checked_sub(1)?)?;
+        Some(Cursor {
+            anchor: index,
+            content: anchor.offset,
+            chars: 0,
+            anchor_col: anchor.point.col,
+            byte: row.start,
+            col: 1,
+            row,
         })
+    }
+}
+
+/// A place on one source line, for [`SpanMap::inline_spans`]: the content
+/// offset of the last endpoint with its column, and the input offset with
+/// its column.
+struct Cursor {
+    /// The index of the anchor of the line.
+    anchor: usize,
+    /// The content offset of the last endpoint.
+    content: usize,
+    /// The number of characters from the anchor to `content`.
+    chars: usize,
+    /// The column of the anchor.
+    anchor_col: usize,
+    /// The input offset on the line.
+    byte: usize,
+    /// The column of `byte`, after tab expansion.
+    col: usize,
+    /// The input range of the line.
+    row: Range<usize>,
+}
+
+impl Cursor {
+    /// Moves to the content offset `at`, which is not before the last
+    /// endpoint, and returns its input offset. A column after the end of
+    /// the line gives the end of the line, as [`SpanMap::offset`] does.
+    fn advance(&mut self, map: &SpanMap, content: &str, at: usize) -> Option<usize> {
+        self.chars += content.get(self.content..at)?.chars().count();
+        self.content = at;
+        let goal = self.anchor_col + self.chars;
+        let row = map.text.get(self.byte..self.row.end)?;
+        for c in row.chars() {
+            if self.col >= goal {
+                return Some(self.byte);
+            }
+            self.col = match c {
+                '\t' => self.col + map.tab_stop - (self.col - 1) % map.tab_stop,
+                _ => self.col + 1,
+            };
+            self.byte += c.len_utf8();
+        }
+        Some(self.row.end)
     }
 }
 

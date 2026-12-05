@@ -49,6 +49,8 @@ This file records each notable change to Weavon. The version numbers follow
   give a filter the `PANDOC_API_VERSION` variable. Explain a failed
   `must_be_at_least` check of a Lua filter. Compat mode keeps the messages
   of Pandoc 3.13.
+- A `W005` or `W009` finding has the range of the link destination or the
+  citation key, so the LSP quick fix replaces only that text.
 
 ## [0.2.0] - 2026-12-04
 

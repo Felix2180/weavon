@@ -25,7 +25,7 @@ mod parse;
 mod swar;
 mod writer;
 
-pub use api::{ApiCompatibility, api_compatibility, api_version, from_json_compat, show_version};
+pub use api::{ApiCompatibility, api_compatibility, from_json_compat, show_version};
 pub use haskell::{show_char, show_double, show_string};
 pub use parse::{
     Entries as JsonEntries, Items as JsonItems, Kind as JsonKind, Tape as JsonTape,

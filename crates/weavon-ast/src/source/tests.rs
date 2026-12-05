@@ -317,3 +317,23 @@ fn record_nested_places_late_records_by_containment() {
     assert_eq!(map.get(&path(&[1, 1, 0, 0])), Some(span(17, 22)));
     assert_eq!(map.get(&path(&[1, 1, 0, 0, 0])), Some(span(18, 21)));
 }
+
+#[test]
+fn a_long_list_without_item_records_aligns_each_item() {
+    // The reader records the plain block of each item, but no item. Each
+    // plain block takes 10 bytes.
+    let items = 2000u32;
+    let blocks = vec![Block::BulletList(
+        (0..items)
+            .map(|_| vec![Block::Plain(vec![str_("x")])])
+            .collect(),
+    )];
+    let mut recorder = SpanRecorder::new();
+    for k in 0..items {
+        recorder.record(NodeKind::Plain, span(k * 10, k * 10 + 9));
+    }
+    recorder.record(NodeKind::BulletList, span(0, items * 10));
+    let map = recorder.finish(&blocks);
+    assert_eq!(map.len(), items as usize + 1);
+    assert_eq!(map.get(&path(&[0, 1999, 0])), Some(span(19990, 19999)));
+}

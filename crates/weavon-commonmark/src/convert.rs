@@ -301,10 +301,11 @@ impl Converter<'_> {
                 point: a.point,
             })
             .collect();
-        for (kind, range) in sink.into_inner() {
-            if let Some(span) = spans.map.inline_span(content, &anchors, leading, range) {
-                spans.record(kind, span);
-            }
+        for (kind, span) in spans
+            .map
+            .inline_spans(content, &anchors, leading, sink.into_inner())
+        {
+            spans.record(kind, span);
         }
     }
 

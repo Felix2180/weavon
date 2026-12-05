@@ -814,3 +814,19 @@ fn json_projection_checks_cell_budget_and_preserves_deep_pandoc_ast() {
     );
     assert_eq!(stringify_blocks(&doc.blocks), "Selected");
 }
+
+#[test]
+fn an_included_file_does_not_replace_the_spans_of_the_parent() {
+    let mut context = context(&[("part.md", "Long included text.\n")]);
+    context.set_track_source_spans(true);
+    let mut doc = read(
+        "Before\n\n::: {.include file=\"part.md\"}\n:::\n",
+        &mut context,
+    );
+    let parent = context.span_table().clone();
+    assert!(!parent.is_empty());
+    let included = expand_includes(&mut doc, &options("main.md"), &mut context).unwrap();
+    assert_eq!(included, ["part.md"]);
+    assert_eq!(context.span_table(), &parent);
+    assert!(context.track_source_spans());
+}

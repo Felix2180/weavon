@@ -80,7 +80,44 @@ fn w005_broken_fragment_link() {
     let (diagnostics, _) = lint(text, &LintOptions::default());
     assert_eq!(codes(&diagnostics), ["W005", "W005"]);
     assert_eq!(diagnostics[0].suggestion.as_deref(), Some("#intro"));
-    assert_eq!(spanned(&diagnostics[1], text), "](#nope");
+    assert_eq!(spanned(&diagnostics[0], text), "#intor");
+    assert_eq!(spanned(&diagnostics[1], text), "#nope");
+}
+
+#[test]
+fn w005_suggestion_replaces_only_the_destination() {
+    let text =
+        "# Intro\n\n[Read](#intrp) [#intrp](<#intrp> \"t #intrp\") [Read][r]\n\n[r]: #intrp\n";
+    for diagnostics in [
+        lint(text, &LintOptions::default()).0,
+        lint_tracked(text, &LintOptions::default()),
+    ] {
+        assert_eq!(codes(&diagnostics), ["W005", "W005", "W005"]);
+        let first = &diagnostics[0];
+        assert_eq!(first.suggestion.as_deref(), Some("#intro"));
+        let span = first.primary.expect("a span");
+        assert_eq!(
+            (span.start as usize, spanned(first, text)),
+            (text.find("#intrp").unwrap_or(0), "#intrp")
+        );
+        assert_eq!(spanned(&diagnostics[1], text), "#intrp");
+        assert_eq!(diagnostics[1].suggestion.as_deref(), Some("#intro"));
+    }
+    let diagnostics = lint_tracked(text, &LintOptions::default());
+    let second = diagnostics[1].primary.map(|s| s.start as usize);
+    assert_eq!(second, text.find("<#intrp>").map(|at| at + 1));
+    // The span of a reference link has no destination, so no suggestion
+    // can replace its text. The help names the identifier.
+    let diagnostics = lint_tracked(text, &LintOptions::default());
+    let reference = &diagnostics[2];
+    assert_eq!(spanned(reference, text), "[Read][r]");
+    assert_eq!(reference.suggestion, None);
+    assert!(
+        reference
+            .help
+            .as_deref()
+            .is_some_and(|h| h.contains("#intro"))
+    );
 }
 
 #[test]
@@ -147,6 +184,12 @@ fn w009_unknown_citation() {
     assert_eq!(diagnostics[0].suggestion.as_deref(), Some("@smith2020"));
     let (diagnostics, _) = lint(text, &LintOptions::default());
     assert_eq!(codes(&diagnostics), ["W008"]);
+    // In brackets, the suggestion replaces only the key.
+    let text = "See [@smith2020; @smth2020, p. 3].\n";
+    let diagnostics = lint_tracked(text, &options);
+    assert_eq!(codes(&diagnostics), ["W009"]);
+    assert_eq!(spanned(&diagnostics[0], text), "@smth2020");
+    assert_eq!(diagnostics[0].suggestion.as_deref(), Some("@smith2020"));
 }
 
 #[test]
@@ -214,12 +257,12 @@ fn recorded_spans_give_the_exact_node_of_each_finding() {
     assert!(found.contains(&("W002", "![](a.png)")), "{found:?}");
     let fragments: Vec<_> = diagnostics.iter().filter(|d| d.code == "W005").collect();
     assert_eq!(fragments.len(), 2, "{found:?}");
-    assert_eq!(spanned(fragments[0], text), "[x](#nope)");
+    assert_eq!(spanned(fragments[0], text), "#nope");
     // The second broken link has its own place, not the place of the first.
     assert_ne!(fragments[0].primary, fragments[1].primary);
     assert_eq!(
         fragments[1].primary.map(|s| s.start as usize),
-        text.rfind("[x](#nope)")
+        text.rfind("#nope")
     );
 }
 

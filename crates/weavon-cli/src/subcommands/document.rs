@@ -146,11 +146,9 @@ pub(super) fn load_bytes(
             reader_options: reader_options.clone(),
             ..IncludeOptions::default()
         };
-        let before = block_kinds(&doc);
-        expand_includes(&mut doc, &include, context)?;
-        // A transclusion moves the blocks after it, so the node paths of
-        // the source spans are not valid any more.
-        if block_kinds(&doc) != before {
+        // A transclusion changes the tree at any depth, so the node paths
+        // of the source spans are not valid any more.
+        if !expand_includes(&mut doc, &include, context)?.is_empty() {
             context.span_table_mut().clear();
         }
     }
@@ -176,10 +174,6 @@ pub(super) fn load_bytes(
 }
 
 /// Returns the kind of each top-level block.
-fn block_kinds(doc: &Pandoc) -> Vec<weavon::NodeKind> {
-    doc.blocks.iter().map(weavon::NodeKind::of_block).collect()
-}
-
 /// Writes the output to a file, or to standard output for no path or `-`.
 pub(super) fn write_output(path: Option<&str>, bytes: &[u8]) -> Result<()> {
     match path.filter(|path| *path != "-") {

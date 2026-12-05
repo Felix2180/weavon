@@ -92,3 +92,21 @@ fn commands_and_environments_have_exact_spans() {
         "{entries:#?}"
     );
 }
+
+#[test]
+fn the_blocks_of_a_document_environment_keep_their_spans() {
+    let text = "\\documentclass{article}\n\\begin{document}\n\\section{One}\nText.\n\\section{Two}\n\\end{document}\n";
+    let entries = dump(text);
+    assert!(
+        entries.contains(&r#"/0 Header "\\section{One}""#.to_owned()),
+        "{entries:?}"
+    );
+    assert!(
+        entries.contains(&r#"/2 Header "\\section{Two}""#.to_owned()),
+        "{entries:?}"
+    );
+    assert!(
+        entries.contains(&r#"/1 Para "Text.""#.to_owned()),
+        "{entries:?}"
+    );
+}

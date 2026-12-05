@@ -113,3 +113,18 @@ fn footnotes_and_link_definitions_keep_the_body_spans() {
         Some(NodeKind::Link)
     );
 }
+
+#[test]
+fn many_links_on_one_line_have_exact_spans() {
+    // Multibyte text and a tab make the reader count columns, not bytes.
+    let links: Vec<String> = (0..1000).map(|k| format!("[é{k}](#u{k})")).collect();
+    let text = format!("x\t{}\n", links.join(" "));
+    let (_, map) = read("commonmark", &text, true);
+    let found: Vec<&str> = map
+        .iter()
+        .filter(|(_, entry)| entry.kind == NodeKind::Link)
+        .filter_map(|(_, entry)| entry.span.slice(&text))
+        .collect();
+    let first_wrong = found.iter().zip(&links).position(|(a, b)| a != b);
+    assert_eq!((found.len(), first_wrong), (links.len(), None));
+}

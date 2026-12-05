@@ -1001,17 +1001,51 @@ fn flatten_records<'r>(records: &'r [Record], keep: &dyn Fn(NodeKind) -> bool) -
     out
 }
 
-fn has_kind(nodes: &[NodeRef<'_>], kind: NodeKind) -> bool {
-    nodes.iter().any(|node| {
-        let own = node.kind();
-        own == kind || (own.is_part() && has_kind(&node.children(), kind))
-    })
-}
+/// The part kinds of one level of a tree: the parts of the level and the
+/// parts in its parts. Each node of the level and of its parts is visited
+/// once, so the check of a kind takes constant time, not a new scan.
+#[derive(Default)]
+struct PartKinds(Vec<NodeKind>);
 
-fn records_have(records: &[Record], kind: NodeKind) -> bool {
-    records.iter().any(|record| {
-        record.kind == kind || (record.kind.is_part() && records_have(&record.children, kind))
-    })
+impl PartKinds {
+    fn of_nodes(nodes: &[NodeRef<'_>]) -> Self {
+        fn walk(nodes: &[NodeRef<'_>], out: &mut PartKinds) {
+            for node in nodes {
+                let kind = node.kind();
+                if kind.is_part() {
+                    out.add(kind);
+                    walk(&node.children(), out);
+                }
+            }
+        }
+        let mut out = PartKinds::default();
+        walk(nodes, &mut out);
+        out
+    }
+
+    fn of_records(records: &[Record]) -> Self {
+        fn walk(records: &[Record], out: &mut PartKinds) {
+            for record in records {
+                if record.kind.is_part() {
+                    out.add(record.kind);
+                    walk(&record.children, out);
+                }
+            }
+        }
+        let mut out = PartKinds::default();
+        walk(records, &mut out);
+        out
+    }
+
+    fn add(&mut self, kind: NodeKind) {
+        if !self.0.contains(&kind) {
+            self.0.push(kind);
+        }
+    }
+
+    fn has(&self, kind: NodeKind) -> bool {
+        self.0.contains(&kind)
+    }
 }
 
 fn align(records: &[Record], nodes: &[NodeRef<'_>], path: &mut NodePath, map: &mut SourceMap) {
@@ -1020,10 +1054,9 @@ fn align(records: &[Record], nodes: &[NodeRef<'_>], path: &mut NodePath, map: &m
     }
     // A part level stays when both sides have it; else both sides use the
     // children of the parts.
-    let keep_node = |kind: NodeKind| records_have(records, kind);
-    let targets = flatten_targets(nodes, &keep_node);
-    let keep_record = |kind: NodeKind| has_kind(nodes, kind);
-    let records = flatten_records(records, &keep_record);
+    let (record_parts, node_parts) = (PartKinds::of_records(records), PartKinds::of_nodes(nodes));
+    let targets = flatten_targets(nodes, &|kind| record_parts.has(kind));
+    let records = flatten_records(records, &|kind| node_parts.has(kind));
     let mut cursor = 0;
     for record in records {
         // Inline records are sparse (a reader can record only links and

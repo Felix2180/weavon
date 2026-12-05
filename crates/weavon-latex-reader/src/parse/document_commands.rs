@@ -121,7 +121,9 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     /// Records the span of the block that the last round of `blocks_into`
-    /// made. A round that made no block or several blocks records nothing.
+    /// made. A round that made no block removes its records. A round that
+    /// made several blocks, for example `\begin{document}`, keeps the
+    /// records of its blocks and records no node of its own.
     fn finish_span_round(
         &mut self,
         round: Option<(usize, usize, weavon_core::spans::RecorderMark)>,
@@ -132,6 +134,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         };
         match blocks.get(count..) {
             Some([block]) => self.record_span(weavon_core::NodeKind::of_block(block), start),
+            Some([_, _, ..]) => {}
             _ => {
                 if let Some(recorder) = self.spans.as_mut() {
                     recorder.truncate(mark);
