@@ -1,4 +1,5 @@
 use super::*;
+use weavon_ast::SortCold as _;
 
 /// The marker for the second display column of a wide character in the grid.
 const WIDE_FILL: char = '\0';
@@ -522,7 +523,7 @@ pub(super) fn grid_table<L: AsRef<str>>(
         }
     }
     for (y, list) in ranges.iter_mut().enumerate() {
-        list.sort_unstable();
+        list.sort_cold();
         let mut x = 0;
         for &(start, end) in list.iter().chain(std::iter::once(&(width, width))) {
             while x < start.min(width) {
@@ -533,7 +534,7 @@ pub(super) fn grid_table<L: AsRef<str>>(
             x = x.max(end);
         }
     }
-    built.sort_by_key(|(row, left, _)| (*row, *left));
+    built.sort_cold_by_key(|(row, left, _)| (*row, *left));
     // Pandoc keeps paragraphs only when some cell has more than a single paragraph.
     let single_paragraphs = built.iter().all(|(_, _, cell)| {
         matches!(
@@ -621,7 +622,7 @@ fn grid_cells(grid: &Grid, work: &mut Work) -> Result<GridCells, Stop> {
             right: trace.right,
         });
     }
-    cells.sort_by_key(|cell| (cell.top, cell.left));
+    cells.sort_cold_by_key(|cell| (cell.top, cell.left));
     Ok((
         cells,
         row_borders.into_iter().collect(),

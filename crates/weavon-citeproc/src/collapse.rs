@@ -6,6 +6,7 @@
 //! filtering `formatted` in others; this port keeps each choice.
 
 use std::collections::HashMap;
+use weavon_ast::SortCold as _;
 
 use crate::disambiguate::{transform, universe};
 use crate::eval::EvalError;
@@ -201,7 +202,7 @@ impl Collapse<'_> {
                         candidates.extend(list.iter().copied().filter(|j| *j > i));
                     }
                 }
-                candidates.sort_unstable();
+                candidates.sort_cold();
                 candidates.dedup();
                 for j in candidates {
                     if !taken[j] && same_names(z, &items[j]) {

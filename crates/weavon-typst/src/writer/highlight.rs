@@ -1,4 +1,5 @@
 use std::fmt::Write;
+use weavon_ast::SortCold as _;
 
 use weavon_highlight::{Color, Registry, Style, TokenType};
 
@@ -157,7 +158,7 @@ pub(super) fn definitions(style: &Style) -> String {
 }}"#
     );
     let mut types = TokenType::ALL;
-    types.sort_by_key(|t| t.name());
+    types.sort_cold_by_key(|t| t.name());
     for kind in types {
         let token = style.token_styles.get(&kind);
         let mut args = String::new();

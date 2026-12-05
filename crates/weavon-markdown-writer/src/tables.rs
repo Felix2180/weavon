@@ -3,6 +3,7 @@
 mod grid;
 
 use grid::grid_span_lines;
+use weavon_ast::SortCold as _;
 
 use weavon_ast::{Alignment, Attr, Block, Cell, ColWidth, Inline, Row, Table, Text};
 use weavon_core::{Extension, LogMessage, Result};
@@ -226,7 +227,7 @@ fn fit_grid_widths(natural: &[usize], columns: usize) -> Vec<usize> {
 fn fit_widths(natural: &[usize], mut room: usize) -> Vec<usize> {
     let mut remaining = natural.len();
     let mut sorted = natural.to_vec();
-    sorted.sort_unstable();
+    sorted.sort_cold();
     for width in sorted {
         let share = room / remaining;
         if width > share {

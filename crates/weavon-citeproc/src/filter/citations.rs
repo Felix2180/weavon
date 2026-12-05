@@ -1,4 +1,5 @@
 use super::*;
+use weavon_ast::SortCold as _;
 
 /// A citation of the document and the facts the output step needs.
 pub(super) struct Collected {
@@ -352,7 +353,7 @@ pub(super) fn locator_terms(locale: &Locale, names: &[&str]) -> Vec<(String, Str
         }
     }
     // The longest term matches first.
-    out.sort_by_key(|a| std::cmp::Reverse(a.0.chars().count()));
+    out.sort_cold_by_key(|a| std::cmp::Reverse(a.0.chars().count()));
     out
 }
 

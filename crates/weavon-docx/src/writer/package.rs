@@ -2,6 +2,7 @@ mod source;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write;
+use weavon_ast::SortCold as _;
 
 use weavon_archive::media::{is_safe_media_path, mime_from_extension};
 use weavon_archive::opc::{Relationship, parse_relationships, rels_part_for, resolve_target};
@@ -779,7 +780,7 @@ impl Renderer<'_> {
             .iter()
             .map(|(source, image)| (image.target.as_str(), source.as_str()))
             .collect();
-        self.relations[base_rel_count..].sort_by(|a, b| {
+        self.relations[base_rel_count..].sort_cold_by(|a, b| {
             let key = |rel: &Relationship| {
                 // Image relationships precede hyperlinks.
                 (

@@ -18,6 +18,7 @@ mod text;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
+use weavon_ast::SortCold as _;
 
 use weavon_ast::walk::walk_inlines_mut;
 use weavon_ast::{Block, Format, Inline, Meta, Pandoc, Text};
@@ -161,7 +162,7 @@ fn read_document(
     if parser.note_refs > 0 {
         resolve_notes(&mut blocks, notes, &position, &mut missing_notes);
     }
-    logs.sort_by_key(|(index, _)| *index);
+    logs.sort_cold_by_key(|(index, _)| *index);
     let messages = logs
         .into_iter()
         .chain(missing_notes)
@@ -998,7 +999,7 @@ mod tests {
             .filter(|name| !name.starts_with("._"))
             .filter_map(|name| name.strip_suffix(".toml").map(str::to_owned))
             .collect();
-        names.sort();
+        names.sort_cold();
         let mut checked = 0;
         let mut different: Vec<String> = Vec::new();
         for name in &names {

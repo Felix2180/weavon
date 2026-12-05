@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+use weavon_ast::SortCold as _;
 
 use crate::citeproc::{Citation, CitationItem, Engine, Positions};
 use crate::eval::{DisambiguationData, EvalError, NameHint, initialize_name};
@@ -45,7 +46,7 @@ pub(crate) fn disambiguate_citations(
     citations: &[Citation],
 ) -> Result<Vec<Output>, EvalError> {
     let mut ids: Vec<String> = engine.refs.iter().map(|r| r.id.clone()).collect();
-    ids.sort();
+    ids.sort_cold();
     let clean = |citation: &Citation| {
         let remove_affixes = |item: &CitationItem| CitationItem {
             label: None,
@@ -199,7 +200,7 @@ fn to_disamb_data(item: &str, x: &Output) -> DisambData {
 /// rendered text, each item once.
 fn group_ambiguities(data: impl Iterator<Item = DisambData>) -> Vec<Vec<DisambData>> {
     let mut data: Vec<DisambData> = data.collect();
-    data.sort_by(|a, b| a.rendered.cmp(&b.rendered));
+    data.sort_cold_by(|a, b| a.rendered.cmp(&b.rendered));
     let mut out = Vec::new();
     let mut start = 0;
     while start < data.len() {
@@ -528,7 +529,7 @@ impl Disambiguation<'_, '_, '_> {
                 .flatten()
                 .cloned()
                 .collect();
-            list.sort_by(|a, b| {
+            list.sort_cold_by(|a, b| {
                 sort::compare_values(
                     keys.get(&a.item).unwrap_or(&empty),
                     keys.get(&b.item).unwrap_or(&empty),

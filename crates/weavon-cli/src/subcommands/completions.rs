@@ -6,6 +6,7 @@
 //! `--bash-completion` keeps its compat-mode script.
 
 use std::fmt::Write as _;
+use weavon::ast::SortCold as _;
 
 use weavon::{Error, Result};
 
@@ -131,7 +132,7 @@ fn sorted(
     second: &[&'static str],
 ) -> Vec<&'static str> {
     let mut names: Vec<&'static str> = first.into_iter().chain(second.iter().copied()).collect();
-    names.sort_unstable();
+    names.sort_cold();
     names.dedup();
     names
 }

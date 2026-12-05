@@ -8,6 +8,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use weavon_ast::SortCold as _;
 
 use weavon_ast::Inline;
 
@@ -228,7 +229,7 @@ fn evaluate_with_budget(input: Input, budget: eval::EvalBudget) -> Result<Evalua
         order.entry(item.id.as_str()).or_insert(n);
     }
     let mut sorted_cite_ids: Vec<String> = engine.refs.iter().map(|r| r.id.clone()).collect();
-    sorted_cite_ids.sort_by_key(|id| order.get(id.as_str()).copied().unwrap_or(usize::MAX));
+    sorted_cite_ids.sort_cold_by_key(|id| order.get(id.as_str()).copied().unwrap_or(usize::MAX));
     engine.assign_citation_numbers(&sorted_cite_ids);
 
     let mut bib_citations = Vec::new();
@@ -243,7 +244,7 @@ fn evaluate_with_budget(input: Input, budget: eval::EvalBudget) -> Result<Evalua
             sorted_cite_ids.clone()
         } else {
             let mut ids = ids;
-            ids.sort_by(|x, y| compare_keys(&bib_sort_keys, x, y));
+            ids.sort_cold_by(|x, y| compare_keys(&bib_sort_keys, x, y));
             ids
         };
         let reversed = match layout.sort_keys.first() {
@@ -383,12 +384,12 @@ fn sort_citation_items(citation: &Citation, keys: &HashMap<String, Vec<SortKeyVa
         if let Some(first) = run.first()
             && !can_group(first, item)
         {
-            run.sort_by(|a, b| compare_keys(keys, &a.id, &b.id));
+            run.sort_cold_by(|a, b| compare_keys(keys, &a.id, &b.id));
             items.append(&mut run);
         }
         run.push(item.clone());
     }
-    run.sort_by(|a, b| compare_keys(keys, &a.id, &b.id));
+    run.sort_cold_by(|a, b| compare_keys(keys, &a.id, &b.id));
     items.append(&mut run);
     Citation {
         items,

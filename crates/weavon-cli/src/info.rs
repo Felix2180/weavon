@@ -1,6 +1,7 @@
 //! The information commands: `--help`, `--version`, the lists and the
 //! printing of the default files.
 
+use weavon::ast::SortCold as _;
 use weavon::{CompatMode, Error, Result, format_extensions};
 
 use crate::cli::{HIGHLIGHT_STYLES, InfoCommand, Shell};
@@ -259,7 +260,7 @@ fn lines<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
 /// Returns the lines of two lists of names, sorted.
 fn sorted_lines<'a>(first: impl IntoIterator<Item = &'a str>, second: &[&'a str]) -> String {
     let mut names: Vec<&str> = first.into_iter().chain(second.iter().copied()).collect();
-    names.sort_unstable();
+    names.sort_cold();
     names.dedup();
     lines(names)
 }
@@ -281,7 +282,7 @@ fn native_extensions(format: &str) -> String {
 
 /// Sorts extension names in the order of the extension type of Pandoc.
 pub fn sort_extensions(names: &mut [&str]) {
-    names.sort_by_key(|name| {
+    names.sort_cold_by_key(|name| {
         EXTENSION_ORDER
             .iter()
             .position(|&span| extension_order_text(span) == *name)
@@ -301,7 +302,7 @@ pub fn list_extensions(format: &str) -> Result<String> {
         .iter()
         .map(|ext| (ext.name(), default.contains(ext)))
         .collect();
-    names.sort_by_key(|(name, _)| {
+    names.sort_cold_by_key(|(name, _)| {
         EXTENSION_ORDER
             .iter()
             .position(|&span| extension_order_text(span) == *name)

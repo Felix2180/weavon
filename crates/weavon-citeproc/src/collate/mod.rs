@@ -13,6 +13,7 @@ mod nordic;
 mod packed;
 
 pub use nordic::Nordic;
+use weavon_ast::SortCold as _;
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, VecDeque};
@@ -203,7 +204,7 @@ impl Table {
                 .iter()
                 .position(|&cp| self.combining_class(cp) == 0)
                 .map_or(out.len(), |n| start + n);
-            out[start..end].sort_by_key(|&cp| self.combining_class(cp));
+            out[start..end].sort_cold_by_key(|&cp| self.combining_class(cp));
             start = end;
         }
         out
@@ -435,7 +436,7 @@ mod tests {
 
     fn order(collator: &Collator, words: &[&str]) -> Vec<String> {
         let mut words: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
-        words.sort_by(|a, b| collator.compare(a, b));
+        words.sort_cold_by(|a, b| collator.compare(a, b));
         words
     }
 

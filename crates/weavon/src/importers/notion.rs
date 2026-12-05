@@ -12,6 +12,7 @@
 //!   task list checkboxes, and deduplicated embedded media stored in `context.media`.
 
 use std::collections::{HashMap, HashSet};
+use weavon_ast::SortCold as _;
 
 use weavon_ast::callout::{CalloutCollapse, CalloutKind};
 use weavon_ast::walk::walk_inlines_mut;
@@ -175,7 +176,7 @@ fn read_notion_zip(bytes: &[u8], options: &ReaderOptions, context: &mut Context)
     }
 
     // Sort documents deterministically: shallower paths first, then lexicographical.
-    docs.sort_by(|a, b| {
+    docs.sort_cold_by(|a, b| {
         let da = a.path.bytes().filter(|&c| c == b'/').count();
         let db = b.path.bytes().filter(|&c| c == b'/').count();
         da.cmp(&db).then_with(|| a.path.cmp(&b.path))
@@ -208,7 +209,7 @@ fn read_notion_zip(bytes: &[u8], options: &ReaderOptions, context: &mut Context)
     }
 
     // Store all media files in context.media with content-hash deduplication.
-    media_entries.sort_by(|a, b| a.0.cmp(&b.0));
+    media_entries.sort_cold_by(|a, b| a.0.cmp(&b.0));
     let (mut hash_to_key, mut used_media_keys) = init_media_dedup(context);
     let mut media_lookup: HashMap<String, Text> = HashMap::new();
     for (raw_path, data) in media_entries {

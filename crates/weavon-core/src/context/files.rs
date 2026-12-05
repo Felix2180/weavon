@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use weavon_ast::SortCold as _;
 
 use weavon_ast::Text;
 
@@ -530,7 +531,7 @@ impl Host for PureHost {
     /// longer path. A map without such a file has no directory `path`.
     fn list_directory(&mut self, path: &str) -> io::Result<Vec<Text>> {
         let mut names: Vec<Text> = self.directory_entries(path).map(Text::from).collect();
-        names.sort();
+        names.sort_cold();
         names.dedup();
         if names.is_empty() {
             return Err(not_found(path));

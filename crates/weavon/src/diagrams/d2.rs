@@ -7,6 +7,7 @@
 //! the layout, so the parser skips them.
 
 use std::collections::BTreeMap;
+use weavon_ast::SortCold as _;
 
 use super::graph::{Direction, Edge, Graph, Limits, Shape};
 use super::svg::Stroke;
@@ -171,7 +172,7 @@ pub(crate) fn parse_d2(source: &str, limits: Limits) -> Result<Graph, String> {
     // Containers become groups; their members are the nodes under the path.
     // A dotted path (`cloud.a`) also names a container.
     containers.extend(parser.groups.keys().cloned());
-    containers.sort();
+    containers.sort_cold();
     containers.dedup();
     for path in &containers {
         parser.container(path)?;

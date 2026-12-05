@@ -2,6 +2,7 @@
 //! and the oracle matrix `tests/replay/modules.txt`.
 
 use mlua::Value;
+use weavon_ast::SortCold as _;
 use weavon_core::{Extension, Extensions, default_extensions, supported_extensions};
 
 use crate::construct::Call;
@@ -71,7 +72,7 @@ pub(crate) fn extension_names(extensions: Extensions) -> Vec<&'static str> {
         }
     };
     let mut names: Vec<&'static str> = extensions.iter().map(Extension::name).collect();
-    names.sort_by_key(|name| key(name));
+    names.sort_cold_by_key(|name| key(name));
     names
 }
 

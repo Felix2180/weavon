@@ -11,6 +11,7 @@
 //!   and content-deduplicated attachments in `context.media`.
 
 use std::collections::{HashMap, HashSet};
+use weavon_ast::SortCold as _;
 
 use weavon_archive::xml::{XmlElement, XmlLimits, XmlNode, XmlOptions};
 use weavon_ast::callout::CalloutKind;
@@ -94,7 +95,7 @@ fn read_confluence_zip(
     }
 
     // Place `index.html` first, then shallower paths, then lexicographical.
-    pages.sort_by(|a, b| {
+    pages.sort_cold_by(|a, b| {
         let a_idx = a.0.eq_ignore_ascii_case("index.html");
         let b_idx = b.0.eq_ignore_ascii_case("index.html");
         b_idx
@@ -108,7 +109,7 @@ fn read_confluence_zip(
             .then_with(|| a.0.cmp(&b.0))
     });
 
-    media_entries.sort_by(|a, b| a.0.cmp(&b.0));
+    media_entries.sort_cold_by(|a, b| a.0.cmp(&b.0));
     let (mut hash_to_key, mut used_keys) = init_media_dedup(context);
     let mut media_lookup: HashMap<String, Text> = HashMap::new();
     for (raw_path, data) in media_entries {

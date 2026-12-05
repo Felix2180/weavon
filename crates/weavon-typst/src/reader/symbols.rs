@@ -3,6 +3,7 @@
 //! The entries use the first variant when the source has no default.
 
 use std::sync::OnceLock;
+use weavon_ast::SortCold as _;
 
 /// Finds a symbol by its Typst path.
 pub(super) fn lookup(path: &str) -> Option<&'static str> {
@@ -12,7 +13,7 @@ pub(super) fn lookup(path: &str) -> Option<&'static str> {
     let normalized;
     let key = if let Some(modifiers) = parts.next() {
         let mut modifiers: Vec<_> = modifiers.split('.').collect();
-        modifiers.sort_unstable();
+        modifiers.sort_cold();
         normalized = format!("{module}.{name}.{}", modifiers.join("."));
         normalized.as_str()
     } else {

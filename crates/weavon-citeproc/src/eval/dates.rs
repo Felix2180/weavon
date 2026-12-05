@@ -1,4 +1,5 @@
 use super::*;
+use weavon_ast::SortCold as _;
 
 impl<'a> Eval<'a, '_> {
     /// `eDate`. A date form of the locale gives the parts; the parts of the
@@ -127,7 +128,7 @@ impl<'a> Eval<'a, '_> {
         };
         let index = date_part_index;
         let mut names: Vec<DatePartName> = specs.iter().map(|p| p.name).collect();
-        names.sort();
+        names.sort_cold();
         let mut same = [false; 3];
         for name in names {
             if ymd[index(name)] != next[index(name)] {

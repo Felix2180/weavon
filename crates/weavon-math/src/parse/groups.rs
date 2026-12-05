@@ -1,3 +1,4 @@
+use weavon_ast::SortCold as _;
 use weavon_ast::Text;
 
 use super::commands::{SIZES, delimiter_command, lookup, sym};
@@ -98,7 +99,7 @@ pub(super) fn paired_bars(chars: &[char]) -> Vec<usize> {
         }
         i += 1;
     }
-    paired.sort_unstable();
+    paired.sort_cold();
     paired
 }
 

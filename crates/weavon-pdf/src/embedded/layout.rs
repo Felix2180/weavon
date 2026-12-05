@@ -18,6 +18,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::slice;
+use weavon_ast::SortCold as _;
 
 use weavon_ast::callout::{Callout, CalloutKind};
 use weavon_ast::diff::{DELETION_CLASS, INSERTION_CLASS};
@@ -6918,7 +6919,7 @@ impl<'d> Layout<'d, '_> {
         let mut total_bytes = 0usize;
         for (index, mut page) in std::mem::take(&mut self.pages).into_iter().enumerate() {
             self.ctx.check_deadline()?;
-            page.bg.sort_by_key(|(z, _, _)| *z);
+            page.bg.sort_cold_by_key(|(z, _, _)| *z);
             let mut content = String::with_capacity(page.len() + 160);
             if page.bg.iter().any(|(_, _, ops)| !ops.is_empty()) {
                 content.push_str("/Artifact BMC\n");

@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
+use weavon_ast::SortCold as _;
 
 use weavon_core::{Context, Error, Result};
 
@@ -510,7 +511,7 @@ impl<'a> Document<'a> {
             self.entries.insert(id, Entry::Offset(offset));
         }
         let mut ids: Vec<u32> = self.entries.keys().copied().collect();
-        ids.sort_unstable();
+        ids.sort_cold();
         for (count, &id) in ids.iter().enumerate() {
             if count % 256 == 255 {
                 self.check_deadline()?;
@@ -541,7 +542,7 @@ impl<'a> Document<'a> {
         }
         if !trailer.contains_key("Root") {
             let mut ids: Vec<u32> = self.entries.keys().copied().collect();
-            ids.sort_unstable();
+            ids.sort_cold();
             for (count, id) in ids.into_iter().enumerate() {
                 if count % 256 == 255 {
                     self.check_deadline()?;

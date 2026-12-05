@@ -1,6 +1,7 @@
 //! The binary decoder of WebAssembly modules.
 
 use crate::{Poller, WasmError, limit_error};
+use weavon_ast::SortCold as _;
 
 pub(crate) type Res<T> = Result<T, WasmError>;
 
@@ -432,7 +433,7 @@ pub(crate) fn parse<'a>(bytes: &'a [u8], poller: &mut Poller) -> Res<Module<'a>>
         ));
     }
     let mut names: Vec<&str> = module.exports.iter().map(|export| export.name).collect();
-    names.sort_unstable();
+    names.sort_cold();
     if names.windows(2).any(|pair| pair.first() == pair.get(1)) {
         return Err(invalid("duplicate export name"));
     }

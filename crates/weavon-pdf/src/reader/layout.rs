@@ -11,6 +11,7 @@
 //! A table scan that the cell budget refuses marks its lines, so no later
 //! scan reads them again.
 
+use weavon_ast::SortCold as _;
 use weavon_ast::{Attr, Block, Inline, ListAttributes, ListNumberDelim, ListNumberStyle};
 use weavon_core::{Context, Result};
 
@@ -110,7 +111,7 @@ pub(crate) fn running_header_footer_runs(
             .enumerate()
             .filter(|(_, r)| !r.is_artifact && !r.text.trim().is_empty())
             .collect();
-        indexed.sort_by(|a, b| b.1.y.total_cmp(&a.1.y).then(a.1.x.total_cmp(&b.1.x)));
+        indexed.sort_cold_by(|a, b| b.1.y.total_cmp(&a.1.y).then(a.1.x.total_cmp(&b.1.x)));
 
         type LineGroup<'r> = (f64, f64, Vec<(usize, &'r TextRun)>);
         let mut line_groups: Vec<LineGroup<'_>> = Vec::new();
@@ -143,7 +144,7 @@ pub(crate) fn running_header_footer_runs(
             } else {
                 continue;
             };
-            group.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+            group.sort_cold_by(|a, b| a.1.x.total_cmp(&b.1.x));
             let text: String = group
                 .iter()
                 .map(|(_, r)| r.text.as_str())
@@ -389,7 +390,7 @@ pub(crate) fn lines_of_refs<'r>(runs: &[&'r TextRun]) -> Vec<Line<'r>> {
         .copied()
         .filter(|run| !run.is_artifact && !run.text.trim().is_empty())
         .collect();
-    sorted.sort_by(|a, b| b.y.total_cmp(&a.y).then(a.x.total_cmp(&b.x)));
+    sorted.sort_cold_by(|a, b| b.y.total_cmp(&a.y).then(a.x.total_cmp(&b.x)));
     let mut lines: Vec<Line<'r>> = Vec::new();
     for run in sorted {
         match lines.last_mut() {
@@ -467,7 +468,7 @@ pub(crate) fn lines_of_refs<'r>(runs: &[&'r TextRun]) -> Vec<Line<'r>> {
     }
 
     for line in &mut merged {
-        line.runs.sort_by(|a, b| a.x.total_cmp(&b.x));
+        line.runs.sort_cold_by(|a, b| a.x.total_cmp(&b.x));
         // Anchor baseline y to the dominant non-superscript runs of the line.
         let max_size = line.runs.iter().map(|r| r.font_size).fold(0.0f64, f64::max);
         if max_size > 0.0 {
@@ -507,7 +508,7 @@ pub(crate) fn median_line_pitch(lines: &[Line<'_>], body: f64) -> f64 {
     if deltas.is_empty() {
         return 1.2 * body;
     }
-    deltas.sort_by(f64::total_cmp);
+    deltas.sort_cold_by(f64::total_cmp);
     deltas[deltas.len() / 2]
 }
 
@@ -647,7 +648,7 @@ fn find_vertical_cut(runs: &[&TextRun], table_boxes: &[[f64; 4]], body: f64) -> 
     // Sweep X intervals of all runs to find maximal empty gaps.
     let mut intervals: Vec<(f64, f64)> =
         runs.iter().map(|r| (r.x, r.end_x.max(r.x + 0.1))).collect();
-    intervals.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    intervals.sort_cold_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
 
     let mut cur_end = intervals[0].1;
     let mut candidates: Vec<(f64, f64)> = Vec::new(); // (gap_width, cut_x)
@@ -662,7 +663,7 @@ fn find_vertical_cut(runs: &[&TextRun], table_boxes: &[[f64; 4]], body: f64) -> 
     if candidates.is_empty() {
         return None;
     }
-    candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
+    candidates.sort_cold_by(|a, b| b.0.total_cmp(&a.0));
     let active_tables = active_ruled_tables(runs, table_boxes);
 
     for (_, cut_x) in candidates {
@@ -744,7 +745,7 @@ fn find_spanning_band_split<'r>(
     if ranked.is_empty() {
         return None;
     }
-    ranked.sort_by_key(|a| std::cmp::Reverse(a.0));
+    ranked.sort_cold_by_key(|a| std::cmp::Reverse(a.0));
     ranked.truncate(4);
 
     let full_w = (media_box[2] - media_box[0]).abs().max(page_w);
@@ -924,7 +925,7 @@ fn find_horizontal_cut(
             gaps.push((gap, idx));
         }
     }
-    gaps.sort_by(|a, b| b.0.total_cmp(&a.0));
+    gaps.sort_cold_by(|a, b| b.0.total_cmp(&a.0));
     gaps.truncate(3);
     for tb in active_ruled_tables(runs, table_boxes) {
         if let Some(first_in) = lines.iter().position(|l| line_in_ruled_table(l, tb))
@@ -1198,7 +1199,7 @@ pub(crate) fn body_size(contents: &[PageContent]) -> f64 {
     if sizes.is_empty() {
         return 10.0;
     }
-    sizes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    sizes.sort_cold_by(|a, b| a.0.total_cmp(&b.0));
     let total: usize = sizes.iter().map(|(_, count)| count).sum();
     let mut seen = 0;
     for (size, count) in &sizes {
@@ -1468,7 +1469,7 @@ pub(crate) fn page_blocks_content(
                 .map(|pair| pair[0].y - pair[1].y)
                 .filter(|delta| *delta > 0.0 && *delta < 3.0 * body)
                 .collect();
-            deltas.sort_by(f64::total_cmp);
+            deltas.sort_cold_by(f64::total_cmp);
             let median = deltas.get(deltas.len() / 2).copied();
             let paragraph_gap = match median {
                 Some(median) => (1.3 * median).min(1.55 * body).max(1.1 * body),
@@ -1494,7 +1495,7 @@ pub(crate) fn page_blocks_content(
                 });
             }
             // Keep blocks inside this single column/band in strict top-to-bottom order.
-            region_blocks.sort_by(|a, b| b.bbox[3].total_cmp(&a.bbox[3]));
+            region_blocks.sort_cold_by(|a, b| b.bbox[3].total_cmp(&a.bbox[3]));
         }
         positioned.extend(region_blocks);
     }

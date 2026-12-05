@@ -22,6 +22,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+use weavon::ast::SortCold as _;
 
 use weavon::ast::json::JsonWriter;
 use weavon::ast::{Block, Inline, MetaValue, Pandoc};
@@ -3127,7 +3128,7 @@ fn walk(dir: &Path, prefix: &str, skip: Option<&Path>, found: &mut Vec<String>) 
         })
         .filter(|(name, _, _)| !name.starts_with('.'))
         .collect();
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries.sort_cold_by(|a, b| a.0.cmp(&b.0));
     for (name, path, kind) in entries {
         let relative = if prefix.is_empty() {
             name

@@ -10,6 +10,7 @@
 //! JSON stay equal to Pandoc.
 
 use std::fmt::Write as _;
+use weavon_ast::SortCold as _;
 
 use crate::spans::{ByteSpan, SourceMap, SourceRange};
 
@@ -591,7 +592,7 @@ pub fn render_sarif(diagnostics: &[Diagnostic], sources: &SourceMap, tool_versio
         .iter()
         .map(|diagnostic| diagnostic.code.as_str())
         .collect();
-    codes.sort_unstable();
+    codes.sort_cold();
     codes.dedup();
     let rules = codes
         .iter()

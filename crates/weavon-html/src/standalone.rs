@@ -8,6 +8,7 @@
 //! document has no title, `css`, the include options and `-V`).
 
 use std::cell::RefCell;
+use weavon_ast::SortCold as _;
 
 use weavon_ast::{Attr, Block, Citation, Inline, Meta, MetaValue, Target};
 use weavon_core::shared::meta_context::{meta_to_context, normalize_date};
@@ -84,7 +85,7 @@ impl Html<'_> {
         let names: Vec<Val> = match meta.get("author") {
             Some(MetaValue::MetaList(items)) => {
                 let mut ranked: Vec<(u8, String)> = items.iter().filter_map(author_text).collect();
-                ranked.sort_by_key(|(rank, _)| *rank);
+                ranked.sort_cold_by_key(|(rank, _)| *rank);
                 ranked.into_iter().map(|(_, name)| text(name)).collect()
             }
             Some(single @ (MetaValue::MetaString(_) | MetaValue::MetaInlines(_))) => {

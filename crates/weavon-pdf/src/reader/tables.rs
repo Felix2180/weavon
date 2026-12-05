@@ -4,6 +4,7 @@
 //! and rectangles) and whitespace-aligned multi-column tables with `col_span`
 //! and `row_span` populated on Pandoc [`Cell`] values.
 
+use weavon_ast::SortCold as _;
 use weavon_ast::{
     Attr, Block, Caption, Cell, ColSpec, Row, Table, TableBody, TableFoot, TableHead,
 };
@@ -76,9 +77,9 @@ fn merge_rules(mut rules: Vec<PageRule>, horizontal: bool) -> Vec<PageRule> {
         return rules;
     }
     if horizontal {
-        rules.sort_by(|a, b| a.y0.total_cmp(&b.y0).then(a.x0.total_cmp(&b.x0)));
+        rules.sort_cold_by(|a, b| a.y0.total_cmp(&b.y0).then(a.x0.total_cmp(&b.x0)));
     } else {
-        rules.sort_by(|a, b| a.x0.total_cmp(&b.x0).then(a.y0.total_cmp(&b.y0)));
+        rules.sort_cold_by(|a, b| a.x0.total_cmp(&b.x0).then(a.y0.total_cmp(&b.y0)));
     }
     let mut clusters: Vec<Vec<PageRule>> = Vec::new();
     for rule in rules {
@@ -97,7 +98,7 @@ fn merge_rules(mut rules: Vec<PageRule>, horizontal: bool) -> Vec<PageRule> {
     let mut merged = Vec::new();
     for mut cluster in clusters {
         if horizontal {
-            cluster.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+            cluster.sort_cold_by(|a, b| a.x0.total_cmp(&b.x0));
             let y_avg =
                 cluster.iter().map(|r| (r.y0 + r.y1) * 0.5).sum::<f64>() / (cluster.len() as f64);
             let mut cur: Option<(f64, f64)> = None;
@@ -127,7 +128,7 @@ fn merge_rules(mut rules: Vec<PageRule>, horizontal: bool) -> Vec<PageRule> {
                 });
             }
         } else {
-            cluster.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+            cluster.sort_cold_by(|a, b| a.y0.total_cmp(&b.y0));
             let x_avg =
                 cluster.iter().map(|r| (r.x0 + r.x1) * 0.5).sum::<f64>() / (cluster.len() as f64);
             let mut cur: Option<(f64, f64)> = None;
@@ -166,7 +167,7 @@ fn cluster_coords(mut coords: Vec<f64>, tol: f64, descending: bool) -> Vec<f64> 
     if coords.is_empty() {
         return coords;
     }
-    coords.sort_by(f64::total_cmp);
+    coords.sort_cold_by(f64::total_cmp);
     let mut out = Vec::new();
     let mut sum = coords[0];
     let mut count = 1usize;
@@ -638,7 +639,7 @@ pub(crate) fn extract_ruled_tables(
         });
     }
 
-    tables.sort_by(|a, b| b.bbox[3].total_cmp(&a.bbox[3]));
+    tables.sort_cold_by(|a, b| b.bbox[3].total_cmp(&a.bbox[3]));
     Ok((tables, consumed))
 }
 

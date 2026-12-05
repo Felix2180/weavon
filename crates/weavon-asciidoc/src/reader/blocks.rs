@@ -1,4 +1,5 @@
 use std::path::Path;
+use weavon_ast::SortCold as _;
 
 use weavon_ast::{Attr, Block, Caption, Inline, ListAttributes, ListNumberStyle, MathType};
 use weavon_core::{Error, Result, shared};
@@ -280,7 +281,7 @@ impl State<'_> {
             for field in named {
                 attributes.parse(field);
             }
-            attributes.attr.attributes.sort();
+            attributes.attr.attributes.sort_cold();
             attributes.title = None;
             output.extend(self.with_title(attributes, vec![figure], depth)?);
             *i += 1;
@@ -353,7 +354,7 @@ impl State<'_> {
                     .collect();
                 block = Block::ordered_list(ListAttributes::default(), items);
             }
-            attributes.attr.attributes.sort();
+            attributes.attr.attributes.sort_cold();
             output.extend(self.with_title(attributes, vec![block], depth)?);
             return Ok(());
         }

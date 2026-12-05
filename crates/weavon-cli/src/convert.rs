@@ -21,6 +21,7 @@ pub use resources::{
     SandboxHost, check_highlight_style, data_file, data_path, print_highlight_style,
     resource_candidates,
 };
+use weavon::ast::SortCold as _;
 
 use std::io::{BufWriter, IsTerminal, Write as _};
 use std::path::Path;
@@ -486,7 +487,7 @@ pub fn log_text(messages: &[LogMessage]) -> String {
             // first, then the other keys in code point order.
             const KEY_ORDER: [&str; 6] =
                 ["contents", "message", "path", "source", "line", "column"];
-            fields.sort_by_key(|&(name, _)| {
+            fields.sort_cold_by_key(|&(name, _)| {
                 (
                     KEY_ORDER
                         .iter()

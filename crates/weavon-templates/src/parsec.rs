@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::rc::Rc;
+use weavon_ast::SortCold as _;
 
 /// A source position. Equality compares the name too, as Parsec's
 /// `SourcePos` does. The error merge compares only the line and the column.
@@ -161,7 +162,7 @@ impl fmt::Display for PErr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:", self.pos)?;
         let mut msgs = self.msgs().to_vec();
-        msgs.sort_by_key(Msg::rank);
+        msgs.sort_cold_by_key(Msg::rank);
         if msgs.is_empty() {
             return write!(f, "unknown parse error");
         }

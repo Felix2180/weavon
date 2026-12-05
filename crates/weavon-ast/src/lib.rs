@@ -46,6 +46,7 @@ mod case_fold;
 pub mod diff;
 mod drop;
 pub mod json;
+pub mod sort;
 pub mod source;
 #[cfg(test)]
 mod type_tests;
@@ -54,4 +55,5 @@ pub mod ucd;
 pub mod walk;
 
 pub use drop::{DropDeep, drop_deep};
+pub use sort::SortCold;
 pub use types::*;

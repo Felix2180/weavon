@@ -1,6 +1,7 @@
 //! The text, JSON and SARIF 2.1.0 forms of a [`LossReport`].
 
 use std::fmt::Write as _;
+use weavon_ast::SortCold as _;
 
 use weavon_core::diagnostics::SARIF_SCHEMA;
 
@@ -334,7 +335,7 @@ pub(super) fn sarif(report: &LossReport, tool_version: &str) -> String {
         .iter()
         .map(|event| event.code.as_str())
         .collect();
-    codes.sort_unstable();
+    codes.sort_cold();
     codes.dedup();
     let rules = codes
         .iter()

@@ -4,6 +4,7 @@ mod properties;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
+use weavon_ast::SortCold as _;
 
 use weavon_archive::media::{decode_data_uri, extension_for_mime, image_size_and_mime, sha1_hex};
 use weavon_archive::xml::escape_xml_attr;
@@ -751,7 +752,7 @@ fn finish(
     }
     if reference.imported {
         // Allocate the property IDs in numeric order and keep their XML order.
-        trailing.sort_by_key(|&(_, number)| number);
+        trailing.sort_cold_by_key(|&(_, number)| number);
         for (index, _) in trailing {
             reference.main_rels[index].id = format!("rId{}", allocate()).into();
         }
@@ -779,12 +780,12 @@ fn finish(
     let mut defaults: Vec<_> = reference.defaults.iter().collect();
     let mut overrides: Vec<_> = reference.overrides.iter().collect();
     if reference.imported {
-        defaults.sort_by_key(|(ext, _)| match ext.as_str() {
+        defaults.sort_cold_by_key(|(ext, _)| match ext.as_str() {
             "xml" => 0,
             "rels" => 1,
             _ => 2,
         });
-        overrides.sort_by_key(|(path, mime)| reference.manifest_order(path, mime));
+        overrides.sort_cold_by_key(|(path, mime)| reference.manifest_order(path, mime));
     }
     for (ext, mime) in defaults {
         let _ = write!(

@@ -2,6 +2,7 @@
 //! with data from GitHub `gemoji` (MIT).
 
 use std::sync::OnceLock;
+use weavon_ast::SortCold as _;
 
 use weavon_ast::Text;
 
@@ -61,7 +62,7 @@ impl Tables {
             alias_by_emoji: Vec::new(),
             starts: Vec::new(),
         };
-        first_rows.sort_by(|&a, &b| tables.row(a).1.cmp(tables.row(b).1));
+        first_rows.sort_cold_by(|&a, &b| tables.row(a).1.cmp(tables.row(b).1));
         tables.starts = first_rows
             .iter()
             .filter_map(|&index| tables.row(index).1.chars().next())

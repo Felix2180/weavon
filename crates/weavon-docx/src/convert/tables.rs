@@ -1,3 +1,4 @@
+use weavon_ast::SortCold as _;
 use weavon_ast::{
     Alignment, Attr, Block, Caption, Cell, ColSpec, ColWidth, Row, Table, TableBody, TableFoot,
     TableHead,
@@ -186,7 +187,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                 previous_is_header && row.cells.iter().any(|c| c.v_merge == VMerge::Continue);
             previous_is_header = row.is_header;
         }
-        raw_rows.sort_by_key(|row| !row.is_header);
+        raw_rows.sort_cold_by_key(|row| !row.is_header);
         let num_rows = raw_rows.len();
         let header_count = raw_rows.iter().take_while(|r| r.is_header).count();
 

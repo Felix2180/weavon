@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Component, Path};
+use weavon::ast::SortCold as _;
 
 use weavon::ast::{Inline, Meta, MetaValue, Pandoc};
 use weavon::{
@@ -364,7 +365,7 @@ fn load_translation_table(
                     .host()
                     .list_directory(&directory)
                     .unwrap_or_default();
-                files.sort_unstable();
+                files.sort_cold();
                 files
             });
             let file = files

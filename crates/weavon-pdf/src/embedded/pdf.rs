@@ -16,6 +16,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::{self, Write as _};
+use weavon_ast::SortCold as _;
 
 use weavon_core::shared::{civil_date, sha256_parts};
 use weavon_core::{Context, Diagnostic, Error, Result};
@@ -894,8 +895,8 @@ fn embed_face(file: &mut PdfFile, face: &Face, context: &mut Context) -> Result<
             .iter()
             .map(|(glyph, chars)| (code(*glyph), chars.iter().collect()))
             .collect();
-        widths.sort_unstable();
-        text.sort();
+        widths.sort_cold();
+        text.sort_cold();
         (widths, to_unicode_cmap(&text))
     };
     let identity = || coded(&|glyph| glyph.0);

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use weavon_ast::SortCold as _;
 
 use weavon_ast::{Attr, Block, Caption, Format, Inline, ListAttributes, MetaValue};
 use weavon_core::shared::auto_identifier;
@@ -159,7 +160,7 @@ fn planning_entries(mut line: &str) -> Vec<(&str, &str)> {
         entries.push((key, &rest[..=end]));
         line = &rest[end + 1..];
     }
-    entries.sort_by_key(|(key, _)| *key);
+    entries.sort_cold_by_key(|(key, _)| *key);
     entries
 }
 

@@ -6,6 +6,7 @@
 //! participants in columns and each event in its own row.
 
 use std::collections::BTreeMap;
+use weavon_ast::SortCold as _;
 
 use super::graph::{Limits, MAX_GROUP_DEPTH, MAX_GROUPS, check_label, one_line};
 use super::svg::{
@@ -460,7 +461,7 @@ fn layout(diagram: &Diagram, ids: &str) -> Result<String, String> {
         xs.first().copied().unwrap_or(0.0) - widths.first().copied().unwrap_or(80.0) / 2.0,
         xs.last().copied().unwrap_or(0.0) + widths.last().copied().unwrap_or(80.0) / 2.0,
     );
-    drawn_frames.sort_by_key(|frame| frame.depth);
+    drawn_frames.sort_cold_by_key(|frame| frame.depth);
     for frame in &drawn_frames {
         let Frame {
             kind,

@@ -4,6 +4,7 @@
 //! and Flexbox container/item layout rules.
 
 use std::collections::HashMap;
+use weavon_ast::SortCold as _;
 
 use weavon_ast::Attr;
 
@@ -623,7 +624,7 @@ impl Sheet {
                 }
             }
         }
-        matched.sort_by_key(|entry| (entry.selector.specificity(), entry.order));
+        matched.sort_cold_by_key(|entry| (entry.selector.specificity(), entry.order));
         let mut out = BoxRule::default();
         for entry in matched {
             out.merge(&entry.rule);

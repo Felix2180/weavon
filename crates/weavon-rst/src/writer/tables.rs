@@ -1,3 +1,4 @@
+use weavon_ast::SortCold as _;
 use weavon_ast::{Block, ColWidth, Row, Table};
 use weavon_core::{Error, Result};
 use weavon_layout::{Doc, hang, literal, nest, real_length, vcat};
@@ -169,7 +170,7 @@ impl Writer<'_> {
         if constrained && !explicit && cols > 0 {
             let mut available = columns.saturating_sub(cols * 3 + 1);
             let mut natural = widths.clone();
-            natural.sort_unstable();
+            natural.sort_cold();
             for (index, width) in natural.into_iter().enumerate() {
                 default_cap = available / (cols - index);
                 if width > default_cap {

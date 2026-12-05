@@ -14,6 +14,7 @@
 //!    edge becomes a straight line or a polyline through its virtual points.
 
 use std::collections::BTreeMap;
+use weavon_ast::SortCold as _;
 
 use super::svg::{
     Anchor, GROUP_FILL, LINE_HEIGHT, Marker, NODE_FILL, Stroke, Svg, label_lines, label_size,
@@ -507,7 +508,7 @@ pub(crate) fn compute_layout(
                 (key, slot)
             })
             .collect();
-        keys.sort_by(|a, b| a.0.total_cmp(&b.0).then(place[a.1].total_cmp(&place[b.1])));
+        keys.sort_cold_by(|a, b| a.0.total_cmp(&b.0).then(place[a.1].total_cmp(&place[b.1])));
         let sorted = group_together(keys.iter().map(|&(_, slot)| slot).collect(), layer);
         for (new_place, slot) in sorted.into_iter().enumerate() {
             place[slot] = new_place as f64;
@@ -569,7 +570,7 @@ pub(crate) fn compute_layout(
     let mut extents = Vec::with_capacity(layers.len());
     for (layer_index, layer) in layers.iter().enumerate() {
         let mut slots: Vec<usize> = (0..layer.len()).collect();
-        slots.sort_by(|a, b| place[layer_index][*a].total_cmp(&place[layer_index][*b]));
+        slots.sort_cold_by(|a, b| place[layer_index][*a].total_cmp(&place[layer_index][*b]));
         let mut along = vec![0.0; layer.len()];
         let mut cursor = 0.0;
         let mut previous_group: Option<Option<usize>> = None;
@@ -611,7 +612,7 @@ pub(crate) fn compute_layout(
         .collect();
 
     let mut group_order: Vec<usize> = (0..groups.len()).collect();
-    group_order.sort_by_key(|&index| groups[index].depth);
+    group_order.sort_cold_by_key(|&index| groups[index].depth);
     let mut group_boxes: Vec<Option<(f64, f64, f64, f64)>> = vec![None; groups.len()];
     for &index in group_order.iter().rev() {
         let group = &groups[index];

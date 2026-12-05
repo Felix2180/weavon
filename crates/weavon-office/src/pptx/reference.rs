@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 use std::sync::Arc;
+use weavon_ast::SortCold as _;
 
 use weavon_archive::media::is_safe_media_path;
 use weavon_archive::opc::{self, Relationship};
@@ -949,7 +950,7 @@ impl Reference {
             .collect();
         if native {
             let mut custom: Vec<_> = layouts.into_values().collect();
-            custom.sort_by(|a, b| a.name.cmp(&b.name).then(a.path.cmp(&b.path)));
+            custom.sort_cold_by(|a, b| a.name.cmp(&b.name).then(a.path.cmp(&b.path)));
             reference.layouts.extend(custom);
         }
         Ok(reference)

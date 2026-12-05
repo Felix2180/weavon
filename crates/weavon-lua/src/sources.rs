@@ -8,6 +8,7 @@
 //! `lpeg-1.1.0.tar.gz` (SHA-256
 //! `4b155d67d2246c1ffa7ad7bc466c1ea899bbc40fef0257cc9c03cecbaed4352a`).
 
+use weavon_ast::SortCold as _;
 use weavon_core::shared::sha256_hex;
 
 /// The SHA-256 of each file of `lua-5.4.8/`, computed from the archive.
@@ -339,9 +340,9 @@ fn check_copy(folder: &str, hashes: &[(&str, &str)]) {
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|name| !name.starts_with("._"))
         .collect();
-    names.sort();
+    names.sort_cold();
     let mut expected: Vec<&str> = hashes.iter().map(|(name, _)| *name).collect();
-    expected.sort();
+    expected.sort_cold();
     assert_eq!(names, expected);
 }
 
