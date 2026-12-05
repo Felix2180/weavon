@@ -409,17 +409,21 @@ impl Parser {
                 item.push(line.dedent(0));
                 j += 1;
             }
-            // An unclosed div of the item closes at the line after it.
-            let next_line = lines.get(j).map(|l| l.n);
+            // An unclosed div of the item closes at the line after it, also
+            // when that line is the closing tag that cut the lines (oracle:
+            // `<div>`, `- <div>`, `</div>` reports line 3).
+            let next_line = lines.get(j).map(|l| l.n).or(self.cut_line);
             if is_example {
                 raw_items.push((item_owned, next_line));
             } else {
                 let saved = std::mem::replace(&mut self.in_list, true);
                 let end_line = self.end_line;
+                let cut_line = self.cut_line.take();
                 self.end_line = next_line.unwrap_or(end_line);
                 let blocks = self.blocks(&item_buf);
                 self.in_list = saved;
                 self.end_line = end_line;
+                self.cut_line = cut_line;
                 match blocks {
                     Ok(blocks) => items.push(blocks),
                     Err(err) => {
@@ -438,10 +442,12 @@ impl Parser {
             for (item, next_line) in raw_items {
                 let saved = std::mem::replace(&mut self.in_list, true);
                 let end_line = self.end_line;
+                let cut_line = self.cut_line.take();
                 self.end_line = next_line.unwrap_or(end_line);
                 let blocks = self.blocks(&item);
                 self.in_list = saved;
                 self.end_line = end_line;
+                self.cut_line = cut_line;
                 items.push(blocks?);
             }
         }
@@ -529,10 +535,17 @@ impl Parser {
         let inner = [first.tail(rest, first.n)];
         let saved = std::mem::replace(&mut self.in_list, true);
         let extra = levels.len().saturating_sub(1);
+        // An unclosed div of the item closes at the line after it, as in
+        // `list`.
+        let end_line = self.end_line;
+        let cut_line = self.cut_line.take();
+        self.end_line = next.map(|l| l.n).or(cut_line).unwrap_or(end_line);
         self.depth += extra;
         let blocks = self.blocks(&inner);
         self.depth -= extra;
         self.in_list = saved;
+        self.end_line = end_line;
+        self.cut_line = cut_line;
         let mut blocks = blocks?;
         for (kind, attrs) in levels.into_iter().rev() {
             blocks = vec![match kind {

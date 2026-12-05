@@ -31,20 +31,14 @@ fn closes_code_fence(t: &str, c: char, n: usize) -> bool {
 }
 
 impl Parser {
-    /// Returns the index of the line that ends a TeX environment that the
-    /// paragraph lines `range` leave open. `at` is the index of `lines` in
-    /// the slice of `fences`.
-    pub(super) fn open_tex_end(
-        &self,
-        lines: &[Ln],
-        range: Range<usize>,
-        at: usize,
-        fences: &mut FenceMemo,
-    ) -> Option<usize> {
+    /// Returns the index of the line of `lines` that ends a TeX environment
+    /// that the paragraph lines `range` leave open: the first line below
+    /// them with its `\end`.
+    pub(super) fn open_tex_end(&mut self, lines: &[Ln], range: Range<usize>) -> Option<usize> {
         if !self.ext(Extension::RawTex) {
             return None;
         }
-        let end = range.end;
+        let (start, end) = (range.start, range.end);
         let slice = lines.get(range)?;
         if !slice.iter().any(|l| l.t().contains("\\begin{")) {
             return None;
@@ -52,30 +46,26 @@ impl Parser {
         let text: Vec<&str> = slice.iter().map(|l| l.t()).collect();
         let text = text.join("\n");
         crate::step(text.len());
-        let name = text.match_indices("\\begin{").find_map(|(k, _)| {
+        let (at, name) = text.match_indices("\\begin{").find_map(|(k, _)| {
             let rest = text.get(k + 7..)?;
             let name = rest.get(..rest.find('}')?)?;
             let marker = format!("\\end{{{name}}}");
-            (!name.is_empty() && !rest.contains(&marker)).then(|| Text::new(name))
+            (!name.is_empty() && !rest.contains(&marker)).then(|| (k, Text::new(name)))
         })?;
-        let marker = format!("\\end{{{name}}}");
-        let from = at + end + 1;
-        if let Some(&(start, found)) = fences.tex_ends.get(&name)
-            && from >= start
-            && found.is_none_or(|m| m >= from)
-        {
-            return found.map(|m| m - at);
+        let after = text
+            .get(at + "\\begin{}".len() + name.len()..)
+            .unwrap_or("");
+        if !checks_nesting(&name, after) {
+            return self.raw_ends.first_tex_end(lines, end + 1, &name);
         }
-        let found = lines
-            .get(end + 1..)?
-            .iter()
-            .position(|l| {
-                crate::step(1 + l.t().len());
-                l.t().contains(&marker)
-            })
-            .map(|k| at + end + 1 + k);
-        fences.tex_ends.insert(name, (from, found));
-        found.map(|m| m - at)
+        // The content of the environment holds only whole environments
+        // (oracle: `\begin{center}`, `\begin{quote}`, `\end{center}`, ``,
+        // `\end{quote}` gives two paragraphs).
+        let line = text.get(..at)?.matches('\n').count();
+        let byte = at - text.get(..at)?.rfind('\n').map_or(0, |k| k + 1);
+        let open = (start + line, byte);
+        let (close, _) = self.raw_ends.tex_env_end(lines, lines.len(), open, &name)?;
+        (close > end).then_some(close)
     }
 
     /// Parses a fenced code block at `lines`, which start at line `at` of
@@ -373,35 +363,21 @@ impl Parser {
         {
             return Ok(None);
         }
-        let mut j = 1;
-        let mut bytes = s.len();
-        let may_span_lines = s.starts_with("\\parbox") || s.starts_with("\\makeatletter");
-        while let Some(line) = lines.get(j) {
-            if line.is_blank()
-                || bytes >= 64 * 1024
-                || (!may_span_lines && !line.t().trim_start_matches(SPACE).starts_with('\\'))
-            {
-                break;
-            }
-            bytes = bytes.saturating_add(line.t().len() + 1);
-            crate::step(1);
-            j += 1;
-        }
-        let parts: Vec<&str> = std::iter::once(s)
-            .chain(lines.get(1..j).unwrap_or(&[]).iter().map(Ln::t))
-            .collect();
-        let text = parts.join("\n");
-        crate::step(text.len());
-        let Some((end, raw)) = weavon_latex_reader::raw_tex_block(&text) else {
+        let Some((line, col, raw)) =
+            raw_tex_commands(s, lines.get(1..).unwrap_or(&[]), &mut self.raw_ends)
+        else {
             return Ok(None);
         };
-        let before = text.get(..end).unwrap_or("");
-        let line = before.matches('\n').count();
-        let line_text = parts.get(line).copied().unwrap_or("");
-        let col = end - before.rfind('\n').map_or(0, |k| k + 1);
         out.push(Block::raw_block(Format::new("tex"), raw));
+        let line_text = if line == 0 {
+            s
+        } else {
+            lines.get(line).map_or("", Ln::t)
+        };
         let rest_len = line_text.len().saturating_sub(col);
-        Ok(Some(self.rest_after(lines, line, rest_len, false, out)?))
+        Ok(Some(
+            self.rest_after(lines, line, rest_len, true, false, out)?,
+        ))
     }
 
     /// Reads an environment that is not math, from `\begin{` to its
@@ -419,80 +395,38 @@ impl Parser {
         {
             return Ok(None);
         }
-        let end = format!("\\end{{{name}}}");
-        let begin = format!("\\begin{{{name}}}");
-        // No end marker on this line or below: no search for the closer.
-        if !lines.first().is_some_and(|l| l.t().contains(&end))
-            && self.marker_below(lines, &end).is_none()
-        {
+        let Some(first) = lines.first() else {
             return Ok(None);
-        }
-        let mut depth = 0usize;
-        for (j, line) in lines.iter().enumerate() {
-            crate::step(1);
-            let t = if j == 0 {
-                line.t().trim_start_matches(SPACE)
-            } else {
-                line.t()
-            };
-            // The markers of the line in order; the closer that brings the
-            // depth to zero ends the environment.
-            let mut marks: Vec<(usize, bool)> = t
-                .match_indices(&begin)
-                .map(|(k, _)| (k, true))
-                .chain(t.match_indices(&end).map(|(k, _)| (k, false)))
-                .collect();
-            marks.sort_unstable();
-            let mut close_at = None;
-            for (k, opens) in marks {
-                if opens {
-                    depth += 1;
-                } else {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        close_at = Some(k + end.len());
-                        break;
-                    }
-                }
+        };
+        let open = first.t().len() - first.t().trim_start_matches(SPACE).len();
+        let Some((j, close_at)) = self
+            .raw_ends
+            .tex_env_end(lines, lines.len(), (0, open), &name)
+        else {
+            return Ok(None);
+        };
+        let line_text = |k: usize| lines.get(k).map_or("", Ln::t);
+        let raw = if j == 0 {
+            Text::new(first.t().get(open..close_at).unwrap_or(""))
+        } else {
+            let mut raw = Text::new(first.t().get(open..).unwrap_or(""));
+            for k in 1..j {
+                crate::step(1);
+                raw.push('\n');
+                raw.push_str(line_text(k));
             }
-            let Some(close_at) = close_at else {
-                continue;
-            };
-            let mut body: Vec<&str> = std::iter::once(
-                lines
-                    .first()
-                    .map_or("", |l| l.t().trim_start_matches(SPACE)),
-            )
-            .chain(lines.get(1..j).unwrap_or(&[]).iter().map(Ln::t))
-            .take(j)
-            .collect();
-            body.push(t.get(..close_at).unwrap_or(t));
-            out.push(Block::raw_block(
-                Format::new("tex"),
-                Text::new(body.join("\n")),
-            ));
-            let rest_len = t.len().saturating_sub(close_at);
-            return Ok(Some(self.rest_after(lines, j, rest_len, false, out)?));
-        }
-        Ok(None)
+            raw.push('\n');
+            raw.push_str(line_text(j).get(..close_at).unwrap_or(""));
+            raw
+        };
+        out.push(Block::raw_block(Format::new("tex"), raw));
+        let rest_len = line_text(j).len().saturating_sub(close_at);
+        Ok(Some(self.rest_after(lines, j, rest_len, true, false, out)?))
     }
 
     /// Keeps the macro definitions of the raw TeX `raw` for the math that
     /// follows, with `latex_macros`.
     pub(crate) fn define_macros(&mut self, raw: &str) {
-        const DEFINITIONS: &[&str] = &[
-            "\\newcommand",
-            "\\renewcommand",
-            "\\providecommand",
-            "\\def",
-            "\\gdef",
-            "\\edef",
-            "\\xdef",
-            "\\let",
-            "\\DeclareMathOperator",
-            "\\newenvironment",
-            "\\renewenvironment",
-        ];
         if !self.counting
             && self.ext(Extension::LatexMacros)
             && DEFINITIONS.iter().any(|d| raw.contains(d))
@@ -520,14 +454,375 @@ impl Parser {
     }
 }
 
+/// The commands that define macros for `latex_macros`.
+const DEFINITIONS: &[&str] = &[
+    "\\newcommand",
+    "\\renewcommand",
+    "\\providecommand",
+    "\\def",
+    "\\gdef",
+    "\\edef",
+    "\\xdef",
+    "\\let",
+    "\\DeclareMathOperator",
+    "\\newenvironment",
+    "\\renewenvironment",
+];
+
+/// How the arguments of the last command of a text can continue on the
+/// next line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Arguments {
+    /// They cannot: the command is not one of the kinds below.
+    Closed,
+    /// The line break before them is a space, as for `\section`.
+    AfterSpace,
+    /// The reader of a definition reads the line break itself.
+    AfterLineBreak,
+}
+
+/// Reads the raw TeX commands that start `first`, with the lines in `rest`
+/// after it that can continue them, as `weavon_latex_reader::raw_tex_block`
+/// does. Returns the line of the end (0 for `first`, `k` for `rest[k - 1]`),
+/// the byte position of the end in the text of that line, and the raw TeX.
+///
+/// A line that starts with a backslash can hold the next command. A line
+/// that starts with `{` or `[` can hold the arguments of a command of a
+/// block or of `\parbox`, as the line break between them is a space in TeX
+/// (oracle: `\section`, `{</div>}` is one raw block). The arguments of
+/// another command stay on its line (oracle: `\foo`, `{a}` gives a raw
+/// block and a paragraph). A group that a line does not close continues on
+/// the next line (oracle: `\section{`, `</div>}` is one raw block), and a
+/// TeX comment before arguments on the next line is a part of the space
+/// (oracle: `\section%`, `{</div>}` is one raw block).
+///
+/// The lines are read only as far as the commands can reach them: a group
+/// that no line of the paragraph closes stops the reading, and the reader
+/// checks the text each time that the number of lines doubles. So the work
+/// for the commands of many lines stays linear in their size.
+pub(super) fn raw_tex_commands(
+    first: &str,
+    rest: &[Ln],
+    ends: &mut RawEnds,
+) -> Option<(usize, usize, Text)> {
+    let may_span_lines = first.starts_with("\\parbox") || first.starts_with("\\makeatletter");
+    // The text that the parse reads, where a line break before arguments
+    // is a space and a TeX comment that the commands read is spaces, and
+    // the text with the line breaks: both have one length.
+    let mut parsed = String::from(first);
+    let mut joined = String::from(first);
+    let mut groups = Groups::default();
+    // The last line so far up to its comment, the position of the comment
+    // in `parsed`, and how the arguments of its last command can continue
+    // when a line of arguments alone kept them open. The state of the other
+    // lines is read only before a line that starts with a group.
+    let sign = comment_sign(first);
+    let mut last = first.get(..sign.unwrap_or(first.len())).unwrap_or(first);
+    groups.read(last);
+    let mut comment = sign.map(|k| (k, first.len()));
+    let mut kept_open = None;
+    blank_group_comment(&mut parsed, &groups, &mut comment);
+    // The lines that the parse can read before the next check.
+    let mut budget = 1;
+    for (k, line) in rest.iter().enumerate() {
+        let t = line.t();
+        let lead = t.trim_start_matches(SPACE);
+        let sign = comment_sign(t);
+        let content = t.get(..sign.unwrap_or(t.len())).unwrap_or(t);
+        let in_group = groups.open();
+        // A line of arguments counts when the command before it takes them.
+        let args = if !in_group && lead.starts_with(['{', '[']) {
+            let open = match kept_open {
+                Some(open) => open,
+                // A comment after a bare `\parbox` ends it (oracle:
+                // `\parbox%`, `{a}{b}` is text).
+                None if comment.is_some() && last.trim_end().ends_with("\\parbox") => {
+                    Arguments::Closed
+                }
+                None => arguments_after(last),
+            };
+            (open != Arguments::Closed).then(|| (open, argument_groups(content)))
+        } else {
+            None
+        };
+        if line.is_blank()
+            || joined.len() >= MAX_COMMANDS_LENGTH
+            || !(in_group || may_span_lines || args.is_some() || lead.starts_with('\\'))
+            // A group that no line of the paragraph closes gives no raw
+            // block, or no arguments when it is not one of them, without
+            // its lines (oracle: `\section`, `{a`, ``, `b` is text).
+            || in_group
+                && !ends.group_closes(rest, k, groups.depth, MAX_COMMANDS_LENGTH - joined.len())
+        {
+            break;
+        }
+        // The comment before arguments is a part of the space before them.
+        let space = comment.filter(|_| args.is_some());
+        if k == budget {
+            if !commands_reach_end(&parsed, space, &groups, in_group || args.is_some()) {
+                break;
+            }
+            budget *= 2;
+        }
+        crate::step(1);
+        if let Some((from, to)) = space {
+            blank_bytes(&mut parsed, from, to);
+        }
+        parsed.push(match args {
+            Some((Arguments::AfterSpace, _)) => ' ',
+            _ => '\n',
+        });
+        let line_start = parsed.len();
+        parsed.push_str(t);
+        joined.push('\n');
+        joined.push_str(t);
+        groups.read(content);
+        comment = sign.map(|k| (line_start + k, line_start + t.len()));
+        blank_group_comment(&mut parsed, &groups, &mut comment);
+        last = content;
+        kept_open = args.and_then(|(open, only)| only.then_some(open));
+    }
+    crate::step(parsed.len());
+    let (end, raw) = weavon_latex_reader::raw_tex_block(&parsed)?;
+    // The raw TeX is a part of the text; it keeps the line breaks.
+    let raw = joined.get(..raw.len()).map_or(raw, Text::new);
+    let before = joined.get(..end)?;
+    let line = before.matches('\n').count();
+    let col = end - before.rfind('\n').map_or(0, |k| k + 1);
+    Some((line, col, raw))
+}
+
+/// The longest text of raw TeX commands that `raw_tex_commands` reads.
+const MAX_COMMANDS_LENGTH: usize = 64 * 1024;
+
+/// Tells whether the raw TeX commands of `parsed` can reach the next line:
+/// they reach the end of the text when its open groups close there and the
+/// comment `space` is spaces. The reader looks at no text after the end of
+/// commands that end before, so more lines do not change them. Commands
+/// that the reader does not take can still take arguments on the next line
+/// when `arguments_follow`.
+fn commands_reach_end(
+    parsed: &str,
+    space: Option<(usize, usize)>,
+    groups: &Groups,
+    arguments_follow: bool,
+) -> bool {
+    let mut text = String::with_capacity(parsed.len() + groups.open.len());
+    text.push_str(parsed);
+    if let Some((from, to)) = space {
+        blank_bytes(&mut text, from, to);
+    }
+    text.extend(
+        groups
+            .open
+            .iter()
+            .rev()
+            .map(|&b| if b == b'{' { '}' } else { ']' }),
+    );
+    crate::step(text.len());
+    match weavon_latex_reader::raw_tex_block(&text) {
+        Some((end, _)) => {
+            end >= text
+                .get(..parsed.len())
+                .unwrap_or(parsed)
+                .trim_end_matches([' ', '\t'])
+                .len()
+        }
+        None => arguments_follow,
+    }
+}
+
+/// The groups of TeX arguments, `{` and `[`, that are open at the end of a
+/// line: the openers minus the closers, as `raw_ends::group_delta` counts
+/// them, and the open ones in order.
+#[derive(Default)]
+struct Groups {
+    depth: i64,
+    open: Vec<u8>,
+}
+
+impl Groups {
+    fn open(&self) -> bool {
+        self.depth > 0
+    }
+
+    /// Reads the groups of `t`, which holds no TeX comment. A backslash
+    /// escapes the next character.
+    fn read(&mut self, t: &str) {
+        let bytes = t.as_bytes();
+        crate::step(bytes.len());
+        let mut k = 0;
+        while let Some(&b) = bytes.get(k) {
+            match b {
+                b'\\' => k += 1,
+                b'{' | b'[' => {
+                    self.depth += 1;
+                    self.open.push(b);
+                }
+                b'}' | b']' => {
+                    self.depth -= 1;
+                    self.open.pop();
+                }
+                _ => {}
+            }
+            k += 1;
+        }
+        if self.depth <= 0 {
+            self.open.clear();
+        }
+    }
+}
+
+/// Returns the position of the `%` that starts the TeX comment of `t`: no
+/// odd run of backslashes escapes it.
+fn comment_sign(t: &str) -> Option<usize> {
+    let bytes = t.as_bytes();
+    crate::step(bytes.len());
+    let mut k = 0;
+    while let Some(&b) = bytes.get(k) {
+        match b {
+            b'\\' => k += 1,
+            b'%' => return Some(k),
+            _ => {}
+        }
+        k += 1;
+    }
+    None
+}
+
+/// Makes the bytes `from..to` of `parsed` spaces. They are a TeX comment,
+/// so they hold whole characters.
+fn blank_bytes(parsed: &mut String, from: usize, to: usize) {
+    if parsed.is_char_boundary(from) && parsed.is_char_boundary(to) && from <= to {
+        parsed.replace_range(from..to, &" ".repeat(to - from));
+    }
+}
+
+/// Makes the comment of the last line spaces when it is in a group, as the
+/// group reads it. A comment outside of a group stays for the next line.
+fn blank_group_comment(parsed: &mut String, groups: &Groups, comment: &mut Option<(usize, usize)>) {
+    if groups.open()
+        && let Some((from, to)) = comment.take()
+    {
+        blank_bytes(parsed, from, to);
+    }
+}
+
+/// Tells how the arguments of the command at the end of `line` can
+/// continue on the next line. Only a star, options and argument groups
+/// follow the command on the line.
+fn arguments_after(line: &str) -> Arguments {
+    let mut s = line.trim_end_matches([' ', '\t']);
+    crate::step(s.len());
+    let mut groups = 0;
+    loop {
+        let (open, close) = match s.as_bytes().last() {
+            Some(b'}') => (b'{', b'}'),
+            Some(b']') => (b'[', b']'),
+            Some(b'*') => {
+                s = s.get(..s.len() - 1).unwrap_or("");
+                continue;
+            }
+            _ => break,
+        };
+        let mut depth = 0usize;
+        let mut start = None;
+        for (k, &b) in s.as_bytes().iter().enumerate().rev() {
+            if b == close {
+                depth += 1;
+            } else if b == open {
+                depth -= 1;
+                if depth == 0 {
+                    start = Some(k);
+                    break;
+                }
+            }
+        }
+        let Some(start) = start else {
+            return Arguments::Closed;
+        };
+        s = s.get(..start).unwrap_or("").trim_end_matches([' ', '\t']);
+        groups += 1;
+    }
+    let name_start = s.trim_end_matches(char::is_alphabetic);
+    let name = s.get(name_start.len()..).unwrap_or("");
+    if !name_start.ends_with('\\') || name.is_empty() {
+        return Arguments::Closed;
+    }
+    // The macro that a definition defines can be a control word without
+    // braces (oracle: `\newcommand\x`, `{y}` is one raw block).
+    let definer = name_start
+        .strip_suffix('\\')
+        .unwrap_or("")
+        .trim_end_matches([' ', '\t', '*']);
+    let definer_start = definer.trim_end_matches(char::is_alphabetic);
+    let definer_name = definer.get(definer_start.len()..).unwrap_or("");
+    if definer_start.ends_with('\\')
+        && !matches!(definer_name, "def" | "gdef" | "edef" | "xdef" | "let")
+        && DEFINITIONS.iter().any(|d| d.get(1..) == Some(definer_name))
+    {
+        Arguments::AfterLineBreak
+    } else if name == "parbox"
+        || weavon_latex_reader::command_class(name) == weavon_latex_reader::CommandClass::Block
+    {
+        Arguments::AfterSpace
+    } else if groups > 0 && DEFINITIONS.iter().any(|d| d.get(1..) == Some(name)) {
+        // The first argument of a definition is on its line (oracle:
+        // `\renewcommand`, `{\x}`, `{y}` is text).
+        Arguments::AfterLineBreak
+    } else {
+        Arguments::Closed
+    }
+}
+
+/// Reads the option and argument groups at the start of `line`, which
+/// starts with a group, after spaces. Tells whether the line holds only
+/// groups that close on it. A backslash escapes the next character.
+fn argument_groups(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    crate::step(bytes.len());
+    let mut k = 0;
+    loop {
+        while bytes.get(k).is_some_and(|b| matches!(b, b' ' | b'\t')) {
+            k += 1;
+        }
+        let (open, close) = match bytes.get(k) {
+            Some(b'{') => (b'{', b'}'),
+            Some(b'[') => (b'[', b']'),
+            None => return true,
+            _ => return false,
+        };
+        let mut depth = 0usize;
+        loop {
+            match bytes.get(k) {
+                None => return false,
+                Some(b'\\') => k += 1,
+                Some(&b) if b == open => depth += 1,
+                Some(&b) if b == close => {
+                    depth -= 1;
+                    if depth == 0 {
+                        k += 1;
+                        break;
+                    }
+                }
+                Some(_) => {}
+            }
+            k += 1;
+        }
+    }
+}
+
 /// Tells whether the text from byte `i` of `text` starts with raw TeX that
 /// Pandoc reads as a block in a paragraph: a command of class `Block` or an
 /// environment that is not math, with its end. `ends` gets the last
 /// position of each `\end{name}` of `text` at the first environment.
+/// `environments` gets the environments of `text` at the first one whose
+/// content `checks_nesting` checks.
 pub(super) fn tex_block_at<'t>(
     text: &'t str,
     i: usize,
     ends: &mut Option<HashMap<&'t str, usize>>,
+    environments: &mut Option<TexText>,
 ) -> bool {
     use weavon_latex_reader::{CommandClass, RawKind};
     let rest = text.get(i..).unwrap_or("");
@@ -558,6 +853,15 @@ pub(super) fn tex_block_at<'t>(
             }
             ends
         });
+        let after = rest.get("\\begin{}".len() + env.len()..).unwrap_or("");
+        if checks_nesting(env, after)
+            && environments
+                .get_or_insert_with(|| TexText::new(text))
+                .env_end(i, env)
+                .is_none()
+        {
+            return false;
+        }
         match ends.get(env) {
             Some(&end) if end > i => rest.get(..end - i + env.len() + 6).unwrap_or(rest),
             _ => return false,

@@ -553,3 +553,152 @@ from = "markdown-smart"
 input = '''
 Mr. Smith arrived.
 '''
+
+# GitHub issue 7: with `intraword_underscores`, an underscore right after a
+# word is text. A word of Pandoc ends with a letter, a digit or a full stop.
+
+[[case]]
+id = "gh7-underscore-after-full-stop"
+to = ["html"]
+input = "._b_\n"
+
+[[case]]
+id = "gh7-underscore-after-word-and-full-stop"
+input = "a._b_ c\n\na.__b__\n\na.___b___\n\na._b_c\n\n._b_c\n\nfoo._bar._baz\n"
+
+[[case]]
+id = "gh7-percent-encoded-url"
+to = ["html"]
+input = "https://upload.wikimedia.org/wikipedia/commons/a/ab/Foo_%D0%9F._%D0%90._%D0%9A.jpg\n\nFoo_%D0%9F._%D0%90._%D0%9A.jpg\n"
+
+[[case]]
+id = "gh7-percent-encoded-url-bare-uris"
+from = "markdown+autolink_bare_uris"
+input = "https://upload.wikimedia.org/wikipedia/commons/a/ab/Foo_%D0%9F._%D0%90._%D0%9A.jpg\n"
+
+[[case]]
+id = "gh7-full-stop-runs-with-smart"
+input = ".._b_\n\n..._b_\n\n...._b_\n\n....._b_\n\n......_b_\n\na..._b_ c\n"
+
+[[case]]
+id = "gh7-full-stop-runs-without-smart"
+from = "markdown-smart"
+input = ".._b_\n\n..._b_\n\n...._b_\n\na..._b_ c\n"
+
+[[case]]
+id = "gh7-escaped-full-stop"
+input = "\\._b_\n\na\\._b_ c\n\n\\.._b_\n\n\\\\._b_\n"
+
+[[case]]
+id = "gh7-underscore-run-after-word"
+input = "a__b_ c\n\na___b___ c\n\na___b_ c\n\na____b_ c\n\na__b__ c\n\na__b c_\n\na.__b c_\n"
+
+[[case]]
+id = "gh7-closer-after-full-stop"
+input = "x _b._ y\n\n_b_.\n\n_a._b_\n\n_b_._c_\n\n_x a._b_ y_\n"
+
+[[case]]
+id = "gh7-other-text-before-underscore"
+input = "a,_b_\n\na.*b*\n\n.*b*\n\nMr._b_\n\ne.g._b_\n\n1._b_\n\n[a._b_](u)\n\na._*b*_ c\n"
+
+[[case]]
+id = "gh7-without-intraword-underscores"
+from = "markdown-intraword_underscores"
+input = "._b_\n\na._b_ c\n\na.__b__\n\na__b_ c\n"
+
+[[case]]
+id = "gh7-phpextra"
+from = "markdown_phpextra"
+input = "._b_\n\na._b_ c\n\n..._b_\n\na__b_ c\n"
+
+# Review of GitHub issue 7, finding 6: the end of an emphasis ends a word, so
+# an underscore there is text and does not break a quote or a strikeout.
+
+[[case]]
+id = "gh7-review-underscores-in-double-quote"
+input = "\"a___b___\"\n"
+
+[[case]]
+id = "gh7-review-underscores-in-single-quote"
+input = "'a___b___'\n"
+
+[[case]]
+id = "gh7-review-underscores-in-strikeout"
+input = "~~a___b___~~\n"
+
+[[case]]
+id = "gh7-review-underscores-in-strikeout-and-after"
+input = "~~a___b___~~ z_\n"
+
+[[case]]
+id = "gh7-review-underscore-runs-after-word"
+input = "a__b_ c\n\na___b___\n"
+
+[[case]]
+id = "gh7-review-underscore-after-emphasis"
+input = "*a*_b_\n\n*a*__b_\n\n*a*___b_\n\n**a**___b___\n\n***a***_b_\n\n___a___b_ c\n"
+
+[[case]]
+id = "gh7-review-underscore-after-raw-tex"
+input = "\\foo_b_\n"
+
+# Finding 7: a short script does not end a word, and a long script reads its
+# escapes and entities before it parses its text.
+
+[[case]]
+id = "gh7-review-strong-after-short-superscript"
+from = "markdown_mmd"
+input = "^a__b__\n"
+
+[[case]]
+id = "gh7-review-strong-after-short-subscript"
+from = "markdown_mmd"
+input = "~a__b__\n"
+
+[[case]]
+id = "gh7-review-emphasis-after-short-superscript"
+from = "markdown_mmd"
+input = "^a_b_ x^a__b__ z\n"
+
+[[case]]
+id = "gh7-review-escaped-full-stop-in-superscript"
+input = "^\\._b_^\n"
+
+[[case]]
+id = "gh7-review-escaped-backslash-in-superscript"
+input = "^\\\\._b_^\n"
+
+[[case]]
+id = "gh7-review-escaped-full-stop-in-subscript"
+input = "~\\._b_~\n"
+
+[[case]]
+id = "gh7-review-escaped-backslash-in-subscript"
+input = "~\\\\._b_~\n"
+
+[[case]]
+id = "gh7-review-escapes-and-entities-in-scripts"
+input = "^\\*a*^\n\n~\\*a*~\n\n^&#92;*a*^\n\n^&amp;amp;^\n\n^\\^b\\^^\n\n^a\\ b^\n\n^`a\\*`^\n\n^&lt;b&gt;x^\n"
+
+# Re-check finding 7: an emphasis with no closer in a long script keeps the
+# contents that its attempt read.
+
+[[case]]
+id = "gh7-recheck-failed-emphasis-in-superscript"
+input = "^_a__b_^\n"
+
+[[case]]
+id = "gh7-recheck-failed-emphasis-in-subscript"
+input = "~_a__b_~\n"
+
+[[case]]
+id = "gh7-recheck-strong-emphasis-in-superscript"
+input = "^_a___b___^\n"
+
+[[case]]
+id = "gh7-recheck-strong-emphasis-in-subscript"
+input = "~_a___b___~\n"
+
+[[case]]
+id = "gh7-recheck-failed-emphasis-variants-in-scripts"
+input = "^__a__b__^\n\n^_a__b__c_^\n\n^_a__^\n\n^*a^\n\n^**a*^\n\n^\"*b\"^\n"

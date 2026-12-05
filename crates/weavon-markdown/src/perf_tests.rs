@@ -742,3 +742,266 @@ fn short_paragraphs_after_high_cardinality_backticks_stay_constant_work() {
         "short paragraphs did not scale linearly: delta_200={delta_200}, delta_800={delta_800}"
     );
 }
+
+/// A format, a name, and the input for a number of repetitions.
+type RawForm = (&'static str, &'static str, fn(usize) -> String);
+
+/// Raw HTML elements whose closer search could read the rest of the input
+/// again for each element: unclosed openers with one closer at the end
+/// (review finding: 1,000 openers took 4 times as long as 500), complete
+/// elements on one line or on many lines, and unclosed openers of two
+/// names, in a list or in a block quote.
+#[test]
+fn raw_html_element_searches_grow_linearly() {
+    const MA: &str = "markdown+markdown_attribute";
+    let forms: &[RawForm] = &[
+        (MA, "unclosed openers with one closer", |n| {
+            format!("<div>\n{}</section>\n</div>\n", "<section>\n".repeat(n))
+        }),
+        (MA, "complete elements on one line", |n| {
+            format!("{}\n", "<section>x</section>".repeat(n))
+        }),
+        (MA, "complete elements on one line in a div", |n| {
+            format!("<div>\n{}\n</div>\n", "<section>x</section>".repeat(n))
+        }),
+        (MA, "complete elements on many lines", |n| {
+            "<section>x</section>\n".repeat(n)
+        }),
+        (MA, "verbatim elements on many lines", |n| {
+            format!("<div>\n{}</div>\n", "<pre>x</pre>\n".repeat(n))
+        }),
+        (MA, "unclosed openers of two names", |n| {
+            format!("<div>\n{}</div>\n", "<section>\n<article>\n".repeat(n))
+        }),
+        (MA, "unclosed openers in block quotes", |n| {
+            format!("<div>\n{}</div>\n", "> <section>\n".repeat(n))
+        }),
+        ("markdown", "unclosed openers in list items", |n| {
+            format!("<div>\n{}</div>\n", "- <section>\n".repeat(n))
+        }),
+        (
+            "markdown",
+            "unclosed markdown openers with one closer",
+            |n| format!("<div>\n{}</section>\n</div>\n", "<section>\n".repeat(n)),
+        ),
+        (MA, "incomplete openers before blank lines", |n| {
+            "<section\n\n".repeat(n)
+        }),
+        (
+            "markdown",
+            "incomplete markdown openers before blank lines",
+            |n| "<section\n\n".repeat(n),
+        ),
+        ("markdown", "block tags in a bracket with no closer", |n| {
+            format!("[\n{}", "<section>\n".repeat(n))
+        }),
+        (
+            "markdown",
+            "block tags after brackets with no closer",
+            |n| "[\n<section>\n".repeat(n),
+        ),
+        (
+            "markdown",
+            "block tags after brackets with trailing code closer",
+            |n| format!("{}`]`\n", "[\n<section>\n".repeat(n)),
+        ),
+        (
+            "markdown",
+            "nested brackets and multi-line code spans with block tags",
+            |n| format!("{}]\n", "[\n`a\nb`\n<section>\n".repeat(n)),
+        ),
+        (
+            "markdown",
+            "alternating raw pre backticks before a valid bracket closer",
+            |n| {
+                format!(
+                    "{}a [\n<section>\n]\n`\n",
+                    "a [\n<pre>\n`\n</pre>\n".repeat(n)
+                )
+            },
+        ),
+    ];
+    let worker = std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || {
+            let mut slow = Vec::new();
+            for (format, name, make) in forms {
+                let small = read_steps_in(format, &make(500), 16384);
+                let large = read_steps_in(format, &make(2000), 16384);
+                if large > small * 4 * 2 {
+                    slow.push(format!("{name}: {small} steps then {large} steps"));
+                }
+            }
+            assert!(slow.is_empty(), "faster than linear: {slow:?}");
+            // Long bracket lines and repeated alternating token parities must
+            // never drop a valid closer.
+            let long_bracket = format!("a [{}\n<section>\n]\n", "x".repeat(5000));
+            let mut opts = ReaderOptions::default();
+            opts.extensions = default_extensions("markdown");
+            let mut ctx_empty = Context::pure();
+            let doc_empty = crate::read_markdown(&long_bracket, "", &opts, &mut ctx_empty).unwrap();
+            let mut ctx_named = Context::pure();
+            let doc_named = crate::read_markdown(
+                &long_bracket,
+                "/tmp/a-very-long-path.md",
+                &opts,
+                &mut ctx_named,
+            )
+            .unwrap();
+            assert_eq!(doc_empty, doc_named);
+            assert_eq!(
+                doc_empty.blocks.len(),
+                1,
+                "long bracket span must stay one paragraph: {:?}",
+                doc_empty.blocks
+            );
+            let alternating = format!(
+                "{}a [\n<section>\n]\n`\n",
+                "a [\n<pre>\n`\n</pre>\n".repeat(201)
+            );
+            let mut ctx_alt = Context::pure();
+            let doc_alt = crate::read_markdown(&alternating, "", &opts, &mut ctx_alt).unwrap();
+            assert!(
+                matches!(doc_alt.blocks.last(), Some(weavon_ast::Block::Para(_))),
+                "valid closer after alternating raw pre backticks must stay one Para: {:?}",
+                doc_alt.blocks.last()
+            );
+        });
+    assert!(
+        matches!(worker.map(|handle| handle.join()), Ok(Ok(()))),
+        "the raw HTML element step test failed"
+    );
+}
+
+/// A form of raw TeX in a div: a name and the input for a number of lines.
+type TexForm = (&'static str, fn(usize) -> String);
+
+/// Round 6 finding 4: unclosed TeX environments in a div, each with a
+/// different name, made the closer scan read the rest of the lines once for
+/// each name (1,600, 3,200 and 6,400 lines took 0.18 s, 0.64 s and 2.27 s).
+/// Environments of one name, closers in TeX comments, and commands with
+/// their arguments on the next line are checked too.
+#[test]
+fn tex_environments_in_a_div_grow_linearly() {
+    const FORMS: &[TexForm] = &[
+        ("different unclosed names", |n| {
+            let lines: String = (0..n).map(|i| format!("\\begin{{env{i}}}\n")).collect();
+            format!("<div>\n{lines}")
+        }),
+        ("different unclosed names on one line", |n| {
+            let line: String = (0..n).map(|i| format!("\\begin{{env{i}}}")).collect();
+            format!("<div>\n{line}\n</div>\n")
+        }),
+        ("different names with closers in comments", |n| {
+            let lines: String = (0..n)
+                .map(|i| format!("\\begin{{env{i}}}% \\end{{env{i}}}\n"))
+                .collect();
+            format!("<div>\n{lines}</div>\n")
+        }),
+        ("one unclosed name", |n| {
+            format!("<div>\n{}", "\\begin{center}\n".repeat(n))
+        }),
+        ("nested environments of one name", |n| {
+            format!(
+                "<div>\n{}{}</div>\n",
+                "\\begin{center}\n".repeat(n),
+                "\\end{center}\n".repeat(n)
+            )
+        }),
+        ("closed environments of one name", |n| {
+            format!(
+                "<div>\n{}</div>\n",
+                "\\begin{center}x\\end{center}\n".repeat(n)
+            )
+        }),
+        ("arguments on the next line", |n| {
+            format!("<div>\n{}</div>\n", "\\section\n{a}\n".repeat(n))
+        }),
+    ];
+    let worker = std::thread::Builder::new().stack_size(1 << 30).spawn(|| {
+        let mut slow = Vec::new();
+        for (name, make) in FORMS {
+            let (small, large) = (read_steps(&make(1600)), read_steps(&make(6400)));
+            eprintln!("{name}: {small} steps for 1,600 lines, {large} for 6,400");
+            if large > small * 4 * 2 {
+                slow.push(format!("{name}: {small} steps then {large} steps"));
+            }
+        }
+        // The time of the review input grows as its work count does: a
+        // quadratic search takes about 16 times as long for 4 times the lines.
+        let (small, large) = (
+            read_time(&(FORMS[0].1)(1600)),
+            read_time(&(FORMS[0].1)(6400)),
+        );
+        eprintln!("different unclosed names: {small:?} for 1,600 lines, {large:?} for 6,400");
+        if large > small * 8 + Duration::from_millis(20) {
+            slow.push(format!(
+                "different unclosed names: {small:?} then {large:?}"
+            ));
+        }
+        assert!(slow.is_empty(), "faster than linear: {slow:?}");
+    });
+    assert!(
+        matches!(worker.map(|handle| handle.join()), Ok(Ok(()))),
+        "the raw TeX environment step test failed"
+    );
+}
+
+/// Round 7 finding 5: unclosed TeX environments in a div, each with a
+/// different name and a blank line after it, made the block parser read
+/// the rest of the lines once for each name (400, 800 and 1,600
+/// environments took 0.18 s, 0.71 s and 2.87 s). Environments whose content
+/// holds only whole environments, math environments with closers in TeX
+/// comments, and commands with a comment before their arguments are checked
+/// too.
+#[test]
+fn tex_environments_between_blank_lines_grow_linearly() {
+    const FORMS: &[TexForm] = &[
+        ("different unclosed names between blank lines", |n| {
+            let lines: String = (0..n).map(|i| format!("\\begin{{env{i}}}\n\n")).collect();
+            format!("<div>\n{lines}")
+        }),
+        ("unclosed quotes in centers", |n| {
+            format!("<div>\n{}", "\\begin{center}\n\\begin{quote}\n\n".repeat(n))
+        }),
+        ("centers with closers of another name", |n| {
+            format!("<div>\n{}", "\\begin{center}\n\\end{quote}\n\n".repeat(n))
+        }),
+        ("unclosed quotes in centers in a paragraph", |n| {
+            "\\begin{center} \\begin{quote}\n".repeat(n)
+        }),
+        ("math environments with closers in comments", |n| {
+            format!("<div>\n{}", "x \\begin{align}%\\end{align}\n".repeat(n))
+        }),
+        ("comments before arguments", |n| {
+            format!("<div>\n{}</div>\n", "\\section%\n{a}\n".repeat(n))
+        }),
+    ];
+    let worker = std::thread::Builder::new().stack_size(1 << 30).spawn(|| {
+        let mut slow = Vec::new();
+        for (name, make) in FORMS {
+            let (small, large) = (read_steps(&make(400)), read_steps(&make(1600)));
+            eprintln!("{name}: {small} steps for 400 forms, {large} for 1,600");
+            if large > small * 4 * 2 {
+                slow.push(format!("{name}: {small} steps then {large} steps"));
+            }
+        }
+        // A quadratic search takes about 16 times as long for 4 times the
+        // environments.
+        let (small, large) = (
+            read_time(&(FORMS[0].1)(400)),
+            read_time(&(FORMS[0].1)(1600)),
+        );
+        eprintln!("different unclosed names: {small:?} for 400 forms, {large:?} for 1,600");
+        if large > small * 8 + Duration::from_millis(20) {
+            slow.push(format!(
+                "different unclosed names between blank lines: {small:?} then {large:?}"
+            ));
+        }
+        assert!(slow.is_empty(), "faster than linear: {slow:?}");
+    });
+    assert!(
+        matches!(worker.map(|handle| handle.join()), Ok(Ok(()))),
+        "the raw TeX environment step test failed"
+    );
+}

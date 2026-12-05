@@ -5,7 +5,9 @@ use std::collections::{HashMap, HashSet};
 
 use weavon_core::{Extension, Extensions};
 
-use crate::block::{Ln, starts_comment_or_pi};
+use weavon_ast::Text;
+
+use crate::block::{Ln, MATH_ENVIRONMENTS, starts_comment_or_pi};
 
 /// A line index and a byte offset in that line.
 pub(crate) type Position = (usize, usize);
@@ -34,6 +36,9 @@ pub(crate) struct TokenRules {
     pub double_backslash_math: bool,
     pub attributes: bool,
     pub all_symbols_escapable: bool,
+    /// A math environment of raw TeX, such as `\begin{align}`, is an inline
+    /// literal up to its `\end`.
+    pub raw_tex: bool,
 }
 
 impl TokenRules {
@@ -49,6 +54,7 @@ impl TokenRules {
                 || exts.contains(Extension::InlineCodeAttributes)
                 || exts.contains(Extension::LinkAttributes),
             all_symbols_escapable: exts.contains(Extension::AllSymbolsEscapable),
+            raw_tex: exts.contains(Extension::RawTex),
         }
     }
 }
@@ -110,10 +116,15 @@ pub(crate) struct TokenIndex {
     /// lines read so far: the first visible byte after them decides whether
     /// they end a link title.
     open_titles: Vec<(u8, Stored)>,
+    /// The `\end{name}` markers of TeX, by name: all of them, and the ones
+    /// with no TeX comment sign before them on their line.
+    tex_ends: HashMap<Text, (Vec<Stored>, Vec<Stored>)>,
+    /// The positions of the TeX comment signs of each line.
+    tex_signs: HashMap<usize, Vec<usize>>,
 }
 
 /// The number of marks that have a slot in `TokenIndex::slots`.
-const SLOTS: usize = 16;
+const SLOTS: usize = 17;
 
 /// Returns the slot of `mark` in `TokenIndex::slots`. The index keeps only
 /// the bytes that a scan looks for. `Ticks` has its own map and the scan for
@@ -136,6 +147,7 @@ fn slot(mark: Mark) -> Option<usize> {
         Mark::MathEnd(2, b']') => 13,
         Mark::TitleEnd(b'"') => 14,
         Mark::TitleEnd(b'\'') => 15,
+        Mark::Byte(b']') => 16,
         _ => return None,
     })
 }
@@ -144,7 +156,7 @@ fn slot(mark: Mark) -> Option<usize> {
 /// run of backslashes.
 const SPECIAL: [bool; 256] = {
     let mut table = [false; 256];
-    let bytes = b"<>\"'}$-\\()`";
+    let bytes = b"<>\"'}$-\\()`]%";
     let mut k = 0;
     while k < bytes.len() {
         table[bytes[k] as usize] = true;
@@ -207,6 +219,7 @@ impl TokenIndex {
         crate::step(bytes.len());
         let mut i = 0;
         let mut slashes = 0usize;
+        let mut commented = false;
         while i < bytes.len() {
             let b = bytes[i];
             if !SPECIAL[usize::from(b)] {
@@ -226,7 +239,7 @@ impl TokenIndex {
                 continue;
             }
             match b {
-                b'<' | b'>' | b'}' => self.push(Mark::Byte(b), at(i)),
+                b'<' | b'>' | b'}' | b']' => self.push(Mark::Byte(b), at(i)),
                 b'"' | b'\'' => {
                     self.push(Mark::Byte(b), at(i));
                     if !escaped {
@@ -250,7 +263,24 @@ impl TokenIndex {
                 b'-' if bytes.get(i..i + 3) == Some(b"-->") => {
                     self.push(Mark::CommentEnd, at(i));
                 }
+                b'%' if !escaped => {
+                    self.tex_signs.entry(j).or_default().push(i);
+                    commented = true;
+                }
                 b'\\' => {
+                    if !escaped
+                        && let Some(after) = t.get(i..).and_then(|r| r.strip_prefix("\\end{"))
+                        && let Some(close) = after.find('}')
+                        && let Some(name) = after.get(..close)
+                        && !name.is_empty()
+                        && !name.contains(['{', '\\'])
+                    {
+                        let ends = self.tex_ends.entry(Text::new(name)).or_default();
+                        ends.0.push(at(i));
+                        if !commented {
+                            ends.1.push(at(i));
+                        }
+                    }
                     for n in [1, 2] {
                         if bytes
                             .get(i..i + n)
@@ -351,6 +381,41 @@ impl TokenIndex {
         result
     }
 
+    /// Returns the first `\end{name}` after the content of a math
+    /// environment, which starts at `body`. The environment holds blank
+    /// lines (oracle: `x \begin{align}a`, ``, `b\end{align} y` is one
+    /// paragraph). A TeX comment sign after `body` on its line, or before a
+    /// marker on a later line, holds the marker (oracle: `x
+    /// \begin{align}%\end{align}`, `\end{align}` ends on line 2).
+    fn next_tex_end(&mut self, view: View<'_>, body: Position, name: &str) -> Option<Position> {
+        self.prepare(view);
+        loop {
+            crate::step(1);
+            if let Some((all, plain)) = self.tex_ends.get(name) {
+                let sign = self
+                    .tex_signs
+                    .get(&body.0)
+                    .and_then(|signs| signs.get(signs.partition_point(|&k| k < body.1)).copied());
+                let k = all.partition_point(|p| *p < view.stored(body));
+                let on_line = all
+                    .get(k)
+                    .filter(|p| p.0 == body.0)
+                    .map(|&p| view.position(p))
+                    .filter(|p| sign.is_none_or(|sign| p.1 < sign));
+                let found = on_line.or_else(|| {
+                    let k = plain.partition_point(|p| p.0 <= body.0);
+                    plain.get(k).map(|&p| view.position(p))
+                });
+                if let Some(found) = found {
+                    return (found.0 < view.end()).then_some(found);
+                }
+            }
+            if !self.read_line(view) {
+                return None;
+            }
+        }
+    }
+
     /// Reads the lines of `view` up to line `j`.
     pub(crate) fn read_through(&mut self, view: View<'_>, j: usize) {
         self.prepare(view);
@@ -417,6 +482,13 @@ impl TokenIndex {
                 Some(view.advance(end, n))
             }
             b'\\' => {
+                if rules.raw_tex
+                    && let Some(name) = math_environment(view.text(j)?.get(i..)?)
+                {
+                    let body = (j, i + "\\begin{}".len() + name.len());
+                    let end = self.next_tex_end(view, body, name)?;
+                    return Some(view.advance(end, "\\end{}".len() + name.len()));
+                }
                 let n = if rules.double_backslash_math
                     && bytes.get(i + 1) == Some(&b'\\')
                     && matches!(bytes.get(i + 2), Some(b'(' | b'['))
@@ -472,16 +544,20 @@ impl TokenIndex {
         }
     }
 
-    /// Returns the exclusive end of an HTML tag, including quoted values.
+    /// Returns the exclusive end of a complete HTML tag, using the same
+    /// grammar as `html_tag_len` (including `_` in tag names, valid attribute
+    /// names, quoted values via `TokenIndex::next`, and unquoted values that
+    /// may contain `=` or quotes).
     pub(crate) fn tag_end(&mut self, view: View<'_>, at: Position) -> Option<Position> {
         let rest = view.text(at.0)?.get(at.1..)?;
-        let body = rest
-            .strip_prefix('<')?
-            .strip_prefix('/')
-            .unwrap_or(rest.get(1..)?);
+        let after_lt = rest.strip_prefix('<')?;
+        let (closing, body) = match after_lt.strip_prefix('/') {
+            Some(b) => (true, b),
+            None => (false, after_lt),
+        };
         let name_end = body
             .char_indices()
-            .take_while(|(_, c)| c.is_alphanumeric() || matches!(c, '-' | ':'))
+            .take_while(|(_, c)| c.is_alphanumeric() || matches!(c, '-' | ':' | '_'))
             .last()
             .map_or(0, |(i, c)| i + c.len_utf8());
         let name = body.get(..name_end)?;
@@ -494,22 +570,62 @@ impl TokenIndex {
         {
             return None;
         }
-        let mut from = view.advance(at, 1);
+        // Fast reject when no closing `>` exists anywhere after `<`.
+        self.next(view, view.advance(at, 1), Mark::Byte(b'>'), false)?;
+        let mut p = view.advance(at, 1 + usize::from(closing) + name_end);
         loop {
-            let gt = self.next(view, from, Mark::Byte(b'>'), false)?;
-            let lt = self.next(view, from, Mark::Byte(b'<'), false);
-            let dq = self.next(view, from, Mark::Byte(b'"'), false);
-            let sq = self.next(view, from, Mark::Byte(b'\''), false);
-            let quote = dq.into_iter().chain(sq).min();
-            if let Some(q) = quote.filter(|q| *q < gt && lt.is_none_or(|lt| *q < lt)) {
-                let mark = Mark::Byte(view.byte(q)?);
-                let end = self.next(view, view.advance(q, 1), mark, false)?;
-                from = view.advance(end, 1);
-            } else if lt.is_some_and(|lt| lt < gt) {
-                return None;
-            } else {
-                return Some(view.advance(gt, 1));
+            p = self.skip_tag_space(view, p)?;
+            let c = Self::char_at(view, p)?;
+            if c == '>' {
+                return Some(view.advance(p, 1));
             }
+            if c == '/' && view.byte(view.advance(p, 1)) == Some(b'>') {
+                return Some(view.advance(p, 2));
+            }
+            if !(c.is_alphabetic() || c == '_') {
+                return None;
+            }
+            while let Some(ch) = Self::char_at(view, p)
+                .filter(|ch| ch.is_alphanumeric() || matches!(ch, '-' | ':' | '_' | '.'))
+            {
+                p.1 += ch.len_utf8();
+                crate::step(1);
+            }
+            let after = self.skip_tag_space(view, p)?;
+            if view.byte(after) == Some(b'=') {
+                p = self.skip_tag_space(view, view.advance(after, 1))?;
+                if let Some(q @ (b'"' | b'\'')) = view.byte(p) {
+                    let end = self.next(view, view.advance(p, 1), Mark::Byte(q), false)?;
+                    p = view.advance(end, 1);
+                } else {
+                    let start = p;
+                    while let Some(ch) = Self::char_at(view, p)
+                        .filter(|ch| !ch.is_whitespace() && !matches!(ch, '<' | '>'))
+                    {
+                        p.1 += ch.len_utf8();
+                        crate::step(1);
+                    }
+                    if p == start {
+                        return None;
+                    }
+                }
+            } else {
+                p = after;
+            }
+        }
+    }
+
+    fn skip_tag_space(&self, view: View<'_>, mut p: Position) -> Option<Position> {
+        loop {
+            let t = view.text(p.0)?;
+            while let Some(c) = t.get(p.1..)?.chars().next().filter(|c| c.is_whitespace()) {
+                p.1 += c.len_utf8();
+                crate::step(1);
+            }
+            if p.1 < t.len() {
+                return Some(p);
+            }
+            p = (p.0 + 1, 0);
         }
     }
 
@@ -534,7 +650,9 @@ impl TokenIndex {
     fn char_at(view: View<'_>, p: Position) -> Option<char> {
         view.text(p.0)?.get(p.1..)?.chars().next()
     }
+}
 
+impl TokenIndex {
     fn attributes_end(
         &mut self,
         view: View<'_>,
@@ -717,6 +835,196 @@ impl TokenIndex {
             }
         }
     }
+
+    /// Scans the non-blank paragraph region starting at `start` of `view` and
+    /// records for each opening line `o` the farthest closing line `c > o` of
+    /// any matched bracket opened on line `o`, skipping literal inline tokens
+    /// (escapes, code spans with attributes, `$`/`$$` math, HTML comments/PIs,
+    /// and inline HTML tags).
+    pub(crate) fn bracket_region(
+        &mut self,
+        view: View<'_>,
+        start: usize,
+        rules: TokenRules,
+    ) -> BracketRegion {
+        self.prepare(view);
+        if self
+            .next(view, (start, 0), Mark::Byte(b']'), false)
+            .is_none()
+        {
+            return BracketRegion::empty(start, view.end());
+        }
+        let scan_rules = TokenRules {
+            comment_over_blank: true,
+            ..rules
+        };
+        let mut stack: Vec<usize> = Vec::new();
+        let mut max_close: Vec<usize> = Vec::new();
+        let mut max_close_all: usize = 0;
+        let mut tainted: Vec<(usize, usize)> = Vec::new();
+        let mut j = start;
+        let mut i = 0usize;
+        while let Some(t) = view.text(j) {
+            if i == 0 && j > start && view.lines.get(j - view.at).is_some_and(Ln::is_blank) {
+                break;
+            }
+            let bytes = t.as_bytes();
+            while i < bytes.len() {
+                crate::step(1);
+                match bytes[i] {
+                    b'\\' => {
+                        i += 2;
+                    }
+                    b'[' => {
+                        stack.push(j);
+                        i += 1;
+                    }
+                    b']' => {
+                        if let Some(open) = stack.pop()
+                            && open < j
+                        {
+                            let idx = open - start;
+                            if idx >= max_close.len() {
+                                max_close.resize(idx + 1, 0);
+                            }
+                            if j > max_close[idx] {
+                                max_close[idx] = j;
+                            }
+                            if j > max_close_all {
+                                max_close_all = j;
+                            }
+                        }
+                        i += 1;
+                    }
+                    b'`' | b'$' => {
+                        if let Some(end) = self.end(view, (j, i), scan_rules) {
+                            if end.0 > j {
+                                tainted.push((j, end.0));
+                            }
+                            (j, i) = end;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    b'<' if scan_rules.raw_html => {
+                        if let Some(end) = self.end(view, (j, i), scan_rules) {
+                            if end.0 > j {
+                                tainted.push((j, end.0));
+                            }
+                            (j, i) = end;
+                            break;
+                        }
+                        let rest = t.get(i..).unwrap_or("");
+                        if !crate::block::is_block_tag_name(rest)
+                            && let Some(end) = self.tag_end(view, (j, i))
+                        {
+                            if end.0 > j {
+                                tainted.push((j, end.0));
+                            }
+                            (j, i) = end;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    _ => {
+                        let skip = bytes[i + 1..]
+                            .iter()
+                            .position(|b| matches!(b, b'\\' | b'[' | b']' | b'`' | b'$' | b'<'))
+                            .map_or(bytes.len() - i, |k| k + 1);
+                        let extra = skip.saturating_sub(1);
+                        crate::step(extra);
+                        i += skip;
+                    }
+                }
+            }
+            if view.text(j).is_none_or(|t| i >= t.len()) {
+                j += 1;
+                i = 0;
+            }
+        }
+        BracketRegion {
+            start,
+            end: j,
+            max_close,
+            max_close_all,
+            tainted,
+            tainted_cursor: 0,
+            last_at: start,
+        }
+    }
+}
+
+/// Matched multi-line bracket spans for one non-blank paragraph region, cached
+/// in `TokenIndex` coordinates and shared across nested containers so later
+/// paragraphs reuse the scan in amortized O(1) time without binary searches.
+pub(crate) struct BracketRegion {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    /// For each opening line `start + idx`, the farthest closing line
+    /// `> start + idx` of any matched bracket opened on that line (`0` if none).
+    pub(crate) max_close: Vec<usize>,
+    /// Maximum closing line recorded anywhere in `max_close` (`0` if empty).
+    pub(crate) max_close_all: usize,
+    /// Non-overlapping `(tok_start, tok_end)` ranges of multi-line literal
+    /// tokens skipped during the scan, in ascending order.
+    pub(crate) tainted: Vec<(usize, usize)>,
+    tainted_cursor: usize,
+    last_at: usize,
+}
+
+impl BracketRegion {
+    fn empty(start: usize, end: usize) -> Self {
+        Self {
+            start,
+            end,
+            max_close: Vec::new(),
+            max_close_all: 0,
+            tainted: Vec::new(),
+            tainted_cursor: 0,
+            last_at: start,
+        }
+    }
+
+    /// Returns whether this cached region can be reused for a paragraph
+    /// starting at `line` inside a view ending at `view_end`.
+    pub(crate) fn covers(&mut self, line: usize, view_end: usize) -> Option<bool> {
+        if line < self.start || line >= self.end {
+            return None;
+        }
+        if self.end > view_end && self.max_close_all >= view_end {
+            return None;
+        }
+        Some(!self.is_tainted(line))
+    }
+
+    /// Returns whether a multi-line literal token from before `line` crossed
+    /// into `line`. Amortized O(1) for non-decreasing `line`.
+    pub(crate) fn is_tainted(&mut self, line: usize) -> bool {
+        if line < self.last_at {
+            self.tainted_cursor = 0;
+        }
+        self.last_at = line;
+        while self
+            .tainted
+            .get(self.tainted_cursor)
+            .is_some_and(|&(_, te)| te < line)
+        {
+            self.tainted_cursor += 1;
+            crate::step(1);
+        }
+        self.tainted
+            .get(self.tainted_cursor)
+            .is_some_and(|&(ts, _)| ts < line)
+    }
+}
+
+/// Returns the name of the math environment whose `\begin` starts `s`.
+fn math_environment(s: &str) -> Option<&str> {
+    let after = s.strip_prefix("\\begin{")?;
+    let name = after.get(..after.find('}')?)?;
+    MATH_ENVIRONMENTS
+        .contains(&name.trim_end_matches('*'))
+        .then_some(name)
 }
 
 #[cfg(test)]
@@ -799,7 +1107,7 @@ mod tests {
     fn indexed_delimiters_match_plain_scans() {
         let parts = [
             "a", "`", "``", "```", "$", "$$", "\\", "\\)", "\\]", "<!--", "-->", "<b", "</div>",
-            "\\\\)", "\\\\]", "\\\"", "\"", "'", "(", ")", "{", "}", " ", "\n", "\n\n",
+            "\\\\)", "\\\\]", "\\\"", "\"", "'", "(", ")", "{", "}", "]", " ", "\n", "\n\n",
         ];
         let mut state = 20_261_115_u64;
         for _ in 0..5_000 {
@@ -835,6 +1143,7 @@ mod tests {
                         Mark::DoubleDollar,
                         Mark::CommentEnd,
                         Mark::Byte(b'>'),
+                        Mark::Byte(b']'),
                         Mark::Byte(b'"'),
                         Mark::Unescaped(b'"'),
                         Mark::MathEnd(1, b')'),

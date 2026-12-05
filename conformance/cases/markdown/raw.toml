@@ -510,3 +510,674 @@ id = "html-empty-tag"
 input = '''
 a <> b
 '''
+
+# GitHub issue 6: a raw or Markdown HTML element in a native div holds its
+# lines up to its own closing tag, so a div tag in it does not count.
+
+[[case]]
+id = "gh6-indented-div-in-section-in-div"
+from = "markdown+markdown_attribute"
+to = ["html"]
+input = "<div>\n  <section>\n    <div>\n    x\n    </div>\n  </section>\n</div>\n"
+
+[[case]]
+id = "gh6-indented-div-in-section-in-div-markdown"
+to = ["html"]
+input = "<div>\n  <section>\n    <div>\n    x\n    </div>\n  </section>\n</div>\n"
+
+[[case]]
+id = "gh6-indented-div-in-section-in-div-attributes"
+from = "markdown+markdown_attribute"
+input = "<div class=\"a\">\n  <section id=\"b\">\n    <div class=\"c\">\n    x\n    </div>\n  </section>\n</div>\n"
+
+[[case]]
+id = "gh6-tab-indented-div-in-section-in-div"
+from = "markdown+markdown_attribute"
+input = "<div>\n\t<section>\n\t<div>\n\tx\n\t</div>\n\t</section>\n</div>\n"
+
+[[case]]
+id = "gh6-blank-lines-in-section-in-div"
+from = "markdown+markdown_attribute"
+input = "<div>\n  <section>\n\n    <div>\n    x\n    </div>\n\n  </section>\n</div>\n"
+
+[[case]]
+id = "gh6-two-sections-in-div"
+from = "markdown+markdown_attribute"
+input = "<div>\n  <section>\n    <div>\n    x\n    </div>\n  </section>\n  <section>\n    <div>\n    y\n    </div>\n  </section>\n</div>\n"
+
+[[case]]
+id = "gh6-raw-section-hides-div-closer"
+from = "markdown+markdown_attribute"
+input = "<div>\n<section>\n</div>\n</section>\n</div>\n"
+
+[[case]]
+id = "gh6-raw-section-hides-div-opener"
+from = "markdown+markdown_attribute"
+input = "<div>\n<section>\n<div>\n</section>\n</div>\n"
+
+[[case]]
+id = "gh6-raw-section-hides-div-pair"
+from = "markdown+markdown_attribute"
+input = "<div>\n<section>\n<div>\n</div>\n</div>\n</section>\n</div>\n"
+
+[[case]]
+id = "gh6-raw-section-on-one-line"
+from = "markdown+markdown_attribute"
+input = "<div>\n<section></div></section>\n</div>\n"
+
+[[case]]
+id = "gh6-raw-section-after-text"
+from = "markdown+markdown_attribute"
+input = "<div>\ntext <section>\n</div>\n</section>\n</div>\n"
+
+[[case]]
+id = "gh6-raw-section-after-a-text-line"
+from = "markdown+markdown_attribute"
+input = "<div>\ntext\n<section>\n</div>\n</section>\n</div>\n"
+
+[[case]]
+id = "gh6-raw-section-after-a-raw-element"
+from = "markdown+markdown_attribute"
+input = "<div>\n<p>x</p><section>\n</div>\n</section>\n</div>\n"
+
+[[case]]
+id = "gh6-raw-section-in-a-block-quote"
+from = "markdown+markdown_attribute"
+input = "<div>\n> <section>\n> </div>\n> </section>\n</div>\n"
+
+[[case]]
+id = "gh6-comment-in-raw-section"
+from = "markdown+markdown_attribute"
+input = "<div>\n<section><!-- </section> --></div></section>\n</div>\n"
+
+[[case]]
+id = "gh6-raw-section-markdown-0"
+from = "markdown+markdown_attribute"
+input = "<div>\n<section markdown=\"0\">\n</div>\n</section>\n</div>\n"
+
+[[case]]
+id = "gh6-section-markdown-1"
+from = "markdown+markdown_attribute"
+input = "<div>\n<section markdown=\"1\">\n</div>\n</section>\n</div>\n"
+
+[[case]]
+id = "gh6-section-markdown-1-indented-div"
+from = "markdown+markdown_attribute"
+input = "<div>\n<section markdown=\"1\">\n    <div>\n    x\n    </div>\n</section>\n</div>\n"
+
+[[case]]
+id = "gh6-unclosed-section-markdown-1"
+from = "markdown+markdown_attribute"
+input = "<div>\n<section markdown=\"1\">\n</div>\n"
+
+[[case]]
+id = "gh6-raw-hr-with-a-closer"
+from = "markdown+markdown_attribute"
+input = "<div>\n<hr>\n</div>\n</hr>\n</div>\n"
+
+[[case]]
+id = "gh6-video-is-a-tag-alone"
+from = "markdown+markdown_attribute"
+input = "<div>\n<video>\n</div>\n</video>\n</div>\n"
+
+[[case]]
+id = "gh6-progress-is-a-tag-alone"
+from = "markdown+markdown_attribute"
+input = "<progress>\n</div>\n</progress>\n\na <progress>b</progress>\n\n<progress>a</progress>\n"
+
+[[case]]
+id = "gh6-pre-hides-div-closer"
+input = "<div>\n<pre>\n</div>\n</pre>\n</div>\n"
+
+[[case]]
+id = "gh6-unclosed-pre-holds-the-rest"
+input = "<div>\n<pre>\n*x*\n</div>\n\ny\n"
+
+[[case]]
+id = "gh6-unclosed-pre-markdown-attribute"
+from = "markdown+markdown_attribute"
+input = "<div>\n<pre>\n*x*\n</div>\n\ny\n"
+
+[[case]]
+id = "gh6-markdown-section-holds-div-closer"
+input = "<div>\n<section>\n</div>\n</section>\n</div>\n"
+
+[[case]]
+id = "gh6-markdown-section-after-text"
+input = "<div>\ntext <section>\n</div>\n</section>\n</div>\n"
+
+[[case]]
+id = "gh6-unclosed-section-holds-the-rest"
+input = "<div>\n<section>\nx\n\n</div>\n\ny\n"
+
+[[case]]
+id = "gh6-unclosed-p-holds-the-rest"
+input = "<div>\n<p>\ntext\n</div>\n\nafter\n"
+
+[[case]]
+id = "gh6-div-in-section-holds-section-closer"
+input = "<section>\n<div>\n</section>\n</div>\n</section>\n"
+
+[[case]]
+id = "gh6-void-hr-in-div"
+input = "<div>\n<hr>\n</div>\n"
+
+[[case]]
+id = "gh6-svg-after-a-blank-line"
+input = "<div>\n\n<svg>\n</div>\n</svg>\n</div>\n"
+
+[[case]]
+id = "gh6-svg-in-a-paragraph"
+input = "<div>\ntext\n<svg>\n</div>\n</svg>\n</div>\n"
+
+[[case]]
+id = "gh6-div-closer-after-raw-element-without-markdown-in-html"
+from = "markdown-markdown_in_html_blocks"
+input = "<div>\n<section>a</section></div>\n"
+
+[[case]]
+id = "gh6-raw-section-without-markdown-in-html"
+from = "markdown-markdown_in_html_blocks"
+input = "<div>\n<section>\n</div>\n</section>\n</div>\n"
+
+[[case]]
+id = "gh6-unclosed-div-still-warns"
+from = "markdown+markdown_attribute"
+input = "<div>\n  <section>\n    <div>\n    x\n    </div>\n  </section>\n"
+
+# Review of GitHub issue 6, finding 1: one search finds the end of each raw
+# element, also for many openers and many elements on one line.
+
+[[case]]
+id = "gh6-review-unclosed-raw-openers-and-one-closer"
+from = "markdown+markdown_attribute"
+input = "<div>\n<section>\n<section>\n<section>\n</section>\n</div>\n"
+
+[[case]]
+id = "gh6-review-raw-elements-on-one-line"
+from = "markdown+markdown_attribute"
+input = "<section>x</section><section>y</section><section>z</section>\n"
+
+[[case]]
+id = "gh6-review-raw-elements-on-one-line-in-div"
+from = "markdown+markdown_attribute"
+input = "<div>\n<section>x</section><section>y</section>\n</div>\n"
+
+# Finding 2: a list item or a block quote holds its own lines, so an element
+# in it ends with it, and the closing tag of the div ends it.
+
+[[case]]
+id = "gh6-review-section-in-bullet-item"
+input = "<div>\n- <section>\n</div>\n"
+
+[[case]]
+id = "gh6-review-section-in-star-item"
+input = "<div>\n* <section>\n</div>\n"
+
+[[case]]
+id = "gh6-review-section-in-ordered-item"
+input = "<div>\n1. <section>\n</div>\n"
+
+[[case]]
+id = "gh6-review-section-in-block-quote"
+input = "<div>\n> <section>\n</div>\n"
+
+[[case]]
+id = "gh6-review-section-in-block-quote-two-lines"
+input = "<div>\n> <section>\n> x\n</div>\n"
+
+[[case]]
+id = "gh6-review-section-in-block-quote-lazy-line"
+input = "<div>\n> <section>\nx\n</div>\n"
+
+[[case]]
+id = "gh6-review-section-in-item-indented-line"
+input = "<div>\n- <section>\n  x\n</div>\n"
+
+[[case]]
+id = "gh6-review-section-in-item-after-blank-line"
+input = "<div>\n- <section>\n\n  x\n</div>\n"
+
+[[case]]
+id = "gh6-review-section-in-item-blank-line-exit"
+input = "<div>\n- <section>\n\nx\n</div>\n"
+
+[[case]]
+id = "gh6-review-section-in-item-lazy-line"
+input = "<div>\n- <section>\nx\n</div>\n"
+
+[[case]]
+id = "gh6-review-section-in-item-next-item"
+input = "<div>\n- <section>\n- b\n</div>\n"
+
+[[case]]
+id = "gh6-review-section-on-item-continuation-line"
+input = "<div>\n- a\n  <section>\n</div>\n"
+
+[[case]]
+id = "gh6-review-div-closer-in-item-text"
+input = "<div>\n- a </div>\nb\n"
+
+[[case]]
+id = "gh6-review-indented-div-closer-after-item"
+input = "<div>\n- <section>\n </div>\n"
+
+[[case]]
+id = "gh6-review-item-in-section-in-div"
+input = "<div>\n<section>\n- <article>\n</section>\n</div>\n"
+
+[[case]]
+id = "gh6-review-pre-in-item"
+input = "<div>\n- <pre>\n</div>\n</pre>\n</div>\n"
+
+[[case]]
+id = "gh6-review-div-in-item"
+input = "<div>\n- <div>\n</div>\n</div>\n"
+
+[[case]]
+id = "gh6-review-div-in-nested-item-line"
+input = "<div>\n- - <div>\n</div>\nz\n"
+
+[[case]]
+id = "gh6-review-section-in-item-in-block-quote"
+input = "<div>\n> - <section>\n</div>\n"
+
+[[case]]
+id = "gh6-review-section-in-block-quote-in-item"
+input = "<div>\n- > <section>\n</div>\n"
+
+# Finding 3: only a complete tag that the block parser accepts opens an
+# element.
+
+[[case]]
+id = "gh6-review-incomplete-section-tag"
+input = "<div>\n<section\n</div>\n"
+
+[[case]]
+id = "gh6-review-invalid-section-tag"
+input = "<div>\n<section !>\n</div>\n"
+
+[[case]]
+id = "gh6-review-section-tag-on-two-lines"
+input = "<div>\n<section\nclass=\"a\">\n</div>\n</section>\n</div>\n"
+
+# Finding 4: a self-closing raw tag is a block of the tag alone.
+
+[[case]]
+id = "gh6-review-self-closing-raw-section"
+from = "markdown+markdown_attribute"
+input = "<div>\n<section/>\n</div>\n</section>\n"
+
+[[case]]
+id = "gh6-review-self-closing-pre"
+from = "markdown+markdown_attribute"
+input = "<div>\n<pre/>\n</div>\n</pre>\n"
+
+[[case]]
+id = "gh6-review-self-closing-script"
+from = "markdown+markdown_attribute"
+input = "<div>\n<script/>\n</div>\n</script>\n"
+
+[[case]]
+id = "gh6-review-self-closing-style"
+from = "markdown+markdown_attribute"
+input = "<div>\n<style/>\n</div>\n</style>\n"
+
+[[case]]
+id = "gh6-review-self-closing-textarea"
+from = "markdown+markdown_attribute"
+input = "<div>\n<textarea/>\n</div>\n</textarea>\n"
+
+[[case]]
+id = "gh6-review-self-closing-pre-markdown"
+input = "<div>\n<pre/>\n</div>\n</pre>\n"
+
+[[case]]
+id = "gh6-review-self-closing-pre-top-level"
+input = "<pre/>\nx\n</pre>\n"
+
+[[case]]
+id = "gh6-review-self-closing-section-top-level"
+from = "markdown+markdown_attribute"
+input = "<section/>\nx\n</section>\n"
+
+[[case]]
+id = "gh6-review-self-closing-native-div"
+input = "<div/>\nx\n"
+
+[[case]]
+id = "gh6-review-self-closing-native-div-markdown-attribute"
+from = "markdown+markdown_attribute"
+input = "<div/>\nx\n"
+
+[[case]]
+id = "gh6-review-self-closing-native-div-in-div"
+input = "<div>\n<div/>\nx\n</div>\n"
+
+[[case]]
+id = "gh6-review-self-closing-section-in-raw-section"
+from = "markdown+markdown_attribute"
+input = "<div>\n<section>\n<section/>\n</section>\nx\n</section>\n</div>\n"
+
+# Finding 5: after a raw block or a closing tag that ends a line, an indented
+# line starts a code block.
+
+[[case]]
+id = "gh6-review-code-after-pre-lines"
+input = "<div>\n<pre>\n</pre>\n    </div>\n</div>\n"
+
+[[case]]
+id = "gh6-review-code-after-pre-line"
+input = "<div>\n<pre></pre>\n    </div>\n</div>\n"
+
+[[case]]
+id = "gh6-review-code-after-paragraph-element"
+input = "<div>\n<p>x</p>\n    </div>\n</div>\n"
+
+[[case]]
+id = "gh6-review-code-after-empty-section"
+input = "<div>\n<section></section>\n    </div>\n</div>\n"
+
+[[case]]
+id = "gh6-review-code-after-nested-div"
+input = "<div>\n<div>\n</div>\n    x\n</div>\n"
+
+[[case]]
+id = "gh6-review-no-code-after-void-tag"
+input = "<div>\n<hr>\n    </div>\n</div>\n"
+
+[[case]]
+id = "gh6-review-code-after-raw-void-tag"
+from = "markdown+markdown_attribute"
+input = "<div>\n<hr>\n    </div>\n</div>\n"
+
+[[case]]
+id = "gh6-review-code-after-raw-video-tag"
+from = "markdown+markdown_attribute"
+input = "<div>\n<video>\n    </div>\n</div>\n"
+
+[[case]]
+id = "gh6-review-code-after-raw-section"
+from = "markdown+markdown_attribute"
+input = "<div>\n<section></section>\n    </div>\n</div>\n"
+
+[[case]]
+id = "gh6-review-code-after-raw-pre-lines"
+from = "markdown+markdown_attribute"
+input = "<div>\n<pre>\n</pre>\n    </div>\n</div>\n"
+
+# Finding 8: a complete CDATA section hides the tags in it.
+
+[[case]]
+id = "gh6-review-cdata-hides-opening-tag"
+input = "<div>\n<![CDATA[ <section> ]]>\n</div>\n"
+
+[[case]]
+id = "gh6-review-cdata-hides-closing-tag"
+input = "<div>\n<![CDATA[ </div> ]]>\n</div>\n"
+
+[[case]]
+id = "gh6-review-cdata-hides-opening-tag-markdown-attribute"
+from = "markdown+markdown_attribute"
+input = "<div>\n<![CDATA[ <section> ]]>\n</div>\n"
+
+[[case]]
+id = "gh6-review-cdata-over-lines-with-div-closer"
+input = "<div>\n<![CDATA[ x\n</div>\n]]>\n</div>\n"
+
+[[case]]
+id = "gh6-review-unclosed-cdata"
+input = "<div>\n<![CDATA[ <section>\n</div>\n"
+
+# Finding 9: the search for the closer starts after the opening tag, and a
+# nested opening tag is read in full.
+
+[[case]]
+id = "gh6-review-closer-in-quoted-attribute"
+from = "markdown+markdown_attribute"
+input = "<div>\n<section title=\"</section>\">\n</div>\n</section>\n</div>\n"
+
+[[case]]
+id = "gh6-review-pre-closer-in-quoted-attribute"
+input = "<pre title=\"</pre>\">\nx\n</pre>\n"
+
+[[case]]
+id = "gh6-review-nested-closer-in-quoted-attribute"
+from = "markdown+markdown_attribute"
+input = "<div>\n<section>\n<section title=\"</section>\">\n</section>\nx\n</section>\n</div>\n"
+
+# Finding 11: the warning of an unclosed div counts the spaces before it.
+
+[[case]]
+id = "gh6-review-indented-div-in-section-column"
+input = "<section>\n    <div>\n        x\n    </div>\n</section>\n"
+
+[[case]]
+id = "gh6-review-unclosed-indented-div-in-section-column"
+input = "<section>\n  <div>\n  x\n</section>\n"
+
+[[case]]
+id = "gh6-review-two-unclosed-divs-in-section-columns"
+input = "<section>\n  <div> <div>\n  x\n</section>\n"
+
+[[case]]
+id = "gh6-review-indented-top-level-div-column"
+input = "  <div>\nx\n"
+
+[[case]]
+id = "gh6-review-less-indented-div-in-section-column"
+input = "<section>\n    x\n  <div>\n  y\n</section>\n"
+
+[[case]]
+id = "gh6-review-div-in-item-column"
+input = "- <div>\n  x\n"
+
+# Re-check findings of the GitHub issue 6 fixes.
+
+# Finding 1: an incomplete opening tag before a blank line is text.
+
+[[case]]
+id = "gh6-recheck-incomplete-openers-before-blank-lines"
+from = "markdown+markdown_attribute"
+input = "<section\n\n<section\n\n<section\n"
+
+[[case]]
+id = "gh6-recheck-incomplete-markdown-openers-before-blank-lines"
+input = "<section\n\n<section\n\n<section\n"
+
+# Finding 2: the parse of a block quote reads its lines without the
+# markers, so a closer in a quoted value of a quote line does not count.
+
+[[case]]
+id = "gh6-recheck-quoted-closer-in-block-quote-raw-section"
+from = "markdown+markdown_attribute"
+input = "<div>\n> <section>\n> <p\n> title=\"</section>\">\n> x\n> </section>\n</div>\n"
+
+[[case]]
+id = "gh6-recheck-quoted-closer-in-block-quote-div"
+input = "<div>\n> <div>\n> <p\n> title=\"</div>\">\n> x\n> </div>\n</div>\n"
+
+# Finding 3: a multi-line opening tag ends in its list item.
+
+[[case]]
+id = "gh6-recheck-multiline-tag-crosses-item-end"
+input = "<div>\n- <section x=\"\n</div>\n\">\n</section>\n"
+
+[[case]]
+id = "gh6-recheck-multiline-tag-crosses-quote-end"
+input = "<div>\n> <section x=\"\n</div>\n\">\n</section>\n"
+
+[[case]]
+id = "gh6-recheck-multiline-tag-in-item"
+input = "<div>\n- <section x=\"\n  </div>\n  \">\n</div>\n"
+
+# Finding 4: a multi-line opening tag continues past a `>` in a quoted
+# value and past blank lines.
+
+[[case]]
+id = "gh6-recheck-multiline-tag-with-quoted-gt-in-div"
+input = "<div>\n<section title=\"a>\nb\">\n</div>\n</section>\n</div>\n"
+
+[[case]]
+id = "gh6-recheck-multiline-tag-with-quoted-gt"
+input = "<section title=\"a>\nb\">\nx\n</section>\n"
+
+[[case]]
+id = "gh6-recheck-multiline-tag-with-blank-lines"
+input = "<section x=\"\n\ny\">\nz\n</section>\n\n<section\n\nclass=a>\nx\n</section>\n\n<div\n\nclass=a>\nx\n</div>\n"
+
+# Finding 5: an indented line after a comment block is code.
+
+[[case]]
+id = "gh6-recheck-comment-then-indented-div-closer"
+input = "<div>\n<!--x-->\n    </div>\n</div>\n"
+
+[[case]]
+id = "gh6-recheck-multiline-comment-then-indented-div-closer"
+input = "<div>\n<!--\nx\n-->\n    </div>\n</div>\n"
+
+[[case]]
+id = "gh6-recheck-two-comments-then-indented-div-closer"
+input = "<div>\n<!--x--><!--y-->\n    </div>\n</div>\n"
+
+[[case]]
+id = "gh6-recheck-comment-and-text-then-indented-div-closer"
+input = "<div>\n<!--x--> y\n    </div>\n</div>\n"
+
+# Finding 6: a CDATA section or a comment in a raw element holds text,
+# except in a script; a bracket with a closer on a later line holds a
+# block tag.
+
+[[case]]
+id = "gh6-recheck-cdata-in-raw-section"
+from = "markdown+markdown_attribute"
+input = "<div>\n<section>\n<![CDATA[ </section> ]]>\n</div>\n</section>\n</div>\n"
+
+[[case]]
+id = "gh6-recheck-unclosed-cdata-in-raw-section"
+from = "markdown+markdown_attribute"
+input = "<div>\n<section>\n<![CDATA[ </section>\n</div>\n</section>\n</div>\n"
+
+[[case]]
+id = "gh6-recheck-cdata-and-comments-in-verbatim-elements"
+input = "<pre>\n<![CDATA[ </pre> ]]>\n</pre>\n\n<pre>\n<!-- </pre> -->\n</pre>\n\n<textarea>\n<![CDATA[ </textarea> ]]>\n</textarea>\n\n<style>\n<!-- </style> -->\n</style>\n"
+
+[[case]]
+id = "gh6-recheck-multiline-cdata-holds-block-tag"
+input = "<div>\n<![CDATA[\n<section>\n]]>\n</div>\n"
+
+[[case]]
+id = "gh6-recheck-cdata-block-tag-variants"
+input = "<div>\n<![CDATA[ <section>\n]]>\n</div>\n\n<div>\n<![CDATA[\n<section>x</section>\n]]>\n</div>\n\n<div>\n<![CDATA[\n\n<section>\n]]>\n</div>\n"
+
+[[case]]
+id = "gh6-recheck-bracket-holds-block-tag"
+input = "a [\n<section>\n]\n\na [b\n<section> x\nc] d\n\na ![b\n<section>\n](u)\n\na [b\n</section>\n] c\n\na [\n<section>\n\n]\n\na \\[b\n<section>\n] d\n"
+
+# Finding 8: an unclosed `<pre>` in a div.
+
+[[case]]
+id = "gh6-recheck-unclosed-pre-in-div"
+input = "<div>\n<pre>\n<pre>\nx\n"
+
+# Finding 9: the position of an unclosed div in a list item or a block
+# quote.
+
+[[case]]
+id = "gh6-recheck-unclosed-div-in-indented-item-column"
+input = "<section>\n  - <div>\n  x\n</section>\n"
+
+[[case]]
+id = "gh6-recheck-unclosed-div-in-more-indented-item-column"
+input = "<section>\n   - <div>\n</section>\n"
+
+[[case]]
+id = "gh6-recheck-unclosed-div-in-indented-quote-column"
+input = "<section>\n  > <div>\n</section>\n"
+
+[[case]]
+id = "gh6-recheck-unclosed-div-in-quoted-item-line"
+input = "<div>\n> - <div>\n</div>\n"
+
+[[case]]
+id = "gh6-recheck-unclosed-div-in-quoted-item-with-text-line"
+input = "<div>\n> - <div>\n> b\n</div>\n"
+
+# Second re-check findings of the GitHub issue 6 fixes.
+
+[[case]]
+id = "gh6-recheck2-unquoted-attr-quote"
+input = "<div>\n<section a=b\"c>\n</div>\n</section>\n</div>\n"
+
+[[case]]
+id = "gh6-recheck2-unquoted-attr-quote-markdown-attribute"
+from = "markdown+markdown_attribute"
+input = "<div>\n<section a=b\"c>\n</div>\n</section>\n</div>\n"
+
+[[case]]
+id = "gh6-recheck2-comment-after-multiline-comment"
+input = "<div>\n<!-- a\nb --><!-- y -->\n    </div>\n</div>\n"
+
+[[case]]
+id = "gh6-recheck2-comment-after-tag-variants"
+input = "<div>\n<pre>\n</pre><!-- y -->\n    </div>\n</div>\n\n<div>\n<pre></pre><!-- y -->\n    </div>\n</div>\n\n<div>\n<p>x</p><!-- y -->\n    </div>\n</div>\n\n<div>\n<div>\n</div><!-- y -->\n    </div>\n</div>\n\n<div>\n<!-- a\nb --> <!-- y -->\n    </div>\n</div>\n"
+
+[[case]]
+id = "gh6-recheck2-cdata-after-blank-line"
+input = "<div>\n<![CDATA[ x\n\n<![CDATA[ </div> ]]>\n</div>\n"
+
+[[case]]
+id = "gh6-recheck2-bracket-literal-closers"
+input = "a [\n<section>\n`]`\n\na [\n<section>\n<!--]-->\n\na [\n<section>\n<span title=\"]\">\n\na [\n<section>\n$]$\n\na [\n<section>\n$$]$$\n\na `[`\n<section>\n]\n\na $[$\n<section>\n]\n\na <!--[-->\n<section>\n]\n\na <span title=\"[\">\n<section>\n]\n"
+
+[[case]]
+id = "gh6-recheck2-bracket-unclosed-tokens-and-real-closer"
+input = "a [\n<section>\n`]\n\na [\n<section>\n<!--]\n\na [\n<section>\n`]` ]\n\na [\n<section>\n`x`{a=\"]\"}\n\na [\n<section>\n```]`\n\na [\n<!--\n\n-->\n<section>\n]\n"
+
+# Third re-check findings of the GitHub issue 6 fixes.
+
+[[case]]
+id = "gh6-recheck3-unquoted-attr-eq-quote"
+input = "<div>\n<section a=b=\">\n</div>\n</section>\n</div>\n"
+
+[[case]]
+id = "gh6-recheck3-unquoted-attr-eq-quote-markdown-attribute"
+from = "markdown+markdown_attribute"
+input = "<div>\n<section a=b=\">\n</div>\n</section>\n</div>\n"
+
+[[case]]
+id = "gh6-recheck3-hr-space-comment"
+input = "<div>\n<hr> <!--x-->\n    </div>\n</div>\n\n<div>\n<hr\nclass=a> <!--x-->\n    </div>\n</div>\n\n<div>\n<section/> <!--x-->\n    </div>\n</div>\n"
+
+[[case]]
+id = "gh6-recheck3-raw-nonverbatim-space-comment"
+from = "markdown+markdown_attribute"
+input = "<div>\n<hr> <!--x-->\n    </div>\n</div>\n\n<div>\n<video> <!--x-->\n    </div>\n</div>\n\n<div>\n<section></section> <!--x-->\n    </div>\n</div>\n"
+
+[[case]]
+id = "gh6-recheck3-bracket-tag-rules"
+input = "a [\n<section>\n<x_y a=\"]\">\n\na [\n<section>\n<x ! ]>\n\na [\n<section>\n<x a=b=\"]>\n\na [\n<section>\n</x a=\"]\">\n\na [\n<div>\na [\n<p>x</p>\n</div>\n]\n"
+
+[[case]]
+id = "gh6-recheck4-orphan-closing-block-tag-and-comment"
+input = "<div>\n</section>\n    </div>\n</div>\n\n<div>\n</section><!--x-->\n    </div>\n</div>\n\n<div>\n</section> <!--x-->\n    </div>\n</div>\n\n<div>\n</pre> <!--x-->\n    </div>\n</div>\n\n<div>\n</p> <!--x-->\n    </div>\n</div>\n"
+
+[[case]]
+id = "gh6-recheck5-closing-tag-multiline-and-indented-script"
+input = "<div>\na </p\n>\n    </div>\n</div>\n\n<div>\n </script>\n    </div>\n</div>\n\n<div>\n </style>\n    </div>\n</div>\n\n<div>\n</script>\n    </div>\n</div>\n\n<div>\n<!--a--></script>\n    </div>\n</div>\n\n<div>\n<hr> </script>\n    </div>\n</div>\n\n<div>\n<pre></pre> </script>\n    </div>\n</div>\n\n<div>\n <video></video>\n    </div>\n</div>\n\n<div>\na <section\nclass=a>\n</div>\n</section>\n</div>\n"
+
+[[case]]
+id = "gh6-recheck6-multiline-closer-para-code-tex"
+input = "<div>\n</div\n> tail\n\n<section>\n</section\n> tail\n\n<div>\nx\n</script>\n</div>\n\n<div>\nx\n</style>\n</div>\n\n<div>\nx\n<video>\n</div>\n\n<div>\n<pre></pre>    </script>\n    </div>\n</div>\n\n<div>\n<pre>\n</pre>    </script>\n    </div>\n</div>\n\n<div>\n<div></div>    </div>\n</div>\n\n<div>\n\\begin{center}x\\end{center} </script>\n    </div>\n</div>\n\n<div>\n\\begin{center}\n</div>\n\\end{center}\n</div>\n\n<div>\n\\newcommand{\\x}{y} </script>\n    </div>\n</div>\n"
+
+[[case]]
+id = "gh6-recheck7-tex-args-comments-and-open-tag-space"
+input = "<div>\n\\section\n{</div>}\n</div>\n\n<div>\n\\section\n[opt]\n{</div>}\n</div>\n\n<div>\n\\newcommand{\\x}\n{</div>}\n</div>\n\n<div>\n\\noindent\n</div>\n\n<div>\n\\foo\n{</div>}\n</div>\n\n<div>\n\\parbox{a}\n{</div>}\n</div>\n\n<div>\n\\renewcommand\n{\\y}\n{</div>}\n</div>\n\n<div>\n\\newcommand\\z\n{</div>}\n</div>\n\n\\section\n{a}\nb\n\n\\section\n  {a} tail\nb\n\n\\section{a}\n{b}\nc\n\n\\section\n{a}\\section\n{b}\nc\n\n\\newcommand{\\w}\n[1]\n{y}\nz\n\n\\foo\n{a}\nb\n\n\\newpage\n{a}\nb\n\n\\parbox{a}\n{b}\nc\n\n\\section\n\t{a}\nb\n\n<div>\n\\begin{center}% \\end{center}\n</div>\n\\end{center}\n</div>\n\n<div>\n\\begin{center}\\% \\end{center}\n</div>\n\\end{center}\n</div>\n\n<div>\n\\begin{center}\\\\% \\end{center}\n</div>\n\\end{center}\n</div>\n\n<div>\n\\begin{center}\n% \\begin{center}\n\\end{center}\n</div>\n\n<div>\n\\begin{center}\n%\\end{center}\n</div>\n\n\\begin{center}% \\end{center}\nx\n\\end{center}\ny\n\nx \\begin{align}a%\\end{align}\nb\\end{align} y\n\nx \\begin{align}a%\\end{align}\nb y\n\nx \\begin{center}\n%\\end{center}\n\n<section>\n<section> </script>\n    </section>\n</section>\n\n<div>\n<div> </script>\n    </div>\n</div>\n\n<section>\n<section>    x\n    </section>\n</section>\n\n<section>\n<section> <!--x-->\n    </section>\n</section>\n\n<div>\n<div> <!--x-->\n    </div>\n</div>\n\n<div> # h\n</div>\n\n<div>    x\n</div>\n\n<div>    x\n\n    y\n</div>\n\n<div> </script></div>\n\n<div> # h</div>\n\n<div> <div>    x\n</div>\n</div>\n\n<div>\n<section> </script>\n    </div>\n</div>\n\n<section>\n<div> </script>\n    </section>\n</section>\n"
+
+[[case]]
+id = "gh6-recheck7-native-div-first-line-code"
+input = "<div>\n<div>    x\n    </div>\n</div>\n\n<div>    x</div>\n\n<div>    x\n    </div>\n"
+
+[[case]]
+id = "gh6-recheck8-tex-multiline-args-inline-env-nesting-and-ml-open"
+input = "<div>\n\\section\n{\n</div>}\n</div>\n\n<div>\n\\section%\n{</div>}\n</div>\n\n<div>\n\\section% comment\n{</div>}\n</div>\n\n<div>\n\\section{\n</div>}\n</div>\n\n<div>\n\\section\n[o]%\n{</div>}\n</div>\n\n<div>\n\\section{a\\}\n%}\n</div>}\n</div>\n\n\\section{a\nb}\nc\n\n\\section[\na]{b}\nc\n\n\\section{a}%\n{b}\nc\n\n\\section{a%}\nb}\nc\n\n\\section%\n  {a} tail\nb\n\n\\section%\n{a}\\section{b}\nc\n\n\\section{%\na}\nc\n\n\\parbox%\n{a}{b}\nc\n\n\\parbox{a}%\n{b}\nc\n\n\\newcommand{\\x}%\n{y}\nz\n\n\\newcommand{\\w}\n{y%\n}\nz\n\n\\section{a}\n\\section{b\nc}\nd\n\n\\section{a}\n{b\nc}\nd\n\n<div>\nx \\begin{align}%\\end{align}\n</div>\n\\end{align} y\n</div>\n\n<div>\n\\begin{equation}\n</div>\n\\end{equation}\n</div>\n\n<div>\n\\begin{equation}x\\end{equation} </script>\n    </div>\n</div>\n\n<div>\n\\begin{equation}\n\n</div>\n\\end{equation}\n</div>\n\nx \\begin{align}a\n\nb\\end{align} y\n\n<div>\n\\begin{center}\n\\begin{quote}\n</div>\n\\end{center}\n</div>\n\n<div>\n\\begin{center}\n\\begin{quote}\n</div>\n\\end{quote}\n\\end{center}\n</div>\n\n<div>\n\\begin{center}\n\\begin{quote}\n\\end{center}\n\\end{quote}\n</div>\n\n\\begin{center}\n\\begin{quote}\n\\end{center}\n\n\\begin{center}\n\\end{quote}\n\\end{center}\nx\n\n\\begin{center}\n\\begin{foo}\n\\end{quote}\n\\end{foo}\n\\end{center}\nx\n\n\\begin{center}\n\\begin{verbatim}\n\\begin{quote}\n\\end{verbatim}\n\\end{center}\nx\n\n\\begin{center}\n\\begin{align}\n\\end{quote}\n\\end{align}\n\\end{center}\nx\n\n\\begin{center}\n\\begin{figure}\n\\end{quote}\n\\end{figure}\n\\end{center}\nx\n\n\\begin{center}\n\\begin{itemize}\n\\end{quote}\n\\end{itemize}\n\\end{center}\nx\n\n\\begin{center}\\begin{quote}\\end{center}\nx\n\n\\begin{center} \\begin{quote} \\end{center}\nx\n\nx \\begin{center} \\begin{quote} \\end{center} y\n\nx\n\\begin{center}\n\\begin{quote}\n\\end{center}\ny\n\n\\begin{foo}\n\\begin{quote}\n\\end{foo}\nx\n\n<section>\n<section\n> </script>\n    </section>\n</section>\n\n<div>\n<div\n> </script>\n    </div>\n</div>\n\n<div>\n<div\n>    x\n    </div>\n</div>\n"

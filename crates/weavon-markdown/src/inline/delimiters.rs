@@ -65,11 +65,11 @@ impl Inl<'_, '_> {
         destination: InlineDestination,
         out: &mut Vec<Inline>,
     ) {
-        if c == '_' && self.ext(Extension::IntrawordUnderscores) && is_alnum(self.prev()) {
+        // An underscore right after a word is text. The rest of the run can
+        // open an emphasis (oracle: `a__b_` gives `a_` and an emphasis).
+        if c == '_' && self.ext(Extension::IntrawordUnderscores) && self.after_word() {
             let start = self.i;
-            while self.cur_byte() == Some(b'_') {
-                self.i += 1;
-            }
+            self.i += 1;
             out.push(Inline::Str(self.text(start, self.i)));
             return;
         }
@@ -92,7 +92,6 @@ impl Inl<'_, '_> {
             self.i = self.s.len();
             return;
         }
-        let note_number = self.p.note_number;
         let mark = self.buf.len();
         let closed = match n {
             1 => self.one(c, None),
@@ -106,15 +105,6 @@ impl Inl<'_, '_> {
                 self.remember_failure(start, construct);
             }
         }
-        // Inside a superscript or a subscript, an emphasis with no closer
-        // is a literal run and does not take the closing delimiter.
-        if self.scripts > 0 && failed {
-            self.buf.truncate(mark);
-            self.p.note_number = note_number;
-            self.i = start + n;
-            out.push(Inline::Str(self.text(start, start + n)));
-            return;
-        }
         if destination == InlineDestination::Result {
             if self.buf.len() == mark + 1 {
                 if let Some(item) = self.buf.pop() {
@@ -126,10 +116,38 @@ impl Inl<'_, '_> {
         }
     }
 
+    /// Tells whether a word of Pandoc ends at the current position: the
+    /// text before it ends with a letter or a digit, or with a full stop
+    /// that is not escaped. With `smart`, three full stops are an ellipsis
+    /// and not a part of a word (oracle: `._b_` and `...._b_` keep the
+    /// underscores, `..._b_` gives an ellipsis and an emphasis).
+    fn after_word(&self) -> bool {
+        if self.word_end.0 == self.i {
+            return self.word_end.1;
+        }
+        let prev = self.prev();
+        if prev != Some('.') {
+            return is_alnum(prev);
+        }
+        let dots_start = (self.s.lo..self.i)
+            .rev()
+            .find(|&k| self.s.byte(k) != Some(b'.'))
+            .map_or(self.s.lo, |k| k + 1);
+        let backslashes = (self.s.lo..dots_start)
+            .rev()
+            .take_while(|&k| self.s.byte(k) == Some(b'\\'))
+            .count();
+        crate::step(self.i - dots_start + backslashes);
+        // An escaped full stop is not a part of a word.
+        let dots = self.i - dots_start - backslashes % 2;
+        dots > 0 && !(self.ext(Extension::Smart) && dots.is_multiple_of(3))
+    }
+
     /// Replaces the buffer from `mark` with `make` of the merged contents.
     fn close_emphasis(&mut self, mark: usize, make: fn(Vec<Inline>) -> Inline) {
         let contents = drain_merged(&mut self.buf, mark);
         self.buf.push(make(contents));
+        self.word_end = (self.i, true);
     }
 
     fn one(&mut self, c: char, prefix: Option<Inline>) -> bool {
@@ -200,11 +218,13 @@ impl Inl<'_, '_> {
         }
         if self.ender_at(self.i, c, 2) {
             self.i += 2;
+            self.word_end = (self.i, true);
             let contents: Vec<Inline> = self.buf.drain(mark..).collect();
             return self.one(c, Some(Inline::Strong(contents)));
         }
         if self.ender_at(self.i, c, 1) {
             self.i += 1;
+            self.word_end = (self.i, true);
             let contents: Vec<Inline> = self.buf.drain(mark..).collect();
             return self.two(c, Some(Inline::Emph(contents)));
         }
@@ -428,13 +448,21 @@ impl Inl<'_, '_> {
             start += 2;
             end = close;
         }
-        let window = self.window(start..end);
-        let ix = self.shared_index();
-        let mut inner = Inl::new(&mut *self.p, window, ix, self.in_link, self.depth);
-        inner.window = self.window;
-        inner.scripts = self.scripts + 1;
-        let contents = merge(inner.seq());
-        inner.recycle_buffers();
+        // Pandoc reads the escapes and the character references of the
+        // contents first and parses the result again (oracle: `^\*a*^`
+        // gives an emphasis, and `^\._b_^` keeps the underscores after
+        // the full stop).
+        let contents = match self.script_text(start, end) {
+            Some(text) => {
+                let window = Slice::full(&text);
+                self.script_contents(window, Index::default())
+            }
+            None => {
+                let window = self.window(start..end);
+                let ix = self.shared_index();
+                self.script_contents(window, ix)
+            }
+        };
         self.i = end + 1;
         let pair = if delimiter == '~' { "~~" } else { "^^" };
         if (delimiter == '~' || start == end)
@@ -449,6 +477,46 @@ impl Inl<'_, '_> {
         }
         out.push(make(contents));
         true
+    }
+
+    /// Parses the contents of a long script.
+    fn script_contents(&mut self, window: Slice<'_>, ix: Index) -> Vec<Inline> {
+        let mut inner = Inl::new(&mut *self.p, window, ix, self.in_link, self.depth);
+        inner.window = self.window;
+        inner.scripts = self.scripts + 1;
+        let contents = merge(inner.seq());
+        inner.recycle_buffers();
+        contents
+    }
+
+    /// Returns the contents `start..end` of a long script with each escape
+    /// and each character reference read, or `None` when they have none.
+    /// An escaped space stays: it is a non-breaking space in the result.
+    fn script_text(&self, start: usize, end: usize) -> Option<Text> {
+        let raw = self.slice(start, end);
+        if !raw.contains(['\\', '&']) {
+            return None;
+        }
+        let mut out = Text::with_capacity(raw.len());
+        let mut rest = raw;
+        while let Some(c) = rest.chars().next() {
+            let next = rest.get(c.len_utf8()..).and_then(|r| r.chars().next());
+            match (c, next) {
+                ('\\', Some(e)) if e != ' ' && self.escapable(e) => {
+                    out.push(e);
+                    rest = rest.get(1 + e.len_utf8()..).unwrap_or("");
+                }
+                ('&', _) if let Some((text, len)) = entity_at(rest) => {
+                    out.push_str(&text);
+                    rest = rest.get(len..).unwrap_or("");
+                }
+                _ => {
+                    out.push(c);
+                    rest = rest.get(c.len_utf8()..).unwrap_or("");
+                }
+            }
+        }
+        Some(out)
     }
 
     fn short_script(&mut self, make: fn(Vec<Inline>) -> Inline, out: &mut Vec<Inline>) -> bool {
@@ -468,6 +536,7 @@ impl Inl<'_, '_> {
         }
         let text = self.text(start, k);
         self.i = k;
+        self.word_end = (k, false);
         out.push(make(vec![Inline::Str(text)]));
         true
     }

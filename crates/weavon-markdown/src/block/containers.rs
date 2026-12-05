@@ -268,14 +268,18 @@ impl Parser {
     }
 
     /// Parses the lines of a block quote whose last line is `last`. Oracle
-    /// probes: an unclosed div in it closes 2 lines after that line.
+    /// probes: an unclosed div in it closes 2 lines after that line, also
+    /// before a closing tag that cuts the lines (oracle: `<div>`, `> - <div>`,
+    /// `</div>` reports line 4).
     fn quote_blocks(&mut self, inner: &[Ln], last: u32) -> Result<Vec<Block>> {
         let end_line = self.end_line;
+        let cut_line = self.cut_line.take();
         if last != 0 {
             self.end_line = last.saturating_add(2);
         }
         let blocks = self.blocks(inner);
         self.end_line = end_line;
+        self.cut_line = cut_line;
         blocks
     }
 

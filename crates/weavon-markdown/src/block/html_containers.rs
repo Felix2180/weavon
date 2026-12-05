@@ -111,14 +111,7 @@ impl Parser {
         let Some(tag) = html_tag_len(s).and_then(|n| s.get(..n)) else {
             return false;
         };
-        match tag_parts(tag)
-            .1
-            .into_iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("markdown"))
-        {
-            Some((_, value)) => value != "0",
-            None => self.markdown_inside,
-        }
+        markdown_attribute(tag).unwrap_or(self.markdown_inside)
     }
 
     /// Parses an HTML element at the first line. A separate function keeps
@@ -134,32 +127,26 @@ impl Parser {
             return Ok(None);
         };
         let s = first.t().trim_start_matches(SPACE);
-        // Join the lines so that a tag can span lines. A raw element can
-        // contain blank lines, so it uses all lines; a tag ends at the first
-        // blank line.
-        let needs_all = html_tag_name(s).is_some_and(|(name, _)| {
-            matches!(name.as_str(), "pre" | "script" | "style" | "textarea")
-                || !self.ext(Extension::MarkdownInHtmlBlocks)
-                // With `markdown_attribute`, an element without the
-                // attribute is raw, except a native div.
-                || (self.ext(Extension::MarkdownAttribute)
-                    && !(name == "div" && self.ext(Extension::NativeDivs))
-                    && !self.markdown_content(s))
-        });
-        let block_end = if needs_all {
-            lines.len()
-        } else {
-            let mut k = 0;
-            while let Some(line) = lines.get(k) {
-                if line.is_blank() {
-                    break;
-                }
-                k += 1;
-                if line.t().contains('>') {
-                    break;
-                }
+        let open_byte = first.t().len() - s.len();
+        // Join the lines of the tag, past the quoted values and blank lines,
+        // as the closer scan reads them (oracle: `<section title="a>`, `b">`
+        // is one tag; so is `<section`, ``, `class=a>`).
+        let block_end = match tag_end_in(lines, (0, open_byte)) {
+            Ok((line, _)) => line + 1,
+            // With no end, the tag can still end at a `>` in a value without
+            // quotes, as in `a=b"c>`, but not past the `<` that stopped the
+            // search: the join stays short for many incomplete tags.
+            Err((open_quote, (stop, _))) => {
+                let last = if open_quote { lines.len() } else { stop + 1 };
+                lines
+                    .iter()
+                    .take(last)
+                    .position(|l| {
+                        crate::step(l.t().len().max(1));
+                        l.t().contains('>')
+                    })
+                    .map_or(1, |k| k + 1)
             }
-            k
         };
         // One line is not copied: a line with many elements reads each one
         // from the shared text.
@@ -194,6 +181,9 @@ impl Parser {
         if !BLOCK_TAGS.contains(&name.as_str()) {
             return Ok(None);
         }
+        if first.indent() > 0 && !html::is_mid_line_block_tag_name(s) {
+            return Ok(None);
+        }
         let Some(tag_len) = html_tag_len(text) else {
             return Ok(None);
         };
@@ -210,6 +200,7 @@ impl Parser {
                 lines,
                 tag_lines,
                 line_len(after_tag),
+                true,
                 defer,
                 out,
             )?));
@@ -227,74 +218,53 @@ impl Parser {
             };
         let inside = by_attribute || self.markdown_inside;
         if verbatim || !in_markdown {
-            let close = format!("</{name}");
-            let mut depth = 0usize;
-            let lower = text.to_ascii_lowercase();
-            let open = format!("<{name}");
-            let mut idx = 0;
-            let mut end = None;
-            while idx < lower.len() {
-                crate::step(1);
-                let rest = lower.get(idx..).unwrap_or("");
-                if rest.starts_with(&close) {
-                    if depth <= 1 {
-                        let close_len = rest.find('>').map_or(rest.len(), |k| k + 1);
-                        end = Some(idx + close_len);
-                        break;
-                    }
-                    depth -= 1;
-                    idx += close.len();
-                } else if rest.starts_with(&open) && !verbatim {
-                    depth += 1;
-                    idx += open.len();
-                } else if rest.starts_with(&open) && depth == 0 {
-                    depth = 1;
-                    idx += open.len();
-                } else if verbatim || !rest.starts_with('<') {
-                    idx += rest.chars().next().map_or(1, char::len_utf8);
-                } else if rest.starts_with("<!--") {
-                    // A comment hides the tags in it. A comment with no end
-                    // holds the rest of the text, so no closer follows.
-                    match rest.get(4..).and_then(|r| r.find("-->")) {
-                        Some(k) => idx += k + 7,
-                        None => break,
-                    }
-                } else if html_tag_name(rest).is_some() {
-                    match tag_extent(rest) {
-                        Ok(n) => idx += n,
-                        Err(true) => break,
-                        Err(false) => idx += 1,
-                    }
-                } else {
-                    idx += 1;
-                }
-            }
-            // With no closing tag, and for an element that can be inline,
-            // the raw block is the tag alone.
+            // With no closing tag, for an element that can be inline, and
+            // for a self-closing tag, the raw block is the tag alone
+            // (oracle: `<pre/>`, `x`, `</pre>` gives three blocks).
             let inline_element = !verbatim
                 && (NON_INTERRUPTING_TAGS.contains(&name.as_str())
                     || MID_LINE_INLINE_TAGS.contains(&name.as_str()));
-            let Some(end) = end.filter(|_| !inline_element) else {
+            let end = if inline_element || tag.ends_with("/>") {
+                None
+            } else {
+                let body_byte = match tag.rfind('\n') {
+                    Some(k) => tag.len() - k - 1,
+                    None => open_byte + tag_len,
+                };
+                let mut raw_ends = std::mem::take(&mut self.raw_ends);
+                let end = raw_ends.end(lines, (0, open_byte), (tag_lines, body_byte), &name);
+                self.raw_ends = raw_ends;
+                end
+            };
+            let Some((end_line, end_byte)) = end else {
                 out.push(Block::raw_block(Format::new("html"), Text::new(tag)));
                 return Ok(Some(self.rest_after(
                     lines,
                     tag_lines,
                     line_len(after_tag),
+                    !verbatim,
                     defer,
                     out,
                 )?));
             };
-            let raw = text.get(..end).unwrap_or("");
-            let used_lines = raw.matches('\n').count();
-            let after = text.get(end..).unwrap_or("");
-            out.push(Block::raw_block(Format::new("html"), Text::new(raw)));
-            return Ok(Some(self.rest_after(
-                lines,
-                used_lines,
-                line_len(after),
-                defer,
-                out,
-            )?));
+            let mut raw = Text::default();
+            for (k, line) in lines.iter().take(end_line + 1).enumerate() {
+                let t = line.t();
+                if k > 0 {
+                    raw.push('\n');
+                }
+                let from = if k == 0 { open_byte } else { 0 };
+                let to = if k == end_line { end_byte } else { t.len() };
+                raw.push_str(t.get(from..to).unwrap_or(""));
+            }
+            crate::step(raw.len());
+            out.push(Block::raw_block(Format::new("html"), raw));
+            let after = lines
+                .get(end_line)
+                .map_or(0, |l| l.t().len().saturating_sub(end_byte));
+            return Ok(Some(
+                self.rest_after(lines, end_line, after, !verbatim, defer, out)?,
+            ));
         }
         // Markdown inside the element: find the matching closing tag.
         let first_rest = after_tag.get(..line_len(after_tag)).unwrap_or("");
@@ -310,25 +280,34 @@ impl Parser {
                 .map_or(0, Ln::indent)
         };
         let first_line = blank(first_rest).then_some(tag_lines + 1);
-        let scan = CloserScan::new(self, &name, first_line, content_indent);
+        let scan = CloserScan::new(self, &name, first_line, content_indent, inside);
         let closer = self.html_closer(scan, lines);
         if closer.is_none() {
             // No closing tag follows: the element holds the rest of the lines.
             // Consecutive opening tags on the first line nest without copies.
-            let mut attrs = vec![(html_attr(tag), 1)];
-            let mut text = first_rest.trim_start_matches(SPACE);
+            // The columns count the spaces that the content of an element
+            // around lost (oracle: `<section>`, `    <div>` reports column 5).
+            let shift = match self.gobbled {
+                (src, start, _, n) if src == first.src_id() && start == first.text_start() => n,
+                _ => 0,
+            };
+            let mut attrs = vec![(html_attr(tag), shift + first.indent() + 1)];
+            // The content of a native div starts with the spaces after its
+            // tag; the content of another element starts after them.
+            let mut text = content_start(first_rest, native_div);
             while native_div
                 && attrs.len() < self.max_depth.saturating_sub(self.depth).max(1)
-                && html_tag_name(text).is_some_and(|(n, c)| n == "div" && !c)
-                && let Some(len) = html_tag_len(text)
+                && let tag_text = text.trim_start_matches(SPACE)
+                && html_tag_name(tag_text).is_some_and(|(n, c)| n == "div" && !c)
+                && let Some(len) = html_tag_len(tag_text)
             {
                 let column = if tag_lines == 0 {
-                    first.t().len() - text.len() + 1
+                    shift + first.t().len() - tag_text.len() + 1
                 } else {
                     1
                 };
-                attrs.push((html_attr(text.get(..len).unwrap_or("")), column));
-                text = text.get(len..).unwrap_or("").trim_start_matches(SPACE);
+                attrs.push((html_attr(tag_text.get(..len).unwrap_or("")), column));
+                text = tag_text.get(len..).unwrap_or("");
             }
             self.cover_tokens(lines, tag_lines);
             let following = lines.get(tag_lines + 1..).unwrap_or(&[]);
@@ -400,12 +379,12 @@ impl Parser {
         if close_line == tag_lines {
             let before = first_line.get(first_rest_start..close_pos).unwrap_or("");
             if !blank(before) {
-                inner.push(Ln::new(before.trim_start_matches(SPACE), first_n));
+                inner.push(Ln::new(content_start(before, native_div), first_n));
                 closer_own_line = false;
             }
         } else {
             if !blank(first_rest) {
-                inner.push(Ln::new(first_rest.trim_start_matches(SPACE), first_n));
+                inner.push(Ln::new(content_start(first_rest, native_div), first_n));
             }
             // Spaces before the closing tag of a native div end its content
             // like text does: the last paragraph is a Plain.
@@ -433,21 +412,54 @@ impl Parser {
                 }
             }
         }
-        let close_text = lines
-            .get(close_line)
-            .and_then(|l| l.t().get(close_pos..))
-            .unwrap_or("");
-        let tag_end = close_text.find('>').map_or(close_text.len(), |k| k + 1);
-        let close = Some((
-            Text::new(close_text.get(..tag_end).unwrap_or("")),
-            close_text.get(tag_end..).unwrap_or(""),
-        ));
-        let j = close_line + 1;
+        let (end_line, close) =
+            match html::closing_tag_end_in(lines, (close_line, close_pos), name.len(), lines.len())
+            {
+                Some((end_line, end_byte)) => {
+                    let closer_text = if end_line == close_line {
+                        Text::new(
+                            lines
+                                .get(close_line)
+                                .and_then(|l| l.t().get(close_pos..end_byte))
+                                .unwrap_or(""),
+                        )
+                    } else {
+                        let mut text = Text::default();
+                        for (k, line) in
+                            lines.iter().enumerate().take(end_line + 1).skip(close_line)
+                        {
+                            if k > close_line {
+                                text.push('\n');
+                            }
+                            let t = line.t();
+                            let from = if k == close_line { close_pos } else { 0 };
+                            let to = if k == end_line { end_byte } else { t.len() };
+                            text.push_str(t.get(from..to).unwrap_or(""));
+                        }
+                        crate::step(text.len());
+                        text
+                    };
+                    let rest = lines
+                        .get(end_line)
+                        .and_then(|l| l.t().get(end_byte..))
+                        .unwrap_or("");
+                    (end_line, Some((closer_text, rest)))
+                }
+                None => {
+                    let close_text = lines
+                        .get(close_line)
+                        .and_then(|l| l.t().get(close_pos..))
+                        .unwrap_or("");
+                    (close_line, Some((Text::new(close_text), "")))
+                }
+            };
+        let j = end_line + 1;
         // When the content is a run of whole lines, it is a slice of the
         // lines, so a nested element does not copy the lines again.
         let whole_lines = close_line > tag_lines && blank(first_rest) && closer_own_line;
         let saved = std::mem::replace(&mut self.in_list, false);
         let saved_inside = std::mem::replace(&mut self.markdown_inside, inside);
+        let saved_cut = std::mem::replace(&mut self.cut_line, lines.get(close_line).map(|l| l.n));
         self.gobble = content_indent;
         let blocks = if whole_lines {
             self.cover_tokens(lines, tag_lines);
@@ -461,6 +473,7 @@ impl Parser {
         };
         self.in_list = saved;
         self.markdown_inside = saved_inside;
+        self.cut_line = saved_cut;
         let blocks = blocks?;
         if native_div {
             let attr = html_attr(tag);
@@ -482,8 +495,9 @@ impl Parser {
         {
             return Ok(Some(self.rest_after(
                 lines,
-                close_line,
+                end_line,
                 rest.len(),
+                false,
                 defer,
                 out,
             )?));
@@ -492,13 +506,17 @@ impl Parser {
     }
 
     /// Reads the last `len` bytes of `lines[at]`, the text after an element,
-    /// as blocks and returns the number of lines used. With `defer`, the
-    /// loop of `rest_as_lines` that reads this element reads the text.
+    /// as blocks and returns the number of lines used. With `eat_space`,
+    /// leading spaces before the trailing text are skipped (as after comments
+    /// and non-verbatim raw tags); otherwise they remain significant for the
+    /// next block. With `defer`, the loop of `rest_as_lines` that reads this
+    /// element reads the text.
     pub(super) fn rest_after(
         &mut self,
         lines: &[Ln],
         at: usize,
         len: usize,
+        eat_space: bool,
         defer: bool,
         out: &mut Vec<Block>,
     ) -> Result<usize> {
@@ -507,7 +525,11 @@ impl Parser {
         if blank(rest) {
             return Ok(at + 1);
         }
-        let len = rest.trim_start_matches(SPACE).len();
+        let len = if eat_space {
+            rest.trim_start_matches(SPACE).len()
+        } else {
+            rest.len()
+        };
         if defer {
             self.rest = RestHandoff::Deferred { line: at, len };
             return Ok(at + 1);
@@ -599,9 +621,23 @@ impl Parser {
             lines,
             end_line,
             last.saturating_sub(end),
+            true,
             defer,
             out,
         )?))
+    }
+}
+
+/// Returns the content of an element in `rest`, the text after its tag on
+/// its line. A native div keeps the spaces at the start, as the blocks of
+/// its content read them (oracle: `<div> # h` holds a paragraph, and
+/// `<div>    x` a code block); another element loses them (oracle:
+/// `<section>    x` holds a paragraph).
+fn content_start(rest: &str, native_div: bool) -> &str {
+    if native_div {
+        rest
+    } else {
+        rest.trim_start_matches(SPACE)
     }
 }
 

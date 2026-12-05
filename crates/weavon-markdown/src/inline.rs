@@ -254,6 +254,11 @@ struct Inl<'p, 's> {
     ix: Index,
     /// The number of open superscripts and subscripts.
     scripts: usize,
+    /// A position where the text before it does not tell whether a word
+    /// ends there, and the answer: the end of an emphasis ends a word, the
+    /// end of a short script or of a raw TeX command does not (oracle:
+    /// `*a*_b_` keeps the underscores, `\foo_b_` gives an emphasis).
+    word_end: (usize, bool),
     /// Bit 1: inside a single quote; bit 2: inside a double quote.
     quotes: u8,
     /// The shared result buffer of emphasis attempts.
@@ -358,7 +363,10 @@ pub(crate) struct Tables {
     /// The closing brace of each TeX group, if present.
     math_braces: FastHashMap<usize, Option<usize>>,
     /// The positions of each `\end{name}`, by name.
-    env_ends: Option<FastHashMap<Text, Vec<usize>>>,
+    env_ends: Option<FastHashMap<Text, Vec<EnvEnd>>>,
+    /// The TeX environments of the text, for the environments whose content
+    /// `checks_nesting` checks.
+    environments: Option<crate::block::TexText>,
     /// For each `(`, the byte index of its `)`, or `u32::MAX`.
     parens: Vec<u32>,
     parens_ready: bool,
@@ -395,9 +403,23 @@ impl Tables {
         self.math_comments.clear();
         self.math_braces.clear();
         self.env_ends = None;
+        self.environments = None;
         self.parens_ready = false;
         self.spans = None;
     }
+}
+
+/// An `\end{name}` in the text, with the TeX comment before it.
+#[derive(Clone, Copy, Debug)]
+struct EnvEnd {
+    /// The position of its backslash.
+    at: usize,
+    /// The last `%` before it on its line that no backslash escapes. Raw
+    /// TeX that starts before this sign holds the marker in a comment.
+    comment: Option<usize>,
+    /// The index of the next marker of the name with no such sign, or the
+    /// length of the list.
+    next_plain: usize,
 }
 
 /// A math span that `math_span` found.
@@ -708,6 +730,7 @@ impl<'p, 's> Inl<'p, 's> {
             depth,
             ix,
             scripts: 0,
+            word_end: (usize::MAX, false),
             quotes: 0,
             buf,
             spare,
@@ -1396,21 +1419,15 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_sequence_does_not_fail_in_another_context() {
-        // Outside a superscript, the unmatched `*` runs to the end, so the
-        // double quote has no closer. Inside a superscript the `*` stays
-        // literal and the quote closes. The first failure must not decide
-        // the second attempt at the same position.
-        let (outside, inside) = with_inl("\"*b\" x", |inl| {
-            inl.i = 1;
-            let outside = inl.seq_closing(Stop::DoubleQuote).is_some();
-            inl.i = 1;
+    fn a_failed_emphasis_in_a_script_keeps_its_contents() {
+        // An emphasis with no closer in a superscript is literal with the
+        // contents that its attempt read, as outside of one (oracle:
+        // `^_a__b_^` gives `_a__b_`, not `_a_` and an emphasis).
+        let inlines = with_inl("_a__b_", |inl| {
             inl.scripts = 1;
-            let inside = inl.seq_closing(Stop::DoubleQuote).is_some();
-            (outside, inside)
+            merge(inl.seq())
         });
-        assert!(!outside);
-        assert!(inside);
+        assert_eq!(inlines, vec![Inline::Str("_a__b_".into())]);
     }
 
     #[test]

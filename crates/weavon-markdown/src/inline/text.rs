@@ -203,13 +203,25 @@ impl Inl<'_, '_> {
                 return false;
             };
             let env = self.slice(start + 7, close);
-            let Some(pos) = self.env_end(env, close) else {
+            let after = self.s.all.get(close + 1..).unwrap_or("");
+            let pos = if crate::block::checks_nesting(env, after) {
+                self.checked_env_end(env, start)
+            } else {
+                self.env_end(env, start, close)
+            };
+            let Some(pos) = pos else {
                 return false;
             };
             let text = self.slice(start, pos + env.len() + 6);
-            let Some(raw) = weavon_latex_reader::raw_tex_inline(text) else {
+            let Some(mut raw) = weavon_latex_reader::raw_tex_inline(text) else {
                 return false;
             };
+            // The markers before `pos` are in TeX comments, so the
+            // environment ends at `pos`.
+            if matches!(raw.kind, RawKind::Environment { .. }) {
+                raw.len = text.len();
+                raw.text = Text::new(text);
+            }
             (text, raw)
         } else {
             if self.starts_with("\\end")
@@ -264,6 +276,7 @@ impl Inl<'_, '_> {
             return false;
         }
         self.i = start + raw.len;
+        self.word_end = (self.i, false);
         out.push(Inline::raw_inline(Format::new("tex"), content));
         true
     }
@@ -295,7 +308,9 @@ impl Inl<'_, '_> {
 
     /// Returns the first `\end{env}` after `from`. One pass collects the
     /// positions of each `\end{...}` by environment name.
-    fn env_end(&mut self, env: &str, from: usize) -> Option<usize> {
+    /// Returns the position of the first `\end{env}` at or after `from`
+    /// that no TeX comment of raw TeX starting at `start` holds.
+    fn env_end(&mut self, env: &str, start: usize, from: usize) -> Option<usize> {
         if self.ix.tables.borrow().env_ends.is_none() {
             let ends = self.widened(Self::env_ends);
             self.ix.tables.borrow_mut().env_ends = Some(ends);
@@ -303,12 +318,57 @@ impl Inl<'_, '_> {
         let end = env.len() + 6;
         let tables = self.ix.tables.borrow();
         let list = tables.env_ends.as_ref()?.get(env)?;
-        let index = list.partition_point(|p| *p < from);
-        list.get(index).copied().filter(|p| p + end <= self.s.hi)
+        let mut index = list.partition_point(|e| e.at < from);
+        // A sign after the start of the raw TeX starts a comment that holds
+        // this marker and each later marker on the line.
+        if let Some(first) = list.get(index)
+            && first.comment.is_some_and(|sign| sign >= start)
+        {
+            index = first.next_plain;
+        }
+        list.get(index)
+            .map(|e| e.at)
+            .filter(|p| p + end <= self.s.hi)
     }
 
-    fn env_ends(&mut self) -> FastHashMap<Text, Vec<usize>> {
-        let mut ends: FastHashMap<Text, Vec<usize>> = FastHashMap::default();
+    /// Returns the position of the `\end{env}` that ends the environment
+    /// whose `\begin` is at `start`, when its content holds only whole
+    /// environments, as `checks_nesting` asks.
+    fn checked_env_end(&mut self, env: &str, start: usize) -> Option<usize> {
+        let all = self.s.all;
+        let end = self
+            .ix
+            .tables
+            .borrow_mut()
+            .environments
+            .get_or_insert_with(|| crate::block::TexText::new(all))
+            .env_end(start, env)?;
+        (end <= self.s.hi).then(|| end - env.len() - 6)
+    }
+
+    fn env_ends(&mut self) -> FastHashMap<Text, Vec<EnvEnd>> {
+        // The comment signs of the text, each with the end of its line.
+        let bytes = self.s.bytes();
+        crate::step(bytes.len());
+        let mut signs: Vec<(usize, usize)> = Vec::new();
+        let mut line_signs = 0;
+        let mut k = 0;
+        while let Some(&b) = bytes.get(k) {
+            match b {
+                // A backslash escapes the next byte, but not a line end.
+                b'\\' if bytes.get(k + 1) != Some(&b'\n') => k += 1,
+                b'%' => signs.push((k, usize::MAX)),
+                b'\n' => {
+                    for sign in signs.get_mut(line_signs..).unwrap_or(&mut []) {
+                        sign.1 = k;
+                    }
+                    line_signs = signs.len();
+                }
+                _ => {}
+            }
+            k += 1;
+        }
+        let mut ends: FastHashMap<Text, Vec<EnvEnd>> = FastHashMap::default();
         let mut k = 0;
         while let Some(pos) = self.find_pattern("\\end{", k) {
             let name_start = pos + 5;
@@ -319,11 +379,30 @@ impl Inl<'_, '_> {
             if let Some(close) = close
                 && next.is_none_or(|next| next > close)
             {
+                let last = signs.partition_point(|s| s.0 < pos);
+                let comment = last
+                    .checked_sub(1)
+                    .and_then(|i| signs.get(i))
+                    .filter(|s| s.1 > pos)
+                    .map(|s| s.0);
                 ends.entry(self.text(name_start, close))
                     .or_default()
-                    .push(pos);
+                    .push(EnvEnd {
+                        at: pos,
+                        comment,
+                        next_plain: 0,
+                    });
             }
             k = pos + 1;
+        }
+        for list in ends.values_mut() {
+            let mut next = list.len();
+            for (i, e) in list.iter_mut().enumerate().rev() {
+                e.next_plain = next;
+                if e.comment.is_none() {
+                    next = i;
+                }
+            }
         }
         ends
     }

@@ -312,9 +312,11 @@ pub(super) struct FenceMemo {
     /// For a comment and a processing instruction: the line where the last
     /// search for the line of its end started, and the line that it found.
     pub(super) raw_ends: [Option<(usize, Option<usize>)>; 2],
-    /// The same for the end of a TeX environment, by name.
-    pub(super) tex_ends: HashMap<Text, (usize, Option<usize>)>,
     pub(super) tokens: Tokens,
+    /// Local bracket-region fallback when an inner closed container cannot
+    /// share the outer `Tokens` bracket cache because a `]` after the
+    /// container matched a `[` inside it.
+    pub(super) local_brackets: Option<BracketRegion>,
 }
 
 /// The token index of a slice of lines. The blocks of a container are a
@@ -330,6 +332,7 @@ pub(super) struct Tokens {
     base: usize,
     pub(super) len: usize,
     pub(super) fences: Option<Rc<RefCell<FenceFailures>>>,
+    pub(super) brackets: Option<Rc<RefCell<Vec<BracketRegion>>>>,
 }
 
 /// Which closing line a fence search looks for: the closer of a fenced
@@ -395,6 +398,10 @@ impl Tokens {
         self.fences.get_or_insert_with(Rc::default)
     }
 
+    pub(super) fn ensure_brackets(&mut self) -> &Rc<RefCell<Vec<BracketRegion>>> {
+        self.brackets.get_or_insert_with(Rc::default)
+    }
+
     pub(super) fn fences_cover(
         &self,
         search: FenceSearch,
@@ -421,6 +428,24 @@ impl Tokens {
             .borrow_mut()
             .reach(view, offset + j, rules);
         reached - offset
+    }
+
+    /// Scans the non-blank paragraph region starting at `start` of `all` and
+    /// returns matched multi-line bracket spans in `TokenIndex` view coordinates.
+    pub(super) fn bracket_region(
+        &mut self,
+        all: &[Ln],
+        start: usize,
+        rules: TokenRules,
+    ) -> BracketRegion {
+        let view = View {
+            lines: all,
+            at: self.offset,
+        };
+        let offset = self.offset;
+        self.ensure_index()
+            .borrow_mut()
+            .bracket_region(view, offset + start, rules)
     }
 
     /// Reads the lines of `all`, the slice of this index, up to line `j`, so
@@ -452,6 +477,7 @@ impl Tokens {
             base: lines.as_ptr() as usize,
             len: lines.len(),
             fences: self.fences.as_ref().map(Rc::clone),
+            brackets: self.brackets.as_ref().map(Rc::clone),
         })
     }
 }
@@ -473,6 +499,7 @@ impl Parser {
                     base: lines.as_ptr() as usize,
                     len: lines.len(),
                     fences: eager.then(Rc::default),
+                    brackets: eager.then(Rc::default),
                 }
             })
     }
@@ -489,8 +516,8 @@ impl Parser {
     pub(super) fn fence_memo(&self, lines: &[Ln]) -> FenceMemo {
         FenceMemo {
             raw_ends: Default::default(),
-            tex_ends: HashMap::new(),
             tokens: self.tokens_for(lines),
+            local_brackets: None,
         }
     }
 }

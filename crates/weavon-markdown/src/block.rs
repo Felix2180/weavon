@@ -9,20 +9,27 @@ mod lines;
 pub(crate) use lines::ends_with_escape;
 pub(crate) use lines::expand_tabs;
 mod lists;
+mod raw_ends;
 mod references;
 
 use code::{fence_open, tex_block_at};
 use containers::{closes_fence, container_content, div_fence};
 use headings::is_setext_underline;
+pub(crate) use html::MATH_ENVIRONMENTS;
+#[cfg(test)]
+pub(crate) use html::MOST_FRAMES;
 use html::{
-    BLOCK_TAGS, CloserScan, HtmlCloser, HtmlOpener, MATH_ENVIRONMENTS, MID_LINE_INLINE_TAGS,
-    NON_INTERRUPTING_TAGS, VOID_TAGS, html_comment_or_pi_len, html_tag_name, is_block_tag,
-    render_start_tag, tag_extent, tag_parts,
+    BLOCK_TAGS, CloserScan, HtmlCloser, HtmlOpener, MID_LINE_INLINE_TAGS, NON_INTERRUPTING_TAGS,
+    VOID_TAGS, html_comment_or_pi_len, html_tag_name, markdown_attribute, render_start_tag,
 };
-pub(crate) use html::{html_attr, html_tag_len, starts_comment_or_pi};
+pub(crate) use html::{
+    html_attr, html_tag_len, is_block_tag, is_block_tag_name, starts_comment_or_pi,
+};
 use html_containers::RestHandoff;
 pub(crate) use lines::Ln;
-use lines::{FenceMemo, FenceSearch, Tokens, blank, indent, trim_end_unescaped};
+use lines::{FenceMemo, FenceSearch, Tokens, blank, dedent, indent, trim_end_unescaped};
+use raw_ends::{Pos, RawEnds, is_verbatim, tag_end_in};
+pub(crate) use raw_ends::{TexText, checks_nesting};
 pub(crate) use references::{escape_uri, escape_uri_cow, normalize_key};
 use references::{mmd_label, rebase_target, source_directory};
 
@@ -39,7 +46,7 @@ use weavon_ast::{
 use weavon_core::options::Abbreviations;
 use weavon_core::{Error, Extension, Extensions, LogMessage, ReaderOptions, Result, SourcePos};
 
-use crate::tokens::{TokenIndex, TokenRules, View};
+use crate::tokens::{BracketRegion, TokenIndex, TokenRules, View};
 use weavon_core::shared::{IdentifierSet, auto_identifier, parse_roman_numeral};
 
 /// The format name of a placeholder inline that holds raw Markdown text.
@@ -130,6 +137,8 @@ pub(crate) struct Parser {
     /// The second number is the number of lines from the opening tag to the
     /// end of the slice that the scan read.
     html_close: HashMap<HtmlOpener, (Option<HtmlCloser>, usize)>,
+    /// The ends of the raw HTML elements that a search found.
+    raw_ends: RawEnds,
     /// The texts that the keys of `html_close` and `no_raw_end` name.
     kept_sources: Vec<Rc<str>>,
     /// The token indexes of the slices that `blocks` parses now, innermost
@@ -185,7 +194,13 @@ pub(crate) struct Parser {
     /// The number of spaces that each block of the next block loop can start
     /// with: the indentation of the content of a raw HTML element.
     gobble: usize,
+    /// The line (`Ln::src_id`, `Ln::text_start`, `Ln::n`) of the block that
+    /// starts now and the number of spaces that `gobble` took from it.
+    gobbled: (usize, usize, u32, usize),
     pub(crate) end_line: u32,
+    /// The number of the closing tag line that ends the lines of the
+    /// element content that `blocks` reads now.
+    cut_line: Option<u32>,
     pub(crate) meta: Meta,
     /// Empty inline lists with capacity, one for each nested inline parse.
     /// A parse fills one, and the result is a copy of the exact length, so
@@ -276,6 +291,7 @@ impl Parser {
             end_blank: false,
             div_close: HashMap::new(),
             html_close: HashMap::new(),
+            raw_ends: RawEnds::default(),
             kept_sources: Vec::new(),
             token_scopes: Vec::new(),
             no_raw_end: HashMap::new(),
@@ -293,7 +309,7 @@ impl Parser {
             markdown_inside: false,
             in_fenced_div: false,
             macros: weavon_latex_reader::Macros::default(),
-            split_budget: source.len().saturating_mul(4).saturating_add(4096),
+            split_budget: 0,
             label_budget: 0,
             counting: false,
             emphasis_failures: 0,
@@ -301,7 +317,9 @@ impl Parser {
             block_tag_cuts: 0,
             in_list: false,
             gobble: 0,
+            gobbled: (0, 0, 0, 0),
             end_line: 1,
+            cut_line: None,
             meta: Meta::default(),
             inline_buffers: Vec::new(),
             memo_buffers: Vec::new(),
@@ -464,6 +482,7 @@ impl Parser {
 
     /// Parses a whole document.
     pub(crate) fn parse_document(&mut self, text: &str) -> Result<Pandoc> {
+        self.split_budget = text.len().saturating_mul(4).saturating_add(4096);
         self.label_budget = text.len().saturating_add(4096);
         let tab_stop = self.tab_stop;
         let body = text.strip_suffix('\n').unwrap_or(text);
@@ -660,6 +679,14 @@ impl Parser {
                 i += 1;
                 continue;
             }
+            // The content of a list item or a block quote on a line that
+            // lost spaces keeps that count (oracle: `<section>`, `  - <div>`
+            // reports column 3).
+            let shift = match self.gobbled {
+                (src, _, n, shift) if gobble == 0 && src == line.src_id() && n == line.n => shift,
+                _ => line.indent().min(gobble),
+            };
+            self.gobbled = (line.src_id(), line.text_start(), line.n, shift);
             line.gobble(gobble);
             let prev_blank = i == 0 || lines.get(i - 1).is_some_and(|l| l.is_blank());
             fences.tokens.read_through(lines, i);
@@ -866,7 +893,85 @@ impl Parser {
     fn html_interrupts(&self, s: &str) -> bool {
         self.ext(Extension::RawHtml)
             && (self.ext(Extension::MarkdownInHtmlBlocks) || self.ext(Extension::MarkdownAttribute))
-            && is_block_tag(s.trim_start_matches(SPACE))
+            && html::is_mid_line_block_tag(s.trim_start_matches(SPACE))
+    }
+
+    /// Tells whether a bracket opened on some line in `at..at + m` closes at
+    /// or after `at + m` before the paragraph ends, skipping literal inline
+    /// tokens via `TokenIndex`. Results are cached per non-blank region on the
+    /// shared `Tokens` handle (so nested unclosed containers never rescan), and
+    /// both `is_tainted` and `cursor` advance monotonically in amortized O(1)
+    /// time without binary searches.
+    fn bracket_spans_at(
+        &mut self,
+        all: &[Ln],
+        at: usize,
+        m: usize,
+        rules: TokenRules,
+        fences: &mut FenceMemo,
+        cursor: &mut Option<(usize, usize)>,
+    ) -> bool {
+        let offset = fences.tokens.offset;
+        let view_at = offset + at;
+        let view_end = offset + all.len();
+        let target = view_at + m;
+
+        let check_region = |region: &BracketRegion, cursor: &mut Option<(usize, usize)>| -> bool {
+            if region.max_close.is_empty() {
+                return false;
+            }
+            let (next_line, max_close) = cursor.get_or_insert((view_at, 0));
+            while *next_line < target {
+                if let Some(&c) = region.max_close.get(*next_line - region.start) {
+                    *max_close = (*max_close).max(c);
+                }
+                *next_line += 1;
+                crate::step(1);
+            }
+            *max_close >= target
+        };
+
+        // First try the local closed-container fallback if already populated.
+        if let Some(local) = fences.local_brackets.as_mut()
+            && local.covers(view_at, view_end) == Some(true)
+        {
+            return check_region(local, cursor);
+        }
+
+        // Next try the shared `Tokens` bracket cache (keeps up to 16 active
+        // regions so alternating multi-line token parities never ping-pong).
+        let shared = Rc::clone(fences.tokens.ensure_brackets());
+        let mut preserve_outer = false;
+        {
+            let mut regions = shared.borrow_mut();
+            for region in regions.iter_mut() {
+                match region.covers(view_at, view_end) {
+                    Some(true) => return check_region(region, cursor),
+                    Some(false) => {}
+                    None => {
+                        if region.end > view_end && view_at >= region.start && view_at < region.end
+                        {
+                            preserve_outer = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        let region = fences.tokens.bracket_region(all, at, rules);
+        *cursor = None;
+        let result = check_region(&region, cursor);
+        if preserve_outer {
+            fences.local_brackets = Some(region);
+        } else {
+            let mut regions = shared.borrow_mut();
+            regions.retain(|r| r.end > view_at);
+            if regions.len() >= 16 {
+                regions.remove(0);
+            }
+            regions.push(region);
+        }
+        result
     }
 
     /// Parses a paragraph at line `at` of `all`, the slice of `fences`.
@@ -898,6 +1003,15 @@ impl Parser {
         } else {
             0
         };
+        // Tracks whether any line so far contains `[`, and a monotonic cursor
+        // over the cached matched bracket pairs of this paragraph region.
+        let mut saw_bracket = lines.first().is_some_and(|l| l.t().contains('['));
+        let mut bracket_cursor: Option<(usize, usize)> = None;
+        // A tag in a bracket that closes on a later line does not end the
+        // text: the tag search of the whole text skips the bracket.
+        tagged = tagged
+            && !(saw_bracket
+                && self.bracket_spans_at(all, at, 1, rules, fences, &mut bracket_cursor));
         while let Some(line) = lines.get(j).filter(|_| !tagged) {
             crate::step(1);
             let inside = j <= covered;
@@ -911,7 +1025,7 @@ impl Parser {
                     continue;
                 }
                 // So does a TeX environment that is open there.
-                if let Some(m) = self.open_tex_end(lines, scan_from..j, at, fences) {
+                if let Some(m) = self.open_tex_end(lines, scan_from..j) {
                     scan_from = m;
                     j = m + 1;
                     continue;
@@ -942,11 +1056,25 @@ impl Parser {
                     && self.needs_line_end(line.t()))
             {
                 boundary = self.interrupts(line.t());
+                // The inline parse reads a bracket with a closer on a later
+                // line as one span, so a block tag in it is text (oracle:
+                // `a [`, `<section>`, `]` gives one paragraph).
+                if boundary == ParagraphBoundary::Plain
+                    && self.html_interrupts(line.t())
+                    && saw_bracket
+                    && self.bracket_spans_at(all, at, j, rules, fences, &mut bracket_cursor)
+                {
+                    boundary = ParagraphBoundary::Continue;
+                }
                 if boundary != ParagraphBoundary::Continue {
                     break;
                 }
             }
-            tagged = !inside && has_tag(self, line);
+            saw_bracket |= line.t().contains('[');
+            tagged = !inside
+                && has_tag(self, line)
+                && !(saw_bracket
+                    && self.bracket_spans_at(all, at, j + 1, rules, fences, &mut bracket_cursor));
             if !inside && has_token_start(line) {
                 covered = fences.tokens.reach(all, at + j, rules) - at;
             }

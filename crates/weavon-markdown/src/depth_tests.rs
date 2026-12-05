@@ -125,3 +125,47 @@ fn the_default_limit_is_safe_for_each_container() {
     on_small_stack(128);
     on_small_stack(129);
 }
+
+/// The closer scan of an HTML element keeps at most as many open elements
+/// as the parse can still read (review finding: thousands of alternating
+/// `<section>` and `<article>` openers made one frame each with a small
+/// limit). Each format reads the openers as elements with Markdown
+/// content.
+#[test]
+fn the_html_closer_scan_keeps_the_depth_limit() {
+    let nested = format!("<div>\n{}</div>\n", "<section>\n<article>\n".repeat(5000));
+    // An unclosed `<pre>` has Markdown content up to the end.
+    let unclosed_pre = format!("<div>\n{}", "<pre>\n".repeat(5000));
+    for (format, limit, text) in [
+        ("markdown", 8, &nested),
+        ("markdown", 3, &nested),
+        ("markdown+markdown_attribute", 8, &nested),
+        ("markdown", 8, &unclosed_pre),
+        ("markdown", 3, &unclosed_pre),
+    ] {
+        let mut options = ReaderOptions::default();
+        let mut parts = format.split('+');
+        options.extensions = default_extensions(parts.next().unwrap_or("markdown"));
+        for name in parts {
+            if let Some(extension) = weavon_core::Extension::from_name(name) {
+                options.extensions.enable(extension);
+            }
+        }
+        // With `markdown_attribute`, the openers need the attribute.
+        let text = if format.contains("markdown_attribute") {
+            text.replace("<section>", "<section markdown=\"1\">")
+                .replace("<article>", "<article markdown=\"1\">")
+        } else {
+            text.clone()
+        };
+        let mut context = Context::pure();
+        context.limits.max_nesting_depth = limit;
+        crate::block::MOST_FRAMES.with(|m| m.set(0));
+        let _ = crate::read_markdown(&text, "", &options, &mut context);
+        let most = crate::block::MOST_FRAMES.with(std::cell::Cell::get);
+        assert!(
+            (1..=limit).contains(&most),
+            "{format} with limit {limit}: {most} open elements"
+        );
+    }
+}
