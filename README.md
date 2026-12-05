@@ -3,7 +3,7 @@
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/weavon-wordmark-dark.png">
       <source media="(prefers-color-scheme: light)" srcset="assets/weavon-wordmark-light.png">
-      <img src="assets/weavon-wordmark-light.png" width="280" alt="weavon">
+      <img src="assets/weavon-wordmark-light.png" width="640" alt="weavon">
     </picture>
   </a>
 </p>
