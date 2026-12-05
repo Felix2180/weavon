@@ -198,6 +198,7 @@ fn find_on_path(program: &str) -> Option<PathBuf> {
             fs::metadata(candidate)
                 .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
         })
+        .map(|candidate| fs::canonicalize(&candidate).unwrap_or(candidate))
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

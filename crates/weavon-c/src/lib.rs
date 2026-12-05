@@ -830,6 +830,9 @@ fn check_control(context: &Context) -> Result<(), Failure> {
         .deadline()
         .is_some_and(|deadline| Instant::now() >= deadline)
     {
+        if context.is_cancelled() {
+            return Err(Failure::Cancelled(Error::Cancelled.to_string()));
+        }
         return Err(Failure::Timeout(DEADLINE_MESSAGE.to_owned()));
     }
     Ok(())
@@ -885,7 +888,7 @@ fn convert_pdf(input: &[u8], request: &ConvertRequest<'_>) -> Result<Vec<u8>, Fa
     let mut document = read(&document, request.main_content, false, &mut context)
         .map_err(|error| map_convert_error(error, &context))?
         .document;
-    let pdf = (|| {
+    let pdf: Result<Vec<u8>, Failure> = (|| {
         check_control(&context)?;
         if request.clean {
             clean_ast_for_llm(&mut document, request.base_url);
@@ -895,11 +898,12 @@ fn convert_pdf(input: &[u8], request: &ConvertRequest<'_>) -> Result<Vec<u8>, Fa
         check_control(&context)?;
         let bytes = write_pdf(&document, &mut context)
             .map_err(|error| map_convert_error(error, &context))?;
-        check_control(&context)?;
         Ok(bytes)
     })();
     drop_deep(document);
-    pdf
+    let bytes = pdf?;
+    check_control(&context)?;
+    Ok(bytes)
 }
 
 /// Writes PDF 1.7 with the embedded engine. It runs no program.

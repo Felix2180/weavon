@@ -113,7 +113,8 @@ WeavonResult weavon_list_input_formats(int32_t mode);
 WeavonResult weavon_list_output_formats(int32_t mode);
 
 /*
- * Creates a new uncancelled token. Returns NULL only if allocation fails.
+ * Creates a new uncancelled token. Returns NULL only if an internal panic is
+ * caught; out-of-memory aborts according to the Rust global allocator.
  * Release the token with weavon_cancel_token_free.
  */
 WeavonCancelToken *weavon_cancel_token_new(void);
@@ -173,10 +174,10 @@ WeavonResult weavon_convert_with_options(const uint8_t *input, size_t input_len,
  * Cancellation and timeout are cooperative, not preemptive hard-kills.
  * Weavon checks the token and deadline before parsing, between pipeline
  * stages (include, diagrams, crossref, clean/URL resolution, and write), at
- * cooperative checkpoints inside major readers and writers (including
- * Markdown, HTML, DOCX, PPTX, EPUB, and PDF), and before returning. Stages
- * or formats without finer checkpoints run to stage completion before
- * observing cancellation or timeout.
+ * cooperative checkpoints inside readers and writers that poll the context
+ * (including HTML, DOCX, PPTX, EPUB, and PDF; Markdown also polls timeout_ms
+ * during parsing), and before returning. Stages or formats without finer
+ * checkpoints run to stage completion before observing cancellation or timeout.
  *
  * If cancel_token is cancelled and timeout_ms has also elapsed,
  * WEAVON_ERR_CANCELLED takes precedence.

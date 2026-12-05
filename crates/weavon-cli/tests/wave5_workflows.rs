@@ -754,6 +754,13 @@ fn git_setup_preserves_symlinked_hooks_and_diff_overrides() {
 
     assert_eq!(w.git(&["check-attr", "diff", "--", "x.docx", "x.pdf", "x.xlsx", "x.pptx", "private/x.epub", "x.epub"]).stdout,
         b"x.docx: diff: custom\nx.pdf: diff: unset\nx.xlsx: diff: unspecified\nx.pptx: diff: set\nprivate/x.epub: diff: unset\nx.epub: diff: weavon\n");
+    let git_bin = std::env::var_os("PATH")
+        .and_then(|existing| {
+            std::env::split_paths(&existing)
+                .map(|dir| dir.join("git"))
+                .find(|candidate| candidate.is_file())
+        })
+        .unwrap_or_else(|| PathBuf::from("git"));
     let path_without_weavon = std::env::var_os("PATH").map_or_else(
         || std::ffi::OsString::from("/usr/bin:/bin"),
         |existing| {
@@ -764,7 +771,7 @@ fn git_setup_preserves_symlinked_hooks_and_diff_overrides() {
             .expect("filtered PATH")
         },
     );
-    let commit = Command::new("git")
+    let commit = Command::new(&git_bin)
         .args([
             "-c",
             "user.name=Test",
