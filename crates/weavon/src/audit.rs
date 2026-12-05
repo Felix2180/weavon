@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 
 use weavon_ast::source::{NodeKind, NodePath};
 use weavon_core::{
-    Diagnostic, DiagnosticFormat, Limits, LogMessage, ReaderOptions, Severity, SourceMap,
+    Context, Diagnostic, DiagnosticFormat, LogMessage, ReaderOptions, Result, Severity, SourceMap,
 };
 
 pub use target::analyze_document;
@@ -424,8 +424,11 @@ impl FailOn {
 /// The settings of [`analyze_document`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AuditOptions {
-    /// The output format, for example `plain`, `docx` or `pdf`. Extension
-    /// changes such as `+raw_html` are ignored.
+    /// The writer of the output, for example `plain` or `docx`. Extension
+    /// changes such as `+raw_html` are ignored. For PDF output, give the
+    /// intermediate writer of the PDF engine (`latex`, `html`, `typst`,
+    /// `context` or `ms`), or `embedded` for the embedded engine. `pdf`
+    /// alone gives `latex`.
     pub target: String,
     /// `true` when a citation processor (`--citeproc`) made the text of
     /// the citations, so that each target can show them.
@@ -442,13 +445,18 @@ pub struct AuditOptions {
 /// The tracked changes and comments of a DOCX file stay in the document
 /// only with `--track-changes=all`. Custom styles stay only with the
 /// `styles` extension.
+///
+/// # Errors
+///
+/// The scan stops with the error of [`Context::check_deadline`] when the
+/// conversion deadline passes or the conversion is cancelled.
 pub fn scan_office_package(
     bytes: &[u8],
     format: &str,
     reader_options: &ReaderOptions,
-    limits: &Limits,
-) -> Vec<LossEvent> {
-    office::scan(bytes, format, reader_options, limits)
+    context: &Context,
+) -> Result<Vec<LossEvent>> {
+    office::scan(bytes, format, reader_options, context)
 }
 
 /// Returns the events of the reader and writer warnings of a conversion.

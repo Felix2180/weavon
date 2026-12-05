@@ -505,3 +505,163 @@ fn compat_mode_rejects_loss_report_and_reads_audit_as_a_file() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "<p><em>Audit</em> file.</p>\n");
 }
+
+#[test]
+fn loss_report_file_never_overwrites_an_input_or_the_output() {
+    let work = Work::new("clash");
+    work.write("doc.md", "A <b>x</b>.\n");
+    std::fs::create_dir_all(work.0.join("sub")).expect("the folder is made");
+    for (report, output) in [
+        ("doc.md", None),
+        ("./sub/../doc.md", None),
+        ("out.txt", Some("out.txt")),
+        ("sub/../new.txt", Some("new.txt")),
+    ] {
+        let mut args = vec!["doc.md", "-t", "plain", "--loss-report-file", report];
+        if let Some(output) = output {
+            args.extend(["-o", output]);
+        }
+        let out = work.run(&args);
+        assert!(!out.status.success(), "{report}");
+        let stderr = text(&out.stderr);
+        assert!(
+            stderr.contains("so the report would overwrite it"),
+            "{stderr}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(work.0.join("doc.md")).expect("the input"),
+        "A <b>x</b>.\n"
+    );
+    assert!(!work.0.join("out.txt").exists());
+    assert!(!work.0.join("new.txt").exists());
+
+    // The workers of a batch would write the same report file.
+    work.write("two.md", "B.\n");
+    let out = work.run(&[
+        "doc.md",
+        "two.md",
+        "--output-dir",
+        "site",
+        "--loss-report-file",
+        "loss.json",
+    ]);
+    assert!(!out.status.success());
+    assert!(
+        text(&out.stderr).contains("--loss-report-file needs one output file"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!work.0.join("loss.json").exists());
+}
+
+#[test]
+fn file_scope_gives_no_exact_range_of_another_file() {
+    let work = Work::new("file-scope");
+    // The raw block of each file is its second block, so the span table of
+    // the last read (b.md) has an entry at the path of the raw block of
+    // a.md, with offsets in b.md.
+    work.write("a.md", "One.\n\n```{=latex}\n\\alpha\n```\n");
+    work.write(
+        "b.md",
+        "A much longer first paragraph of the second file.\n\n```{=latex}\n\\bfseries\n```\n",
+    );
+    let out = work.run(&[
+        "--file-scope",
+        "a.md",
+        "b.md",
+        "-t",
+        "html",
+        "--loss-report=json",
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let report = json(&out.stderr);
+    let events = report["events"].as_array().expect("events");
+    let codes: Vec<&str> = events.iter().filter_map(|e| e["code"].as_str()).collect();
+    assert_eq!(
+        codes,
+        ["raw-block-dropped", "raw-block-dropped"],
+        "{report}"
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| event["location"]["precision"] != "exact"),
+        "{report}"
+    );
+    // The text search finds the raw block of the first file.
+    assert_eq!(ranges(&report)[0], range("raw-block-dropped", 4, 1, 4, 7));
+}
+
+/// Makes a DOCX file with one comment and no tracked change.
+fn commented_docx(work: &Work) {
+    work.write(
+        "commented.md",
+        "[Note]{.comment-start id=\"0\" author=\"C\" date=\"2020-01-01T00:00:00Z\"}text[]{.comment-end id=\"0\"}\n",
+    );
+    let out = work.run(&["commented.md", "-o", "commented.docx"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+}
+
+#[test]
+fn a_native_office_round_trip_keeps_the_package() {
+    let work = Work::new("round-trip");
+    commented_docx(&work);
+    let (lossy, _) = audit_json(&work, &["commented.docx", "--to", "markdown"]);
+    assert_eq!(lossy["events"][0]["code"], "office-comment-dropped");
+
+    let out = work.run(&[
+        "audit",
+        "commented.docx",
+        "--to",
+        "docx",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let report = json(&out.stdout);
+    assert_eq!(report["summary"]["events"], 0, "{report}");
+
+    // Accepting the tracked changes makes a new package, so the changes go.
+    tracked_docx(&work);
+    let (accepted, _) = audit_json(&work, &["tracked.docx", "--to", "docx"]);
+    assert_eq!(
+        accepted["events"][0]["code"], "office-tracked-change-dropped",
+        "{accepted}"
+    );
+    let (all, code) = audit_json(
+        &work,
+        &["tracked.docx", "--to", "docx", "--track-changes=all"],
+    );
+    assert_eq!(
+        (all["summary"]["events"].as_u64(), code),
+        (Some(0), 0),
+        "{all}"
+    );
+
+    work.write("slides.md", "# One\n\nText.\n\n# Two\n\n- A\n- B\n");
+    let out = work.run(&["slides.md", "-o", "slides.pptx"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let (slides, _) = audit_json(&work, &["slides.pptx", "--to", "pptx"]);
+    assert_eq!(slides["summary"]["events"], 0, "{slides}");
+}
+
+const TINY_PNG: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x00, 0x00, 0x00, 0x00, 0x3a, 0x7e, 0x9b,
+    0x55, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0x00, 0x00, 0x00,
+    0x02, 0x00, 0x01, 0x48, 0xaf, 0xa4, 0x71, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+    0x42, 0x60, 0x82,
+];
+
+#[test]
+fn an_embedded_docx_image_is_not_missing() {
+    let work = Work::new("embedded-image");
+    std::fs::write(work.0.join("dot.png"), TINY_PNG).expect("the image is written");
+    work.write("pic.md", "![A dot](dot.png)\n");
+    let out = work.run(&["pic.md", "-o", "pic.docx"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    std::fs::remove_file(work.0.join("dot.png")).expect("the image is removed");
+    let (report, _) = audit_json(&work, &["pic.docx", "--to", "html"]);
+    assert_eq!(report["summary"]["events"], 0, "{report}");
+}

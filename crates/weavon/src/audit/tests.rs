@@ -175,6 +175,65 @@ fn a_missing_image_is_reported_once_with_the_range_of_its_figure() {
 }
 
 #[test]
+fn an_image_in_the_media_bag_is_not_missing() {
+    let mut context = native(&[]);
+    let doc = read("![A chart](media/image1.png)\n", &mut context);
+    let options = AuditOptions {
+        target: "html".to_owned(),
+        citations_processed: false,
+        media_dirs: vec![".".to_owned()],
+    };
+    let missing = analyze_document(&doc, &options, &mut context);
+    assert_eq!(codes(&missing), ["media-missing"]);
+    context.media.insert(
+        "media/image1.png",
+        weavon_core::MediaItem {
+            mime_type: "image/png".into(),
+            contents: b"x".to_vec(),
+        },
+    );
+    assert!(analyze_document(&doc, &options, &mut context).is_empty());
+}
+
+#[test]
+fn each_pdf_engine_has_the_profile_of_its_writer() {
+    let text = "```{=html}\n<hr>\n```\n\n```{=latex}\n\\newpage\n```\n\n[@doe]\n";
+    let subjects = |target: &str| -> Vec<String> {
+        audit(text, target)
+            .iter()
+            .map(|event| {
+                format!(
+                    "{}:{}",
+                    event.code,
+                    event.subject.clone().unwrap_or_default()
+                )
+            })
+            .collect()
+    };
+    // `pdf` alone is the LaTeX writer.
+    assert_eq!(subjects("pdf"), ["raw-block-dropped:html"]);
+    assert_eq!(subjects("latex"), ["raw-block-dropped:html"]);
+    assert_eq!(
+        subjects("html"),
+        ["raw-block-dropped:latex", "citation-flattened:@doe"]
+    );
+    assert_eq!(
+        subjects("embedded"),
+        ["raw-block-dropped:html", "citation-flattened:@doe"]
+    );
+}
+
+#[test]
+fn sarif_file_uris_keep_a_backslash_of_a_unix_file_name() {
+    let uri = super::render::file_uri("dir/a\\b c.md");
+    if cfg!(windows) {
+        assert_eq!(uri, "dir/a/b%20c.md");
+    } else {
+        assert_eq!(uri, "dir/a%5Cb%20c.md");
+    }
+}
+
+#[test]
 fn a_complex_table_degrades_in_gfm_but_not_in_html() {
     let cell = |span: i64, blocks: Vec<Block>| Cell {
         attr: Attr::default(),
@@ -375,7 +434,54 @@ fn a_writer_event_of_a_missing_image_goes_when_the_reader_reports_it() {
 #[test]
 fn element_counts_need_a_tag_boundary() {
     let xml = "<w:ins w:id=\"1\"/><w:instrText>x</w:instrText><w:ins>";
-    assert_eq!(count_elements(xml, "w:ins"), 2);
+    assert_eq!(count_elements(xml, &ok).unwrap().get("w:ins"), 2);
+}
+
+/// A deadline check that always passes.
+fn ok() -> weavon_core::Result<()> {
+    Ok(())
+}
+
+#[test]
+fn the_tag_scan_skips_comments_cdata_and_fallbacks() {
+    // A large comment full of start tags gives no count and no style.
+    let noise = "<w:pStyle w:val=\"Fancy\"/><w:ins>".repeat(200_000);
+    let document = format!(
+        "<w:body><!-- {noise} --><![CDATA[<w:del/>]]><?pi <w:ins/> ?>\
+         <w:p a=\"x>y\"><w:pPr><w:pStyle w:val='Plain'/></w:pPr></w:p></w:body>"
+    );
+    let counts = count_elements(&document, &ok).unwrap();
+    assert_eq!(counts.get("w:ins"), 0);
+    assert_eq!(counts.get("w:del"), 0);
+    assert_eq!(counts.get("w:pStyle"), 1);
+    assert_eq!(counts.get("w:p"), 1);
+    let styles = "<w:styles><w:style w:customStyle=\"1\" w:styleId=\"Fancy\"/><w:style w:customStyle='1' w:styleId='Plain'/></w:styles>";
+    let mut part = |name: &str| match name {
+        "word/document.xml" => Some(document.clone()),
+        "word/styles.xml" => Some(styles.to_owned()),
+        _ => None,
+    };
+    let events = docx(&mut part, &ReaderOptions::default(), &ok).unwrap();
+    assert_eq!(codes(&events), ["office-custom-style-flattened"]);
+    assert_eq!(events[0].count, 1);
+    assert!(events[0].message.contains("Plain"));
+    assert!(!events[0].message.contains("Fancy"));
+
+    // One text box: the DrawingML box with its content, and its VML
+    // fallback with a second copy of the content.
+    let boxed = "<w:body><mc:AlternateContent><mc:Choice><wps:wsp><wps:txbx><w:txbxContent><w:p/></w:txbxContent></wps:txbx></wps:wsp></mc:Choice>\
+        <mc:Fallback><v:rect><v:textbox><w:txbxContent><w:p/></w:txbxContent></v:textbox></v:rect></mc:Fallback></mc:AlternateContent></w:body>";
+    let mut part = |name: &str| (name == "word/document.xml").then(|| boxed.to_owned());
+    let events = docx(&mut part, &ReaderOptions::default(), &ok).unwrap();
+    assert_eq!(codes(&events), ["office-text-box-flattened"]);
+    assert_eq!(events[0].count, 1);
+}
+
+#[test]
+fn the_tag_scan_stops_at_the_deadline() {
+    let xml = "<a/>".repeat(10_000);
+    let late = || Err(weavon_core::Error::App("late".into()));
+    assert!(count_elements(&xml, &late).is_err());
 }
 
 #[test]
@@ -392,7 +498,7 @@ fn docx_comments_changes_text_boxes_and_custom_styles() {
     };
     let mut options = ReaderOptions::default();
     options.track_changes = TrackChanges::AcceptChanges;
-    let events = docx(&mut part, &options);
+    let events = docx(&mut part, &options, &ok).unwrap();
     assert_eq!(
         codes(&events),
         [
@@ -409,9 +515,9 @@ fn docx_comments_changes_text_boxes_and_custom_styles() {
     assert!(events[4].message.contains("Fancy"));
     // With --track-changes=all the changes and comments stay.
     options.track_changes = TrackChanges::AllChanges;
-    assert_eq!(docx(&mut part, &options).len(), 3);
+    assert_eq!(docx(&mut part, &options, &ok).unwrap().len(), 3);
     options.track_changes = TrackChanges::RejectChanges;
-    let rejected = docx(&mut part, &options);
+    let rejected = docx(&mut part, &options, &ok).unwrap();
     assert!(rejected[2].message.contains("the old text"));
 }
 
@@ -420,7 +526,7 @@ fn odt_annotations_and_shapes() {
     let content =
         "<office:text><office:annotation/><draw:custom-shape/><text:changed-region/></office:text>";
     let mut part = |name: &str| (name == "content.xml").then(|| content.to_owned());
-    let events = odt(&mut part);
+    let events = odt(&mut part, &ok).unwrap();
     assert_eq!(
         codes(&events),
         [
@@ -433,12 +539,9 @@ fn odt_annotations_and_shapes() {
 
 #[test]
 fn bytes_that_are_not_a_package_give_no_event() {
-    let events = scan_office_package(
-        b"not a zip",
-        "docx",
-        &ReaderOptions::default(),
-        &weavon_core::Limits::default(),
-    );
+    let context = native(&[]);
+    let events =
+        scan_office_package(b"not a zip", "docx", &ReaderOptions::default(), &context).unwrap();
     assert!(events.is_empty());
 }
 

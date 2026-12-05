@@ -625,6 +625,10 @@ impl InputReader {
                         }
                         combined.blocks.extend(part.blocks);
                     }
+                    // Each read replaces the span table with the spans of one
+                    // file, relative to that file. The spans do not fit the
+                    // combined document, so none stay.
+                    *context.span_table_mut() = weavon::SpanTable::default();
                     combined
                 } else {
                     reader.read_text(&Sources(sources), options, context)?

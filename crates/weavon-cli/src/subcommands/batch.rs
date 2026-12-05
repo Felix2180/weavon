@@ -2276,6 +2276,14 @@ pub(super) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 /// An input that does not exist, or no input, gives [`Error::Option`]. A
 /// failed file does not give an error: it gives exit code 1.
 pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i32> {
+    // The workers run at the same time, so each would overwrite the one
+    // report file of the others.
+    if settings.native.loss_report_file.is_some() {
+        return Err(Error::Option(
+            "weavon: --loss-report-file needs one output file, not --output-dir. Use --loss-report to write the report of each file to standard error."
+                .into(),
+        ));
+    }
     let started = Instant::now();
     let output_dir = settings.native.output_dir.clone().unwrap_or_default();
     let approved_output_root = resolve_real_path(Path::new(&output_dir))

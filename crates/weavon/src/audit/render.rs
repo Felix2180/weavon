@@ -277,7 +277,7 @@ pub(super) fn json(report: &LossReport) -> String {
 // SARIF form
 
 /// Returns a relative URI reference for a file name, as `weavon lint` does.
-fn file_uri(name: &str) -> String {
+pub(super) fn file_uri(name: &str) -> String {
     if name.is_empty() {
         return "stdin".to_owned();
     }
@@ -287,7 +287,9 @@ fn file_uri(name: &str) -> String {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
                 uri.push(byte as char);
             }
-            b'\\' => uri.push('/'),
+            // A `\` is a folder separator on Windows only. On another
+            // system, it is a character of the file name.
+            b'\\' if cfg!(windows) => uri.push('/'),
             byte => {
                 let _ = write!(uri, "%{byte:02X}");
             }

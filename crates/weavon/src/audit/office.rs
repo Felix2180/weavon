@@ -1,9 +1,9 @@
 //! The losses of the DOCX, PPTX and ODT readers.
 //!
-//! The scan counts XML elements in the parts of the package. It does not
+//! The scan reads the start tags of each part in one pass. It does not
 //! parse the XML, so it is fast, and a broken part gives no event.
 
-use weavon_core::{Limits, ReaderOptions};
+use weavon_core::{Context, ReaderOptions, Result};
 
 use super::LossEvent;
 
@@ -12,12 +12,12 @@ pub(super) fn scan(
     bytes: &[u8],
     format: &str,
     reader_options: &ReaderOptions,
-    limits: &Limits,
-) -> Vec<LossEvent> {
+    context: &Context,
+) -> Result<Vec<LossEvent>> {
     use weavon_archive::zip::{Archive, ArchiveLimits};
 
-    let Ok(mut archive) = Archive::open(bytes, ArchiveLimits::from_limits(limits)) else {
-        return Vec::new();
+    let Ok(mut archive) = Archive::open(bytes, ArchiveLimits::from_limits(&context.limits)) else {
+        return Ok(Vec::new());
     };
     let names: Vec<String> = archive
         .entry_names()
@@ -28,27 +28,35 @@ pub(super) fn scan(
         let bytes = archive.read(name).ok()??;
         Some(String::from_utf8_lossy(&bytes).into_owned())
     };
+    let check = || context.check_deadline();
     match format {
-        "docx" => rules::docx(&mut part, reader_options),
-        "pptx" => rules::pptx(&mut part, &names),
-        "odt" => rules::odt(&mut part),
-        _ => Vec::new(),
+        "docx" => rules::docx(&mut part, reader_options, &check),
+        "pptx" => rules::pptx(&mut part, &names, &check),
+        "odt" => rules::odt(&mut part, &check),
+        _ => Ok(Vec::new()),
     }
 }
 
 #[cfg(not(feature = "format-office"))]
-pub(super) fn scan(_: &[u8], _: &str, _: &ReaderOptions, _: &Limits) -> Vec<LossEvent> {
-    Vec::new()
+pub(super) fn scan(_: &[u8], _: &str, _: &ReaderOptions, _: &Context) -> Result<Vec<LossEvent>> {
+    Ok(Vec::new())
 }
 
-/// The rules of each package format. They take the text of a part by name.
+/// The rules of each package format. They take the text of a part by name
+/// and a check of the conversion deadline.
 #[cfg_attr(not(feature = "format-office"), allow(dead_code))]
 pub(super) mod rules {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeSet, HashMap};
 
-    use weavon_core::{Extension, ReaderOptions, TrackChanges};
+    use weavon_core::{Extension, ReaderOptions, Result, TrackChanges};
 
     use crate::audit::{LossCategory, LossEvent, LossOrigin, LossSeverity};
+
+    /// Checks the conversion deadline.
+    pub(crate) type Check<'a> = &'a dyn Fn() -> Result<()>;
+
+    /// The scan checks the deadline after this number of tags.
+    const TAGS_PER_CHECK: usize = 4096;
 
     fn event(
         code: &str,
@@ -63,63 +71,167 @@ pub(super) mod rules {
             .with_count(u32::try_from(count).unwrap_or(u32::MAX))
     }
 
-    /// Returns the number of start tags of `name` in `xml`: `<name` with a
-    /// space, `>` or `/` after it.
-    pub(crate) fn count_elements(xml: &str, name: &str) -> usize {
-        let open = format!("<{name}");
-        xml.match_indices(&open)
-            .filter(|(at, _)| {
-                matches!(
-                    xml.as_bytes().get(at + open.len()),
-                    Some(b' ' | b'>' | b'/' | b'\t' | b'\n' | b'\r')
-                )
-            })
-            .count()
+    /// Returns the index of the first `needle` at or after `from`, else the
+    /// end of `text`.
+    fn find_from(text: &str, from: usize, needle: &str) -> usize {
+        text.get(from..)
+            .and_then(|rest| rest.find(needle))
+            .map_or(text.len(), |at| from + at)
     }
 
-    /// Returns the values of the attribute `attribute` of each `name`
-    /// element, for example the `w:val` of each `w:pStyle`.
-    fn attribute_values(xml: &str, name: &str, attribute: &str) -> BTreeSet<String> {
-        let open = format!("<{name} ");
-        let key = format!("{attribute}=\"");
-        let mut values = BTreeSet::new();
-        for (at, _) in xml.match_indices(&open) {
-            let rest = &xml[at + open.len()..];
-            let tag = &rest[..rest.find('>').unwrap_or(rest.len())];
-            if let Some(start) = tag.find(&key) {
-                let value = &tag[start + key.len()..];
-                if let Some(end) = value.find('"') {
-                    values.insert(value[..end].to_owned());
-                }
+    /// Returns the index of the `>` that ends the tag that starts before
+    /// `from`, else the end of `xml`. A `>` in a quoted attribute value
+    /// does not end the tag.
+    fn tag_end(xml: &[u8], from: usize) -> usize {
+        let mut quote = None;
+        let rest = xml.get(from..).unwrap_or_default();
+        for (offset, &byte) in rest.iter().enumerate() {
+            match (quote, byte) {
+                (None, b'>') => return from + offset,
+                (None, b'"' | b'\'') => quote = Some(byte),
+                (Some(open), _) if byte == open => quote = None,
+                _ => {}
             }
         }
-        values
+        xml.len()
+    }
+
+    /// Calls `visit` with the name and the attribute text of each start
+    /// tag of `xml`, in one pass from the start to the end.
+    ///
+    /// The pass skips comments, CDATA sections, processing instructions,
+    /// declarations and end tags. It also skips the content of each
+    /// `mc:Fallback` element: the fallback is a second form of the content
+    /// of the `mc:Choice` before it, for example a VML text box beside a
+    /// DrawingML text box.
+    pub(crate) fn for_each_start_tag<'a>(
+        xml: &'a str,
+        check: Check<'_>,
+        mut visit: impl FnMut(&'a str, &'a str),
+    ) -> Result<()> {
+        let bytes = xml.as_bytes();
+        let mut at = 0;
+        let mut fallback_depth = 0usize;
+        let mut tags = 0usize;
+        check()?;
+        while let Some(offset) = xml.get(at..).and_then(|rest| rest.find('<')) {
+            let start = at + offset;
+            let rest = &xml[start..];
+            if rest.starts_with("<!--") {
+                at = find_from(xml, start + 4, "-->") + 3;
+                continue;
+            }
+            if rest.starts_with("<![CDATA[") {
+                at = find_from(xml, start + 9, "]]>") + 3;
+                continue;
+            }
+            if rest.starts_with("<?") {
+                at = find_from(xml, start + 2, "?>") + 2;
+                continue;
+            }
+            let end = tag_end(bytes, start + 1);
+            at = end + 1;
+            tags += 1;
+            if tags.is_multiple_of(TAGS_PER_CHECK) {
+                check()?;
+            }
+            let inner = &xml[start + 1..end.min(xml.len())];
+            if inner.starts_with('!') {
+                continue;
+            }
+            if let Some(name) = inner.strip_prefix('/') {
+                if name.trim_end() == "mc:Fallback" {
+                    fallback_depth = fallback_depth.saturating_sub(1);
+                }
+                continue;
+            }
+            let name_end = inner
+                .find(|c: char| c.is_ascii_whitespace() || c == '/')
+                .unwrap_or(inner.len());
+            let name = &inner[..name_end];
+            if name == "mc:Fallback" {
+                if !inner.ends_with('/') {
+                    fallback_depth += 1;
+                }
+                continue;
+            }
+            if fallback_depth == 0 && !name.is_empty() {
+                visit(name, &inner[name_end..]);
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns the value of the attribute `key` in the attribute text of a
+    /// start tag.
+    fn attribute<'a>(attributes: &'a str, key: &str) -> Option<&'a str> {
+        let mut rest = attributes;
+        loop {
+            rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '/');
+            let name_end = rest.find(|c: char| c == '=' || c.is_ascii_whitespace())?;
+            let name = &rest[..name_end];
+            rest = rest[name_end..].trim_start();
+            rest = rest.strip_prefix('=')?.trim_start();
+            let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+            rest = &rest[1..];
+            let value_end = rest.find(quote)?;
+            if name == key {
+                return Some(&rest[..value_end]);
+            }
+            rest = &rest[value_end + 1..];
+        }
+    }
+
+    /// The number of start tags of each element name in one part.
+    #[derive(Default)]
+    pub(crate) struct Counts<'a>(HashMap<&'a str, usize>);
+
+    impl<'a> Counts<'a> {
+        fn add(&mut self, name: &'a str) {
+            *self.0.entry(name).or_default() += 1;
+        }
+
+        pub(crate) fn get(&self, name: &str) -> usize {
+            self.0.get(name).copied().unwrap_or(0)
+        }
+
+        fn sum(&self, names: &[&str]) -> usize {
+            names.iter().map(|name| self.get(name)).sum()
+        }
+    }
+
+    /// Returns the number of start tags of each element name in `xml`.
+    pub(crate) fn count_elements<'a>(xml: &'a str, check: Check<'_>) -> Result<Counts<'a>> {
+        let mut counts = Counts::default();
+        for_each_start_tag(xml, check, |name, _| counts.add(name))?;
+        Ok(counts)
     }
 
     /// Returns the identifiers of the styles with `w:customStyle="1"`.
-    fn custom_styles(styles: &str) -> BTreeSet<String> {
+    fn custom_styles(styles: &str, check: Check<'_>) -> Result<BTreeSet<String>> {
         let mut ids = BTreeSet::new();
-        for (at, _) in styles.match_indices("<w:style ") {
-            let rest = &styles[at..];
-            let tag = &rest[..rest.find('>').unwrap_or(rest.len())];
-            if !tag.contains("w:customStyle=\"1\"") && !tag.contains("w:customStyle=\"true\"") {
-                continue;
+        for_each_start_tag(styles, check, |name, attributes| {
+            if name != "w:style"
+                || !matches!(
+                    attribute(attributes, "w:customStyle"),
+                    Some("1" | "true" | "on")
+                )
+            {
+                return;
             }
-            if let Some(start) = tag.find("w:styleId=\"") {
-                let value = &tag[start + "w:styleId=\"".len()..];
-                if let Some(end) = value.find('"') {
-                    ids.insert(value[..end].to_owned());
-                }
+            if let Some(id) = attribute(attributes, "w:styleId") {
+                ids.insert(id.to_owned());
             }
-        }
-        ids
+        })?;
+        Ok(ids)
     }
 
     /// The drawing elements of a part that the readers drop or flatten.
-    fn drawings(xml: &str, part: &str, events: &mut Vec<LossEvent>) {
-        let text_boxes = count_elements(xml, "w:txbxContent")
-            + count_elements(xml, "wps:txbx")
-            + count_elements(xml, "draw:text-box");
+    fn drawings(counts: &Counts<'_>, part: &str, events: &mut Vec<LossEvent>) {
+        // Each text box has one content element: `w:txbxContent` in the
+        // `wps:txbx` of a DrawingML shape or in the `v:textbox` of a VML
+        // shape.
+        let text_boxes = counts.sum(&["w:txbxContent", "draw:text-box"]);
         if text_boxes > 0 {
             events.push(event(
                 "office-text-box-flattened",
@@ -132,7 +244,7 @@ pub(super) mod rules {
                 ),
             ));
         }
-        let smart_art = count_elements(xml, "dgm:relIds");
+        let smart_art = counts.get("dgm:relIds");
         if smart_art > 0 {
             events.push(event(
                 "office-smartart-dropped",
@@ -143,7 +255,7 @@ pub(super) mod rules {
                 format!("{smart_art} SmartArt diagram(s) in {part} are not in the output"),
             ));
         }
-        let charts = count_elements(xml, "c:chart");
+        let charts = counts.get("c:chart");
         if charts > 0 {
             events.push(event(
                 "office-chart-dropped",
@@ -156,12 +268,8 @@ pub(super) mod rules {
         }
         // A shape with a text box is a text box. The other shapes, the
         // VML shapes that are not images and the custom shapes go.
-        let shapes = count_elements(xml, "wps:wsp").saturating_sub(count_elements(xml, "wps:txbx"))
-            + count_elements(xml, "v:rect")
-            + count_elements(xml, "v:oval")
-            + count_elements(xml, "v:line")
-            + count_elements(xml, "draw:custom-shape")
-            + count_elements(xml, "p:cxnSp");
+        let shapes = counts.get("wps:wsp").saturating_sub(counts.get("wps:txbx"))
+            + counts.sum(&["v:rect", "v:oval", "v:line", "draw:custom-shape", "p:cxnSp"]);
         if shapes > 0 {
             events.push(event(
                 "office-shape-dropped",
@@ -177,18 +285,26 @@ pub(super) mod rules {
     pub(crate) fn docx(
         part: &mut dyn FnMut(&str) -> Option<String>,
         options: &ReaderOptions,
-    ) -> Vec<LossEvent> {
+        check: Check<'_>,
+    ) -> Result<Vec<LossEvent>> {
         let mut events = Vec::new();
         let document_part = "word/document.xml";
         let Some(document) = part(document_part) else {
-            return events;
+            return Ok(events);
         };
-        drawings(&document, document_part, &mut events);
+        let mut counts = Counts::default();
+        let mut used_styles = BTreeSet::new();
+        for_each_start_tag(&document, check, |name, attributes| {
+            counts.add(name);
+            if matches!(name, "w:pStyle" | "w:rStyle")
+                && let Some(id) = attribute(attributes, "w:val")
+            {
+                used_styles.insert(id);
+            }
+        })?;
+        drawings(&counts, document_part, &mut events);
         if options.track_changes != TrackChanges::AllChanges {
-            let changes = count_elements(&document, "w:ins")
-                + count_elements(&document, "w:del")
-                + count_elements(&document, "w:moveFrom")
-                + count_elements(&document, "w:moveTo");
+            let changes = counts.sum(&["w:ins", "w:del", "w:moveFrom", "w:moveTo"]);
             if changes > 0 {
                 let kept = if options.track_changes == TrackChanges::RejectChanges {
                     "the old text"
@@ -207,9 +323,10 @@ pub(super) mod rules {
                 ));
             }
             let comments_part = "word/comments.xml";
-            let comments = part(comments_part)
-                .map(|xml| count_elements(&xml, "w:comment"))
-                .unwrap_or(0);
+            let comments = match part(comments_part) {
+                Some(xml) => count_elements(&xml, check)?.get("w:comment"),
+                None => 0,
+            };
             if comments > 0 {
                 events.push(event(
                     "office-comment-dropped",
@@ -226,11 +343,10 @@ pub(super) mod rules {
         if !options.extensions.contains(Extension::Styles)
             && let Some(styles) = part("word/styles.xml")
         {
-            let custom = custom_styles(&styles);
-            let used: Vec<String> = attribute_values(&document, "w:pStyle", "w:val")
+            let custom = custom_styles(&styles, check)?;
+            let used: Vec<&str> = used_styles
                 .into_iter()
-                .chain(attribute_values(&document, "w:rStyle", "w:val"))
-                .filter(|id| custom.contains(id))
+                .filter(|id| custom.contains(*id))
                 .collect();
             if !used.is_empty() {
                 events.push(event(
@@ -247,13 +363,14 @@ pub(super) mod rules {
                 ));
             }
         }
-        events
+        Ok(events)
     }
 
     pub(crate) fn pptx(
         part: &mut dyn FnMut(&str) -> Option<String>,
         names: &[String],
-    ) -> Vec<LossEvent> {
+        check: Check<'_>,
+    ) -> Result<Vec<LossEvent>> {
         let mut events = Vec::new();
         let mut comments = 0;
         for name in names {
@@ -265,10 +382,11 @@ pub(super) mod rules {
             let Some(xml) = part(name) else {
                 continue;
             };
+            let counts = count_elements(&xml, check)?;
             if slide {
-                drawings(&xml, name, &mut events);
+                drawings(&counts, name, &mut events);
             } else {
-                comments += count_elements(&xml, "p:cm");
+                comments += counts.get("p:cm");
             }
         }
         if comments > 0 {
@@ -281,17 +399,21 @@ pub(super) mod rules {
                 format!("{comments} slide comment(s) are not in the output"),
             ));
         }
-        events
+        Ok(events)
     }
 
-    pub(crate) fn odt(part: &mut dyn FnMut(&str) -> Option<String>) -> Vec<LossEvent> {
+    pub(crate) fn odt(
+        part: &mut dyn FnMut(&str) -> Option<String>,
+        check: Check<'_>,
+    ) -> Result<Vec<LossEvent>> {
         let mut events = Vec::new();
         let content_part = "content.xml";
         let Some(content) = part(content_part) else {
-            return events;
+            return Ok(events);
         };
-        drawings(&content, content_part, &mut events);
-        let comments = count_elements(&content, "office:annotation");
+        let counts = count_elements(&content, check)?;
+        drawings(&counts, content_part, &mut events);
+        let comments = counts.get("office:annotation");
         if comments > 0 {
             events.push(event(
                 "office-comment-dropped",
@@ -302,7 +424,7 @@ pub(super) mod rules {
                 format!("{comments} comment(s) are not in the output"),
             ));
         }
-        let changes = count_elements(&content, "text:changed-region");
+        let changes = counts.get("text:changed-region");
         if changes > 0 {
             events.push(event(
                 "office-tracked-change-dropped",
@@ -313,6 +435,6 @@ pub(super) mod rules {
                 format!("{changes} tracked change(s) are not in the output"),
             ));
         }
-        events
+        Ok(events)
     }
 }

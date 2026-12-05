@@ -678,6 +678,10 @@ struct Captures<'a> {
 struct LossCapture {
     source: String,
     target: String,
+    /// The writer that makes the output: the target, or for PDF output
+    /// the intermediate writer of the PDF engine (`embedded` for the
+    /// embedded engine).
+    writer: String,
     events: Vec<weavon::audit::LossEvent>,
 }
 
@@ -750,6 +754,12 @@ pub(crate) fn run_with(
         .native
         .loss_report
         .filter(|_| settings.native.mode.is_native());
+    if loss_format.is_some()
+        && loss_report.is_none()
+        && let Some(report) = &settings.native.loss_report_file
+    {
+        check_loss_report_file(report, &settings, &inputs)?;
+    }
     let mut loss = LossCapture::default();
     let captures = Captures {
         doc: capture,
@@ -806,6 +816,7 @@ fn loss_report_of(loss: LossCapture, context: &Context) -> weavon::audit::LossRe
         source,
         target,
         mut events,
+        ..
     } = loss;
     events.extend(weavon::audit::fold_conversion_messages(
         context.log(),
@@ -813,6 +824,59 @@ fn loss_report_of(loss: LossCapture, context: &Context) -> weavon::audit::LossRe
         context.source_map(),
     ));
     weavon::audit::LossReport::new(source, target, events)
+}
+
+/// Returns an error when the file of `--loss-report-file` is an input file
+/// or the output file, because the report would overwrite that file.
+fn check_loss_report_file(report: &str, settings: &Settings, inputs: &[String]) -> Result<()> {
+    let inputs = inputs
+        .iter()
+        .filter(|input| *input != "-" && !is_http_url(input))
+        .map(|input| ("an input", input));
+    let output = settings
+        .output_file
+        .iter()
+        .filter(|output| *output != "-")
+        .map(|output| ("the output", output));
+    for (role, path) in inputs.chain(output) {
+        if same_file(Path::new(report), Path::new(path)) {
+            return Err(Error::Option(
+                format!(
+                    "--loss-report-file {report} is {role} file, so the report would overwrite it. Give the report another file name."
+                )
+                .into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Returns `true` when two paths name the same file. The paths of a file
+/// that does not exist yet are compared by the real path of the folder and
+/// the file name.
+fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(a), Ok(b)) = (std::fs::metadata(a), std::fs::metadata(b)) {
+            return a.dev() == b.dev() && a.ino() == b.ino();
+        }
+    }
+    real_path(a) == real_path(b)
+}
+
+fn real_path(path: &Path) -> std::path::PathBuf {
+    if let Ok(real) = path.canonicalize() {
+        return real;
+    }
+    let folder = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    match (folder.canonicalize(), path.file_name()) {
+        (Ok(folder), Some(name)) => folder.join(name),
+        _ => std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()),
+    }
 }
 
 /// Writes the loss report to the file of `--loss-report-file`, else to
@@ -1243,7 +1307,14 @@ fn convert(
         } else {
             to_spec.name.to_string()
         };
+        // For PDF output, `to_spec` is the intermediate writer of the engine.
+        loss.writer = if embedded_pdf {
+            "embedded".to_owned()
+        } else {
+            to_spec.name.to_string()
+        };
     }
+    let mut office_events = Vec::new();
     let mut doc = if let Some(page) = clipped_page {
         read_sandbox_named_files(settings, context)?;
         load_translations(
@@ -1260,14 +1331,14 @@ fn convert(
         }
     } else {
         let raw = read_inputs(inputs, stdin_bytes, context)?;
-        if let Some(loss) = loss.as_deref_mut() {
+        if loss.is_some() {
             for (_, bytes) in &raw {
-                loss.events.extend(weavon::audit::scan_office_package(
+                office_events.extend(weavon::audit::scan_office_package(
                     bytes,
                     &from_spec.name,
                     &reader_options,
-                    &context.limits,
-                ));
+                    context,
+                )?);
             }
         }
         read_sandbox_named_files(settings, context)?;
@@ -1280,6 +1351,16 @@ fn convert(
         // The reader takes the input bytes, so they are freed before the writer runs.
         reader.read(&from_spec.name, settings, raw, &reader_options, context)?
     };
+    // A native DOCX to DOCX or PPTX to PPTX run of one file keeps the source
+    // package when the reader saved it. The state of the document after the
+    // read tells later whether the writer can replay the package.
+    let read_state =
+        (loss.is_some() && inputs.len() <= 1 && context.office_shadow.is_some()).then(|| {
+            (
+                weavon::OfficeShadow::hash_blocks(&doc.blocks),
+                doc.meta.clone(),
+            )
+        });
 
     // Pandoc keeps the line breaks for a writer that has the extension
     // too and keeps the line breaks of the source (`--wrap=preserve`).
@@ -1452,13 +1533,22 @@ fn convert(
         *slot = Some(doc.clone());
     }
     if let Some(loss) = loss {
-        let options = weavon::audit::AuditOptions {
-            target: loss.target.clone(),
-            citations_processed: citeproc_enabled,
-            media_dirs: media_dirs(settings, inputs),
-        };
-        loss.events
-            .extend(weavon::audit::analyze_document(&doc, &options, context));
+        // When no step changed the document, the writer replays the source
+        // package, so the comments, changes and drawings of the package stay.
+        let replayed = writer_options.reference_doc.is_none()
+            && read_state.is_some_and(|(hash, meta)| {
+                hash == weavon::OfficeShadow::hash_blocks(&doc.blocks) && meta == doc.meta
+            });
+        if !replayed {
+            loss.events.append(&mut office_events);
+            let options = weavon::audit::AuditOptions {
+                target: loss.writer.clone(),
+                citations_processed: citeproc_enabled,
+                media_dirs: media_dirs(settings, inputs),
+            };
+            loss.events
+                .extend(weavon::audit::analyze_document(&doc, &options, context));
+        }
     }
     let latex_media_output =
         mode.is_native() && matches!(to_spec.name.as_str(), "latex" | "beamer");

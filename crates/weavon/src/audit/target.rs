@@ -70,7 +70,7 @@ const BASE: Profile = Profile {
 };
 
 /// Returns the base name of a format: `gfm+raw_html` gives `gfm`, and
-/// `pdf` gives `latex`, the writer of PDF output.
+/// `pdf` gives `latex`, the default intermediate writer of PDF output.
 fn base_name(format: &str) -> String {
     let name = format
         .split(['+', '-'])
@@ -128,6 +128,13 @@ fn profile(target: &str) -> Profile {
         "latex" | "beamer" => Profile {
             raw: only(&["latex", "tex"]),
             keeps_citations: true,
+            ..BASE
+        },
+        // The embedded PDF engine typesets the document tree. It reads a
+        // part of raw LaTeX and warns about the rest, and it has no
+        // citation syntax.
+        "embedded" => Profile {
+            raw: only(&["latex", "tex"]),
             ..BASE
         },
         "context" => Profile {
@@ -652,6 +659,14 @@ fn missing_media(images: &[ImageRef], dirs: &[String], context: &mut Context) ->
             continue;
         }
         let decoded = percent_decode(path);
+        // The reader put an embedded image, for example of a DOCX or an
+        // EPUB file, in the media bag. It is not a file on the disk.
+        if [url, path, decoded.as_str()]
+            .iter()
+            .any(|key| context.media.get(key).is_some())
+        {
+            continue;
+        }
         let mut missing = true;
         for dir in dirs {
             match context.host().path_kind(&join_path(dir, &decoded), true) {
