@@ -136,6 +136,81 @@ pub fn highlight_with_deadline(
         .run_until(text, deadline)
 }
 
+/// Reusable scratch state for [`SliceSession::tokenize_slices`], caching
+/// resolved context targets and internal buffers across code blocks that share
+/// a [`Registry`].
+pub struct SliceSession<'s> {
+    registry: &'s Registry,
+    targets: Vec<(*const ContextName, &'s Context)>,
+    more_targets: AddressMap<*const ContextName, &'s Context>,
+    including: Vec<&'s Context>,
+    dead_ends: regex::DeadEnds,
+    range_memo: AddressMap<char, (usize, Option<usize>)>,
+}
+
+impl<'s> SliceSession<'s> {
+    /// Creates a new reusable session bound to `registry`.
+    pub fn new(registry: &'s Registry) -> Self {
+        Self {
+            registry,
+            targets: Vec::new(),
+            more_targets: AddressMap::default(),
+            including: Vec::new(),
+            dead_ends: regex::DeadEnds::default(),
+            range_memo: AddressMap::default(),
+        }
+    }
+
+    /// Calls `emit` with the zero-based line index, token type, and a slice of
+    /// `text`, as [`tokenize_slices`] does while reusing cached context targets
+    /// and scratch buffers across calls.
+    pub fn tokenize_slices<'text>(
+        &mut self,
+        syntax: &'s Syntax,
+        text: &'text str,
+        max_depth: usize,
+        mut emit: impl FnMut(usize, TokenType, &'text str),
+    ) -> Result<(), String> {
+        let mut tokenizer = Tokenizer::new(self.registry, syntax, text, max_depth)?;
+        std::mem::swap(&mut tokenizer.targets, &mut self.targets);
+        std::mem::swap(&mut tokenizer.more_targets, &mut self.more_targets);
+        std::mem::swap(&mut tokenizer.including, &mut self.including);
+        std::mem::swap(&mut tokenizer.dead_ends, &mut self.dead_ends);
+        std::mem::swap(&mut tokenizer.range_memo, &mut self.range_memo);
+        tokenizer.including.clear();
+        let result = (|| {
+            for (i, line) in lines(text).enumerate() {
+                let mut pending: Option<Piece> = None;
+                let mut flush = |(kind, start, end)| {
+                    if let Some(slice) = line.get(start..end) {
+                        emit(i, kind, slice);
+                    }
+                };
+                tokenizer.scan_line(line, i + 1, |(kind, start, end)| {
+                    if let Some((previous_kind, _, previous_end)) = &mut pending
+                        && *previous_kind == kind
+                        && *previous_end == start
+                    {
+                        *previous_end = end;
+                    } else if let Some(previous) = pending.replace((kind, start, end)) {
+                        flush(previous);
+                    }
+                })?;
+                if let Some(previous) = pending {
+                    flush(previous);
+                }
+            }
+            Ok(())
+        })();
+        std::mem::swap(&mut tokenizer.targets, &mut self.targets);
+        std::mem::swap(&mut tokenizer.more_targets, &mut self.more_targets);
+        std::mem::swap(&mut tokenizer.including, &mut self.including);
+        std::mem::swap(&mut tokenizer.dead_ends, &mut self.dead_ends);
+        std::mem::swap(&mut tokenizer.range_memo, &mut self.range_memo);
+        result
+    }
+}
+
 /// Calls `emit` with the zero-based line index, token type, and a slice of `text`.
 ///
 /// Empty lines produce no calls. Line feeds are excluded from the slices.
@@ -151,31 +226,9 @@ pub fn tokenize_slices<'text>(
     syntax: &Syntax,
     text: &'text str,
     max_depth: usize,
-    mut emit: impl FnMut(usize, TokenType, &'text str),
+    emit: impl FnMut(usize, TokenType, &'text str),
 ) -> Result<(), String> {
-    let mut tokenizer = Tokenizer::new(registry, syntax, text, max_depth)?;
-    for (i, line) in lines(text).enumerate() {
-        let mut pending: Option<Piece> = None;
-        let mut flush = |(kind, start, end)| {
-            if let Some(slice) = line.get(start..end) {
-                emit(i, kind, slice);
-            }
-        };
-        tokenizer.scan_line(line, i + 1, |(kind, start, end)| {
-            if let Some((previous_kind, _, previous_end)) = &mut pending
-                && *previous_kind == kind
-                && *previous_end == start
-            {
-                *previous_end = end;
-            } else if let Some(previous) = pending.replace((kind, start, end)) {
-                flush(previous);
-            }
-        })?;
-        if let Some(previous) = pending {
-            flush(previous);
-        }
-    }
-    Ok(())
+    SliceSession::new(registry).tokenize_slices(syntax, text, max_depth, emit)
 }
 
 /// The crate-internal entry point; see [`highlight`].
@@ -302,7 +355,9 @@ fn may_start(rule: &Rule, c: Option<char>) -> bool {
             Ok(compiled) => rule.dynamic || compiled.can_start_with(c),
             Err(_) => true,
         },
-        Matcher::Keyword(attr, KeywordList::Resolved(_)) => !attr.delims.contains(c),
+        Matcher::Keyword(attr, KeywordList::Resolved(words)) => {
+            !attr.delims.contains(c) && words.may_start_ascii(byte)
+        }
         Matcher::Int | Matcher::HlCOct | Matcher::HlCHex => byte.is_ascii_digit(),
         Matcher::Float => byte.is_ascii_digit() || byte == b'.',
         Matcher::HlCStringChar => byte == b'\\',
@@ -822,6 +877,30 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         }
     }
 
+    /// Moves the cursor over `byte_len` bytes (must land on a UTF-8 char
+    /// boundary) and gives their byte range. Fast path when the slice is ASCII.
+    #[inline(always)]
+    fn take_bytes(&mut self, byte_len: usize) -> Option<Span> {
+        if byte_len == 0 {
+            return None;
+        }
+        let start = self.cursor.byte_pos;
+        let end = start + byte_len;
+        let taken = self.line.get(start..end)?;
+        let bytes = taken.as_bytes();
+        let (chars, last) = if bytes.is_ascii() {
+            (byte_len, char::from(bytes[byte_len - 1]))
+        } else {
+            (taken.chars().count(), taken.chars().next_back()?)
+        };
+        self.charge(byte_len);
+        self.cursor.byte_pos = end;
+        self.cursor.endline = end >= self.line.len();
+        self.cursor.prev_char = last;
+        self.cursor.char_column += chars;
+        Some((start, end))
+    }
+
     /// Moves the cursor over `n` characters and gives their byte range.
     #[inline(always)]
     fn take_chars(&mut self, n: usize) -> Option<Span> {
@@ -830,9 +909,25 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         }
         let start = self.cursor.byte_pos;
         let rest = self.rest();
-        let end = rest.char_indices().nth(n).map_or(rest.len(), |(i, _)| i);
-        let taken = rest.get(..end)?;
-        let last = taken.chars().next_back()?;
+        let bytes = rest.as_bytes();
+        let (end, last) = if n == 1 {
+            let &b = bytes.first()?;
+            if b < 128 {
+                (1, char::from(b))
+            } else {
+                let c = rest.chars().next()?;
+                (c.len_utf8(), c)
+            }
+        } else if let Some(prefix) = bytes.get(..n)
+            && prefix.iter().all(|&b| b < 128)
+        {
+            (n, char::from(prefix[n - 1]))
+        } else {
+            let end = rest.char_indices().nth(n).map_or(rest.len(), |(i, _)| i);
+            let taken = rest.get(..end)?;
+            let last = taken.chars().next_back()?;
+            (end, last)
+        };
         self.charge(end);
         self.cursor.byte_pos += end;
         self.cursor.endline = self.cursor.byte_pos >= self.line.len();
@@ -856,18 +951,44 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
             }
             return Ok(None);
         };
-        let mut candidates = match self.next_char() {
+        let mut candidates = match self.line.as_bytes().get(self.cursor.byte_pos) {
             None => 0,
-            Some(c) => match u8::try_from(c) {
-                // Each rule, should the index be shorter than ASCII.
-                Ok(b) if b < 128 => index
-                    .ascii
-                    .get(usize::from(b))
-                    .copied()
-                    .unwrap_or(u64::MAX >> (64 - context.rules.len())),
-                _ => index.other,
-            },
+            Some(&b) if b < 128 => index.ascii[usize::from(b)],
+            Some(_) => index.other,
         };
+        let limit = MAX_RULE_DEPTH.min(self.max_depth);
+        if self.rule_depth < limit {
+            let mut next = 0;
+            while candidates != 0 {
+                let i = candidates.trailing_zeros() as usize;
+                candidates &= candidates - 1;
+                let skipped = i - next;
+                if skipped > 0 {
+                    self.charge(skipped);
+                    self.attempts += skipped;
+                    if self.attempts > MAX_RULE_ATTEMPTS {
+                        return Err(format!(
+                            "More than {MAX_RULE_ATTEMPTS} rule attempts at one position"
+                        ));
+                    }
+                }
+                next = i + 1;
+                if let Some(result) = self.try_rule_with(&context.rules[i], true)? {
+                    return Ok(Some(result));
+                }
+            }
+            let tail = context.rules.len() - next;
+            if tail > 0 {
+                self.charge(tail);
+                self.attempts += tail;
+                if self.attempts > MAX_RULE_ATTEMPTS {
+                    return Err(format!(
+                        "More than {MAX_RULE_ATTEMPTS} rule attempts at one position"
+                    ));
+                }
+            }
+            return Ok(None);
+        }
         let mut next = 0;
         while candidates != 0 {
             let i = candidates.trailing_zeros() as usize;
@@ -914,6 +1035,10 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
 
     /// `tryRule`. A failure restores the line state.
     fn try_rule(&mut self, rule: &'s Rule) -> Attempt<Option<Piece>> {
+        self.try_rule_with(rule, false)
+    }
+
+    fn try_rule_with(&mut self, rule: &'s Rule, indexed: bool) -> Attempt<Option<Piece>> {
         self.attempts += 1;
         self.charge(1);
         if self.attempts > MAX_RULE_ATTEMPTS {
@@ -927,16 +1052,55 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                 "Child rules or IncludeRules nest deeper than {limit}"
             ));
         }
-        if self.cannot_match(rule) {
+        if indexed {
+            if rule.column.is_some_and(|n| n != self.cursor.char_column)
+                || rule.first_non_space && self.first_nonspace != Some(self.cursor.char_column)
+            {
+                return Ok(None);
+            }
+            match &rule.matcher {
+                Matcher::Keyword(attr, KeywordList::Resolved(_))
+                    if !attr.delims.contains(self.cursor.prev_char) =>
+                {
+                    return Ok(None);
+                }
+                Matcher::Int | Matcher::HlCOct | Matcher::HlCHex | Matcher::Float
+                    if !rule.word_delimiters.contains(self.cursor.prev_char) =>
+                {
+                    return Ok(None);
+                }
+                Matcher::LineContinue(c)
+                    if self.line.len() - self.cursor.byte_pos != c.len_utf8() =>
+                {
+                    return Ok(None);
+                }
+                _ => {}
+            }
+        } else if self.cannot_match(rule) {
             return Ok(None);
         }
         self.rule_depth += 1;
-        let before = self.snapshot();
-        let result = self.try_rule_inner(rule);
+        let result = if self.captures.is_empty() {
+            let saved_cursor = self.cursor;
+            let saved_cont = self.line_continuation;
+            let res = self.try_rule_inner(rule);
+            if matches!(res, Ok(None)) {
+                self.cursor = saved_cursor;
+                self.line_continuation = saved_cont;
+                if !self.captures.is_empty() {
+                    self.captures.clear();
+                }
+            }
+            res
+        } else {
+            let before = self.snapshot();
+            let res = self.try_rule_inner(rule);
+            if matches!(res, Ok(None)) {
+                self.restore(before);
+            }
+            res
+        };
         self.rule_depth -= 1;
-        if matches!(result, Ok(None)) {
-            self.restore(before);
-        }
         result
     }
 
@@ -1055,6 +1219,22 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         // position can only repeat the same attempts.
         if self.including.iter().any(|c| std::ptr::eq(*c, context)) {
             return Ok(None);
+        }
+        let limit = MAX_RULE_DEPTH.min(self.max_depth);
+        if self.rule_depth < limit
+            && self.attempts.saturating_add(context.rules.len()) <= MAX_RULE_ATTEMPTS
+            && let Some(index) = context.index.0.get_or_init(|| rule_index(&context.rules))
+        {
+            let candidates = match self.line.as_bytes().get(self.cursor.byte_pos) {
+                None => 0,
+                Some(&b) if b < 128 => index.ascii[usize::from(b)],
+                Some(_) => index.other,
+            };
+            if candidates == 0 {
+                self.charge(context.rules.len());
+                self.attempts += context.rules.len();
+                return Ok(None);
+            }
         }
         self.including.push(context);
         let found = self.try_rules(context);

@@ -210,6 +210,18 @@ impl EnvironmentMacro {
     }
 }
 
+/// First-byte mask of built-in expandable control words when `flags` is empty
+/// and `math_mode` is `None`: `bgroup`/`begin`, `egroup`/`expandafter`/`end`,
+/// `xspace`, `if*`, `newif`, `If*`, `ShowCommand`, plus bit 127 for non-ASCII.
+const EXPAND_BUILTIN_FIRST_MASK: u128 = (1u128 << b'b')
+    | (1u128 << b'e')
+    | (1u128 << b'x')
+    | (1u128 << b'i')
+    | (1u128 << b'n')
+    | (1u128 << b'I')
+    | (1u128 << b'S')
+    | (1u128 << 127);
+
 impl<'a, 'c> Parser<'a, 'c> {
     /// Gives the parser the macros of `state`.
     pub(crate) fn set_macro_state(&mut self, mut state: MacroState) -> R<()> {
@@ -355,9 +367,25 @@ impl<'a, 'c> Parser<'a, 'c> {
             return Ok(());
         }
         match tok.kind() {
-            Kind::Word => self.expand_slow(),
-            Kind::Symbol(_)
-                if !self.macros.is_empty() && self.extensions.contains(Extension::LatexMacros) =>
+            Kind::Word => {
+                if tok.span.is_source()
+                    && self.flags.is_empty()
+                    && self.math_mode.is_none()
+                    && tok.span.len() >= 2
+                {
+                    let b = self.input.as_bytes()[tok.span.byte_start() + 1];
+                    let mask = EXPAND_BUILTIN_FIRST_MASK | self.macros.first_byte_mask();
+                    if (mask & (1u128 << b.min(127))) == 0 {
+                        return Ok(());
+                    }
+                }
+                self.expand_slow()
+            }
+            Kind::Symbol(c)
+                if self.extensions.contains(Extension::LatexMacros)
+                    && self
+                        .macros
+                        .may_contain_byte(if c.is_ascii() { c as u8 } else { 127 }) =>
             {
                 self.expand_slow()
             }

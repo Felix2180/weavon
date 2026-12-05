@@ -2,7 +2,11 @@ use super::*;
 
 impl<'a, 'c> Parser<'a, 'c> {
     pub(super) fn blocks(&mut self, end: End) -> R<Vec<Block>> {
-        let mut blocks = Vec::new();
+        let mut blocks = if matches!(end, End::Input | End::Environment("document")) {
+            Vec::with_capacity((self.tokens.len() / 64).min(16_384))
+        } else {
+            Vec::new()
+        };
         self.blocks_into(&mut blocks, end)?;
         Ok(blocks)
     }
@@ -14,11 +18,13 @@ impl<'a, 'c> Parser<'a, 'c> {
         // the recorder mark before it.
         let mut span_round = None;
         loop {
-            self.finish_span_round(span_round.take(), blocks);
-            span_round = self
-                .source_start()
-                .zip(self.spans.as_ref().map(weavon_core::SpanRecorder::mark))
-                .map(|(start, mark)| (start, blocks.len(), mark));
+            if self.spans.is_some() {
+                self.finish_span_round(span_round.take(), blocks);
+                span_round = self
+                    .source_start()
+                    .zip(self.spans.as_ref().map(weavon_core::SpanRecorder::mark))
+                    .map(|(start, mark)| (start, blocks.len(), mark));
+            }
             let Some(kind) = self.peek_kind()? else {
                 break;
             };

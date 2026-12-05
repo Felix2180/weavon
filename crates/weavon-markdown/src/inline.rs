@@ -92,6 +92,7 @@ impl Hasher for FxHasher {
 }
 
 pub(crate) type FastHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+pub(crate) type FastHashSet<K> = std::collections::HashSet<K, BuildHasherDefault<FxHasher>>;
 pub(crate) type MemoMap = FastHashMap<MemoKey, usize>;
 
 /// The format of a marker inline that the parser removes after merging.
@@ -538,55 +539,73 @@ impl Parser {
         let smart = self.ext(Extension::Smart);
         let old_dashes = smart && self.ext(Extension::OldDashes);
 
-        // Pass 1: validate every byte, check for `--`, `...`, `  \n`, and
-        // abbreviations, and count the exact number of output Inline elements.
-        let mut tokens = 0usize;
+        // Single pass: validate every byte, check for `--`, `...`, `  \n`, and
+        // abbreviations while building inlines in a recycled scratch buffer.
+        let mut buf = self.inline_buffers.pop().unwrap_or_default();
+        buf.clear();
+        let len = bytes.len();
         let mut i = 0usize;
-        while i < bytes.len() {
+        let mut ok = true;
+        while i < len {
             let word_start = i;
-            while i < bytes.len() {
+            while i < len {
                 let b = bytes[i];
-                if matches!(b, b' ' | b'\t' | b'\n') {
+                if b <= b' ' && matches!(b, b' ' | b'\t' | b'\n') {
                     break;
                 }
                 if !PLAIN_SAFE[usize::from(b)] {
-                    return None;
+                    ok = false;
+                    break;
                 }
-                match b {
-                    b':' if !allow_colon => return None,
-                    b'#' if !allow_hash => return None,
-                    b'-' if smart => {
-                        if bytes.get(i + 1) == Some(&b'-')
-                            || (old_dashes && bytes.get(i + 1).is_some_and(u8::is_ascii_digit))
-                        {
-                            return None;
+                if b <= b':' {
+                    match b {
+                        b':' if !allow_colon => {
+                            ok = false;
+                            break;
                         }
+                        b'#' if !allow_hash => {
+                            ok = false;
+                            break;
+                        }
+                        b'-' if smart => {
+                            if bytes.get(i + 1) == Some(&b'-')
+                                || (old_dashes && bytes.get(i + 1).is_some_and(u8::is_ascii_digit))
+                            {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        b'.' if smart
+                            && bytes.get(i + 1) == Some(&b'.')
+                            && bytes.get(i + 2) == Some(&b'.') =>
+                        {
+                            ok = false;
+                            break;
+                        }
+                        _ => {}
                     }
-                    b'.' if smart
-                        && bytes.get(i + 1) == Some(&b'.')
-                        && bytes.get(i + 2) == Some(&b'.') =>
-                    {
-                        return None;
-                    }
-                    _ => {}
                 }
                 i += 1;
             }
+            if !ok {
+                break;
+            }
             let word_end = i;
-            tokens += 1;
-            if i == bytes.len() {
-                if tokens == 1 {
+            if i == len {
+                if buf.is_empty() {
+                    self.inline_buffers.push(buf);
                     if !self.can_read() {
                         return None;
                     }
                     crate::step(text.len());
                     return Some(vec![Inline::Str(Text::new(trimmed))]);
                 }
+                buf.push(Inline::Str(Text::new(&trimmed[word_start..word_end])));
                 break;
             }
             let mut has_newline = false;
             let mut spaces_before_nl = 0usize;
-            while i < bytes.len() {
+            while i < len {
                 match bytes[i] {
                     b' ' | b'\t' => {
                         if !has_newline {
@@ -596,10 +615,12 @@ impl Parser {
                     }
                     b'\n' => {
                         if !allow_newline || (!has_newline && spaces_before_nl >= 2) {
-                            return None;
+                            ok = false;
+                            break;
                         }
                         if has_newline && i >= 2 && matches!(bytes[i - 1], b' ' | b'\t') {
-                            return None;
+                            ok = false;
+                            break;
                         }
                         has_newline = true;
                         i += 1;
@@ -607,56 +628,45 @@ impl Parser {
                     _ => break,
                 }
             }
-            tokens += 1;
+            if !ok {
+                break;
+            }
             if smart && !has_newline {
                 let last_byte = bytes[word_end - 1];
                 if self.abbreviation_ends.may_end_ascii(last_byte) {
-                    let word = &trimmed[word_start..word_end];
-                    let tail = word
-                        .rsplit(|c: char| !c.is_alphanumeric() && c != '.')
-                        .next()
-                        .unwrap_or(word);
-                    if self.abbreviations.contains(tail) {
-                        return None;
+                    let mut tail_start = word_end;
+                    while tail_start > word_start {
+                        let c = bytes[tail_start - 1];
+                        if c.is_ascii_alphanumeric() || c == b'.' {
+                            tail_start -= 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    let tail = &trimmed[tail_start..word_end];
+                    if self.abbreviation_ends.contains(tail) {
+                        ok = false;
+                        break;
                     }
                 }
             }
-        }
-
-        if !self.can_read() {
-            return None;
-        }
-        crate::step(text.len());
-
-        // Pass 2: build exact-capacity Vec<Inline>.
-        let mut out = Vec::with_capacity(tokens);
-        let mut i = 0usize;
-        while i < bytes.len() {
-            let word_start = i;
-            while i < bytes.len() && !matches!(bytes[i], b' ' | b'\t' | b'\n') {
-                i += 1;
-            }
-            out.push(Inline::Str(Text::new(&trimmed[word_start..i])));
-            if i == bytes.len() {
-                break;
-            }
-            let mut has_newline = false;
-            while i < bytes.len() {
-                match bytes[i] {
-                    b' ' | b'\t' => i += 1,
-                    b'\n' => {
-                        has_newline = true;
-                        i += 1;
-                    }
-                    _ => break,
-                }
-            }
-            out.push(if has_newline {
+            buf.push(Inline::Str(Text::new(&trimmed[word_start..word_end])));
+            buf.push(if has_newline {
                 Inline::SoftBreak
             } else {
                 Inline::Space
             });
         }
+
+        if !ok || !self.can_read() {
+            buf.clear();
+            self.inline_buffers.push(buf);
+            return None;
+        }
+        crate::step(text.len());
+        let mut out = Vec::with_capacity(buf.len());
+        out.append(&mut buf);
+        self.inline_buffers.push(buf);
         Some(out)
     }
 

@@ -114,6 +114,9 @@ impl<V> Store<V> {
 pub(crate) struct Scoped<V> {
     values: Store<V>,
     saved: Vec<Saved<V>>,
+    /// Conservative bitmask of the first ASCII byte of every key ever defined
+    /// in this table (bit 127 covers any non-ASCII leading byte).
+    first_bytes: u128,
 }
 
 /// The value that a local definition replaced.
@@ -131,11 +134,21 @@ impl<V> Default for Scoped<V> {
         Self {
             values: Store::default(),
             saved: Vec::new(),
+            first_bytes: 0,
         }
     }
 }
 
 impl<V> Scoped<V> {
+    #[inline(always)]
+    pub(crate) fn first_byte_mask(&self) -> u128 {
+        self.first_bytes
+    }
+
+    #[inline(always)]
+    pub(crate) fn may_contain_byte(&self, b: u8) -> bool {
+        !self.values.is_empty() && (self.first_bytes & (1u128 << b.min(127))) != 0
+    }
     #[inline]
     pub(crate) fn get(&self, name: &str) -> Option<&V> {
         self.values.get(name).map(|(value, _)| value)
@@ -162,6 +175,9 @@ impl<V> Scoped<V> {
 
     /// Defines `name` in the group at `level`, or at level 0 when `global`.
     pub(crate) fn define(&mut self, name: Text, value: V, level: u32, global: bool) {
+        if let Some(&b) = name.as_bytes().first() {
+            self.first_bytes |= 1u128 << b.min(127);
+        }
         let level = if global { 0 } else { level };
         if level == 0 {
             self.values.insert(name, (value, 0));

@@ -223,6 +223,8 @@ pub(crate) struct Parser<'a, 'c> {
     line_offsets: std::cell::OnceCell<Vec<usize>>,
     skipped_line_starts: Vec<usize>,
     logical_line_offsets: std::cell::OnceCell<Vec<usize>>,
+    input_is_ascii: bool,
+    last_line_idx: std::cell::Cell<usize>,
     /// The number of tokens consumed, a measure of the work.
     bumps: usize,
     /// The number of consumed tokens that a rule put back into the input.
@@ -354,6 +356,8 @@ impl<'a, 'c> Parser<'a, 'c> {
             line_offsets: std::cell::OnceCell::new(),
             skipped_line_starts: tokenized.skipped_line_starts,
             logical_line_offsets: std::cell::OnceCell::new(),
+            input_is_ascii: input.is_ascii(),
+            last_line_idx: std::cell::Cell::new(0),
             bumps: 0,
             unread: 0,
             rounds: 0,

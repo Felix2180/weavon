@@ -474,20 +474,22 @@ where
         return Err(StreamError::Xml(XmlError::DomBudget));
     }
     let content = &source[start_offset..];
-    if let Some((idx, ch)) = first_invalid_xml_char(content) {
-        return Err(StreamError::Xml(syntax_at(
-            content,
-            idx,
-            idx + ch.len_utf8(),
-            "invalid XML 1.0 character",
-        )));
-    }
+    let has_pgsz = match scan_xml_chars(content, true) {
+        Ok(found) => found,
+        Err((idx, ch)) => {
+            return Err(StreamError::Xml(syntax_at(
+                content,
+                idx,
+                idx + ch.len_utf8(),
+                "invalid XML 1.0 character",
+            )));
+        }
+    };
 
     // Fall back to full DOM for DTDs or documents that have `<w:pgSz>` and
     // tables in `document.xml` or external note/comment parts (where
     // `extract_page_width` needs `<w:sectPr>` before converting any table).
-    if prolog_has_doctype(content)
-        || (content.contains("pgSz") && (has_external_tables || content.contains("tbl")))
+    if prolog_has_doctype(content) || (has_pgsz && (has_external_tables || content.contains("tbl")))
     {
         let doc =
             CompactDoc::parse_owned(source, start_offset, limits).map_err(StreamError::Xml)?;
@@ -1306,10 +1308,6 @@ impl ParserState {
             return Err(self.syntax(source, tag_start, pos, "empty element name"));
         }
 
-        while pos < len && is_xml_ws_byte(bytes[pos]) {
-            pos += 1;
-        }
-
         let mut ns_decl_count = 0u32;
         let mut has_pending_attrs = false;
         let empty;
@@ -1323,77 +1321,81 @@ impl ParserState {
             self.pos = pos;
             empty = true;
         } else {
-            let is_root = !self.seen_root;
-            self.pending_attrs.clear();
-            self.attr_keys.clear();
-            let mut large_attr_set: Option<HashSet<&str>> = None;
+            while pos < len && is_xml_ws_byte(bytes[pos]) {
+                pos += 1;
+            }
+            if pos < len && bytes[pos] == b'>' {
+                pos += 1;
+                self.pos = pos;
+                empty = false;
+            } else if pos + 1 < len && bytes[pos] == b'/' && bytes[pos + 1] == b'>' {
+                pos += 2;
+                self.pos = pos;
+                empty = true;
+            } else {
+                let is_root = !self.seen_root;
+                self.pending_attrs.clear();
+                self.attr_keys.clear();
+                let mut large_attr_set: Option<HashSet<&str>> = None;
 
-            loop {
-                while pos < len && is_xml_ws_byte(bytes[pos]) {
-                    pos += 1;
-                }
-                if pos >= len {
-                    self.pos = pos;
-                    return Err(self.syntax(source, tag_start, len, "unclosed start tag"));
-                }
-                let b = bytes[pos];
-                if b == b'>' {
-                    pos += 1;
-                    self.pos = pos;
-                    empty = false;
-                    break;
-                }
-                if b == b'/' {
-                    pos += 1;
-                    if pos < len && bytes[pos] == b'>' {
+                loop {
+                    while pos < len && is_xml_ws_byte(bytes[pos]) {
+                        pos += 1;
+                    }
+                    if pos >= len {
+                        self.pos = pos;
+                        return Err(self.syntax(source, tag_start, len, "unclosed start tag"));
+                    }
+                    let b = bytes[pos];
+                    if b == b'>' {
                         pos += 1;
                         self.pos = pos;
-                        empty = true;
+                        empty = false;
                         break;
                     }
-                    self.pos = pos;
-                    return Err(self.syntax(source, tag_start, pos, "expected '>' after '/'"));
-                }
-
-                // Parse attribute name.
-                let key_start = pos;
-                while pos < len {
-                    let kb = bytes[pos];
-                    if kb <= b'>'
-                        && matches!(kb, b' ' | b'\t' | b'\r' | b'\n' | b'=' | b'/' | b'>' | b'<')
-                    {
-                        break;
-                    }
-                    pos += 1;
-                }
-                let key_end = pos;
-                if key_end == key_start {
-                    self.pos = pos;
-                    return Err(self.syntax(source, tag_start, pos, "expected attribute name"));
-                }
-                let key_bytes = &bytes[key_start..key_end];
-                let is_xmlns = key_bytes.len() >= 5
-                    && key_bytes[0] == b'x'
-                    && &key_bytes[..5] == b"xmlns"
-                    && (key_bytes.len() == 5 || key_bytes[5] == b':');
-
-                // Duplicate `xmlns` / `xmlns:*` declaration check. Non-xmlns attribute
-                // uniqueness is checked below after namespace resolution by `(ns_id, local_name)`.
-                if is_xmlns {
-                    let key = &source[key_start..key_end];
-                    if let Some(set) = &mut large_attr_set {
-                        if !set.insert(key) {
+                    if b == b'/' {
+                        pos += 1;
+                        if pos < len && bytes[pos] == b'>' {
+                            pos += 1;
                             self.pos = pos;
-                            return Err(self.syntax(
-                                source,
-                                tag_start,
-                                key_end,
-                                format!("duplicated attribute {key}"),
-                            ));
+                            empty = true;
+                            break;
                         }
-                    } else if self.attr_keys.len() < OWN_DUPLICATE_CHECK_MAX {
-                        for &(ps, pe) in &self.attr_keys {
-                            if bytes_eq_inline(&bytes[ps..pe], key_bytes) {
+                        self.pos = pos;
+                        return Err(self.syntax(source, tag_start, pos, "expected '>' after '/'"));
+                    }
+
+                    // Parse attribute name.
+                    let key_start = pos;
+                    while pos < len {
+                        let kb = bytes[pos];
+                        if kb <= b'>'
+                            && matches!(
+                                kb,
+                                b' ' | b'\t' | b'\r' | b'\n' | b'=' | b'/' | b'>' | b'<'
+                            )
+                        {
+                            break;
+                        }
+                        pos += 1;
+                    }
+                    let key_end = pos;
+                    if key_end == key_start {
+                        self.pos = pos;
+                        return Err(self.syntax(source, tag_start, pos, "expected attribute name"));
+                    }
+                    let key_bytes = &bytes[key_start..key_end];
+                    let is_xmlns = key_bytes.len() >= 5
+                        && key_bytes[0] == b'x'
+                        && &key_bytes[..5] == b"xmlns"
+                        && (key_bytes.len() == 5 || key_bytes[5] == b':');
+
+                    // Duplicate `xmlns` / `xmlns:*` declaration check. Non-xmlns attribute
+                    // uniqueness is checked below after namespace resolution by `(ns_id, local_name)`.
+                    if is_xmlns {
+                        let key = &source[key_start..key_end];
+                        if let Some(set) = &mut large_attr_set {
+                            if !set.insert(key) {
                                 self.pos = pos;
                                 return Err(self.syntax(
                                     source,
@@ -1402,170 +1404,186 @@ impl ParserState {
                                     format!("duplicated attribute {key}"),
                                 ));
                             }
-                        }
-                        self.attr_keys.push((key_start, key_end));
-                    } else {
-                        let mut set = HashSet::with_capacity(self.attr_keys.len() * 2);
-                        for &(ps, pe) in &self.attr_keys {
-                            set.insert(&source[ps..pe]);
-                        }
-                        if !set.insert(key) {
-                            self.pos = pos;
-                            return Err(self.syntax(
-                                source,
-                                tag_start,
-                                key_end,
-                                format!("duplicated attribute {key}"),
-                            ));
-                        }
-                        large_attr_set = Some(set);
-                    }
-                }
-
-                // Skip whitespace, expect '=', skip whitespace, expect quote.
-                while pos < len && is_xml_ws_byte(bytes[pos]) {
-                    pos += 1;
-                }
-                if pos >= len || bytes[pos] != b'=' {
-                    self.pos = pos;
-                    return Err(self.syntax(
-                        source,
-                        tag_start,
-                        pos,
-                        "expected '=' after attribute name",
-                    ));
-                }
-                pos += 1;
-                while pos < len && is_xml_ws_byte(bytes[pos]) {
-                    pos += 1;
-                }
-                if pos >= len {
-                    self.pos = pos;
-                    return Err(self.syntax(
-                        source,
-                        tag_start,
-                        len,
-                        "expected attribute value quote",
-                    ));
-                }
-                let quote = bytes[pos];
-                if quote != b'"' && quote != b'\'' {
-                    self.pos = pos;
-                    return Err(self.syntax(
-                        source,
-                        tag_start,
-                        pos,
-                        "expected '\"' or '\\'' for attribute value",
-                    ));
-                }
-                pos += 1;
-                let val_start = pos;
-                let mut has_amp = false;
-                while pos < len {
-                    let vb = bytes[pos];
-                    if vb <= b'<' {
-                        if vb == quote {
-                            break;
-                        }
-                        if vb == b'&' {
-                            has_amp = true;
-                        } else if vb == b'<' {
-                            self.pos = pos;
-                            return Err(self.syntax(
-                                source,
-                                tag_start,
-                                pos + 1,
-                                "unescaped '<' in attribute value",
-                            ));
-                        }
-                    }
-                    pos += 1;
-                }
-                if pos >= len {
-                    self.pos = pos;
-                    return Err(self.syntax(source, tag_start, len, "unclosed attribute value"));
-                }
-                let val_end = pos;
-                pos += 1; // skip closing quote
-
-                let (val_ref, val_len) = if !has_amp {
-                    let vlen = val_end - val_start;
-                    if vlen > self.limits.max_attr_bytes {
-                        self.pos = pos;
-                        return Err(XmlError::EntityBudget);
-                    }
-                    (TextRef::from_source(val_start, vlen), vlen)
-                } else {
-                    self.pos = pos;
-                    let dec_start = arena.decoded.len();
-                    let raw = &source[val_start..val_end];
-                    self.decode_entities_into(
-                        source,
-                        arena,
-                        raw,
-                        val_start,
-                        false,
-                        Some(self.limits.max_attr_bytes),
-                    )?;
-                    let dec_len = arena.decoded.len() - dec_start;
-                    if arena.decoded.len() > MAX_INDEX {
-                        return Err(XmlError::DomBudget);
-                    }
-                    if !materialize && !is_xmlns {
-                        arena.decoded.truncate(dec_start);
-                    }
-                    (TextRef::from_decoded(dec_start, dec_len), dec_len)
-                };
-
-                if is_xmlns {
-                    self.pos = pos;
-                    if key_bytes.len() == 5 {
-                        let uri = val_ref.resolve(source, &arena.decoded);
-                        if uri == XML_NS_URI || uri == XMLNS_NS_URI {
-                            return Err(self.syntax(
-                                source,
-                                tag_start,
-                                key_end,
-                                "reserved namespace URI cannot be bound to default namespace",
-                            ));
-                        }
-                        let uri_id = self.intern_text_ref(source, arena, val_ref)?;
-                        self.charge_dom(1, 0)?;
-                        self.ns_bindings.push((0, uri_id));
-                        ns_decl_count += 1;
-                        if is_root {
-                            arena.root_ns_decls.push((0, uri_id));
-                        }
-                    } else {
-                        let prefix = &source[key_start + 6..key_end];
-                        if prefix.is_empty() {
-                            return Err(self.syntax(
-                                source,
-                                tag_start,
-                                key_end,
-                                "empty namespace prefix",
-                            ));
-                        }
-                        let uri = val_ref.resolve(source, &arena.decoded);
-                        if prefix == "xmlns" {
-                            return Err(self.syntax(
-                                source,
-                                tag_start,
-                                key_end,
-                                "prefix 'xmlns' cannot be declared",
-                            ));
-                        }
-                        if prefix == "xml" {
-                            if uri != XML_NS_URI {
+                        } else if self.attr_keys.len() < OWN_DUPLICATE_CHECK_MAX {
+                            for &(ps, pe) in &self.attr_keys {
+                                if bytes_eq_inline(&bytes[ps..pe], key_bytes) {
+                                    self.pos = pos;
+                                    return Err(self.syntax(
+                                        source,
+                                        tag_start,
+                                        key_end,
+                                        format!("duplicated attribute {key}"),
+                                    ));
+                                }
+                            }
+                            self.attr_keys.push((key_start, key_end));
+                        } else {
+                            let mut set = HashSet::with_capacity(self.attr_keys.len() * 2);
+                            for &(ps, pe) in &self.attr_keys {
+                                set.insert(&source[ps..pe]);
+                            }
+                            if !set.insert(key) {
+                                self.pos = pos;
                                 return Err(self.syntax(
+                                    source,
+                                    tag_start,
+                                    key_end,
+                                    format!("duplicated attribute {key}"),
+                                ));
+                            }
+                            large_attr_set = Some(set);
+                        }
+                    }
+
+                    // Skip whitespace, expect '=', skip whitespace, expect quote.
+                    while pos < len && is_xml_ws_byte(bytes[pos]) {
+                        pos += 1;
+                    }
+                    if pos >= len || bytes[pos] != b'=' {
+                        self.pos = pos;
+                        return Err(self.syntax(
+                            source,
+                            tag_start,
+                            pos,
+                            "expected '=' after attribute name",
+                        ));
+                    }
+                    pos += 1;
+                    while pos < len && is_xml_ws_byte(bytes[pos]) {
+                        pos += 1;
+                    }
+                    if pos >= len {
+                        self.pos = pos;
+                        return Err(self.syntax(
+                            source,
+                            tag_start,
+                            len,
+                            "expected attribute value quote",
+                        ));
+                    }
+                    let quote = bytes[pos];
+                    if quote != b'"' && quote != b'\'' {
+                        self.pos = pos;
+                        return Err(self.syntax(
+                            source,
+                            tag_start,
+                            pos,
+                            "expected '\"' or '\\'' for attribute value",
+                        ));
+                    }
+                    pos += 1;
+                    let val_start = pos;
+                    let mut has_amp = false;
+                    while pos < len {
+                        let vb = bytes[pos];
+                        if vb <= b'<' {
+                            if vb == quote {
+                                break;
+                            }
+                            if vb == b'&' {
+                                has_amp = true;
+                            } else if vb == b'<' {
+                                self.pos = pos;
+                                return Err(self.syntax(
+                                    source,
+                                    tag_start,
+                                    pos + 1,
+                                    "unescaped '<' in attribute value",
+                                ));
+                            }
+                        }
+                        pos += 1;
+                    }
+                    if pos >= len {
+                        self.pos = pos;
+                        return Err(self.syntax(
+                            source,
+                            tag_start,
+                            len,
+                            "unclosed attribute value",
+                        ));
+                    }
+                    let val_end = pos;
+                    pos += 1; // skip closing quote
+
+                    let (val_ref, val_len) = if !has_amp {
+                        let vlen = val_end - val_start;
+                        if vlen > self.limits.max_attr_bytes {
+                            self.pos = pos;
+                            return Err(XmlError::EntityBudget);
+                        }
+                        (TextRef::from_source(val_start, vlen), vlen)
+                    } else {
+                        self.pos = pos;
+                        let dec_start = arena.decoded.len();
+                        let raw = &source[val_start..val_end];
+                        self.decode_entities_into(
+                            source,
+                            arena,
+                            raw,
+                            val_start,
+                            false,
+                            Some(self.limits.max_attr_bytes),
+                        )?;
+                        let dec_len = arena.decoded.len() - dec_start;
+                        if arena.decoded.len() > MAX_INDEX {
+                            return Err(XmlError::DomBudget);
+                        }
+                        if !materialize && !is_xmlns {
+                            arena.decoded.truncate(dec_start);
+                        }
+                        (TextRef::from_decoded(dec_start, dec_len), dec_len)
+                    };
+
+                    if is_xmlns {
+                        self.pos = pos;
+                        if key_bytes.len() == 5 {
+                            let uri = val_ref.resolve(source, &arena.decoded);
+                            if uri == XML_NS_URI || uri == XMLNS_NS_URI {
+                                return Err(self.syntax(
+                                    source,
+                                    tag_start,
+                                    key_end,
+                                    "reserved namespace URI cannot be bound to default namespace",
+                                ));
+                            }
+                            let uri_id = self.intern_text_ref(source, arena, val_ref)?;
+                            self.charge_dom(1, 0)?;
+                            self.ns_bindings.push((0, uri_id));
+                            ns_decl_count += 1;
+                            if is_root {
+                                arena.root_ns_decls.push((0, uri_id));
+                            }
+                        } else {
+                            let prefix = &source[key_start + 6..key_end];
+                            if prefix.is_empty() {
+                                return Err(self.syntax(
+                                    source,
+                                    tag_start,
+                                    key_end,
+                                    "empty namespace prefix",
+                                ));
+                            }
+                            let uri = val_ref.resolve(source, &arena.decoded);
+                            if prefix == "xmlns" {
+                                return Err(self.syntax(
+                                    source,
+                                    tag_start,
+                                    key_end,
+                                    "prefix 'xmlns' cannot be declared",
+                                ));
+                            }
+                            if prefix == "xml" {
+                                if uri != XML_NS_URI {
+                                    return Err(self.syntax(
                                     source,
                                     tag_start,
                                     key_end,
                                     "prefix 'xml' can only be bound to http://www.w3.org/XML/1998/namespace",
                                 ));
-                            }
-                        } else if uri == XML_NS_URI || uri == XMLNS_NS_URI {
-                            return Err(self.syntax(
+                                }
+                            } else if uri == XML_NS_URI || uri == XMLNS_NS_URI {
+                                return Err(self.syntax(
                                 source,
                                 tag_start,
                                 key_end,
@@ -1573,20 +1591,21 @@ impl ParserState {
                                     "reserved namespace URI cannot be bound to prefix '{prefix}'"
                                 ),
                             ));
+                            }
+                            let p_id = self.intern_charged(arena, prefix)?;
+                            let uri_id = self.intern_text_ref(source, arena, val_ref)?;
+                            self.charge_dom(1, 0)?;
+                            self.ns_bindings.push((p_id, uri_id));
+                            ns_decl_count += 1;
+                            if is_root {
+                                arena.root_ns_decls.push((p_id, uri_id));
+                            }
                         }
-                        let p_id = self.intern_charged(arena, prefix)?;
-                        let uri_id = self.intern_text_ref(source, arena, val_ref)?;
-                        self.charge_dom(1, 0)?;
-                        self.ns_bindings.push((p_id, uri_id));
-                        ns_decl_count += 1;
-                        if is_root {
-                            arena.root_ns_decls.push((p_id, uri_id));
-                        }
+                    } else {
+                        self.charge_dom(1, key_bytes.len().saturating_add(val_len))?;
+                        self.pending_attrs.push((key_start, key_end, val_ref));
+                        has_pending_attrs = true;
                     }
-                } else {
-                    self.charge_dom(1, key_bytes.len().saturating_add(val_len))?;
-                    self.pending_attrs.push((key_start, key_end, val_ref));
-                    has_pending_attrs = true;
                 }
             }
         }
@@ -1879,6 +1898,20 @@ impl ParserState {
         let start = self.pos;
         let mut pos = start;
         let mut needs_decode = false;
+        let (chunks, _) = bytes[pos..].as_chunks::<8>();
+        for &chunk in chunks {
+            let w = u64::from_ne_bytes(chunk);
+            let m = swar_eq_mask(w, 0x3C3C_3C3C_3C3C_3C3C)
+                | swar_eq_mask(w, 0x2626_2626_2626_2626)
+                | swar_eq_mask(w, 0x0D0D_0D0D_0D0D_0D0D);
+            if m != 0 {
+                if cfg!(target_endian = "little") {
+                    pos += (m.trailing_zeros() >> 3) as usize;
+                }
+                break;
+            }
+            pos += 8;
+        }
         while pos < len {
             let b = bytes[pos];
             if b <= b'<' {
@@ -2148,30 +2181,85 @@ fn is_valid_xml_char(ch: char) -> bool {
         || (0x10000..=0x10FFFF).contains(&cp)
 }
 
+#[inline(always)]
+fn swar_eq_mask(w: u64, splat: u64) -> u64 {
+    let x = w ^ splat;
+    x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080
+}
+
 /// Fast single-pass scan for XML 1.0 illegal characters in a valid UTF-8 string.
 fn first_invalid_xml_char(text: &str) -> Option<(usize, char)> {
+    scan_xml_chars(text, false).err()
+}
+
+/// Single-pass SWAR scan for XML 1.0 illegal characters, optionally also detecting
+/// the `"pgSz"` substring in the same pass.
+fn scan_xml_chars(text: &str, check_pgsz: bool) -> Result<bool, (usize, char)> {
     let bytes = text.as_bytes();
     let len = bytes.len();
     let (chunks, tail) = bytes.as_chunks::<8>();
+    let mut has_pgsz = false;
     for (ci, &chunk) in chunks.iter().enumerate() {
         let w = u64::from_ne_bytes(chunk);
         // All 8 bytes are in `0x20..=0x7F` iff bit 7 is 0 both before and
         // after subtracting `0x20` per lane (no borrows cross lanes).
-        if ((w | w.wrapping_sub(0x2020_2020_2020_2020)) & 0x8080_8080_8080_8080) == 0 {
-            continue;
+        if ((w | w.wrapping_sub(0x2020_2020_2020_2020)) & 0x8080_8080_8080_8080) != 0 {
+            let base = ci * 8;
+            for (j, &b) in chunk.iter().enumerate() {
+                if b < 0x20 {
+                    if !matches!(b, 0x09 | 0x0A | 0x0D) {
+                        return Err((base + j, char::from(b)));
+                    }
+                } else if b == 0xEF
+                    && let Some(found) = check_nonchar_ef(bytes, base + j)
+                {
+                    return Err(found);
+                }
+            }
         }
-        let base = ci * 8;
-        if let Some(found) = check_xml_char_slice(bytes, base, base + 8) {
-            return Some(found);
+        if check_pgsz && !has_pgsz && swar_eq_mask(w, 0x7A7A_7A7A_7A7A_7A7A) != 0 {
+            let base = ci * 8;
+            for (j, &b) in chunk.iter().enumerate() {
+                let idx = base + j;
+                if b == b'z' && idx >= 3 && bytes[idx - 3..idx] == *b"pgS" {
+                    has_pgsz = true;
+                    break;
+                }
+            }
         }
     }
-    check_xml_char_slice(bytes, len - tail.len(), len)
+    let tail_start = len - tail.len();
+    if let Some(found) = check_xml_char_slice(bytes, tail_start, len) {
+        return Err(found);
+    }
+    if check_pgsz && !has_pgsz {
+        for idx in tail_start..len {
+            if bytes[idx] == b'z' && idx >= 3 && bytes[idx - 3..idx] == *b"pgS" {
+                has_pgsz = true;
+                break;
+            }
+        }
+    }
+    Ok(has_pgsz)
+}
+
+#[cold]
+#[inline(never)]
+fn check_nonchar_ef(bytes: &[u8], i: usize) -> Option<(usize, char)> {
+    if i + 2 < bytes.len() && bytes[i + 1] == 0xBF && matches!(bytes[i + 2], 0xBE | 0xBF) {
+        let ch = if bytes[i + 2] == 0xBE {
+            '\u{FFFE}'
+        } else {
+            '\u{FFFF}'
+        };
+        return Some((i, ch));
+    }
+    None
 }
 
 #[cold]
 #[inline(never)]
 fn check_xml_char_slice(bytes: &[u8], mut i: usize, end: usize) -> Option<(usize, char)> {
-    let len = bytes.len();
     while i < end {
         let b = bytes[i];
         if b < 0x20 {
@@ -2179,16 +2267,9 @@ fn check_xml_char_slice(bytes: &[u8], mut i: usize, end: usize) -> Option<(usize
                 return Some((i, char::from(b)));
             }
         } else if b == 0xEF
-            && i + 2 < len
-            && bytes[i + 1] == 0xBF
-            && matches!(bytes[i + 2], 0xBE | 0xBF)
+            && let Some(found) = check_nonchar_ef(bytes, i)
         {
-            let ch = if bytes[i + 2] == 0xBE {
-                '\u{FFFE}'
-            } else {
-                '\u{FFFF}'
-            };
-            return Some((i, ch));
+            return Some(found);
         }
         i += 1;
     }

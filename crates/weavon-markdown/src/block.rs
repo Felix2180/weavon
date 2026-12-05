@@ -488,22 +488,29 @@ impl Parser {
         false
     }
 
+    #[inline(always)]
     pub(crate) fn can_read(&mut self) -> bool {
         if (self.deadline.is_some() || self.cancel.is_some()) && self.read_error.is_none() {
-            if self.deadline_steps.is_multiple_of(256) {
-                if self
-                    .cancel
-                    .as_ref()
-                    .is_some_and(weavon_core::CancelToken::is_cancelled)
-                {
-                    self.read_error = Some(Error::Cancelled);
-                } else {
-                    self.read_error = weavon_core::Context::check_deadline_at(self.deadline).err();
-                }
-            }
-            self.deadline_steps = self.deadline_steps.wrapping_add(1);
+            self.check_deadline_slow();
         }
         self.read_error.is_none()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn check_deadline_slow(&mut self) {
+        if self.deadline_steps.is_multiple_of(256) {
+            if self
+                .cancel
+                .as_ref()
+                .is_some_and(weavon_core::CancelToken::is_cancelled)
+            {
+                self.read_error = Some(Error::Cancelled);
+            } else {
+                self.read_error = weavon_core::Context::check_deadline_at(self.deadline).err();
+            }
+        }
+        self.deadline_steps = self.deadline_steps.wrapping_add(1);
     }
 
     /// Stops the read with an error. `can_read` then returns `false`.

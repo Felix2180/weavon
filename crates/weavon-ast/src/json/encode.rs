@@ -25,12 +25,22 @@ pub fn write_string(out: &mut String, text: &str) {
 /// Appends the escaped characters of a JSON string literal, without the
 /// quotes. Each escape belongs to one ASCII byte, so the text of two parts
 /// is the text of the whole.
+#[inline]
 fn write_escaped(out: &mut String, text: &str) {
     let bytes = text.as_bytes();
+    let Some(first) = super::swar::find_special(bytes, 0) else {
+        out.push_str(text);
+        return;
+    };
+    write_escaped_from(out, text, first);
+}
+
+#[cold]
+#[inline(never)]
+fn write_escaped_from(out: &mut String, text: &str, mut index: usize) {
+    let bytes = text.as_bytes();
     let mut start = 0;
-    let mut from = 0;
-    while let Some(index) = super::swar::find_special(bytes, from) {
-        from = index + 1;
+    loop {
         let byte = bytes[index];
         let escape = match byte {
             b'"' => "\\\"",
@@ -50,6 +60,10 @@ fn write_escaped(out: &mut String, text: &str) {
             out.push_str(escape);
         }
         start = index + 1;
+        match super::swar::find_special(bytes, start) {
+            Some(next) => index = next,
+            None => break,
+        }
     }
     out.push_str(&text[start..]);
 }
@@ -167,6 +181,10 @@ fn tag_with<T: Encode + ?Sized>(out: &mut String, tag: &str, content: &T) {
 
 impl Encode for Attr {
     fn encode(&self, out: &mut String) {
+        if self.is_empty() {
+            out.push_str("[\"\",[],[]]");
+            return;
+        }
         out.push('[');
         self.id.encode(out);
         out.push(',');
@@ -687,29 +705,99 @@ fn leaf_pair<'a>(
     text_then(stack, out, text, "]}");
 }
 
+/// Fast-encodes simple leaf inlines (`Str`, `Space`, `SoftBreak`, `LineBreak`,
+/// and short empty-attr `Code`) starting at `index`. Returns `None` when the
+/// entire slice was written, or `Some(offset)` at the first item that requires
+/// stack handling or flushing.
+fn inlines_fast(items: &[Inline], mut offset: usize, out: &mut String) -> Option<usize> {
+    let len = items.len();
+    while offset < len {
+        let sep = offset > 0;
+        match &items[offset] {
+            Inline::Str(text) if text.len() <= STRING_PART => {
+                if sep {
+                    out.push(',');
+                }
+                out.push_str("{\"t\":\"Str\",\"c\":\"");
+                write_escaped(out, text);
+                match items.get(offset + 1) {
+                    Some(Inline::Space) => {
+                        out.push_str("\"},{\"t\":\"Space\"}");
+                        offset += 2;
+                    }
+                    Some(Inline::SoftBreak) => {
+                        out.push_str("\"},{\"t\":\"SoftBreak\"}");
+                        offset += 2;
+                    }
+                    _ => {
+                        out.push_str("\"}");
+                        offset += 1;
+                    }
+                }
+            }
+            Inline::Space => {
+                if sep {
+                    out.push(',');
+                }
+                out.push_str("{\"t\":\"Space\"}");
+                offset += 1;
+            }
+            Inline::SoftBreak => {
+                if sep {
+                    out.push(',');
+                }
+                out.push_str("{\"t\":\"SoftBreak\"}");
+                offset += 1;
+            }
+            Inline::LineBreak => {
+                if sep {
+                    out.push(',');
+                }
+                out.push_str("{\"t\":\"LineBreak\"}");
+                offset += 1;
+            }
+            Inline::Code(b) if b.0.is_empty() && b.1.len() <= STRING_PART => {
+                if sep {
+                    out.push(',');
+                }
+                out.push_str("{\"t\":\"Code\",\"c\":[[\"\",[],[]],\"");
+                write_escaped(out, &b.1);
+                out.push_str("\"]}");
+                offset += 1;
+            }
+            _ => return Some(offset),
+        }
+        if out.len() >= FLUSH_SIZE && offset < len {
+            return Some(offset);
+        }
+    }
+    None
+}
+
 /// Writes the items of a list from `index`. A leaf item is written at once.
 /// For an item with content or a long string, and after the buffer reaches
 /// [`FLUSH_SIZE`], the rest of the list waits on the stack, so that the
 /// streaming encoder can write the buffer.
 fn inlines_from<'a>(
     items: &'a [Inline],
-    index: usize,
+    mut offset: usize,
     stack: &mut Vec<Task<'a>>,
     out: &mut String,
 ) {
-    for (offset, item) in items.iter().enumerate().skip(index) {
+    let start_offset = offset;
+    while let Some(next) = inlines_fast(items, offset, out) {
+        offset = next;
+        if out.len() >= FLUSH_SIZE && offset > start_offset {
+            stack.push(Task::InlinesFrom(items, offset));
+            return;
+        }
+        let item = &items[offset];
         if offset > 0 {
             out.push(',');
         }
         let leaf = matches!(
             item,
-            Inline::Str(_)
-                | Inline::Space
-                | Inline::SoftBreak
-                | Inline::LineBreak
-                | Inline::Code(..)
-                | Inline::Math(..)
-                | Inline::RawInline(..)
+            Inline::Str(_) | Inline::Code(..) | Inline::Math(..) | Inline::RawInline(..)
         ) && !has_long_text(item);
         if !leaf {
             stack.push(Task::InlinesFrom(items, offset + 1));
@@ -718,8 +806,9 @@ fn inlines_from<'a>(
         if !leaf {
             return;
         }
-        if out.len() >= FLUSH_SIZE && offset + 1 < items.len() {
-            stack.push(Task::InlinesFrom(items, offset + 1));
+        offset += 1;
+        if out.len() >= FLUSH_SIZE && offset < items.len() {
+            stack.push(Task::InlinesFrom(items, offset));
             return;
         }
     }
@@ -729,6 +818,30 @@ fn blocks_from<'a>(items: &'a [Block], index: usize, stack: &mut Vec<Task<'a>>, 
     for (offset, item) in items.iter().enumerate().skip(index) {
         if offset > 0 {
             out.push(',');
+        }
+        match item {
+            Block::Para(inlines) | Block::Plain(inlines) => {
+                out.push_str(if matches!(item, Block::Para(_)) {
+                    "{\"t\":\"Para\",\"c\":["
+                } else {
+                    "{\"t\":\"Plain\",\"c\":["
+                });
+                if let Some(next) = inlines_fast(inlines, 0, out) {
+                    if offset + 1 < items.len() {
+                        stack.push(Task::BlocksFrom(items, offset + 1));
+                    }
+                    stack.push(Task::Lit("]}"));
+                    stack.push(Task::InlinesFrom(inlines, next));
+                    return;
+                }
+                out.push_str("]}");
+                if out.len() >= FLUSH_SIZE && offset + 1 < items.len() {
+                    stack.push(Task::BlocksFrom(items, offset + 1));
+                    return;
+                }
+                continue;
+            }
+            _ => {}
         }
         let leaf = match item {
             Block::HorizontalRule => true,

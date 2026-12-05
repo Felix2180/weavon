@@ -233,6 +233,8 @@ struct Parser<'a, 'e> {
     bracket_bottom: Option<usize>,
     /// The backtick runs as (length, start), sorted, made at the first use.
     backtick_runs: Option<Vec<(usize, usize)>>,
+    /// Whether any `Kind::Delim` node was appended.
+    has_delims: bool,
 }
 
 /// Parses inline content. Leading and trailing white space is removed first.
@@ -242,6 +244,40 @@ pub(crate) fn parse_inlines(
     source: Option<InlineSource<'_>>,
 ) -> Vec<Inline> {
     let trimmed = text.trim_matches(|c| c == ' ' || c == '\t' || c == '\n' || c == '\r');
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if source.is_none() && !env.config.autolink && !env.config.hard_line_breaks {
+        let bytes = trimmed.as_bytes();
+        let special = &env.config.special;
+        let mut plain = true;
+        let mut i = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if special[usize::from(b)] {
+                if b == b' ' {
+                    // Single/multiple spaces are plain unless 2+ spaces precede `\n`.
+                } else if b == b'\n' {
+                    if i >= 2 && bytes[i - 1] == b' ' && bytes[i - 2] == b' ' {
+                        plain = false;
+                        break;
+                    }
+                } else {
+                    plain = false;
+                    break;
+                }
+            } else if b == b'\r' {
+                plain = false;
+                break;
+            }
+            i += 1;
+        }
+        if plain {
+            let mut out = Inlines(Vec::with_capacity(trimmed.len() / 3 + 2));
+            out.text(trimmed);
+            return out.into_vec();
+        }
+    }
     let positions = source.map(|source| {
         let leading = text.len() - text.trim_start_matches([' ', '\t', '\n', '\r']).len();
         InlinePos::new(text, source, leading)
@@ -266,32 +302,16 @@ pub(crate) fn parse_inlines(
         bracket_end: None,
         bracket_bottom: None,
         backtick_runs: None,
+        has_delims: false,
     };
     parser.run();
-    parser.process_emphasis(None);
+    if parser.has_delims {
+        parser.process_emphasis(None);
+    }
     let head = parser.head;
     let (out, _) = parser.emit_seq(head, None, false);
     env.buffers.keep_nodes(parser.nodes);
     out
-}
-
-/// Returns the number of runs of white space and of other characters in
-/// `text`: the largest number of inlines that `Inlines::text` makes from it.
-fn text_runs(text: &str) -> usize {
-    let is_space = |b: u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r');
-    let bytes = text.as_bytes();
-    let Some(&first) = bytes.first() else {
-        return 0;
-    };
-    // A run starts at each byte whose kind differs from the byte before it.
-    let mut runs = 1;
-    let mut space = is_space(first);
-    for &b in bytes {
-        let next = is_space(b);
-        runs += usize::from(next != space);
-        space = next;
-    }
-    runs
 }
 
 /// Returns the run of `all` that is `run` and then `next`, when both are
@@ -576,8 +596,8 @@ impl<'a, 'e> Parser<'a, 'e> {
         (out.into_vec(), depth)
     }
 
-    /// Returns the largest number of inlines that `emit_seq` can make from
-    /// the nodes from `first` up to `until`. Neighbours that join make fewer.
+    /// Returns an O(nodes) capacity estimate for the inlines that `emit_seq`
+    /// makes from `first` up to `until` without rescanning every text byte.
     fn count_up_to(&self, first: Option<usize>, until: Option<usize>) -> usize {
         let mut count = 0;
         let mut cursor = first;
@@ -589,8 +609,8 @@ impl<'a, 'e> Parser<'a, 'e> {
                 break;
             };
             count += match &node.kind {
-                Kind::Text(text) => text_runs(text),
-                Kind::Token(text) => text_runs(text),
+                Kind::Text(text) => text.len() / 3 + 2,
+                Kind::Token(text) => text.len() / 3 + 2,
                 // An image opener that stays text can be two inlines.
                 Kind::Bracket(_) => 2,
                 Kind::Many(inlines, _) => inlines.len(),

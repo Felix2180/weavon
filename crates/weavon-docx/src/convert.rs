@@ -167,11 +167,13 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         loose_comments: native_features.then(Vec::new),
         has_anchors: false,
         has_notes: false,
+        has_tracked_changes: false,
+        has_comments: false,
     };
 
     let has_external_tables =
         footnotes.has_tables() || endnotes.has_tables() || comments.has_tables();
-    let mut raw_items: Vec<BodyItem> = Vec::new();
+    let mut raw_items: Vec<BodyItem> = Vec::with_capacity((main_bytes.len() / 512).min(16_384));
     let found_body = stream_docx_body(
         main_bytes,
         &xml_limits,
@@ -225,6 +227,8 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
     }
     let has_anchors = conv.has_anchors;
     let has_notes = conv.has_notes;
+    let has_tracked_changes = conv.has_tracked_changes;
+    let has_comments = conv.has_comments;
     let references: Vec<MetaValue> = conv.references.into_values().collect();
     let shadow = conv.shadow.take();
 
@@ -236,10 +240,12 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
     }
     // Pandoc 3.13 joins the parts of a change before it removes the
     // bookmarks that no link uses.
-    join_change_spans(&mut blocks);
+    if has_tracked_changes {
+        join_change_spans(&mut blocks);
+    }
     apply_identifiers_and_bookmarks(&mut blocks, options, has_anchors, has_notes, native);
     let mut doc = Pandoc { meta, blocks };
-    if options.track_changes == TrackChanges::AllChanges {
+    if options.track_changes == TrackChanges::AllChanges && has_comments {
         if native_features {
             drop_unmatched_comment_ends(&mut doc);
         }
@@ -581,6 +587,10 @@ struct Converter<'a, 'b> {
     has_anchors: bool,
     /// `true` if any non-empty footnote or endnote was expanded.
     has_notes: bool,
+    /// `true` if any tracked-change span (`insertion`/`deletion`/`paragraph-*`) was emitted.
+    has_tracked_changes: bool,
+    /// `true` if any `comment-start` or `comment-end` span was emitted.
+    has_comments: bool,
 }
 
 impl<'a, 'b> Converter<'a, 'b> {
@@ -659,10 +669,12 @@ impl<'a, 'b> Converter<'a, 'b> {
             if let Some(span) = self.comment_start(el, ns)?
                 && let Some(loose) = self.loose_comments.as_mut()
             {
+                self.has_comments = true;
                 loose.push(span);
             }
         } else if self.loose_comments.is_some() && ns.is_w(el, "commentRangeEnd") {
             if let Some(span) = self.comment_end(el, ns) {
+                self.has_comments = true;
                 match out.last_mut() {
                     Some(BodyItem::Para(p)) => p.inlines.push(span),
                     _ => self.loose_comments.get_or_insert_default().push(span),
@@ -793,9 +805,11 @@ impl<'a, 'b> Converter<'a, 'b> {
         if self.options.track_changes == TrackChanges::AllChanges {
             match &mark_change {
                 ParaMarkChange::Inserted(info) => {
+                    self.has_tracked_changes = true;
                     inlines.push(make_change_span("paragraph-insertion", info, Vec::new()));
                 }
                 ParaMarkChange::Deleted(info) => {
+                    self.has_tracked_changes = true;
                     inlines.push(make_change_span("paragraph-deletion", info, Vec::new()));
                 }
                 ParaMarkChange::None => {}

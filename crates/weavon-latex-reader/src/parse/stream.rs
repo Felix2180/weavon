@@ -88,14 +88,33 @@ impl<'a, 'c> Parser<'a, 'c> {
     pub(super) fn offset_line_column(&self, offset: usize) -> (u32, u32) {
         let offsets = self.logical_line_offsets();
         let clamped = offset.min(self.input.len());
-        let line_idx = offsets
-            .partition_point(|&start| start <= clamped)
-            .saturating_sub(1);
+        let cached = self.last_line_idx.get();
+        let line_idx = if let Some(&start) = offsets.get(cached)
+            && clamped >= start
+        {
+            if offsets.get(cached + 1).is_none_or(|&next| clamped < next) {
+                cached
+            } else if offsets.get(cached + 2).is_none_or(|&next2| clamped < next2) {
+                cached + 1
+            } else {
+                offsets
+                    .partition_point(|&start| start <= clamped)
+                    .saturating_sub(1)
+            }
+        } else {
+            offsets
+                .partition_point(|&start| start <= clamped)
+                .saturating_sub(1)
+        };
+        self.last_line_idx.set(line_idx);
         let line_start = offsets.get(line_idx).copied().unwrap_or(0);
-        let col = self
-            .input
-            .get(line_start..clamped)
-            .map_or(0, |s| s.chars().count());
+        let col = if self.input_is_ascii {
+            clamped.saturating_sub(line_start)
+        } else {
+            self.input
+                .get(line_start..clamped)
+                .map_or(0, |s| s.chars().count())
+        };
         (
             u32::try_from(line_idx + 1).unwrap_or(u32::MAX),
             u32::try_from(col + 1).unwrap_or(u32::MAX),

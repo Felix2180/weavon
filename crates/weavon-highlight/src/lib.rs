@@ -27,4 +27,6 @@ pub use registry::{
 pub use style::{Color, MAX_THEME_BYTES, Style, TokenStyle};
 pub use syntax::Syntax;
 pub use token::{SourceLine, Token, TokenType};
-pub use tokenizer::{HighlightError, highlight, highlight_with_deadline, tokenize_slices};
+pub use tokenizer::{
+    HighlightError, SliceSession, highlight, highlight_with_deadline, tokenize_slices,
+};

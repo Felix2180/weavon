@@ -2,6 +2,56 @@ use super::*;
 
 impl Html<'_> {
     pub(crate) fn inlines(&mut self, inlines: &[Inline], depth: usize) -> Result<()> {
+        if inlines.is_empty() {
+            return Ok(());
+        }
+        self.enter(depth)?;
+        if !self.obfuscating {
+            let wraps = self.wraps();
+            let mut i = 0;
+            while i < inlines.len() {
+                match &inlines[i] {
+                    Inline::Str(text) => {
+                        if !text.is_empty() {
+                            let mut flags = 0u8;
+                            for &b in text.as_bytes() {
+                                flags |= TEXT_FLAGS[usize::from(b)];
+                            }
+                            if flags == 0 || (flags == 4 && !wraps) {
+                                if wraps
+                                    && matches!(
+                                        inlines.get(i + 1),
+                                        Some(Inline::Space | Inline::SoftBreak)
+                                    )
+                                {
+                                    self.out.text_sized_space(text, text.len());
+                                    i += 2;
+                                    continue;
+                                }
+                                self.out.text_sized(text, text.len());
+                                i += 1;
+                                continue;
+                            }
+                            self.text(text);
+                        }
+                        i += 1;
+                    }
+                    Inline::Space if wraps => {
+                        self.out.space();
+                        i += 1;
+                    }
+                    Inline::SoftBreak if wraps => {
+                        self.out.space();
+                        i += 1;
+                    }
+                    other => {
+                        self.inline(other, depth)?;
+                        i += 1;
+                    }
+                }
+            }
+            return Ok(());
+        }
         for inline in inlines {
             self.inline(inline, depth)?;
         }
@@ -43,13 +93,31 @@ impl Html<'_> {
             }
             Inline::Cite(b) => {
                 let (citations, content) = &**b;
-                let mut attrs = vec![("class".to_owned(), "citation".to_owned())];
-                if self.html5() {
-                    let ids: Vec<&str> = citations.iter().map(|c| c.id.as_str()).collect();
-                    attrs.push(("data-cites".to_owned(), ids.join(" ")));
-                }
                 let outer = std::mem::replace(&mut self.in_cite, true);
-                let result = self.inline_element("span", &attrs, |w| w.inlines(content, depth));
+                let result = if !self.html5() {
+                    self.open_str("span", &[("class", "citation")]);
+                    let res = self.inlines(content, depth);
+                    self.close("span");
+                    res
+                } else if let [single] = citations.as_slice() {
+                    self.open_str(
+                        "span",
+                        &[("class", "citation"), ("data-cites", single.id.as_str())],
+                    );
+                    let res = self.inlines(content, depth);
+                    self.close("span");
+                    res
+                } else {
+                    let ids: Vec<&str> = citations.iter().map(|c| c.id.as_str()).collect();
+                    let joined = ids.join(" ");
+                    self.open_str(
+                        "span",
+                        &[("class", "citation"), ("data-cites", joined.as_str())],
+                    );
+                    let res = self.inlines(content, depth);
+                    self.close("span");
+                    res
+                };
                 self.in_cite = outer;
                 result?;
             }
@@ -337,22 +405,36 @@ impl Html<'_> {
             self.out.text("</a>");
             return Ok(());
         }
-        // Zero-allocation fast path for plain HTML5 links (empty `Attr`).
+        // Zero-allocation fast path for plain HTML5 links (empty or single-class `Attr`).
         if self.html5()
-            && attr.is_empty()
+            && attr.id.is_empty()
+            && attr.attributes.is_empty()
+            && attr.classes.len() <= 1
             && (!target.url.starts_with('#')
                 || (!self.revealjs() && self.options.identifier_prefix.is_empty()))
         {
-            if !target.title.is_empty() && !mailto {
-                self.open_str(
+            let class = attr
+                .classes
+                .first()
+                .map(weavon_ast::Text::as_str)
+                .filter(|c| !c.is_empty());
+            let title = (!target.title.is_empty() && !mailto).then_some(target.title.as_str());
+            match (class, title) {
+                (None, None) => self.open_str("a", &[("href", target.url.as_str())]),
+                (None, Some(title)) => {
+                    self.open_str("a", &[("href", target.url.as_str()), ("title", title)])
+                }
+                (Some(class), None) => {
+                    self.open_str("a", &[("href", target.url.as_str()), ("class", class)])
+                }
+                (Some(class), Some(title)) => self.open_str(
                     "a",
                     &[
                         ("href", target.url.as_str()),
-                        ("title", target.title.as_str()),
+                        ("class", class),
+                        ("title", title),
                     ],
-                );
-            } else {
-                self.open_str("a", &[("href", target.url.as_str())]);
+                ),
             }
             self.inlines(content, depth)?;
             self.close("a");

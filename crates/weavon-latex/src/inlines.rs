@@ -21,9 +21,84 @@ impl LatexWriter<'_> {
     /// Renders a list of inlines directly into `self.out`.
     pub(crate) fn write_inlines(&mut self, inlines: &[Inline]) -> Result<()> {
         if !self.box_lines {
-            return self.write_inline_seq_unboxed(inlines.iter());
+            return self.write_inline_slice_unboxed(inlines);
         }
         self.write_inline_seq_boxed(inlines.iter())
+    }
+
+    fn write_inline_slice_unboxed(&mut self, inlines: &[Inline]) -> Result<()> {
+        let mut i = 0;
+        while i < inlines.len() && matches!(inlines[i], Inline::LineBreak) {
+            self.out.text("\\hfill\\break\n");
+            self.empty_line = false;
+            i += 1;
+        }
+        let mut after_break = false;
+        let mut previous: Option<&Inline> = None;
+        let prefer_ascii = self.options.prefer_ascii;
+        let wraps = self.options.wrap_text == WrapOption::WrapAuto;
+        while i < inlines.len() {
+            let inline = &inlines[i];
+            if (matches!(previous, Some(Inline::Quoted(..)))
+                || matches!(inline, Inline::Quoted(..)))
+                && quote_meets_quote(previous, inline)
+            {
+                self.out.text_sized("\\,", 2);
+            }
+            if after_break
+                && let Inline::Str(text) = inline
+                && text.starts_with(NBSP)
+            {
+                self.out.text_sized("\\strut ", 7);
+            }
+            if self.depth < self.max_depth {
+                match inline {
+                    Inline::Str(text) => {
+                        self.empty_line = false;
+                        if !prefer_ascii && is_plain_text(text) {
+                            if let Some(next @ (Inline::Space | Inline::SoftBreak)) =
+                                inlines.get(i + 1)
+                                && (matches!(next, Inline::Space) || wraps)
+                            {
+                                self.out.text_sized_space(text, text.len());
+                                previous = Some(next);
+                                after_break = false;
+                                i += 2;
+                                continue;
+                            }
+                            self.out.text_sized(text, text.len());
+                        } else {
+                            let escaped = self.escape(StringContext::Text, text);
+                            self.out.text(&escaped);
+                        }
+                        previous = Some(inline);
+                        after_break = false;
+                        i += 1;
+                        continue;
+                    }
+                    Inline::Space => {
+                        self.out.space();
+                        previous = Some(inline);
+                        after_break = false;
+                        i += 1;
+                        continue;
+                    }
+                    Inline::SoftBreak if wraps => {
+                        self.out.space();
+                        previous = Some(inline);
+                        after_break = false;
+                        i += 1;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            previous = Some(inline);
+            after_break = matches!(inline, Inline::LineBreak);
+            self.write_inline(inline)?;
+            i += 1;
+        }
+        Ok(())
     }
 
     /// Renders a sequence of inlines, for example the lines of a line block
@@ -78,8 +153,11 @@ impl LatexWriter<'_> {
         let mut after_break = false;
         let mut previous: Option<&Inline> = None;
         for inline in rest {
-            if quote_meets_quote(previous, inline) {
-                self.out.text("\\,");
+            if (matches!(previous, Some(Inline::Quoted(..)))
+                || matches!(inline, Inline::Quoted(..)))
+                && quote_meets_quote(previous, inline)
+            {
+                self.out.text_sized("\\,", 2);
             }
             previous = Some(inline);
             if after_break
@@ -87,40 +165,12 @@ impl LatexWriter<'_> {
                 && text.starts_with(NBSP)
             {
                 // A tilde after a line break needs a strut to show its space.
-                self.out.text("\\strut ");
+                self.out.text_sized("\\strut ", 7);
             }
             after_break = matches!(inline, Inline::LineBreak);
-            if !self.push_word(inline) {
-                self.write_inline(inline)?;
-            }
+            self.write_inline(inline)?;
         }
         Ok(())
-    }
-
-    /// Appends a word or a space to `self.out` at once, and returns `false` for
-    /// other inlines. A separate frame keeps the recursive frame of the sequence small.
-    #[inline(never)]
-    fn push_word(&mut self, inline: &Inline) -> bool {
-        if self.depth >= self.max_depth {
-            return false;
-        }
-        match inline {
-            Inline::Str(text) => {
-                self.empty_line = false;
-                if !self.options.prefer_ascii && is_plain_text(text) {
-                    self.out.text(text);
-                } else {
-                    let escaped = self.escape(StringContext::Text, text);
-                    self.out.text(&escaped);
-                }
-                true
-            }
-            Inline::Space => {
-                self.out.space();
-                true
-            }
-            _ => false,
-        }
     }
 
     fn write_command(&mut self, name: &str, inlines: &[Inline]) -> Result<()> {
@@ -144,6 +194,20 @@ impl LatexWriter<'_> {
     /// paragraph goes after the command, and the command starts again after
     /// the note, as in Pandoc.
     fn write_emphasis(&mut self, name: &str, inline: &Inline, inlines: &[Inline]) -> Result<()> {
+        if inlines.iter().all(|child| {
+            matches!(
+                child,
+                Inline::Str(_)
+                    | Inline::Space
+                    | Inline::SoftBreak
+                    | Inline::LineBreak
+                    | Inline::Code(..)
+                    | Inline::Math(..)
+                    | Inline::RawInline(..)
+            )
+        }) {
+            return self.write_emphasis_command(name, inlines);
+        }
         let key = std::ptr::from_ref(inline) as usize;
         if !self.emphasis_seen.contains(&key) {
             let budget = self.max_depth.saturating_sub(self.depth);
@@ -1295,9 +1359,35 @@ fn listings_inline(attr: &Attr, code: &str) -> String {
 
 /// Returns `true` when the text has only characters that the escape of
 /// [`StringContext::Text`] keeps unchanged in every position.
+const PLAIN_LATEX: [bool; 256] = {
+    let mut table = [false; 256];
+    let mut b = b'0';
+    while b <= b'9' {
+        table[b as usize] = true;
+        b += 1;
+    }
+    let mut b = b'A';
+    while b <= b'Z' {
+        table[b as usize] = true;
+        b += 1;
+    }
+    let mut b = b'a';
+    while b <= b'z' {
+        table[b as usize] = true;
+        b += 1;
+    }
+    let extra = *b" .,;:()*+=/@";
+    let mut i = 0;
+    while i < extra.len() {
+        table[extra[i] as usize] = true;
+        i += 1;
+    }
+    table
+};
+
+#[inline]
 fn is_plain_text(text: &str) -> bool {
-    text.bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || b" .,;:()*+=/@".contains(&byte))
+    text.bytes().all(|byte| PLAIN_LATEX[usize::from(byte)])
 }
 
 #[cfg(test)]

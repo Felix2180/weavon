@@ -2,7 +2,9 @@
 
 use weavon_ast::Attr;
 use weavon_core::{Error, LogMessage, Result, WriterOptions};
-use weavon_highlight::{FormatOptions, Registry, TokenType, format_latex_block, tokenize_slices};
+use weavon_highlight::{
+    FormatOptions, Registry, SliceSession, TokenType, format_latex_block, tokenize_slices,
+};
 
 use crate::{LatexWriter, blocks::has_number_lines};
 
@@ -42,39 +44,44 @@ impl LatexWriter<'_> {
             return None;
         }
         self.options.highlight_style.as_ref()?;
-        let registry = self
-            .registry
-            .as_ref()
-            .unwrap_or_else(|| Registry::embedded());
-        let syntax = registry.lookup_classes(&attr.classes);
+        let use_embedded = self.registry.is_none();
+        let has_syntax = if use_embedded {
+            Registry::embedded().lookup_classes(&attr.classes).is_some()
+        } else {
+            self.registry
+                .as_ref()
+                .and_then(|r| r.lookup_classes(&attr.classes))
+                .is_some()
+        };
         let number_lines = has_number_lines(attr);
-        if syntax.is_none() && !number_lines {
+        if !has_syntax && !number_lines {
             return None;
         }
         const BLOCK_END: &str = "\n\\end{Highlighting}\n\\end{Shaded}";
         let mut output = if inline {
-            String::from("\\VERB|")
+            let mut s = String::with_capacity(code.len().saturating_mul(2) + 16);
+            s.push_str("\\VERB|");
+            s
+        } else if !number_lines {
+            let mut s = String::with_capacity(code.len().saturating_mul(2) + 96);
+            s.push_str("\\begin{Shaded}\n\\begin{Highlighting}[]\n");
+            s
         } else {
-            let opts = if number_lines {
-                let start_from = attr
-                    .get("startFrom")
-                    .map(|value| [("startFrom".to_owned(), value.to_owned())]);
-                let mut opts = FormatOptions::from_attr(
-                    "",
-                    &[],
-                    start_from.as_ref().map_or(&[], |pair| pair.as_slice()),
-                    "",
-                );
-                opts.number_lines = true;
-                opts
-            } else {
-                FormatOptions::default()
-            };
+            let start_from = attr
+                .get("startFrom")
+                .map(|value| [("startFrom".to_owned(), value.to_owned())]);
+            let mut opts = FormatOptions::from_attr(
+                "",
+                &[],
+                start_from.as_ref().map_or(&[], |pair| pair.as_slice()),
+                "",
+            );
+            opts.number_lines = true;
             let mut output = format_latex_block(&opts, &[]);
             output.truncate(output.len() - BLOCK_END.len());
+            output.reserve(code.len().saturating_mul(2));
             output
         };
-        output.reserve(code.len());
         let mut renderer = CodeLatex {
             output: &mut output,
             inline,
@@ -82,16 +89,33 @@ impl LatexWriter<'_> {
             token: None,
         };
         let lines = code.split_terminator('\n');
-        if let Some(syntax) = syntax {
-            let result = tokenize_slices(
-                registry,
-                syntax,
-                code,
-                self.max_depth,
-                |line, kind, text| {
-                    renderer.token(line, kind, text);
-                },
-            );
+        if has_syntax {
+            let result = if use_embedded {
+                if let Some(syntax) = Registry::embedded().lookup_classes(&attr.classes) {
+                    let session = self
+                        .highlight_session
+                        .get_or_insert_with(|| SliceSession::new(Registry::embedded()));
+                    session.tokenize_slices(syntax, code, self.max_depth, |line, kind, text| {
+                        renderer.token(line, kind, text);
+                    })
+                } else {
+                    Ok(())
+                }
+            } else if let Some(registry) = self.registry.as_ref()
+                && let Some(syntax) = registry.lookup_classes(&attr.classes)
+            {
+                tokenize_slices(
+                    registry,
+                    syntax,
+                    code,
+                    self.max_depth,
+                    |line, kind, text| {
+                        renderer.token(line, kind, text);
+                    },
+                )
+            } else {
+                Ok(())
+            };
             if let Err(error) = result {
                 self.warnings
                     .push(LogMessage::CouldNotHighlight(error.into()));

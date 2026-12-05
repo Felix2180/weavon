@@ -297,6 +297,8 @@ pub(crate) struct LatexWriter<'a> {
     /// The syntax definitions when the options add files to the embedded
     /// definitions.
     pub(crate) registry: Option<weavon_highlight::Registry>,
+    /// Reusable tokenizer session for the embedded syntax registry.
+    pub(crate) highlight_session: Option<weavon_highlight::SliceSession<'static>>,
     /// The features that the output uses, for the template variables.
     pub(crate) usage: standalone::Usage,
     /// The warnings of the conversion, in order.
@@ -354,6 +356,7 @@ impl<'a> LatexWriter<'a> {
             emphasis_seen: HashSet::new(),
             emphasis_split: HashSet::new(),
             registry: highlight::load_registry(options)?,
+            highlight_session: None,
             usage: standalone::Usage::default(),
             warnings: Vec::new(),
             native: false,

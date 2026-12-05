@@ -994,6 +994,46 @@ pub(crate) fn title_of(s: &str) -> Option<(Text, &str)> {
 /// Normalizes a reference label into `out`: lowercase, with runs of white space as one space.
 pub(crate) fn normalize_key_into(label: &str, out: &mut Text) {
     out.clear();
+    if label.is_ascii() {
+        let mut buf = [0u8; 128];
+        let mut n = 0usize;
+        let mut has_output = false;
+        let mut need_space = false;
+        for &b in label.as_bytes() {
+            if b <= b' ' && matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C) {
+                if has_output {
+                    need_space = true;
+                }
+            } else {
+                if need_space {
+                    if n == buf.len() {
+                        if let Ok(s) = std::str::from_utf8(&buf[..n]) {
+                            out.push_str(s);
+                        }
+                        n = 0;
+                    }
+                    buf[n] = b' ';
+                    n += 1;
+                    need_space = false;
+                }
+                if n == buf.len() {
+                    if let Ok(s) = std::str::from_utf8(&buf[..n]) {
+                        out.push_str(s);
+                    }
+                    n = 0;
+                }
+                buf[n] = b.to_ascii_lowercase();
+                n += 1;
+                has_output = true;
+            }
+        }
+        if n > 0
+            && let Ok(s) = std::str::from_utf8(&buf[..n])
+        {
+            out.push_str(s);
+        }
+        return;
+    }
     let mut need_space = false;
     for c in label.chars() {
         if c.is_whitespace() {

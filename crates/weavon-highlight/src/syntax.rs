@@ -290,6 +290,17 @@ impl WordSet {
         self.may_contain(&folded) && self.holds(&folded)
     }
 
+    /// False when no word of the set starts with the ASCII byte `byte`.
+    #[inline]
+    pub(crate) fn may_start_ascii(&self, byte: u8) -> bool {
+        let b = if self.folded {
+            byte.to_ascii_lowercase()
+        } else {
+            byte
+        };
+        (self.firsts & (1u128 << b.min(127))) != 0
+    }
+
     /// False when no word of the set has the length or the first byte of
     /// `word`.
     #[inline(always)]

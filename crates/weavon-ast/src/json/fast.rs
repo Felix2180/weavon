@@ -35,6 +35,8 @@ const COMPACT_TAG_END: &[u8] = br#""}"#;
 const COMPACT_TAG_CONTENT: &[u8] = br#"","c":"#;
 const INLINE_SPACE: &[u8] = br#"{"t":"Space"}"#;
 const INLINE_STR_PREFIX: &[u8] = br#"{"t":"Str","c":"#;
+const INLINE_STR_QUOTE: &[u8] = br#"{"t":"Str","c":""#;
+const EMPTY_ATTR_JSON: &[u8] = br#"["",[],[]]"#;
 
 /// Returns the index of the first byte of `bytes` that ends the plain part
 /// of a string: `"`, `\\` or a control character, which the tape parser
@@ -170,7 +172,62 @@ impl<'a> Decoder<'a> {
             return Some(Vec::new());
         }
         let mut buffer = self.inline_buffers.pop().unwrap_or_default();
+        let can_fast = self.depth < self.limit;
         loop {
+            if can_fast {
+                let tail = self.bytes.get(self.pos..)?;
+                if tail.starts_with(INLINE_SPACE) {
+                    self.pos += INLINE_SPACE.len();
+                    buffer.push(Inline::Space);
+                    match self.bytes.get(self.pos) {
+                        Some(b',') => {
+                            self.pos += 1;
+                            continue;
+                        }
+                        Some(b']') => {
+                            self.pos += 1;
+                            self.depth -= 1;
+                            break;
+                        }
+                        _ => {
+                            if !self.more(b']')? {
+                                break;
+                            }
+                            continue;
+                        }
+                    }
+                }
+                if tail.starts_with(INLINE_STR_QUOTE) {
+                    let start = self.pos + INLINE_STR_QUOTE.len();
+                    if let Some(rel) = string_stop(&tail[INLINE_STR_QUOTE.len()..]) {
+                        let end = start + rel;
+                        if self.bytes.get(end) == Some(&b'"')
+                            && self.bytes.get(end + 1) == Some(&b'}')
+                        {
+                            let raw = self.text.get(start..end)?;
+                            buffer.push(Inline::Str(Text::new(raw)));
+                            self.pos = end + 2;
+                            match self.bytes.get(self.pos) {
+                                Some(b',') => {
+                                    self.pos += 1;
+                                    continue;
+                                }
+                                Some(b']') => {
+                                    self.pos += 1;
+                                    self.depth -= 1;
+                                    break;
+                                }
+                                _ => {
+                                    if !self.more(b']')? {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             self.inline(&mut buffer)?;
             if !self.more(b']')? {
                 break;
@@ -412,6 +469,15 @@ impl<'a> Decoder<'a> {
     }
 
     fn attr(&mut self) -> Option<Attr> {
+        if self.depth + 2 <= self.limit
+            && self
+                .bytes
+                .get(self.pos..)
+                .is_some_and(|tail| tail.starts_with(EMPTY_ATTR_JSON))
+        {
+            self.pos += EMPTY_ATTR_JSON.len();
+            return Some(Attr::default());
+        }
         self.open(b'[')?;
         let id = self.text()?;
         self.comma()?;

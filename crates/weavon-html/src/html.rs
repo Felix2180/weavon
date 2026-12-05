@@ -60,7 +60,11 @@ pub(crate) fn write_with_slides(
     version: Version,
     format: Option<SlideFormat>,
 ) -> Result<Text> {
-    let min_level = min_heading_level(&doc.blocks);
+    let min_level = if options.number_sections {
+        min_heading_level(&doc.blocks)
+    } else {
+        None
+    };
     let mut writer = Html::new(options, version, context, min_level.unwrap_or(1));
     let slides = format.map(|format| Slides {
         format,
@@ -83,7 +87,7 @@ pub(crate) fn write_with_slides(
     } else {
         output_sink(width, context)
     };
-    writer.out.reserve(doc.blocks.len().saturating_mul(64));
+    writer.out.reserve(doc.blocks.len().saturating_mul(128));
     if let Some(slides) = slides {
         let untitled = Block::header(
             slides.level,
@@ -91,7 +95,7 @@ pub(crate) fn write_with_slides(
             vec![Inline::Str("\0".into())],
         );
         let blocks = slides.prepare(&doc.blocks, &untitled, writer.max_depth)?;
-        if blocks.iter().any(|block| std::ptr::eq(*block, &untitled)) {
+        if options.number_sections && blocks.iter().any(|block| std::ptr::eq(*block, &untitled)) {
             writer.min_level = min_level.map_or(slides.level, |level| level.min(slides.level));
         }
         writer.section_units(&blocks, None, 0, "\n", &[])?;
@@ -201,7 +205,11 @@ fn render_fragment(
         options,
         version,
         context,
-        min_heading_level(blocks).unwrap_or(1),
+        if options.number_sections {
+            min_heading_level(blocks).unwrap_or(1)
+        } else {
+            1
+        },
     );
     writer.registry = crate::highlight::load_registry(options)?;
     let width = match options.wrap_text {
@@ -307,7 +315,7 @@ pub(crate) struct Html<'a> {
     /// renders now. A div with the class `section` does not count. Pandoc
     /// writes the notes for `--reference-location=block` after each block
     /// with a note at level 0, and after a section at level 1.
-    block_level: usize,
+    pub(crate) block_level: usize,
     /// `true` inside a div with the class `csl-entry`: Pandoc writes each
     /// paragraph in it, also in a note, as plain text.
     plain_paragraphs: bool,
@@ -360,6 +368,8 @@ pub(crate) struct Html<'a> {
     pub(crate) native: bool,
     /// Reusable buffer for MathML serialization across formulas.
     pub(crate) math_buf: String,
+    /// Reusable tokenizer session for the embedded syntax registry.
+    pub(crate) highlight_session: Option<weavon_highlight::SliceSession<'static>>,
 }
 
 impl<'a> Html<'a> {
@@ -409,6 +419,7 @@ impl<'a> Html<'a> {
             wrote_highlighting: false,
             native: options.native_features,
             math_buf: String::new(),
+            highlight_session: None,
         }
     }
 }

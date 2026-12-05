@@ -390,7 +390,8 @@ fn push_text_tokens(text: &str, out: &mut Vec<Inline>, floor: usize) {
         }
         if i > start {
             let word = &text[start..i];
-            if out.len() > floor
+            if start == 0
+                && out.len() > floor
                 && let Some(Inline::Str(prev)) = out.last_mut()
             {
                 prev.push_str(word);
@@ -399,14 +400,30 @@ fn push_text_tokens(text: &str, out: &mut Vec<Inline>, floor: usize) {
             }
         }
         if i < len {
-            let b = bytes[i];
-            i += 1;
-            let space = if b == b'\n' || b == b'\r' {
+            let ws_start = i;
+            let mut is_soft = false;
+            while i < len {
+                let b = bytes[i];
+                if b > b' ' {
+                    break;
+                }
+                if b == b'\n' || b == b'\r' {
+                    is_soft = true;
+                } else if b != b' ' && b != b'\t' {
+                    break;
+                }
+                i += 1;
+            }
+            let space = if is_soft {
                 Inline::SoftBreak
             } else {
                 Inline::Space
             };
-            push_merging_space_after(out, floor, space);
+            if ws_start == 0 {
+                push_merging_space_after(out, floor, space);
+            } else {
+                out.push(space);
+            }
         }
     }
 }
@@ -914,6 +931,8 @@ mod tests {
             loose_comments: None,
             has_anchors: false,
             has_notes: false,
+            has_tracked_changes: false,
+            has_comments: false,
         };
         f(&mut converter)
     }

@@ -27,6 +27,14 @@ impl<'a, 'c> Parser<'a, 'c> {
                 let tokens = &self.tokens;
                 let input = self.input;
                 let code_text = self.code_text > 0;
+                let fast_symbols = self.spans.is_none() && self.field.is_none();
+                let macro_mask = if self.extensions.contains(Extension::LatexMacros)
+                    && !self.macros.is_empty()
+                {
+                    self.macros.first_byte_mask()
+                } else {
+                    0
+                };
                 let mut pos = self.position;
                 while let Some(&tok) = tokens.get(pos) {
                     match tok.kind() {
@@ -53,6 +61,17 @@ impl<'a, 'c> Parser<'a, 'c> {
                         Kind::Tilde => {
                             pos += 1;
                             out.push_str(NBSP);
+                        }
+                        Kind::Symbol('/')
+                            if fast_symbols && (macro_mask & (1u128 << b'/')) == 0 =>
+                        {
+                            pos += 1;
+                        }
+                        Kind::Symbol(c @ ('%' | '&' | '$' | '#' | '_' | '{' | '}'))
+                            if fast_symbols && (macro_mask & (1u128 << (c as u8))) == 0 =>
+                        {
+                            pos += 1;
+                            out.push_char(c);
                         }
                         Kind::Letters if tok.span.is_source() => {
                             let start_byte = tok.span.byte_start();

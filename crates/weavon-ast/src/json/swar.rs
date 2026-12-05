@@ -32,22 +32,39 @@ fn special_bits(word: u64) -> u64 {
 
 /// Returns the index of the first special byte of `bytes` at or after
 /// `from`.
+#[inline]
 pub(super) fn find_special(bytes: &[u8], from: usize) -> Option<usize> {
     let rest = bytes.get(from..)?;
+    if rest.len() < 8 {
+        for (i, &byte) in rest.iter().enumerate() {
+            if is_special(byte) {
+                return Some(from + i);
+            }
+        }
+        return None;
+    }
     let (chunks, remainder) = rest.as_chunks::<8>();
     let mut offset = from;
     for chunk in chunks {
-        if special_bits(u64::from_ne_bytes(*chunk)) != 0
-            && let Some(index) = chunk.iter().position(|&byte| is_special(byte))
-        {
-            return Some(offset + index);
+        let mask = special_bits(u64::from_ne_bytes(*chunk));
+        if mask != 0 {
+            #[cfg(target_endian = "little")]
+            {
+                return Some(offset + ((mask.trailing_zeros() as usize) >> 3));
+            }
+            #[cfg(not(target_endian = "little"))]
+            if let Some(index) = chunk.iter().position(|&byte| is_special(byte)) {
+                return Some(offset + index);
+            }
         }
         offset += 8;
     }
-    remainder
-        .iter()
-        .position(|&byte| is_special(byte))
-        .map(|index| offset + index)
+    for (i, &byte) in remainder.iter().enumerate() {
+        if is_special(byte) {
+            return Some(offset + i);
+        }
+    }
+    None
 }
 
 #[cfg(test)]

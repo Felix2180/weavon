@@ -68,7 +68,7 @@ impl NumDef {
 /// Parsed `word/numbering.xml` definitions.
 #[derive(Debug, Clone, Default)]
 pub struct Numbering {
-    abstract_nums: HashMap<Text, HashMap<i64, LevelDef>>,
+    abstract_nums: HashMap<Text, Vec<(i64, LevelDef)>>,
     nums: HashMap<Text, NumDef>,
     /// Reverse lookup from `w:pStyle` to `(numId, ilvl)` when a style is linked in numbering.
     style_to_num: HashMap<Text, (Text, i64)>,
@@ -85,10 +85,14 @@ impl Numbering {
             let Some(abs_id) = ns.w_attr(abs, "abstractNumId") else {
                 continue;
             };
-            let mut levels = HashMap::new();
+            let mut levels: Vec<(i64, LevelDef)> = Vec::new();
             for lvl in ns.w_children(abs, "lvl") {
                 if let Some((ilvl, def)) = parse_lvl(lvl, &ns) {
-                    levels.insert(ilvl, def);
+                    if let Some((_, existing)) = levels.iter_mut().find(|(k, _)| *k == ilvl) {
+                        *existing = def;
+                    } else {
+                        levels.push((ilvl, def));
+                    }
                 }
             }
             out.abstract_nums.insert(Text::from(abs_id), levels);
@@ -149,11 +153,11 @@ impl Numbering {
                 continue;
             };
             if let Some(levels) = out.abstract_nums.get(abs_id) {
-                for (&ilvl, lvl) in levels {
+                for (ilvl, lvl) in levels {
                     if let Some(ps) = &lvl.p_style {
                         out.style_to_num
                             .entry(ps.clone())
-                            .or_insert_with(|| (Text::from(num_id), ilvl));
+                            .or_insert_with(|| (Text::from(num_id), *ilvl));
                     }
                 }
             }
@@ -188,8 +192,13 @@ impl Numbering {
         let ov = num.get_override(ilvl);
         let lvl = ov
             .and_then(|o| o.lvl_override.as_ref())
-            .or_else(|| abs.get(&ilvl))
-            .or_else(|| (0..=8).contains(&ilvl).then(|| abs.get(&0)).flatten())?;
+            .or_else(|| abs.iter().find_map(|(k, v)| (*k == ilvl).then_some(v)))
+            .or_else(|| {
+                (0..=8)
+                    .contains(&ilvl)
+                    .then(|| abs.iter().find_map(|(k, v)| (*k == 0).then_some(v)))
+                    .flatten()
+            })?;
         Some((lvl, ov))
     }
 

@@ -999,11 +999,14 @@ pub(crate) fn merge(xs: Vec<Inline>) -> Vec<Inline> {
     out
 }
 
-/// The last characters of the abbreviations, so that most words need no
-/// look-up in the set.
+/// The last characters and fast lookup index of the abbreviations, so that
+/// most words need no hash lookup and sentence-ending words avoid SipHash.
 pub(crate) struct AbbreviationEnds {
     ends: Vec<char>,
     ascii: [bool; 128],
+    first_ascii: [bool; 128],
+    max_len: usize,
+    fast_set: crate::inline::FastHashSet<Text>,
     /// The empty text is an abbreviation.
     empty: bool,
 }
@@ -1013,6 +1016,9 @@ impl Default for AbbreviationEnds {
         AbbreviationEnds {
             ends: Vec::new(),
             ascii: [false; 128],
+            first_ascii: [false; 128],
+            max_len: 0,
+            fast_set: crate::inline::FastHashSet::default(),
             empty: false,
         }
     }
@@ -1022,11 +1028,20 @@ impl AbbreviationEnds {
     pub(crate) fn new(abbreviations: &Abbreviations) -> Self {
         let mut result = Self::default();
         for abbreviation in abbreviations.iter() {
+            if abbreviation.len() > result.max_len {
+                result.max_len = abbreviation.len();
+            }
+            if let Some(&first) = abbreviation.as_bytes().first()
+                && first < 128
+            {
+                result.first_ascii[usize::from(first)] = true;
+            }
             match abbreviation.chars().next_back() {
                 Some(c) if c.is_ascii() => result.ascii[c as usize] = true,
                 Some(c) => result.ends.push(c),
                 None => result.empty = true,
             }
+            result.fast_set.insert(Text::new(abbreviation));
         }
         result.ends.sort_unstable();
         result.ends.dedup();
@@ -1045,6 +1060,20 @@ impl AbbreviationEnds {
     #[inline]
     pub(crate) fn has_empty(&self) -> bool {
         self.empty
+    }
+
+    #[inline]
+    pub(crate) fn contains(&self, word: &str) -> bool {
+        if word.len() > self.max_len {
+            return false;
+        }
+        if let Some(&first) = word.as_bytes().first()
+            && first < 128
+            && !self.first_ascii[usize::from(first)]
+        {
+            return false;
+        }
+        self.fast_set.contains(word)
     }
 
     /// Tells whether the last word of `s`, as `join_abbreviations` takes it,
@@ -1069,7 +1098,7 @@ impl AbbreviationEnds {
 /// works in place.
 pub(crate) fn join_abbreviations(
     mut xs: Vec<Inline>,
-    abbreviations: &Abbreviations,
+    _abbreviations: &Abbreviations,
     ends: &AbbreviationEnds,
 ) -> Vec<Inline> {
     // `read` is the next element to read, `write` the next slot to fill.
@@ -1086,13 +1115,13 @@ pub(crate) fn join_abbreviations(
             | Inline::Quoted(_, inner),
         ) = xs.get_mut(read)
         {
-            *inner = join_abbreviations(std::mem::take(inner), abbreviations, ends);
+            *inner = join_abbreviations(std::mem::take(inner), _abbreviations, ends);
         }
         let joins = matches!(xs.get(read), Some(Inline::Str(s))
         if matches!(xs.get(read + 1), Some(Inline::Space))
             && !matches!(xs.get(read + 2), Some(Inline::Cite(..) | Inline::Note(_)))
             && ends.may_end(s)
-            && abbreviations.contains(
+            && ends.contains(
                 s.rsplit(|c: char| !c.is_alphanumeric() && c != '.')
                     .next()
                     .unwrap_or(s),

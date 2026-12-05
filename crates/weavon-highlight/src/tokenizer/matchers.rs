@@ -9,6 +9,18 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
     pub(super) fn match_text(&mut self, rule: &'s Rule, matcher: &'s Matcher) -> Attempt<Span> {
         let delims = &rule.word_delimiters;
         Ok(match matcher {
+            Matcher::DetectChar(c) if !rule.dynamic && c.is_ascii() => {
+                let b = *c as u8;
+                (self.rest().as_bytes().first() == Some(&b))
+                    .then(|| self.take_bytes(1))
+                    .flatten()
+            }
+            Matcher::Detect2Chars(c, d) if !rule.dynamic && c.is_ascii() && d.is_ascii() => {
+                let bytes = self.rest().as_bytes();
+                (bytes.len() >= 2 && bytes[0] == *c as u8 && bytes[1] == *d as u8)
+                    .then(|| self.take_bytes(2))
+                    .flatten()
+            }
             Matcher::DetectChar(c) => self.detect_chars(rule.dynamic, &[*c]),
             Matcher::Detect2Chars(c, d) => self.detect_chars(rule.dynamic, &[*c, *d]),
             Matcher::AnyChar(set) => self
@@ -200,8 +212,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                 groups,
             })));
         }
-        let n = rest.get(..found.len).map_or(0, |m| m.chars().count());
-        Ok(self.take_chars(n))
+        Ok(self.take_bytes(found.len))
     }
 
     /// `subDynamic` of `re` with the captures of the top frame. The frame
@@ -255,18 +266,27 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         let pos = self.cursor.byte_pos;
         let end = match (self.word_end, delims.ascii_only()) {
             (Some((at, set, end)), Some(ascii)) if at == pos && set == ascii => end,
-            (_, ascii) => {
-                let end = rest.find(|c| delims.contains(c)).unwrap_or(rest.len());
-                self.word_end = ascii.map(|set| (pos, set, end));
-                end
+            (_, Some(ascii)) => {
+                let bytes = rest.as_bytes();
+                let mut i = 0;
+                while i < bytes.len() {
+                    let b = bytes[i];
+                    if b < 128 && (ascii & (1u128 << b)) != 0 {
+                        break;
+                    }
+                    i += 1;
+                }
+                self.word_end = Some((pos, ascii, i));
+                i
             }
+            (_, None) => rest.find(|c| delims.contains(c)).unwrap_or(rest.len()),
         };
         self.charge(end);
         let word = rest.get(..end)?;
         if word.is_empty() || !contains(word) {
             return None;
         }
-        self.take_chars(word.chars().count())
+        self.take_bytes(end)
     }
 
     /// `subDynamicText`: the pieces of `s` with `%N` replaced by capture
@@ -305,8 +325,11 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
 
     fn string_detect(&mut self, dynamic: bool, case_sensitive: bool, s: &str) -> Option<Span> {
         if !dynamic && case_sensitive {
-            let n = self.rest().starts_with(s).then(|| s.chars().count())?;
-            return self.take_chars(n);
+            return self
+                .rest()
+                .starts_with(s)
+                .then(|| self.take_bytes(s.len()))
+                .flatten();
         }
         if case_sensitive {
             // A failed comparison stops at the first different byte. A

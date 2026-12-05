@@ -228,7 +228,7 @@ struct Parser<'c> {
     notes: Vec<usize>,
     tip: usize,
     oldtip: usize,
-    line: String,
+    line: &'c str,
     line_columns: Vec<usize>,
     line_number: usize,
     offset: usize,
@@ -278,6 +278,8 @@ pub(crate) fn parse_with(text: &str, config: &Config, open_last_line: bool) -> T
     } else {
         Cow::Borrowed(text)
     };
+    let mut nodes = Vec::with_capacity((text.len() / 128).clamp(16, 32_768));
+    nodes.push(Node::new(Kind::Document, 0, 1, 0));
     let mut parser = Parser {
         config,
         tables: Vec::new(),
@@ -291,12 +293,12 @@ pub(crate) fn parse_with(text: &str, config: &Config, open_last_line: bool) -> T
         skip_lines: 0,
         skip_blank_line: false,
         is_last_line: false,
-        nodes: vec![Node::new(Kind::Document, 0, 1, 0)],
+        nodes,
         refs: HashMap::new(),
         notes: Vec::new(),
         tip: 0,
         oldtip: 0,
-        line: String::new(),
+        line: "",
         line_columns: Vec::new(),
         line_number: 0,
         offset: 0,
@@ -314,18 +316,17 @@ pub(crate) fn parse_with(text: &str, config: &Config, open_last_line: bool) -> T
         last_other: None,
         at_end: false,
     };
-    let mut start = 0;
-    for line in text.split('\n') {
-        parser.line_starts.push(start);
-        start += line.len() + 1;
+    if config.attributes {
+        let mut start = 0;
+        for line in text.split('\n') {
+            parser.line_starts.push(start);
+            start += line.len() + 1;
+        }
     }
-    let mut lines: Vec<&str> = text.split('\n').collect();
-    if text.ends_with('\n') {
-        lines.pop();
-    }
-    let count = lines.len();
-    for (index, line) in lines.into_iter().enumerate() {
-        parser.is_last_line = parser.open_last_line && index + 1 == count;
+    let body = text.strip_suffix('\n').unwrap_or(&text);
+    let mut iter = body.split('\n').peekable();
+    while let Some(line) = iter.next() {
+        parser.is_last_line = parser.open_last_line && iter.peek().is_none();
         parser.incorporate_line(line);
     }
     parser.at_end = true;
@@ -342,7 +343,7 @@ pub(crate) fn parse_with(text: &str, config: &Config, open_last_line: bool) -> T
     }
 }
 
-impl Parser<'_> {
+impl<'c> Parser<'c> {
     fn byte(&self, pos: usize) -> u8 {
         self.line.as_bytes().get(pos).copied().unwrap_or(0)
     }
@@ -573,7 +574,7 @@ impl Parser<'_> {
         self.nodes.get(self.tip).map_or(0, |n| n.depth) + 2 < self.config.max_depth
     }
 
-    fn incorporate_line(&mut self, line: &str) {
+    fn incorporate_line(&mut self, line: &'c str) {
         if self.skip_lines > 0 {
             self.skip_lines -= 1;
             self.line_number += 1;
@@ -583,8 +584,7 @@ impl Parser<'_> {
             self.line_number += 1;
             return;
         }
-        self.line.clear();
-        self.line.push_str(line);
+        self.line = line;
         self.line_columns.clear();
         if self.config.positions && (!line.is_ascii() || line.contains('\t')) {
             self.line_columns.resize(line.len() + 1, 0);

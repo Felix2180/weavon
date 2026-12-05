@@ -221,6 +221,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                         )?;
                     }
                     self.depth -= 1;
+                    self.has_tracked_changes = true;
                     out.push(RawInline::Tracked {
                         class: "insertion",
                         info,
@@ -266,6 +267,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                         )?;
                     }
                     self.depth -= 1;
+                    self.has_tracked_changes = true;
                     out.push(RawInline::Tracked {
                         class: "deletion",
                         info,
@@ -275,10 +277,12 @@ impl<'a, 'b> Converter<'a, 'b> {
             }
         } else if ns.is_w(el, "commentRangeStart") {
             if let Some(span) = self.comment_start(el, ns)? {
+                self.has_comments = true;
                 out.push(RawInline::Inline(span));
             }
         } else if ns.is_w(el, "commentRangeEnd") {
             if let Some(span) = self.comment_end(el, ns) {
+                self.has_comments = true;
                 out.push(RawInline::Inline(span));
             }
         } else if ns.is_w(el, "sdt") {

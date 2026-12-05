@@ -178,9 +178,78 @@ pub fn to_mathml_flavor_into(
     flavor: MathMlFlavor,
     out: &mut String,
 ) -> Result<(), MathError> {
+    if flavor == MathMlFlavor::Html
+        && try_simple_html_mathml(kind == MathType::DisplayMath, tex, out)
+    {
+        return Ok(());
+    }
     let items = parse_within(tex, max_depth)?;
     render::mathml_into(&items, kind == MathType::DisplayMath, tex, flavor, out);
     Ok(())
+}
+
+/// Zero-allocation fast path for simple HTML MathML formulas containing only
+/// ASCII letters, integer digits, spaces, and `=`.
+fn try_simple_html_mathml(display: bool, tex: &str, out: &mut String) -> bool {
+    let bytes = tex.as_bytes();
+    let mut tokens = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_alphabetic() || b == b'=' {
+            tokens += 1;
+            i += 1;
+        } else if b.is_ascii_digit() {
+            tokens += 1;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+        } else if b == b' ' {
+            i += 1;
+        } else {
+            return false;
+        }
+    }
+    out.reserve(170 + tex.len().saturating_mul(6));
+    out.push_str(if display {
+        "<math display=\"block\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics>"
+    } else {
+        "<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics>"
+    });
+    let wrap_mrow = tokens != 1;
+    if wrap_mrow {
+        out.push_str("<mrow>");
+    }
+    let mut j = 0;
+    while j < bytes.len() {
+        let b = bytes[j];
+        if b.is_ascii_alphabetic() {
+            out.push_str("<mi>");
+            out.push(char::from(b));
+            out.push_str("</mi>");
+            j += 1;
+        } else if b == b'=' {
+            out.push_str("<mo>=</mo>");
+            j += 1;
+        } else if b.is_ascii_digit() {
+            let start = j;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            out.push_str("<mn>");
+            out.push_str(&tex[start..j]);
+            out.push_str("</mn>");
+        } else {
+            j += 1;
+        }
+    }
+    if wrap_mrow {
+        out.push_str("</mrow>");
+    }
+    out.push_str("<annotation encoding=\"application/x-tex\">");
+    out.push_str(tex);
+    out.push_str("</annotation></semantics></math>");
+    true
 }
 
 /// Converts a formula to the inline list that Pandoc writes for a format with

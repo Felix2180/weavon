@@ -216,17 +216,23 @@ impl TokenIndex {
                 }
             }
         }
-        crate::step(bytes.len());
+        let len = bytes.len();
+        crate::step(len);
         let mut i = 0;
         let mut slashes = 0usize;
         let mut commented = false;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if !SPECIAL[usize::from(b)] {
-                slashes = 0;
+        while i < len {
+            let start_i = i;
+            while i < len && !SPECIAL[usize::from(bytes[i])] {
                 i += 1;
-                continue;
             }
+            if i != start_i {
+                slashes = 0;
+            }
+            if i >= len {
+                break;
+            }
+            let b = bytes[i];
             let escaped = slashes % 2 == 1;
             if b == b'`' {
                 let mut n = 1;

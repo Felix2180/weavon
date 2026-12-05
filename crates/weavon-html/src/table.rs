@@ -1,6 +1,6 @@
 //! Tables: the normalization of rows and spans, and the HTML form.
 
-use weavon_ast::{Alignment, Attr, Block, Cell, ColWidth, Row, Table};
+use weavon_ast::{Alignment, Attr, Block, Cell, ColSpec, ColWidth, Row, Table};
 use weavon_core::{Context, Error, Result};
 
 use crate::html::{Attrs, Html};
@@ -123,6 +123,30 @@ fn place(cell: &Cell, column: usize, row_span: usize, col_span: usize) -> Placed
     }
 }
 
+/// Returns `true` when `rows` already form a simple `columns`-wide grid with no
+/// row or column spans, so normalization is the identity transform.
+fn is_simple_grid(rows: &[Row], columns: usize) -> bool {
+    rows.iter().all(|row| {
+        row.cells.len() == columns
+            && row
+                .cells
+                .iter()
+                .all(|cell| cell.row_span <= 1 && cell.col_span <= 1)
+    })
+}
+
+fn all_blank_raw(rows: &[Row]) -> bool {
+    rows.iter().all(|row| {
+        row.cells.iter().all(|cell| {
+            cell.content.is_empty()
+                && cell.attr.is_empty()
+                && cell.align == Alignment::AlignDefault
+                && cell.row_span <= 1
+                && cell.col_span <= 1
+        })
+    })
+}
+
 /// Returns `true` when each cell of the rows is a default cell: no content,
 /// no attributes, the default alignment and no span. Pandoc leaves out a
 /// table head or foot of such rows.
@@ -145,19 +169,21 @@ impl Html<'_> {
     pub(crate) fn table(&mut self, table: &Table, depth: usize, extra: Attrs) -> Result<()> {
         let columns = table.col_specs.len();
         self.check_table_cells(table)?;
-        let aligns: Vec<Alignment> = table.col_specs.iter().map(|spec| spec.align).collect();
-        let has_widths = table
-            .col_specs
+        let col_specs = &table.col_specs;
+        let has_widths = col_specs
             .iter()
             .any(|spec| matches!(spec.width, ColWidth::ColWidth(_)));
-        let total_width: f64 = table
-            .col_specs
-            .iter()
-            .map(|spec| match spec.width {
-                ColWidth::ColWidth(width) => width,
-                ColWidth::ColWidthDefault => 0.0,
-            })
-            .sum();
+        let total_width: f64 = if has_widths {
+            col_specs
+                .iter()
+                .map(|spec| match spec.width {
+                    ColWidth::ColWidth(width) => width,
+                    ColWidth::ColWidthDefault => 0.0,
+                })
+                .sum()
+        } else {
+            0.0
+        };
         // Pandoc computes the attributes of the table after its content.
         let (mut table_attrs, later) = self.warn_later(|w| w.attrs(&table.attr));
         if has_widths && total_width > 0.0 && total_width < 1.0 {
@@ -193,15 +219,29 @@ impl Html<'_> {
             })?;
             self.out.newline();
         }
-        let head = normalize(&table.head.rows, columns, 0);
-        if !all_blank(&head) {
-            self.out.cr();
-            let (attrs, head_later) = self.warn_later(|w| w.attrs(&table.head.attr));
-            self.section_element("thead", &attrs, |w| {
-                w.rows(&head, &aligns, usize::MAX, depth)
-            })?;
-            self.report_later(head_later);
-            self.out.newline();
+        if !table.head.rows.is_empty() {
+            if is_simple_grid(&table.head.rows, columns) {
+                if !all_blank_raw(&table.head.rows) {
+                    self.out.cr();
+                    let (attrs, head_later) = self.warn_later(|w| w.attrs(&table.head.attr));
+                    self.section_element("thead", &attrs, |w| {
+                        w.rows_raw(&table.head.rows, col_specs, usize::MAX, depth)
+                    })?;
+                    self.report_later(head_later);
+                    self.out.newline();
+                }
+            } else {
+                let head = normalize(&table.head.rows, columns, 0);
+                if !all_blank(&head) {
+                    self.out.cr();
+                    let (attrs, head_later) = self.warn_later(|w| w.attrs(&table.head.attr));
+                    self.section_element("thead", &attrs, |w| {
+                        w.rows(&head, col_specs, usize::MAX, depth)
+                    })?;
+                    self.report_later(head_later);
+                    self.out.newline();
+                }
+            }
         }
         for body in &table.bodies {
             let row_heads = usize::try_from(body.row_head_columns).unwrap_or(0);
@@ -209,24 +249,48 @@ impl Html<'_> {
             let (attrs, body_later) = self.warn_later(|w| w.attrs(&body.attr));
             self.section_element("tbody", &attrs, |w| {
                 if !body.head.is_empty() {
-                    let rows = normalize(&body.head, columns, 0);
-                    w.rows(&rows, &aligns, usize::MAX, depth)?;
+                    if is_simple_grid(&body.head, columns) {
+                        w.rows_raw(&body.head, col_specs, usize::MAX, depth)?;
+                    } else {
+                        let rows = normalize(&body.head, columns, 0);
+                        w.rows(&rows, col_specs, usize::MAX, depth)?;
+                    }
                     w.out.blankline();
                 }
-                let rows = normalize(&body.body, columns, row_heads);
-                w.rows(&rows, &aligns, row_heads, depth)
+                if !body.body.is_empty() {
+                    if is_simple_grid(&body.body, columns) {
+                        w.rows_raw(&body.body, col_specs, row_heads, depth)?;
+                    } else {
+                        let rows = normalize(&body.body, columns, row_heads);
+                        w.rows(&rows, col_specs, row_heads, depth)?;
+                    }
+                }
+                Ok(())
             })?;
             self.report_later(body_later);
         }
-        let foot = normalize(&table.foot.rows, columns, 0);
-        if !all_blank(&foot) {
-            let (attrs, foot_later) = self.warn_later(|w| w.attrs(&table.foot.attr));
-            self.section_element("tfoot", &attrs, |w| w.rows(&foot, &aligns, 0, depth))?;
-            self.report_later(foot_later);
-            self.out.newline();
+        if !table.foot.rows.is_empty() {
+            if is_simple_grid(&table.foot.rows, columns) {
+                if !all_blank_raw(&table.foot.rows) {
+                    let (attrs, foot_later) = self.warn_later(|w| w.attrs(&table.foot.attr));
+                    self.section_element("tfoot", &attrs, |w| {
+                        w.rows_raw(&table.foot.rows, col_specs, 0, depth)
+                    })?;
+                    self.report_later(foot_later);
+                    self.out.newline();
+                }
+            } else {
+                let foot = normalize(&table.foot.rows, columns, 0);
+                if !all_blank(&foot) {
+                    let (attrs, foot_later) = self.warn_later(|w| w.attrs(&table.foot.attr));
+                    self.section_element("tfoot", &attrs, |w| w.rows(&foot, col_specs, 0, depth))?;
+                    self.report_later(foot_later);
+                    self.out.newline();
+                }
+            }
         }
         self.out.newline();
-        self.out.text("</table>");
+        self.out.text_sized("</table>", 8);
         self.report_later(later);
         Ok(())
     }
@@ -264,11 +328,51 @@ impl Html<'_> {
         Ok(())
     }
 
+    /// Renders already-normalized rows directly without intermediate grid allocation.
+    fn rows_raw(
+        &mut self,
+        rows: &[Row],
+        col_specs: &[ColSpec],
+        row_heads: usize,
+        depth: usize,
+    ) -> Result<()> {
+        for row in rows {
+            Context::check_deadline_at(self.deadline)?;
+            self.out.cr();
+            let later = if row.attr.is_empty() {
+                self.out.text_sized("<tr>", 4);
+                Vec::new()
+            } else {
+                let (row_attrs, later) = self.warn_later(|w| w.attrs(&row.attr));
+                self.open("tr", &row_attrs);
+                later
+            };
+            self.out.newline();
+            for (column, cell) in row.cells.iter().enumerate() {
+                self.render_cell(
+                    column,
+                    &cell.attr,
+                    cell.align,
+                    1,
+                    1,
+                    &cell.content,
+                    col_specs,
+                    row_heads,
+                    depth,
+                )?;
+            }
+            self.out.cr();
+            self.out.text_sized("</tr>", 5);
+            self.report_later(later);
+        }
+        Ok(())
+    }
+
     /// Renders rows. A cell is a heading cell when its column is before `row_heads`.
     fn rows(
         &mut self,
         rows: &[PlacedRow<'_>],
-        aligns: &[Alignment],
+        col_specs: &[ColSpec],
         row_heads: usize,
         depth: usize,
     ) -> Result<()> {
@@ -276,83 +380,126 @@ impl Html<'_> {
             Context::check_deadline_at(self.deadline)?;
             self.out.cr();
             // Pandoc computes the attributes of the row after its cells.
-            let (row_attrs, later) = self.warn_later(|w| w.attrs(row.attr));
-            self.open("tr", &row_attrs);
+            let later = if row.attr.is_empty() {
+                self.out.text_sized("<tr>", 4);
+                Vec::new()
+            } else {
+                let (row_attrs, later) = self.warn_later(|w| w.attrs(row.attr));
+                self.open("tr", &row_attrs);
+                later
+            };
             self.out.newline();
             for cell in &row.cells {
-                self.out.cr();
-                let name = if cell.column < row_heads { "th" } else { "td" };
-                let align = match cell.align {
-                    Alignment::AlignDefault => aligns
-                        .get(cell.column)
-                        .copied()
-                        .unwrap_or(Alignment::AlignDefault),
-                    other => other,
-                };
-                if cell.attr.is_empty() && cell.col_span <= 1 && cell.row_span <= 1 {
-                    let align_attr: Option<(&str, &str)> = match (self.html5(), align) {
-                        (true, Alignment::AlignLeft) => Some(("style", "text-align: left;")),
-                        (true, Alignment::AlignRight) => Some(("style", "text-align: right;")),
-                        (true, Alignment::AlignCenter) => Some(("style", "text-align: center;")),
-                        (false, Alignment::AlignLeft) => Some(("align", "left")),
-                        (false, Alignment::AlignRight) => Some(("align", "right")),
-                        (false, Alignment::AlignCenter) => Some(("align", "center")),
-                        (_, Alignment::AlignDefault) => None,
-                    };
-                    if let Some(pair) = align_attr {
-                        self.open_str(name, &[pair]);
-                    } else {
-                        self.open_empty(name);
-                    }
-                    self.blocks(cell.content, depth)?;
-                    self.close(name);
-                    continue;
-                }
-                let mut attrs = Vec::new();
-                if cell.col_span > 1 {
-                    attrs.push(("colspan".to_owned(), cell.col_span.to_string()));
-                }
-                if cell.row_span > 1 {
-                    attrs.push(("rowspan".to_owned(), cell.row_span.to_string()));
-                }
-                let align = match align {
-                    Alignment::AlignLeft => Some("left"),
-                    Alignment::AlignRight => Some("right"),
-                    Alignment::AlignCenter => Some("center"),
-                    Alignment::AlignDefault => None,
-                };
-                // The alignment comes before the key-value pairs of the cell, or
-                // takes the value of a pair with the same key, as in Pandoc.
-                let mut pairs: Vec<(weavon_ast::Text, weavon_ast::Text)> =
-                    cell.attr.attributes.clone();
-                if let Some(align) = align {
-                    let generated = if self.html5() {
-                        (
-                            weavon_ast::Text::from("style"),
-                            format!("text-align: {align};").into(),
-                        )
-                    } else {
-                        (
-                            weavon_ast::Text::from("align"),
-                            weavon_ast::Text::from(align),
-                        )
-                    };
-                    match pairs.iter_mut().find(|(key, _)| *key == generated.0) {
-                        Some(pair) if self.html5() => {
-                            pair.1 = merge_alignment(align, &pair.1).into()
-                        }
-                        Some(pair) => pair.1 = generated.1,
-                        None => pairs.insert(0, generated),
-                    }
-                }
-                let cell_attr = Attr::new(cell.attr.id.clone(), cell.attr.classes.clone(), pairs);
-                attrs.extend(self.attrs(&cell_attr));
-                self.inline_element(name, &attrs, |w| w.blocks(cell.content, depth))?;
+                self.render_cell(
+                    cell.column,
+                    cell.attr,
+                    cell.align,
+                    cell.row_span,
+                    cell.col_span,
+                    cell.content,
+                    col_specs,
+                    row_heads,
+                    depth,
+                )?;
             }
             self.out.cr();
-            self.close("tr");
+            self.out.text_sized("</tr>", 5);
             self.report_later(later);
         }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_cell(
+        &mut self,
+        column: usize,
+        attr: &Attr,
+        cell_align: Alignment,
+        row_span: usize,
+        col_span: usize,
+        content: &[Block],
+        col_specs: &[ColSpec],
+        row_heads: usize,
+        depth: usize,
+    ) -> Result<()> {
+        self.out.cr();
+        let is_th = column < row_heads;
+        let name = if is_th { "th" } else { "td" };
+        let align = match cell_align {
+            Alignment::AlignDefault => col_specs
+                .get(column)
+                .map_or(Alignment::AlignDefault, |spec| spec.align),
+            other => other,
+        };
+        if attr.is_empty() && col_span <= 1 && row_span <= 1 {
+            let align_frag: Option<&str> = match (self.html5(), align) {
+                (true, Alignment::AlignLeft) => Some("style=\"text-align: left;\">"),
+                (true, Alignment::AlignRight) => Some("style=\"text-align: right;\">"),
+                (true, Alignment::AlignCenter) => Some("style=\"text-align: center;\">"),
+                (false, Alignment::AlignLeft) => Some("align=\"left\">"),
+                (false, Alignment::AlignRight) => Some("align=\"right\">"),
+                (false, Alignment::AlignCenter) => Some("align=\"center\">"),
+                (_, Alignment::AlignDefault) => None,
+            };
+            if let Some(frag) = align_frag {
+                self.out.text_sized(if is_th { "<th" } else { "<td" }, 3);
+                self.out.space();
+                self.out.text_sized(frag, frag.len());
+            } else {
+                self.out.text_sized(if is_th { "<th>" } else { "<td>" }, 4);
+            }
+            if let [Block::Plain(inlines)] = content
+                && self.slides.is_none()
+            {
+                let cell_depth = self.enter(depth)?;
+                self.block_level += 1;
+                let res = self.inlines(inlines, cell_depth);
+                self.block_level -= 1;
+                res?;
+            } else {
+                self.blocks(content, depth)?;
+            }
+            self.out
+                .text_sized(if is_th { "</th>" } else { "</td>" }, 5);
+            return Ok(());
+        }
+        let mut attrs = Vec::new();
+        if col_span > 1 {
+            attrs.push(("colspan".to_owned(), col_span.to_string()));
+        }
+        if row_span > 1 {
+            attrs.push(("rowspan".to_owned(), row_span.to_string()));
+        }
+        let align = match align {
+            Alignment::AlignLeft => Some("left"),
+            Alignment::AlignRight => Some("right"),
+            Alignment::AlignCenter => Some("center"),
+            Alignment::AlignDefault => None,
+        };
+        // The alignment comes before the key-value pairs of the cell, or
+        // takes the value of a pair with the same key, as in Pandoc.
+        let mut pairs: Vec<(weavon_ast::Text, weavon_ast::Text)> = attr.attributes.clone();
+        if let Some(align) = align {
+            let generated = if self.html5() {
+                (
+                    weavon_ast::Text::from("style"),
+                    format!("text-align: {align};").into(),
+                )
+            } else {
+                (
+                    weavon_ast::Text::from("align"),
+                    weavon_ast::Text::from(align),
+                )
+            };
+            match pairs.iter_mut().find(|(key, _)| *key == generated.0) {
+                Some(pair) if self.html5() => pair.1 = merge_alignment(align, &pair.1).into(),
+                Some(pair) => pair.1 = generated.1,
+                None => pairs.insert(0, generated),
+            }
+        }
+        let cell_attr = Attr::new(attr.id.clone(), attr.classes.clone(), pairs);
+        attrs.extend(self.attrs(&cell_attr));
+        self.inline_element(name, &attrs, |w| w.blocks(content, depth))?;
         Ok(())
     }
 }

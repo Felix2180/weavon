@@ -81,6 +81,8 @@ impl Pred {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Node {
     Char(Pred),
+    /// A literal sequence of exact ASCII bytes, collapsed from adjacent `Char` nodes.
+    Lit(Box<[u8]>),
     Seq(Box<[Node]>),
     /// The alternatives in order of preference.
     Alt(Box<[Node]>),
@@ -352,20 +354,59 @@ fn one_char(re: &Regex) -> Option<Pred> {
     }
 }
 
+fn exact_ascii_byte(pred: &Pred) -> Option<u8> {
+    if pred.ascii.count_ones() != 1 {
+        return None;
+    }
+    let other = pred.other.as_ref()?;
+    if may_be_wide(other) {
+        return None;
+    }
+    Some(pred.ascii.trailing_zeros() as u8)
+}
+
 fn build(re: &Regex, captures: &mut bool) -> Option<Node> {
     Some(match re {
         Regex::MatchChar(_) | Regex::MatchAnyChar => Node::Char(one_char(re)?),
         Regex::MatchConcat(items) => {
             // The parts in one list: a nested sequence or a null part adds
-            // nothing to the search.
-            let mut parts = Vec::with_capacity(items.len());
+            // nothing to the search. Adjacent exact ASCII characters collapse
+            // into one `Node::Lit` slice check.
+            let mut raw_parts = Vec::with_capacity(items.len());
             for item in items {
                 match build(item, captures)? {
                     Node::Null => {}
-                    Node::Seq(inner) => parts.extend(inner.into_vec()),
-                    other => parts.push(other),
+                    Node::Seq(inner) => raw_parts.extend(inner.into_vec()),
+                    other => raw_parts.push(other),
                 }
             }
+            let mut parts: Vec<Node> = Vec::with_capacity(raw_parts.len());
+            let mut lit_buf: Vec<u8> = Vec::new();
+            let flush_lit = |parts: &mut Vec<Node>, lit_buf: &mut Vec<u8>| {
+                if lit_buf.len() >= 2 {
+                    parts.push(Node::Lit(std::mem::take(lit_buf).into_boxed_slice()));
+                } else if let Some(b) = lit_buf.pop() {
+                    parts.push(Node::Char(Pred {
+                        ascii: 1u128 << b,
+                        other: Some(CharPred::Is(u32::from(b))),
+                    }));
+                }
+            };
+            for part in raw_parts {
+                match &part {
+                    Node::Char(pred) if exact_ascii_byte(pred).is_some() => {
+                        if let Some(b) = exact_ascii_byte(pred) {
+                            lit_buf.push(b);
+                        }
+                    }
+                    Node::Lit(bytes) => lit_buf.extend_from_slice(bytes),
+                    _ => {
+                        flush_lit(&mut parts, &mut lit_buf);
+                        parts.push(part);
+                    }
+                }
+            }
+            flush_lit(&mut parts, &mut lit_buf);
             match parts.len() {
                 0 => Node::Null,
                 1 => parts.pop()?,
@@ -502,6 +543,24 @@ impl Run<'_> {
                 Some((c, after)) if pred.matches(c) => self.proceed(after, k),
                 _ => Ok(None),
             },
+            Node::Lit(lit) => {
+                let n = lit.len();
+                if self.steps.saturating_add(n.saturating_sub(1)) >= self.max_steps {
+                    self.steps = self.max_steps;
+                    return Err(BailReason::Budget);
+                }
+                self.steps += n.saturating_sub(1);
+                if self
+                    .input
+                    .as_bytes()
+                    .get(pos..pos + n)
+                    .is_some_and(|slice| slice == &**lit)
+                {
+                    self.proceed(pos + n, k)
+                } else {
+                    Ok(None)
+                }
+            }
             Node::Seq(items) => self.proceed(pos, &Cont::Seq { items, next: k }),
             Node::Alt(alts) => {
                 for alt in alts {
@@ -561,6 +620,17 @@ impl Run<'_> {
     /// as in the set search.
     #[inline(always)]
     fn at_word_boundary(&self, pos: usize) -> bool {
+        let bytes = self.input.as_bytes();
+        if pos == 0 || pos >= bytes.len() {
+            return true;
+        }
+        let prev_b = bytes[pos - 1];
+        let next_b = bytes[pos];
+        if prev_b < 128 && next_b < 128 {
+            let pw = prev_b.is_ascii_alphanumeric() || prev_b == b'_';
+            let nw = next_b.is_ascii_alphanumeric() || next_b == b'_';
+            return pw != nw;
+        }
         let prev = self.input.get(..pos).and_then(|s| s.chars().next_back());
         let next = self.input.get(pos..).and_then(|s| s.chars().next());
         match (prev, next) {
@@ -591,39 +661,125 @@ impl Run<'_> {
             }
             return Ok(None);
         }
+        let bytes = self.input.as_bytes();
+        let ascii = pred.ascii;
         let mut end = pos;
-        while let Some((c, after)) = self.next_char(end) {
-            if !pred.matches(c) {
-                break;
+        let mut budget_left = self.max_steps.saturating_sub(self.steps);
+        while end < bytes.len() {
+            let b = bytes[end];
+            if b < 128 {
+                if (ascii >> b) & 1 == 0 {
+                    break;
+                }
+                if budget_left == 0 {
+                    self.steps = self.max_steps;
+                    return Err(BailReason::Budget);
+                }
+                budget_left -= 1;
+                end += 1;
+            } else {
+                self.steps = self.max_steps - budget_left;
+                let Some((c, after)) = self.next_char(end) else {
+                    break;
+                };
+                if !pred.matches(c) {
+                    break;
+                }
+                self.charge()?;
+                budget_left = self.max_steps.saturating_sub(self.steps);
+                end = after;
             }
-            self.charge()?;
-            end = after;
         }
+        self.steps = self.max_steps - budget_left;
         // The longest run first, then one character less each time.
         while end > pos {
             self.try_choice()?;
             if let Some(found) = self.proceed(end, k)? {
                 return Ok(Some(found));
             }
-            end = self
-                .input
-                .get(..end)
-                .and_then(|s| s.chars().next_back())
-                .map_or(pos, |c| end - c.len_utf8());
+            if bytes[end - 1] < 128 {
+                end -= 1;
+            } else {
+                end = self
+                    .input
+                    .get(..end)
+                    .and_then(|s| s.chars().next_back())
+                    .map_or(pos, |c| end - c.len_utf8());
+            }
         }
         Ok(None)
     }
 
-    fn proceed(&mut self, pos: usize, k: &Cont<'_, '_>) -> Result<Option<usize>, BailReason> {
+    fn proceed(&mut self, mut pos: usize, k: &Cont<'_, '_>) -> Result<Option<usize>, BailReason> {
         match k {
             Cont::Done => Ok(Some(pos)),
-            Cont::Seq { items, next } => match items.split_first() {
-                None => self.proceed(pos, next),
-                Some((first, rest)) => {
-                    let k = Cont::Seq { items: rest, next };
-                    self.node(first, pos, &k)
+            Cont::Seq { items, next } => {
+                let mut items = *items;
+                // Advance deterministic prefix items iteratively without recursing.
+                while let Some((first, rest)) = items.split_first() {
+                    match first {
+                        Node::Char(pred) => {
+                            self.charge()?;
+                            match self.next_char(pos) {
+                                Some((c, after)) if pred.matches(c) => {
+                                    pos = after;
+                                    items = rest;
+                                }
+                                _ => return Ok(None),
+                            }
+                        }
+                        Node::Lit(lit) => {
+                            let n = lit.len();
+                            if self.steps.saturating_add(n) > self.max_steps {
+                                self.steps = self.max_steps;
+                                return Err(BailReason::Budget);
+                            }
+                            self.steps += n;
+                            if self
+                                .input
+                                .as_bytes()
+                                .get(pos..pos + n)
+                                .is_some_and(|slice| slice == &**lit)
+                            {
+                                pos += n;
+                                items = rest;
+                            } else {
+                                return Ok(None);
+                            }
+                        }
+                        Node::Begin => {
+                            self.charge()?;
+                            if pos != 0 {
+                                return Ok(None);
+                            }
+                            items = rest;
+                        }
+                        Node::End => {
+                            self.charge()?;
+                            if pos != self.input.len() {
+                                return Ok(None);
+                            }
+                            items = rest;
+                        }
+                        Node::Boundary => {
+                            self.charge()?;
+                            if !self.at_word_boundary(pos) {
+                                return Ok(None);
+                            }
+                            items = rest;
+                        }
+                        Node::Null => {
+                            self.charge()?;
+                            items = rest;
+                        }
+                        _ => {
+                            let k = Cont::Seq { items: rest, next };
+                            return self.node(first, pos, &k);
+                        }
+                    }
                 }
-            },
+                self.proceed(pos, next)
+            }
             Cont::Capture { group, start, next } => {
                 let slot = self.slots.get_mut(*group).ok_or(BailReason::Limit)?;
                 let old = slot.replace((*start, pos - start));

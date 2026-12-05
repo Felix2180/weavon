@@ -159,51 +159,65 @@ impl<'a, 'c> Parser<'a, 'c> {
             source,
             "\\linebreak" | "\\nolinebreak" | "\\pagebreak" | "\\nopagebreak"
         );
-        if !self.raw_tex()
-            && self.recorders.is_empty()
+        if self.recorders.is_empty()
             && self.pending.is_empty()
             && self.skips.is_empty()
             && self.copies == 0
         {
+            let raw_tex = self.raw_tex();
             let start_pos = self.position;
+            let start_bumps = self.bumps;
             if skip_spaces {
                 self.skip_word_spaces();
             }
             self.star();
-            self.raw_inline_suffix(spaces_after_option)?;
-            if self.field.is_none() {
+            let zero_copy_ok = if raw_tex {
+                self.try_raw_inline_suffix_zero_copy(spaces_after_option)?
+            } else {
+                self.raw_inline_suffix(spaces_after_option)?;
+                true
+            };
+            if zero_copy_ok {
                 let end_pos = self.position;
-                let raw = if end_pos == start_pos {
-                    Text::new(source)
-                } else {
-                    let first = self.tokens[start_pos];
-                    let last = self.tokens[end_pos - 1];
-                    let rest_start = first.span.byte_start();
-                    let rest_end = last.span.byte_start() + last.span.len();
-                    if start_pos > 0
-                        && self.tokens[start_pos - 1].span.is_source()
-                        && self.tokens[start_pos - 1].span.byte_start()
-                            + self.tokens[start_pos - 1].span.len()
-                            == rest_start
-                        && self.tokens[start_pos - 1].span.len() == source.len()
-                        && &self.input[self.tokens[start_pos - 1].span.byte_start()..rest_start]
-                            == source
-                    {
-                        Text::new(
-                            &self.input[self.tokens[start_pos - 1].span.byte_start()..rest_end],
-                        )
+                if raw_tex || self.field.is_none() {
+                    let raw = if end_pos == start_pos {
+                        Text::new(source)
                     } else {
-                        let rest = &self.input[rest_start..rest_end];
-                        let mut s = Text::with_capacity(source.len() + rest.len());
-                        s.push_str(source);
-                        s.push_str(rest);
-                        s
+                        let first = self.tokens[start_pos];
+                        let last = self.tokens[end_pos - 1];
+                        let rest_start = first.span.byte_start();
+                        let rest_end = last.span.byte_start() + last.span.len();
+                        if start_pos > 0
+                            && self.tokens[start_pos - 1].span.is_source()
+                            && self.tokens[start_pos - 1].span.byte_start()
+                                + self.tokens[start_pos - 1].span.len()
+                                == rest_start
+                            && self.tokens[start_pos - 1].span.len() == source.len()
+                            && &self.input[self.tokens[start_pos - 1].span.byte_start()..rest_start]
+                                == source
+                        {
+                            Text::new(
+                                &self.input[self.tokens[start_pos - 1].span.byte_start()..rest_end],
+                            )
+                        } else {
+                            let rest = &self.input[rest_start..rest_end];
+                            let mut s = Text::with_capacity(source.len() + rest.len());
+                            s.push_str(source);
+                            s.push_str(rest);
+                            s
+                        }
+                    };
+                    if raw_tex {
+                        out.push(Inline::raw_inline(Format::new("latex"), raw));
+                    } else {
+                        self.context
+                            .report(LogMessage::SkippedContent(raw, self.position_of_next()));
                     }
-                };
-                self.context
-                    .report(LogMessage::SkippedContent(raw, self.position_of_next()));
+                }
+                return Ok(());
             }
-            return Ok(());
+            self.position = start_pos;
+            self.bumps = start_bumps;
         }
         self.start_record_with(source);
         if skip_spaces {
@@ -220,6 +234,65 @@ impl<'a, 'c> Parser<'a, 'c> {
                 .report(LogMessage::SkippedContent(raw, self.position_of_next()));
         }
         Ok(())
+    }
+
+    /// Zero-copy scan of `raw_inline_suffix` for `raw_tex` when reading directly
+    /// from contiguous source tokens with no pending/recorded buffers. Returns
+    /// `Ok(false)` if any group contains an expandable token or is unclosed,
+    /// signaling the caller to fall back to the full recording path.
+    fn try_raw_inline_suffix_zero_copy(&mut self, spaces_after_option: bool) -> R<bool> {
+        let mut rounds = Rounds::default();
+        let initial_gap = self.bracket_gap().map_or(0, |(gap, _)| gap);
+        if initial_gap > 0 && self.closed_raw_option(initial_gap) {
+            for _ in 0..initial_gap {
+                self.bump();
+            }
+        }
+        loop {
+            self.round(&mut rounds)?;
+            match self.tokens.get(self.position).map(|tok| tok.kind()) {
+                Some(Kind::Other('[')) => {
+                    if !self.closed_raw_option(0) {
+                        break;
+                    }
+                    if self.skip_bracket_tokens() && spaces_after_option {
+                        self.skip_spaces();
+                    }
+                }
+                Some(Kind::Open) => {
+                    let mut p = self.position + 1;
+                    let mut nesting = 0usize;
+                    let mut closed = false;
+                    while let Some(&tok) = self.tokens.get(p) {
+                        if !tok.span.is_source() {
+                            return Ok(false);
+                        }
+                        match tok.kind() {
+                            Kind::Open => nesting += 1,
+                            Kind::Close if nesting == 0 => {
+                                p += 1;
+                                closed = true;
+                                break;
+                            }
+                            Kind::Close => nesting -= 1,
+                            Kind::Word | Kind::Symbol(_) if self.expands_raw_token(&tok) => {
+                                return Ok(false);
+                            }
+                            _ => {}
+                        }
+                        p += 1;
+                    }
+                    if !closed {
+                        return Ok(false);
+                    }
+                    self.bumps += p - self.position;
+                    self.position = p;
+                    self.expansion_call = None;
+                }
+                _ => break,
+            }
+        }
+        Ok(true)
     }
 
     pub(super) fn raw_inline_suffix(&mut self, spaces_after_option: bool) -> R<()> {

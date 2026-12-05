@@ -128,6 +128,16 @@ impl<'s> Inl<'_, 's> {
     }
 
     fn fill_brackets(&mut self) {
+        const BRACKET_SCAN: [bool; 256] = {
+            let mut t = [false; 256];
+            t[b'\\' as usize] = true;
+            t[b'`' as usize] = true;
+            t[b'<' as usize] = true;
+            t[b'$' as usize] = true;
+            t[b'[' as usize] = true;
+            t[b']' as usize] = true;
+            t
+        };
         let mut matches = {
             let mut tables = self.ix.tables.borrow_mut();
             let mut buf = std::mem::take(&mut tables.brackets);
@@ -145,6 +155,12 @@ impl<'s> Inl<'_, 's> {
         let hi = self.s.hi;
         let mut k = 0;
         while k < hi {
+            while k < hi && !BRACKET_SCAN[usize::from(bytes[k])] {
+                k += 1;
+            }
+            if k >= hi {
+                break;
+            }
             match bytes[k] {
                 b'\\' => {
                     k = self.s.next_pos(k + 1);
@@ -352,9 +368,31 @@ impl<'s> Inl<'_, 's> {
         self.inside(close)
     }
 
+    /// Fast bounded scan for a simple `[...]` starting at `open` (known to be
+    /// outside code/math/HTML) before materializing the full bracket table.
+    fn fast_simple_bracket_close(&self, open: usize) -> Option<usize> {
+        let bytes = self.s.bytes();
+        let limit = (open + 1 + 96).min(self.s.hi);
+        let mut k = open + 1;
+        while k < limit {
+            match bytes[k] {
+                b']' => return Some(k),
+                b'\\' | b'`' | b'<' | b'$' | b'[' => return None,
+                _ => k += 1,
+            }
+        }
+        None
+    }
+
     pub(super) fn bracket(&mut self, image: bool, out: &mut Vec<Inline>) -> bool {
         let open = if image { self.i + 1 } else { self.i };
-        let Some(close) = self.matching_bracket(open) else {
+        let close = if !self.ix.tables.borrow().brackets_ready
+            && let Some(c) = self.fast_simple_bracket_close(open)
+        {
+            c
+        } else if let Some(c) = self.matching_bracket(open) {
+            c
+        } else {
             let crosses = self
                 .ix
                 .tables

@@ -74,28 +74,54 @@ impl Inlines {
         // The four white space characters are ASCII, so each run ends at a
         // character boundary. Only the first piece can join the inline before
         // it. After it, words and runs of white space alternate and do not join.
-        let is_space = |b: &u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r');
-        let mut rest = text;
-        let mut first_piece = true;
-        while let Some(&first) = rest.as_bytes().first() {
-            let (inline, n) = if is_space(&first) {
-                let n = rest.bytes().take_while(is_space).count();
-                let run = rest.get(..n).unwrap_or("");
-                (break_inline(run.contains(['\n', '\r'])), n)
+        let bytes = text.as_bytes();
+        let len = bytes.len();
+        let mut i = 0;
+        while i < len {
+            let b = bytes[i];
+            if b <= b' ' && matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
+                let start = i;
+                let mut has_nl = b == b'\n' || b == b'\r';
+                i += 1;
+                while i < len {
+                    let c = bytes[i];
+                    if c > b' ' {
+                        break;
+                    }
+                    if c == b'\n' || c == b'\r' {
+                        has_nl = true;
+                    } else if c != b' ' && c != b'\t' {
+                        break;
+                    }
+                    i += 1;
+                }
+                let inline = break_inline(has_nl);
+                if start == 0 {
+                    self.push(inline);
+                } else {
+                    self.0.push(inline);
+                }
             } else {
-                let n = rest
-                    .bytes()
-                    .position(|b| is_space(&b))
-                    .unwrap_or(rest.len());
-                (Inline::Str(rest.get(..n).unwrap_or("").into()), n)
-            };
-            if first_piece {
-                self.push(inline);
-                first_piece = false;
-            } else {
-                self.0.push(inline);
+                let start = i;
+                i += 1;
+                while i < len {
+                    let c = bytes[i];
+                    if c <= b' ' && matches!(c, b' ' | b'\t' | b'\n' | b'\r') {
+                        break;
+                    }
+                    i += 1;
+                }
+                let word = &text[start..i];
+                if start == 0 {
+                    if let Some(Inline::Str(a)) = self.0.last_mut() {
+                        a.push_str(word);
+                    } else {
+                        self.0.push(Inline::Str(word.into()));
+                    }
+                } else {
+                    self.0.push(Inline::Str(word.into()));
+                }
             }
-            rest = rest.get(n..).unwrap_or("");
         }
     }
 }

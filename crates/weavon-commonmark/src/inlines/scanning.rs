@@ -50,26 +50,28 @@ impl<'a, 'e> Parser<'a, 'e> {
     /// node, so one slice holds them all. Without `autolink` each special
     /// character is ASCII, so the byte scan stops at a character boundary.
     fn plain_run(&mut self) {
+        let s = self.s;
+        let len = s.len();
+        let special = &self.config().special;
+        let mut pos = self.pos;
         loop {
-            while self.pos < self.s.len() && !self.is_special(self.pos) {
+            while pos < len && !special[usize::from(s[pos])] {
                 crate::steps::add(1);
-                self.pos += 1;
+                pos += 1;
             }
-            if self.peek() != b' ' {
+            if pos >= len || s[pos] != b' ' {
+                self.pos = pos;
                 return;
             }
-            let spaces = self
-                .s
-                .get(self.pos..)
-                .unwrap_or(&[])
-                .iter()
-                .take_while(|b| **b == b' ')
-                .count();
-            if self.byte(self.pos + spaces) == b'\n' {
+            let sp_start = pos;
+            while pos < len && s[pos] == b' ' {
+                pos += 1;
+            }
+            if pos < len && s[pos] == b'\n' {
+                self.pos = sp_start;
                 return;
             }
-            crate::steps::add(spaces as u64);
-            self.pos += spaces;
+            crate::steps::add((pos - sp_start) as u64);
         }
     }
 
@@ -349,6 +351,7 @@ impl<'a, 'e> Parser<'a, 'e> {
             && (spec.intraword || !right || preceded_punct)
             && !(ch == b'\'' && self.bracket_end == Some(start));
         let can_close = right && (spec.intraword || !left || followed_punct);
+        self.has_delims = true;
         self.append(Kind::Delim(Run {
             ch,
             count,

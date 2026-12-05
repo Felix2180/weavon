@@ -72,6 +72,9 @@ impl Inlines {
     /// Returns the items in a vector without free capacity, for the
     /// document. The buffer stays free for the next list.
     pub(crate) fn into_exact(mut self) -> Vec<Inline> {
+        if self.0.is_empty() {
+            return Vec::new();
+        }
         let mut exact = Vec::with_capacity(self.0.len());
         exact.append(&mut self.0);
         exact
@@ -229,54 +232,88 @@ fn plain_words(text: &str, mode: TextMode, extensions: Extensions, out: &mut Inl
     let smart = extensions.contains(Extension::Smart);
     let legacy = mode != TextMode::Attribute;
     let bytes = text.as_bytes();
-    // U+0080 to U+009F are the bytes C2 80 to C2 9F in UTF-8.
-    let special = |i: usize, b: u8| match b {
-        b'$' => dollars,
-        b'\\' => backslash,
-        b'-' | b'.' | b'\'' | b'"' => smart,
-        0xC2 => {
-            legacy
-                && bytes
-                    .get(i + 1)
-                    .is_some_and(|next| (0x80..=0x9F).contains(next))
+    if !dollars && !backslash && !smart {
+        if legacy {
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] == 0xC2
+                    && bytes
+                        .get(i + 1)
+                        .is_some_and(|next| (0x80..=0x9F).contains(next))
+                {
+                    return false;
+                }
+                i += 1;
+            }
         }
-        _ => false,
-    };
-    // A table finds the few bytes that can be special; `special` decides.
-    let mut from = 0;
-    while let Some(offset) = bytes
-        .get(from..)
-        .unwrap_or_default()
-        .iter()
-        .position(|&b| MAYBE_SPECIAL[usize::from(b)])
-    {
-        let at = from + offset;
-        if special(at, bytes[at]) {
-            return false;
+    } else {
+        // A table finds the few bytes that can be special; exact lookahead decides.
+        let mut i = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if MAYBE_SPECIAL[usize::from(b)] {
+                let is_special = match b {
+                    b'$' => dollars,
+                    b'\\' => backslash,
+                    b'-' => smart && bytes.get(i + 1) == Some(&b'-'),
+                    b'.' => {
+                        smart && bytes.get(i + 1) == Some(&b'.') && bytes.get(i + 2) == Some(&b'.')
+                    }
+                    b'\'' | b'"' => smart,
+                    0xC2 => {
+                        legacy
+                            && bytes
+                                .get(i + 1)
+                                .is_some_and(|next| (0x80..=0x9F).contains(next))
+                    }
+                    _ => false,
+                };
+                if is_special {
+                    return false;
+                }
+            }
+            i += 1;
         }
-        from = at + 1;
     }
     // The white space characters are ASCII, so each run ends at a character boundary.
-    let white = |b: &u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r');
-    let mut rest = text;
-    while let Some(first) = rest.as_bytes().first() {
-        let n = if white(first) {
-            let n = rest.bytes().take_while(white).count();
-            let run = rest.get(..n).unwrap_or("");
-            out.push(if run.contains(['\n', '\r']) {
+    // Only the first piece can join the previous inline in `out`; all following
+    // pieces alternate between words and whitespace runs and never merge.
+    let mut i = 0;
+    let mut first_piece = true;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let inline = if matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
+            let mut has_nl = matches!(b, b'\n' | b'\r');
+            i += 1;
+            while i < bytes.len() {
+                match bytes[i] {
+                    b' ' | b'\t' => i += 1,
+                    b'\n' | b'\r' => {
+                        has_nl = true;
+                        i += 1;
+                    }
+                    _ => break,
+                }
+            }
+            if has_nl {
                 Inline::SoftBreak
             } else {
                 Inline::Space
-            });
-            n
+            }
         } else {
-            let n = rest.bytes().position(|b| white(&b)).unwrap_or(rest.len());
-            out.push(Inline::Str(weavon_ast::Text::new(
-                rest.get(..n).unwrap_or(""),
-            )));
-            n
+            let start = i;
+            i += 1;
+            while i < bytes.len() && !matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r') {
+                i += 1;
+            }
+            Inline::Str(weavon_ast::Text::new(&text[start..i]))
         };
-        rest = rest.get(n..).unwrap_or("");
+        if first_piece {
+            out.push(inline);
+            first_piece = false;
+        } else {
+            out.0.push(inline);
+        }
     }
     true
 }

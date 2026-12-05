@@ -1,15 +1,13 @@
 //! Syntax highlighting of `CodeBlock` and `Code` elements with
 //! `weavon-highlight`, as Pandoc 3.13 does with skylighting.
 
-use std::fmt::Write as _;
-
 use crate::Version;
 use crate::html::{Attrs, Html};
 use weavon_ast::{Attr, Text};
 use weavon_core::{Context, Error, LogMessage, Result, WriterOptions};
 use weavon_highlight::{
-    FormatOptions, HighlightError, HtmlVersion, MAX_THEME_BYTES, Registry, SourceLine, Style,
-    Syntax, TokenType, html_block, html_inline, tokenize_slices,
+    FormatOptions, HighlightError, HtmlVersion, MAX_THEME_BYTES, Registry, SliceSession,
+    SourceLine, Style, Syntax, TokenType, html_block, html_inline, tokenize_slices,
 };
 
 /// Adds the syntax definition files of the options to the embedded
@@ -70,22 +68,24 @@ impl Html<'_> {
         attr: &Attr,
         code: &str,
         id: &str,
-        streamed: impl FnOnce(
+        streamed: impl for<'s> FnOnce(
             &FormatOptions,
-            &Registry,
-            Option<&Syntax>,
+            &'s Registry,
+            Option<&'s Syntax>,
+            Option<&mut SliceSession<'s>>,
         ) -> std::result::Result<T, String>,
         owned: impl FnOnce(&FormatOptions, &[SourceLine]) -> T,
     ) -> Result<Option<T>> {
         if self.options.highlight_style.is_none() {
             return Ok(None);
         }
-        let registry = self
-            .registry
-            .as_ref()
-            .unwrap_or_else(|| Registry::embedded());
+        let use_embedded = self.registry.is_none();
         // The slice tokenizer has no deadline parameter.
         let result = if self.deadline.is_some() {
+            let registry = self
+                .registry
+                .as_ref()
+                .unwrap_or_else(|| Registry::embedded());
             registry
                 .highlight_classes_with_deadline(&attr.classes, code, self.max_depth, self.deadline)
                 .map(|result| {
@@ -94,7 +94,8 @@ impl Html<'_> {
                         owned(&opts, &highlighted.lines)
                     })
                 })
-        } else {
+        } else if use_embedded {
+            let registry = Registry::embedded();
             let syntax = registry.lookup_classes(&attr.classes);
             if syntax.is_none()
                 && !attr
@@ -107,7 +108,28 @@ impl Html<'_> {
             let language =
                 syntax.map_or_else(String::new, |syntax| syntax.short_name().to_lowercase());
             let opts = self.format_options(attr, id, &language);
-            Some(streamed(&opts, registry, syntax).map_err(HighlightError::Failed))
+            let session = self
+                .highlight_session
+                .get_or_insert_with(|| SliceSession::new(registry));
+            Some(streamed(&opts, registry, syntax, Some(session)).map_err(HighlightError::Failed))
+        } else {
+            let registry = self
+                .registry
+                .as_ref()
+                .unwrap_or_else(|| Registry::embedded());
+            let syntax = registry.lookup_classes(&attr.classes);
+            if syntax.is_none()
+                && !attr
+                    .classes
+                    .iter()
+                    .any(|c| c == "numberLines" || c == "number-lines")
+            {
+                return Ok(None);
+            }
+            let language =
+                syntax.map_or_else(String::new, |syntax| syntax.short_name().to_lowercase());
+            let opts = self.format_options(attr, id, &language);
+            Some(streamed(&opts, registry, syntax, None).map_err(HighlightError::Failed))
         };
         match result {
             None => Ok(None),
@@ -168,15 +190,17 @@ impl Html<'_> {
             attr,
             code,
             &id,
-            |opts, registry, syntax| {
+            |opts, registry, syntax, session| {
                 let mut block = html_block(opts, &[], version);
                 block.code.truncate(block.code.len() - "</code>".len());
+                block.code.reserve(code.len().saturating_mul(3) + 64);
                 stream_html(
                     &mut block.code,
                     Some(version),
                     opts,
                     registry,
                     syntax,
+                    session,
                     code,
                     depth,
                 )?;
@@ -231,7 +255,7 @@ impl Html<'_> {
             attr,
             code,
             "",
-            |opts, registry, syntax| {
+            |opts, registry, syntax, session| {
                 let mut inline = html_inline(opts, &[]);
                 stream_html(
                     &mut inline.content,
@@ -239,6 +263,7 @@ impl Html<'_> {
                     opts,
                     registry,
                     syntax,
+                    session,
                     code,
                     depth,
                 )?;
@@ -267,27 +292,39 @@ impl Html<'_> {
     }
 }
 
-fn stream_html(
+#[allow(clippy::too_many_arguments)]
+fn stream_html<'s>(
     out: &mut String,
     version: Option<HtmlVersion>,
     opts: &FormatOptions,
-    registry: &Registry,
-    syntax: Option<&Syntax>,
+    registry: &'s Registry,
+    syntax: Option<&'s Syntax>,
+    session: Option<&mut SliceSession<'s>>,
     code: &str,
     depth: usize,
 ) -> std::result::Result<(), String> {
+    let mut escaped_prefix = String::with_capacity(opts.line_id_prefix.len());
+    escape_html(&mut escaped_prefix, &opts.line_id_prefix);
     let mut renderer = CodeHtml {
         out,
-        opts,
+        escaped_prefix: &escaped_prefix,
+        start_number: opts.start_number,
+        number_lines: opts.number_lines,
         version,
         line: None,
         token: None,
     };
     let lines = code.split_terminator('\n');
     let line_count = if let Some(syntax) = syntax {
-        tokenize_slices(registry, syntax, code, depth, |line, kind, text| {
-            renderer.token(line, kind, text);
-        })?;
+        if let Some(session) = session {
+            session.tokenize_slices(syntax, code, depth, |line, kind, text| {
+                renderer.token(line, kind, text);
+            })?;
+        } else {
+            tokenize_slices(registry, syntax, code, depth, |line, kind, text| {
+                renderer.token(line, kind, text);
+            })?;
+        }
         lines.count()
     } else {
         let mut count = 0;
@@ -304,9 +341,32 @@ fn stream_html(
     Ok(())
 }
 
+fn push_i64(out: &mut String, value: i64) {
+    let mut buf = [0u8; 21];
+    let mut at = buf.len();
+    let mut n = value.unsigned_abs();
+    loop {
+        at -= 1;
+        buf[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    if value < 0 {
+        at -= 1;
+        buf[at] = b'-';
+    }
+    if let Ok(s) = std::str::from_utf8(&buf[at..]) {
+        out.push_str(s);
+    }
+}
+
 struct CodeHtml<'a> {
     out: &'a mut String,
-    opts: &'a FormatOptions,
+    escaped_prefix: &'a str,
+    start_number: i64,
+    number_lines: bool,
     version: Option<HtmlVersion>,
     line: Option<usize>,
     token: Option<TokenType>,
@@ -317,7 +377,7 @@ impl CodeHtml<'_> {
         // The oracle stops at the last number representable by its integer type.
         let last = self
             .version
-            .map_or(u64::MAX, |_| i64::MAX.abs_diff(self.opts.start_number));
+            .map_or(u64::MAX, |_| i64::MAX.abs_diff(self.start_number));
         let next = self.line.map_or(0, |line| line + 1);
         for line in next..=target.min(usize::try_from(last).unwrap_or(usize::MAX)) {
             if self.line.is_some() {
@@ -326,24 +386,28 @@ impl CodeHtml<'_> {
             }
             self.line = Some(line);
             if let Some(version) = self.version {
-                let number = self.opts.start_number.wrapping_add(line as i64);
-                let prefix = &self.opts.line_id_prefix;
+                let number = self.start_number.wrapping_add(line as i64);
                 self.out.push_str("<span id=\"");
-                escape_html(self.out, prefix);
-                let _ = write!(self.out, "{number}\"><a href=\"#");
-                escape_html(self.out, prefix);
-                let _ = write!(self.out, "{number}\"");
-                if version == HtmlVersion::Html5 {
-                    if self.opts.number_lines {
-                        let _ = write!(self.out, " aria-label=\"{number}\"");
-                    } else {
-                        self.out.push_str(" aria-hidden=\"true\"");
+                self.out.push_str(self.escaped_prefix);
+                push_i64(self.out, number);
+                self.out.push_str("\"><a href=\"#");
+                self.out.push_str(self.escaped_prefix);
+                push_i64(self.out, number);
+                if version == HtmlVersion::Html5 && !self.number_lines {
+                    self.out
+                        .push_str("\" aria-hidden=\"true\" tabindex=\"-1\"></a>");
+                } else {
+                    self.out.push('"');
+                    if version == HtmlVersion::Html5 && self.number_lines {
+                        self.out.push_str(" aria-label=\"");
+                        push_i64(self.out, number);
+                        self.out.push('"');
                     }
+                    if !self.number_lines {
+                        self.out.push_str(" tabindex=\"-1\"");
+                    }
+                    self.out.push_str("></a>");
                 }
-                if !self.opts.number_lines {
-                    self.out.push_str(" tabindex=\"-1\"");
-                }
-                self.out.push_str("></a>");
             }
         }
         self.line == Some(target)

@@ -271,11 +271,11 @@ fn canonicalize(tokens: &mut BorrowedTokens<'_>) {
             .collect()
     };
     // Most names are already ASCII lower case without a prefix: they stay.
-    let canonical = |text: &str| {
-        text.bytes()
-            .all(|b| b.is_ascii() && !b.is_ascii_uppercase())
+    let canonical = |text: &str| text.bytes().all(|b| b < 128 && !b.is_ascii_uppercase());
+    let canonical_tag = |name: &str| {
+        name.bytes()
+            .all(|b| b < 128 && !b.is_ascii_uppercase() && b != b':')
     };
-    let canonical_tag = |name: &str| canonical(name) && !name.contains(':');
     let canonicalize_tag = |name: &mut Cow<'_, str>| {
         if canonical_tag(name) {
             return;
