@@ -2,8 +2,9 @@ use weavon_ast::Text;
 
 use super::commands::{SIZES, delimiter_command, lookup, sym};
 use super::{
-    EXPECTING_COLUMNS, EXPECTING_DELIMITER, EXPECTING_ENVIRONMENT, EXPECTING_SPACE, Parsed, Parser,
-    Stop, char_text, is_tex_space, quoted, single,
+    EXPECTING_CELL, EXPECTING_COLUMNS, EXPECTING_DELIMITER, EXPECTING_ENVIRONMENT,
+    EXPECTING_LATER_CELL, EXPECTING_SPACE, ParseFailure, Parsed, Parser, Stop, char_text,
+    is_tex_space, quoted, single,
 };
 use crate::symbols::{is_delimiter, is_sized_delimiter};
 use crate::tree::{Aligns, Exp, Row};
@@ -317,7 +318,17 @@ impl Parser {
         let mut row = Vec::new();
         loop {
             let cell = if stop == Stop::Cell {
-                self.list(Stop::Cell)?
+                let later = !row.is_empty();
+                match self.list(Stop::Cell) {
+                    // In a cell after `&`, Pandoc 3.13 expects only the end of the cell.
+                    Err(failure) if later && failure.message.ends_with(EXPECTING_CELL) => {
+                        return Err(ParseFailure {
+                            column: failure.column,
+                            message: format!("unexpected eof\n  {EXPECTING_LATER_CELL}"),
+                        });
+                    }
+                    cell => cell?,
+                }
             } else {
                 self.substack_line()?
             };

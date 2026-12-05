@@ -56,6 +56,11 @@ pub enum MathError {
 }
 
 impl MathError {
+    /// True for the error of a formula that nests deeper than the limit.
+    fn is_depth_error(&self) -> bool {
+        matches!(self, MathError::Parse { message, .. } if message.contains("maximum nesting depth"))
+    }
+
     /// The detail of the warning for the formula `tex`: the text of
     /// `LogMessage::CouldNotConvertTexMath(tex, detail)` in `weavon-core`.
     /// It is empty when the formula parses. The caller writes the TeX source
@@ -178,15 +183,22 @@ pub fn to_mathml_flavor_into(
     flavor: MathMlFlavor,
     out: &mut String,
 ) -> Result<(), MathError> {
-    let max_depth = if flavor == MathMlFlavor::Odt {
-        max_depth.min(WRITER_DEPTH_LIMIT)
-    } else {
-        max_depth
-    };
-    let items = parse(tex, max_depth)?;
     let display = kind == MathType::DisplayMath;
-    render::mathml_into(&items, display, tex, flavor, out);
-    Ok(())
+    match parse_within(tex, max_depth) {
+        Ok(items) => {
+            render::mathml_into(&items, display, tex, flavor, out);
+            Ok(())
+        }
+        Err(error) => {
+            let source = tex.to_owned();
+            out.push_str(&render_deep(tex, max_depth, error, move |items| {
+                let mut xml = String::new();
+                render::mathml_into(items, display, &source, flavor, &mut xml);
+                Ok(xml)
+            })?);
+            Ok(())
+        }
+    }
 }
 
 /// Converts a formula to the inline list that Pandoc writes for a format with
@@ -205,45 +217,108 @@ pub fn to_mathml_flavor_into(
 /// );
 /// ```
 pub fn to_inlines(_kind: MathType, tex: &str, max_depth: usize) -> Result<Vec<Inline>, MathError> {
-    let items = parse(tex, max_depth)?;
-    render::inlines(&items).map_err(|render::Unsupported| MathError::Unsupported)
+    render_within(tex, max_depth, |items| {
+        render::inlines(items).map_err(|render::Unsupported| MathError::Unsupported)
+    })
 }
 
-// The shared parser uses the call stack. The writer limit keeps parsing
-// and rendering within a 2 MiB thread stack, even with a higher caller limit.
+// The shared parser and the renderers use the call stack. On the thread of
+// the caller they stop at 256 levels: that fits in a 2 MiB thread stack in a
+// debug build, even with a higher caller limit.
 const WRITER_DEPTH_LIMIT: usize = 256;
 
+/// The native SVG renderer stays within the writer limit.
+const SVG_DEPTH_LIMIT: usize = WRITER_DEPTH_LIMIT;
+
+/// The stack of a thread for a formula deeper than [`WRITER_DEPTH_LIMIT`]:
+/// 16 KiB for each level, at most 1 GiB. The system gives memory to a stack
+/// only when the thread uses it.
+fn deep_stack(max_depth: usize) -> usize {
+    max_depth.saturating_mul(16 * 1024).min(1 << 30)
+}
+
+/// Parses `tex` on the thread of the caller, within the smaller of
+/// `max_depth` and [`WRITER_DEPTH_LIMIT`].
+fn parse_within(tex: &str, max_depth: usize) -> Result<Vec<tree::Exp>, MathError> {
+    parse(tex, max_depth.min(WRITER_DEPTH_LIMIT))
+}
+
+/// Parses `tex` and renders the tree. Pandoc 3.13 has no nesting limit, so a
+/// formula that nests deeper than [`WRITER_DEPTH_LIMIT`] runs again within
+/// `max_depth` on a new thread (see [`render_deep`]).
+fn render_within<T, F>(tex: &str, max_depth: usize, render: F) -> Result<T, MathError>
+where
+    T: Send + 'static,
+    F: Fn(&[tree::Exp]) -> Result<T, MathError> + Send + 'static,
+{
+    match parse_within(tex, max_depth) {
+        Ok(items) => render(&items),
+        Err(error) => render_deep(tex, max_depth, error, render),
+    }
+}
+
+/// Handles the parse `error` of [`parse_within`]. A depth error below
+/// `max_depth` runs the parse and `render` again within `max_depth`, on a
+/// new thread with a stack for that limit, so that a deep formula cannot
+/// overflow the stack of the caller. When the thread cannot start, the
+/// depth error stays. Other errors stay.
+fn render_deep<T, F>(
+    tex: &str,
+    max_depth: usize,
+    error: MathError,
+    render: F,
+) -> Result<T, MathError>
+where
+    T: Send + 'static,
+    F: Fn(&[tree::Exp]) -> Result<T, MathError> + Send + 'static,
+{
+    if max_depth <= WRITER_DEPTH_LIMIT || !error.is_depth_error() {
+        return Err(error);
+    }
+    let tex = tex.to_owned();
+    std::thread::Builder::new()
+        .stack_size(deep_stack(max_depth))
+        .spawn(move || render(&parse(&tex, max_depth)?))
+        .ok()
+        .and_then(|thread| thread.join().ok())
+        .unwrap_or(Err(error))
+}
+
 /// Converts TeX to a Typst math body without dollar signs.
-/// The parser uses the smaller of `max_depth` and 256.
+/// Nesting deeper than `max_depth` is a failure.
 pub fn to_typst(kind: MathType, tex: &str, max_depth: usize) -> Result<String, MathError> {
-    let items = parse(tex, max_depth.min(WRITER_DEPTH_LIMIT))?;
-    typst::render(&items, kind == MathType::DisplayMath)
-        .map_err(|render::Unsupported| MathError::Unsupported)
+    let display = kind == MathType::DisplayMath;
+    render_within(tex, max_depth, move |items| {
+        typst::render(items, display).map_err(|render::Unsupported| MathError::Unsupported)
+    })
 }
 
 /// Converts TeX to an Office Math Markup Language `<m:oMath>` element.
 /// The caller adds `<m:oMathPara>` for display math.
-/// The parser uses the smaller of `max_depth` and 256.
+/// Nesting deeper than `max_depth` is a failure.
 pub fn to_omml(kind: MathType, tex: &str, max_depth: usize) -> Result<String, MathError> {
-    let items = parse(tex, max_depth.min(WRITER_DEPTH_LIMIT))?;
-    omml::render(&items, kind == MathType::DisplayMath)
-        .map_err(|render::Unsupported| MathError::Unsupported)
+    let display = kind == MathType::DisplayMath;
+    render_within(tex, max_depth, move |items| {
+        omml::render(items, display).map_err(|render::Unsupported| MathError::Unsupported)
+    })
 }
 
 /// Converts TeX to an eqn body without delimiters.
-/// The parser uses the smaller of `max_depth` and 256.
+/// Nesting deeper than `max_depth` is a failure.
 pub fn to_eqn(kind: MathType, tex: &str, max_depth: usize) -> Result<String, MathError> {
-    let items = parse(tex, max_depth.min(WRITER_DEPTH_LIMIT))?;
-    eqn::render(&items, kind == MathType::DisplayMath)
-        .map_err(|render::Unsupported| MathError::Unsupported)
+    let display = kind == MathType::DisplayMath;
+    render_within(tex, max_depth, move |items| {
+        eqn::render(items, display).map_err(|render::Unsupported| MathError::Unsupported)
+    })
 }
 
-/// Converts TeX to a StarMath body. The parser uses the smaller of
-/// `max_depth` and 256.
+/// Converts TeX to a StarMath body. Nesting deeper than `max_depth` is a
+/// failure.
 pub fn to_starmath(kind: MathType, tex: &str, max_depth: usize) -> Result<String, MathError> {
-    let items = parse(tex, max_depth.min(WRITER_DEPTH_LIMIT))?;
-    starmath::render(&items, kind == MathType::DisplayMath)
-        .map_err(|render::Unsupported| MathError::Unsupported)
+    let display = kind == MathType::DisplayMath;
+    render_within(tex, max_depth, move |items| {
+        starmath::render(items, display).map_err(|render::Unsupported| MathError::Unsupported)
+    })
 }
 
 /// Converts TeX math to a self-contained inline `<svg>` element for
@@ -265,7 +340,7 @@ pub fn to_starmath(kind: MathType, tex: &str, max_depth: usize) -> Result<String
 /// assert!(svg.ends_with("</svg>"));
 /// ```
 pub fn to_svg(kind: MathType, tex: &str, max_depth: usize) -> Result<String, MathError> {
-    let limit = max_depth.min(WRITER_DEPTH_LIMIT);
+    let limit = max_depth.min(SVG_DEPTH_LIMIT);
     let items = parse(tex, limit)?;
     // A tree that the parser accepts is never deeper than its limit, so the
     // layout limit only guards the stack.
@@ -296,7 +371,7 @@ pub fn layout_tex(
     max_depth: usize,
     metrics: &dyn MathMetrics,
 ) -> Result<DisplayList, MathError> {
-    let limit = max_depth.min(WRITER_DEPTH_LIMIT);
+    let limit = max_depth.min(SVG_DEPTH_LIMIT);
     let items = parse(tex, limit)?;
     svg::layout_items(&items, display, limit, metrics)
         .map_err(|render::Unsupported| MathError::Unsupported)

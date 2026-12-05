@@ -318,3 +318,4595 @@ D	\gcd(a,b)	func gcd(a, b)
 D	\bmod	
 D	a \bmod b	a{ func mod b}
 D	\pmod{n}	(func mod n)
+I	x^2 + y^2 = z^2	x^2 + y^2 = z^2
+D	x^2 + y^2 = z^2	x^2 + y^2 = z^2
+I	E = mc^2	E = mc^2
+D	E = mc^2	E = mc^2
+I	a+b	a + b
+D	a+b	a + b
+I	x = 1	x = 1
+D	x = 1	x = 1
+I	x_1	x_1
+D	x_1	x_1
+I	y_2	y_2
+D	y_2	y_2
+I	\alpha	%ialpha
+D	\alpha	%ialpha
+I	\beta	%ibeta
+D	\beta	%ibeta
+I	\frac{1}{2}	size*0.7 {1 over 2}
+D	\frac{1}{2}	{1 over 2}
+I	\tfrac{x}{y}	size*0.7 {x over y}
+D	\tfrac{x}{y}	size*0.7 {x over y}
+I	\frac{\frac{1}{x}+1}{y}	size*0.7 {{size*0.7 {1 over x} + 1} over y}
+D	\frac{\frac{1}{x}+1}{y}	{{{1 over x} + 1} over y}
+I	\sqrt{2}	sqrt {2}
+D	\sqrt{2}	sqrt {2}
+I	\sqrt[n]{\sqrt[m]{x+1}}	nroot {n} {nroot {m} {{x + 1}}}
+D	\sqrt[n]{\sqrt[m]{x+1}}	nroot {n} {nroot {m} {{x + 1}}}
+I	\sqrt{\sqrt{\sqrt{a}}}	sqrt {sqrt {sqrt {a}}}
+D	\sqrt{\sqrt{\sqrt{a}}}	sqrt {sqrt {sqrt {a}}}
+I	x^{2n}	x^{{2n}}
+D	x^{2n}	x^{{2n}}
+I	x_{i,j}	x_{{i, j}}
+D	x_{i,j}	x_{{i, j}}
+I	a^{b^{c}}	a^{b^c}
+D	a^{b^{c}}	a^{b^c}
+I	{}^{14}C	{}^14 C
+D	{}^{14}C	{}^14 C
+I	f^{(n)}	f^{{(n)}}
+D	f^{(n)}	f^{{(n)}}
+I	|g|^{2} + e	{left lline g right rline}^2 + e
+D	|g|^{2} + e	{left lline g right rline}^2 + e
+I	\|v\|_2	{left ldline v right rdline}_2
+D	\|v\|_2	{left ldline v right rdline}_2
+I	|x|	left lline x right rline
+D	|x|	left lline x right rline
+I	\mathds{1}	nitalic 𝟙
+D	\mathds{1}	nitalic 𝟙
+I	\mathds{R}	nitalic ℝ
+D	\mathds{R}	nitalic ℝ
+I	\mathds{1}_{A}(x)	{nitalic 𝟙}_A(x)
+D	\mathds{1}_{A}(x)	{nitalic 𝟙}_A(x)
+I	x_{\text{max}}	x_&quot;max&quot;
+D	x_{\text{max}}	x_&quot;max&quot;
+I	T_{ij}^{kl}	T_{{ij}}^{{kl}}
+D	T_{ij}^{kl}	T_{{ij}}^{{kl}}
+I	e^{-x^2/2}	e^{{- x^2 / 2}}
+D	e^{-x^2/2}	e^{{- x^2 / 2}}
+I	\sum_{k=0}^{n-1} a_k	sum_{{k = 0}}^{{n - 1}} a_k
+D	\sum_{k=0}^{n-1} a_k	sum from k = 0 to n - 1 a_k
+I	\int_0^\infty e^{-x}\,dx	int_0^infinity e^{{- x}} dx
+D	\int_0^\infty e^{-x}\,dx	int_0^infinity e^{{- x}} dx
+I	\iint_D f	∬_D f
+D	\iint_D f	∬_D f
+I	\oint_C F \cdot dr	∮_C F cdot dr
+D	\oint_C F \cdot dr	∮_C F cdot dr
+I	\lim_{x \to 0} \frac{\sin x}{x} = 1	func lim_{{x toward 0}}size*0.7 {{sin x} over x} = 1
+D	\lim_{x \to 0} \frac{\sin x}{x} = 1	lim from x toward 0 {{sin x} over x} = 1
+I	\limsup_{n\to\infty} a_n	func limsup_{{n toward infinity}} a_n
+D	\limsup_{n\to\infty} a_n	limsup from n toward infinity a_n
+I	\max_{i} x_i	func max_i x_i
+D	\max_{i} x_i	{func max} csub {i} x_i
+I	\hat{a}	hat a
+D	\hat{a}	hat a
+I	\bar{b}	bar b
+D	\bar{b}	bar b
+I	\vec{v}	vec v
+D	\vec{v}	vec v
+I	\tilde{n}	tilde n
+D	\tilde{n}	tilde n
+I	\ddot{y}	ddot y
+D	\ddot{y}	ddot y
+I	\widehat{xyz}	hat {{xyz}}
+D	\widehat{xyz}	hat {{xyz}}
+I	\widetilde{abc}	tilde {{abc}}
+D	\widetilde{abc}	tilde {{abc}}
+I	\check{c}	check c
+D	\check{c}	check c
+I	\breve{u}	breve u
+D	\breve{u}	breve u
+I	\acute{e}	\acute{e}
+D	\acute{e}	\acute{e}
+I	\grave{a}	\grave{a}
+D	\grave{a}	\grave{a}
+I	\text{if } x	&quot;if &quot;x
+D	\text{if } x	&quot;if &quot;x
+I	\mathrm{d}x	nitalic dx
+D	\mathrm{d}x	nitalic dx
+I	\mathbf{v}	bold nitalic v
+D	\mathbf{v}	bold nitalic v
+I	\mathit{diff}	ital {diff}
+D	\mathit{diff}	ital {diff}
+I	\mathsf{A}	font sans nitalic A
+D	\mathsf{A}	font sans nitalic A
+I	\mathtt{code}	font fixed nitalic {code}
+D	\mathtt{code}	font fixed nitalic {code}
+I	\boldsymbol{\alpha}	bold {%ialpha}
+D	\boldsymbol{\alpha}	bold {%ialpha}
+I	\left( \frac{a}{b} \right)	left ( size*0.7 {a over b} right )
+D	\left( \frac{a}{b} \right)	left ( {a over b} right )
+I	\left[ x \right]	left [ x right ]
+D	\left[ x \right]	left [ x right ]
+I	\left\{ y \right\}	left lbrace y right rbrace
+D	\left\{ y \right\}	left lbrace y right rbrace
+I	\left\langle z \right\rangle	left langle z right rangle
+D	\left\langle z \right\rangle	left langle z right rangle
+I	\left. \frac{df}{dx} \right|_{x=0}	{left none size*0.7 {{df} over {dx}} right rline}_{{x = 0}}
+D	\left. \frac{df}{dx} \right|_{x=0}	{left none {{df} over {dx}} right rline}_{{x = 0}}
+I	\bigl( x \bigr)	(x)
+D	\bigl( x \bigr)	(x)
+I	x \in \mathbb{R}	x in nitalic ℝ
+D	x \in \mathbb{R}	x in nitalic ℝ
+I	\left\| v \right\| = 1	left ldline v right rdline = 1
+D	\left\| v \right\| = 1	left ldline v right rdline = 1
+I	\vec{a} + \vec{b}	vec a + vec b
+D	\vec{a} + \vec{b}	vec a + vec b
+I	\langle x, y \rangle	⟨x, y⟩
+D	\langle x, y \rangle	⟨x, y⟩
+I	\langle \alpha, \beta^2 \rangle	⟨%ialpha , %ibeta^2⟩
+D	\langle \alpha, \beta^2 \rangle	⟨%ialpha , %ibeta^2⟩
+I	x^{2}	x^2
+D	x^{2}	x^2
+I	y^{3}	y^3
+D	y^{3}	y^3
+I	y	y
+D	y	y
+I	z	z
+D	z	z
+I	w	w
+D	w	w
+I	v	v
+D	v	v
+I	x \text{ for all } y	x&quot; for all &quot;y
+D	x \text{ for all } y	x&quot; for all &quot;y
+I	a\,b\;c\quad d\qquad e\!f\ g~h	a b c ~ d ~~ ef g h
+D	a\,b\;c\quad d\qquad e\!f\ g~h	a b c ~ d ~~ ef g h
+I	1, 2, \ldots, n	1, 2, dotslow , n
+D	1, 2, \ldots, n	1, 2, dotslow , n
+I	a + \cdots + z	a + dotsaxis + z
+D	a + \cdots + z	a + dotsaxis + z
+I	\vdots	dotsvert
+D	\vdots	dotsvert
+I	\ddots	{} dotsdown {}
+D	\ddots	{} dotsdown {}
+I	\stackrel{\text{def}}{=}	\overset{\text{def}}{=}
+D	\stackrel{\text{def}}{=}	\overset{\text{def}}{=}
+I	\overset{!}{=}	\overset{!}{=}
+D	\overset{!}{=}	\overset{!}{=}
+I	\underset{x}{\arg\min}	{func arg func min}_x
+D	\underset{x}{\arg\min}	{func arg func min}_x
+I	\overbrace{a+b}^{n}	{a + b} overbrace n
+D	\overbrace{a+b}^{n}	{a + b} overbrace n
+I	\underbrace{x+y}_{m}	{x + y} underbrace m
+D	\underbrace{x+y}_{m}	{x + y} underbrace m
+I	\color{red}{x} + \boxed{y}	x + \boxed{y}
+D	\color{red}{x} + \boxed{y}	x + \boxed{y}
+I	a \bmod n	a{ func mod n}
+D	a \bmod n	a{ func mod n}
+I	a \pmod{n}	a{ (func mod n)}
+D	a \pmod{n}	a{ (func mod n)}
+I	a \mod b	a{ func mod b}
+D	a \mod b	a{ func mod b}
+I	\{ x \in \mathbb{N} \mid x > 0 \}	left lbrace x in nitalic ℕ∣x &gt; 0 right rbrace
+D	\{ x \in \mathbb{N} \mid x > 0 \}	left lbrace x in nitalic ℕ∣x &gt; 0 right rbrace
+I	A \cup B \cap C \setminus D	A union B intersection C\D
+D	A \cup B \cap C \setminus D	A union B intersection C\D
+I	\bigcup_{i} A_i	⋃_i A_i
+D	\bigcup_{i} A_i	oper ∪ from i A_i
+I	\bigcap_j B_j	⋂_j B_j
+D	\bigcap_j B_j	oper ∩ from j B_j
+I	\bigoplus V	⨁V
+D	\bigoplus V	⨁V
+I	\bigotimes W	⨂W
+D	\bigotimes W	⨂W
+I	\coprod X	∐X
+D	\coprod X	∐X
+I	n!	n !
+D	n!	n !
+I	f'(x)	f&#39;(x)
+D	f'(x)	f&#39;(x)
+I	f''(x)	f&#39;&#39;(x)
+D	f''(x)	f&#39;&#39;(x)
+I	g^\prime	g^&#39;
+D	g^\prime	g^&#39;
+I	x = 1 \label{eq:one}	x = 1
+D	x = 1 \label{eq:one}	x = 1
+I	E=mc^2	E = mc^2
+D	E=mc^2	E = mc^2
+I	a	a
+D	a	a
+I	b	b
+D	b	b
+I	a < b > c \& d	a &lt; b &gt; c&amp;d
+D	a < b > c \& d	a &lt; b &gt; c&amp;d
+I	x<y	x &lt; y
+D	x<y	x &lt; y
+I	\mathrm{CO_2}	nitalic{CO_2}
+D	\mathrm{CO_2}	nitalic{CO_2}
+I	\left( x	left ( x right none
+D	\left( x	left ( x right none
+I	|g|^2	{left lline g right rline}^2
+D	|g|^2	{left lline g right rline}^2
+I	\|v\|	left ldline v right rdline
+D	\|v\|	left ldline v right rdline
+I	\mathds{1}_A	{nitalic 𝟙}_A
+D	\mathds{1}_A	{nitalic 𝟙}_A
+I	\mathbb{R}_A	{nitalic ℝ}_A
+D	\mathbb{R}_A	{nitalic ℝ}_A
+I	\mathbf{x}_A	{bold nitalic x}_A
+D	\mathbf{x}_A	{bold nitalic x}_A
+I	\varrho	%ivarrho
+D	\varrho	%ivarrho
+I	\varsigma	%ivarsigma
+D	\varsigma	%ivarsigma
+I	\rho	%irho
+D	\rho	%irho
+I	\tan z	func tan z
+D	\tan z	func tan z
+I	\cot z	cot z
+D	\cot z	cot z
+I	\sec z	func sec z
+D	\sec z	func sec z
+I	\csc z	func csc z
+D	\csc z	func csc z
+I	\sinh x	sinh x
+D	\sinh x	sinh x
+I	\arcsin x	func arcsin x
+D	\arcsin x	func arcsin x
+I	f \sim g	f∼g
+D	f \sim g	f∼g
+I	f \simeq g	f≃g
+D	f \simeq g	f≃g
+I	f \cong g	f≅g
+D	f \cong g	f≅g
+I	a \gets b	a leftarrow b
+D	a \gets b	a leftarrow b
+I	a \leftarrow b	a leftarrow b
+D	a \leftarrow b	a leftarrow b
+I	a \mapsto b	a mapsto b
+D	a \mapsto b	a mapsto b
+I	a \uparrow b	a uparrow b
+D	a \uparrow b	a uparrow b
+I	a \downarrow b	a downarrow b
+D	a \downarrow b	a downarrow b
+I	a \longrightarrow b	a toward b
+D	a \longrightarrow b	a toward b
+I	\langle a, b \rangle	⟨a, b⟩
+D	\langle a, b \rangle	⟨a, b⟩
+I	\langle a , b \rangle	⟨a, b⟩
+D	\langle a , b \rangle	⟨a, b⟩
+I	1, \ldots, n	1, dotslow , n
+D	1, \ldots, n	1, dotslow , n
+I	1, \dots, n	1, dotslow , n
+D	1, \dots, n	1, dotslow , n
+I	\neg (P)	neg (P)
+D	\neg (P)	neg (P)
+I	\neg P	neg P
+D	\neg P	neg P
+I	R \implies S	R⟹S
+D	R \implies S	R⟹S
+I	R \iff S	R dlrarrow S
+D	R \iff S	R dlrarrow S
+I	g'	g&#39;
+D	g'	g&#39;
+I	n! + 1	n ! + 1
+D	n! + 1	n ! + 1
+I	(n!)	(n ! )
+D	(n!)	(n ! )
+I	\sum_{\substack{a \\ b}} x	sum_{matrix { a ## b }} x
+D	\sum_{\substack{a \\ b}} x	sum from matrix { a ## b } x
+I	\left. x \right|_{0}	{left none x right rline}_0
+D	\left. x \right|_{0}	{left none x right rline}_0
+I	\left( x \right)_{0}	{left ( x right )}_0
+D	\left( x \right)_{0}	{left ( x right )}_0
+I	\left( x \right)^2	{left ( x right )}^2
+D	\left( x \right)^2	{left ( x right )}^2
+I	\lim_{x \to 0} f	func lim_{{x toward 0}} f
+D	\lim_{x \to 0} f	lim from x toward 0 f
+I	D \lim_{x \to 0} f	D func lim_{{x toward 0}} f
+D	D \lim_{x \to 0} f	D lim from x toward 0 f
+I	\frac{a}{b} x	size*0.7 {a over b}x
+D	\frac{a}{b} x	{a over b}x
+I	x \frac{a}{b}	xsize*0.7 {a over b}
+D	x \frac{a}{b}	x{a over b}
+I	\exp(t)	exp(t)
+D	\exp(t)	exp(t)
+I	-(x)	-(x)
+D	-(x)	-(x)
+I	a - (x)	a - (x)
+D	a - (x)	a - (x)
+I	\sqrt{2} x	sqrt {2}x
+D	\sqrt{2} x	sqrt {2}x
+I	x^{(n)}	x^{{(n)}}
+D	x^{(n)}	x^{{(n)}}
+I	\mu)	%imu)
+D	\mu)	%imu)
+I	(x - \mu)^2	(x - %imu )^2
+D	(x - \mu)^2	(x - %imu )^2
+I	a \alpha b	a%ialpha b
+D	a \alpha b	a%ialpha b
+I	\alpha a	%ialpha a
+D	\alpha a	%ialpha a
+I	a \alpha	a%ialpha
+D	a \alpha	a%ialpha
+I	(\alpha)	(%ialpha)
+D	(\alpha)	(%ialpha)
+I	\alpha, a	%ialpha , a
+D	\alpha, a	%ialpha , a
+I	\alpha)	%ialpha)
+D	\alpha)	%ialpha)
+I	a \pm b	a plusminus b
+D	a \pm b	a plusminus b
+I	\pm a	{} plusminus a
+D	\pm a	{} plusminus a
+I	a \pm	a plusminus {}
+D	a \pm	a plusminus {}
+I	(\pm)	( plusminus )
+D	(\pm)	( plusminus )
+I	\pm, a	{} plusminus , a
+D	\pm, a	{} plusminus , a
+I	\pm)	{} plusminus )
+D	\pm)	{} plusminus )
+I	a \approx b	a approx b
+D	a \approx b	a approx b
+I	\approx a	{} approx a
+D	\approx a	{} approx a
+I	a \approx	a approx {}
+D	a \approx	a approx {}
+I	(\approx)	( approx )
+D	(\approx)	( approx )
+I	\approx, a	{} approx , a
+D	\approx, a	{} approx , a
+I	\approx)	{} approx )
+D	\approx)	{} approx )
+I	a \sim b	a∼b
+D	a \sim b	a∼b
+I	\sim a	{} ∼a
+D	\sim a	{} ∼a
+I	a \sim	a∼ {}
+D	a \sim	a∼ {}
+I	(\sim)	(∼)
+D	(\sim)	(∼)
+I	\sim, a	{} ∼, a
+D	\sim, a	{} ∼, a
+I	\sim)	{} ∼)
+D	\sim)	{} ∼)
+I	a = b	a = b
+D	a = b	a = b
+I	= a	{} = a
+D	= a	{} = a
+I	a =	a = {}
+D	a =	a = {}
+I	(=)	( = )
+D	(=)	( = )
+I	=, a	{} = , a
+D	=, a	{} = , a
+I	=)	{} = )
+D	=)	{} = )
+I	a + b	a + b
+D	a + b	a + b
+I	+ a	+ a
+D	+ a	+ a
+I	a +	a + {}
+D	a +	a + {}
+I	(+)	( + )
+D	(+)	( + )
+I	+, a	+ , a
+D	+, a	+ , a
+I	+)	+ )
+D	+)	+ )
+I	a , b	a, b
+D	a , b	a, b
+I	, a	, a
+D	, a	, a
+I	a ,	a,
+D	a ,	a,
+I	(,)	(, )
+D	(,)	(, )
+I	,, a	, , a
+D	,, a	, , a
+I	,)	, )
+D	,)	, )
+I	a ; b	a; b
+D	a ; b	a; b
+I	; a	; a
+D	; a	; a
+I	a ;	a;
+D	a ;	a;
+I	(;)	(; )
+D	(;)	(; )
+I	;, a	; , a
+D	;, a	; , a
+I	;)	; )
+D	;)	; )
+I	a ! b	a ! b
+D	a ! b	a ! b
+I	! a	! a
+D	! a	! a
+I	a !	a !
+D	a !	a !
+I	(!)	( ! )
+D	(!)	( ! )
+I	!, a	! , a
+D	!, a	! , a
+I	!)	! )
+D	!)	! )
+I	a \sin b	a sin b
+D	a \sin b	a sin b
+I	\sin a	sin a
+D	\sin a	sin a
+I	a \sin	a sin
+D	a \sin	a sin
+I	(\sin)	(sin)
+D	(\sin)	(sin)
+I	\sin, a	sin, a
+D	\sin, a	sin, a
+I	\sin)	sin)
+D	\sin)	sin)
+I	a \tan b	a func tan b
+D	a \tan b	a func tan b
+I	\tan a	func tan a
+D	\tan a	func tan a
+I	a \tan	a func tan
+D	a \tan	a func tan
+I	(\tan)	(func tan)
+D	(\tan)	(func tan)
+I	\tan, a	func tan, a
+D	\tan, a	func tan, a
+I	\tan)	func tan)
+D	\tan)	func tan)
+I	a x b	axb
+D	a x b	axb
+I	x a	xa
+D	x a	xa
+I	a x	ax
+D	a x	ax
+I	(x)	(x)
+D	(x)	(x)
+I	x, a	x, a
+D	x, a	x, a
+I	x)	x)
+D	x)	x)
+I	a 2 b	a2b
+D	a 2 b	a2b
+I	2 a	2a
+D	2 a	2a
+I	a 2	a2
+D	a 2	a2
+I	(2)	(2)
+D	(2)	(2)
+I	2, a	2, a
+D	2, a	2, a
+I	2)	2)
+D	2)	2)
+I	a ( b	a(b
+D	a ( b	a(b
+I	( a	(a
+D	( a	(a
+I	a (	a(
+D	a (	a(
+I	(()	(()
+D	(()	(()
+I	(, a	(, a
+D	(, a	(, a
+I	()	()
+D	()	()
+I	a ) b	a) b
+D	a ) b	a) b
+I	) a	) a
+D	) a	) a
+I	a )	a)
+D	a )	a)
+I	())	())
+D	())	())
+I	), a	), a
+D	), a	), a
+I	))	))
+D	))	))
+I	a \ldots b	a dotslow b
+D	a \ldots b	a dotslow b
+I	\ldots a	dotslow a
+D	\ldots a	dotslow a
+I	a \ldots	a dotslow
+D	a \ldots	a dotslow
+I	(\ldots)	( dotslow )
+D	(\ldots)	( dotslow )
+I	\ldots, a	dotslow , a
+D	\ldots, a	dotslow , a
+I	\ldots)	dotslow )
+D	\ldots)	dotslow )
+I	a \infty b	ainfinityb
+D	a \infty b	ainfinityb
+I	\infty a	infinitya
+D	\infty a	infinitya
+I	a \infty	ainfinity
+D	a \infty	ainfinity
+I	(\infty)	(infinity)
+D	(\infty)	(infinity)
+I	\infty, a	infinity, a
+D	\infty, a	infinity, a
+I	\infty)	infinity)
+D	\infty)	infinity)
+I	a \partial b	a partial b
+D	a \partial b	a partial b
+I	\partial a	partial a
+D	\partial a	partial a
+I	a \partial	a partial
+D	a \partial	a partial
+I	(\partial)	(partial)
+D	(\partial)	(partial)
+I	\partial, a	partial, a
+D	\partial, a	partial, a
+I	\partial)	partial)
+D	\partial)	partial)
+I	a \to b	a toward b
+D	a \to b	a toward b
+I	\to a	{} toward a
+D	\to a	{} toward a
+I	a \to	a toward {}
+D	a \to	a toward {}
+I	(\to)	( toward )
+D	(\to)	( toward )
+I	\to, a	{} toward , a
+D	\to, a	{} toward , a
+I	\to)	{} toward )
+D	\to)	{} toward )
+I	a \mid b	a∣b
+D	a \mid b	a∣b
+I	\mid a	∣a
+D	\mid a	∣a
+I	a \mid	a∣ {}
+D	a \mid	a∣ {}
+I	(\mid)	(∣)
+D	(\mid)	(∣)
+I	\mid, a	∣, a
+D	\mid, a	∣, a
+I	\mid)	∣)
+D	\mid)	∣)
+I	a : b	a : b
+D	a : b	a : b
+I	: a	{} : a
+D	: a	{} : a
+I	a :	a : {}
+D	a :	a : {}
+I	(:)	( : )
+D	(:)	( : )
+I	:, a	{} : , a
+D	:, a	{} : , a
+I	:)	{} : )
+D	:)	{} : )
+I	a < b	a &lt; b
+D	a < b	a &lt; b
+I	< a	{} &lt; a
+D	< a	{} &lt; a
+I	a <	a &lt; {}
+D	a <	a &lt; {}
+I	(<)	( &lt; )
+D	(<)	( &lt; )
+I	<, a	{} &lt; , a
+D	<, a	{} &lt; , a
+I	<)	{} &lt; )
+D	<)	{} &lt; )
+I	a \neg b	a neg b
+D	a \neg b	a neg b
+I	\neg a	neg a
+D	\neg a	neg a
+I	a \neg	a neg
+D	a \neg	a neg
+I	(\neg)	(neg)
+D	(\neg)	(neg)
+I	\neg, a	neg, a
+D	\neg, a	neg, a
+I	\neg)	neg)
+D	\neg)	neg)
+I	a \forall b	a forall b
+D	a \forall b	a forall b
+I	\forall a	forall a
+D	\forall a	forall a
+I	a \forall	a forall
+D	a \forall	a forall
+I	(\forall)	(forall)
+D	(\forall)	(forall)
+I	\forall, a	forall, a
+D	\forall, a	forall, a
+I	\forall)	forall)
+D	\forall)	forall)
+I	a / b	a / b
+D	a / b	a / b
+I	/ a	{} / a
+D	/ a	{} / a
+I	a /	a / {}
+D	a /	a / {}
+I	(/)	( / )
+D	(/)	( / )
+I	/, a	{} / , a
+D	/, a	{} / , a
+I	/)	{} / )
+D	/)	{} / )
+I	a ' b	a&#39; b
+D	a ' b	a&#39; b
+I	' a	&#39;a
+D	' a	&#39;a
+I	a '	a&#39;
+D	a '	a&#39;
+I	(')	(&#39;)
+D	(')	(&#39;)
+I	', a	&#39;, a
+D	', a	&#39;, a
+I	')	&#39;)
+D	')	&#39;)
+I	a \{ b	a{b
+D	a \{ b	a{b
+I	\{ a	{a
+D	\{ a	{a
+I	a \{	a{
+D	a \{	a{
+I	(\{)	({)
+D	(\{)	({)
+I	\{, a	{, a
+D	\{, a	{, a
+I	\{)	{)
+D	\{)	{)
+I	a \} b	a} b
+D	a \} b	a} b
+I	\} a	} a
+D	\} a	} a
+I	a \}	a}
+D	a \}	a}
+I	(\})	(})
+D	(\})	(})
+I	\}, a	}, a
+D	\}, a	}, a
+I	\})	})
+D	\})	})
+I	a [ b	a[b
+D	a [ b	a[b
+I	[ a	[a
+D	[ a	[a
+I	a [	a[
+D	a [	a[
+I	([)	([)
+D	([)	([)
+I	[, a	[, a
+D	[, a	[, a
+I	[)	[)
+D	[)	[)
+I	a ] b	a] b
+D	a ] b	a] b
+I	] a	] a
+D	] a	] a
+I	a ]	a]
+D	a ]	a]
+I	(])	(])
+D	(])	(])
+I	], a	], a
+D	], a	], a
+I	])	])
+D	])	])
+I	a \cdot b	a cdot b
+D	a \cdot b	a cdot b
+I	\cdot a	{} cdot a
+D	\cdot a	{} cdot a
+I	a \cdot	a cdot {}
+D	a \cdot	a cdot {}
+I	(\cdot)	( cdot )
+D	(\cdot)	( cdot )
+I	\cdot, a	{} cdot , a
+D	\cdot, a	{} cdot , a
+I	\cdot)	{} cdot )
+D	\cdot)	{} cdot )
+I	a \langle b	a⟨b
+D	a \langle b	a⟨b
+I	\langle a	⟨a
+D	\langle a	⟨a
+I	a \langle	a⟨
+D	a \langle	a⟨
+I	(\langle)	(⟨)
+D	(\langle)	(⟨)
+I	\langle, a	⟨, a
+D	\langle, a	⟨, a
+I	\langle)	⟨)
+D	\langle)	⟨)
+I	a \rangle b	a⟩ b
+D	a \rangle b	a⟩ b
+I	\rangle a	⟩ a
+D	\rangle a	⟩ a
+I	a \rangle	a⟩
+D	a \rangle	a⟩
+I	(\rangle)	(⟩)
+D	(\rangle)	(⟩)
+I	\rangle, a	⟩, a
+D	\rangle, a	⟩, a
+I	\rangle)	⟩)
+D	\rangle)	⟩)
+I	a - b	a - b
+D	a - b	a - b
+I	- a	- a
+D	- a	- a
+I	a -	a - {}
+D	a -	a - {}
+I	(-)	(-)
+D	(-)	(-)
+I	-, a	-, a
+D	-, a	-, a
+I	-)	-)
+D	-)	-)
+I	x_1 y	x_1 y
+D	x_1 y	x_1 y
+I	x_1 (	x_1(
+D	x_1 (	x_1(
+I	x_1 \frac{a}{b}	x_1size*0.7 {a over b}
+D	x_1 \frac{a}{b}	x_1{a over b}
+I	x_1 \alpha	x_1 %ialpha
+D	x_1 \alpha	x_1 %ialpha
+I	x_1 +	x_1 + {}
+D	x_1 +	x_1 + {}
+I	x_1 ,	x_1,
+D	x_1 ,	x_1,
+I	x_1 )	x_1)
+D	x_1 )	x_1)
+I	x_1 \sqrt{2}	x_1 sqrt {2}
+D	x_1 \sqrt{2}	x_1 sqrt {2}
+I	\alpha_1 y	%ialpha_1 y
+D	\alpha_1 y	%ialpha_1 y
+I	\alpha_1 (	%ialpha_1(
+D	\alpha_1 (	%ialpha_1(
+I	\alpha_1 \frac{a}{b}	%ialpha_1size*0.7 {a over b}
+D	\alpha_1 \frac{a}{b}	%ialpha_1{a over b}
+I	\alpha_1 \alpha	%ialpha_1 %ialpha
+D	\alpha_1 \alpha	%ialpha_1 %ialpha
+I	\alpha_1 +	%ialpha_1 + {}
+D	\alpha_1 +	%ialpha_1 + {}
+I	\alpha_1 ,	%ialpha_1,
+D	\alpha_1 ,	%ialpha_1,
+I	\alpha_1 )	%ialpha_1)
+D	\alpha_1 )	%ialpha_1)
+I	\alpha_1 \sqrt{2}	%ialpha_1 sqrt {2}
+D	\alpha_1 \sqrt{2}	%ialpha_1 sqrt {2}
+I	\alpha \frac{a}{b}	%ialphasize*0.7 {a over b}
+D	\alpha \frac{a}{b}	%ialpha{a over b}
+I	\frac{a}{b} \alpha	size*0.7 {a over b}%ialpha
+D	\frac{a}{b} \alpha	{a over b}%ialpha
+I	\alpha^2	%ialpha^2
+D	\alpha^2	%ialpha^2
+I	\sum_1 y	sum_1 y
+D	\sum_1 y	sum from 1 y
+I	\sum_1 (	sum_1(
+D	\sum_1 (	sum from 1 (
+I	\sum_1 \frac{a}{b}	sum_1 size*0.7 {a over b}
+D	\sum_1 \frac{a}{b}	sum from 1 {a over b}
+I	\sum_1 \alpha	sum_1 %ialpha
+D	\sum_1 \alpha	sum from 1 %ialpha
+I	\sum_1 +	sum_1 + {}
+D	\sum_1 +	sum from 1 + {}
+I	\sum_1 ,	sum_1,
+D	\sum_1 ,	sum from 1 ,
+I	\sum_1 )	sum_1)
+D	\sum_1 )	sum from 1 )
+I	\sum_1 \sqrt{2}	sum_1 sqrt {2}
+D	\sum_1 \sqrt{2}	sum from 1 sqrt {2}
+I	\sum \frac{a}{b}	sum size*0.7 {a over b}
+D	\sum \frac{a}{b}	sum {a over b}
+I	\frac{a}{b} \sum	size*0.7 {a over b}sum
+D	\frac{a}{b} \sum	{a over b}sum
+I	\sum^2	sum^2
+D	\sum^2	sum to 2
+I	\lim_1 y	func lim_1 y
+D	\lim_1 y	lim from 1 y
+I	\lim_1 (	func lim_1(
+D	\lim_1 (	lim from 1 (
+I	\lim_1 \frac{a}{b}	func lim_1size*0.7 {a over b}
+D	\lim_1 \frac{a}{b}	lim from 1 {a over b}
+I	\lim_1 \alpha	func lim_1 %ialpha
+D	\lim_1 \alpha	lim from 1 %ialpha
+I	\lim_1 +	func lim_1 + {}
+D	\lim_1 +	lim from 1 + {}
+I	\lim_1 ,	func lim_1,
+D	\lim_1 ,	lim from 1 ,
+I	\lim_1 )	func lim_1)
+D	\lim_1 )	lim from 1 )
+I	\lim_1 \sqrt{2}	func lim_1 sqrt {2}
+D	\lim_1 \sqrt{2}	lim from 1 sqrt {2}
+I	\lim \frac{a}{b}	func limsize*0.7 {a over b}
+D	\lim \frac{a}{b}	func lim{a over b}
+I	\frac{a}{b} \lim	size*0.7 {a over b}func lim
+D	\frac{a}{b} \lim	{a over b}func lim
+I	\lim^2	func lim^2
+D	\lim^2	lim to 2
+I	\sin_1 y	sin_1 y
+D	\sin_1 y	sin_1 y
+I	\sin_1 (	sin_1(
+D	\sin_1 (	sin_1(
+I	\sin_1 \frac{a}{b}	sin_1size*0.7 {a over b}
+D	\sin_1 \frac{a}{b}	sin_1{a over b}
+I	\sin_1 \alpha	sin_1 %ialpha
+D	\sin_1 \alpha	sin_1 %ialpha
+I	\sin_1 +	sin_1 + {}
+D	\sin_1 +	sin_1 + {}
+I	\sin_1 ,	sin_1,
+D	\sin_1 ,	sin_1,
+I	\sin_1 )	sin_1)
+D	\sin_1 )	sin_1)
+I	\sin_1 \sqrt{2}	sin_1 sqrt {2}
+D	\sin_1 \sqrt{2}	sin_1 sqrt {2}
+I	\sin \frac{a}{b}	sinsize*0.7 {a over b}
+D	\sin \frac{a}{b}	sin{a over b}
+I	\frac{a}{b} \sin	size*0.7 {a over b}sin
+D	\frac{a}{b} \sin	{a over b}sin
+I	\sin^2	sin^2
+D	\sin^2	sin^2
+I	\tan_1 y	func tan_1 y
+D	\tan_1 y	func tan_1 y
+I	\tan_1 (	func tan_1(
+D	\tan_1 (	func tan_1(
+I	\tan_1 \frac{a}{b}	func tan_1size*0.7 {a over b}
+D	\tan_1 \frac{a}{b}	func tan_1{a over b}
+I	\tan_1 \alpha	func tan_1 %ialpha
+D	\tan_1 \alpha	func tan_1 %ialpha
+I	\tan_1 +	func tan_1 + {}
+D	\tan_1 +	func tan_1 + {}
+I	\tan_1 ,	func tan_1,
+D	\tan_1 ,	func tan_1,
+I	\tan_1 )	func tan_1)
+D	\tan_1 )	func tan_1)
+I	\tan_1 \sqrt{2}	func tan_1 sqrt {2}
+D	\tan_1 \sqrt{2}	func tan_1 sqrt {2}
+I	\tan \frac{a}{b}	func tansize*0.7 {a over b}
+D	\tan \frac{a}{b}	func tan{a over b}
+I	\frac{a}{b} \tan	size*0.7 {a over b}func tan
+D	\frac{a}{b} \tan	{a over b}func tan
+I	\tan^2	func tan^2
+D	\tan^2	func tan^2
+I	\left(x\right)_1 y	{left ( x right )}_1 y
+D	\left(x\right)_1 y	{left ( x right )}_1 y
+I	\left(x\right)_1 (	{left ( x right )}_1(
+D	\left(x\right)_1 (	{left ( x right )}_1(
+I	\left(x\right)_1 \frac{a}{b}	{left ( x right )}_1size*0.7 {a over b}
+D	\left(x\right)_1 \frac{a}{b}	{left ( x right )}_1{a over b}
+I	\left(x\right)_1 \alpha	{left ( x right )}_1 %ialpha
+D	\left(x\right)_1 \alpha	{left ( x right )}_1 %ialpha
+I	\left(x\right)_1 +	{left ( x right )}_1 + {}
+D	\left(x\right)_1 +	{left ( x right )}_1 + {}
+I	\left(x\right)_1 ,	{left ( x right )}_1,
+D	\left(x\right)_1 ,	{left ( x right )}_1,
+I	\left(x\right)_1 )	{left ( x right )}_1)
+D	\left(x\right)_1 )	{left ( x right )}_1)
+I	\left(x\right)_1 \sqrt{2}	{left ( x right )}_1 sqrt {2}
+D	\left(x\right)_1 \sqrt{2}	{left ( x right )}_1 sqrt {2}
+I	\left(x\right) \frac{a}{b}	left ( x right )size*0.7 {a over b}
+D	\left(x\right) \frac{a}{b}	left ( x right ){a over b}
+I	\frac{a}{b} \left(x\right)	size*0.7 {a over b}left ( x right )
+D	\frac{a}{b} \left(x\right)	{a over b}left ( x right )
+I	\left(x\right)^2	{left ( x right )}^2
+D	\left(x\right)^2	{left ( x right )}^2
+I	\mathbf{x}_1 y	{bold nitalic x}_1 y
+D	\mathbf{x}_1 y	{bold nitalic x}_1 y
+I	\mathbf{x}_1 (	{bold nitalic x}_1(
+D	\mathbf{x}_1 (	{bold nitalic x}_1(
+I	\mathbf{x}_1 \frac{a}{b}	{bold nitalic x}_1size*0.7 {a over b}
+D	\mathbf{x}_1 \frac{a}{b}	{bold nitalic x}_1{a over b}
+I	\mathbf{x}_1 \alpha	{bold nitalic x}_1 %ialpha
+D	\mathbf{x}_1 \alpha	{bold nitalic x}_1 %ialpha
+I	\mathbf{x}_1 +	{bold nitalic x}_1 + {}
+D	\mathbf{x}_1 +	{bold nitalic x}_1 + {}
+I	\mathbf{x}_1 ,	{bold nitalic x}_1,
+D	\mathbf{x}_1 ,	{bold nitalic x}_1,
+I	\mathbf{x}_1 )	{bold nitalic x}_1)
+D	\mathbf{x}_1 )	{bold nitalic x}_1)
+I	\mathbf{x}_1 \sqrt{2}	{bold nitalic x}_1 sqrt {2}
+D	\mathbf{x}_1 \sqrt{2}	{bold nitalic x}_1 sqrt {2}
+I	\mathbf{x} \frac{a}{b}	bold nitalic xsize*0.7 {a over b}
+D	\mathbf{x} \frac{a}{b}	bold nitalic x{a over b}
+I	\frac{a}{b} \mathbf{x}	size*0.7 {a over b}bold nitalic x
+D	\frac{a}{b} \mathbf{x}	{a over b}bold nitalic x
+I	\mathbf{x}^2	{bold nitalic x}^2
+D	\mathbf{x}^2	{bold nitalic x}^2
+I	2_1 y	2_1 y
+D	2_1 y	2_1 y
+I	2_1 (	2_1(
+D	2_1 (	2_1(
+I	2_1 \frac{a}{b}	2_1size*0.7 {a over b}
+D	2_1 \frac{a}{b}	2_1{a over b}
+I	2_1 \alpha	2_1 %ialpha
+D	2_1 \alpha	2_1 %ialpha
+I	2_1 +	2_1 + {}
+D	2_1 +	2_1 + {}
+I	2_1 ,	2_1,
+D	2_1 ,	2_1,
+I	2_1 )	2_1)
+D	2_1 )	2_1)
+I	2_1 \sqrt{2}	2_1 sqrt {2}
+D	2_1 \sqrt{2}	2_1 sqrt {2}
+I	2 \frac{a}{b}	2size*0.7 {a over b}
+D	2 \frac{a}{b}	2{a over b}
+I	\frac{a}{b} 2	size*0.7 {a over b}2
+D	\frac{a}{b} 2	{a over b}2
+I	2^2	2^2
+D	2^2	2^2
+I	\infty_1 y	infinity_1 y
+D	\infty_1 y	infinity_1 y
+I	\infty_1 (	infinity_1(
+D	\infty_1 (	infinity_1(
+I	\infty_1 \frac{a}{b}	infinity_1size*0.7 {a over b}
+D	\infty_1 \frac{a}{b}	infinity_1{a over b}
+I	\infty_1 \alpha	infinity_1 %ialpha
+D	\infty_1 \alpha	infinity_1 %ialpha
+I	\infty_1 +	infinity_1 + {}
+D	\infty_1 +	infinity_1 + {}
+I	\infty_1 ,	infinity_1,
+D	\infty_1 ,	infinity_1,
+I	\infty_1 )	infinity_1)
+D	\infty_1 )	infinity_1)
+I	\infty_1 \sqrt{2}	infinity_1 sqrt {2}
+D	\infty_1 \sqrt{2}	infinity_1 sqrt {2}
+I	\infty \frac{a}{b}	infinitysize*0.7 {a over b}
+D	\infty \frac{a}{b}	infinity{a over b}
+I	\frac{a}{b} \infty	size*0.7 {a over b}infinity
+D	\frac{a}{b} \infty	{a over b}infinity
+I	\infty^2	infinity^2
+D	\infty^2	infinity^2
+I	\partial_1 y	partial_1 y
+D	\partial_1 y	partial_1 y
+I	\partial_1 (	partial_1(
+D	\partial_1 (	partial_1(
+I	\partial_1 \frac{a}{b}	partial_1size*0.7 {a over b}
+D	\partial_1 \frac{a}{b}	partial_1{a over b}
+I	\partial_1 \alpha	partial_1 %ialpha
+D	\partial_1 \alpha	partial_1 %ialpha
+I	\partial_1 +	partial_1 + {}
+D	\partial_1 +	partial_1 + {}
+I	\partial_1 ,	partial_1,
+D	\partial_1 ,	partial_1,
+I	\partial_1 )	partial_1)
+D	\partial_1 )	partial_1)
+I	\partial_1 \sqrt{2}	partial_1 sqrt {2}
+D	\partial_1 \sqrt{2}	partial_1 sqrt {2}
+I	\partial \frac{a}{b}	partialsize*0.7 {a over b}
+D	\partial \frac{a}{b}	partial{a over b}
+I	\frac{a}{b} \partial	size*0.7 {a over b}partial
+D	\frac{a}{b} \partial	{a over b}partial
+I	\partial^2	partial^2
+D	\partial^2	partial^2
+I	(x)_1 y	(x)_1 y
+D	(x)_1 y	(x)_1 y
+I	(x)_1 (	(x)_1(
+D	(x)_1 (	(x)_1(
+I	(x)_1 \frac{a}{b}	(x)_1size*0.7 {a over b}
+D	(x)_1 \frac{a}{b}	(x)_1{a over b}
+I	(x)_1 \alpha	(x)_1 %ialpha
+D	(x)_1 \alpha	(x)_1 %ialpha
+I	(x)_1 +	(x)_1 + {}
+D	(x)_1 +	(x)_1 + {}
+I	(x)_1 ,	(x)_1,
+D	(x)_1 ,	(x)_1,
+I	(x)_1 )	(x)_1)
+D	(x)_1 )	(x)_1)
+I	(x)_1 \sqrt{2}	(x)_1 sqrt {2}
+D	(x)_1 \sqrt{2}	(x)_1 sqrt {2}
+I	(x) \frac{a}{b}	(x)size*0.7 {a over b}
+D	(x) \frac{a}{b}	(x){a over b}
+I	\frac{a}{b} (x)	size*0.7 {a over b}(x)
+D	\frac{a}{b} (x)	{a over b}(x)
+I	(x)^2	(x)^2
+D	(x)^2	(x)^2
+I	\{x\}_1 y	{x}_1 y
+D	\{x\}_1 y	{x}_1 y
+I	\{x\}_1 (	{x}_1(
+D	\{x\}_1 (	{x}_1(
+I	\{x\}_1 \frac{a}{b}	{x}_1size*0.7 {a over b}
+D	\{x\}_1 \frac{a}{b}	{x}_1{a over b}
+I	\{x\}_1 \alpha	{x}_1 %ialpha
+D	\{x\}_1 \alpha	{x}_1 %ialpha
+I	\{x\}_1 +	{x}_1 + {}
+D	\{x\}_1 +	{x}_1 + {}
+I	\{x\}_1 ,	{x}_1,
+D	\{x\}_1 ,	{x}_1,
+I	\{x\}_1 )	{x}_1)
+D	\{x\}_1 )	{x}_1)
+I	\{x\}_1 \sqrt{2}	{x}_1 sqrt {2}
+D	\{x\}_1 \sqrt{2}	{x}_1 sqrt {2}
+I	\{x\} \frac{a}{b}	left lbrace x right rbracesize*0.7 {a over b}
+D	\{x\} \frac{a}{b}	left lbrace x right rbrace{a over b}
+I	\frac{a}{b} \{x\}	size*0.7 {a over b}left lbrace x right rbrace
+D	\frac{a}{b} \{x\}	{a over b}left lbrace x right rbrace
+I	\{x\}^2	{x}^2
+D	\{x\}^2	{x}^2
+I	\approx_1 y	approx_1 y
+D	\approx_1 y	approx_1 y
+I	\approx_1 (	approx_1(
+D	\approx_1 (	approx_1(
+I	\approx_1 \frac{a}{b}	approx_1size*0.7 {a over b}
+D	\approx_1 \frac{a}{b}	approx_1{a over b}
+I	\approx_1 \alpha	approx_1 %ialpha
+D	\approx_1 \alpha	approx_1 %ialpha
+I	\approx_1 +	approx_1 + {}
+D	\approx_1 +	approx_1 + {}
+I	\approx_1 ,	approx_1,
+D	\approx_1 ,	approx_1,
+I	\approx_1 )	approx_1)
+D	\approx_1 )	approx_1)
+I	\approx_1 \sqrt{2}	approx_1 sqrt {2}
+D	\approx_1 \sqrt{2}	approx_1 sqrt {2}
+I	\approx \frac{a}{b}	{} approx size*0.7 {a over b}
+D	\approx \frac{a}{b}	{} approx {a over b}
+I	\frac{a}{b} \approx	size*0.7 {a over b} approx {}
+D	\frac{a}{b} \approx	{a over b} approx {}
+I	\approx^2	approx^2
+D	\approx^2	approx^2
+I	\ldots_1 y	dotslow_1 y
+D	\ldots_1 y	dotslow_1 y
+I	\ldots_1 (	dotslow_1(
+D	\ldots_1 (	dotslow_1(
+I	\ldots_1 \frac{a}{b}	dotslow_1size*0.7 {a over b}
+D	\ldots_1 \frac{a}{b}	dotslow_1{a over b}
+I	\ldots_1 \alpha	dotslow_1 %ialpha
+D	\ldots_1 \alpha	dotslow_1 %ialpha
+I	\ldots_1 +	dotslow_1 + {}
+D	\ldots_1 +	dotslow_1 + {}
+I	\ldots_1 ,	dotslow_1,
+D	\ldots_1 ,	dotslow_1,
+I	\ldots_1 )	dotslow_1)
+D	\ldots_1 )	dotslow_1)
+I	\ldots_1 \sqrt{2}	dotslow_1 sqrt {2}
+D	\ldots_1 \sqrt{2}	dotslow_1 sqrt {2}
+I	\ldots \frac{a}{b}	dotslow size*0.7 {a over b}
+D	\ldots \frac{a}{b}	dotslow {a over b}
+I	\frac{a}{b} \ldots	size*0.7 {a over b} dotslow
+D	\frac{a}{b} \ldots	{a over b} dotslow
+I	\ldots^2	dotslow^2
+D	\ldots^2	dotslow^2
+I	x x	xx
+D	x x	xx
+I	x 2	x2
+D	x 2	x2
+I	x \alpha	x%ialpha
+D	x \alpha	x%ialpha
+I	x \partial	x partial
+D	x \partial	x partial
+I	x \ldots	x dotslow
+D	x \ldots	x dotslow
+I	x \infty	xinfinity
+D	x \infty	xinfinity
+I	x \pm	x plusminus {}
+D	x \pm	x plusminus {}
+I	x \approx	x approx {}
+D	x \approx	x approx {}
+I	x \sim	x∼ {}
+D	x \sim	x∼ {}
+I	x =	x = {}
+D	x =	x = {}
+I	x +	x + {}
+D	x +	x + {}
+I	x -	x - {}
+D	x -	x - {}
+I	x ,	x,
+D	x ,	x,
+I	x !	x !
+D	x !	x !
+I	x \sin	x sin
+D	x \sin	x sin
+I	x \tan	x func tan
+D	x \tan	x func tan
+I	x (	x(
+D	x (	x(
+I	x )	x)
+D	x )	x)
+I	x x_1	xx_1
+D	x x_1	xx_1
+I	x \sqrt{2}	x sqrt {2}
+D	x \sqrt{2}	x sqrt {2}
+I	x \left(x\right)	x left ( x right )
+D	x \left(x\right)	x left ( x right )
+I	x \mathbf{x}	x bold nitalic x
+D	x \mathbf{x}	x bold nitalic x
+I	x \text{t}	x&quot;t&quot;
+D	x \text{t}	x&quot;t&quot;
+I	x \quad	x ~
+D	x \quad	x ~
+I	x \sum	xsum
+D	x \sum	xsum
+I	x \{	x{
+D	x \{	x{
+I	x \}	x}
+D	x \}	x}
+I	x \hat{x}	x hat x
+D	x \hat{x}	x hat x
+I	x /	x / {}
+D	x /	x / {}
+I	x {xy}	x{xy}
+D	x {xy}	x{xy}
+I	x \mid	x∣ {}
+D	x \mid	x∣ {}
+I	x :	x : {}
+D	x :	x : {}
+I	2 x	2x
+D	2 x	2x
+I	2 2	22
+D	2 2	22
+I	2 \alpha	2%ialpha
+D	2 \alpha	2%ialpha
+I	2 \partial	2 partial
+D	2 \partial	2 partial
+I	2 \ldots	2 dotslow
+D	2 \ldots	2 dotslow
+I	2 \infty	2infinity
+D	2 \infty	2infinity
+I	2 \pm	2 plusminus {}
+D	2 \pm	2 plusminus {}
+I	2 \approx	2 approx {}
+D	2 \approx	2 approx {}
+I	2 \sim	2∼ {}
+D	2 \sim	2∼ {}
+I	2 =	2 = {}
+D	2 =	2 = {}
+I	2 +	2 + {}
+D	2 +	2 + {}
+I	2 -	2 - {}
+D	2 -	2 - {}
+I	2 ,	2,
+D	2 ,	2,
+I	2 !	2 !
+D	2 !	2 !
+I	2 \sin	2 sin
+D	2 \sin	2 sin
+I	2 \tan	2 func tan
+D	2 \tan	2 func tan
+I	2 (	2(
+D	2 (	2(
+I	2 )	2)
+D	2 )	2)
+I	2 x_1	2x_1
+D	2 x_1	2x_1
+I	2 \sqrt{2}	2 sqrt {2}
+D	2 \sqrt{2}	2 sqrt {2}
+I	2 \left(x\right)	2 left ( x right )
+D	2 \left(x\right)	2 left ( x right )
+I	2 \mathbf{x}	2 bold nitalic x
+D	2 \mathbf{x}	2 bold nitalic x
+I	2 \text{t}	2&quot;t&quot;
+D	2 \text{t}	2&quot;t&quot;
+I	2 \quad	2 ~
+D	2 \quad	2 ~
+I	2 \sum	2sum
+D	2 \sum	2sum
+I	2 \{	2{
+D	2 \{	2{
+I	2 \}	2}
+D	2 \}	2}
+I	2 \hat{x}	2 hat x
+D	2 \hat{x}	2 hat x
+I	2 /	2 / {}
+D	2 /	2 / {}
+I	2 {xy}	2{xy}
+D	2 {xy}	2{xy}
+I	2 \mid	2∣ {}
+D	2 \mid	2∣ {}
+I	2 :	2 : {}
+D	2 :	2 : {}
+I	\alpha x	%ialpha x
+D	\alpha x	%ialpha x
+I	\alpha 2	%ialpha 2
+D	\alpha 2	%ialpha 2
+I	\alpha \alpha	%ialpha %ialpha
+D	\alpha \alpha	%ialpha %ialpha
+I	\alpha \partial	%ialpha partial
+D	\alpha \partial	%ialpha partial
+I	\alpha \ldots	%ialpha dotslow
+D	\alpha \ldots	%ialpha dotslow
+I	\alpha \infty	%ialphainfinity
+D	\alpha \infty	%ialphainfinity
+I	\alpha \pm	%ialpha plusminus {}
+D	\alpha \pm	%ialpha plusminus {}
+I	\alpha \approx	%ialpha approx {}
+D	\alpha \approx	%ialpha approx {}
+I	\alpha \sim	%ialpha∼ {}
+D	\alpha \sim	%ialpha∼ {}
+I	\alpha =	%ialpha = {}
+D	\alpha =	%ialpha = {}
+I	\alpha +	%ialpha + {}
+D	\alpha +	%ialpha + {}
+I	\alpha -	%ialpha - {}
+D	\alpha -	%ialpha - {}
+I	\alpha ,	%ialpha ,
+D	\alpha ,	%ialpha ,
+I	\alpha !	%ialpha !
+D	\alpha !	%ialpha !
+I	\alpha \sin	%ialpha sin
+D	\alpha \sin	%ialpha sin
+I	\alpha \tan	%ialpha func tan
+D	\alpha \tan	%ialpha func tan
+I	\alpha (	%ialpha(
+D	\alpha (	%ialpha(
+I	\alpha )	%ialpha)
+D	\alpha )	%ialpha)
+I	\alpha x_1	%ialpha x_1
+D	\alpha x_1	%ialpha x_1
+I	\alpha \sqrt{2}	%ialpha sqrt {2}
+D	\alpha \sqrt{2}	%ialpha sqrt {2}
+I	\alpha \left(x\right)	%ialpha left ( x right )
+D	\alpha \left(x\right)	%ialpha left ( x right )
+I	\alpha \mathbf{x}	%ialpha bold nitalic x
+D	\alpha \mathbf{x}	%ialpha bold nitalic x
+I	\alpha \text{t}	%ialpha&quot;t&quot;
+D	\alpha \text{t}	%ialpha&quot;t&quot;
+I	\alpha \quad	%ialpha ~
+D	\alpha \quad	%ialpha ~
+I	\alpha \sum	%ialphasum
+D	\alpha \sum	%ialphasum
+I	\alpha \{	%ialpha{
+D	\alpha \{	%ialpha{
+I	\alpha \}	%ialpha}
+D	\alpha \}	%ialpha}
+I	\alpha \hat{x}	%ialpha hat x
+D	\alpha \hat{x}	%ialpha hat x
+I	\alpha /	%ialpha / {}
+D	\alpha /	%ialpha / {}
+I	\alpha {xy}	%ialpha{xy}
+D	\alpha {xy}	%ialpha{xy}
+I	\alpha \mid	%ialpha∣ {}
+D	\alpha \mid	%ialpha∣ {}
+I	\alpha :	%ialpha : {}
+D	\alpha :	%ialpha : {}
+I	\partial x	partial x
+D	\partial x	partial x
+I	\partial 2	partial 2
+D	\partial 2	partial 2
+I	\partial \alpha	partial %ialpha
+D	\partial \alpha	partial %ialpha
+I	\partial \partial	partialpartial
+D	\partial \partial	partialpartial
+I	\partial \ldots	partial dotslow
+D	\partial \ldots	partial dotslow
+I	\partial \infty	partialinfinity
+D	\partial \infty	partialinfinity
+I	\partial \pm	partial plusminus {}
+D	\partial \pm	partial plusminus {}
+I	\partial \approx	partial approx {}
+D	\partial \approx	partial approx {}
+I	\partial \sim	partial∼ {}
+D	\partial \sim	partial∼ {}
+I	\partial =	partial = {}
+D	\partial =	partial = {}
+I	\partial +	partial + {}
+D	\partial +	partial + {}
+I	\partial -	partial - {}
+D	\partial -	partial - {}
+I	\partial ,	partial,
+D	\partial ,	partial,
+I	\partial !	partial !
+D	\partial !	partial !
+I	\partial \sin	partial sin
+D	\partial \sin	partial sin
+I	\partial \tan	partial func tan
+D	\partial \tan	partial func tan
+I	\partial (	partial (
+D	\partial (	partial (
+I	\partial )	partial)
+D	\partial )	partial)
+I	\partial x_1	partial x_1
+D	\partial x_1	partial x_1
+I	\partial \sqrt{2}	partialsqrt {2}
+D	\partial \sqrt{2}	partialsqrt {2}
+I	\partial \left(x\right)	partialleft ( x right )
+D	\partial \left(x\right)	partialleft ( x right )
+I	\partial \mathbf{x}	partial bold nitalic x
+D	\partial \mathbf{x}	partial bold nitalic x
+I	\partial \text{t}	partial&quot;t&quot;
+D	\partial \text{t}	partial&quot;t&quot;
+I	\partial \quad	partial~
+D	\partial \quad	partial~
+I	\partial \sum	partialsum
+D	\partial \sum	partialsum
+I	\partial \{	partial {
+D	\partial \{	partial {
+I	\partial \}	partial}
+D	\partial \}	partial}
+I	\partial \hat{x}	partialhat x
+D	\partial \hat{x}	partialhat x
+I	\partial /	partial / {}
+D	\partial /	partial / {}
+I	\partial {xy}	partial{xy}
+D	\partial {xy}	partial{xy}
+I	\partial \mid	partial∣ {}
+D	\partial \mid	partial∣ {}
+I	\partial :	partial : {}
+D	\partial :	partial : {}
+I	\ldots x	dotslow x
+D	\ldots x	dotslow x
+I	\ldots 2	dotslow 2
+D	\ldots 2	dotslow 2
+I	\ldots \alpha	dotslow %ialpha
+D	\ldots \alpha	dotslow %ialpha
+I	\ldots \partial	dotslow partial
+D	\ldots \partial	dotslow partial
+I	\ldots \ldots	dotslow dotslow
+D	\ldots \ldots	dotslow dotslow
+I	\ldots \infty	dotslow infinity
+D	\ldots \infty	dotslow infinity
+I	\ldots \pm	dotslow plusminus {}
+D	\ldots \pm	dotslow plusminus {}
+I	\ldots \approx	dotslow approx {}
+D	\ldots \approx	dotslow approx {}
+I	\ldots \sim	dotslow ∼ {}
+D	\ldots \sim	dotslow ∼ {}
+I	\ldots =	dotslow = {}
+D	\ldots =	dotslow = {}
+I	\ldots +	dotslow + {}
+D	\ldots +	dotslow + {}
+I	\ldots -	dotslow - {}
+D	\ldots -	dotslow - {}
+I	\ldots ,	dotslow ,
+D	\ldots ,	dotslow ,
+I	\ldots !	dotslow !
+D	\ldots !	dotslow !
+I	\ldots \sin	dotslow sin
+D	\ldots \sin	dotslow sin
+I	\ldots \tan	dotslow func tan
+D	\ldots \tan	dotslow func tan
+I	\ldots (	dotslow (
+D	\ldots (	dotslow (
+I	\ldots )	dotslow )
+D	\ldots )	dotslow )
+I	\ldots x_1	dotslow x_1
+D	\ldots x_1	dotslow x_1
+I	\ldots \sqrt{2}	dotslow sqrt {2}
+D	\ldots \sqrt{2}	dotslow sqrt {2}
+I	\ldots \left(x\right)	dotslow left ( x right )
+D	\ldots \left(x\right)	dotslow left ( x right )
+I	\ldots \mathbf{x}	dotslow bold nitalic x
+D	\ldots \mathbf{x}	dotslow bold nitalic x
+I	\ldots \text{t}	dotslow &quot;t&quot;
+D	\ldots \text{t}	dotslow &quot;t&quot;
+I	\ldots \quad	dotslow ~
+D	\ldots \quad	dotslow ~
+I	\ldots \sum	dotslow sum
+D	\ldots \sum	dotslow sum
+I	\ldots \{	dotslow {
+D	\ldots \{	dotslow {
+I	\ldots \}	dotslow }
+D	\ldots \}	dotslow }
+I	\ldots \hat{x}	dotslow hat x
+D	\ldots \hat{x}	dotslow hat x
+I	\ldots /	dotslow / {}
+D	\ldots /	dotslow / {}
+I	\ldots {xy}	dotslow {xy}
+D	\ldots {xy}	dotslow {xy}
+I	\ldots \mid	dotslow ∣ {}
+D	\ldots \mid	dotslow ∣ {}
+I	\ldots :	dotslow : {}
+D	\ldots :	dotslow : {}
+I	\infty x	infinityx
+D	\infty x	infinityx
+I	\infty 2	infinity2
+D	\infty 2	infinity2
+I	\infty \alpha	infinity%ialpha
+D	\infty \alpha	infinity%ialpha
+I	\infty \partial	infinitypartial
+D	\infty \partial	infinitypartial
+I	\infty \ldots	infinity dotslow
+D	\infty \ldots	infinity dotslow
+I	\infty \infty	infinityinfinity
+D	\infty \infty	infinityinfinity
+I	\infty \pm	infinity plusminus {}
+D	\infty \pm	infinity plusminus {}
+I	\infty \approx	infinity approx {}
+D	\infty \approx	infinity approx {}
+I	\infty \sim	infinity∼ {}
+D	\infty \sim	infinity∼ {}
+I	\infty =	infinity = {}
+D	\infty =	infinity = {}
+I	\infty +	infinity + {}
+D	\infty +	infinity + {}
+I	\infty -	infinity - {}
+D	\infty -	infinity - {}
+I	\infty ,	infinity,
+D	\infty ,	infinity,
+I	\infty !	infinity !
+D	\infty !	infinity !
+I	\infty \sin	infinitysin
+D	\infty \sin	infinitysin
+I	\infty \tan	infinityfunc tan
+D	\infty \tan	infinityfunc tan
+I	\infty (	infinity(
+D	\infty (	infinity(
+I	\infty )	infinity)
+D	\infty )	infinity)
+I	\infty x_1	infinityx_1
+D	\infty x_1	infinityx_1
+I	\infty \sqrt{2}	infinitysqrt {2}
+D	\infty \sqrt{2}	infinitysqrt {2}
+I	\infty \left(x\right)	infinityleft ( x right )
+D	\infty \left(x\right)	infinityleft ( x right )
+I	\infty \mathbf{x}	infinitybold nitalic x
+D	\infty \mathbf{x}	infinitybold nitalic x
+I	\infty \text{t}	infinity&quot;t&quot;
+D	\infty \text{t}	infinity&quot;t&quot;
+I	\infty \quad	infinity~
+D	\infty \quad	infinity~
+I	\infty \sum	infinitysum
+D	\infty \sum	infinitysum
+I	\infty \{	infinity{
+D	\infty \{	infinity{
+I	\infty \}	infinity}
+D	\infty \}	infinity}
+I	\infty \hat{x}	infinityhat x
+D	\infty \hat{x}	infinityhat x
+I	\infty /	infinity / {}
+D	\infty /	infinity / {}
+I	\infty {xy}	infinity{xy}
+D	\infty {xy}	infinity{xy}
+I	\infty \mid	infinity∣ {}
+D	\infty \mid	infinity∣ {}
+I	\infty :	infinity : {}
+D	\infty :	infinity : {}
+I	\pm 2	{} plusminus 2
+D	\pm 2	{} plusminus 2
+I	\pm \alpha	{} plusminus %ialpha
+D	\pm \alpha	{} plusminus %ialpha
+I	\pm \partial	{} plusminus partial
+D	\pm \partial	{} plusminus partial
+I	\pm \ldots	{} plusminus dotslow
+D	\pm \ldots	{} plusminus dotslow
+I	\pm \infty	{} plusminus infinity
+D	\pm \infty	{} plusminus infinity
+I	\pm \pm	{} plusminus plusminus {}
+D	\pm \pm	{} plusminus plusminus {}
+I	\pm \approx	{} plusminus approx {}
+D	\pm \approx	{} plusminus approx {}
+I	\pm \sim	{} plusminus ∼ {}
+D	\pm \sim	{} plusminus ∼ {}
+I	\pm =	{} plusminus = {}
+D	\pm =	{} plusminus = {}
+I	\pm +	{} plusminus + {}
+D	\pm +	{} plusminus + {}
+I	\pm -	{} plusminus - {}
+D	\pm -	{} plusminus - {}
+I	\pm ,	{} plusminus ,
+D	\pm ,	{} plusminus ,
+I	\pm !	{} plusminus !
+D	\pm !	{} plusminus !
+I	\pm \sin	{} plusminus sin
+D	\pm \sin	{} plusminus sin
+I	\pm \tan	{} plusminus func tan
+D	\pm \tan	{} plusminus func tan
+I	\pm (	{} plusminus (
+D	\pm (	{} plusminus (
+I	\pm )	{} plusminus )
+D	\pm )	{} plusminus )
+I	\pm x_1	{} plusminus x_1
+D	\pm x_1	{} plusminus x_1
+I	\pm \frac{a}{b}	{} plusminus size*0.7 {a over b}
+D	\pm \frac{a}{b}	{} plusminus {a over b}
+I	\pm \sqrt{2}	{} plusminus sqrt {2}
+D	\pm \sqrt{2}	{} plusminus sqrt {2}
+I	\pm \left(x\right)	{} plusminus left ( x right )
+D	\pm \left(x\right)	{} plusminus left ( x right )
+I	\pm \mathbf{x}	{} plusminus bold nitalic x
+D	\pm \mathbf{x}	{} plusminus bold nitalic x
+I	\pm \text{t}	{} plusminus &quot;t&quot;
+D	\pm \text{t}	{} plusminus &quot;t&quot;
+I	\pm \quad	{} plusminus ~
+D	\pm \quad	{} plusminus ~
+I	\pm \sum	{} plusminus sum
+D	\pm \sum	{} plusminus sum
+I	\pm \{	{} plusminus {
+D	\pm \{	{} plusminus {
+I	\pm \}	{} plusminus }
+D	\pm \}	{} plusminus }
+I	\pm \hat{x}	{} plusminus hat x
+D	\pm \hat{x}	{} plusminus hat x
+I	\pm /	{} plusminus / {}
+D	\pm /	{} plusminus / {}
+I	\pm {xy}	{} plusminus {xy}
+D	\pm {xy}	{} plusminus {xy}
+I	\pm \mid	{} plusminus ∣ {}
+D	\pm \mid	{} plusminus ∣ {}
+I	\pm :	{} plusminus : {}
+D	\pm :	{} plusminus : {}
+I	\approx x	{} approx x
+D	\approx x	{} approx x
+I	\approx 2	{} approx 2
+D	\approx 2	{} approx 2
+I	\approx \alpha	{} approx %ialpha
+D	\approx \alpha	{} approx %ialpha
+I	\approx \partial	{} approx partial
+D	\approx \partial	{} approx partial
+I	\approx \ldots	{} approx dotslow
+D	\approx \ldots	{} approx dotslow
+I	\approx \infty	{} approx infinity
+D	\approx \infty	{} approx infinity
+I	\approx \pm	{} approx plusminus {}
+D	\approx \pm	{} approx plusminus {}
+I	\approx \approx	{} approx approx {}
+D	\approx \approx	{} approx approx {}
+I	\approx \sim	{} approx ∼ {}
+D	\approx \sim	{} approx ∼ {}
+I	\approx =	{} approx = {}
+D	\approx =	{} approx = {}
+I	\approx +	{} approx +
+D	\approx +	{} approx +
+I	\approx -	{} approx -
+D	\approx -	{} approx -
+I	\approx ,	{} approx ,
+D	\approx ,	{} approx ,
+I	\approx !	{} approx !
+D	\approx !	{} approx !
+I	\approx \sin	{} approx sin
+D	\approx \sin	{} approx sin
+I	\approx \tan	{} approx func tan
+D	\approx \tan	{} approx func tan
+I	\approx (	{} approx (
+D	\approx (	{} approx (
+I	\approx )	{} approx )
+D	\approx )	{} approx )
+I	\approx x_1	{} approx x_1
+D	\approx x_1	{} approx x_1
+I	\approx \sqrt{2}	{} approx sqrt {2}
+D	\approx \sqrt{2}	{} approx sqrt {2}
+I	\approx \left(x\right)	{} approx left ( x right )
+D	\approx \left(x\right)	{} approx left ( x right )
+I	\approx \mathbf{x}	{} approx bold nitalic x
+D	\approx \mathbf{x}	{} approx bold nitalic x
+I	\approx \text{t}	{} approx &quot;t&quot;
+D	\approx \text{t}	{} approx &quot;t&quot;
+I	\approx \quad	{} approx ~
+D	\approx \quad	{} approx ~
+I	\approx \sum	{} approx sum
+D	\approx \sum	{} approx sum
+I	\approx \{	{} approx {
+D	\approx \{	{} approx {
+I	\approx \}	{} approx }
+D	\approx \}	{} approx }
+I	\approx \hat{x}	{} approx hat x
+D	\approx \hat{x}	{} approx hat x
+I	\approx /	{} approx / {}
+D	\approx /	{} approx / {}
+I	\approx {xy}	{} approx {xy}
+D	\approx {xy}	{} approx {xy}
+I	\approx \mid	{} approx ∣
+D	\approx \mid	{} approx ∣
+I	\approx :	{} approx : {}
+D	\approx :	{} approx : {}
+I	\sim x	{} ∼x
+D	\sim x	{} ∼x
+I	\sim 2	{} ∼2
+D	\sim 2	{} ∼2
+I	\sim \alpha	{} ∼%ialpha
+D	\sim \alpha	{} ∼%ialpha
+I	\sim \partial	{} ∼partial
+D	\sim \partial	{} ∼partial
+I	\sim \ldots	{} ∼ dotslow
+D	\sim \ldots	{} ∼ dotslow
+I	\sim \infty	{} ∼infinity
+D	\sim \infty	{} ∼infinity
+I	\sim \pm	{} ∼ plusminus {}
+D	\sim \pm	{} ∼ plusminus {}
+I	\sim \approx	{} ∼ approx {}
+D	\sim \approx	{} ∼ approx {}
+I	\sim \sim	{} ∼∼ {}
+D	\sim \sim	{} ∼∼ {}
+I	\sim =	{} ∼ = {}
+D	\sim =	{} ∼ = {}
+I	\sim +	{} ∼ +
+D	\sim +	{} ∼ +
+I	\sim -	{} ∼-
+D	\sim -	{} ∼-
+I	\sim ,	{} ∼,
+D	\sim ,	{} ∼,
+I	\sim !	{} ∼ !
+D	\sim !	{} ∼ !
+I	\sim \sin	{} ∼sin
+D	\sim \sin	{} ∼sin
+I	\sim \tan	{} ∼func tan
+D	\sim \tan	{} ∼func tan
+I	\sim (	{} ∼(
+D	\sim (	{} ∼(
+I	\sim )	{} ∼)
+D	\sim )	{} ∼)
+I	\sim x_1	{} ∼x_1
+D	\sim x_1	{} ∼x_1
+I	\sim \frac{a}{b}	{} ∼size*0.7 {a over b}
+D	\sim \frac{a}{b}	{} ∼{a over b}
+I	\sim \sqrt{2}	{} ∼sqrt {2}
+D	\sim \sqrt{2}	{} ∼sqrt {2}
+I	\sim \left(x\right)	{} ∼left ( x right )
+D	\sim \left(x\right)	{} ∼left ( x right )
+I	\sim \mathbf{x}	{} ∼bold nitalic x
+D	\sim \mathbf{x}	{} ∼bold nitalic x
+I	\sim \text{t}	{} ∼&quot;t&quot;
+D	\sim \text{t}	{} ∼&quot;t&quot;
+I	\sim \quad	{} ∼~
+D	\sim \quad	{} ∼~
+I	\sim \sum	{} ∼sum
+D	\sim \sum	{} ∼sum
+I	\sim \{	{} ∼{
+D	\sim \{	{} ∼{
+I	\sim \}	{} ∼}
+D	\sim \}	{} ∼}
+I	\sim \hat{x}	{} ∼hat x
+D	\sim \hat{x}	{} ∼hat x
+I	\sim /	{} ∼ / {}
+D	\sim /	{} ∼ / {}
+I	\sim {xy}	{} ∼{xy}
+D	\sim {xy}	{} ∼{xy}
+I	\sim \mid	{} ∼∣
+D	\sim \mid	{} ∼∣
+I	\sim :	{} ∼ : {}
+D	\sim :	{} ∼ : {}
+I	= x	{} = x
+D	= x	{} = x
+I	= 2	{} = 2
+D	= 2	{} = 2
+I	= \alpha	{} = %ialpha
+D	= \alpha	{} = %ialpha
+I	= \partial	{} = partial
+D	= \partial	{} = partial
+I	= \ldots	{} = dotslow
+D	= \ldots	{} = dotslow
+I	= \infty	{} = infinity
+D	= \infty	{} = infinity
+I	= \pm	{} = plusminus {}
+D	= \pm	{} = plusminus {}
+I	= \approx	{} = approx {}
+D	= \approx	{} = approx {}
+I	= \sim	{} = ∼ {}
+D	= \sim	{} = ∼ {}
+I	= =	{} = = {}
+D	= =	{} = = {}
+I	= +	{} = +
+D	= +	{} = +
+I	= -	{} = -
+D	= -	{} = -
+I	= ,	{} = ,
+D	= ,	{} = ,
+I	= !	{} = !
+D	= !	{} = !
+I	= \sin	{} = sin
+D	= \sin	{} = sin
+I	= \tan	{} = func tan
+D	= \tan	{} = func tan
+I	= (	{} = (
+D	= (	{} = (
+I	= )	{} = )
+D	= )	{} = )
+I	= x_1	{} = x_1
+D	= x_1	{} = x_1
+I	= \frac{a}{b}	{} = size*0.7 {a over b}
+D	= \frac{a}{b}	{} = {a over b}
+I	= \sqrt{2}	{} = sqrt {2}
+D	= \sqrt{2}	{} = sqrt {2}
+I	= \left(x\right)	{} = left ( x right )
+D	= \left(x\right)	{} = left ( x right )
+I	= \mathbf{x}	{} = bold nitalic x
+D	= \mathbf{x}	{} = bold nitalic x
+I	= \text{t}	{} = &quot;t&quot;
+D	= \text{t}	{} = &quot;t&quot;
+I	= \quad	{} = ~
+D	= \quad	{} = ~
+I	= \sum	{} = sum
+D	= \sum	{} = sum
+I	= \{	{} = {
+D	= \{	{} = {
+I	= \}	{} = }
+D	= \}	{} = }
+I	= \hat{x}	{} = hat x
+D	= \hat{x}	{} = hat x
+I	= /	{} = / {}
+D	= /	{} = / {}
+I	= {xy}	{} = {xy}
+D	= {xy}	{} = {xy}
+I	= \mid	{} = ∣
+D	= \mid	{} = ∣
+I	= :	{} = : {}
+D	= :	{} = : {}
+I	+ x	+ x
+D	+ x	+ x
+I	+ 2	+ 2
+D	+ 2	+ 2
+I	+ \alpha	+ %ialpha
+D	+ \alpha	+ %ialpha
+I	+ \partial	+ partial
+D	+ \partial	+ partial
+I	+ \ldots	+ dotslow
+D	+ \ldots	+ dotslow
+I	+ \infty	+ infinity
+D	+ \infty	+ infinity
+I	+ \pm	+ plusminus {}
+D	+ \pm	+ plusminus {}
+I	+ \approx	+ approx {}
+D	+ \approx	+ approx {}
+I	+ \sim	+ ∼ {}
+D	+ \sim	+ ∼ {}
+I	+ =	+ = {}
+D	+ =	+ = {}
+I	+ +	+ + {}
+D	+ +	+ + {}
+I	+ -	+ - {}
+D	+ -	+ - {}
+I	+ ,	+ ,
+D	+ ,	+ ,
+I	+ !	+ !
+D	+ !	+ !
+I	+ \sin	+ sin
+D	+ \sin	+ sin
+I	+ \tan	+ func tan
+D	+ \tan	+ func tan
+I	+ (	+ (
+D	+ (	+ (
+I	+ )	+ )
+D	+ )	+ )
+I	+ x_1	+ x_1
+D	+ x_1	+ x_1
+I	+ \frac{a}{b}	+ size*0.7 {a over b}
+D	+ \frac{a}{b}	+ {a over b}
+I	+ \sqrt{2}	+ sqrt {2}
+D	+ \sqrt{2}	+ sqrt {2}
+I	+ \left(x\right)	+ left ( x right )
+D	+ \left(x\right)	+ left ( x right )
+I	+ \mathbf{x}	+ bold nitalic x
+D	+ \mathbf{x}	+ bold nitalic x
+I	+ \text{t}	+ &quot;t&quot;
+D	+ \text{t}	+ &quot;t&quot;
+I	+ \quad	+ ~
+D	+ \quad	+ ~
+I	+ \sum	+ sum
+D	+ \sum	+ sum
+I	+ \{	+ {
+D	+ \{	+ {
+I	+ \}	+ }
+D	+ \}	+ }
+I	+ \hat{x}	+ hat x
+D	+ \hat{x}	+ hat x
+I	+ /	+ / {}
+D	+ /	+ / {}
+I	+ {xy}	+ {xy}
+D	+ {xy}	+ {xy}
+I	+ \mid	+ ∣ {}
+D	+ \mid	+ ∣ {}
+I	+ :	+ : {}
+D	+ :	+ : {}
+I	- x	- x
+D	- x	- x
+I	- 2	- 2
+D	- 2	- 2
+I	- \alpha	- %ialpha
+D	- \alpha	- %ialpha
+I	- \partial	-partial
+D	- \partial	-partial
+I	- \ldots	- dotslow
+D	- \ldots	- dotslow
+I	- \infty	-infinity
+D	- \infty	-infinity
+I	- \pm	- plusminus {}
+D	- \pm	- plusminus {}
+I	- \approx	- approx {}
+D	- \approx	- approx {}
+I	- \sim	-∼ {}
+D	- \sim	-∼ {}
+I	- =	- = {}
+D	- =	- = {}
+I	- +	- + {}
+D	- +	- + {}
+I	- -	- - {}
+D	- -	- - {}
+I	- ,	-,
+D	- ,	-,
+I	- !	- !
+D	- !	- !
+I	- \sin	- sin
+D	- \sin	- sin
+I	- \tan	- func tan
+D	- \tan	- func tan
+I	- (	-(
+D	- (	-(
+I	- )	-)
+D	- )	-)
+I	- x_1	- x_1
+D	- x_1	- x_1
+I	- \frac{a}{b}	-size*0.7 {a over b}
+D	- \frac{a}{b}	-{a over b}
+I	- \sqrt{2}	-sqrt {2}
+D	- \sqrt{2}	-sqrt {2}
+I	- \left(x\right)	-left ( x right )
+D	- \left(x\right)	-left ( x right )
+I	- \mathbf{x}	- bold nitalic x
+D	- \mathbf{x}	- bold nitalic x
+I	- \text{t}	-&quot;t&quot;
+D	- \text{t}	-&quot;t&quot;
+I	- \quad	-~
+D	- \quad	-~
+I	- \sum	-sum
+D	- \sum	-sum
+I	- \{	-{
+D	- \{	-{
+I	- \}	-}
+D	- \}	-}
+I	- \hat{x}	-hat x
+D	- \hat{x}	-hat x
+I	- /	- / {}
+D	- /	- / {}
+I	- {xy}	-{xy}
+D	- {xy}	-{xy}
+I	- \mid	-∣ {}
+D	- \mid	-∣ {}
+I	- :	- : {}
+D	- :	- : {}
+I	, x	, x
+D	, x	, x
+I	, 2	, 2
+D	, 2	, 2
+I	, \alpha	, %ialpha
+D	, \alpha	, %ialpha
+I	, \partial	, partial
+D	, \partial	, partial
+I	, \ldots	, dotslow
+D	, \ldots	, dotslow
+I	, \infty	, infinity
+D	, \infty	, infinity
+I	, \pm	, plusminus {}
+D	, \pm	, plusminus {}
+I	, \approx	, approx {}
+D	, \approx	, approx {}
+I	, \sim	, ∼ {}
+D	, \sim	, ∼ {}
+I	, =	, = {}
+D	, =	, = {}
+I	, +	, +
+D	, +	, +
+I	, -	, -
+D	, -	, -
+I	, ,	, ,
+D	, ,	, ,
+I	, !	, !
+D	, !	, !
+I	, \sin	, sin
+D	, \sin	, sin
+I	, \tan	, func tan
+D	, \tan	, func tan
+I	, (	, (
+D	, (	, (
+I	, )	, )
+D	, )	, )
+I	, x_1	, x_1
+D	, x_1	, x_1
+I	, \frac{a}{b}	, size*0.7 {a over b}
+D	, \frac{a}{b}	, {a over b}
+I	, \sqrt{2}	, sqrt {2}
+D	, \sqrt{2}	, sqrt {2}
+I	, \left(x\right)	, left ( x right )
+D	, \left(x\right)	, left ( x right )
+I	, \mathbf{x}	, bold nitalic x
+D	, \mathbf{x}	, bold nitalic x
+I	, \text{t}	, &quot;t&quot;
+D	, \text{t}	, &quot;t&quot;
+I	, \quad	, ~
+D	, \quad	, ~
+I	, \sum	, sum
+D	, \sum	, sum
+I	, \{	, {
+D	, \{	, {
+I	, \}	, }
+D	, \}	, }
+I	, \hat{x}	, hat x
+D	, \hat{x}	, hat x
+I	, /	, / {}
+D	, /	, / {}
+I	, {xy}	, {xy}
+D	, {xy}	, {xy}
+I	, \mid	, ∣
+D	, \mid	, ∣
+I	, :	, : {}
+D	, :	, : {}
+I	! x	! x
+D	! x	! x
+I	! 2	! 2
+D	! 2	! 2
+I	! \alpha	! %ialpha
+D	! \alpha	! %ialpha
+I	! \partial	! partial
+D	! \partial	! partial
+I	! \ldots	! dotslow
+D	! \ldots	! dotslow
+I	! \infty	! infinity
+D	! \infty	! infinity
+I	! \pm	! plusminus {}
+D	! \pm	! plusminus {}
+I	! \approx	! approx {}
+D	! \approx	! approx {}
+I	! \sim	! ∼ {}
+D	! \sim	! ∼ {}
+I	! =	! = {}
+D	! =	! = {}
+I	! +	! + {}
+D	! +	! + {}
+I	! -	! - {}
+D	! -	! - {}
+I	! ,	! ,
+D	! ,	! ,
+I	! !	! !
+D	! !	! !
+I	! \sin	! sin
+D	! \sin	! sin
+I	! \tan	! func tan
+D	! \tan	! func tan
+I	! (	! (
+D	! (	! (
+I	! )	! )
+D	! )	! )
+I	! x_1	! x_1
+D	! x_1	! x_1
+I	! \frac{a}{b}	! size*0.7 {a over b}
+D	! \frac{a}{b}	! {a over b}
+I	! \sqrt{2}	! sqrt {2}
+D	! \sqrt{2}	! sqrt {2}
+I	! \left(x\right)	! left ( x right )
+D	! \left(x\right)	! left ( x right )
+I	! \mathbf{x}	! bold nitalic x
+D	! \mathbf{x}	! bold nitalic x
+I	! \text{t}	! &quot;t&quot;
+D	! \text{t}	! &quot;t&quot;
+I	! \quad	! ~
+D	! \quad	! ~
+I	! \sum	! sum
+D	! \sum	! sum
+I	! \{	! {
+D	! \{	! {
+I	! \}	! }
+D	! \}	! }
+I	! \hat{x}	! hat x
+D	! \hat{x}	! hat x
+I	! /	! / {}
+D	! /	! / {}
+I	! {xy}	! {xy}
+D	! {xy}	! {xy}
+I	! \mid	! ∣ {}
+D	! \mid	! ∣ {}
+I	! :	! : {}
+D	! :	! : {}
+I	\sin 2	sin 2
+D	\sin 2	sin 2
+I	\sin \alpha	sin %ialpha
+D	\sin \alpha	sin %ialpha
+I	\sin \partial	sin partial
+D	\sin \partial	sin partial
+I	\sin \ldots	sin dotslow
+D	\sin \ldots	sin dotslow
+I	\sin \infty	sininfinity
+D	\sin \infty	sininfinity
+I	\sin \pm	sin plusminus {}
+D	\sin \pm	sin plusminus {}
+I	\sin \approx	sin approx {}
+D	\sin \approx	sin approx {}
+I	\sin \sim	sin∼ {}
+D	\sin \sim	sin∼ {}
+I	\sin =	sin = {}
+D	\sin =	sin = {}
+I	\sin +	sin + {}
+D	\sin +	sin + {}
+I	\sin -	sin - {}
+D	\sin -	sin - {}
+I	\sin ,	sin,
+D	\sin ,	sin,
+I	\sin !	sin !
+D	\sin !	sin !
+I	\sin \sin	sin sin
+D	\sin \sin	sin sin
+I	\sin \tan	sin func tan
+D	\sin \tan	sin func tan
+I	\sin (	sin(
+D	\sin (	sin(
+I	\sin )	sin)
+D	\sin )	sin)
+I	\sin x_1	sin x_1
+D	\sin x_1	sin x_1
+I	\sin \sqrt{2}	sin sqrt {2}
+D	\sin \sqrt{2}	sin sqrt {2}
+I	\sin \left(x\right)	sin left ( x right )
+D	\sin \left(x\right)	sin left ( x right )
+I	\sin \mathbf{x}	sin bold nitalic x
+D	\sin \mathbf{x}	sin bold nitalic x
+I	\sin \text{t}	sin&quot;t&quot;
+D	\sin \text{t}	sin&quot;t&quot;
+I	\sin \quad	sin ~
+D	\sin \quad	sin ~
+I	\sin \sum	sinsum
+D	\sin \sum	sinsum
+I	\sin \{	sin{
+D	\sin \{	sin{
+I	\sin \}	sin}
+D	\sin \}	sin}
+I	\sin \hat{x}	sin hat x
+D	\sin \hat{x}	sin hat x
+I	\sin /	sin / {}
+D	\sin /	sin / {}
+I	\sin {xy}	sin{xy}
+D	\sin {xy}	sin{xy}
+I	\sin \mid	sin∣ {}
+D	\sin \mid	sin∣ {}
+I	\sin :	sin : {}
+D	\sin :	sin : {}
+I	\tan x	func tan x
+D	\tan x	func tan x
+I	\tan 2	func tan 2
+D	\tan 2	func tan 2
+I	\tan \alpha	func tan %ialpha
+D	\tan \alpha	func tan %ialpha
+I	\tan \partial	func tan partial
+D	\tan \partial	func tan partial
+I	\tan \ldots	func tan dotslow
+D	\tan \ldots	func tan dotslow
+I	\tan \infty	func taninfinity
+D	\tan \infty	func taninfinity
+I	\tan \pm	func tan plusminus {}
+D	\tan \pm	func tan plusminus {}
+I	\tan \approx	func tan approx {}
+D	\tan \approx	func tan approx {}
+I	\tan \sim	func tan∼ {}
+D	\tan \sim	func tan∼ {}
+I	\tan =	func tan = {}
+D	\tan =	func tan = {}
+I	\tan +	func tan + {}
+D	\tan +	func tan + {}
+I	\tan -	func tan - {}
+D	\tan -	func tan - {}
+I	\tan ,	func tan,
+D	\tan ,	func tan,
+I	\tan !	func tan !
+D	\tan !	func tan !
+I	\tan \sin	func tan sin
+D	\tan \sin	func tan sin
+I	\tan \tan	func tan func tan
+D	\tan \tan	func tan func tan
+I	\tan (	func tan(
+D	\tan (	func tan(
+I	\tan )	func tan)
+D	\tan )	func tan)
+I	\tan x_1	func tan x_1
+D	\tan x_1	func tan x_1
+I	\tan \sqrt{2}	func tan sqrt {2}
+D	\tan \sqrt{2}	func tan sqrt {2}
+I	\tan \left(x\right)	func tan left ( x right )
+D	\tan \left(x\right)	func tan left ( x right )
+I	\tan \mathbf{x}	func tan bold nitalic x
+D	\tan \mathbf{x}	func tan bold nitalic x
+I	\tan \text{t}	func tan&quot;t&quot;
+D	\tan \text{t}	func tan&quot;t&quot;
+I	\tan \quad	func tan ~
+D	\tan \quad	func tan ~
+I	\tan \sum	func tansum
+D	\tan \sum	func tansum
+I	\tan \{	func tan{
+D	\tan \{	func tan{
+I	\tan \}	func tan}
+D	\tan \}	func tan}
+I	\tan \hat{x}	func tan hat x
+D	\tan \hat{x}	func tan hat x
+I	\tan /	func tan / {}
+D	\tan /	func tan / {}
+I	\tan {xy}	func tan{xy}
+D	\tan {xy}	func tan{xy}
+I	\tan \mid	func tan∣ {}
+D	\tan \mid	func tan∣ {}
+I	\tan :	func tan : {}
+D	\tan :	func tan : {}
+I	( x	(x
+D	( x	(x
+I	( 2	(2
+D	( 2	(2
+I	( \alpha	(%ialpha
+D	( \alpha	(%ialpha
+I	( \partial	(partial
+D	( \partial	(partial
+I	( \ldots	( dotslow
+D	( \ldots	( dotslow
+I	( \infty	(infinity
+D	( \infty	(infinity
+I	( \pm	( plusminus {}
+D	( \pm	( plusminus {}
+I	( \approx	( approx {}
+D	( \approx	( approx {}
+I	( \sim	(∼ {}
+D	( \sim	(∼ {}
+I	( =	( = {}
+D	( =	( = {}
+I	( +	( +
+D	( +	( +
+I	( -	(-
+D	( -	(-
+I	( ,	(,
+D	( ,	(,
+I	( !	( !
+D	( !	( !
+I	( \sin	(sin
+D	( \sin	(sin
+I	( \tan	(func tan
+D	( \tan	(func tan
+I	( (	((
+D	( (	((
+I	( )	()
+D	( )	()
+I	( x_1	(x_1
+D	( x_1	(x_1
+I	( \frac{a}{b}	(size*0.7 {a over b}
+D	( \frac{a}{b}	({a over b}
+I	( \sqrt{2}	(sqrt {2}
+D	( \sqrt{2}	(sqrt {2}
+I	( \left(x\right)	(left ( x right )
+D	( \left(x\right)	(left ( x right )
+I	( \mathbf{x}	(bold nitalic x
+D	( \mathbf{x}	(bold nitalic x
+I	( \text{t}	(&quot;t&quot;
+D	( \text{t}	(&quot;t&quot;
+I	( \quad	(~
+D	( \quad	(~
+I	( \sum	(sum
+D	( \sum	(sum
+I	( \{	({
+D	( \{	({
+I	( \}	(}
+D	( \}	(}
+I	( \hat{x}	(hat x
+D	( \hat{x}	(hat x
+I	( /	( / {}
+D	( /	( / {}
+I	( {xy}	({xy}
+D	( {xy}	({xy}
+I	( \mid	(∣
+D	( \mid	(∣
+I	( :	( : {}
+D	( :	( : {}
+I	) x	) x
+D	) x	) x
+I	) 2	) 2
+D	) 2	) 2
+I	) \alpha	) %ialpha
+D	) \alpha	) %ialpha
+I	) \partial	) partial
+D	) \partial	) partial
+I	) \ldots	) dotslow
+D	) \ldots	) dotslow
+I	) \infty	)infinity
+D	) \infty	)infinity
+I	) \pm	) plusminus {}
+D	) \pm	) plusminus {}
+I	) \approx	) approx {}
+D	) \approx	) approx {}
+I	) \sim	)∼ {}
+D	) \sim	)∼ {}
+I	) =	) = {}
+D	) =	) = {}
+I	) +	) + {}
+D	) +	) + {}
+I	) -	) - {}
+D	) -	) - {}
+I	) ,	),
+D	) ,	),
+I	) !	) !
+D	) !	) !
+I	) \sin	) sin
+D	) \sin	) sin
+I	) \tan	) func tan
+D	) \tan	) func tan
+I	) (	)(
+D	) (	)(
+I	) )	))
+D	) )	))
+I	) x_1	) x_1
+D	) x_1	) x_1
+I	) \frac{a}{b}	)size*0.7 {a over b}
+D	) \frac{a}{b}	){a over b}
+I	) \sqrt{2}	)sqrt {2}
+D	) \sqrt{2}	)sqrt {2}
+I	) \left(x\right)	)left ( x right )
+D	) \left(x\right)	)left ( x right )
+I	) \mathbf{x}	) bold nitalic x
+D	) \mathbf{x}	) bold nitalic x
+I	) \text{t}	)&quot;t&quot;
+D	) \text{t}	)&quot;t&quot;
+I	) \quad	)~
+D	) \quad	)~
+I	) \sum	)sum
+D	) \sum	)sum
+I	) \{	){
+D	) \{	){
+I	) \}	)}
+D	) \}	)}
+I	) \hat{x}	) hat x
+D	) \hat{x}	) hat x
+I	) /	) / {}
+D	) /	) / {}
+I	) {xy}	){xy}
+D	) {xy}	){xy}
+I	) \mid	)∣ {}
+D	) \mid	)∣ {}
+I	) :	) : {}
+D	) :	) : {}
+I	x_1 x	x_1 x
+D	x_1 x	x_1 x
+I	x_1 2	x_1 2
+D	x_1 2	x_1 2
+I	x_1 \partial	x_1 partial
+D	x_1 \partial	x_1 partial
+I	x_1 \ldots	x_1 dotslow
+D	x_1 \ldots	x_1 dotslow
+I	x_1 \infty	x_1infinity
+D	x_1 \infty	x_1infinity
+I	x_1 \pm	x_1 plusminus {}
+D	x_1 \pm	x_1 plusminus {}
+I	x_1 \approx	x_1 approx {}
+D	x_1 \approx	x_1 approx {}
+I	x_1 \sim	x_1∼ {}
+D	x_1 \sim	x_1∼ {}
+I	x_1 =	x_1 = {}
+D	x_1 =	x_1 = {}
+I	x_1 -	x_1 - {}
+D	x_1 -	x_1 - {}
+I	x_1 !	x_1 !
+D	x_1 !	x_1 !
+I	x_1 \sin	x_1 sin
+D	x_1 \sin	x_1 sin
+I	x_1 \tan	x_1 func tan
+D	x_1 \tan	x_1 func tan
+I	x_1 x_1	x_1 x_1
+D	x_1 x_1	x_1 x_1
+I	x_1 \left(x\right)	x_1 left ( x right )
+D	x_1 \left(x\right)	x_1 left ( x right )
+I	x_1 \mathbf{x}	x_1 bold nitalic x
+D	x_1 \mathbf{x}	x_1 bold nitalic x
+I	x_1 \text{t}	x_1&quot;t&quot;
+D	x_1 \text{t}	x_1&quot;t&quot;
+I	x_1 \quad	x_1 ~
+D	x_1 \quad	x_1 ~
+I	x_1 \sum	x_1sum
+D	x_1 \sum	x_1sum
+I	x_1 \{	x_1{
+D	x_1 \{	x_1{
+I	x_1 \}	x_1}
+D	x_1 \}	x_1}
+I	x_1 \hat{x}	x_1 hat x
+D	x_1 \hat{x}	x_1 hat x
+I	x_1 /	x_1 / {}
+D	x_1 /	x_1 / {}
+I	x_1 {xy}	x_1{xy}
+D	x_1 {xy}	x_1{xy}
+I	x_1 \mid	x_1∣ {}
+D	x_1 \mid	x_1∣ {}
+I	x_1 :	x_1 : {}
+D	x_1 :	x_1 : {}
+I	\frac{a}{b} \pm	size*0.7 {a over b} plusminus {}
+D	\frac{a}{b} \pm	{a over b} plusminus {}
+I	\frac{a}{b} \sim	size*0.7 {a over b}∼ {}
+D	\frac{a}{b} \sim	{a over b}∼ {}
+I	\frac{a}{b} =	size*0.7 {a over b} = {}
+D	\frac{a}{b} =	{a over b} = {}
+I	\frac{a}{b} +	size*0.7 {a over b} + {}
+D	\frac{a}{b} +	{a over b} + {}
+I	\frac{a}{b} -	size*0.7 {a over b} - {}
+D	\frac{a}{b} -	{a over b} - {}
+I	\frac{a}{b} ,	size*0.7 {a over b},
+D	\frac{a}{b} ,	{a over b},
+I	\frac{a}{b} !	size*0.7 {a over b} !
+D	\frac{a}{b} !	{a over b} !
+I	\frac{a}{b} (	size*0.7 {a over b}(
+D	\frac{a}{b} (	{a over b}(
+I	\frac{a}{b} )	size*0.7 {a over b})
+D	\frac{a}{b} )	{a over b})
+I	\frac{a}{b} x_1	size*0.7 {a over b}x_1
+D	\frac{a}{b} x_1	{a over b}x_1
+I	\frac{a}{b} \frac{a}{b}	size*0.7 {a over b}size*0.7 {a over b}
+D	\frac{a}{b} \frac{a}{b}	{a over b}{a over b}
+I	\frac{a}{b} \sqrt{2}	size*0.7 {a over b}sqrt {2}
+D	\frac{a}{b} \sqrt{2}	{a over b}sqrt {2}
+I	\frac{a}{b} \text{t}	size*0.7 {a over b}&quot;t&quot;
+D	\frac{a}{b} \text{t}	{a over b}&quot;t&quot;
+I	\frac{a}{b} \quad	size*0.7 {a over b}~
+D	\frac{a}{b} \quad	{a over b}~
+I	\frac{a}{b} \{	size*0.7 {a over b}{
+D	\frac{a}{b} \{	{a over b}{
+I	\frac{a}{b} \}	size*0.7 {a over b}}
+D	\frac{a}{b} \}	{a over b}}
+I	\frac{a}{b} \hat{x}	size*0.7 {a over b}hat x
+D	\frac{a}{b} \hat{x}	{a over b}hat x
+I	\frac{a}{b} /	size*0.7 {a over b} / {}
+D	\frac{a}{b} /	{a over b} / {}
+I	\frac{a}{b} {xy}	size*0.7 {a over b}{xy}
+D	\frac{a}{b} {xy}	{a over b}{xy}
+I	\frac{a}{b} \mid	size*0.7 {a over b}∣ {}
+D	\frac{a}{b} \mid	{a over b}∣ {}
+I	\frac{a}{b} :	size*0.7 {a over b} : {}
+D	\frac{a}{b} :	{a over b} : {}
+I	\sqrt{2} 2	sqrt {2}2
+D	\sqrt{2} 2	sqrt {2}2
+I	\sqrt{2} \alpha	sqrt {2}%ialpha
+D	\sqrt{2} \alpha	sqrt {2}%ialpha
+I	\sqrt{2} \partial	sqrt {2}partial
+D	\sqrt{2} \partial	sqrt {2}partial
+I	\sqrt{2} \ldots	sqrt {2} dotslow
+D	\sqrt{2} \ldots	sqrt {2} dotslow
+I	\sqrt{2} \infty	sqrt {2}infinity
+D	\sqrt{2} \infty	sqrt {2}infinity
+I	\sqrt{2} \pm	sqrt {2} plusminus {}
+D	\sqrt{2} \pm	sqrt {2} plusminus {}
+I	\sqrt{2} \approx	sqrt {2} approx {}
+D	\sqrt{2} \approx	sqrt {2} approx {}
+I	\sqrt{2} \sim	sqrt {2}∼ {}
+D	\sqrt{2} \sim	sqrt {2}∼ {}
+I	\sqrt{2} =	sqrt {2} = {}
+D	\sqrt{2} =	sqrt {2} = {}
+I	\sqrt{2} +	sqrt {2} + {}
+D	\sqrt{2} +	sqrt {2} + {}
+I	\sqrt{2} -	sqrt {2} - {}
+D	\sqrt{2} -	sqrt {2} - {}
+I	\sqrt{2} ,	sqrt {2},
+D	\sqrt{2} ,	sqrt {2},
+I	\sqrt{2} !	sqrt {2} !
+D	\sqrt{2} !	sqrt {2} !
+I	\sqrt{2} \sin	sqrt {2}sin
+D	\sqrt{2} \sin	sqrt {2}sin
+I	\sqrt{2} \tan	sqrt {2}func tan
+D	\sqrt{2} \tan	sqrt {2}func tan
+I	\sqrt{2} (	sqrt {2}(
+D	\sqrt{2} (	sqrt {2}(
+I	\sqrt{2} )	sqrt {2})
+D	\sqrt{2} )	sqrt {2})
+I	\sqrt{2} x_1	sqrt {2}x_1
+D	\sqrt{2} x_1	sqrt {2}x_1
+I	\sqrt{2} \frac{a}{b}	sqrt {2}size*0.7 {a over b}
+D	\sqrt{2} \frac{a}{b}	sqrt {2}{a over b}
+I	\sqrt{2} \sqrt{2}	sqrt {2}sqrt {2}
+D	\sqrt{2} \sqrt{2}	sqrt {2}sqrt {2}
+I	\sqrt{2} \left(x\right)	sqrt {2}left ( x right )
+D	\sqrt{2} \left(x\right)	sqrt {2}left ( x right )
+I	\sqrt{2} \mathbf{x}	sqrt {2}bold nitalic x
+D	\sqrt{2} \mathbf{x}	sqrt {2}bold nitalic x
+I	\sqrt{2} \text{t}	sqrt {2}&quot;t&quot;
+D	\sqrt{2} \text{t}	sqrt {2}&quot;t&quot;
+I	\sqrt{2} \quad	sqrt {2}~
+D	\sqrt{2} \quad	sqrt {2}~
+I	\sqrt{2} \sum	sqrt {2}sum
+D	\sqrt{2} \sum	sqrt {2}sum
+I	\sqrt{2} \{	sqrt {2}{
+D	\sqrt{2} \{	sqrt {2}{
+I	\sqrt{2} \}	sqrt {2}}
+D	\sqrt{2} \}	sqrt {2}}
+I	\sqrt{2} \hat{x}	sqrt {2}hat x
+D	\sqrt{2} \hat{x}	sqrt {2}hat x
+I	\sqrt{2} /	sqrt {2} / {}
+D	\sqrt{2} /	sqrt {2} / {}
+I	\sqrt{2} {xy}	sqrt {2}{xy}
+D	\sqrt{2} {xy}	sqrt {2}{xy}
+I	\sqrt{2} \mid	sqrt {2}∣ {}
+D	\sqrt{2} \mid	sqrt {2}∣ {}
+I	\sqrt{2} :	sqrt {2} : {}
+D	\sqrt{2} :	sqrt {2} : {}
+I	\left(x\right) x	left ( x right ) x
+D	\left(x\right) x	left ( x right ) x
+I	\left(x\right) 2	left ( x right ) 2
+D	\left(x\right) 2	left ( x right ) 2
+I	\left(x\right) \alpha	left ( x right ) %ialpha
+D	\left(x\right) \alpha	left ( x right ) %ialpha
+I	\left(x\right) \partial	left ( x right ) partial
+D	\left(x\right) \partial	left ( x right ) partial
+I	\left(x\right) \ldots	left ( x right ) dotslow
+D	\left(x\right) \ldots	left ( x right ) dotslow
+I	\left(x\right) \infty	left ( x right )infinity
+D	\left(x\right) \infty	left ( x right )infinity
+I	\left(x\right) \pm	left ( x right ) plusminus {}
+D	\left(x\right) \pm	left ( x right ) plusminus {}
+I	\left(x\right) \approx	left ( x right ) approx {}
+D	\left(x\right) \approx	left ( x right ) approx {}
+I	\left(x\right) \sim	left ( x right )∼ {}
+D	\left(x\right) \sim	left ( x right )∼ {}
+I	\left(x\right) =	left ( x right ) = {}
+D	\left(x\right) =	left ( x right ) = {}
+I	\left(x\right) +	left ( x right ) + {}
+D	\left(x\right) +	left ( x right ) + {}
+I	\left(x\right) -	left ( x right ) - {}
+D	\left(x\right) -	left ( x right ) - {}
+I	\left(x\right) ,	left ( x right ),
+D	\left(x\right) ,	left ( x right ),
+I	\left(x\right) !	left ( x right ) !
+D	\left(x\right) !	left ( x right ) !
+I	\left(x\right) \sin	left ( x right ) sin
+D	\left(x\right) \sin	left ( x right ) sin
+I	\left(x\right) \tan	left ( x right ) func tan
+D	\left(x\right) \tan	left ( x right ) func tan
+I	\left(x\right) (	left ( x right )(
+D	\left(x\right) (	left ( x right )(
+I	\left(x\right) )	left ( x right ))
+D	\left(x\right) )	left ( x right ))
+I	\left(x\right) x_1	left ( x right ) x_1
+D	\left(x\right) x_1	left ( x right ) x_1
+I	\left(x\right) \sqrt{2}	left ( x right )sqrt {2}
+D	\left(x\right) \sqrt{2}	left ( x right )sqrt {2}
+I	\left(x\right) \left(x\right)	left ( x right ) left ( x right )
+D	\left(x\right) \left(x\right)	left ( x right ) left ( x right )
+I	\left(x\right) \mathbf{x}	left ( x right ) bold nitalic x
+D	\left(x\right) \mathbf{x}	left ( x right ) bold nitalic x
+I	\left(x\right) \text{t}	left ( x right )&quot;t&quot;
+D	\left(x\right) \text{t}	left ( x right )&quot;t&quot;
+I	\left(x\right) \quad	left ( x right )~
+D	\left(x\right) \quad	left ( x right )~
+I	\left(x\right) \sum	left ( x right )sum
+D	\left(x\right) \sum	left ( x right )sum
+I	\left(x\right) \{	left ( x right ){
+D	\left(x\right) \{	left ( x right ){
+I	\left(x\right) \}	left ( x right )}
+D	\left(x\right) \}	left ( x right )}
+I	\left(x\right) \hat{x}	left ( x right ) hat x
+D	\left(x\right) \hat{x}	left ( x right ) hat x
+I	\left(x\right) /	left ( x right ) / {}
+D	\left(x\right) /	left ( x right ) / {}
+I	\left(x\right) {xy}	left ( x right ){xy}
+D	\left(x\right) {xy}	left ( x right ){xy}
+I	\left(x\right) \mid	left ( x right )∣ {}
+D	\left(x\right) \mid	left ( x right )∣ {}
+I	\left(x\right) :	left ( x right ) : {}
+D	\left(x\right) :	left ( x right ) : {}
+I	\mathbf{x} x	bold nitalic x x
+D	\mathbf{x} x	bold nitalic x x
+I	\mathbf{x} 2	bold nitalic x 2
+D	\mathbf{x} 2	bold nitalic x 2
+I	\mathbf{x} \alpha	bold nitalic x %ialpha
+D	\mathbf{x} \alpha	bold nitalic x %ialpha
+I	\mathbf{x} \partial	bold nitalic x partial
+D	\mathbf{x} \partial	bold nitalic x partial
+I	\mathbf{x} \ldots	bold nitalic x dotslow
+D	\mathbf{x} \ldots	bold nitalic x dotslow
+I	\mathbf{x} \infty	bold nitalic xinfinity
+D	\mathbf{x} \infty	bold nitalic xinfinity
+I	\mathbf{x} \pm	bold nitalic x plusminus {}
+D	\mathbf{x} \pm	bold nitalic x plusminus {}
+I	\mathbf{x} \approx	bold nitalic x approx {}
+D	\mathbf{x} \approx	bold nitalic x approx {}
+I	\mathbf{x} \sim	bold nitalic x∼ {}
+D	\mathbf{x} \sim	bold nitalic x∼ {}
+I	\mathbf{x} =	bold nitalic x = {}
+D	\mathbf{x} =	bold nitalic x = {}
+I	\mathbf{x} +	bold nitalic x + {}
+D	\mathbf{x} +	bold nitalic x + {}
+I	\mathbf{x} -	bold nitalic x - {}
+D	\mathbf{x} -	bold nitalic x - {}
+I	\mathbf{x} ,	bold nitalic x,
+D	\mathbf{x} ,	bold nitalic x,
+I	\mathbf{x} !	bold nitalic x !
+D	\mathbf{x} !	bold nitalic x !
+I	\mathbf{x} \sin	bold nitalic x sin
+D	\mathbf{x} \sin	bold nitalic x sin
+I	\mathbf{x} \tan	bold nitalic x func tan
+D	\mathbf{x} \tan	bold nitalic x func tan
+I	\mathbf{x} (	bold nitalic x(
+D	\mathbf{x} (	bold nitalic x(
+I	\mathbf{x} )	bold nitalic x)
+D	\mathbf{x} )	bold nitalic x)
+I	\mathbf{x} x_1	bold nitalic x x_1
+D	\mathbf{x} x_1	bold nitalic x x_1
+I	\mathbf{x} \sqrt{2}	bold nitalic x sqrt {2}
+D	\mathbf{x} \sqrt{2}	bold nitalic x sqrt {2}
+I	\mathbf{x} \left(x\right)	bold nitalic x left ( x right )
+D	\mathbf{x} \left(x\right)	bold nitalic x left ( x right )
+I	\mathbf{x} \mathbf{x}	bold nitalic x bold nitalic x
+D	\mathbf{x} \mathbf{x}	bold nitalic x bold nitalic x
+I	\mathbf{x} \text{t}	bold nitalic x&quot;t&quot;
+D	\mathbf{x} \text{t}	bold nitalic x&quot;t&quot;
+I	\mathbf{x} \quad	bold nitalic x ~
+D	\mathbf{x} \quad	bold nitalic x ~
+I	\mathbf{x} \sum	bold nitalic xsum
+D	\mathbf{x} \sum	bold nitalic xsum
+I	\mathbf{x} \{	bold nitalic x{
+D	\mathbf{x} \{	bold nitalic x{
+I	\mathbf{x} \}	bold nitalic x}
+D	\mathbf{x} \}	bold nitalic x}
+I	\mathbf{x} \hat{x}	bold nitalic x hat x
+D	\mathbf{x} \hat{x}	bold nitalic x hat x
+I	\mathbf{x} /	bold nitalic x / {}
+D	\mathbf{x} /	bold nitalic x / {}
+I	\mathbf{x} {xy}	bold nitalic x{xy}
+D	\mathbf{x} {xy}	bold nitalic x{xy}
+I	\mathbf{x} \mid	bold nitalic x∣ {}
+D	\mathbf{x} \mid	bold nitalic x∣ {}
+I	\mathbf{x} :	bold nitalic x : {}
+D	\mathbf{x} :	bold nitalic x : {}
+I	\text{t} x	&quot;t&quot;x
+D	\text{t} x	&quot;t&quot;x
+I	\text{t} 2	&quot;t&quot;2
+D	\text{t} 2	&quot;t&quot;2
+I	\text{t} \alpha	&quot;t&quot;%ialpha
+D	\text{t} \alpha	&quot;t&quot;%ialpha
+I	\text{t} \partial	&quot;t&quot;partial
+D	\text{t} \partial	&quot;t&quot;partial
+I	\text{t} \ldots	&quot;t&quot; dotslow
+D	\text{t} \ldots	&quot;t&quot; dotslow
+I	\text{t} \infty	&quot;t&quot;infinity
+D	\text{t} \infty	&quot;t&quot;infinity
+I	\text{t} \pm	&quot;t&quot; plusminus {}
+D	\text{t} \pm	&quot;t&quot; plusminus {}
+I	\text{t} \approx	&quot;t&quot; approx {}
+D	\text{t} \approx	&quot;t&quot; approx {}
+I	\text{t} \sim	&quot;t&quot;∼ {}
+D	\text{t} \sim	&quot;t&quot;∼ {}
+I	\text{t} =	&quot;t&quot; = {}
+D	\text{t} =	&quot;t&quot; = {}
+I	\text{t} +	&quot;t&quot; + {}
+D	\text{t} +	&quot;t&quot; + {}
+I	\text{t} -	&quot;t&quot; - {}
+D	\text{t} -	&quot;t&quot; - {}
+I	\text{t} ,	&quot;t&quot;,
+D	\text{t} ,	&quot;t&quot;,
+I	\text{t} !	&quot;t&quot; !
+D	\text{t} !	&quot;t&quot; !
+I	\text{t} \sin	&quot;t&quot;sin
+D	\text{t} \sin	&quot;t&quot;sin
+I	\text{t} \tan	&quot;t&quot;func tan
+D	\text{t} \tan	&quot;t&quot;func tan
+I	\text{t} (	&quot;t&quot;(
+D	\text{t} (	&quot;t&quot;(
+I	\text{t} )	&quot;t&quot;)
+D	\text{t} )	&quot;t&quot;)
+I	\text{t} x_1	&quot;t&quot;x_1
+D	\text{t} x_1	&quot;t&quot;x_1
+I	\text{t} \frac{a}{b}	&quot;t&quot;size*0.7 {a over b}
+D	\text{t} \frac{a}{b}	&quot;t&quot;{a over b}
+I	\text{t} \sqrt{2}	&quot;t&quot;sqrt {2}
+D	\text{t} \sqrt{2}	&quot;t&quot;sqrt {2}
+I	\text{t} \left(x\right)	&quot;t&quot;left ( x right )
+D	\text{t} \left(x\right)	&quot;t&quot;left ( x right )
+I	\text{t} \mathbf{x}	&quot;t&quot;bold nitalic x
+D	\text{t} \mathbf{x}	&quot;t&quot;bold nitalic x
+I	\text{t} \text{t}	&quot;t&quot;&quot;t&quot;
+D	\text{t} \text{t}	&quot;t&quot;&quot;t&quot;
+I	\text{t} \quad	&quot;t&quot;~
+D	\text{t} \quad	&quot;t&quot;~
+I	\text{t} \sum	&quot;t&quot;sum
+D	\text{t} \sum	&quot;t&quot;sum
+I	\text{t} \{	&quot;t&quot;{
+D	\text{t} \{	&quot;t&quot;{
+I	\text{t} \}	&quot;t&quot;}
+D	\text{t} \}	&quot;t&quot;}
+I	\text{t} \hat{x}	&quot;t&quot;hat x
+D	\text{t} \hat{x}	&quot;t&quot;hat x
+I	\text{t} /	&quot;t&quot; / {}
+D	\text{t} /	&quot;t&quot; / {}
+I	\text{t} {xy}	&quot;t&quot;{xy}
+D	\text{t} {xy}	&quot;t&quot;{xy}
+I	\text{t} \mid	&quot;t&quot;∣ {}
+D	\text{t} \mid	&quot;t&quot;∣ {}
+I	\text{t} :	&quot;t&quot; : {}
+D	\text{t} :	&quot;t&quot; : {}
+I	\quad x	~ x
+D	\quad x	~ x
+I	\quad 2	~ 2
+D	\quad 2	~ 2
+I	\quad \alpha	~ %ialpha
+D	\quad \alpha	~ %ialpha
+I	\quad \partial	~ partial
+D	\quad \partial	~ partial
+I	\quad \ldots	~ dotslow
+D	\quad \ldots	~ dotslow
+I	\quad \infty	~ infinity
+D	\quad \infty	~ infinity
+I	\quad \pm	~ plusminus {}
+D	\quad \pm	~ plusminus {}
+I	\quad \approx	~ approx {}
+D	\quad \approx	~ approx {}
+I	\quad \sim	~ ∼ {}
+D	\quad \sim	~ ∼ {}
+I	\quad =	~ = {}
+D	\quad =	~ = {}
+I	\quad +	~ + {}
+D	\quad +	~ + {}
+I	\quad -	~ - {}
+D	\quad -	~ - {}
+I	\quad ,	~ ,
+D	\quad ,	~ ,
+I	\quad !	~ !
+D	\quad !	~ !
+I	\quad \sin	~ sin
+D	\quad \sin	~ sin
+I	\quad \tan	~ func tan
+D	\quad \tan	~ func tan
+I	\quad (	~ (
+D	\quad (	~ (
+I	\quad )	~ )
+D	\quad )	~ )
+I	\quad x_1	~ x_1
+D	\quad x_1	~ x_1
+I	\quad \frac{a}{b}	~ size*0.7 {a over b}
+D	\quad \frac{a}{b}	~ {a over b}
+I	\quad \sqrt{2}	~ sqrt {2}
+D	\quad \sqrt{2}	~ sqrt {2}
+I	\quad \left(x\right)	~ left ( x right )
+D	\quad \left(x\right)	~ left ( x right )
+I	\quad \mathbf{x}	~ bold nitalic x
+D	\quad \mathbf{x}	~ bold nitalic x
+I	\quad \text{t}	~ &quot;t&quot;
+D	\quad \text{t}	~ &quot;t&quot;
+I	\quad \quad	~ ~
+D	\quad \quad	~ ~
+I	\quad \sum	~ sum
+D	\quad \sum	~ sum
+I	\quad \{	~ {
+D	\quad \{	~ {
+I	\quad \}	~ }
+D	\quad \}	~ }
+I	\quad \hat{x}	~ hat x
+D	\quad \hat{x}	~ hat x
+I	\quad /	~ / {}
+D	\quad /	~ / {}
+I	\quad {xy}	~ {xy}
+D	\quad {xy}	~ {xy}
+I	\quad \mid	~ ∣ {}
+D	\quad \mid	~ ∣ {}
+I	\quad :	~ : {}
+D	\quad :	~ : {}
+I	\sum x	sum x
+D	\sum x	sum x
+I	\sum 2	sum 2
+D	\sum 2	sum 2
+I	\sum \alpha	sum %ialpha
+D	\sum \alpha	sum %ialpha
+I	\sum \partial	sum partial
+D	\sum \partial	sum partial
+I	\sum \ldots	sum dotslow
+D	\sum \ldots	sum dotslow
+I	\sum \infty	sum infinity
+D	\sum \infty	sum infinity
+I	\sum \pm	sum plusminus {}
+D	\sum \pm	sum plusminus {}
+I	\sum \approx	sum approx {}
+D	\sum \approx	sum approx {}
+I	\sum \sim	sum ∼ {}
+D	\sum \sim	sum ∼ {}
+I	\sum =	sum = {}
+D	\sum =	sum = {}
+I	\sum +	sum +
+D	\sum +	sum +
+I	\sum -	sum -
+D	\sum -	sum -
+I	\sum ,	sum ,
+D	\sum ,	sum ,
+I	\sum !	sum !
+D	\sum !	sum !
+I	\sum \sin	sum sin
+D	\sum \sin	sum sin
+I	\sum \tan	sum func tan
+D	\sum \tan	sum func tan
+I	\sum (	sum (
+D	\sum (	sum (
+I	\sum )	sum )
+D	\sum )	sum )
+I	\sum x_1	sum x_1
+D	\sum x_1	sum x_1
+I	\sum \sqrt{2}	sum sqrt {2}
+D	\sum \sqrt{2}	sum sqrt {2}
+I	\sum \left(x\right)	sum left ( x right )
+D	\sum \left(x\right)	sum left ( x right )
+I	\sum \mathbf{x}	sum bold nitalic x
+D	\sum \mathbf{x}	sum bold nitalic x
+I	\sum \text{t}	sum &quot;t&quot;
+D	\sum \text{t}	sum &quot;t&quot;
+I	\sum \quad	sum ~
+D	\sum \quad	sum ~
+I	\sum \sum	sum sum
+D	\sum \sum	sum sum
+I	\sum \{	sum {
+D	\sum \{	sum {
+I	\sum \}	sum }
+D	\sum \}	sum }
+I	\sum \hat{x}	sum hat x
+D	\sum \hat{x}	sum hat x
+I	\sum /	sum / {}
+D	\sum /	sum / {}
+I	\sum {xy}	sum {xy}
+D	\sum {xy}	sum {xy}
+I	\sum \mid	sum ∣
+D	\sum \mid	sum ∣
+I	\sum :	sum : {}
+D	\sum :	sum : {}
+I	\{ x	{x
+D	\{ x	{x
+I	\{ 2	{2
+D	\{ 2	{2
+I	\{ \alpha	{%ialpha
+D	\{ \alpha	{%ialpha
+I	\{ \partial	{partial
+D	\{ \partial	{partial
+I	\{ \ldots	{ dotslow
+D	\{ \ldots	{ dotslow
+I	\{ \infty	{infinity
+D	\{ \infty	{infinity
+I	\{ \pm	{ plusminus {}
+D	\{ \pm	{ plusminus {}
+I	\{ \approx	{ approx {}
+D	\{ \approx	{ approx {}
+I	\{ \sim	{∼ {}
+D	\{ \sim	{∼ {}
+I	\{ =	{ = {}
+D	\{ =	{ = {}
+I	\{ +	{ +
+D	\{ +	{ +
+I	\{ -	{-
+D	\{ -	{-
+I	\{ ,	{,
+D	\{ ,	{,
+I	\{ !	{ !
+D	\{ !	{ !
+I	\{ \sin	{sin
+D	\{ \sin	{sin
+I	\{ \tan	{func tan
+D	\{ \tan	{func tan
+I	\{ (	{(
+D	\{ (	{(
+I	\{ )	{)
+D	\{ )	{)
+I	\{ x_1	{x_1
+D	\{ x_1	{x_1
+I	\{ \frac{a}{b}	{size*0.7 {a over b}
+D	\{ \frac{a}{b}	{{a over b}
+I	\{ \sqrt{2}	{sqrt {2}
+D	\{ \sqrt{2}	{sqrt {2}
+I	\{ \left(x\right)	{left ( x right )
+D	\{ \left(x\right)	{left ( x right )
+I	\{ \mathbf{x}	{bold nitalic x
+D	\{ \mathbf{x}	{bold nitalic x
+I	\{ \text{t}	{&quot;t&quot;
+D	\{ \text{t}	{&quot;t&quot;
+I	\{ \quad	{~
+D	\{ \quad	{~
+I	\{ \sum	{sum
+D	\{ \sum	{sum
+I	\{ \{	{{
+D	\{ \{	{{
+I	\{ \}	left lbrace  right rbrace
+D	\{ \}	left lbrace  right rbrace
+I	\{ \hat{x}	{hat x
+D	\{ \hat{x}	{hat x
+I	\{ /	{ / {}
+D	\{ /	{ / {}
+I	\{ {xy}	{{xy}
+D	\{ {xy}	{{xy}
+I	\{ \mid	{∣
+D	\{ \mid	{∣
+I	\{ :	{ : {}
+D	\{ :	{ : {}
+I	\} x	} x
+D	\} x	} x
+I	\} 2	} 2
+D	\} 2	} 2
+I	\} \alpha	} %ialpha
+D	\} \alpha	} %ialpha
+I	\} \partial	} partial
+D	\} \partial	} partial
+I	\} \ldots	} dotslow
+D	\} \ldots	} dotslow
+I	\} \infty	}infinity
+D	\} \infty	}infinity
+I	\} \pm	} plusminus {}
+D	\} \pm	} plusminus {}
+I	\} \approx	} approx {}
+D	\} \approx	} approx {}
+I	\} \sim	}∼ {}
+D	\} \sim	}∼ {}
+I	\} =	} = {}
+D	\} =	} = {}
+I	\} +	} + {}
+D	\} +	} + {}
+I	\} -	} - {}
+D	\} -	} - {}
+I	\} ,	},
+D	\} ,	},
+I	\} !	} !
+D	\} !	} !
+I	\} \sin	} sin
+D	\} \sin	} sin
+I	\} \tan	} func tan
+D	\} \tan	} func tan
+I	\} (	}(
+D	\} (	}(
+I	\} )	})
+D	\} )	})
+I	\} x_1	} x_1
+D	\} x_1	} x_1
+I	\} \frac{a}{b}	}size*0.7 {a over b}
+D	\} \frac{a}{b}	}{a over b}
+I	\} \sqrt{2}	}sqrt {2}
+D	\} \sqrt{2}	}sqrt {2}
+I	\} \left(x\right)	}left ( x right )
+D	\} \left(x\right)	}left ( x right )
+I	\} \mathbf{x}	} bold nitalic x
+D	\} \mathbf{x}	} bold nitalic x
+I	\} \text{t}	}&quot;t&quot;
+D	\} \text{t}	}&quot;t&quot;
+I	\} \quad	}~
+D	\} \quad	}~
+I	\} \sum	}sum
+D	\} \sum	}sum
+I	\} \{	}{
+D	\} \{	}{
+I	\} \}	}}
+D	\} \}	}}
+I	\} \hat{x}	} hat x
+D	\} \hat{x}	} hat x
+I	\} /	} / {}
+D	\} /	} / {}
+I	\} {xy}	}{xy}
+D	\} {xy}	}{xy}
+I	\} \mid	}∣ {}
+D	\} \mid	}∣ {}
+I	\} :	} : {}
+D	\} :	} : {}
+I	\hat{x} x	hat x x
+D	\hat{x} x	hat x x
+I	\hat{x} 2	hat x 2
+D	\hat{x} 2	hat x 2
+I	\hat{x} \alpha	hat x %ialpha
+D	\hat{x} \alpha	hat x %ialpha
+I	\hat{x} \partial	hat xpartial
+D	\hat{x} \partial	hat xpartial
+I	\hat{x} \ldots	hat x dotslow
+D	\hat{x} \ldots	hat x dotslow
+I	\hat{x} \infty	hat xinfinity
+D	\hat{x} \infty	hat xinfinity
+I	\hat{x} \pm	hat x plusminus {}
+D	\hat{x} \pm	hat x plusminus {}
+I	\hat{x} \approx	hat x approx {}
+D	\hat{x} \approx	hat x approx {}
+I	\hat{x} \sim	hat x∼ {}
+D	\hat{x} \sim	hat x∼ {}
+I	\hat{x} =	hat x = {}
+D	\hat{x} =	hat x = {}
+I	\hat{x} +	hat x + {}
+D	\hat{x} +	hat x + {}
+I	\hat{x} -	hat x - {}
+D	\hat{x} -	hat x - {}
+I	\hat{x} ,	hat x,
+D	\hat{x} ,	hat x,
+I	\hat{x} !	hat x !
+D	\hat{x} !	hat x !
+I	\hat{x} \sin	hat x sin
+D	\hat{x} \sin	hat x sin
+I	\hat{x} \tan	hat x func tan
+D	\hat{x} \tan	hat x func tan
+I	\hat{x} (	hat x (
+D	\hat{x} (	hat x (
+I	\hat{x} )	hat x)
+D	\hat{x} )	hat x)
+I	\hat{x} x_1	hat x x_1
+D	\hat{x} x_1	hat x x_1
+I	\hat{x} \frac{a}{b}	hat xsize*0.7 {a over b}
+D	\hat{x} \frac{a}{b}	hat x{a over b}
+I	\hat{x} \sqrt{2}	hat x sqrt {2}
+D	\hat{x} \sqrt{2}	hat x sqrt {2}
+I	\hat{x} \left(x\right)	hat xleft ( x right )
+D	\hat{x} \left(x\right)	hat xleft ( x right )
+I	\hat{x} \mathbf{x}	hat x bold nitalic x
+D	\hat{x} \mathbf{x}	hat x bold nitalic x
+I	\hat{x} \text{t}	hat x&quot;t&quot;
+D	\hat{x} \text{t}	hat x&quot;t&quot;
+I	\hat{x} \quad	hat x~
+D	\hat{x} \quad	hat x~
+I	\hat{x} \sum	hat xsum
+D	\hat{x} \sum	hat xsum
+I	\hat{x} \{	hat x {
+D	\hat{x} \{	hat x {
+I	\hat{x} \}	hat x}
+D	\hat{x} \}	hat x}
+I	\hat{x} \hat{x}	hat xhat x
+D	\hat{x} \hat{x}	hat xhat x
+I	\hat{x} /	hat x / {}
+D	\hat{x} /	hat x / {}
+I	\hat{x} {xy}	hat x{xy}
+D	\hat{x} {xy}	hat x{xy}
+I	\hat{x} \mid	hat x∣ {}
+D	\hat{x} \mid	hat x∣ {}
+I	\hat{x} :	hat x : {}
+D	\hat{x} :	hat x : {}
+I	/ x	{} / x
+D	/ x	{} / x
+I	/ 2	{} / 2
+D	/ 2	{} / 2
+I	/ \alpha	{} / %ialpha
+D	/ \alpha	{} / %ialpha
+I	/ \partial	{} / partial
+D	/ \partial	{} / partial
+I	/ \ldots	{} / dotslow
+D	/ \ldots	{} / dotslow
+I	/ \infty	{} / infinity
+D	/ \infty	{} / infinity
+I	/ \pm	{} / plusminus {}
+D	/ \pm	{} / plusminus {}
+I	/ \approx	{} / approx {}
+D	/ \approx	{} / approx {}
+I	/ \sim	{} / ∼ {}
+D	/ \sim	{} / ∼ {}
+I	/ =	{} / = {}
+D	/ =	{} / = {}
+I	/ +	{} / + {}
+D	/ +	{} / + {}
+I	/ -	{} / - {}
+D	/ -	{} / - {}
+I	/ ,	{} / ,
+D	/ ,	{} / ,
+I	/ !	{} / !
+D	/ !	{} / !
+I	/ \sin	{} / sin
+D	/ \sin	{} / sin
+I	/ \tan	{} / func tan
+D	/ \tan	{} / func tan
+I	/ (	{} / (
+D	/ (	{} / (
+I	/ )	{} / )
+D	/ )	{} / )
+I	/ x_1	{} / x_1
+D	/ x_1	{} / x_1
+I	/ \frac{a}{b}	{} / size*0.7 {a over b}
+D	/ \frac{a}{b}	{} / {a over b}
+I	/ \sqrt{2}	{} / sqrt {2}
+D	/ \sqrt{2}	{} / sqrt {2}
+I	/ \left(x\right)	{} / left ( x right )
+D	/ \left(x\right)	{} / left ( x right )
+I	/ \mathbf{x}	{} / bold nitalic x
+D	/ \mathbf{x}	{} / bold nitalic x
+I	/ \text{t}	{} / &quot;t&quot;
+D	/ \text{t}	{} / &quot;t&quot;
+I	/ \quad	{} / ~
+D	/ \quad	{} / ~
+I	/ \sum	{} / sum
+D	/ \sum	{} / sum
+I	/ \{	{} / {
+D	/ \{	{} / {
+I	/ \}	{} / }
+D	/ \}	{} / }
+I	/ \hat{x}	{} / hat x
+D	/ \hat{x}	{} / hat x
+I	/ /	{} / / {}
+D	/ /	{} / / {}
+I	/ {xy}	{} / {xy}
+D	/ {xy}	{} / {xy}
+I	/ \mid	{} / ∣ {}
+D	/ \mid	{} / ∣ {}
+I	/ :	{} / : {}
+D	/ :	{} / : {}
+I	{xy} x	{xy}x
+D	{xy} x	{xy}x
+I	{xy} 2	{xy}2
+D	{xy} 2	{xy}2
+I	{xy} \alpha	{xy}%ialpha
+D	{xy} \alpha	{xy}%ialpha
+I	{xy} \partial	{xy}partial
+D	{xy} \partial	{xy}partial
+I	{xy} \ldots	{xy} dotslow
+D	{xy} \ldots	{xy} dotslow
+I	{xy} \infty	{xy}infinity
+D	{xy} \infty	{xy}infinity
+I	{xy} \pm	{xy} plusminus {}
+D	{xy} \pm	{xy} plusminus {}
+I	{xy} \approx	{xy} approx {}
+D	{xy} \approx	{xy} approx {}
+I	{xy} \sim	{xy}∼ {}
+D	{xy} \sim	{xy}∼ {}
+I	{xy} =	{xy} = {}
+D	{xy} =	{xy} = {}
+I	{xy} +	{xy} + {}
+D	{xy} +	{xy} + {}
+I	{xy} -	{xy} - {}
+D	{xy} -	{xy} - {}
+I	{xy} ,	{xy},
+D	{xy} ,	{xy},
+I	{xy} !	{xy} !
+D	{xy} !	{xy} !
+I	{xy} \sin	{xy}sin
+D	{xy} \sin	{xy}sin
+I	{xy} \tan	{xy}func tan
+D	{xy} \tan	{xy}func tan
+I	{xy} (	{xy}(
+D	{xy} (	{xy}(
+I	{xy} )	{xy})
+D	{xy} )	{xy})
+I	{xy} x_1	{xy}x_1
+D	{xy} x_1	{xy}x_1
+I	{xy} \frac{a}{b}	{xy}size*0.7 {a over b}
+D	{xy} \frac{a}{b}	{xy}{a over b}
+I	{xy} \sqrt{2}	{xy}sqrt {2}
+D	{xy} \sqrt{2}	{xy}sqrt {2}
+I	{xy} \left(x\right)	{xy}left ( x right )
+D	{xy} \left(x\right)	{xy}left ( x right )
+I	{xy} \mathbf{x}	{xy}bold nitalic x
+D	{xy} \mathbf{x}	{xy}bold nitalic x
+I	{xy} \text{t}	{xy}&quot;t&quot;
+D	{xy} \text{t}	{xy}&quot;t&quot;
+I	{xy} \quad	{xy}~
+D	{xy} \quad	{xy}~
+I	{xy} \sum	{xy}sum
+D	{xy} \sum	{xy}sum
+I	{xy} \{	{xy}{
+D	{xy} \{	{xy}{
+I	{xy} \}	{xy}}
+D	{xy} \}	{xy}}
+I	{xy} \hat{x}	{xy}hat x
+D	{xy} \hat{x}	{xy}hat x
+I	{xy} /	{xy} / {}
+D	{xy} /	{xy} / {}
+I	{xy} {xy}	{xy}{xy}
+D	{xy} {xy}	{xy}{xy}
+I	{xy} \mid	{xy}∣ {}
+D	{xy} \mid	{xy}∣ {}
+I	{xy} :	{xy} : {}
+D	{xy} :	{xy} : {}
+I	\mid x	∣x
+D	\mid x	∣x
+I	\mid 2	∣2
+D	\mid 2	∣2
+I	\mid \alpha	∣%ialpha
+D	\mid \alpha	∣%ialpha
+I	\mid \partial	∣partial
+D	\mid \partial	∣partial
+I	\mid \ldots	∣ dotslow
+D	\mid \ldots	∣ dotslow
+I	\mid \infty	∣infinity
+D	\mid \infty	∣infinity
+I	\mid \pm	∣ plusminus {}
+D	\mid \pm	∣ plusminus {}
+I	\mid \approx	∣ approx {}
+D	\mid \approx	∣ approx {}
+I	\mid \sim	∣∼ {}
+D	\mid \sim	∣∼ {}
+I	\mid =	∣ = {}
+D	\mid =	∣ = {}
+I	\mid +	∣ + {}
+D	\mid +	∣ + {}
+I	\mid -	∣ - {}
+D	\mid -	∣ - {}
+I	\mid ,	∣,
+D	\mid ,	∣,
+I	\mid !	∣ !
+D	\mid !	∣ !
+I	\mid \sin	∣sin
+D	\mid \sin	∣sin
+I	\mid \tan	∣func tan
+D	\mid \tan	∣func tan
+I	\mid (	∣(
+D	\mid (	∣(
+I	\mid )	∣)
+D	\mid )	∣)
+I	\mid x_1	∣x_1
+D	\mid x_1	∣x_1
+I	\mid \frac{a}{b}	∣size*0.7 {a over b}
+D	\mid \frac{a}{b}	∣{a over b}
+I	\mid \sqrt{2}	∣sqrt {2}
+D	\mid \sqrt{2}	∣sqrt {2}
+I	\mid \left(x\right)	∣left ( x right )
+D	\mid \left(x\right)	∣left ( x right )
+I	\mid \mathbf{x}	∣bold nitalic x
+D	\mid \mathbf{x}	∣bold nitalic x
+I	\mid \text{t}	∣&quot;t&quot;
+D	\mid \text{t}	∣&quot;t&quot;
+I	\mid \quad	∣~
+D	\mid \quad	∣~
+I	\mid \sum	∣sum
+D	\mid \sum	∣sum
+I	\mid \{	∣{
+D	\mid \{	∣{
+I	\mid \}	∣}
+D	\mid \}	∣}
+I	\mid \hat{x}	∣hat x
+D	\mid \hat{x}	∣hat x
+I	\mid /	∣ / {}
+D	\mid /	∣ / {}
+I	\mid {xy}	∣{xy}
+D	\mid {xy}	∣{xy}
+I	\mid \mid	left lline  right rline
+D	\mid \mid	left lline  right rline
+I	\mid :	∣ : {}
+D	\mid :	∣ : {}
+I	: x	{} : x
+D	: x	{} : x
+I	: 2	{} : 2
+D	: 2	{} : 2
+I	: \alpha	{} : %ialpha
+D	: \alpha	{} : %ialpha
+I	: \partial	{} : partial
+D	: \partial	{} : partial
+I	: \ldots	{} : dotslow
+D	: \ldots	{} : dotslow
+I	: \infty	{} : infinity
+D	: \infty	{} : infinity
+I	: \pm	{} : plusminus {}
+D	: \pm	{} : plusminus {}
+I	: \approx	{} : approx {}
+D	: \approx	{} : approx {}
+I	: \sim	{} : ∼ {}
+D	: \sim	{} : ∼ {}
+I	: =	{} : = {}
+D	: =	{} : = {}
+I	: +	{} : +
+D	: +	{} : +
+I	: -	{} : -
+D	: -	{} : -
+I	: ,	{} : ,
+D	: ,	{} : ,
+I	: !	{} : !
+D	: !	{} : !
+I	: \sin	{} : sin
+D	: \sin	{} : sin
+I	: \tan	{} : func tan
+D	: \tan	{} : func tan
+I	: (	{} : (
+D	: (	{} : (
+I	: )	{} : )
+D	: )	{} : )
+I	: x_1	{} : x_1
+D	: x_1	{} : x_1
+I	: \frac{a}{b}	{} : size*0.7 {a over b}
+D	: \frac{a}{b}	{} : {a over b}
+I	: \sqrt{2}	{} : sqrt {2}
+D	: \sqrt{2}	{} : sqrt {2}
+I	: \left(x\right)	{} : left ( x right )
+D	: \left(x\right)	{} : left ( x right )
+I	: \mathbf{x}	{} : bold nitalic x
+D	: \mathbf{x}	{} : bold nitalic x
+I	: \text{t}	{} : &quot;t&quot;
+D	: \text{t}	{} : &quot;t&quot;
+I	: \quad	{} : ~
+D	: \quad	{} : ~
+I	: \sum	{} : sum
+D	: \sum	{} : sum
+I	: \{	{} : {
+D	: \{	{} : {
+I	: \}	{} : }
+D	: \}	{} : }
+I	: \hat{x}	{} : hat x
+D	: \hat{x}	{} : hat x
+I	: /	{} : / {}
+D	: /	{} : / {}
+I	: {xy}	{} : {xy}
+D	: {xy}	{} : {xy}
+I	: \mid	{} : ∣
+D	: \mid	{} : ∣
+I	: :	{} : : {}
+D	: :	{} : : {}
+I	2	2
+D	2	2
+I	\partial	partial
+D	\partial	partial
+I	\pm	{} plusminus {}
+D	\pm	{} plusminus {}
+I	\approx	{} approx {}
+D	\approx	{} approx {}
+I	=	{} = {}
+D	=	{} = {}
+I	+	+
+D	+	+
+I	-	-
+D	-	-
+I	,	,
+D	,	,
+I	!	!
+D	!	!
+I	\sin	sin
+D	\sin	sin
+I	\tan	func tan
+D	\tan	func tan
+I	(	(
+D	(	(
+I	)	)
+D	)	)
+I	\text{t}	&quot;t&quot;
+D	\text{t}	&quot;t&quot;
+I	\quad	~
+D	\quad	~
+I	\sum	sum
+D	\sum	sum
+I	\}	}
+D	\}	}
+I	/	{} / {}
+D	/	{} / {}
+I	{xy}	xy
+D	{xy}	xy
+I	:	{} : {}
+D	:	{} : {}
+I	\cosh	cosh
+D	\cosh	cosh
+I	a \cosh b	a cosh b
+D	a \cosh b	a cosh b
+I	(\cosh)	(cosh)
+D	(\cosh)	(cosh)
+I	\cosh_1 x	cosh_1 x
+D	\cosh_1 x	cosh_1 x
+I	\tanh	func tanh
+D	\tanh	func tanh
+I	a \tanh b	a func tanh b
+D	a \tanh b	a func tanh b
+I	(\tanh)	(func tanh)
+D	(\tanh)	(func tanh)
+I	\tanh_1 x	func tanh_1 x
+D	\tanh_1 x	func tanh_1 x
+I	\coth	func coth
+D	\coth	func coth
+I	a \coth b	a func coth b
+D	a \coth b	a func coth b
+I	(\coth)	(func coth)
+D	(\coth)	(func coth)
+I	\coth_1 x	func coth_1 x
+D	\coth_1 x	func coth_1 x
+I	\arccos	func arccos
+D	\arccos	func arccos
+I	a \arccos b	a func arccos b
+D	a \arccos b	a func arccos b
+I	(\arccos)	(func arccos)
+D	(\arccos)	(func arccos)
+I	\arccos_1 x	func arccos_1 x
+D	\arccos_1 x	func arccos_1 x
+I	\arctan	func arctan
+D	\arctan	func arctan
+I	a \arctan b	a func arctan b
+D	a \arctan b	a func arctan b
+I	(\arctan)	(func arctan)
+D	(\arctan)	(func arctan)
+I	\arctan_1 x	func arctan_1 x
+D	\arctan_1 x	func arctan_1 x
+I	\sec	func sec
+D	\sec	func sec
+I	a \sec b	a func sec b
+D	a \sec b	a func sec b
+I	(\sec)	(func sec)
+D	(\sec)	(func sec)
+I	\sec_1 x	func sec_1 x
+D	\sec_1 x	func sec_1 x
+I	\csc	func csc
+D	\csc	func csc
+I	a \csc b	a func csc b
+D	a \csc b	a func csc b
+I	(\csc)	(func csc)
+D	(\csc)	(func csc)
+I	\csc_1 x	func csc_1 x
+D	\csc_1 x	func csc_1 x
+I	\lg	func lg
+D	\lg	func lg
+I	a \lg b	a func lg b
+D	a \lg b	a func lg b
+I	(\lg)	(func lg)
+D	(\lg)	(func lg)
+I	\lg_1 x	func lg_1 x
+D	\lg_1 x	func lg_1 x
+I	\det	func det
+D	\det	func det
+I	a \det b	a func det b
+D	a \det b	a func det b
+I	(\det)	(func det)
+D	(\det)	(func det)
+I	\det_1 x	func det_1 x
+D	\det_1 x	{func det} csub {1} x
+I	\dim	func dim
+D	\dim	func dim
+I	a \dim b	a func dim b
+D	a \dim b	a func dim b
+I	(\dim)	(func dim)
+D	(\dim)	(func dim)
+I	\dim_1 x	func dim_1 x
+D	\dim_1 x	func dim_1 x
+I	\ker	func ker
+D	\ker	func ker
+I	a \ker b	a func ker b
+D	a \ker b	a func ker b
+I	(\ker)	(func ker)
+D	(\ker)	(func ker)
+I	\ker_1 x	func ker_1 x
+D	\ker_1 x	func ker_1 x
+I	\deg	func deg
+D	\deg	func deg
+I	a \deg b	a func deg b
+D	a \deg b	a func deg b
+I	(\deg)	(func deg)
+D	(\deg)	(func deg)
+I	\deg_1 x	func deg_1 x
+D	\deg_1 x	func deg_1 x
+I	\hom	func hom
+D	\hom	func hom
+I	a \hom b	a func hom b
+D	a \hom b	a func hom b
+I	(\hom)	(func hom)
+D	(\hom)	(func hom)
+I	\hom_1 x	func hom_1 x
+D	\hom_1 x	func hom_1 x
+I	\arg	func arg
+D	\arg	func arg
+I	a \arg b	a func arg b
+D	a \arg b	a func arg b
+I	(\arg)	(func arg)
+D	(\arg)	(func arg)
+I	\arg_1 x	func arg_1 x
+D	\arg_1 x	func arg_1 x
+I	\max	func max
+D	\max	func max
+I	a \max b	a func max b
+D	a \max b	a func max b
+I	(\max)	(func max)
+D	(\max)	(func max)
+I	\max_1 x	func max_1 x
+D	\max_1 x	{func max} csub {1} x
+I	\min	func min
+D	\min	func min
+I	a \min b	a func min b
+D	a \min b	a func min b
+I	(\min)	(func min)
+D	(\min)	(func min)
+I	\min_1 x	func min_1 x
+D	\min_1 x	{func min} csub {1} x
+I	\sup	func sup
+D	\sup	func sup
+I	a \sup b	a func sup b
+D	a \sup b	a func sup b
+I	(\sup)	(func sup)
+D	(\sup)	(func sup)
+I	\sup_1 x	func sup_1 x
+D	\sup_1 x	{func sup} csub {1} x
+I	\inf	func inf
+D	\inf	func inf
+I	a \inf b	a func inf b
+D	a \inf b	a func inf b
+I	(\inf)	(func inf)
+D	(\inf)	(func inf)
+I	\inf_1 x	func inf_1 x
+D	\inf_1 x	{func inf} csub {1} x
+I	\Pr	func Pr
+D	\Pr	func Pr
+I	a \Pr b	a func Pr b
+D	a \Pr b	a func Pr b
+I	(\Pr)	(func Pr)
+D	(\Pr)	(func Pr)
+I	\Pr_1 x	func Pr_1 x
+D	\Pr_1 x	{func Pr} csub {1} x
+I	\gcd	func gcd
+D	\gcd	func gcd
+I	a \gcd b	a func gcd b
+D	a \gcd b	a func gcd b
+I	(\gcd)	(func gcd)
+D	(\gcd)	(func gcd)
+I	\gcd_1 x	func gcd_1 x
+D	\gcd_1 x	{func gcd} csub {1} x
+I	\liminf	func liminf
+D	\liminf	func liminf
+I	a \liminf b	a func liminf b
+D	a \liminf b	a func liminf b
+I	(\liminf)	(func liminf)
+D	(\liminf)	(func liminf)
+I	\liminf_1 x	func liminf_1 x
+D	\liminf_1 x	liminf from 1 x
+I	\limsup	func limsup
+D	\limsup	func limsup
+I	a \limsup b	a func limsup b
+D	a \limsup b	a func limsup b
+I	(\limsup)	(func limsup)
+D	(\limsup)	(func limsup)
+I	\limsup_1 x	func limsup_1 x
+D	\limsup_1 x	limsup from 1 x
+I	\exp	exp
+D	\exp	exp
+I	a \exp b	a exp b
+D	a \exp b	a exp b
+I	(\exp)	(exp)
+D	(\exp)	(exp)
+I	\exp_1 x	exp_1 x
+D	\exp_1 x	exp_1 x
+I	\ln	ln
+D	\ln	ln
+I	a \ln b	a ln b
+D	a \ln b	a ln b
+I	(\ln)	(ln)
+D	(\ln)	(ln)
+I	\ln_1 x	ln_1 x
+D	\ln_1 x	ln_1 x
+I	\log	log
+D	\log	log
+I	a \log b	a log b
+D	a \log b	a log b
+I	(\log)	(log)
+D	(\log)	(log)
+I	\log_1 x	log_1 x
+D	\log_1 x	log_1 x
+I	\sin_1 x	sin_1 x
+D	\sin_1 x	sin_1 x
+I	\cos	cos
+D	\cos	cos
+I	a \cos b	a cos b
+D	a \cos b	a cos b
+I	(\cos)	(cos)
+D	(\cos)	(cos)
+I	\cos_1 x	cos_1 x
+D	\cos_1 x	cos_1 x
+I	\cot	cot
+D	\cot	cot
+I	a \cot b	a cot b
+D	a \cot b	a cot b
+I	(\cot)	(cot)
+D	(\cot)	(cot)
+I	\cot_1 x	cot_1 x
+D	\cot_1 x	cot_1 x
+I	\sinh	sinh
+D	\sinh	sinh
+I	a \sinh b	a sinh b
+D	a \sinh b	a sinh b
+I	(\sinh)	(sinh)
+D	(\sinh)	(sinh)
+I	\sinh_1 x	sinh_1 x
+D	\sinh_1 x	sinh_1 x
+I	\nabla	nabla
+D	\nabla	nabla
+I	a \nabla b	a nabla b
+D	a \nabla b	a nabla b
+I	(\nabla)	(nabla)
+D	(\nabla)	(nabla)
+I	\nabla_1 x	nabla_1 x
+D	\nabla_1 x	nabla_1 x
+I	\forall	forall
+D	\forall	forall
+I	\forall_1 x	forall_1 x
+D	\forall_1 x	forall_1 x
+I	\exists	exists
+D	\exists	exists
+I	a \exists b	a exists b
+D	a \exists b	a exists b
+I	(\exists)	(exists)
+D	(\exists)	(exists)
+I	\exists_1 x	exists_1 x
+D	\exists_1 x	exists_1 x
+I	\nexists	∄
+D	\nexists	∄
+I	a \nexists b	a∄b
+D	a \nexists b	a∄b
+I	(\nexists)	(∄)
+D	(\nexists)	(∄)
+I	\nexists_1 x	∄_1 x
+D	\nexists_1 x	∄_1 x
+I	a \emptyset b	aemptysetb
+D	a \emptyset b	aemptysetb
+I	(\emptyset)	(emptyset)
+D	(\emptyset)	(emptyset)
+I	\emptyset_1 x	emptyset_1 x
+D	\emptyset_1 x	emptyset_1 x
+I	\varnothing	⌀
+D	\varnothing	⌀
+I	a \varnothing b	a⌀b
+D	a \varnothing b	a⌀b
+I	(\varnothing)	(⌀)
+D	(\varnothing)	(⌀)
+I	\varnothing_1 x	⌀_1 x
+D	\varnothing_1 x	⌀_1 x
+I	a \cdots b	a dotsaxis b
+D	a \cdots b	a dotsaxis b
+I	(\cdots)	( dotsaxis )
+D	(\cdots)	( dotsaxis )
+I	\cdots_1 x	dotsaxis_1 x
+D	\cdots_1 x	dotsaxis_1 x
+I	a \vdots b	a dotsvert b
+D	a \vdots b	a dotsvert b
+I	(\vdots)	( dotsvert )
+D	(\vdots)	( dotsvert )
+I	\vdots_1 x	dotsvert_1 x
+D	\vdots_1 x	dotsvert_1 x
+I	a \ddots b	a dotsdown b
+D	a \ddots b	a dotsdown b
+I	(\ddots)	( dotsdown )
+D	(\ddots)	( dotsdown )
+I	\ddots_1 x	dotsdown_1 x
+D	\ddots_1 x	dotsdown_1 x
+I	a \aleph b	aℵb
+D	a \aleph b	aℵb
+I	(\aleph)	(ℵ)
+D	(\aleph)	(ℵ)
+I	\aleph_1 x	ℵ_1 x
+D	\aleph_1 x	ℵ_1 x
+I	a \hbar b	aℏb
+D	a \hbar b	aℏb
+I	(\hbar)	(ℏ)
+D	(\hbar)	(ℏ)
+I	\hbar_1 x	ℏ_1 x
+D	\hbar_1 x	ℏ_1 x
+I	a \ell b	aℓb
+D	a \ell b	aℓb
+I	(\ell)	(ℓ)
+D	(\ell)	(ℓ)
+I	\ell_1 x	ℓ_1 x
+D	\ell_1 x	ℓ_1 x
+I	a \Re b	aℜb
+D	a \Re b	aℜb
+I	(\Re)	(ℜ)
+D	(\Re)	(ℜ)
+I	\Re_1 x	ℜ_1 x
+D	\Re_1 x	ℜ_1 x
+I	\Im	ℑ
+D	\Im	ℑ
+I	a \Im b	aℑb
+D	a \Im b	aℑb
+I	(\Im)	(ℑ)
+D	(\Im)	(ℑ)
+I	\Im_1 x	ℑ_1 x
+D	\Im_1 x	ℑ_1 x
+I	\wp	℘
+D	\wp	℘
+I	a \wp b	a℘b
+D	a \wp b	a℘b
+I	(\wp)	(℘)
+D	(\wp)	(℘)
+I	\wp_1 x	℘_1 x
+D	\wp_1 x	℘_1 x
+I	a \angle b	a∠b
+D	a \angle b	a∠b
+I	(\angle)	(∠)
+D	(\angle)	(∠)
+I	\angle_1 x	∠_1 x
+D	\angle_1 x	∠_1 x
+I	\triangle	△
+D	\triangle	△
+I	a \triangle b	a△b
+D	a \triangle b	a△b
+I	(\triangle)	(△)
+D	(\triangle)	(△)
+I	\triangle_1 x	△_1 x
+D	\triangle_1 x	△_1 x
+I	\top	⊤
+D	\top	⊤
+I	a \top b	a⊤b
+D	a \top b	a⊤b
+I	(\top)	(⊤)
+D	(\top)	(⊤)
+I	\top_1 x	⊤_1 x
+D	\top_1 x	⊤_1 x
+I	\bot	{} ortho {}
+D	\bot	{} ortho {}
+I	a \bot b	a ortho b
+D	a \bot b	a ortho b
+I	(\bot)	( ortho )
+D	(\bot)	( ortho )
+I	\bot_1 x	ortho_1 x
+D	\bot_1 x	ortho_1 x
+I	\prime	&#39;
+D	\prime	&#39;
+I	a \prime b	a&#39;b
+D	a \prime b	a&#39;b
+I	(\prime)	(&#39;)
+D	(\prime)	(&#39;)
+I	\prime_1 x	&#39;_1 x
+D	\prime_1 x	&#39;_1 x
+I	a \surd b	a sqrt {b}
+D	a \surd b	a sqrt {b}
+I	(\surd)	(sqrt {)}
+D	(\surd)	(sqrt {)}
+I	\times	{} times {}
+D	\times	{} times {}
+I	a \times b	a times b
+D	a \times b	a times b
+I	(\times)	( times )
+D	(\times)	( times )
+I	\times_1 x	times_1 x
+D	\times_1 x	times_1 x
+I	\div	÷
+D	\div	÷
+I	a \div b	a÷b
+D	a \div b	a÷b
+I	(\div)	(÷)
+D	(\div)	(÷)
+I	\div_1 x	÷_1 x
+D	\div_1 x	÷_1 x
+I	\cdot	{} cdot {}
+D	\cdot	{} cdot {}
+I	\cdot_1 x	cdot_1 x
+D	\cdot_1 x	cdot_1 x
+I	a \circ b	a circ b
+D	a \circ b	a circ b
+I	(\circ)	( circ )
+D	(\circ)	( circ )
+I	\circ_1 x	circ_1 x
+D	\circ_1 x	circ_1 x
+I	\bullet	•
+D	\bullet	•
+I	a \bullet b	a•b
+D	a \bullet b	a•b
+I	(\bullet)	(•)
+D	(\bullet)	(•)
+I	\bullet_1 x	•_1 x
+D	\bullet_1 x	•_1 x
+I	a \oplus b	a⊕b
+D	a \oplus b	a⊕b
+I	(\oplus)	(⊕)
+D	(\oplus)	(⊕)
+I	\oplus_1 x	⊕_1 x
+D	\oplus_1 x	⊕_1 x
+I	\ominus	⊖
+D	\ominus	⊖
+I	a \ominus b	a⊖b
+D	a \ominus b	a⊖b
+I	(\ominus)	(⊖)
+D	(\ominus)	(⊖)
+I	\ominus_1 x	⊖_1 x
+D	\ominus_1 x	⊖_1 x
+I	a \otimes b	a⊗b
+D	a \otimes b	a⊗b
+I	(\otimes)	(⊗)
+D	(\otimes)	(⊗)
+I	\otimes_1 x	⊗_1 x
+D	\otimes_1 x	⊗_1 x
+I	\oslash	⊘
+D	\oslash	⊘
+I	a \oslash b	a⊘b
+D	a \oslash b	a⊘b
+I	(\oslash)	(⊘)
+D	(\oslash)	(⊘)
+I	\oslash_1 x	⊘_1 x
+D	\oslash_1 x	⊘_1 x
+I	a \odot b	a⊙b
+D	a \odot b	a⊙b
+I	(\odot)	(⊙)
+D	(\odot)	(⊙)
+I	\odot_1 x	⊙_1 x
+D	\odot_1 x	⊙_1 x
+I	\wedge	and
+D	\wedge	and
+I	a \wedge b	a and b
+D	a \wedge b	a and b
+I	(\wedge)	(and)
+D	(\wedge)	(and)
+I	\wedge_1 x	and_1 x
+D	\wedge_1 x	and_1 x
+I	\vee	or
+D	\vee	or
+I	a \vee b	a or b
+D	a \vee b	a or b
+I	(\vee)	(or)
+D	(\vee)	(or)
+I	\vee_1 x	or_1 x
+D	\vee_1 x	or_1 x
+I	\cap	{} intersection {}
+D	\cap	{} intersection {}
+I	a \cap b	a intersection b
+D	a \cap b	a intersection b
+I	(\cap)	( intersection )
+D	(\cap)	( intersection )
+I	\cap_1 x	intersection_1 x
+D	\cap_1 x	intersection_1 x
+I	\cup	{} union {}
+D	\cup	{} union {}
+I	a \cup b	a union b
+D	a \cup b	a union b
+I	(\cup)	( union )
+D	(\cup)	( union )
+I	\cup_1 x	union_1 x
+D	\cup_1 x	union_1 x
+I	a \setminus b	a\b
+D	a \setminus b	a\b
+I	(\setminus)	(\)
+D	(\setminus)	(\)
+I	\setminus_1 x	\_1 x
+D	\setminus_1 x	\_1 x
+I	a \star b	a⋆b
+D	a \star b	a⋆b
+I	(\star)	(⋆)
+D	(\star)	(⋆)
+I	\star_1 x	⋆_1 x
+D	\star_1 x	⋆_1 x
+I	a \ast b	a*b
+D	a \ast b	a*b
+I	(\ast)	(*)
+D	(\ast)	(*)
+I	\ast_1 x	*_1 x
+D	\ast_1 x	*_1 x
+I	a \dagger b	a†b
+D	a \dagger b	a†b
+I	(\dagger)	(†)
+D	(\dagger)	(†)
+I	\dagger_1 x	†_1 x
+D	\dagger_1 x	†_1 x
+I	\ddagger	‡
+D	\ddagger	‡
+I	a \ddagger b	a‡b
+D	a \ddagger b	a‡b
+I	(\ddagger)	(‡)
+D	(\ddagger)	(‡)
+I	\ddagger_1 x	‡_1 x
+D	\ddagger_1 x	‡_1 x
+I	\amalg	∐
+D	\amalg	∐
+I	a \amalg b	a∐b
+D	a \amalg b	a∐b
+I	(\amalg)	(∐)
+D	(\amalg)	(∐)
+I	\amalg_1 x	∐_1 x
+D	\amalg_1 x	∐_1 x
+I	\sqcup	⊔
+D	\sqcup	⊔
+I	a \sqcup b	a⊔b
+D	a \sqcup b	a⊔b
+I	(\sqcup)	(⊔)
+D	(\sqcup)	(⊔)
+I	\sqcup_1 x	⊔_1 x
+D	\sqcup_1 x	⊔_1 x
+I	\sqcap	⊓
+D	\sqcap	⊓
+I	a \sqcap b	a⊓b
+D	a \sqcap b	a⊓b
+I	(\sqcap)	(⊓)
+D	(\sqcap)	(⊓)
+I	\sqcap_1 x	⊓_1 x
+D	\sqcap_1 x	⊓_1 x
+I	\uplus	⊎
+D	\uplus	⊎
+I	a \uplus b	a⊎b
+D	a \uplus b	a⊎b
+I	(\uplus)	(⊎)
+D	(\uplus)	(⊎)
+I	\uplus_1 x	⊎_1 x
+D	\uplus_1 x	⊎_1 x
+I	\mp	{} minusplus {}
+D	\mp	{} minusplus {}
+I	a \mp b	a minusplus b
+D	a \mp b	a minusplus b
+I	(\mp)	( minusplus )
+D	(\mp)	( minusplus )
+I	\mp_1 x	minusplus_1 x
+D	\mp_1 x	minusplus_1 x
+I	\pm_1 x	plusminus_1 x
+D	\pm_1 x	plusminus_1 x
+I	\le	{} &lt;= {}
+D	\le	{} &lt;= {}
+I	a \le b	a &lt;= b
+D	a \le b	a &lt;= b
+I	(\le)	( &lt;= )
+D	(\le)	( &lt;= )
+I	\le_1 x	&lt;=_1 x
+D	\le_1 x	&lt;=_1 x
+I	\ge	{} &gt;= {}
+D	\ge	{} &gt;= {}
+I	a \ge b	a &gt;= b
+D	a \ge b	a &gt;= b
+I	(\ge)	( &gt;= )
+D	(\ge)	( &gt;= )
+I	\ge_1 x	&gt;=_1 x
+D	\ge_1 x	&gt;=_1 x
+I	\ne	{} &lt;&gt; {}
+D	\ne	{} &lt;&gt; {}
+I	a \ne b	a &lt;&gt; b
+D	a \ne b	a &lt;&gt; b
+I	(\ne)	( &lt;&gt; )
+D	(\ne)	( &lt;&gt; )
+I	\ne_1 x	&lt;&gt;_1 x
+D	\ne_1 x	&lt;&gt;_1 x
+I	\equiv	{} equiv {}
+D	\equiv	{} equiv {}
+I	a \equiv b	a equiv b
+D	a \equiv b	a equiv b
+I	(\equiv)	( equiv )
+D	(\equiv)	( equiv )
+I	\equiv_1 x	equiv_1 x
+D	\equiv_1 x	equiv_1 x
+I	\approx_1 x	approx_1 x
+D	\approx_1 x	approx_1 x
+I	\sim_1 x	∼_1 x
+D	\sim_1 x	∼_1 x
+I	a \simeq b	a≃b
+D	a \simeq b	a≃b
+I	(\simeq)	(≃)
+D	(\simeq)	(≃)
+I	\simeq_1 x	≃_1 x
+D	\simeq_1 x	≃_1 x
+I	\cong	{} ≅ {}
+D	\cong	{} ≅ {}
+I	a \cong b	a≅b
+D	a \cong b	a≅b
+I	(\cong)	(≅)
+D	(\cong)	(≅)
+I	\cong_1 x	≅_1 x
+D	\cong_1 x	≅_1 x
+I	a \propto b	a prop b
+D	a \propto b	a prop b
+I	(\propto)	( prop )
+D	(\propto)	( prop )
+I	\propto_1 x	prop_1 x
+D	\propto_1 x	prop_1 x
+I	\in	{} in {}
+D	\in	{} in {}
+I	a \in b	a in b
+D	a \in b	a in b
+I	(\in)	( in )
+D	(\in)	( in )
+I	\in_1 x	in_1 x
+D	\in_1 x	in_1 x
+I	a \notin b	a notin b
+D	a \notin b	a notin b
+I	(\notin)	( notin )
+D	(\notin)	( notin )
+I	\notin_1 x	notin_1 x
+D	\notin_1 x	notin_1 x
+I	\ni	{} owns {}
+D	\ni	{} owns {}
+I	a \ni b	a owns b
+D	a \ni b	a owns b
+I	(\ni)	( owns )
+D	(\ni)	( owns )
+I	\ni_1 x	owns_1 x
+D	\ni_1 x	owns_1 x
+I	\subset	{} subset {}
+D	\subset	{} subset {}
+I	a \subset b	a subset b
+D	a \subset b	a subset b
+I	(\subset)	( subset )
+D	(\subset)	( subset )
+I	\subset_1 x	subset_1 x
+D	\subset_1 x	subset_1 x
+I	\supset	{} supset {}
+D	\supset	{} supset {}
+I	a \supset b	a supset b
+D	a \supset b	a supset b
+I	(\supset)	( supset )
+D	(\supset)	( supset )
+I	\supset_1 x	supset_1 x
+D	\supset_1 x	supset_1 x
+I	a \subseteq b	a subseteq b
+D	a \subseteq b	a subseteq b
+I	(\subseteq)	( subseteq )
+D	(\subseteq)	( subseteq )
+I	\subseteq_1 x	subseteq_1 x
+D	\subseteq_1 x	subseteq_1 x
+I	a \supseteq b	a supseteq b
+D	a \supseteq b	a supseteq b
+I	(\supseteq)	( supseteq )
+D	(\supseteq)	( supseteq )
+I	\supseteq_1 x	supseteq_1 x
+D	\supseteq_1 x	supseteq_1 x
+I	a \ll b	a ll b
+D	a \ll b	a ll b
+I	(\ll)	( ll )
+D	(\ll)	( ll )
+I	\ll_1 x	ll_1 x
+D	\ll_1 x	ll_1 x
+I	a \gg b	a gg b
+D	a \gg b	a gg b
+I	(\gg)	( gg )
+D	(\gg)	( gg )
+I	\gg_1 x	gg_1 x
+D	\gg_1 x	gg_1 x
+I	a \prec b	a≺b
+D	a \prec b	a≺b
+I	(\prec)	(≺)
+D	(\prec)	(≺)
+I	\prec_1 x	≺_1 x
+D	\prec_1 x	≺_1 x
+I	a \succ b	a≻b
+D	a \succ b	a≻b
+I	(\succ)	(≻)
+D	(\succ)	(≻)
+I	\succ_1 x	≻_1 x
+D	\succ_1 x	≻_1 x
+I	\preceq	{} ≼ {}
+D	\preceq	{} ≼ {}
+I	a \preceq b	a≼b
+D	a \preceq b	a≼b
+I	(\preceq)	(≼)
+D	(\preceq)	(≼)
+I	\preceq_1 x	≼_1 x
+D	\preceq_1 x	≼_1 x
+I	\succeq	{} ≽ {}
+D	\succeq	{} ≽ {}
+I	a \succeq b	a≽b
+D	a \succeq b	a≽b
+I	(\succeq)	(≽)
+D	(\succeq)	(≽)
+I	\succeq_1 x	≽_1 x
+D	\succeq_1 x	≽_1 x
+I	a \perp b	a⟂b
+D	a \perp b	a⟂b
+I	(\perp)	(⟂)
+D	(\perp)	(⟂)
+I	\perp_1 x	⟂_1 x
+D	\perp_1 x	⟂_1 x
+I	a \parallel b	a parallel b
+D	a \parallel b	a parallel b
+I	(\parallel)	( parallel )
+D	(\parallel)	( parallel )
+I	\parallel_1 x	parallel_1 x
+D	\parallel_1 x	parallel_1 x
+I	\mid_1 x	∣_1 x
+D	\mid_1 x	∣_1 x
+I	\vdash	{} ⊢ {}
+D	\vdash	{} ⊢ {}
+I	a \vdash b	a⊢b
+D	a \vdash b	a⊢b
+I	(\vdash)	(⊢)
+D	(\vdash)	(⊢)
+I	\vdash_1 x	⊢_1 x
+D	\vdash_1 x	⊢_1 x
+I	\dashv	{} ⊣ {}
+D	\dashv	{} ⊣ {}
+I	a \dashv b	a⊣b
+D	a \dashv b	a⊣b
+I	(\dashv)	(⊣)
+D	(\dashv)	(⊣)
+I	\dashv_1 x	⊣_1 x
+D	\dashv_1 x	⊣_1 x
+I	\models	{} ⊨ {}
+D	\models	{} ⊨ {}
+I	a \models b	a⊨b
+D	a \models b	a⊨b
+I	(\models)	(⊨)
+D	(\models)	(⊨)
+I	\models_1 x	⊨_1 x
+D	\models_1 x	⊨_1 x
+I	\asymp	{} ≍ {}
+D	\asymp	{} ≍ {}
+I	a \asymp b	a≍b
+D	a \asymp b	a≍b
+I	(\asymp)	(≍)
+D	(\asymp)	(≍)
+I	\asymp_1 x	≍_1 x
+D	\asymp_1 x	≍_1 x
+I	\doteq	{} ≐ {}
+D	\doteq	{} ≐ {}
+I	a \doteq b	a≐b
+D	a \doteq b	a≐b
+I	(\doteq)	(≐)
+D	(\doteq)	(≐)
+I	\doteq_1 x	≐_1 x
+D	\doteq_1 x	≐_1 x
+I	\to_1 x	toward_1 x
+D	\to_1 x	toward_1 x
+I	\gets	{} leftarrow {}
+D	\gets	{} leftarrow {}
+I	(\gets)	( leftarrow )
+D	(\gets)	( leftarrow )
+I	\gets_1 x	leftarrow_1 x
+D	\gets_1 x	leftarrow_1 x
+I	\leftarrow	{} leftarrow {}
+D	\leftarrow	{} leftarrow {}
+I	(\leftarrow)	( leftarrow )
+D	(\leftarrow)	( leftarrow )
+I	\leftarrow_1 x	leftarrow_1 x
+D	\leftarrow_1 x	leftarrow_1 x
+I	\rightarrow	{} toward {}
+D	\rightarrow	{} toward {}
+I	a \rightarrow b	a toward b
+D	a \rightarrow b	a toward b
+I	(\rightarrow)	( toward )
+D	(\rightarrow)	( toward )
+I	\rightarrow_1 x	toward_1 x
+D	\rightarrow_1 x	toward_1 x
+I	a \Rightarrow b	a drarrow b
+D	a \Rightarrow b	a drarrow b
+I	(\Rightarrow)	( drarrow )
+D	(\Rightarrow)	( drarrow )
+I	\Rightarrow_1 x	drarrow_1 x
+D	\Rightarrow_1 x	drarrow_1 x
+I	\Leftarrow	{} dlarrow {}
+D	\Leftarrow	{} dlarrow {}
+I	a \Leftarrow b	a dlarrow b
+D	a \Leftarrow b	a dlarrow b
+I	(\Leftarrow)	( dlarrow )
+D	(\Leftarrow)	( dlarrow )
+I	\Leftarrow_1 x	dlarrow_1 x
+D	\Leftarrow_1 x	dlarrow_1 x
+I	\Leftrightarrow	{} dlrarrow {}
+D	\Leftrightarrow	{} dlrarrow {}
+I	a \Leftrightarrow b	a dlrarrow b
+D	a \Leftrightarrow b	a dlrarrow b
+I	(\Leftrightarrow)	( dlrarrow )
+D	(\Leftrightarrow)	( dlrarrow )
+I	\Leftrightarrow_1 x	dlrarrow_1 x
+D	\Leftrightarrow_1 x	dlrarrow_1 x
+I	a \leftrightarrow b	a leftrightarrow b
+D	a \leftrightarrow b	a leftrightarrow b
+I	(\leftrightarrow)	( leftrightarrow )
+D	(\leftrightarrow)	( leftrightarrow )
+I	\leftrightarrow_1 x	leftrightarrow_1 x
+D	\leftrightarrow_1 x	leftrightarrow_1 x
+I	\mapsto	{} mapsto {}
+D	\mapsto	{} mapsto {}
+I	(\mapsto)	( mapsto )
+D	(\mapsto)	( mapsto )
+I	\mapsto_1 x	mapsto_1 x
+D	\mapsto_1 x	mapsto_1 x
+I	\longmapsto	{} mapsto {}
+D	\longmapsto	{} mapsto {}
+I	a \longmapsto b	a mapsto b
+D	a \longmapsto b	a mapsto b
+I	(\longmapsto)	( mapsto )
+D	(\longmapsto)	( mapsto )
+I	\longmapsto_1 x	mapsto_1 x
+D	\longmapsto_1 x	mapsto_1 x
+I	\uparrow	{} uparrow {}
+D	\uparrow	{} uparrow {}
+I	(\uparrow)	( uparrow )
+D	(\uparrow)	( uparrow )
+I	\uparrow_1 x	uparrow_1 x
+D	\uparrow_1 x	uparrow_1 x
+I	\downarrow	{} downarrow {}
+D	\downarrow	{} downarrow {}
+I	(\downarrow)	( downarrow )
+D	(\downarrow)	( downarrow )
+I	\downarrow_1 x	downarrow_1 x
+D	\downarrow_1 x	downarrow_1 x
+I	\updownarrow	{} ↕ {}
+D	\updownarrow	{} ↕ {}
+I	a \updownarrow b	a↕b
+D	a \updownarrow b	a↕b
+I	(\updownarrow)	(↕)
+D	(\updownarrow)	(↕)
+I	\updownarrow_1 x	↕_1 x
+D	\updownarrow_1 x	↕_1 x
+I	\Uparrow	{} ⇑ {}
+D	\Uparrow	{} ⇑ {}
+I	a \Uparrow b	a⇑b
+D	a \Uparrow b	a⇑b
+I	(\Uparrow)	(⇑)
+D	(\Uparrow)	(⇑)
+I	\Uparrow_1 x	⇑_1 x
+D	\Uparrow_1 x	⇑_1 x
+I	\Downarrow	{} ⇓ {}
+D	\Downarrow	{} ⇓ {}
+I	a \Downarrow b	a⇓b
+D	a \Downarrow b	a⇓b
+I	(\Downarrow)	(⇓)
+D	(\Downarrow)	(⇓)
+I	\Downarrow_1 x	⇓_1 x
+D	\Downarrow_1 x	⇓_1 x
+I	\nearrow	{} ↗ {}
+D	\nearrow	{} ↗ {}
+I	a \nearrow b	a↗b
+D	a \nearrow b	a↗b
+I	(\nearrow)	(↗)
+D	(\nearrow)	(↗)
+I	\nearrow_1 x	↗_1 x
+D	\nearrow_1 x	↗_1 x
+I	\searrow	{} ↘ {}
+D	\searrow	{} ↘ {}
+I	a \searrow b	a↘b
+D	a \searrow b	a↘b
+I	(\searrow)	(↘)
+D	(\searrow)	(↘)
+I	\searrow_1 x	↘_1 x
+D	\searrow_1 x	↘_1 x
+I	\swarrow	{} ↙ {}
+D	\swarrow	{} ↙ {}
+I	a \swarrow b	a↙b
+D	a \swarrow b	a↙b
+I	(\swarrow)	(↙)
+D	(\swarrow)	(↙)
+I	\swarrow_1 x	↙_1 x
+D	\swarrow_1 x	↙_1 x
+I	\nwarrow	{} ↖ {}
+D	\nwarrow	{} ↖ {}
+I	a \nwarrow b	a↖b
+D	a \nwarrow b	a↖b
+I	(\nwarrow)	(↖)
+D	(\nwarrow)	(↖)
+I	\nwarrow_1 x	↖_1 x
+D	\nwarrow_1 x	↖_1 x
+I	\longrightarrow	{} toward {}
+D	\longrightarrow	{} toward {}
+I	(\longrightarrow)	( toward )
+D	(\longrightarrow)	( toward )
+I	\longrightarrow_1 x	toward_1 x
+D	\longrightarrow_1 x	toward_1 x
+I	\longleftarrow	{} leftarrow {}
+D	\longleftarrow	{} leftarrow {}
+I	a \longleftarrow b	a leftarrow b
+D	a \longleftarrow b	a leftarrow b
+I	(\longleftarrow)	( leftarrow )
+D	(\longleftarrow)	( leftarrow )
+I	\longleftarrow_1 x	leftarrow_1 x
+D	\longleftarrow_1 x	leftarrow_1 x
+I	\Longrightarrow	{} drarrow {}
+D	\Longrightarrow	{} drarrow {}
+I	a \Longrightarrow b	a drarrow b
+D	a \Longrightarrow b	a drarrow b
+I	(\Longrightarrow)	( drarrow )
+D	(\Longrightarrow)	( drarrow )
+I	\Longrightarrow_1 x	drarrow_1 x
+D	\Longrightarrow_1 x	drarrow_1 x
+I	\Longleftarrow	{} dlarrow {}
+D	\Longleftarrow	{} dlarrow {}
+I	a \Longleftarrow b	a dlarrow b
+D	a \Longleftarrow b	a dlarrow b
+I	(\Longleftarrow)	( dlarrow )
+D	(\Longleftarrow)	( dlarrow )
+I	\Longleftarrow_1 x	dlarrow_1 x
+D	\Longleftarrow_1 x	dlarrow_1 x
+I	\iff	{} dlrarrow {}
+D	\iff	{} dlrarrow {}
+I	a \iff b	a dlrarrow b
+D	a \iff b	a dlrarrow b
+I	(\iff)	( dlrarrow )
+D	(\iff)	( dlrarrow )
+I	\iff_1 x	dlrarrow_1 x
+D	\iff_1 x	dlrarrow_1 x
+I	\implies	{} ⟹ {}
+D	\implies	{} ⟹ {}
+I	a \implies b	a⟹b
+D	a \implies b	a⟹b
+I	(\implies)	(⟹)
+D	(\implies)	(⟹)
+I	\implies_1 x	⟹_1 x
+D	\implies_1 x	⟹_1 x
+I	\impliedby	{} ⟸ {}
+D	\impliedby	{} ⟸ {}
+I	a \impliedby b	a⟸b
+D	a \impliedby b	a⟸b
+I	(\impliedby)	(⟸)
+D	(\impliedby)	(⟸)
+I	\impliedby_1 x	⟸_1 x
+D	\impliedby_1 x	⟸_1 x
+I	\hookrightarrow	{} ↪ {}
+D	\hookrightarrow	{} ↪ {}
+I	a \hookrightarrow b	a↪b
+D	a \hookrightarrow b	a↪b
+I	(\hookrightarrow)	(↪)
+D	(\hookrightarrow)	(↪)
+I	\hookrightarrow_1 x	↪_1 x
+D	\hookrightarrow_1 x	↪_1 x
+I	\leadsto	{} ⤳ {}
+D	\leadsto	{} ⤳ {}
+I	a \leadsto b	a⤳b
+D	a \leadsto b	a⤳b
+I	(\leadsto)	(⤳)
+D	(\leadsto)	(⤳)
+I	\leadsto_1 x	⤳_1 x
+D	\leadsto_1 x	⤳_1 x
+I	\langle	⟨
+D	\langle	⟨
+I	\langle_1 x	⟨_1 x
+D	\langle_1 x	⟨_1 x
+I	\rangle	⟩
+D	\rangle	⟩
+I	\rangle_1 x	⟩_1 x
+D	\rangle_1 x	⟩_1 x
+I	\lfloor	⌊
+D	\lfloor	⌊
+I	a \lfloor b	a⌊b
+D	a \lfloor b	a⌊b
+I	(\lfloor)	(⌊)
+D	(\lfloor)	(⌊)
+I	\lfloor_1 x	⌊_1 x
+D	\lfloor_1 x	⌊_1 x
+I	\rfloor	⌋
+D	\rfloor	⌋
+I	a \rfloor b	a⌋ b
+D	a \rfloor b	a⌋ b
+I	(\rfloor)	(⌋)
+D	(\rfloor)	(⌋)
+I	\rfloor_1 x	⌋_1 x
+D	\rfloor_1 x	⌋_1 x
+I	\lceil	⌈
+D	\lceil	⌈
+I	a \lceil b	a⌈b
+D	a \lceil b	a⌈b
+I	(\lceil)	(⌈)
+D	(\lceil)	(⌈)
+I	\lceil_1 x	⌈_1 x
+D	\lceil_1 x	⌈_1 x
+I	\rceil	⌉
+D	\rceil	⌉
+I	a \rceil b	a⌉ b
+D	a \rceil b	a⌉ b
+I	(\rceil)	(⌉)
+D	(\rceil)	(⌉)
+I	\rceil_1 x	⌉_1 x
+D	\rceil_1 x	⌉_1 x
+I	\lbrack	[
+D	\lbrack	[
+I	a \lbrack b	a[b
+D	a \lbrack b	a[b
+I	(\lbrack)	([)
+D	(\lbrack)	([)
+I	\lbrack_1 x	[_1 x
+D	\lbrack_1 x	[_1 x
+I	\rbrack	]
+D	\rbrack	]
+I	a \rbrack b	a] b
+D	a \rbrack b	a] b
+I	(\rbrack)	(])
+D	(\rbrack)	(])
+I	\rbrack_1 x	]_1 x
+D	\rbrack_1 x	]_1 x
+I	\vert	|
+D	\vert	|
+I	a \vert b	a| b
+D	a \vert b	a| b
+I	(\vert)	(|)
+D	(\vert)	(|)
+I	\vert_1 x	|_1 x
+D	\vert_1 x	|_1 x
+I	\Vert	‖
+D	\Vert	‖
+I	a \Vert b	a‖ b
+D	a \Vert b	a‖ b
+I	(\Vert)	(‖)
+D	(\Vert)	(‖)
+I	\Vert_1 x	‖_1 x
+D	\Vert_1 x	‖_1 x
+I	a \sum b	asum b
+D	a \sum b	asum b
+I	(\sum)	(sum )
+D	(\sum)	(sum )
+I	\sum_1 x	sum_1 x
+D	\sum_1 x	sum from 1 x
+I	\prod	∏
+D	\prod	∏
+I	a \prod b	a∏b
+D	a \prod b	a∏b
+I	(\prod)	(∏)
+D	(\prod)	(∏)
+I	\prod_1 x	∏_1 x
+D	\prod_1 x	prod from 1 x
+I	a \coprod b	a∐b
+D	a \coprod b	a∐b
+I	(\coprod)	(∐)
+D	(\coprod)	(∐)
+I	\coprod_1 x	∐_1 x
+D	\coprod_1 x	∐_1x
+I	\int	int
+D	\int	int
+I	a \int b	aint b
+D	a \int b	aint b
+I	(\int)	(int )
+D	(\int)	(int )
+I	\int_1 x	int_1 x
+D	\int_1 x	int_1 x
+I	\iint	∬
+D	\iint	∬
+I	a \iint b	a∬b
+D	a \iint b	a∬b
+I	(\iint)	(∬)
+D	(\iint)	(∬)
+I	\iint_1 x	∬_1 x
+D	\iint_1 x	∬_1 x
+I	\iiint	∭
+D	\iiint	∭
+I	a \iiint b	a∭b
+D	a \iiint b	a∭b
+I	(\iiint)	(∭)
+D	(\iiint)	(∭)
+I	\iiint_1 x	∭_1 x
+D	\iiint_1 x	∭_1 x
+I	\oint	∮
+D	\oint	∮
+I	a \oint b	a∮b
+D	a \oint b	a∮b
+I	(\oint)	(∮)
+D	(\oint)	(∮)
+I	\oint_1 x	∮_1 x
+D	\oint_1 x	∮_1 x
+I	\bigcup	⋃
+D	\bigcup	⋃
+I	a \bigcup b	a⋃b
+D	a \bigcup b	a⋃b
+I	(\bigcup)	(⋃)
+D	(\bigcup)	(⋃)
+I	\bigcup_1 x	⋃_1 x
+D	\bigcup_1 x	oper ∪ from 1 x
+I	\bigcap	⋂
+D	\bigcap	⋂
+I	a \bigcap b	a⋂b
+D	a \bigcap b	a⋂b
+I	(\bigcap)	(⋂)
+D	(\bigcap)	(⋂)
+I	\bigcap_1 x	⋂_1 x
+D	\bigcap_1 x	oper ∩ from 1 x
+I	\bigoplus	⨁
+D	\bigoplus	⨁
+I	a \bigoplus b	a⨁b
+D	a \bigoplus b	a⨁b
+I	(\bigoplus)	(⨁)
+D	(\bigoplus)	(⨁)
+I	\bigoplus_1 x	⨁_1 x
+D	\bigoplus_1 x	⨁_1 x
+I	\bigotimes	⨂
+D	\bigotimes	⨂
+I	a \bigotimes b	a⨂b
+D	a \bigotimes b	a⨂b
+I	(\bigotimes)	(⨂)
+D	(\bigotimes)	(⨂)
+I	\bigotimes_1 x	⨂_1 x
+D	\bigotimes_1 x	⨂_1 x
+I	\bigvee	⋁
+D	\bigvee	⋁
+I	a \bigvee b	a⋁b
+D	a \bigvee b	a⋁b
+I	(\bigvee)	(⋁)
+D	(\bigvee)	(⋁)
+I	\bigvee_1 x	⋁_1 x
+D	\bigvee_1 x	⋁_1x
+I	\bigwedge	⋀
+D	\bigwedge	⋀
+I	a \bigwedge b	a⋀b
+D	a \bigwedge b	a⋀b
+I	(\bigwedge)	(⋀)
+D	(\bigwedge)	(⋀)
+I	\bigwedge_1 x	⋀_1 x
+D	\bigwedge_1 x	⋀_1x
+I	a \hat{x} b	a hat x b
+D	a \hat{x} b	a hat x b
+I	(\hat{x})	(hat x)
+D	(\hat{x})	(hat x)
+I	\hat{x}_1 x	{hat x}_1 x
+D	\hat{x}_1 x	{hat x}_1 x
+I	a \bar{x} b	a bar x b
+D	a \bar{x} b	a bar x b
+I	(\bar{x})	(bar x)
+D	(\bar{x})	(bar x)
+I	\bar{x}_1 x	{bar x}_1 x
+D	\bar{x}_1 x	{bar x}_1 x
+I	a \vec{x} b	a vec x b
+D	a \vec{x} b	a vec x b
+I	(\vec{x})	(vec x)
+D	(\vec{x})	(vec x)
+I	\vec{x}_1 x	{vec x}_1 x
+D	\vec{x}_1 x	{vec x}_1 x
+I	a \tilde{x} b	a tilde x b
+D	a \tilde{x} b	a tilde x b
+I	(\tilde{x})	(tilde x)
+D	(\tilde{x})	(tilde x)
+I	\tilde{x}_1 x	{tilde x}_1 x
+D	\tilde{x}_1 x	{tilde x}_1 x
+I	a \dot{x} b	a dot x b
+D	a \dot{x} b	a dot x b
+I	(\dot{x})	(dot x)
+D	(\dot{x})	(dot x)
+I	\dot{x}_1 x	{dot x}_1 x
+D	\dot{x}_1 x	{dot x}_1 x
+I	a \ddot{x} b	a ddot x b
+D	a \ddot{x} b	a ddot x b
+I	(\ddot{x})	(ddot x)
+D	(\ddot{x})	(ddot x)
+I	\ddot{x}_1 x	{ddot x}_1 x
+D	\ddot{x}_1 x	{ddot x}_1 x
+I	\check{x}	check x
+D	\check{x}	check x
+I	a \check{x} b	a check x b
+D	a \check{x} b	a check x b
+I	(\check{x})	(check x)
+D	(\check{x})	(check x)
+I	\check{x}_1 x	{check x}_1 x
+D	\check{x}_1 x	{check x}_1 x
+I	\breve{x}	breve x
+D	\breve{x}	breve x
+I	a \breve{x} b	a breve x b
+D	a \breve{x} b	a breve x b
+I	(\breve{x})	(breve x)
+D	(\breve{x})	(breve x)
+I	\breve{x}_1 x	{breve x}_1 x
+D	\breve{x}_1 x	{breve x}_1 x
+I	\acute{x}	\acute{x}
+D	\acute{x}	\acute{x}
+I	a \acute{x} b	a\acute{x}b
+D	a \acute{x} b	a\acute{x}b
+I	(\acute{x})	(\acute{x})
+D	(\acute{x})	(\acute{x})
+I	\acute{x}_1 x	{\acute{x}}_{1}x
+D	\acute{x}_1 x	{\acute{x}}_{1}x
+I	\grave{x}	\grave{x}
+D	\grave{x}	\grave{x}
+I	a \grave{x} b	a\grave{x}b
+D	a \grave{x} b	a\grave{x}b
+I	(\grave{x})	(\grave{x})
+D	(\grave{x})	(\grave{x})
+I	\grave{x}_1 x	{\grave{x}}_{1}x
+D	\grave{x}_1 x	{\grave{x}}_{1}x
+I	\overline{x}	overline x
+D	\overline{x}	overline x
+I	a \overline{x} b	a overline x b
+D	a \overline{x} b	a overline x b
+I	(\overline{x})	(overline x)
+D	(\overline{x})	(overline x)
+I	\overline{x}_1 x	{overline x}_1 x
+D	\overline{x}_1 x	{overline x}_1 x
+I	a \underline{x} b	aunderline xb
+D	a \underline{x} b	aunderline xb
+I	(\underline{x})	(underline x)
+D	(\underline{x})	(underline x)
+I	\underline{x}_1 x	{underline x}_1 x
+D	\underline{x}_1 x	{underline x}_1 x
+I	\widehat{x}	hat x
+D	\widehat{x}	hat x
+I	a \widehat{x} b	a hat x b
+D	a \widehat{x} b	a hat x b
+I	(\widehat{x})	(hat x)
+D	(\widehat{x})	(hat x)
+I	\widehat{x}_1 x	{hat x}_1 x
+D	\widehat{x}_1 x	{hat x}_1 x
+I	\widetilde{x}	tilde x
+D	\widetilde{x}	tilde x
+I	a \widetilde{x} b	a tilde x b
+D	a \widetilde{x} b	a tilde x b
+I	(\widetilde{x})	(tilde x)
+D	(\widetilde{x})	(tilde x)
+I	\widetilde{x}_1 x	{tilde x}_1 x
+D	\widetilde{x}_1 x	{tilde x}_1 x
+I	\overrightarrow{x}	vec x
+D	\overrightarrow{x}	vec x
+I	a \overrightarrow{x} b	a vec x b
+D	a \overrightarrow{x} b	a vec x b
+I	(\overrightarrow{x})	(vec x)
+D	(\overrightarrow{x})	(vec x)
+I	\overrightarrow{x}_1 x	{vec x}_1 x
+D	\overrightarrow{x}_1 x	{vec x}_1 x
+I	\mathring{x}	\mathring{x}
+D	\mathring{x}	\mathring{x}
+I	a \mathring{x} b	a\mathring{x}b
+D	a \mathring{x} b	a\mathring{x}b
+I	(\mathring{x})	(\mathring{x})
+D	(\mathring{x})	(\mathring{x})
+I	\mathring{x}_1 x	{\mathring{x}}_{1}x
+D	\mathring{x}_1 x	{\mathring{x}}_{1}x
+I	\mathrm{x}	nitalic x
+D	\mathrm{x}	nitalic x
+I	a \mathrm{x} b	a nitalic xb
+D	a \mathrm{x} b	a nitalic xb
+I	(\mathrm{x})	(nitalic x)
+D	(\mathrm{x})	(nitalic x)
+I	\mathrm{x}_1 x	{nitalic x}_1 x
+D	\mathrm{x}_1 x	{nitalic x}_1 x
+I	a \mathbf{x} b	a bold nitalic x b
+D	a \mathbf{x} b	a bold nitalic x b
+I	(\mathbf{x})	(bold nitalic x)
+D	(\mathbf{x})	(bold nitalic x)
+I	\mathbf{x}_1 x	{bold nitalic x}_1 x
+D	\mathbf{x}_1 x	{bold nitalic x}_1 x
+I	a \mathit{x} b	a ital x b
+D	a \mathit{x} b	a ital x b
+I	(\mathit{x})	(ital x)
+D	(\mathit{x})	(ital x)
+I	\mathit{x}_1 x	{ital x}_1 x
+D	\mathit{x}_1 x	{ital x}_1 x
+I	\mathcal{X}	nitalic 𝒳
+D	\mathcal{X}	nitalic 𝒳
+I	a \mathcal{X} b	a nitalic 𝒳 b
+D	a \mathcal{X} b	a nitalic 𝒳 b
+I	(\mathcal{X})	(nitalic 𝒳)
+D	(\mathcal{X})	(nitalic 𝒳)
+I	\mathcal{X}_1 x	{nitalic 𝒳}_1 x
+D	\mathcal{X}_1 x	{nitalic 𝒳}_1 x
+I	\mathbb{X}	nitalic 𝕏
+D	\mathbb{X}	nitalic 𝕏
+I	a \mathbb{X} b	a nitalic 𝕏 b
+D	a \mathbb{X} b	a nitalic 𝕏 b
+I	(\mathbb{X})	(nitalic 𝕏)
+D	(\mathbb{X})	(nitalic 𝕏)
+I	\mathbb{X}_1 x	{nitalic 𝕏}_1 x
+D	\mathbb{X}_1 x	{nitalic 𝕏}_1 x
+I	\mathfrak{x}	nitalic 𝔵
+D	\mathfrak{x}	nitalic 𝔵
+I	a \mathfrak{x} b	a nitalic 𝔵 b
+D	a \mathfrak{x} b	a nitalic 𝔵 b
+I	(\mathfrak{x})	(nitalic 𝔵)
+D	(\mathfrak{x})	(nitalic 𝔵)
+I	\mathfrak{x}_1 x	{nitalic 𝔵}_1 x
+D	\mathfrak{x}_1 x	{nitalic 𝔵}_1 x
+I	a \mathsf{x} b	afont sans nitalic xb
+D	a \mathsf{x} b	afont sans nitalic xb
+I	(\mathsf{x})	(font sans nitalic x)
+D	(\mathsf{x})	(font sans nitalic x)
+I	\mathsf{x}_1 x	{font sans nitalic x}_1 x
+D	\mathsf{x}_1 x	{font sans nitalic x}_1 x
+I	a \mathtt{x} b	afont fixed nitalic xb
+D	a \mathtt{x} b	afont fixed nitalic xb
+I	(\mathtt{x})	(font fixed nitalic x)
+D	(\mathtt{x})	(font fixed nitalic x)
+I	\mathtt{x}_1 x	{font fixed nitalic x}_1 x
+D	\mathtt{x}_1 x	{font fixed nitalic x}_1 x
+I	\boldsymbol{x}	bold nitalic x
+D	\boldsymbol{x}	bold nitalic x
+I	a \boldsymbol{x} b	a bold nitalic x b
+D	a \boldsymbol{x} b	a bold nitalic x b
+I	(\boldsymbol{x})	(bold nitalic x)
+D	(\boldsymbol{x})	(bold nitalic x)
+I	\boldsymbol{x}_1 x	{bold nitalic x}_1 x
+D	\boldsymbol{x}_1 x	{bold nitalic x}_1 x
+I	\mathrm{ab}	&quot;ab&quot;
+D	\mathrm{ab}	&quot;ab&quot;
+I	a \mathrm{ab} b	a&quot;ab&quot;b
+D	a \mathrm{ab} b	a&quot;ab&quot;b
+I	(\mathrm{ab})	(&quot;ab&quot;)
+D	(\mathrm{ab})	(&quot;ab&quot;)
+I	\mathrm{ab}_1 x	{&quot;ab&quot;}_1 x
+D	\mathrm{ab}_1 x	{&quot;ab&quot;}_1 x
+I	\mathbf{ab}	bold nitalic {ab}
+D	\mathbf{ab}	bold nitalic {ab}
+I	a \mathbf{ab} b	a bold nitalic {ab} b
+D	a \mathbf{ab} b	a bold nitalic {ab} b
+I	(\mathbf{ab})	(bold nitalic {ab})
+D	(\mathbf{ab})	(bold nitalic {ab})
+I	\mathbf{ab}_1 x	{bold nitalic {ab}}_1 x
+D	\mathbf{ab}_1 x	{bold nitalic {ab}}_1 x
+I	\text{ab}	&quot;ab&quot;
+D	\text{ab}	&quot;ab&quot;
+I	a \text{ab} b	a&quot;ab&quot;b
+D	a \text{ab} b	a&quot;ab&quot;b
+I	(\text{ab})	(&quot;ab&quot;)
+D	(\text{ab})	(&quot;ab&quot;)
+I	\text{ab}_1 x	&quot;ab&quot;_1 x
+D	\text{ab}_1 x	&quot;ab&quot;_1 x
+I	\textbf{ab}	bold {&quot;ab&quot;}
+D	\textbf{ab}	bold {&quot;ab&quot;}
+I	a \textbf{ab} b	a bold {&quot;ab&quot;}b
+D	a \textbf{ab} b	a bold {&quot;ab&quot;}b
+I	(\textbf{ab})	(bold {&quot;ab&quot;})
+D	(\textbf{ab})	(bold {&quot;ab&quot;})
+I	\textbf{ab}_1 x	bold {&quot;ab&quot;}_1 x
+D	\textbf{ab}_1 x	bold {&quot;ab&quot;}_1 x
+I	\textit{ab}	ital {ab}
+D	\textit{ab}	ital {ab}
+I	a \textit{ab} b	a ital {ab}b
+D	a \textit{ab} b	a ital {ab}b
+I	(\textit{ab})	(ital {ab})
+D	(\textit{ab})	(ital {ab})
+I	\textit{ab}_1 x	ital {ab}_1 x
+D	\textit{ab}_1 x	ital {ab}_1 x
+I	\operatorname{tr}	func tr
+D	\operatorname{tr}	func tr
+I	a \operatorname{tr} b	a func tr b
+D	a \operatorname{tr} b	a func tr b
+I	(\operatorname{tr})	(func tr)
+D	(\operatorname{tr})	(func tr)
+I	\operatorname{tr}_1 x	func tr_1 x
+D	\operatorname{tr}_1 x	func tr_1 x
+I	a \mathds{1} b	a nitalic 𝟙 b
+D	a \mathds{1} b	a nitalic 𝟙 b
+I	(\mathds{1})	(nitalic 𝟙)
+D	(\mathds{1})	(nitalic 𝟙)
+I	\mathds{1}_1 x	{nitalic 𝟙}_1 x
+D	\mathds{1}_1 x	{nitalic 𝟙}_1 x
+I	\frac{a!}{b}	size*0.7 {{a ! } over b}
+D	\frac{a!}{b}	{{a ! } over b}
+I	\frac{\alpha}{b}	size*0.7 {%ialpha over b}
+D	\frac{\alpha}{b}	{%ialpha over b}
+I	\sqrt{a,}	sqrt {{a, }}
+D	\sqrt{a,}	sqrt {{a, }}
+I	\frac{a\ldots}{b}	size*0.7 {{a dotslow } over b}
+D	\frac{a\ldots}{b}	{{a dotslow } over b}
+I	{a!}	a !
+D	{a!}	a !
+I	x^{a!}	x^{{a ! }}
+D	x^{a!}	x^{{a ! }}
+I	\frac{a \pm}{b}	size*0.7 {{a plusminus {}} over b}
+D	\frac{a \pm}{b}	{{a plusminus {}} over b}
+I	\frac{a+}{b}	size*0.7 {{a + {}} over b}
+D	\frac{a+}{b}	{{a + {}} over b}
+I	\frac{a =}{b}	size*0.7 {{a = {}} over b}
+D	\frac{a =}{b}	{{a = {}} over b}
+I	\frac{a\quad}{b}	size*0.7 {{a ~ } over b}
+D	\frac{a\quad}{b}	{{a ~ } over b}
+I	\frac{a)}{b}	size*0.7 {{a)} over b}
+D	\frac{a)}{b}	{{a)} over b}
+I	\frac{a \sim}{b}	size*0.7 {{a∼ {}} over b}
+D	\frac{a \sim}{b}	{{a∼ {}} over b}
+I	\frac{a\infty}{b}	size*0.7 {{ainfinity} over b}
+D	\frac{a\infty}{b}	{{ainfinity} over b}
+I	\begin{matrix} a+b & c \\ d & e \end{matrix}	matrix { a + b # c ## d # e }
+D	\begin{matrix} a+b & c \\ d & e \end{matrix}	matrix { a + b # c ## d # e }
+I	\begin{pmatrix} a+b \end{pmatrix}	left ( matrix { a + b } right )
+D	\begin{pmatrix} a+b \end{pmatrix}	left ( matrix { a + b } right )
+I	\begin{array}{c} a+b \end{array}	matrix { a + b }
+D	\begin{array}{c} a+b \end{array}	matrix { a + b }
+I	\begin{array}{l} a+b \end{array}	matrix { alignl a + b }
+D	\begin{array}{l} a+b \end{array}	matrix { alignl a + b }
+I	\begin{cases} a+b & c \end{cases}	left lbrace matrix { alignl a + b # alignl c } right none
+D	\begin{cases} a+b & c \end{cases}	left lbrace matrix { alignl a + b # alignl c } right none
+I	\begin{gathered} a+b \\ c \end{gathered}	matrix { a + b ## c }
+D	\begin{gathered} a+b \\ c \end{gathered}	matrix { a + b ## c }
+I	\sum_{\substack{a+b \\ c}}	sum_{matrix { {a + b} ## c }}
+D	\sum_{\substack{a+b \\ c}}	sum from matrix { {a + b} ## c }
+I	\begin{aligned} a+b &= c \end{aligned}	matrix { alignr a + b # alignl {} = c }
+D	\begin{aligned} a+b &= c \end{aligned}	matrix { alignr a + b # alignl {} = c }
+I	\begin{aligned} &= c \end{aligned}	matrix { alignr {} # alignl {} = c }
+D	\begin{aligned} &= c \end{aligned}	matrix { alignr {} # alignl {} = c }
+I	\begin{matrix} & a \end{matrix}	matrix { {} # a }
+D	\begin{matrix} & a \end{matrix}	matrix { {} # a }
+I	\prod_{p} x	∏_p x
+D	\prod_{p} x	prod from p x
+I	\prod_{p} \frac{1}{2}	∏_p size*0.7 {1 over 2}
+D	\prod_{p} \frac{1}{2}	prod from p {1 over 2}
+I	\bigcup_{i} \frac{1}{2}	⋃_i size*0.7 {1 over 2}
+D	\bigcup_{i} \frac{1}{2}	oper ∪ from i {1 over 2}
+I	\max_{i} \frac{1}{2}	func max_isize*0.7 {1 over 2}
+D	\max_{i} \frac{1}{2}	{func max} csub {i}{1 over 2}
+I	\int_0^1 \frac{1}{2}	int_0^1 size*0.7 {1 over 2}
+D	\int_0^1 \frac{1}{2}	int_0^1 {1 over 2}

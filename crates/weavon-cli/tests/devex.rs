@@ -316,6 +316,7 @@ fn native_help_leads_with_the_quick_start_and_compat_help_is_unchanged() {
     assert!(quick < commands && commands < options);
     for line in [
         "  weavon notes.md -o notes.html\n",
+        "  weavon notes.md -o notes.html --math-method=plain\n",
         "  weavon notes.md -o notes.pdf --pdf-engine=embedded\n",
         "  weavon init\n",
         "  weavon setup --as-pandoc\n",
@@ -330,6 +331,7 @@ fn native_help_leads_with_the_quick_start_and_compat_help_is_unchanged() {
     assert_eq!(compat.code, 0);
     assert!(compat.stdout.starts_with("pandoc [OPTIONS] [FILES]\n"));
     assert!(!compat.stdout.contains("Quick start"));
+    assert!(!compat.stdout.contains("--math-method=plain"));
     assert!(!compat.stdout.contains("completions"));
     assert!(!compat.stdout.contains("weavon setup") && !compat.stdout.contains("weavon init"));
     let (_, pandoc_options) = compat.stdout.split_once('\n').expect("a usage line");

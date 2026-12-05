@@ -50,11 +50,11 @@ fn starts_tight(value: &str) -> bool {
 
 fn ends_tight(value: &str) -> bool {
     let mut chars = value.chars().rev();
-    matches!(chars.next(), Some(c) if "()[]|,;/$#_^".contains(c)) && chars.next() == Some('\\')
+    matches!(chars.next(), Some(c) if "()[]|,;/$#_^\\".contains(c)) && chars.next() == Some('\\')
 }
 
 fn escaped_tight(value: &str) -> bool {
-    value.starts_with(|c| "()[]|,;/$#_^".contains(c))
+    value.starts_with(|c| "()[]|,;/$#_^\\".contains(c))
 }
 
 fn ends_in_prime(item: &Exp) -> bool {
@@ -353,7 +353,8 @@ fn symbol(text: &str) -> String {
         return "'".repeat(primes);
     }
     match text {
-        "(" | ")" | "[" | "]" | "|" | "," | ";" | "/" | "$" | "#" | "_" | "^" => {
+        // `\setminus` is a backslash: Pandoc 3.13 escapes it with no spaces.
+        "(" | ")" | "[" | "]" | "|" | "," | ";" | "/" | "$" | "#" | "_" | "^" | "\\" => {
             format!("\\{text}")
         }
         _ => crate::typst_symbols::name(text).unwrap_or(text).into(),

@@ -202,7 +202,8 @@ pub(crate) fn mathml_into(
                 "annotation",
                 &[("encoding", "StarMath 5.0")],
                 None,
-                &format!("{star}\n%% TeX: {tex}"),
+                // Pandoc 3.13 starts each line of the TeX with the comment mark.
+                &format!("{star}\n%% TeX: {}", tex.replace('\n', "\n%% ")),
             );
         } else {
             writer.token(

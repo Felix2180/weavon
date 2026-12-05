@@ -1,0 +1,203 @@
+# The math torture cases of `tests/math_parity.rs`. Each case starts with a
+# line `=== NAME` and an optional `from=FORMAT`. The lines up to the next
+# case are the Markdown input. `tools/math-parity/make_golden.py` runs
+# Pandoc 3.13 on each case and writes `golden.json`.
+=== inline-dollar
+Inline $x^2 + y^2 = z^2$ math.
+=== display-dollar
+Display:
+
+$$E = mc^2$$
+
+after.
+=== display-dollar-multiline
+$$
+a + b
+= c
+$$
+=== single-backslash-brackets from=markdown+tex_math_single_backslash
+Inline \(a+b\) and display \[\int_0^1 f(x)\,dx\] here.
+=== double-backslash-brackets from=markdown+tex_math_double_backslash
+Inline \\(a+b\\) and display \\[x = 1\\] here.
+=== gfm-dollars from=gfm
+Inline $x_1$ and $$y_2$$ in GFM.
+=== commonmark-x-dollars from=commonmark_x
+Inline $\alpha$ and display $$\beta$$.
+=== frac
+$\frac{1}{2}$, $\dfrac{a}{b}$, $\tfrac{x}{y}$, $\binom{n}{k}$, $\frac{\frac{1}{x}+1}{y}$
+=== sqrt
+$\sqrt{2}$, $\sqrt[3]{x}$, $\sqrt[n]{\sqrt[m]{x+1}}$, $\sqrt{\sqrt{\sqrt{a}}}$
+=== scripts
+$x^2$, $x_i$, $x_i^2$, $x^{2n}$, $x_{i,j}$, $a^{b^{c}}$, ${}^{14}C$, $x'$, $x''$, $f^{(n)}$
+=== abs-scripts
+$|g|^{2} + e$ and $\|v\|_2$ and $|x|$
+=== mathds
+$\mathds{1}$ and $\mathds{R}$ and $\mathds{1}_{A}(x)$
+=== multichar-scripts
+$x_{\text{max}}$, $T_{ij}^{kl}$, $e^{-x^2/2}$, $\sum_{k=0}^{n-1} a_k$
+=== matrix
+$$\begin{matrix} a & b \\ c & d \end{matrix}$$
+=== pmatrix
+$$\begin{pmatrix} 1 & 0 \\ 0 & 1 \end{pmatrix}$$
+=== bmatrix
+$$\begin{bmatrix} a_{11} & a_{12} \\ a_{21} & a_{22} \end{bmatrix}$$
+=== vmatrix
+$$\det A = \begin{vmatrix} a & b \\ c & d \end{vmatrix} = ad - bc$$
+=== Bmatrix-Vmatrix
+$$\begin{Bmatrix} x \end{Bmatrix} \begin{Vmatrix} y \end{Vmatrix}$$
+=== cases
+$$f(x) = \begin{cases} x & x \ge 0 \\ -x & \text{otherwise} \end{cases}$$
+=== align
+$$\begin{align} a &= b + c \\ d &= e \end{align}$$
+=== align-star
+$$\begin{align*} x &= 1 \\ y &= 2 \end{align*}$$
+=== aligned
+$$\begin{aligned} f(x) &= (x+1)^2 \\ &= x^2 + 2x + 1 \end{aligned}$$
+=== gather
+$$\begin{gather} a = b \\ c = d \end{gather}$$
+=== gathered
+$$\begin{gathered} x \\ y \end{gathered}$$
+=== split
+$$\begin{split} a &= b \\ &= c \end{split}$$
+=== array
+$$\left(\begin{array}{cc|c} 1 & 2 & 3 \\ 4 & 5 & 6 \end{array}\right)$$
+=== raw-tex-environment
+\begin{align}
+a &= b
+\end{align}
+=== integrals
+$\int_0^\infty e^{-x}\,dx$, $\iint_D f$, $\oint_C F \cdot dr$, $\int\limits_a^b$
+=== sums-products
+$$\sum_{i=1}^n i = \frac{n(n+1)}{2}, \quad \prod_{p} \frac{1}{1-p^{-s}}$$
+=== limits
+$\lim_{x \to 0} \frac{\sin x}{x} = 1$ and $\limsup_{n\to\infty} a_n$ and $\max_{i} x_i$
+=== greek
+$\alpha\beta\gamma\delta\epsilon\varepsilon\zeta\eta\theta\vartheta\iota\kappa\lambda\mu\nu\xi\pi\varpi\rho\varrho\sigma\varsigma\tau\upsilon\phi\varphi\chi\psi\omega$
+=== greek-upper
+$\Gamma\Delta\Theta\Lambda\Xi\Pi\Sigma\Upsilon\Phi\Psi\Omega$
+=== unicode-math
+$α + β = γ$, $∑_{i} x_i$, $x ≤ y ≠ z$, $∞$
+=== accents
+$\hat{a}$, $\bar{b}$, $\vec{v}$, $\tilde{n}$, $\dot{x}$, $\ddot{y}$, $\overline{AB}$, $\underline{x}$, $\widehat{xyz}$, $\widetilde{abc}$, $\check{c}$, $\breve{u}$, $\acute{e}$, $\grave{a}$
+=== fonts
+$\text{if } x$, $\mathrm{d}x$, $\mathbf{v}$, $\mathit{diff}$, $\mathcal{L}$, $\mathbb{R}$, $\mathfrak{g}$, $\mathsf{A}$, $\mathtt{code}$, $\boldsymbol{\alpha}$
+=== operators
+$\sin x + \cos y + \tan z + \log n + \ln x + \exp(t) + \det A + \operatorname{tr} B$
+=== relations
+$a \le b \ge c \ne d \approx e \equiv f \sim g \simeq h \cong i \propto j \in A \subset B \subseteq C$
+=== arrows
+$a \to b \gets c \Rightarrow d \Leftrightarrow e \mapsto f \longrightarrow g \uparrow h$
+=== delimiters
+$\left( \frac{a}{b} \right)$, $\left[ x \right]$, $\left\{ y \right\}$, $\left\langle z \right\rangle$, $\left. \frac{df}{dx} \right|_{x=0}$, $\bigl( x \bigr)$
+=== newcommand
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\norm}[1]{\left\| #1 \right\|}
+
+Let $x \in \R$ and $\norm{v} = 1$.
+=== renewcommand
+\newcommand{\vect}[1]{\mathbf{#1}}
+\renewcommand{\vect}[1]{\vec{#1}}
+
+$\vect{a} + \vect{b}$
+=== newcommand-two-args
+\newcommand{\pair}[2]{\langle #1, #2 \rangle}
+
+$\pair{x}{y}$ and $\pair{\alpha}{\beta^2}$
+=== newcommand-optional-arg
+\newcommand{\sq}[2][2]{#2^{#1}}
+
+$\sq{x}$ and $\sq[3]{y}$
+=== punctuation-after
+The value is $x$, and $y$. Also $z$; then $w$: done! Really $v$?
+=== currency
+It costs $5 and $10 today.
+=== currency-escaped
+It costs \$5 and \$10, with math $x$ too.
+=== currency-mixed
+Math $x$ and $5 more.
+=== dollar-spaces
+Not math: $ x $ and $x $ and $ x$.
+=== dollar-digit-after
+Not math: $x$5 but math $y$ here.
+=== dollar-escaped-inside
+$a \$ b$ and $\$$
+=== dollar-in-code
+`$x$` and $y$
+=== dollar-newline
+$a +
+b$ spans a line.
+=== empty-math
+Empty $$ and $ $.
+=== text-in-math
+$\text{rate} = \frac{\text{distance}}{\text{time}}$ and $x \text{ for all } y$
+=== spacing
+$a\,b\;c\quad d\qquad e\!f\ g~h$
+=== dots
+$1, 2, \ldots, n$ and $a + \cdots + z$ and $\vdots$ $\ddots$
+=== stackrel-overset
+$\stackrel{\text{def}}{=}$, $\overset{!}{=}$, $\underset{x}{\arg\min}$, $\overbrace{a+b}^{n}$, $\underbrace{x+y}_{m}$
+=== color-boxed
+$\color{red}{x} + \boxed{y}$
+=== mod
+$a \bmod n$, $a \pmod{n}$, $a \mod b$
+=== set-builder
+$\{ x \in \mathbb{N} \mid x > 0 \}$ and $A \cup B \cap C \setminus D$
+=== logic
+$\forall x \exists y \neg (P \land Q) \lor R \implies S$
+=== big-operators
+$\bigcup_{i} A_i$, $\bigcap_j B_j$, $\bigoplus V$, $\bigotimes W$, $\coprod X$
+=== primes-factorial
+$n!$, $f'(x)$, $f''(x)$, $g^\prime$
+=== substack
+$$\sum_{\substack{0 < i < m \\ 0 < j < n}} P(i, j)$$
+=== equation-env
+$$\begin{equation} E = mc^2 \end{equation}$$
+=== eqref-label
+$$x = 1 \label{eq:one}$$ and $\tag{1}$
+=== math-in-emphasis
+*Emphasis with $x^2$ inside* and **strong $\alpha$**.
+=== math-in-link
+[link with $x$](http://example.com) text.
+=== math-in-heading
+# Heading with $E=mc^2$
+=== math-in-list
+- item $a$
+- item $$b$$
+=== math-in-table
+| a | b |
+|---|---|
+| $x^2$ | $\frac{1}{2}$ |
+=== math-in-footnote
+Text[^1].
+
+[^1]: Note with $\sqrt{2}$.
+=== math-adjacent
+$a$$b$ and $x$ $y$
+=== html-special
+$a < b > c \& d$ and $x<y$
+=== chemistry-like
+$\mathrm{H_2O}$ and $\mathrm{CO_2}$
+=== long-formula
+$$\frac{1}{\sqrt{2\pi\sigma^2}} \exp\left( -\frac{(x-\mu)^2}{2\sigma^2} \right) + \sum_{n=0}^{\infty} \frac{f^{(n)}(a)}{n!} (x-a)^n$$
+=== unclosed-frac
+Broken $\frac{1$ math.
+=== unclosed-env
+$$\begin{matrix} a & b$$
+=== unclosed-brace
+$x^{2$ and $y_{$
+=== unknown-command
+$\foo{x} + \bar$
+=== deep-braces
+$DEEPBRACES$
+=== unclosed-left
+$\left( x$ and $\right)$
+=== stray-ampersand
+$a & b$ and $x \\ y$
+=== mismatched-env
+$$\begin{pmatrix} a \end{bmatrix}$$
+=== lone-backslash
+$\$ and $x\$
+=== only-dollar
+$
+=== tex-in-text
+Text with \alpha and \frac{1}{2} outside math.

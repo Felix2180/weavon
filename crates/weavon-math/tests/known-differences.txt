@@ -1226,71 +1226,39 @@ inline-warning	D	\\begin{aligned}\\operatorname{a_b}&=y\\\\z&=1\\end{aligned}
 inline-warning	D	\\begin{aligned}\\scriptscriptstyle &=y\\\\z&=1\\end{aligned}
 inline-warning	D	\\begin{aligned}\\substack{\\text{a b}\\\\p&q\\\\z}&=y\\\\z&=1\\end{aligned}
 inline-warning	D	\\begin{aligned}\\substack{i\\ne j\\\\p&q\\\\z}&=y\\\\z&=1\\end{aligned}
-inline-warning	D	\\begin{array}{rl}\\color{red}.75&=\\displaystyle 123.5\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=192\\end{array}
 inline-warning	D	\\begin{array}{rl}\\color{red}.75&=\\displaystyle 123.5\\\\x&=\\text{a\\t b}\\\\y&=104\\end{array}
 inline-warning	D	\\begin{array}{rl}\\color{red}.75&=\\hat{\\not y}\\\\x&=\\text{a\\t b}\\\\y&=163\\end{array}
-inline-warning	D	\\begin{array}{rl}\\color{red}.75&=\\lVert%{\\n x\\rVert\\\\x&=\\frac{1}{\\sqrt{x}}\\\\y&=38\\end{array}
-inline-warning	D	\\begin{array}{rl}\\color{red}.75&=\\overset{\\to}{x}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=80\\end{array}
 inline-warning	D	\\begin{array}{rl}\\color{red}.75&=\\overset{\\to}{x}\\\\x&=\\text{a\\t b}\\\\y&=218\\end{array}
-inline-warning	D	\\begin{array}{rl}\\color{red}.75&=a+\\,b\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=156\\end{array}
 inline-warning	D	\\begin{array}{rl}\\color{red}.75&=a+\\,b\\\\x&=\\text{a\\t b}\\\\y&=102\\end{array}
 inline-warning	D	\\begin{array}{rl}\\displaystyle 123.5&=\\hat{\\not y}\\\\x&=\\text{a\\t b}\\\\y&=103\\end{array}
 inline-warning	D	\\begin{array}{rl}\\displaystyle 123.5&=\\hat{\\not y}\\\\x&=\\text{a\\t b}\\\\y&=198\\end{array}
-inline-warning	D	\\begin{array}{rl}\\displaystyle 123.5&=\\lVert%{\\n x\\rVert\\\\x&=a+\\,b\\\\y&=100\\end{array}
 inline-warning	D	\\begin{array}{rl}\\displaystyle 123.5&=\\mathbf{\\Big|}\\\\x&=\\text{a\\t b}\\\\y&=39\\end{array}
 inline-warning	D	\\begin{array}{rl}\\displaystyle 123.5&=\\sum_{n=1}^{\\infty}x_n\\\\x&=\\text{a\\t b}\\\\y&=131\\end{array}
-inline-warning	D	\\begin{array}{rl}\\displaystyle 123.5&=a+\\,b\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=200\\end{array}
-inline-warning	D	\\begin{array}{rl}\\frac{1}{\\sqrt{x}}&=\\lVert%{\\n x\\rVert\\\\x&=\\color{red}.75\\\\y&=123\\end{array}
-inline-warning	D	\\begin{array}{rl}\\frac{1}{\\sqrt{x}}&=\\lVert%{\\n x\\rVert\\\\x&=x_a_b^2\\\\y&=107\\end{array}
 inline-warning	D	\\begin{array}{rl}\\frac{1}{\\sqrt{x}}&=\\text{a\\t b}\\\\x&=\\substack{ij\\\\kl}\\\\y&=30\\end{array}
-inline-warning	D	\\begin{array}{rl}\\hat{\\not y}&=\\displaystyle 123.5\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=49\\end{array}
 inline-warning	D	\\begin{array}{rl}\\hat{\\not y}&=\\frac{1}{\\sqrt{x}}\\\\x&=\\text{a\\t b}\\\\y&=130\\end{array}
-inline-warning	D	\\begin{array}{rl}\\hat{\\not y}&=\\lVert%{\\n x\\rVert\\\\x&=\\overset{\\to}{x}\\\\y&=171\\end{array}
-inline-warning	D	\\begin{array}{rl}\\hat{\\not y}&=\\lVert%{\\n x\\rVert\\\\x&=\\sum_{n=1}^{\\infty}x_n\\\\y&=194\\end{array}
 inline-warning	D	\\begin{array}{rl}\\hat{\\not y}&=\\text{a\\t b}\\\\x&=\\overset{\\to}{x}\\\\y&=139\\end{array}
 inline-warning	D	\\begin{array}{rl}\\hat{\\not y}&=\\text{a\\t b}\\\\x&=\\sum_{n=1}^{\\infty}x_n\\\\y&=136\\end{array}
-inline-warning	D	\\begin{array}{rl}\\hat{\\not y}&=a+\\,b\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=199\\end{array}
 inline-warning	D	\\begin{array}{rl}\\hat{\\not y}&=a+\\,b\\\\x&=\\text{a\\t b}\\\\y&=213\\end{array}
-inline-warning	D	\\begin{array}{rl}\\hat{\\not y}&=x_a_b^2\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=155\\end{array}
-inline-warning	D	\\begin{array}{rl}\\mathbf{\\Big|}&=\\displaystyle 123.5\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=48\\end{array}
-inline-warning	D	\\begin{array}{rl}\\mathbf{\\Big|}&=\\hat{\\not y}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=140\\end{array}
-inline-warning	D	\\begin{array}{rl}\\mathbf{\\Big|}&=\\lVert%{\\n x\\rVert\\\\x&=\\text{a\\t b}\\\\y&=7\\end{array}
 inline-warning	D	\\begin{array}{rl}\\mathbf{\\Big|}&=\\substack{ij\\\\kl}\\\\x&=\\text{a\\t b}\\\\y&=196\\end{array}
-inline-warning	D	\\begin{array}{rl}\\mathbf{\\Big|}&=\\sum_{n=1}^{\\infty}x_n\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=42\\end{array}
 inline-warning	D	\\begin{array}{rl}\\mathbf{\\Big|}&=\\text{a\\t b}\\\\x&=\\hat{\\not y}\\\\y&=162\\end{array}
 inline-warning	D	\\begin{array}{rl}\\mathbf{\\Big|}&=\\text{a\\t b}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=129\\end{array}
-inline-warning	D	\\begin{array}{rl}\\mathbf{\\Big|}&=a+\\,b\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=132\\end{array}
 inline-warning	D	\\begin{array}{rl}\\mathbf{\\Big|}&=x_a_b^2\\\\x&=\\text{a\\t b}\\\\y&=37\\end{array}
-inline-warning	D	\\begin{array}{rl}\\overset{\\to}{x}&=\\hat{\\not y}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=101\\end{array}
-inline-warning	D	\\begin{array}{rl}\\overset{\\to}{x}&=\\lVert%{\\n x\\rVert\\\\x&=\\color{red}.75\\\\y&=149\\end{array}
-inline-warning	D	\\begin{array}{rl}\\overset{\\to}{x}&=\\lVert%{\\n x\\rVert\\\\x&=\\color{red}.75\\\\y&=204\\end{array}
-inline-warning	D	\\begin{array}{rl}\\overset{\\to}{x}&=\\lVert%{\\n x\\rVert\\\\x&=\\substack{ij\\\\kl}\\\\y&=201\\end{array}
 inline-warning	D	\\begin{array}{rl}\\overset{\\to}{x}&=\\mathbf{\\Big|}\\\\x&=\\text{a\\t b}\\\\y&=72\\end{array}
-inline-warning	D	\\begin{array}{rl}\\overset{\\to}{x}&=\\sum_{n=1}^{\\infty}x_n\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=57\\end{array}
 inline-warning	D	\\begin{array}{rl}\\overset{\\to}{x}&=\\text{a\\t b}\\\\x&=\\color{red}.75\\\\y&=167\\end{array}
 inline-warning	D	\\begin{array}{rl}\\overset{\\to}{x}&=\\text{a\\t b}\\\\x&=\\color{red}.75\\\\y&=86\\end{array}
 inline-warning	D	\\begin{array}{rl}\\overset{\\to}{x}&=\\text{a\\t b}\\\\x&=\\displaystyle 123.5\\\\y&=220\\end{array}
 inline-warning	D	\\begin{array}{rl}\\overset{\\to}{x}&=\\text{a\\t b}\\\\x&=\\frac{1}{\\sqrt{x}}\\\\y&=18\\end{array}
 inline-warning	D	\\begin{array}{rl}\\overset{\\to}{x}&=\\text{a\\t b}\\\\x&=x_a_b^2\\\\y&=23\\end{array}
-inline-warning	D	\\begin{array}{rl}\\substack{ij\\\\kl}&=\\color{red}.75\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=45\\end{array}
-inline-warning	D	\\begin{array}{rl}\\substack{ij\\\\kl}&=\\lVert%{\\n x\\rVert\\\\x&=x_a_b^2\\\\y&=66\\end{array}
 inline-warning	D	\\begin{array}{rl}\\substack{ij\\\\kl}&=\\text{a\\t b}\\\\x&=\\hat{\\not y}\\\\y&=209\\end{array}
 inline-warning	D	\\begin{array}{rl}\\substack{ij\\\\kl}&=\\text{a\\t b}\\\\x&=\\mathbf{\\Big|}\\\\y&=43\\end{array}
-inline-warning	D	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\color{red}.75\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=127\\end{array}
 inline-warning	D	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\hat{\\not y}\\\\x&=\\text{a\\t b}\\\\y&=154\\end{array}
-inline-warning	D	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\lVert%{\\n x\\rVert\\\\x&=\\frac{1}{\\sqrt{x}}\\\\y&=191\\end{array}
-inline-warning	D	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\lVert%{\\n x\\rVert\\\\x&=\\overset{\\to}{x}\\\\y&=90\\end{array}
 inline-warning	D	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\text{a\\t b}\\\\x&=\\frac{1}{\\sqrt{x}}\\\\y&=148\\end{array}
 inline-warning	D	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\text{a\\t b}\\\\x&=a+\\,b\\\\y&=143\\end{array}
 inline-warning	D	\\begin{array}{rl}a+\\,b&=\\hat{\\not y}\\\\x&=\\text{a\\t b}\\\\y&=16\\end{array}
-inline-warning	D	\\begin{array}{rl}a+\\,b&=\\lVert%{\\n x\\rVert\\\\x&=\\sum_{n=1}^{\\infty}x_n\\\\y&=145\\end{array}
-inline-warning	D	\\begin{array}{rl}a+\\,b&=\\mathbf{\\Big|}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=217\\end{array}
 inline-warning	D	\\begin{array}{rl}a+\\,b&=\\text{a\\t b}\\\\x&=\\mathbf{\\Big|}\\\\y&=178\\end{array}
 inline-warning	D	\\begin{array}{rl}a+\\,b&=\\text{a\\t b}\\\\x&=\\mathbf{\\Big|}\\\\y&=89\\end{array}
 inline-warning	D	\\begin{array}{rl}x_a_b^2&=\\frac{1}{\\sqrt{x}}\\\\x&=\\text{a\\t b}\\\\y&=184\\end{array}
 inline-warning	D	\\begin{array}{rl}x_a_b^2&=\\frac{1}{\\sqrt{x}}\\\\x&=\\text{a\\t b}\\\\y&=20\\end{array}
-inline-warning	D	\\begin{array}{rl}x_a_b^2&=\\lVert%{\\n x\\rVert\\\\x&=\\overset{\\to}{x}\\\\y&=29\\end{array}
-inline-warning	D	\\begin{array}{rl}x_a_b^2&=\\lVert%{\\n x\\rVert\\\\x&=a+\\,b\\\\y&=12\\end{array}
 inline-warning	D	\\begin{array}{rl}x_a_b^2&=\\text{a\\t b}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=117\\end{array}
 inline-warning	D	\\begin{array}{rl}x_a_b^2&=\\text{a\\t b}\\\\x&=\\sum_{n=1}^{\\infty}x_n\\\\y&=51\\end{array}
 inline-warning	D	\\begin{equation}a&b\\\\c&d\\end{equation}
@@ -1806,71 +1774,39 @@ inline-warning	I	\\begin{aligned}\\substack{i\\ne j\\\\p&q\\\\z}&=y\\\\z&=1\\end
 inline-warning	I	\\begin{array}{*{2}{c}}a&b&c\\\\d&e&f\\end{array}
 inline-warning	I	\\begin{array}{*{2}{c}}a\\end{array}
 inline-warning	I	\\begin{array}{2}a&b&c&d\\end{array}
-inline-warning	I	\\begin{array}{rl}\\color{red}.75&=\\displaystyle 123.5\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=192\\end{array}
 inline-warning	I	\\begin{array}{rl}\\color{red}.75&=\\displaystyle 123.5\\\\x&=\\text{a\\t b}\\\\y&=104\\end{array}
 inline-warning	I	\\begin{array}{rl}\\color{red}.75&=\\hat{\\not y}\\\\x&=\\text{a\\t b}\\\\y&=163\\end{array}
-inline-warning	I	\\begin{array}{rl}\\color{red}.75&=\\lVert%{\\n x\\rVert\\\\x&=\\frac{1}{\\sqrt{x}}\\\\y&=38\\end{array}
-inline-warning	I	\\begin{array}{rl}\\color{red}.75&=\\overset{\\to}{x}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=80\\end{array}
 inline-warning	I	\\begin{array}{rl}\\color{red}.75&=\\overset{\\to}{x}\\\\x&=\\text{a\\t b}\\\\y&=218\\end{array}
-inline-warning	I	\\begin{array}{rl}\\color{red}.75&=a+\\,b\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=156\\end{array}
 inline-warning	I	\\begin{array}{rl}\\color{red}.75&=a+\\,b\\\\x&=\\text{a\\t b}\\\\y&=102\\end{array}
 inline-warning	I	\\begin{array}{rl}\\displaystyle 123.5&=\\hat{\\not y}\\\\x&=\\text{a\\t b}\\\\y&=103\\end{array}
 inline-warning	I	\\begin{array}{rl}\\displaystyle 123.5&=\\hat{\\not y}\\\\x&=\\text{a\\t b}\\\\y&=198\\end{array}
-inline-warning	I	\\begin{array}{rl}\\displaystyle 123.5&=\\lVert%{\\n x\\rVert\\\\x&=a+\\,b\\\\y&=100\\end{array}
 inline-warning	I	\\begin{array}{rl}\\displaystyle 123.5&=\\mathbf{\\Big|}\\\\x&=\\text{a\\t b}\\\\y&=39\\end{array}
 inline-warning	I	\\begin{array}{rl}\\displaystyle 123.5&=\\sum_{n=1}^{\\infty}x_n\\\\x&=\\text{a\\t b}\\\\y&=131\\end{array}
-inline-warning	I	\\begin{array}{rl}\\displaystyle 123.5&=a+\\,b\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=200\\end{array}
-inline-warning	I	\\begin{array}{rl}\\frac{1}{\\sqrt{x}}&=\\lVert%{\\n x\\rVert\\\\x&=\\color{red}.75\\\\y&=123\\end{array}
-inline-warning	I	\\begin{array}{rl}\\frac{1}{\\sqrt{x}}&=\\lVert%{\\n x\\rVert\\\\x&=x_a_b^2\\\\y&=107\\end{array}
 inline-warning	I	\\begin{array}{rl}\\frac{1}{\\sqrt{x}}&=\\text{a\\t b}\\\\x&=\\substack{ij\\\\kl}\\\\y&=30\\end{array}
-inline-warning	I	\\begin{array}{rl}\\hat{\\not y}&=\\displaystyle 123.5\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=49\\end{array}
 inline-warning	I	\\begin{array}{rl}\\hat{\\not y}&=\\frac{1}{\\sqrt{x}}\\\\x&=\\text{a\\t b}\\\\y&=130\\end{array}
-inline-warning	I	\\begin{array}{rl}\\hat{\\not y}&=\\lVert%{\\n x\\rVert\\\\x&=\\overset{\\to}{x}\\\\y&=171\\end{array}
-inline-warning	I	\\begin{array}{rl}\\hat{\\not y}&=\\lVert%{\\n x\\rVert\\\\x&=\\sum_{n=1}^{\\infty}x_n\\\\y&=194\\end{array}
 inline-warning	I	\\begin{array}{rl}\\hat{\\not y}&=\\text{a\\t b}\\\\x&=\\overset{\\to}{x}\\\\y&=139\\end{array}
 inline-warning	I	\\begin{array}{rl}\\hat{\\not y}&=\\text{a\\t b}\\\\x&=\\sum_{n=1}^{\\infty}x_n\\\\y&=136\\end{array}
-inline-warning	I	\\begin{array}{rl}\\hat{\\not y}&=a+\\,b\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=199\\end{array}
 inline-warning	I	\\begin{array}{rl}\\hat{\\not y}&=a+\\,b\\\\x&=\\text{a\\t b}\\\\y&=213\\end{array}
-inline-warning	I	\\begin{array}{rl}\\hat{\\not y}&=x_a_b^2\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=155\\end{array}
-inline-warning	I	\\begin{array}{rl}\\mathbf{\\Big|}&=\\displaystyle 123.5\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=48\\end{array}
-inline-warning	I	\\begin{array}{rl}\\mathbf{\\Big|}&=\\hat{\\not y}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=140\\end{array}
-inline-warning	I	\\begin{array}{rl}\\mathbf{\\Big|}&=\\lVert%{\\n x\\rVert\\\\x&=\\text{a\\t b}\\\\y&=7\\end{array}
 inline-warning	I	\\begin{array}{rl}\\mathbf{\\Big|}&=\\substack{ij\\\\kl}\\\\x&=\\text{a\\t b}\\\\y&=196\\end{array}
-inline-warning	I	\\begin{array}{rl}\\mathbf{\\Big|}&=\\sum_{n=1}^{\\infty}x_n\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=42\\end{array}
 inline-warning	I	\\begin{array}{rl}\\mathbf{\\Big|}&=\\text{a\\t b}\\\\x&=\\hat{\\not y}\\\\y&=162\\end{array}
 inline-warning	I	\\begin{array}{rl}\\mathbf{\\Big|}&=\\text{a\\t b}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=129\\end{array}
-inline-warning	I	\\begin{array}{rl}\\mathbf{\\Big|}&=a+\\,b\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=132\\end{array}
 inline-warning	I	\\begin{array}{rl}\\mathbf{\\Big|}&=x_a_b^2\\\\x&=\\text{a\\t b}\\\\y&=37\\end{array}
-inline-warning	I	\\begin{array}{rl}\\overset{\\to}{x}&=\\hat{\\not y}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=101\\end{array}
-inline-warning	I	\\begin{array}{rl}\\overset{\\to}{x}&=\\lVert%{\\n x\\rVert\\\\x&=\\color{red}.75\\\\y&=149\\end{array}
-inline-warning	I	\\begin{array}{rl}\\overset{\\to}{x}&=\\lVert%{\\n x\\rVert\\\\x&=\\color{red}.75\\\\y&=204\\end{array}
-inline-warning	I	\\begin{array}{rl}\\overset{\\to}{x}&=\\lVert%{\\n x\\rVert\\\\x&=\\substack{ij\\\\kl}\\\\y&=201\\end{array}
 inline-warning	I	\\begin{array}{rl}\\overset{\\to}{x}&=\\mathbf{\\Big|}\\\\x&=\\text{a\\t b}\\\\y&=72\\end{array}
-inline-warning	I	\\begin{array}{rl}\\overset{\\to}{x}&=\\sum_{n=1}^{\\infty}x_n\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=57\\end{array}
 inline-warning	I	\\begin{array}{rl}\\overset{\\to}{x}&=\\text{a\\t b}\\\\x&=\\color{red}.75\\\\y&=167\\end{array}
 inline-warning	I	\\begin{array}{rl}\\overset{\\to}{x}&=\\text{a\\t b}\\\\x&=\\color{red}.75\\\\y&=86\\end{array}
 inline-warning	I	\\begin{array}{rl}\\overset{\\to}{x}&=\\text{a\\t b}\\\\x&=\\displaystyle 123.5\\\\y&=220\\end{array}
 inline-warning	I	\\begin{array}{rl}\\overset{\\to}{x}&=\\text{a\\t b}\\\\x&=\\frac{1}{\\sqrt{x}}\\\\y&=18\\end{array}
 inline-warning	I	\\begin{array}{rl}\\overset{\\to}{x}&=\\text{a\\t b}\\\\x&=x_a_b^2\\\\y&=23\\end{array}
-inline-warning	I	\\begin{array}{rl}\\substack{ij\\\\kl}&=\\color{red}.75\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=45\\end{array}
-inline-warning	I	\\begin{array}{rl}\\substack{ij\\\\kl}&=\\lVert%{\\n x\\rVert\\\\x&=x_a_b^2\\\\y&=66\\end{array}
 inline-warning	I	\\begin{array}{rl}\\substack{ij\\\\kl}&=\\text{a\\t b}\\\\x&=\\hat{\\not y}\\\\y&=209\\end{array}
 inline-warning	I	\\begin{array}{rl}\\substack{ij\\\\kl}&=\\text{a\\t b}\\\\x&=\\mathbf{\\Big|}\\\\y&=43\\end{array}
-inline-warning	I	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\color{red}.75\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=127\\end{array}
 inline-warning	I	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\hat{\\not y}\\\\x&=\\text{a\\t b}\\\\y&=154\\end{array}
-inline-warning	I	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\lVert%{\\n x\\rVert\\\\x&=\\frac{1}{\\sqrt{x}}\\\\y&=191\\end{array}
-inline-warning	I	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\lVert%{\\n x\\rVert\\\\x&=\\overset{\\to}{x}\\\\y&=90\\end{array}
 inline-warning	I	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\text{a\\t b}\\\\x&=\\frac{1}{\\sqrt{x}}\\\\y&=148\\end{array}
 inline-warning	I	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\text{a\\t b}\\\\x&=a+\\,b\\\\y&=143\\end{array}
 inline-warning	I	\\begin{array}{rl}a+\\,b&=\\hat{\\not y}\\\\x&=\\text{a\\t b}\\\\y&=16\\end{array}
-inline-warning	I	\\begin{array}{rl}a+\\,b&=\\lVert%{\\n x\\rVert\\\\x&=\\sum_{n=1}^{\\infty}x_n\\\\y&=145\\end{array}
-inline-warning	I	\\begin{array}{rl}a+\\,b&=\\mathbf{\\Big|}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=217\\end{array}
 inline-warning	I	\\begin{array}{rl}a+\\,b&=\\text{a\\t b}\\\\x&=\\mathbf{\\Big|}\\\\y&=178\\end{array}
 inline-warning	I	\\begin{array}{rl}a+\\,b&=\\text{a\\t b}\\\\x&=\\mathbf{\\Big|}\\\\y&=89\\end{array}
 inline-warning	I	\\begin{array}{rl}x_a_b^2&=\\frac{1}{\\sqrt{x}}\\\\x&=\\text{a\\t b}\\\\y&=184\\end{array}
 inline-warning	I	\\begin{array}{rl}x_a_b^2&=\\frac{1}{\\sqrt{x}}\\\\x&=\\text{a\\t b}\\\\y&=20\\end{array}
-inline-warning	I	\\begin{array}{rl}x_a_b^2&=\\lVert%{\\n x\\rVert\\\\x&=\\overset{\\to}{x}\\\\y&=29\\end{array}
-inline-warning	I	\\begin{array}{rl}x_a_b^2&=\\lVert%{\\n x\\rVert\\\\x&=a+\\,b\\\\y&=12\\end{array}
 inline-warning	I	\\begin{array}{rl}x_a_b^2&=\\text{a\\t b}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=117\\end{array}
 inline-warning	I	\\begin{array}{rl}x_a_b^2&=\\text{a\\t b}\\\\x&=\\sum_{n=1}^{\\infty}x_n\\\\y&=51\\end{array}
 inline-warning	I	\\begin{cases}\\dotsb\\end{cases}
@@ -4118,71 +4054,39 @@ mathml-warning	D	\\begin{aligned}\\left|ab\\right&=y\\\\z&=1\\end{aligned}
 mathml-warning	D	\\begin{aligned}\\scriptscriptstyle &=y\\\\z&=1\\end{aligned}
 mathml-warning	D	\\begin{aligned}\\substack{\\text{a b}\\\\p&q\\\\z}&=y\\\\z&=1\\end{aligned}
 mathml-warning	D	\\begin{aligned}\\substack{i\\ne j\\\\p&q\\\\z}&=y\\\\z&=1\\end{aligned}
-mathml-warning	D	\\begin{array}{rl}\\color{red}.75&=\\displaystyle 123.5\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=192\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\color{red}.75&=\\displaystyle 123.5\\\\x&=\\text{a\\t b}\\\\y&=104\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\color{red}.75&=\\hat{\\not y}\\\\x&=\\text{a\\t b}\\\\y&=163\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\color{red}.75&=\\lVert%{\\n x\\rVert\\\\x&=\\frac{1}{\\sqrt{x}}\\\\y&=38\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\color{red}.75&=\\overset{\\to}{x}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=80\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\color{red}.75&=\\overset{\\to}{x}\\\\x&=\\text{a\\t b}\\\\y&=218\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\color{red}.75&=a+\\,b\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=156\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\color{red}.75&=a+\\,b\\\\x&=\\text{a\\t b}\\\\y&=102\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\displaystyle 123.5&=\\hat{\\not y}\\\\x&=\\text{a\\t b}\\\\y&=103\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\displaystyle 123.5&=\\hat{\\not y}\\\\x&=\\text{a\\t b}\\\\y&=198\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\displaystyle 123.5&=\\lVert%{\\n x\\rVert\\\\x&=a+\\,b\\\\y&=100\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\displaystyle 123.5&=\\mathbf{\\Big|}\\\\x&=\\text{a\\t b}\\\\y&=39\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\displaystyle 123.5&=\\sum_{n=1}^{\\infty}x_n\\\\x&=\\text{a\\t b}\\\\y&=131\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\displaystyle 123.5&=a+\\,b\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=200\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\frac{1}{\\sqrt{x}}&=\\lVert%{\\n x\\rVert\\\\x&=\\color{red}.75\\\\y&=123\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\frac{1}{\\sqrt{x}}&=\\lVert%{\\n x\\rVert\\\\x&=x_a_b^2\\\\y&=107\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\frac{1}{\\sqrt{x}}&=\\text{a\\t b}\\\\x&=\\substack{ij\\\\kl}\\\\y&=30\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\hat{\\not y}&=\\displaystyle 123.5\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=49\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\hat{\\not y}&=\\frac{1}{\\sqrt{x}}\\\\x&=\\text{a\\t b}\\\\y&=130\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\hat{\\not y}&=\\lVert%{\\n x\\rVert\\\\x&=\\overset{\\to}{x}\\\\y&=171\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\hat{\\not y}&=\\lVert%{\\n x\\rVert\\\\x&=\\sum_{n=1}^{\\infty}x_n\\\\y&=194\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\hat{\\not y}&=\\text{a\\t b}\\\\x&=\\overset{\\to}{x}\\\\y&=139\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\hat{\\not y}&=\\text{a\\t b}\\\\x&=\\sum_{n=1}^{\\infty}x_n\\\\y&=136\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\hat{\\not y}&=a+\\,b\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=199\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\hat{\\not y}&=a+\\,b\\\\x&=\\text{a\\t b}\\\\y&=213\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\hat{\\not y}&=x_a_b^2\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=155\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\mathbf{\\Big|}&=\\displaystyle 123.5\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=48\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\mathbf{\\Big|}&=\\hat{\\not y}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=140\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\mathbf{\\Big|}&=\\lVert%{\\n x\\rVert\\\\x&=\\text{a\\t b}\\\\y&=7\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\mathbf{\\Big|}&=\\substack{ij\\\\kl}\\\\x&=\\text{a\\t b}\\\\y&=196\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\mathbf{\\Big|}&=\\sum_{n=1}^{\\infty}x_n\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=42\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\mathbf{\\Big|}&=\\text{a\\t b}\\\\x&=\\hat{\\not y}\\\\y&=162\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\mathbf{\\Big|}&=\\text{a\\t b}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=129\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\mathbf{\\Big|}&=a+\\,b\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=132\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\mathbf{\\Big|}&=x_a_b^2\\\\x&=\\text{a\\t b}\\\\y&=37\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\overset{\\to}{x}&=\\hat{\\not y}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=101\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\overset{\\to}{x}&=\\lVert%{\\n x\\rVert\\\\x&=\\color{red}.75\\\\y&=149\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\overset{\\to}{x}&=\\lVert%{\\n x\\rVert\\\\x&=\\color{red}.75\\\\y&=204\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\overset{\\to}{x}&=\\lVert%{\\n x\\rVert\\\\x&=\\substack{ij\\\\kl}\\\\y&=201\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\overset{\\to}{x}&=\\mathbf{\\Big|}\\\\x&=\\text{a\\t b}\\\\y&=72\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\overset{\\to}{x}&=\\sum_{n=1}^{\\infty}x_n\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=57\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\overset{\\to}{x}&=\\text{a\\t b}\\\\x&=\\color{red}.75\\\\y&=167\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\overset{\\to}{x}&=\\text{a\\t b}\\\\x&=\\color{red}.75\\\\y&=86\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\overset{\\to}{x}&=\\text{a\\t b}\\\\x&=\\displaystyle 123.5\\\\y&=220\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\overset{\\to}{x}&=\\text{a\\t b}\\\\x&=\\frac{1}{\\sqrt{x}}\\\\y&=18\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\overset{\\to}{x}&=\\text{a\\t b}\\\\x&=x_a_b^2\\\\y&=23\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\substack{ij\\\\kl}&=\\color{red}.75\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=45\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\substack{ij\\\\kl}&=\\lVert%{\\n x\\rVert\\\\x&=x_a_b^2\\\\y&=66\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\substack{ij\\\\kl}&=\\text{a\\t b}\\\\x&=\\hat{\\not y}\\\\y&=209\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\substack{ij\\\\kl}&=\\text{a\\t b}\\\\x&=\\mathbf{\\Big|}\\\\y&=43\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\color{red}.75\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=127\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\hat{\\not y}\\\\x&=\\text{a\\t b}\\\\y&=154\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\lVert%{\\n x\\rVert\\\\x&=\\frac{1}{\\sqrt{x}}\\\\y&=191\\end{array}
-mathml-warning	D	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\lVert%{\\n x\\rVert\\\\x&=\\overset{\\to}{x}\\\\y&=90\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\text{a\\t b}\\\\x&=\\frac{1}{\\sqrt{x}}\\\\y&=148\\end{array}
 mathml-warning	D	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\text{a\\t b}\\\\x&=a+\\,b\\\\y&=143\\end{array}
 mathml-warning	D	\\begin{array}{rl}a+\\,b&=\\hat{\\not y}\\\\x&=\\text{a\\t b}\\\\y&=16\\end{array}
-mathml-warning	D	\\begin{array}{rl}a+\\,b&=\\lVert%{\\n x\\rVert\\\\x&=\\sum_{n=1}^{\\infty}x_n\\\\y&=145\\end{array}
-mathml-warning	D	\\begin{array}{rl}a+\\,b&=\\mathbf{\\Big|}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=217\\end{array}
 mathml-warning	D	\\begin{array}{rl}a+\\,b&=\\text{a\\t b}\\\\x&=\\mathbf{\\Big|}\\\\y&=178\\end{array}
 mathml-warning	D	\\begin{array}{rl}a+\\,b&=\\text{a\\t b}\\\\x&=\\mathbf{\\Big|}\\\\y&=89\\end{array}
 mathml-warning	D	\\begin{array}{rl}x_a_b^2&=\\frac{1}{\\sqrt{x}}\\\\x&=\\text{a\\t b}\\\\y&=184\\end{array}
 mathml-warning	D	\\begin{array}{rl}x_a_b^2&=\\frac{1}{\\sqrt{x}}\\\\x&=\\text{a\\t b}\\\\y&=20\\end{array}
-mathml-warning	D	\\begin{array}{rl}x_a_b^2&=\\lVert%{\\n x\\rVert\\\\x&=\\overset{\\to}{x}\\\\y&=29\\end{array}
-mathml-warning	D	\\begin{array}{rl}x_a_b^2&=\\lVert%{\\n x\\rVert\\\\x&=a+\\,b\\\\y&=12\\end{array}
 mathml-warning	D	\\begin{array}{rl}x_a_b^2&=\\text{a\\t b}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=117\\end{array}
 mathml-warning	D	\\begin{array}{rl}x_a_b^2&=\\text{a\\t b}\\\\x&=\\sum_{n=1}^{\\infty}x_n\\\\y&=51\\end{array}
 mathml-warning	D	\\begin{equation}a&b\\\\c&d\\end{equation}
@@ -4638,71 +4542,39 @@ mathml-warning	I	\\begin{aligned}\\scriptscriptstyle &=y\\\\z&=1\\end{aligned}
 mathml-warning	I	\\begin{aligned}\\substack{\\text{a b}\\\\p&q\\\\z}&=y\\\\z&=1\\end{aligned}
 mathml-warning	I	\\begin{aligned}\\substack{i\\ne j\\\\p&q\\\\z}&=y\\\\z&=1\\end{aligned}
 mathml-warning	I	\\begin{array}{2}a&b&c&d\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\color{red}.75&=\\displaystyle 123.5\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=192\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\color{red}.75&=\\displaystyle 123.5\\\\x&=\\text{a\\t b}\\\\y&=104\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\color{red}.75&=\\hat{\\not y}\\\\x&=\\text{a\\t b}\\\\y&=163\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\color{red}.75&=\\lVert%{\\n x\\rVert\\\\x&=\\frac{1}{\\sqrt{x}}\\\\y&=38\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\color{red}.75&=\\overset{\\to}{x}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=80\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\color{red}.75&=\\overset{\\to}{x}\\\\x&=\\text{a\\t b}\\\\y&=218\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\color{red}.75&=a+\\,b\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=156\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\color{red}.75&=a+\\,b\\\\x&=\\text{a\\t b}\\\\y&=102\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\displaystyle 123.5&=\\hat{\\not y}\\\\x&=\\text{a\\t b}\\\\y&=103\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\displaystyle 123.5&=\\hat{\\not y}\\\\x&=\\text{a\\t b}\\\\y&=198\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\displaystyle 123.5&=\\lVert%{\\n x\\rVert\\\\x&=a+\\,b\\\\y&=100\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\displaystyle 123.5&=\\mathbf{\\Big|}\\\\x&=\\text{a\\t b}\\\\y&=39\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\displaystyle 123.5&=\\sum_{n=1}^{\\infty}x_n\\\\x&=\\text{a\\t b}\\\\y&=131\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\displaystyle 123.5&=a+\\,b\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=200\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\frac{1}{\\sqrt{x}}&=\\lVert%{\\n x\\rVert\\\\x&=\\color{red}.75\\\\y&=123\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\frac{1}{\\sqrt{x}}&=\\lVert%{\\n x\\rVert\\\\x&=x_a_b^2\\\\y&=107\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\frac{1}{\\sqrt{x}}&=\\text{a\\t b}\\\\x&=\\substack{ij\\\\kl}\\\\y&=30\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\hat{\\not y}&=\\displaystyle 123.5\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=49\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\hat{\\not y}&=\\frac{1}{\\sqrt{x}}\\\\x&=\\text{a\\t b}\\\\y&=130\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\hat{\\not y}&=\\lVert%{\\n x\\rVert\\\\x&=\\overset{\\to}{x}\\\\y&=171\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\hat{\\not y}&=\\lVert%{\\n x\\rVert\\\\x&=\\sum_{n=1}^{\\infty}x_n\\\\y&=194\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\hat{\\not y}&=\\text{a\\t b}\\\\x&=\\overset{\\to}{x}\\\\y&=139\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\hat{\\not y}&=\\text{a\\t b}\\\\x&=\\sum_{n=1}^{\\infty}x_n\\\\y&=136\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\hat{\\not y}&=a+\\,b\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=199\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\hat{\\not y}&=a+\\,b\\\\x&=\\text{a\\t b}\\\\y&=213\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\hat{\\not y}&=x_a_b^2\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=155\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\mathbf{\\Big|}&=\\displaystyle 123.5\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=48\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\mathbf{\\Big|}&=\\hat{\\not y}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=140\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\mathbf{\\Big|}&=\\lVert%{\\n x\\rVert\\\\x&=\\text{a\\t b}\\\\y&=7\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\mathbf{\\Big|}&=\\substack{ij\\\\kl}\\\\x&=\\text{a\\t b}\\\\y&=196\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\mathbf{\\Big|}&=\\sum_{n=1}^{\\infty}x_n\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=42\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\mathbf{\\Big|}&=\\text{a\\t b}\\\\x&=\\hat{\\not y}\\\\y&=162\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\mathbf{\\Big|}&=\\text{a\\t b}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=129\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\mathbf{\\Big|}&=a+\\,b\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=132\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\mathbf{\\Big|}&=x_a_b^2\\\\x&=\\text{a\\t b}\\\\y&=37\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\overset{\\to}{x}&=\\hat{\\not y}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=101\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\overset{\\to}{x}&=\\lVert%{\\n x\\rVert\\\\x&=\\color{red}.75\\\\y&=149\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\overset{\\to}{x}&=\\lVert%{\\n x\\rVert\\\\x&=\\color{red}.75\\\\y&=204\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\overset{\\to}{x}&=\\lVert%{\\n x\\rVert\\\\x&=\\substack{ij\\\\kl}\\\\y&=201\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\overset{\\to}{x}&=\\mathbf{\\Big|}\\\\x&=\\text{a\\t b}\\\\y&=72\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\overset{\\to}{x}&=\\sum_{n=1}^{\\infty}x_n\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=57\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\overset{\\to}{x}&=\\text{a\\t b}\\\\x&=\\color{red}.75\\\\y&=167\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\overset{\\to}{x}&=\\text{a\\t b}\\\\x&=\\color{red}.75\\\\y&=86\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\overset{\\to}{x}&=\\text{a\\t b}\\\\x&=\\displaystyle 123.5\\\\y&=220\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\overset{\\to}{x}&=\\text{a\\t b}\\\\x&=\\frac{1}{\\sqrt{x}}\\\\y&=18\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\overset{\\to}{x}&=\\text{a\\t b}\\\\x&=x_a_b^2\\\\y&=23\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\substack{ij\\\\kl}&=\\color{red}.75\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=45\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\substack{ij\\\\kl}&=\\lVert%{\\n x\\rVert\\\\x&=x_a_b^2\\\\y&=66\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\substack{ij\\\\kl}&=\\text{a\\t b}\\\\x&=\\hat{\\not y}\\\\y&=209\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\substack{ij\\\\kl}&=\\text{a\\t b}\\\\x&=\\mathbf{\\Big|}\\\\y&=43\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\color{red}.75\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=127\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\hat{\\not y}\\\\x&=\\text{a\\t b}\\\\y&=154\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\lVert%{\\n x\\rVert\\\\x&=\\frac{1}{\\sqrt{x}}\\\\y&=191\\end{array}
-mathml-warning	I	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\lVert%{\\n x\\rVert\\\\x&=\\overset{\\to}{x}\\\\y&=90\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\text{a\\t b}\\\\x&=\\frac{1}{\\sqrt{x}}\\\\y&=148\\end{array}
 mathml-warning	I	\\begin{array}{rl}\\sum_{n=1}^{\\infty}x_n&=\\text{a\\t b}\\\\x&=a+\\,b\\\\y&=143\\end{array}
 mathml-warning	I	\\begin{array}{rl}a+\\,b&=\\hat{\\not y}\\\\x&=\\text{a\\t b}\\\\y&=16\\end{array}
-mathml-warning	I	\\begin{array}{rl}a+\\,b&=\\lVert%{\\n x\\rVert\\\\x&=\\sum_{n=1}^{\\infty}x_n\\\\y&=145\\end{array}
-mathml-warning	I	\\begin{array}{rl}a+\\,b&=\\mathbf{\\Big|}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=217\\end{array}
 mathml-warning	I	\\begin{array}{rl}a+\\,b&=\\text{a\\t b}\\\\x&=\\mathbf{\\Big|}\\\\y&=178\\end{array}
 mathml-warning	I	\\begin{array}{rl}a+\\,b&=\\text{a\\t b}\\\\x&=\\mathbf{\\Big|}\\\\y&=89\\end{array}
 mathml-warning	I	\\begin{array}{rl}x_a_b^2&=\\frac{1}{\\sqrt{x}}\\\\x&=\\text{a\\t b}\\\\y&=184\\end{array}
 mathml-warning	I	\\begin{array}{rl}x_a_b^2&=\\frac{1}{\\sqrt{x}}\\\\x&=\\text{a\\t b}\\\\y&=20\\end{array}
-mathml-warning	I	\\begin{array}{rl}x_a_b^2&=\\lVert%{\\n x\\rVert\\\\x&=\\overset{\\to}{x}\\\\y&=29\\end{array}
-mathml-warning	I	\\begin{array}{rl}x_a_b^2&=\\lVert%{\\n x\\rVert\\\\x&=a+\\,b\\\\y&=12\\end{array}
 mathml-warning	I	\\begin{array}{rl}x_a_b^2&=\\text{a\\t b}\\\\x&=\\lVert%{\\n x\\rVert\\\\y&=117\\end{array}
 mathml-warning	I	\\begin{array}{rl}x_a_b^2&=\\text{a\\t b}\\\\x&=\\sum_{n=1}^{\\infty}x_n\\\\y&=51\\end{array}
 mathml-warning	I	\\begin{equation*} a & b \\\\ c & d \\end{equation*}

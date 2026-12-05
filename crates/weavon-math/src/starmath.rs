@@ -9,116 +9,439 @@ use crate::starmath_symbols::{delimiter, greek, named};
 use crate::tree::{Alphabet, Class, Exp, Wrap};
 
 pub(crate) fn render(items: &[Exp], display: bool) -> Result<String, Unsupported> {
-    list(items, display)
+    list(items, display).map(|out| out.trim_end_matches(' ').to_owned())
 }
 
-enum ListItem<'a> {
-    Fence { left: bool, text: &'a str },
-    Infix(&'a str),
+/// The kind of a list item, for the spaces and the empty operands `{}`
+/// around it. Pandoc 3.13 puts a space between two items when the table
+/// [`SPACE`] says so for the left kind and the right kind.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// An identifier or a number.
     Ordinary,
+    /// A Greek letter, for example `%ialpha`.
+    Greek,
+    /// A named symbol that is not an operator, for example `partial`.
+    Symbol,
+    /// The dots, for example `dotslow`.
+    Dots,
+    /// An item with no space on either side: `infinity`, `emptyset` and
+    /// the TeX of an accent that Pandoc 3.13 writes in TeX.
+    Glued,
+    /// A binary operator with a name, for example `plusminus`, and `/`.
+    BinaryOperator,
+    /// A relation with a name or in ASCII, for example `approx` or `=`.
+    Relation,
+    /// A relation without a name, for example `∼`.
+    UnnamedRelation,
+    /// `+`.
+    Plus,
+    /// `-`.
+    Minus,
+    /// A punctuation mark, for example `,`.
+    Comma,
+    /// `!`.
+    Bang,
+    /// A function name, for example `sin` or `func tan`.
+    Function,
+    /// An opening delimiter, for example `(`.
+    Open,
+    /// A closing delimiter, for example `)`.
+    Close,
+    /// A symbol with scripts.
+    Scripts,
+    /// A fraction.
+    Fraction,
+    /// A root.
+    Root,
+    /// A `\left`/`\right` pair.
+    Fenced,
+    /// A styled item, for example `bold nitalic x`.
+    Styled,
+    /// An upright item, for example `nitalic d`.
+    Upright,
+    /// An item in a font, for example `font sans nitalic x`.
+    Font,
+    /// Styled text, for example `bold {"ab"}`.
+    StyledText,
+    /// Text in quotes.
+    Text,
+    /// A wide space: `~`.
+    Quad,
+    /// A large operator, for example `sum`.
+    LargeOperator,
+    /// An opening brace without its pair.
+    OpenBrace,
+    /// A closing brace without its pair.
+    CloseBrace,
+    /// An accent, for example `hat x`.
+    Accent,
+    /// A group in braces.
+    Group,
+    /// `\mid`.
+    Bar,
+    /// A large operator with scripts in a line, for example `sum_1`.
+    ScriptedOperator,
+    /// An operator with scripts above and below, for example `sum from 1`.
+    LimitsOperator,
+    /// The opening side of a pair of fences in a list: `left lline `.
+    LeftFence,
+    /// The closing side of a pair of fences in a list: ` right rline`.
+    RightFence,
 }
+
+impl Kind {
+    /// The row of the kind in [`SPACE`]: the kind on the left of a space.
+    fn row(self) -> usize {
+        match self {
+            Kind::Ordinary | Kind::Upright | Kind::Font => 0,
+            Kind::Greek => 1,
+            Kind::Symbol => 2,
+            Kind::Dots
+            | Kind::BinaryOperator
+            | Kind::Relation
+            | Kind::Plus
+            | Kind::Comma
+            | Kind::Bang
+            | Kind::Quad
+            | Kind::LargeOperator
+            | Kind::LimitsOperator => 3,
+            Kind::Glued
+            | Kind::Fraction
+            | Kind::Root
+            | Kind::Text
+            | Kind::Group
+            | Kind::StyledText => 4,
+            Kind::UnnamedRelation | Kind::Open | Kind::LeftFence => 5,
+            Kind::Minus => 6,
+            Kind::Function | Kind::Scripts | Kind::Styled => 7,
+            Kind::Close | Kind::CloseBrace => 8,
+            Kind::Fenced | Kind::RightFence => 9,
+            Kind::OpenBrace => 10,
+            Kind::Accent => 11,
+            Kind::Bar => 12,
+            Kind::ScriptedOperator => 13,
+        }
+    }
+
+    /// The column of the kind in [`SPACE`]: the kind on the right of a space.
+    fn column(self) -> usize {
+        match self {
+            Kind::Ordinary | Kind::Greek | Kind::Scripts | Kind::ScriptedOperator | Kind::Font => 0,
+            Kind::Symbol | Kind::Accent => 1,
+            Kind::Dots | Kind::BinaryOperator | Kind::Relation | Kind::Plus | Kind::Bang => 2,
+            Kind::Glued
+            | Kind::UnnamedRelation
+            | Kind::Close
+            | Kind::Text
+            | Kind::LargeOperator
+            | Kind::Group
+            | Kind::RightFence => 3,
+            Kind::Minus => 4,
+            Kind::Comma => 5,
+            Kind::Function
+            | Kind::Styled
+            | Kind::LimitsOperator
+            | Kind::Upright
+            | Kind::StyledText => 6,
+            Kind::Open | Kind::OpenBrace => 7,
+            Kind::Root => 8,
+            Kind::Fenced | Kind::LeftFence => 9,
+            Kind::Quad => 10,
+            Kind::CloseBrace => 11,
+            Kind::Bar => 12,
+            Kind::Fraction => 13,
+        }
+    }
+
+    /// True for a kind with a space after it before each other kind.
+    fn spaced(self) -> bool {
+        self.row() == 3
+    }
+
+    /// True for an operator that gets `{}` for a missing operand.
+    fn infix(self) -> bool {
+        matches!(
+            self,
+            Kind::BinaryOperator | Kind::Relation | Kind::UnnamedRelation
+        )
+    }
+
+    /// True when a `+` or a `-` after the kind has no left operand.
+    fn ends_operand(self) -> bool {
+        !matches!(
+            self,
+            Kind::Relation
+                | Kind::UnnamedRelation
+                | Kind::Open
+                | Kind::OpenBrace
+                | Kind::Comma
+                | Kind::LargeOperator
+        )
+    }
+}
+
+/// For each row kind, the column kinds with a space between them. Bit `n`
+/// is column `n` of [`Kind::column`]. The table comes from Pandoc 3.13: the
+/// pairs of `tests/starmath.tsv`.
+const SPACE: [u16; 14] = [
+    0b00011101010110, // identifier
+    0b00011101110111, // Greek letter
+    0b00000011010101, // named symbol
+    0b11111111111111, // spaced operator
+    0b00000000010100, // fraction
+    0b00000000000100, // open delimiter
+    0b00000001010101, // minus
+    0b00011101010111, // function
+    0b00000001010111, // close delimiter
+    0b00001001010111, // fenced
+    0b00000000000100, // open brace
+    0b00000111010101, // accent
+    0b00000000010100, // bar
+    0b10011101010111, // large operator with scripts
+];
 
 fn list(items: &[Exp], display: bool) -> Result<String, Unsupported> {
+    list_with_kind(items, display).map(|(out, _)| out)
+}
+
+/// Writes a list and returns the kind of its last item, if it has one.
+fn list_with_kind(items: &[Exp], display: bool) -> Result<(String, Option<Kind>), Unsupported> {
     let fences = paired_fences(items);
     let mut out = String::new();
-    let mut after = false;
+    let mut previous: Option<Kind> = None;
+    let mut forced = false;
     for (index, item) in items.iter().enumerate() {
-        let kind = match (fences[index], item) {
-            (Some((left, text)), _) => ListItem::Fence { left, text },
-            (None, Exp::Sym(class, text)) if infix(*class, text) => ListItem::Infix(text),
-            _ => ListItem::Ordinary,
+        let (value, mut kind) = match fences[index] {
+            Some(fence) if fence.left => (fence_text(item, fence, display)?, Kind::LeftFence),
+            Some(fence) => (fence_text(item, fence, display)?, Kind::RightFence),
+            None => (expression(item, display)?, kind(item, display)),
         };
-        let (value, before, next) = match kind {
-            ListItem::Fence { left, text } => {
-                let direction = if left { "left" } else { "right" };
-                (format!("{direction} {}", delimiter(text, left)), true, true)
-            }
-            ListItem::Infix(_) => (expression(item, display)?, true, true),
-            ListItem::Ordinary => {
-                let (before, next) = spacing(item);
-                (expression(item, display)?, before, next)
-            }
-        };
+        // A `-` after an operand is a binary operator, with its spaces.
+        let binary = matches!(kind, Kind::Plus | Kind::Minus | Kind::Bar)
+            && previous.is_some_and(Kind::ends_operand);
+        if binary && kind == Kind::Minus {
+            kind = Kind::BinaryOperator;
+        }
+        // `and` and `or` with no left operand are symbols.
+        if kind == Kind::BinaryOperator
+            && matches!(item, Exp::Sym(_, text) if matches!(text.as_str(), "∧" | "∨"))
+            && !previous.is_some_and(Kind::ends_operand)
+        {
+            kind = Kind::Symbol;
+        }
         if value.is_empty() {
             if matches!(item, Exp::Space(space) if !matches!(space.width, "-0.167em" | "0.333em"))
                 && !out.is_empty()
             {
-                after = true;
+                forced = true;
             }
             continue;
         }
-        if (before || after)
-            && !out.is_empty()
-            && !out.ends_with(['(', '['])
-            && !value.starts_with(['(', '[', ')', ']', '}', ',', ';'])
+        if let Some(left) = previous
+            && (forced || SPACE[left.row()] & (1 << kind.column()) != 0)
         {
             out.push(' ');
         }
-        if let ListItem::Infix(text) = kind
-            && !(items.len() == 1 && text == "*")
-        {
-            if out.is_empty() && !matches!(text, "+" | "−") {
-                out.push_str("{} ");
-            }
-            out.push_str(&value);
-            if index + 1 == items.len() {
-                out.push_str(" {}");
-            }
-        } else {
-            out.push_str(&value);
+        let last = index + 1 == items.len();
+        if kind.infix() && out.is_empty() {
+            out.push_str("{} ");
         }
-        after = next;
+        out.push_str(&value);
+        if last && (kind.infix() || binary) {
+            out.push_str(" {}");
+        }
+        previous = Some(kind);
+        forced = false;
+    }
+    Ok((out, previous))
+}
+
+/// Writes the list of a group. Pandoc 3.13 keeps the space after a last
+/// item that has a space after it, for example `{a ! }`.
+fn group_list(items: &[Exp], display: bool) -> Result<String, Unsupported> {
+    let (mut out, last) = list_with_kind(items, display)?;
+    if last.is_some_and(Kind::spaced) && !out.ends_with("{}") {
+        out.push(' ');
     }
     Ok(out)
 }
 
-fn paired_fences(items: &[Exp]) -> Vec<Option<(bool, &str)>> {
+/// The kind of an item that is not a fence of a pair.
+fn kind(item: &Exp, display: bool) -> Kind {
+    match item {
+        Exp::Num(_) => Kind::Ordinary,
+        Exp::Sym(class, text) => symbol_kind(*class, text),
+        Exp::Scripts { base, limits, .. }
+            if unnamed_operator(base) && limits.unwrap_or_else(|| display && has_limits(base)) =>
+        {
+            Kind::Glued
+        }
+        Exp::Scripts { base, limits, .. } => match kind(base, display) {
+            Kind::LargeOperator | Kind::Function
+                if limits.unwrap_or_else(|| display && has_limits(base))
+                    && matches!(&**base, Exp::Sym(_, text) if matches!(text.as_str(), "∑" | "∏" | "⋃" | "⋂" | "∫" | "lim" | "limsup" | "liminf")) =>
+            {
+                Kind::LimitsOperator
+            }
+            Kind::LargeOperator => Kind::ScriptedOperator,
+            _ if matches!(&**base, Exp::Sym(Class::Op, text) if prime_count(text) == 0) => {
+                Kind::ScriptedOperator
+            }
+            Kind::Glued if matches!(&**base, Exp::Accent { mark, .. } if tex_accent(mark.mathml).is_some()) => {
+                Kind::Glued
+            }
+            Kind::Function => Kind::Function,
+            _ => Kind::Scripts,
+        },
+        Exp::Styled(style, items) if style.ident == "normal" && items.len() == 1 => Kind::Upright,
+        Exp::Styled(style, _) if matches!(style.ident, "sans-serif" | "monospace") => Kind::Font,
+        Exp::Styled(style, items) if style.ident == "normal" && styled_quote(items).is_some() => {
+            Kind::Text
+        }
+        Exp::Text(Some(_), _) => Kind::StyledText,
+        Exp::Accent { mark, .. } if tex_accent(mark.mathml).is_some() || mark.mathml == "_" => {
+            Kind::Glued
+        }
+
+        Exp::Group(_) | Exp::Table { .. } => Kind::Group,
+        Exp::PaddedText(_) | Exp::Text(..) | Exp::Stack { .. } | Exp::Enclose(..) => Kind::Text,
+        Exp::Frac { .. } => Kind::Fraction,
+        Exp::Sqrt(_) | Exp::Root(..) => Kind::Root,
+        Exp::Fenced { .. } => Kind::Fenced,
+        Exp::Middle(_) => Kind::BinaryOperator,
+        Exp::Accent { .. } | Exp::Phantom(_) => Kind::Accent,
+        Exp::Space(_) => Kind::Quad,
+        Exp::Styled(..) => Kind::Styled,
+        Exp::Limits(body) | Exp::Sized(_, body) => kind(body, display),
+        Exp::Display(on, body) => kind(body, *on),
+    }
+}
+
+fn symbol_kind(class: Class, text: &str) -> Kind {
+    if greek(text).is_some() {
+        return Kind::Greek;
+    }
+    match (class, text) {
+        (_, "/") => Kind::BinaryOperator,
+        (_, "∣") => Kind::Bar,
+        (_, "!") => Kind::Bang,
+        (_, "∞" | "∅") => Kind::Glued,
+        (_, "⊥") => Kind::Relation,
+        (_, "…" | "⋯" | "⋮") => Kind::Dots,
+        (Class::Bin, "+") => Kind::Plus,
+        (Class::Bin, "−") => Kind::Minus,
+        (Class::Bin, _) if named(text).is_some() => Kind::BinaryOperator,
+        (Class::Rel, _) if named(text).is_some() || text.is_ascii() => Kind::Relation,
+        (Class::Rel, _) => Kind::UnnamedRelation,
+        (Class::Punct, _) => Kind::Comma,
+        (Class::Func | Class::FuncLimits, _) => Kind::Function,
+        (Class::Open, "{") => Kind::OpenBrace,
+        (Class::Open, _) => Kind::Open,
+        (Class::Close, "}") => Kind::CloseBrace,
+        (Class::Close, _) => Kind::Close,
+        (Class::Op, "∑" | "∫") => Kind::LargeOperator,
+        _ if named(text).is_some() => Kind::Symbol,
+        _ => Kind::Ordinary,
+    }
+}
+
+/// True for a large operator without a StarMath name, for example `∐`.
+/// Pandoc 3.13 writes its scripts in a line also in display math.
+fn unnamed_operator(base: &Exp) -> bool {
+    matches!(base, Exp::Sym(Class::Op, text) if !matches!(text.as_str(), "∑" | "∏" | "⋃" | "⋂" | "∫"))
+}
+
+/// One side of a pair of fences in a list.
+#[derive(Clone, Copy)]
+struct Fence<'a> {
+    left: bool,
+    /// The delimiter of the pair, for example `|`.
+    text: &'a str,
+    /// True when the closing fence has scripts: Pandoc puts the pair in braces.
+    scripted: bool,
+}
+
+/// The text of one side of a pair of fences. Pandoc 3.13 writes the pair
+/// as `left X BODY right Y`, with both spaces also for an empty body.
+fn fence_text(item: &Exp, fence: Fence<'_>, display: bool) -> Result<String, Unsupported> {
+    if fence.left {
+        let brace = if fence.scripted { "{" } else { "" };
+        return Ok(format!("{brace}left {} ", delimiter(fence.text, true)));
+    }
+    let mut out = format!(" right {}", delimiter(fence.text, false));
+    if let Exp::Scripts { sub, sup, .. } = item {
+        out.push('}');
+        script_suffix(&mut out, sub.as_deref(), sup.as_deref(), display)?;
+    }
+    Ok(out)
+}
+
+/// The fence symbol of an item: the symbol itself, or the base of scripts on
+/// a closing fence.
+fn fence_symbol(item: &Exp) -> Option<(&str, bool)> {
+    match item {
+        Exp::Sym(_, symbol) => Some((symbol.as_str(), false)),
+        Exp::Scripts { base, .. } => match &**base {
+            Exp::Sym(_, symbol) if matches!(symbol.as_str(), "|" | "∣" | "‖" | "∥") => {
+                Some((symbol.as_str(), true))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Finds the pairs of fences in a list: braces, and bars and double bars,
+/// which Pandoc pairs in their order.
+fn paired_fences(items: &[Exp]) -> Vec<Option<Fence<'_>>> {
     let mut matches = vec![None; items.len()];
     let mut braces = Vec::new();
     let mut bar = None;
+    let mut double_bar = None;
     for (index, item) in items.iter().enumerate() {
-        let Exp::Sym(_, symbol) = item else { continue };
-        let opening = match symbol.as_str() {
-            "{" => {
+        let Some((symbol, scripted)) = fence_symbol(item) else {
+            continue;
+        };
+        let opening = match symbol {
+            "{" if !scripted => {
                 braces.push(index);
                 continue;
             }
-            "}" => braces.pop().map(|start| (start, "{")),
-            "∥" => match bar.take() {
-                Some(start) => Some((start, "∥")),
-                None => {
+            "}" if !scripted => braces.pop().map(|start| (start, "{")),
+            "|" | "∣" => match bar.take() {
+                Some(start) => Some((start, "|")),
+                None if !scripted => {
                     bar = Some(index);
                     continue;
                 }
+                None => None,
+            },
+            "‖" | "∥" => match double_bar.take() {
+                Some(start) => Some((start, "∥")),
+                None if !scripted => {
+                    double_bar = Some(index);
+                    continue;
+                }
+                None => None,
             },
             _ => None,
         };
         if let Some((start, left)) = opening {
-            matches[start] = Some((true, left));
-            matches[index] = Some((false, symbol.as_str()));
+            let right = if left == "{" { symbol } else { left };
+            matches[start] = Some(Fence {
+                left: true,
+                text: left,
+                scripted,
+            });
+            matches[index] = Some(Fence {
+                left: false,
+                text: right,
+                scripted,
+            });
         }
     }
     matches
-}
-
-fn infix(class: Class, text: &str) -> bool {
-    class == Class::Rel && text != "∣"
-        || class == Class::Bin && (named(text).is_some() || matches!(text, "+" | "−" | "*"))
-}
-
-fn spacing(item: &Exp) -> (bool, bool) {
-    match item {
-        Exp::Sym(_, text) if text == "/" => (true, true),
-        Exp::Sym(Class::Punct, _) => (false, true),
-        Exp::Sym(Class::Func | Class::FuncLimits, _) => (true, true),
-        Exp::Sym(_, text) if greek(text).is_some() => (false, true),
-        Exp::Sym(_, text) if named(text).is_some() => (true, true),
-        Exp::Scripts { .. } => (false, true),
-        Exp::Fenced { .. } => (true, true),
-        Exp::Sqrt(_) | Exp::Root(_, _) | Exp::Accent { .. } | Exp::Phantom(_) => (true, false),
-        Exp::Space(_) => (true, true),
-        _ => (false, false),
-    }
 }
 
 fn expression(item: &Exp, display: bool) -> Result<String, Unsupported> {
@@ -127,15 +450,15 @@ fn expression(item: &Exp, display: bool) -> Result<String, Unsupported> {
         Exp::Sym(Class::Func | Class::FuncLimits, text) => function(text),
         Exp::Sym(_, text) => symbol(text),
         Exp::Group(items) => {
-            if let [Exp::Space(_), Exp::Sym(Class::Open, open), tail @ ..] = items.as_slice()
-                && open == "("
+            // A group that starts with a space, as `\pmod` and `\bmod` give,
+            // keeps a space after its brace.
+            if let [Exp::Space(space), tail @ ..] = items.as_slice()
+                && expression(&items[0], display)?.is_empty()
+                && !matches!(space.width, "-0.167em")
             {
-                list(tail, display).map(|body| format!("({body}"))?
-            } else if matches!(items.as_slice(), [Exp::Space(_), Exp::Sym(Class::Func, name), ..] if name == "mod")
-            {
-                format!("{{ {}}}", list(items, display)?)
+                format!("{{ {}}}", group_list(tail, display)?)
             } else {
-                braced(list(items, display)?)
+                braced(group_list(items, display)?)
             }
         }
         Exp::PaddedText(items) => {
@@ -175,6 +498,9 @@ fn expression(item: &Exp, display: bool) -> Result<String, Unsupported> {
             delimiter(close.as_deref().unwrap_or_default(), false),
         ),
         Exp::Middle(text) => format!("mline {}", delimiter(text, true)),
+        Exp::Accent { body, mark } if let Some(command) = tex_accent(mark.mathml) => {
+            format!("\\{command}{{{}}}", tex_fragment(body)?)
+        }
         Exp::Accent { body, mark } => {
             let name = accent(mark.mathml).ok_or(Unsupported)?;
             let body_text = argument(body, display)?;
@@ -224,7 +550,11 @@ fn expression(item: &Exp, display: bool) -> Result<String, Unsupported> {
             format!("\\{command}{{{}}}", tex_fragment(body)?)
         }
         Exp::Phantom(body) => format!("phantom {}", argument(body, display)?),
-        Exp::Table { aligns, rows, .. } => {
+        Exp::Table {
+            aligns,
+            rows,
+            cells_in_mrow,
+        } => {
             let mut rendered = Vec::with_capacity(rows.len());
             for row in rows {
                 let mut cells = Vec::with_capacity(row.len());
@@ -234,7 +564,14 @@ fn expression(item: &Exp, display: bool) -> Result<String, Unsupported> {
                         "right" => "alignr ",
                         _ => "",
                     };
-                    cells.push(format!("{align}{}", list(cell, display)?));
+                    // An empty cell is `{}`. A cell of `\substack` with more
+                    // than one item is a group.
+                    let body = match list(cell, display)? {
+                        body if body.is_empty() => "{}".to_owned(),
+                        body if *cells_in_mrow && cell.len() > 1 => braced(body),
+                        body => body,
+                    };
+                    cells.push(format!("{align}{body}"));
                 }
                 rendered.push(cells.join(" # "));
             }
@@ -243,20 +580,39 @@ fn expression(item: &Exp, display: bool) -> Result<String, Unsupported> {
     })
 }
 
+/// The accents that Pandoc 3.13 writes in TeX: StarMath has `acute` and
+/// `grave`, but Pandoc does not use them.
+fn tex_accent(mark: &str) -> Option<&'static str> {
+    match mark {
+        "\u{0301}" | "´" => Some("acute"),
+        "\u{0300}" | "`" => Some("grave"),
+        "\u{030a}" | "˚" => Some("mathring"),
+        _ => None,
+    }
+}
+
+/// The text of upright items that are all numbers and symbols, which
+/// StarMath writes in quotes.
+fn styled_quote(items: &[Exp]) -> Option<String> {
+    (items.len() > 1
+        && items
+            .iter()
+            .all(|item| matches!(item, Exp::Num(_) | Exp::Sym(..))))
+    .then(|| {
+        items
+            .iter()
+            .map(|item| match item {
+                Exp::Num(text) | Exp::Sym(_, text) => text.as_str(),
+                _ => "",
+            })
+            .collect()
+    })
+}
+
 fn styled(style: &Alphabet, items: &[Exp], display: bool) -> Result<String, Unsupported> {
     let body = list(items, display)?;
     if style.ident == "normal" && items.len() > 1 {
-        if items
-            .iter()
-            .all(|item| matches!(item, Exp::Num(_) | Exp::Sym(..)))
-        {
-            let raw: String = items
-                .iter()
-                .map(|item| match item {
-                    Exp::Num(text) | Exp::Sym(_, text) => text.as_str(),
-                    _ => "",
-                })
-                .collect();
+        if let Some(raw) = styled_quote(items) {
             return Ok(format!("\"{raw}\""));
         }
         return Ok(format!("nitalic{{{body}}}"));
@@ -328,9 +684,26 @@ fn scripts(
             return Ok(format!("{base} {name} {}", argument(label, display)?));
         }
     }
-    let limits = limits.unwrap_or_else(|| display && has_limits(base));
+    if let Exp::Accent { mark, .. } = base
+        && tex_accent(mark.mathml).is_some()
+    {
+        // Pandoc 3.13 writes the scripts of a TeX accent in TeX too.
+        let mut out = braced(expression(base, display)?);
+        for (script, marker) in [(sub, '_'), (sup, '^')] {
+            if let Some(script) = script {
+                let _ = write!(out, "{marker}{{{}}}", tex_fragment(script)?);
+            }
+        }
+        return Ok(out);
+    }
+    let limits = limits.unwrap_or_else(|| display && has_limits(base)) && !unnamed_operator(base);
     let mut out = if matches!(base, Exp::Group(_)) {
         expression(base, display)?
+    } else if matches!(
+        base,
+        Exp::Fenced { .. } | Exp::Styled(..) | Exp::Accent { .. }
+    ) {
+        braced(expression(base, display)?)
     } else {
         argument(base, display)?
     };
@@ -339,11 +712,12 @@ fn scripts(
             Exp::Sym(_, text) => match text.as_str() {
                 "∑" => ("sum", false),
                 "∏" => ("prod", false),
-                "∐" => ("coprod", false),
                 "⋃" => ("oper ∪", false),
                 "⋂" => ("oper ∩", false),
                 "∫" => ("int", false),
                 "lim" => ("lim", false),
+                "limsup" => ("limsup", false),
+                "liminf" => ("liminf", false),
                 _ => ("", true),
             },
             _ => ("", true),
@@ -365,20 +739,32 @@ fn scripts(
             }
         }
     } else {
-        if let Some(sub) = sub {
-            let _ = write!(out, "_{}", argument(sub, display)?);
-        }
-        if let Some(sup) = sup {
-            if let Exp::Sym(_, text) = sup
-                && prime_count(text) != 0
-            {
-                out.push_str(&"'".repeat(prime_count(text)));
-            } else {
-                let _ = write!(out, "^{}", argument(sup, display)?);
-            }
-        }
+        script_suffix(&mut out, sub, sup, display)?;
     }
     Ok(out)
+}
+
+/// Appends `_SUB` and `^SUP` to `out`. The prime marks `'` stay marks, but
+/// `^\prime` is a superscript.
+fn script_suffix(
+    out: &mut String,
+    sub: Option<&Exp>,
+    sup: Option<&Exp>,
+    display: bool,
+) -> Result<(), Unsupported> {
+    if let Some(sub) = sub {
+        let _ = write!(out, "_{}", argument(sub, display)?);
+    }
+    if let Some(sup) = sup {
+        if let Exp::Sym(Class::Op, text) = sup
+            && prime_count(text) != 0
+        {
+            out.push_str(&"'".repeat(prime_count(text)));
+        } else {
+            let _ = write!(out, "^{}", argument(sup, display)?);
+        }
+    }
+    Ok(())
 }
 
 fn quote(text: &str) -> String {
@@ -399,7 +785,10 @@ fn unbraced(item: &Exp, display: bool) -> Result<String, Unsupported> {
 
 fn argument(item: &Exp, display: bool) -> Result<String, Unsupported> {
     let body = expression(item, display)?;
-    if matches!(item, Exp::Group(_) | Exp::Scripts { .. }) {
+    if matches!(
+        item,
+        Exp::Group(_) | Exp::Scripts { .. } | Exp::Table { .. }
+    ) {
         Ok(braced(body))
     } else {
         Ok(body)
@@ -409,20 +798,7 @@ fn argument(item: &Exp, display: bool) -> Result<String, Unsupported> {
 fn function(text: &str) -> String {
     if matches!(
         text,
-        "sin"
-            | "cos"
-            | "tan"
-            | "cot"
-            | "sinh"
-            | "cosh"
-            | "tanh"
-            | "coth"
-            | "arcsin"
-            | "arccos"
-            | "arctan"
-            | "exp"
-            | "ln"
-            | "log"
+        "sin" | "cos" | "cot" | "sinh" | "cosh" | "exp" | "ln" | "log"
     ) {
         text.into()
     } else {
@@ -438,6 +814,7 @@ fn symbol(text: &str) -> String {
             match text {
                 "−" => "-",
                 "∗" => "*",
+                "′" => "'",
                 "∖" => "\\",
                 other => other,
             }
@@ -478,6 +855,7 @@ fn tex_fragment(item: &Exp) -> Result<String, Unsupported> {
                 .ok_or(Unsupported),
         },
         Exp::Group(items) => items.iter().map(tex_fragment).collect(),
+        Exp::Text(None, text) => Ok(format!("\\text{{{text}}}")),
         Exp::Frac { num, den, line } => {
             let command = if *line { "frac" } else { "binom" };
             Ok(format!(

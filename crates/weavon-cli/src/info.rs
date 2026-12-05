@@ -410,6 +410,8 @@ Usage:
 Quick start:
   # Convert Markdown to HTML.
   weavon notes.md -o notes.html
+  # Write HTML math as <span> text, as Pandoc 3.10 and earlier do.
+  weavon notes.md -o notes.html --math-method=plain
   # Make a PDF with the built-in engine. TeX is not necessary.
   weavon notes.md -o notes.pdf --pdf-engine=embedded
   # Start a project with a weavon.yaml file and its profiles.
