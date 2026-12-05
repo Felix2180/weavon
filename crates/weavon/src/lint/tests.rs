@@ -190,3 +190,52 @@ fn sarif_output_names_each_rule_and_location() {
     assert!(sarif.contains("\"startLine\""), "{sarif}");
     assert!(weavon_ast::json::parse_value(&sarif, 64).is_ok());
 }
+
+/// Lints with the source spans of the reader.
+fn lint_tracked(text: &str, options: &LintOptions) -> Vec<Diagnostic> {
+    let mut context = native(&["docs/exists.png"]);
+    context.set_track_source_spans(true);
+    let doc = read(text, &mut context);
+    lint_document(&doc, Some(text), options, &mut context)
+}
+
+#[test]
+fn recorded_spans_give_the_exact_node_of_each_finding() {
+    // The text of the bad heading and of the bad link is also earlier in
+    // the document, so a text search finds the wrong place.
+    let text = "# One\n\nThree [x](#nope) and ![](a.png).\n\n### Three\n\n[x](#nope)\n\n| a |\n|---|\n\n: cap\n\nb\n";
+    let options = LintOptions::default();
+    let diagnostics = lint_tracked(text, &options);
+    let found: Vec<(&str, &str)> = diagnostics
+        .iter()
+        .map(|d| (d.code.as_str(), d.primary.map_or("", |_| spanned(d, text))))
+        .collect();
+    assert!(found.contains(&("W001", "### Three")), "{found:?}");
+    assert!(found.contains(&("W002", "![](a.png)")), "{found:?}");
+    let fragments: Vec<_> = diagnostics.iter().filter(|d| d.code == "W005").collect();
+    assert_eq!(fragments.len(), 2, "{found:?}");
+    assert_eq!(spanned(fragments[0], text), "[x](#nope)");
+    // The second broken link has its own place, not the place of the first.
+    assert_ne!(fragments[0].primary, fragments[1].primary);
+    assert_eq!(
+        fragments[1].primary.map(|s| s.start as usize),
+        text.rfind("[x](#nope)")
+    );
+}
+
+#[test]
+fn recorded_spans_give_lines_and_columns_after_multibyte_text() {
+    let text = "# Ünïcødé\n\n### Çà\n";
+    let mut context = native(&[]);
+    context.set_track_source_spans(true);
+    let doc = read(text, &mut context);
+    let diagnostics = lint_document(&doc, Some(text), &LintOptions::default(), &mut context);
+    assert_eq!(codes(&diagnostics), ["W001"]);
+    assert_eq!(spanned(&diagnostics[0], text), "### Çà");
+    let range = diagnostics[0]
+        .primary
+        .and_then(|span| context.source_map().lookup_range(span))
+        .expect("a range");
+    assert_eq!((range.start.line, range.start.col), (3, 1));
+    assert_eq!((range.end.line, range.end.col), (3, 7));
+}

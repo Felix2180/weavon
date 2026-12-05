@@ -715,7 +715,13 @@ impl Parser {
                 .map(|state| (out.len(), state.recorder.mark(), state.line_start(line)));
             let used = self.block_at(lines, i, prev_blank, fences, &mut out)?;
             if let Some((count, mark, start)) = before {
-                self.record_block_span(lines.get(i..i + used.max(1)).unwrap_or(&[]), &out, count, mark, start);
+                self.record_block_span(
+                    lines.get(i..i + used.max(1)).unwrap_or(&[]),
+                    &out,
+                    count,
+                    mark,
+                    start,
+                );
             }
             i += used.max(1);
         }

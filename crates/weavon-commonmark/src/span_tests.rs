@@ -17,7 +17,11 @@ fn read(format: &str, text: &str, track: bool) -> (weavon_ast::Pandoc, SourceMap
 /// valid and that each path resolves to a node of the recorded kind.
 fn dump(format: &str, text: &str) -> Vec<String> {
     let (doc, map) = read(format, text, true);
-    assert!(map.invalid_spans(text).is_empty(), "{:?}", map.invalid_spans(text));
+    assert!(
+        map.invalid_spans(text).is_empty(),
+        "{:?}",
+        map.invalid_spans(text)
+    );
     map.iter()
         .map(|(path, entry)| {
             let node = resolve(&doc.blocks, path).map(|n| n.kind());
@@ -57,13 +61,23 @@ fn blocks_and_inlines_have_exact_spans() {
     let text = "# Title *em*\n\n- one `code`\n- two [link](http://x)\n\n> quote\n> more\n\n```rust\nfn x() {}\n```\n";
     let (_, map) = read("commonmark_x", text, true);
     let entries = dump("commonmark_x", text);
-    assert_eq!(span_text(&map, text, &[0]), Some("# Title *em*"), "{entries:#?}");
+    assert_eq!(
+        span_text(&map, text, &[0]),
+        Some("# Title *em*"),
+        "{entries:#?}"
+    );
     assert_eq!(span_text(&map, text, &[0, 2]), Some("*em*"), "{entries:#?}");
-    assert_eq!(span_text(&map, text, &[1]), Some("- one `code`\n- two [link](http://x)"));
+    assert_eq!(
+        span_text(&map, text, &[1]),
+        Some("- one `code`\n- two [link](http://x)")
+    );
     assert_eq!(span_text(&map, text, &[1, 0]), Some("- one `code`"));
     assert_eq!(span_text(&map, text, &[1, 0, 0]), Some("one `code`"));
     assert_eq!(span_text(&map, text, &[1, 0, 0, 2]), Some("`code`"));
-    assert_eq!(span_text(&map, text, &[1, 1, 0, 2]), Some("[link](http://x)"));
+    assert_eq!(
+        span_text(&map, text, &[1, 1, 0, 2]),
+        Some("[link](http://x)")
+    );
     assert_eq!(span_text(&map, text, &[2]), Some("> quote\n> more"));
     assert_eq!(span_text(&map, text, &[2, 0]), Some("quote\n> more"));
     assert_eq!(span_text(&map, text, &[3]), Some("```rust\nfn x() {}\n```"));
@@ -75,7 +89,11 @@ fn spans_count_bytes_of_multibyte_text_tabs_and_crlf() {
     let (_, map) = read("commonmark", text, true);
     let entries = dump("commonmark", text);
     assert_eq!(span_text(&map, text, &[0, 2]), Some("`çø`"), "{entries:#?}");
-    assert_eq!(span_text(&map, text, &[1, 0, 0, 2]), Some("[ℓ](u)"), "{entries:#?}");
+    assert_eq!(
+        span_text(&map, text, &[1, 0, 0, 2]),
+        Some("[ℓ](u)"),
+        "{entries:#?}"
+    );
 }
 
 #[test]
@@ -84,7 +102,11 @@ fn footnotes_and_link_definitions_keep_the_body_spans() {
     let (doc, map) = read("commonmark_x", text, true);
     let entries = dump("commonmark_x", text);
     assert_eq!(doc.blocks.len(), 2, "{entries:#?}");
-    assert_eq!(span_text(&map, text, &[0]), Some("A[^1] and [d]."), "{entries:#?}");
+    assert_eq!(
+        span_text(&map, text, &[0]),
+        Some("A[^1] and [d]."),
+        "{entries:#?}"
+    );
     assert_eq!(span_text(&map, text, &[1]), Some("Last."));
     assert_eq!(
         map.entry(&NodePath::from_indices([0, 5])).map(|e| e.kind),

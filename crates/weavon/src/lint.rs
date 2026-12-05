@@ -20,8 +20,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use weavon_ast::source::{NodeKind, NodeRef, SourceSpan, for_each_node};
 use weavon_ast::{Attr, Block, Inline, Pandoc};
-use weavon_core::{ByteSpan, Context, Diagnostic, FileId, PathKind, ProgressEvent, Stage};
+use weavon_core::{
+    ByteSpan, Context, Diagnostic, FileId, PathKind, ProgressEvent, SourceMap, SpanTable, Stage,
+};
 
 use crate::util::{crossref_target, has_scheme, join_path, percent_decode, stringify};
 
@@ -43,9 +46,13 @@ pub struct LintOptions {
 /// in document order.
 ///
 /// `raw_source` is the source text of the document. Rule `W010` reads its
-/// YAML front matter, and the other rules use it to find spans. When the
-/// source map of `context` is empty and `raw_source` is given, the function
-/// adds the source to the map, so that each span has a file.
+/// YAML front matter. When the source map of `context` is empty and
+/// `raw_source` is given, the function adds the source to the map, so that
+/// each span has a file.
+///
+/// The span of a finding is the exact source span of its node when the
+/// reader recorded spans (see [`Context::set_track_source_spans`]). Else
+/// the rules search the source for the text of the node.
 pub fn lint_document(
     doc: &Pandoc,
     raw_source: Option<&str>,
@@ -70,8 +77,12 @@ pub fn lint_document(
     } else {
         None
     };
-    let mut facts = Facts::default();
-    collect_blocks(&doc.blocks, &mut facts);
+    let facts = collect(
+        &doc.blocks,
+        context.span_table(),
+        context.source_map(),
+        file,
+    );
     let mut lint = Linter {
         options,
         source: source.as_deref(),
@@ -93,149 +104,108 @@ pub fn lint_document(
     lint.out
 }
 
-/// The parts of a document that the rules check, in document order.
+/// The parts of a document that the rules check, in document order. Each
+/// part has the source span of its node, when the reader recorded it.
 #[derive(Default)]
 struct Facts {
-    headings: Vec<(i64, String)>,
+    headings: Vec<(i64, String, Option<ByteSpan>)>,
     /// Identifiers with the kind of their element.
-    ids: Vec<(String, &'static str)>,
+    ids: Vec<(String, &'static str, Option<ByteSpan>)>,
     /// Images: alternative text and URL.
-    images: Vec<(String, String)>,
+    images: Vec<(String, String, Option<ByteSpan>)>,
     /// Links: text, whether the text has an image, and URL.
-    links: Vec<(String, bool, String)>,
+    links: Vec<(String, bool, String, Option<ByteSpan>)>,
     /// The number of each table without a header row, from 1.
-    headless_tables: Vec<usize>,
+    headless_tables: Vec<(usize, Option<ByteSpan>)>,
     tables: usize,
-    citations: Vec<String>,
+    citations: Vec<(String, Option<ByteSpan>)>,
 }
 
-fn add_id(facts: &mut Facts, attr: &Attr, kind: &'static str) {
-    if !attr.id.is_empty() {
-        facts.ids.push((attr.id.to_string(), kind));
-    }
-}
-
-fn collect_blocks(blocks: &[Block], facts: &mut Facts) {
-    for block in blocks {
-        match block {
-            Block::Plain(inlines) | Block::Para(inlines) => collect_inlines(inlines, facts),
-            Block::LineBlock(lines) => lines.iter().for_each(|line| collect_inlines(line, facts)),
-            Block::CodeBlock(b) => {
-                let (attr, _) = &**b;
-                add_id(facts, attr, "code block")
+/// Collects the facts of a document with the recorded node spans.
+fn collect(
+    blocks: &[Block],
+    spans: &SpanTable,
+    sources: &SourceMap,
+    file: Option<FileId>,
+) -> Facts {
+    let mut facts = Facts::default();
+    // A span is valid only for a node of the recorded kind: a later step
+    // (a filter or a transclusion) can change the tree.
+    let span_of = |path: &weavon_ast::source::NodePath, kind: NodeKind| {
+        let entry = spans.entry(path).filter(|entry| entry.kind.matches(kind))?;
+        to_byte_span(entry.span, sources, file)
+    };
+    for_each_node(blocks, &mut |path, node| {
+        let span = || span_of(path, node.kind());
+        let id = |facts: &mut Facts, attr: &Attr, kind: &'static str| {
+            if !attr.id.is_empty() {
+                facts.ids.push((attr.id.to_string(), kind, span()));
             }
-            Block::RawBlock(_) | Block::HorizontalRule => {}
-            Block::BlockQuote(children) => collect_blocks(children, facts),
-            Block::BulletList(items) => {
-                items.iter().for_each(|item| collect_blocks(item, facts));
-            }
-            Block::OrderedList(b) => {
-                let (_, items) = &**b;
-                items.iter().for_each(|item| collect_blocks(item, facts));
-            }
-            Block::DefinitionList(items) => {
-                for (term, defs) in items {
-                    collect_inlines(term, facts);
-                    defs.iter().for_each(|def| collect_blocks(def, facts));
+        };
+        match node {
+            NodeRef::Block(block) => match block {
+                Block::CodeBlock(b) => id(&mut facts, &b.0, "code block"),
+                Block::Header(b) => {
+                    let (level, attr, inlines) = &**b;
+                    id(&mut facts, attr, "heading");
+                    facts.headings.push((*level, stringify(inlines), span()));
                 }
-            }
-            Block::Header(b) => {
-                let (level, attr, inlines) = &**b;
-                add_id(facts, attr, "heading");
-                facts.headings.push((*level, stringify(inlines)));
-                collect_inlines(inlines, facts);
-            }
-            Block::Table(table) => {
-                add_id(facts, &table.attr, "table");
-                facts.tables += 1;
-                if table.head.rows.is_empty() {
-                    facts.headless_tables.push(facts.tables);
-                }
-                collect_blocks(&table.caption.long, facts);
-                let rows = table
-                    .head
-                    .rows
-                    .iter()
-                    .chain(
-                        table
-                            .bodies
-                            .iter()
-                            .flat_map(|body| body.head.iter().chain(body.body.iter())),
-                    )
-                    .chain(table.foot.rows.iter());
-                for row in rows {
-                    for cell in &row.cells {
-                        collect_blocks(&cell.content, facts);
+                Block::Table(table) => {
+                    id(&mut facts, &table.attr, "table");
+                    facts.tables += 1;
+                    if table.head.rows.is_empty() {
+                        facts.headless_tables.push((facts.tables, span()));
                     }
                 }
-            }
-            Block::Figure(b) => {
-                let (attr, caption, children) = &**b;
-                add_id(facts, attr, "figure");
-                collect_blocks(&caption.long, facts);
-                collect_blocks(children, facts);
-            }
-            Block::Div(b) => {
-                let (attr, children) = &**b;
-                add_id(facts, attr, "div");
-                collect_blocks(children, facts);
-            }
+                Block::Figure(b) => id(&mut facts, &b.0, "figure"),
+                Block::Div(b) => id(&mut facts, &b.0, "div"),
+                _ => {}
+            },
+            NodeRef::Inline(inline) => match inline {
+                Inline::Cite(b) => {
+                    let span = span();
+                    facts
+                        .citations
+                        .extend(b.0.iter().map(|citation| (citation.id.to_string(), span)));
+                }
+                Inline::Span(b) => id(&mut facts, &b.0, "span"),
+                Inline::Link(b) => {
+                    let (attr, children, target) = &**b;
+                    id(&mut facts, attr, "link");
+                    let has_image = children
+                        .iter()
+                        .any(|child| matches!(child, Inline::Image(..)));
+                    facts.links.push((
+                        stringify(children),
+                        has_image,
+                        target.url.to_string(),
+                        span(),
+                    ));
+                }
+                Inline::Image(b) => {
+                    let (attr, alt, target) = &**b;
+                    id(&mut facts, attr, "image");
+                    facts
+                        .images
+                        .push((stringify(alt), target.url.to_string(), span()));
+                    // The rules do not check the description of an image.
+                    return false;
+                }
+                Inline::Code(b) => id(&mut facts, &b.0, "code"),
+                _ => {}
+            },
+            _ => {}
         }
-    }
+        true
+    });
+    facts
 }
 
-fn collect_inlines(inlines: &[Inline], facts: &mut Facts) {
-    for inline in inlines {
-        match inline {
-            Inline::Emph(children)
-            | Inline::Underline(children)
-            | Inline::Strong(children)
-            | Inline::Strikeout(children)
-            | Inline::Superscript(children)
-            | Inline::Subscript(children)
-            | Inline::SmallCaps(children)
-            | Inline::Quoted(_, children) => collect_inlines(children, facts),
-            Inline::Cite(b) => {
-                let (citations, children) = &**b;
-                facts
-                    .citations
-                    .extend(citations.iter().map(|citation| citation.id.to_string()));
-                collect_inlines(children, facts);
-            }
-            Inline::Span(b) => {
-                let (attr, children) = &**b;
-                add_id(facts, attr, "span");
-                collect_inlines(children, facts);
-            }
-            Inline::Link(b) => {
-                let (attr, children, target) = &**b;
-                add_id(facts, attr, "link");
-                let has_image = children
-                    .iter()
-                    .any(|child| matches!(child, Inline::Image(..)));
-                facts
-                    .links
-                    .push((stringify(children), has_image, target.url.to_string()));
-                collect_inlines(children, facts);
-            }
-            Inline::Image(b) => {
-                let (attr, alt, target) = &**b;
-                add_id(facts, attr, "image");
-                facts.images.push((stringify(alt), target.url.to_string()));
-            }
-            Inline::Code(b) => {
-                let (attr, _) = &**b;
-                add_id(facts, attr, "code")
-            }
-            Inline::Note(blocks) => collect_blocks(blocks, facts),
-            Inline::Str(_)
-            | Inline::Space
-            | Inline::SoftBreak
-            | Inline::LineBreak
-            | Inline::Math(_, _)
-            | Inline::RawInline(_) => {}
-        }
-    }
+/// Maps a span of the reader input to a span of a file of the source map.
+fn to_byte_span(span: SourceSpan, sources: &SourceMap, file: Option<FileId>) -> Option<ByteSpan> {
+    sources
+        .map_concat_range(span.start, span.end)
+        .or_else(|| Some(ByteSpan::new(file?, span.start, span.end)))
 }
 
 struct Linter<'a> {
@@ -279,7 +249,7 @@ impl Linter<'_> {
             return;
         }
         let mut previous: Option<i64> = None;
-        for (level, text) in &facts.headings {
+        for (level, text, exact) in &facts.headings {
             if let Some(before) = previous
                 && *level > before + 1
             {
@@ -291,7 +261,7 @@ impl Linter<'_> {
                     "use H{} here, or add the missing heading levels",
                     before + 1
                 ));
-                let span = self.find(text);
+                let span = exact.or_else(|| self.find(text));
                 self.emit(diagnostic, span);
             }
             previous = Some(*level);
@@ -302,14 +272,14 @@ impl Linter<'_> {
         if !self.enabled("W002") {
             return;
         }
-        for (alt, url) in &facts.images {
+        for (alt, url, exact) in &facts.images {
             if alt.trim().is_empty() {
                 let diagnostic =
                     Diagnostic::warning("W002", format!("the image {url} has no alternative text"))
                         .with_help(
                             "describe the image in the brackets: ![A chart of sales](chart.png)",
                         );
-                let span = self.find(url);
+                let span = exact.or_else(|| self.find(url));
                 self.emit(diagnostic, span);
             }
         }
@@ -319,14 +289,14 @@ impl Linter<'_> {
         if !self.enabled("W003") {
             return;
         }
-        for (text, has_image, url) in &facts.links {
+        for (text, has_image, url, exact) in &facts.links {
             if text.trim().is_empty() && !has_image {
                 let diagnostic =
                     Diagnostic::warning("W003", format!("the link to {url} has no text"))
                         .with_help(
                             "write the link text in the brackets: [Read the guide](guide.md)",
                         );
-                let span = self.find(&format!("]({url}"));
+                let span = exact.or_else(|| self.find(&format!("]({url}")));
                 self.emit(diagnostic, span);
             }
         }
@@ -337,7 +307,7 @@ impl Linter<'_> {
             return;
         }
         let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
-        for (id, kind) in &facts.ids {
+        for (id, kind, exact) in &facts.ids {
             if *kind == "link" || *kind == "image" || *kind == "code" {
                 continue;
             }
@@ -347,7 +317,7 @@ impl Linter<'_> {
                     format!("the identifier \"{id}\" of a {kind} is already used by a {first}"),
                 )
                 .with_help("give each element a unique identifier");
-                let span = self.find(&format!("#{id}"));
+                let span = exact.or_else(|| self.find(&format!("#{id}")));
                 self.emit(diagnostic, span);
             } else {
                 seen.insert(id, kind);
@@ -359,8 +329,8 @@ impl Linter<'_> {
         if !self.enabled("W005") {
             return;
         }
-        let ids: BTreeSet<&str> = facts.ids.iter().map(|(id, _)| id.as_str()).collect();
-        for (_, _, url) in &facts.links {
+        let ids: BTreeSet<&str> = facts.ids.iter().map(|(id, _, _)| id.as_str()).collect();
+        for (_, _, url, exact) in &facts.links {
             let Some(fragment) = url.strip_prefix('#') else {
                 continue;
             };
@@ -376,7 +346,7 @@ impl Linter<'_> {
             if let Some(near) = weavon_core::did_you_mean(&target, ids.iter().copied()) {
                 diagnostic = diagnostic.with_suggestion(format!("#{near}"));
             }
-            let span = self.find(&format!("]({url}"));
+            let span = exact.or_else(|| self.find(&format!("]({url}")));
             self.emit(diagnostic, span);
         }
     }
@@ -388,11 +358,16 @@ impl Linter<'_> {
         let urls = facts
             .links
             .iter()
-            .map(|(_, _, url)| ("link", url))
-            .chain(facts.images.iter().map(|(_, url)| ("image", url)));
+            .map(|(_, _, url, exact)| ("link", url, exact))
+            .chain(
+                facts
+                    .images
+                    .iter()
+                    .map(|(_, url, exact)| ("image", url, exact)),
+            );
         let base = self.options.base_dir.clone().unwrap_or_default();
         let mut checked = BTreeSet::new();
-        for (kind, url) in urls {
+        for (kind, url, exact) in urls {
             // A site-root link such as `/img/logo.png` belongs to the site,
             // not to the file system.
             if url.is_empty() || url.starts_with(['#', '/']) || has_scheme(url) {
@@ -410,7 +385,7 @@ impl Linter<'_> {
                     format!("the {kind} target {path} is not a file ({full})"),
                 )
                 .with_help("fix the path; a relative path starts at the folder of the document");
-                let span = self.find(path);
+                let span = exact.or_else(|| self.find(path));
                 self.emit(diagnostic, span);
             }
         }
@@ -420,11 +395,11 @@ impl Linter<'_> {
         if !self.enabled("W007") {
             return;
         }
-        for number in &facts.headless_tables {
+        for (number, exact) in &facts.headless_tables {
             self.emit(
                 Diagnostic::warning("W007", format!("table {number} has no header row"))
                     .with_help("add a header row, so that screen readers can name the columns"),
-                None,
+                *exact,
             );
         }
     }
@@ -433,9 +408,9 @@ impl Linter<'_> {
         if !self.enabled("W008") {
             return;
         }
-        let ids: BTreeSet<&str> = facts.ids.iter().map(|(id, _)| id.as_str()).collect();
+        let ids: BTreeSet<&str> = facts.ids.iter().map(|(id, _, _)| id.as_str()).collect();
         let mut reported = BTreeSet::new();
-        for id in &facts.citations {
+        for (id, exact) in &facts.citations {
             let Some((_, target)) = crossref_target(id) else {
                 continue;
             };
@@ -445,7 +420,7 @@ impl Linter<'_> {
             let diagnostic =
                 Diagnostic::warning("W008", format!("the cross-reference @{id} has no target"))
                     .with_help(format!("add the label {{#{target}}} to the element"));
-            let span = self.find(&format!("@{id}"));
+            let span = exact.or_else(|| self.find(&format!("@{id}")));
             self.emit(diagnostic, span);
         }
     }
@@ -458,7 +433,7 @@ impl Linter<'_> {
             return;
         };
         let mut reported = BTreeSet::new();
-        for id in &facts.citations {
+        for (id, exact) in &facts.citations {
             if crossref_target(id).is_some() || known.contains(id) || !reported.insert(id.clone()) {
                 continue;
             }
@@ -470,7 +445,7 @@ impl Linter<'_> {
             if let Some(near) = weavon_core::did_you_mean(id, known.iter().map(String::as_str)) {
                 diagnostic = diagnostic.with_suggestion(format!("@{near}"));
             }
-            let span = self.find(&format!("@{id}"));
+            let span = exact.or_else(|| self.find(&format!("@{id}")));
             self.emit(diagnostic, span);
         }
     }

@@ -19,7 +19,11 @@ fn read(text: &str, track: bool) -> (weavon_ast::Pandoc, SourceMap) {
 
 fn dump(text: &str) -> Vec<String> {
     let (doc, map) = read(text, true);
-    assert!(map.invalid_spans(text).is_empty(), "{:?}", map.invalid_spans(text));
+    assert!(
+        map.invalid_spans(text).is_empty(),
+        "{:?}",
+        map.invalid_spans(text)
+    );
     map.iter()
         .map(|(path, entry)| {
             let node = resolve(&doc.blocks, path).map(|n| n.kind());

@@ -35,6 +35,21 @@ This file records each notable change to Weavon. The version numbers follow
   heading takes an identifier, so the identifiers of later
   headings and the links to them now match. Native mode still trims them.
 
+### Source positions and filter API versions
+
+- Record the source span of each block and of key inlines (links, images,
+  code, math, emphasis) in the Markdown, CommonMark, LaTeX, HTML and Typst
+  readers. The spans are in a side table, so the AST, its JSON form and
+  conversions without spans do not change. `weavon lint` and `weavon lsp`
+  use the spans for exact ranges of findings, the outline, definitions and
+  hover, in each of these formats.
+- In native mode, read the output of a JSON filter that uses
+  pandoc-api-version 1.22: remove `Null` blocks and make implicit figures
+  `Figure` blocks. Give a clear error for another unsupported version, and
+  give a filter the `PANDOC_API_VERSION` variable. Explain a failed
+  `must_be_at_least` check of a Lua filter. Compat mode keeps the messages
+  of Pandoc 3.13.
+
 ## [0.2.0] - 2026-12-04
 
 ### Wave 2. Compatibility and shared code

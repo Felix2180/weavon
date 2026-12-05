@@ -20,11 +20,11 @@ mod depth_tests;
 mod inline;
 mod native;
 #[cfg(test)]
-mod span_tests;
-#[cfg(test)]
 mod native_tests;
 #[cfg(test)]
 mod perf_tests;
+#[cfg(test)]
+mod span_tests;
 mod tables;
 mod tokens;
 #[cfg(test)]

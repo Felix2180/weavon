@@ -117,6 +117,9 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let mut findings = Vec::new();
     for input in &inputs {
         let mut context = native_context();
+        // The readers record the source span of each node, so that each
+        // finding has the exact range of its node.
+        context.set_track_source_spans(true);
         let load_options = LoadOptions {
             from: from.clone(),
             ..LoadOptions::default()

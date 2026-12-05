@@ -498,7 +498,8 @@ fn lint_reports_human_and_sarif_findings() {
         "warning[W001]",
         "warning[W002]",
         "warning[W010]",
-        "--> bad.md:7:5",
+        // The finding has the exact span of the heading `### C`.
+        "--> bad.md:7:1",
     ] {
         assert!(run.stdout.contains(code), "{code}: {}", run.stdout);
     }

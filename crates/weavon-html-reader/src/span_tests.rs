@@ -15,7 +15,11 @@ fn read(text: &str, track: bool) -> (weavon_ast::Pandoc, SourceMap) {
 
 fn dump(text: &str) -> Vec<String> {
     let (doc, map) = read(text, true);
-    assert!(map.invalid_spans(text).is_empty(), "{:?}", map.invalid_spans(text));
+    assert!(
+        map.invalid_spans(text).is_empty(),
+        "{:?}",
+        map.invalid_spans(text)
+    );
     map.iter()
         .map(|(path, entry)| {
             let node = resolve(&doc.blocks, path).map(|n| n.kind());
@@ -54,7 +58,11 @@ fn elements_have_exact_spans() {
     let entries = dump(SAMPLE);
     let (_, map) = read(SAMPLE, true);
     let at = |path: &[u32]| span_text(&map, SAMPLE, path);
-    assert_eq!(at(&[0]), Some("<h1 id=\"t\">Title <em>é</em></h1>"), "{entries:#?}");
+    assert_eq!(
+        at(&[0]),
+        Some("<h1 id=\"t\">Title <em>é</em></h1>"),
+        "{entries:#?}"
+    );
     assert_eq!(at(&[0, 2]), Some("<em>é</em>"), "{entries:#?}");
     assert_eq!(
         at(&[1]),
@@ -62,11 +70,33 @@ fn elements_have_exact_spans() {
         "{entries:#?}"
     );
     assert_eq!(at(&[1, 2]), Some("<code>code</code>"), "{entries:#?}");
-    assert_eq!(at(&[1, 6]), Some("<a href=\"#t\">a link</a>"), "{entries:#?}");
-    assert!(at(&[2]).is_some_and(|s| s.starts_with("<ul>") && s.ends_with("</ul>")), "{entries:#?}");
-    assert_eq!(at(&[3]), Some("<blockquote><p>quote</p></blockquote>"), "{entries:#?}");
+    assert_eq!(
+        at(&[1, 6]),
+        Some("<a href=\"#t\">a link</a>"),
+        "{entries:#?}"
+    );
+    assert!(
+        at(&[2]).is_some_and(|s| s.starts_with("<ul>") && s.ends_with("</ul>")),
+        "{entries:#?}"
+    );
+    assert_eq!(
+        at(&[3]),
+        Some("<blockquote><p>quote</p></blockquote>"),
+        "{entries:#?}"
+    );
     assert_eq!(at(&[3, 0]), Some("<p>quote</p>"), "{entries:#?}");
-    assert_eq!(at(&[4]), Some("<div class=\"note\"><p>Inside</p></div>"), "{entries:#?}");
-    assert_eq!(at(&[5]), Some("<pre><code>fn x() {}</code></pre>"), "{entries:#?}");
-    assert!(at(&[6]).is_some_and(|s| s.starts_with("<table>")), "{entries:#?}");
+    assert_eq!(
+        at(&[4]),
+        Some("<div class=\"note\"><p>Inside</p></div>"),
+        "{entries:#?}"
+    );
+    assert_eq!(
+        at(&[5]),
+        Some("<pre><code>fn x() {}</code></pre>"),
+        "{entries:#?}"
+    );
+    assert!(
+        at(&[6]).is_some_and(|s| s.starts_with("<table>")),
+        "{entries:#?}"
+    );
 }

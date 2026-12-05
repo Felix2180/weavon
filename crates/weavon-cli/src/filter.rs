@@ -10,7 +10,13 @@ use crate::convert::data_file;
 
 /// The environment variables that the filter search and the filter runner
 /// read through the host: `PATH`, and the variables that a filter gets.
-pub const ENVIRONMENT_VARIABLES: [&str; 3] = ["PATH", "PANDOC_VERSION", "PANDOC_READER_OPTIONS"];
+/// Native mode also gives a filter `PANDOC_API_VERSION`.
+pub const ENVIRONMENT_VARIABLES: [&str; 4] = [
+    "PATH",
+    "PANDOC_VERSION",
+    "PANDOC_READER_OPTIONS",
+    "PANDOC_API_VERSION",
+];
 
 /// The interpreter that Pandoc selects by the file extension of a filter
 /// that is not executable.
@@ -122,13 +128,21 @@ pub fn run(
     let input = weavon::ast::json::to_json(doc).into_bytes();
     // The variables are for the filter alone: a later Lua filter sees the
     // environment of the program (cli-R9-11).
-    let variables = [
+    let mut variables = vec![
         ("PANDOC_VERSION", weavon::PANDOC_VERSION.to_owned()),
         (
             "PANDOC_READER_OPTIONS",
             reader_options_json(reader_options, &reader_options.typst_inputs),
         ),
     ];
+    // Pandoc gives no API version; native mode tells a filter the version
+    // of the JSON that it gets.
+    if context.compat_mode().is_native() {
+        variables.push((
+            "PANDOC_API_VERSION",
+            weavon::ast::json::show_version(&weavon::ast::API_VERSION),
+        ));
+    }
     // Native mode runs a WebAssembly filter in the sandboxed interpreter.
     // Compat mode starts it as a program, as Pandoc 3.13 does.
     let output = if context.compat_mode().is_native() && is_wasm(path) {
@@ -145,8 +159,12 @@ pub fn run(
         ));
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    let doc = weavon::ast::json::from_json_with_limit(&text, context.limits.max_nesting_depth)
-        .map_err(|error| failure(label, error.to_string()))?;
+    let doc = if context.compat_mode().is_native() {
+        read_output(label, &text, context)?
+    } else {
+        weavon::ast::json::from_json_with_limit(&text, context.limits.max_nesting_depth)
+            .map_err(|error| failure(label, error.to_string()))?
+    };
     // Pandoc checks the JSON syntax first and decodes the bytes of each
     // string strictly: a byte that is not UTF-8 outside a string is a
     // syntax error, and one inside a string is this error.
@@ -163,6 +181,62 @@ pub fn run(
         LogMessage::FilterCompleted(label.into(), milliseconds),
     );
     Ok(doc)
+}
+
+/// The help of an API version error.
+const API_HELP: &str = "Update the filter, or its library (for example pandoc-types, \
+pandocfilters or panflute), to a version for Pandoc 3.";
+
+/// Reads the output of a filter in native mode. A document of API version
+/// 1.22 changes to version 1.23 (see [`weavon::ast::json::from_json_compat`]).
+/// A document of another version gives an error that names the version of
+/// the filter and the versions of Weavon.
+fn read_output(label: &str, text: &str, context: &mut Context) -> Result<Pandoc> {
+    use weavon::ast::json::{
+        ApiCompatibility, api_compatibility, api_version, from_json_compat, from_json_with_limit,
+        show_version,
+    };
+    let depth = context.limits.max_nesting_depth;
+    let ours = show_version(&weavon::ast::API_VERSION);
+    let version = api_version(text, depth);
+    match api_compatibility(version.as_deref()) {
+        ApiCompatibility::Current | ApiCompatibility::Missing => {
+            from_json_with_limit(text, depth).map_err(|error| failure(label, error.to_string()))
+        }
+        ApiCompatibility::Legacy => {
+            let doc = from_json_compat(text, depth).map_err(|error| {
+                failure(
+                    label,
+                    format!(
+                        "{error}\nThe filter wrote pandoc-api-version {}, which Weavon reads \
+                         with a change to version {ours}.",
+                        show_version(version.as_deref().unwrap_or_default())
+                    ),
+                )
+            })?;
+            context.emit_diagnostic(
+                weavon::Diagnostic::info(
+                    "I_FILTER_API",
+                    format!(
+                        "the filter {label} wrote pandoc-api-version {}; Weavon changed the \
+                         document to version {ours}",
+                        show_version(version.as_deref().unwrap_or_default())
+                    ),
+                )
+                .with_help(API_HELP),
+            );
+            Ok(doc)
+        }
+        ApiCompatibility::Unsupported(found) => Err(failure(
+            label,
+            format!(
+                "The filter wrote pandoc-api-version {}, which Weavon cannot read.\n\
+                 Weavon writes pandoc-api-version {ours} to filters. It reads versions 1.23.x, \
+                 and 1.22.x with a change to version {ours}.\n{API_HELP}",
+                show_version(&found)
+            ),
+        )),
+    }
 }
 
 /// Starts the filter program with the filter variables in its environment.
@@ -571,7 +645,8 @@ mod tests {
                 "AWS_SECRET_ACCESS_KEY",
                 "WASMTIME_BACKTRACE_DETAILS",
                 "PANDOC_VERSION",
-                "PANDOC_READER_OPTIONS"
+                "PANDOC_READER_OPTIONS",
+                "PANDOC_API_VERSION"
             ]
             .map(Text::from)
         );

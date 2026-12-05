@@ -21,9 +21,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use weavon::pipeline::{PipelineOptions, convert_bytes};
-use weavon::{
-    ByteSpan, CompatMode, ConfiguredNativeHost, Context, FileId, NetworkPolicy, Output, SpanTable,
-};
+use weavon::{CompatMode, ConfiguredNativeHost, Context, NetworkPolicy, Output};
 
 use crate::http::{Deadline, RequestReader};
 use crate::sse::{self, ServeHandle};
@@ -497,24 +495,17 @@ fn error_page(message: &str) -> Page {
 }
 
 /// Adds a `data-wv-line` source line (from 1) to each HTML heading, in the
-/// order of the Markdown headings of the source. A [`SpanTable`] holds the
-/// source span of each heading.
+/// order of the Markdown headings of the source.
 fn annotate(html: &str, source: &str) -> String {
-    let mut spans = SpanTable::new();
-    for (index, heading) in crate::lsp::headings(source).iter().enumerate() {
-        let (Ok(start), Ok(end)) = (u32::try_from(heading.start), u32::try_from(heading.end))
-        else {
-            break;
-        };
-        spans.insert(index, ByteSpan::new(FileId(0), start, end));
-    }
-    let mut out = String::with_capacity(html.len() + 24 * spans.len());
+    let index = weavon::ast::source::LineIndex::new(source);
+    let heads = crate::lsp::headings(source);
+    let mut out = String::with_capacity(html.len() + 24 * heads.len());
     let mut rest = html;
-    let mut lines = spans.iter().map(|(_, span)| {
-        source
-            .get(..span.start as usize)
-            .map_or(0, |s| s.matches('\n').count())
-            + 1
+    let mut lines = heads.iter().map(|heading| {
+        u32::try_from(heading.start)
+            .ok()
+            .and_then(|start| index.line_col(source, start))
+            .map_or(1, |at| at.line)
     });
     while let Some(at) = rest.find("<h") {
         let tag = rest.as_bytes().get(at + 2..at + 4);

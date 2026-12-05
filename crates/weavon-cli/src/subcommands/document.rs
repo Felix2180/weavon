@@ -146,7 +146,13 @@ pub(super) fn load_bytes(
             reader_options: reader_options.clone(),
             ..IncludeOptions::default()
         };
+        let before = block_kinds(&doc);
         expand_includes(&mut doc, &include, context)?;
+        // A transclusion moves the blocks after it, so the node paths of
+        // the source spans are not valid any more.
+        if block_kinds(&doc) != before {
+            context.span_table_mut().clear();
+        }
     }
     if reader_options.extensions.contains(Extension::XCrossref) {
         let crossref = CrossrefOptions {
@@ -167,6 +173,11 @@ pub(super) fn load_bytes(
         extensions: reader_options.extensions,
         text,
     })
+}
+
+/// Returns the kind of each top-level block.
+fn block_kinds(doc: &Pandoc) -> Vec<weavon::NodeKind> {
+    doc.blocks.iter().map(weavon::NodeKind::of_block).collect()
 }
 
 /// Writes the output to a file, or to standard output for no path or `-`.

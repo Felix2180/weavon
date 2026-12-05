@@ -647,8 +647,10 @@ impl<'a, 'e> Parser<'a, 'e> {
         if let (Some(sink), Kind::Inline(inline, _)) = (self.env.spans, &kind)
             && !matches!(inline, Inline::Str(_) | Inline::Space | Inline::SoftBreak)
         {
-            sink.borrow_mut()
-                .push((weavon_core::NodeKind::of_inline(inline), node.source.clone()));
+            sink.borrow_mut().push((
+                weavon_core::NodeKind::of_inline(inline),
+                node.source.clone(),
+            ));
         }
         if let Some(positions) = &self.positions {
             let mut range = node.source.clone();

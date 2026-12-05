@@ -17,7 +17,11 @@ fn read(text: &str, track: bool) -> (weavon_ast::Pandoc, SourceMap) {
 /// valid and that each path resolves to a node of the recorded kind.
 fn dump(text: &str) -> Vec<String> {
     let (doc, map) = read(text, true);
-    assert!(map.invalid_spans(text).is_empty(), "{:?}", map.invalid_spans(text));
+    assert!(
+        map.invalid_spans(text).is_empty(),
+        "{:?}",
+        map.invalid_spans(text)
+    );
     map.iter()
         .map(|(path, entry)| {
             let node = resolve(&doc.blocks, path).map(|n| n.kind());
@@ -62,17 +66,28 @@ fn blocks_have_exact_spans() {
         Some("Some `code` and [a link](#top) with $x^2$."),
         "{entries:#?}"
     );
-    assert_eq!(at(&[2]), Some("- one\n- two **bold**\n\n  second para"), "{entries:#?}");
+    assert_eq!(
+        at(&[2]),
+        Some("- one\n- two **bold**\n\n  second para"),
+        "{entries:#?}"
+    );
     assert_eq!(at(&[2, 1, 1]), Some("second para"), "{entries:#?}");
     assert_eq!(at(&[3]), Some("> quote [ref]\n> more"), "{entries:#?}");
     assert_eq!(at(&[3, 0]), Some("quote [ref]\n> more"), "{entries:#?}");
     assert_eq!(at(&[4]), Some("::: note\nInside.\n:::"), "{entries:#?}");
     assert_eq!(at(&[4, 0]), Some("Inside."), "{entries:#?}");
     assert_eq!(at(&[5]), Some("```rust\nfn x() {}\n```"), "{entries:#?}");
-    assert_eq!(at(&[6]), Some("| a | b |\n|---|---|\n| 1 | 2 |"), "{entries:#?}");
+    assert_eq!(
+        at(&[6]),
+        Some("| a | b |\n|---|---|\n| 1 | 2 |"),
+        "{entries:#?}"
+    );
     assert_eq!(at(&[7]), Some("Term\n:   Definition."), "{entries:#?}");
     assert_eq!(at(&[8]), Some("![cap](img.png)"), "{entries:#?}");
-    assert!(matches!(doc.blocks.get(8), Some(weavon_ast::Block::Figure(_))));
+    assert!(matches!(
+        doc.blocks.get(8),
+        Some(weavon_ast::Block::Figure(_))
+    ));
 }
 
 #[test]
@@ -101,7 +116,12 @@ fn spans_handle_multibyte_text_tabs_and_crlf() {
     assert_eq!(at(&[0, 2]), Some("`ü`"), "{entries:#?}");
     assert_eq!(at(&[0, 4]), Some("[ℓ](u)"), "{entries:#?}");
     assert_eq!(at(&[0, 8]), Some("*é*"), "{entries:#?}");
-    assert!(at(&[1]).is_some_and(|s| s.starts_with("-\tTäb")), "{entries:#?}");
-    assert!(at(&[2]).is_some_and(|s| s.starts_with("A\r\nB")), "{entries:#?}");
+    assert!(
+        at(&[1]).is_some_and(|s| s.starts_with("-\tTäb")),
+        "{entries:#?}"
+    );
+    assert!(
+        at(&[2]).is_some_and(|s| s.starts_with("A\r\nB")),
+        "{entries:#?}"
+    );
 }
-

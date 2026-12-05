@@ -33,7 +33,9 @@ impl SpanMap {
     /// Returns the byte offset of a point. A column after the end of the
     /// line gives the end of the line.
     pub(crate) fn offset(&self, point: Point) -> Option<usize> {
-        let range = self.lines.line_range(&self.text, point.line.checked_sub(1)?)?;
+        let range = self
+            .lines
+            .line_range(&self.text, point.line.checked_sub(1)?)?;
         let row = self.text.get(range.clone())?;
         let mut col = 1;
         for (index, c) in row.char_indices() {

@@ -1012,13 +1012,21 @@ and the [local licence](../third_party/licences/typst-codex.txt).
      mode, an `x_` name, a native option, and a native subcommand word go to
      the existing unknown-extension, unknown-option, or input-file path. Thus
      the error text and the exit code stay equal to Pandoc.
-  3. **`SpanTable` and `SourceMap`.** In native mode, each reader records
-     source spans in a side table, `SpanTable`. The key of a span is the index
-     of its node in walk order. The `weavon-ast` types and the Pandoc JSON
-     form do not change. `SourceMap` maps the byte offsets of each `Sources`
-     entry to a file, a line, and a column, and records the origin of
-     transcluded text. Compat mode builds no table, so its output and its
-     speed do not change.
+  3. **`SpanTable` and `SourceMap`.** A reader records source spans in a
+     side table, `SpanTable` (`weavon_ast::source::SourceMap`), only when the
+     caller calls `Context::set_track_source_spans(true)`. `weavon lint` and
+     `weavon lsp` do this. The key of a span is the `NodePath` of its node:
+     one child index for each level from the document root. A
+     `SourceSpan` holds byte offsets into the text that the reader parsed.
+     A reader records `(kind, span)` pairs in a `SpanRecorder` while it
+     parses. The recorder nests the records by span containment and matches
+     them to the finished tree by node kind, so later reader steps (tight
+     lists, implicit figures, dropped definitions) do not break the paths.
+     The `weavon-ast` types, their `PartialEq` and the Pandoc JSON form do
+     not change. `SourceMap` (in `weavon-core`) maps the byte offsets of
+     each `Sources` entry to a file, a line, and a column, and records the
+     origin of transcluded text. Without the call, the readers record
+     nothing, so the output and the speed do not change.
   4. **Structured diagnostics.** A `Diagnostic` has a stable rule code, a
      severity, a message, a primary span, optional secondary spans, a help
      text, and an optional fix. `--diagnostics=human|json|sarif` selects the

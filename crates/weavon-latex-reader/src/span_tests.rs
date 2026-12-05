@@ -15,7 +15,11 @@ fn read(text: &str, track: bool) -> (weavon_ast::Pandoc, SourceMap) {
 
 fn dump(text: &str) -> Vec<String> {
     let (doc, map) = read(text, true);
-    assert!(map.invalid_spans(text).is_empty(), "{:?}", map.invalid_spans(text));
+    assert!(
+        map.invalid_spans(text).is_empty(),
+        "{:?}",
+        map.invalid_spans(text)
+    );
     map.iter()
         .map(|(path, entry)| {
             let node = resolve(&doc.blocks, path).map(|n| n.kind());
@@ -54,7 +58,11 @@ fn commands_and_environments_have_exact_spans() {
     let entries = dump(SAMPLE);
     let (_, map) = read(SAMPLE, true);
     let at = |path: &[u32]| span_text(&map, SAMPLE, path);
-    assert_eq!(at(&[0]), Some("\\section{Intro \\emph{é}}\\label{sec:intro}"), "{entries:#?}");
+    assert_eq!(
+        at(&[0]),
+        Some("\\section{Intro \\emph{é}}\\label{sec:intro}"),
+        "{entries:#?}"
+    );
     assert_eq!(at(&[0, 2]), Some("\\emph{é}"), "{entries:#?}");
     assert_eq!(
         at(&[1]),
@@ -62,13 +70,25 @@ fn commands_and_environments_have_exact_spans() {
         "{entries:#?}"
     );
     assert_eq!(at(&[1, 2]), Some("\\texttt{code}"), "{entries:#?}");
-    assert_eq!(at(&[1, 6]), Some("\\href{http://x}{a link}"), "{entries:#?}");
+    assert_eq!(
+        at(&[1, 6]),
+        Some("\\href{http://x}{a link}"),
+        "{entries:#?}"
+    );
     assert_eq!(at(&[1, 10]), Some("$x^2$"), "{entries:#?}");
     assert_eq!(
         at(&[2]),
         Some("\\begin{itemize}\n\\item one\n\\item two \\textbf{b}\n\\end{itemize}"),
         "{entries:#?}"
     );
-    assert_eq!(at(&[3]), Some("\\begin{quote}\nquoted\n\\end{quote}"), "{entries:#?}");
-    assert_eq!(at(&[4]), Some("\\begin{verbatim}\nfn x() {}\n\\end{verbatim}"), "{entries:#?}");
+    assert_eq!(
+        at(&[3]),
+        Some("\\begin{quote}\nquoted\n\\end{quote}"),
+        "{entries:#?}"
+    );
+    assert_eq!(
+        at(&[4]),
+        Some("\\begin{verbatim}\nfn x() {}\n\\end{verbatim}"),
+        "{entries:#?}"
+    );
 }

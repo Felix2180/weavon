@@ -164,14 +164,43 @@ pub fn apply_filter(
         Ok(())
     })
     .map_err(|error| {
+        let mut message = error.text();
+        // Native mode explains a failed version check of
+        // `Version:must_be_at_least` with its default message.
+        if context.compat_mode().is_native() && is_version_check(&message) {
+            message.push_str(&version_hint());
+        }
         stopped_or(
             context,
             Error::Filter {
                 filter: weavon_ast::Text::from(filter.path.to_string()),
-                message: error.text().into(),
+                message: message.into(),
             },
         )
     })
+}
+
+/// Returns `true` for the error of a failed `must_be_at_least` check with
+/// its default message: `expected version 3.14 or newer, got 3.13`.
+pub(crate) fn is_version_check(message: &str) -> bool {
+    message
+        .lines()
+        .next()
+        .and_then(|line| line.find("expected version "))
+        .is_some_and(|at| message[at..].contains(" or newer, got "))
+}
+
+/// The note that native mode adds to a failed version check.
+pub(crate) fn version_hint() -> String {
+    format!(
+        "\nWeavon runs Lua filters as Pandoc {}: PANDOC_VERSION is {} and \
+         PANDOC_API_VERSION is {}. The filter needs a newer version; use a \
+         version of the filter for Pandoc {}.",
+        weavon_core::PANDOC_VERSION,
+        weavon_core::PANDOC_VERSION,
+        weavon_ast::json::show_version(&weavon_ast::API_VERSION),
+        weavon_core::PANDOC_VERSION,
+    )
 }
 
 /// Returns [`Error::Cancelled`] or the deadline error of the context when

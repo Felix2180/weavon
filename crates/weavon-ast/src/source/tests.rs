@@ -84,7 +84,10 @@ fn lsp_positions_use_utf16_or_utf8_columns() {
     assert_eq!(index.lsp_offset(text, at(0, 2), ColumnUnit::Utf16), 5);
     // A column after the end of the line stops before the `\r`.
     assert_eq!(index.lsp_offset(text, at(0, 40), ColumnUnit::Utf16), 6);
-    assert_eq!(index.lsp_offset(text, at(9, 0), ColumnUnit::Utf16), text.len());
+    assert_eq!(
+        index.lsp_offset(text, at(9, 0), ColumnUnit::Utf16),
+        text.len()
+    );
 }
 
 fn sample() -> Vec<Block> {

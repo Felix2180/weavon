@@ -28,6 +28,6 @@ pub fn writer(format: &str) -> Option<Writer> {
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod span_tests;
+#[cfg(test)]
+mod tests;

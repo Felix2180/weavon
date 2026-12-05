@@ -156,7 +156,9 @@ the current pipeline across seven areas, tracked in ADRs 28 through 34:
   `zlib` byte streams.
 - **Native developer workflows (ADR 34).** A shared `weavon::Pipeline` reads
   one `CompatMode` value at the command-line boundary. A `SpanTable` side
-  table holds source spans without a change to the Pandoc AST types. Spanned
+  table holds source spans by node path without a change to the Pandoc AST
+  types; the Markdown, CommonMark, LaTeX, HTML and Typst readers fill it
+  when the caller asks for spans. Spanned
   diagnostics, project configuration, transclusion, batch mode, `weavon fmt`,
   `weavon lint`, `weavon diff`, LLM output, dialect presets, and citation
   lockfiles use these two parts. Compat mode turns each of these features off.

@@ -52,9 +52,8 @@ impl Walk<'_> {
             Mark::Text(text) => self.range(text),
             Mark::Styled(_, body) => {
                 let (start, end) = self.union(body)?;
-                let start = start.saturating_sub(usize::from(
-                    self.source.get(..start)?.ends_with(['*', '_']),
-                ));
+                let start = start
+                    .saturating_sub(usize::from(self.source.get(..start)?.ends_with(['*', '_'])));
                 let end = end + usize::from(self.source.get(end..)?.starts_with(['*', '_']));
                 Some((start, end))
             }
@@ -94,7 +93,9 @@ impl Walk<'_> {
             }
             Mark::List(marker, _, contents) => {
                 let (start, _) = self.range(marker)?;
-                let end = self.union(contents).map_or(start + marker.len(), |(_, end)| end);
+                let end = self
+                    .union(contents)
+                    .map_or(start + marker.len(), |(_, end)| end);
                 Some((start, end))
             }
             Mark::Term(_, term, desc) => {

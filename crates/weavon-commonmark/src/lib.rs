@@ -17,9 +17,9 @@ mod rebase;
 mod scan;
 mod schemes;
 mod sourcepos;
-mod spans;
 #[cfg(test)]
 mod span_tests;
+mod spans;
 
 use std::borrow::Cow;
 use std::sync::Arc;

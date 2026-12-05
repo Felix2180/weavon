@@ -59,8 +59,8 @@ pub use options::{
 };
 pub use sniff::{SniffConfidence, SniffedFormat, sniff_format};
 pub use spans::{
-    ByteSpan, FileId, IncludeOrigin, LineCol, LineIndex, NodeKind, NodePath, SourceMap, SourceRange,
-    SourceSpan, SpanRecorder, SpanTable,
+    ByteSpan, FileId, IncludeOrigin, LineCol, LineIndex, NodeKind, NodePath, SourceMap,
+    SourceRange, SourceSpan, SpanRecorder, SpanTable,
 };
 pub use weavon_ast::Text;
 /// Template parser, compiler and renderer.

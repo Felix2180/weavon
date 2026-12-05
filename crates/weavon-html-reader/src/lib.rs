@@ -8,9 +8,9 @@
 
 mod iframe;
 mod parse;
+mod readability;
 #[cfg(test)]
 mod span_tests;
-mod readability;
 mod table;
 mod text;
 

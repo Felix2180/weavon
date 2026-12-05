@@ -18,6 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use weavon::ast::json::JsonValue;
+use weavon::ast::source::{ColumnUnit, LineIndex, LspPosition, NodeRef, for_each_node};
 use weavon::fmt::{FmtOptions, format_markdown};
 use weavon::lint::{LintOptions, lint_document};
 use weavon::pipeline::read_bytes;
@@ -252,41 +253,29 @@ fn bib_field(fields: &str, name: &str) -> String {
     String::new()
 }
 
+fn unit(utf8: bool) -> ColumnUnit {
+    if utf8 {
+        ColumnUnit::Utf8
+    } else {
+        ColumnUnit::Utf16
+    }
+}
+
 /// Returns the line and the column of a byte offset. The column counts
 /// UTF-16 code units, or bytes with `utf8`.
 fn position(text: &str, byte: usize, utf8: bool) -> (usize, usize) {
-    let mut byte = byte.min(text.len());
-    while !text.is_char_boundary(byte) {
-        byte -= 1;
-    }
-    let start = text[..byte].rfind('\n').map_or(0, |i| i + 1);
-    let line = text[..start].matches('\n').count();
-    let column = if utf8 {
-        byte - start
-    } else {
-        text[start..byte].encode_utf16().count()
-    };
-    (line, column)
+    let at = LineIndex::new(text).lsp_position(text, byte, unit(utf8));
+    (at.line as usize, at.character as usize)
 }
 
-/// Returns the byte offset of a line and a column.
+/// Returns the byte offset of a line and a column. A column after the end
+/// of a line is the end of the line, before a `\r\n`.
 fn offset(text: &str, line: usize, column: usize, utf8: bool) -> usize {
-    let mut start = 0;
-    for _ in 0..line {
-        match text[start..].find('\n') {
-            Some(i) => start += i + 1,
-            None => return text.len(),
-        }
-    }
-    let row = &text[start..text[start..].find('\n').map_or(text.len(), |i| start + i)];
-    let mut units = 0;
-    for (i, c) in row.char_indices() {
-        if units >= column {
-            return start + i;
-        }
-        units += if utf8 { c.len_utf8() } else { c.len_utf16() };
-    }
-    start + row.len()
+    let at = LspPosition {
+        line: u32::try_from(line).unwrap_or(u32::MAX),
+        character: u32::try_from(column).unwrap_or(u32::MAX),
+    };
+    LineIndex::new(text).lsp_offset(text, at, unit(utf8))
 }
 
 fn key_char(c: char) -> bool {
@@ -359,6 +348,79 @@ struct Doc {
     text: String,
     from: Option<String>,
     diagnostics: Vec<Diagnostic>,
+    /// The parse of the last text, with the source spans of its nodes.
+    parsed: Parsed,
+}
+
+/// The parts of a document that the reader found, with exact source
+/// ranges. `spans` is `false` when the reader of the format records no
+/// spans; then the requests use the text scans.
+#[derive(Debug, Clone, Default)]
+struct Parsed {
+    spans: bool,
+    /// The headings in document order.
+    outline: Vec<Heading>,
+    /// Each element identifier with the byte range of its element.
+    anchors: Vec<(String, usize, usize)>,
+}
+
+impl Parsed {
+    /// Collects the headings and the identifiers of a document. `shift` is
+    /// the number of bytes before the reader input in the document text
+    /// (a byte order mark).
+    fn new(doc: &weavon::ast::Pandoc, cx: &Context, shift: usize) -> Self {
+        let table = cx.span_table();
+        let mut parsed = Parsed {
+            spans: !table.is_empty(),
+            ..Parsed::default()
+        };
+        if !parsed.spans {
+            return parsed;
+        }
+        for_each_node(&doc.blocks, &mut |path, node| {
+            let Some(span) = table
+                .entry(path)
+                .filter(|entry| entry.kind.matches(node.kind()))
+                .map(|entry| entry.span)
+            else {
+                return true;
+            };
+            let (start, end) = (span.start as usize + shift, span.end as usize + shift);
+            let id = match node {
+                NodeRef::Block(weavon::ast::Block::Header(b)) => {
+                    let (level, attr, inlines) = &**b;
+                    parsed.outline.push(Heading {
+                        level: usize::try_from(*level).unwrap_or(1).clamp(1, 6),
+                        title: weavon_core::shared::stringify(inlines).trim().to_owned(),
+                        start,
+                        end,
+                    });
+                    &attr.id
+                }
+                NodeRef::Block(weavon::ast::Block::Div(b)) => &b.0.id,
+                NodeRef::Block(weavon::ast::Block::Figure(b)) => &b.0.id,
+                NodeRef::Block(weavon::ast::Block::Table(t)) => &t.attr.id,
+                NodeRef::Block(weavon::ast::Block::CodeBlock(b)) => &b.0.id,
+                NodeRef::Inline(weavon::ast::Inline::Span(b)) => &b.0.id,
+                NodeRef::Inline(weavon::ast::Inline::Image(b)) => &b.0.id,
+                NodeRef::Inline(weavon::ast::Inline::Code(b)) => &b.0.id,
+                _ => return true,
+            };
+            if !id.is_empty() {
+                parsed.anchors.push((id.to_string(), start, end));
+            }
+            true
+        });
+        parsed
+    }
+
+    /// Returns the byte range of the element with an identifier.
+    fn anchor(&self, id: &str) -> Option<(usize, usize)> {
+        self.anchors
+            .iter()
+            .find(|(key, _, _)| key == id)
+            .map(|(_, start, end)| (*start, *end))
+    }
 }
 
 /// A message that waits for the main thread, with the ids of its requests.
@@ -630,6 +692,7 @@ impl Lsp<'_> {
                     text: text.to_owned(),
                     from: from.map(str::to_owned),
                     diagnostics: Vec::new(),
+                    parsed: Parsed::default(),
                 };
                 self.docs.retain(|(u, _)| u != uri);
                 self.docs.push((uri.to_owned(), doc));
@@ -723,10 +786,20 @@ impl Lsp<'_> {
     fn diagnose(&mut self, uri: &str) -> String {
         let bib = self.bibliography(uri, None);
         let mut cx = self.context(None, uri);
+        // The reader records the source span of each node, for exact
+        // ranges of the diagnostics, the outline and the definitions.
+        cx.set_track_source_spans(true);
         let path = uri_path(uri);
         let utf8 = self.utf8;
         let Some(doc) = self.doc_mut(uri) else {
             return String::new();
+        };
+        doc.parsed = Parsed::default();
+        // The reader gets the text without a byte order mark.
+        let shift = if doc.text.starts_with('\u{feff}') {
+            3
+        } else {
+            0
         };
         let name = path
             .as_ref()
@@ -754,13 +827,23 @@ impl Lsp<'_> {
                     }),
                     ..LintOptions::default()
                 };
+                doc.parsed = Parsed::new(&read.document, &cx, shift);
+                let source = &doc.text[shift..];
                 let mut all = cx.diagnostics().to_vec();
                 all.extend(lint_document(
                     &read.document,
-                    Some(&doc.text),
+                    Some(source),
                     &options,
                     &mut cx,
                 ));
+                if shift > 0 {
+                    for diagnostic in &mut all {
+                        if let Some(span) = diagnostic.primary.as_mut() {
+                            span.start += 3;
+                            span.end += 3;
+                        }
+                    }
+                }
                 all
             }
             Err(error) => vec![Diagnostic::error("E_PARSE", error.to_string())],
@@ -826,7 +909,16 @@ impl Lsp<'_> {
             utf8,
         );
         let items: Vec<String> = match call.method {
-            "textDocument/documentSymbol" => return Ok(symbols(&headings(text), text, utf8, text.len())),
+            "textDocument/documentSymbol" => {
+                // The outline of the reader works for each format; the
+                // text scan is for Markdown without spans.
+                let heads = if doc.parsed.spans {
+                    doc.parsed.outline.clone()
+                } else {
+                    headings(text)
+                };
+                return Ok(symbols(&heads, text, utf8, text.len()));
+            }
             "textDocument/completion" => return Ok(self.completion(uri, text, at, cancel)),
             "textDocument/definition" => self
                 .definition(uri, text, at, cancel)
@@ -940,9 +1032,18 @@ impl Lsp<'_> {
                 .collect();
         }
         let (start, end) = token(text, at);
-        let Some(key) = key_of(&text[start..end]) else {
+        let parsed = self.doc(uri).map(|doc| &doc.parsed);
+        // A bare identifier of an element is a key too, for example the
+        // argument of a LaTeX `\ref`.
+        let bare = &text[start..end];
+        let Some(key) = key_of(bare).or_else(|| parsed?.anchor(bare).map(|_| bare)) else {
             return Vec::new();
         };
+        if let Some((found, found_end)) = parsed.and_then(|parsed| parsed.anchor(key)) {
+            let (l1, c1) = position(text, found, self.utf8);
+            let (l2, c2) = position(text, found_end, self.utf8);
+            return vec![(uri.to_owned(), (l1, c1, l2, c2))];
+        }
         if let Some(&(_, found)) = labels(text).iter().find(|(label, _)| *label == key) {
             let (l1, c1) = position(text, found, self.utf8);
             let (l2, c2) = position(text, found + key.len(), self.utf8);
@@ -963,8 +1064,18 @@ impl Lsp<'_> {
         {
             return Some(format!("**{name}**: {summary}"));
         }
-        let key = key_of(token)?;
-        let text = &self.doc(uri)?.text;
+        let doc = self.doc(uri)?;
+        let key = key_of(token).or_else(|| doc.parsed.anchor(token).map(|_| token))?;
+        let text = &doc.text;
+        if let Some((found, end)) = doc.parsed.anchor(key) {
+            let first = text
+                .get(found..end)
+                .unwrap_or("")
+                .lines()
+                .next()
+                .unwrap_or("");
+            return Some(format!("**{key}**\n\n{}", first.trim()));
+        }
         if let Some(&(_, found)) = labels(text).iter().find(|(label, _)| *label == key) {
             let start = text[..found].rfind('\n').map_or(0, |i| i + 1);
             let end = text[found..].find('\n').map_or(text.len(), |i| found + i);
@@ -1135,6 +1246,7 @@ mod tests {
                     text: text.to_owned(),
                     from: Some("markdown".into()),
                     diagnostics: Vec::new(),
+                    parsed: Parsed::default(),
                 },
             )],
             utf8: false,
@@ -1276,5 +1388,106 @@ mod tests {
         let path = uri_path("file:///tmp/a%20b/c.md").unwrap();
         assert_eq!(path, PathBuf::from("/tmp/a b/c.md"));
         assert_eq!(path_uri(&path), "file:///tmp/a%20b/c.md");
+    }
+
+    /// Runs the server on messages and returns its output.
+    fn session(messages: &[String]) -> String {
+        let frame = |message: &str| format!("Content-Length: {}\r\n\r\n{message}", message.len());
+        let mut input: String = messages.iter().map(|m| frame(m)).collect();
+        input.push_str(&frame(r#"{"jsonrpc":"2.0","id":99,"method":"shutdown"}"#));
+        input.push_str(&frame(r#"{"jsonrpc":"2.0","method":"exit"}"#));
+        let mut out = Vec::new();
+        serve_lsp(
+            Box::new(io::Cursor::new(input.into_bytes())),
+            &mut out,
+            None,
+        )
+        .unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    fn open(uri: &str, language: &str, text: &str) -> String {
+        format!(
+            r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}","languageId":"{language}","version":1,"text":{}}}}}}}"#,
+            json_str(text)
+        )
+    }
+
+    fn request(id: u32, method: &str, uri: &str, line: u32, character: u32) -> String {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{line},"character":{character}}}}}}}"#
+        )
+    }
+
+    /// Returns the result of the response with an id.
+    fn result(out: &str, id: u32) -> String {
+        let marker = format!(r#""id":{id},"result":"#);
+        let start = out.find(&marker).map_or(0, |at| at + marker.len());
+        let end = out[start..]
+            .find("Content-Length")
+            .map_or(out.len(), |at| start + at);
+        out[start..end].trim_end_matches('}').to_owned()
+    }
+
+    #[test]
+    fn the_outline_and_definitions_of_latex_come_from_source_spans() {
+        let uri = "untitled:doc.tex";
+        let text = "\\section{Intro}\\label{sec:a}\n\nText.\n\n\\subsection{Çà}\\label{sec:b}\n\nSee \\ref{sec:b}.\n";
+        let out = session(&[
+            open(uri, "latex", text),
+            request(1, "textDocument/documentSymbol", uri, 0, 0),
+            request(2, "textDocument/definition", uri, 6, 12),
+        ]);
+        let symbols = result(&out, 1);
+        assert!(symbols.contains(r#""name":"Intro""#), "{symbols}");
+        assert!(symbols.contains(r#""name":"Çà""#), "{symbols}");
+        // The heading `\subsection{Çà}\label{sec:b}` is line 4; its
+        // selection range ends after the label (28 UTF-16 units).
+        assert!(
+            symbols.contains(r#""selectionRange":{"start":{"line":4,"character":0},"end":{"line":4,"character":28}}"#),
+            "{symbols}"
+        );
+        let definition = result(&out, 2);
+        assert!(
+            definition.contains(
+                r#""range":{"start":{"line":4,"character":0},"end":{"line":4,"character":28}}"#
+            ),
+            "{definition}"
+        );
+    }
+
+    #[test]
+    fn lint_diagnostics_have_the_exact_range_of_their_node() {
+        let uri = "untitled:doc.md";
+        // The heading text `Three` is also on line 2, so a text search
+        // gives the wrong place.
+        let text = "# One\n\nThree 😀 words.\n\n### Three\n";
+        let out = session(&[open(uri, "markdown", text)]);
+        let at = out
+            .find(r#""code":"W001""#)
+            .unwrap_or_else(|| panic!("{out}"));
+        let before = &out[..at];
+        let range = &before[before.rfind(r#""range":"#).unwrap_or(0)..];
+        assert!(
+            range.starts_with(
+                r#""range":{"start":{"line":4,"character":0},"end":{"line":4,"character":9}}"#
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn hover_shows_the_element_of_an_identifier() {
+        let uri = "untitled:doc.html";
+        let text = "<h1 id=\"top\">Top</h1>\n<p><a href=\"#top\">up</a></p>\n";
+        let out = session(&[
+            open(uri, "html", text),
+            request(1, "textDocument/hover", uri, 1, 14),
+        ]);
+        let hover = result(&out, 1);
+        assert!(
+            hover.contains(r#"**top**\n\n<h1 id=\"top\">Top</h1>"#),
+            "{hover}"
+        );
     }
 }

@@ -302,10 +302,7 @@ impl Converter<'_> {
             })
             .collect();
         for (kind, range) in sink.into_inner() {
-            if let Some(span) = spans
-                .map
-                .inline_span(content, &anchors, leading, range)
-            {
+            if let Some(span) = spans.map.inline_span(content, &anchors, leading, range) {
                 spans.record(kind, span);
             }
         }

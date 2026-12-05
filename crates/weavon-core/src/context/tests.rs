@@ -1379,9 +1379,11 @@ fn the_context_keeps_spans_and_diagnostics() {
     let file = context.source_map_mut().add_file("a.md", "text\n");
     let span = crate::ByteSpan::new(file, 0, 4);
     let path = crate::NodePath::from_indices([1]);
-    context
-        .span_table_mut()
-        .insert(path.clone(), crate::NodeKind::Para, crate::SourceSpan::new(0, 4));
+    context.span_table_mut().insert(
+        path.clone(),
+        crate::NodeKind::Para,
+        crate::SourceSpan::new(0, 4),
+    );
     assert_eq!(
         context.span_table().get(&path),
         Some(crate::SourceSpan::new(0, 4))
@@ -1391,11 +1393,16 @@ fn the_context_keeps_spans_and_diagnostics() {
     context.set_track_source_spans(true);
     let mut recorder = context.span_recorder();
     if let Some(recorder) = recorder.as_mut() {
-        recorder.record(crate::NodeKind::HorizontalRule, crate::SourceSpan::new(0, 3));
+        recorder.record(
+            crate::NodeKind::HorizontalRule,
+            crate::SourceSpan::new(0, 3),
+        );
     }
     context.store_spans(recorder, &[weavon_ast::Block::HorizontalRule]);
     assert_eq!(
-        context.span_table().get(&crate::NodePath::from_indices([0])),
+        context
+            .span_table()
+            .get(&crate::NodePath::from_indices([0])),
         Some(crate::SourceSpan::new(0, 3))
     );
     context.emit_diagnostic(crate::Diagnostic::warning("w", "m").with_span(span));
