@@ -167,18 +167,19 @@ PATH="" /path/to/weavon document.md \
 Key integration details for sandboxed desktop exports.
 
 - **Zero subprocesses and offline execution.** `--pdf-engine=embedded` renders PDF 1.7, `PDF/A-2u`, and `PDF/UA-1` in pure Rust inside the `weavon` process. It does not invoke TeX, Chromium, or network fetches.
-- **Bundled fonts and upcoming `.ttc` and sandbox font allowlist.** Bundled Croscore Arimo and Cousine subsets cover Latin text out of the box. Under `--sandbox` on `v0.2.0`, Weavon blocks host font reads from `-V pdf-font` and reads `.ttf` and `.otf` files only. Support for `.ttc` TrueType Collections (such as macOS `PingFang.ttc`) and explicit caller-supplied font allowlisting under `--sandbox` is being wired alongside this guide.
-- **Trust boundary between document metadata and caller CLI flags.** Treat YAML front matter inside the user's document as untrusted. Under `--sandbox`, document metadata fields such as `pdf-font` or `pdf-css` cannot read arbitrary paths from the user's filesystem, and environment variables (including `SOURCE_DATE_EPOCH`) are hidden from the document run. Never forward unsanitized user text into `-V` arguments or shell strings. Spawn `weavon` with an argument array (`child_process.execFile`).
+- **Bundled fonts, `.ttc` collections, and sandbox font allowlisting.** Bundled Croscore Arimo and Cousine subsets cover Latin text out of the box. Under `--sandbox`, caller-supplied CLI flags `-V mainfont=...`, `-V monofont=...`, `-V CJKmainfont=...`, and `-V pdf-font=...` (along with installed font packs in the canonical user data directory) are allowlisted exclusively to the embedded PDF font loader. TrueType and OpenType collections (`.ttc` and `.otc`, including macOS `PingFang.ttc` and `Hiragino`, with optional `#N` face index selection) and CID-keyed CFF OpenType fonts are supported directly.
+- **Trust boundary between document metadata and caller CLI flags.** Treat YAML front matter inside the user's document as untrusted. Under `--sandbox`, document metadata fields such as `pdf-font` or `pdf-css` cannot read arbitrary paths from the user's filesystem, and environment variables (including `SOURCE_DATE_EPOCH`) are hidden from the document run. Caller-allowlisted font paths cannot be read as document inputs, includes, images, or templates. Never forward unsanitized user text into `-V` arguments or shell strings. Spawn `weavon` with an argument array (`child_process.execFile`).
 
 ```js
 // Electron main or utility process (no shell, empty PATH, explicit argument array).
 import { execFile } from "node:child_process";
 
-export function exportPdf(weavonBin, inputPath, outputPath) {
+export function exportPdf(weavonBin, inputPath, outputPath, cjkFontPath) {
   const args = [
     inputPath,
     "--pdf-engine=embedded",
     "--sandbox",
+    ...(cjkFontPath ? ["-V", `CJKmainfont=${cjkFontPath}`] : []),
     "-o",
     outputPath,
   ];

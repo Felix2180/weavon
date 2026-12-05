@@ -201,6 +201,50 @@ jobs:
           else
             shasum -a 256 "$archive" > "$archive.sha256"
           fi
+      - name: Build and package the C ABI shared library
+        if: "!endsWith(matrix.target, '-unknown-linux-musl')"
+        shell: bash
+        run: |
+          if [[ "$TARGET" == aarch64-apple-darwin ]]; then
+            export MACOSX_DEPLOYMENT_TARGET=12.0
+            lib_file="libweavon_c.dylib"
+          elif [[ "$TARGET" == x86_64-apple-darwin ]]; then
+            export MACOSX_DEPLOYMENT_TARGET=13.0
+            lib_file="libweavon_c.dylib"
+          elif [[ "$TARGET" == *-unknown-linux-gnu ]]; then
+            lib_file="libweavon_c.so"
+          elif [[ "$TARGET" == x86_64-pc-windows-msvc ]]; then
+            export RUSTFLAGS="-C target-feature=+crt-static"
+            lib_file="weavon_c.dll"
+          else
+            echo "unsupported C ABI target: $TARGET"
+            exit 1
+          fi
+          cargo build --locked --profile dist --target "$TARGET" -p weavon-c
+          cname="weavon-c-${GITHUB_REF_NAME}-$TARGET"
+          mkdir -p "$cname/include" "$cname/lib" "$cname/third_party/licences" artifacts
+          cp crates/weavon-c/include/weavon.h "$cname/include/"
+          cp "target/$TARGET/dist/$lib_file" "$cname/lib/"
+          if [[ "$TARGET" == x86_64-pc-windows-msvc && -f "target/$TARGET/dist/weavon_c.dll.lib" ]]; then
+            cp "target/$TARGET/dist/weavon_c.dll.lib" "$cname/lib/"
+          fi
+          cp LICENSE-MIT LICENSE-APACHE README.md THIRD_PARTY_NOTICES.md \
+            target/THIRD_PARTY_LICENSES.html "$cname/"
+          cp -R third_party/licences/* "$cname/third_party/licences/"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            carchive="$cname.zip"
+            PACKAGE="$cname" ARCHIVE="artifacts/$carchive" pwsh -NoProfile -Command \
+              'Compress-Archive -LiteralPath $env:PACKAGE -DestinationPath $env:ARCHIVE'
+          else
+            carchive="$cname.tar.gz"
+            COPYFILE_DISABLE=1 tar --no-xattrs --exclude='._*' -czf "artifacts/$carchive" "$cname"
+          fi
+          cd artifacts
+          if command -v sha256sum >/dev/null; then
+            sha256sum "$carchive" > "$carchive.sha256"
+          else
+            shasum -a 256 "$carchive" > "$carchive.sha256"
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: weavon-${{ matrix.target }}
