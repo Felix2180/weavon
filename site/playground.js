@@ -18,6 +18,7 @@ const ui = {
   standalone: $("pg-standalone"),
   main: $("pg-main"),
   compat: $("pg-compat"),
+  compatHint: $("pg-compat-hint"),
   diffTo: $("pg-diff-to"),
   maxTokens: $("pg-max-tokens"),
   overlap: $("pg-overlap"),
@@ -249,6 +250,20 @@ function applyPreset() {
   run();
 }
 
+function clearOutputView() {
+  if (previewUrl) {
+    URL.revokeObjectURL(previewUrl);
+    previewUrl = null;
+  }
+  ui.pdfFrame.removeAttribute("src");
+  ui.htmlFrame.srcdoc = "";
+  ui.code.textContent = "";
+  ui.code.classList.remove("error");
+  ui.meta.textContent = "";
+  setView("text");
+  setOutput(null);
+}
+
 function syncCompat() {
   const compat = ui.compat.checked;
   for (const option of [...ui.to.options, ...ui.from.options]) {
@@ -260,12 +275,25 @@ function syncCompat() {
   if (compat) {
     ui.main.checked = false;
   }
+  let forcedToHtml = false;
   if (compat && ui.to.selectedOptions[0]?.disabled) {
+    forcedToHtml = ui.to.value === "pdf";
     ui.to.value = "html";
+    if (!ui.auto.checked || output?.bytes) {
+      clearOutputView();
+    }
+  } else if (compat && mode === "convert" && output?.bytes) {
+    clearOutputView();
   }
   if (compat && ui.from.selectedOptions[0]?.disabled) {
     clearPdf();
     ui.from.value = "markdown";
+  }
+  if (ui.compatHint) {
+    ui.compatHint.hidden = !(compat && mode === "convert");
+  }
+  if (forcedToHtml) {
+    announce("Switched output to HTML. PDF output needs native mode because Pandoc compat delegates PDF to an external PDF engine.");
   }
 }
 
@@ -281,6 +309,7 @@ function showMode() {
     clearPdf();
     ownInput = false;
   }
+  syncCompat();
   fillPresets();
   if (ownInput && mode !== "diff") {
     run();

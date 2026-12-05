@@ -512,12 +512,12 @@ def binary_coverage_svg() -> str:
         '<figure class="svg-card">'
         '<div class="svg-scroll">'
         '<svg class="bench-svg" viewBox="0 0 760 340" role="img" aria-labelledby="svg-cov-title svg-cov-desc">'
-        '<title id="svg-cov-title">Release binary size against byte-equal Pandoc parity</title>'
-        '<desc id="svg-cov-desc">Scatter plot comparing binary size in megabytes and byte-equal Pandoc parity for Weavon 0.2.0, Carta 0.0.16, ferrodoc 1.0.1, and Pandoc 3.13.</desc>'
+        '<title id="svg-cov-title">Benchmarked ARM64 binary size against byte-equal Pandoc parity</title>'
+        '<desc id="svg-cov-desc">Scatter plot comparing benchmarked ARM64 binary size in megabytes and byte-equal Pandoc parity for Weavon 0.2.0, Carta 0.0.16, ferrodoc 1.0.1, and Pandoc 3.13.</desc>'
         f'{zone}{"".join(vgrid)}{"".join(hgrid)}'
         f'<line x1="{x0:.0f}" y1="{y1:.0f}" x2="{x1:.0f}" y2="{y1:.0f}" class="svg-axis"/>'
         f'<line x1="{x0:.0f}" y1="{y0:.0f}" x2="{x0:.0f}" y2="{y1:.0f}" class="svg-axis"/>'
-        f'<text x="{(x0 + x1) / 2:.0f}" y="326" text-anchor="middle" font-size="12.5" class="svg-axis-title">Release binary size in MB (smaller is leaner)</text>'
+        f'<text x="{(x0 + x1) / 2:.0f}" y="326" text-anchor="middle" font-size="12.5" class="svg-axis-title">Benchmarked ARM64 binary size in MB (smaller is leaner)</text>'
         f'<text x="24" y="{(y0 + y1) / 2:.0f}" text-anchor="middle" font-size="12.5" transform="rotate(-90 24 {(y0 + y1) / 2:.0f})" class="svg-axis-title">Byte-equal cases (higher is better)</text>'
         f'{"".join(points)}'
         "</svg></div>"
@@ -840,6 +840,21 @@ def benchmarks_json() -> dict:
         },
         "v010Comparison": {slug: {"medianMs": ms, "peakRssMiB": rss} for slug, (ms, rss) in D.V010_WALL_BY_SLUG.items()},
         "binarySize": [{"name": name, "bytes": size, "mib": round(size / 2**20, 2)} for name, size in D.BINARY_SIZES],
+        "releaseBinaries": [
+            {
+                "platform": plat,
+                "target": target,
+                "binary": binary,
+                "binaryBytes": b_bytes,
+                "binaryMb": round(b_bytes / 1e6, 2),
+                "binaryMiB": round(b_bytes / 2**20, 2),
+                "archiveExt": ext,
+                "archiveBytes": a_bytes,
+                "archiveMb": round(a_bytes / 1e6, 2),
+                "archiveMiB": round(a_bytes / 2**20, 2),
+            }
+            for plat, target, binary, b_bytes, ext, a_bytes in D.RELEASE_BINARY_SIZES
+        ],
         "inProcess": [{"name": name, "inProcessMs": inner, "commandLineMs": cli} for name, inner, cli in D.IN_PROCESS_ROWS],
         "wasm": [{"name": name, "rawBytes": raw, "gzipBytes": gz} for name, raw, gz in D.WASM_BUNDLES],
         "release": {
@@ -1146,6 +1161,7 @@ ICON_COPY = icons.icon("copy", "icon icon-copy")
 ICON_CHECK = icons.icon("check", "icon icon-check")
 ICON_SUN = icons.icon("sun", "icon icon-sun")
 ICON_MOON = icons.icon("moon", "icon icon-moon")
+ICON_SEARCH = icons.icon("search")
 
 
 def install_widget(widget_id: str, tabs: list[tuple], *, compact: bool = False, extra_menu: str = "") -> str:
@@ -1202,7 +1218,7 @@ def header(page: str) -> str:
 <div class="topbar-actions">
 <a class="nav-ext" href="{REPO}" aria-label="Weavon source code on GitHub">GitHub</a>
 <button type="button" class="icon-btn theme-switch" id="theme-toggle" aria-label="Switch color theme" aria-pressed="false" aria-keyshortcuts="D">{ICON_MOON}{ICON_SUN}</button>
-<button type="button" class="kbd" id="palBtn" aria-label="Open quick jump (Command K)" aria-keyshortcuts="Meta+K">⌘K</button>
+<button type="button" class="kbd" id="palBtn" aria-label="Open quick jump (Command K)" aria-keyshortcuts="Meta+K"><span class="kbd-k">⌘K</span>{ICON_SEARCH}</button>
 </div>
 </div>
 </header>"""
@@ -1267,7 +1283,7 @@ def head(page: str, title: str, description: str, og_type: str, graph: list[dict
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 {base_tag}<title>{t}</title>
 <meta name="description" content="{d}">
 <meta name="robots" content="{robots}">
@@ -1648,6 +1664,15 @@ def benchmarks_body(data: dict) -> str:
         for r in wall
     ]
     size_rows = [[escape(r["name"]), fmt_int(r["bytes"]), f'{r["mib"]:.2f}'] for r in data["binarySize"]]
+    platform_rows = [
+        [
+            escape(r["platform"]),
+            f'<code>{escape(r["target"])}</code>',
+            f'{r["binaryBytes"] / 1e6:.2f} MB ({r["binaryMiB"]:.2f} MiB)',
+            f'{r["archiveBytes"] / 1e6:.2f} MB ({escape(r["archiveExt"])})',
+        ]
+        for r in data["releaseBinaries"]
+    ]
     proc_rows = [[escape(r["name"]), fmt_ms(r["inProcessMs"]), fmt_ms(r["commandLineMs"])] for r in data["inProcess"]]
     wasm_rows = [[escape(r["name"]), fmt_int(r["rawBytes"]), fmt_int(r["gzipBytes"])] for r in data["wasm"]]
     rel = data["release"]
@@ -1717,9 +1742,11 @@ def benchmarks_body(data: dict) -> str:
 <div class="svg-charts is-wide">
 <!--svg-coverage-->
 </div>
+<p class="prose small muted">Published v0.2.0 release binaries range from 9.32 MB on macOS ARM64 to 13.70 MB on Linux x86_64, with compressed downloads from 5.96 MB to 6.92 MB.</p>
 <details class="fold"><summary>Exact sizes</summary>
 {table("bench-size", "Size of the stripped ARM64 program.", [("Build", False), ("Bytes", True), ("MiB", True)], size_rows)}
-<p class="prose">The stripped ARM64 v0.2.0 binary is 9,256,784 bytes (9.26 MB, 8.83 MiB), 120.7 KB smaller than v0.1.0, and links only <code>/usr/lib/libSystem.B.dylib</code> on macOS.</p>
+<p class="prose">The benchmarked stripped macOS ARM64 v0.2.0 binary is 9,256,784 bytes (9.26 MB, 8.83 MiB), 120.7 KB smaller than v0.1.0, and links only <code>/usr/lib/libSystem.B.dylib</code> on macOS.</p>
+{table("bench-platforms", "Published v0.2.0 release binary and archive sizes across all five supported targets.", [("Platform", False), ("Target", False), ("Stripped binary", True), ("Archive download", True)], platform_rows)}
 {table("bench-wasm", "WebAssembly bundles (core Markdown and HTML, plus PDF).", [("Bundle", False), ("Raw bytes", True), ("gzip -9 bytes", True)], wasm_rows)}
 <p class="prose">In Node.js v22.23.2, the dist WebAssembly core bundle converts 100 KB Markdown to HTML in 9.62 ms and 100 KB CommonMark to HTML in 6.48 ms, while adding the pdf feature gives 2.04 MiB gzipped.</p>
 </details>
@@ -1745,6 +1772,7 @@ cargo build --profile dist -p weavon-cli
 env -u GHCRTS python3 tools/bench/run.py --program target/dist/weavon \\
   --compare "$WEAVON_ORACLE_PANDOC" --expect-equal --runs 15 --max-runs 30 \\
   --benchmarks BENCH/launch.toml --out benchmarks/results/{D.WEAVON_VERSION}-macos-arm64.json''', "Benchmark commands")}
+<p class="prose small muted">Compare separate end-to-end PDF workflows with <code>python3 tools/bench/pdf_engines.py</code>. On Apple M1, an 8-section report takes 31.71 ms (10p, 10.3 MiB max single-process RSS) vs 276.00 ms in Tectonic (9p <code>.tex</code>) and 1,462.02 ms in Pandoc with Tectonic (10p).</p>
 <noscript><p class="noscript-note">Every chart and table on this page is static HTML. JavaScript adds the metric tabs and the theme switch.</p></noscript>
 </section>"""
 
@@ -1926,7 +1954,7 @@ def playground_main() -> str:
 </div>
 <label class="check"><input id="pg-standalone" type="checkbox"> Standalone</label>
 <label class="check"><input id="pg-main" type="checkbox" data-native="true"> Main content only</label>
-<label class="check"><input id="pg-compat" type="checkbox"> Pandoc 3.13 compat</label>
+<label class="check"><input id="pg-compat" type="checkbox" aria-describedby="pg-compat-hint"> Pandoc 3.13 compat</label>
 </div>
 <div class="options" role="tabpanel" id="pg-opt-diff" aria-labelledby="pg-tab-diff">
 <label class="field field-inline"><span>Output</span><span class="select-wrap"><select id="pg-diff-to"><option value="html">HTML with ins and del</option><option value="criticmarkup">CriticMarkup</option><option value="markdown">Markdown</option><option value="json">JSON</option><option value="pdf">PDF redline</option></select>{chevron}</span></label>
@@ -1945,6 +1973,7 @@ def playground_main() -> str:
 <button id="pg-run" class="button btn-primary" type="button" disabled aria-keyshortcuts="Control+Enter Meta+Enter">Run</button>
 </div>
 </div>
+<p id="pg-compat-hint" class="pane-foot" role="note" hidden>PDF output needs native mode. Pandoc compat delegates PDF to an external PDF engine, which cannot run in browser Wasm.</p>
 </div>
 <div class="panes">
 <section class="pane" id="pg-pane-single" aria-labelledby="pg-input-title">

@@ -174,6 +174,16 @@ BINARY_SIZES = [
     ("Pandoc 3.13 release binary", 195352064),
 ]
 
+# Official v0.2.0 GitHub Release binaries (measured directly from v0.2.0 release archives).
+# Tuple: (platform, target, binary_name, binary_bytes, archive_ext, archive_bytes).
+RELEASE_BINARY_SIZES = [
+    ("macOS ARM64", "aarch64-apple-darwin", "weavon", 9321696, ".tar.gz", 5960847),
+    ("macOS x86_64", "x86_64-apple-darwin", "weavon", 11923016, ".tar.gz", 6483049),
+    ("Linux ARM64", "aarch64-unknown-linux-gnu", "weavon", 11102632, ".tar.gz", 6518081),
+    ("Linux x86_64", "x86_64-unknown-linux-gnu", "weavon", 13695232, ".tar.gz", 6920710),
+    ("Windows x86_64", "x86_64-pc-windows-msvc", "weavon.exe", 12074496, ".zip", 6504055),
+]
+
 # Paired 2026-12-01 in-process vs CLI comparison (pre-optimization release build),
 # showing the process-start and file-read overhead avoided by library calls.
 IN_PROCESS_ROWS = [

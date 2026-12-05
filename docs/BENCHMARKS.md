@@ -45,8 +45,80 @@ The [compatibility matrix](../spec/capabilities.json) reports conformance.
 | ferrodoc 1.0.1 | 4.92 MB | ARM64 binary |
 | Pandoc 3.13 | 195.4 MB (195,352,064 B) | ARM64 binary |
 
-The v0.2.0 binary is 120,736 bytes smaller than its v0.1.0 baseline.
-On macOS it links only to `/usr/lib/libSystem.B.dylib`.
+The benchmarked macOS ARM64 v0.2.0 binary is 120,736 bytes smaller than its
+v0.1.0 baseline. On macOS it links only to `/usr/lib/libSystem.B.dylib`.
+
+#### Published v0.2.0 release binaries across platforms
+
+CI builds for the five `v0.2.0` release targets vary by architecture and
+executable format (Mach-O, ELF, PE). The local benchmarked macOS ARM64 `dist`
+binary is 9,256,784 B (9.26 MB), and the published CI `aarch64-apple-darwin`
+release binary is 9,321,696 B (9.32 MB).
+
+| Platform | Target | Stripped binary | Archive download |
+| --- | --- | ---: | ---: |
+| macOS ARM64 | `aarch64-apple-darwin` | 9,321,696 B (9.32 MB, 8.89 MiB) | 5,960,847 B (5.96 MB `.tar.gz`) |
+| macOS x86_64 | `x86_64-apple-darwin` | 11,923,016 B (11.92 MB, 11.37 MiB) | 6,483,049 B (6.48 MB `.tar.gz`) |
+| Linux ARM64 | `aarch64-unknown-linux-gnu` | 11,102,632 B (11.10 MB, 10.59 MiB) | 6,518,081 B (6.52 MB `.tar.gz`) |
+| Linux x86_64 | `x86_64-unknown-linux-gnu` | 13,695,232 B (13.70 MB, 13.06 MiB) | 6,920,710 B (6.92 MB `.tar.gz`) |
+| Windows x86_64 | `x86_64-pc-windows-msvc` | 12,074,496 B (12.07 MB, 11.52 MiB) | 6,504,055 B (6.50 MB `.zip`) |
+
+### Embedded PDF vs Typst and Tectonic
+
+The script [`tools/bench/pdf_engines.py`](../tools/bench/pdf_engines.py)
+benchmarks `weavon --pdf-engine=embedded` against any locally installed
+`typst`, `tectonic`, `pandoc --pdf-engine=typst`, and
+`pandoc --pdf-engine=tectonic` across three workloads: cold start (`--version`),
+a 1-page note, and an 8-section technical report with multi-column tables, code
+blocks, footnotes, and display math. Uninstalled engines are skipped without
+estimating numbers.
+
+```sh
+python3 tools/bench/pdf_engines.py --runs 11 --warmup 2
+python3 tools/bench/pdf_engines.py --runs 11 --warmup 2 --json "$TMPDIR/pdf-bench.json"
+```
+
+Measured on 2026-12-05 on Apple M1 (Darwin 27.0.0, arm64, 1m load 6.97 to 5.01)
+using a local `target/dist/weavon` build from commit `41bba04` (9,327,296 B,
+distinct from the 9,256,784 B v0.2.0 benchmarked build above and the 9,321,696 B
+published CI artifact), Homebrew `tectonic 0.17.0` (with warm TeX bundle cache),
+and `pandoc 3.13`. Each runtime row is the median and p95 wall time across 11
+interleaved rounds after 2 warm-up runs; max single-process RSS is the median of
+3 `/usr/bin/time -l` runs (largest individual process peak, not simultaneous
+parent+child memory). `typst` and `pandoc --pdf-engine=typst` were not installed
+on this machine and were skipped; run the command above on a machine with
+`typst` on `PATH` to measure them alongside Weavon.
+
+#### Installed engines and footprint
+
+| Engine | Version | Input | Binary size | External dependencies |
+| --- | --- | --- | ---: | --- |
+| Weavon (`--pdf-engine=embedded`, local build `41bba04`) | `weavon 0.2.0` | `markdown` | 9,327,296 B (9.33 MB, 8.90 MiB) | 0 external engines, 1 shared lib |
+| Tectonic (native `.tex`) | `Tectonic 0.17.0` | `latex` | 19,792,672 B (19.79 MB, 18.88 MiB) | TeX bundle cache, 17 shared libs |
+| Pandoc (`--pdf-engine=tectonic`) | `pandoc 3.13 + Tectonic 0.17.0` | `markdown` | 215,162,848 B (215.16 MB, 205.20 MiB) | 1 external engine (`tectonic`) + TeX bundle, 19 shared libs |
+
+#### Runtime and memory
+
+| Workload | Engine | Median wall (ms) | p95 wall (ms) | Max single-process RSS (MiB) | Output PDF |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Cold start (`--version`) | Weavon (`--pdf-engine=embedded`) | 5.22 | 21.40 | 2.8 | `weavon --version` |
+| Cold start (`--version`) | Tectonic (native `.tex`) | 11.62 | 25.41 | 8.5 | `tectonic --version` |
+| Cold start (`--version`) | Pandoc (`--pdf-engine=tectonic`) | 36.69 | 46.23 | 36.6 | `pandoc --version` |
+| Short note (1 page) | Weavon (`--pdf-engine=embedded`) | 23.24 | 40.10 | 8.9 | 29,780 B, 1p |
+| Short note (1 page) | Tectonic (native `.tex`) | 271.16 | 332.69 | 228.2 | 27,162 B, 1p |
+| Short note (1 page) | Pandoc (`--pdf-engine=tectonic`) | 1,574.08 | 1,769.63 | 251.6 | 28,307 B, 1p |
+| Technical report (8 sections, tables, code, math) | Weavon (`--pdf-engine=embedded`) | 31.71 | 33.47 | 10.3 | 126,929 B, 10p |
+| Technical report (8 sections, tables, code, math) | Tectonic (native `.tex`) | 276.00 | 317.53 | 229.6 | 64,485 B, 9p |
+| Technical report (8 sections, tables, code, math) | Pandoc (`--pdf-engine=tectonic`) | 1,462.02 | 1,648.74 | 253.3 | 71,407 B, 10p |
+
+These rows compare three separate end-to-end workflows rather than identical
+rendering work: `weavon --pdf-engine=embedded` renders Markdown directly to
+PDF 1.7 with bundled Croscore font subsets and a subset of LaTeX math (10 pages,
+31.71 ms, 10.3 MiB max single-process RSS); direct Tectonic compiles a native
+`.tex` fixture using `tabular` and plain `verbatim` (9 pages, 276.00 ms,
+229.6 MiB); and `pandoc --pdf-engine=tectonic` converts the Markdown fixture
+into LaTeX with `longtable` and syntax-highlighted code before invoking XeTeX
+via Tectonic (10 pages, 1,462.02 ms, 253.3 MiB max single-process RSS).
 
 ### Release changes
 
@@ -100,9 +172,9 @@ and the Vite plugin resets automatically.
 | Pandoc (oracle) | 3.13 | 195,352,064 | 186.30 | 195.35 | Weavon is 20.8 times smaller. |
 
 Embedded data, including all 194 built-in Pandoc 3.13 highlight languages (62
-KDE language definitions plus the shared Alerts helper, and 132 clean-room Rust
-definitions in `clean-syntaxes.zlib`), CSL styles, locales, and templates, is
-compressed inside the binary and unpacked on first use.
+KDE language definitions plus the shared Alerts helper, and 132 Rust
+definitions written for Weavon in `clean-syntaxes.zlib`), CSL styles, locales,
+and templates, is compressed inside the binary and unpacked on first use.
 
 ### Cold start (`--version`)
 
@@ -340,6 +412,7 @@ because `--expect-equal` finds the deliberate differences above.
 | `benchmarks/benchmarks.toml` | The benchmarks. |
 | `benchmarks/inputs/` | The inputs: one Markdown section repeated 1, 10 and 100 times, and its JSON tree from the oracle. |
 | `tools/bench/corpus_throughput.py` | Measures the conversion of the real-document corpus in sequence and in parallel. |
+| `tools/bench/pdf_engines.py` | Benchmarks `weavon --pdf-engine=embedded` against locally installed Typst and Tectonic engines. |
 | `tools/bench/report.py` | Writes the Markdown tables of the release results. |
 | `benchmarks/launch.toml` | The benchmarks of the release measurement. |
 | `benchmarks/results/` | The first baselines, `main.json` (Weavon) and `oracle.json` (Pandoc 3.13), and the release results `0.1.0-*.json`. |

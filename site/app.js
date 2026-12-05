@@ -602,6 +602,8 @@ function setupFaq() {
   }
 }
 
+// iOS Safari applies :active styles only when a touch listener exists.
+addEventListener("touchstart", () => {}, { passive: true });
 setupTheme();
 setupHeader();
 setupChapters();

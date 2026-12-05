@@ -475,5 +475,5 @@ def home_extras() -> str:
         f'<a href="#{slug}" data-sec="{slug}" aria-label="{label}"{" class=on" if i == 0 else ""}><b aria-hidden="true">0{i}</b><span class="lbl">{label}</span></a>'
         for i, (slug, label) in enumerate([("hero", "weavon"), ("bench", "bench"), ("try", "try"), ("spec", "spec"), ("install", "install")])
     )
-    return f"""<nav class="sec-dock" id="secDock" aria-label="Sections"><span class="knob" aria-hidden="true"></span>{dock}</nav>
+    return f"""<nav class="sec-dock at-hero" id="secDock" aria-label="Sections"><span class="knob" aria-hidden="true"></span>{dock}</nav>
 <svg class="defs" aria-hidden="true" focusable="false"><defs><pattern id="ht-i2" width="7" height="7" patternUnits="userSpaceOnUse"><circle class="ht-dot" cx="3.5" cy="3.5" r="1"/></pattern></defs></svg>"""

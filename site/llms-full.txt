@@ -98,7 +98,7 @@ On quiet Apple Silicon ARM64 medians across 11 workloads (1 MB inputs, 106 KB DO
 | LaTeX to JSON | 26.06 ms | 574.36 ms | 22.0x | 27.3 MiB | 152.5 MiB |
 | DOCX (106 KB) to JSON | 54.65 ms | 1,805.26 ms | 33.0x | 35.9 MiB | 463.2 MiB |
 
-The stripped Weavon 0.2.0 `dist` ARM64 binary is 9,256,784 bytes (9.26 MB, 8.83 MiB), 120.7 KB smaller than v0.1.0 (9,377,520 bytes), 21.1 times smaller than Pandoc 3.13 (195,352,064 bytes), and links only `/usr/lib/libSystem.B.dylib` on macOS.
+The benchmarked stripped Weavon 0.2.0 `dist` macOS ARM64 binary is 9,256,784 bytes (9.26 MB, 8.83 MiB), 120.7 KB smaller than v0.1.0 (9,377,520 bytes), 21.1 times smaller than Pandoc 3.13 (195,352,064 bytes), and links only `/usr/lib/libSystem.B.dylib` on macOS. Published v0.2.0 CI release binaries are 9.32 MB on macOS ARM64, 11.92 MB on macOS x86_64, 11.10 MB on Linux ARM64, 13.70 MB on Linux x86_64, and 12.07 MB on Windows x86_64, with compressed downloads from 5.96 MB to 6.92 MB. Weavon defaults to MathML for HTML math to match Pandoc 3.11 through 3.13, and passing `--math-method=plain` to Weavon emits legacy `<span>` math for comparisons with Pandoc 3.10 or earlier.
 
 ## Comparison with Carta and ferrodoc
 

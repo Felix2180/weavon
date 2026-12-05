@@ -195,6 +195,68 @@
       "mib": 186.3
     }
   ],
+  "releaseBinaries": [
+    {
+      "platform": "macOS ARM64",
+      "target": "aarch64-apple-darwin",
+      "binary": "weavon",
+      "binaryBytes": 9321696,
+      "binaryMb": 9.32,
+      "binaryMiB": 8.89,
+      "archiveExt": ".tar.gz",
+      "archiveBytes": 5960847,
+      "archiveMb": 5.96,
+      "archiveMiB": 5.68
+    },
+    {
+      "platform": "macOS x86_64",
+      "target": "x86_64-apple-darwin",
+      "binary": "weavon",
+      "binaryBytes": 11923016,
+      "binaryMb": 11.92,
+      "binaryMiB": 11.37,
+      "archiveExt": ".tar.gz",
+      "archiveBytes": 6483049,
+      "archiveMb": 6.48,
+      "archiveMiB": 6.18
+    },
+    {
+      "platform": "Linux ARM64",
+      "target": "aarch64-unknown-linux-gnu",
+      "binary": "weavon",
+      "binaryBytes": 11102632,
+      "binaryMb": 11.1,
+      "binaryMiB": 10.59,
+      "archiveExt": ".tar.gz",
+      "archiveBytes": 6518081,
+      "archiveMb": 6.52,
+      "archiveMiB": 6.22
+    },
+    {
+      "platform": "Linux x86_64",
+      "target": "x86_64-unknown-linux-gnu",
+      "binary": "weavon",
+      "binaryBytes": 13695232,
+      "binaryMb": 13.7,
+      "binaryMiB": 13.06,
+      "archiveExt": ".tar.gz",
+      "archiveBytes": 6920710,
+      "archiveMb": 6.92,
+      "archiveMiB": 6.6
+    },
+    {
+      "platform": "Windows x86_64",
+      "target": "x86_64-pc-windows-msvc",
+      "binary": "weavon.exe",
+      "binaryBytes": 12074496,
+      "binaryMb": 12.07,
+      "binaryMiB": 11.52,
+      "archiveExt": ".zip",
+      "archiveBytes": 6504055,
+      "archiveMb": 6.5,
+      "archiveMiB": 6.2
+    }
+  ],
   "inProcess": [
     {
       "name": "CommonMark to JSON",

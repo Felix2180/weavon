@@ -535,7 +535,8 @@ for (const s of SS) {
     [s.x, s.y].forEach((q) => { q.k = 220; q.d = 22; });
     s.sc.t = 1;
     const moved = g.moved > 6;
-    if (e.type === "pointercancel" && !moved) {
+    // A cancel means the browser took the gesture for a vertical scroll: settle back, keep the order.
+    if (e.type === "pointercancel") {
       D.order.forEach((si, k) => { SS[si].el.style.zIndex = 10 - k; });
       wake();
       return;
@@ -544,7 +545,12 @@ for (const s of SS) {
       s.x.v += clamp(g.vx, -2600, 2600) * 0.6;
       s.y.v += clamp(g.vy, -2600, 2600) * 0.6;
     }
-    bringFront(s.i, moved ? "fling" : "click");
+    // On touch, a swipe to the right on the front sheet goes back one format.
+    // The net displacement gives the direction: the velocity tail flips after a pause or a jitter.
+    const p = deckPoint(e);
+    const dx = p.x - g.sx;
+    const back = e.pointerType !== "mouse" && moved && s.i === D.order[0] && dx > 0 && dx > Math.abs(p.y - g.sy);
+    bringFront(back ? D.order[D.order.length - 1] : s.i, moved ? "fling" : "click");
   };
   s.el.addEventListener("pointerup", end);
   s.el.addEventListener("pointercancel", end);
@@ -555,6 +561,25 @@ for (const s of SS) {
     }
   });
 }
+
+/* touch: a horizontal swipe anywhere on the deck cycles formats; vertical scroll stays native (pan-y) */
+let swipe = null;
+deckBox.addEventListener("pointerdown", (e) => {
+  swipe = e.pointerType === "mouse" || D.drag ? null : { id: e.pointerId, x: e.clientX, y: e.clientY };
+}, { passive: true });
+deckBox.addEventListener("pointerup", (e) => {
+  const g = swipe;
+  swipe = null;
+  if (!g || g.id !== e.pointerId) {
+    return;
+  }
+  const dx = e.clientX - g.x;
+  const dy = e.clientY - g.y;
+  if (Math.abs(dx) > 36 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+    bringFront(D.order[dx < 0 ? 0 : D.order.length - 1], "swipe");
+  }
+}, { passive: true });
+deckBox.addEventListener("pointercancel", () => { swipe = null; }, { passive: true });
 
 /* install box hover ripples the deck; copy flips it */
 $("#heroTerm").addEventListener("pointerenter", () => {
@@ -1301,6 +1326,7 @@ function setActive(id) {
   }
   activeSection = id;
   dockLinks.forEach((a) => a.classList.toggle("on", a.dataset.sec === id));
+  dock.classList.toggle("at-hero", id === "hero");
   requestAnimationFrame(placeKnob);
 }
 dock.addEventListener("transitionend", (e) => {
@@ -1390,6 +1416,12 @@ addEventListener("load", relayout, { once: true });
 setActive("hero");
 measureLayout();
 onScroll();
+
+/* ---------- spec rows: a tap scrolls the diorama to that stage ---------- */
+$$(".srow", rowsEl).forEach((row, i, rows) => row.addEventListener("click", () => {
+  const y = L.rowsTop + ((i + 0.5) / rows.length) * L.rowsH - L.vh * 0.55;
+  scrollTo({ top: Math.max(0, y), behavior: reduce ? "auto" : "smooth" });
+}));
 
 /* ---------- quick jump: the shared palette in app.js plus the homepage commands ---------- */
 const go = (id) => document.getElementById(id)?.scrollIntoView({ behavior: reduce ? "auto" : "smooth" });
