@@ -962,6 +962,8 @@ fn read_faces(
         };
         if let Some(face) = usable_face(context, &name, face) {
             out.push((role, face));
+        } else if role == Role::Main {
+            break;
         }
     }
     Ok(out)
