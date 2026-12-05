@@ -388,6 +388,61 @@ fn rewrite_blocks(blocks: &mut [Block], footnotes: &[FootnoteEntry], used: &mut 
     }
 }
 
+/// Returns `true` when `prefix` ends with a single isolated ASCII letter
+/// preceded by start-of-string, whitespace, digit, or a math operator / opening
+/// delimiter (for example `x`, `a`, `a+b`, `(x`, `2x`), indicating a math
+/// exponent (`x²`, `a² + b²`) rather than a footnote reference.
+fn is_math_exponent_base(prefix: &str) -> bool {
+    let mut chars = prefix.chars().rev();
+    let Some(last) = chars.next() else {
+        return false;
+    };
+    if !last.is_ascii_alphabetic() {
+        return false;
+    }
+    match chars.next() {
+        None => true,
+        Some(prev) => {
+            prev.is_whitespace()
+                || prev.is_ascii_digit()
+                || matches!(
+                    prev,
+                    '+' | '-'
+                        | '−'
+                        | '×'
+                        | '·'
+                        | '*'
+                        | '/'
+                        | '='
+                        | '<'
+                        | '>'
+                        | '('
+                        | '['
+                        | '{'
+                        | ','
+                        | '^'
+                )
+        }
+    }
+}
+
+/// Returns the plain text of the token immediately preceding a superscript
+/// inline (looking past at most one space/break), or `None` when preceded by
+/// closing quotation punctuation or nothing.
+fn preceding_inline_text(out: &[Inline]) -> Option<String> {
+    let mut iter = out.iter().rev();
+    let last = match iter.next()? {
+        Inline::Space | Inline::SoftBreak | Inline::LineBreak => iter.next()?,
+        other => other,
+    };
+    if matches!(last, Inline::Quoted(..)) {
+        return None;
+    }
+    let s = text::plain(std::slice::from_ref(last));
+    let trimmed = s.trim_end();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
 /// Splits a trailing inline footnote marker from a word (Unicode superscript
 /// digits `¹²³`, footnote symbols `†‡§¶*`, or bracketed `[1]`).
 fn split_trailing_inline_marker<'a>(
@@ -395,7 +450,8 @@ fn split_trailing_inline_marker<'a>(
     footnotes: &[FootnoteEntry],
     used: &[bool],
 ) -> Option<(&'a str, usize)> {
-    // 1. Trailing Unicode superscript digits (e.g. `results.¹`).
+    // 1. Trailing Unicode superscript digits (e.g. `results.¹`), skipping math
+    //    exponents like `x²` or `a² + b²`.
     let sup_len: usize = word
         .chars()
         .rev()
@@ -404,10 +460,12 @@ fn split_trailing_inline_marker<'a>(
         .sum();
     if sup_len > 0 && sup_len < word.len() {
         let split = word.len() - sup_len;
-        if let Some(marker) = normalize_marker(&word[split..])
+        let prefix = &word[..split];
+        if !is_math_exponent_base(prefix)
+            && let Some(marker) = normalize_marker(&word[split..])
             && let Some(idx) = find_unused_footnote(&marker, footnotes, used)
         {
-            return Some((&word[..split], idx));
+            return Some((prefix, idx));
         }
     }
     // 2. Trailing footnote symbol (`†`, `‡`, `§`, `¶`, `*`, `∗`).
@@ -446,6 +504,7 @@ fn rewrite_inlines(inlines: &mut Vec<Inline>, footnotes: &[FootnoteEntry], used:
                     .filter(|s| !s.is_empty())
                     .collect();
                 let mut matched = Vec::new();
+                let mut all_numeric = !parts.is_empty();
                 if !parts.is_empty() {
                     let mut all_ok = true;
                     for part in &parts {
@@ -453,6 +512,7 @@ fn rewrite_inlines(inlines: &mut Vec<Inline>, footnotes: &[FootnoteEntry], used:
                             && let Some(idx) = find_unused_footnote(&m, footnotes, used)
                             && !matched.contains(&idx)
                         {
+                            all_numeric &= m.bytes().all(|b| b.is_ascii_digit());
                             matched.push(idx);
                         } else {
                             all_ok = false;
@@ -463,7 +523,11 @@ fn rewrite_inlines(inlines: &mut Vec<Inline>, footnotes: &[FootnoteEntry], used:
                         matched.clear();
                     }
                 }
-                if !matched.is_empty() {
+                let math_exponent = all_numeric
+                    && preceding_inline_text(&out)
+                        .as_deref()
+                        .is_some_and(is_math_exponent_base);
+                if !matched.is_empty() && !math_exponent {
                     for idx in matched {
                         used[idx] = true;
                         out.push(Inline::Note(footnotes[idx].note_blocks.clone()));
@@ -677,59 +741,75 @@ pub(crate) fn pair_captions(
         return;
     }
 
-    // 1. Table-caption pairing (adjacent above or below a Block::Table).
+    // 1. Table-caption pairing: match each `Table N:` caption with the
+    //    vertically closest adjacent `Block::Table` (above or below), breaking
+    //    exact distance ties in favor of caption-above-table.
     let mut remove = vec![false; blocks.len()];
+    let mut table_has_caption = vec![false; blocks.len()];
     let max_table_gap = (6.0 * body).max(48.0);
-    for i in 0..blocks.len() {
-        if !matches!(blocks[i].block, Block::Table(_)) {
+    // Candidate tuple: (vertical_dist, prefer_above_rank, table_idx, cap_idx).
+    let mut pairs: Vec<(f64, u8, usize, usize)> = Vec::new();
+    for cap_idx in 0..blocks.len() {
+        let is_table_cap = match &blocks[cap_idx].block {
+            Block::Para(inlines) => parse_caption_inlines(inlines) == Some(CaptionKind::Table),
+            _ => false,
+        };
+        if !is_table_cap {
             continue;
         }
-        let tbl_bbox = blocks[i].bbox;
-        // Prefer caption immediately above the table, then immediately below.
-        let mut chosen: Option<usize> = None;
-        if i > 0
-            && !remove[i - 1]
-            && let Block::Para(ref inlines) = blocks[i - 1].block
-            && parse_caption_inlines(inlines) == Some(CaptionKind::Table)
-            && h_overlaps(blocks[i - 1].bbox, tbl_bbox, 28.0)
+        let cap_bbox = blocks[cap_idx].bbox;
+        // Table immediately below this caption (`cap_idx + 1`): caption sits above table.
+        if cap_idx + 1 < blocks.len()
+            && let Block::Table(ref table) = blocks[cap_idx + 1].block
+            && table.caption.long.is_empty()
+            && h_overlaps(cap_bbox, blocks[cap_idx + 1].bbox, 28.0)
         {
-            let gap = blocks[i - 1].bbox[1] - tbl_bbox[3];
+            let gap = cap_bbox[1] - blocks[cap_idx + 1].bbox[3];
             if (-10.0..=max_table_gap).contains(&gap) {
-                chosen = Some(i - 1);
+                pairs.push((gap.max(0.0), 0, cap_idx + 1, cap_idx));
             }
         }
-        if chosen.is_none()
-            && i + 1 < blocks.len()
-            && !remove[i + 1]
-            && let Block::Para(ref inlines) = blocks[i + 1].block
-            && parse_caption_inlines(inlines) == Some(CaptionKind::Table)
-            && h_overlaps(blocks[i + 1].bbox, tbl_bbox, 28.0)
+        // Table immediately above this caption (`cap_idx - 1`): caption sits below table.
+        if cap_idx > 0
+            && let Block::Table(ref table) = blocks[cap_idx - 1].block
+            && table.caption.long.is_empty()
+            && h_overlaps(cap_bbox, blocks[cap_idx - 1].bbox, 28.0)
         {
-            let gap = tbl_bbox[1] - blocks[i + 1].bbox[3];
+            let gap = blocks[cap_idx - 1].bbox[1] - cap_bbox[3];
             if (-10.0..=max_table_gap).contains(&gap) {
-                chosen = Some(i + 1);
+                pairs.push((gap.max(0.0), 1, cap_idx - 1, cap_idx));
             }
         }
-        if let Some(cap_idx) = chosen {
-            let cap_bbox = blocks[cap_idx].bbox;
-            let cap_inlines = match &mut blocks[cap_idx].block {
-                Block::Para(inlines) => std::mem::take(inlines),
-                _ => Vec::new(),
+    }
+    pairs.sort_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then(a.1.cmp(&b.1))
+            .then(a.2.cmp(&b.2))
+            .then(a.3.cmp(&b.3))
+    });
+    for (_, _, table_idx, cap_idx) in pairs {
+        if table_has_caption[table_idx] || remove[cap_idx] {
+            continue;
+        }
+        let cap_bbox = blocks[cap_idx].bbox;
+        let cap_inlines = match &mut blocks[cap_idx].block {
+            Block::Para(inlines) => std::mem::take(inlines),
+            _ => Vec::new(),
+        };
+        if let Block::Table(ref mut table) = blocks[table_idx].block
+            && table.caption.long.is_empty()
+            && !cap_inlines.is_empty()
+        {
+            table.caption = Caption {
+                short: None,
+                long: vec![Block::Plain(cap_inlines)],
             };
-            if let Block::Table(ref mut table) = blocks[i].block
-                && table.caption.long.is_empty()
-                && !cap_inlines.is_empty()
-            {
-                table.caption = Caption {
-                    short: None,
-                    long: vec![Block::Plain(cap_inlines)],
-                };
-                blocks[i].bbox[0] = blocks[i].bbox[0].min(cap_bbox[0]);
-                blocks[i].bbox[1] = blocks[i].bbox[1].min(cap_bbox[1]);
-                blocks[i].bbox[2] = blocks[i].bbox[2].max(cap_bbox[2]);
-                blocks[i].bbox[3] = blocks[i].bbox[3].max(cap_bbox[3]);
-                remove[cap_idx] = true;
-            }
+            blocks[table_idx].bbox[0] = blocks[table_idx].bbox[0].min(cap_bbox[0]);
+            blocks[table_idx].bbox[1] = blocks[table_idx].bbox[1].min(cap_bbox[1]);
+            blocks[table_idx].bbox[2] = blocks[table_idx].bbox[2].max(cap_bbox[2]);
+            blocks[table_idx].bbox[3] = blocks[table_idx].bbox[3].max(cap_bbox[3]);
+            table_has_caption[table_idx] = true;
+            remove[cap_idx] = true;
         }
     }
     if remove.iter().any(|&r| r) {
@@ -807,7 +887,6 @@ pub(crate) fn pair_captions(
                 _ => Vec::new(),
             };
             if !cap_inlines.is_empty() {
-                let alt = cap_inlines.clone();
                 blocks[i].block = Block::figure(
                     Attr::default(),
                     Caption {
@@ -816,7 +895,7 @@ pub(crate) fn pair_captions(
                     },
                     vec![Block::Plain(vec![Inline::image(
                         Attr::default(),
-                        alt,
+                        Vec::new(),
                         Target::new("", ""),
                     )])],
                 );
@@ -825,6 +904,37 @@ pub(crate) fn pair_captions(
                 blocks[i].bbox[2] = blocks[i].bbox[2].max(g_bbox[2]);
                 blocks[i].bbox[3] = blocks[i].bbox[3].max(g_bbox[3]);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn math_exponent_base_distinguishes_variables_from_words_and_punctuation() {
+        for math in [
+            "x", "y", "z", "n", "m", "a", "b", "a+b", "(x", "2x", "f = x",
+        ] {
+            assert!(
+                is_math_exponent_base(math),
+                "expected math base for {math:?}"
+            );
+        }
+        for prose in [
+            "claim",
+            "study.",
+            "results,",
+            "note;",
+            "(see text)",
+            "[ref]",
+            "\"quote\"",
+        ] {
+            assert!(
+                !is_math_exponent_base(prose),
+                "expected prose/punctuation host for {prose:?}"
+            );
         }
     }
 }

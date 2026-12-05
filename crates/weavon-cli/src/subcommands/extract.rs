@@ -513,4 +513,32 @@ mod tests {
             assert!(rendered.contains("Body"));
         }
     }
+
+    #[test]
+    fn llm_markdown_figure_with_empty_alt_prints_caption_once() {
+        let mut context = Context::pure();
+        context.set_compat_mode(CompatMode::Native);
+        let caption_text = "Figure 1: Layout segmentation pipeline.";
+        let doc = Pandoc {
+            meta: weavon::ast::Meta::default(),
+            blocks: vec![Block::figure(
+                weavon::ast::Attr::default(),
+                weavon::ast::Caption {
+                    short: None,
+                    long: vec![Block::Plain(vec![Inline::Str(caption_text.into())])],
+                },
+                vec![Block::Plain(vec![Inline::image(
+                    weavon::ast::Attr::default(),
+                    Vec::new(),
+                    weavon::ast::Target::new("", ""),
+                )])],
+            )],
+        };
+        let rendered = markdown(&doc, "llm-markdown", false, &mut context).expect("render");
+        assert_eq!(
+            rendered.matches(caption_text).count(),
+            1,
+            "caption must appear once in llm-markdown output:\n{rendered}"
+        );
+    }
 }

@@ -104,8 +104,9 @@ fn block_text(blocks: &[Block]) -> String {
                 out.push_str(&block_text(inner));
             }
             Block::Figure(b) => {
-                let (_, _, inner) = &**b;
+                let (_, caption, inner) = &**b;
                 out.push_str(&block_text(inner));
+                out.push_str(&block_text(&caption.long));
             }
             Block::BulletList(items) => {
                 for item in items {
@@ -1929,4 +1930,369 @@ fn hostile_dense_vector_rules_stay_bounded_and_fast() {
     let doc = result.unwrap();
     assert_within(elapsed, Duration::from_secs(2));
     assert!(block_text(&doc.blocks).contains("Survives dense vector art."));
+}
+
+/// Asserts that every section and row of `table` satisfies the exact Pandoc
+/// grid invariant: `sum(col_span) + carried_row_spans == col_specs.len()`,
+/// with no overlapping spans and no `row_span` extending past its section end.
+fn assert_pandoc_table_grid_invariant(table: &Table) {
+    let ncols = table.col_specs.len();
+    let check_section = |label: &str, rows: &[Row]| {
+        let mut carried = vec![0usize; ncols];
+        for (ri, row) in rows.iter().enumerate() {
+            let carried_count = carried.iter().filter(|&&rem| rem > 0).count();
+            let mut emitted_cols = 0usize;
+            let mut col = 0usize;
+            for cell in &row.cells {
+                assert!(
+                    cell.col_span >= 1 && cell.row_span >= 1,
+                    "{label} row {ri}: non-positive span {:?}",
+                    cell
+                );
+                let cs = cell.col_span as usize;
+                let rs = cell.row_span as usize;
+                while col < ncols && carried[col] > 0 {
+                    col += 1;
+                }
+                assert!(
+                    col + cs <= ncols,
+                    "{label} row {ri}: cell at col {col} with col_span {cs} exceeds {ncols}"
+                );
+                assert!(
+                    carried[col..col + cs].iter().all(|&rem| rem == 0),
+                    "{label} row {ri}: col_span overlaps carried row_span at col {col}..{}",
+                    col + cs
+                );
+                for slot in &mut carried[col..col + cs] {
+                    *slot = rs;
+                }
+                emitted_cols += cs;
+                col += cs;
+            }
+            assert_eq!(
+                carried_count + emitted_cols,
+                ncols,
+                "{label} row {ri}: carried={carried_count} + emitted={emitted_cols} != {ncols}"
+            );
+            for slot in &mut carried {
+                *slot = slot.saturating_sub(1);
+            }
+        }
+        assert!(
+            carried.iter().all(|&rem| rem == 0),
+            "{label}: row_span overflowed section end: {carried:?}"
+        );
+    };
+    check_section("head", &table.head.rows);
+    for (bi, body) in table.bodies.iter().enumerate() {
+        check_section(&format!("body[{bi}].head"), &body.head);
+        check_section(&format!("body[{bi}].body"), &body.body);
+    }
+    check_section("foot", &table.foot.rows);
+}
+
+#[test]
+fn running_headers_do_not_strip_distinct_roman_body_lines() {
+    // Three pages whose body text starts in the top band (y = 720, body size 10pt)
+    // with `Treatment group I`, `Treatment group II`, `Treatment group III`, plus
+    // a genuine smaller-font Roman footer `Page iv`/`v`/`vi` that must be stripped.
+    let pages: Vec<String> = [("I", "iv"), ("II", "v"), ("III", "vi")]
+        .into_iter()
+        .map(|(group, page_roman)| {
+            format!(
+                "BT /F1 10 Tf 72 720 Td (Treatment group {group}) Tj ET\n\
+                 BT /F1 10 Tf 72 706 Td (Observed clinical outcomes for cohort {group} remain distinct.) Tj ET\n\
+                 BT /F1 9 Tf 288 36 Td (Page {page_roman}) Tj ET\n"
+            )
+        })
+        .collect();
+    let (doc, context) = read(&layout_pages_pdf(&pages));
+    assert!(context.diagnostics().is_empty());
+    let text = block_text(&doc.blocks);
+    for group in [
+        "Treatment group I",
+        "Treatment group II",
+        "Treatment group III",
+    ] {
+        assert!(
+            text.contains(group),
+            "body line `{group}` must not be stripped as a running header:\n{text}"
+        );
+    }
+    assert!(
+        !text.contains("Page iv") && !text.contains("Page v") && !text.contains("Page vi"),
+        "genuine running Roman-numeral footer must still be stripped:\n{text}"
+    );
+}
+
+#[test]
+fn whitespace_table_header_row2_colspan_preserves_grid_invariant() {
+    // 3-column whitespace-aligned table with a 2-row bold header where row 2
+    // spans columns 1-2 (`col_span = 2`), so row 1 column 2 must NOT extend
+    // `row_span = 2` into the occupied slot.
+    let content = "\
+        BT /F2 10 Tf 72 660 Td (Metric) Tj ET\n\
+        BT /F2 10 Tf 190 660 Td (Baseline) Tj ET\n\
+        BT /F2 10 Tf 320 660 Td (Target) Tj ET\n\
+        BT /F2 10 Tf 115 644 Td (Primary Scores) Tj ET\n\
+        BT /F2 10 Tf 320 644 Td (Unit) Tj ET\n\
+        BT /F1 10 Tf 72 626 Td (Latency) Tj ET\n\
+        BT /F1 10 Tf 190 626 Td (1.2) Tj ET\n\
+        BT /F1 10 Tf 320 626 Td (ms) Tj ET\n\
+        BT /F1 10 Tf 72 610 Td (Memory) Tj ET\n\
+        BT /F1 10 Tf 190 610 Td (48) Tj ET\n\
+        BT /F1 10 Tf 320 610 Td (MB) Tj ET\n";
+
+    let (doc, context) = read(&layout_pages_pdf(&[content.to_owned()]));
+    assert!(context.diagnostics().is_empty());
+    let Some(Block::Table(table)) = find_block(&doc.blocks, &|b| matches!(b, Block::Table(_)))
+    else {
+        panic!("expected Block::Table in {:?}", doc.blocks);
+    };
+    assert_eq!(table.col_specs.len(), 3);
+    assert_eq!(table.head.rows.len(), 2, "head={:?}", table.head.rows);
+    assert_pandoc_table_grid_invariant(table);
+    assert_eq!(table.head.rows[0].cells.len(), 3);
+    assert_eq!(table.head.rows[0].cells[1].row_span, 1);
+    assert_eq!(table.head.rows[1].cells.len(), 2);
+    assert_eq!(cell_text(&table.head.rows[1].cells[0]), "Primary Scores");
+    assert_eq!(table.head.rows[1].cells[0].col_span, 2);
+    assert_eq!(cell_text(&table.head.rows[1].cells[1]), "Unit");
+    assert_eq!(table.head.rows[1].cells[1].col_span, 1);
+}
+
+#[test]
+fn wide_two_column_ruled_table_with_sentences_stays_intact_and_unsplit() {
+    // Two-column prose above, a wide full-width 2-column ruled table whose cells
+    // hold multi-word sentences (>= 10 * body wide per column), and two-column
+    // prose below. XY-cut must keep the ruled table intact as a single table
+    // instead of splitting it into two prose columns.
+    let content = "\
+        BT /F1 10 Tf 72 720 Td (TOP-L1 Left column intro sentence one.) Tj ET\n\
+        BT /F1 10 Tf 72 706 Td (TOP-L2 Left column intro sentence two.) Tj ET\n\
+        BT /F1 10 Tf 72 692 Td (TOP-L3 Left column intro sentence three.) Tj ET\n\
+        BT /F1 10 Tf 316 720 Td (TOP-R1 Right column intro sentence one.) Tj ET\n\
+        BT /F1 10 Tf 316 706 Td (TOP-R2 Right column intro sentence two.) Tj ET\n\
+        BT /F1 10 Tf 316 692 Td (TOP-R3 Right column intro sentence three.) Tj ET\n\
+        72 640 m 540 640 l S\n\
+        72 616 m 540 616 l S\n\
+        72 588 m 540 588 l S\n\
+        72 560 m 540 560 l S\n\
+        72 560 m 72 640 l S\n\
+        304 560 m 304 640 l S\n\
+        540 560 m 540 640 l S\n\
+        BT /F2 10 Tf 80 624 Td (Approach Description Summary) Tj ET\n\
+        BT /F2 10 Tf 314 624 Td (Observed Tradeoff Discussion) Tj ET\n\
+        BT /F1 10 Tf 80 598 Td (Rule layout preserves grids cleanly.) Tj ET\n\
+        BT /F1 10 Tf 314 598 Td (Pure Rust needs zero OCR binaries.) Tj ET\n\
+        BT /F1 10 Tf 80 570 Td (Box guards stop splitting table cells.) Tj ET\n\
+        BT /F1 10 Tf 314 570 Td (Prose bands still read in true order.) Tj ET\n\
+        BT /F1 10 Tf 72 500 Td (BOT-L1 Left column closing sentence one.) Tj ET\n\
+        BT /F1 10 Tf 72 486 Td (BOT-L2 Left column closing sentence two.) Tj ET\n\
+        BT /F1 10 Tf 72 472 Td (BOT-L3 Left column closing sentence three.) Tj ET\n\
+        BT /F1 10 Tf 316 500 Td (BOT-R1 Right column closing sentence one.) Tj ET\n\
+        BT /F1 10 Tf 316 486 Td (BOT-R2 Right column closing sentence two.) Tj ET\n\
+        BT /F1 10 Tf 316 472 Td (BOT-R3 Right column closing sentence three.) Tj ET\n";
+
+    let (doc, context) = read(&layout_pages_pdf(&[content.to_owned()]));
+    assert!(context.diagnostics().is_empty());
+
+    let tables: Vec<&Table> = doc
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Table(t) => Some(t.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tables.len(),
+        1,
+        "expected 1 intact wide ruled table, got blocks: {:?}",
+        doc.blocks
+    );
+    let table = tables[0];
+    assert_eq!(table.col_specs.len(), 2);
+    assert_pandoc_table_grid_invariant(table);
+    assert_eq!(table.head.rows.len(), 1);
+    assert_eq!(table.bodies[0].body.len(), 2);
+    assert!(cell_text(&table.bodies[0].body[0].cells[0]).contains("preserves grids cleanly"));
+    assert!(cell_text(&table.bodies[0].body[0].cells[1]).contains("zero OCR binaries"));
+
+    let full_text = block_text(&doc.blocks);
+    let order = [
+        "TOP-L1",
+        "TOP-L3",
+        "TOP-R1",
+        "TOP-R3",
+        "Approach Description Summary",
+        "BOT-L1",
+        "BOT-L3",
+        "BOT-R1",
+        "BOT-R3",
+    ];
+    let mut prev = 0usize;
+    for needle in order {
+        let pos = full_text
+            .find(needle)
+            .unwrap_or_else(|| panic!("missing `{needle}` in:\n{full_text}"));
+        assert!(pos >= prev, "`{needle}` out of order in:\n{full_text}");
+        prev = pos;
+    }
+}
+
+#[test]
+fn footnotes_ignore_math_exponents_before_real_reference() {
+    // Both Unicode `x²` (`\262` in WinAnsi) and a raised superscript `a² + b²`
+    // appear before the real footnote `2` reference on `claim²`. The math
+    // exponents must remain intact while footnote `2` attaches to `claim`.
+    let content = "\
+        BT /F1 10 Tf 72 680 Td (We first evaluate x\\262 and a) Tj ET\n\
+        BT /F1 6.5 Tf 205 684.5 Td (2) Tj ET\n\
+        BT /F1 10 Tf 211 680 Td ( + b) Tj ET\n\
+        BT /F1 6.5 Tf 230 684.5 Td (2) Tj ET\n\
+        BT /F1 10 Tf 236 680 Td ( before confirming the main claim) Tj ET\n\
+        BT /F1 6.5 Tf 385 684.5 Td (2) Tj ET\n\
+        BT /F1 10 Tf 391 680 Td ( in this study.) Tj ET\n\
+        72 140 m 210 140 l S\n\
+        BT /F1 6 Tf 72 128.5 Td (2) Tj ET\n\
+        BT /F1 8 Tf 78 126 Td (Verified independently across all three benchmarks.) Tj ET\n";
+
+    let (doc, context) = read(&layout_pages_pdf(&[content.to_owned()]));
+    assert!(context.diagnostics().is_empty());
+
+    let mut notes = Vec::new();
+    collect_notes(&doc.blocks, &mut notes);
+    assert_eq!(notes.len(), 1, "expected 1 attached footnote: {notes:?}");
+    assert!(notes[0].contains("Verified independently across all three benchmarks."));
+
+    // Verify `x²` stayed intact and the Inline::Note follows `claim`, not `x`/`a`/`b`.
+    let Some(Block::Para(inlines)) = doc.blocks.first() else {
+        panic!("expected Para, got {:?}", doc.blocks);
+    };
+    let rendered = weavon_core::shared::stringify(inlines);
+    assert!(
+        rendered.contains("x\u{00B2}"),
+        "Unicode math exponent x² must remain intact: {rendered:?}"
+    );
+    let note_pos = inlines
+        .iter()
+        .position(|i| matches!(i, Inline::Note(_)))
+        .expect("Inline::Note in paragraph");
+    let before_note = weavon_core::shared::stringify(&inlines[..note_pos]);
+    assert!(
+        before_note.ends_with("claim"),
+        "footnote 2 must attach to `claim`, not math variable; before_note={before_note:?}"
+    );
+}
+
+#[test]
+fn rotated_rect_and_fill_only_line_do_not_create_phantom_ruled_table() {
+    // Rotated stroked rectangles plus fill-only 2-point `m`+`l` `f` segments
+    // around prose must not produce phantom rules or a false ruled table.
+    let content = "\
+        q 0.7071 0.7071 -0.7071 0.7071 200 600 cm 0 0 120 80 re S Q\n\
+        72 680 m 400 680 l f\n\
+        72 650 m 400 650 l F\n\
+        72 620 m 400 620 l f*\n\
+        72 620 m 72 680 l f\n\
+        240 620 m 240 680 l f\n\
+        400 620 m 400 680 l f\n\
+        BT /F1 10 Tf 80 660 Td (Alpha text) Tj ET\n\
+        BT /F1 10 Tf 250 660 Td (Beta text) Tj ET\n\
+        BT /F1 10 Tf 80 632 Td (Gamma paragraph continues cleanly without phantom rules.) Tj ET\n";
+
+    let (doc, context) = read(&layout_pages_pdf(&[content.to_owned()]));
+    assert!(context.diagnostics().is_empty());
+    assert!(
+        !doc.blocks.iter().any(|b| matches!(b, Block::Table(_))),
+        "rotated rects and fill-only 2-point lines must not trigger a ruled table: {:?}",
+        doc.blocks
+    );
+    assert!(block_text(&doc.blocks).contains("Gamma paragraph continues cleanly"));
+}
+
+#[test]
+fn table_caption_between_two_tables_pairs_with_closest_table() {
+    // Table 1 sits at y = 620..680; `Table 2:` caption sits at y = 570 (gap 40pt
+    // below Table 1, within max_table_gap = 60pt, but only 10pt above Table 2
+    // at y = 500..560). The caption must pair with the closer Table 2.
+    let content = "\
+        72 680 m 320 680 l S\n\
+        72 650 m 320 650 l S\n\
+        72 620 m 320 620 l S\n\
+        72 620 m 72 680 l S\n\
+        196 620 m 196 680 l S\n\
+        320 620 m 320 680 l S\n\
+        BT /F2 10 Tf 84 660 Td (FirstA) Tj ET\n\
+        BT /F2 10 Tf 208 660 Td (FirstB) Tj ET\n\
+        BT /F1 10 Tf 84 630 Td (One) Tj ET\n\
+        BT /F1 10 Tf 208 630 Td (10) Tj ET\n\
+        BT /F1 10 Tf 72 570 Td (Table 2: Closer caption belongs to second table.) Tj ET\n\
+        72 560 m 320 560 l S\n\
+        72 530 m 320 530 l S\n\
+        72 500 m 320 500 l S\n\
+        72 500 m 72 560 l S\n\
+        196 500 m 196 560 l S\n\
+        320 500 m 320 560 l S\n\
+        BT /F2 10 Tf 84 540 Td (SecondA) Tj ET\n\
+        BT /F2 10 Tf 208 540 Td (SecondB) Tj ET\n\
+        BT /F1 10 Tf 84 510 Td (Two) Tj ET\n\
+        BT /F1 10 Tf 208 510 Td (20) Tj ET\n";
+
+    let (doc, context) = read(&layout_pages_pdf(&[content.to_owned()]));
+    assert!(context.diagnostics().is_empty());
+    let tables: Vec<&Table> = doc
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Table(t) => Some(t.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tables.len(), 2, "expected 2 tables: {:?}", doc.blocks);
+    assert!(
+        tables[0].caption.long.is_empty(),
+        "earlier farther table must NOT steal Table 2's caption: {:?}",
+        tables[0].caption
+    );
+    assert!(
+        block_text(&tables[1].caption.long)
+            .contains("Table 2: Closer caption belongs to second table."),
+        "closer second table must receive Table 2 caption: {:?}",
+        tables[1].caption
+    );
+}
+
+#[test]
+fn figure_block_does_not_duplicate_caption_in_image_alt() {
+    let content = "\
+        q 240 0 0 90 72 560 cm /Im1 Do Q\n\
+        BT /F1 10 Tf 72 540 Td (Figure 1: Unique diagram caption without duplication.) Tj ET\n";
+    let (doc, context) = read(&layout_pages_pdf(&[content.to_owned()]));
+    assert!(context.diagnostics().is_empty());
+
+    let Some(Block::Figure(fig)) = find_block(&doc.blocks, &|b| matches!(b, Block::Figure(_)))
+    else {
+        panic!("expected Block::Figure in {:?}", doc.blocks);
+    };
+    let cap_text = block_text(&fig.1.long);
+    assert!(cap_text.contains("Figure 1: Unique diagram caption without duplication."));
+    // Image placeholder alt text must not duplicate the full caption.
+    if let [Block::Plain(inlines)] = fig.2.as_slice()
+        && let [Inline::Image(img)] = inlines.as_slice()
+    {
+        assert!(
+            img.1.is_empty(),
+            "figure image alt should be empty when caption holds full text: {:?}",
+            img.1
+        );
+    }
+    let flat = weavon_core::shared::stringify_blocks(&doc.blocks);
+    assert_eq!(
+        flat.matches("Unique diagram caption without duplication.")
+            .count(),
+        1,
+        "caption text must appear once, not duplicated: {flat:?}"
+    );
 }

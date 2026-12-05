@@ -201,29 +201,36 @@ fn overlap_fraction(a0: f64, a1: f64, b0: f64, b1: f64) -> f64 {
     ((hi - lo).max(0.0)) / len
 }
 
-/// Extracts ruled grid tables (supporting `col_span` and `row_span`) from a
-/// region's runs and overlapping vector rules. Returns the recovered tables
-/// sorted top-to-bottom along with a boolean mask of consumed run indices.
-pub(crate) fn extract_ruled_tables(
-    runs: &[&TextRun],
+/// A connected component of intersecting horizontal and vertical rules forming
+/// a candidate ruled table grid (`num_rows >= 2`, `num_cols >= 2`).
+struct RuledGrid {
+    ch: Vec<PageRule>,
+    cv: Vec<PageRule>,
+    xs: Vec<f64>,
+    ys: Vec<f64>,
+    bbox: [f64; 4],
+}
+
+/// Clusters intersecting horizontal and vertical rules (optionally clipped to
+/// `clip_bbox`) into candidate ruled table grids.
+fn detect_ruled_grids(
     rules: &[PageRule],
+    clip_bbox: Option<[f64; 4]>,
     body: f64,
-    cells_left: &mut usize,
     context: &Context,
-) -> Result<(Vec<RecoveredTable>, Vec<bool>)> {
-    let mut consumed = vec![false; runs.len()];
-    if runs.is_empty() || rules.is_empty() || *cells_left < 4 {
-        return Ok((Vec::new(), consumed));
+) -> Result<Vec<RuledGrid>> {
+    if rules.is_empty() {
+        return Ok(Vec::new());
     }
-    let bbox = runs_bbox(runs);
     let pad = body.max(8.0) * 1.5;
     let mut h_raw = Vec::new();
     let mut v_raw = Vec::new();
     for &r in rules {
-        if r.x1 < bbox[0] - pad
-            || r.x0 > bbox[2] + pad
-            || r.y1 < bbox[1] - pad
-            || r.y0 > bbox[3] + pad
+        if let Some(bbox) = clip_bbox
+            && (r.x1 < bbox[0] - pad
+                || r.x0 > bbox[2] + pad
+                || r.y1 < bbox[1] - pad
+                || r.y0 > bbox[3] + pad)
         {
             continue;
         }
@@ -234,12 +241,12 @@ pub(crate) fn extract_ruled_tables(
         }
     }
     if h_raw.is_empty() || v_raw.is_empty() {
-        return Ok((Vec::new(), consumed));
+        return Ok(Vec::new());
     }
     let h_rules = merge_rules(h_raw, true);
     let v_rules = merge_rules(v_raw, false);
     if h_rules.len() + v_rules.len() > MAX_CLUSTER_RULES || h_rules.len() < 2 {
-        return Ok((Vec::new(), consumed));
+        return Ok(Vec::new());
     }
 
     let h_len = h_rules.len();
@@ -269,9 +276,9 @@ pub(crate) fn extract_ruled_tables(
         comp_v.entry(uf.find(h_len + vi)).or_default().push(v);
     }
 
-    let mut tables = Vec::new();
+    let mut grids = Vec::new();
     for (root, ch) in comp_h {
-        let Some(cv) = comp_v.get(&root) else {
+        let Some(cv) = comp_v.remove(&root) else {
             continue;
         };
         if ch.len() < 2 || cv.is_empty() {
@@ -294,15 +301,6 @@ pub(crate) fn extract_ruled_tables(
         if ys.len() < 3 || xs.len() < 3 {
             continue;
         }
-        let num_rows = ys.len() - 1;
-        let num_cols = xs.len() - 1;
-        let Some(grid_area) = num_rows.checked_mul(num_cols) else {
-            continue;
-        };
-        if grid_area > *cells_left || grid_area > MAX_RULED_TABLE_CELLS {
-            continue;
-        }
-
         let Some(&table_x0) = xs.first() else {
             continue;
         };
@@ -315,6 +313,116 @@ pub(crate) fn extract_ruled_tables(
         let Some(&table_y0) = ys.last() else {
             continue;
         };
+        grids.push(RuledGrid {
+            ch,
+            cv,
+            xs,
+            ys,
+            bbox: [table_x0, table_y0, table_x1, table_y1],
+        });
+    }
+    Ok(grids)
+}
+
+/// Returns bounding boxes `[x0, y0, x1, y1]` of connected ruled-table grids
+/// on a page so XY-cut segmentation keeps ruled tables intact instead of
+/// splitting them into prose columns.
+pub(crate) fn ruled_table_bboxes(
+    rules: &[PageRule],
+    body: f64,
+    context: &Context,
+) -> Result<Vec<[f64; 4]>> {
+    let grids = detect_ruled_grids(rules, None, body, context)?;
+    Ok(grids.into_iter().map(|g| g.bbox).collect())
+}
+
+/// Verifies that every section and row of `table` satisfies the Pandoc grid
+/// occupancy invariant: `sum(col_span) + carried_row_spans == col_specs.len()`,
+/// with no overlapping spans and no `row_span` extending past its section end.
+#[cfg(any(test, debug_assertions))]
+pub(crate) fn verify_table_grid_invariant(table: &Table) -> bool {
+    let ncols = table.col_specs.len();
+    let check_section = |rows: &[Row]| -> bool {
+        let mut carried = vec![0usize; ncols];
+        for row in rows {
+            let carried_count = carried.iter().filter(|&&rem| rem > 0).count();
+            let mut emitted_cols = 0usize;
+            let mut col = 0usize;
+            for cell in &row.cells {
+                if cell.col_span < 1 || cell.row_span < 1 {
+                    return false;
+                }
+                let cs = cell.col_span as usize;
+                let rs = cell.row_span as usize;
+                while col < ncols && carried[col] > 0 {
+                    col += 1;
+                }
+                if col + cs > ncols {
+                    return false;
+                }
+                if carried[col..col + cs].iter().any(|&rem| rem > 0) {
+                    return false;
+                }
+                for slot in &mut carried[col..col + cs] {
+                    *slot = rs;
+                }
+                emitted_cols += cs;
+                col += cs;
+            }
+            if carried_count + emitted_cols != ncols {
+                return false;
+            }
+            for slot in &mut carried {
+                *slot = slot.saturating_sub(1);
+            }
+        }
+        carried.iter().all(|&rem| rem == 0)
+    };
+    if !check_section(&table.head.rows) {
+        return false;
+    }
+    for body in &table.bodies {
+        if !check_section(&body.head) || !check_section(&body.body) {
+            return false;
+        }
+    }
+    check_section(&table.foot.rows)
+}
+
+/// Extracts ruled grid tables (supporting `col_span` and `row_span`) from a
+/// region's runs and overlapping vector rules. Returns the recovered tables
+/// sorted top-to-bottom along with a boolean mask of consumed run indices.
+pub(crate) fn extract_ruled_tables(
+    runs: &[&TextRun],
+    rules: &[PageRule],
+    body: f64,
+    cells_left: &mut usize,
+    context: &Context,
+) -> Result<(Vec<RecoveredTable>, Vec<bool>)> {
+    let mut consumed = vec![false; runs.len()];
+    if runs.is_empty() || rules.is_empty() || *cells_left < 4 {
+        return Ok((Vec::new(), consumed));
+    }
+    let bbox = runs_bbox(runs);
+    let grids = detect_ruled_grids(rules, Some(bbox), body, context)?;
+
+    let mut tables = Vec::new();
+    for RuledGrid {
+        ch,
+        cv,
+        xs,
+        ys,
+        bbox: [table_x0, table_y0, table_x1, table_y1],
+    } in grids
+    {
+        let num_rows = ys.len() - 1;
+        let num_cols = xs.len() - 1;
+        let Some(grid_area) = num_rows.checked_mul(num_cols) else {
+            continue;
+        };
+        if grid_area > *cells_left || grid_area > MAX_RULED_TABLE_CELLS {
+            continue;
+        }
 
         let mut inside_runs: Vec<(usize, &TextRun)> = Vec::new();
         for (idx, &run) in runs.iter().enumerate() {
@@ -520,6 +628,10 @@ pub(crate) fn extract_ruled_tables(
             }],
             foot: TableFoot::default(),
         };
+        debug_assert!(
+            verify_table_grid_invariant(&table),
+            "ruled table violates Pandoc grid invariant"
+        );
         tables.push(RecoveredTable {
             block: Block::Table(Box::new(table)),
             bbox: [table_x0, table_y0, table_x1, table_y1],
@@ -874,7 +986,15 @@ pub(crate) fn scan_whitespace_table(
         });
     }
 
-    // Collapse vertically-centered single-cell rowspan lines into the row above.
+    let row_slot_occupied = |row: &GridRow<'_>, col: usize| -> bool {
+        row.cells.iter().enumerate().any(|(c, cell)| {
+            cell.as_ref()
+                .is_some_and(|cell| col >= c && col < c + cell.col_span)
+        })
+    };
+
+    // Collapse vertically-centered single-cell rowspan lines into the row above,
+    // respecting full col_span/row_span occupancy on both adjacent rows.
     let mut collapsed: Vec<GridRow<'_>> = Vec::with_capacity(grid_rows.len());
     let mut idx = 0usize;
     while idx < grid_rows.len() {
@@ -887,12 +1007,19 @@ pub(crate) fn scan_whitespace_table(
                 .collect();
             if populated.len() == 1 {
                 let c = populated[0];
-                let prev_empty = collapsed.last().is_some_and(|p| p.cells[c].is_none());
-                let next_empty = grid_rows[idx + 1].cells[c].is_none();
+                let prev_idx = collapsed.len() - 1;
+                let prev_occupied = collapsed.iter().enumerate().any(|(ri, row)| {
+                    row.cells.iter().enumerate().any(|(cc, cell)| {
+                        cell.as_ref().is_some_and(|cell| {
+                            c >= cc && c < cc + cell.col_span && ri + cell.row_span > prev_idx
+                        })
+                    })
+                });
+                let next_occupied = row_slot_occupied(&grid_rows[idx + 1], c);
                 let single_col = grid_rows[idx].cells[c]
                     .as_ref()
                     .is_some_and(|cell| cell.col_span == 1);
-                prev_empty && next_empty && single_col
+                !prev_occupied && !next_occupied && single_col
             } else {
                 false
             }
@@ -937,8 +1064,8 @@ pub(crate) fn scan_whitespace_table(
     // with sub-headers in remaining columns, include row 1 in header.
     if head_rows <= 1 && num_rows >= 3 {
         let row0_has_span = collapsed[0].cells.iter().flatten().any(|c| c.col_span > 1);
-        let row1_blank_first =
-            collapsed[1].cells[0].is_none() && collapsed[1].cells[1..].iter().any(Option::is_some);
+        let row1_blank_first = !row_slot_occupied(&collapsed[1], 0)
+            && collapsed[1].cells[1..].iter().any(Option::is_some);
         if row0_has_span && row1_blank_first {
             head_rows = 2;
         }
@@ -947,7 +1074,26 @@ pub(crate) fn scan_whitespace_table(
         head_rows = 0;
     }
 
-    // Expand multi-row header col_span / row_span.
+    // Clamp any pre-existing row_spans so they never cross the header/body
+    // boundary or exceed the table, and build an exact occupancy matrix
+    // `occupied[row][col]` covering every cell's full `(row..row+row_span, col..col+col_span)`.
+    let mut occupied = vec![vec![false; k]; num_rows];
+    for (r, row) in collapsed.iter_mut().enumerate() {
+        let section_end = if r < head_rows { head_rows } else { num_rows };
+        for (c, slot) in row.cells.iter_mut().enumerate() {
+            if let Some(cell) = slot {
+                cell.col_span = cell.col_span.clamp(1, k - c);
+                cell.row_span = cell.row_span.clamp(1, section_end - r);
+                for occ_row in &mut occupied[r..r + cell.row_span] {
+                    for occ_slot in &mut occ_row[c..c + cell.col_span] {
+                        *occ_slot = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // Expand multi-row header col_span / row_span while strictly honoring `occupied`.
     if head_rows >= 2 {
         for r in 0..head_rows {
             // Left-aligned header cell above sub-headers in c..=c1.
@@ -955,12 +1101,16 @@ pub(crate) fn scan_whitespace_table(
             while c < k {
                 if let Some(cell) = &collapsed[r].cells[c] {
                     let mut cs = cell.col_span;
+                    let rs = cell.row_span;
                     if r + 1 < head_rows {
                         while c + cs < k
-                            && collapsed[r].cells[c + cs].is_none()
+                            && (r..r + rs).all(|rr| !occupied[rr][c + cs])
                             && collapsed[r + 1].cells[c].is_some()
                             && collapsed[r + 1].cells[c + cs].is_some()
                         {
+                            for occ_row in &mut occupied[r..r + rs] {
+                                occ_row[c + cs] = true;
+                            }
                             cs += 1;
                         }
                     }
@@ -972,14 +1122,14 @@ pub(crate) fn scan_whitespace_table(
                     c += 1;
                 }
             }
-            // Header cells whose column is empty in the sub-header row(s) below.
+            // Header cells whose column is genuinely unoccupied in the sub-header row(s) below.
             for (c, &(tx0, tx1)) in tracks.iter().enumerate().take(k) {
                 let mut rs = match &collapsed[r].cells[c] {
                     Some(cell) if cell.col_span == 1 => cell.row_span,
                     _ => continue,
                 };
                 while r + rs < head_rows
-                    && collapsed[r + rs].cells[c].is_none()
+                    && !occupied[r + rs][c]
                     && !has_h_rule_between(
                         rules,
                         collapsed[r + rs - 1].y,
@@ -988,6 +1138,7 @@ pub(crate) fn scan_whitespace_table(
                         tx1,
                     )
                 {
+                    occupied[r + rs][c] = true;
                     rs += 1;
                 }
                 if let Some(cell_mut) = &mut collapsed[r].cells[c] {
@@ -997,9 +1148,9 @@ pub(crate) fn scan_whitespace_table(
         }
     }
 
-    // Expand grouped first-column row_span in body rows (when column 0 is empty
-    // below a populated cell and other columns are populated without an
-    // intervening horizontal rule).
+    // Expand grouped first-column row_span in body rows (when column 0 is
+    // unoccupied below a populated cell and other columns are populated
+    // without an intervening horizontal rule).
     let mut r = head_rows;
     while r < num_rows {
         let mut rs = match &collapsed[r].cells[0] {
@@ -1010,7 +1161,7 @@ pub(crate) fn scan_whitespace_table(
             }
         };
         while r + rs < num_rows
-            && collapsed[r + rs].cells[0].is_none()
+            && !occupied[r + rs][0]
             && collapsed[r + rs].cells[1..].iter().any(Option::is_some)
             && !has_h_rule_between(
                 rules,
@@ -1020,6 +1171,7 @@ pub(crate) fn scan_whitespace_table(
                 tracks[0].1,
             )
         {
+            occupied[r + rs][0] = true;
             rs += 1;
         }
         if let Some(cell_mut) = &mut collapsed[r].cells[0] {
@@ -1028,7 +1180,8 @@ pub(crate) fn scan_whitespace_table(
         r += rs.max(1);
     }
 
-    // Build Pandoc rows while respecting covered slots for row_span / col_span.
+    // Build Pandoc rows while strictly respecting covered slots for row_span / col_span
+    // so every row satisfies `sum(col_span) + carried_row_spans == k`.
     let build_section = |rows: &[GridRow<'_>], is_header: bool| -> Vec<Row> {
         let mut covered = vec![vec![false; k]; rows.len()];
         let mut out = Vec::with_capacity(rows.len());
@@ -1041,8 +1194,20 @@ pub(crate) fn scan_whitespace_table(
                     continue;
                 }
                 if let Some(cell) = &row.cells[c] {
-                    let cs = cell.col_span.min(k - c).max(1);
-                    let rs = cell.row_span.min(rows.len() - ri).max(1);
+                    let max_cs = cell.col_span.min(k - c).max(1);
+                    let mut cs = 1usize;
+                    while cs < max_cs && !covered[ri][c + cs] {
+                        cs += 1;
+                    }
+                    let max_rs = cell.row_span.min(rows.len() - ri).max(1);
+                    let mut rs = 1usize;
+                    while rs < max_rs
+                        && (c..c + cs).all(|cc| {
+                            !covered[ri + rs][cc] && !row_slot_occupied(&rows[ri + rs], cc)
+                        })
+                    {
+                        rs += 1;
+                    }
                     for cov_row in &mut covered[ri..ri + rs] {
                         for slot in &mut cov_row[c..c + cs] {
                             *slot = true;
@@ -1097,5 +1262,9 @@ pub(crate) fn scan_whitespace_table(
         }],
         foot: TableFoot::default(),
     };
+    debug_assert!(
+        verify_table_grid_invariant(&table),
+        "whitespace table violates Pandoc grid invariant"
+    );
     TableScan::Table(Block::Table(Box::new(table)), count)
 }

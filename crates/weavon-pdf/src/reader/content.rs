@@ -177,7 +177,8 @@ struct PathState {
     cur: Option<(f64, f64)>,
     start: Option<(f64, f64)>,
     segments: Vec<(f64, f64, f64, f64)>,
-    rects: Vec<[f64; 4]>,
+    /// Transformed rectangle corners in perimeter order `[p0, p1, p2, p3]`.
+    rects: Vec<[(f64, f64); 4]>,
     bbox: Option<[f64; 4]>,
     has_curve: bool,
 }
@@ -543,27 +544,17 @@ impl Interpreter<'_, '_> {
                     let corners = [
                         transform(&self.state.ctm, x, y),
                         transform(&self.state.ctm, x + w, y),
-                        transform(&self.state.ctm, x, y + h),
                         transform(&self.state.ctm, x + w, y + h),
+                        transform(&self.state.ctm, x, y + h),
                     ];
-                    let mut x0 = f64::INFINITY;
-                    let mut y0 = f64::INFINITY;
-                    let mut x1 = f64::NEG_INFINITY;
-                    let mut y1 = f64::NEG_INFINITY;
+                    let all_finite = corners
+                        .iter()
+                        .all(|&(cx, cy)| cx.is_finite() && cy.is_finite());
                     for (cx, cy) in corners {
-                        x0 = x0.min(cx);
-                        y0 = y0.min(cy);
-                        x1 = x1.max(cx);
-                        y1 = y1.max(cy);
                         extend_bbox(&mut self.path.bbox, cx, cy);
                     }
-                    if x0.is_finite()
-                        && y0.is_finite()
-                        && x1.is_finite()
-                        && y1.is_finite()
-                        && self.path.rects.len() < MAX_PATH_ITEMS
-                    {
-                        self.path.rects.push([x0, y0, x1, y1]);
+                    if all_finite && self.path.rects.len() < MAX_PATH_ITEMS {
+                        self.path.rects.push(corners);
                     }
                     self.path.cur = Some(corners[0]);
                     self.path.start = Some(corners[0]);
@@ -782,6 +773,12 @@ impl Interpreter<'_, '_> {
             if close
                 && let (Some(cur), Some(start)) = (self.path.cur, self.path.start)
                 && self.path.segments.len() < MAX_PATH_ITEMS
+                && self.path.segments.last().is_none_or(|&(x0, y0, x1, y1)| {
+                    !((x0 - start.0).abs() <= 1e-6
+                        && (y0 - start.1).abs() <= 1e-6
+                        && (x1 - cur.0).abs() <= 1e-6
+                        && (y1 - cur.1).abs() <= 1e-6)
+                })
             {
                 self.path.segments.push((cur.0, cur.1, start.0, start.1));
             }
@@ -790,20 +787,31 @@ impl Interpreter<'_, '_> {
             let bbox = self.path.bbox;
             let has_curve = self.path.has_curve;
 
+            const EDGE_EPS: f64 = 1.5;
             let mut had_non_axis_segment = false;
-            for (x0, y0, x1, y1) in segments {
+            for &(x0, y0, x1, y1) in &segments {
                 let dx = (x1 - x0).abs();
                 let dy = (y1 - y0).abs();
-                if dy <= 1.5 && dx >= 10.0 {
-                    self.push_rule(x0, y0, x1, y1, true);
-                } else if dx <= 1.5 && dy >= 8.0 {
-                    self.push_rule(x0, y0, x1, y1, false);
-                } else if dx > 1.5 && dy > 1.5 {
+                if dx > EDGE_EPS && dy > EDGE_EPS {
                     had_non_axis_segment = true;
+                } else if stroke {
+                    if dy <= EDGE_EPS && dx >= 10.0 {
+                        let ym = (y0 + y1) * 0.5;
+                        self.push_rule(x0, ym, x1, ym, true);
+                    } else if dx <= EDGE_EPS && dy >= 8.0 {
+                        let xm = (x0 + x1) * 0.5;
+                        self.push_rule(xm, y0, xm, y1, false);
+                    }
                 }
             }
-            let mut emitted_rect_graphic = false;
-            for [x0, y0, x1, y1] in rects {
+            // Filled thin axis-aligned bar drawn with a closed multi-segment polygon
+            // (never an open 2-point `m`+`l` segment painted with fill-only `f`/`F`/`f*`).
+            if !stroke
+                && segments.len() >= 3
+                && !had_non_axis_segment
+                && !has_curve
+                && let Some([x0, y0, x1, y1]) = bbox
+            {
                 let w = x1 - x0;
                 let h = y1 - y0;
                 if h <= 4.0 && w >= 10.0 {
@@ -812,12 +820,39 @@ impl Interpreter<'_, '_> {
                 } else if w <= 4.0 && h >= 8.0 {
                     let xm = (x0 + x1) * 0.5;
                     self.push_rule(xm, y0, xm, y1, false);
+                }
+            }
+            let mut emitted_rect_graphic = false;
+            for [p0, p1, p2, p3] in rects {
+                let edges = [(p0, p1), (p1, p2), (p2, p3), (p3, p0)];
+                let x0 = p0.0.min(p1.0).min(p2.0).min(p3.0);
+                let y0 = p0.1.min(p1.1).min(p2.1).min(p3.1);
+                let x1 = p0.0.max(p1.0).max(p2.0).max(p3.0);
+                let y1 = p0.1.max(p1.1).max(p2.1).max(p3.1);
+                let w = x1 - x0;
+                let h = y1 - y0;
+                let all_axis_aligned = edges
+                    .iter()
+                    .all(|&(a, b)| (b.0 - a.0).abs() <= EDGE_EPS || (b.1 - a.1).abs() <= EDGE_EPS);
+                if all_axis_aligned && h <= 4.0 && w >= 10.0 {
+                    let ym = (y0 + y1) * 0.5;
+                    self.push_rule(x0, ym, x1, ym, true);
+                } else if all_axis_aligned && w <= 4.0 && h >= 8.0 {
+                    let xm = (x0 + x1) * 0.5;
+                    self.push_rule(xm, y0, xm, y1, false);
                 } else {
                     if stroke {
-                        self.push_rule(x0, y1, x1, y1, true);
-                        self.push_rule(x0, y0, x1, y0, true);
-                        self.push_rule(x0, y0, x0, y1, false);
-                        self.push_rule(x1, y0, x1, y1, false);
+                        for (a, b) in edges {
+                            let dx = (b.0 - a.0).abs();
+                            let dy = (b.1 - a.1).abs();
+                            if dy <= EDGE_EPS && dx >= 10.0 {
+                                let ym = (a.1 + b.1) * 0.5;
+                                self.push_rule(a.0, ym, b.0, ym, true);
+                            } else if dx <= EDGE_EPS && dy >= 8.0 {
+                                let xm = (a.0 + b.0) * 0.5;
+                                self.push_rule(xm, a.1, xm, b.1, false);
+                            }
+                        }
                     }
                     if w >= 20.0 && h >= 16.0 {
                         self.push_graphic([x0, y0, x1, y1], false);
@@ -979,11 +1014,112 @@ fn matrix_of(operands: &[Object]) -> Option<Matrix> {
 mod tests {
     use super::*;
 
+    fn single_page_content(stream_body: &str) -> PageContent {
+        let mut objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_vec(),
+        ];
+        let mut s = format!("<< /Length {} >>\nstream\n", stream_body.len()).into_bytes();
+        s.extend_from_slice(stream_body.as_bytes());
+        s.extend_from_slice(b"\nendstream");
+        objects.push(s);
+
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend(format!("{} 0 obj\n", i + 1).bytes());
+            pdf.extend_from_slice(body);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        let start = pdf.len();
+        pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+        for off in offsets {
+            pdf.extend(format!("{off:010} 00000 n \n").bytes());
+        }
+        pdf.extend(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .bytes(),
+        );
+        let ctx = weavon_core::Context::pure();
+        let mut budget = Budget::new(&ctx);
+        let mut doc = Document::open(&pdf, &ctx).expect("open pdf");
+        let pages = doc.pages().expect("pages");
+        let mut cache = ResourceCache::default();
+        interpret(&mut doc, &mut cache, &mut budget, &pages[0]).expect("interpret")
+    }
+
     #[test]
     fn multiplies_matrices_in_pdf_order() {
         let scale = [2.0, 0.0, 0.0, 2.0, 0.0, 0.0];
         let shift = [1.0, 0.0, 0.0, 1.0, 10.0, 20.0];
         assert_eq!(multiply(&scale, &shift), [2.0, 0.0, 0.0, 2.0, 10.0, 20.0]);
         assert_eq!(multiply(&shift, &scale), [2.0, 0.0, 0.0, 2.0, 20.0, 40.0]);
+    }
+
+    #[test]
+    fn rotated_and_sheared_rects_emit_only_axis_aligned_rules() {
+        // 45-degree rotated stroked rectangle: zero axis-aligned edges -> zero rules.
+        let rotated =
+            single_page_content("q 0.7071 0.7071 -0.7071 0.7071 200 400 cm 0 0 80 40 re S Q\n");
+        assert!(
+            rotated.rules.is_empty(),
+            "rotated re must emit no rules: {:?}",
+            rotated.rules
+        );
+
+        // Sheared thin filled bar: diagonal long edges -> zero rules.
+        let sheared_bar = single_page_content("q 1 0.5 0 1 100 400 cm 0 0 100 2 re f Q\n");
+        assert!(
+            sheared_bar.rules.is_empty(),
+            "sheared thin bar must emit no rules: {:?}",
+            sheared_bar.rules
+        );
+
+        // Sheared stroked parallelogram: vertical edges stay vertical, top/bottom are sheared.
+        let sheared_box = single_page_content("q 1 0.5 0 1 100 200 cm 0 0 60 40 re S Q\n");
+        assert_eq!(
+            sheared_box.rules.len(),
+            2,
+            "only the 2 vertical edges should emit rules: {:?}",
+            sheared_box.rules
+        );
+        assert!(sheared_box.rules.iter().all(|r| !r.horizontal));
+
+        // 90-degree rotated thin filled bar is axis-aligned -> 1 vertical rule.
+        let rot90_bar = single_page_content("q 0 1 -1 0 300 400 cm 0 0 80 2 re f Q\n");
+        assert_eq!(rot90_bar.rules.len(), 1, "{:?}", rot90_bar.rules);
+        assert!(!rot90_bar.rules[0].horizontal);
+    }
+
+    #[test]
+    fn open_two_point_segments_require_stroke_for_rules() {
+        // Fill-only open 2-point segments paint nothing in PDF and must emit zero rules.
+        let fill_only = single_page_content(
+            "72 500 m 300 500 l f\n\
+             72 480 m 300 480 l F\n\
+             72 460 m 300 460 l f*\n",
+        );
+        assert!(
+            fill_only.rules.is_empty(),
+            "fill-only 2-point segments must emit no rules: {:?}",
+            fill_only.rules
+        );
+
+        // All stroke painting operators emit horizontal rules for 2-point segments.
+        let stroked = single_page_content(
+            "72 440 m 300 440 l S\n\
+             72 420 m 300 420 l s\n\
+             72 400 m 300 400 l B\n\
+             72 380 m 300 380 l B*\n\
+             72 360 m 300 360 l b\n\
+             72 340 m 300 340 l b*\n",
+        );
+        assert_eq!(stroked.rules.len(), 6, "{:?}", stroked.rules);
+        assert!(stroked.rules.iter().all(|r| r.horizontal));
     }
 }
