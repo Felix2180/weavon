@@ -1566,3 +1566,65 @@ fn leading_metadata_paragraphs_keep_their_edges_in_compat_mode() {
     assert_eq!(inlines(&native, "title"), Some(text("My Title")));
     assert_eq!(inlines(&native, "author"), None);
 }
+
+/// Regression: native mode kept the bookmark of a heading as an anchor span,
+/// so a DOCX file of Pandoc gave `# []{#_742ac… .anchor}My Heading`, and a
+/// hyperlink went to the bookmark. As in Pandoc, the anchor goes and the
+/// hyperlink goes to the heading identifier. A bookmark that a `REF` field
+/// uses stays, because the field instruction names it.
+#[test]
+fn native_headings_drop_bookmarks_that_no_field_uses() {
+    let hash = "_742ac2f065067f1d1e4f73990e31bb5ea7f62c0";
+    let heading_paragraph = |name: &str, id: u32, text: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:bookmarkStart w:id="{id}" w:name="{name}"/><w:r><w:t>{text}</w:t></w:r><w:bookmarkEnd w:id="{id}"/></w:p>"#
+        )
+    };
+    let body = [
+        heading_paragraph(hash, 1, "My Heading"),
+        format!(
+            r#"<w:p><w:hyperlink w:anchor="{hash}"><w:r><w:t>the heading</w:t></w:r></w:hyperlink></w:p>"#
+        ),
+        heading_paragraph("_Ref42", 2, "Kept"),
+        concat!(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> REF _Ref42 \h </w:instrText></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Kept</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        )
+        .to_owned(),
+    ]
+    .concat();
+    for mode in [
+        weavon_core::CompatMode::Native,
+        weavon_core::CompatMode::Pandoc3_13,
+    ] {
+        let doc = read_in_mode(&body, mode);
+        assert_eq!(
+            doc.blocks[0],
+            heading(
+                "my-heading",
+                vec![
+                    Inline::Str("My".into()),
+                    Inline::Space,
+                    Inline::Str("Heading".into())
+                ]
+            ),
+            "{mode:?}"
+        );
+        let Block::Para(link) = &doc.blocks[1] else {
+            panic!("{mode:?}: {:?}", doc.blocks[1])
+        };
+        assert!(
+            matches!(&link[0], Inline::Link(b) if b.2.url == "#my-heading"),
+            "{mode:?}: {link:?}"
+        );
+    }
+    let native = read_in_mode(&body, weavon_core::CompatMode::Native);
+    let Block::Header(kept) = &native.blocks[2] else {
+        panic!("{:?}", native.blocks[2])
+    };
+    assert!(
+        matches!(&kept.2[0], Inline::Span(b) if b.0.id == "_Ref42" && b.0.has_class("anchor")),
+        "{:?}",
+        kept.2
+    );
+}

@@ -166,7 +166,13 @@ pub(super) fn apply_identifiers_and_bookmarks(
         &mut retarget,
     );
 
-    if native || !has_anchors {
+    if native {
+        if has_anchors {
+            drop_heading_anchors(blocks, &mut retarget);
+        }
+        return;
+    }
+    if !has_anchors {
         return;
     }
 
@@ -918,6 +924,93 @@ fn strip_anchors_recursive(inlines: &mut Vec<Inline>, out: &mut Vec<Text>) {
             }
             _ => true,
         }
+    });
+}
+
+/// Native mode: removes the bookmark anchors of each heading, as Pandoc
+/// does, so that a heading does not start with `[]{#_742ac… .anchor}`. A
+/// hyperlink to a removed bookmark goes to the heading identifier. An anchor
+/// that a `REF` or `PAGEREF` field (a `word-field` span) uses stays, because
+/// the field instruction names the bookmark.
+fn drop_heading_anchors(blocks: &mut [Block], retarget: &mut HashMap<Text, Text>) {
+    struct Links<'a>(&'a mut HashSet<Text>);
+    impl weavon_ast::walk::Visitor for Links<'_> {
+        fn inline(&mut self, inline: &Inline) {
+            if let Inline::Link(b) = inline
+                && let Some(frag) = b.2.url.strip_prefix('#')
+            {
+                self.0.insert(Text::new(frag));
+            }
+        }
+    }
+    struct Fields(HashSet<Text>);
+    impl weavon_ast::walk::Visitor for Fields {
+        fn inline(&mut self, inline: &Inline) {
+            if let Inline::Span(b) = inline
+                && b.0.has_class("word-field")
+            {
+                weavon_ast::walk::query(&b.1, &mut Links(&mut self.0));
+            }
+        }
+    }
+    struct Headings<'a> {
+        fields: &'a HashSet<Text>,
+        retarget: &'a mut HashMap<Text, Text>,
+    }
+    impl weavon_ast::walk::VisitorMut for Headings<'_> {
+        fn block(&mut self, block: &mut Block) {
+            let Block::Header(b) = block else { return };
+            let (_, attr, inlines) = &mut **b;
+            let mut found = Vec::new();
+            strip_unused_anchors(inlines, self.fields, &mut found);
+            for name in found {
+                if !attr.id.is_empty() && name != attr.id && !name.eq_ignore_ascii_case("_GoBack") {
+                    self.retarget.insert(name, attr.id.clone());
+                }
+            }
+        }
+    }
+    let mut fields = Fields(HashSet::new());
+    for block in blocks.iter() {
+        weavon_ast::walk::query(block, &mut fields);
+    }
+    let mut headings = Headings {
+        fields: &fields.0,
+        retarget,
+    };
+    for block in blocks.iter_mut() {
+        weavon_ast::walk::walk_mut(block, &mut headings);
+    }
+    if !retarget.is_empty() {
+        retarget_links(blocks, retarget);
+    }
+}
+
+/// Removes each anchor span of `inlines` (also inside formatting) whose
+/// name is not in `keep`, and adds its name to `out`.
+fn strip_unused_anchors(inlines: &mut Vec<Inline>, keep: &HashSet<Text>, out: &mut Vec<Text>) {
+    inlines.retain_mut(|inl| {
+        if let Some(id) = is_anchor_span(inl) {
+            if keep.contains(id) {
+                return true;
+            }
+            out.push(Text::from(id));
+            return false;
+        }
+        match inl {
+            Inline::Emph(v)
+            | Inline::Strong(v)
+            | Inline::Underline(v)
+            | Inline::Strikeout(v)
+            | Inline::Superscript(v)
+            | Inline::Subscript(v)
+            | Inline::SmallCaps(v)
+            | Inline::Quoted(_, v) => strip_unused_anchors(v, keep, out),
+            Inline::Link(b) => strip_unused_anchors(&mut b.1, keep, out),
+            Inline::Span(b) => strip_unused_anchors(&mut b.1, keep, out),
+            _ => {}
+        }
+        true
     });
 }
 
