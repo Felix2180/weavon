@@ -549,6 +549,9 @@ fn parse_points_seq(
                 if kind == ChartKind::Bar {
                     let lbl = pair[0].as_str().unwrap_or_else(|| (idx + 1).to_string());
                     check_text_len(&lbl)?;
+                    while derived_labels.len() < idx {
+                        derived_labels.push((derived_labels.len() + 1).to_string());
+                    }
                     derived_labels.push(lbl);
                     points.push((idx as f64, y));
                 } else {
@@ -569,6 +572,9 @@ fn parse_points_seq(
                         .and_then(Val::as_str)
                         .ok_or_else(|| format!("point {idx} is missing `x`"))?;
                     check_text_len(&lbl)?;
+                    while derived_labels.len() < idx {
+                        derived_labels.push((derived_labels.len() + 1).to_string());
+                    }
                     derived_labels.push(lbl);
                     points.push((idx as f64, y));
                 } else {
