@@ -385,7 +385,23 @@ impl Linter<'_> {
             // is the first match after `(`, `<`, `{`, a quote or `=`. A match
             // in the text comes after `[` or a space, and the title is later.
             let link = exact.or_else(|| self.find(&format!("]({url}")));
-            let destination = link.and_then(|link| self.part(link, url, "(<{\"'=", " )>}\"'"));
+            let target_span = link.map(|span| {
+                if Some(span.file) == self.file
+                    && let Some(text) = self
+                        .source
+                        .and_then(|s| s.get(span.start as usize..span.end as usize))
+                    && text.starts_with('[')
+                    && let Some(sep) = text.rfind("](")
+                    && let Some(narrowed) =
+                        self.span(span.start as usize + sep + 1, span.end as usize)
+                {
+                    narrowed
+                } else {
+                    span
+                }
+            });
+            let destination =
+                target_span.and_then(|link| self.part(link, url, "(<{\"'=", " )>}\"'"));
             if let Some(near) = weavon_core::did_you_mean(&target, ids.iter().copied()) {
                 diagnostic = self.suggest(diagnostic, destination, format!("#{near}"));
             }
