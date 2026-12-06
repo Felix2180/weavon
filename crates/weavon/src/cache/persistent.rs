@@ -59,7 +59,7 @@ pub const MAX_CACHE_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
 pub const MAX_DECOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Largest dependency file hashed during cache validation (32 MiB).
-const MAX_DEP_FILE_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_DEP_FILE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Largest AST JSON nesting depth decoded from a cached AST entry.
 const MAX_AST_JSON_DEPTH: usize = 4096;
@@ -151,6 +151,21 @@ impl DepDigest {
         Some(Self {
             path: path.to_string_lossy().into_owned(),
             sha256: digest,
+        })
+    }
+
+    /// Builds a dependency digest from bytes already read by the host during
+    /// conversion, avoiding a second disk read and preventing TOCTOU races.
+    /// Returns `None` if `bytes > MAX_DEP_FILE_BYTES` or `sha256` is not a
+    /// valid 64-char hex digest.
+    #[must_use]
+    pub fn from_recorded(path: impl Into<String>, sha256: String, bytes: u64) -> Option<Self> {
+        if bytes > MAX_DEP_FILE_BYTES || !is_valid_hex_key(&sha256) {
+            return None;
+        }
+        Some(Self {
+            path: path.into(),
+            sha256,
         })
     }
 }
@@ -359,7 +374,19 @@ impl PersistentCache {
     /// I/O errors are returned to the caller, who may ignore them when cache
     /// persistence is best-effort.
     pub fn put_ast(&self, key: &str, entry: &CachedAst) -> io::Result<()> {
-        let payload = encode_ast_payload(entry);
+        self.put_ast_borrowed(key, &entry.document, &entry.included_files, &entry.deps)
+    }
+
+    /// Stores a parsed AST entry atomically under `key` without cloning the
+    /// [`Pandoc`] tree or dependency lists.
+    pub fn put_ast_borrowed(
+        &self,
+        key: &str,
+        document: &Pandoc,
+        included_files: &[String],
+        deps: &[DepDigest],
+    ) -> io::Result<()> {
+        let payload = encode_ast_parts(document, included_files, deps);
         self.write_envelope("ast", key, payload.as_bytes())
     }
 
@@ -709,19 +736,19 @@ fn decode_deps(value: weavon_ast::json::JsonValue<'_>) -> Option<Vec<DepDigest>>
     Some(deps)
 }
 
-fn encode_ast_payload(entry: &CachedAst) -> String {
-    let doc_json = to_json(&entry.document);
+fn encode_ast_parts(document: &Pandoc, included_files: &[String], deps: &[DepDigest]) -> String {
+    let doc_json = to_json(document);
     let mut writer = JsonWriter::new();
     writer.object(|w| {
         w.field_u64("v", u64::from(CACHE_SCHEMA_VERSION))
             .field("included_files", |w| {
                 w.array(|w| {
-                    for file in &entry.included_files {
+                    for file in included_files {
                         w.item_str(file);
                     }
                 });
             })
-            .field("deps", |w| encode_deps(w, &entry.deps))
+            .field("deps", |w| encode_deps(w, deps))
             .field_raw("doc", &doc_json);
     });
     writer.into_string()

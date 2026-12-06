@@ -792,3 +792,77 @@ fn check_baseline_lists_each_baseline_unit_that_does_not_pass() {
     fs::remove_file(&baseline).unwrap();
     assert!(check_baseline(&fixture.root, &oracle, limit).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn filtered_record_with_new_oracle_version_does_not_relabel_unrecorded_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new("oracle-version");
+    // Add a second suite file so we can run a filtered update on only one file.
+    let second_case = fixture.root.join("conformance/cases/s/g.toml");
+    fs::write(
+        &second_case,
+        "from = \"markdown\"\nto = [\"html\"]\n\n[[case]]\nid = \"b\"\ninput = \"second\"\n",
+    )
+    .unwrap();
+
+    let make_oracle = |name: &str, version: &str, tag: &str| {
+        let path = fixture.root.join(name);
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  printf '%s\\n' '{version}'\n  exit 0\nfi\nprintf '%s:' '{tag}'\ncat\n"
+        );
+        fs::write(&path, script).unwrap();
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&path, perms).unwrap();
+        path
+    };
+
+    let oracle_v1 = make_oracle("oracle-v1", "pandoc 3.13", "v1");
+    let oracle_v2 = make_oracle("oracle-v2", "pandoc 3.14", "v2");
+
+    // 1. Record the whole suite with version A (pandoc 3.13).
+    assert!(record(fixture.session("record", &[], &oracle_v1, &oracle_v1)).unwrap());
+    let f_json_v1 = fs::read_to_string(fixture.root.join("conformance/expected/s/f.json")).unwrap();
+    let g_json_v1 = fs::read_to_string(fixture.root.join("conformance/expected/s/g.json")).unwrap();
+    assert!(f_json_v1.contains("\"oracle\": \"pandoc 3.13\""));
+    assert!(g_json_v1.contains("\"oracle\": \"pandoc 3.13\""));
+
+    // 2. Filtered record of only `s/g` with version B (pandoc 3.14).
+    // `s/g` must re-record (because oracle version changed even though input fingerprints
+    // did not) and be relabeled `pandoc 3.14`, while untouched `s/f` MUST keep `pandoc 3.13`.
+    assert!(
+        record(fixture.session("record", &["--filter", "s/g"], &oracle_v2, &oracle_v2)).unwrap()
+    );
+    let f_json_after =
+        fs::read_to_string(fixture.root.join("conformance/expected/s/f.json")).unwrap();
+    let g_json_after =
+        fs::read_to_string(fixture.root.join("conformance/expected/s/g.json")).unwrap();
+    assert!(
+        f_json_after.contains("\"oracle\": \"pandoc 3.13\""),
+        "untouched file was relabeled: {f_json_after}"
+    );
+    assert!(
+        g_json_after.contains("\"oracle\": \"pandoc 3.14\"") && g_json_after.contains("v2:"),
+        "recorded file did not re-record with new oracle: {g_json_after}"
+    );
+
+    // 3. Partial single-unit filter on `s/f/a#read` with version B must NOT relabel `s/f`
+    // while `s/f/a#e2e:html` still holds a version A outcome.
+    assert!(
+        record(fixture.session(
+            "record",
+            &["--filter", "s/f/a#read"],
+            &oracle_v2,
+            &oracle_v2
+        ))
+        .unwrap()
+    );
+    let f_json_partial =
+        fs::read_to_string(fixture.root.join("conformance/expected/s/f.json")).unwrap();
+    assert!(
+        f_json_partial.contains("\"oracle\": \"pandoc 3.13\""),
+        "partially recorded file must not claim pandoc 3.14: {f_json_partial}"
+    );
+}

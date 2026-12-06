@@ -36,6 +36,10 @@ pub(super) fn record(mut session: Session) -> Result<bool, String> {
     let mut errors = 0usize;
     // Only the expected files that change are written again: a write on exFAT is slow.
     let mut changed: BTreeSet<String> = BTreeSet::new();
+    // Track which units were actually recorded in this session and which files had errors,
+    // so an oracle version label is only updated on files whose units were actually re-recorded.
+    let mut recorded_units: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut file_errors: BTreeSet<String> = BTreeSet::new();
 
     // The write units need the document tree from the read units, so the read units run first.
     for phase in [RecordPhase::Independent, RecordPhase::TreeDependent] {
@@ -48,7 +52,7 @@ pub(super) fn record(mut session: Session) -> Result<bool, String> {
             })
             .map(|unit| (unit, session.stdin(unit)))
             .filter(|(unit, stdin)| match stdin {
-                Some(stdin) => all || session.current(unit, stdin).is_none(),
+                Some(stdin) => all || session.current_for_oracle(unit, stdin, &version).is_none(),
                 None => session.stored(unit).is_some(),
             })
             .collect();
@@ -69,12 +73,17 @@ pub(super) fn record(mut session: Session) -> Result<bool, String> {
             let change = match outcome {
                 Some(RecordUpdate::Recorded(outcome)) => {
                     recorded += 1;
+                    recorded_units
+                        .entry(unit.file_key.clone())
+                        .or_default()
+                        .insert(unit.local_id.clone());
                     file.units.insert(unit.local_id.clone(), outcome);
                     true
                 }
                 Some(RecordUpdate::OracleError(error)) => {
                     println!("  ORACLE ERROR {}: {error}", unit.id);
                     errors += 1;
+                    file_errors.insert(unit.file_key.clone());
                     file.units.remove(&unit.local_id).is_some()
                 }
                 Some(RecordUpdate::MissingTree) | None => {
@@ -108,7 +117,16 @@ pub(super) fn record(mut session: Session) -> Result<bool, String> {
                 changed.insert(file_key.clone());
             }
         }
-        if file.oracle != version {
+        // Only update a file's `oracle` label when units in that file were
+        // actually re-recorded in this session without error and no stale
+        // unit from a different oracle version remains un-recorded.
+        let file_recorded = recorded_units.get(file_key);
+        let all_stored_recorded = file_recorded
+            .is_some_and(|done| !done.is_empty() && file.units.keys().all(|id| done.contains(id)));
+        if file.oracle != version
+            && !file_errors.contains(file_key)
+            && (all_stored_recorded || (file.oracle.is_empty() && file_recorded.is_some()))
+        {
             file.oracle = version.clone();
             changed.insert(file_key.clone());
         }
@@ -149,7 +167,7 @@ pub(super) fn verify_oracle(session: Session) -> Result<bool, String> {
     let digest = |unit: &Unit| {
         let stdin = session.stdin(unit)?;
         session
-            .current(unit, &stdin)
+            .current_for_oracle(unit, &stdin, &version)
             .map(|stored| stored.digest(&version))
     };
     let todo: Vec<&Unit> = session
@@ -177,7 +195,7 @@ pub(super) fn verify_oracle(session: Session) -> Result<bool, String> {
         checked += 1;
         let stored = session
             .stdin(unit)
-            .and_then(|stdin| session.current(unit, &stdin));
+            .and_then(|stdin| session.current_for_oracle(unit, &stdin, &version));
         let problem = match (stored, outcome) {
             (Some(stored), Ok(outcome)) if stored.same_result(&outcome) => {
                 cache

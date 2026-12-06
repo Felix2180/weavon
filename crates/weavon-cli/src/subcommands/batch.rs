@@ -27,8 +27,8 @@ use weavon::ast::SortCold as _;
 use weavon::ast::json::JsonWriter;
 use weavon::ast::{Block, Inline, MetaValue, Pandoc};
 use weavon::cache::{
-    BatchCache, CacheKeyBuilder, CachedAst, CachedHost, DEFAULT_CACHE_DIR, DepDigest,
-    PersistentCache, hash_file_content,
+    BatchCache, CacheKeyBuilder, CachedHost, DEFAULT_CACHE_DIR, DepDigest, PersistentCache,
+    hash_file_content,
 };
 use weavon::charts::{ChartOptions, expand_charts};
 use weavon::config::{ResolvedConfig, TargetConfig};
@@ -163,8 +163,19 @@ struct BookCli {
     no_cache: bool,
     verbose: bool,
     json_summary: bool,
+    from: Option<String>,
+    metadata: Vec<(String, String)>,
+    variables: Vec<(String, String)>,
+    template: Option<String>,
+    csl: Option<String>,
+    bibliography: Vec<String>,
+    reference_doc: Option<String>,
+    css: Vec<String>,
+    toc: Option<bool>,
+    number_sections: Option<bool>,
     positionals: Vec<String>,
     has_legacy_flags: bool,
+    unsupported_book_option: Option<String>,
     unknown_option: Option<String>,
 }
 
@@ -178,6 +189,16 @@ struct TargetPlan {
 }
 
 static ATOMIC_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn parse_key_value_arg(raw: &str) -> (String, String) {
+    if let Some((k, v)) = raw.split_once('=') {
+        (k.to_owned(), v.to_owned())
+    } else if let Some((k, v)) = raw.split_once(':') {
+        (k.to_owned(), v.to_owned())
+    } else {
+        (raw.to_owned(), "true".to_owned())
+    }
+}
 
 fn scan_build_args(arguments: &[String]) -> Result<BookCli> {
     let mut cli = BookCli::default();
@@ -249,11 +270,59 @@ fn scan_build_args(arguments: &[String]) -> Result<BookCli> {
                         cli.json_summary = true;
                     }
                 }
-                "from" | "read" | "to" | "write" | "base-url" | "template" | "csl"
-                | "bibliography" | "reference-doc" | "metadata" | "variable" | "css"
-                | "include-root" | "diagram-cache" | "citations-lockfile" | "resolve-citations"
-                | "pdf-fallback" => {
+                "from" | "read" => {
                     cli.has_legacy_flags = true;
+                    cli.from = Some(next_val(&format!("--{name}"), inline, &mut iter)?);
+                }
+                "metadata" => {
+                    cli.has_legacy_flags = true;
+                    let raw = next_val("--metadata", inline, &mut iter)?;
+                    cli.metadata.push(parse_key_value_arg(&raw));
+                }
+                "variable" => {
+                    cli.has_legacy_flags = true;
+                    let raw = next_val("--variable", inline, &mut iter)?;
+                    cli.variables.push(parse_key_value_arg(&raw));
+                }
+                "template" => {
+                    cli.has_legacy_flags = true;
+                    cli.template = Some(next_val("--template", inline, &mut iter)?);
+                }
+                "csl" => {
+                    cli.has_legacy_flags = true;
+                    cli.csl = Some(next_val("--csl", inline, &mut iter)?);
+                }
+                "bibliography" => {
+                    cli.has_legacy_flags = true;
+                    cli.bibliography
+                        .push(next_val("--bibliography", inline, &mut iter)?);
+                }
+                "reference-doc" => {
+                    cli.has_legacy_flags = true;
+                    cli.reference_doc = Some(next_val("--reference-doc", inline, &mut iter)?);
+                }
+                "css" => {
+                    cli.has_legacy_flags = true;
+                    cli.css.push(next_val("--css", inline, &mut iter)?);
+                }
+                "toc" | "table-of-contents" => {
+                    cli.has_legacy_flags = true;
+                    cli.toc = Some(true);
+                }
+                "no-toc" => {
+                    cli.has_legacy_flags = true;
+                    cli.toc = Some(false);
+                }
+                "number-sections" => {
+                    cli.has_legacy_flags = true;
+                    cli.number_sections = Some(true);
+                }
+                "to" | "write" | "output" | "base-url" | "include-root" | "diagram-cache"
+                | "citations-lockfile" | "resolve-citations" | "pdf-fallback" => {
+                    cli.has_legacy_flags = true;
+                    if cli.unsupported_book_option.is_none() {
+                        cli.unsupported_book_option = Some(format!("--{name}"));
+                    }
                     if inline.is_none() {
                         let _ = iter.next();
                     }
@@ -261,14 +330,14 @@ fn scan_build_args(arguments: &[String]) -> Result<BookCli> {
                 "standalone"
                 | "main-content"
                 | "emit-llms-txt"
-                | "toc"
-                | "table-of-contents"
-                | "number-sections"
                 | "math-svg"
                 | "docx-live-fields"
                 | "allow-include-outside"
                 | "print-config" => {
                     cli.has_legacy_flags = true;
+                    if cli.unsupported_book_option.is_none() {
+                        cli.unsupported_book_option = Some(format!("--{name}"));
+                    }
                 }
                 _ => {
                     cli.has_legacy_flags = true;
@@ -279,19 +348,68 @@ fn scan_build_args(arguments: &[String]) -> Result<BookCli> {
             }
             continue;
         }
-        // Short option
+        // Short option (supports attached values like `-j4`, `-fgfm`, `-Mtitle=Draft`)
         let short = &arg[1..];
-        if let Some(rest) = short.strip_prefix('j') {
-            let raw = if rest.is_empty() {
-                next_val("-j", None, &mut iter)?
-            } else {
-                rest.to_owned()
+        let mut chars = short.chars();
+        let Some(first) = chars.next() else {
+            continue;
+        };
+        let rest = chars.as_str();
+        let take_short_val =
+            |flag: &str, rest: &str, it: &mut std::slice::Iter<'_, String>| -> Result<String> {
+                if !rest.is_empty() {
+                    Ok(rest.to_owned())
+                } else {
+                    next_val(flag, None, it)
+                }
             };
-            cli.jobs = Some(crate::native::parse_jobs(&raw)?);
-        } else {
-            cli.has_legacy_flags = true;
-            if matches!(short, "f" | "r" | "t" | "w" | "o" | "M" | "V" | "c" | "d") {
-                let _ = iter.next();
+        match first {
+            'j' => {
+                let raw = take_short_val("-j", rest, &mut iter)?;
+                cli.jobs = Some(crate::native::parse_jobs(&raw)?);
+            }
+            'f' | 'r' => {
+                cli.has_legacy_flags = true;
+                cli.from = Some(take_short_val(&format!("-{first}"), rest, &mut iter)?);
+            }
+            'M' => {
+                cli.has_legacy_flags = true;
+                let raw = take_short_val("-M", rest, &mut iter)?;
+                cli.metadata.push(parse_key_value_arg(&raw));
+            }
+            'V' => {
+                cli.has_legacy_flags = true;
+                let raw = take_short_val("-V", rest, &mut iter)?;
+                cli.variables.push(parse_key_value_arg(&raw));
+            }
+            'c' => {
+                cli.has_legacy_flags = true;
+                cli.css.push(take_short_val("-c", rest, &mut iter)?);
+            }
+            'N' if rest.is_empty() => {
+                cli.has_legacy_flags = true;
+                cli.number_sections = Some(true);
+            }
+            't' | 'w' | 'o' | 'd' => {
+                cli.has_legacy_flags = true;
+                if cli.unsupported_book_option.is_none() {
+                    cli.unsupported_book_option = Some(format!("-{first}"));
+                }
+                if rest.is_empty() {
+                    let _ = iter.next();
+                }
+            }
+            's' if rest.is_empty() => {
+                cli.has_legacy_flags = true;
+                if cli.unsupported_book_option.is_none() {
+                    cli.unsupported_book_option = Some("-s".to_owned());
+                }
+            }
+            _ => {
+                cli.has_legacy_flags = true;
+                if cli.unknown_option.is_none() {
+                    cli.unknown_option = Some(arg.clone());
+                }
             }
         }
     }
@@ -312,6 +430,20 @@ fn load_raw_book_config(
     crate::native::config::load(&native, cli.sandbox, &cli.positionals, host)
 }
 
+/// Unconditionally removes `pdf-css` from both `metadata` and `variables`
+/// (and their origin records), returning `true` when either map contained it.
+fn strip_untrusted_book_pdf_css(config: &mut ResolvedConfig) -> bool {
+    let removed_meta = config.metadata.remove("pdf-css").is_some();
+    let removed_var = config.variables.remove("pdf-css").is_some();
+    if removed_meta || removed_var {
+        config.origins.remove("metadata.pdf-css");
+        config.origins.remove("variables.pdf-css");
+        true
+    } else {
+        false
+    }
+}
+
 fn apply_book_trust_policy(config: ResolvedConfig, trusted: bool) -> ResolvedConfig {
     if trusted {
         return config;
@@ -324,17 +456,66 @@ fn apply_book_trust_policy(config: ResolvedConfig, trusted: bool) -> ResolvedCon
         .to_owned();
     let mut restricted = crate::native::config::restrict(config);
     restricted.restrict_book_targets();
-    if restricted.metadata.remove("pdf-css").is_some()
-        || restricted.variables.remove("pdf-css").is_some()
-    {
-        restricted.origins.remove("metadata.pdf-css");
-        restricted.origins.remove("variables.pdf-css");
+    if strip_untrusted_book_pdf_css(&mut restricted) {
         let _ = writeln!(
             std::io::stderr(),
             "[WARNING] {name}: 'pdf-css' needs --trust-config and was skipped"
         );
     }
     restricted
+}
+
+fn apply_book_cli_overrides(config: &mut ResolvedConfig, cli: &BookCli) {
+    if let Some(from) = &cli.from {
+        config.from = Some(from.clone());
+    }
+    for (k, v) in &cli.metadata {
+        if k == "title" {
+            config.title = Some(v.clone());
+        }
+        config.metadata.insert(k.clone(), v.clone());
+    }
+    for (k, v) in &cli.variables {
+        config.variables.insert(k.clone(), v.clone());
+    }
+    if let Some(tpl) = &cli.template {
+        config.template = Some(tpl.clone());
+        for target in &mut config.targets {
+            target.template = None;
+        }
+    }
+    if let Some(csl) = &cli.csl {
+        config.csl = Some(csl.clone());
+    }
+    if !cli.bibliography.is_empty() {
+        config.bibliography.extend(cli.bibliography.iter().cloned());
+    }
+    if let Some(ref_doc) = &cli.reference_doc {
+        config.reference_doc = Some(ref_doc.clone());
+        for target in &mut config.targets {
+            target.reference_doc = None;
+        }
+    }
+    if !cli.css.is_empty() {
+        config.css.extend(cli.css.iter().cloned());
+        for target in &mut config.targets {
+            if !target.css.is_empty() {
+                target.css.extend(cli.css.iter().cloned());
+            }
+        }
+    }
+    if let Some(toc) = cli.toc {
+        config.toc = Some(toc);
+        for target in &mut config.targets {
+            target.toc = Some(toc);
+        }
+    }
+    if let Some(number_sections) = cli.number_sections {
+        config.number_sections = Some(number_sections);
+        for target in &mut config.targets {
+            target.number_sections = Some(number_sections);
+        }
+    }
 }
 
 pub(super) fn run(arguments: &[String]) -> Result<i32> {
@@ -345,6 +526,14 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
             return Err(Error::Option(
                 format!(
                     "weavon build: unknown option {unknown}.\nTry weavon build --help for more information."
+                )
+                .into(),
+            ));
+        }
+        if let Some(unsupported) = &cli.unsupported_book_option {
+            return Err(Error::Option(
+                format!(
+                    "weavon build: option {unsupported} cannot be used with --target.\nTry omitting --target for batch conversion, or set the option in weavon.yaml."
                 )
                 .into(),
             ));
@@ -393,7 +582,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
 
 fn run_project_build(cli: &BookCli) -> Result<i32> {
     let mut host = weavon::NativeHost;
-    let (config, trusted) = match load_raw_book_config(cli, &mut host)? {
+    let (mut config, trusted) = match load_raw_book_config(cli, &mut host)? {
         Some((cfg, trusted)) => (apply_book_trust_policy(cfg, trusted), trusted),
         None => {
             if let Some(profile) = &cli.profile {
@@ -404,6 +593,7 @@ fn run_project_build(cli: &BookCli) -> Result<i32> {
             (ResolvedConfig::default(), true)
         }
     };
+    apply_book_cli_overrides(&mut config, cli);
     run_multi_target_book(cli, config, trusted)
 }
 
@@ -476,7 +666,11 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
             .unwrap_or_else(|| join(&project_dir, DEFAULT_CACHE_DIR));
         PersistentCache::open(&dir).map(Arc::new)
     };
-    let book_dep_hash = build_dep_hash_for_book(&config, &project_dir, &targets, trusted, cli);
+    let book_dep_hash = if persistent_cache.is_some() {
+        build_dep_hash_for_book(&config, &project_dir, &targets, trusted, cli)
+    } else {
+        String::new()
+    };
     let cache = BatchCache::new();
     let sandboxed = cli.sandbox || !trusted;
     let (mut assembled, book_extensions, mut book_media) = assemble_book(
@@ -1173,6 +1367,100 @@ fn is_html_target(format: &str) -> bool {
     matches!(format, "html" | "html5" | "html4")
 }
 
+#[cfg(unix)]
+type FileIdentity = (u64, u64);
+
+#[cfg(not(unix))]
+type FileIdentity = ();
+
+#[cfg(unix)]
+fn file_identity(path: &Path) -> Option<FileIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_identity(_path: &Path) -> Option<FileIdentity> {
+    None
+}
+
+/// Shared build output planner that reserves all inputs, document outputs,
+/// and generated index files (`search.json`, `llms.txt`, `llms-full.txt`)
+/// before any worker starts or any file is written.
+#[derive(Default)]
+struct OutputPlanner {
+    inputs_by_path: HashMap<String, (String, PathBuf)>,
+    inputs_by_id: HashMap<FileIdentity, (String, PathBuf)>,
+    outputs_by_path: HashMap<String, String>,
+    outputs_by_id: HashMap<FileIdentity, String>,
+}
+
+impl OutputPlanner {
+    fn register_input(&mut self, role: String, path: &Path) {
+        let resolved = resolve_real_path(path).unwrap_or_else(|_| path.to_path_buf());
+        let key = resolved.to_string_lossy().to_lowercase();
+        self.inputs_by_path
+            .entry(key)
+            .or_insert_with(|| (role.clone(), resolved.clone()));
+        if let Some(id) = file_identity(&resolved).or_else(|| file_identity(path)) {
+            self.inputs_by_id.entry(id).or_insert((role, resolved));
+        }
+    }
+
+    fn register_output(
+        &mut self,
+        role: String,
+        path: &Path,
+        approved_root: &Path,
+        label: &str,
+    ) -> Result<PathBuf> {
+        let resolved = ensure_within_root(approved_root, path, label, &path.to_string_lossy())?;
+        if resolved == approved_root {
+            return Err(Error::Option(
+                format!(
+                    "weavon build: {role} '{}' cannot overwrite output-dir itself",
+                    path.display()
+                )
+                .into(),
+            ));
+        }
+        let key = resolved.to_string_lossy().to_lowercase();
+        let id = file_identity(&resolved).or_else(|| file_identity(path));
+        if let Some((in_role, in_path)) = self
+            .inputs_by_path
+            .get(&key)
+            .or_else(|| id.and_then(|fid| self.inputs_by_id.get(&fid)))
+        {
+            return Err(Error::Option(
+                format!(
+                    "weavon build: {role} '{}' would overwrite {in_role} '{}'",
+                    resolved.display(),
+                    in_path.display()
+                )
+                .into(),
+            ));
+        }
+        if let Some(prev) = self
+            .outputs_by_path
+            .get(&key)
+            .or_else(|| id.and_then(|fid| self.outputs_by_id.get(&fid)))
+        {
+            return Err(Error::Option(
+                format!(
+                    "weavon build: colliding outputs — {prev} and {role} both write to '{}'. Rename an input or set distinct `output-file` values.",
+                    resolved.display()
+                )
+                .into(),
+            ));
+        }
+        self.outputs_by_path.insert(key, role.clone());
+        if let Some(fid) = id {
+            self.outputs_by_id.insert(fid, role);
+        }
+        Ok(resolved)
+    }
+}
+
 /// Computes and validates all target output paths and HTML search index paths
 /// for containment inside `approved_output_root` and zero collisions BEFORE
 /// any worker spawns.
@@ -1193,11 +1481,10 @@ fn plan_target_outputs(
         .count();
 
     let mut plans = Vec::with_capacity(targets.len());
-    let mut seen: HashMap<String, String> = HashMap::new();
-    let input_set: HashSet<String> = input_paths
-        .iter()
-        .map(|p| p.to_string_lossy().to_lowercase())
-        .collect();
+    let mut planner = OutputPlanner::default();
+    for path in input_paths {
+        planner.register_input("an input file".to_owned(), path);
+    }
 
     for target in targets {
         let dest = if let Some(custom) = &target.output_file {
@@ -1219,43 +1506,12 @@ fn plan_target_outputs(
             PathBuf::from(target_output_path(output_dir, config, target, chapters))
         };
 
-        let resolved_out = ensure_within_root(
-            approved_output_root,
+        let resolved_out = planner.register_output(
+            format!("target '{}' output", target.format),
             &dest,
+            approved_output_root,
             &format!("target '{}' output-file", target.format),
-            &dest.to_string_lossy(),
         )?;
-        if resolved_out == approved_output_root {
-            return Err(Error::Option(
-                format!(
-                    "weavon build: target '{}' output-file '{}' cannot overwrite output-dir itself",
-                    target.format,
-                    dest.display()
-                )
-                .into(),
-            ));
-        }
-        let out_key = resolved_out.to_string_lossy().to_lowercase();
-        if input_set.contains(&out_key) {
-            return Err(Error::Option(
-                format!(
-                    "weavon build: target '{}' output '{}' would overwrite an input file",
-                    target.format,
-                    resolved_out.display()
-                )
-                .into(),
-            ));
-        }
-        if let Some(prev) = seen.insert(out_key, format!("target '{}'", target.format)) {
-            return Err(Error::Option(
-                format!(
-                    "weavon build: colliding outputs — {prev} and target '{}' both write to '{}'. Set distinct `output-file` values.",
-                    target.format,
-                    resolved_out.display()
-                )
-                .into(),
-            ));
-        }
 
         let enable_search = is_html_target(&target.format)
             && target.search.or(config.search).unwrap_or(is_multi_chapter);
@@ -1275,33 +1531,12 @@ fn plan_target_outputs(
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or_else(|| Path::new(output_dir))
                 .join(&fetch_name);
-            let resolved_search = ensure_within_root(
-                approved_output_root,
+            let resolved_search = planner.register_output(
+                format!("target '{}' search index", target.format),
                 &search_dest,
+                approved_output_root,
                 &format!("target '{}' search index", target.format),
-                &search_dest.to_string_lossy(),
             )?;
-            let search_key = resolved_search.to_string_lossy().to_lowercase();
-            if input_set.contains(&search_key) {
-                return Err(Error::Option(
-                    format!(
-                        "weavon build: target '{}' search index '{}' would overwrite an input file",
-                        target.format,
-                        resolved_search.display()
-                    )
-                    .into(),
-                ));
-            }
-            let owner = format!("target '{}' search index", target.format);
-            if let Some(prev) = seen.insert(search_key, owner.clone()) {
-                return Err(Error::Option(
-                    format!(
-                        "weavon build: colliding outputs — {prev} and {owner} both write to '{}'. Set distinct `output-file` values.",
-                        resolved_search.display()
-                    )
-                    .into(),
-                ));
-            }
             (Some(resolved_search), Some(fetch_name))
         } else {
             (None, None)
@@ -1472,10 +1707,7 @@ fn assemble_book(
             all_include_deps.extend(cached.deps);
             cached.document
         } else {
-            let saved_media = std::mem::take(&mut context.media);
-            let log_len_before = context.log().len();
-            let diag_len_before = context.diagnostics().len();
-            let (parsed_res, recorded) = crate::convert::record_host_reads(&mut context, |ctx| {
+            let parse_chapter = |ctx: &mut Context| -> Result<(Pandoc, Vec<String>)> {
                 let mut ch_doc = match reader {
                     Reader::Binary(r) => r.read(&bytes, &reader_opts, ctx)?,
                     Reader::Text(r) => {
@@ -1499,27 +1731,20 @@ fn assemble_book(
                     };
                     included_files = expand_includes(&mut ch_doc, &include, ctx)?;
                 }
-                Ok::<_, weavon::Error>((ch_doc, included_files))
-            });
-            let chapter_media = std::mem::replace(&mut context.media, saved_media);
-            let chapter_wrote_media = !chapter_media.is_empty();
-            for (path, item) in chapter_media.iter() {
-                context.media.insert(path.clone(), item.clone());
-            }
-            let (ch_doc, included_files) = parsed_res?;
+                Ok((ch_doc, included_files))
+            };
             if let (Some(pc), Some(key)) = (persistent_cache, chapter_key.as_deref()) {
-                let mut dep_paths = std::collections::BTreeSet::new();
-                dep_paths.extend(recorded.paths);
-                dep_paths.extend(included_files.iter().cloned());
-                let mut ch_deps = Vec::new();
-                let mut deps_ok = !recorded.untrackable;
-                for dep_path in &dep_paths {
-                    if let Some(digest) = DepDigest::from_path(dep_path) {
-                        ch_deps.push(digest);
-                    } else {
-                        deps_ok = false;
-                    }
+                let saved_media = std::mem::take(&mut context.media);
+                let log_len_before = context.log().len();
+                let diag_len_before = context.diagnostics().len();
+                let (parsed_res, recorded) =
+                    crate::convert::record_host_reads(&mut context, parse_chapter);
+                let chapter_media = std::mem::replace(&mut context.media, saved_media);
+                let chapter_wrote_media = !chapter_media.is_empty();
+                for (path, item) in chapter_media.iter() {
+                    context.media.insert(path.clone(), item.clone());
                 }
+                let (ch_doc, included_files) = parsed_res?;
                 let has_media_or_shadow = chapter_wrote_media || context.office_shadow.is_some();
                 let has_warning_or_error = context.log()[log_len_before..]
                     .iter()
@@ -1530,19 +1755,19 @@ fn assemble_book(
                             weavon::Severity::Warning | weavon::Severity::Error
                         )
                     });
-                if deps_ok && !has_media_or_shadow && !has_warning_or_error {
-                    let _ = pc.put_ast(
-                        key,
-                        &CachedAst {
-                            document: ch_doc.clone(),
-                            included_files,
-                            deps: ch_deps.clone(),
-                        },
-                    );
+                if let Some(ch_deps) =
+                    crate::convert::finalize_recorded_deps(&recorded, &included_files)
+                {
+                    if !has_media_or_shadow && !has_warning_or_error {
+                        let _ = pc.put_ast_borrowed(key, &ch_doc, &included_files, &ch_deps);
+                    }
+                    all_include_deps.extend(ch_deps);
                 }
-                all_include_deps.extend(ch_deps);
+                ch_doc
+            } else {
+                let (ch_doc, _included_files) = parse_chapter(&mut context)?;
+                ch_doc
             }
-            ch_doc
         };
         for (k, v) in ch_doc.meta.0 {
             assembled.meta.0.entry(k).or_insert(v);
@@ -2100,7 +2325,7 @@ $custom-css$
 $if(author)$  <p class="book-author">$author$</p>$endif$
 $if(search)$  <input id="book-search" type="search" placeholder="Search..." aria-label="Search book">
   <div id="search-results" hidden></div>$endif$
-  <nav id="book-toc" aria-label="Table of contents">$toc$</nav>
+$if(toc)$  <nav id="book-toc" aria-label="Table of contents">$toc$</nav>$endif$
 </aside>
 <main class="content">
 $body$
@@ -2177,62 +2402,69 @@ fn render_html_book(
     let search_json = plan.search_path.as_ref().map(|_| build_search_index(doc));
     let enable_search = search_json.is_some();
 
-    let writer = formats::writer_with_mode("html5", CompatMode::Native)
-        .ok_or_else(|| Error::UnknownWriter("html5".into()))?;
+    let html_format = if target.format == "html4" {
+        "html4"
+    } else {
+        "html5"
+    };
+    let writer = formats::writer_with_mode(html_format, CompatMode::Native)
+        .ok_or_else(|| Error::UnknownWriter(html_format.into()))?;
     let mut opts = WriterOptions::default();
     opts.native_features = true;
-    opts.extensions = default_extensions("html5");
+    opts.extensions = default_extensions(html_format);
+    opts.extensions.enable(Extension::RawHtml);
     opts.number_sections = target
         .number_sections
         .or(config.number_sections)
         .unwrap_or(false);
 
-    // Split top-level blocks into chapter sections at level-1 headings.
+    // Wrap each chapter slice in `<section class="chapter" id="chapter-N">`
+    // raw HTML boundaries and render the entire assembled book in ONE writer
+    // pass so footnote IDs (`fn1`, `fn2`, `fnref1`, `fnref2`, ...) and
+    // section numbering stay globally continuous across chapters.
     let chapter_slices = split_chapters(&doc.blocks);
-    let mut body_html = String::new();
-    // Each chapter is written alone, so the numbers of the earlier chapters
-    // become the offset of the top-level section number. The numbers then
-    // agree with the cross-references (`sec. 2`).
-    let mut numbered_chapters = 0i64;
+    let mut book_blocks = Vec::with_capacity(doc.blocks.len() + chapter_slices.len() * 2);
     for (idx, slice) in chapter_slices.iter().enumerate() {
-        if let Some(first) = opts.number_offset.first_mut() {
-            *first = numbered_chapters;
-        } else {
-            opts.number_offset.push(numbered_chapters);
-        }
-        numbered_chapters += slice
-            .iter()
-            .filter(|block| {
-                matches!(block, Block::Header(header) if header.0 == 1
-                    && !header.1.has_class("unnumbered")
-                    && !header.1.has_class("-"))
-            })
-            .count() as i64;
-        let chunk = Pandoc {
-            meta: doc.meta.clone(),
-            blocks: slice.to_vec(),
-        };
-        let rendered = match writer.write(&chunk, &opts, ctx)? {
-            Output::Text(t) => t.into_string(),
-            Output::Binary(b) => String::from_utf8_lossy(&b).into_owned(),
-        };
-        let _ = write!(
-            body_html,
-            "<section class=\"chapter\" id=\"chapter-{}\">\n{rendered}\n</section>\n",
-            idx + 1
-        );
+        book_blocks.push(Block::RawBlock(Box::new((
+            weavon::ast::Format("html".into()),
+            format!("<section class=\"chapter\" id=\"chapter-{}\">", idx + 1).into(),
+        ))));
+        book_blocks.extend(slice.iter().cloned());
+        book_blocks.push(Block::RawBlock(Box::new((
+            weavon::ast::Format("html".into()),
+            "</section>".into(),
+        ))));
+    }
+    let assembled_book = Pandoc {
+        meta: doc.meta.clone(),
+        blocks: book_blocks,
+    };
+    let body_html = match writer.write(&assembled_book, &opts, ctx)? {
+        Output::Text(t) => t.into_string(),
+        Output::Binary(b) => String::from_utf8_lossy(&b).into_owned(),
+    };
+    if body_html.len() as u64 > ctx.limits.max_output_size {
+        return Err(Error::App(
+            "The HTML book body exceeds the output limit.".into(),
+        ));
     }
 
-    let mut toc_html = String::from("<ul>\n");
-    for (level, id, text) in &toc_entries {
-        let _ = writeln!(
-            toc_html,
-            "  <li class=\"lvl-{level}\"><a href=\"#{}\">{}</a></li>",
-            escape_html(id),
-            escape_html(text)
-        );
-    }
-    toc_html.push_str("</ul>");
+    let include_toc = target.toc.or(config.toc).unwrap_or(true);
+    let toc_html = if include_toc {
+        let mut html = String::from("<ul>\n");
+        for (level, id, text) in &toc_entries {
+            let _ = writeln!(
+                html,
+                "  <li class=\"lvl-{level}\"><a href=\"#{}\">{}</a></li>",
+                escape_html(id),
+                escape_html(text)
+            );
+        }
+        html.push_str("</ul>");
+        Some(html)
+    } else {
+        None
+    };
 
     let custom_css = escape_css_for_style_tag(&load_inline_css(target, config, ctx));
     let title = doc
@@ -2262,7 +2494,7 @@ fn render_html_book(
     let tpl = if let Some(custom_path) = target.template.as_deref().or(config.template.as_deref()) {
         load_cached_template(
             Some(custom_path),
-            "html5",
+            html_format,
             cache,
             ctx.limits.max_nesting_depth,
         )?
@@ -2284,7 +2516,9 @@ fn render_html_book(
         vars.insert("author", weavon_templates::Val::text(escape_html(&author)));
     }
     vars.insert("lang", weavon_templates::Val::text(escape_html(&lang)));
-    vars.insert("toc", weavon_templates::Val::text(toc_html));
+    if let Some(toc) = toc_html {
+        vars.insert("toc", weavon_templates::Val::text(toc));
+    }
     vars.insert("body", weavon_templates::Val::text(body_html));
     vars.insert("search", weavon_templates::Val::Bool(enable_search));
     if let Some(fetch_name) = &plan.search_fetch_name {
@@ -2295,7 +2529,7 @@ fn render_html_book(
     }
     vars.insert("custom-css", weavon_templates::Val::text(custom_css));
 
-    let rendered = tpl.render(&vars).render(None);
+    let rendered = ctx.render_template(&tpl, &vars, None)?;
     if let (Some(search_path), Some(json)) = (&plan.search_path, &search_json) {
         write_bytes_atomic(search_path, json.as_bytes())?;
     }
@@ -2617,10 +2851,29 @@ pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i
         .iter()
         .map(|job| output_path(&output_dir, &job.relative, extension))
         .collect();
-    for out in &outputs {
-        ensure_within_root(&approved_output_root, Path::new(out), "output", out)?;
+    let mut planner = OutputPlanner::default();
+    for job in &jobs {
+        planner.register_input(format!("input '{}'", job.input), Path::new(&job.input));
     }
-    check_collisions(&jobs, &outputs)?;
+    for (job, out) in jobs.iter().zip(&outputs) {
+        planner.register_output(
+            format!("output for '{}'", job.input),
+            Path::new(out),
+            &approved_output_root,
+            "output",
+        )?;
+    }
+    if settings.native.emit_llms_txt {
+        for index_name in ["llms.txt", "llms-full.txt"] {
+            let index_path = Path::new(&output_dir).join(index_name);
+            planner.register_output(
+                format!("generated index '{index_name}'"),
+                &index_path,
+                &approved_output_root,
+                index_name,
+            )?;
+        }
+    }
     let threads = settings
         .native
         .jobs
@@ -2656,7 +2909,9 @@ pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i
             .unwrap_or_else(|| DEFAULT_CACHE_DIR.to_owned());
         PersistentCache::open(&cache_dir).map(Arc::new)
     };
-    let build_dep_hash = build_dep_hash_for_batch(&settings);
+    let build_dep_hash = persistent_cache
+        .as_ref()
+        .map(|_| build_dep_hash_for_batch(&settings));
     let next = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
     let results: Vec<Mutex<Option<Done>>> = jobs.iter().map(|_| Mutex::new(None)).collect();
@@ -2678,7 +2933,7 @@ pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i
                 &cache,
                 optimizer.as_deref(),
                 persistent_cache.as_ref(),
-                &build_dep_hash,
+                build_dep_hash.as_deref(),
             );
             if done.error.is_some() && !settings.native.keep_going {
                 stop.store(true, Ordering::Relaxed);
@@ -2800,7 +3055,7 @@ fn convert_one(
     cache: &Arc<BatchCache>,
     optimizer: Option<&AssetOptimizer>,
     persistent_cache: Option<&Arc<PersistentCache>>,
-    build_dep_hash: &str,
+    build_dep_hash: Option<&str>,
 ) -> Done {
     let mut file_settings = settings.clone();
     file_settings.input_files = None;
@@ -2842,7 +3097,7 @@ fn convert_one(
         process_exits: false,
         loss_report: None,
         persistent_cache: persistent_cache.cloned(),
-        build_dep_hash: Some(build_dep_hash.to_owned()),
+        build_dep_hash: build_dep_hash.map(str::to_owned),
     };
     if let Err(error) = crate::convert::run_with(file_settings, vec![job.input.clone()], hooks) {
         return Done {
@@ -2907,21 +3162,6 @@ fn llms_entry(
         description: None,
         markdown,
     })
-}
-
-/// Fails when two inputs have one output path. The check ignores the case
-/// of letters, because many file systems do.
-fn check_collisions(jobs: &[Job], outputs: &[String]) -> Result<()> {
-    let mut seen: HashMap<String, &Job> = HashMap::new();
-    for (job, output) in jobs.iter().zip(outputs) {
-        if let Some(first) = seen.insert(output.to_lowercase(), job) {
-            return Err(Error::Option(format!(
-                "weavon: the inputs '{}' and '{}' both give the output '{output}'. Rename one input or convert them in two runs.",
-                first.input, job.input
-            ).into()));
-        }
-    }
-    Ok(())
 }
 
 fn write_llms_txt(output_dir: &str, entries: &[LlmsEntry]) -> Result<()> {
@@ -3291,6 +3531,242 @@ mod tests {
         assert!(
             !text.contains("Secret note") && !text.contains("Nested note"),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn strip_untrusted_book_pdf_css_covers_all_four_combinations() {
+        let make = |has_meta: bool, has_var: bool| {
+            let mut cfg = ResolvedConfig::default();
+            if has_meta {
+                cfg.metadata.insert("pdf-css".into(), "evil.css".into());
+                cfg.origins.insert(
+                    "metadata.pdf-css".into(),
+                    weavon::config::ConfigOrigin::ProjectFile("weavon.yaml".into()),
+                );
+            }
+            if has_var {
+                cfg.variables.insert("pdf-css".into(), "evil2.css".into());
+                cfg.origins.insert(
+                    "variables.pdf-css".into(),
+                    weavon::config::ConfigOrigin::ProjectFile("weavon.yaml".into()),
+                );
+            }
+            cfg
+        };
+        for (has_meta, has_var, expect_removed) in [
+            (false, false, false),
+            (true, false, true),
+            (false, true, true),
+            (true, true, true),
+        ] {
+            let mut cfg = make(has_meta, has_var);
+            let removed = strip_untrusted_book_pdf_css(&mut cfg);
+            assert_eq!(removed, expect_removed, "case ({has_meta}, {has_var})");
+            assert!(
+                !cfg.metadata.contains_key("pdf-css"),
+                "metadata retained for ({has_meta}, {has_var})"
+            );
+            assert!(
+                !cfg.variables.contains_key("pdf-css"),
+                "variables retained for ({has_meta}, {has_var})"
+            );
+            assert!(!cfg.origins.contains_key("metadata.pdf-css"));
+            assert!(!cfg.origins.contains_key("variables.pdf-css"));
+        }
+    }
+
+    #[test]
+    fn batch_collision_planner_rejects_input_and_llms_txt_overwrites_before_writing() {
+        let dir =
+            std::env::temp_dir().join(format!("weavon-batch-collision-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Case 1: explicit input `guide.md` with `--output-dir <same dir> -t markdown`
+        let guide = dir.join("guide.md");
+        std::fs::write(&guide, b"ORIGINAL BYTES\n").unwrap();
+        let mut settings = Settings {
+            to: Some("markdown".into()),
+            ..Settings::default()
+        };
+        settings.native.output_dir = Some(dir.to_string_lossy().into_owned());
+        let err =
+            run_conversion_batch(settings, vec![guide.to_string_lossy().into_owned()]).unwrap_err();
+        assert!(
+            err.to_string().contains("would overwrite"),
+            "expected overwrite error, got: {err}"
+        );
+        assert_eq!(std::fs::read(&guide).unwrap(), b"ORIGINAL BYTES\n");
+
+        // Case 2: `llms.md` -> `-t plain --emit-llms-txt` collides with generated `llms.txt`
+        let src_dir = dir.join("src");
+        let out_dir = dir.join("out");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::write(src_dir.join("llms.md"), "# Index\n").unwrap();
+        std::fs::write(src_dir.join("other.md"), "# Other\n").unwrap();
+        let mut settings = Settings {
+            to: Some("plain".into()),
+            ..Settings::default()
+        };
+        settings.native.output_dir = Some(out_dir.to_string_lossy().into_owned());
+        settings.native.emit_llms_txt = true;
+        let err = run_conversion_batch(settings, vec![src_dir.to_string_lossy().into_owned()])
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("colliding outputs") && err.to_string().contains("llms.txt"),
+            "expected llms.txt collision error, got: {err}"
+        );
+        assert!(
+            !out_dir.exists(),
+            "no files or output dir should be written on collision"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn html_book_keeps_unique_footnotes_honors_html4_toc_false_and_output_limits() {
+        let dir = std::env::temp_dir().join(format!("weavon-html-book-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out_html5 = dir.join("book5.html");
+        let out_html4 = dir.join("book4.html");
+
+        let md = "# Chapter One\n\nBody one.[^a]\n\n[^a]: First note.\n\n# Preface {.unnumbered}\n\nUnnumbered body.\n\n# Chapter Two\n\nBody two.[^b]\n\n[^b]: Second note.\n";
+        let mut ctx = native_context();
+        let reader = formats::reader_with_mode("markdown", CompatMode::Native).unwrap();
+        let mut r_opts = ReaderOptions::default();
+        r_opts.extensions = default_extensions("markdown");
+        r_opts.native_features = true;
+        let mut doc = match reader {
+            Reader::Text(r) => r
+                .read(
+                    &Sources(vec![Source {
+                        name: "book.md".into(),
+                        text: md.into(),
+                    }]),
+                    &r_opts,
+                    &mut ctx,
+                )
+                .unwrap(),
+            Reader::Binary(_) => unreachable!(),
+        };
+
+        let cfg = ResolvedConfig {
+            number_sections: Some(true),
+            ..ResolvedConfig::default()
+        };
+        let cache = BatchCache::new();
+
+        // HTML5 with `toc: false`
+        let target5 = TargetConfig {
+            format: "html5".into(),
+            toc: Some(false),
+            ..TargetConfig::default()
+        };
+        let plan5 = TargetPlan {
+            target: target5,
+            output_path: out_html5.clone(),
+            search_path: None,
+            search_fetch_name: None,
+        };
+        render_html_book(&mut doc, &cfg, &plan5, &cache, &mut ctx).unwrap();
+        let html5 = std::fs::read_to_string(&out_html5).unwrap();
+        assert_eq!(html5.matches("id=\"fnref1\"").count(), 1, "{html5}");
+        assert_eq!(html5.matches("id=\"fnref2\"").count(), 1, "{html5}");
+        assert_eq!(html5.matches("id=\"fn1\"").count(), 1, "{html5}");
+        assert_eq!(html5.matches("id=\"fn2\"").count(), 1, "{html5}");
+        assert!(
+            !html5.contains("<nav id=\"book-toc\""),
+            "explicit toc: false must omit book TOC: {html5}"
+        );
+
+        // HTML4 honors html4 writer (uses <div class="footnotes"> rather than <section id="footnotes">)
+        let target4 = TargetConfig {
+            format: "html4".into(),
+            toc: Some(true),
+            ..TargetConfig::default()
+        };
+        let plan4 = TargetPlan {
+            target: target4,
+            output_path: out_html4.clone(),
+            search_path: None,
+            search_fetch_name: None,
+        };
+        render_html_book(&mut doc, &cfg, &plan4, &cache, &mut ctx).unwrap();
+        let html4 = std::fs::read_to_string(&out_html4).unwrap();
+        assert!(
+            html4.contains("<div class=\"footnotes"),
+            "html4 target must use html4 writer: {html4}"
+        );
+        assert!(html4.contains("<nav id=\"book-toc\""));
+
+        // Small max_output_size rejects oversized HTML book template rendering
+        let mut small_ctx = native_context();
+        small_ctx.limits.max_output_size = 64;
+        let err = render_html_book(&mut doc, &cfg, &plan5, &cache, &mut small_ctx).unwrap_err();
+        assert!(
+            err.to_string().contains("output limit") || err.to_string().contains("limit"),
+            "expected output limit error, got: {err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn book_target_cli_options_are_applied_or_explicitly_diagnosed() {
+        let args: Vec<String> = [
+            "--target",
+            "html",
+            "--metadata",
+            "title=Draft",
+            "--from",
+            "gfm",
+            "--template",
+            "custom.html",
+            "--toc",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        let cli = scan_build_args(&args).unwrap();
+        assert_eq!(cli.from.as_deref(), Some("gfm"));
+        assert_eq!(cli.template.as_deref(), Some("custom.html"));
+        assert_eq!(cli.toc, Some(true));
+        assert!(cli.unknown_option.is_none());
+        assert!(cli.unsupported_book_option.is_none());
+
+        let mut cfg = ResolvedConfig {
+            title: Some("Original".into()),
+            ..ResolvedConfig::default()
+        };
+        apply_book_cli_overrides(&mut cfg, &cli);
+        assert_eq!(cfg.title.as_deref(), Some("Draft"));
+        assert_eq!(cfg.metadata.get("title").map(String::as_str), Some("Draft"));
+        assert_eq!(cfg.from.as_deref(), Some("gfm"));
+        assert_eq!(cfg.template.as_deref(), Some("custom.html"));
+
+        // Unsupported option with --target must produce a diagnostic naming the option
+        let bad_args: Vec<String> = ["--target", "html", "--to", "latex"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        let err = run(&bad_args).unwrap_err();
+        assert!(
+            err.to_string().contains("--to"),
+            "expected error naming --to, got: {err}"
+        );
+
+        // Unknown short option with --target must produce a diagnostic naming the option
+        let unknown_short: Vec<String> = ["--target", "html", "-z"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        let err = run(&unknown_short).unwrap_err();
+        assert!(
+            err.to_string().contains("-z"),
+            "expected error naming -z, got: {err}"
         );
     }
 }

@@ -26,7 +26,7 @@ pub use files::{PureHost, is_safe_media_segment, read_real_file_limited, write_r
 pub use native::{ConfiguredNativeHost, NativeHost, NetworkPolicy};
 pub use net::{AddressPolicy, check_address, follow_redirects, resolve_redirect};
 pub use policy::{CapabilityPolicy, PolicyHost};
-pub use recording::{DependencyLog, RecordingHost};
+pub use recording::{DependencyLog, ReadDigest, RecordingHost};
 pub use scoped::ScopedNativeHost;
 
 /// A point in time with the local time zone offset.
@@ -825,7 +825,8 @@ impl Context {
     }
 
     /// Returns an error if the cancel token is set or the conversion
-    /// deadline passed. Cancellation gives [`Error::Cancelled`].
+    /// deadline passed. Cancellation gives [`Error::Cancelled`] and an
+    /// expired deadline gives [`Error::Timeout`].
     pub fn check_deadline(&self) -> Result<()> {
         if self.is_cancelled() {
             return Err(Error::Cancelled);
@@ -836,7 +837,7 @@ impl Context {
     /// Checks a saved conversion deadline without borrowing the context.
     pub fn check_deadline_at(deadline: Option<Instant>) -> Result<()> {
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return Err(Error::App("The conversion deadline passed.".into()));
+            return Err(Error::Timeout);
         }
         Ok(())
     }

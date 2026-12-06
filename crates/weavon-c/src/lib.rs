@@ -632,16 +632,11 @@ impl From<Error> for Failure {
         match error {
             Error::Utf8Decoding { .. } => Failure::Utf8(error.to_string()),
             Error::Cancelled => Failure::Cancelled(error.to_string()),
-            Error::App(ref message) if message.as_str() == DEADLINE_MESSAGE => {
-                Failure::Timeout(error.to_string())
-            }
+            Error::Timeout => Failure::Timeout(error.to_string()),
             _ => Failure::Convert(error.to_string()),
         }
     }
 }
-
-/// The message `weavon_core::Context::check_deadline_at` produces on timeout.
-const DEADLINE_MESSAGE: &str = "The conversion deadline passed.";
 
 /// Rejects an input that is larger than the restricted input limit.
 fn check_input(name: &str, input: &[u8]) -> Result<(), Failure> {
@@ -833,7 +828,7 @@ fn check_control(context: &Context) -> Result<(), Failure> {
         if context.is_cancelled() {
             return Err(Failure::Cancelled(Error::Cancelled.to_string()));
         }
-        return Err(Failure::Timeout(DEADLINE_MESSAGE.to_owned()));
+        return Err(Failure::Timeout(Error::Timeout.to_string()));
     }
     Ok(())
 }
@@ -842,12 +837,12 @@ fn map_convert_error(error: Error, context: &Context) -> Failure {
     if matches!(error, Error::Cancelled) || context.is_cancelled() {
         return Failure::Cancelled(Error::Cancelled.to_string());
     }
-    if matches!(error, Error::App(ref message) if message.as_str() == DEADLINE_MESSAGE)
+    if matches!(error, Error::Timeout)
         || context
             .deadline()
             .is_some_and(|deadline| Instant::now() >= deadline)
     {
-        return Failure::Timeout(DEADLINE_MESSAGE.to_owned());
+        return Failure::Timeout(Error::Timeout.to_string());
     }
     Failure::from(error)
 }
@@ -1105,7 +1100,7 @@ mod tests {
         let timeout_err = check_control(&context).unwrap_err();
         assert_eq!(timeout_err.status(), WEAVON_ERR_TIMEOUT);
 
-        let mapped_deadline = map_convert_error(Error::App(DEADLINE_MESSAGE.into()), &context);
+        let mapped_deadline = map_convert_error(Error::Timeout, &context);
         assert_eq!(mapped_deadline.status(), WEAVON_ERR_TIMEOUT);
 
         let token = CancelToken::new();
@@ -1114,7 +1109,7 @@ mod tests {
         let cancel_err = check_control(&context).unwrap_err();
         assert_eq!(cancel_err.status(), WEAVON_ERR_CANCELLED);
 
-        let mapped_cancel = map_convert_error(Error::App(DEADLINE_MESSAGE.into()), &context);
+        let mapped_cancel = map_convert_error(Error::Timeout, &context);
         assert_eq!(mapped_cancel.status(), WEAVON_ERR_CANCELLED);
     }
 }

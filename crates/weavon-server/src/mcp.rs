@@ -122,10 +122,12 @@ type ToolSpec = (
 
 const SOURCE: [(&str, &str); 3] = [("input", "string"), ("path", "string"), ("from", "string")];
 
+const MCP_INSTRUCTIONS: &str = "Use `path` for files inside the configured root and `input` for inline text (Base64 for binary `from` formats); binary outputs (`docx`, `odt`, `epub`, `pdf`) return Base64 resource blobs; call `inspect` first when the input format is unknown.";
+
 const TOOLS: &[ToolSpec] = &[
     (
         "convert",
-        "Convert a document. Give `input` text (Base64 for a binary `from`) or a `path` in the root. `to` defaults to html; docx, odt, epub and pdf come back as Base64.",
+        "Convert a document. Provide either `input` (inline text; Base64 for binary `from`) or `path` (inside the root). `to` accepts any output format from `weavon --list-output-formats` (default html); pdf uses the built-in embedded engine; docx, odt, epub and pdf return Base64.",
         &[
             SOURCE[0],
             SOURCE[1],
@@ -139,13 +141,13 @@ const TOOLS: &[ToolSpec] = &[
     ),
     (
         "extract",
-        "Extract clean text from a document. `format` is markdown (default), json or chunks.",
+        "Extract clean text from a document. Provide either `input` or `path` (inside the root). `format` is markdown (default), json or chunks.",
         &[SOURCE[0], SOURCE[1], SOURCE[2], ("format", "string")],
         &[],
     ),
     (
         "chunk",
-        "Split a document into JSON Lines chunks for retrieval.",
+        "Split a document into JSON Lines chunks for retrieval. Provide either `input` or `path` (inside the root).",
         &[
             SOURCE[0],
             SOURCE[1],
@@ -158,7 +160,7 @@ const TOOLS: &[ToolSpec] = &[
     ),
     (
         "diff",
-        "Semantic diff of two documents. `to` is criticmarkup (default) or a writer format.",
+        "Semantic diff of two documents (`old` and `new` inline strings). `to` is criticmarkup (default) or a writer format.",
         &[
             ("old", "string"),
             ("new", "string"),
@@ -169,19 +171,19 @@ const TOOLS: &[ToolSpec] = &[
     ),
     (
         "lint",
-        "Check a document. Returns the diagnostics as JSON.",
+        "Check a document and return diagnostics as JSON. Provide either `input` or `path` (inside the root).",
         &SOURCE,
         &[],
     ),
     (
         "inspect",
-        "Show the format, the outline and the metadata keys of a document.",
+        "Show the format, outline and metadata keys of a document. Provide either `input` or `path` (inside the root).",
         &SOURCE,
         &[],
     ),
     (
         "fmt",
-        "Format Markdown in canonical form. `width` wraps lines.",
+        "Format Markdown in canonical form. `input` is required; `width` wraps lines.",
         &[("input", "string"), ("width", "integer")],
         &["input"],
     ),
@@ -277,7 +279,13 @@ impl McpServer {
             .param("name")
             .and_then(|name| name.as_str())
             .ok_or((INVALID_PARAMS, "missing tool name".to_owned()))?;
-        let a = Args(call.param("arguments"));
+        let spec = TOOLS
+            .iter()
+            .find(|(tool_name, ..)| *tool_name == name)
+            .ok_or_else(|| (INVALID_PARAMS, format!("unknown tool: {name}")))?;
+        let raw_args = call.param("arguments");
+        validate_tool_args(spec, raw_args)?;
+        let a = Args(raw_args);
         let mut cx = self.context(deadline);
         let cx = &mut cx;
         let out = match name {
@@ -660,14 +668,56 @@ fn tool_result(out: Result<Out, String>) -> String {
     format!(r#"{{"content":[{content}],"isError":{}}}"#, out.is_err())
 }
 
+fn validate_tool_args(spec: &ToolSpec, raw_args: Option<JsonValue<'_>>) -> Result<(), Fail> {
+    let (_, _, properties, required) = spec;
+    let Some(args) = raw_args else {
+        if let Some(&key) = required.first() {
+            return Err((INVALID_PARAMS, format!("missing required argument `{key}`")));
+        }
+        return Ok(());
+    };
+    if !args.is_object() {
+        return Err((
+            INVALID_PARAMS,
+            "tool `arguments` must be a JSON object".to_owned(),
+        ));
+    }
+    for &(key, expected) in *properties {
+        if let Some(value) = args.lookup(key) {
+            let valid = match expected {
+                "string" => value.as_str().is_some(),
+                "boolean" => value.as_bool().is_some(),
+                "integer" => value
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .is_some(),
+                _ => true,
+            };
+            if !valid {
+                return Err((
+                    INVALID_PARAMS,
+                    format!("argument `{key}` must be a {expected}"),
+                ));
+            }
+        }
+    }
+    for &key in *required {
+        if args.lookup(key).is_none() {
+            return Err((INVALID_PARAMS, format!("missing required argument `{key}`")));
+        }
+    }
+    Ok(())
+}
+
 fn initialize(call: Call<'_>) -> String {
     let version = match call.param("protocolVersion").and_then(|v| v.as_str()) {
         Some(v @ ("2025-03-26" | "2024-11-05")) => v,
         _ => PROTOCOL_VERSION,
     };
     format!(
-        r#"{{"protocolVersion":"{version}","capabilities":{{"tools":{{"listChanged":false}}}},"serverInfo":{{"name":"weavon","version":"{}"}}}}"#,
-        weavon::WEAVON_VERSION
+        r#"{{"protocolVersion":"{version}","capabilities":{{"tools":{{"listChanged":false}}}},"serverInfo":{{"name":"weavon","version":"{}"}},"instructions":{}}}"#,
+        weavon::WEAVON_VERSION,
+        q(MCP_INSTRUCTIONS),
     )
 }
 
@@ -1025,5 +1075,37 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out, b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n");
+    }
+
+    #[test]
+    fn validates_argument_types_and_advertises_instructions() {
+        let server = McpServer::new(McpConfig::default()).unwrap();
+        let init = server
+            .handle(br#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#)
+            .unwrap();
+        assert!(init.contains(r#""instructions":"#), "{init}");
+        let bad_bool = call(
+            &server,
+            "convert",
+            r##"{"input":"# Hi","to":"html","standalone":"true"}"##,
+        );
+        assert!(
+            bad_bool.contains("-32602")
+                && bad_bool.contains("standalone")
+                && bad_bool.contains("boolean"),
+            "{bad_bool}"
+        );
+        let bad_int = call(&server, "chunk", r##"{"input":"# Hi","max_tokens":"100"}"##);
+        assert!(
+            bad_int.contains("-32602")
+                && bad_int.contains("max_tokens")
+                && bad_int.contains("integer"),
+            "{bad_int}"
+        );
+        let bad_str = call(&server, "convert", r#"{"input":123}"#);
+        assert!(
+            bad_str.contains("-32602") && bad_str.contains("input") && bad_str.contains("string"),
+            "{bad_str}"
+        );
     }
 }

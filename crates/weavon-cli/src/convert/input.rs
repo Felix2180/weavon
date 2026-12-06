@@ -261,13 +261,29 @@ pub(crate) fn decode_owned(name: &str, mut bytes: Vec<u8>, context: &mut Context
     text
 }
 
-/// Reads all of standard input.
-pub(crate) fn read_stdin() -> Result<Vec<u8>> {
+/// Reads up to `max_bytes` from `reader`, reading at most `max_bytes + 1` bytes
+/// before rejecting oversized inputs without buffering the entire stream.
+pub(crate) fn read_reader_limited(
+    reader: impl std::io::Read,
+    max_bytes: u64,
+    label: &str,
+) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    std::io::stdin()
+    reader
+        .take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|error| Error::Io(format!("<stdin>: {error}").into()))?;
+        .map_err(|error| Error::Io(format!("{label}: {error}").into()))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(Error::Io(
+            format!("{label}: the input is larger than {max_bytes} bytes").into(),
+        ));
+    }
     Ok(bytes)
+}
+
+/// Reads standard input up to `max_bytes` bytes.
+pub(crate) fn read_stdin_limited(max_bytes: u64) -> Result<Vec<u8>> {
+    read_reader_limited(std::io::stdin(), max_bytes, "<stdin>")
 }
 
 /// Reads the input files. An empty list or `-` is standard input.
@@ -279,6 +295,8 @@ pub(super) fn read_inputs(
 ) -> Result<Vec<(String, Vec<u8>)>> {
     let mut stdin_used = false;
     let mut out = Vec::new();
+    let max_bytes = context.limits.max_input_size;
+    let max_file_bytes = usize::try_from(max_bytes).unwrap_or(usize::MAX);
     let names: Vec<String> = if inputs.is_empty() {
         vec!["-".to_owned()]
     } else {
@@ -294,13 +312,13 @@ pub(super) fn read_inputs(
             stdin_used = true;
             let bytes = match stdin_bytes.take() {
                 Some(bytes) => bytes,
-                None => read_stdin()?,
+                None => read_stdin_limited(max_bytes)?,
             };
             out.push((String::new(), bytes));
         } else {
             let bytes = context
                 .host()
-                .read_file(&path)
+                .read_file_limited(&path, max_file_bytes)
                 .map_err(|error| io_error(&path, "withBinaryFile", &error))?;
             out.push((path, bytes));
         }
@@ -663,5 +681,33 @@ impl InputReader {
                 combined
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn read_reader_limited_rejects_oversized_stream_without_buffering_all() {
+        let data = vec![b'a'; 1024];
+        let mut cursor = Cursor::new(data);
+        let err = read_reader_limited(&mut cursor, 16, "<stdin>").unwrap_err();
+        assert!(err.to_string().contains("16 bytes"), "{err}");
+        // Must have stopped after reading at most limit + 1 bytes.
+        assert!(cursor.position() <= 17, "read {} bytes", cursor.position());
+    }
+
+    #[test]
+    fn read_inputs_enforces_max_input_size_before_buffering_files() {
+        let mut host = weavon::PureHost::default();
+        host.files.insert("big.md".into(), vec![b'x'; 64]);
+        let mut ctx = Context::new(Box::new(host));
+        ctx.limits.max_input_size = 16;
+        let err = read_inputs(&["big.md".to_owned()], None, &mut ctx).unwrap_err();
+        assert!(err.to_string().contains("16 bytes"), "{err}");
     }
 }

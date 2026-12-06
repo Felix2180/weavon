@@ -167,6 +167,7 @@ impl Failure {
         }
         match error {
             Error::Cancelled => Self::new(503, "The conversion was cancelled."),
+            Error::Timeout => Self::new(503, "The conversion deadline passed."),
             Error::Io(_)
             | Error::ShouldNeverHappen(_)
             | Error::PdfProgramNotFound(_)

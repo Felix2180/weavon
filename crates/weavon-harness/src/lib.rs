@@ -267,6 +267,23 @@ impl Session {
         self.stored(unit)
             .filter(|outcome| outcome.key == unit.fingerprint(stdin))
     }
+
+    /// Returns the stored oracle result of a unit only when its input
+    /// fingerprint AND its file's recorded oracle version both match.
+    fn current_for_oracle(
+        &self,
+        unit: &Unit,
+        stdin: &[u8],
+        oracle_version: &str,
+    ) -> Option<&Outcome> {
+        let file = self.expected.get(&unit.file_key)?;
+        if file.oracle != oracle_version {
+            return None;
+        }
+        file.units
+            .get(&unit.local_id)
+            .filter(|outcome| outcome.key == unit.fingerprint(stdin))
+    }
 }
 
 /// The scratch directory goes away also when a command returns early with an error or panics.

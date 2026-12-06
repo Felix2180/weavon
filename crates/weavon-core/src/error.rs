@@ -155,7 +155,13 @@ pub enum Error {
     /// A [`CancelToken`](crate::CancelToken) stopped the conversion. Pandoc
     /// has no such error. The exit code is 4, as for a passed deadline.
     Cancelled,
+    /// The conversion deadline passed. Pandoc has no such error. The exit
+    /// code is 4.
+    Timeout,
 }
+
+/// Standard error message returned when a conversion deadline expires.
+pub const DEADLINE_MESSAGE: &str = "The conversion deadline passed.";
 
 impl Error {
     /// Returns the process exit code that Pandoc uses for this error.
@@ -195,7 +201,7 @@ impl Error {
             Error::NoTemplate(_) => 87,
             Error::ResourceNotFound(_) => 99,
             Error::Fatal(_) => 1,
-            Error::Cancelled => 4,
+            Error::Cancelled | Error::Timeout => 4,
         }
     }
 }
@@ -215,6 +221,7 @@ impl fmt::Display for Error {
             | Error::Citeproc(message) => f.write_str(message),
             Error::FailOnWarning => f.write_str("Failing because there were warnings."),
             Error::Cancelled => f.write_str("The conversion was cancelled."),
+            Error::Timeout => f.write_str(DEADLINE_MESSAGE),
             Error::Template(message) => write!(f, "Error compiling template {message}"),
             // Pandoc 3.13 adds a line for `-f pdf`, `-f PDF` and `-f pdf+smart`.
             // Each caller gives the format name without extensions and in
@@ -347,6 +354,8 @@ mod tests {
             Error::Cancelled.to_string(),
             "The conversion was cancelled."
         );
+        assert_eq!(Error::Timeout.exit_code(), 4);
+        assert_eq!(Error::Timeout.to_string(), DEADLINE_MESSAGE);
     }
 
     #[test]

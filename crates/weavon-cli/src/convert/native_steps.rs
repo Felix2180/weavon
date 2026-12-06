@@ -535,6 +535,7 @@ fn error_diagnostic(error: &Error, help: Option<String>) -> Diagnostic {
         Error::NoTemplate(_) => "E_NO_TEMPLATE",
         Error::Fatal(_) => "E_FATAL",
         Error::Cancelled => "E_CANCELLED",
+        Error::Timeout => "E_TIMEOUT",
     };
     let mut diagnostic = Diagnostic::error(code, error.to_string());
     diagnostic.help = help.or_else(|| {

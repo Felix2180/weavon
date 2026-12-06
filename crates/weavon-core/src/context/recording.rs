@@ -1,7 +1,7 @@
 //! A host that records the paths that a conversion reads, for watch mode
 //! and for build caches.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -9,36 +9,105 @@ use weavon_ast::Text;
 
 use crate::error::Result;
 use crate::logging::LogMessage;
+use crate::shared::sha256_hex;
 
 use super::{
     FetchRequest, FetchResponse, Host, PathKind, PathTimes, ProcessOutput, ProcessRequest,
     Timestamp,
 };
 
-/// The paths that a [`RecordingHost`] recorded. Each clone shares the set.
+/// Observed content digest of a file read through a [`RecordingHost`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadDigest {
+    /// Every successful read of this path during the session returned bytes
+    /// matching this lowercase SHA-256 hex digest and byte length.
+    Consistent {
+        /// Lowercase SHA-256 hex digest of the bytes returned by the host.
+        sha256: String,
+        /// Byte length of the returned payload.
+        bytes: u64,
+    },
+    /// Two reads of the same path returned different bytes, or a read failed.
+    /// Cache writers must refuse to store entries that depend on this path.
+    Inconsistent,
+}
+
+#[derive(Debug, Default)]
+struct LogState {
+    paths: BTreeSet<String>,
+    read_digests: BTreeMap<String, ReadDigest>,
+}
+
+/// The paths and content digests that a [`RecordingHost`] recorded. Each clone
+/// shares the same underlying log.
 #[derive(Debug, Clone, Default)]
-pub struct DependencyLog(Arc<Mutex<BTreeSet<String>>>);
+pub struct DependencyLog(Arc<Mutex<LogState>>);
 
 impl DependencyLog {
-    fn lock(&self) -> MutexGuard<'_, BTreeSet<String>> {
+    fn lock(&self) -> MutexGuard<'_, LogState> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn record(&self, path: &str) {
-        let mut paths = self.lock();
-        if !paths.contains(path) {
-            paths.insert(path.to_owned());
+        let mut state = self.lock();
+        if !state.paths.contains(path) {
+            state.paths.insert(path.to_owned());
+        }
+    }
+
+    fn record_read(&self, path: &str, result: &io::Result<Vec<u8>>) {
+        let mut state = self.lock();
+        if !state.paths.contains(path) {
+            state.paths.insert(path.to_owned());
+        }
+        match result {
+            Ok(bytes) => {
+                let sha256 = sha256_hex(bytes);
+                let len = bytes.len() as u64;
+                match state.read_digests.get_mut(path) {
+                    None => {
+                        state.read_digests.insert(
+                            path.to_owned(),
+                            ReadDigest::Consistent { sha256, bytes: len },
+                        );
+                    }
+                    Some(ReadDigest::Consistent {
+                        sha256: prev,
+                        bytes: prev_len,
+                    }) => {
+                        if *prev != sha256 || *prev_len != len {
+                            state
+                                .read_digests
+                                .insert(path.to_owned(), ReadDigest::Inconsistent);
+                        }
+                    }
+                    Some(ReadDigest::Inconsistent) => {}
+                }
+            }
+            Err(_) => {
+                state
+                    .read_digests
+                    .insert(path.to_owned(), ReadDigest::Inconsistent);
+            }
         }
     }
 
     /// Returns each recorded path once, in sorted order.
     pub fn paths(&self) -> Vec<String> {
-        self.lock().iter().cloned().collect()
+        self.lock().paths.iter().cloned().collect()
     }
 
-    /// Removes each recorded path.
+    /// Returns the content digests computed directly from the bytes returned
+    /// by each read call on the host.
+    pub fn read_digests(&self) -> BTreeMap<String, ReadDigest> {
+        self.lock().read_digests.clone()
+    }
+
+    /// Removes each recorded path and read digest.
     pub fn clear(&self) {
-        self.lock().clear();
+        let mut state = self.lock();
+        state.paths.clear();
+        state.read_digests.clear();
     }
 }
 
@@ -89,18 +158,27 @@ impl<H: Host> Host for RecordingHost<H> {
     }
 
     fn read_file(&mut self, path: &str) -> io::Result<Vec<u8>> {
-        self.log.record(path);
-        self.inner.read_file(path)
+        let result = self.inner.read_file(path);
+        self.log.record_read(path, &result);
+        result
     }
 
     fn read_file_limited(&mut self, path: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
-        self.log.record(path);
-        self.inner.read_file_limited(path, max_bytes)
+        let result = self.inner.read_file_limited(path, max_bytes);
+        self.log.record_read(path, &result);
+        result
     }
 
     fn read_font(&mut self, path: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
-        self.log.record(path);
-        self.inner.read_font(path, max_bytes)
+        let result = self.inner.read_font(path, max_bytes);
+        self.log.record_read(path, &result);
+        result
+    }
+
+    fn read_regular_file(&mut self, path: &str, max_bytes: Option<usize>) -> io::Result<Vec<u8>> {
+        let result = self.inner.read_regular_file(path, max_bytes);
+        self.log.record_read(path, &result);
+        result
     }
 
     fn file_exists(&mut self, path: &str) -> bool {
@@ -295,5 +373,34 @@ mod tests {
         let mut context = Context::new(Box::new(host));
         assert!(context.read_file("b.md").is_ok());
         assert_eq!(log.paths(), ["b.md"]);
+    }
+
+    #[test]
+    fn records_consistent_and_disagreeing_read_digests() {
+        let (mut host, log) = RecordingHost::new(pure());
+        assert_eq!(host.read_file("dir/a.md").unwrap(), b"a");
+        assert_eq!(host.read_file_limited("dir/a.md", 16).unwrap(), b"a");
+        assert_eq!(
+            log.read_digests().get("dir/a.md"),
+            Some(&ReadDigest::Consistent {
+                sha256: sha256_hex(b"a"),
+                bytes: 1,
+            })
+        );
+        // Mutating the backing file between two reads marks the digest inconsistent.
+        host.inner_mut()
+            .files
+            .insert("dir/a.md".into(), b"mutated".to_vec());
+        assert_eq!(host.read_file("dir/a.md").unwrap(), b"mutated");
+        assert_eq!(
+            log.read_digests().get("dir/a.md"),
+            Some(&ReadDigest::Inconsistent)
+        );
+        // A failed read also marks the path inconsistent.
+        assert!(host.read_file("missing.md").is_err());
+        assert_eq!(
+            log.read_digests().get("missing.md"),
+            Some(&ReadDigest::Inconsistent)
+        );
     }
 }

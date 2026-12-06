@@ -13,7 +13,7 @@ mod tests;
 
 pub use crate::template::{TemplateCandidate, clean_template, template_candidates};
 pub(crate) use clipper::is_http_url;
-pub(crate) use input::{check_utf8, native_format_spec, read_stdin};
+pub(crate) use input::{check_utf8, native_format_spec, read_stdin_limited};
 pub use input::{decode, expand_tabs, format_from_extension};
 #[cfg(feature = "lua")]
 pub(crate) use metadata::{run_lua_citeproc, with_lua_citation_hooks};
@@ -1167,10 +1167,39 @@ impl OutputWriter {
     }
 }
 
-/// Paths read from the host during a tracked reader invocation.
+/// Paths and byte digests read from the host during a tracked reader invocation.
 pub(crate) struct RecordedReads {
     pub(crate) paths: Vec<String>,
+    pub(crate) read_digests: std::collections::BTreeMap<String, weavon::ReadDigest>,
     pub(crate) untrackable: bool,
+}
+
+/// Builds dependency digests purely from the bytes actually returned by the
+/// host during conversion, avoiding a second disk read on cache miss and
+/// refusing to cache whenever any dependency was unread, failed, oversized,
+/// untrackable, or disagreed across two reads.
+pub(crate) fn finalize_recorded_deps(
+    recorded: &RecordedReads,
+    included_files: &[String],
+) -> Option<Vec<weavon::cache::DepDigest>> {
+    if recorded.untrackable {
+        return None;
+    }
+    let mut dep_paths = std::collections::BTreeSet::new();
+    dep_paths.extend(recorded.paths.iter().cloned());
+    dep_paths.extend(included_files.iter().cloned());
+    let mut deps = Vec::with_capacity(dep_paths.len());
+    for dep_path in dep_paths {
+        match recorded.read_digests.get(&dep_path) {
+            Some(weavon::ReadDigest::Consistent { sha256, bytes }) => {
+                let digest =
+                    weavon::cache::DepDigest::from_recorded(dep_path, sha256.clone(), *bytes)?;
+                deps.push(digest);
+            }
+            Some(weavon::ReadDigest::Inconsistent) | None => return None,
+        }
+    }
+    Some(deps)
 }
 
 struct SlotHost {
@@ -1414,6 +1443,7 @@ pub(crate) fn record_host_reads<T>(
         out,
         RecordedReads {
             paths: dep_log.paths(),
+            read_digests: dep_log.read_digests(),
             untrackable: untrackable.load(std::sync::atomic::Ordering::Relaxed),
         },
     )
@@ -1640,7 +1670,7 @@ fn convert_with_cache(
             format
         }
         None if mode.is_native() && (inputs.is_empty() || inputs == ["-"]) => {
-            let bytes = input::read_stdin()?;
+            let bytes = input::read_stdin_limited(context.limits.max_input_size)?;
             let format = weavon::sniff_format(&bytes).format.to_owned();
             stdin_bytes = Some(bytes);
             format
@@ -1957,17 +1987,7 @@ fn convert_with_cache(
             if reader_options.extensions.contains(Extension::XInclude) {
                 already_expanded_include = true;
             }
-            let mut dep_paths = std::collections::BTreeSet::new();
-            dep_paths.extend(recorded.paths);
-            dep_paths.extend(included_files.iter().cloned());
-            let mut deps_ok = !recorded.untrackable;
-            for dep_path in &dep_paths {
-                if let Some(digest) = weavon::cache::DepDigest::from_path(dep_path) {
-                    include_deps.push(digest);
-                } else {
-                    deps_ok = false;
-                }
-            }
+            let deps_opt = finalize_recorded_deps(&recorded, &included_files);
             let has_media_or_shadow = !context.media.is_empty() || context.office_shadow.is_some();
             let has_warning_or_error = context.log()[log_len_before..]
                 .iter()
@@ -1978,15 +1998,11 @@ fn convert_with_cache(
                         weavon::Severity::Warning | weavon::Severity::Error
                     )
                 });
-            if deps_ok && !has_media_or_shadow && !has_warning_or_error {
-                let _ = pc.put_ast(
-                    &ast_key,
-                    &weavon::cache::CachedAst {
-                        document: parsed.clone(),
-                        included_files,
-                        deps: include_deps.clone(),
-                    },
-                );
+            if let Some(deps) = deps_opt {
+                if !has_media_or_shadow && !has_warning_or_error {
+                    let _ = pc.put_ast_borrowed(&ast_key, &parsed, &included_files, &deps);
+                }
+                include_deps = deps;
             }
             parsed
         }
@@ -2721,5 +2737,101 @@ mod json_passthrough_tests {
             err.to_string().contains("nonexistent-filter"),
             "filter should run instead of passing through: {err}"
         );
+    }
+
+    #[test]
+    fn recorded_dependency_digest_prevents_toctou_stale_cache_hits() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = std::env::temp_dir().join(format!("weavon-toctou-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dep_path = dir.join("inc.md");
+        std::fs::write(&dep_path, b"version A\n").unwrap();
+        let dep_str = dep_path.to_string_lossy().into_owned();
+
+        // A deterministic host that serves version A from disk and immediately
+        // mutates the backing file on disk to version B before returning.
+        struct MutatingHost {
+            target: String,
+            reads: Arc<AtomicUsize>,
+        }
+        impl weavon::Host for MutatingHost {
+            fn read_file(&mut self, path: &str) -> std::io::Result<Vec<u8>> {
+                self.read_file_limited(path, usize::MAX)
+            }
+            fn read_file_limited(&mut self, path: &str, _max: usize) -> std::io::Result<Vec<u8>> {
+                let n = self.reads.fetch_add(1, Ordering::Relaxed);
+                let bytes = std::fs::read(path)?;
+                if path == self.target && n == 0 {
+                    std::fs::write(path, b"version B\n")?;
+                }
+                Ok(bytes)
+            }
+        }
+
+        let reads = Arc::new(AtomicUsize::new(0));
+        let mut ctx = Context::new(Box::new(MutatingHost {
+            target: dep_str.clone(),
+            reads: Arc::clone(&reads),
+        }));
+        let (bytes, recorded) = record_host_reads(&mut ctx, |c| {
+            c.host().read_file_limited(&dep_str, 1024).unwrap()
+        });
+        assert_eq!(bytes, b"version A\n");
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+
+        // Digest must come from the returned bytes ("version A\n"), NOT a second
+        // disk read (which now contains "version B\n").
+        let deps = finalize_recorded_deps(&recorded, std::slice::from_ref(&dep_str))
+            .expect("consistent dep");
+        assert_eq!(deps.len(), 1);
+        assert_eq!(deps[0].sha256, weavon::shared::sha256_hex(b"version A\n"));
+
+        // Storing an AST with those deps must MISS when queried against disk ("version B\n").
+        let pc = weavon::cache::PersistentCache::open(dir.join("cache")).unwrap();
+        let key = weavon::cache::CacheKeyBuilder::new("ast")
+            .field_str("test", "toctou")
+            .finish();
+        pc.put_ast_borrowed(
+            &key,
+            &Pandoc::default(),
+            std::slice::from_ref(&dep_str),
+            &deps,
+        )
+        .unwrap();
+        assert!(
+            pc.get_ast(&key).is_none(),
+            "stale AST from version A must never become a cache hit for version B"
+        );
+
+        // Two disagreeing reads of the same file during one conversion must refuse caching.
+        let mut disagree_host = weavon::PureHost::default();
+        disagree_host
+            .files
+            .insert("part.md".into(), b"first".to_vec());
+        struct FlipHost(usize);
+        impl weavon::Host for FlipHost {
+            fn read_file(&mut self, _path: &str) -> std::io::Result<Vec<u8>> {
+                self.0 += 1;
+                Ok(if self.0 == 1 {
+                    b"first".to_vec()
+                } else {
+                    b"second".to_vec()
+                })
+            }
+        }
+        let mut ctx2 = Context::new(Box::new(FlipHost(0)));
+        let (_, recorded2) = record_host_reads(&mut ctx2, |c| {
+            let _ = c.host().read_file("part.md").unwrap();
+            let _ = c.host().read_file("part.md").unwrap();
+        });
+        assert!(
+            finalize_recorded_deps(&recorded2, &["part.md".to_owned()]).is_none(),
+            "disagreeing reads must skip cache storage"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

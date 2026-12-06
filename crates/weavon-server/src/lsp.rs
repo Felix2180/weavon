@@ -180,7 +180,11 @@ pub(crate) struct BibEntry {
 /// `@preamble` and `@comment`.
 pub(crate) fn bib_entries(text: &str) -> Vec<BibEntry> {
     let mut out = Vec::new();
+    let mut line_no = 0usize;
+    let mut last_at = 0usize;
     for (at, _) in text.match_indices('@') {
+        line_no += text[last_at..at].bytes().filter(|&b| b == b'\n').count();
+        last_at = at;
         let rest = &text[at + 1..];
         let Some(open) = rest.find(['{', '(']) else {
             continue;
@@ -206,7 +210,7 @@ pub(crate) fn bib_entries(text: &str) -> Vec<BibEntry> {
         let fields = &body[comma..end];
         out.push(BibEntry {
             key: key.to_owned(),
-            line: text[..at].matches('\n').count(),
+            line: line_no,
             title: bib_field(fields, "title"),
             author: bib_field(fields, "author"),
             year: bib_field(fields, "year"),
@@ -784,37 +788,14 @@ impl Lsp<'_> {
         cancel: Option<&CancelToken>,
     ) -> Vec<(PathBuf, Vec<BibEntry>)> {
         let text = self.doc(uri).map_or("", |d| d.text.as_str());
-        let mut names: Vec<&str> = Vec::new();
-        let mut in_list = false;
-        let front = if text.starts_with("---") { 200 } else { 0 };
-        for line in text
-            .lines()
-            .skip(1)
-            .take(front)
-            .take_while(|l| !l.starts_with("..."))
-        {
-            if line == "---" {
-                break;
-            }
-            if let Some(value) = line.strip_prefix("bibliography:") {
-                let value = value.trim().trim_matches(['"', '\'']);
-                in_list = value.is_empty();
-                if !in_list {
-                    names.push(value);
-                }
-            } else if in_list && let Some(item) = line.trim_start().strip_prefix("- ") {
-                names.push(item.trim().trim_matches(['"', '\'']));
-            } else {
-                in_list = false;
-            }
-        }
+        let names = front_matter_bibliography_names(text);
         let mut budget = MAX_BIB_BYTES;
         let mut out = Vec::new();
         for name in names {
             if budget == 0 || cancel.is_some_and(CancelToken::is_cancelled) {
                 break;
             }
-            let Some(path) = self.jail(uri, name) else {
+            let Some(path) = self.jail(uri, &name) else {
                 continue;
             };
             let mut bytes = Vec::new();
@@ -1244,6 +1225,126 @@ fn symbols(heads: &[Heading], lines: &Lines<'_>, end: usize) -> String {
     format!("[{}]", items.join(","))
 }
 
+/// Extracts bibliography file names from YAML front matter, supporting scalars,
+/// block lists (`- a.bib`), and inline flow sequences (`[a.bib, "b.bib"]`),
+/// including multi-line flow sequences.
+fn front_matter_bibliography_names(text: &str) -> Vec<String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = text.lines();
+    let Some(first) = lines.next() else {
+        return Vec::new();
+    };
+    if first.trim() != "---" {
+        return Vec::new();
+    }
+    let mut names = Vec::new();
+    let mut in_block_list = false;
+    let mut flow_buf: Option<String> = None;
+    for line in lines.take(200) {
+        let trimmed = line.trim();
+        if trimmed == "---" || trimmed == "..." {
+            break;
+        }
+        if let Some(buf) = flow_buf.as_mut() {
+            buf.push(' ');
+            buf.push_str(trimmed);
+            if buf.contains(']') {
+                parse_inline_yaml_list(buf, &mut names);
+                flow_buf = None;
+            }
+            continue;
+        }
+        if let Some(value) = line.strip_prefix("bibliography:") {
+            let value = value.trim();
+            if value.is_empty() {
+                in_block_list = true;
+            } else if value.starts_with('[') {
+                in_block_list = false;
+                if value.contains(']') {
+                    parse_inline_yaml_list(value, &mut names);
+                } else {
+                    flow_buf = Some(value.to_owned());
+                }
+            } else {
+                in_block_list = false;
+                let cleaned = strip_yaml_scalar(value);
+                if !cleaned.is_empty() {
+                    names.push(cleaned);
+                }
+            }
+        } else if in_block_list && let Some(item) = line.trim_start().strip_prefix("- ") {
+            let cleaned = strip_yaml_scalar(item.trim());
+            if !cleaned.is_empty() {
+                names.push(cleaned);
+            }
+        } else if !trimmed.is_empty() && !trimmed.starts_with('#') {
+            in_block_list = false;
+        }
+    }
+    if let Some(buf) = flow_buf {
+        parse_inline_yaml_list(&buf, &mut names);
+    }
+    names
+}
+
+fn parse_inline_yaml_list(raw: &str, out: &mut Vec<String>) {
+    let inner = raw.trim().strip_prefix('[').unwrap_or(raw);
+    let inner = inner.split_once(']').map_or(inner, |(head, _)| head);
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut escape = false;
+    for ch in inner.chars() {
+        if escape {
+            current.push(ch);
+            escape = false;
+            continue;
+        }
+        if let Some(q) = quote {
+            if q == '"' && ch == '\\' {
+                escape = true;
+            } else if ch == q {
+                quote = None;
+            } else {
+                current.push(ch);
+            }
+        } else {
+            match ch {
+                '"' | '\'' => quote = Some(ch),
+                ',' => {
+                    let item = current.trim();
+                    if !item.is_empty() {
+                        out.push(item.to_owned());
+                    }
+                    current.clear();
+                }
+                _ => current.push(ch),
+            }
+        }
+    }
+    let item = current.trim();
+    if !item.is_empty() {
+        out.push(item.to_owned());
+    }
+}
+
+fn strip_yaml_scalar(value: &str) -> String {
+    let trimmed = value.trim();
+    if let Some(stripped) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return stripped.to_owned();
+    }
+    if let Some(stripped) = trimmed
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+    {
+        return stripped.to_owned();
+    }
+    // Strip trailing YAML inline comment preceded by whitespace.
+    let without_comment = trimmed
+        .split_once(" #")
+        .map_or(trimmed, |(head, _)| head.trim_end());
+    without_comment.to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -1558,5 +1659,61 @@ mod tests {
             hover.contains(r#"**top**\n\n<h1 id=\"top\">Top</h1>"#),
             "{hover}"
         );
+    }
+
+    #[test]
+    fn inline_yaml_bibliography_list_matches_block_list() {
+        let dir =
+            std::env::temp_dir().join(format!("weavon-lsp-inline-bib-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("a.bib"),
+            "@book{alpha, author={Ada}, year={2020}, title={Alpha}}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("b.bib"),
+            "\n\n@article{beta, author={Bob}, year={2021}, title={Beta}}\n",
+        )
+        .unwrap();
+        let doc_path = dir.join("doc.md");
+        let uri = path_uri(&doc_path);
+        let root_uri = path_uri(&dir);
+        let init = format!(
+            r#"{{"jsonrpc":"2.0","id":0,"method":"initialize","params":{{"rootUri":"{root_uri}"}}}}"#
+        );
+        let inline_doc = "---\nbibliography: [a.bib, \"b.bib\"]\n---\n\nSee [@alpha; @beta].\n";
+        let block_doc = "---\nbibliography:\n  - a.bib\n  - b.bib\n---\n\nSee [@alpha; @beta].\n";
+        let run_case = |text: &str| {
+            let line = u32::try_from(text.lines().count() - 1).unwrap();
+            let beta_col =
+                u32::try_from(text.lines().last().unwrap().find("@beta").unwrap() + 1).unwrap();
+            session(&[
+                init.clone(),
+                open(&uri, "markdown", text),
+                request(1, "textDocument/definition", &uri, line, beta_col),
+                request(2, "textDocument/hover", &uri, line, beta_col),
+            ])
+        };
+        let inline_out = run_case(inline_doc);
+        let block_out = run_case(block_doc);
+        assert_eq!(result(&inline_out, 1), result(&block_out, 1));
+        let expected_hover =
+            r#""contents":{"kind":"markdown","value":"**@beta**: Bob (2021). *Beta*"}"#;
+        assert!(
+            result(&inline_out, 2).contains(expected_hover),
+            "{inline_out}"
+        );
+        assert!(
+            result(&block_out, 2).contains(expected_hover),
+            "{block_out}"
+        );
+        assert!(result(&inline_out, 1).contains("b.bib"), "{inline_out}");
+        assert!(
+            result(&inline_out, 1).contains(r#""line":2"#),
+            "{inline_out}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

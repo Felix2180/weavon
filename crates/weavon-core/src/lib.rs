@@ -29,16 +29,17 @@ pub use compat::CompatMode;
 pub use context::{
     AddressPolicy, CapabilityPolicy, CommonState, ConfiguredNativeHost, Context, DependencyLog,
     FetchRequest, FetchResponse, Host, Limits, MediaBag, MediaItem, NativeHost, NetworkPolicy,
-    PathKind, PathTimes, PolicyHost, ProcessOutput, ProcessRequest, PureHost, RecordingHost,
-    ScopedNativeHost, Term, Timestamp, TranslationLoader, check_address, follow_redirects,
-    is_safe_media_segment, read_real_file_limited, resolve_redirect, write_real_media_file,
+    PathKind, PathTimes, PolicyHost, ProcessOutput, ProcessRequest, PureHost, ReadDigest,
+    RecordingHost, ScopedNativeHost, Term, Timestamp, TranslationLoader, check_address,
+    follow_redirects, is_safe_media_segment, read_real_file_limited, resolve_redirect,
+    write_real_media_file,
 };
 pub use control::{CancelToken, ProgressEvent, ProgressSink, Stage};
 pub use diagnostics::{
     Diagnostic, DiagnosticFormat, LabeledSpan, Severity, did_you_mean, render_human, render_json,
     render_sarif,
 };
-pub use error::{Error, Result};
+pub use error::{DEADLINE_MESSAGE, Error, Result};
 pub use extensions::{
     Extension, Extensions, FormatSpec, NATIVE_EXTENSIONS, default_extensions, format_extensions,
     supported_extensions, supported_extensions_for_mode,
