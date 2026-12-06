@@ -31,6 +31,7 @@ pub(crate) const INIT_SLIDES_0: usize = weavon_data::cold::CLI_INIT_SLIDES_0;
 pub(crate) const INIT_SLIDES_1: usize = weavon_data::cold::CLI_INIT_SLIDES_1;
 pub(crate) const INIT_STARTER: usize = weavon_data::cold::CLI_INIT_STARTER;
 pub(crate) const LIB_CONVERT_HELP: usize = weavon_data::cold::CLI_LIB_CONVERT_HELP;
+#[cfg(feature = "server")]
 pub(crate) const LIB_NATIVE_SERVER_HELP: usize = weavon_data::cold::CLI_LIB_NATIVE_SERVER_HELP;
 pub(crate) const SUBCOMMAND_SUMMARIES: usize = weavon_data::cold::CLI_SUBCOMMAND_SUMMARIES;
 pub(crate) const USAGE_AUDIT: usize = weavon_data::cold::CLI_USAGE_AUDIT;
