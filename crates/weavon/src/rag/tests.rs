@@ -26,6 +26,9 @@ fn urls_resolve_against_a_base() {
         ("/abs/path", "https://example.com/abs/path"),
         ("../up.html#part", "https://example.com/docs/up.html#part"),
         ("./sub/", "https://example.com/docs/guide/sub/"),
+        (".", "https://example.com/docs/guide/"),
+        ("..", "https://example.com/docs/"),
+        ("a//b", "https://example.com/docs/guide/a//b"),
         ("?q=2", "https://example.com/docs/guide/page.html?q=2"),
         ("//cdn.example.org/x.js", "https://cdn.example.org/x.js"),
         ("#fragment", "#fragment"),
@@ -42,6 +45,21 @@ fn urls_resolve_against_a_base() {
         "https://example.com/a.png"
     );
     assert_eq!(resolve_url("site/docs/", "a.png"), "site/docs/a.png");
+    assert_eq!(
+        resolve_url("https://example.com/docs/?old", "?new"),
+        "https://example.com/docs/?new"
+    );
+}
+
+#[test]
+fn drive_letter_references_resolve_against_the_base_directory() {
+    let base = "https://example.com/docs/page.html";
+    for reference in ["C:/x", r"d:\x", "C:x"] {
+        assert_eq!(
+            resolve_url(base, reference),
+            format!("https://example.com/docs/{reference}")
+        );
+    }
 }
 
 #[test]
