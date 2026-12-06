@@ -26,10 +26,13 @@ It reads 56 input formats and writes 83 output formats in native mode (52 and
 77 in Pandoc 3.14 compatibility mode). Run it as `pandoc`,
 and your existing scripts and filters work in Pandoc 3.14 compatibility
 mode. Weavon matches 66,073 of 66,119 baseline test units of Pandoc 3.14
-(99.93%), and 65,958 of these units are byte-identical. The count leaves out
-the units that the test harness skips. The
-[known differences](#differences-from-pandoc) list the limits. Weavon is an
-independent project under the MIT or Apache 2.0 license.
+(99.93%), and 65,958 of these units are byte-identical. All 46 remaining units
+(the other 0.07%) are intentional differences where Weavon excludes GPL assets
+or returns a clean result instead of reproducing a Pandoc crash or Haskell
+stack trace. The count leaves out the units that the test harness skips, and
+[Differences from Pandoc](#differences-from-pandoc) breaks down every
+intentional difference. Weavon is an independent project under the MIT or
+Apache 2.0 license.
 
 ## New in v0.3.0
 
@@ -271,8 +274,11 @@ We compare Weavon with Pandoc 3.14. The table gives the v0.3.0 results.
 | Lua 5.4 API names | 468 of 468 equal (100%) | [`PROGRESS.md`](PROGRESS.md) |
 
 A unit is equal when its output, its warnings and its exit code are equal to
-those of Pandoc. The section [Differences from Pandoc](#differences-from-pandoc)
-lists each difference that a user can see.
+those of Pandoc. None of the remaining gaps in the table are unintended bugs.
+All 46 non-matching units in the 66,119-unit baseline (the remaining 0.07%),
+all 3 failures in the external Pandoc test suite, and all 15 non-matching
+server units are intentional differences explained in
+[Differences from Pandoc](#differences-from-pandoc).
 
 ## PDF without TeX
 
@@ -583,10 +589,37 @@ weavon fmt --check docs/*.md
 
 ## Differences from Pandoc
 
-Some data files of Pandoc have a license that does not permit their
-distribution with Weavon, and some features are not complete yet. The table
-gives each difference that a user can see, and
-[`docs/ISSUES.md`](docs/ISSUES.md) gives all known differences.
+Weavon does not report 100% on the Pandoc conformance suites because it refuses
+to copy GPL-licensed assets and refuses to reproduce upstream Haskell crashes
+or stack traces just to match byte-for-byte. Every one of the 46 remaining
+units in the 66,119-unit Pandoc 3.14 conformance baseline (the 0.07% gap) falls
+into four intentional categories.
+
+- **21 units use GPL-excluded default Office and EPUB assets.** Pandoc's
+  built-in reference DOCX, ODT, FODT, and PPTX templates and its default EPUB
+  stylesheet are GPL-licensed. Weavon ships its own styles instead, so raw
+  archive bytes differ until you pass `--reference-doc` or `--css`.
+- **15 units print GHC stack traces on OS file errors.** When a file path is
+  missing, unreadable, or a directory, Pandoc prints raw Haskell `HasCallStack`
+  and `withBinaryFile` lines. Weavon prints a short error message without a
+  Haskell backtrace.
+- **6 units crash Pandoc on extreme JSON numbers.** On three negative-exponent
+  JSON number cases (read and end-to-end), Pandoc 3.14 aborts inside Haskell's
+  `scientific` library with `magnitude: with negative argument`. Weavon handles
+  the input without crashing.
+- **4 units crash Pandoc's `mdoc` reader.** On four `mdoc` synopsis inputs,
+  Pandoc 3.14 aborts inside Parsec with `combinator 'many' is applied to a
+  parser that accepts an empty string`. Weavon parses them cleanly.
+
+The same rule explains the other two suites in the compatibility table. In the
+external Pandoc test suite (2,228 of 2,231 passing), all 3 failures are shell
+completion tests because Pandoc's bash completion script is GPL text and Weavon
+generates its own from its option table. In the server matrix (67,813 of 67,828
+passing, 99.98%), all 15 remaining units differ on purpose where Weavon returns
+clean HTTP error responses instead of upstream crash behavior.
+
+The table below lists every user-visible difference from Pandoc, and
+[`docs/ISSUES.md`](docs/ISSUES.md) tracks the full engineering log.
 
 | Area | Difference | What to do |
 | --- | --- | --- |
