@@ -38,17 +38,17 @@ runs:
         set -euo pipefail
         version="${WEAVON_INPUT_VERSION:-latest}"
         if [ "$version" = latest ]; then
-          url=$(curl -fsSLI --retry 3 -o /dev/null -w '%{url_effective}' https://github.com/weavon/weavon/releases/latest)
+          url=$(curl -fsSLI --proto '=https' --tlsv1.2 --retry 3 -o /dev/null -w '%{url_effective}' https://github.com/weavon/weavon/releases/latest)
           version="${url##*/}"
+        fi
+        if ! [[ "$version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+          echo "::error title=weavon::version must be latest or a tag such as v0.3.0, not '$WEAVON_INPUT_VERSION'."
+          exit 1
         fi
         case "$version" in
           v*) ;;
           *) version="v$version" ;;
         esac
-        if ! [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-          echo "::error title=weavon::version must be latest or a tag such as v0.1.0, not '$WEAVON_INPUT_VERSION'."
-          exit 1
-        fi
         case "$WEAVON_INPUT_AS_PANDOC" in
           true | false) ;;
           *)

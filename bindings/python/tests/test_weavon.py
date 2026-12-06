@@ -514,6 +514,50 @@ class StatusErrorMappingTest(unittest.TestCase):
         with self.assertRaises(WeavonInvalidArgError):
             client.convert("hi", "html", "markdown", standalone=True)
 
+    def test_cancel_token_rejects_copy_and_deepcopy(self) -> None:
+        import copy
+        import ctypes
+        from weavon import _ffi
+
+        if ctypes.sizeof(ctypes.c_void_p) == 8:
+            self.assertEqual(ctypes.sizeof(_ffi._ConvertOptions), 64)
+
+        ctypes_token = _ffi._CtypesCancelToken()
+        with self.assertRaises(TypeError):
+            copy.copy(ctypes_token)
+        with self.assertRaises(TypeError):
+            copy.deepcopy(ctypes_token)
+
+        token = weavon.CancelToken()
+        with self.assertRaises(TypeError):
+            copy.copy(token)
+        with self.assertRaises(TypeError):
+            copy.deepcopy(token)
+
+    def test_standalone_html_generator_matches_mode(self) -> None:
+        native_html = weavon.convert("# Hi", "html", "markdown", standalone=True)
+        self.assertIn(f'<meta name="generator" content="weavon {weavon.version()}" />', native_html)
+        compat_html = weavon.convert(
+            "# Hi", "html", "markdown", mode=CompatMode.PANDOC_3_14, standalone=True
+        )
+        self.assertIn('<meta name="generator" content="pandoc 3.14" />', compat_html)
+
+    def test_depth_256_nesting_is_safe_on_host_stack(self) -> None:
+        deep_html = "<div>" * 250 + "<p>ok</p>" + "</div>" * 250
+        md = weavon.convert(deep_html, "markdown", "html")
+        self.assertIn("ok", md)
+
+        for src, to_fmt, from_fmt in (
+            ("<div>" * 256 + "<p>ok</p>" + "</div>" * 256, "markdown", "html"),
+            ("> " * 256 + "ok\n", "html", "markdown"),
+            ("> " * 600 + "ok\n", "html", "markdown"),
+        ):
+            try:
+                out = weavon.convert(src, to_fmt, from_fmt)
+                self.assertIn("ok", out)
+            except WeavonConvertError:
+                pass
+
     def test_native_backend_forwards_timeout_ms(self) -> None:
         seen = []
 

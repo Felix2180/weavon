@@ -235,22 +235,30 @@ def _resolve_local_image(url: str, search_dirs: Sequence[Path]) -> Optional[Path
     if not url or url.startswith("#"):
         return None
     parsed = urlparse(url)
-    scheme = parsed.scheme.lower()
-    if scheme == "file":
-        candidate = Path(unquote(parsed.path))
-        return candidate if candidate.is_file() else None
-    if scheme and not (len(scheme) == 1 and os.name == "nt"):
+    # Reject any URI scheme (including file:, http:, https:, data:, drive letters) or netloc.
+    if parsed.scheme or parsed.netloc:
         return None
     raw_path = unquote(parsed.path)
-    if not raw_path:
+    if not raw_path or "\x00" in raw_path or "\\" in raw_path or raw_path.startswith("/"):
         return None
     path_obj = Path(raw_path)
-    if path_obj.is_absolute():
-        return path_obj if path_obj.is_file() else None
+    if path_obj.is_absolute() or path_obj.drive or path_obj.root:
+        return None
+    if any(part == ".." for part in path_obj.parts) or ".." in raw_path.split("/"):
+        return None
     for base_dir in search_dirs:
-        candidate = base_dir / path_obj
-        if candidate.is_file():
-            return candidate
+        root = base_dir.resolve()
+        try:
+            resolved = (root / path_obj).resolve(strict=True)
+        except OSError:
+            continue
+        if not resolved.is_file():
+            continue
+        try:
+            resolved.relative_to(root)
+        except ValueError:
+            continue
+        return resolved
     return None
 
 
@@ -425,10 +433,7 @@ def convert_file(
         format = guessed.pop()
     search_dirs: List[Path] = []
     for p in paths:
-        parent = p.resolve().parent
+        parent = p.parent.resolve()
         if parent not in search_dirs:
             search_dirs.append(parent)
-    cwd = Path.cwd().resolve()
-    if cwd not in search_dirs:
-        search_dirs.append(cwd)
     return _convert(_read_inputs(paths, format, encoding), to, format, outputfile, options, search_dirs)

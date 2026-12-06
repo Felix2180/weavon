@@ -31,8 +31,8 @@ use weavon_core::{
 };
 use weavon_pdf::{EmbeddedPdfOptions, PdfPreset, PdfStandard, write_embedded_pdf};
 
-/// Maximum nesting depth matching `weavon-c` and `weavon-wasm`.
-pub const MAX_NESTING_DEPTH: usize = 512;
+/// Maximum nesting depth safe on default host thread stacks (matching `ast_bridge::MAX_DEPTH`).
+pub const MAX_NESTING_DEPTH: usize = 256;
 
 /// Structured engine failure mapped to `weavon._errors` exception classes.
 #[derive(Debug)]

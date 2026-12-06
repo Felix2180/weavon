@@ -98,9 +98,10 @@ class _ConvertOptions(ctypes.Structure):
         ("base_url", ctypes.c_char_p),
         ("timeout_ms", ctypes.c_uint64),
         ("cancel_token", ctypes.c_void_p),
-        ("standalone", ctypes.c_int32),
+        ("standalone", ctypes.c_uint8),
+        ("table_of_contents", ctypes.c_uint8),
+        ("_reserved", ctypes.c_uint8 * 6),
         ("math_method", ctypes.c_char_p),
-        ("table_of_contents", ctypes.c_int32),
     ]
 
 
@@ -139,6 +140,12 @@ class _CtypesCancelToken:
                 lib.weavon_cancel_token_cancel(ptr)
             self._handles[key] = (lib, ptr)
             return ptr
+
+    def __copy__(self) -> "_CtypesCancelToken":
+        raise TypeError("_CtypesCancelToken cannot be copied.")
+
+    def __deepcopy__(self, memo: Any) -> "_CtypesCancelToken":
+        raise TypeError("_CtypesCancelToken cannot be deep-copied.")
 
     def __del__(self) -> None:
         lock = getattr(self, "_lock", None)

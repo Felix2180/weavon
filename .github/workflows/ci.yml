@@ -34,6 +34,14 @@ jobs:
           cargo check --locked -p weavon --no-default-features --features reader-pdf
       - name: Lint the CLI without default features
         run: cargo clippy --locked -p weavon-cli --no-default-features -- -D warnings
+      - name: Verify server-only CLI build does not pull in weavon-lua
+        run: |
+          tree="$(cargo tree --locked -p weavon-cli --no-default-features --features server -e normal)"
+          printf '%s\n' "$tree"
+          if printf '%s\n' "$tree" | grep -q 'weavon-lua'; then
+            echo "weavon-cli with --no-default-features --features server must not pull in weavon-lua"
+            exit 1
+          fi
       - name: Check the WebAssembly module for wasm32 and test it with all formats
         env:
           # With --target, the flags apply to the wasm32 crates only.
@@ -97,6 +105,15 @@ jobs:
       - name: Run the merge gate checks
         if: runner.os != 'Windows'
         run: scripts/gate.sh
+      - name: Verify macOS libweavon_c.dylib install name uses @rpath
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --locked -p weavon-c
+          install_id="$(otool -D target/debug/libweavon_c.dylib | tail -n 1)"
+          if [ "$install_id" != "@rpath/libweavon_c.dylib" ]; then
+            echo "Unexpected install name on target/debug/libweavon_c.dylib: $install_id"
+            exit 1
+          fi
       - name: Build and test the CLI on Windows
         if: runner.os == 'Windows'
         run: |

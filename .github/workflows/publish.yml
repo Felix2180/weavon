@@ -192,7 +192,7 @@ jobs:
           - target: x86_64-apple-darwin
             runner: macos-15-intel
             lib_name: libweavon_c.dylib
-            platform_tag: macosx_12_0_x86_64
+            platform_tag: macosx_13_0_x86_64
           - target: x86_64-unknown-linux-gnu
             runner: ubuntu-22.04
             lib_name: libweavon_c.so
@@ -225,9 +225,20 @@ jobs:
       - name: Build libweavon_c with unwind support
         shell: bash
         run: |
-          if [[ "$TARGET" == *-apple-darwin ]]; then
+          if [[ "$TARGET" == aarch64-apple-darwin ]]; then
             export MACOSX_DEPLOYMENT_TARGET=12.0
+          elif [[ "$TARGET" == x86_64-apple-darwin ]]; then
+            export MACOSX_DEPLOYMENT_TARGET=13.0
+          elif [[ "$TARGET" == x86_64-pc-windows-msvc ]]; then
+            export RUSTFLAGS="-C target-feature=+crt-static"
           fi
+          if [[ "$TARGET" == aarch64-* ]]; then
+            RUSTFLAGS="${RUSTFLAGS:-} -Cllvm-args=-homogeneous-prolog-epilog -Cllvm-args=-machine-outliner-reruns=1"
+          fi
+          if [[ "$TARGET" == *-pc-windows-msvc ]]; then
+            RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=/OPT:REF -C link-arg=/OPT:ICF=5 -C link-arg=/INCREMENTAL:NO -C link-arg=/DEBUG:NONE"
+          fi
+          export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src/= --remap-path-prefix=${GITHUB_WORKSPACE:-$(pwd)}=w"
           cargo build --locked --profile dist-lib --target "$TARGET" -p weavon-c
           if [[ "$TARGET" == *-apple-darwin ]]; then
             install_id="$(otool -D "target/$TARGET/dist-lib/$LIB_NAME" | tail -n 1)"
@@ -421,6 +432,7 @@ jobs:
           rustup target add wasm32-unknown-unknown
       - name: Build the WebAssembly module
         run: |
+          export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src/= --remap-path-prefix=${GITHUB_WORKSPACE:-$(pwd)}=w"
           cargo build --locked -p weavon-wasm --target wasm32-unknown-unknown --profile dist --features pdf
           cp target/wasm32-unknown-unknown/dist/weavon_wasm.wasm bindings/node/
           cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md bindings/node/
@@ -462,11 +474,20 @@ jobs:
       - name: Publish to npm with provenance
         working-directory: bindings/node
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           flags=(--provenance --access public)
           if [[ "$DRY_RUN" == true ]]; then
             flags+=(--dry-run)
+          fi
+          if [[ -n "${NPM_TOKEN:-}" ]]; then
+            export NODE_AUTH_TOKEN="$NPM_TOKEN"
+          else
+            unset NODE_AUTH_TOKEN
+            if [[ -n "${NPM_CONFIG_USERCONFIG:-}" && -f "$NPM_CONFIG_USERCONFIG" ]]; then
+              grep -v '_authToken=\${NODE_AUTH_TOKEN}' "$NPM_CONFIG_USERCONFIG" > "${NPM_CONFIG_USERCONFIG}.tmp" || true
+              mv "${NPM_CONFIG_USERCONFIG}.tmp" "$NPM_CONFIG_USERCONFIG"
+            fi
           fi
           npm publish "${flags[@]}"
 

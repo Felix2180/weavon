@@ -447,3 +447,49 @@ test("convertAsync rejects promise and cancels conversion when progress callback
     (err) => err instanceof WeavonError && /pdf progress boom/.test(err.message),
   );
 });
+
+test("sync convert short-circuits and cancels on first progress callback throw", () => {
+  const token = new CancelToken();
+  let calls = 0;
+  assert.throws(
+    () =>
+      convert("# Hi\n\nBody.", {
+        from: "markdown",
+        to: "html",
+        cancelToken: token,
+        progress() {
+          calls += 1;
+          throw new Error("sync progress boom");
+        },
+      }),
+    (err) => /sync progress boom/.test(err.message),
+  );
+  assert.equal(calls, 1, "progress callback must not be invoked again after throwing");
+  if (backend() === "native") {
+    assert.equal(token.isCancelled, true);
+  }
+  // Subsequent calls must succeed cleanly with no lingering pending JS exception.
+  assert.ok(convert("# After", { from: "markdown", to: "html" }).includes("After"));
+});
+
+test("depth 256 nesting is safe on host thread stack", () => {
+  const deepHtml = `${"<div>".repeat(250)}<p>ok</p>${"</div>".repeat(250)}`;
+  const md = convert(deepHtml, { from: "html", to: "markdown" });
+  assert.ok(md.includes("ok"));
+
+  // Exact boundary (256 divs + inner paragraph = depth 257) and deep blockquotes
+  // must either succeed (WASM limit 512) or return a clean WeavonError (native limit 256),
+  // never crashing or overflowing the host thread stack.
+  for (const [src, from, to] of [
+    [`${"<div>".repeat(256)}<p>ok</p>${"</div>".repeat(256)}`, "html", "markdown"],
+    [`${"> ".repeat(256)}ok\n`, "markdown", "html"],
+    [`${"> ".repeat(600)}ok\n`, "markdown", "html"],
+  ]) {
+    try {
+      const out = convert(src, { from, to });
+      assert.ok(out.includes("ok"));
+    } catch (err) {
+      assert.ok(err instanceof WeavonError, `expected WeavonError, got ${err}`);
+    }
+  }
+});

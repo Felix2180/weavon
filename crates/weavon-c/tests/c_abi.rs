@@ -12,9 +12,9 @@ use weavon_c::{
     WEAVON_ERR_CANCELLED, WEAVON_ERR_CONVERT, WEAVON_ERR_INVALID_ARG, WEAVON_ERR_TIMEOUT,
     WEAVON_ERR_UTF8, WEAVON_MODE_COMPAT_PANDOC_3_13, WEAVON_MODE_NATIVE, WEAVON_OK, WeavonResult,
     weavon_cancel_token_cancel, weavon_cancel_token_free, weavon_cancel_token_is_cancelled,
-    weavon_cancel_token_new, weavon_chunk, weavon_convert, weavon_convert_cancellable,
-    weavon_convert_with_options, weavon_diff, weavon_lint, weavon_list_input_formats,
-    weavon_list_output_formats, weavon_result_free, weavon_version,
+    weavon_cancel_token_new, weavon_chunk, weavon_convert, weavon_convert_ex,
+    weavon_convert_options_default, weavon_convert_with_options, weavon_diff, weavon_lint,
+    weavon_list_input_formats, weavon_list_output_formats, weavon_result_free, weavon_version,
 };
 
 /// The parts of a result, copied before the result is released.
@@ -496,16 +496,11 @@ fn each_entry_point_rejects_an_input_above_the_limit() {
                 html.as_ptr(),
                 0,
             ),
-            weavon_convert_cancellable(
+            weavon_convert_ex(
                 large.as_ptr(),
                 large.len(),
                 markdown.as_ptr(),
                 html.as_ptr(),
-                0,
-                0,
-                0,
-                ptr::null(),
-                0,
                 ptr::null(),
             ),
             weavon_diff(
@@ -688,43 +683,36 @@ fn cancel_token_null_safety_and_lifecycle() {
 
 #[test]
 #[allow(unsafe_code)]
-fn convert_cancellable_stops_when_pre_cancelled_or_with_active_token() {
+fn convert_ex_stops_when_pre_cancelled_or_with_active_token() {
     let input = b"# Title\n\nBody text.\n";
     let (from, to_html, to_pdf) = (c("markdown"), c("html"), c("pdf"));
     let token = weavon_cancel_token_new();
     assert!(!token.is_null());
 
     // Active token with generous timeout succeeds for both HTML and PDF.
+    let mut active_opts = weavon_convert_options_default();
+    active_opts.timeout_ms = 30_000;
+    active_opts.cancel_token = token;
     // SAFETY: pointers come from live buffers, C strings, and a live token.
     let ok_html = take(unsafe {
-        weavon_convert_cancellable(
+        weavon_convert_ex(
             input.as_ptr(),
             input.len(),
             from.as_ptr(),
             to_html.as_ptr(),
-            WEAVON_MODE_NATIVE,
-            0,
-            0,
-            ptr::null(),
-            30_000,
-            token,
+            &active_opts,
         )
     });
     assert!(ok_html.text().contains("<h1 id=\"title\">Title</h1>"));
 
     // SAFETY: as above.
     let ok_pdf = take(unsafe {
-        weavon_convert_cancellable(
+        weavon_convert_ex(
             input.as_ptr(),
             input.len(),
             from.as_ptr(),
             to_pdf.as_ptr(),
-            WEAVON_MODE_NATIVE,
-            0,
-            0,
-            ptr::null(),
-            30_000,
-            token,
+            &active_opts,
         )
     });
     assert_pdf(&ok_pdf);
@@ -733,19 +721,17 @@ fn convert_cancellable_stops_when_pre_cancelled_or_with_active_token() {
     // SAFETY: `token` is live.
     unsafe { weavon_cancel_token_cancel(token) };
     for (to, timeout_ms) in [(&to_html, 0), (&to_html, 1), (&to_pdf, 0)] {
+        let mut opts = weavon_convert_options_default();
+        opts.timeout_ms = timeout_ms;
+        opts.cancel_token = token;
         // SAFETY: pointers come from live buffers, C strings, and a live token.
         let taken = take(unsafe {
-            weavon_convert_cancellable(
+            weavon_convert_ex(
                 input.as_ptr(),
                 input.len(),
                 from.as_ptr(),
                 to.as_ptr(),
-                WEAVON_MODE_NATIVE,
-                0,
-                0,
-                ptr::null(),
-                timeout_ms,
-                token,
+                &opts,
             )
         });
         assert_eq!(taken.status, WEAVON_ERR_CANCELLED, "{:?}", taken.error);
@@ -753,19 +739,16 @@ fn convert_cancellable_stops_when_pre_cancelled_or_with_active_token() {
     }
 
     // Argument validation still runs before conversion when a token is passed.
+    let mut bad_opts = weavon_convert_options_default();
+    bad_opts.cancel_token = token;
     // SAFETY: `to` is null and rejected before reading.
     let bad = take(unsafe {
-        weavon_convert_cancellable(
+        weavon_convert_ex(
             input.as_ptr(),
             input.len(),
             from.as_ptr(),
             ptr::null(),
-            WEAVON_MODE_NATIVE,
-            0,
-            0,
-            ptr::null(),
-            0,
-            token,
+            &bad_opts,
         )
     });
     assert_eq!(bad.status, WEAVON_ERR_INVALID_ARG);
@@ -776,7 +759,7 @@ fn convert_cancellable_stops_when_pre_cancelled_or_with_active_token() {
 
 #[test]
 #[allow(unsafe_code)]
-fn convert_cancellable_observes_timeout_and_cross_thread_cancel() {
+fn convert_ex_observes_timeout_and_cross_thread_cancel() {
     // A multi-page Markdown input takes long enough to render to embedded PDF
     // that a 1 ms timeout and a cross-thread cancel trigger reliably.
     let mut big = String::with_capacity(500_000);
@@ -788,19 +771,16 @@ fn convert_cancellable_observes_timeout_and_cross_thread_cancel() {
     let input = big.as_bytes();
     let (from, to_pdf) = (c("markdown"), c("pdf"));
 
+    let mut timeout_opts = weavon_convert_options_default();
+    timeout_opts.timeout_ms = 1;
     // SAFETY: pointers come from live buffers and C strings.
     let timed_out = take(unsafe {
-        weavon_convert_cancellable(
+        weavon_convert_ex(
             input.as_ptr(),
             input.len(),
             from.as_ptr(),
             to_pdf.as_ptr(),
-            WEAVON_MODE_NATIVE,
-            0,
-            0,
-            ptr::null(),
-            1,
-            ptr::null(),
+            &timeout_opts,
         )
     });
     assert_eq!(
@@ -818,19 +798,16 @@ fn convert_cancellable_observes_timeout_and_cross_thread_cancel() {
         // SAFETY: `token` remains alive until after `canceller.join()` below.
         unsafe { weavon_cancel_token_cancel(token_addr as *mut weavon_c::WeavonCancelToken) };
     });
+    let mut cancel_opts = weavon_convert_options_default();
+    cancel_opts.cancel_token = token;
     // SAFETY: pointers come from live buffers, C strings, and a live token.
     let cancelled = take(unsafe {
-        weavon_convert_cancellable(
+        weavon_convert_ex(
             input.as_ptr(),
             input.len(),
             from.as_ptr(),
             to_pdf.as_ptr(),
-            WEAVON_MODE_NATIVE,
-            0,
-            0,
-            ptr::null(),
-            0,
-            token,
+            &cancel_opts,
         )
     });
     canceller.join().unwrap();
@@ -866,6 +843,7 @@ int main(void) {
     WeavonResult zeroed;
     WeavonResult result;
     WeavonCancelToken *token;
+    WeavonConvertOptions opts;
     memset(&zeroed, 0, sizeof zeroed);
     weavon_result_free(&zeroed);
     weavon_result_free(NULL);
@@ -894,15 +872,28 @@ int main(void) {
     if (weavon_cancel_token_is_cancelled(token) != 1) {
         return 8;
     }
-    result = weavon_convert_cancellable((const uint8_t *)input, sizeof input - 1,
-                                        "markdown", "html", WEAVON_MODE_NATIVE,
-                                        0, 0, NULL, 0, token);
+    opts = weavon_convert_options_default();
+    opts.cancel_token = token;
+    result = weavon_convert_ex((const uint8_t *)input, sizeof input - 1,
+                               "markdown", "html", &opts);
     if (result.status != WEAVON_ERR_CANCELLED || result.data != NULL || result.error == NULL) {
         return 9;
     }
     weavon_result_free(&result);
     weavon_cancel_token_free(token);
     weavon_cancel_token_free(NULL);
+    opts = weavon_convert_options_default();
+    opts.standalone = 1;
+    opts.table_of_contents = 1;
+    result = weavon_convert_ex((const uint8_t *)input, sizeof input - 1,
+                               "markdown", "html", &opts);
+    if (result.status != WEAVON_OK || result.error != NULL ||
+        strstr((const char *)result.data, "<!DOCTYPE html>") == NULL ||
+        strstr((const char *)result.data, "content=\"weavon ") == NULL) {
+        weavon_result_free(&result);
+        return 10;
+    }
+    weavon_result_free(&result);
     result = weavon_convert((const uint8_t *)input, sizeof input - 1, "markdown", "html",
                             WEAVON_MODE_NATIVE);
     if (result.status != WEAVON_OK || result.error != NULL ||

@@ -264,6 +264,25 @@ struct SyncProgressSink {
     env: napi::sys::napi_env,
     cb_raw: napi::sys::napi_value,
     error: ProgressErrorSlot,
+    cancel: weavon_core::CancelToken,
+}
+
+impl SyncProgressSink {
+    fn has_error(&self) -> bool {
+        self.error
+            .lock()
+            .map(|guard| guard.is_some())
+            .unwrap_or(true)
+    }
+
+    fn record_error(&self, message: String) {
+        if let Ok(mut guard) = self.error.lock()
+            && guard.is_none()
+        {
+            *guard = Some(message);
+        }
+        self.cancel.cancel();
+    }
 }
 
 // SAFETY: `SyncProgressSink` only touches `env` / `cb_raw` after verifying
@@ -274,30 +293,52 @@ unsafe impl Sync for SyncProgressSink {}
 
 impl ProgressSink for SyncProgressSink {
     fn on_progress(&self, event: &ProgressEvent) {
-        if std::thread::current().id() != self.js_thread {
+        if std::thread::current().id() != self.js_thread || self.has_error() {
             return;
         }
+        let mut pending = false;
         // SAFETY: verified we are on the JS thread during the active N-API handle scope.
+        let pending_status =
+            unsafe { napi::sys::napi_is_exception_pending(self.env, &raw mut pending) };
+        if pending_status != napi::sys::Status::napi_ok || pending {
+            self.record_error("pending JS exception before progress callback".to_owned());
+            return;
+        }
+        // SAFETY: verified we are on the JS thread during the active N-API handle scope
+        // with no active pending JS exception.
         let res = unsafe {
             use napi::bindgen_prelude::FromNapiValue;
             Function::<ProgressEventObj, UnknownReturnValue>::from_napi_value(self.env, self.cb_raw)
         }
         .and_then(|func| func.call(ProgressEventObj::from(event)));
-        if let Err(err) = res
-            && let Ok(mut guard) = self.error.lock()
-            && guard.is_none()
-        {
+        if let Err(err) = res {
+            let mut still_pending = false;
+            // SAFETY: still on the JS thread; clear any pending JS exception so no
+            // subsequent N-API call runs while an exception is pending.
+            if unsafe { napi::sys::napi_is_exception_pending(self.env, &raw mut still_pending) }
+                == napi::sys::Status::napi_ok
+                && still_pending
+            {
+                let mut ignored = std::ptr::null_mut();
+                let _ = unsafe {
+                    napi::sys::napi_get_and_clear_last_exception(self.env, &raw mut ignored)
+                };
+            }
             let msg = if err.reason.is_empty() {
                 "progress callback threw an error".to_owned()
             } else {
                 err.reason
             };
-            *guard = Some(msg);
+            self.record_error(msg);
         }
     }
 }
 
-fn extract_sync_progress(env: &Env, options: Option<&Object<'_>>) -> Result<SyncProgressPair> {
+fn extract_sync_progress(
+    env: &Env,
+    options: Option<&Object<'_>>,
+    cancel_token: &mut Option<weavon_core::CancelToken>,
+) -> Result<SyncProgressPair> {
     let Some(opts) = options else {
         return Ok((None, None));
     };
@@ -314,12 +355,16 @@ fn extract_sync_progress(env: &Env, options: Option<&Object<'_>>) -> Result<Sync
             "progress must be a function.",
         ));
     }
+    let token = cancel_token
+        .get_or_insert_with(weavon_core::CancelToken::new)
+        .clone();
     let error = Arc::new(Mutex::new(None));
     let sink = Arc::new(SyncProgressSink {
         js_thread: std::thread::current().id(),
         env: env.raw(),
         cb_raw: val.value().value,
         error: Arc::clone(&error),
+        cancel: token,
     });
     Ok((Some(sink), Some(error)))
 }
@@ -563,8 +608,9 @@ impl Document {
         let base_url = extract_opt_string(options.as_ref(), "baseUrl")?;
         let source_date_epoch = extract_opt_i64(options.as_ref(), "sourceDateEpoch")?;
         let media = extract_media(options.as_ref())?;
-        let cancel_token = extract_cancel_token(options.as_ref())?;
-        let (progress, prog_err) = extract_sync_progress(&env, options.as_ref())?;
+        let mut cancel_token = extract_cancel_token(options.as_ref())?;
+        let (progress, prog_err) =
+            extract_sync_progress(&env, options.as_ref(), &mut cancel_token)?;
 
         let mut ctx = build_context(
             mode,
@@ -581,8 +627,9 @@ impl Document {
             clean,
             base_url,
         };
-        let doc = parse_document(&bytes, &opts, &mut ctx)?;
+        let res = parse_document(&bytes, &opts, &mut ctx);
         check_sync_progress_error(prog_err)?;
+        let doc = res?;
         Ok(Document {
             inner: Arc::new(Mutex::new(Some(doc))),
         })
@@ -603,8 +650,9 @@ impl Document {
         let math = parse_math(math_str.as_deref(), mode)?;
         let source_date_epoch = extract_opt_i64(options.as_ref(), "sourceDateEpoch")?;
         let media = extract_media(options.as_ref())?;
-        let cancel_token = extract_cancel_token(options.as_ref())?;
-        let (progress, prog_err) = extract_sync_progress(&env, options.as_ref())?;
+        let mut cancel_token = extract_cancel_token(options.as_ref())?;
+        let (progress, prog_err) =
+            extract_sync_progress(&env, options.as_ref(), &mut cancel_token)?;
 
         let mut ctx = build_context(
             mode,
@@ -614,10 +662,10 @@ impl Document {
             media.as_ref(),
         )?;
         let checkout = DocCheckout::acquire(&self.inner)?;
-        let output = render_document(checkout.doc(), &to, mode, standalone, math, &mut ctx)?;
+        let res = render_document(checkout.doc(), &to, mode, standalone, math, &mut ctx);
         drop(checkout);
         check_sync_progress_error(prog_err)?;
-        Ok(output_to_either(output))
+        Ok(output_to_either(res?))
     }
 
     /// Renders this document directly to PDF bytes using the embedded PDF engine.
@@ -628,8 +676,9 @@ impl Document {
         let css = extract_opt_string(options.as_ref(), "css")?;
         let source_date_epoch = extract_opt_i64(options.as_ref(), "sourceDateEpoch")?;
         let media = extract_media(options.as_ref())?;
-        let cancel_token = extract_cancel_token(options.as_ref())?;
-        let (progress, prog_err) = extract_sync_progress(&env, options.as_ref())?;
+        let mut cancel_token = extract_cancel_token(options.as_ref())?;
+        let (progress, prog_err) =
+            extract_sync_progress(&env, options.as_ref(), &mut cancel_token)?;
 
         let mut ctx = build_context(
             CompatMode::Native,
@@ -639,16 +688,16 @@ impl Document {
             media.as_ref(),
         )?;
         let checkout = DocCheckout::acquire(&self.inner)?;
-        let bytes = render_pdf(
+        let res = render_pdf(
             checkout.doc(),
             preset.as_deref(),
             standards.as_deref(),
             css,
             &mut ctx,
-        )?;
+        );
         drop(checkout);
         check_sync_progress_error(prog_err)?;
-        Ok(Buffer::from(bytes))
+        Ok(Buffer::from(res?))
     }
 
     /// Serializes this document to Pandoc JSON.
@@ -709,15 +758,15 @@ impl Document {
             .or(extract_opt_usize(options.as_ref(), "overlap")?)
             .unwrap_or(0);
         let clean = extract_opt_bool(options.as_ref(), "clean")?;
-        let cancel_token = extract_cancel_token(options.as_ref())?;
-        let (progress, prog_err) = extract_sync_progress(env, options.as_ref())?;
+        let mut cancel_token = extract_cancel_token(options.as_ref())?;
+        let (progress, prog_err) = extract_sync_progress(env, options.as_ref(), &mut cancel_token)?;
 
         let mut ctx = build_context(CompatMode::Native, cancel_token, progress, None, None)?;
         let checkout = DocCheckout::acquire(&self.inner)?;
-        let chunks = chunk_doc(checkout.doc(), max_tokens, overlap, clean, &mut ctx)?;
+        let res = chunk_doc(checkout.doc(), max_tokens, overlap, clean, &mut ctx);
         drop(checkout);
         check_sync_progress_error(prog_err)?;
-        chunks_to_js(env, &chunks)
+        chunks_to_js(env, &res?)
     }
 
     /// Lints this document directly from the in-memory AST.
@@ -725,15 +774,15 @@ impl Document {
     pub fn lint<'env>(&self, env: &'env Env, options: Option<Object<'_>>) -> Result<Unknown<'env>> {
         let format =
             extract_opt_string(options.as_ref(), "format")?.unwrap_or_else(|| "json".to_owned());
-        let cancel_token = extract_cancel_token(options.as_ref())?;
-        let (progress, prog_err) = extract_sync_progress(env, options.as_ref())?;
+        let mut cancel_token = extract_cancel_token(options.as_ref())?;
+        let (progress, prog_err) = extract_sync_progress(env, options.as_ref(), &mut cancel_token)?;
 
         let mut ctx = build_context(CompatMode::Native, cancel_token, progress, None, None)?;
         let checkout = DocCheckout::acquire(&self.inner)?;
-        let out = lint_doc(checkout.doc(), None, &format, &mut ctx)?;
+        let res = lint_doc(checkout.doc(), None, &format, &mut ctx);
         drop(checkout);
         check_sync_progress_error(prog_err)?;
-        lint_output_to_js(env, out)
+        lint_output_to_js(env, res?)
     }
 }
 
@@ -825,8 +874,9 @@ pub fn convert(
     options: Option<Object<'_>>,
 ) -> Result<Either<String, Buffer>> {
     let bytes = input_to_bytes(input);
-    let parsed = parse_convert_options(options.as_ref())?;
-    let (progress, prog_err) = extract_sync_progress(&env, options.as_ref())?;
+    let mut parsed = parse_convert_options(options.as_ref())?;
+    let (progress, prog_err) =
+        extract_sync_progress(&env, options.as_ref(), &mut parsed.cancel_token)?;
     let mut ctx = build_context(
         parsed.opts.compat,
         parsed.cancel_token,
@@ -834,17 +884,18 @@ pub fn convert(
         parsed.source_date_epoch,
         parsed.media.as_ref(),
     )?;
-    let output = convert_direct(&bytes, &parsed.opts, &mut ctx)?;
+    let res = convert_direct(&bytes, &parsed.opts, &mut ctx);
     check_sync_progress_error(prog_err)?;
-    Ok(output_to_either(output))
+    Ok(output_to_either(res?))
 }
 
 /// Synchronously converts a document and always returns a `Buffer`.
 #[napi]
 pub fn convert_bytes(env: Env, input: JsInput<'_>, options: Option<Object<'_>>) -> Result<Buffer> {
     let bytes = input_to_bytes(input);
-    let parsed = parse_convert_options(options.as_ref())?;
-    let (progress, prog_err) = extract_sync_progress(&env, options.as_ref())?;
+    let mut parsed = parse_convert_options(options.as_ref())?;
+    let (progress, prog_err) =
+        extract_sync_progress(&env, options.as_ref(), &mut parsed.cancel_token)?;
     let mut ctx = build_context(
         parsed.opts.compat,
         parsed.cancel_token,
@@ -852,9 +903,9 @@ pub fn convert_bytes(env: Env, input: JsInput<'_>, options: Option<Object<'_>>) 
         parsed.source_date_epoch,
         parsed.media.as_ref(),
     )?;
-    let output = convert_direct(&bytes, &parsed.opts, &mut ctx)?;
+    let res = convert_direct(&bytes, &parsed.opts, &mut ctx);
     check_sync_progress_error(prog_err)?;
-    Ok(Buffer::from(output.into_bytes()))
+    Ok(Buffer::from(res?.into_bytes()))
 }
 
 /// Background libuv worker task for `convertAsync`.
@@ -979,8 +1030,8 @@ pub fn diff(
     let date = extract_opt_string(options.as_ref(), "date")?;
     let source_date_epoch = extract_opt_i64(options.as_ref(), "sourceDateEpoch")?
         .or(extract_opt_i64(options.as_ref(), "source_date_epoch")?);
-    let cancel_token = extract_cancel_token(options.as_ref())?;
-    let (progress, prog_err) = extract_sync_progress(&env, options.as_ref())?;
+    let mut cancel_token = extract_cancel_token(options.as_ref())?;
+    let (progress, prog_err) = extract_sync_progress(&env, options.as_ref(), &mut cancel_token)?;
 
     let mut ctx = build_context(
         CompatMode::Native,
@@ -989,7 +1040,7 @@ pub fn diff(
         source_date_epoch,
         None,
     )?;
-    let output = diff_direct(
+    let res = diff_direct(
         &old_bytes,
         old_from.as_deref(),
         &new_bytes,
@@ -998,9 +1049,9 @@ pub fn diff(
         author.as_deref(),
         date.as_deref(),
         &mut ctx,
-    )?;
+    );
     check_sync_progress_error(prog_err)?;
-    Ok(output_to_either(output))
+    Ok(output_to_either(res?))
 }
 
 /// Splits a document into RAG chunks.
@@ -1022,11 +1073,11 @@ pub fn chunk<'env>(
     let main_content = extract_opt_bool(options.as_ref(), "mainContent")?
         || extract_opt_bool(options.as_ref(), "main_content")?;
     let clean = extract_opt_bool(options.as_ref(), "clean")?;
-    let cancel_token = extract_cancel_token(options.as_ref())?;
-    let (progress, prog_err) = extract_sync_progress(env, options.as_ref())?;
+    let mut cancel_token = extract_cancel_token(options.as_ref())?;
+    let (progress, prog_err) = extract_sync_progress(env, options.as_ref(), &mut cancel_token)?;
 
     let mut ctx = build_context(CompatMode::Native, cancel_token, progress, None, None)?;
-    let chunks = chunk_direct(
+    let res = chunk_direct(
         &bytes,
         from.as_deref(),
         max_tokens,
@@ -1034,9 +1085,9 @@ pub fn chunk<'env>(
         main_content,
         clean,
         &mut ctx,
-    )?;
+    );
     check_sync_progress_error(prog_err)?;
-    chunks_to_js(env, &chunks)
+    chunks_to_js(env, &res?)
 }
 
 /// Checks a document and returns lint diagnostics (`json` array, `sarif` object, or `human` string).
@@ -1050,11 +1101,11 @@ pub fn lint<'env>(
     let from = extract_opt_string(options.as_ref(), "from")?;
     let format =
         extract_opt_string(options.as_ref(), "format")?.unwrap_or_else(|| "json".to_owned());
-    let cancel_token = extract_cancel_token(options.as_ref())?;
-    let (progress, prog_err) = extract_sync_progress(env, options.as_ref())?;
+    let mut cancel_token = extract_cancel_token(options.as_ref())?;
+    let (progress, prog_err) = extract_sync_progress(env, options.as_ref(), &mut cancel_token)?;
 
     let mut ctx = build_context(CompatMode::Native, cancel_token, progress, None, None)?;
-    let out = lint_direct(&bytes, from.as_deref(), &format, &mut ctx)?;
+    let res = lint_direct(&bytes, from.as_deref(), &format, &mut ctx);
     check_sync_progress_error(prog_err)?;
-    lint_output_to_js(env, out)
+    lint_output_to_js(env, res?)
 }

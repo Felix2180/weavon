@@ -312,7 +312,6 @@ jobs:
             weavon_list_input_formats
             weavon_list_output_formats
             weavon_cancel_token_new
-            weavon_convert_cancellable
             weavon_convert_options_default
             weavon_convert_ex
           )

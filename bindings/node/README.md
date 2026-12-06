@@ -46,7 +46,7 @@ weavon.sniffFormat(bytes); // "html", "pdf", or null for plain text and Markdown
 
 ## Limits
 
-The WebAssembly module runs in a memory sandbox with no file or network access. `MAX_INPUT_BYTES` is 16 MiB for a single input document plus its `media` entries. `MAX_REQUEST_BYTES` is 32 MiB for the serialized JSON request buffer, which leaves room for base64 encoding of a 16 MiB binary input or two 16 MiB diff inputs. Output size is capped at 32 MiB and the nesting depth limit is 512.
+The WebAssembly module runs in a memory sandbox with no file or network access. `MAX_INPUT_BYTES` is 16 MiB for a single input document plus its `media` entries. `MAX_REQUEST_BYTES` is 32 MiB for the entire serialized JSON request buffer, including JSON framing, escaping, and base64 encoding, so a 16 MiB binary input fits cleanly while a diff call shares that 32 MiB serialized budget across both inputs and their JSON overhead. Output size is capped at 32 MiB and the nesting depth limit is 512.
 
 ## Compare, chunk and check
 

@@ -147,7 +147,7 @@ download() {
 latest_tag() {
   tag=""
   if has curl; then
-    tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$REPO_URL/releases/latest" 2>/dev/null || true)
+    tag=$(curl -fsSLI --proto '=https' --tlsv1.2 -o /dev/null -w '%{url_effective}' "$REPO_URL/releases/latest" 2>/dev/null || true)
   elif has wget; then
     tag=$(wget -q -S --spider "$REPO_URL/releases/latest" 2>&1 | sed -n 's/^ *[Ll]ocation: *//p' | tail -n 1 || true)
   fi
@@ -162,8 +162,18 @@ latest_tag() {
   esac
   case "$tag" in
     v[0-9]*) printf '%s\n' "$tag" ;;
-    *) fail "could not find the latest release. Use --version TAG, for example --version v0.1.0." ;;
+    *) fail "could not find the latest release. Use --version TAG, for example --version v0.3.0." ;;
   esac
+}
+
+validate_version() {
+  nl=$(printf '\n_')
+  nl=${nl%_}
+  case "$1" in
+    *"$nl"*) fail "invalid version '$1'. Use a release tag such as v0.3.0." ;;
+  esac
+  printf '%s\n' "$1" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' ||
+    fail "invalid version '$1'. Use a release tag such as v0.3.0."
 }
 
 is_android_linux() {
@@ -331,11 +341,16 @@ if [ "$as_pandoc" -eq 1 ]; then
   check_pandoc_link
 fi
 
+if [ -n "$version" ]; then
+  validate_version "$version"
+fi
+
 work=$(mktemp -d 2>/dev/null || mktemp -d -t weavon)
 [ -d "$work" ] || fail "could not make a temporary folder."
 
 [ -n "$target" ] || target=$(detect_target)
 [ -n "$version" ] || version=$(latest_tag)
+validate_version "$version"
 case "$version" in
   v*) tag="$version" ;;
   *) tag="v$version" ;;

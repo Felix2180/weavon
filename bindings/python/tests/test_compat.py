@@ -245,6 +245,66 @@ class ConvertFileTest(CompatTestCase):
         self.assertTrue(pdf_bytes.startswith(b"%PDF-1.7"))
         self.assertIn(b"/Subtype /Image", pdf_bytes)
 
+    def test_convert_file_rejects_escaping_and_absolute_image_paths(self) -> None:
+        import base64
+        import os
+
+        png_bytes = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        )
+        secret_png = self.dir / "secret.png"
+        secret_png.write_bytes(png_bytes)
+
+        cwd_dir = self.dir / "cwddir"
+        cwd_dir.mkdir()
+        (cwd_dir / "cwd_only.png").write_bytes(png_bytes)
+
+        sub = self.dir / "docdir"
+        sub.mkdir()
+        escape_link = sub / "escape.png"
+        escape_link.symlink_to(secret_png)
+        escape_dir = sub / "escape_dir"
+        escape_dir.symlink_to(self.dir)
+
+        adversarial_urls = [
+            "../secret.png",
+            "%2e%2e/secret.png",
+            "sub/../../secret.png",
+            str(secret_png.resolve()),
+            "/etc/passwd",
+            "file:///etc/passwd",
+            secret_png.resolve().as_uri(),
+            "escape.png",
+            "escape_dir/secret.png",
+            "cwd_only.png",
+        ]
+
+        # Direct resolver checks: every escaping/absolute/file:/CWD path must be rejected.
+        for url in adversarial_urls:
+            self.assertIsNone(
+                pypandoc._resolve_local_image(url, [sub.resolve()]),
+                f"resolver must reject {url!r}",
+            )
+
+        # End-to-end convert_file check with CWD set to cwd_dir so CWD fallback would leak cwd_only.png.
+        md_lines = ["# Adversarial"] + [f"![img{i}]({u})" for i, u in enumerate(adversarial_urls)]
+        src = sub / "doc.md"
+        src.write_text("\n\n".join(md_lines) + "\n", encoding="utf-8")
+
+        out_docx = self.dir / "adversarial.docx"
+        orig_cwd = os.getcwd()
+        try:
+            os.chdir(cwd_dir)
+            pypandoc.convert_file(src, "docx", outputfile=out_docx)
+        finally:
+            os.chdir(orig_cwd)
+
+        with zipfile.ZipFile(out_docx) as archive:
+            media = [name for name in archive.namelist() if name.startswith("word/media/")]
+            self.assertEqual(media, [], f"unexpected embedded media in DOCX: {media}")
+            doc_xml = archive.read("word/document.xml").decode("utf-8")
+            self.assertNotIn("root:x:", doc_xml)
+
     def test_each_extension_names_a_known_reader(self) -> None:
         for extension, name in sorted(pypandoc._EXTENSION_FORMATS.items()):
             if name in pypandoc._BINARY_INPUTS:

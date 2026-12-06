@@ -58,11 +58,8 @@ extern "C" {
 #define WEAVON_MODE_NATIVE 0
 /* Output compatible with Pandoc 3.14. */
 #define WEAVON_MODE_COMPAT_PANDOC_3_14 1
-/* Canonical compat constant (alias for WEAVON_MODE_COMPAT_PANDOC_3_14). */
-#define WEAVON_COMPAT_PANDOC_3_14 1
-/* Backward-compatible aliases kept for callers targeting Pandoc 3.13. */
+/* Backward-compatible alias kept for callers targeting Pandoc 3.13. */
 #define WEAVON_MODE_COMPAT_PANDOC_3_13 1
-#define WEAVON_COMPAT_PANDOC_3_13 1
 
 /*
  * The result of a call.
@@ -100,7 +97,7 @@ const char *weavon_version(void);
  * one name per line (each line ends with '\n'). Release the result with
  * weavon_result_free.
  *
- * mode  WEAVON_MODE_NATIVE or WEAVON_COMPAT_PANDOC_3_14.
+ * mode  WEAVON_MODE_NATIVE or WEAVON_MODE_COMPAT_PANDOC_3_14.
  */
 WeavonResult weavon_list_input_formats(int32_t mode);
 
@@ -113,7 +110,7 @@ WeavonResult weavon_list_input_formats(int32_t mode);
  * the native Markdown dialects. In compat mode, "pdf" is omitted because
  * the C ABI sandbox does not run an external PDF engine.
  *
- * mode  WEAVON_MODE_NATIVE or WEAVON_COMPAT_PANDOC_3_14.
+ * mode  WEAVON_MODE_NATIVE or WEAVON_MODE_COMPAT_PANDOC_3_14.
  */
 WeavonResult weavon_list_output_formats(int32_t mode);
 
@@ -156,7 +153,7 @@ void weavon_cancel_token_free(WeavonCancelToken *token);
  *       In native mode, "pdf" gives PDF 1.7 from the built-in engine,
  *       with no external program. In compat mode, "pdf" is an unknown
  *       output format (WEAVON_ERR_CONVERT), as in Pandoc 3.14.
- * mode  WEAVON_MODE_NATIVE or WEAVON_COMPAT_PANDOC_3_14.
+ * mode  WEAVON_MODE_NATIVE or WEAVON_MODE_COMPAT_PANDOC_3_14.
  */
 WeavonResult weavon_convert(const uint8_t *input, size_t input_len, const char *from,
                             const char *to, int32_t mode);
@@ -175,36 +172,9 @@ WeavonResult weavon_convert_with_options(const uint8_t *input, size_t input_len,
                                          const char *base_url);
 
 /*
- * Converts input with native pipeline options, an optional cooperative
- * cancellation token, and an optional timeout.
- *
- * Cancellation and timeout are cooperative, not preemptive hard-kills.
- * Weavon checks the token and deadline before parsing, between pipeline
- * stages (include, diagrams, crossref, clean/URL resolution, and write), at
- * cooperative checkpoints inside readers and writers that poll the context
- * (including HTML, DOCX, PPTX, EPUB, and PDF; Markdown also polls timeout_ms
- * during parsing), and before returning. Stages or formats without finer
- * checkpoints run to stage completion before observing cancellation or timeout.
- *
- * If cancel_token is cancelled and timeout_ms has also elapsed,
- * WEAVON_ERR_CANCELLED takes precedence.
- *
- * main_content  Not 0: HTML input keeps only the main article (native mode).
- * clean         Not 0: cleans the document for a language model (native mode).
- * base_url      The base URL for relative links and images, or NULL.
- * timeout_ms    Maximum conversion time in milliseconds, or 0 for no timeout.
- * cancel_token  Optional token from weavon_cancel_token_new, or NULL.
- */
-WeavonResult weavon_convert_cancellable(const uint8_t *input, size_t input_len,
-                                        const char *from, const char *to, int32_t mode,
-                                        int32_t main_content, int32_t clean,
-                                        const char *base_url, uint64_t timeout_ms,
-                                        const WeavonCancelToken *cancel_token);
-
-/*
  * Extended conversion options for weavon_convert_ex.
- * Initialize with weavon_convert_options_default() so struct_size is set
- * and unused fields default safely to 0 / NULL.
+ * Initialize with weavon_convert_options_default() so struct_size is set,
+ * _reserved bytes are zeroed, and unused fields default safely to 0 / NULL.
  *
  * Forward and backward compatibility of struct_size:
  * - 0: reads the full current WeavonConvertOptions layout (for callers that
@@ -212,15 +182,16 @@ WeavonResult weavon_convert_cancellable(const uint8_t *input, size_t input_len,
  * - A valid field-aligned prefix size (at least covering mode, e.g. from an
  *   older header): reads that prefix and leaves newer fields at defaults.
  * - sizeof(WeavonConvertOptions): reads the full struct.
- * - A larger aligned size from a newer header: accepted when every trailing
- *   extension byte is 0, rejected with WEAVON_ERR_INVALID_ARG otherwise.
+ * - A larger aligned size from a newer header (up to 4096 bytes): reads only
+ *   the known prefix of sizeof(WeavonConvertOptions) bytes without touching
+ *   trailing extension bytes or padding.
  * - Any truncated, mid-field, misaligned, or oversized value is rejected with
  *   WEAVON_ERR_INVALID_ARG before reading past struct_size.
  */
 typedef struct WeavonConvertOptions {
     /* Size of this struct in bytes (set to sizeof(WeavonConvertOptions)). */
     size_t struct_size;
-    /* WEAVON_MODE_NATIVE (0) or WEAVON_COMPAT_PANDOC_3_14 (1). */
+    /* WEAVON_MODE_NATIVE (0) or WEAVON_MODE_COMPAT_PANDOC_3_14 (1). */
     int32_t mode;
     /* Not 0: HTML input keeps only the main article (native mode). */
     int32_t main_content;
@@ -233,22 +204,36 @@ typedef struct WeavonConvertOptions {
     /* Optional token from weavon_cancel_token_new, or NULL. */
     const WeavonCancelToken *cancel_token;
     /* Not 0: emit a standalone document using the format's default template. */
-    int32_t standalone;
+    uint8_t standalone;
+    /* Not 0: include a table of contents where the output format supports it. */
+    uint8_t table_of_contents;
+    /* Reserved for future flags; zero-initialized by weavon_convert_options_default(). */
+    uint8_t _reserved[6];
     /* HTML math method ("mathml", "plain", "svg", "mathjax", "katex"), or NULL. */
     const char *math_method;
-    /* Not 0: include a table of contents where the output format supports it. */
-    int32_t table_of_contents;
 } WeavonConvertOptions;
 
 /*
- * Returns default conversion options with struct_size initialized.
+ * Returns default conversion options with struct_size initialized and
+ * _reserved bytes zeroed.
  */
 WeavonConvertOptions weavon_convert_options_default(void);
 
 /*
- * Converts input with extended options (standalone, math_method, cancel_token,
- * timeout_ms, and native pipeline options). If options is NULL, defaults are
- * used (native mode, fragment output).
+ * Converts input with extended options (standalone, table_of_contents,
+ * math_method, cancel_token, timeout_ms, and native pipeline options). If
+ * options is NULL, defaults are used (native mode, fragment output).
+ *
+ * Cancellation and timeout are cooperative, not preemptive hard-kills.
+ * Weavon checks the token and deadline before parsing, between pipeline
+ * stages (include, diagrams, crossref, clean/URL resolution, and write), at
+ * cooperative checkpoints inside readers and writers that poll the context
+ * (including HTML, DOCX, PPTX, EPUB, and PDF; Markdown also polls timeout_ms
+ * during parsing), and before returning. Stages or formats without finer
+ * checkpoints run to stage completion before observing cancellation or timeout.
+ *
+ * If cancel_token is cancelled and timeout_ms has also elapsed,
+ * WEAVON_ERR_CANCELLED takes precedence.
  */
 WeavonResult weavon_convert_ex(const uint8_t *input, size_t input_len, const char *from,
                                const char *to, const WeavonConvertOptions *options);
