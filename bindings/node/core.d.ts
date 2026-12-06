@@ -20,7 +20,7 @@ export declare class WeavonError extends Error {
   readonly name: "WeavonError";
   /** One of the `ResultCode` values. */
   readonly code: ResultCodeValue;
-  constructor(message: string, code: ResultCodeValue);
+  constructor(message: string, code: ResultCodeValue, options?: ErrorOptions);
 }
 
 /** Binary data: the bytes of a `.docx` file, an image or another file. */

@@ -69,3 +69,28 @@ pub use weavon_templates as templates;
 
 /// The Pandoc version that Weavon is compatible with.
 pub const PANDOC_VERSION: &str = "3.14";
+
+/// Compiles the built-in default template for `writer` using embedded template
+/// data, returning `Ok(None)` when the format has no default template.
+pub fn compile_default_template(
+    writer: &str,
+    max_depth: usize,
+) -> Result<Option<weavon_templates::Template>> {
+    let Some(source) = weavon_data::default_template(writer) else {
+        return Ok(None);
+    };
+    let mut load = |path: &str| -> Result<String> {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        weavon_data::data_file(&format!("templates/{name}"))
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .map(str::to_owned)
+            .ok_or_else(|| Error::CouldNotFindDataFile(path.into()))
+    };
+    let name = format!("templates/default.{writer}");
+    weavon_templates::Template::compile(&name, source, max_depth, &mut load)
+        .map(Some)
+        .map_err(|error| match error {
+            weavon_templates::CompileError::Partial(error) => error,
+            other => Error::Template(format!("{other}").into()),
+        })
+}

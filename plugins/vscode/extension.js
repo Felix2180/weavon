@@ -118,32 +118,65 @@ function toDiagnostics(findings) {
   });
 }
 
-async function lintDocument(document, collection) {
+const lintGeneration = new Map();
+const closedUris = new Set();
+
+function docKey(document) {
+  return document.uri?.toString ? document.uri.toString() : String(document.uri?.fsPath ?? "");
+}
+
+function markDocumentClosed(document) {
+  const key = docKey(document);
+  closedUris.add(key);
+  lintGeneration.set(key, (lintGeneration.get(key) ?? 0) + 1);
+}
+
+async function lintDocument(document, collection, runner = runWeavon) {
+  const key = docKey(document);
+  closedUris.delete(key);
+  const generation = (lintGeneration.get(key) ?? 0) + 1;
+  lintGeneration.set(key, generation);
+  const version = document.version;
   const source = sourceOf(document);
   const args = ["lint", "--diagnostics=json", "--fail-on", "never"];
   if (document.isUntitled) args.push("--no-check-files");
-  const result = await runWeavon([...args, ...source.args], source);
+  const result = await runner([...args, ...source.args], source);
+  if (
+    document.isClosed ||
+    closedUris.has(key) ||
+    lintGeneration.get(key) !== generation ||
+    (version !== undefined && document.version !== version)
+  ) {
+    return false;
+  }
   if (result.code !== 0) throw failure(result);
   collection.set(document.uri, toDiagnostics(JSON.parse(result.stdout || "[]")));
+  return true;
 }
 
 /** Returns the formatted text of a Markdown document, or the error of weavon fmt. */
-async function formatText(document) {
-  const result = await runWeavon(["fmt", "-"], {
-    input: document.getText(),
+async function formatText(document, originalText = document.getText(), runner = runWeavon) {
+  const result = await runner(["fmt", "-"], {
+    input: originalText,
     cwd: document.isUntitled ? workspaceFolder() : path.dirname(document.uri.fsPath),
   });
   if (result.code !== 0) throw failure(result);
   return result.stdout;
 }
 
-function fullRange(document) {
-  return new vscode.Range(document.positionAt(0), document.positionAt(document.getText().length));
+function fullRange(document, text = document.getText()) {
+  return new vscode.Range(document.positionAt(0), document.positionAt(text.length));
 }
 
-async function formatEdits(document) {
-  const text = await formatText(document);
-  return text === document.getText() ? [] : [vscode.TextEdit.replace(fullRange(document), text)];
+async function formatEdits(document, runner = runWeavon) {
+  const version = document.version;
+  const originalText = document.getText();
+  const range = fullRange(document, originalText);
+  const text = await formatText(document, originalText, runner);
+  if (document.isClosed || (version !== undefined && document.version !== version)) {
+    return [];
+  }
+  return text === originalText ? [] : [vscode.TextEdit.replace(range, text)];
 }
 
 /** Returns the output file next to `document`, or asks for one. */
@@ -243,8 +276,15 @@ function activate(context) {
       command(async () => {
         const editor = vscode.window.activeTextEditor;
         if (!editor || editor.document.languageId !== "markdown") throw new Error("Open a Markdown document first.");
+        const version = editor.document.version;
         const edits = await formatEdits(editor.document);
-        if (edits.length === 0) return;
+        if (
+          edits.length === 0 ||
+          editor.document.isClosed ||
+          (version !== undefined && editor.document.version !== version)
+        ) {
+          return;
+        }
         const change = new vscode.WorkspaceEdit();
         change.set(editor.document.uri, edits);
         await vscode.workspace.applyEdit(change);
@@ -296,10 +336,24 @@ function activate(context) {
         console.error(`weavon lint failed for ${document.uri.fsPath}. ${error.message}`);
       });
     }),
-    vscode.workspace.onDidCloseTextDocument((document) => collection.delete(document.uri)),
+    vscode.workspace.onDidCloseTextDocument((document) => {
+      markDocumentClosed(document);
+      collection.delete(document.uri);
+    }),
   );
 }
 
 function deactivate() {}
 
-module.exports = { activate, deactivate, toDiagnostics, sourceOf, runWeavon, OUTPUT_FORMATS, DIFF_FORMATS };
+module.exports = {
+  activate,
+  deactivate,
+  toDiagnostics,
+  sourceOf,
+  runWeavon,
+  lintDocument,
+  formatEdits,
+  markDocumentClosed,
+  OUTPUT_FORMATS,
+  DIFF_FORMATS,
+};

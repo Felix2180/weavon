@@ -39,8 +39,9 @@ class ImportTest(unittest.TestCase):
         self.assertIn("compat", weavon.__all__)
 
     def test_pandoc_version_matches_the_compat_mode(self) -> None:
-        self.assertEqual(pypandoc.get_pandoc_version(), "3.13")
-        self.assertEqual(CompatMode.PANDOC_3_13.name, "PANDOC_" + pypandoc.get_pandoc_version().replace(".", "_"))
+        self.assertEqual(pypandoc.get_pandoc_version(), "3.14")
+        self.assertEqual(CompatMode.PANDOC_3_14.name, "PANDOC_" + pypandoc.get_pandoc_version().replace(".", "_"))
+        self.assertEqual(CompatMode.PANDOC_3_13, CompatMode.PANDOC_3_14)
 
     def test_errors_are_runtime_errors_like_pypandoc(self) -> None:
         self.assertTrue(issubclass(CompatError, RuntimeError))

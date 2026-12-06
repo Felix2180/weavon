@@ -85,7 +85,7 @@ runs:
         WEAVON_INSTALLER: ${{ github.action_path }}\install.ps1
       run: |
         $ErrorActionPreference = 'Stop'
-        $arguments = @{ Version = $env:WEAVON_TAG; InstallDir = $env:WEAVON_DIR }
+        $arguments = @{ Version = $env:WEAVON_TAG; InstallDir = $env:WEAVON_DIR; NoModifyPath = $true }
         if ($env:WEAVON_INPUT_AS_PANDOC -eq 'true') { $arguments.AsPandoc = $true }
         & $env:WEAVON_INSTALLER @arguments
         Add-Content -LiteralPath $env:GITHUB_PATH -Value $env:WEAVON_DIR -Encoding utf8
@@ -107,6 +107,7 @@ runs:
         first=$("$program" --version | head -n 1)
         echo "$first"
         installed="${first#weavon }"
+        installed="${installed%% *}"
         if [ "$WEAVON_INPUT_AS_PANDOC" = true ]; then
           pandoc_first=$("$WEAVON_DIR/pandoc$exe" --version | head -n 1)
           echo "$pandoc_first"

@@ -96,29 +96,34 @@ class ManagedDocumentTest(unittest.TestCase):
 
     def test_to_format_standalone_and_svg_math(self) -> None:
         doc = Document.parse("# Math\n\n$x^2 + y^2 = z^2$", "markdown")
-        if weavon.backend() == "native":
-            standalone = doc.to_format("html", standalone=True)
-            self.assertIn("<!DOCTYPE html>", standalone)
-            svg_html = doc.to_format("html", math="svg")
-            self.assertIn("<svg", svg_html)
-        else:
+        standalone = doc.to_format("html", standalone=True)
+        self.assertIn("<!DOCTYPE html>", standalone)
+        svg_html = doc.to_format("html", math="svg")
+        self.assertIn("<svg", svg_html)
+        conv_standalone = weavon.convert("# Hi", "html", "markdown", standalone=True)
+        self.assertIn("<!DOCTYPE html>", conv_standalone)
+        conv_svg = weavon.convert("$x^2$", "html", "markdown", math="svg")
+        self.assertIn("<svg", conv_svg)
+        parsed_standalone = Document.parse(
+            "<html><head><title>Doc Title</title></head><body><p>Body</p></body></html>",
+            "html",
+            standalone=True,
+        )
+        self.assertEqual(parsed_standalone.meta().get("title"), "Doc Title")
+        if weavon.backend() != "native":
             for call in (
-                lambda: doc.to_format("html", standalone=True),
-                lambda: doc.to_format("html", math="svg"),
                 lambda: doc.to_format("html", read_file=lambda _p: None),
                 lambda: doc.to_format("html", fetch=lambda _u: b""),
                 lambda: doc.to_pdf(read_file=lambda _p: None),
                 lambda: doc.to_pdf(fetch=lambda _u: b""),
-                lambda: Document.parse("# Hi", "markdown", standalone=True),
                 lambda: Document.parse("# Hi", "markdown", read_file=lambda _p: None),
                 lambda: Document.parse("# Hi", "markdown", fetch=lambda _u: b""),
-                lambda: weavon.convert("# Hi", "html", "markdown", standalone=True),
-                lambda: weavon.convert("# Hi", "html", "markdown", math="svg"),
                 lambda: weavon.convert("# Hi", "html", "markdown", read_file=lambda _p: None),
                 lambda: weavon.convert_bytes("# Hi", "html", "markdown", fetch=lambda _u: b""),
             ):
-                with self.assertRaises(NotImplementedError) as ctx:
+                with self.assertRaises(weavon.CtypesUnsupportedOptionError) as ctx:
                     call()
+                self.assertIsInstance(ctx.exception, NotImplementedError)
                 self.assertIsInstance(ctx.exception, WeavonError)
             with self.assertRaises(WeavonInvalidArgError):
                 doc.to_pdf(preset="not-a-preset")

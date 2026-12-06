@@ -72,8 +72,26 @@ class CompatMode(enum.IntEnum):
 
     NATIVE = 0
     """The Weavon behaviour, with the native extensions and steps."""
+    PANDOC_3_14 = 1
+    """Output that is byte-identical to Pandoc 3.14."""
+    PANDOC = 1
+    """Alias for the default Pandoc compatibility mode (Pandoc 3.14)."""
     PANDOC_3_13 = 1
-    """Output that is byte-identical to Pandoc 3.13."""
+    """Backward-compatible alias for ``PANDOC_3_14``."""
+
+
+class _ConvertOptions(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_size_t),
+        ("mode", ctypes.c_int32),
+        ("main_content", ctypes.c_int32),
+        ("clean", ctypes.c_int32),
+        ("base_url", ctypes.c_char_p),
+        ("timeout_ms", ctypes.c_uint64),
+        ("cancel_token", ctypes.c_void_p),
+        ("standalone", ctypes.c_int32),
+        ("math_method", ctypes.c_char_p),
+    ]
 
 
 class _Result(ctypes.Structure):
@@ -164,6 +182,9 @@ def _bind(lib: ctypes.CDLL) -> None:
         function = getattr(lib, symbol)
         function.argtypes = argtypes
         function.restype = _Result
+    if hasattr(lib, "weavon_convert_ex"):
+        lib.weavon_convert_ex.argtypes = [buf, size, text, text, ctypes.POINTER(_ConvertOptions)]
+        lib.weavon_convert_ex.restype = _Result
     lib.weavon_result_free.argtypes = [ctypes.POINTER(_Result)]
     lib.weavon_result_free.restype = None
 
@@ -277,6 +298,8 @@ class WeavonClient:
         main_content: bool = False,
         clean: bool = False,
         base_url: Optional[str] = None,
+        standalone: bool = False,
+        math: Optional[str] = None,
     ) -> bytes:
         """Converts a document and returns the output bytes.
 
@@ -290,7 +313,21 @@ class WeavonClient:
             raise WeavonInvalidArgError("to_format must not be None.", _ERR_INVALID_ARG)
         from_c = _c_string(from_format, "from_format")
         base_c = _c_string(base_url, "base_url")
+        math_c = _c_string(math, "math")
         mode_value = int(mode)
+        if standalone or math_c is not None:
+            opts = _ConvertOptions(
+                struct_size=ctypes.sizeof(_ConvertOptions),
+                mode=mode_value,
+                main_content=int(bool(main_content)),
+                clean=int(bool(clean)),
+                base_url=base_c,
+                timeout_ms=0,
+                cancel_token=None,
+                standalone=int(bool(standalone)),
+                math_method=math_c,
+            )
+            return self._call("weavon_convert_ex", data, len(data), from_c, to_c, ctypes.byref(opts))
         if main_content or clean or base_c is not None:
             return self._call(
                 "weavon_convert_with_options",
@@ -309,6 +346,8 @@ class WeavonClient:
         main_content: bool = False,
         clean: bool = False,
         base_url: Optional[str] = None,
+        standalone: bool = False,
+        math: Optional[str] = None,
     ) -> str:
         """Converts a document and returns the output text.
 
@@ -317,6 +356,7 @@ class WeavonClient:
         data = self.convert_bytes(
             source, to_format, from_format,
             mode=mode, main_content=main_content, clean=clean, base_url=base_url,
+            standalone=standalone, math=math,
         )
         return _decode_text(data, to_format)
 
@@ -410,30 +450,53 @@ class WeavonClient:
         main_content: bool = False,
         clean: bool = False,
         base_url: Optional[str] = None,
+        standalone: bool = False,
     ) -> Document:
         """Reads a document into a typed ``Document`` in the process."""
         raw = self.convert_bytes(
             source, "json", from_format,
             mode=mode, main_content=main_content, clean=clean, base_url=base_url,
+            standalone=standalone,
         )
         return Document.from_json(raw)
 
     def render_bytes(
-        self, doc: Document, to_format: str, *, mode: CompatMode = CompatMode.NATIVE
+        self,
+        doc: Document,
+        to_format: str,
+        *,
+        mode: CompatMode = CompatMode.NATIVE,
+        standalone: bool = False,
+        math: Optional[str] = None,
     ) -> bytes:
         """Writes a ``Document`` in a format and returns the output bytes."""
         if not isinstance(doc, Document):
             raise WeavonInvalidArgError(
                 f"doc must be a Document, not {type(doc).__name__}.", _ERR_INVALID_ARG
             )
-        return self.convert_bytes(doc.to_json(), to_format, "json", mode=mode)
+        return self.convert_bytes(
+            doc.to_json(), to_format, "json",
+            mode=mode, standalone=standalone, math=math,
+        )
 
-    def render(self, doc: Document, to_format: str, *, mode: CompatMode = CompatMode.NATIVE) -> str:
+    def render(
+        self,
+        doc: Document,
+        to_format: str,
+        *,
+        mode: CompatMode = CompatMode.NATIVE,
+        standalone: bool = False,
+        math: Optional[str] = None,
+    ) -> str:
         """Writes a ``Document`` in a format and returns the output text.
 
         Use ``render_bytes`` for binary output, for example PDF or DOCX.
         """
-        return _decode_text(self.render_bytes(doc, to_format, mode=mode), to_format, "render_bytes")
+        return _decode_text(
+            self.render_bytes(doc, to_format, mode=mode, standalone=standalone, math=math),
+            to_format,
+            "render_bytes",
+        )
 
 
 _default: Optional[WeavonClient] = None

@@ -34,12 +34,28 @@ const BINARY_OUTPUT_FORMATS = new Set(["pdf", "docx", "odt", "epub", "epub2", "e
 // Native N-API addon auto-detection (Node.js only; skipped cleanly in browsers)
 
 function tryLoadNativeAddon(req) {
-  const candidates = [];
   const envPath = globalThis.process?.env?.WEAVON_NATIVE_PATH;
   if (envPath) {
-    candidates.push(envPath);
+    let mod;
+    try {
+      mod = req(envPath);
+    } catch (cause) {
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      throw new WeavonError(
+        `could not load the native addon from WEAVON_NATIVE_PATH (${envPath}): ${detail}`,
+        ResultCode.INVALID_ARG,
+        { cause },
+      );
+    }
+    if (!mod || typeof mod.Document !== "function" || typeof mod.convert !== "function") {
+      throw new WeavonError(
+        `WEAVON_NATIVE_PATH (${envPath}) did not export a valid Weavon native addon.`,
+        ResultCode.INVALID_ARG,
+      );
+    }
+    return mod;
   }
-  candidates.push("./weavon.node");
+  const candidates = ["./weavon.node"];
   if (globalThis.process?.platform && globalThis.process?.arch) {
     candidates.push(`./weavon.${globalThis.process.platform}-${globalThis.process.arch}.node`);
   }
@@ -65,7 +81,10 @@ if (
   try {
     const { createRequire } = await import("node:module");
     nativeAddon = tryLoadNativeAddon(createRequire(import.meta.url));
-  } catch {
+  } catch (error) {
+    if (error instanceof WeavonError && globalThis.process?.env?.WEAVON_NATIVE_PATH) {
+      throw error;
+    }
     nativeAddon = null;
   }
 }
@@ -610,6 +629,23 @@ export function convert(input, options) {
   }
 }
 
+let defaultAsyncClientKey = null;
+let defaultAsyncClientPromise = null;
+
+function getDefaultAsyncClient() {
+  const key = globalThis.process?.env?.WEAVON_WASM_PATH ?? "";
+  if (defaultAsyncClientPromise === null || defaultAsyncClientKey !== key) {
+    defaultAsyncClientKey = key;
+    defaultAsyncClientPromise = loadWeavon().catch((error) => {
+      if (defaultAsyncClientKey === key) {
+        defaultAsyncClientPromise = null;
+      }
+      throw error;
+    });
+  }
+  return defaultAsyncClientPromise;
+}
+
 /**
  * Asynchronously converts a document. On the native backend this runs on the libuv
  * thread pool off the JS event loop so `CancelToken.cancel()` can cancel in-flight work.
@@ -624,7 +660,7 @@ export async function convertAsync(input, options) {
     }
   }
   checkNotCancelled(opts.cancelToken);
-  const client = await loadWeavon();
+  const client = await getDefaultAsyncClient();
   checkNotCancelled(opts.cancelToken);
   emitProgress(opts.progress, "read");
   const { cancelToken, progress, ...wasmOpts } = opts;

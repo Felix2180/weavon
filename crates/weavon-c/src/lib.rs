@@ -35,8 +35,9 @@ use weavon_ast::diff::{DiffOptions, diff_documents, render_criticmarkup_diff};
 use weavon_ast::drop_deep;
 use weavon_core::{
     CancelToken, CompatMode, Context, DiagnosticFormat, Error, Extension, FORMAT_EXTENSIONS,
-    Limits, Output, PureHost, WriterOptions, default_extensions, render_human, render_json,
-    render_sarif,
+    HtmlMathMethod, Limits, Output, PANDOC_VERSION, PureHost, WriterOptions,
+    compile_default_template, default_extensions, render_human, render_json, render_sarif,
+    templates::Val,
 };
 
 /// The call succeeded.
@@ -56,8 +57,14 @@ pub const WEAVON_ERR_TIMEOUT: i32 = 6;
 
 /// The Weavon behaviour, with the native extensions and steps.
 pub const WEAVON_MODE_NATIVE: i32 = 0;
-/// Output that is byte-identical to Pandoc 3.14.
+/// Output compatible with Pandoc 3.14.
+pub const WEAVON_MODE_COMPAT_PANDOC_3_14: i32 = 1;
+/// Canonical Pandoc 3.14 compatibility mode constant.
+pub const WEAVON_COMPAT_PANDOC_3_14: i32 = 1;
+/// Backward-compatible alias for [`WEAVON_COMPAT_PANDOC_3_14`].
 pub const WEAVON_MODE_COMPAT_PANDOC_3_13: i32 = 1;
+/// Backward-compatible alias for [`WEAVON_COMPAT_PANDOC_3_14`].
+pub const WEAVON_COMPAT_PANDOC_3_13: i32 = 1;
 
 /// The stack size of the thread that runs the work of a call. The server
 /// uses the same size.
@@ -92,6 +99,125 @@ impl WeavonResult {
             error: ptr::null_mut(),
         }
     }
+}
+
+/// Extended conversion options for [`weavon_convert_ex`].
+///
+/// Initialize via [`weavon_convert_options_default`] so `struct_size` is
+/// populated and unset fields default safely to `0` / null.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct WeavonConvertOptions {
+    /// Size of this struct in bytes (`std::mem::size_of::<WeavonConvertOptions>()`).
+    pub struct_size: usize,
+    /// [`WEAVON_MODE_NATIVE`] (`0`) or [`WEAVON_COMPAT_PANDOC_3_14`] (`1`).
+    pub mode: i32,
+    /// Non-zero: HTML input keeps only the main article (native mode).
+    pub main_content: i32,
+    /// Non-zero: cleans the document for a language model (native mode).
+    pub clean: i32,
+    /// Optional base URL for relative links and images, or null.
+    pub base_url: *const c_char,
+    /// Maximum conversion time in milliseconds, or `0` for no timeout.
+    pub timeout_ms: u64,
+    /// Optional cooperative cancellation token, or null.
+    pub cancel_token: *const WeavonCancelToken,
+    /// Non-zero: emit a standalone document using the format's default template.
+    pub standalone: i32,
+    /// Optional HTML math method (`"mathml"`, `"plain"`, `"svg"`, `"mathjax"`, `"katex"`), or null.
+    pub math_method: *const c_char,
+}
+
+/// Returns a [`WeavonConvertOptions`] initialized with default values.
+#[allow(unsafe_code)]
+// SAFETY: the symbol name is unique in this library, and the signature
+// matches `weavon_convert_options_default` in `weavon.h`.
+#[unsafe(no_mangle)]
+pub extern "C" fn weavon_convert_options_default() -> WeavonConvertOptions {
+    WeavonConvertOptions {
+        struct_size: std::mem::size_of::<WeavonConvertOptions>(),
+        mode: WEAVON_MODE_NATIVE,
+        main_content: 0,
+        clean: 0,
+        base_url: ptr::null(),
+        timeout_ms: 0,
+        cancel_token: ptr::null(),
+        standalone: 0,
+        math_method: ptr::null(),
+    }
+}
+
+/// Converts input with extended [`WeavonConvertOptions`] (including `standalone`
+/// and `math_method`). Passing a null `options` pointer uses defaults.
+///
+/// # Safety
+///
+/// `input` is null or points to `input_len` readable bytes. `from` is null or a
+/// NUL-terminated UTF-8 string. `to` is a NUL-terminated UTF-8 string. If
+/// `options` is non-null, it must point to a valid [`WeavonConvertOptions`]
+/// whose pointer fields (`base_url`, `cancel_token`, `math_method`) are null or
+/// valid for the duration of the call.
+#[allow(unsafe_code)]
+// SAFETY: the symbol name is unique in this library, and the signature
+// matches `weavon_convert_ex` in `weavon.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn weavon_convert_ex(
+    input: *const u8,
+    input_len: usize,
+    from: *const c_char,
+    to: *const c_char,
+    options: *const WeavonConvertOptions,
+) -> WeavonResult {
+    guarded(
+        || {
+            let opts = if options.is_null() {
+                weavon_convert_options_default()
+            } else {
+                // SAFETY: caller guarantees `options` is non-null and readable.
+                let o = unsafe { *options };
+                if o.struct_size != 0
+                    && o.struct_size != std::mem::size_of::<WeavonConvertOptions>()
+                {
+                    return Err(Failure::InvalidArg(format!(
+                        "invalid WeavonConvertOptions.struct_size {} (expected {})",
+                        o.struct_size,
+                        std::mem::size_of::<WeavonConvertOptions>()
+                    )));
+                }
+                o
+            };
+            let mode = compat_mode(opts.mode)?;
+            // SAFETY: caller guarantees pointer contracts for all arguments and option fields.
+            let (input, from, to, base_url, math_method, cancel_token) = unsafe {
+                (
+                    bytes_arg("input", input, input_len)?,
+                    optional_str("from", from)?,
+                    required_str("to", to)?,
+                    optional_str("base_url", opts.base_url)?,
+                    optional_str("math_method", opts.math_method)?,
+                    optional_cancel_token(opts.cancel_token),
+                )
+            };
+            check_input("input", input)?;
+            let deadline = (opts.timeout_ms > 0)
+                .then(|| Instant::now().checked_add(Duration::from_millis(opts.timeout_ms)))
+                .flatten();
+            let request = ConvertRequest {
+                from,
+                to,
+                mode,
+                main_content: opts.main_content != 0,
+                clean: opts.clean != 0,
+                base_url,
+                deadline,
+                cancel_token,
+                standalone: opts.standalone != 0,
+                math_method,
+            };
+            Ok((input, request))
+        },
+        |(input, request)| convert(input, &request),
+    )
 }
 
 /// An opaque cooperative cancellation token for [`weavon_convert_cancellable`].
@@ -345,6 +471,8 @@ pub unsafe extern "C" fn weavon_convert_cancellable(
                 base_url,
                 deadline,
                 cancel_token,
+                standalone: false,
+                math_method: None,
             };
             Ok((input, request))
         },
@@ -810,6 +938,8 @@ struct ConvertRequest<'a> {
     base_url: Option<&'a str>,
     deadline: Option<Instant>,
     cancel_token: Option<CancelToken>,
+    standalone: bool,
+    math_method: Option<&'a str>,
 }
 
 fn attach_control(context: &mut Context, request: &ConvertRequest<'_>) {
@@ -847,6 +977,23 @@ fn map_convert_error(error: Error, context: &Context) -> Failure {
     Failure::from(error)
 }
 
+fn parse_math_method(name: &str, mode: CompatMode) -> Result<HtmlMathMethod, Failure> {
+    let url = |default: &str| HtmlMathMethod::default_url(name).unwrap_or(default).into();
+    match name {
+        "mathml" => Ok(HtmlMathMethod::MathMl),
+        "plain" => Ok(HtmlMathMethod::PlainMath),
+        "svg" if mode.is_native() => Ok(HtmlMathMethod::MathSvg),
+        "svg" => Err(Failure::InvalidArg(
+            "math_method 'svg' is only supported in native mode.".to_owned(),
+        )),
+        "mathjax" => Ok(HtmlMathMethod::MathJax(url(""))),
+        "katex" => Ok(HtmlMathMethod::KaTex(url(""))),
+        other => Err(Failure::InvalidArg(format!(
+            "unknown math_method '{other}'. Expected mathml, plain, svg, mathjax, or katex."
+        ))),
+    }
+}
+
 fn convert(input: &[u8], request: &ConvertRequest<'_>) -> Result<Vec<u8>, Failure> {
     // PDF is a native output. In compat mode, `pdf` is an unknown writer.
     if request.mode.is_native()
@@ -862,6 +1009,34 @@ fn convert(input: &[u8], request: &ConvertRequest<'_>) -> Result<Vec<u8>, Failur
     options.main_content = request.main_content;
     options.clean = request.clean;
     options.base_url = request.base_url.map(str::to_owned);
+    if let Some(math_name) = request.math_method {
+        options.writer_options.html_math_method = parse_math_method(math_name, request.mode)?;
+    }
+    if request.standalone {
+        let to_spec = formats::format_spec_with_mode(request.to, request.mode);
+        let template_fmt = match to_spec.name.as_str() {
+            "html" => "html5",
+            "epub" => "epub3",
+            "docbook" => "docbook4",
+            "jats" => "jats_archiving",
+            other => other,
+        };
+        options.reader_options.standalone = true;
+        options.writer_options.template =
+            compile_default_template(template_fmt, context.limits.max_nesting_depth)
+                .map_err(|error| map_convert_error(error, &context))?;
+        if options
+            .writer_options
+            .variables
+            .get("pandoc-version")
+            .is_none()
+        {
+            options
+                .writer_options
+                .variables
+                .insert("pandoc-version", Val::text(PANDOC_VERSION));
+        }
+    }
     let PipelineResult {
         output, document, ..
     } = convert_bytes(input, None, &options, &mut context)
@@ -1111,5 +1286,86 @@ mod tests {
 
         let mapped_cancel = map_convert_error(Error::Timeout, &context);
         assert_eq!(mapped_cancel.status(), WEAVON_ERR_CANCELLED);
+    }
+
+    #[test]
+    fn convert_ex_supports_standalone_math_method_and_pandoc_3_14_constant() {
+        assert_eq!(WEAVON_COMPAT_PANDOC_3_14, 1);
+        assert_eq!(WEAVON_COMPAT_PANDOC_3_13, WEAVON_COMPAT_PANDOC_3_14);
+
+        let src = b"# Hi\n\n$x^2$";
+        let from = CString::new("markdown").unwrap();
+        let to = CString::new("html").unwrap();
+        let svg = CString::new("svg").unwrap();
+        let plain = CString::new("plain").unwrap();
+        let bad = CString::new("nope").unwrap();
+
+        let mut opts = weavon_convert_options_default();
+        opts.standalone = 1;
+        opts.math_method = svg.as_ptr();
+        #[allow(unsafe_code)]
+        let mut res = unsafe {
+            weavon_convert_ex(src.as_ptr(), src.len(), from.as_ptr(), to.as_ptr(), &opts)
+        };
+        assert_eq!(res.status, WEAVON_OK);
+        #[allow(unsafe_code)]
+        let html = unsafe {
+            let s = std::str::from_utf8(std::slice::from_raw_parts(res.data, res.len))
+                .unwrap()
+                .to_owned();
+            weavon_result_free(&raw mut res);
+            s
+        };
+        assert!(html.contains("<!DOCTYPE html>"), "{html}");
+        assert!(html.contains("<svg"), "{html}");
+
+        // Compat mode with Pandoc 3.14 constant + plain math + standalone.
+        let mut compat_opts = weavon_convert_options_default();
+        compat_opts.mode = WEAVON_COMPAT_PANDOC_3_14;
+        compat_opts.standalone = 1;
+        compat_opts.math_method = plain.as_ptr();
+        #[allow(unsafe_code)]
+        let mut res2 = unsafe {
+            weavon_convert_ex(
+                src.as_ptr(),
+                src.len(),
+                from.as_ptr(),
+                to.as_ptr(),
+                &compat_opts,
+            )
+        };
+        assert_eq!(res2.status, WEAVON_OK);
+        #[allow(unsafe_code)]
+        let compat_html = unsafe {
+            let s = std::str::from_utf8(std::slice::from_raw_parts(res2.data, res2.len))
+                .unwrap()
+                .to_owned();
+            weavon_result_free(&raw mut res2);
+            s
+        };
+        assert!(compat_html.contains("<!DOCTYPE html>"), "{compat_html}");
+        assert!(
+            compat_html.contains("<span class=\"math inline\">"),
+            "{compat_html}"
+        );
+
+        // Unknown math method returns WEAVON_ERR_INVALID_ARG.
+        let mut bad_opts = weavon_convert_options_default();
+        bad_opts.math_method = bad.as_ptr();
+        #[allow(unsafe_code)]
+        let mut res3 = unsafe {
+            weavon_convert_ex(
+                src.as_ptr(),
+                src.len(),
+                from.as_ptr(),
+                to.as_ptr(),
+                &bad_opts,
+            )
+        };
+        assert_eq!(res3.status, WEAVON_ERR_INVALID_ARG);
+        #[allow(unsafe_code)]
+        unsafe {
+            weavon_result_free(&raw mut res3)
+        };
     }
 }

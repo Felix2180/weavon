@@ -45,6 +45,7 @@ __all__ = [
     "Block",
     "CancelToken",
     "CompatMode",
+    "CtypesUnsupportedOptionError",
     "Document",
     "Inline",
     "MetaValue",
@@ -89,35 +90,26 @@ _VALID_PDF_PRESETS = frozenset({"article", "report", "book", "letter", "resume",
 _DOC_BUSY_MSG = "Document is busy (active operation or walk in progress)"
 
 
-class _CtypesUnsupportedOptionError(WeavonError, NotImplementedError):
+class CtypesUnsupportedOptionError(WeavonError, NotImplementedError):
     """Raised when a native-only option is passed to the ctypes fallback backend."""
+
+
+_CtypesUnsupportedOptionError = CtypesUnsupportedOptionError
 
 
 def _reject_ctypes_only_options(
     *,
-    standalone: bool = False,
-    math: Optional[str] = None,
     read_file: Any = None,
     fetch: Any = None,
 ) -> None:
     if read_file is not None:
-        raise _CtypesUnsupportedOptionError(
+        raise CtypesUnsupportedOptionError(
             "read_file requires the native PyO3 extension (weavon._native) and is not supported on the ctypes fallback.",
             1,
         )
     if fetch is not None:
-        raise _CtypesUnsupportedOptionError(
+        raise CtypesUnsupportedOptionError(
             "fetch requires the native PyO3 extension (weavon._native) and is not supported on the ctypes fallback.",
-            1,
-        )
-    if standalone:
-        raise _CtypesUnsupportedOptionError(
-            "standalone requires the native PyO3 extension (weavon._native) and is not supported on the ctypes fallback.",
-            1,
-        )
-    if math is not None and math != "mathml":
-        raise _CtypesUnsupportedOptionError(
-            f"math={math!r} requires the native PyO3 extension (weavon._native) and is not supported on the ctypes fallback.",
             1,
         )
 
@@ -164,16 +156,16 @@ def _resolve_compat_mode(mode: CompatMode, compat_arg: Optional[Union[str, int]]
         if compat_arg == 0:
             return CompatMode.NATIVE
         if compat_arg == 1:
-            return CompatMode.PANDOC_3_13
+            return CompatMode.PANDOC_3_14
         raise WeavonInvalidArgError(
-            f"unknown mode {compat_arg}. The modes are 0 (native) and 1 (Pandoc 3.13).", 1
+            f"unknown mode {compat_arg}. The modes are 0 (native) and 1 (Pandoc 3.14).", 1
         )
     if isinstance(compat_arg, str):
         if compat_arg == "native":
             return CompatMode.NATIVE
-        if compat_arg in ("pandoc-3.14", "pandoc-3.13"):
-            return CompatMode.PANDOC_3_13
-    raise WeavonInvalidArgError('compat must be "native" or "pandoc-3.14".', 1)
+        if compat_arg in ("pandoc", "pandoc-3.14", "pandoc-3.13"):
+            return CompatMode.PANDOC_3_14
+    raise WeavonInvalidArgError('compat must be "native", "pandoc", or "pandoc-3.14".', 1)
 
 
 def _meta_value_plain(value: MetaValue) -> Any:
@@ -384,15 +376,15 @@ class _CtypesDocument(Document):
     ) -> Union[str, bytes]:
         self._check_not_busy()
         _reject_ctypes_only_options(
-            standalone=standalone,
-            math=math,
             read_file=read_file,
             fetch=fetch,
         )
         _check_not_cancelled(cancel_token)
         _emit_progress(progress, "write")
         mode = _resolve_compat_mode(CompatMode.NATIVE, compat)
-        data = default_client().render_bytes(self._doc, to, mode=mode)
+        data = default_client().render_bytes(
+            self._doc, to, mode=mode, standalone=standalone, math=math
+        )
         _check_not_cancelled(cancel_token)
         base = to.split("+", 1)[0].split("-", 1)[0].lower()
         if base in _BINARY_OUTPUT_FORMATS:
@@ -531,7 +523,6 @@ def _parse_managed_document(
         return _NativeDocument(inner)
 
     _reject_ctypes_only_options(
-        standalone=standalone,
         read_file=read_file,
         fetch=fetch,
     )
@@ -545,6 +536,7 @@ def _parse_managed_document(
         main_content=main_content,
         clean=clean,
         base_url=base_url,
+        standalone=standalone,
     )
     _check_not_cancelled(cancel_token)
     return _CtypesDocument(ast_doc)
@@ -599,8 +591,6 @@ def convert(
         return out
 
     _reject_ctypes_only_options(
-        standalone=standalone,
-        math=math,
         read_file=read_file,
         fetch=fetch,
     )
@@ -615,6 +605,8 @@ def convert(
         main_content=main_content,
         clean=clean,
         base_url=base_url,
+        standalone=standalone,
+        math=math,
     )
     _emit_progress(progress, "write")
     _check_not_cancelled(cancel_token)
@@ -658,8 +650,6 @@ def convert_bytes(
         )
 
     _reject_ctypes_only_options(
-        standalone=standalone,
-        math=math,
         read_file=read_file,
         fetch=fetch,
     )
@@ -674,6 +664,8 @@ def convert_bytes(
         main_content=main_content,
         clean=clean,
         base_url=base_url,
+        standalone=standalone,
+        math=math,
     )
     _emit_progress(progress, "write")
     _check_not_cancelled(cancel_token)

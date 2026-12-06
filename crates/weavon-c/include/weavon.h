@@ -56,8 +56,13 @@ extern "C" {
 
 /* The Weavon behaviour, with the native extensions and steps. */
 #define WEAVON_MODE_NATIVE 0
-/* Output that is byte-identical to Pandoc 3.13. */
+/* Output compatible with Pandoc 3.14. */
+#define WEAVON_MODE_COMPAT_PANDOC_3_14 1
+/* Canonical compat constant (alias for WEAVON_MODE_COMPAT_PANDOC_3_14). */
+#define WEAVON_COMPAT_PANDOC_3_14 1
+/* Backward-compatible aliases kept for callers targeting Pandoc 3.13. */
 #define WEAVON_MODE_COMPAT_PANDOC_3_13 1
+#define WEAVON_COMPAT_PANDOC_3_13 1
 
 /*
  * The result of a call.
@@ -193,6 +198,45 @@ WeavonResult weavon_convert_cancellable(const uint8_t *input, size_t input_len,
                                         int32_t main_content, int32_t clean,
                                         const char *base_url, uint64_t timeout_ms,
                                         const WeavonCancelToken *cancel_token);
+
+/*
+ * Extended conversion options for weavon_convert_ex.
+ * Initialize with weavon_convert_options_default() so struct_size is set
+ * and unused fields default safely to 0 / NULL.
+ */
+typedef struct WeavonConvertOptions {
+    /* Size of this struct in bytes (set to sizeof(WeavonConvertOptions)). */
+    size_t struct_size;
+    /* WEAVON_MODE_NATIVE (0) or WEAVON_COMPAT_PANDOC_3_14 (1). */
+    int32_t mode;
+    /* Not 0: HTML input keeps only the main article (native mode). */
+    int32_t main_content;
+    /* Not 0: cleans the document for a language model (native mode). */
+    int32_t clean;
+    /* The base URL for relative links and images, or NULL. */
+    const char *base_url;
+    /* Maximum conversion time in milliseconds, or 0 for no timeout. */
+    uint64_t timeout_ms;
+    /* Optional token from weavon_cancel_token_new, or NULL. */
+    const WeavonCancelToken *cancel_token;
+    /* Not 0: emit a standalone document using the format's default template. */
+    int32_t standalone;
+    /* HTML math method ("mathml", "plain", "svg", "mathjax", "katex"), or NULL. */
+    const char *math_method;
+} WeavonConvertOptions;
+
+/*
+ * Returns default conversion options with struct_size initialized.
+ */
+WeavonConvertOptions weavon_convert_options_default(void);
+
+/*
+ * Converts input with extended options (standalone, math_method, cancel_token,
+ * timeout_ms, and native pipeline options). If options is NULL, defaults are
+ * used (native mode, fragment output).
+ */
+WeavonResult weavon_convert_ex(const uint8_t *input, size_t input_len, const char *from,
+                               const char *to, const WeavonConvertOptions *options);
 
 /*
  * Compares two documents block by block and word by word, in native mode.

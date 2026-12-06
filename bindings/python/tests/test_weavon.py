@@ -109,8 +109,13 @@ class ConvertTest(unittest.TestCase):
         self.assertIn("convert_bytes", str(ctx.exception))
 
     def test_compat_mode(self) -> None:
-        html = weavon.convert("*x*", "html", "markdown", mode=CompatMode.PANDOC_3_13)
+        self.assertEqual(CompatMode.PANDOC, 1)
+        self.assertEqual(CompatMode.PANDOC_3_14, 1)
+        self.assertEqual(CompatMode.PANDOC_3_13, CompatMode.PANDOC_3_14)
+        html = weavon.convert("*x*", "html", "markdown", mode=CompatMode.PANDOC_3_14)
         self.assertEqual(html.strip(), "<p><em>x</em></p>")
+        html_alias = weavon.convert("*x*", "html", "markdown", compat="pandoc")
+        self.assertEqual(html_alias.strip(), "<p><em>x</em></p>")
         with self.assertRaises(WeavonConvertError) as ctx:
             weavon.convert_bytes("x", "pdf", "markdown", mode=CompatMode.PANDOC_3_13)
         self.assertEqual(ctx.exception.status, 2)

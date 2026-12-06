@@ -1,10 +1,10 @@
 # syntax=docker/dockerfile:1
 #
 # A small image with the weavon program. The pandoc command in the image runs
-# weavon in Pandoc 3.13 mode.
+# weavon in Pandoc 3.14 mode.
 #
-#   docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/weavon/weavon notes.md -o notes.html
-#   docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" --entrypoint pandoc ghcr.io/weavon/weavon notes.md -o notes.pdf --pdf-engine=embedded
+#   docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/weavon/weavon notes.md -o notes.pdf
+#   docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" --entrypoint pandoc ghcr.io/weavon/weavon notes.md -o notes.html
 #
 # The default build copies the binary of a GitHub Release. It runs no program
 # of the target platform, so a multi-platform build needs no emulator.
@@ -63,7 +63,7 @@ FROM binary-${WEAVON_SOURCE} AS binary
 FROM gcr.io/distroless/cc-debian12:nonroot
 ARG WEAVON_VERSION
 LABEL org.opencontainers.image.title="Weavon" \
-      org.opencontainers.image.description="Convert documents between formats. The pandoc command runs Weavon in Pandoc 3.13 mode." \
+      org.opencontainers.image.description="Convert documents between formats. The pandoc command runs Weavon in Pandoc 3.14 mode." \
       org.opencontainers.image.source="https://github.com/weavon/weavon" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0" \
       org.opencontainers.image.version="${WEAVON_VERSION}"

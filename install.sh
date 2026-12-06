@@ -399,4 +399,5 @@ if [ "$as_pandoc" -eq 1 ]; then
 fi
 
 print_path_help
+say "try it:    ${bold}echo '# Hello' | weavon -t html${reset}"
 say "next step: ${bold}weavon doctor${reset}"
