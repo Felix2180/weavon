@@ -5,6 +5,68 @@ can also compare two programs, for example a branch and `main`. Gate 6 of
 `docs/CONTRIBUTING.md` uses this comparison, and the gate requires that the
 benchmarks of the changed paths are not more than 5% slower than `main`.
 
+## Weavon v0.3.0
+
+The v0.3.0 release comparison uses a quiet Apple Silicon ARM64 system with
+macOS. The 10 text and JSON workloads use 1 MB inputs, and `docx-json` uses
+a 106 KB compressed DOCX file. Each cell gives the median wall time in
+milliseconds and the peak resident set size (RSS) in mebibytes. `-nohl`
+disables syntax highlighting. `N/A` indicates that the comparison has no
+result.
+
+<!-- V030_BENCH_MACOS_TABLE -->
+| Workload | Input | Weavon v0.3.0 | Weavon v0.2.0 | Pandoc 3.14 | Speedup vs Pandoc |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `cm-json` | 1 MB | TBD_V030_BENCH | 28.51 / 27.1 | TBD_V030_BENCH | TBD_V030_BENCH |
+| `html-json` | 1 MB | TBD_V030_BENCH | 19.53 / 20.0 | TBD_V030_BENCH | TBD_V030_BENCH |
+| `json-json` | 1 MB | TBD_V030_BENCH | 7.87 / 9.3 | TBD_V030_BENCH | TBD_V030_BENCH |
+| `json-html` | 1 MB | TBD_V030_BENCH | 13.95 / 11.1 | TBD_V030_BENCH | TBD_V030_BENCH |
+| `json-html-nohl` | 1 MB | TBD_V030_BENCH | 9.52 / 10.2 | TBD_V030_BENCH | TBD_V030_BENCH |
+| `json-latex` | 1 MB | TBD_V030_BENCH | 14.41 / 10.7 | TBD_V030_BENCH | TBD_V030_BENCH |
+| `json-latex-nohl` | 1 MB | TBD_V030_BENCH | 9.89 / 9.9 | TBD_V030_BENCH | TBD_V030_BENCH |
+| `md-html` | 1 MB | TBD_V030_BENCH | 62.61 / 29.3 | TBD_V030_BENCH | TBD_V030_BENCH |
+| `md-html-nohl` | 1 MB | TBD_V030_BENCH | 44.82 / 28.2 | TBD_V030_BENCH | TBD_V030_BENCH |
+| `latex-json` | 1 MB | TBD_V030_BENCH | 26.06 / 27.3 | TBD_V030_BENCH | TBD_V030_BENCH |
+| `docx-json` | 106 KB | TBD_V030_BENCH | 54.65 / 35.9 | TBD_V030_BENCH | TBD_V030_BENCH |
+<!-- /V030_BENCH_MACOS_TABLE -->
+
+The v0.3.0 speed work changed the hot paths of the Markdown, CommonMark,
+HTML, and LaTeX readers and writers, the Pandoc JSON codec, the syntax
+highlighter, and the DOCX reader. After these changes, the conformance
+harness shows 0 regressions.
+
+### Binary size of v0.3.0
+
+| Build | Size |
+| --- | ---: |
+| Weavon v0.3.0, stripped macOS ARM64 `dist` binary | 8,680,832 B (8.68 MB, 8.28 MiB) |
+| Weavon v0.2.0, stripped macOS ARM64 `dist` binary | 9,256,784 B (9.26 MB, 8.83 MiB) |
+| Weavon v0.3.0, `weavon_wasm.wasm` with `--features pdf` | 5.80 MB (2.53 MB with gzip) |
+
+The v0.3.0 binary is 575,952 bytes (6.2%) smaller than the v0.2.0 binary.
+Three changes give most of the reduction.
+
+- Ten internal crates split hot code from cold code, so that each part
+  compiles at the optimization level that fits it. The
+  [architecture decision record](ARCHITECTURE.md#adr-hot-and-cold-split-crates)
+  explains the split.
+- Cold data tables are more compact, and the cold call sites share one sort
+  routine.
+- Linux release builds discard unused unwind data, and Windows release
+  builds use smaller linker settings.
+
+The published release binaries for the other platforms are in the release
+assets. TBD_V030_BENCH (platform table for the v0.3.0 release binaries)
+
+### Embedded PDF engine
+
+<!-- V030_BENCH_PDF_TABLE -->
+The most recent five-engine PDF measurement is in
+[Embedded PDF vs Typst and Tectonic](#embedded-pdf-vs-typst-and-tectonic).
+It used a pre-v0.3.0 `dist` build (commit `b8fc1f9`) and Pandoc 3.13.
+TBD_V030_BENCH
+<!-- /V030_BENCH_PDF_TABLE -->
+
 ## Weavon v0.2.0
 
 The 2026-12-04 release comparison uses a quiet Apple Silicon ARM64 system
@@ -74,7 +136,7 @@ or newer, Debian 12 or newer). Static Linux `musl` archives
 The script [`tools/bench/pdf_engines.py`](../tools/bench/pdf_engines.py)
 benchmarks `weavon --pdf-engine=embedded` against locally installed `typst`,
 `tectonic`, `pandoc --pdf-engine=typst`, and `pandoc --pdf-engine=tectonic`
-across three workloads: cold start (`--version`), a 1-page short note (934 B
+across three workloads. They are cold start (`--version`), a 1-page short note (934 B
 Markdown, 977 B Typst, 1,216 B LaTeX), and an 8-section technical report
 (13,043 B Markdown, 12,825 B Typst, 14,221 B LaTeX) with multi-column tables,
 code blocks, footnotes, and display math. Uninstalled engines are skipped
@@ -430,7 +492,7 @@ because `--expect-equal` finds the deliberate differences above.
 | `tools/bench/make_slow.py` | Makes a wrapper program that is slower by a known factor, to test the tool. |
 | `tools/bench/test_run.py` | The unit tests. |
 | `benchmarks/benchmarks.toml` | The benchmarks. |
-| `benchmarks/inputs/` | The inputs: one Markdown section repeated 1, 10 and 100 times, and its JSON tree from the oracle. |
+| `benchmarks/inputs/` | The inputs. They are one Markdown section repeated 1, 10 and 100 times, and its JSON tree from the oracle. |
 | `tools/bench/corpus_throughput.py` | Measures the conversion of the real-document corpus in sequence and in parallel. |
 | `tools/bench/pdf_engines.py` | Benchmarks `weavon --pdf-engine=embedded` against locally installed Typst and Tectonic engines. |
 | `tools/bench/report.py` | Writes the Markdown tables of the release results. |
@@ -469,8 +531,8 @@ python3 tools/bench/run.py --program target/release/weavon \
 | `--compare PATH` | The reference program. Without it, the tool measures one program. |
 | `--filter TEXT` | Run only the benchmarks whose name contains TEXT. The tool also runs the startup benchmark of each selected benchmark. |
 | `--runs N` | The number of timed runs of each benchmark for each program. The default is 30. The minimum is 8. |
-| `--max-runs M` | With `--compare`: give an inconclusive benchmark more runs, up to M (see "More runs and the error allowance"). The default is N. |
-| `--alpha A` | With `--compare`: the error allowance of this invocation. The default is 0.01. |
+| `--max-runs M` | With `--compare`, give an inconclusive benchmark more runs, up to M (see "More runs and the error allowance"). The default is N. |
+| `--alpha A` | With `--compare`, the error allowance of this invocation. The default is 0.01. |
 | `--timeout S` | The time limit of one run in seconds. The default is 60. At the limit, the tool kills the process group of the run and reports an error. |
 | `--benchmarks FILE` | Another benchmarks file. The default is `benchmarks/benchmarks.toml`. |
 | `--out FILE` | The JSON file for the raw data. |
@@ -479,7 +541,7 @@ python3 tools/bench/run.py --program target/release/weavon \
 | --- | --- |
 | 0 | Each comparison is `same`, `faster`, `new` or `not-supported`. |
 | 1 | A benchmark is `slower`, or it is `lost-support`. Gate 6 fails. |
-| 2 | A run failed: an exit code that is not 0, 21 or 22, or the time limit. |
+| 2 | A run failed. The cause is an exit code that is not 0, 21 or 22, or the time limit. |
 | 3 | A comparison is `inconclusive`. The data cannot show that the slowdown is 5% or less. Gate 6 is not decided. |
 
 Run the unit tests.
@@ -676,11 +738,11 @@ the benchmarks file is relative to the repository root.
 | `started`, `finished` | UTC time stamps. |
 | `settings` | The runs, the maximum runs, the time limit, the filter, the benchmarks file, the threshold, the error allowance (`alpha`) and, with `--compare`, the method and the level of each look (`alpha_per_look`). |
 | `environment` | OS, CPU model, core counts (also performance and efficiency cores on macOS), memory, Python version, load average at the start and at the end. |
-| `programs` | For `program` and `reference`: the file name, the `--version` lines, the time of the last change of the program file, and the Git state (see below). |
-| `benchmarks` | Each benchmark: name, arguments, standard input (a file or a text), series, scale, startup benchmark. |
-| `results` | For each program and benchmark: status, exit code, standard error, output size and hash, the command (`argv`), each timed run (`cpu`, `user`, `sys`, `wall` in seconds, `maxrss` in bytes) and a summary (minimum and median). |
+| `programs` | For `program` and `reference`, the file name, the `--version` lines, the time of the last change of the program file, and the Git state (see below). |
+| `benchmarks` | For each benchmark, the name, arguments, standard input (a file or a text), series, scale, startup benchmark. |
+| `results` | For each program and benchmark, the status, exit code, standard error, output size and hash, the command (`argv`), each timed run (`cpu`, `user`, `sys`, `wall` in seconds, `maxrss` in bytes) and a summary (minimum and median). |
 | `derived` | Conversion times and slopes for each program. |
-| `comparison` | With `--compare`: one row for each benchmark with the estimate and the bounds of the ratio, the ratios of the minimums and the medians, the number of runs, the verdict and `same_output`. |
+| `comparison` | With `--compare`, one row for each benchmark with the estimate and the bounds of the ratio, the ratios of the minimums and the medians, the number of runs, the verdict and `same_output`. |
 
 The `--version` lines do not contain a line that starts with
 `User data directory:`, and the tool replaces the home folder with `~`.

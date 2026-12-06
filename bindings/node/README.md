@@ -36,7 +36,7 @@ const pdf = weavon.convertBytes({ input: "# Report", to: "pdf" });
 weavon.sniffFormat(bytes); // for example "html", or null
 ```
 
-`compat: "pandoc-3.13"` gives output that is byte-identical to Pandoc 3.13.
+`compat: "pandoc-3.14"` gives output that is byte-identical to Pandoc 3.14. `"pandoc-3.13"` is an alias of `"pandoc-3.14"`, so older code keeps working.
 
 ## Compare, chunk and check
 
@@ -90,6 +90,24 @@ The walk is bottom-up. A visitor gets a node with filtered children. The walk re
 
 The package has a builder for each common node, for example `str`, `emph`, `link`, `para`, `header`, `codeBlock`, `div`, `bulletList` and `table`. `index.d.ts` gives the TypeScript types of the full AST.
 
+The `weavon/ast` export gives the AST types, the builders, `walk`, and `stringify` without the conversion API. Use it in code that only builds or changes documents.
+
+```js
+import { walk, para, str } from "weavon/ast";
+```
+
+## Cancellation
+
+Pass a `CancelToken` as `cancelToken`, and call `cancel()` to stop the conversion. With the Node-API addon, Weavon checks the token during the conversion and throws a `WeavonError` with the code `ResultCode.CANCELLED`. The WebAssembly backend checks the token before and after the conversion.
+
+```js
+import { CancelToken, convertAsync } from "weavon";
+
+const token = new CancelToken();
+setTimeout(() => token.cancel(), 2000);
+const html = await convertAsync(text, { from: "markdown", to: "html", cancelToken: token });
+```
+
 ## Vite and Rollup
 
 The `weavon/vite` plugin turns each imported Markdown or HTML file into an ES module. The module exports `html`, `meta` with the front matter as plain JSON, and `source` with the text of the file.
@@ -117,6 +135,8 @@ Each method throws a `WeavonError` on failure. The `code` property holds one of 
 | `CONVERT` | 2 | The conversion failed. An unknown format is an example. |
 | `PANIC` | 3 | Weavon stopped on an internal error. |
 | `UTF8` | 4 | A text input is not valid UTF-8. |
+| `CANCELLED` | 5 | The conversion was cancelled through its `CancelToken`. |
+| `TIMEOUT` | 6 | The conversion passed its time limit. |
 
 After an internal error, the instance refuses later calls. Load a new instance.
 

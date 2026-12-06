@@ -12,6 +12,8 @@ Install the prebuilt wheel from PyPI. Wheels bundle `libweavon_c` for macOS, Lin
 pip install weavon
 ```
 
+The Linux wheels are `manylinux_2_35` wheels. They need glibc 2.35 or newer, for example Ubuntu 22.04 or Debian 12 and newer. On an older Linux system, build the C library from source as the next section shows.
+
 ### Build from source
 
 1. Build the C library with the `dist-lib` profile (which keeps `panic = "unwind"` for safe C ABI error boundaries).
@@ -56,13 +58,30 @@ text = weavon.convert(page, "markdown", "html",
                       main_content=True, clean=True, base_url="https://example.com/")
 ```
 
-With no input format, Weavon finds the format from the input. `CompatMode.PANDOC_3_13` gives output that is byte-identical to Pandoc 3.13.
+With no input format, Weavon finds the format from the input. `CompatMode.PANDOC_3_14` gives output that is byte-identical to Pandoc 3.14. `CompatMode.PANDOC_3_13` is an alias of `CompatMode.PANDOC_3_14`, so older code keeps working.
 
 ```python
 from weavon import CompatMode
 
-weavon.convert("*x*", "html", "markdown", mode=CompatMode.PANDOC_3_13)
+weavon.convert("*x*", "html", "markdown", mode=CompatMode.PANDOC_3_14)
 ```
+
+### Time limits and cancellation
+
+Give `timeout_ms` to stop a long conversion. A conversion that passes the time limit raises `WeavonTimeoutError`. The value 0, which is the default, means no time limit.
+
+```python
+from weavon import WeavonTimeoutError
+
+try:
+    html = weavon.convert(big_text, "html", "markdown", timeout_ms=2000)
+except WeavonTimeoutError:
+    html = None
+```
+
+To cancel a conversion from another thread, pass a `weavon.CancelToken` as `cancel_token` and call its `cancel()` method. A cancelled conversion raises `WeavonCancelledError`. The PyO3 backend checks the token during the conversion. The `ctypes` backend checks the token before and after the conversion.
+
+The time limit and the cancellation are cooperative. Weavon checks them between the steps of a conversion and at checkpoints inside the readers and writers, so a conversion can run a short time after the limit before it stops.
 
 ## Compare
 
@@ -134,7 +153,7 @@ html = pypandoc.convert_text("# Hello", "html", format="md")
 pypandoc.convert_file("report.md", "pdf", outputfile="report.pdf")
 ```
 
-`convert_text`, `convert_file` and `get_pandoc_version` take the same arguments as in pypandoc, and the output matches Pandoc 3.13. A PDF comes from the built-in engine, so it needs no TeX. The library writes the document body for text formats, so `extra_args` accepts `--pdf-engine=embedded` and, for binary formats such as DOCX, `--standalone`. Any other option raises `weavon.compat.CompatError`, which is a `RuntimeError` like the errors of pypandoc.
+`convert_text`, `convert_file` and `get_pandoc_version` take the same arguments as in pypandoc, and the output matches Pandoc 3.14. A PDF comes from the built-in engine, so it needs no TeX. The library writes the document body for text formats, so `extra_args` accepts `--pdf-engine=embedded` and, for binary formats such as DOCX, `--standalone`. Any other option raises `weavon.compat.CompatError`, which is a `RuntimeError` like the errors of pypandoc.
 
 ## Errors
 
@@ -146,6 +165,10 @@ Each error is a `WeavonError` with a `status` attribute.
 | `WeavonConvertError` | 2 | The conversion failed. An unknown format is an example. |
 | `WeavonPanicError` | 3 | Weavon stopped on an internal error. |
 | `WeavonUtf8Error` | 4 | A text input or a string argument is not valid UTF-8. |
+| `WeavonCancelledError` | 5 | The `cancel_token` was cancelled. |
+| `WeavonTimeoutError` | 6 | The conversion passed its `timeout_ms` limit. |
+
+`WeavonCancelledError` and `WeavonTimeoutError` are subclasses of `WeavonConvertError`, so code that catches `WeavonConvertError` also catches them. Both backends, `ctypes` and PyO3, raise the same classes.
 
 ## Run the tests
 

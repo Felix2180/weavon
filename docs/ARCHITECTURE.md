@@ -1,14 +1,14 @@
 # Architecture
 
-Weavon converts a document in three steps, as Pandoc does:
+Weavon converts a document in three steps, as Pandoc does.
 
 1. A **reader** parses the input into a document tree (`weavon_ast::Pandoc`).
 2. Filters and transformations change the tree.
 3. A **writer** renders the tree in the output format.
 
-## Workspace crates (51)
+## Workspace crates (61)
 
-The workspace members are in [`Cargo.toml`](../Cargo.toml). Each crate link opens its manifest and dependency list.
+The workspace members are in [`Cargo.toml`](../Cargo.toml). Each crate link opens its manifest and dependency list. All crates except `weavon-harness` are published on crates.io (60 of 61).
 
 ### Core and library
 
@@ -79,7 +79,28 @@ The workspace members are in [`Cargo.toml`](../Cargo.toml). Each crate link open
 | Crate | Role |
 | --- | --- |
 | [`weavon-cli`](../crates/weavon-cli/Cargo.toml) | The `weavon` command-line program. |
-| [`weavon-harness`](../crates/weavon-harness/Cargo.toml) | Test tool that runs Weavon and Pandoc and compares their output. |
+| [`weavon-harness`](../crates/weavon-harness/Cargo.toml) | Test tool that runs Weavon and Pandoc and compares their output. It is not published. |
+
+### Internal hot and cold crates
+
+These 10 crates hold code that moved out of a parent crate, so that the code
+can compile at a different optimization level. Only their parent crate uses
+them, and they have no stable API. The section
+[ADR. Hot and cold split crates](#adr-hot-and-cold-split-crates) explains
+why they exist.
+
+| Crate | Parent | Role |
+| --- | --- | --- |
+| [`weavon-ast-core`](../crates/weavon-ast-core/Cargo.toml) | `weavon-ast` | Hot AST types, traversal, Unicode categories, and the fast JSON codec. |
+| [`weavon-layout-core`](../crates/weavon-layout-core/Cargo.toml) | `weavon-layout` | Hot streaming layout sink and Unicode display widths. |
+| [`weavon-highlight-core`](../crates/weavon-highlight-core/Cargo.toml) | `weavon-highlight` | Hot highlighting tokenizer and regular expression engine. |
+| [`weavon-html-core`](../crates/weavon-html-core/Cargo.toml) | `weavon-html` | Hot HTML writer loops and highlighted code output. |
+| [`weavon-latex-core`](../crates/weavon-latex-core/Cargo.toml) | `weavon-latex` | Hot LaTeX writer loops and escaping. |
+| [`weavon-latex-reader-core`](../crates/weavon-latex-reader-core/Cargo.toml) | `weavon-latex-reader` | Hot LaTeX tokenizer, token stream, and inline parser. |
+| [`weavon-markdown-core`](../crates/weavon-markdown-core/Cargo.toml) | `weavon-markdown` | Hot Pandoc Markdown block, pipe table, and inline parser. |
+| [`weavon-tagsoup-core`](../crates/weavon-tagsoup-core/Cargo.toml) | `weavon-tagsoup` | Hot HTML tag lexer. |
+| [`weavon-commonmark-cold`](../crates/weavon-commonmark-cold/Cargo.toml) | `weavon-commonmark` | Cold metadata, attribute, path, and source position code. |
+| [`weavon-html-reader-cold`](../crates/weavon-html-reader-cold/Cargo.toml) | `weavon-html-reader` | Cold Google Docs cleanup, main content extraction, URI resolution, and table grid code. |
 
 ## Server mode
 
@@ -100,7 +121,7 @@ conversion pool. `POST /v1/convert`, `/v1/diff`, `/v1/chunk`, and
 `/v1/` error has a JSON body `{"error":"..."}`. Each conversion job has a
 `CancelToken`. The connection worker cancels it when the request deadline
 passes, and a server stop cancels all jobs. `pandoc-server`, the CGI
-programs, and `--compat=pandoc-3.13` serve only the Pandoc routes.
+programs, and `--compat=pandoc-3.14` serve only the Pandoc routes.
 
 ## Embedded PDF engine
 
@@ -129,10 +150,11 @@ limit, and the output limit while it runs. The crate has
 ## Target 1.0 architecture
 
 The working-backwards 1.0 specification in [`VISION.md`](VISION.md) extends
-the current pipeline across seven areas, tracked in ADRs 28 through 34:
+the current pipeline across seven areas, tracked in ADRs 28 through 34.
 
-- **Dual conversion modes (ADR 28).** `--compat=pandoc-3.13` and `pandoc`
-  symlink invocations preserve strict Pandoc 3.13 compatibility, while default
+- **Dual conversion modes (ADR 28).** `--compat=pandoc-3.14` (alias
+  `--compat=pandoc-3.13`) and `pandoc` symlink invocations preserve strict
+  Pandoc 3.14 compatibility, while default
   native mode delivers lossless DOCX round-trips (styles, comments, tracked
   changes, and merged table cells), an improved PPTX writer, and universal
   source spans across every reader.
@@ -173,11 +195,12 @@ The coordinator owns these items. A workstream must not change them. If a
 workstream needs a change, it asks the coordinator, and the coordinator makes
 the change one time for all workstreams.
 
-- `weavon-ast`: all types, the JSON form, `walk`.
-- `weavon-core`: `Reader`, `Writer`, `TextReader`, `BinaryReader`, `TextWriter`,
-  `BinaryWriter`, `Sources`, `ReaderOptions`, `WriterOptions`, `Extension`,
-  `Extensions`, `FormatSpec`, `Error`, `LogMessage`, `Context`, `Host`, `Limits`.
-- `crates/weavon/src/formats.rs`: the registry.
+- In `weavon-ast`, all types, the JSON form, and `walk`.
+- In `weavon-core`, `Reader`, `Writer`, `TextReader`, `BinaryReader`,
+  `TextWriter`, `BinaryWriter`, `Sources`, `ReaderOptions`, `WriterOptions`,
+  `Extension`, `Extensions`, `FormatSpec`, `Error`, `LogMessage`, `Context`,
+  `Host`, and `Limits`.
+- The registry in `crates/weavon/src/formats.rs`.
 - The root `Cargo.toml`, `scripts/`, `spec/`, and `PROGRESS.md`.
 - `weavon-harness` and the case file format.
 
@@ -222,7 +245,7 @@ the change one time for all workstreams.
 
 ## How a format crate connects
 
-A format crate exports two functions:
+A format crate exports two functions.
 
 ```rust
 /// Returns the reader for a format name of this crate, for example "markdown" or "gfm".
@@ -236,8 +259,9 @@ The coordinator adds the crate to the root `Cargo.toml` and one line to
 
 ## System access of the host
 
-Each system access is a method of the trait `Host`: files, directories, the
-working directory, the environment, processes, the clock and the network.
+Each system access is a method of the trait `Host`. The methods cover files,
+directories, the working directory, the environment, processes, the clock
+and the network.
 Each method has a default body that returns an error of the kind
 `Unsupported`, so a host refuses a method that it does not implement.
 `NativeHost` uses the real system; it keeps environment changes in a table
@@ -248,7 +272,7 @@ these include the font files of `-V` and `-M` values of `mainfont`,
 `monofont`, `CJKmainfont` and `pdf-font`, but never a font path in the
 metadata of the document. ADR 18 lists the methods.
 
-`weavon-core` has three more hosts in `crates/weavon-core/src/context/`:
+`weavon-core` has three more hosts in `crates/weavon-core/src/context/`.
 
 - `PolicyHost` (`policy.rs`) wraps a host with read roots, write roots, a URL
   host allow list, and a process allow list. It refuses a write through a
@@ -265,7 +289,7 @@ metadata of the document. ADR 18 lists the methods.
 ## Cargo features
 
 The `weavon` crate has one Cargo feature for each group of formats. The
-default feature `all-formats` turns on all of them:
+default feature `all-formats` turns on all of them.
 
 | Feature | Formats |
 | --- | --- |
@@ -288,7 +312,7 @@ format crate. CI (continuous integration) checks the feature sets.
 `weavon::cache::BatchCache` lets the workers of `weavon build` share file
 bytes and parsed bibliographies. Each worker wraps its host in
 `CachedHost::new(ScopedNativeHost::new(), ...)`, so a working directory change
-of one worker does not change the other workers. The cache has these limits:
+of one worker does not change the other workers. The cache has these limits.
 
 - It keeps only regular files, at most 16 MiB for each file.
 - All entries together hold at most 512 MiB (`MAX_CACHED_TOTAL_BYTES`).
@@ -300,19 +324,35 @@ as a single conversion.
 
 ## C ABI
 
-`weavon-c` exports `weavon_convert`, `weavon_diff`, `weavon_chunk`,
-`weavon_lint`, `weavon_result_free`, and a version function. Each call:
+`weavon-c` exports `weavon_convert`, `weavon_convert_with_options`,
+`weavon_convert_cancellable`, `weavon_convert_ex`, `weavon_diff`,
+`weavon_chunk`, `weavon_lint`, the format lists
+`weavon_list_input_formats` and `weavon_list_output_formats`, the cancel
+token functions, `weavon_result_free`, and a version function. Each call
+follows these rules.
 
-1. Uses `PureHost::sandboxed()`, with no files, no network, and no processes.
-2. Applies the `max_input_size` and `max_output_size` of `Limits::restricted()`
-   (64 MiB each).
-3. Runs on its own scoped thread with an 8 MiB stack.
-4. Catches a panic and returns `WEAVON_ERR_PANIC`.
+1. It uses `PureHost::sandboxed()`, with no files, no network, and no
+   processes.
+2. It applies the `max_input_size` and `max_output_size` of
+   `Limits::restricted()` (64 MiB each).
+3. It runs on its own scoped thread with an 8 MiB stack.
+4. It catches a panic and returns `WEAVON_ERR_PANIC` (3).
+
+New callers use `weavon_convert_ex`. It takes a `WeavonConvertOptions`
+struct, which `weavon_convert_options_default` fills with safe defaults. The
+struct holds the mode, the native options, `timeout_ms`, and an optional
+`WeavonCancelToken`. Cancellation and timeouts are cooperative. Weavon
+checks the token and the deadline between pipeline stages and at checkpoints
+inside readers and writers. A cancelled call returns `WEAVON_ERR_CANCELLED`
+(5), and a call that passes its deadline returns `WEAVON_ERR_TIMEOUT` (6).
+When both apply, `WEAVON_ERR_CANCELLED` wins.
 
 `weavon_result_free` takes a pointer and sets the result to zero, so a second
 call does nothing. An unknown diff or lint format gives
 `WEAVON_ERR_INVALID_ARG`. A caught panic can still print the default Rust
-panic message on standard error.
+panic message on standard error. The shared library uses the `dist-lib`
+profile, which keeps `panic = "unwind"` so that a panic cannot stop the host
+program.
 
 ## WebAssembly module
 
@@ -329,9 +369,9 @@ embedded PDF engine, and `all-formats` adds all formats.
    export, and copies the result out. After a trap, the instance refuses
    later calls.
 
-The `dist` profile gives about 2.25 MB gzipped for the core bundle and
-about 2.50 MB gzipped with the `pdf` feature, which has the PDF writer
-and the PDF reader (ADR 32).
+With the `dist` profile, the module with the `pdf` feature is 5.80 MB, or
+2.53 MB with gzip. The `pdf` feature has the PDF writer and the PDF reader
+(ADR 32).
 
 ## PDF reader
 
@@ -366,7 +406,10 @@ These limits do not need a deadline. A used budget gives
 `bindings/python` loads `libweavon_c` with `ctypes`. `bindings/node` loads
 the WASM module. Neither starts a subprocess. Each one gives the
 operations of the C ABI, a typed Pandoc AST, and a bottom-up `walk` for
-filters in the host language. The Node package contains `core.mjs` and
+filters in the host language. Both packages map the C ABI status codes 5
+and 6 to their own errors. Python raises `WeavonCancelledError` and
+`WeavonTimeoutError`, and Node.js gives `ResultCode.CANCELLED` and
+`ResultCode.TIMEOUT`. The Node package contains `core.mjs` and
 `core.d.ts`, which are copies of the files in `crates/weavon-wasm/js/`. A
 test checks that the copies do not change. `transform` in Node sends
 `compat` to `parse` and to `render`, so compat mode refuses the same input
@@ -383,14 +426,16 @@ is not a Pandoc document, for example CSL JSON.
 
 The program decodes text input as UTF-8, removes a byte order mark and removes
 each carriage return before it calls a text reader, as Pandoc does. A reader
-gets `Sources`: one named text for each input file.
+gets `Sources`, which holds one named text for each input file.
 
 ## Output
 
-A text writer returns the text as the Pandoc writer function gives it: with no
-final newline for a fragment. The program adds one newline when the output is
-not standalone and the text does not end with a newline. Thus an empty
-document gives one newline. Standalone output comes from the template and is
+A text writer returns the text as the Pandoc writer function gives it, with
+no final newline for a fragment. The program adds one newline when the output
+is not standalone and the text does not end with a newline. Thus an empty
+document gives one newline. The C ABI, the WebAssembly module, and the PyO3
+module add the same final newline to a text fragment, so each interface
+gives the same text. Standalone output comes from the template and is
 written as it is.
 
 ## Stack depth
@@ -399,13 +444,71 @@ The `weavon` program runs the conversion on a thread with a 1 GiB stack and
 sets `max_nesting_depth` to 16384. A library user gets the default limit of 128
 levels, which is safe on a thread with a 2 MB stack.
 
+## ADR. Hot and cold split crates
+
+We accepted this decision for v0.3.0. The decision is temporary, and we plan to reverse it.
+
+### Context
+
+The `dist` profile compiles most crates at `opt-level = "z"`, which gives the
+smallest code. The conversion hot paths need `opt-level = "s"` or higher to
+stay fast. Stable Rust sets the optimization level for a whole crate. It
+cannot set it for one function, because the attributes
+`#[optimize(size)]` and `#[optimize(speed)]` are not stable yet.
+
+Some crates mix hot code and cold code. For example, `weavon-commonmark`
+holds the inline parser and also rarely used metadata and path code. At
+`"s"`, the cold code costs size. At `"z"`, the hot code costs speed.
+
+### Decision
+
+Move the hot code or the cold code of a mixed crate into a separate internal
+crate, and give each crate the level that fits its code.
+
+- Eight `*-core` crates hold hot code and compile at `opt-level = "s"`.
+  They are `weavon-ast-core`, `weavon-layout-core`, `weavon-highlight-core`,
+  `weavon-html-core`, `weavon-latex-core`, `weavon-latex-reader-core`,
+  `weavon-markdown-core`, and `weavon-tagsoup-core`.
+- Two `*-cold` crates hold cold code and compile at `opt-level = "z"`. They
+  are `weavon-commonmark-cold` and `weavon-html-reader-cold`. Their parent
+  crates, `weavon-commonmark` and `weavon-html-reader`, stay at
+  `opt-level = "s"`.
+- The `[profile.dist.package.*]` tables of the root `Cargo.toml` set the
+  levels.
+- The workspace pins each split crate with an exact version requirement,
+  for example `version = "=0.3.0"`. A parent crate and its split crate are
+  always released together, so a crates.io install cannot mix versions.
+- The crate descriptions say "internal crate of Weavon; no semver stability
+  guarantee". Other projects must not depend on them.
+
+### Consequences
+
+- The split saved about 710 KB of stripped binary size and kept the speed of
+  the hot paths. Together with other size work, the stripped macOS ARM64
+  binary went from 9.26 MB in v0.2.0 to 8.68 MB.
+- The workspace has 61 crates instead of 51, and a release publishes 10 more
+  crates to crates.io.
+- A function can need to move between a parent crate and its split crate
+  when its use changes. Some items are `pub` only so that the parent crate
+  can call them.
+
+### Plan to reverse
+
+When Rust stabilizes `#[optimize(size)]` and `#[optimize(speed)]`, move the
+code of each split crate back into its parent crate. Mark the hot functions
+with `#[optimize(speed)]` or the cold functions with `#[optimize(size)]`.
+Then remove the split crates from the workspace, from the root `Cargo.toml`,
+and from the `dist` profile tables. Measure the binary size and the
+benchmarks before and after the change. Keep the old crate names on
+crates.io unchanged, and stop publishing new versions of them.
+
 ## Licence boundary
 
 Pandoc is GPL-2.0-or-later. Weavon is MIT OR Apache-2.0. Do not read Pandoc
 source code to write Weavon code, and do not copy Pandoc test files. Use the
 Pandoc manual, the documented interfaces and the output of the oracle.
 Libraries with permissive licences (for example `doclayout`, `doctemplates`,
-`commonmark-hs`, `pandoc-types`, `citeproc`: BSD) can be studied, used as
-dependencies and ported. Follow the reuse rule in `docs/PRIOR_ART.md`:
-check the licence first, record the choice in `docs/PRIOR_ART.md` and
+`commonmark-hs`, `pandoc-types`, and `citeproc`, all BSD) can be studied,
+used as dependencies and ported. Follow the reuse rule in
+`docs/PRIOR_ART.md`. Check the licence first, record the choice in `docs/PRIOR_ART.md` and
 `docs/ADR.md`, and keep the attribution in `THIRD_PARTY_NOTICES.md`.

@@ -10,7 +10,7 @@ The post goes to Show HN with the title **Weavon, a 100% compatible drop-in repl
 
 Hi HN,
 
-I built Weavon, an independent Rust implementation of Pandoc. Pass `--compat=pandoc-3.13` or symlink `pandoc` to `weavon`, and it matches Pandoc 3.13 across all 52 input formats, 77 output formats, 90 extensions, Lua 5.4 filters, `lpeg`, `pandoc.layout`, `PANDOC_API_VERSION`, citeproc, and `pandoc-server`. Your existing Makefiles, R Markdown builds, Quarto pipelines, and custom Lua readers and writers run unchanged.
+I built Weavon, an independent Rust implementation of Pandoc. Pass `--compat=pandoc-3.14` or symlink `pandoc` to `weavon`, and it matches Pandoc 3.14 across all 52 input formats, 77 output formats, 90 extensions, Lua 5.4 filters, `lpeg`, `pandoc.layout`, `PANDOC_API_VERSION`, citeproc, and `pandoc-server`. Your existing Makefiles, R Markdown builds, Quarto pipelines, and custom Lua readers and writers run unchanged.
 
 In default native mode, Weavon fixes long-standing Pandoc limitations that compatibility mode preserves. DOCX round-trips keep styles, comments, tracked changes, and merged table cells. The PPTX writer preserves slide layouts, themes, and multi-column content. Every reader records exact source positions, so warnings, broken-link lints, missing citations, unresolved cross-references, and live-preview scroll sync all map back to source lines.
 
@@ -33,7 +33,7 @@ Try it on your hardest `.tex` paper, `.docx` manuscript, or Quarto Lua filter, a
 
 Three pillars drive priority and architecture decisions, and they come before every other goal.
 
-1. **Compatibility switch with a better default native mode.** `--compat=pandoc-3.13` locks byte-identical compatibility for existing Pandoc pipelines, while default native mode fixes structural Pandoc weaknesses such as lossy DOCX round-trips, weak PPTX output, and missing source spans.
+1. **Compatibility switch with a better default native mode.** `--compat=pandoc-3.14` locks byte-identical compatibility for existing Pandoc pipelines, while default native mode fixes structural Pandoc weaknesses such as lossy DOCX round-trips, weak PPTX output, and missing source spans.
 2. **Typed AST and in-process native filter API.** Rust, Python, Node, and WASM callers parse, transform, and render typed documents in-process with native host callbacks and WASM filter modules instead of subprocesses and JSON-over-stdio pipes.
 3. **Production-grade embedded PDF engine.** The built-in AST-direct PDF backend handles real-world academic and technical Markdown well enough that users uninstall TeX Live, while reporting clear diagnostics and external fallbacks when raw LaTeX exceeds its boundary.
 
@@ -41,7 +41,7 @@ Three pillars drive priority and architecture decisions, and they come before ev
 
 ### 1. Compatibility switch and native mode
 
-- **Compatibility flag (`--compat=pandoc-3.13`).** The flag enables strict Pandoc 3.13 behaviour across formats, extensions, warnings, exit codes, and output bytes. When the binary starts through a `pandoc` symlink, or in any other way with `argv[0] == "pandoc"`, it selects compatibility mode by default, unless the command line overrides that choice.
+- **Compatibility flag (`--compat=pandoc-3.14`).** The flag enables strict Pandoc 3.14 behaviour across formats, extensions, warnings, exit codes, and output bytes. When the binary starts through a `pandoc` symlink, or in any other way with `argv[0] == "pandoc"`, it selects compatibility mode by default, unless the command line overrides that choice.
 - **Default native mode.** Native mode is active when you invoke the program as `weavon` without `--compat`. It is free to improve output quality and fidelity in the three ways below.
   - **Lossless DOCX round-trips.** Preserve paragraph and character styles, review comments, tracked changes, and merged table cells across DOCX read and write pipelines.
   - **Improved PPTX writer.** Preserve slide layouts, masters, themes, speaker notes, tables, and multi-column content cleanly.
@@ -121,14 +121,14 @@ See [ADR 33](ADR.md#adr-33-original-mit-assets-and-normalized-archive-verificati
 
 ### 10. Native developer workflows
 
-These features come from the two developer wishlist reports of 2026-11-30. Each one is a native-mode feature. `--compat=pandoc-3.13` stays byte-identical with Pandoc 3.13 for each of them. See [ADR 34](ADR.md#adr-34-developer-wishlist-native-extensions-spanned-diagnostics-llmrag-ingestion-and-semantic-diff).
+These features come from the two developer wishlist reports of 2026-11-30. Each one is a native-mode feature. `--compat=pandoc-3.14` stays byte-identical with Pandoc 3.14 for each of them. See [ADR 34](ADR.md#adr-34-developer-wishlist-native-extensions-spanned-diagnostics-llmrag-ingestion-and-semantic-diff).
 
 #### 10.1 Compatibility contract
 
-- **One pipeline and one mode value.** The command line, the server, and the bindings use one `weavon::Pipeline`. The command line resolves one `CompatMode` value before it reads a defaults file. `argv[0] == "pandoc"` and `--compat=pandoc-3.13` select compat mode. Readers and writers get plain options and do not read the mode.
+- **One pipeline and one mode value.** The command line, the server, and the bindings use one `weavon::Pipeline`. The command line resolves one `CompatMode` value before it reads a defaults file. `argv[0] == "pandoc"` and `--compat=pandoc-3.14` select compat mode. Readers and writers get plain options and do not read the mode.
 - **The `x_` prefix.** Each native-only extension has the `x_` prefix. Pandoc has no extension with this prefix. In compat mode, an `x_` extension, a native option, and a native subcommand word take the existing Pandoc error path, with the same text and exit code.
 - **No discovery and no network in compat mode.** Compat mode reads no file and makes no network request that Pandoc does not.
-- **Test rule.** Each feature adds one conformance test that runs its trigger input with `--compat=pandoc-3.13` and checks equality with the oracle. `spec/baseline.json` stays green.
+- **Test rule.** Each feature adds one conformance test that runs its trigger input with `--compat=pandoc-3.14` and checks equality with the oracle. `spec/baseline.json` stays green.
 
 #### 10.2 Source spans and diagnostics
 
@@ -167,7 +167,7 @@ These features come from the two developer wishlist reports of 2026-11-30. Each 
 
 ## Post-v0.1.0 ecosystem backlog
 
-These items come from the ecosystem wishlist. They follow the v0.1.0 tag. Each one is a native-mode feature, and `--compat=pandoc-3.13` stays byte-identical with Pandoc 3.13.
+These items come from the ecosystem wishlist. They follow the v0.1.0 tag. Each one is a native-mode feature, and `--compat=pandoc-3.14` stays byte-identical with Pandoc 3.14.
 
 | Item | Scope | Status |
 | --- | --- | --- |

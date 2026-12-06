@@ -21,9 +21,9 @@ first.
 
 | Document | Purpose |
 | --- | --- |
-| [Architecture](ARCHITECTURE.md) | Conversion pipeline, all 51 workspace crates, shared interfaces, and reader and writer rules |
+| [Architecture](ARCHITECTURE.md) | Conversion pipeline, all 61 workspace crates, shared interfaces, and reader and writer rules |
 | [`ADR.md`](ADR.md) | Architecture decision records through ADR 35 |
-| [`ISSUES.md`](ISSUES.md) | Known divergences from Pandoc 3.13, deliberate safety limits, and open findings |
+| [`ISSUES.md`](ISSUES.md) | Known divergences from Pandoc, deliberate safety limits, and open findings |
 
 ## Verification, testing, and benchmarks
 
@@ -52,7 +52,7 @@ first.
 
 | Path | Content |
 | --- | --- |
-| [`Cargo.toml`](../Cargo.toml) | Workspace manifest for the [51 crates](ARCHITECTURE.md#workspace-crates-51) |
+| [`Cargo.toml`](../Cargo.toml) | Workspace manifest for the [61 crates](ARCHITECTURE.md#workspace-crates-61) |
 | [`install.sh`](../install.sh), [`install.ps1`](../install.ps1) | One-line installers for macOS and Linux, and for Windows. They download a GitHub Release and check its SHA-256 checksum. |
 | [`init.sh`](../init.sh) | Installs the commit-msg hook, builds the workspace, and runs the tests and the baseline |
 | [`action.yml`](../action.yml) | The GitHub Action that installs `weavon` on a Linux, macOS, or Windows runner and can also put a `pandoc` command on the PATH that runs Weavon |
@@ -66,7 +66,7 @@ first.
 | --- | --- |
 | [`crates/`](../crates/) | Weavon library, format support, command-line program, and test harness. [Architecture](ARCHITECTURE.md) lists each crate by family. |
 | [`conformance/`](../conformance/README.md) | Differential test cases (`cases/`), oracle results (`expected/`), and test input files (`fixtures/`) |
-| [`spec/`](../spec/) | Pandoc 3.13 feature inventory (`inventory/`), `baseline.json`, `capabilities.json`, `corpus.json`, `pandoc-testsuite.json`, `normalizations.toml`, and `unstable.json` |
+| [`spec/`](../spec/) | Pandoc 3.14 feature inventory (`inventory/`), `baseline.json`, `capabilities.json`, `corpus.json`, `pandoc-testsuite.json`, `normalizations.toml`, and `unstable.json` |
 | [`scripts/`](../scripts/) | `gate.sh`, `fuzz.sh`, `gen_inventory.py`, and the git `hooks/commit-msg` |
 | [`plugins/`](../plugins/) | Editor plugins that run the `weavon` program. The next table lists them. |
 | [`packaging/`](../packaging/) | Package manager manifests and the script that updates them. The table after the plugins lists them. |
@@ -112,7 +112,7 @@ first.
 
 ### Commands
 
-Pandoc 3.13 is only the test oracle, which means the tests compare the output
+Pandoc 3.14 is only the test oracle, which means the tests compare the output
 of Weavon with the output of Pandoc. Weavon itself never calls Pandoc.
 
 ```sh

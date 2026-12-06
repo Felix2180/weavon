@@ -1,18 +1,18 @@
 # Integrations
 
-Weavon fits into the tools you already use. Each section below takes one step, and most of them work with no change to your scripts, because Weavon answers to the name `pandoc` and writes the same output as Pandoc 3.13.
+Weavon fits into the tools you already use. Each section below takes one step, and most of them work with no change to your scripts, because Weavon answers to the name `pandoc` and writes the same output as Pandoc 3.14.
 
 ## GitHub Actions
 
 Add one step to a workflow. It installs `weavon` on Linux, macOS and Windows runners and puts it on the PATH for the steps that follow.
 
 ```yaml
-- uses: weavon/weavon@v0.2.0
+- uses: weavon/weavon@v0.3.0
   with:
     as-pandoc: true
 ```
 
-With `as-pandoc: true`, the step also puts a `pandoc` command on the PATH that runs Weavon. Your existing Pandoc, Quarto and Make steps then use Weavon with no other change. The `version` input picks a release, for example `v0.2.0` or `latest`. The step sets two outputs, `version` with the installed version and `path` with the full path of the program.
+With `as-pandoc: true`, the step also puts a `pandoc` command on the PATH that runs Weavon. Your existing Pandoc, Quarto and Make steps then use Weavon with no other change. The `version` input picks a release, for example `v0.3.0` or `latest`. The step sets two outputs, `version` with the installed version and `path` with the full path of the program.
 
 ## Homebrew
 
@@ -31,6 +31,24 @@ scoop bucket add weavon https://github.com/weavon/scoop-bucket
 scoop install weavon/weavon
 ```
 
+## Cargo and crates.io
+
+Install the program from crates.io. A source install skips Zopfli compression of the embedded data, so the build stays fast. The release workflow sets `WEAVON_ZOPFLI=1` to get a slightly smaller program.
+
+```sh
+cargo install --locked weavon-cli
+```
+
+To use Weavon in a Rust program, add the `weavon` library crate. Turn off the default features and select only the format groups that you need.
+
+```sh
+cargo add weavon --no-default-features --features format-markdown,format-html
+```
+
+## C and other languages
+
+Each release has prebuilt archives of the C library `weavon-c` with the header `weavon.h`. Call `weavon_convert_ex` with a `WeavonConvertOptions` struct, and fill the struct with `weavon_convert_options_default` first. Set `timeout_ms` for a time limit, or pass a token from `weavon_cancel_token_new` to cancel the conversion from another thread. A cancelled call returns status 5 (`WEAVON_ERR_CANCELLED`), and a call that passes its time limit returns status 6 (`WEAVON_ERR_TIMEOUT`).
+
 ## Docker
 
 The image `ghcr.io/weavon/weavon` holds the program, the system libraries that it needs and the CA certificates. It has no shell and no TeX. It still writes PDF, because Weavon has a built-in PDF engine. Mount the current folder at `/data` and give the usual arguments.
@@ -45,6 +63,12 @@ The image also has a `pandoc` command, so a script that runs `pandoc` in a conta
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" --entrypoint pandoc ghcr.io/weavon/weavon notes.md -o notes.html
 ```
 
+The published image uses the release program, which stops on a panic. To build an image from your own checkout, set `WEAVON_SOURCE=source`. This build uses the `dist-lib` profile, which keeps `panic = "unwind"`, so the HTTP server can catch a panic in one request and keep running.
+
+```sh
+docker build --build-arg WEAVON_SOURCE=source -t weavon:dev .
+```
+
 ## pre-commit
 
 Add the Weavon hooks to `.pre-commit-config.yaml`. The hooks run the `weavon` program on your PATH, so pre-commit installs no Python or Node environment for them.
@@ -52,7 +76,7 @@ Add the Weavon hooks to `.pre-commit-config.yaml`. The hooks run the `weavon` pr
 ```yaml
 repos:
   - repo: https://github.com/weavon/weavon
-    rev: v0.2.0
+    rev: v0.3.0
     hooks:
       - id: weavon-lint
       - id: weavon-fmt
@@ -80,7 +104,7 @@ Add the plugin from `plugins/weavon.nvim` with lazy.nvim. It adds `:WeavonConver
 
 ## Quarto, R Markdown and Make
 
-These tools run a program named `pandoc`. Weavon runs in Pandoc 3.13 mode when you start it with that name, so a link is all you need.
+These tools run a program named `pandoc`. Weavon runs in Pandoc 3.14 mode when you start it with that name, so a link is all you need.
 
 ```sh
 ln -s "$(command -v weavon)" ~/.local/bin/pandoc
@@ -107,7 +131,11 @@ pypandoc.convert_file("report.md", "docx", outputfile="report.docx")
 pypandoc.convert_file("report.md", "pdf", outputfile="report.pdf")
 ```
 
-`convert_text`, `convert_file` and `get_pandoc_version` match pypandoc, and the output matches Pandoc 3.13. A PDF comes from the built-in engine, so it needs no TeX. The library writes the document body for text formats, so `extra_args` accepts `--pdf-engine=embedded` and, for binary formats such as DOCX, `--standalone`. Any other option raises `CompatError`, which is a `RuntimeError` like the errors of pypandoc. The [Python README](../bindings/python/README.md) shows how to install the package.
+`convert_text`, `convert_file` and `get_pandoc_version` match pypandoc, and the output matches Pandoc 3.14. A PDF comes from the built-in engine, so it needs no TeX. The library writes the document body for text formats, so `extra_args` accepts `--pdf-engine=embedded` and, for binary formats such as DOCX, `--standalone`. Any other option raises `CompatError`, which is a `RuntimeError` like the errors of pypandoc. The [Python README](../bindings/python/README.md) shows how to install the package.
+
+The prebuilt Linux wheels are `manylinux_2_35` wheels. They need glibc 2.35 or newer, for example Ubuntu 22.04 or Debian 12 and newer. On an older system, build the C library from source as the Python README shows.
+
+Give `timeout_ms` to set a time limit for a conversion. A conversion that passes its time limit raises `WeavonTimeoutError`, and a cancelled conversion raises `WeavonCancelledError`.
 
 ## Vite, Rollup and Node.js
 
@@ -130,7 +158,7 @@ The plugin runs the Weavon WebAssembly module in the build, with no npm dependen
 
 ## Terminal document viewers
 
-Terminal viewers such as `clview` need fast startup and predictable memory so opening a Markdown, Word DOCX, HTML, or LaTeX file feels instant in a pager. On Apple Silicon ARM64, the stripped `weavon` binary starts in 2.65 ms (2.5 MiB peak RSS) and converts a 106 KB DOCX file to Pandoc JSON in 54.65 ms (35.9 MiB peak RSS) or 1 MB of CommonMark to JSON in 28.51 ms (27.1 MiB peak RSS).
+Terminal viewers such as `clview` need fast startup and predictable memory so opening a Markdown, Word DOCX, HTML, or LaTeX file feels instant in a pager. In the v0.2.0 measurements on Apple Silicon ARM64, the stripped `weavon` binary starts in 2.65 ms (2.5 MiB peak RSS) and converts a 106 KB DOCX file to Pandoc JSON in 54.65 ms (35.9 MiB peak RSS) or 1 MB of CommonMark to JSON in 28.51 ms (27.1 MiB peak RSS).
 
 Pick the output representation that fits your terminal renderer.
 
@@ -196,8 +224,8 @@ export function exportPdf(weavonBin, inputPath, outputPath, cjkFontPath) {
 The Homebrew formula and the Scoop manifest live in `packaging`. After a release, write the version and the checksums of that release into both files.
 
 ```sh
-gh release download v0.2.0 --pattern SHA256SUMS.txt
-python3 packaging/update_manifests.py v0.2.0 SHA256SUMS.txt
+gh release download v0.3.0 --pattern SHA256SUMS.txt
+python3 packaging/update_manifests.py v0.3.0 SHA256SUMS.txt
 ```
 
 Then copy `packaging/homebrew/weavon.rb` to the `weavon/homebrew-tap` repository and `packaging/scoop/weavon.json` to the `weavon/scoop-bucket` repository. The container image needs no step, because the Container image workflow builds and pushes it for each tag.

@@ -2,7 +2,7 @@
 
 The corpus is a set of real documents with open licences. It shows how Weavon
 works on real input, which small conformance cases do not show. A tool
-converts each document with Pandoc 3.13 (the oracle) and with Weavon, and
+converts each document with Pandoc 3.14 (the oracle) and with Weavon, and
 compares the results.
 
 The documents are not in the repository. `tools/corpus/manifest.toml` lists
@@ -12,7 +12,7 @@ them, and `tools/corpus/fetch.py` downloads them to `$WEAVON_CORPUS`.
 
 | File | Purpose |
 | --- | --- |
-| `tools/corpus/manifest.toml` | One entry for each document: name, format, URL, licence, source, SHA-256 hash, size. |
+| `tools/corpus/manifest.toml` | One entry for each document, with the name, format, URL, licence, source, SHA-256 hash, and size. |
 | `tools/corpus/fetch.py` | Downloads the documents and checks each hash. |
 | `tools/corpus/run.py` | Converts each document with two programs and compares the results. |
 | `tools/corpus/corpuslib.py` | Reads, checks and writes the manifest. |
@@ -27,7 +27,7 @@ Run these commands from the root of the repository.
 
 ```sh
 # Set these variables first:
-#   WEAVON_ORACLE_PANDOC  the Pandoc 3.13 program
+#   WEAVON_ORACLE_PANDOC  the Pandoc 3.14 program
 #   WEAVON_CORPUS         the folder for the downloaded documents
 
 # 1. Download the documents. A second run skips each file that has the correct hash.
@@ -44,12 +44,14 @@ python3 tools/corpus/run.py --pandoc target/debug/weavon --oracle "$WEAVON_ORACL
 python3 -m unittest discover -s tools/corpus
 ```
 
-Useful options of `run.py`:
+These options of `run.py` are useful.
 
-- `--only TEXT`: use only the documents whose name contains `TEXT`.
-- `--target FORMAT`: use only one target format (`json`, `html` or `markdown`). Repeat for more.
-- `--jobs N`: the number of parallel conversions. The default is 4.
-- `--timeout S`: the time limit of one conversion in seconds. The default is 60. A manifest entry can set its own limit with `timeout`. `jupyter-running-code` has `timeout = 300`, because Pandoc needs about 40 to 105 s of wall time for it.
+| Option | Effect |
+| --- | --- |
+| `--only TEXT` | Use only the documents whose name contains `TEXT`. |
+| `--target FORMAT` | Use only one target format (`json`, `html` or `markdown`). Repeat for more. |
+| `--jobs N` | The number of parallel conversions. The default is 4. |
+| `--timeout S` | The time limit of one conversion in seconds. The default is 60. A manifest entry can set its own limit with `timeout`. `jupyter-running-code` has `timeout = 300`, because Pandoc needs about 40 to 105 s of wall time for it. |
 
 ## What `run.py` compares
 
@@ -60,7 +62,7 @@ exit code, the same standard error output and the same output. The tool
 compares the `json` output by JSON equality and the other outputs by bytes.
 
 Each program runs under the name `pandoc`, in the corpus directory, with the
-fixed environment of the conformance harness: `PATH=/usr/bin:/bin:/usr/sbin:/sbin`,
+fixed environment of the conformance harness. The environment is `PATH=/usr/bin:/bin:/usr/sbin:/sbin`,
 `HOME=/var/empty`, `LANG=en_US.UTF-8`, `LC_ALL=en_US.UTF-8`, `TZ=UTC`
 and `SOURCE_DATE_EPOCH=1700000000`.
 
@@ -71,12 +73,12 @@ checks the size and the hash of each document file against the manifest and
 stops when one differs. A second run starts only the
 program under test. A result after a timeout is not stored.
 
-The status of a unit in `spec/corpus.json` is one of these:
+The status of a unit in `spec/corpus.json` is one of these values.
 
 | Status | Meaning |
 | --- | --- |
 | `pass` | Exit code, standard error and output are equal. |
-| `fail PARTS` | `PARTS` names the parts that differ: `exit`, `stderr`, `output`. |
+| `fail PARTS` | `PARTS` names the parts that differ (`exit`, `stderr`, `output`). |
 | `timeout` | The program under test did not stop in the time limit. |
 | `oracle timeout` | The oracle did not stop in the time limit. |
 | `error TEXT` | The tool failed on this unit, for example on a Python error. The unit counts as a failure. |
@@ -87,8 +89,8 @@ and 64 MB of standard error output for one run.
 
 ## Rules for the manifest
 
-- A URL points to a fixed version where the host allows it: a Git commit for
-  GitHub files, a revision identifier for Wikipedia. The hash detects a change
+- A URL points to a fixed version where the host allows it, for example a
+  Git commit for GitHub files or a revision identifier for Wikipedia. The hash detects a change
   of the other sources.
 - Each document has an SPDX licence expression. `LicenseRef-Public-Domain`
   marks a document in the public domain. `LicenseRef-Public-Domain-US AND
@@ -116,7 +118,7 @@ To add documents, add entries with `sha256 = ""` and `size = 0`, then run
 and writes their hashes and sizes into the manifest.
 
 A pinned hash is trusted by each later run. Before you commit a new hash,
-check it with a second, independent download: run `fetch.py` without
+check it with a second, independent download. Run `fetch.py` without
 `--pin` into an empty scratch folder (`--corpus DIR --only NAME`). Commit the
 hash only when the second download gives the same hash.
 
@@ -234,16 +236,16 @@ that they match the manifest.
 
 ## Documents that Pandoc rejects
 
-Pandoc 3.13 rejects 15 documents. They stay in the corpus, because Weavon
+In the recorded Pandoc 3.13 run, Pandoc rejected 15 documents. They stay in the corpus, because Weavon
 must give the same exit code and the same error message.
 
 - Pandoc exits with code 64 (a parse error) for 13 of them, for example
   `latex2e-cfgguide` (`unexpected @`), `wp-haskell` (an unclosed `<ref>`),
   `openbsd-ksh` (the `Xo` macro) and `deep-review-manual-references` (a CSL
   JSON type error).
-- `systemd-systemd-vmspawn` exits with code 44: the XML has an entity that is
+- `systemd-systemd-vmspawn` exits with code 44, because the XML has an entity that is
   not resolved (`&fedora_latest_version;`).
-- `asciidoctor-manpage-backend-index` exits with code 1: it includes a file
+- `asciidoctor-manpage-backend-index` exits with code 1, because it includes a file
   that is not in the corpus.
 
 These two documents test error handling for missing resources. They do not

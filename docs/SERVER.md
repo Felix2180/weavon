@@ -10,16 +10,16 @@ Start the server in one of three ways depending on the compatibility behaviour y
 # Native mode, serving pandoc-server routes plus /v1/*, /healthz, and /metrics
 weavon server --port 3030 --timeout 10
 
-# Strict Pandoc 3.13 compat mode over HTTP
+# Strict Pandoc 3.14 compat mode over HTTP
 pandoc-server --port 3030 --timeout 2
 
-# Strict Pandoc 3.13 compat mode over CGI
+# Strict Pandoc 3.14 compat mode over CGI
 pandoc-server.cgi
 ```
 
-You can also pass `--compat=pandoc-3.13` to `weavon server` to disable the native routes while keeping the `weavon` binary name.
+You can also pass `--compat=pandoc-3.14` (or its alias `--compat=pandoc-3.13`) to `weavon server` to disable the native routes while keeping the `weavon` binary name.
 
-Native mode listens on `127.0.0.1`, so only the local computer can connect. Compat mode keeps the Pandoc 3.13 behaviour and listens on all network interfaces (`0.0.0.0`).
+Native mode listens on `127.0.0.1`, so only the local computer can connect. Compat mode keeps the Pandoc 3.14 behaviour and listens on all network interfaces (`0.0.0.0`).
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -31,7 +31,7 @@ Native mode listens on `127.0.0.1`, so only the local computer can connect. Comp
 
 ## Endpoints
 
-Compat mode serves the Pandoc 3.13 HTTP and CGI interface. In the full server matrix, 67,813 of 67,828 units match Pandoc 3.13 (99.98%), with 25 of 25 parity groups equal over both HTTP and CGI and 120 of 120 contract cases passing.
+Compat mode serves the Pandoc 3.14 HTTP and CGI interface. In the full server matrix recorded for v0.2.0, 67,813 of 67,828 units match Pandoc 3.13 (99.98%), with 25 of 25 parity groups equal over both HTTP and CGI and 120 of 120 contract cases passing.
 
 | Route | Mode | Behaviour |
 | --- | --- | --- |

@@ -7,7 +7,7 @@ We welcome bug reports, format fixes, performance work, documentation improvemen
 Weavon is dual-licensed under `MIT OR Apache-2.0`, while Pandoc is licensed under `GPL-2.0-or-later`. Because Weavon is an independent Rust implementation, no Pandoc code and no copyleft data may enter this repository.
 
 - Never copy, translate, or consult Pandoc's Haskell source code, Pandoc test files, or copyleft data files when writing Weavon code.
-- Verify behaviour as a black box against the Pandoc 3.13 binary, the Pandoc manual, documented interfaces, and format specifications.
+- Verify behaviour as a black box against the Pandoc 3.14 binary, the Pandoc manual, documented interfaces, and format specifications.
 - Permissively licensed companion libraries (such as `pandoc-types`, `doclayout`, `doctemplates`, `commonmark-hs`, `citeproc`, `skylighting-core`, `tagsoup`, and `hslua`) may be studied and ported under the reuse rules below.
 - The `weavon` binary never invokes Pandoc. Only `crates/weavon-harness`, `tools/`, and test suites run the Pandoc oracle (`$WEAVON_ORACLE_PANDOC`).
 - Maintainers run `python3 -I tools/measure/licence_scan.py scan` before merging to check new code and data against the local hash index. Because that hash index lives outside the repository on maintainer machines, external contributors can skip the licence scan locally and maintainers will run it during review.
@@ -32,7 +32,7 @@ Keep pull requests small, focused, and easy to review.
 
 - State the concrete problem in the PR description and link any relevant issue or row in [`ISSUES.md`](ISSUES.md).
 - Include a regression test that fails before your fix and passes after it.
-- Keep compatibility mode and native mode separate. Never change `--compat=pandoc-3.13` (or `pandoc` symlink) output without black-box verification against the Pandoc 3.13 oracle. Native-only extensions use the `x_` prefix and stay off in compat mode.
+- Keep compatibility mode and native mode separate. Never change `--compat=pandoc-3.14` (or `pandoc` symlink) output without black-box verification against the Pandoc 3.14 oracle. `--compat=pandoc-3.13` is an alias of `--compat=pandoc-3.14`. Native-only extensions use the `x_` prefix and stay off in compat mode.
 - Run the formatting, test, lint, and documentation checks on every crate you touch before opening or updating a PR.
 
 ```sh
@@ -54,7 +54,7 @@ For workspace-wide verification, run `scripts/gate.sh` from the repository root.
 ## Quality bar and merge gate
 
 1. **No regressions.** `spec/baseline.json` lists every conformance unit that passes on `main`. No baseline unit may regress.
-2. **Measured progress.** Compatibility fixes raise passing unit counts across the conformance harness and measurement suites (`tools/measure/measure.py`). Remaining differences from Pandoc 3.13 go into [`ISSUES.md`](ISSUES.md).
+2. **Measured progress.** Compatibility fixes raise passing unit counts across the conformance harness and measurement suites (`tools/measure/measure.py`). Remaining differences from Pandoc 3.14 go into [`ISSUES.md`](ISSUES.md).
 3. **Tests that catch real defects.** Add unit tests and black-box conformance cases covering edge cases from the Pandoc manual and format specifications. For major subsystems, run mutation tests (`cargo mutants`) and coverage (`cargo llvm-cov`).
 4. **No panics on hostile input.** Parsers and archive readers must handle malformed and adversarial input without panicking and keep fuzz targets under `crates/CRATE/fuzz/`.
 5. **Code review and severity levels.** Major changes receive independent review. Critical, high, and medium findings are fixed before merge, and low findings are tracked in [`ISSUES.md`](ISSUES.md).
@@ -72,7 +72,7 @@ The harness and measurement tools read these optional environment variables.
 
 | Variable | Content |
 | --- | --- |
-| `WEAVON_ORACLE_PANDOC` | The pinned Pandoc 3.13 binary used as the black-box test oracle |
+| `WEAVON_ORACLE_PANDOC` | The pinned Pandoc 3.14 binary used as the black-box test oracle |
 | `WEAVON_PANDOC_SRC` | A local Pandoc 3.13 source tree for running its external test suite |
 | `WEAVON_CORPUS` | Directory for the downloaded real-document corpus |
 | `WEAVON_ENV` | Directory for runs, indexes, and temporary files (defaults to `../env`) |
@@ -131,7 +131,7 @@ scripts/fuzz.sh crates/YOUR_CRATE TARGET 900
 
 ## Conformance cases
 
-The case format is documented in [`../conformance/README.md`](../conformance/README.md). Group related cases in one TOML file, drawing edge cases from the Pandoc manual and black-box oracle runs. When the oracle's output surprises you, keep the case anyway because the oracle defines `--compat=pandoc-3.13` behaviour.
+The case format is documented in [`../conformance/README.md`](../conformance/README.md). Group related cases in one TOML file, drawing edge cases from the Pandoc manual and black-box oracle runs. When the oracle's output surprises you, keep the case anyway because the oracle defines `--compat=pandoc-3.14` behaviour.
 
 ## Fuzz targets
 

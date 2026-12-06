@@ -3,8 +3,72 @@
 This file records each notable change to Weavon. The version numbers follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-06
 
+This release moves compatibility mode to Pandoc 3.14, makes conversion faster
+and the program smaller, and adds many native PDF and document workflow
+features. Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weavon-v030).
+
+### Pandoc 3.14 compatibility
+
+- Target Pandoc 3.14 in compatibility mode. `pandoc --version` prints
+  `pandoc 3.14`, and `PANDOC_VERSION` is 3.14. `--compat=pandoc-3.13` stays
+  as an alias of `--compat=pandoc-3.14`, so v0.2.0 scripts keep working.
+- Match 66,073 of 66,119 non-skipped baseline units of Pandoc 3.14
+  (99.93%). Of these, 65,958 units are byte-identical. The other 46 units
+  differ on purpose, and the conformance harness shows 0 regressions.
+- Support the `PANDOC_DATA_DIRS` lookup order for templates, filters,
+  defaults, metadata, reference documents, and CSL styles.
+- Follow the Pandoc 3.14 changes in readers, writers, and highlighting. Some
+  examples are deferred LaTeX footnotes in tables and captions, CommonMark
+  math comments, XLSX number formats and rich text, PPTX groups and SmartArt,
+  and CSV syntax highlighting.
+- Support the TeX math commands `\less` and `\greater`. The embedded PDF
+  engine draws `\cdot` with a fallback glyph when the font has none.
+- Match Pandoc in the DOCX reader so that a heading and a leading metadata
+  paragraph keep their edge spaces and line breaks, and an empty heading
+  stays. An empty heading takes an identifier, so the identifiers of later
+  headings and the links to them now match. Native mode still trims them.
+- Keep DOCX code blocks and block quotes inside list items, and continue a
+  list correctly after them.
+
+### Speed and size
+
+- Make the hot paths faster in the Markdown, CommonMark, HTML, and LaTeX
+  readers and writers, the Pandoc JSON codec, the syntax highlighter, and
+  the DOCX reader. JSON input that is already canonical passes through with
+  one validation pass.
+- Reduce the stripped macOS ARM64 `dist` binary from 9,256,784 bytes
+  (9.26 MB) in v0.2.0 to 8,680,832 bytes (8.68 MB). The binaries for the
+  other release platforms are also smaller than in v0.2.0.
+- Split hot code and cold code into 10 internal crates, so that the hot code
+  compiles for speed and the cold code compiles for size. The
+  [architecture decision record](docs/ARCHITECTURE.md#adr-hot-and-cold-split-crates)
+  explains the split and the plan to remove it.
+- Compact cold tables, share one sort routine for cold call sites, discard
+  unused unwind data on Linux, and use smaller linker settings on Windows.
+
+### Command line
+
+- Group the commands in `weavon --help`. `weavon help convert` and
+  `weavon convert --help` explain the conversion options, and
+  `weavon --help-all` prints every native and Pandoc option.
+- Suggest the nearest command, option, format, or extension after a typing
+  error.
+- Write `weavon build` output into `dist/` when no `--output-dir` is given.
+  The input walk skips the output folder, earlier Weavon output folders, and
+  the `dist`, `target`, and `node_modules` folders, so `weavon build .` never
+  reads its own output.
+- Read `pdf-css` from the book subfolder and accept `--toc=false` in book
+  builds.
+- Pandoc compatibility mode stays unchanged by these changes.
+
+### Embedded PDF
+
+- Support CSS Paged Media with `@page`, `break-inside`, `target-counter`,
+  and flexbox.
+- Break lines with the Knuth-Plass algorithm, hyphenate words, and apply
+  microtypography.
 - Read TrueType and OpenType font collections (`.ttc`, `.otc`, `ttcf`
   versions 1.0 and 2.0) in `weavon-font`. `Collection` lists the faces and
   selects a face by weight, slope and width. `Face::parse_index` and
@@ -13,44 +77,94 @@ This file records each notable change to Weavon. The version numbers follow
   `head.checkSumAdjustment`. `Face::cid_system_info` reads the `ROS`
   (Registry, Ordering and Supplement) of a CID-keyed CFF font. A damaged
   `ttcf` 2.0 header or CFF charset range gives an error.
-- Accept font collections in `--pdf-engine=embedded` for `mainfont`,
-  `monofont`, `CJKmainfont` and `pdf-font`. Add `#N` to a path to select
-  face N, for example `-V mainfont=/fonts/msyh.ttc#1`. Without an index,
-  `mainfont` uses the regular face and the real bold face of the
-  collection.
-- Embed CID-keyed CFF fonts (for example Hiragino and Noto Sans CJK) in the
-  embedded PDF engine. The glyphs go into the PDF by CID, from the charset
-  of the font. The `/CIDSystemInfo` of the PDF gives the `ROS` of the font.
-  A bold face comes only from the file of the selected `mainfont`.
-- Permit the font files that the command line names under `--sandbox`,
-  including a `-V` or `-M` value (also from a defaults file) of `mainfont`,
-  `monofont`, `CJKmainfont`, or `pdf-font`, and the font packs of the user data
-  folder. A font path in the metadata of the document stays blocked. Only the
-  font loader reads these files through `Host::read_font`, so an image or an
-  include that names one stays blocked. A font pack reads only when it stays in
-  the font pack folder after resolving links.
-- Match Pandoc 3.13 in the DOCX reader so that a heading and a leading metadata
-  paragraph keep their edge spaces and line breaks, and an empty heading stays,
-  even with a bottom border (with no horizontal rule). An empty heading takes
-  an identifier, so the identifiers of later headings and the links to them now
-  match. Native mode still trims them.
+- Accept font collections for `mainfont`, `monofont`, `CJKmainfont` and
+  `pdf-font`. Add `#N` to a path to select face N, for example
+  `-V mainfont=/fonts/msyh.ttc#1`. Without an index, `mainfont` uses the
+  regular face and the real bold face of the collection.
+- Embed CID-keyed CFF fonts (for example Hiragino and Noto Sans CJK). The
+  glyphs go into the PDF by CID, from the charset of the font. The
+  `/CIDSystemInfo` of the PDF gives the `ROS` of the font. A bold face comes
+  only from the file of the selected `mainfont`.
+- Permit the font files that the command line names under `--sandbox`. This
+  includes a `-V` or `-M` value (also from a defaults file) of `mainfont`,
+  `monofont`, `CJKmainfont`, or `pdf-font`, and the font packs of the user
+  data folder. A font path in the metadata of the document stays blocked.
+  Only the font loader reads these files through `Host::read_font`, so an
+  image or an include that names one stays blocked. A font pack reads only
+  when it stays in the font pack folder after resolving links.
+- Add PDF assembly with `--pdf-prepend` and `--pdf-append`, watermarks with
+  `--pdf-watermark`, and Bates numbers with `--pdf-bates`.
+- Add `weavon redact --verify`, which checks that the redacted text is gone.
+- Check PDF/A-2u and PDF/UA-1 compliance with `--pdf-check`.
+- Accept `-V pdf-max-pages=N`, with a cap of 10,000 pages.
+- Fix tables with code, lists, and row spans, the table of contents,
+  numbering, abstracts, captions, landscape pages, paper sizes, SVG
+  clipping, and Typst table cell placement.
+- Read untagged and academic PDF files by their layout, with headings,
+  columns, lists, tables, and footnotes.
 
-### Source positions and filter API versions
+### Document workflows
 
+- Write live Word citation and cross-reference fields with
+  `--docx-live-fields`. Round trip CriticMarkup between Markdown and Word
+  tracked changes and comments.
+- Import pages exported from Notion and Confluence, and normalize Google Docs
+  HTML. Optimize build assets with `--optimize-assets`.
+- Draw native data charts with `x_charts`. Add Mermaid ER, class, state, and
+  Gantt diagrams to `x_diagrams`.
+- Add `weavon merge` for mail merge from a template and rows of data.
+- Add structured loss reports with `--loss-report` and `weavon audit`.
+- Keep a persistent `.weavon-cache` for incremental builds, and scroll the
+  editor and `weavon preview` together in both directions.
 - Record the source span of each block and of key inlines (links, images,
   code, math, emphasis) in the Markdown, CommonMark, LaTeX, HTML and Typst
   readers. The spans are in a side table, so the AST, its JSON form and
   conversions without spans do not change. `weavon lint` and `weavon lsp`
   use the spans for exact ranges of findings, the outline, definitions and
   hover, in each of these formats.
-- In native mode, read the output of a JSON filter that uses
-  `pandoc-api-version` 1.22 by removing `Null` blocks and converting implicit
-  figures into `Figure` blocks. Give a clear error for another unsupported
-  version, and give a filter the `PANDOC_API_VERSION` variable. Explain a
-  failed `must_be_at_least` check of a Lua filter. Compat mode keeps the
-  messages of Pandoc 3.13.
 - A `W005` or `W009` finding has the range of the link destination or the
   citation key, so the LSP quick fix replaces only that text.
+- In native mode, read the output of a JSON filter that uses
+  `pandoc-api-version` 1.22 by removing `Null` blocks and converting
+  implicit figures into `Figure` blocks. Give a clear error for another
+  unsupported version, and give a filter the `PANDOC_API_VERSION` variable.
+  Explain a failed `must_be_at_least` check of a Lua filter. Compatibility
+  mode keeps the messages of Pandoc.
+
+### C ABI, bindings, and distribution
+
+- Add `weavon_convert_ex` with the `WeavonConvertOptions` struct. Initialize
+  the struct with `weavon_convert_options_default`.
+- Add cancel tokens (`weavon_cancel_token_new`, `weavon_cancel_token_cancel`,
+  `weavon_cancel_token_is_cancelled`, `weavon_cancel_token_free`), timeouts
+  with `timeout_ms`, and the status codes 5 (`WEAVON_ERR_CANCELLED`) and 6
+  (`WEAVON_ERR_TIMEOUT`). Add `weavon_list_input_formats` and
+  `weavon_list_output_formats`.
+- End a text fragment with one trailing newline in each interface, as the
+  command line does.
+- Add `timeout_ms` to the Python package, with `WeavonCancelledError` and
+  `WeavonTimeoutError` in both the `ctypes` and the PyO3 backends.
+- Add `ResultCode.CANCELLED` (5) and `ResultCode.TIMEOUT` (6) to the Node.js
+  package, and export the AST types and builders as `weavon/ast`.
+- Publish prebuilt static Linux musl binaries (`x86_64-unknown-linux-musl`
+  and `aarch64-unknown-linux-musl`) and prebuilt C ABI library archives.
+- Publish the workspace crates on crates.io, so `cargo install weavon-cli`
+  works. Source installs skip Zopfli compression unless `WEAVON_ZOPFLI=1` is
+  set, so they build fast.
+
+### Security and robustness
+
+- Enforce `--sandbox` for Typst `#include`, `#import`, and `#read`, and for
+  Org `#+INCLUDE:`.
+- Fix a crash in `weavon lsp` and `weavon mcp` on an unfinished `.bib`
+  entry.
+- Fix a panic in the RST reader on a trailing backslash.
+- Reject deeply nested Org and RST lists quickly, instead of a scan that
+  takes quadratic time.
+- Validate the arguments of `weavon mcp` tools strictly, and log the root
+  folder and the authentication state of `weavon mcp --http`.
+- Close gaps in `weavon redact`, configuration trust, server binding,
+  diagnostics, and `weavon merge` that a security review found.
 
 ## [0.2.0] - 2026-12-04
 
@@ -464,5 +578,6 @@ Some formats, options, and default data give different results from Pandoc
 3.13. The [README](README.md) lists the differences that users can see, and
 [`docs/ISSUES.md`](docs/ISSUES.md) lists all known differences.
 
+[0.3.0]: https://github.com/weavon/weavon/releases/tag/v0.3.0
 [0.2.0]: https://github.com/weavon/weavon/releases/tag/v0.2.0
 [0.1.0]: https://github.com/weavon/weavon/releases/tag/v0.1.0
