@@ -22,6 +22,7 @@ pub(super) enum Mark<'a> {
 #[derive(Debug)]
 pub(super) struct Expr<'a> {
     pub pos: usize,
+    pub end: usize,
     pub kind: Kind<'a>,
 }
 
@@ -507,9 +508,13 @@ impl<'a> Parser<'a> {
         }
         let start = self.pos;
         let kind = self.atom(depth - 1)?;
-        let mut left = Expr { pos: start, kind };
+        let mut left = Expr {
+            pos: start,
+            end: self.pos,
+            kind,
+        };
         let mut calls = 0;
-        let mut operators = Vec::new();
+        let mut operators: Vec<(&'a str, Expr<'a>)> = Vec::new();
         loop {
             let end = self.pos;
             if code {
@@ -530,9 +535,11 @@ impl<'a> Parser<'a> {
                 if !field.is_empty() {
                     if let Kind::Field(_, fields) = &mut left.kind {
                         fields.push(field);
+                        left.end = self.pos;
                     } else {
                         left = Expr {
                             pos: start,
+                            end: self.pos,
                             kind: Kind::Field(Box::new(left), vec![field]),
                         };
                     }
@@ -548,25 +555,33 @@ impl<'a> Parser<'a> {
                 let args = self.args(depth - 1)?;
                 left = Expr {
                     pos: start,
+                    end: self.pos,
                     kind: Kind::Call(Box::new(left), args),
                 };
                 continue;
             }
             if self.pos == end && self.take("[") {
                 let pos = self.pos;
+                let content = self.markup(Some(']'), depth - 1)?;
+                let arg_end = self.pos;
                 let arg = Arg {
                     name: None,
                     spread: false,
                     expr: Expr {
                         pos,
-                        kind: Kind::Content(self.markup(Some(']'), depth - 1)?),
+                        end: arg_end,
+                        kind: Kind::Content(content),
                     },
                 };
                 match &mut left.kind {
-                    Kind::Call(_, args) => args.push(arg),
+                    Kind::Call(_, args) => {
+                        args.push(arg);
+                        left.end = arg_end;
+                    }
                     _ => {
                         left = Expr {
                             pos: start,
+                            end: arg_end,
                             kind: Kind::Call(Box::new(left), vec![arg]),
                         }
                     }
@@ -580,14 +595,18 @@ impl<'a> Parser<'a> {
             if precedence == 0 && self.take("=>") {
                 self.whitespace(true)?;
                 let body = self.expr(depth - 1, 0, true)?;
+                let close = body.end;
                 if !operators.is_empty() {
+                    let bin_end = operators.last().map_or(left.end, |(_, rhs)| rhs.end);
                     left = Expr {
                         pos: start,
+                        end: bin_end,
                         kind: Kind::Binary(Box::new(left), std::mem::take(&mut operators)),
                     };
                 }
                 left = Expr {
                     pos: start,
+                    end: close,
                     kind: Kind::Closure(Box::new(left), Box::new(body)),
                 };
                 break;
@@ -607,8 +626,10 @@ impl<'a> Parser<'a> {
         Ok(if operators.is_empty() {
             left
         } else {
+            let close = operators.last().map_or(left.end, |(_, rhs)| rhs.end);
             Expr {
                 pos: start,
+                end: close,
                 kind: Kind::Binary(Box::new(left), operators),
             }
         })
@@ -685,9 +706,11 @@ impl<'a> Parser<'a> {
     fn branch(&mut self, depth: usize) -> Result<Expr<'a>> {
         let pos = self.pos;
         if self.take("[") {
+            let content = self.markup(Some(']'), depth)?;
             Ok(Expr {
                 pos,
-                kind: Kind::Content(self.markup(Some(']'), depth)?),
+                end: self.pos,
+                kind: Kind::Content(content),
             })
         } else {
             self.block(depth)
@@ -707,6 +730,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Expr {
             pos,
+            end: self.pos,
             kind: Kind::Block(expressions),
         })
     }

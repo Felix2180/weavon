@@ -5,7 +5,7 @@ use weavon_core::{Extension, LogMessage, Result, WrapOption};
 use weavon_layout::{Doc, blankline, cr, empty, literal, space};
 
 use crate::escape::is_interrupting_marker;
-use crate::html::{escape_html, html_attr_parts};
+use crate::html::escape_html;
 use weavon_core::shared::{is_haskell_alphanum, stringify};
 
 use crate::{LinkRef, Variant, W};
@@ -1084,7 +1084,7 @@ impl W<'_> {
             && !self.opts.reference_links
         {
             let mut open = literal(format!("<a href=\"{}\"", escape_html(&target.url)));
-            let mut parts = html_attr_parts(attr);
+            let mut parts = self.html_attr_parts(attr);
             if !target.title.is_empty() {
                 parts.push(format!("title=\"{}\"", escape_html(&target.title)));
             }
@@ -1467,7 +1467,7 @@ impl W<'_> {
         }
         if self.has(Extension::NativeSpans) || self.has(Extension::RawHtml) {
             let mut open = literal("<span");
-            for part in html_attr_parts(attr) {
+            for part in self.html_attr_parts(attr) {
                 open += space() + literal(part);
             }
             return Ok(before + open + literal(">") + inner + literal("</span>"));

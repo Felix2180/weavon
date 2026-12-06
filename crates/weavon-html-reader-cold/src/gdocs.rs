@@ -82,6 +82,7 @@ pub fn verify_google_docs_tokens(input: &str) -> bool {
     let mut has_style_tag = false;
     let mut has_utf8_meta = false;
     let mut has_doc_content = false;
+    let mut has_body_doc_content = false;
     let mut has_gdocs_css = false;
     let mut has_gdocs_struct = false;
     let mut has_c_class = false;
@@ -96,6 +97,7 @@ pub fn verify_google_docs_tokens(input: &str) -> bool {
                     has_style_tag = true;
                 }
                 let is_meta = name.eq_ignore_ascii_case("meta");
+                let is_body = name.eq_ignore_ascii_case("body");
                 for attr in tokens
                     .attrs
                     .get(token.attr_range().as_range())
@@ -117,7 +119,12 @@ pub fn verify_google_docs_tokens(input: &str) -> bool {
                             }
                             if cls == "doc-content" {
                                 has_doc_content = true;
-                            } else if matches!(cls, "c0" | "c1" | "c2") {
+                                if is_body {
+                                    has_body_doc_content = true;
+                                }
+                            } else if cls.strip_prefix('c').is_some_and(|digits| {
+                                !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+                            }) {
                                 has_c_class = true;
                             }
                         }
@@ -160,6 +167,11 @@ pub fn verify_google_docs_tokens(input: &str) -> bool {
     }
 
     if has_style_tag && has_doc_content {
+        return true;
+    }
+    if has_body_doc_content
+        && (has_c_class || has_google_redirect || has_gdocs_struct || has_utf8_meta)
+    {
         return true;
     }
     if !has_gdocs_css && !has_utf8_meta {

@@ -897,3 +897,41 @@ fn emphasis_trims_the_trailing_line_break_from_expanded_content() -> Result<()> 
             if matches!(text.as_slice(), [Inline::Str(left), Inline::Space] if left == "left"))));
     Ok(())
 }
+
+#[test]
+fn standalone_typst_template_with_figure_where_reads_cleanly() -> Result<()> {
+    let mut context = Context::pure();
+    let mut writer_options = WriterOptions::default();
+    writer_options.extensions = default_extensions("typst");
+    writer_options.template =
+        weavon_core::compile_default_template("typst", context.limits.max_nesting_depth)?;
+    let source_doc = Pandoc {
+        meta: Meta::default(),
+        blocks: vec![
+            Block::header(
+                1,
+                Attr::new("intro", vec![], vec![]),
+                vec![Inline::Str("Intro".into())],
+            ),
+            Block::Para(vec![
+                Inline::Str("Hello".into()),
+                Inline::Space,
+                Inline::link(
+                    Attr::default(),
+                    vec![Inline::Str("world".into())],
+                    Target::new("https://example.com", ""),
+                ),
+                Inline::Str(".".into()),
+            ]),
+        ],
+    };
+    let rendered = super::writer::write(&source_doc, &writer_options, &mut context)?;
+    assert!(rendered.contains("#show figure.where("));
+    let roundtrip = read(&rendered, &options(), &mut Context::pure())?;
+    assert!(
+        matches!(roundtrip.blocks.as_slice(), [Block::Header(h), Block::Para(_)] if h.0 == 1),
+        "unexpected roundtrip blocks: {:?}",
+        roundtrip.blocks
+    );
+    Ok(())
+}

@@ -18,7 +18,6 @@ use weavon_layout::{
     real_length, space, vcat,
 };
 
-use crate::html::html_attrs;
 use crate::inlines::{alt_inlines, attr_text, is_haskell_space, longest_run};
 use crate::{Variant, W};
 use weavon_core::shared::stringify;
@@ -487,8 +486,8 @@ impl W<'_> {
             let inner = self.div_contents(blocks, caption)?;
             return Ok(literal(format!(
                 "<div{} markdown=\"1\"{}>",
-                html_attrs(&names),
-                html_attrs(&others)
+                self.html_attrs(&names),
+                self.html_attrs(&others)
             )) + blankline()
                 + inner
                 + blankline()
@@ -499,7 +498,7 @@ impl W<'_> {
             self.variant == Variant::Commonmark || self.has(Extension::MarkdownInHtmlBlocks);
         if self.has(Extension::NativeDivs) || html_divs && self.has(Extension::RawHtml) {
             let inner = self.div_contents(blocks, caption)?;
-            return Ok(literal(format!("<div{}>", html_attrs(attr)))
+            return Ok(literal(format!("<div{}>", self.html_attrs(attr)))
                 + blankline()
                 + inner
                 + blankline()

@@ -610,4 +610,76 @@ mod tests {
             Err(Error::App(_))
         ));
     }
+
+    #[test]
+    fn list_inside_blockquote_inside_list_item_matches_pandoc() {
+        use weavon_ast::{Block, Inline, ListAttributes, ListNumberDelim, ListNumberStyle};
+        use weavon_core::CompatMode;
+
+        let mut options = ReaderOptions::default();
+        options.extensions = default_extensions("markdown");
+        let input = "- a\n\n  > q\n  > - l\n";
+        let expected = vec![Block::BulletList(vec![vec![
+            Block::Para(vec![Inline::Str("a".into())]),
+            Block::BlockQuote(vec![
+                Block::Plain(vec![Inline::Str("q".into())]),
+                Block::BulletList(vec![vec![Block::Plain(vec![Inline::Str("l".into())])]]),
+            ]),
+        ]])];
+        for mode in [CompatMode::Native, CompatMode::Pandoc3_14] {
+            let mut context = Context::pure().with_compat(mode);
+            let doc = read_markdown(input, "", &options, &mut context).expect("read");
+            assert_eq!(doc.blocks, expected, "mode={mode:?}");
+        }
+
+        let mut context = Context::pure();
+        let top = read_markdown("> q\n> - l\n", "", &options, &mut context).expect("read");
+        assert_eq!(
+            top.blocks,
+            vec![Block::BlockQuote(vec![Block::Para(vec![
+                Inline::Str("q".into()),
+                Inline::SoftBreak,
+                Inline::Str("-".into()),
+                Inline::Space,
+                Inline::Str("l".into()),
+            ])])]
+        );
+
+        let ord1 =
+            read_markdown("- a\n\n  > q\n  > 1. l\n", "", &options, &mut context).expect("read");
+        assert_eq!(
+            ord1.blocks,
+            vec![Block::BulletList(vec![vec![
+                Block::Para(vec![Inline::Str("a".into())]),
+                Block::BlockQuote(vec![
+                    Block::Plain(vec![Inline::Str("q".into())]),
+                    Block::ordered_list(
+                        ListAttributes {
+                            start: 1,
+                            style: ListNumberStyle::Decimal,
+                            delim: ListNumberDelim::Period,
+                        },
+                        vec![vec![Block::Plain(vec![Inline::Str("l".into())])]],
+                    ),
+                ]),
+            ]])]
+        );
+
+        let ord2 =
+            read_markdown("- a\n\n  > q\n  > 2. l\n", "", &options, &mut context).expect("read");
+        assert_eq!(
+            ord2.blocks,
+            vec![Block::BulletList(vec![vec![
+                Block::Para(vec![Inline::Str("a".into())]),
+                Block::BlockQuote(vec![
+                    Block::Plain(vec![Inline::Str("q".into())]),
+                    Block::Para(vec![
+                        Inline::Str("2.".into()),
+                        Inline::Space,
+                        Inline::Str("l".into()),
+                    ]),
+                ]),
+            ]])]
+        );
+    }
 }

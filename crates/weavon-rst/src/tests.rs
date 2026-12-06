@@ -904,3 +904,39 @@ fn rst_quote_boundaries_and_citation_styles() {
         "“\\ `title <https://x.test>`__\\ ” book\n",
     );
 }
+
+#[test]
+fn wrapped_hard_break_paragraph_uses_hanging_continuation_indent() {
+    let words = |text: &str| {
+        let mut out = Vec::new();
+        for (i, word) in text.split(' ').enumerate() {
+            if i > 0 {
+                out.push(Inline::Space);
+            }
+            out.push(Inline::Str(word.into()));
+        }
+        out
+    };
+    let mut para = words(
+        "This is a fairly long first line in a paragraph that definitely exceeds seventy two columns when wrapped properly.",
+    );
+    para.push(Inline::LineBreak);
+    para.extend(words(
+        "And this is also a fairly long second line after the hard break that also exceeds seventy two columns when wrapped properly.",
+    ));
+    let rendered = write(vec![Block::Para(para)], &WriterOptions::default());
+    assert_eq!(
+        rendered,
+        concat!(
+            "| This is a fairly long first line in a paragraph that definitely\n",
+            "  exceeds seventy two columns when wrapped properly.\n",
+            "| And this is also a fairly long second line after the hard break that\n",
+            "  also exceeds seventy two columns when wrapped properly.\n",
+        )
+    );
+    let parsed = read(&rendered, &mut Context::pure()).expect("read back");
+    let [Block::LineBlock(lines)] = parsed.blocks.as_slice() else {
+        panic!("expected a 2-line LineBlock, got {:?}", parsed.blocks);
+    };
+    assert_eq!(lines.len(), 2);
+}

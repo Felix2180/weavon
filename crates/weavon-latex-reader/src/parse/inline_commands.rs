@@ -24,8 +24,8 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         match name {
             "emph" | "textit" | "textsl" => self.wrapped_command(Inline::Emph, true, out),
             "textbf" => self.wrapped_command(Inline::Strong, true, out),
-            "underline" | "uline" => self.wrapped_command(Inline::Underline, false, out),
-            "sout" => self.wrapped_command(Inline::Strikeout, true, out),
+            "underline" | "uline" | "ul" => self.wrapped_command(Inline::Underline, false, out),
+            "sout" | "st" => self.wrapped_command(Inline::Strikeout, true, out),
             "textsc" => self.wrapped_command(Inline::SmallCaps, true, out),
             "textsuperscript" => self.wrapped_command(Inline::Superscript, true, out),
             "textsubscript" => self.wrapped_command(Inline::Subscript, true, out),
@@ -795,7 +795,9 @@ pub(crate) fn is_unknown_command(name: &str) -> bool {
                 | "textbf"
                 | "underline"
                 | "uline"
+                | "ul"
                 | "sout"
+                | "st"
                 | "textsc"
                 | "textsuperscript"
                 | "textsubscript"

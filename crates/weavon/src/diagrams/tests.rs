@@ -1161,3 +1161,46 @@ fn class_unclosed_namespace_and_state_unclosed_note_return_errors() {
     assert_svg(&closed_note);
     assert!(closed_note.contains(">A<") && closed_note.contains(">B<"));
 }
+
+#[test]
+fn single_line_semicolon_flowchart_and_graph_headers_render_nodes() {
+    for source in [
+        "graph TD; A-->B",
+        "flowchart TD; A-->B;",
+        "graph LR; A[Start]-->B[Mid]; B-->C[End]",
+        "graph; A-->B",
+    ] {
+        let svg = render("mermaid", source);
+        assert_svg(&svg);
+        assert!(
+            !svg.contains("width=\"32\""),
+            "{source} rendered empty: {svg}"
+        );
+        assert!(svg.contains(">A<") || svg.contains(">Start<"), "{svg}");
+        assert!(svg.contains(">B<") || svg.contains(">Mid<"), "{svg}");
+    }
+    let chained = render("mermaid", "graph TD; A-->B; B-->C");
+    assert!(chained.contains(">A<") && chained.contains(">B<") && chained.contains(">C<"));
+}
+
+#[test]
+fn gantt_first_date_label_starts_to_the_right_of_column_border() {
+    let source = "\
+gantt
+    dateFormat YYYY-MM-DD
+    section Release
+    Prep :a1, 2026-12-01, 5d
+    Ship :after a1, 3d
+";
+    let svg = render("mermaid", source);
+    assert_svg(&svg);
+    assert!(svg.contains(">Dec 01<"), "{svg}");
+    let label_tag = svg
+        .split('<')
+        .find(|tag| tag.contains(">Dec 01"))
+        .expect("Dec 01 label element");
+    assert!(
+        label_tag.contains("text-anchor=\"start\""),
+        "first date label should be start-aligned clear of column border: {label_tag}"
+    );
+}

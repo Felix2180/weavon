@@ -71,12 +71,10 @@ impl Parser {
                 levels += 1;
             }
             let inner = [first.tail(rest, first.n), Ln::new("", 0)];
-            let saved = std::mem::replace(&mut self.in_list, false);
             // Each stripped level counts toward the nesting limit.
             self.depth += levels.saturating_sub(1);
             let blocks = self.quote_blocks(&inner, first.n);
             self.depth -= levels.saturating_sub(1);
-            self.in_list = saved;
             let mut blocks = blocks?;
             for _ in 0..levels {
                 blocks = vec![Block::BlockQuote(blocks)];
@@ -86,7 +84,6 @@ impl Parser {
         }
         let mut inner = self.take_ln_buf();
         inner.push(first.tail(text, first.n));
-        let saved = std::mem::replace(&mut self.in_list, false);
         // A fence check needs the memo only rarely, so it starts empty.
         let mut fences: Option<FenceMemo> = None;
         let mut j = 1;
@@ -98,10 +95,10 @@ impl Parser {
             match quote_start(line.t()) {
                 Some(text) => inner.push(line.tail(text, line.n)),
                 None if self.ends_lazy_quote(line.t()) => break,
-                None if saved && self.def_marker(line.t()).is_some() => break,
+                None if self.in_list && self.def_marker(line.t()).is_some() => break,
                 // In a list item, a list marker ends the quote as it ends a
                 // paragraph of the item.
-                None if saved
+                None if self.in_list
                     && indent(line.t()) <= 3
                     && !is_hrule(line.t())
                     && (self.marker(line.t(), None).is_some() || self.foreign_marker(line.t())) =>
@@ -149,7 +146,6 @@ impl Parser {
         let slice_start = usize::from(alert.is_some() || callout.is_some());
         let last = lines.get(j - 1).map_or(0, |l| l.n);
         let blocks = self.quote_blocks(inner.get(slice_start..).unwrap_or(&[]), last);
-        self.in_list = saved;
         self.put_ln_buf(inner);
         let blocks = blocks?;
         if let Some(mut callout) = callout {

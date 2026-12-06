@@ -312,15 +312,100 @@ fn parse_storage_xml(xml: &str, options: &ReaderOptions, context: &mut Context) 
 
 fn wrap_storage_fragment(xml: &str) -> String {
     let mut body = xml.trim_start();
-    // Strip leading `<?xml ... ?>` declaration so we can wrap cleanly in a namespace root.
-    if body.starts_with("<?xml")
-        && let Some((_, tail)) = body.split_once("?>")
-    {
-        body = tail.trim_start();
+    // Strip leading `<?xml ... ?>` and `<!DOCTYPE ...>` declarations so HTML-wrapped
+    // Confluence Storage Format fragments parse cleanly inside a namespace root.
+    loop {
+        if body
+            .get(..5)
+            .is_some_and(|head| head.eq_ignore_ascii_case("<?xml"))
+            && let Some((_, tail)) = body.split_once("?>")
+        {
+            body = tail.trim_start();
+            continue;
+        }
+        if body
+            .get(..9)
+            .is_some_and(|head| head.eq_ignore_ascii_case("<!doctype"))
+            && let Some((_, tail)) = body.split_once('>')
+        {
+            body = tail.trim_start();
+            continue;
+        }
+        break;
     }
+    let normalized = self_close_html_void_tags(body);
     format!(
-        r#"<confluence-root xmlns:ac="urn:atlassian:ac" xmlns:ri="urn:atlassian:ri" xmlns:at="urn:atlassian:at">{body}</confluence-root>"#
+        r#"<confluence-root xmlns:ac="urn:atlassian:ac" xmlns:ri="urn:atlassian:ri" xmlns:at="urn:atlassian:at">{normalized}</confluence-root>"#
     )
+}
+
+/// Self-closes unclosed HTML5 void tags (such as `<meta ...>`, `<br>`, `<hr>`, `<img>`)
+/// outside CDATA sections and comments so HTML documents embedding `<ac:*>` macros parse
+/// cleanly as XML.
+fn self_close_html_void_tags(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 16);
+    let bytes = input.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let rest = &input[i..];
+        if rest.starts_with("<![CDATA[") {
+            let end = rest.find("]]>").map_or(rest.len(), |pos| pos + 3);
+            out.push_str(&rest[..end]);
+            i += end;
+            continue;
+        }
+        if rest.starts_with("<!--") {
+            let end = rest.find("-->").map_or(rest.len(), |pos| pos + 3);
+            out.push_str(&rest[..end]);
+            i += end;
+            continue;
+        }
+        if bytes[i] == b'<' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_alphabetic() {
+            let name_start = i + 1;
+            let mut name_end = name_start;
+            while name_end < bytes.len()
+                && (bytes[name_end].is_ascii_alphanumeric()
+                    || matches!(bytes[name_end], b'-' | b':' | b'_'))
+            {
+                name_end += 1;
+            }
+            let tag_name = &input[name_start..name_end];
+            // Scan to matching `>` respecting quoted attribute values.
+            let mut j = name_end;
+            let mut quote: Option<u8> = None;
+            while j < bytes.len() {
+                let b = bytes[j];
+                match quote {
+                    Some(q) if b == q => quote = None,
+                    Some(_) => {}
+                    None if b == b'"' || b == b'\'' => quote = Some(b),
+                    None if b == b'>' => break,
+                    None => {}
+                }
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'>' {
+                let raw_tag = &input[i..=j];
+                let lower = tag_name.to_ascii_lowercase();
+                let already_closed = input[name_end..j].trim_end().ends_with('/');
+                if is_xhtml_void(&lower) && !already_closed {
+                    out.push_str(&input[i..j]);
+                    out.push_str(" />");
+                } else {
+                    out.push_str(raw_tag);
+                }
+                i = j + 1;
+                continue;
+            }
+        }
+        if let Some(ch) = rest.chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
 }
 
 fn render_storage_children(nodes: &[XmlNode], depth: usize, out: &mut String) {
@@ -554,6 +639,30 @@ fn render_structured_macro(el: &XmlElement, depth: usize, out: &mut String) {
                 out.push_str(&format!(r#"<span id="{}"></span>"#, escape_html_attr(&id)));
             }
         }
+        "status" => {
+            if let Some(label) = params
+                .get("title")
+                .map(|t| t.trim())
+                .filter(|t| !t.is_empty())
+            {
+                let colour = params
+                    .get("colour")
+                    .or_else(|| params.get("color"))
+                    .map(|c| slugify(c))
+                    .filter(|c| !c.is_empty());
+                match colour {
+                    Some(c) => out.push_str(&format!(
+                        r#"<span class="status status-{}">{}</span>"#,
+                        escape_html_attr(&c),
+                        escape_html_text(label)
+                    )),
+                    None => out.push_str(&format!(
+                        r#"<span class="status">{}</span>"#,
+                        escape_html_text(label)
+                    )),
+                }
+            }
+        }
         _ => {
             if let Some(body) = rich_body {
                 render_storage_children(&body.children, depth + 1, out);
@@ -692,14 +801,23 @@ fn render_ac_image(el: &XmlElement, out: &mut String) {
 }
 
 fn storage_fallback_tagsoup(xml: &str) -> String {
-    // Strip `<ac:...>` and `<ri:...>` wrappers gracefully while preserving text.
+    // Strip `<ac:...>` and `<ri:...>` wrappers gracefully while skipping `<ac:parameter>` metadata.
     let tokens = weavon_tagsoup::tokenize_borrowed(xml);
     let mut out = String::with_capacity(xml.len());
+    let mut skip_param_depth = 0usize;
     for token in &tokens.tokens {
         match &token.kind {
-            BorrowedTokenKind::Text(t) => escape_into(t, &mut out),
+            BorrowedTokenKind::Text(t) => {
+                if skip_param_depth == 0 {
+                    escape_into(t, &mut out);
+                }
+            }
             BorrowedTokenKind::Open(name, range) => {
-                if name.contains(':') {
+                if name.eq_ignore_ascii_case("ac:parameter") {
+                    skip_param_depth += 1;
+                    continue;
+                }
+                if skip_param_depth > 0 || name.contains(':') {
                     continue;
                 }
                 let attrs: Vec<(Text, Text)> = tokens
@@ -717,7 +835,11 @@ fn storage_fallback_tagsoup(xml: &str) -> String {
                 render_open(name, &attrs, &mut out);
             }
             BorrowedTokenKind::Close(name) => {
-                if !name.contains(':') {
+                if name.eq_ignore_ascii_case("ac:parameter") {
+                    skip_param_depth = skip_param_depth.saturating_sub(1);
+                    continue;
+                }
+                if skip_param_depth == 0 && !name.contains(':') {
                     render_close(name, &mut out);
                 }
             }

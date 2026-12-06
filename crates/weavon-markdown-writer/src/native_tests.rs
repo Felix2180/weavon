@@ -833,3 +833,63 @@ fn nested_callouts_are_safe_on_a_small_stack() {
         assert!(deep_error, "{dialect:?}");
     }
 }
+
+#[test]
+fn docusaurus_mdx_emits_jsx_class_name_on_generated_html_tags() {
+    let blocks = vec![
+        Block::div(
+            Attr::new("box-id", vec!["notice".into(), "wide".into()], vec![]),
+            vec![Block::Para(vec![
+                Inline::span(
+                    Attr::new("", vec!["badge".into()], vec![]),
+                    vec![Inline::Str("New".into())],
+                ),
+                Inline::Space,
+                Inline::SmallCaps(vec![Inline::Str("Caps".into())]),
+                Inline::Space,
+                Inline::link(
+                    Attr::new("", vec!["cta".into()], vec![]),
+                    vec![Inline::Str("Go".into())],
+                    Target::new("https://example.com", ""),
+                ),
+            ])],
+        ),
+        Block::figure(
+            Attr::new("", vec!["diagram".into()], vec![]),
+            weavon_ast::Caption::default(),
+            vec![Block::Plain(vec![Inline::image(
+                Attr::new(
+                    "",
+                    vec!["hero".into()],
+                    vec![("width".into(), "200".into())],
+                ),
+                vec![Inline::Str("Alt".into())],
+                Target::new("pic.png", ""),
+            )])],
+        ),
+    ];
+    let out = ssg(SsgDialect::DocusaurusMdx, blocks);
+    let flat = out.replace('\n', " ");
+    assert!(
+        !out.contains(" class=\""),
+        "docusaurus-mdx must not emit HTML class= attributes: {out}"
+    );
+    assert!(
+        flat.contains("<div id=\"box-id\" className=\"notice wide\">"),
+        "{out}"
+    );
+    assert!(
+        flat.contains("<span className=\"badge\">New</span>"),
+        "{out}"
+    );
+    assert!(
+        flat.contains("<span className=\"smallcaps\">Caps</span>"),
+        "{out}"
+    );
+    assert!(
+        flat.contains("<a href=\"https://example.com\" className=\"cta\">Go</a>"),
+        "{out}"
+    );
+    assert!(out.contains("<figure className=\"diagram\">"), "{out}");
+    assert!(out.contains("className=\"hero\""), "{out}");
+}

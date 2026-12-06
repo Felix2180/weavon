@@ -300,15 +300,6 @@ fn page_title_from_path(path: &str) -> String {
     strip_notion_uuid(stem).to_owned()
 }
 
-fn is_notion_page_path(path: &str) -> bool {
-    let clean = path.split('?').next().unwrap_or(path);
-    let lower = clean.to_ascii_lowercase();
-    lower.ends_with(".md")
-        || lower.ends_with(".markdown")
-        || lower.ends_with(".html")
-        || lower.ends_with(".htm")
-}
-
 fn rewrite_notion_links(
     doc: &mut Pandoc,
     base_dir: &str,
@@ -363,12 +354,9 @@ fn rewrite_target(
         None => (raw_url, None),
     };
 
-    // Standalone (non-ZIP) `.md`/`.html`: keep local image and attachment paths intact
-    // on disk; only clean Notion UUID suffixes on page links.
+    // Standalone (non-ZIP) `.md`/`.html`: keep all local relative links intact so
+    // links to sibling files on disk (including Notion UUID filenames) keep working.
     if !in_zip {
-        if !is_image && is_notion_page_path(path_part) && has_notion_uuid_in_path(raw_url) {
-            return clean_notion_path(raw_url);
-        }
         return raw_url.to_owned();
     }
 
@@ -904,7 +892,47 @@ fn parse_notion_html(html: &str, options: &ReaderOptions, context: &mut Context)
     }
     // Promote any remaining `<aside>` / callout blocks and clean property metadata.
     extract_notion_html_table_meta(&doc.blocks, &mut doc.meta);
+    cleanup_notion_html_blocks(&mut doc.blocks, false);
     Ok(doc)
+}
+
+fn cleanup_notion_html_blocks(blocks: &mut Vec<Block>, inside_callout: bool) {
+    let mut cleaned = Vec::with_capacity(blocks.len());
+    for mut block in std::mem::take(blocks) {
+        match &mut block {
+            Block::Div(b) => {
+                let is_callout = inside_callout || b.0.has_class("callout");
+                cleanup_notion_html_blocks(&mut b.1, is_callout);
+                let is_plain = b.0 == Attr::default();
+                if is_plain && (b.1.is_empty() || inside_callout) {
+                    cleaned.extend(std::mem::take(&mut b.1));
+                    continue;
+                }
+            }
+            Block::BlockQuote(inner) => cleanup_notion_html_blocks(inner, inside_callout),
+            Block::BulletList(items) => {
+                for item in items {
+                    cleanup_notion_html_blocks(item, inside_callout);
+                }
+            }
+            Block::OrderedList(b) => {
+                for item in &mut b.1 {
+                    cleanup_notion_html_blocks(item, inside_callout);
+                }
+            }
+            Block::DefinitionList(defs) => {
+                for (_, def_blocks) in defs {
+                    for item in def_blocks {
+                        cleanup_notion_html_blocks(item, inside_callout);
+                    }
+                }
+            }
+            Block::Figure(b) => cleanup_notion_html_blocks(&mut b.2, inside_callout),
+            _ => {}
+        }
+        cleaned.push(block);
+    }
+    *blocks = cleaned;
 }
 
 struct RewrittenNotionHtml {
@@ -1038,9 +1066,13 @@ fn rewrite_notion_html(input: &str) -> RewrittenNotionHtml {
                     continue;
                 }
 
-                // Unwrap structural Notion wrappers (`<article class="page">`, `<div class="page-body">`, `<header>`).
+                // Unwrap structural Notion wrappers (`<article class="page">`, `<div class="page-body">`,
+                // `<header>`, and `.to-do-children-checked`/`.to-do-children-unchecked` wrappers).
                 if (lower == "article" && has_class(class_attr, "page"))
                     || (lower == "div" && has_class(class_attr, "page-body"))
+                    || ((lower == "span" || lower == "div")
+                        && (has_class(class_attr, "to-do-children-checked")
+                            || has_class(class_attr, "to-do-children-unchecked")))
                     || lower == "header"
                 {
                     if stack.len() < 512 {

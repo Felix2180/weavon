@@ -8,7 +8,21 @@
 
 use weavon_core::{NodeKind, SourceSpan, SpanRecorder};
 
-use super::parser::{Kind, Mark};
+use super::parser::{Arg, Expr, Kind, Mark};
+
+fn link_call_args<'a>(expr: &'a Expr<'a>) -> Option<&'a [Arg<'a>]> {
+    let Kind::Call(callee, args) = &expr.kind else {
+        return None;
+    };
+    let is_link = match &callee.kind {
+        Kind::Name("link") => true,
+        Kind::Field(base, fields) => {
+            matches!(base.kind, Kind::Name("std")) && fields.as_slice() == ["link"]
+        }
+        _ => false,
+    };
+    (is_link && !args.is_empty()).then_some(args.as_slice())
+}
 
 struct Walk<'s> {
     source: &'s str,
@@ -103,6 +117,18 @@ impl Walk<'_> {
                 let end = self.union(desc).map_or(end, |(_, e)| e.max(end));
                 Some((self.back(start, &['/', ' ']), end))
             }
+            Mark::Expression(expr) if link_call_args(expr).is_some() => {
+                let start = if self
+                    .source
+                    .get(..expr.pos)
+                    .is_some_and(|prefix| prefix.ends_with('#'))
+                {
+                    expr.pos - 1
+                } else {
+                    expr.pos
+                };
+                Some((start, expr.end.max(start)))
+            }
             Mark::Expression(_)
             | Mark::Space
             | Mark::Break(_)
@@ -139,6 +165,17 @@ impl Walk<'_> {
             Mark::Raw(_, _, false) => NodeKind::Code,
             Mark::Math(..) => NodeKind::Math,
             Mark::Link(_) => NodeKind::Link,
+            Mark::Expression(expr) => {
+                let Some(args) = link_call_args(expr) else {
+                    return;
+                };
+                if let Some(body) = args.get(1)
+                    && let Kind::Content(marks) = &body.expr.kind
+                {
+                    self.inlines(marks);
+                }
+                NodeKind::Link
+            }
             _ => return,
         };
         if let Some(bounds) = self.bounds(mark) {

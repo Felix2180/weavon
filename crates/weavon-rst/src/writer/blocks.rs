@@ -76,7 +76,7 @@ impl Writer<'_> {
             {
                 let mut out = Vec::new();
                 for line in ils.split(|i| matches!(i, Inline::LineBreak)) {
-                    out.push(prefixed("| ", self.inlines(line, depth)?));
+                    out.push(hang(2, literal("| "), self.inlines(line, depth)?));
                 }
                 vcat(out)
             }
@@ -84,7 +84,7 @@ impl Writer<'_> {
             Block::LineBlock(lines) => {
                 let mut out = Vec::with_capacity(lines.len());
                 for line in lines {
-                    out.push(prefixed("| ", self.inlines(line, depth)?));
+                    out.push(hang(2, literal("| "), self.inlines(line, depth)?));
                 }
                 vcat(out)
             }

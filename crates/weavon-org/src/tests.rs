@@ -596,3 +596,84 @@ fn locator_labels_use_a_normal_space() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn table_caption_footnote_numbers_before_table_cell_footnotes() -> Result<()> {
+    use weavon_ast::{
+        Alignment, Attr, Caption, Cell, ColSpec, ColWidth, Row, Table, TableBody, TableFoot,
+        TableHead,
+    };
+
+    let note = |text: &str| Inline::Note(vec![Block::Para(vec![Inline::Str(text.into())])]);
+    let cell = |inlines| Cell {
+        attr: Attr::default(),
+        align: Alignment::AlignDefault,
+        row_span: 1,
+        col_span: 1,
+        content: vec![Block::Plain(inlines)],
+    };
+    let table = Table {
+        attr: Attr::default(),
+        caption: Caption {
+            short: None,
+            long: vec![Block::Plain(vec![
+                Inline::Str("Table".into()),
+                Inline::Space,
+                Inline::Str("caption".into()),
+                note("cap note"),
+            ])],
+        },
+        col_specs: vec![
+            ColSpec {
+                align: Alignment::AlignDefault,
+                width: ColWidth::ColWidthDefault,
+            },
+            ColSpec {
+                align: Alignment::AlignDefault,
+                width: ColWidth::ColWidthDefault,
+            },
+        ],
+        head: TableHead {
+            attr: Attr::default(),
+            rows: vec![Row {
+                attr: Attr::default(),
+                cells: vec![
+                    cell(vec![Inline::Str("A".into())]),
+                    cell(vec![Inline::Str("B".into())]),
+                ],
+            }],
+        },
+        bodies: vec![TableBody {
+            attr: Attr::default(),
+            row_head_columns: 0,
+            head: Vec::new(),
+            body: vec![Row {
+                attr: Attr::default(),
+                cells: vec![
+                    cell(vec![Inline::Str("cell".into()), note("cell note")]),
+                    cell(vec![Inline::Str("x".into())]),
+                ],
+            }],
+        }],
+        foot: TableFoot::default(),
+    };
+    let doc = Pandoc {
+        meta: weavon_ast::Meta::default(),
+        blocks: vec![Block::Table(Box::new(table))],
+    };
+    let mut options = WriterOptions::default();
+    options.extensions = default_extensions("org");
+    let output = write(&doc, &options, &mut Context::pure())?;
+    assert_eq!(
+        output,
+        concat!(
+            "| A          | B |\n",
+            "|------------+---|\n",
+            "| cell[fn:2] | x |\n",
+            "#+caption: Table caption[fn:1]\n\n",
+            "[fn:1] cap note\n\n",
+            "[fn:2] cell note",
+        )
+    );
+    Ok(())
+}

@@ -571,20 +571,34 @@ fn draw_gantt(
     let first_tick = (min_day / step).ceil() * step;
     let mut tick = first_tick;
     let mut tick_count = 0usize;
+    let mut prev_label_right = label_col_w;
     while tick <= max_day + 1e-6 && tick_count < 32 {
         let x = day_to_x(tick);
         svg.line_styled((x, grid_top), (x, grid_bottom), "#e2e8f0", false);
         let text = format_tick_day(tick, is_calendar, axis_format);
-        svg.text_styled(
-            x,
-            top_y + HEADER_H / 2.0,
-            &text,
-            Anchor::Middle,
-            AXIS_FONT,
-            "#475569",
-            false,
-            false,
-        );
+        let label_w = text_width(&text) * (AXIS_FONT / FONT_SIZE);
+        let (label_x, anchor, left, right) = if x - label_w / 2.0 < label_col_w + 4.0 {
+            let start = label_col_w + 4.0;
+            (start, Anchor::Start, start, start + label_w)
+        } else if x + label_w / 2.0 > total_w - 4.0 {
+            let end = total_w - 4.0;
+            (end, Anchor::End, end - label_w, end)
+        } else {
+            (x, Anchor::Middle, x - label_w / 2.0, x + label_w / 2.0)
+        };
+        if left >= prev_label_right + 4.0 || tick_count == 0 {
+            svg.text_styled(
+                label_x,
+                top_y + HEADER_H / 2.0,
+                &text,
+                anchor,
+                AXIS_FONT,
+                "#475569",
+                false,
+                false,
+            );
+            prev_label_right = right;
+        }
         tick += step;
         tick_count += 1;
     }

@@ -208,7 +208,12 @@ fn notion_html_export_converts_callouts_toggles_todos_and_links() {
         "{callouts:?}"
     );
     let links = collect_links(&doc);
-    assert!(links.iter().any(|u| u == "spec.html"), "{links:?}");
+    assert!(
+        links
+            .iter()
+            .any(|u| u == "Spec%204a1b2c3d4e5f60718293a4b5c6d7e8f9.html"),
+        "{links:?}"
+    );
     let text = weavon_core::shared::stringify_blocks(&doc.blocks);
     assert!(text.contains('☒') && text.contains('☐'), "{text}");
 }
@@ -498,8 +503,10 @@ fn notion_preserves_link_fragments_and_standalone_attachment_paths() {
         "standalone attachment link must stay intact: {slinks:?}"
     );
     assert!(
-        slinks.iter().any(|u| u == "other.md"),
-        "standalone page link should still clean UUID: {slinks:?}"
+        slinks
+            .iter()
+            .any(|u| u == "Other%200123456789abcdef0123456789abcdef.md"),
+        "standalone page link must preserve relative filename: {slinks:?}"
     );
 }
 
@@ -557,5 +564,110 @@ fn confluence_author_without_comma_and_zip_intra_page_links() {
             .iter()
             .any(|b| matches!(b, Block::Header(h) if h.1.id == "architecture-guide")),
         "expected target page heading to carry matching anchor id"
+    );
+}
+
+#[test]
+fn confluence_html_wrapped_storage_macros_and_status_badge() {
+    let html_with_macros = concat!(
+        r#"<!DOCTYPE html><html><head><meta charset="utf-8"><title>Macros</title></head><body>"#,
+        r#"<p>Release state: <ac:structured-macro ac:name="status">"#,
+        r#"<ac:parameter ac:name="colour">Green</ac:parameter>"#,
+        r#"<ac:parameter ac:name="title">READY</ac:parameter>"#,
+        r#"</ac:structured-macro></p>"#,
+        r#"<ac:structured-macro ac:name="code">"#,
+        r#"<ac:parameter ac:name="language">python</ac:parameter>"#,
+        r#"<ac:plain-text-body><![CDATA[print("hi")]]></ac:plain-text-body>"#,
+        r#"</ac:structured-macro>"#,
+        r#"<br><p>After break.</p>"#,
+        r#"</body></html>"#,
+    );
+    let mut ctx = Context::pure().with_compat(CompatMode::Native);
+    let doc = read_confluence(
+        html_with_macros.as_bytes(),
+        &ReaderOptions::default(),
+        &mut ctx,
+    )
+    .expect("read confluence");
+
+    let code_block = doc
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::CodeBlock(cb) => Some(cb),
+            _ => None,
+        })
+        .expect("expected CodeBlock for python macro");
+    assert!(code_block.0.has_class("python"), "{:?}", code_block.0);
+    assert_eq!(code_block.1.as_str(), r#"print("hi")"#);
+
+    let full_text = weavon_core::shared::stringify_blocks(&doc.blocks);
+    assert!(!full_text.contains(r#"pythonprint("hi")"#), "{full_text}");
+    assert!(full_text.contains("READY"), "{full_text}");
+
+    let mut found_status_span = false;
+    let mut check = doc.clone();
+    walk_inlines_mut(&mut check, |inline| {
+        if let Inline::Span(s) = inline
+            && s.0.has_class("status")
+            && s.0.has_class("status-green")
+            && stringify(&s.1).as_str() == "READY"
+        {
+            found_status_span = true;
+        }
+    });
+    assert!(found_status_span, "expected status badge span in {doc:?}");
+}
+
+#[test]
+fn notion_html_strips_empty_callout_divs_and_todo_children_wrappers() {
+    let html = concat!(
+        r#"<!DOCTYPE html><html><body><article class="page"><div class="page-body">"#,
+        r#"<figure class="callout"><div style="font-size:1.5em"><span class="icon">💡</span></div>"#,
+        r#"<div style="width:100%"><p>Keep it simple.</p></div></figure>"#,
+        r#"<ul class="to-do-list">"#,
+        r#"<li><div class="checkbox checkbox-on"></div><span class="to-do-children-checked">Done item</span><div class="to-do-children-unchecked"></div></li>"#,
+        r#"<li><div class="checkbox checkbox-off"></div><span class="to-do-children-unchecked">Open item</span></li>"#,
+        r#"</ul>"#,
+        r#"<p><a href="Second%20page%200123456789abcdef0123456789abcdef.md">Second page</a></p>"#,
+        r#"</div></article></body></html>"#,
+    );
+    let mut ctx = Context::pure().with_compat(CompatMode::Native);
+    let doc = read_notion(html.as_bytes(), &ReaderOptions::default(), &mut ctx).expect("read");
+
+    let callout = doc
+        .blocks
+        .iter()
+        .find_map(Callout::from_block)
+        .expect("expected callout");
+    assert_eq!(callout.kind, CalloutKind::Tip);
+    assert!(
+        !callout
+            .body
+            .iter()
+            .any(|b| matches!(b, Block::Div(d) if d.0.id.is_empty() && d.0.classes.is_empty())),
+        "callout must not contain empty/plain wrapper divs: {:?}",
+        callout.body
+    );
+
+    let mut has_todo_span = false;
+    let mut check = doc.clone();
+    walk_inlines_mut(&mut check, |inline| {
+        if let Inline::Span(s) = inline
+            && (s.0.has_class("to-do-children-checked")
+                || s.0.has_class("to-do-children-unchecked"))
+        {
+            has_todo_span = true;
+        }
+    });
+    assert!(
+        !has_todo_span,
+        "to-do-children-* span wrappers must be unwrapped"
+    );
+
+    let links = collect_links(&doc);
+    assert_eq!(
+        links,
+        vec!["Second%20page%200123456789abcdef0123456789abcdef.md"]
     );
 }

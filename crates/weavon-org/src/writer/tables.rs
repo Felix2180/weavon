@@ -8,6 +8,7 @@ const MAX_TABLE_OUTPUT_BYTES: u64 = 64 << 20;
 
 impl Render<'_> {
     pub(super) fn table(&mut self, table: &Table, depth: usize) -> Result<Doc> {
+        let caption = self.caption(&table.caption, depth)?;
         let cols = table.col_specs.len();
         let rows = table
             .head
@@ -96,7 +97,7 @@ impl Render<'_> {
                 output.push_str("|\n");
             }
         }
-        Ok(literal(output.trim_end_matches('\n')) + cr() + self.caption(&table.caption, depth)?)
+        Ok(literal(output.trim_end_matches('\n')) + cr() + caption)
     }
 
     fn charge_cells(&mut self, cells: usize) -> Result<()> {

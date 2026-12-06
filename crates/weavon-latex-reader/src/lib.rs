@@ -1361,4 +1361,51 @@ mod tests {
             )]
         );
     }
+
+    #[test]
+    fn soul_st_and_ul_parse_as_strikeout_and_underline() {
+        use weavon_core::CompatMode;
+
+        let input = r"Keep \st{strike} and \ul{under} and \sout{also} please.";
+        let expected = vec![Block::Para(vec![
+            Inline::Str("Keep".into()),
+            Inline::Space,
+            Inline::Strikeout(vec![Inline::Str("strike".into())]),
+            Inline::Space,
+            Inline::Str("and".into()),
+            Inline::Space,
+            Inline::Underline(vec![Inline::Str("under".into())]),
+            Inline::Space,
+            Inline::Str("and".into()),
+            Inline::Space,
+            Inline::Strikeout(vec![Inline::Str("also".into())]),
+            Inline::Space,
+            Inline::Str("please.".into()),
+        ])];
+        for mode in [CompatMode::Native, CompatMode::Pandoc3_14] {
+            for format in ["latex", "latex+raw_tex"] {
+                let mut context = Context::pure().with_compat(mode);
+                let doc = read(&Sources::from_text(input), &options(format), &mut context)
+                    .expect("parse");
+                assert_eq!(doc.blocks, expected, "mode={mode:?} format={format}");
+            }
+        }
+        let spaces = convert(r"x\st{ a }y and x\ul{ b }y", "latex").expect("parse");
+        assert_eq!(
+            spaces.blocks,
+            vec![Block::Para(vec![
+                Inline::Str("x".into()),
+                Inline::Space,
+                Inline::Strikeout(vec![Inline::Str("a".into())]),
+                Inline::Space,
+                Inline::Str("y".into()),
+                Inline::Space,
+                Inline::Str("and".into()),
+                Inline::Space,
+                Inline::Str("x".into()),
+                Inline::Underline(vec![Inline::Space, Inline::Str("b".into()), Inline::Space]),
+                Inline::Str("y".into()),
+            ])]
+        );
+    }
 }

@@ -20,48 +20,57 @@ const SKIPPED: &[&str] = &[
     "direction",
 ];
 
-/// Parses a flowchart. `lines` are the statements after the header line.
+/// Parses a flowchart. `body` are the statements after the header line.
 pub(crate) fn parse_flowchart(
+    header_line: usize,
     header: &str,
     body: &[(usize, &str)],
     limits: Limits,
 ) -> crate::StrResult<Graph> {
     let mut graph = Graph::new(limits);
-    let mut words = header.split_whitespace();
+    let header_parts = split_statements(header);
+    let head = header_parts.first().copied().unwrap_or("");
+    let mut words = head.split_whitespace();
     words.next();
     if let Some(word) = words.next() {
-        graph.direction = Direction::parse(word.trim_end_matches(';'))
+        graph.direction = Direction::parse(word)
             .ok_or_else(|| format!("unknown flowchart direction '{word}'"))?;
     }
     let mut open_groups: Vec<usize> = Vec::new();
+    let mut parse_statement = |line_number: usize, statement: &str| -> crate::StrResult<()> {
+        let statement = statement.trim();
+        if statement.is_empty() {
+            return Ok(());
+        }
+        let first = statement.split_whitespace().next().unwrap_or_default();
+        if first == "end" && statement == "end" {
+            if open_groups.pop().is_none() {
+                return Err(format!("line {line_number}: 'end' without 'subgraph'").into());
+            }
+            return Ok(());
+        }
+        if first == "subgraph" {
+            let rest = statement.strip_prefix("subgraph").unwrap_or("").trim();
+            let (id, title) = subgraph_title(rest);
+            let depth = open_groups.len();
+            let group = graph
+                .group(title.unwrap_or_else(|| id.clone()), depth)
+                .map_err(|message| format!("line {line_number}: {message}"))?;
+            open_groups.push(group);
+            return Ok(());
+        }
+        if SKIPPED.contains(&first) {
+            return Ok(());
+        }
+        parse_chain(&mut graph, statement, &open_groups)
+            .map_err(|message| format!("line {line_number}: {message}").into())
+    };
+    for &statement in header_parts.get(1..).unwrap_or(&[]) {
+        parse_statement(header_line, statement)?;
+    }
     for &(line_number, line) in body {
         for statement in split_statements(line) {
-            let statement = statement.trim();
-            if statement.is_empty() {
-                continue;
-            }
-            let first = statement.split_whitespace().next().unwrap_or_default();
-            if first == "end" && statement == "end" {
-                if open_groups.pop().is_none() {
-                    return Err(format!("line {line_number}: 'end' without 'subgraph'").into());
-                }
-                continue;
-            }
-            if first == "subgraph" {
-                let rest = statement.strip_prefix("subgraph").unwrap_or("").trim();
-                let (id, title) = subgraph_title(rest);
-                let depth = open_groups.len();
-                let group = graph
-                    .group(title.unwrap_or_else(|| id.clone()), depth)
-                    .map_err(|message| format!("line {line_number}: {message}"))?;
-                open_groups.push(group);
-                continue;
-            }
-            if SKIPPED.contains(&first) {
-                continue;
-            }
-            parse_chain(&mut graph, statement, &open_groups)
-                .map_err(|message| format!("line {line_number}: {message}"))?;
+            parse_statement(line_number, statement)?;
         }
     }
     if !open_groups.is_empty() {

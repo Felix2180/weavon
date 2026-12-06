@@ -81,3 +81,33 @@ fn markup_has_exact_spans() {
     assert_eq!(at(&[4]), Some("+ first\n+ second"), "{entries:#?}");
     assert_eq!(at(&[5]), Some("```rust\nfn x() {}\n```"), "{entries:#?}");
 }
+
+#[test]
+fn link_calls_record_exact_spans() {
+    let text = concat!(
+        "= Intro <intro>\n\n",
+        "See #link(\"#missing\")[Missing] and #link(\"#other\") and #link(<gone>)[Gone].\n\n",
+        "#link(\"https://example.com\")[*bold* link]\n",
+    );
+    let entries = dump(text);
+    let (_, map) = read(text, true);
+    let at = |path: &[u32]| span_text(&map, text, path);
+    assert_eq!(
+        at(&[2, 2]),
+        Some("#link(\"#missing\")[Missing]"),
+        "{entries:#?}"
+    );
+    assert_eq!(at(&[2, 6]), Some("#link(\"#other\")"), "{entries:#?}");
+    assert_eq!(at(&[2, 10]), Some("#link(<gone>)[Gone]"), "{entries:#?}");
+    assert_eq!(
+        at(&[3]),
+        Some("#link(\"https://example.com\")[*bold* link]"),
+        "{entries:#?}"
+    );
+    assert_eq!(
+        at(&[3, 0]),
+        Some("#link(\"https://example.com\")[*bold* link]"),
+        "{entries:#?}"
+    );
+    assert_eq!(at(&[3, 0, 0]), Some("*bold*"), "{entries:#?}");
+}

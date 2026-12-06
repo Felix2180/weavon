@@ -264,7 +264,12 @@ impl<'a> Evaluator<'a, '_> {
             } else {
                 "heading".into()
             }),
-            "raw.where" => Value::Builtin("raw".into()),
+            _ if name
+                .strip_suffix(".where")
+                .is_some_and(|element| builtin(element.split('.').next().unwrap_or(""))) =>
+            {
+                Value::Builtin(name.strip_suffix(".where").unwrap_or(name).into())
+            }
             "rgb" | "luma" | "cmyk" => Value::Builtin(name.into()),
             "style" => self.transform(first, Value::None, depth, pos)?,
             "measure" => Value::dict(

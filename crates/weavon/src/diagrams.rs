@@ -222,7 +222,7 @@ fn render_mermaid(source: &str, limits: graph::Limits, ids: &str) -> crate::StrR
         }
         lines.push((index + 1, trimmed));
     }
-    let Some((&(_, header), body)) = lines.split_first() else {
+    let Some((&(header_line, header), body)) = lines.split_first() else {
         return Err("the Mermaid diagram is empty".into());
     };
     let keyword = header
@@ -231,7 +231,7 @@ fn render_mermaid(source: &str, limits: graph::Limits, ids: &str) -> crate::StrR
         .unwrap_or_default();
     match keyword {
         "flowchart" | "graph" | "flowchart-elk" => {
-            let graph = mermaid::parse_flowchart(header, body, limits)?;
+            let graph = mermaid::parse_flowchart(header_line, header, body, limits)?;
             graph::render(&graph, "Flowchart", ids)
         }
         "sequenceDiagram" => sequence::render_sequence(body, limits, ids),

@@ -4,7 +4,7 @@
 
 use weavon_ast::{Attr, Block, Text};
 use weavon_core::shared::named_entity;
-use weavon_core::{Context, Result};
+use weavon_core::{Context, Extension, Result};
 use weavon_layout::{Doc, literal};
 
 use crate::W;
@@ -21,7 +21,25 @@ impl W<'_> {
         let mut context = Context::pure();
         context.limits.max_nesting_depth = self.max_depth.saturating_sub(self.depth);
         context.limits.max_table_cells = self.max_table_cells;
-        weavon_html::render_blocks(blocks, self.opts, &mut context)
+        let html = weavon_html::render_blocks(blocks, self.opts, &mut context)?;
+        if self.has(Extension::XMdxSafe) {
+            Ok(crate::mdx::sanitize_html(&html))
+        } else {
+            Ok(html)
+        }
+    }
+
+    /// Returns the attributes in HTML/JSX form, each with a leading space.
+    pub(crate) fn html_attrs(&self, attr: &Attr) -> Text {
+        self.html_attr_parts(attr)
+            .iter()
+            .map(|part| format!(" {part}"))
+            .collect()
+    }
+
+    /// Returns each HTML/JSX attribute as `name="value"`.
+    pub(crate) fn html_attr_parts(&self, attr: &Attr) -> Vec<String> {
+        html_attr_parts_with_class(attr, self.has(Extension::XMdxSafe))
     }
 }
 
@@ -40,23 +58,16 @@ pub(crate) fn escape_html(text: &str) -> Text {
     out
 }
 
-/// Returns the attributes in HTML form, each with a leading space.
-pub(crate) fn html_attrs(attr: &Attr) -> Text {
-    html_attr_parts(attr)
-        .iter()
-        .map(|part| format!(" {part}"))
-        .collect()
-}
-
-/// Returns each HTML attribute as `name="value"`.
-pub(crate) fn html_attr_parts(attr: &Attr) -> Vec<String> {
+/// Returns each HTML attribute as `name="value"`, using `className` in JSX (`x_mdx_safe`).
+fn html_attr_parts_with_class(attr: &Attr, mdx_safe: bool) -> Vec<String> {
     let mut out = Vec::new();
     if !attr.id.is_empty() {
         out.push(format!("id=\"{}\"", escape_html(&attr.id)));
     }
     if !attr.classes.is_empty() {
+        let class_attr = if mdx_safe { "className" } else { "class" };
         out.push(format!(
-            "class=\"{}\"",
+            "{class_attr}=\"{}\"",
             escape_html(&attr.classes.join(" "))
         ));
     }

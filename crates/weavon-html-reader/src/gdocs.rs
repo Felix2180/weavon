@@ -26,11 +26,15 @@ pub fn is_google_docs_html(input: &str) -> bool {
     let check_at = |i: usize, has_candidate: &mut bool| -> bool {
         match bytes[i] {
             b'-' => {
-                if i >= 13
+                if (i >= 13
                     && i + 6 <= len
                     && bytes[i + 1] == b'g'
                     && &bytes[i + 1..i + 6] == b"guid-"
-                    && &bytes[i - 13..i] == b"docs-internal"
+                    && &bytes[i - 13..i] == b"docs-internal")
+                    || (i >= 3
+                        && i + 8 <= len
+                        && &bytes[i - 3..i] == b"doc"
+                        && &bytes[i + 1..i + 8] == b"content")
                 {
                     *has_candidate = true;
                     return true;
@@ -165,5 +169,27 @@ mod tests {
         assert!(!out.contains("class=\"c0\""), "{out}");
         assert!(!out.contains("h.30j0zll"), "{out}");
         assert!(!out.contains("h.dup1"), "{out}");
+    }
+
+    #[test]
+    fn detects_and_normalizes_doc_content_body_without_style_tag() {
+        let html = concat!(
+            r#"<html><head><title>Notes</title></head>"#,
+            r#"<body class="c0 doc-content"><p class="c1">"#,
+            r#"<span style="font-weight:700">Bold</span> "#,
+            r#"<a href="https://www.google.com/url?q=https%3A%2F%2Fexample.com%2Fdocs&amp;sa=D&amp;ust=1">Docs</a>"#,
+            r#"</p></body></html>"#,
+        );
+        assert!(is_google_docs_html(html));
+        let out = normalize_google_docs_html(html);
+        assert!(out.contains("<strong>Bold</strong>"), "{out}");
+        assert!(out.contains(r#"href="https://example.com/docs""#), "{out}");
+        assert!(!out.contains("google.com/url"), "{out}");
+        assert!(!out.contains("doc-content"), "{out}");
+        assert!(!out.contains("class=\"c0\""), "{out}");
+        // Plain div.doc-content without style or Google Docs markers must not false-positive.
+        assert!(!is_google_docs_html(
+            r#"<html><body><div class="doc-content"><p>Normal docs site</p></div></body></html>"#
+        ));
     }
 }
