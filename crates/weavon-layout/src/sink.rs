@@ -610,6 +610,12 @@ struct Engine {
     pending: Vec<Pending>,
     pending_text: String,
     look: Option<Look>,
+    /// Optimistic in-place look-ahead for a breakable space when `self.prefix`
+    /// is empty and `self.column > 0`: `(space_byte_offset_in_out, following_width)`.
+    /// A `' '` is already written at `space_byte_offset_in_out` followed directly
+    /// by the run's text; if the run crosses `line_length`, that single byte is
+    /// replaced with `'\n'` in place.
+    in_place: Option<(usize, isize)>,
     /// The events of the current look-ahead.
     buffer: Tape,
     /// The event that ended the look-ahead, which follows the buffer, together
@@ -646,6 +652,7 @@ impl Engine {
             pending: Vec::new(),
             pending_text: String::new(),
             look: None,
+            in_place: None,
             buffer: Tape::default(),
             term: None,
         }
@@ -658,6 +665,38 @@ impl Engine {
 
     /// Takes in the events of a tape one by one.
     fn append(&mut self, tape: &Tape) {
+        if !tape.has_containers {
+            let events = &tape.events;
+            let mut text_pos = 0usize;
+            let mut idx = 0usize;
+            while idx < events.len() {
+                if self.exceeded {
+                    return;
+                }
+                match events[idx] {
+                    Event::Text { len, width } => {
+                        let s = tape.text.get(text_pos..text_pos + len).unwrap_or("");
+                        text_pos += len;
+                        if matches!(events.get(idx + 1), Some(Event::Break(Break::Space))) {
+                            self.feed_word_space(s, width);
+                            idx += 2;
+                            continue;
+                        }
+                        self.feed_text_one(s, width);
+                    }
+                    Event::Break(Break::Space) => self.feed_space(),
+                    Event::Break(kind) => self.feed_break(kind),
+                    Event::AfterBreak { len } => {
+                        let s = tape.text.get(text_pos..text_pos + len).unwrap_or("");
+                        text_pos += len;
+                        self.feed(Ev::AfterBreak(s));
+                    }
+                    _ => {}
+                }
+                idx += 1;
+            }
+            return;
+        }
         let mut cursor = Cursor::default();
         for index in 0..tape.events.len() {
             if self.exceeded {
@@ -714,11 +753,83 @@ impl Engine {
         }
     }
 
+    #[inline(always)]
+    fn commit_in_place(&mut self) {
+        if let Some((_, following)) = self.in_place.take() {
+            self.column = self.column.wrapping_add(1).wrapping_add(following);
+            self.newlines = 0;
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn materialize_in_place(&mut self) {
+        if let Some((space_pos, following)) = self.in_place.take() {
+            let text_start = space_pos + 1;
+            if let Some(tail) = self.out.get(text_start..) {
+                self.buffer.text.push_str(tail);
+            }
+            let removed = self.out.len() - space_pos;
+            self.out.truncate(space_pos);
+            self.written -= removed;
+            self.look = Some(Look {
+                following,
+                depth: 0,
+                all_text: true,
+                has_text: true,
+            });
+        }
+    }
+
+    #[inline(always)]
+    fn flush_simple_run(&mut self, run: &mut Run) -> bool {
+        if run.cr && run.nl == 0 && run.blank.is_none() {
+            run.cr = false;
+            if self.newlines == 0 {
+                self.newline();
+            }
+        } else if !run.cr && run.nl == 1 && run.blank.is_none() {
+            run.nl = 0;
+            self.newline();
+        } else {
+            let taken = std::mem::take(run);
+            self.execute(taken, false);
+        }
+        !self.exceeded
+    }
+
     /// Fast path for a single-slice text event when live layout has no
     /// deadline, no count-only mode, and no pending containers.
     fn feed_text_one(&mut self, text: &str, width: isize) {
         if self.exceeded || self.deadline.is_some() || self.count_only || !self.pending.is_empty() {
             self.feed(Ev::Text(&[text], width));
+            return;
+        }
+        if let Some((space_pos, following)) = self.in_place {
+            if width > 1_000_000 || following > 1_000_000 {
+                self.materialize_in_place();
+                self.feed(Ev::Text(&[text], width));
+                return;
+            }
+            if !self.fits(text.len()) {
+                self.in_place = None;
+                return;
+            }
+            self.out.push_str(text);
+            self.written += text.len();
+            let new_following = following.wrapping_add(width);
+            if let Some(limit) = self.line_length
+                && width >= 0
+                && new_following >= 0
+                && self.column.wrapping_add(1).wrapping_add(new_following) > limit
+            {
+                self.out.replace_range(space_pos..space_pos + 1, "\n");
+                self.column = new_following;
+                self.newlines = 0;
+                self.in_place = None;
+            } else {
+                self.in_place = Some((space_pos, new_following));
+            }
             return;
         }
         if let Some(look) = &mut self.look {
@@ -736,7 +847,26 @@ impl Engine {
         };
         if run.space {
             run.space = false;
-            if self.line_length.is_some() {
+            if let Some(limit) = self.line_length {
+                if self.prefix.is_empty() && self.column > 0 && (0..=1_000_000).contains(&width) {
+                    if self.column.wrapping_add(1).wrapping_add(width) > limit {
+                        self.newline();
+                        if !self.exceeded {
+                            self.write_text_direct(text, width);
+                        }
+                    } else {
+                        let total = 1usize.saturating_add(text.len());
+                        if !self.fits(total) {
+                            return;
+                        }
+                        let space_pos = self.out.len();
+                        self.out.push(' ');
+                        self.out.push_str(text);
+                        self.written += total;
+                        self.in_place = Some((space_pos, width));
+                    }
+                    return;
+                }
                 self.look = Some(Look {
                     following: width,
                     depth: 0,
@@ -746,18 +876,157 @@ impl Engine {
                 self.buffer.text.push_str(text);
                 return;
             }
-            self.space(0);
-            if self.exceeded {
+            if self.column > 0 {
+                let total = 1usize.saturating_add(text.len());
+                if !self.fits(total) {
+                    return;
+                }
+                self.out.push(' ');
+                self.out.push_str(text);
+                self.written += total;
+                self.column = self.column.wrapping_add(1).wrapping_add(width);
+                self.newlines = 0;
                 return;
             }
         } else if !run.is_empty() {
-            let taken = std::mem::take(run);
-            self.execute(taken, false);
-            if self.exceeded {
+            let mut taken = std::mem::take(run);
+            if !self.flush_simple_run(&mut taken) {
                 return;
             }
         }
         self.write_text_direct(text, width);
+    }
+
+    /// Fast path for a multi-slice text event without newlines.
+    fn feed_text_parts(&mut self, parts: &[&str], total_len: usize, width: isize) {
+        if self.exceeded || self.deadline.is_some() || self.count_only || !self.pending.is_empty() {
+            self.feed(Ev::Text(parts, width));
+            return;
+        }
+        if let Some((space_pos, following)) = self.in_place {
+            if width > 1_000_000 || following > 1_000_000 {
+                self.materialize_in_place();
+                self.feed(Ev::Text(parts, width));
+                return;
+            }
+            if !self.fits(total_len) {
+                self.in_place = None;
+                return;
+            }
+            for part in parts {
+                self.out.push_str(part);
+            }
+            self.written += total_len;
+            let new_following = following.wrapping_add(width);
+            if let Some(limit) = self.line_length
+                && width >= 0
+                && new_following >= 0
+                && self.column.wrapping_add(1).wrapping_add(new_following) > limit
+            {
+                self.out.replace_range(space_pos..space_pos + 1, "\n");
+                self.column = new_following;
+                self.newlines = 0;
+                self.in_place = None;
+            } else {
+                self.in_place = Some((space_pos, new_following));
+            }
+            return;
+        }
+        if let Some(look) = &mut self.look {
+            if look.depth == 0 && look.all_text {
+                look.following = look.following.wrapping_add(width);
+                look.has_text = true;
+                for part in parts {
+                    self.buffer.text.push_str(part);
+                }
+                return;
+            }
+            self.feed(Ev::Text(parts, width));
+            return;
+        }
+        let Some(run) = self.runs.last_mut() else {
+            return;
+        };
+        if run.space {
+            run.space = false;
+            if let Some(limit) = self.line_length {
+                if self.prefix.is_empty() && self.column > 0 && (0..=1_000_000).contains(&width) {
+                    if self.column.wrapping_add(1).wrapping_add(width) > limit {
+                        self.newline();
+                        if !self.exceeded {
+                            self.write_parts_direct(parts, total_len, width);
+                        }
+                    } else {
+                        let total = 1usize.saturating_add(total_len);
+                        if !self.fits(total) {
+                            return;
+                        }
+                        let space_pos = self.out.len();
+                        self.out.push(' ');
+                        for part in parts {
+                            self.out.push_str(part);
+                        }
+                        self.written += total;
+                        self.in_place = Some((space_pos, width));
+                    }
+                    return;
+                }
+                self.look = Some(Look {
+                    following: width,
+                    depth: 0,
+                    all_text: true,
+                    has_text: true,
+                });
+                for part in parts {
+                    self.buffer.text.push_str(part);
+                }
+                return;
+            }
+            if self.column > 0 {
+                let total = 1usize.saturating_add(total_len);
+                if !self.fits(total) {
+                    return;
+                }
+                self.out.push(' ');
+                for part in parts {
+                    self.out.push_str(part);
+                }
+                self.written += total;
+                self.column = self.column.wrapping_add(1).wrapping_add(width);
+                self.newlines = 0;
+                return;
+            }
+        } else if !run.is_empty() {
+            let mut taken = std::mem::take(run);
+            if !self.flush_simple_run(&mut taken) {
+                return;
+            }
+        }
+        self.write_parts_direct(parts, total_len, width);
+    }
+
+    #[inline]
+    fn write_parts_direct(&mut self, parts: &[&str], len: usize, width: isize) {
+        let prefix_len = if self.column == 0 && self.use_prefix {
+            self.prefix.len()
+        } else {
+            0
+        };
+        if !self.fits(prefix_len.saturating_add(len)) {
+            return;
+        }
+        if self.column == 0 && prefix_len != 0 {
+            self.out.push_str(&self.prefix);
+            self.written += prefix_len;
+            self.column = self.prefix_width.wrapping_add(width);
+        } else {
+            self.column = self.column.wrapping_add(width);
+        }
+        for part in parts {
+            self.out.push_str(part);
+        }
+        self.written += len;
+        self.newlines = 0;
     }
 
     /// Fast path for a single text slice immediately followed by a breakable
@@ -769,53 +1038,99 @@ impl Engine {
             && !self.count_only
             && self.pending.is_empty()
             && self.look.is_none()
-            && let Some(run) = self.runs.last_mut()
         {
-            if run.space {
-                if self
-                    .line_length
-                    .is_some_and(|limit| self.column.wrapping_add(1).wrapping_add(width) > limit)
-                {
-                    run.space = false;
-                    self.newline();
-                } else if self.column > 0 {
-                    let total = 1usize.saturating_add(text.len());
-                    if !self.fits(total) {
-                        return;
-                    }
-                    self.out.push(' ');
-                    self.out.push_str(text);
-                    self.written += total;
-                    self.column = self.column.wrapping_add(1).wrapping_add(width);
-                    self.newlines = 0;
-                    // `run.space` stays `true`.
+            if let Some((space_pos, following)) = self.in_place.take() {
+                if !self.fits(text.len()) {
                     return;
-                } else {
-                    run.space = false;
                 }
-            } else if !run.is_empty() {
-                self.feed_text_one(text, width);
-                self.feed_space();
-                return;
-            }
-            if !self.exceeded {
-                self.write_text_direct(text, width);
-                if !self.exceeded
-                    && let Some(run) = self.runs.last_mut()
-                {
+                self.out.push_str(text);
+                self.written += text.len();
+                let new_following = following.wrapping_add(width);
+                if self.line_length.is_some_and(|limit| {
+                    self.column.wrapping_add(1).wrapping_add(new_following) > limit
+                }) {
+                    self.out.replace_range(space_pos..space_pos + 1, "\n");
+                    self.column = new_following;
+                } else {
+                    self.column = self.column.wrapping_add(1).wrapping_add(new_following);
+                }
+                self.newlines = 0;
+                if let Some(run) = self.runs.last_mut() {
                     run.space = true;
                 }
+                return;
             }
-            return;
+            if let Some(run) = self.runs.last_mut() {
+                if run.space {
+                    if self.line_length.is_some_and(|limit| {
+                        self.column.wrapping_add(1).wrapping_add(width) > limit
+                    }) {
+                        run.space = false;
+                        self.newline();
+                    } else if self.column > 0 {
+                        let total = 1usize.saturating_add(text.len());
+                        if !self.fits(total) {
+                            return;
+                        }
+                        self.out.push(' ');
+                        self.out.push_str(text);
+                        self.written += total;
+                        self.column = self.column.wrapping_add(1).wrapping_add(width);
+                        self.newlines = 0;
+                        // `run.space` stays `true`.
+                        return;
+                    } else {
+                        run.space = false;
+                    }
+                } else if !run.is_empty() {
+                    let mut taken = std::mem::take(run);
+                    if !self.flush_simple_run(&mut taken) {
+                        return;
+                    }
+                }
+                if !self.exceeded {
+                    self.write_text_direct(text, width);
+                    if !self.exceeded
+                        && let Some(run) = self.runs.last_mut()
+                    {
+                        run.space = true;
+                    }
+                }
+                return;
+            }
         }
         self.feed_text_one(text, width);
         self.feed_space();
+    }
+
+    /// Fast path for a non-space break (`cr`, `newline`, `blankline`).
+    fn feed_break(&mut self, kind: Break) {
+        if self.exceeded
+            || self.deadline.is_some()
+            || self.count_only
+            || !self.pending.is_empty()
+            || self.look.is_some()
+        {
+            self.feed(Ev::Break(kind));
+            return;
+        }
+        self.commit_in_place();
+        if let Some(run) = self.runs.last_mut() {
+            run.push(kind);
+        }
     }
 
     /// Fast path for a breakable space.
     fn feed_space(&mut self) {
         if self.exceeded || self.deadline.is_some() || self.count_only || !self.pending.is_empty() {
             self.feed(Ev::Break(Break::Space));
+            return;
+        }
+        if self.in_place.is_some() {
+            self.commit_in_place();
+            if let Some(run) = self.runs.last_mut() {
+                run.push(Break::Space);
+            }
             return;
         }
         if let Some(look) = self.look {
@@ -926,6 +1241,14 @@ impl Engine {
         if self.expired() {
             self.exceeded = true;
             return;
+        }
+        if self.in_place.is_some() {
+            match ev {
+                Ev::Break(_) | Ev::Close | Ev::End => self.commit_in_place(),
+                Ev::Text(..) | Ev::Prefix(_) | Ev::Flush | Ev::AfterBreak(_) => {
+                    self.materialize_in_place();
+                }
+            }
         }
         if self.look.is_some() {
             self.buffered(ev);
@@ -1491,15 +1814,57 @@ impl Sink {
         if text.is_empty() {
             return;
         }
+        if text == "\n" {
+            self.newline();
+            return;
+        }
+        let bytes = text.as_bytes();
         let mut all_printable = true;
-        for &b in text.as_bytes() {
+        let mut last_nl: Option<usize> = None;
+        for (idx, &b) in bytes.iter().enumerate() {
             if !(0x20..=0x7e).contains(&b) {
-                all_printable = false;
                 if b == b'\n' {
-                    literal_events(text, |ev| self.ev(ev));
+                    last_nl = Some(idx);
+                } else {
+                    all_printable = false;
+                }
+            }
+        }
+        if let Some(last_nl_pos) = last_nl {
+            if all_printable
+                && bytes[0] != b'\n'
+                && bytes[bytes.len() - 1] != b'\n'
+                && self.stack.is_empty()
+                && self.base_deferred.is_empty()
+                && let Base::Layout(engine) = &mut self.base
+                && !engine.exceeded
+                && engine.deadline.is_none()
+                && !engine.count_only
+                && engine.pending.is_empty()
+                && engine.look.is_none()
+                && engine.in_place.is_none()
+                && engine.prefix.is_empty()
+                && engine.runs.last().is_some_and(|r| !r.space)
+            {
+                if let Some(run) = engine.runs.last_mut()
+                    && !run.is_empty()
+                {
+                    let mut taken = std::mem::take(run);
+                    if !engine.flush_simple_run(&mut taken) {
+                        return;
+                    }
+                }
+                if !engine.exceeded && engine.written.saturating_add(text.len()) <= engine.limit {
+                    engine.out.push_str(text);
+                    engine.written += text.len();
+                    engine.column = to_isize(bytes.len() - last_nl_pos - 1);
+                    engine.newlines = 0;
+                    self.count += 1;
                     return;
                 }
             }
+            literal_events(text, |ev| self.ev(ev));
+            return;
         }
         let width = if all_printable {
             to_isize(text.len())
@@ -1517,15 +1882,166 @@ impl Sink {
         self.ev(Ev::Text(&[text], width));
     }
 
+    /// Writes pre-validated printable ASCII text (every byte is in
+    /// `0x20..=0x7e` or `b'\n'`) whose final line after the last `'\n'` has
+    /// `last_line_len` bytes, without rescanning the text.
+    ///
+    /// Falls back to [`Sink::text`] if the sink is recording, has deferred
+    /// breaks, active prefixes, or pending spaces/look-ahead.
+    pub fn text_ascii_multiline(&mut self, text: &str, last_line_len: usize) {
+        if text.is_empty() {
+            return;
+        }
+        if self.stack.is_empty()
+            && self.base_deferred.is_empty()
+            && let Base::Layout(engine) = &mut self.base
+            && !engine.exceeded
+            && engine.deadline.is_none()
+            && !engine.count_only
+            && engine.pending.is_empty()
+            && engine.look.is_none()
+            && engine.in_place.is_none()
+            && engine.prefix.is_empty()
+            && engine.runs.last().is_some_and(|r| !r.space)
+        {
+            if let Some(run) = engine.runs.last_mut()
+                && !run.is_empty()
+            {
+                let mut taken = std::mem::take(run);
+                if !engine.flush_simple_run(&mut taken) {
+                    return;
+                }
+            }
+            if !engine.exceeded && engine.written.saturating_add(text.len()) <= engine.limit {
+                engine.out.push_str(text);
+                engine.written += text.len();
+                engine.column = to_isize(last_line_len);
+                engine.newlines = 0;
+                self.count += 1;
+                return;
+            }
+        }
+        self.text(text);
+    }
+
+    /// Opens a register-local fast writer for runs of plain printable ASCII
+    /// words and breakable spaces when the sink has no active prefix,
+    /// look-ahead buffer, deferred breaks, or deadline.
+    #[inline]
+    pub fn try_fast_line(&mut self) -> Option<FastLine<'_>> {
+        if !self.stack.is_empty() || !self.base_deferred.is_empty() {
+            return None;
+        }
+        let Base::Layout(engine) = &mut self.base else {
+            return None;
+        };
+        if engine.exceeded
+            || engine.deadline.is_some()
+            || engine.count_only
+            || !engine.pending.is_empty()
+            || engine.look.is_some()
+            || engine.in_place.is_some()
+            || !engine.prefix.is_empty()
+            || engine.runs.len() != 1
+            || engine.column < 0
+            || engine.column > 1_000_000
+        {
+            return None;
+        }
+        let run = engine.runs[0];
+        if run.cr || run.nl != 0 || run.blank.is_some() {
+            return None;
+        }
+        let col = engine.column;
+        let limit = engine.line_length.unwrap_or(isize::MAX);
+        let max_left = engine.limit.saturating_sub(engine.written);
+        Some(FastLine {
+            engine,
+            count: &mut self.count,
+            col,
+            limit,
+            pending_space: run.space,
+            max_left,
+            written_delta: 0,
+            wrote_any: false,
+            did_any: false,
+        })
+    }
+
     /// Adds the joined parts as one literal text, as
     /// [`Doc::literal_parts`] does.
     pub fn text_parts(&mut self, parts: &[&str]) {
+        if self.stack.is_empty()
+            && self.base_deferred.is_empty()
+            && let Base::Layout(engine) = &mut self.base
+        {
+            let mut total_len = 0usize;
+            let mut all_printable = true;
+            let mut has_newline = false;
+            for part in parts {
+                total_len += part.len();
+                for &b in part.as_bytes() {
+                    if !(0x20..=0x7e).contains(&b) {
+                        all_printable = false;
+                        if b == b'\n' {
+                            has_newline = true;
+                            break;
+                        }
+                    }
+                }
+                if has_newline {
+                    break;
+                }
+            }
+            if !has_newline {
+                if total_len > 0 {
+                    let width = if all_printable {
+                        to_isize(total_len)
+                    } else {
+                        parts_width(parts)
+                    };
+                    self.count += 1;
+                    engine.feed_text_parts(parts, total_len, width);
+                }
+                return;
+            }
+        }
         parts_events(parts, |ev| self.ev(ev));
+    }
+
+    /// Adds text parts without newlines whose total byte length and display
+    /// width are already known (e.g. printable ASCII HTML tags and attributes).
+    #[inline]
+    pub fn text_parts_sized(&mut self, parts: &[&str], total_len: usize, width: usize) {
+        let width = to_isize(width);
+        if self.stack.is_empty()
+            && self.base_deferred.is_empty()
+            && let Base::Layout(engine) = &mut self.base
+        {
+            self.count += 1;
+            engine.feed_text_parts(parts, total_len, width);
+            return;
+        }
+        if let Some((tape, _, deferred)) = self.stack.last_mut()
+            && deferred.is_empty()
+        {
+            self.count += 1;
+            for part in parts {
+                tape.text.push_str(part);
+            }
+            tape.events.push(Event::Text {
+                len: total_len,
+                width,
+            });
+            return;
+        }
+        self.ev(Ev::Text(parts, width));
     }
 
     /// Adds text without newlines with the given width, as a text that
     /// [`Doc::map_text`] changed keeps the width of the old text. The text
     /// can be empty: an empty text with a width still moves the column.
+    #[inline]
     pub fn text_sized(&mut self, text: &str, width: usize) {
         let width = to_isize(width);
         if self.stack.is_empty()
@@ -1534,6 +2050,17 @@ impl Sink {
         {
             self.count += 1;
             engine.feed_text_one(text, width);
+            return;
+        }
+        if let Some((tape, _, deferred)) = self.stack.last_mut()
+            && deferred.is_empty()
+        {
+            self.count += 1;
+            tape.text.push_str(text);
+            tape.events.push(Event::Text {
+                len: text.len(),
+                width,
+            });
             return;
         }
         self.ev(Ev::Text(&[text], width));
@@ -1553,11 +2080,24 @@ impl Sink {
             engine.feed_word_space(text, width);
             return;
         }
+        if let Some((tape, _, deferred)) = self.stack.last_mut()
+            && deferred.is_empty()
+        {
+            self.count += 2;
+            tape.text.push_str(text);
+            tape.events.push(Event::Text {
+                len: text.len(),
+                width,
+            });
+            tape.events.push(Event::Break(Break::Space));
+            return;
+        }
         self.ev(Ev::Text(&[text], width));
         self.ev(Ev::Break(Break::Space));
     }
 
     /// Adds a breakable space, as [`crate::space`] does.
+    #[inline]
     pub fn space(&mut self) {
         if self.stack.is_empty()
             && self.base_deferred.is_empty()
@@ -1567,27 +2107,69 @@ impl Sink {
             engine.feed_space();
             return;
         }
+        if let Some((tape, _, deferred)) = self.stack.last_mut()
+            && deferred.is_empty()
+        {
+            self.count += 1;
+            tape.events.push(Event::Break(Break::Space));
+            return;
+        }
         self.ev(Ev::Break(Break::Space));
     }
 
     /// Adds a line break that has no effect at the start of a line, as
     /// [`crate::cr`] does.
+    #[inline]
     pub fn cr(&mut self) {
+        if self.stack.is_empty()
+            && self.base_deferred.is_empty()
+            && let Base::Layout(engine) = &mut self.base
+        {
+            self.count += 1;
+            engine.feed_break(Break::Cr);
+            return;
+        }
         self.ev(Ev::Break(Break::Cr));
     }
 
     /// Adds a forced line break, as a newline in a literal text does.
+    #[inline]
     pub fn newline(&mut self) {
+        if self.stack.is_empty()
+            && self.base_deferred.is_empty()
+            && let Base::Layout(engine) = &mut self.base
+        {
+            self.count += 1;
+            engine.feed_break(Break::NewLine);
+            return;
+        }
         self.ev(Ev::Break(Break::NewLine));
     }
 
     /// Adds a blank line, as [`crate::blankline`] does.
+    #[inline]
     pub fn blankline(&mut self) {
+        if self.stack.is_empty()
+            && self.base_deferred.is_empty()
+            && let Base::Layout(engine) = &mut self.base
+        {
+            self.count += 1;
+            engine.feed_break(Break::Blank(1));
+            return;
+        }
         self.ev(Ev::Break(Break::Blank(1)));
     }
 
     /// Adds `n` blank lines, as [`crate::blanklines`] does.
     pub fn blanklines(&mut self, n: usize) {
+        if self.stack.is_empty()
+            && self.base_deferred.is_empty()
+            && let Base::Layout(engine) = &mut self.base
+        {
+            self.count += 1;
+            engine.feed_break(Break::Blank(n));
+            return;
+        }
         self.ev(Ev::Break(Break::Blank(n)));
     }
 
@@ -1625,6 +2207,25 @@ impl Sink {
     pub fn begin(&mut self) {
         let tape = self.pool.pop().unwrap_or_default();
         self.stack.push((tape, self.count, Vec::new()));
+    }
+
+    /// Starts a recording with pre-allocated event and text capacities when
+    /// no recycled tape is available in the pool.
+    pub fn begin_with_capacity(&mut self, events: usize, text: usize) {
+        let tape = self.pool.pop().unwrap_or_else(|| Tape {
+            events: Vec::with_capacity(events),
+            text: String::with_capacity(text),
+            opens: Vec::new(),
+            has_containers: false,
+        });
+        self.stack.push((tape, self.count, Vec::new()));
+    }
+
+    /// Returns `true` while events are going to a recording tape (either via
+    /// [`Sink::begin`] or because the sink was created with [`Sink::recorder`]).
+    #[inline(always)]
+    pub fn is_recording(&self) -> bool {
+        !self.stack.is_empty() || matches!(self.base, Base::Tape(_))
     }
 
     /// Ends the last recording and returns its tape.
@@ -1731,6 +2332,130 @@ impl Sink {
         match self.base {
             Base::Layout(_) => Tape::default(),
             Base::Tape(tape) => tape,
+        }
+    }
+}
+
+/// A register-friendly writer for runs of plain printable ASCII words and
+/// breakable spaces on a live [`Sink`].
+///
+/// Created by [`Sink::try_fast_line`] when the sink has no active prefix,
+/// look-ahead buffer, deferred breaks, or deadline. Writes words directly into
+/// the underlying output buffer with exact line-length wrapping and commits
+/// updated column and pending-space state back on drop.
+pub struct FastLine<'a> {
+    engine: &'a mut Engine,
+    count: &'a mut usize,
+    col: isize,
+    limit: isize,
+    pending_space: bool,
+    max_left: usize,
+    written_delta: usize,
+    wrote_any: bool,
+    did_any: bool,
+}
+
+impl FastLine<'_> {
+    /// Returns `true` if a breakable space is pending before the next word.
+    #[inline(always)]
+    pub fn is_pending_space(&self) -> bool {
+        self.pending_space
+    }
+
+    /// Records a breakable space to be resolved before the next word.
+    #[inline(always)]
+    pub fn push_space(&mut self) {
+        self.pending_space = true;
+        self.did_any = true;
+    }
+
+    /// Writes a non-empty printable ASCII word (`width == word.len()`) that is
+    /// immediately followed by a breakable space. Returns `false` without
+    /// modifying state if the byte limit or column guard would be exceeded.
+    #[inline(always)]
+    pub fn write_word_space(&mut self, word: &str) -> bool {
+        let len = word.len();
+        if len > 1_000_000 || self.col > 1_000_000 {
+            return false;
+        }
+        let w = len as isize;
+        if self.pending_space {
+            if self.col + 1 + w > self.limit {
+                let need = 1 + len;
+                if need > self.max_left {
+                    return false;
+                }
+                self.engine.out.push('\n');
+                self.engine.out.push_str(word);
+                self.col = w;
+                self.max_left -= need;
+                self.written_delta += need;
+            } else if self.col > 0 {
+                let need = 1 + len;
+                if need > self.max_left {
+                    return false;
+                }
+                self.engine.out.push(' ');
+                self.engine.out.push_str(word);
+                self.col += 1 + w;
+                self.max_left -= need;
+                self.written_delta += need;
+            } else {
+                if len > self.max_left {
+                    return false;
+                }
+                self.engine.out.push_str(word);
+                self.col = w;
+                self.max_left -= len;
+                self.written_delta += len;
+            }
+        } else {
+            if len > self.max_left {
+                return false;
+            }
+            self.engine.out.push_str(word);
+            self.col += w;
+            self.max_left -= len;
+            self.written_delta += len;
+        }
+        self.pending_space = true;
+        self.wrote_any = true;
+        self.did_any = true;
+        true
+    }
+
+    /// Writes a non-empty printable ASCII word (`width == word.len()`) when no
+    /// breakable space is pending. Returns `false` if a space is pending or
+    /// the byte limit or column guard would be exceeded.
+    #[inline(always)]
+    pub fn write_word_no_space(&mut self, word: &str) -> bool {
+        let len = word.len();
+        if self.pending_space || len > 1_000_000 || self.col > 1_000_000 || len > self.max_left {
+            return false;
+        }
+        self.engine.out.push_str(word);
+        self.col += len as isize;
+        self.max_left -= len;
+        self.written_delta += len;
+        self.wrote_any = true;
+        self.did_any = true;
+        true
+    }
+}
+
+impl Drop for FastLine<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        self.engine.column = self.col;
+        self.engine.written += self.written_delta;
+        if self.wrote_any {
+            self.engine.newlines = 0;
+        }
+        if self.did_any {
+            *self.count += 1;
+        }
+        if let Some(run) = self.engine.runs.last_mut() {
+            run.space = self.pending_space;
         }
     }
 }

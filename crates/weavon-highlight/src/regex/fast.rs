@@ -103,10 +103,245 @@ enum Node {
     Null,
 }
 
+/// Direct flat matcher for the most common capture-free regex shapes
+/// (identifiers, integer literals, simple character runs, exact ASCII literals).
+/// Avoids constructing `Run` / `Cont` recursion frames and stack `Slots`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Direct {
+    Lit(Box<[u8]>),
+    Repeat(Pred),
+    CharThenRepeat {
+        first: Pred,
+        rest: Pred,
+    },
+    CharRepeatOpt {
+        first: Pred,
+        rest: Pred,
+        opt: Pred,
+    },
+    Char2Repeat {
+        first: Pred,
+        second: Pred,
+        rest: Pred,
+    },
+}
+
+impl Direct {
+    fn from_node(node: &Node) -> Option<Self> {
+        match node {
+            Node::Lit(bytes) => Some(Direct::Lit(bytes.clone())),
+            Node::Repeat { pred, lazy: false } => Some(Direct::Repeat(pred.clone())),
+            Node::Seq(items) => match items.as_ref() {
+                [Node::Char(first), Node::Alt(alts)] => match alts.as_ref() {
+                    [
+                        Node::Repeat {
+                            pred: rest,
+                            lazy: false,
+                        },
+                        Node::Null,
+                    ] => Some(Direct::CharThenRepeat {
+                        first: first.clone(),
+                        rest: rest.clone(),
+                    }),
+                    _ => None,
+                },
+                [Node::Char(first), Node::Alt(alts1), Node::Alt(alts2)] => {
+                    match (alts1.as_ref(), alts2.as_ref()) {
+                        (
+                            [
+                                Node::Repeat {
+                                    pred: rest,
+                                    lazy: false,
+                                },
+                                Node::Null,
+                            ],
+                            [Node::Char(opt), Node::Null],
+                        ) if Chars::of(rest).disjoint(Chars::of(opt)) => {
+                            Some(Direct::CharRepeatOpt {
+                                first: first.clone(),
+                                rest: rest.clone(),
+                                opt: opt.clone(),
+                            })
+                        }
+                        _ => None,
+                    }
+                }
+                [
+                    Node::Char(first),
+                    Node::Char(second),
+                    Node::Repeat {
+                        pred: rest,
+                        lazy: false,
+                    },
+                ] => Some(Direct::Char2Repeat {
+                    first: first.clone(),
+                    second: second.clone(),
+                    rest: rest.clone(),
+                }),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    fn scan_one(pred: &Pred, input: &str, pos: usize) -> Option<usize> {
+        let bytes = input.as_bytes();
+        let &b = bytes.get(pos)?;
+        if b < 128 {
+            ((pred.ascii >> b) & 1 == 1).then_some(pos + 1)
+        } else {
+            let c = input.get(pos..)?.chars().next()?;
+            pred.matches(c).then_some(pos + c.len_utf8())
+        }
+    }
+
+    #[inline(always)]
+    fn scan_repeat(
+        pred: &Pred,
+        input: &str,
+        mut pos: usize,
+        steps: &mut usize,
+        max_steps: usize,
+    ) -> Result<usize, Bail> {
+        let bytes = input.as_bytes();
+        let ascii = pred.ascii;
+        let mut budget_left = max_steps.saturating_sub(*steps);
+        while pos < bytes.len() {
+            let b = bytes[pos];
+            if b < 128 {
+                if (ascii >> b) & 1 == 0 {
+                    break;
+                }
+                if budget_left == 0 {
+                    return Err(Bail {
+                        steps: max_steps,
+                        budget_exhausted: true,
+                    });
+                }
+                budget_left -= 1;
+                pos += 1;
+            } else {
+                let Some(c) = input.get(pos..).and_then(|s| s.chars().next()) else {
+                    break;
+                };
+                if !pred.matches(c) {
+                    break;
+                }
+                if budget_left == 0 {
+                    return Err(Bail {
+                        steps: max_steps,
+                        budget_exhausted: true,
+                    });
+                }
+                budget_left -= 1;
+                pos += c.len_utf8();
+            }
+        }
+        *steps = max_steps - budget_left;
+        Ok(pos)
+    }
+
+    #[inline]
+    fn run(&self, input: &str, max_steps: usize) -> Result<(Option<usize>, usize), Bail> {
+        if max_steps == 0 {
+            return Err(Bail {
+                steps: 0,
+                budget_exhausted: true,
+            });
+        }
+        match self {
+            Direct::Lit(lit) => {
+                let n = lit.len();
+                if n > max_steps {
+                    return Err(Bail {
+                        steps: max_steps,
+                        budget_exhausted: true,
+                    });
+                }
+                if input
+                    .as_bytes()
+                    .get(..n)
+                    .is_some_and(|slice| slice == &**lit)
+                {
+                    Ok((Some(n), n))
+                } else {
+                    Ok((None, n))
+                }
+            }
+            Direct::Repeat(pred) => {
+                let mut steps = 1usize;
+                let end = Self::scan_repeat(pred, input, 0, &mut steps, max_steps)?;
+                Ok(((end > 0).then_some(end), steps))
+            }
+            Direct::CharThenRepeat { first, rest } => {
+                let Some(pos) = Self::scan_one(first, input, 0) else {
+                    return Ok((None, 1));
+                };
+                let mut steps = 2usize.min(max_steps);
+                if max_steps < 2 {
+                    return Err(Bail {
+                        steps: max_steps,
+                        budget_exhausted: true,
+                    });
+                }
+                let end = Self::scan_repeat(rest, input, pos, &mut steps, max_steps)?;
+                Ok((Some(end), steps))
+            }
+            Direct::CharRepeatOpt { first, rest, opt } => {
+                let Some(pos) = Self::scan_one(first, input, 0) else {
+                    return Ok((None, 1));
+                };
+                if max_steps < 2 {
+                    return Err(Bail {
+                        steps: max_steps,
+                        budget_exhausted: true,
+                    });
+                }
+                let mut steps = 2usize;
+                let mut end = Self::scan_repeat(rest, input, pos, &mut steps, max_steps)?;
+                if let Some(after_opt) = Self::scan_one(opt, input, end) {
+                    if steps >= max_steps {
+                        return Err(Bail {
+                            steps: max_steps,
+                            budget_exhausted: true,
+                        });
+                    }
+                    steps += 1;
+                    end = after_opt;
+                }
+                Ok((Some(end), steps))
+            }
+            Direct::Char2Repeat {
+                first,
+                second,
+                rest,
+            } => {
+                let Some(p1) = Self::scan_one(first, input, 0) else {
+                    return Ok((None, 1));
+                };
+                if max_steps < 2 {
+                    return Err(Bail {
+                        steps: max_steps,
+                        budget_exhausted: true,
+                    });
+                }
+                let Some(p2) = Self::scan_one(second, input, p1) else {
+                    return Ok((None, 2));
+                };
+                let mut steps = 2usize;
+                let end = Self::scan_repeat(rest, input, p2, &mut steps, max_steps)?;
+                Ok(((end > p2).then_some(end), steps))
+            }
+        }
+    }
+}
+
 /// A pattern in the form of the backtracking matcher.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Fast {
     root: Node,
+    direct: Option<Direct>,
     /// True when the pattern has a capture group.
     captures: bool,
 }
@@ -118,7 +353,45 @@ impl Fast {
         check(re, ONE, 0)?;
         let mut captures = false;
         let root = build(re, &mut captures)?;
-        Some(Fast { root, captures })
+        let direct = (!captures).then(|| Direct::from_node(&root)).flatten();
+        Some(Fast {
+            root,
+            direct,
+            captures,
+        })
+    }
+
+    #[inline(always)]
+    pub(super) fn has_captures(&self) -> bool {
+        self.captures
+    }
+
+    /// Matches at byte 0 of `input` when `self.captures` is false, avoiding
+    /// capture slot initialization and conversion.
+    #[inline]
+    pub(super) fn run_no_captures(
+        &self,
+        input: &str,
+        max_steps: usize,
+    ) -> Result<(Option<usize>, usize), Bail> {
+        if let Some(direct) = &self.direct {
+            return direct.run(input, max_steps);
+        }
+        let mut run = Run {
+            input,
+            slots: [None; GROUPS],
+            tries: 0,
+            steps: 0,
+            max_steps,
+            depth: 0,
+        };
+        match run.node(&self.root, 0, &Cont::Done) {
+            Ok(found) => Ok((found, run.steps)),
+            Err(reason) => Err(Bail {
+                steps: run.steps,
+                budget_exhausted: matches!(reason, BailReason::Budget),
+            }),
+        }
     }
 
     /// Matches at byte 0 of `input`: the length of the match, with the
@@ -130,6 +403,9 @@ impl Fast {
         slots: &mut Slots,
         max_steps: usize,
     ) -> Result<(Option<usize>, usize), Bail> {
+        if let Some(direct) = &self.direct {
+            return direct.run(input, max_steps);
+        }
         let mut run = Run {
             input,
             slots: [None; GROUPS],
@@ -201,7 +477,7 @@ impl Chars {
 }
 
 /// False when `pred` matches ASCII characters only.
-fn may_be_wide(pred: &CharPred) -> bool {
+pub(super) fn may_be_wide(pred: &CharPred) -> bool {
     use super::characters::CharClass;
     match pred {
         CharPred::Is(x) => *x >= 128,

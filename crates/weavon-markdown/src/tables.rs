@@ -86,13 +86,34 @@ pub(crate) fn parse_table<L: AsRef<str>>(
         pos = after;
     }
     let body = rest(lines, pos);
+    let b0 = body
+        .first()
+        .and_then(|l| {
+            let s = l.as_ref();
+            s.as_bytes().get(indent(s)).copied()
+        })
+        .unwrap_or(0);
+    let b1 = body
+        .get(1)
+        .and_then(|l| {
+            let s = l.as_ref();
+            s.as_bytes().get(indent(s)).copied()
+        })
+        .unwrap_or(0);
     let (form, (parts, used)) = forms.find_map(|form| {
         let found = match form {
-            TableForm::Grid => grid_table(body, options, parser),
-            TableForm::MultilineHeader => multiline_table(body, options, parser, false),
-            TableForm::Simple => simple_table(body, parser),
-            TableForm::MultilineHeadless => multiline_table(body, options, parser, true),
-            TableForm::Pipe => pipe_table(body, options, parser),
+            TableForm::Grid if b0 == b'+' => grid_table(body, options, parser),
+            TableForm::MultilineHeader if b0 == b'-' => {
+                multiline_table(body, options, parser, false)
+            }
+            TableForm::Simple if b0 == b'-' || b1 == b'-' => simple_table(body, parser),
+            TableForm::MultilineHeadless if b0 == b'-' => {
+                multiline_table(body, options, parser, true)
+            }
+            TableForm::Pipe if matches!(b1, b'|' | b'-' | b':' | b'+') => {
+                pipe_table(body, options, parser)
+            }
+            _ => None,
         };
         found.map(|parts| (form, parts))
     })?;
@@ -154,18 +175,33 @@ struct Parts {
 /// so an image alone in it is a figure; the resolve step removes the mark.
 pub(crate) const GRID_MARK: &str = "\u{0}grid";
 
+fn trim_space(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let mut lo = 0;
+    while lo < bytes.len() && matches!(bytes[lo], b' ' | b'\t' | b'\n' | b'\r') {
+        lo += 1;
+    }
+    let mut hi = bytes.len();
+    while hi > lo && matches!(bytes[hi - 1], b' ' | b'\t' | b'\n' | b'\r') {
+        hi -= 1;
+    }
+    s.get(lo..hi).unwrap_or("")
+}
+
 fn table_candidate<L: AsRef<str>>(lines: &[L]) -> Option<&[L]> {
     let is_dashes = |line: &L| {
-        let text = line.as_ref().trim_matches(SPACE);
-        !text.is_empty() && text.chars().all(|c| matches!(c, '-' | ' ' | ':'))
+        let bytes = trim_space(line.as_ref()).as_bytes();
+        !bytes.is_empty()
+            && matches!(bytes[0], b'-' | b':')
+            && bytes.iter().all(|&b| matches!(b, b'-' | b' ' | b':'))
     };
     let first = lines.first()?;
     let text = first.as_ref();
-    let trimmed = text.trim_start_matches(SPACE);
+    let trimmed = trim_space(text);
     let dash_start = is_dashes(first);
     let caption_first = caption_prefix(trimmed).is_some();
     if !(dash_start
-        || text.contains('|')
+        || text.as_bytes().contains(&b'|')
         || trimmed.starts_with('+')
         || caption_first
         || lines.get(1).is_some_and(is_dashes))
@@ -541,14 +577,43 @@ fn chunked_rsplit_once_pi<'a>(
     parser: &mut dyn CellParser,
 ) -> Result<Option<&'a str>, ()> {
     let bytes = line.as_bytes();
+    if bytes.len() <= 256 {
+        if bytes.len() < 2 {
+            return Ok(None);
+        }
+        if !parser.can_read() {
+            return Err(());
+        }
+        return Ok(line.rsplit_once("<?").map(|(_, tail)| tail));
+    }
     let mut hi = bytes.len();
     while hi >= 2 {
         if !parser.can_read() {
             return Err(());
         }
         let lo = hi.saturating_sub(256);
-        if let Some(rel) = bytes[lo..hi].windows(2).rposition(|w| w == b"<?") {
-            return Ok(line.get(lo + rel + 2..));
+        let chunk_lo = if lo == 0 {
+            0
+        } else {
+            let mut k = lo;
+            while k < hi && !line.is_char_boundary(k) {
+                k += 1;
+            }
+            k
+        };
+        let chunk_hi = if hi == bytes.len() {
+            hi
+        } else {
+            let mut k = hi;
+            while k > chunk_lo && !line.is_char_boundary(k) {
+                k -= 1;
+            }
+            k
+        };
+        if let Some(sub) = line.get(chunk_lo..chunk_hi)
+            && let Some(rel) = sub.rfind("<?")
+        {
+            return Ok(line.get(chunk_lo + rel + 2..));
         }
         hi = if lo == 0 { 0 } else { lo + 1 };
     }
@@ -673,7 +738,7 @@ fn pipe_table<L: AsRef<str>>(
         }
         let mut end = pos;
         let mut joined = String::new();
-        if raw_html && !scanned_pi_end {
+        if raw_html && !scanned_pi_end && (line.len() > 256 || line.as_bytes().contains(&b'<')) {
             let tail = match chunked_rsplit_once_pi(line, parser) {
                 Ok(tail) => tail,
                 Err(()) => return None,
@@ -726,9 +791,10 @@ fn pipe_table<L: AsRef<str>>(
         pos = end + 1;
     }
     let used = lines.get(..pos).unwrap_or(&[]);
-    let wide = used
-        .iter()
-        .any(|line| line.as_ref().chars().count() > options.columns);
+    let wide = used.iter().any(|line| {
+        let s = line.as_ref();
+        s.len() > options.columns && s.chars().count() > options.columns
+    });
     let total: usize = sep.iter().map(|(_, width)| width).sum();
     let col_specs = sep
         .iter()
@@ -752,11 +818,33 @@ fn pipe_table<L: AsRef<str>>(
 
 impl Parser {
     pub(crate) fn table(&mut self, lines: &[Ln], out: &mut Vec<Block>) -> Option<usize> {
+        let first = lines.first()?;
+        let b0 = first
+            .t()
+            .as_bytes()
+            .get(first.indent())
+            .copied()
+            .unwrap_or(0);
+        let b1 = lines
+            .get(1)
+            .and_then(|l| l.t().as_bytes().get(l.indent()).copied())
+            .unwrap_or(0);
+        if !matches!(b0, b'+' | b'-' | b':')
+            && !matches!(b1, b'-' | b'|' | b':' | b'+')
+            && !(matches!(b0, b'T' | b't')
+                && first
+                    .t()
+                    .get(first.indent()..)
+                    .is_some_and(|s| s.starts_with("Table:") || s.starts_with("table:")))
+        {
+            return None;
+        }
         let options = TableOptions {
             extensions: self.exts,
             columns: self.columns,
         };
-        if lines.first().is_some_and(|l| is_hrule(l.t()))
+        if matches!(b0, b'*' | b'-' | b'_')
+            && is_hrule(first.t())
             && lines.get(1).is_some_and(|l| l.is_blank())
         {
             return None;
@@ -769,7 +857,7 @@ impl Parser {
 
 impl CellParser for Parser {
     fn inlines(&mut self, text: &str) -> Vec<Inline> {
-        let t = text.trim_matches(SPACE);
+        let t = trim_space(text);
         if t.is_empty() {
             Vec::new()
         } else if ends_with_escape(t) {

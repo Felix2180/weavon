@@ -290,6 +290,20 @@ impl WordSet {
         self.may_contain(&folded) && self.holds(&folded)
     }
 
+    /// True when the set is case-insensitive.
+    #[inline]
+    pub(crate) fn is_folded(&self) -> bool {
+        self.folded
+    }
+
+    /// Iterates over all words stored in this set.
+    pub(crate) fn words(&self) -> impl Iterator<Item = &str> {
+        self.slots
+            .iter()
+            .filter(|slot| **slot != EMPTY_SLOT)
+            .filter_map(|&(start, end)| self.text.get(start as usize..end as usize))
+    }
+
     /// False when no word of the set starts with the ASCII byte `byte`.
     #[inline]
     pub(crate) fn may_start_ascii(&self, byte: u8) -> bool {
@@ -446,11 +460,127 @@ pub(crate) struct Context {
 #[derive(Default)]
 pub(crate) struct RuleIndex(pub(crate) OnceLock<Option<Box<FirstCharIndex>>>);
 
+/// Merged open-addressing lookup table for a consecutive run of plain
+/// case-sensitive keyword rules sharing identical ASCII-only delimiters.
+pub(crate) struct KeywordGroup {
+    pub(crate) start_rule: u8,
+    pub(crate) len: u8,
+    pub(crate) delims_ascii: u128,
+    lengths: u64,
+    firsts: u128,
+    text: Box<str>,
+    slots: Box<[(u32, u32, TokenType, u8)]>,
+}
+
+const EMPTY_KW_SLOT: (u32, u32, TokenType, u8) = (u32::MAX, u32::MAX, TokenType::Normal, 0);
+
+impl KeywordGroup {
+    pub(crate) fn build(
+        start_rule: usize,
+        rules: &[Rule],
+        delims_ascii: u128,
+    ) -> Option<KeywordGroup> {
+        let mut word_count = 0usize;
+        let mut text_bytes = 0usize;
+        for rule in rules {
+            let Matcher::Keyword(_, KeywordList::Resolved(words)) = &rule.matcher else {
+                return None;
+            };
+            for w in words.words() {
+                word_count += 1;
+                text_bytes += w.len();
+            }
+        }
+        if word_count == 0 {
+            return None;
+        }
+        let cap = (word_count * 2).next_power_of_two().max(4);
+        let mask = cap - 1;
+        let mut slots = vec![EMPTY_KW_SLOT; cap];
+        let mut text = String::with_capacity(text_bytes);
+        let mut lengths = 0u64;
+        let mut firsts = 0u128;
+        for (rel, rule) in rules.iter().enumerate() {
+            let Matcher::Keyword(_, KeywordList::Resolved(words)) = &rule.matcher else {
+                return None;
+            };
+            let tt = rule.attribute;
+            let rel_u8 = u8::try_from(rel).ok()?;
+            for w in words.words() {
+                if w.is_empty() {
+                    continue;
+                }
+                let mut i = word_hash(w.as_bytes()) as usize & mask;
+                let mut probes = 0usize;
+                let mut duplicate = false;
+                while slots[i].0 != u32::MAX {
+                    let (s, e, _, _) = slots[i];
+                    if text.get(s as usize..e as usize) == Some(w) {
+                        duplicate = true;
+                        break;
+                    }
+                    probes += 1;
+                    if probes >= MAX_WORD_PROBES {
+                        return None;
+                    }
+                    i = (i + 1) & mask;
+                }
+                if duplicate {
+                    continue;
+                }
+                let start = u32::try_from(text.len()).ok()?;
+                let end = u32::try_from(text.len() + w.len()).ok()?;
+                text.push_str(w);
+                lengths |= length_bit(w);
+                firsts |= first_bit(w);
+                slots[i] = (start, end, tt, rel_u8);
+            }
+        }
+        Some(KeywordGroup {
+            start_rule: u8::try_from(start_rule).ok()?,
+            len: u8::try_from(rules.len()).ok()?,
+            delims_ascii,
+            lengths,
+            firsts,
+            text: text.into_boxed_str(),
+            slots: slots.into_boxed_slice(),
+        })
+    }
+
+    #[inline]
+    pub(crate) fn lookup(&self, word: &str) -> Option<(TokenType, u8)> {
+        if (self.lengths & length_bit(word)) == 0 || (self.firsts & first_bit(word)) == 0 {
+            return None;
+        }
+        let mask = self.slots.len() - 1;
+        let mut i = word_hash(word.as_bytes()) as usize & mask;
+        while let Some(&(start, end, tt, rel)) = self.slots.get(i) {
+            if start == u32::MAX {
+                return None;
+            }
+            if self.text.get(start as usize..end as usize) == Some(word) {
+                return Some((tt, rel));
+            }
+            i = (i + 1) & mask;
+        }
+        None
+    }
+}
+
 /// Bit `i` of a mask is set when rule `i` can match before the character.
 pub(crate) struct FirstCharIndex {
     pub(crate) ascii: [u64; 128],
     /// The mask for each character that is not ASCII.
     pub(crate) other: u64,
+    /// Bitmask of ASCII bytes (`0..128`) that can start any rule not in `deferred_rules`.
+    pub(crate) static_mask: u128,
+    /// Rule indices resolved dynamically by `stop_mask_for` (plain `IncludeRules`
+    /// and case-sensitive dynamic `StringDetect("%N")`).
+    pub(crate) deferred_rules: u64,
+    /// Merged lookup tables for consecutive plain keyword rules.
+    pub(crate) kw_groups: Box<[KeywordGroup]>,
+    /// For rule index `i < 64`, the index in `kw_groups` or `u8::MAX`.
+    pub(crate) kw_group_of: [u8; 64],
 }
 
 impl Clone for RuleIndex {

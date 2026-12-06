@@ -424,9 +424,15 @@ impl<'s> Inl<'_, 's> {
                 }
                 return false;
             }
-            if let Some((k, (_, bytes))) = self.p.notes.get_key_value(key_str) {
+            if let Some((k, (body, bytes))) = self.p.notes.get_key_value(key_str) {
                 let bytes = *bytes;
                 let key_rc = Rc::clone(k);
+                let entry = match body {
+                    crate::block::NoteBody::Blocks(blocks) => Ok(blocks.clone()),
+                    crate::block::NoteBody::PlainLine(src, start, end) => {
+                        Err((Rc::clone(src), *start, *end))
+                    }
+                };
                 self.i = close + 1;
                 self.p.used_notes.push(key_rc);
                 if self.p.counting {
@@ -436,15 +442,6 @@ impl<'s> Inl<'_, 's> {
                 if !self.p.charge_expansion(bytes) {
                     return true;
                 }
-                let entry = self.p.notes.get(key_str).map(|(body, _)| match body {
-                    crate::block::NoteBody::Blocks(blocks) => Ok(blocks.clone()),
-                    crate::block::NoteBody::PlainLine(src, start, end) => {
-                        Err((Rc::clone(src), *start, *end))
-                    }
-                });
-                let Some(entry) = entry else {
-                    return false;
-                };
                 match entry {
                     Ok(blocks) => {
                         let note = self.note(blocks);
@@ -663,7 +660,7 @@ impl<'s> Inl<'_, 's> {
 
     pub(super) fn sub(&mut self, text: &str, in_link: bool) -> Vec<Inline> {
         self.p
-            .parse_inlines_in(text, in_link || self.in_link, self.depth)
+            .parse_inlines_in(text, in_link || self.in_link, self.depth, true)
     }
 
     pub(super) fn angle(&mut self, out: &mut Vec<Inline>) -> bool {

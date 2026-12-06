@@ -377,11 +377,16 @@ impl Parser {
                     j += 1;
                     continue;
                 }
-                if ind <= 3 && !is_hrule(line.t()) && self.marker(line.t(), None).is_some() {
-                    if !(self.no_final_newline && j + 1 == lines.len()) {
-                        current = self.marker(line.t(), Some(kind));
+                if ind <= 3 && !is_hrule(line.t()) {
+                    if let Some(next_m) = self.marker(line.t(), Some(kind)) {
+                        if !(self.no_final_newline && j + 1 == lines.len()) {
+                            current = Some(next_m);
+                        }
+                        break;
                     }
-                    break;
+                    if self.marker(line.t(), None).is_some() {
+                        break;
+                    }
                 }
                 if prev_blank {
                     break;
@@ -415,6 +420,26 @@ impl Parser {
             let next_line = lines.get(j).map(|l| l.n).or(self.cut_line);
             if is_example {
                 raw_items.push((item_owned, next_line));
+            } else if item_buf.len() == 1
+                && self.depth + 8 < self.max_depth
+                && self.spans.is_none()
+                && !self.ext(Extension::RebaseRelativePaths)
+                && let Some(only) = item_buf.first()
+                && !only.is_blank()
+                && only.indent() < 4
+                && (only.flags() & (LN_HAS_LT | LN_HAS_BSLASH | LN_HAS_EAGER_BLOCKER)) == 0
+                && only
+                    .t()
+                    .as_bytes()
+                    .get(only.indent())
+                    .is_some_and(u8::is_ascii_alphabetic)
+                && self.marker(only.t(), None).is_none()
+            {
+                let trimmed = Self::trim_start_space(only.t());
+                let inlines = self
+                    .try_parse_plain_inlines(trimmed)
+                    .unwrap_or_else(|| self.parse_inlines_skip_plain(trimmed));
+                items.push(vec![Block::Plain(inlines)]);
             } else {
                 let saved = std::mem::replace(&mut self.in_list, true);
                 let end_line = self.end_line;
@@ -722,20 +747,44 @@ impl Parser {
                     }
                     b
                 };
-                // A definition is a list item: a list marker ends its
-                // paragraph, and a nested ordered list starts at 1.
-                let saved = std::mem::replace(&mut self.in_list, true);
-                let blocks = self.blocks(&inner);
-                self.in_list = saved;
-                self.put_ln_buf(inner);
-                let mut blocks = blocks?;
-                if !loose {
-                    for block in &mut blocks {
-                        if let Block::Para(xs) = block {
-                            *block = Block::Plain(std::mem::take(xs));
+                let blocks = if inner.len() == 1
+                    && self.depth + 8 < self.max_depth
+                    && self.spans.is_none()
+                    && !self.ext(Extension::RebaseRelativePaths)
+                    && let Some(only) = inner.first()
+                    && !only.is_blank()
+                    && only.indent() < 4
+                    && (only.flags() & (LN_HAS_LT | LN_HAS_BSLASH | LN_HAS_EAGER_BLOCKER)) == 0
+                    && only
+                        .t()
+                        .as_bytes()
+                        .get(only.indent())
+                        .is_some_and(u8::is_ascii_alphabetic)
+                    && self.marker(only.t(), None).is_none()
+                {
+                    let trimmed = Self::trim_start_space(only.t());
+                    let inlines = self
+                        .try_parse_plain_inlines(trimmed)
+                        .unwrap_or_else(|| self.parse_inlines_skip_plain(trimmed));
+                    self.put_ln_buf(inner);
+                    vec![Block::Plain(inlines)]
+                } else {
+                    // A definition is a list item: a list marker ends its
+                    // paragraph, and a nested ordered list starts at 1.
+                    let saved = std::mem::replace(&mut self.in_list, true);
+                    let blocks = self.blocks(&inner);
+                    self.in_list = saved;
+                    self.put_ln_buf(inner);
+                    let mut blocks = blocks?;
+                    if !loose {
+                        for block in &mut blocks {
+                            if let Block::Para(xs) = block {
+                                *block = Block::Plain(std::mem::take(xs));
+                            }
                         }
                     }
-                }
+                    blocks
+                };
                 defs.push(blocks);
                 if lines.get(k).and_then(|l| self.def_marker(l.t())).is_none() {
                     k = k_back.max(k_back);
@@ -751,7 +800,7 @@ impl Parser {
                     }
                 }
             }
-            let term_inlines = self.inline_or_placeholder(term.t().trim_matches(SPACE));
+            let term_inlines = self.inline_or_placeholder(Self::trim_space(term.t()));
             items.push((term_inlines, defs));
             j = k;
         }

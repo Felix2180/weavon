@@ -329,7 +329,7 @@ pub(crate) struct Html<'a> {
     /// (`#ref-...`) the role `doc-biblioref`.
     in_cite: bool,
     /// `true` while text is written as character references for e-mail obfuscation.
-    obfuscating: bool,
+    pub(crate) obfuscating: bool,
     /// The smallest heading level of the document. Section numbers count from it.
     min_level: i64,
     /// The warnings of the conversion, in order.
@@ -368,8 +368,12 @@ pub(crate) struct Html<'a> {
     pub(crate) native: bool,
     /// Reusable buffer for MathML serialization across formulas.
     pub(crate) math_buf: String,
+    /// Reusable buffer for highlighted code HTML across code blocks.
+    pub(crate) code_buf: String,
     /// Reusable tokenizer session for the embedded syntax registry.
     pub(crate) highlight_session: Option<weavon_highlight::SliceSession<'static>>,
+    /// One-entry cache for single-class embedded syntax lookups.
+    pub(crate) last_highlight_syntax: Option<(Text, Option<&'static weavon_highlight::Syntax>)>,
 }
 
 impl<'a> Html<'a> {
@@ -419,13 +423,15 @@ impl<'a> Html<'a> {
             wrote_highlighting: false,
             native: options.native_features,
             math_buf: String::new(),
+            code_buf: String::new(),
             highlight_session: None,
+            last_highlight_syntax: None,
         }
     }
 }
 
 impl Html<'_> {
-    fn epub(&self) -> bool {
+    pub(crate) fn epub(&self) -> bool {
         matches!(self.version, Version::Epub2 | Version::Epub3)
     }
 
@@ -560,6 +566,21 @@ impl Html<'_> {
         result.map(|()| tape)
     }
 
+    /// Records what `write` writes into a pre-sized tape when no pooled tape is available.
+    pub(crate) fn record_sized(
+        &mut self,
+        events: usize,
+        text: usize,
+        write: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<Tape> {
+        #[cfg(test)]
+        RECORD_CALLS.with(|c| c.set(c.get() + 1));
+        self.out.begin_with_capacity(events, text);
+        let result = write(self);
+        let tape = self.out.end();
+        result.map(|()| tape)
+    }
+
     /// Records what `write` writes as a document, for a template.
     pub(crate) fn record_doc(
         &mut self,
@@ -608,15 +629,13 @@ impl Html<'_> {
             self.open_empty(name);
             return;
         };
-        self.out.text_parts(&["<", name]);
+        write_tag_open_prefix(&mut self.out, name);
         for &(key, value) in init {
             self.out.space();
-            self.out
-                .text_parts(&[key, "=\"", &escape_attribute_borrowed(value), "\""]);
+            write_attr_token(&mut self.out, key, value, "\"");
         }
         self.out.space();
-        self.out
-            .text_parts(&[last.0, "=\"", &escape_attribute_borrowed(last.1), "\">"]);
+        write_attr_token(&mut self.out, last.0, last.1, "\">");
     }
 
     /// Writes the start tag of an element: `<name attr="value">`.
@@ -625,15 +644,28 @@ impl Html<'_> {
             self.open_empty(name);
             return;
         };
-        self.out.text_parts(&["<", name]);
+        write_tag_open_prefix(&mut self.out, name);
         for (key, value) in init {
             self.out.space();
-            self.out
-                .text_parts(&[key, "=\"", &escape_attribute_borrowed(value), "\""]);
+            write_attr_token(&mut self.out, key, value, "\"");
         }
         self.out.space();
-        self.out
-            .text_parts(&[&last.0, "=\"", &escape_attribute_borrowed(&last.1), "\">"]);
+        write_attr_token(&mut self.out, &last.0, &last.1, "\">");
+    }
+
+    /// Writes an empty element with borrowed `(key, value)` pairs: `<name attr="value" />`.
+    pub(crate) fn void_str(&mut self, name: &str, attrs: &[(&str, &str)]) {
+        let Some((last, init)) = attrs.split_last() else {
+            self.out.text_parts(&["<", name, " />"]);
+            return;
+        };
+        write_tag_open_prefix(&mut self.out, name);
+        for &(key, value) in init {
+            self.out.space();
+            write_attr_token(&mut self.out, key, value, "\"");
+        }
+        self.out.space();
+        write_attr_token(&mut self.out, last.0, last.1, "\" />");
     }
 
     /// Writes an empty element: `<name attr="value" />`.
@@ -776,7 +808,7 @@ impl Html<'_> {
     }
 
     /// Returns `true` for `--wrap=auto`, the mode with breakable spaces.
-    fn wraps(&self) -> bool {
+    pub(crate) fn wraps(&self) -> bool {
         self.options.wrap_text == WrapOption::WrapAuto
     }
 
@@ -901,6 +933,67 @@ const TEXT_FLAGS: [u8; 256] = {
     }
     table
 };
+
+#[inline]
+fn write_tag_open_prefix(out: &mut Sink, name: &str) {
+    let tag = match name {
+        "a" => "<a",
+        "div" => "<div",
+        "span" => "<span",
+        "p" => "<p",
+        "pre" => "<pre",
+        "code" => "<code",
+        "th" => "<th",
+        "td" => "<td",
+        "tr" => "<tr",
+        "col" => "<col",
+        "h1" => "<h1",
+        "h2" => "<h2",
+        "h3" => "<h3",
+        "h4" => "<h4",
+        "h5" => "<h5",
+        "h6" => "<h6",
+        "li" => "<li",
+        "ol" => "<ol",
+        "ul" => "<ul",
+        "section" => "<section",
+        "table" => "<table",
+        "img" => "<img",
+        "sup" => "<sup",
+        _ => "",
+    };
+    if !tag.is_empty() {
+        out.text_sized(tag, tag.len());
+        return;
+    }
+    let nb = name.as_bytes();
+    if nb.len() < 31 && nb.iter().all(|&b| (0x20..=0x7e).contains(&b)) {
+        let mut buf = [0u8; 32];
+        buf[0] = b'<';
+        buf[1..1 + nb.len()].copy_from_slice(nb);
+        if let Ok(s) = std::str::from_utf8(&buf[..1 + nb.len()]) {
+            out.text_sized(s, s.len());
+            return;
+        }
+    }
+    out.text_parts(&["<", name]);
+}
+
+#[inline]
+fn write_attr_token(out: &mut Sink, key: &str, value: &str, suffix: &str) {
+    let kb = key.as_bytes();
+    let vb = value.as_bytes();
+    if kb.iter().all(|&b| (0x20..=0x7e).contains(&b))
+        && vb
+            .iter()
+            .all(|&b| (0x20..=0x7e).contains(&b) && !matches!(b, b'&' | b'<' | b'>' | b'"' | b'\''))
+    {
+        let total = kb.len() + 2 + vb.len() + suffix.len();
+        out.text_parts_sized(&[key, "=\"", value, suffix], total, total);
+        return;
+    }
+    out.text_parts(&[key, "=\"", &escape_attribute_borrowed(value), suffix]);
+}
 
 fn static_open_tag(name: &str) -> Option<&'static str> {
     Some(match name {

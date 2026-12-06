@@ -88,6 +88,14 @@ pub(crate) struct Compiled {
     pub(crate) expression: Regex,
     groups: HashMap<usize, Regex>,
     first: Option<FirstChars>,
+    /// For patterns that always consume >= 2 bytes with an ASCII byte 0:
+    /// ASCII bitmap of allowed byte 1 values. Non-ASCII byte 1 is always
+    /// allowed conservatively when `second_wide` is true.
+    second: Option<(u128, bool)>,
+    /// Required ASCII byte set: every match must contain at least one byte from
+    /// this mask (checked on short tails `<= 64` bytes to reject e.g. float/complex
+    /// regexes on integer literals without entering the matcher).
+    must_have: Option<u128>,
     /// The backtracking matcher, for a pattern where it gives the result
     /// of the set search.
     fast: Option<fast::Fast>,
@@ -103,6 +111,42 @@ impl Compiled {
         self.first.as_ref().is_none_or(|first| first.allows(c))
     }
 
+    #[inline(always)]
+    pub(crate) fn prefix_allows(&self, input: &str) -> bool {
+        let bytes = input.as_bytes();
+        if let Some(first) = &self.first {
+            let Some(&b0) = bytes.first() else {
+                return false;
+            };
+            if b0 < 128 {
+                if (first.ascii >> b0) & 1 == 0 {
+                    return false;
+                }
+            } else if !input.chars().next().is_some_and(|c| first.allows(c)) {
+                return false;
+            }
+        }
+        if let Some((second_ascii, second_wide)) = self.second {
+            let Some(&b1) = bytes.get(1) else {
+                return false;
+            };
+            if b1 < 128 {
+                if (second_ascii >> b1) & 1 == 0 {
+                    return false;
+                }
+            } else if !second_wide {
+                return false;
+            }
+        }
+        if let Some(mask) = self.must_have
+            && bytes.len() <= 64
+            && !bytes.iter().any(|&b| b < 128 && (mask >> b) & 1 != 0)
+        {
+            return false;
+        }
+        true
+    }
+
     pub(crate) fn search(
         &self,
         input: &str,
@@ -110,35 +154,54 @@ impl Compiled {
         dead_ends: &mut DeadEnds,
         base: usize,
     ) -> Option<(Option<RegexMatch>, usize)> {
-        if let Some(first) = &self.first
-            && !input.chars().next().is_some_and(|c| first.allows(c))
-        {
+        if !self.prefix_allows(input) {
             return None;
         }
         let mut fast_steps = 0;
         let compiled_key = std::ptr::from_ref(self) as usize;
         if let Some(fast) = &self.fast
-            && !(self.probe && dead_ends.1.contains(&compiled_key))
+            && !(self.probe && !dead_ends.1.is_empty() && dead_ends.1.contains(&compiled_key))
         {
-            let mut slots = [None; fast::GROUPS];
-            match fast.run(input, &mut slots, max_steps) {
-                Ok((found, steps)) => {
-                    let found = found.map(|len| RegexMatch {
-                        len,
-                        captures: (0..)
-                            .zip(slots)
-                            .filter_map(|(group, slot)| Some((group, slot?)))
-                            .collect(),
-                    });
-                    return Some((found, steps));
-                }
-                Err(bail) => {
-                    fast_steps = bail.steps;
-                    if bail.budget_exhausted || fast_steps >= max_steps {
-                        return Some((None, fast_steps.min(max_steps)));
+            if !fast.has_captures() {
+                match fast.run_no_captures(input, max_steps) {
+                    Ok((found, steps)) => {
+                        let found = found.map(|len| RegexMatch {
+                            len,
+                            captures: BTreeMap::new(),
+                        });
+                        return Some((found, steps));
                     }
-                    if self.probe {
-                        dead_ends.1.insert(compiled_key);
+                    Err(bail) => {
+                        fast_steps = bail.steps;
+                        if bail.budget_exhausted || fast_steps >= max_steps {
+                            return Some((None, fast_steps.min(max_steps)));
+                        }
+                        if self.probe {
+                            dead_ends.1.insert(compiled_key);
+                        }
+                    }
+                }
+            } else {
+                let mut slots = [None; fast::GROUPS];
+                match fast.run(input, &mut slots, max_steps) {
+                    Ok((found, steps)) => {
+                        let found = found.map(|len| RegexMatch {
+                            len,
+                            captures: (0..)
+                                .zip(slots)
+                                .filter_map(|(group, slot)| Some((group, slot?)))
+                                .collect(),
+                        });
+                        return Some((found, steps));
+                    }
+                    Err(bail) => {
+                        fast_steps = bail.steps;
+                        if bail.budget_exhausted || fast_steps >= max_steps {
+                            return Some((None, fast_steps.min(max_steps)));
+                        }
+                        if self.probe {
+                            dead_ends.1.insert(compiled_key);
+                        }
                     }
                 }
             }
@@ -180,14 +243,150 @@ pub(crate) fn compile(
     minimal: bool,
 ) -> Result<Compiled, String> {
     let expression = compile_expression(pattern, case_sensitive, minimal)?;
+    let first = first_chars_of_match(&expression);
+    let must_have = required_ascii_mask(&expression, 0).filter(|&mask| {
+        mask.count_ones() <= 6
+            && first
+                .as_ref()
+                .is_none_or(|f| (f.ascii & !mask) != 0 || f.preds.iter().any(fast::may_be_wide))
+    });
     Ok(Compiled {
         groups: capturing_groups(&expression),
-        first: first_chars_of_match(&expression),
+        first,
+        second: second_chars_of_match(&expression),
+        must_have,
         fast: fast::Fast::new(&expression),
         ordered: ordered_search_applies(&expression),
         probe: probe_applies(&expression),
         expression,
     })
+}
+
+/// Summary of the first two bytes of a pattern, used to derive a fast 2nd-byte
+/// filter for patterns that always match >= 2 bytes starting with an ASCII byte.
+#[derive(Clone, Copy)]
+struct Prefix2 {
+    min_len: u8,
+    nullable: bool,
+    len1_possible: bool,
+    b0_ascii: u128,
+    b0_wide: bool,
+    b1_ascii: u128,
+    b1_wide: bool,
+}
+
+impl Prefix2 {
+    const EPS: Self = Self {
+        min_len: 0,
+        nullable: true,
+        len1_possible: false,
+        b0_ascii: 0,
+        b0_wide: false,
+        b1_ascii: 0,
+        b1_wide: false,
+    };
+
+    fn alt(self, other: Self) -> Self {
+        Self {
+            min_len: self.min_len.min(other.min_len),
+            nullable: self.nullable || other.nullable,
+            len1_possible: self.len1_possible || other.len1_possible,
+            b0_ascii: self.b0_ascii | other.b0_ascii,
+            b0_wide: self.b0_wide || other.b0_wide,
+            b1_ascii: self.b1_ascii | other.b1_ascii,
+            b1_wide: self.b1_wide || other.b1_wide,
+        }
+    }
+
+    fn concat(self, other: Self) -> Self {
+        let mut b0_ascii = self.b0_ascii;
+        let mut b0_wide = self.b0_wide;
+        let mut b1_ascii = self.b1_ascii;
+        let mut b1_wide = self.b1_wide;
+        if self.nullable {
+            b0_ascii |= other.b0_ascii;
+            b0_wide |= other.b0_wide;
+            b1_ascii |= other.b1_ascii;
+            b1_wide |= other.b1_wide;
+        }
+        if self.len1_possible {
+            if self.b0_wide {
+                b1_ascii = u128::MAX;
+                b1_wide = true;
+            } else {
+                b1_ascii |= other.b0_ascii;
+                b1_wide |= other.b0_wide;
+            }
+        }
+        Self {
+            min_len: self.min_len.saturating_add(other.min_len).min(2),
+            nullable: self.nullable && other.nullable,
+            len1_possible: (self.nullable && other.len1_possible)
+                || (self.len1_possible && other.nullable),
+            b0_ascii,
+            b0_wide,
+            b1_ascii,
+            b1_wide,
+        }
+    }
+}
+
+fn prefix2_of(re: &Regex, depth: usize) -> Option<Prefix2> {
+    if depth > MAX_FIRST_DEPTH {
+        return None;
+    }
+    match re {
+        Regex::MatchChar(p) => Some(Prefix2 {
+            min_len: 1,
+            nullable: false,
+            len1_possible: true,
+            b0_ascii: p.ascii_bits(),
+            b0_wide: fast::may_be_wide(p),
+            b1_ascii: 0,
+            b1_wide: false,
+        }),
+        Regex::MatchAnyChar => Some(Prefix2 {
+            min_len: 1,
+            nullable: false,
+            len1_possible: true,
+            b0_ascii: u128::MAX,
+            b0_wide: true,
+            b1_ascii: 0,
+            b1_wide: false,
+        }),
+        Regex::MatchNull
+        | Regex::AssertBeginning
+        | Regex::AssertEnd
+        | Regex::AssertWordBoundary
+        | Regex::AssertPositive(..)
+        | Regex::AssertNegative(..) => Some(Prefix2::EPS),
+        Regex::MatchCapture(_, r) | Regex::Possessive(r) => prefix2_of(r, depth + 1),
+        Regex::MatchSome(r) | Regex::Lazy(r) => {
+            let one = prefix2_of(r, depth + 1)?;
+            // `r+` is `r` followed by zero or more `r`s; for the first 2 bytes,
+            // repeating at most twice captures all possible byte-0 and byte-1 values.
+            let two = one.concat(one);
+            Some(one.alt(two))
+        }
+        Regex::MatchAlt(a, b) => Some(prefix2_of(a, depth + 1)?.alt(prefix2_of(b, depth + 1)?)),
+        Regex::MatchConcat(items) => {
+            let mut acc = Prefix2::EPS;
+            for item in items {
+                acc = acc.concat(prefix2_of(item, depth + 1)?);
+            }
+            Some(acc)
+        }
+        Regex::MatchDynamic(_) | Regex::MatchCaptured(..) | Regex::Subroutine(_) => None,
+    }
+}
+
+fn second_chars_of_match(re: &Regex) -> Option<(u128, bool)> {
+    let p = prefix2_of(re, 0)?;
+    if p.min_len >= 2 && !p.b0_wide && !(p.b1_ascii == u128::MAX && p.b1_wide) {
+        Some((p.b1_ascii, p.b1_wide))
+    } else {
+        None
+    }
 }
 
 /// The characters that can start a match: each match of the pattern
@@ -236,6 +435,46 @@ fn first_chars_of_match(re: &Regex) -> Option<FirstChars> {
 }
 
 /// Adds the characters that can start a non-empty match of `re` to `out`.
+/// Returns a small ASCII byte bitmask where every match of `re` must contain at
+/// least one byte from the mask, or `None` if unknown or not purely ASCII.
+fn required_ascii_mask(re: &Regex, depth: usize) -> Option<u128> {
+    if depth > MAX_FIRST_DEPTH {
+        return None;
+    }
+    match re {
+        Regex::MatchChar(p) => {
+            if fast::may_be_wide(p) {
+                return None;
+            }
+            let mut mask = 0u128;
+            for b in 0u8..128 {
+                if p.matches(char::from(b)) {
+                    mask |= 1u128 << b;
+                }
+            }
+            (mask != 0).then_some(mask)
+        }
+        Regex::MatchSome(r) | Regex::Lazy(r) | Regex::Possessive(r) | Regex::MatchCapture(_, r) => {
+            required_ascii_mask(r, depth + 1)
+        }
+        Regex::MatchAlt(a, b) => {
+            Some(required_ascii_mask(a, depth + 1)? | required_ascii_mask(b, depth + 1)?)
+        }
+        Regex::MatchConcat(items) => {
+            let mut best: Option<u128> = None;
+            for item in items {
+                if let Some(m) = required_ascii_mask(item, depth + 1)
+                    && best.is_none_or(|b| m.count_ones() < b.count_ones())
+                {
+                    best = Some(m);
+                }
+            }
+            best
+        }
+        _ => None,
+    }
+}
+
 /// The result tells whether `re` can match the empty string; `None` when
 /// the first characters are not known.
 fn nullable_first_into(re: &Regex, out: &mut Vec<CharPred>, depth: usize) -> Option<bool> {

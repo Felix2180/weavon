@@ -5,6 +5,36 @@ impl Inl<'_, '_> {
     /// matches all parentheses of the text; escaped ones do not count.
     pub(super) fn paren_close(&mut self, open: usize) -> Option<usize> {
         if !self.ix.tables.borrow().parens_ready {
+            // Fast bounded scan for common short parenthesized destinations
+            // before allocating and filling the full `parens` table.
+            if self.s.byte(open) == Some(b'(') && !self.escaped(open) {
+                let bytes = self.s.bytes();
+                let hi = self.s.hi;
+                let limit = (open + 1 + 128).min(hi);
+                let mut k = open + 1;
+                let mut depth = 0usize;
+                let mut clean = true;
+                while k < limit {
+                    match bytes[k] {
+                        b'\\' => {
+                            clean = false;
+                            break;
+                        }
+                        b'(' => depth += 1,
+                        b')' => {
+                            if depth == 0 {
+                                return Some(k);
+                            }
+                            depth -= 1;
+                        }
+                        _ => {}
+                    }
+                    k += 1;
+                }
+                if clean && limit == hi {
+                    return None;
+                }
+            }
             self.widened(Self::fill_paren_matches);
         }
         let close = *self.ix.tables.borrow().parens.get(open)?;
@@ -381,44 +411,50 @@ impl Inl<'_, '_> {
         if !self.may_be_key(key_range.clone()) {
             return false;
         }
-        let mut key = std::mem::take(&mut self.p.scratch);
-        key.clear();
-        {
-            let slice = self.slice(key_range.start, key_range.end);
-            let mut need_space = false;
-            for c in slice.chars() {
-                if c.is_whitespace() {
-                    if !key.is_empty() {
-                        need_space = true;
+        let slice = self.slice(key_range.start, key_range.end);
+        let bytes = slice.as_bytes();
+        let already_normal =
+            !bytes.is_empty() && bytes[0] > b' ' && bytes[bytes.len() - 1] > b' ' && {
+                let mut ok = true;
+                let mut prev_space = false;
+                for &b in bytes {
+                    if b >= 0x80 || b.is_ascii_uppercase() || (b < b' ') {
+                        ok = false;
+                        break;
                     }
-                } else {
-                    if need_space {
-                        key.push(' ');
-                        need_space = false;
-                    }
-                    if c.is_ascii() {
-                        key.push(c.to_ascii_lowercase());
-                    } else {
-                        for lc in c.to_lowercase() {
-                            key.push(lc);
+                    if b == b' ' {
+                        if prev_space {
+                            ok = false;
+                            break;
                         }
+                        prev_space = true;
+                    } else {
+                        prev_space = false;
                     }
                 }
-            }
-        }
+                ok
+            };
+        let mut key_buf = if already_normal {
+            None
+        } else {
+            let mut key = std::mem::take(&mut self.p.scratch);
+            crate::block::normalize_key_into(slice, &mut key);
+            Some(key)
+        };
+        let key_str = match &key_buf {
+            Some(key) => key.as_str(),
+            None => slice,
+        };
         let found = self
             .p
             .refs
-            .get(key.as_str())
+            .get(key_str)
             .map(|(target, attr)| (target, Some(attr)))
-            .or_else(|| {
-                self.p
-                    .header_refs
-                    .get(key.as_str())
-                    .map(|target| (target, None))
-            });
+            .or_else(|| self.p.header_refs.get(key_str).map(|target| (target, None)));
         let Some((target, attr)) = found else {
-            self.p.scratch = key;
+            if let Some(key) = key_buf.take() {
+                self.p.scratch = key;
+            }
             return false;
         };
         let mut bytes = target.url.len().saturating_add(target.title.len()) as u64;
@@ -434,7 +470,9 @@ impl Inl<'_, '_> {
             }
         }
         let (target, mut attr) = (target.clone(), attr.cloned().unwrap_or_default());
-        self.p.scratch = key;
+        if let Some(key) = key_buf {
+            self.p.scratch = key;
+        }
         if !self.p.charge_expansion(bytes) {
             self.i = k;
             return true;

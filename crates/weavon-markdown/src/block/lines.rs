@@ -1,5 +1,176 @@
 use super::*;
 
+/// Line byte-presence flags computed once in a single SWAR pass.
+/// Each bit is a conservative superset: if cleared, the corresponding byte(s)
+/// are guaranteed absent from the line (and any suffix produced by `dedent`/`tail`).
+pub(crate) const LN_HAS_TOKEN_SPECIAL: u8 = 1 << 0;
+pub(crate) const LN_HAS_TOKEN_START: u8 = 1 << 1;
+pub(crate) const LN_HAS_LT: u8 = 1 << 2;
+pub(crate) const LN_HAS_BSLASH: u8 = 1 << 3;
+pub(crate) const LN_HAS_LBRACKET: u8 = 1 << 4;
+pub(crate) const LN_HAS_EAGER_BLOCKER: u8 = 1 << 5;
+pub(crate) const LN_HAS_CR: u8 = 1 << 6;
+pub(crate) const LN_HAS_TAB: u8 = 1 << 7;
+
+const LINE_FLAGS: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let token_special = b"<>\"'}$\\()`]%";
+    let mut i = 0;
+    while i < token_special.len() {
+        t[token_special[i] as usize] |= LN_HAS_TOKEN_SPECIAL;
+        i += 1;
+    }
+    let token_start = b"`$\\<]{";
+    let mut i = 0;
+    while i < token_start.len() {
+        t[token_start[i] as usize] |= LN_HAS_TOKEN_START;
+        i += 1;
+    }
+    let eager_blocker = b"[@\\$<^{";
+    let mut i = 0;
+    while i < eager_blocker.len() {
+        t[eager_blocker[i] as usize] |= LN_HAS_EAGER_BLOCKER;
+        i += 1;
+    }
+    t[b'<' as usize] |= LN_HAS_LT;
+    t[b'\\' as usize] |= LN_HAS_BSLASH;
+    t[b'[' as usize] |= LN_HAS_LBRACKET;
+    t[b'\r' as usize] |= LN_HAS_CR;
+    t[b'\t' as usize] |= LN_HAS_TAB;
+    t
+};
+
+/// Computes the conservative trigger-byte flags for a line slice.
+#[inline]
+pub(super) fn scan_line_flags(bytes: &[u8]) -> u8 {
+    let mut f0 = 0u8;
+    let mut f1 = 0u8;
+    let (chunks, rem) = bytes.as_chunks::<8>();
+    for c in chunks {
+        f0 |= LINE_FLAGS[usize::from(c[0])]
+            | LINE_FLAGS[usize::from(c[1])]
+            | LINE_FLAGS[usize::from(c[2])]
+            | LINE_FLAGS[usize::from(c[3])];
+        f1 |= LINE_FLAGS[usize::from(c[4])]
+            | LINE_FLAGS[usize::from(c[5])]
+            | LINE_FLAGS[usize::from(c[6])]
+            | LINE_FLAGS[usize::from(c[7])];
+    }
+    let mut flags = f0 | f1;
+    for &b in rem {
+        flags |= LINE_FLAGS[usize::from(b)];
+    }
+    flags
+}
+
+/// Computes leading space count and blank-line status in one pass.
+#[inline]
+fn indent_and_blank(bytes: &[u8], has_tab: bool) -> (usize, bool) {
+    let mut spaces = 0usize;
+    while spaces < bytes.len() && bytes[spaces] == b' ' {
+        spaces += 1;
+    }
+    crate::step(spaces);
+    let is_blank = if spaces == bytes.len() {
+        true
+    } else if has_tab && bytes[spaces] == b'\t' {
+        let mut k = spaces + 1;
+        while k < bytes.len() && matches!(bytes[k], b' ' | b'\t') {
+            k += 1;
+        }
+        crate::step(k - spaces);
+        k == bytes.len()
+    } else {
+        false
+    };
+    (spaces, is_blank)
+}
+
+/// SWAR test for any `b'\n'` byte in an 8-byte word.
+#[inline(always)]
+fn swar_has_newline(word: u64) -> u64 {
+    const NL: u64 = 0x0A0A_0A0A_0A0A_0A0A;
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    let x = word ^ NL;
+    x.wrapping_sub(LO) & !x & HI
+}
+
+/// Splits `doc_src` into lines in a single SWAR pass, collecting line-start
+/// offsets and per-line trigger flags without separate `\n` or `\t` scans.
+pub(super) fn scan_document_lines(
+    doc_src: &Rc<str>,
+    tab_stop: usize,
+    lines: &mut Vec<Ln>,
+    mut check_cancel: impl FnMut() -> bool,
+) -> bool {
+    let bytes = doc_src.as_bytes();
+    let mut emit_line = |start: usize, end: usize, fl: u8| -> bool {
+        if !check_cancel() {
+            return false;
+        }
+        let n = u32::try_from(lines.len() + 1).unwrap_or(u32::MAX);
+        if (fl & LN_HAS_TAB) == 0 {
+            lines.push(Ln::from_shared_flagged(
+                Rc::clone(doc_src),
+                start,
+                end,
+                fl,
+                n,
+            ));
+        } else {
+            let line = doc_src.get(start..end).unwrap_or("");
+            let mut ln = Ln::new(expand_tabs(line, tab_stop), n);
+            ln.raw = Some(Rc::from(line));
+            lines.push(ln);
+        }
+        true
+    };
+
+    let (chunks, rem) = bytes.as_chunks::<8>();
+    let mut line_start = 0usize;
+    let mut flags = 0u8;
+    for (ci, c) in chunks.iter().enumerate() {
+        let word = u64::from_ne_bytes(*c);
+        if swar_has_newline(word) == 0 {
+            flags |= LINE_FLAGS[usize::from(c[0])]
+                | LINE_FLAGS[usize::from(c[1])]
+                | LINE_FLAGS[usize::from(c[2])]
+                | LINE_FLAGS[usize::from(c[3])]
+                | LINE_FLAGS[usize::from(c[4])]
+                | LINE_FLAGS[usize::from(c[5])]
+                | LINE_FLAGS[usize::from(c[6])]
+                | LINE_FLAGS[usize::from(c[7])];
+        } else {
+            let base = ci * 8;
+            for (k, &b) in c.iter().enumerate() {
+                if b == b'\n' {
+                    if !emit_line(line_start, base + k, flags) {
+                        return false;
+                    }
+                    line_start = base + k + 1;
+                    flags = 0;
+                } else {
+                    flags |= LINE_FLAGS[usize::from(b)];
+                }
+            }
+        }
+    }
+    let rem_base = chunks.len() * 8;
+    for (k, &b) in rem.iter().enumerate() {
+        if b == b'\n' {
+            if !emit_line(line_start, rem_base + k, flags) {
+                return false;
+            }
+            line_start = rem_base + k + 1;
+            flags = 0;
+        } else {
+            flags |= LINE_FLAGS[usize::from(b)];
+        }
+    }
+    emit_line(line_start, bytes.len(), flags)
+}
+
 /// One input line after tab expansion, with its 1-based line number.
 ///
 /// A line of a nested container shares the text of the outer line, so that
@@ -17,6 +188,8 @@ pub(crate) struct Ln {
     spaces: Cell<usize>,
     /// The line has only spaces and tabs.
     blank: bool,
+    /// Conservative bitmask of trigger bytes present in the line.
+    flags: u8,
     /// The input text of the line when it has a tab: code blocks keep the
     /// tabs (`--preserve-tabs`).
     pub(super) raw: Option<Rc<str>>,
@@ -33,48 +206,44 @@ impl AsRef<str> for Ln {
 impl Ln {
     pub(crate) fn new(t: impl AsRef<str>, n: u32) -> Self {
         let t = t.as_ref();
-        crate::step(t.len());
+        let bytes = t.as_bytes();
+        crate::step(bytes.len());
+        let flags = scan_line_flags(bytes);
+        let (spaces, blank) = indent_and_blank(bytes, (flags & LN_HAS_TAB) != 0);
         Ln {
-            spaces: Cell::new(indent(t)),
-            blank: blank(t),
+            spaces: Cell::new(spaces),
+            blank,
+            flags,
             src: Rc::from(t),
             off: Cell::new(0),
-            end: t.len(),
+            end: bytes.len(),
             raw: None,
             n,
         }
     }
 
-    /// Makes a line that slices `start..end` of a shared buffer `src`.
-    pub(super) fn from_shared(src: Rc<str>, start: usize, end: usize, n: u32) -> Self {
-        let t = src.get(start..end).unwrap_or("");
-        crate::step(t.len());
+    /// Makes a line that slices `start..end` of a shared buffer `src` with
+    /// precomputed trigger flags (guaranteed tab-free).
+    pub(super) fn from_shared_flagged(
+        src: Rc<str>,
+        start: usize,
+        end: usize,
+        flags: u8,
+        n: u32,
+    ) -> Self {
+        let bytes = src.as_bytes().get(start..end).unwrap_or(&[]);
+        crate::step(bytes.len());
+        let (spaces, blank) = indent_and_blank(bytes, false);
         Ln {
-            spaces: Cell::new(indent(t)),
-            blank: blank(t),
+            spaces: Cell::new(spaces),
+            blank,
+            flags,
             src,
             off: Cell::new(start),
             end,
             raw: None,
             n,
         }
-    }
-
-    /// Makes a line from `start..end` of `src`, expanding tabs only when present.
-    pub(super) fn expanded_shared(
-        src: &Rc<str>,
-        start: usize,
-        end: usize,
-        tab_stop: usize,
-        n: u32,
-    ) -> Self {
-        let line = src.get(start..end).unwrap_or("");
-        if !line.contains('\t') {
-            return Ln::from_shared(Rc::clone(src), start, end, n);
-        }
-        let mut ln = Ln::new(expand_tabs(line, tab_stop), n);
-        ln.raw = Some(Rc::from(line));
-        ln
     }
 
     /// Makes an empty blank line sharing `src` at `self.end..self.end` (zero allocation,
@@ -91,9 +260,46 @@ impl Ln {
             end: self.end,
             spaces: Cell::new(0),
             blank: true,
+            flags: 0,
             raw: None,
             n,
         }
+    }
+
+    /// Returns the precomputed conservative byte-presence flags of this line.
+    #[inline(always)]
+    pub(crate) fn flags(&self) -> u8 {
+        self.flags
+    }
+
+    #[inline(always)]
+    pub(crate) fn has_token_special(&self) -> bool {
+        (self.flags & LN_HAS_TOKEN_SPECIAL) != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn has_token_start(&self) -> bool {
+        (self.flags & LN_HAS_TOKEN_START) != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn has_lt(&self) -> bool {
+        (self.flags & LN_HAS_LT) != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn has_bslash(&self) -> bool {
+        (self.flags & LN_HAS_BSLASH) != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn has_lbracket(&self) -> bool {
+        (self.flags & LN_HAS_LBRACKET) != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn has_cr(&self) -> bool {
+        (self.flags & LN_HAS_CR) != 0
     }
 
     /// Returns the text of the line without up to `cols` columns of
@@ -155,7 +361,8 @@ impl Ln {
     }
 
     /// Returns the number of leading spaces.
-    pub(super) fn indent(&self) -> usize {
+    #[inline(always)]
+    pub(crate) fn indent(&self) -> usize {
         self.spaces.get()
     }
 
@@ -203,6 +410,7 @@ impl Ln {
     }
 
     /// Returns true when the line has only spaces and tabs.
+    #[inline(always)]
     pub(crate) fn is_blank(&self) -> bool {
         self.blank
     }
@@ -217,12 +425,14 @@ impl Ln {
             end: self.end,
             spaces: Cell::new(self.indent() - k),
             blank: self.blank,
+            flags: self.flags,
             raw: self.raw.clone(),
             n: self.n,
         }
     }
 
     /// Returns the text of the line.
+    #[inline(always)]
     pub(crate) fn t(&self) -> &str {
         self.src.get(self.off.get()..self.end).unwrap_or("")
     }
@@ -239,7 +449,7 @@ impl Ln {
             let (spaces, blank) = if removed <= self.indent() {
                 (self.indent() - removed, self.blank)
             } else {
-                (indent(rest), blank(rest))
+                indent_and_blank(rest.as_bytes(), (self.flags & LN_HAS_TAB) != 0)
             };
             Ln {
                 src: Rc::clone(&self.src),
@@ -247,6 +457,7 @@ impl Ln {
                 end: self.end,
                 spaces: Cell::new(spaces),
                 blank,
+                flags: self.flags,
                 raw: self.raw.clone(),
                 n,
             }
@@ -465,6 +676,19 @@ impl Tokens {
             at: self.offset,
         };
         index.borrow_mut().read_through(view, self.offset + j);
+    }
+
+    /// Advances the frontier to `j` without scanning lines `< j` that were
+    /// already consumed by completed blocks.
+    pub(super) fn skip_to(&self, all: &[Ln], j: usize) {
+        let Some(index) = &self.index else {
+            return;
+        };
+        let view = View {
+            lines: all,
+            at: self.offset,
+        };
+        index.borrow_mut().skip_to(view, self.offset + j);
     }
 
     /// Returns the tokens of `lines` when they are a part of this slice and

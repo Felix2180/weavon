@@ -30,7 +30,11 @@ impl Html<'_> {
                 continue;
             }
             if !first {
-                self.out.text(separator);
+                if separator == "\n" {
+                    self.out.newline();
+                } else {
+                    self.out.text(separator);
+                }
             }
             first = false;
             self.block_with(block, depth, extra.to_vec())?;
@@ -84,11 +88,27 @@ impl Html<'_> {
             return Ok(());
         }
         if self.options.highlight_style.is_some() {
-            let id = if attr.id.is_empty() {
+            let mut cb_buf = [0u8; 32];
+            let id: &str = if attr.id.is_empty() {
                 self.code_blocks += 1;
-                format!("cb{}", self.code_blocks)
+                let mut n = self.code_blocks;
+                let mut digits = [0u8; 20];
+                let mut at = digits.len();
+                loop {
+                    at -= 1;
+                    digits[at] = b'0' + (n % 10) as u8;
+                    n /= 10;
+                    if n == 0 {
+                        break;
+                    }
+                }
+                let dlen = digits.len() - at;
+                cb_buf[0] = b'c';
+                cb_buf[1] = b'b';
+                cb_buf[2..2 + dlen].copy_from_slice(&digits[at..]);
+                std::str::from_utf8(&cb_buf[..2 + dlen]).unwrap_or_default()
             } else {
-                attr.id.to_string()
+                attr.id.as_str()
             };
             let highlight_attr = if literate {
                 let mut attr = attr.clone();
@@ -101,7 +121,7 @@ impl Html<'_> {
             } else {
                 Cow::Borrowed(attr)
             };
-            if self.highlighted_block(&highlight_attr, &code, &id, &extra)? {
+            if self.highlighted_block(&highlight_attr, &code, id, &extra)? {
                 return Ok(());
             }
         }
@@ -255,24 +275,51 @@ impl Html<'_> {
         depth: usize,
         extra: Attrs,
     ) -> Result<()> {
-        let mut attrs = self.list_class();
-        attrs.extend(extra);
-        self.open("dl", &attrs);
+        let no_dl_class = !(self.incremental && !self.revealjs()) && extra.is_empty();
+        if no_dl_class {
+            self.out.text_sized("<dl>", 4);
+        } else {
+            let mut attrs = self.list_class();
+            attrs.extend(extra);
+            self.open("dl", &attrs);
+        }
         self.out.newline();
+        let no_item_class = !(self.incremental && self.revealjs());
         for (term, definitions) in items {
             self.out.cr();
-            let class = self.list_item_class();
-            self.inline_element("dt", &class, |w| w.inlines(term, depth))?;
+            if no_item_class {
+                self.out.text_sized("<dt>", 4);
+                self.inlines(term, depth)?;
+                self.out.text_sized("</dt>", 5);
+            } else {
+                let class = self.list_item_class();
+                self.inline_element("dt", &class, |w| w.inlines(term, depth))?;
+            }
             self.out.newline();
             for definition in definitions {
                 self.out.cr();
-                let class = self.list_item_class();
-                self.block_element("dd", &class, |w| w.blocks(definition, depth))?;
+                if no_item_class
+                    && self.slides.is_none()
+                    && let [Block::Plain(inlines)] = definition.as_slice()
+                {
+                    let def_depth = self.enter(depth)?;
+                    self.out.text_sized("<dd>", 4);
+                    self.out.newline();
+                    self.block_level += 1;
+                    let res = self.inlines(inlines, def_depth);
+                    self.block_level -= 1;
+                    res?;
+                    self.out.newline();
+                    self.out.text_sized("</dd>", 5);
+                } else {
+                    let class = self.list_item_class();
+                    self.block_element("dd", &class, |w| w.blocks(definition, depth))?;
+                }
             }
             self.out.newline();
         }
         self.out.cr();
-        self.out.text("</dl>");
+        self.out.text_sized("</dl>", 5);
         Ok(())
     }
 
@@ -574,10 +621,25 @@ impl Html<'_> {
     }
 
     fn list_items(&mut self, items: &[Vec<Block>], depth: usize) -> Result<()> {
+        let no_li_class = !(self.incremental && self.revealjs());
         for item in items {
             self.out.cr();
-            let class = self.list_item_class();
-            self.inline_element("li", &class, |w| w.task_item(item, depth))?;
+            if no_li_class
+                && self.slides.is_none()
+                && let [Block::Plain(inlines)] = item.as_slice()
+                && task_marker(item).is_none()
+            {
+                let item_depth = self.enter(depth)?;
+                self.out.text_sized("<li>", 4);
+                self.block_level += 1;
+                let res = self.inlines(inlines, item_depth);
+                self.block_level -= 1;
+                res?;
+                self.out.text_sized("</li>", 5);
+            } else {
+                let class = self.list_item_class();
+                self.inline_element("li", &class, |w| w.task_item(item, depth))?;
+            }
         }
         Ok(())
     }
@@ -666,6 +728,32 @@ impl Html<'_> {
         depth: usize,
         extra: Attrs,
     ) -> Result<()> {
+        if list_attrs.start == 1
+            && list_attrs.style != ListNumberStyle::Example
+            && !(self.incremental && !self.revealjs())
+            && extra.is_empty()
+        {
+            let style = match list_attrs.style {
+                ListNumberStyle::DefaultStyle => None,
+                ListNumberStyle::Example | ListNumberStyle::Decimal => {
+                    Some(("1", "list-style-type: decimal"))
+                }
+                ListNumberStyle::LowerRoman => Some(("i", "list-style-type: lower-roman")),
+                ListNumberStyle::UpperRoman => Some(("I", "list-style-type: upper-roman")),
+                ListNumberStyle::LowerAlpha => Some(("a", "list-style-type: lower-alpha")),
+                ListNumberStyle::UpperAlpha => Some(("A", "list-style-type: upper-alpha")),
+            };
+            match style {
+                None => self.open_empty("ol"),
+                Some((letter, _)) if self.html5() => self.open_str("ol", &[("type", letter)]),
+                Some((_, css)) => self.open_str("ol", &[("style", css)]),
+            }
+            self.out.newline();
+            self.list_items(items, depth)?;
+            self.out.cr();
+            self.close("ol");
+            return Ok(());
+        }
         let mut attrs = self.list_class();
         if list_attrs.start != 1 {
             attrs.push(("start".into(), list_attrs.start.to_string()));

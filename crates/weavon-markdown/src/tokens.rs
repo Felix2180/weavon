@@ -152,11 +152,255 @@ fn slot(mark: Mark) -> Option<usize> {
     })
 }
 
+/// Conservative same-line check for `TokenIndex::reach`: returns `true` only
+/// when every literal token starting on `t` is proven to close on `t` itself
+/// (or not open a token at all), so `reach` can return `j` without populating
+/// `TokenIndex`. Returns `false` for any multi-line or non-trivial construct.
+fn same_line_tokens_stay_on_line(t: &str, rules: TokenRules) -> bool {
+    let bytes = t.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    while i < len {
+        let b = bytes[i];
+        if !matches!(b, b'`' | b'$' | b'\\' | b'<' | b']' | b'{') {
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\\' => {
+                if rules.raw_tex && t.get(i..).is_some_and(|r| r.starts_with("\\begin{")) {
+                    return false;
+                }
+                if (rules.double_backslash_math
+                    && bytes.get(i + 1) == Some(&b'\\')
+                    && matches!(bytes.get(i + 2), Some(b'(' | b'[')))
+                    || (rules.single_backslash_math
+                        && matches!(bytes.get(i + 1), Some(b'(' | b'[')))
+                {
+                    return false;
+                }
+                i += 2;
+            }
+            b'`' => {
+                let mut n = 1usize;
+                while i + n < len && bytes[i + n] == b'`' {
+                    n += 1;
+                }
+                let mut k = i + n;
+                let mut closed = None;
+                while k < len {
+                    if bytes[k] == b'`' {
+                        let start = k;
+                        while k < len && bytes[k] == b'`' {
+                            k += 1;
+                        }
+                        if k - start == n {
+                            closed = Some(k);
+                            break;
+                        }
+                    } else {
+                        k += 1;
+                    }
+                }
+                let Some(end) = closed else {
+                    return false;
+                };
+                if rules.attributes && bytes.get(end) == Some(&b'{') {
+                    return false;
+                }
+                i = end;
+            }
+            b'$' => {
+                if !rules.math {
+                    i += 1;
+                    continue;
+                }
+                if bytes.get(i + 1) == Some(&b'$') {
+                    return false;
+                }
+                if bytes.get(i + 1).is_none_or(|c| matches!(c, b' ' | b'\t')) {
+                    i += 1;
+                    continue;
+                }
+                let mut k = i + 1;
+                let mut slashes = 0usize;
+                let mut found = None;
+                while k < len {
+                    let c = bytes[k];
+                    if c == b'$' && slashes.is_multiple_of(2) {
+                        found = Some(k);
+                        break;
+                    }
+                    slashes = if c == b'\\' { slashes + 1 } else { 0 };
+                    k += 1;
+                }
+                let Some(end) = found else {
+                    return false;
+                };
+                if end > i + 1
+                    && !matches!(bytes[end - 1], b' ' | b'\t')
+                    && !bytes.get(end + 1).is_some_and(u8::is_ascii_digit)
+                {
+                    i = end + 1;
+                } else {
+                    i += 1;
+                }
+            }
+            b'<' => {
+                if !rules.raw_html {
+                    i += 1;
+                    continue;
+                }
+                if starts_comment_or_pi(t.get(i..).unwrap_or("")) {
+                    return false;
+                }
+                let mut p = i + 1;
+                if bytes.get(p) == Some(&b'/') {
+                    p += 1;
+                }
+                let Some(&first) = bytes.get(p) else {
+                    i += 1;
+                    continue;
+                };
+                if first >= 128 {
+                    return false;
+                }
+                if !first.is_ascii_alphabetic() {
+                    i += 1;
+                    continue;
+                }
+                let mut name_end = p + 1;
+                while name_end < len {
+                    let c = bytes[name_end];
+                    if c >= 128 {
+                        return false;
+                    }
+                    if c.is_ascii_alphanumeric() || matches!(c, b'-' | b':' | b'_') {
+                        name_end += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if bytes[name_end - 1] == b':'
+                    || !matches!(bytes.get(name_end), None | Some(b' ' | b'>' | b'/' | b'\n'))
+                {
+                    i += 1;
+                    continue;
+                }
+                return false;
+            }
+            b']' => {
+                if bytes.get(i + 1) != Some(&b'(') {
+                    i += 1;
+                    continue;
+                }
+                let mut p = i + 2;
+                while p < len && bytes[p].is_ascii_whitespace() {
+                    p += 1;
+                }
+                if p >= len {
+                    return false;
+                }
+                if bytes[p] == b'<' {
+                    p += 1;
+                    while p < len && bytes[p] != b'>' {
+                        p += 1;
+                    }
+                    if p >= len {
+                        return false;
+                    }
+                    p += 1;
+                } else {
+                    let mut depth = 0usize;
+                    while p < len {
+                        match bytes[p] {
+                            b'\\' => {
+                                p += 2;
+                                if p > len {
+                                    return false;
+                                }
+                            }
+                            b'(' => {
+                                depth += 1;
+                                p += 1;
+                            }
+                            b')' if depth == 0 => break,
+                            b')' => {
+                                depth -= 1;
+                                p += 1;
+                            }
+                            b' ' => {
+                                while p < len && bytes[p].is_ascii_whitespace() {
+                                    p += 1;
+                                }
+                                if p >= len {
+                                    return false;
+                                }
+                                if matches!(bytes[p], b'"' | b'\'' | b')') {
+                                    break;
+                                }
+                            }
+                            _ => p += 1,
+                        }
+                    }
+                    if p >= len {
+                        return false;
+                    }
+                }
+                while p < len && bytes[p].is_ascii_whitespace() {
+                    p += 1;
+                }
+                if let Some(&q @ (b'"' | b'\'')) = bytes.get(p) {
+                    let mut k = p + 1;
+                    let mut slashes = 0usize;
+                    let mut close_paren = None;
+                    while k < len {
+                        let c = bytes[k];
+                        if c == q && slashes.is_multiple_of(2) {
+                            let mut after = k + 1;
+                            while after < len && bytes[after].is_ascii_whitespace() {
+                                after += 1;
+                            }
+                            if bytes.get(after) == Some(&b')') {
+                                close_paren = Some(after);
+                                break;
+                            }
+                        }
+                        slashes = if c == b'\\' { slashes + 1 } else { 0 };
+                        k += 1;
+                    }
+                    let Some(cp) = close_paren else {
+                        return false;
+                    };
+                    p = cp;
+                }
+                if bytes.get(p) != Some(&b')') {
+                    return false;
+                }
+                let end = p + 1;
+                if rules.attributes && bytes.get(end) == Some(&b'{') {
+                    return false;
+                }
+                i = end;
+            }
+            b'{' => {
+                if !rules.attributes || i == 0 || !matches!(bytes[i - 1], b']' | b')' | b'`') {
+                    i += 1;
+                    continue;
+                }
+                return false;
+            }
+            _ => i += 1,
+        }
+    }
+    true
+}
+
 /// The bytes that `TokenIndex::read_line` looks at. Other bytes only end a
 /// run of backslashes.
 const SPECIAL: [bool; 256] = {
     let mut table = [false; 256];
-    let bytes = b"<>\"'}$-\\()`]%";
+    let bytes = b"<>\"'}$\\()`]%";
     let mut k = 0;
     while k < bytes.len() {
         table[bytes[k] as usize] = true;
@@ -202,7 +446,9 @@ impl TokenIndex {
         let t = ln.t();
         let j = self.read;
         self.read += 1;
-        if ln.is_blank() || (!t.is_empty() && t.trim_matches([' ', '\t', '\r']).is_empty()) {
+        if ln.is_blank()
+            || (ln.has_cr() && !t.is_empty() && t.trim_matches([' ', '\t', '\r']).is_empty())
+        {
             self.blanks.push(j);
         }
         let bytes = t.as_bytes();
@@ -218,6 +464,9 @@ impl TokenIndex {
         }
         let len = bytes.len();
         crate::step(len);
+        if !ln.has_token_special() {
+            return true;
+        }
         let mut i = 0;
         let mut slashes = 0usize;
         let mut commented = false;
@@ -245,7 +494,13 @@ impl TokenIndex {
                 continue;
             }
             match b {
-                b'<' | b'>' | b'}' | b']' => self.push(Mark::Byte(b), at(i)),
+                b'<' | b'}' | b']' => self.push(Mark::Byte(b), at(i)),
+                b'>' => {
+                    if i >= 2 && bytes[i - 2] == b'-' && bytes[i - 1] == b'-' {
+                        self.push(Mark::CommentEnd, at(i - 2));
+                    }
+                    self.push(Mark::Byte(b'>'), at(i));
+                }
                 b'"' | b'\'' => {
                     self.push(Mark::Byte(b), at(i));
                     if !escaped {
@@ -265,9 +520,6 @@ impl TokenIndex {
                     if bytes.get(i + 1) == Some(&b'$') {
                         self.push(Mark::DoubleDollar, at(i));
                     }
-                }
-                b'-' if bytes.get(i..i + 3) == Some(b"-->") => {
-                    self.push(Mark::CommentEnd, at(i));
                 }
                 b'%' if !escaped => {
                     self.tex_signs.entry(j).or_default().push(i);
@@ -426,6 +678,17 @@ impl TokenIndex {
     pub(crate) fn read_through(&mut self, view: View<'_>, j: usize) {
         self.prepare(view);
         while self.read <= j && self.read_line(view) {}
+    }
+
+    /// Advances the frontier to at least `j` without scanning lines `< j`
+    /// that were already consumed by completed blocks.
+    pub(crate) fn skip_to(&mut self, view: View<'_>, j: usize) {
+        self.prepare(view);
+        if j > self.read {
+            self.read = j;
+            self.open_titles.clear();
+            self.paren_stack.clear();
+        }
     }
 
     /// Returns the first line that the index has not read.
@@ -797,12 +1060,26 @@ impl TokenIndex {
 
     /// Returns the last line reached by complete tokens that start on line `j`.
     pub(crate) fn reach(&mut self, view: View<'_>, mut j: usize, rules: TokenRules) -> usize {
+        if let Some(ln) = j.checked_sub(view.at).and_then(|k| view.lines.get(k)) {
+            if !ln.has_token_start() {
+                return j;
+            }
+            let t = ln.t();
+            if t.len() <= 256 && same_line_tokens_stay_on_line(t, rules) {
+                crate::step(t.len());
+                return j;
+            }
+        }
         self.prepare(view);
         let mut i = 0;
         loop {
-            let Some(t) = view.text(j) else {
+            let Some(ln) = view.lines.get(j.wrapping_sub(view.at)) else {
                 return j;
             };
+            if i == 0 && !ln.has_token_start() {
+                return j;
+            }
+            let t = ln.t();
             while i < t.len() {
                 crate::step(1);
                 // Only these bytes start a token or a tag: `end` and

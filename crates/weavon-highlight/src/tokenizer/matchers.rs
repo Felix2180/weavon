@@ -3,7 +3,7 @@ use std::rc::Rc;
 use crate::regex;
 use crate::syntax::{CharSet, KeywordList, Matcher, Re, Rule, fold_case};
 
-use super::{Attempt, CaptureSet, Captures, Dynamic, Span, Tokenizer, is_space_byte};
+use super::{Attempt, CaptureSet, Captures, Dynamic, Span, Tokenizer};
 
 impl<'s, 'l> Tokenizer<'s, 'l> {
     pub(super) fn match_text(&mut self, rule: &'s Rule, matcher: &'s Matcher) -> Attempt<Span> {
@@ -61,24 +61,38 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                 }
             }
             Matcher::DetectSpaces => {
-                let n = self
-                    .rest()
-                    .bytes()
-                    .take_while(|b| is_space_byte(*b))
-                    .count();
+                let bytes = self.rest().as_bytes();
+                let mut n = 0;
+                let mut all_ascii = true;
+                while n < bytes.len() {
+                    let b = bytes[n];
+                    if b == b' ' || (9..=13).contains(&b) {
+                        n += 1;
+                    } else if b == 0xa0 {
+                        all_ascii = false;
+                        n += 1;
+                    } else {
+                        break;
+                    }
+                }
                 self.charge(n);
-                self.take_chars(n)
+                if all_ascii {
+                    self.take_ascii(n)
+                } else {
+                    self.take_chars(n)
+                }
             }
             Matcher::DetectIdentifier => {
                 let bytes = self.rest().as_bytes();
                 match bytes.first() {
                     Some(b) if b.is_ascii_alphabetic() || *b == b'_' => {
-                        let n = 1 + bytes
-                            .iter()
-                            .skip(1)
-                            .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
-                            .count();
-                        self.take_chars(n)
+                        let mut n = 1;
+                        while n < bytes.len()
+                            && (bytes[n].is_ascii_alphanumeric() || bytes[n] == b'_')
+                        {
+                            n += 1;
+                        }
+                        self.take_ascii(n)
                     }
                     _ => None,
                 }
@@ -223,7 +237,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
             return Ok(None);
         };
         let key = std::ptr::from_ref(re);
-        if let Some(found) = top.dynamic.get(&key) {
+        if let Some(found) = top.dynamic.as_ref().and_then(|map| map.get(&key)) {
             return Ok(found.clone());
         }
         let captures = &top.captures;
@@ -240,7 +254,9 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                 re,
             })
         });
-        top.dynamic.insert(key, sub.clone());
+        top.dynamic
+            .get_or_insert_with(|| Box::new(super::AddressMap::default()))
+            .insert(key, sub.clone());
         self.charge(work.get());
         Ok(sub)
     }
@@ -332,6 +348,13 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                 .flatten();
         }
         if case_sensitive {
+            let sb = s.as_bytes();
+            if sb.len() == 2 && sb[0] == b'%' && sb[1].is_ascii_digit() {
+                let cap = self.get_capture(usize::from(sb[1] - b'0'))?;
+                let matched = self.rest().starts_with(cap);
+                let len = cap.len();
+                return matched.then(|| self.take_bytes(len)).flatten();
+            }
             // A failed comparison stops at the first different byte. A
             // missing capture gives no match, also after a difference.
             let rest = self.rest();
@@ -392,15 +415,40 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
     /// character.
     pub(super) fn normal_chunk(&mut self) -> Option<Span> {
         let rest = self.rest();
-        let first = rest.chars().next()?;
-        let n = if first == ' ' {
-            rest.bytes().take_while(|b| *b == b' ').count()
-        } else if first.is_ascii_alphanumeric() {
-            rest.chars().take_while(|c| regex::is_alpha_num(*c)).count()
+        let bytes = rest.as_bytes();
+        let &first = bytes.first()?;
+        if first == b' ' {
+            let mut n = 1;
+            while n < bytes.len() && bytes[n] == b' ' {
+                n += 1;
+            }
+            return self.take_ascii(n);
+        }
+        if first.is_ascii_alphanumeric() {
+            let mut n = 1;
+            while n < bytes.len() {
+                let b = bytes[n];
+                if b < 128 {
+                    if !b.is_ascii_alphanumeric() {
+                        return self.take_ascii(n);
+                    }
+                    n += 1;
+                } else {
+                    let tail = rest
+                        .get(n..)?
+                        .chars()
+                        .take_while(|c| regex::is_alpha_num(*c))
+                        .count();
+                    return self.take_chars(n + tail);
+                }
+            }
+            return self.take_ascii(n);
+        }
+        if first < 128 {
+            self.take_ascii(1)
         } else {
-            1
-        };
-        self.take_chars(n)
+            self.take_chars(1)
+        }
     }
 }
 

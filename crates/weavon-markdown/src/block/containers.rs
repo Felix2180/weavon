@@ -378,6 +378,7 @@ impl Parser {
         // `- y` gives a `Plain`).
         let end_blank = closed || self.end_blank;
         let saved_div = std::mem::replace(&mut self.in_fenced_div, true);
+        self.cover_tokens(lines, 0);
         let blocks = self.blocks_open(inner, end_blank);
         self.in_fenced_div = saved_div;
         self.in_list = saved;

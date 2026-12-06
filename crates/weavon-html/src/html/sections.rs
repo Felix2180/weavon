@@ -18,6 +18,11 @@ impl Html<'_> {
     /// of its level and higher levels. The loop does not recurse, and each div
     /// is walked once in a conversion.
     fn leading_heading_level(&self, block: &Block) -> Option<i64> {
+        match block {
+            Block::Header(b) => return Some(b.0),
+            Block::Div(_) => {}
+            _ => return None,
+        }
         let mut known = self.leading_levels.borrow_mut();
         let mut walked: Vec<*const Block> = Vec::new();
         let mut current = block;
@@ -180,7 +185,11 @@ impl Html<'_> {
                 }
             };
             if !first {
-                self.out.text(separator);
+                if separator == "\n" {
+                    self.out.newline();
+                } else {
+                    self.out.text(separator);
+                }
             }
             first = false;
             let section = match (block, part) {
@@ -717,6 +726,24 @@ impl Html<'_> {
         inlines: &[Inline],
         depth: usize,
     ) -> Result<()> {
+        if trailing.is_empty()
+            && number.is_none()
+            && attr.classes.is_empty()
+            && attr.attributes.is_empty()
+            && self.html5()
+            && !self.epub()
+            && self.options.identifier_prefix.is_empty()
+            && let Some(tag) = heading_tag(level)
+        {
+            if attr.id.is_empty() {
+                self.open_empty(tag);
+            } else {
+                self.open_str(tag, &[("id", attr.id.as_str())]);
+            }
+            self.inlines(inlines, depth)?;
+            self.close(tag);
+            return Ok(());
+        }
         let added = number.and_then(|n| n.added.as_deref());
         let (name, mut attrs) = self.header_attrs(level, attr, added);
         attrs.extend(trailing);

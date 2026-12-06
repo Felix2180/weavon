@@ -17,7 +17,8 @@ pub(crate) use text::{
     join_abbreviations, merge, normalize, strip_comments, unescape_cow,
 };
 use text::{
-    drain_merged, entity_at, join_white_space_from, normalize_from, raw_content, trim_inlines,
+    SPECIAL_BYTE, drain_merged, entity_at, join_white_space_from, normalize_from, raw_content,
+    trim_inlines,
 };
 
 use crate::block::SPACE;
@@ -157,18 +158,18 @@ impl<'s> Slice<'s> {
     }
 
     /// The end byte offset of the window: positions are absolute.
-    #[inline]
+    #[inline(always)]
     fn len(&self) -> usize {
         self.hi
     }
 
-    #[inline]
+    #[inline(always)]
     fn bytes(&self) -> &'s [u8] {
         self.all.as_bytes()
     }
 
     /// Returns the byte at absolute offset `at` if inside `lo..hi`.
-    #[inline]
+    #[inline(always)]
     fn byte(&self, at: usize) -> Option<u8> {
         if at < self.lo || at >= self.hi {
             return None;
@@ -339,6 +340,44 @@ struct Index {
     memo: MemoMap,
 }
 
+/// Fixed-slot count for `Tables::finds_fast`.
+const FAST_FIND_SLOTS: usize = 28;
+
+#[inline]
+fn find_slot(kind: Find) -> Option<usize> {
+    Some(match kind {
+        Find::Char('@') => 0,
+        Find::Char('^') => 1,
+        Find::Char('}') => 2,
+        Find::Char('>') => 3,
+        Find::Char('<') => 4,
+        Find::Char('"') => 5,
+        Find::Char('\'') => 6,
+        Find::Char(']') => 7,
+        Find::Char('[') => 8,
+        Find::Char('\n') => 9,
+        Find::Unescaped('"') => 10,
+        Find::Unescaped('\'') => 11,
+        Find::Unescaped('~') => 12,
+        Find::Unescaped('^') => 13,
+        Find::Unescaped('[') => 14,
+        Find::QuoteCloser => 15,
+        Find::MathBoundary => 16,
+        Find::MathBrace => 17,
+        Find::ScriptSpace => 18,
+        Find::DoubleDollar => 19,
+        Find::BlankLine => 20,
+        Find::DoubleTilde => 21,
+        Find::DoubleEquals => 22,
+        Find::Space => 23,
+        Find::Ender('*', 1) => 24,
+        Find::Ender('*', 2) => 25,
+        Find::Ender('_', 1) => 26,
+        Find::Ender('_', 2) => 27,
+        _ => return None,
+    })
+}
+
 /// Lazily built lookup tables over the whole buffer, so that a failed opener
 /// does not scan the rest of the text again. A sub-parse window starts after
 /// a `[` or a `>` and ends before the matching `]` or `<`, so a match that
@@ -354,9 +393,12 @@ pub(crate) struct Tables {
     /// Start byte offsets of maximal backtick runs of length > 4.
     code_runs_large: FastHashMap<usize, Vec<usize>>,
     code_runs_ready: bool,
-    /// The last query and its result for each class. The first match at or
-    /// after a later start is the same while the start does not pass it.
-    finds: FastHashMap<Find, (usize, Option<usize>)>,
+    /// Bitmask of valid slots in `finds_fast` (cleared in O(1) on reset).
+    finds_valid: u32,
+    /// Fixed-slot cache for all hot `Find` variants (zero hashing).
+    finds_fast: [(usize, Option<usize>); FAST_FIND_SLOTS],
+    /// Fallback map for rare `Find` variants (e.g. `Ender(_, 3)`).
+    finds_extra: FastHashMap<Find, (usize, Option<usize>)>,
     /// The same for literal patterns.
     patterns: FastHashMap<Text, (usize, Option<usize>)>,
     /// The same for the CriticMarkup closers, which skip escaped
@@ -396,17 +438,28 @@ impl Tables {
         }
         if self.code_runs_large.len() > MAX_RETAINED_CODE_RUN_LENGTHS {
             self.code_runs_large = FastHashMap::default();
-        } else {
+        } else if !self.code_runs_large.is_empty() {
             for runs in self.code_runs_large.values_mut() {
                 crate::step(1);
                 runs.clear();
             }
         }
-        self.finds.clear();
-        self.patterns.clear();
-        self.critic_closers.clear();
-        self.math_comments.clear();
-        self.math_braces.clear();
+        self.finds_valid = 0;
+        if !self.finds_extra.is_empty() {
+            self.finds_extra.clear();
+        }
+        if !self.patterns.is_empty() {
+            self.patterns.clear();
+        }
+        if !self.critic_closers.is_empty() {
+            self.critic_closers.clear();
+        }
+        if !self.math_comments.is_empty() {
+            self.math_comments.clear();
+        }
+        if !self.math_braces.is_empty() {
+            self.math_braces.clear();
+        }
         self.env_ends = None;
         self.environments = None;
         self.parens_ready = false;
@@ -454,22 +507,47 @@ fn is_space(c: Option<char>) -> bool {
     matches!(c, Some(' ' | '\t' | '\n') | None)
 }
 
-/// Bytes allowed in the fast-path ASCII plain-text inline parser.
-/// Excludes non-ASCII, control characters other than `\t` and `\n`, and all
-/// inline Markdown delimiter/trigger bytes.
-const PLAIN_SAFE: [bool; 256] = {
-    let mut t = [false; 256];
-    let mut b = 0x20usize;
+/// Byte classification for the fast-path ASCII plain-text inline parser:
+/// 0 = plain ASCII word byte (no special checks),
+/// 1 = whitespace separator (` `, `\t`, `\n`),
+/// 2 = conditional check (`-`, `.`, `:`, `#`),
+/// 3 = bail to full inline parser.
+const PLAIN_CLASS: [u8; 256] = {
+    let mut t = [3u8; 256];
+    let mut b = 0x21usize;
     while b < 0x7f {
-        t[b] = true;
+        t[b] = 0;
         b += 1;
     }
-    t[b'\t' as usize] = true;
-    t[b'\n' as usize] = true;
+    t[b' ' as usize] = 1;
+    t[b'\t' as usize] = 1;
+    t[b'\n' as usize] = 1;
     let special = b"*_`\\[]!^~<$&@\"'={";
     let mut i = 0;
     while i < special.len() {
-        t[special[i] as usize] = false;
+        t[special[i] as usize] = 3;
+        i += 1;
+    }
+    t[b'-' as usize] = 2;
+    t[b'.' as usize] = 2;
+    t[b':' as usize] = 2;
+    t[b'#' as usize] = 2;
+    t
+};
+
+/// Bytes that may start a non-`Str` inline construct in `inline()` / `inline_inner()`.
+/// Non-ASCII bytes (`>= 0x80`) are also marked `true` so fast word scanning stays ASCII-only.
+const SEQ_FAST_STOP: [bool; 256] = {
+    let mut t = [false; 256];
+    let mut b = 0x80usize;
+    while b < 256 {
+        t[b] = true;
+        b += 1;
+    }
+    let special = b" \t\n\\*_`[]!^~<$&@\"'-.=:{#";
+    let mut i = 0;
+    while i < special.len() {
+        t[special[i] as usize] = true;
         i += 1;
     }
     t
@@ -538,102 +616,90 @@ impl Parser {
             && !self.ext(Extension::EastAsianLineBreaks);
         let smart = self.ext(Extension::Smart);
         let old_dashes = smart && self.ext(Extension::OldDashes);
+        let only_dot = self.abbreviation_ends.is_only_dot();
 
-        // Single pass: validate every byte, check for `--`, `...`, `  \n`, and
-        // abbreviations while building inlines in a recycled scratch buffer.
-        let mut buf = self.inline_buffers.pop().unwrap_or_default();
-        buf.clear();
+        // Pass 1 (register-only): validate every byte, check `--`, `...`,
+        // `  \n`, and abbreviations while counting exact inline count. Avoids
+        // building/dropping any `Inline` on non-plain text and eliminates the
+        // scratch-buffer copy on plain text.
         let len = bytes.len();
         let mut i = 0usize;
-        let mut ok = true;
+        let mut inline_count = 0usize;
         while i < len {
             let word_start = i;
             while i < len {
                 let b = bytes[i];
-                if b <= b' ' && matches!(b, b' ' | b'\t' | b'\n') {
+                let cls = PLAIN_CLASS[usize::from(b)];
+                if cls == 0 {
+                    i += 1;
+                    continue;
+                }
+                if cls == 1 {
                     break;
                 }
-                if !PLAIN_SAFE[usize::from(b)] {
-                    ok = false;
-                    break;
+                if cls == 3 {
+                    return None;
                 }
-                if b <= b':' {
-                    match b {
-                        b':' if !allow_colon => {
-                            ok = false;
-                            break;
-                        }
-                        b'#' if !allow_hash => {
-                            ok = false;
-                            break;
-                        }
-                        b'-' if smart => {
-                            if bytes.get(i + 1) == Some(&b'-')
-                                || (old_dashes && bytes.get(i + 1).is_some_and(u8::is_ascii_digit))
-                            {
-                                ok = false;
-                                break;
-                            }
-                        }
-                        b'.' if smart
-                            && bytes.get(i + 1) == Some(&b'.')
-                            && bytes.get(i + 2) == Some(&b'.') =>
+                match b {
+                    b':' if !allow_colon => return None,
+                    b'#' if !allow_hash => return None,
+                    b'-' if smart => {
+                        if bytes.get(i + 1) == Some(&b'-')
+                            || (old_dashes && bytes.get(i + 1).is_some_and(u8::is_ascii_digit))
                         {
-                            ok = false;
-                            break;
+                            return None;
                         }
-                        _ => {}
                     }
+                    b'.' if smart
+                        && bytes.get(i + 1) == Some(&b'.')
+                        && bytes.get(i + 2) == Some(&b'.') =>
+                    {
+                        return None;
+                    }
+                    _ => {}
                 }
                 i += 1;
             }
-            if !ok {
-                break;
-            }
             let word_end = i;
+            inline_count += 1;
             if i == len {
-                if buf.is_empty() {
-                    self.inline_buffers.push(buf);
-                    if !self.can_read() {
-                        return None;
-                    }
-                    crate::step(text.len());
-                    return Some(vec![Inline::Str(Text::new(trimmed))]);
-                }
-                buf.push(Inline::Str(Text::new(&trimmed[word_start..word_end])));
                 break;
             }
             let mut has_newline = false;
-            let mut spaces_before_nl = 0usize;
-            while i < len {
-                match bytes[i] {
-                    b' ' | b'\t' => {
-                        if !has_newline {
-                            spaces_before_nl += 1;
+            if bytes[i] == b' ' && i + 1 < len && bytes[i + 1] > b' ' {
+                i += 1;
+            } else {
+                let mut spaces_before_nl = 0usize;
+                while i < len {
+                    match bytes[i] {
+                        b' ' | b'\t' => {
+                            if !has_newline {
+                                spaces_before_nl += 1;
+                            }
+                            i += 1;
                         }
-                        i += 1;
+                        b'\n' => {
+                            if !allow_newline || (!has_newline && spaces_before_nl >= 2) {
+                                return None;
+                            }
+                            if has_newline && i >= 2 && matches!(bytes[i - 1], b' ' | b'\t') {
+                                return None;
+                            }
+                            has_newline = true;
+                            i += 1;
+                        }
+                        _ => break,
                     }
-                    b'\n' => {
-                        if !allow_newline || (!has_newline && spaces_before_nl >= 2) {
-                            ok = false;
-                            break;
-                        }
-                        if has_newline && i >= 2 && matches!(bytes[i - 1], b' ' | b'\t') {
-                            ok = false;
-                            break;
-                        }
-                        has_newline = true;
-                        i += 1;
-                    }
-                    _ => break,
                 }
-            }
-            if !ok {
-                break;
             }
             if smart && !has_newline {
                 let last_byte = bytes[word_end - 1];
-                if self.abbreviation_ends.may_end_ascii(last_byte) {
+                let maybe = if only_dot {
+                    last_byte == b'.'
+                } else {
+                    self.abbreviation_ends.may_end_ascii(last_byte)
+                };
+                if maybe {
                     let mut tail_start = word_end;
                     while tail_start > word_start {
                         let c = bytes[tail_start - 1];
@@ -643,35 +709,68 @@ impl Parser {
                             break;
                         }
                     }
-                    let tail = &trimmed[tail_start..word_end];
-                    if self.abbreviation_ends.contains(tail) {
-                        ok = false;
-                        break;
+                    if self
+                        .abbreviation_ends
+                        .contains(&trimmed[tail_start..word_end])
+                    {
+                        return None;
                     }
                 }
             }
-            buf.push(Inline::Str(Text::new(&trimmed[word_start..word_end])));
-            buf.push(if has_newline {
-                Inline::SoftBreak
-            } else {
-                Inline::Space
-            });
+            inline_count += 1;
         }
 
-        if !ok || !self.can_read() {
-            buf.clear();
-            self.inline_buffers.push(buf);
+        if !self.can_read() {
             return None;
         }
         crate::step(text.len());
-        let mut out = Vec::with_capacity(buf.len());
-        out.append(&mut buf);
-        self.inline_buffers.push(buf);
+        if inline_count == 1 {
+            return Some(vec![Inline::Str(Text::new(trimmed))]);
+        }
+
+        // Pass 2: split validated ASCII directly into exact-capacity output.
+        let mut out = Vec::with_capacity(inline_count);
+        i = 0;
+        while i < len {
+            let word_start = i;
+            while i < len && bytes[i] > b' ' {
+                i += 1;
+            }
+            out.push(Inline::Str(Text::new(&trimmed[word_start..i])));
+            if i == len {
+                break;
+            }
+            if bytes[i] == b' ' && i + 1 < len && bytes[i + 1] > b' ' {
+                out.push(Inline::Space);
+                i += 1;
+            } else {
+                let mut has_newline = false;
+                while i < len && bytes[i] <= b' ' {
+                    has_newline |= bytes[i] == b'\n';
+                    i += 1;
+                }
+                out.push(if has_newline {
+                    Inline::SoftBreak
+                } else {
+                    Inline::Space
+                });
+            }
+        }
         Some(out)
     }
 
     /// Parses raw Markdown text into inlines.
     pub(crate) fn parse_inlines(&mut self, text: &str) -> Vec<Inline> {
+        self.parse_inlines_with_plain(text, true)
+    }
+
+    /// Parses raw Markdown text into inlines, skipping `try_parse_plain_inlines`
+    /// when the caller already knows the text is not plain ASCII.
+    pub(crate) fn parse_inlines_skip_plain(&mut self, text: &str) -> Vec<Inline> {
+        self.parse_inlines_with_plain(text, false)
+    }
+
+    fn parse_inlines_with_plain(&mut self, text: &str, try_plain: bool) -> Vec<Inline> {
         // A paragraph text with a source map records its inline spans.
         if let Some(state) = self.spans.as_mut()
             && let Some(map) = state.take_text(text)
@@ -680,7 +779,7 @@ impl Parser {
                 base: text.as_ptr() as usize,
                 entries: Vec::new(),
             });
-            let out = self.parse_inlines_in(text, false, self.depth);
+            let out = self.parse_inlines_in(text, false, self.depth, try_plain);
             if let Some(state) = self.spans.as_mut()
                 && let Some(sink) = std::mem::replace(&mut state.sink, saved)
             {
@@ -688,11 +787,18 @@ impl Parser {
             }
             return out;
         }
-        self.parse_inlines_in(text, false, self.depth)
+        self.parse_inlines_in(text, false, self.depth, try_plain)
     }
 
-    fn parse_inlines_in(&mut self, text: &str, in_link: bool, depth: usize) -> Vec<Inline> {
-        if !in_link
+    fn parse_inlines_in(
+        &mut self,
+        text: &str,
+        in_link: bool,
+        depth: usize,
+        try_plain: bool,
+    ) -> Vec<Inline> {
+        if try_plain
+            && !in_link
             && depth < self.max_depth
             && let Some(fast) = self.try_parse_plain_inlines(text)
         {
@@ -832,7 +938,7 @@ impl<'s> Inl<'_, 's> {
         self.s.char_before(self.i)
     }
 
-    #[inline]
+    #[inline(always)]
     fn ext(&self, e: Extension) -> bool {
         self.p.ext(e)
     }
@@ -878,20 +984,46 @@ impl<'s> Inl<'_, 's> {
     }
 
     fn find_in_buffer(&mut self, kind: Find, from: usize) -> Option<usize> {
-        let tables = Rc::clone(&self.ix.tables);
-        if let Some(&(start, result)) = tables.borrow().finds.get(&kind)
-            && from >= start
-            && result.is_none_or(|r| r >= from)
-        {
+        if let Some(slot) = find_slot(kind) {
+            let bit = 1u32 << slot;
+            let known_empty = {
+                let tables = self.ix.tables.borrow();
+                if (tables.finds_valid & bit) != 0 {
+                    let (start, result) = tables.finds_fast[slot];
+                    if from >= start && result.is_none_or(|r| r >= from) {
+                        return result;
+                    }
+                    if result.is_none() && from < start {
+                        start
+                    } else {
+                        self.s.len()
+                    }
+                } else {
+                    self.s.len()
+                }
+            };
+            let result = self.scan_find(kind, from, known_empty);
+            let mut tables = self.ix.tables.borrow_mut();
+            tables.finds_fast[slot] = (from, result);
+            tables.finds_valid |= bit;
             return result;
         }
-        // No match from `start` on: only the text before `start` is new.
-        let known_empty = match tables.borrow().finds.get(&kind) {
-            Some(&(start, None)) if from < start => start,
-            _ => self.s.len(),
+        let known_empty = {
+            let tables = self.ix.tables.borrow();
+            match tables.finds_extra.get(&kind) {
+                Some(&(start, result)) if from >= start && result.is_none_or(|r| r >= from) => {
+                    return result;
+                }
+                Some(&(start, None)) if from < start => start,
+                _ => self.s.len(),
+            }
         };
         let result = self.scan_find(kind, from, known_empty);
-        tables.borrow_mut().finds.insert(kind, (from, result));
+        self.ix
+            .tables
+            .borrow_mut()
+            .finds_extra
+            .insert(kind, (from, result));
         result
     }
 
@@ -1195,7 +1327,42 @@ impl<'s> Inl<'_, 's> {
 
     /// As [`Inl::seq`], into the empty list `out`.
     fn seq_into(&mut self, mut out: Vec<Inline>) -> Vec<Inline> {
-        while self.i < self.s.len() && self.p.can_read() {
+        let bytes = self.s.bytes();
+        let allow_fast = !self.at_limit() && !self.ext(Extension::AutolinkBareUris);
+        let critic = self.ext(Extension::XCriticmarkup);
+        while self.i < self.s.hi && self.p.can_read() {
+            let hi = self.s.hi;
+            if allow_fast {
+                let b = bytes[self.i];
+                if !SEQ_FAST_STOP[usize::from(b)] {
+                    let start = self.i;
+                    let mut k = start + 1;
+                    if critic {
+                        while k < hi && !SPECIAL_BYTE[usize::from(bytes[k])] && bytes[k] != b'{' {
+                            k += 1;
+                        }
+                    } else {
+                        while k < hi && !SPECIAL_BYTE[usize::from(bytes[k])] {
+                            k += 1;
+                        }
+                    }
+                    self.i = k;
+                    crate::step(1 + (k - start));
+                    out.push(Inline::Str(Text::new(
+                        self.s.all.get(start..k).unwrap_or(""),
+                    )));
+                    continue;
+                }
+                if b == b' '
+                    && self.i + 1 < hi
+                    && !matches!(bytes[self.i + 1], b' ' | b'\t' | b'\n')
+                {
+                    self.i += 1;
+                    crate::step(1);
+                    out.push(Inline::Space);
+                    continue;
+                }
+            }
             let start = self.i;
             self.inline(InlineDestination::Result, &mut out);
             if self.i == start {
@@ -1357,6 +1524,40 @@ impl<'s> Inl<'_, 's> {
 
     /// Parses one inline inside an emphasis and appends it to the emphasis buffer.
     fn inline_into_buffer(&mut self) {
+        let hi = self.s.hi;
+        if self.i < hi
+            && !self.at_limit()
+            && !self.ext(Extension::AutolinkBareUris)
+            && self.p.can_read()
+        {
+            let bytes = self.s.bytes();
+            let b = bytes[self.i];
+            if !SEQ_FAST_STOP[usize::from(b)] {
+                let start = self.i;
+                let mut k = start + 1;
+                if self.ext(Extension::XCriticmarkup) {
+                    while k < hi && !SPECIAL_BYTE[usize::from(bytes[k])] && bytes[k] != b'{' {
+                        k += 1;
+                    }
+                } else {
+                    while k < hi && !SPECIAL_BYTE[usize::from(bytes[k])] {
+                        k += 1;
+                    }
+                }
+                self.i = k;
+                crate::step(1 + (k - start));
+                self.buf.push(Inline::Str(Text::new(
+                    self.s.all.get(start..k).unwrap_or(""),
+                )));
+                return;
+            }
+            if b == b' ' && self.i + 1 < hi && !matches!(bytes[self.i + 1], b' ' | b'\t' | b'\n') {
+                self.i += 1;
+                crate::step(1);
+                self.buf.push(Inline::Space);
+                return;
+            }
+        }
         let start = self.i;
         // A nested call takes an empty list and gives back its own one.
         let mut out = std::mem::take(&mut self.spare);

@@ -58,7 +58,7 @@ pub use operations::{
     prefixed, quotes, rblock, rblock_limited, remove_final_newline, space, strikeout, text,
     underlined, vcat, vfill, vsep,
 };
-pub use sink::{Mark, Sink, Tape};
+pub use sink::{FastLine, Mark, Sink, Tape};
 pub use style::Color;
 pub use width::{
     char_width, is_emoji_variation, is_skin_tone_modifier, is_zwj, real_length,

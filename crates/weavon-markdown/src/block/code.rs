@@ -40,7 +40,10 @@ impl Parser {
         }
         let (start, end) = (range.start, range.end);
         let slice = lines.get(range)?;
-        if !slice.iter().any(|l| l.t().contains("\\begin{")) {
+        if !slice
+            .iter()
+            .any(|l| l.has_bslash() && l.t().contains("\\begin{"))
+        {
             return None;
         }
         let text: Vec<&str> = slice.iter().map(|l| l.t()).collect();

@@ -633,8 +633,14 @@ impl Parser {
             let (format, text) = *b;
             let parsed = if format.as_str().is_empty() {
                 self.parse_inlines(&text)
+            } else if format.as_str() == "\u{0}markdown?" {
+                self.parse_inlines_skip_plain(&text)
             } else {
                 let (_, position) = format.as_str().split_at(PLACEHOLDER.len());
+                let (skip_plain, position) = match position.strip_prefix('?') {
+                    Some(rest) => (true, rest),
+                    None => (false, position),
+                };
                 let (no_nl, position) = match position.strip_prefix('!') {
                     Some(rest) => (true, rest),
                     None => (false, position),
@@ -651,7 +657,11 @@ impl Parser {
                     ))
                 };
                 let prev_no_nl = std::mem::replace(&mut self.no_trailing_newline, no_nl);
-                let parsed = self.parse_inlines(&text);
+                let parsed = if skip_plain {
+                    self.parse_inlines_skip_plain(&text)
+                } else {
+                    self.parse_inlines(&text)
+                };
                 self.no_trailing_newline = prev_no_nl;
                 if let Some(prev) = previous {
                     self.inline_directory = prev;
@@ -680,8 +690,14 @@ impl Parser {
                     let (format, text) = *b;
                     let parsed = if format.as_str().is_empty() {
                         self.parse_inlines(&text)
+                    } else if format.as_str() == "\u{0}markdown?" {
+                        self.parse_inlines_skip_plain(&text)
                     } else {
                         let (_, position) = format.as_str().split_at(PLACEHOLDER.len());
+                        let (skip_plain, position) = match position.strip_prefix('?') {
+                            Some(rest) => (true, rest),
+                            None => (false, position),
+                        };
                         let (no_nl, position) = match position.strip_prefix('!') {
                             Some(rest) => (true, rest),
                             None => (false, position),
@@ -698,7 +714,11 @@ impl Parser {
                             ))
                         };
                         let prev_no_nl = std::mem::replace(&mut self.no_trailing_newline, no_nl);
-                        let parsed = self.parse_inlines(&text);
+                        let parsed = if skip_plain {
+                            self.parse_inlines_skip_plain(&text)
+                        } else {
+                            self.parse_inlines(&text)
+                        };
                         self.no_trailing_newline = prev_no_nl;
                         if let Some(prev) = previous {
                             self.inline_directory = prev;

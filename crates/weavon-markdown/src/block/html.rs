@@ -1361,7 +1361,7 @@ impl Parser {
         let slice = lines.get(range)?;
         if !slice
             .iter()
-            .any(|l| l.t().contains("<!--") || l.t().contains("<?"))
+            .any(|l| l.has_lt() && (l.t().contains("<!--") || l.t().contains("<?")))
         {
             return None;
         }

@@ -1,5 +1,24 @@
 use super::*;
 
+/// Formats `prefix` followed by decimal `n` into a stack buffer.
+fn fmt_prefixed_usize<'a>(buf: &'a mut [u8; 32], prefix: &[u8], mut n: usize) -> &'a str {
+    let mut digits = [0u8; 20];
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    let dlen = digits.len() - at;
+    let plen = prefix.len();
+    buf[..plen].copy_from_slice(prefix);
+    buf[plen..plen + dlen].copy_from_slice(&digits[at..]);
+    std::str::from_utf8(&buf[..plen + dlen]).unwrap_or_default()
+}
+
 impl Html<'_> {
     /// Writes a newline and the notes that are not yet in the output, as a
     /// notes section, when there are such notes. `kind` gives the class and
@@ -98,17 +117,15 @@ impl Html<'_> {
                 w.out.cr();
             }
             w.list("ol", &ol_attrs, |w| {
-                use std::fmt::Write as _;
-                let mut id_buf = Text::default();
+                let mut id_buf = [0u8; 32];
                 for index in first..first + count {
                     let number = w.note_number(index);
                     w.out.cr();
-                    id_buf.clear();
-                    let _ = write!(id_buf, "fn{number}");
+                    let id_str = fmt_prefixed_usize(&mut id_buf, b"fn", number);
                     if w.html5() && !w.epub() && w.options.identifier_prefix.is_empty() {
-                        w.open_str("li", &[("id", id_buf.as_str())]);
+                        w.open_str("li", &[("id", id_str)]);
                     } else {
-                        let id = w.prefixed(&id_buf);
+                        let id = w.prefixed(id_str);
                         w.open_str("li", &[("id", id.as_str())]);
                     }
                     w.write_note(index);
@@ -203,7 +220,7 @@ impl Html<'_> {
         let number = self.flushed + (pending - pending_from) + 1;
         // The text of a note is not part of an obfuscated e-mail link.
         let obfuscating = std::mem::replace(&mut self.obfuscating, false);
-        let content = self.record(|w| match w.version {
+        let content = self.record_sized(48, 256, |w| match w.version {
             Version::Epub3 => w.blocks(blocks, depth),
             Version::Epub2 => w.epub2_note_content(blocks, number, depth),
             _ => w.note_content(blocks, number, depth),
@@ -241,24 +258,22 @@ impl Html<'_> {
     }
 
     fn backlink(&mut self, number: usize) {
-        use std::fmt::Write as _;
         if self.html5()
             && !self.epub()
             && !self.revealjs()
             && self.options.identifier_prefix.is_empty()
         {
-            let mut href = Text::default();
-            let _ = write!(href, "#fnref{number}");
-            self.open_str(
-                "a",
-                &[
-                    ("href", href.as_str()),
-                    ("class", "footnote-back"),
-                    ("role", "doc-backlink"),
-                ],
-            );
-            self.out.text("\u{21A9}\u{FE0E}");
-            self.close("a");
+            let mut href_buf = [0u8; 32];
+            let href = fmt_prefixed_usize(&mut href_buf, b"#fnref", number);
+            self.out.text_sized("<a", 2);
+            self.out.space();
+            self.out
+                .text_parts_sized(&["href=\"", href, "\""], 7 + href.len(), 7 + href.len());
+            self.out.space();
+            self.out.text_sized("class=\"footnote-back\"", 21);
+            self.out.space();
+            self.out
+                .text_sized("role=\"doc-backlink\">\u{21A9}\u{FE0E}</a>", 25);
             return;
         }
         let mut attrs = vec![
@@ -288,12 +303,12 @@ impl Html<'_> {
                 }
                 let para = matches!(blocks.last(), Some(Block::Para(_))) && !self.plain_paragraphs;
                 if para {
-                    self.out.text("<p>");
+                    self.out.text_sized("<p>", 3);
                 }
                 self.inlines(inlines, depth)?;
                 self.backlink(number);
                 if para {
-                    self.out.text("</p>");
+                    self.out.text_sized("</p>", 4);
                 }
             }
             Some(_) => {
@@ -309,32 +324,34 @@ impl Html<'_> {
     }
 
     fn note_ref(&mut self, number: usize) {
-        use std::fmt::Write as _;
         if self.html5()
             && !self.epub()
             && !self.revealjs()
             && !self.obfuscating
             && self.options.identifier_prefix.is_empty()
         {
-            let mut href = Text::default();
-            let _ = write!(href, "#fn{number}");
-            let mut id = Text::default();
-            let _ = write!(id, "fnref{number}");
-            let mut num = Text::default();
-            let _ = write!(num, "{number}");
-            self.open_str(
-                "a",
-                &[
-                    ("href", href.as_str()),
-                    ("class", "footnote-ref"),
-                    ("id", id.as_str()),
-                    ("role", "doc-noteref"),
-                ],
+            let mut href_buf = [0u8; 32];
+            let mut id_buf = [0u8; 32];
+            let mut num_buf = [0u8; 32];
+            let href = fmt_prefixed_usize(&mut href_buf, b"#fn", number);
+            let id = fmt_prefixed_usize(&mut id_buf, b"fnref", number);
+            let num = fmt_prefixed_usize(&mut num_buf, b"", number);
+            self.out.text_sized("<a", 2);
+            self.out.space();
+            self.out
+                .text_parts_sized(&["href=\"", href, "\""], 7 + href.len(), 7 + href.len());
+            self.out.space();
+            self.out.text_sized("class=\"footnote-ref\"", 20);
+            self.out.space();
+            self.out
+                .text_parts_sized(&["id=\"", id, "\""], 5 + id.len(), 5 + id.len());
+            self.out.space();
+            let tail_len = 24 + num.len() + 10;
+            self.out.text_parts_sized(
+                &["role=\"doc-noteref\"><sup>", num, "</sup></a>"],
+                tail_len,
+                tail_len,
             );
-            self.open_empty("sup");
-            self.out.text_sized(num.as_str(), num.len());
-            self.close("sup");
-            self.close("a");
             return;
         }
         let mut attrs = vec![

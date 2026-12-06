@@ -4,7 +4,7 @@ use weavon_core::options::Abbreviations;
 /// Lookup table of ASCII bytes that end a plain `str_run`.
 /// Non-ASCII bytes (`>= 0x80`) are always `false`, so scanning raw bytes never
 /// stops inside a multi-byte UTF-8 sequence.
-const SPECIAL_BYTE: [bool; 256] = {
+pub(super) const SPECIAL_BYTE: [bool; 256] = {
     let mut table = [false; 256];
     let special = b" \t\n\\*_`[]!^~<$&@\"'-.=:";
     let mut i = 0;
@@ -806,6 +806,32 @@ pub(super) fn normalize_from(buffer: &mut Vec<Inline>) -> Vec<Inline> {
 
 /// Merges adjacent `Str` inlines and runs of white space in place.
 fn join_in_place(xs: &mut Vec<Inline>) {
+    // Fast scan: if no empty `Str`, no adjacent `Str`s, and no adjacent
+    // whitespace items exist, nothing needs merging.
+    let mut needs_work = false;
+    let mut prev_kind = 0u8; // 0 = other, 1 = Str, 2 = ws
+    for item in xs.iter() {
+        match item {
+            Inline::Str(s) => {
+                if s.is_empty() || prev_kind == 1 {
+                    needs_work = true;
+                    break;
+                }
+                prev_kind = 1;
+            }
+            Inline::Space | Inline::SoftBreak | Inline::LineBreak => {
+                if prev_kind == 2 {
+                    needs_work = true;
+                    break;
+                }
+                prev_kind = 2;
+            }
+            _ => prev_kind = 0,
+        }
+    }
+    if !needs_work {
+        return;
+    }
     // `dedup_by` gives each element with the last element that it keeps.
     xs.dedup_by(|x, last| match (last, x) {
         (Inline::Str(a), Inline::Str(b)) => {
@@ -946,6 +972,14 @@ pub(crate) fn strip_comments(xs: Vec<Inline>) -> Vec<Inline> {
 /// Merges adjacent `Str` inlines and spaces in `xs[mark..]` in place, then
 /// moves them out into a new exact-capacity `Vec<Inline>`.
 pub(super) fn drain_merged(xs: &mut Vec<Inline>, mark: usize) -> Vec<Inline> {
+    if xs.len() == mark + 1
+        && let Some(item) = xs.pop()
+    {
+        return match item {
+            Inline::Str(ref s) if s.is_empty() => Vec::new(),
+            other => vec![other],
+        };
+    }
     let mut write = mark;
     let mut read = mark;
     while read < xs.len() {
@@ -1005,10 +1039,13 @@ pub(crate) struct AbbreviationEnds {
     ends: Vec<char>,
     ascii: [bool; 128],
     first_ascii: [bool; 128],
+    bloom: [u64; 16],
     max_len: usize,
     fast_set: crate::inline::FastHashSet<Text>,
     /// The empty text is an abbreviation.
     empty: bool,
+    /// True when `b'.'` is the sole ending character of all abbreviations.
+    only_dot: bool,
 }
 
 impl Default for AbbreviationEnds {
@@ -1017,11 +1054,22 @@ impl Default for AbbreviationEnds {
             ends: Vec::new(),
             ascii: [false; 128],
             first_ascii: [false; 128],
+            bloom: [0u64; 16],
             max_len: 0,
             fast_set: crate::inline::FastHashSet::default(),
             empty: false,
+            only_dot: false,
         }
     }
+}
+
+#[inline]
+fn abbrev_bloom_hash(bytes: &[u8]) -> u64 {
+    let mut h = (bytes.len() as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    for &b in bytes {
+        h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    h ^ (h >> 32)
 }
 
 impl AbbreviationEnds {
@@ -1036,6 +1084,11 @@ impl AbbreviationEnds {
             {
                 result.first_ascii[usize::from(first)] = true;
             }
+            let h = abbrev_bloom_hash(abbreviation.as_bytes());
+            let b1 = (h as usize) & 1023;
+            let b2 = ((h >> 10) as usize) & 1023;
+            result.bloom[b1 >> 6] |= 1u64 << (b1 & 63);
+            result.bloom[b2 >> 6] |= 1u64 << (b2 & 63);
             match abbreviation.chars().next_back() {
                 Some(c) if c.is_ascii() => result.ascii[c as usize] = true,
                 Some(c) => result.ends.push(c),
@@ -1045,7 +1098,19 @@ impl AbbreviationEnds {
         }
         result.ends.sort_unstable();
         result.ends.dedup();
+        result.only_dot = !result.empty
+            && result.ends.is_empty()
+            && result
+                .ascii
+                .iter()
+                .enumerate()
+                .all(|(i, &v)| v == (i == usize::from(b'.')));
         result
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_only_dot(&self) -> bool {
+        self.only_dot
     }
 
     #[inline]
@@ -1067,9 +1132,18 @@ impl AbbreviationEnds {
         if word.len() > self.max_len {
             return false;
         }
-        if let Some(&first) = word.as_bytes().first()
+        let bytes = word.as_bytes();
+        if let Some(&first) = bytes.first()
             && first < 128
             && !self.first_ascii[usize::from(first)]
+        {
+            return false;
+        }
+        let h = abbrev_bloom_hash(bytes);
+        let b1 = (h as usize) & 1023;
+        let b2 = ((h >> 10) as usize) & 1023;
+        if (self.bloom[b1 >> 6] & (1u64 << (b1 & 63))) == 0
+            || (self.bloom[b2 >> 6] & (1u64 << (b2 & 63))) == 0
         {
             return false;
         }
@@ -1079,16 +1153,18 @@ impl AbbreviationEnds {
     /// Tells whether the last word of `s`, as `join_abbreviations` takes it,
     /// can be an abbreviation. The word is empty when `s` ends with another
     /// character than a letter, a digit or a period.
+    #[inline]
     fn may_end(&self, s: &str) -> bool {
-        match s.chars().next_back() {
-            Some(c) if c.is_alphanumeric() || c == '.' => {
-                if (c as u32) < 128 {
-                    self.ascii[c as usize]
-                } else {
-                    self.ends.contains(&c)
-                }
+        let Some(&last) = s.as_bytes().last() else {
+            return self.empty;
+        };
+        if last < 128 {
+            self.may_end_ascii(last)
+        } else {
+            match s.chars().next_back() {
+                Some(c) if c.is_alphanumeric() => self.ends.contains(&c),
+                _ => self.empty,
             }
-            _ => self.empty,
         }
     }
 }
@@ -1101,31 +1177,81 @@ pub(crate) fn join_abbreviations(
     _abbreviations: &Abbreviations,
     ends: &AbbreviationEnds,
 ) -> Vec<Inline> {
-    // `read` is the next element to read, `write` the next slot to fill.
-    // The slots from `write` to `read` hold used elements. Until the first
-    // join, the two are equal and no element moves.
-    let (mut read, mut write) = (0, 0);
-    while read < xs.len() {
-        if let Some(
+    let only_dot = ends.only_dot;
+    let len = xs.len();
+    let mut read = 0usize;
+    let mut first_join: Option<usize> = None;
+    while read < len {
+        match &mut xs[read] {
             Inline::Emph(inner)
             | Inline::Strong(inner)
             | Inline::Strikeout(inner)
             | Inline::Superscript(inner)
             | Inline::Subscript(inner)
-            | Inline::Quoted(_, inner),
-        ) = xs.get_mut(read)
+            | Inline::Quoted(_, inner) => {
+                *inner = join_abbreviations(std::mem::take(inner), _abbreviations, ends);
+            }
+            Inline::Str(s) => {
+                let maybe = if only_dot {
+                    s.as_bytes().last() == Some(&b'.')
+                } else {
+                    ends.may_end(s)
+                };
+                if maybe
+                    && matches!(xs.get(read + 1), Some(Inline::Space))
+                    && !matches!(xs.get(read + 2), Some(Inline::Cite(..) | Inline::Note(_)))
+                {
+                    let Some(Inline::Str(s)) = xs.get(read) else {
+                        unreachable!()
+                    };
+                    if ends.contains(abbrev_tail(s)) {
+                        first_join = Some(read);
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+        read += 1;
+    }
+    let Some(start_join) = first_join else {
+        return xs;
+    };
+    let mut write = start_join;
+    read = start_join;
+    while read < xs.len() {
+        if read > start_join
+            && let Some(
+                Inline::Emph(inner)
+                | Inline::Strong(inner)
+                | Inline::Strikeout(inner)
+                | Inline::Superscript(inner)
+                | Inline::Subscript(inner)
+                | Inline::Quoted(_, inner),
+            ) = xs.get_mut(read)
         {
             *inner = join_abbreviations(std::mem::take(inner), _abbreviations, ends);
         }
-        let joins = matches!(xs.get(read), Some(Inline::Str(s))
-        if matches!(xs.get(read + 1), Some(Inline::Space))
-            && !matches!(xs.get(read + 2), Some(Inline::Cite(..) | Inline::Note(_)))
-            && ends.may_end(s)
-            && ends.contains(
-                s.rsplit(|c: char| !c.is_alphanumeric() && c != '.')
-                    .next()
-                    .unwrap_or(s),
-            ));
+        let joins = if read == start_join {
+            true
+        } else {
+            match xs.get(read) {
+                Some(Inline::Str(s))
+                    if (if only_dot {
+                        s.as_bytes().last() == Some(&b'.')
+                    } else {
+                        ends.may_end(s)
+                    }) && matches!(xs.get(read + 1), Some(Inline::Space))
+                        && !matches!(
+                            xs.get(read + 2),
+                            Some(Inline::Cite(..) | Inline::Note(_))
+                        ) =>
+                {
+                    ends.contains(abbrev_tail(s))
+                }
+                _ => false,
+            }
+        };
         let at = read;
         read += 1;
         if joins {
@@ -1150,4 +1276,25 @@ pub(crate) fn join_abbreviations(
     }
     xs.truncate(write);
     xs
+}
+
+#[inline]
+fn abbrev_tail(s: &str) -> &str {
+    if s.is_ascii() {
+        let bytes = s.as_bytes();
+        let mut start = bytes.len();
+        while start > 0 {
+            let b = bytes[start - 1];
+            if b.is_ascii_alphanumeric() || b == b'.' {
+                start -= 1;
+            } else {
+                break;
+            }
+        }
+        s.get(start..).unwrap_or(s)
+    } else {
+        s.rsplit(|c: char| !c.is_alphanumeric() && c != '.')
+            .next()
+            .unwrap_or(s)
+    }
 }

@@ -6,6 +6,30 @@ impl Inl<'_, '_> {
             return None;
         }
         if !self.ix.tables.borrow().code_runs_ready {
+            // Fast bounded scan for common short code spans before building the
+            // full paragraph backtick-run index.
+            let bytes = self.s.bytes();
+            let hi = self.s.hi;
+            let limit = (after + 1 + 128).min(hi);
+            let mut k = after + 1;
+            while k < limit {
+                if bytes[k] == b'`' {
+                    let start = k;
+                    let mut end = start + 1;
+                    while end < bytes.len() && bytes[end] == b'`' {
+                        end += 1;
+                    }
+                    if end - start == n {
+                        return Some(start);
+                    }
+                    k = end;
+                } else {
+                    k += 1;
+                }
+            }
+            if limit == hi {
+                return None;
+            }
             self.widened(Self::fill_backtick_runs);
         }
         let tables = self.ix.tables.borrow();

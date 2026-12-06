@@ -1,16 +1,11 @@
 use super::*;
 
 impl Html<'_> {
-    pub(crate) fn inlines(&mut self, inlines: &[Inline], depth: usize) -> Result<()> {
-        if inlines.is_empty() {
-            return Ok(());
-        }
-        self.enter(depth)?;
-        if !self.obfuscating {
-            let wraps = self.wraps();
-            let mut i = 0;
-            while i < inlines.len() {
-                match &inlines[i] {
+    fn fast_plain_inlines(&mut self, inlines: &[Inline], i: &mut usize, wraps: bool) {
+        let len = inlines.len();
+        if self.out.is_recording() {
+            while *i < len {
+                match &inlines[*i] {
                     Inline::Str(text) => {
                         if !text.is_empty() {
                             let mut flags = 0u8;
@@ -20,34 +15,182 @@ impl Html<'_> {
                             if flags == 0 || (flags == 4 && !wraps) {
                                 if wraps
                                     && matches!(
-                                        inlines.get(i + 1),
+                                        inlines.get(*i + 1),
                                         Some(Inline::Space | Inline::SoftBreak)
                                     )
                                 {
                                     self.out.text_sized_space(text, text.len());
-                                    i += 2;
+                                    *i += 2;
                                     continue;
                                 }
                                 self.out.text_sized(text, text.len());
-                                i += 1;
+                                *i += 1;
                                 continue;
                             }
                             self.text(text);
                         }
-                        i += 1;
+                        *i += 1;
                     }
-                    Inline::Space if wraps => {
-                        self.out.space();
-                        i += 1;
+                    Inline::Space => {
+                        if wraps {
+                            self.out.space();
+                        } else {
+                            self.out.text_sized(" ", 1);
+                        }
+                        *i += 1;
                     }
                     Inline::SoftBreak if wraps => {
                         self.out.space();
-                        i += 1;
+                        *i += 1;
                     }
-                    other => {
-                        self.inline(other, depth)?;
-                        i += 1;
+                    _ => return,
+                }
+            }
+            return;
+        }
+        while *i < len {
+            let mut need_escape: Option<&str> = None;
+            let mut non_plain = false;
+            if let Some(mut fast) = self.out.try_fast_line() {
+                while *i < len {
+                    match &inlines[*i] {
+                        Inline::Str(text) => {
+                            if text.is_empty() {
+                                *i += 1;
+                                continue;
+                            }
+                            if wraps {
+                                let followed_by_space = matches!(
+                                    inlines.get(*i + 1),
+                                    Some(Inline::Space | Inline::SoftBreak)
+                                );
+                                if !followed_by_space && fast.is_pending_space() {
+                                    break;
+                                }
+                                let mut flags = 0u8;
+                                for &b in text.as_bytes() {
+                                    flags |= TEXT_FLAGS[usize::from(b)];
+                                }
+                                if flags != 0 {
+                                    need_escape = Some(text);
+                                    break;
+                                }
+                                if followed_by_space {
+                                    if fast.write_word_space(text) {
+                                        *i += 2;
+                                        continue;
+                                    }
+                                    break;
+                                }
+                                if fast.write_word_no_space(text) {
+                                    *i += 1;
+                                    continue;
+                                }
+                                break;
+                            }
+                            let mut flags = 0u8;
+                            for &b in text.as_bytes() {
+                                flags |= TEXT_FLAGS[usize::from(b)];
+                            }
+                            if flags != 0 && flags != 4 {
+                                need_escape = Some(text);
+                                break;
+                            }
+                            if fast.write_word_no_space(text) {
+                                *i += 1;
+                                continue;
+                            }
+                            break;
+                        }
+                        Inline::Space => {
+                            if wraps {
+                                fast.push_space();
+                                *i += 1;
+                                continue;
+                            }
+                            if fast.write_word_no_space(" ") {
+                                *i += 1;
+                                continue;
+                            }
+                            break;
+                        }
+                        Inline::SoftBreak if wraps => {
+                            fast.push_space();
+                            *i += 1;
+                            continue;
+                        }
+                        _ => {
+                            non_plain = true;
+                            break;
+                        }
                     }
+                }
+            }
+            if let Some(text) = need_escape {
+                self.text(text);
+                *i += 1;
+                continue;
+            }
+            if non_plain || *i >= len {
+                return;
+            }
+            match &inlines[*i] {
+                Inline::Str(text) => {
+                    if !text.is_empty() {
+                        let mut flags = 0u8;
+                        for &b in text.as_bytes() {
+                            flags |= TEXT_FLAGS[usize::from(b)];
+                        }
+                        if flags == 0 || (flags == 4 && !wraps) {
+                            if wraps
+                                && matches!(
+                                    inlines.get(*i + 1),
+                                    Some(Inline::Space | Inline::SoftBreak)
+                                )
+                            {
+                                self.out.text_sized_space(text, text.len());
+                                *i += 2;
+                                continue;
+                            }
+                            self.out.text_sized(text, text.len());
+                            *i += 1;
+                            continue;
+                        }
+                        self.text(text);
+                    }
+                    *i += 1;
+                }
+                Inline::Space => {
+                    if wraps {
+                        self.out.space();
+                    } else {
+                        self.out.text_sized(" ", 1);
+                    }
+                    *i += 1;
+                }
+                Inline::SoftBreak if wraps => {
+                    self.out.space();
+                    *i += 1;
+                }
+                _ => return,
+            }
+        }
+    }
+
+    pub(crate) fn inlines(&mut self, inlines: &[Inline], depth: usize) -> Result<()> {
+        if inlines.is_empty() {
+            return Ok(());
+        }
+        self.enter(depth)?;
+        if !self.obfuscating {
+            let wraps = self.wraps();
+            let mut i = 0;
+            while i < inlines.len() {
+                let start = i;
+                self.fast_plain_inlines(inlines, &mut i, wraps);
+                if i == start && i < inlines.len() {
+                    self.inline(&inlines[i], depth)?;
+                    i += 1;
                 }
             }
             return Ok(());
