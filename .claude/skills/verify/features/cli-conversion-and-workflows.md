@@ -1,0 +1,43 @@
+# CLI conversion and workflows
+
+Weavon's command line converts documents between formats, runs as a drop-in `pandoc` 3.14 executable, checks and formats Markdown, extracts and chunks text for retrieval, redacts PII, builds multi-target projects, and merges CSV datasets into documents.
+
+## Sub-features
+
+- `cli-convert` writes standalone HTML with MathML from Markdown with YAML front matter.
+- `cli-compat` speaks Pandoc 3.14 when invoked through a `pandoc` symlink or `--compat=pandoc-3.14`.
+- `cli-lint` passes clean Markdown with exit code 0 and reports structured JSON findings with exit code 1 on heading skips and missing alt text.
+- `cli-fmt` rewrites Markdown into canonical form.
+- `cli-audit` reports degraded or dropped elements before conversion.
+- `cli-chunk` splits Markdown into JSON Lines chunks with heading paths and metadata.
+- `cli-extract` turns standalone HTML back into clean Markdown.
+- `cli-redact` previews findings with `--dry-run` and confirms zero leaks with `--verify`.
+- `cli-build` scaffolds a book project with `weavon init --template book` and builds HTML, PDF, and DOCX targets.
+- `cli-merge` renders one output file per CSV row from a Mustache template.
+
+## How to get to it (user POV)
+
+- Run `weavon <input> -o <output>` in a terminal.
+- Invoke the binary through a `pandoc` symlink or pass `--compat=pandoc-3.14`.
+- Run `weavon lint`, `weavon fmt`, `weavon audit`, `weavon chunk`, `weavon extract`, `weavon redact`, `weavon init`, `weavon build`, or `weavon merge`.
+
+## Driving it with verify-weavon
+
+Preconditions:
+
+- `WEAVON_BIN` points to a compiled `weavon` binary.
+- `.claude/skills/verify/scripts/verify-weavon doctor` reports `"healthy": true`.
+
+- **Run full CLI suite.** Execute `.claude/skills/verify/scripts/verify-weavon drive cli`. All 10 checks report `PASS` and exit code is 0.
+- **Standalone HTML conversion.** `weavon sample.md -s -o sample.html` exits 0 and writes `<title>Verification Sample</title>`, `<em>Markdown</em>`, and `<math` tags into `<evidence-dir>/cli/sample.html`.
+- **Pandoc drop-in mode.** Symlinking the binary as `pandoc` and running `pandoc --version` prints `pandoc 3.14` on line 1, and converting `*compat*` writes `<p><em>compat</em></p>`.
+- **Lint positive and negative paths.** Clean input exits 0 with `[]`. Input with an H1-to-H3 jump and empty image alt text exits 1 and emits JSON findings containing `W001` and `W002`.
+- **Format, audit, chunk, and extract.** `weavon fmt` normalizes spacing and list markers, `weavon audit sample.md -t plain` reports `math-degraded`, `weavon chunk --max-tokens 64` emits 2 JSONL chunks with nested `heading_path`, and `weavon extract sample.html --clean` recovers title and table content.
+- **Redact dry-run and verify.** `weavon redact sample.md --dry-run --report json` counts `"email": 1` without writing a file. `weavon redact sample.md -o redacted.md --verify` exits 0, removes `alice@example.com`, and writes `REDACTED`.
+- **Project scaffold and merge.** `weavon init --template book` followed by `weavon build --trust-config --target html,pdf,docx` writes `index.html`, `book.pdf`, and `book.docx`. `weavon merge` with a 2-row CSV writes `Ada.html` and `Grace.html`.
+
+## Gotchas
+
+- `weavon init --template book` writes a `weavon.yaml` that uses `output-dir` and `x_include`. Running `weavon build` without `--trust-config` skips those keys with warnings and still exits 0, silently omitting included CSV data.
+- `weavon redact` writes `\[REDACTED\]` in Markdown output because the Markdown writer escapes literal square brackets. Assert absence of the original PII and presence of `REDACTED`.
+- Output format flags differ across subcommands (`-t` on `diff` and `audit`, `--diagnostics` on `lint`, `--report` on `redact`, `--format` on `preview`). Always match the exact flag for each subcommand.

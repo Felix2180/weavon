@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Project-local verification driver for Weavon."""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import json
+import os
+import platform
+import re
+import shutil
+import sys
+from pathlib import Path
+from typing import Any
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from suites_bindings import suite_c_abi, suite_node_wasm, suite_python
+from suites_cli import suite_cli, suite_docx, suite_pdf
+from suites_services import suite_lsp, suite_mcp, suite_preview, suite_server
+from verify_lib import (
+    REPO_ROOT,
+    atomic_write_json,
+    launch_service,
+    load_services,
+    pid_alive,
+    resolve_paths,
+    run_cmd,
+    stop_pid,
+)
+
+
+SUITES = {
+    "cli": suite_cli,
+    "pdf": suite_pdf,
+    "docx": suite_docx,
+    "server": suite_server,
+    "mcp": suite_mcp,
+    "lsp": suite_lsp,
+    "preview": suite_preview,
+    "c-abi": suite_c_abi,
+    "python": suite_python,
+    "node-wasm": suite_node_wasm,
+}
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    paths = resolve_paths(args.bin, args.lib, args.wasm)
+    work_dir = Path(args.work_dir)
+    evidence_dir = Path(args.evidence_dir) if args.evidence_dir else None
+
+    report: dict[str, Any] = {
+        "repo_root": str(REPO_ROOT),
+        "work_dir": str(work_dir),
+        "artifacts": {},
+        "runtimes": {},
+        "services": [],
+        "healthy": True,
+    }
+
+    bin_path = paths["bin"]
+    bin_info: dict[str, Any] = {
+        "path": str(bin_path) if bin_path else None,
+        "exists": bool(bin_path and bin_path.is_file()),
+    }
+    if bin_info["exists"] and bin_path is not None:
+        v = run_cmd([str(bin_path), "--version"])
+        bin_info["version_exit"] = v.returncode
+        bin_info["version_line"] = v.stdout.splitlines()[0] if v.stdout else ""
+        d = run_cmd([str(bin_path), "doctor", "--json"])
+        bin_info["doctor_exit"] = d.returncode
+        if d.returncode == 0:
+            try:
+                bin_info["doctor"] = json.loads(d.stdout)
+            except json.JSONDecodeError:
+                bin_info["doctor_raw"] = d.stdout
+                report["healthy"] = False
+        else:
+            report["healthy"] = False
+    else:
+        report["healthy"] = False
+    report["artifacts"]["cli"] = bin_info
+
+    lib_path = paths["lib"]
+    lib_exists = bool(lib_path and lib_path.is_file())
+    lib_info: dict[str, Any] = {"path": str(lib_path) if lib_path else None, "exists": lib_exists}
+    if lib_exists and lib_path is not None:
+        try:
+            lib = ctypes.CDLL(str(lib_path))
+            lib.weavon_version.restype = ctypes.c_char_p
+            lib_info["version"] = lib.weavon_version().decode("utf-8")
+        except Exception as err:
+            lib_info["load_error"] = str(err)
+            if args.require_all:
+                report["healthy"] = False
+    elif args.require_all:
+        report["healthy"] = False
+    report["artifacts"]["c_abi"] = lib_info
+
+    wasm_path = paths["wasm"]
+    wasm_exists = bool(wasm_path and wasm_path.is_file())
+    report["artifacts"]["wasm"] = {
+        "path": str(wasm_path) if wasm_path else None,
+        "exists": wasm_exists,
+        "bytes": wasm_path.stat().st_size if wasm_exists and wasm_path is not None else 0,
+    }
+    if args.require_all and not wasm_exists:
+        report["healthy"] = False
+
+    node_bin = shutil.which("node")
+    node_info: dict[str, Any] = {"path": node_bin, "version": None, "major": 0}
+    if node_bin:
+        nv = run_cmd([node_bin, "--version"])
+        ver_str = nv.stdout.strip()
+        node_info["version"] = ver_str
+        m = re.match(r"v(\d+)", ver_str)
+        if m:
+            node_info["major"] = int(m.group(1))
+    if args.require_all and node_info["major"] < 22:
+        report["healthy"] = False
+    report["runtimes"]["python3"] = platform.python_version()
+    report["runtimes"]["node"] = node_info
+    report["runtimes"]["cc"] = shutil.which("cc")
+
+    for entry_path, data in load_services(work_dir):
+        pid = int(data.get("pid", 0))
+        report["services"].append({
+            "file": entry_path.name,
+            "service": data.get("service"),
+            "pid": pid,
+            "alive": pid_alive(pid),
+            "url": data.get("url"),
+        })
+
+    if evidence_dir is not None:
+        atomic_write_json(evidence_dir / "doctor.json", report)
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return 0 if report["healthy"] else 1
+
+
+def cmd_launch(args: argparse.Namespace) -> int:
+    paths = resolve_paths(args.bin, args.lib, args.wasm)
+    bin_path = paths["bin"]
+    if not bin_path:
+        print("Error: could not resolve Weavon binary", file=sys.stderr)
+        return 1
+    doc_path = Path(args.doc) if args.doc else None
+    try:
+        rec = launch_service(
+            args.service,
+            bin_path,
+            Path(args.work_dir),
+            doc_path=doc_path,
+            port=args.port,
+            token=args.token,
+            preview_format=args.preview_format,
+        )
+    except RuntimeError as err:
+        print(f"Error: {err}", file=sys.stderr)
+        return 1
+    print(json.dumps(rec, indent=2, sort_keys=True))
+    return 0
+
+
+def cmd_drive(args: argparse.Namespace) -> int:
+    paths = resolve_paths(args.bin, args.lib, args.wasm)
+    work_dir = Path(args.work_dir)
+    evidence_dir = Path(args.evidence_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+
+    selected = list(SUITES.keys()) if args.suite == "all" else [args.suite]
+    results: list[dict[str, Any]] = []
+    for name in selected:
+        results.append(SUITES[name](paths, work_dir, evidence_dir))
+
+    summary = {
+        "suites": results,
+        "all_passed": all(r["passed"] for r in results),
+        "total_checks": sum(len(r["checks"]) for r in results),
+        "passed_checks": sum(r["passed_count"] for r in results),
+        "failed_checks": sum(r["failed_count"] for r in results),
+        "evidence_dir": str(evidence_dir),
+        "artifacts": {k: str(v) if v else None for k, v in paths.items()},
+    }
+    atomic_write_json(evidence_dir / "summary.json", summary)
+    print(
+        f"\nSummary: {summary['passed_checks']}/{summary['total_checks']} checks passed "
+        f"across {len(results)} suite(s). Evidence: {evidence_dir}"
+    )
+    return 0 if summary["all_passed"] else 1
+
+
+def cmd_cleanup(args: argparse.Namespace) -> int:
+    work_dir = Path(args.work_dir)
+    stopped: list[dict[str, Any]] = []
+    for entry_path, data in load_services(work_dir):
+        pid = int(data.get("pid", 0))
+        outcome = stop_pid(pid) if pid > 0 else "invalid-pid"
+        stopped.append({"file": entry_path.name, "pid": pid, "outcome": outcome})
+        entry_path.unlink(missing_ok=True)
+    removed = False
+    if work_dir.exists():
+        shutil.rmtree(work_dir)
+        removed = True
+    print(json.dumps({"work_dir": str(work_dir), "removed": removed, "stopped": stopped}, indent=2))
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    run_id_default = os.environ.get("WEAVON_VERIFY_RUN_ID", f"run-{os.getpid()}")
+    default_work = os.environ.get("WEAVON_VERIFY_WORK_DIR", f"/tmp/weavon-verify-work/{run_id_default}")
+    default_evidence = os.environ.get("WEAVON_VERIFY_EVIDENCE_DIR", f"/tmp/weavon-verify-evidence/{run_id_default}")
+
+    parser = argparse.ArgumentParser(description="Drive and verify real Weavon artifacts end to end.")
+    parser.add_argument("--bin", help="Path to the weavon binary (or set WEAVON_BIN)")
+    parser.add_argument("--lib", help="Path to libweavon_c shared library (or set WEAVON_LIB_PATH)")
+    parser.add_argument("--wasm", help="Path to weavon_wasm .wasm module (or set WEAVON_WASM_PATH)")
+    parser.add_argument("--work-dir", default=default_work, help="Disposable scratch and PID directory")
+    parser.add_argument("--evidence-dir", default=default_evidence, help="Persistent evidence directory (untouched by cleanup)")
+
+    sub = parser.add_subparsers(dest="subcommand", required=True)
+
+    p_doc = sub.add_parser("doctor", help="Read-only health check of artifacts, runtimes, and tracked services")
+    p_doc.add_argument("--require-all", action="store_true", help="Fail if C ABI library, WASM module, or Node 22+ is missing")
+    p_doc.set_defaults(func=cmd_doctor)
+
+    p_launch = sub.add_parser("launch", help="Start an isolated Weavon service and wait until ready")
+    p_launch.add_argument("--service", choices=["server", "mcp-http", "preview"], required=True)
+    p_launch.add_argument("--port", type=int, default=0, help="Loopback port (0 picks a free port)")
+    p_launch.add_argument("--doc", help="Markdown file for preview service")
+    p_launch.add_argument("--preview-format", choices=["html", "slides", "pdf"], default="html")
+    p_launch.add_argument("--token", default="weavon-verify-token", help="Bearer token for mcp-http")
+    p_launch.set_defaults(func=cmd_launch)
+
+    p_drive = sub.add_parser("drive", help="Run one verification suite or all suites")
+    p_drive.add_argument("suite", choices=["all", *SUITES.keys()])
+    p_drive.set_defaults(func=cmd_drive)
+
+    p_clean = sub.add_parser("cleanup", help="Stop tracked PIDs and delete work-dir without touching evidence-dir")
+    p_clean.set_defaults(func=cmd_cleanup)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
