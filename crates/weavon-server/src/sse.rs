@@ -227,6 +227,14 @@ impl Drop for ServeHandle {
 /// A connection handler of [`serve`].
 pub(crate) type Handler = Arc<dyn Fn(TcpStream) + Send + Sync>;
 
+struct ActiveSlot(Arc<AtomicUsize>);
+
+impl Drop for ActiveSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Accepts connections until `stop` is set, and runs `handle` for each
 /// one on a thread of its own, with at most 64 at one time.
 pub(crate) fn serve(
@@ -242,19 +250,32 @@ pub(crate) fn serve(
         while !flag.load(Ordering::Acquire) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    if active.load(Ordering::Acquire) >= MAX_CONNECTIONS
-                        || stream.set_nonblocking(false).is_err()
-                        || stream.set_write_timeout(Some(WRITE_TIMEOUT)).is_err()
-                    {
+                    let reserved =
+                        active.try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                            (count < MAX_CONNECTIONS).then_some(count + 1)
+                        });
+                    if reserved.is_err() {
                         let _ = write_response(&mut stream, 503, &[], b"");
                         continue;
                     }
-                    active.fetch_add(1, Ordering::AcqRel);
-                    let (active, handle) = (Arc::clone(&active), Arc::clone(&handle));
-                    thread::spawn(move || {
-                        handle(stream);
-                        active.fetch_sub(1, Ordering::AcqRel);
-                    });
+                    let slot = ActiveSlot(Arc::clone(&active));
+                    if stream.set_nonblocking(false).is_err()
+                        || stream.set_write_timeout(Some(WRITE_TIMEOUT)).is_err()
+                    {
+                        let _ = write_response(&mut stream, 503, &[], b"");
+                        drop(slot);
+                        continue;
+                    }
+                    let handle = Arc::clone(&handle);
+                    let _ = thread::Builder::new()
+                        .name("weavon-sse-conn".into())
+                        .stack_size(8 << 20)
+                        .spawn(move || {
+                            let _slot = slot;
+                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                handle(stream);
+                            }));
+                        });
                 }
                 Err(_) => thread::sleep(Duration::from_millis(15)),
             }
@@ -354,5 +375,46 @@ mod tests {
         assert!(text.contains("WWW-Authenticate: Bearer\r\n"));
         assert!(!text.contains("X: "));
         assert!(text.ends_with("\r\n\r\nno"));
+    }
+
+    #[test]
+    fn panicking_handler_releases_active_slot() {
+        use std::io::Read;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let count = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&count);
+        let handle = serve(
+            listener,
+            stop,
+            Arc::new(move |mut stream| {
+                let n = counter.fetch_add(1, Ordering::AcqRel);
+                if n < MAX_CONNECTIONS + 2 {
+                    panic!("simulated handler panic");
+                }
+                let _ = write_response(&mut stream, 200, &[], b"ok");
+            }),
+        )
+        .unwrap();
+        let addr = handle.local_addr();
+        for _ in 0..MAX_CONNECTIONS + 2 {
+            let mut s = TcpStream::connect(addr).unwrap();
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+        }
+        // Wait briefly for the final panicking thread's Drop guard to release.
+        let mut ok = false;
+        for _ in 0..20 {
+            let mut s = TcpStream::connect(addr).unwrap();
+            let mut resp = String::new();
+            let _ = s.read_to_string(&mut resp);
+            if resp.starts_with("HTTP/1.1 200 ") && resp.ends_with("ok") {
+                ok = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(ok, "panics leaked active slots and starved later requests");
+        handle.shutdown();
     }
 }

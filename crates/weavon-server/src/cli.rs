@@ -46,9 +46,11 @@ enum OptionValue<'a> {
     Version,
 }
 
-fn long_option(name: &str) -> Option<&'static str> {
-    const NAMES: &[&str] = &["port", "timeout", "host", "bind", "help", "version"];
-    let mut matches = NAMES
+fn long_option(name: &str, native: bool) -> Option<&'static str> {
+    const COMPAT_NAMES: &[&str] = &["port", "timeout", "help", "version"];
+    const NATIVE_NAMES: &[&str] = &["port", "timeout", "host", "bind", "help", "version"];
+    let names = if native { NATIVE_NAMES } else { COMPAT_NAMES };
+    let mut matches = names
         .iter()
         .copied()
         .filter(|option| !name.is_empty() && option.starts_with(name));
@@ -137,7 +139,7 @@ fn parse(args: &[String], native: bool) -> Result<ServerCliAction, ServerArgErro
             let (name, attached) = long
                 .split_once('=')
                 .map_or((long, None), |(name, value)| (name, Some(value)));
-            if let Some(option) = long_option(name) {
+            if let Some(option) = long_option(name, native) {
                 push_option(
                     option,
                     &weavon_data::concat2("--", name),
@@ -199,14 +201,18 @@ fn parse(args: &[String], native: bool) -> Result<ServerCliAction, ServerArgErro
     for option in options {
         match option {
             OptionValue::Help => {
-                return Ok(ServerCliAction::Help(
-                    weavon_data::cold::get(if native {
-                        weavon_data::cold::SRV_CLI_NATIVE_HELP
-                    } else {
-                        weavon_data::cold::SRV_CLI_HELP
-                    })
-                    .into(),
-                ));
+                let mut help: String = weavon_data::cold::get(if native {
+                    weavon_data::cold::SRV_CLI_NATIVE_HELP
+                } else {
+                    weavon_data::cold::SRV_CLI_HELP
+                })
+                .into();
+                if native && !help.contains("native-only") {
+                    help = help
+                        .replace("(default 127.0.0.1)", "(default 127.0.0.1; native-only)")
+                        .replace("same as --host", "same as --host (native-only)");
+                }
+                return Ok(ServerCliAction::Help(help));
             }
             OptionValue::Version => {
                 return Ok(ServerCliAction::Version(format!(
@@ -287,11 +293,20 @@ mod tests {
             "{help}"
         );
         assert!(
-            help.contains("--host=ADDR") && help.contains("--bind=ADDR"),
+            help.contains("--host=ADDR")
+                && help.contains("--bind=ADDR")
+                && help.contains("native-only"),
             "{help}"
         );
-        assert_eq!(address(parse(&["--host", "127.0.0.1"])), "127.0.0.1");
-        assert_eq!(address(parse(&["--bind=::1"])), "::1");
+        // Compat mode rejects `--host` and `--bind` to match `pandoc-server`.
+        assert_eq!(
+            parse(&["--host", "127.0.0.1"]).unwrap_err().to_string(),
+            "Unknown option: --host\nTry --help for more information.\n"
+        );
+        assert_eq!(
+            parse(&["--bind=::1"]).unwrap_err().to_string(),
+            "Unknown option: --bind=::1\nTry --help for more information.\n"
+        );
         assert_eq!(
             native(&["--host"]).unwrap_err().to_string(),
             "option `--host' requires an argument ADDR\nTry --help for more information.\n"

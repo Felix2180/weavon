@@ -316,14 +316,8 @@ impl McpServer {
     fn extract(&self, a: Args<'_>, cx: &mut Context) -> Result<Out, String> {
         for candidate in [a.str("path"), a.str("input")].into_iter().flatten() {
             if is_http_url(candidate) {
-                if !self.config.allow_network {
-                    return Err(
-                        "network access is disabled; start `weavon mcp` with --allow-network to fetch http:// or https:// URLs"
-                            .to_owned(),
-                    );
-                }
                 return Err(
-                    "MCP extract does not fetch remote URLs directly; provide document content in `input` or a local file in `path`"
+                    "MCP `extract` does not fetch remote URLs; provide document text in `input` or a local file path in `path`"
                         .to_owned(),
                 );
             }
@@ -388,7 +382,7 @@ impl McpServer {
 
     fn citations(&self, a: Args<'_>, cx: &mut Context) -> Result<Out, String> {
         let Some(input) = a.str("input") else {
-            return Err("missing required argument: provide `input` or `path`".to_owned());
+            return Err("missing required argument: provide `input`".to_owned());
         };
         let mut doc = read_bytes(
             input.as_bytes(),
@@ -611,7 +605,7 @@ pub(crate) fn standalone(
 }
 
 /// Writes a document with a writer in native mode.
-pub(crate) fn write_doc(doc: &Pandoc, to: &str, cx: &mut Context) -> WResult<Output> {
+fn write_doc(doc: &Pandoc, to: &str, cx: &mut Context) -> WResult<Output> {
     let spec = formats::format_spec_with_mode(to, CompatMode::Native);
     let writer = formats::writer_with_mode(&spec.name, CompatMode::Native)
         .ok_or_else(|| weavon::Error::UnknownWriter(to.into()))?;
@@ -622,7 +616,7 @@ pub(crate) fn write_doc(doc: &Pandoc, to: &str, cx: &mut Context) -> WResult<Out
 }
 
 /// Returns the plain text of inlines.
-pub(crate) fn plain(inlines: &Vec<Inline>) -> String {
+fn plain(inlines: &Vec<Inline>) -> String {
     let mut out = String::new();
     query_inlines(inlines, |inline| match inline {
         Inline::Str(text) => out.push_str(text),
@@ -634,7 +628,7 @@ pub(crate) fn plain(inlines: &Vec<Inline>) -> String {
 }
 
 /// Returns the distinct citation keys of a document in document order.
-pub(crate) fn cite_keys(doc: &Pandoc) -> Vec<String> {
+fn cite_keys(doc: &Pandoc) -> Vec<String> {
     let mut keys: Vec<String> = Vec::new();
     query_inlines(doc, |inline| {
         if let Inline::Cite(b) = inline {
@@ -1028,7 +1022,11 @@ mod tests {
         ] {
             let reply = call(&server, "extract", args);
             assert!(
-                reply.contains(r#""isError":true"#) && reply.contains("--allow-network"),
+                reply.contains(r#""isError":true"#)
+                    && !reply.contains("--allow-network")
+                    && reply.contains("does not fetch remote URLs")
+                    && reply.contains("`input`")
+                    && reply.contains("`path`"),
                 "{args}: {reply}"
             );
         }
@@ -1186,5 +1184,9 @@ mod tests {
             bad_mode.contains(r#""isError":true"#) && bad_mode.contains("invalid `mode`"),
             "{bad_mode}"
         );
+        // `citations()` error matches its schema (no misleading `path` suggestion).
+        let mut cx = server.context(None);
+        let err = server.citations(Args(None), &mut cx).err().unwrap();
+        assert!(err.contains("`input`") && !err.contains("`path`"), "{err}");
     }
 }

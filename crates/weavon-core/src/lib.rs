@@ -33,8 +33,8 @@ pub use context::{
     FetchRequest, FetchResponse, Host, Limits, MediaBag, MediaItem, NativeHost, NetworkPolicy,
     PathKind, PathTimes, PolicyHost, ProcessOutput, ProcessRequest, PureHost, ReadDigest,
     RecordingHost, ScopedNativeHost, Term, Timestamp, TranslationLoader, check_address,
-    follow_redirects, is_safe_media_segment, read_real_file_limited, resolve_redirect,
-    write_real_media_file,
+    follow_redirects, is_safe_media_segment, open_regular_nofollow, read_real_file_limited,
+    read_regular_nofollow_file, resolve_redirect, write_real_media_file,
 };
 pub use control::{CancelToken, ProgressEvent, ProgressSink, Stage};
 pub use diagnostics::{

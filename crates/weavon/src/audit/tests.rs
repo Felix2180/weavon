@@ -741,3 +741,39 @@ fn display_math_in_plain_is_not_double_counted_and_missing_html_image_is_not_dro
         "{human}"
     );
 }
+
+#[test]
+fn mediawiki_keeps_table_captions_and_gfm_respects_definition_lists_extension() {
+    let table_md = "\
+| Quarter | Status |
+|---------|--------|
+| Q4 | Ready |
+
+: Summary schedule
+";
+    let mw_events = audit(table_md, "mediawiki");
+    assert!(
+        !codes(&mw_events).contains(&"table-degraded"),
+        "MediaWiki preserves table captions via |+: {mw_events:?}"
+    );
+    let gfm_table = audit(table_md, "gfm");
+    assert!(
+        codes(&gfm_table).contains(&"table-degraded"),
+        "GFM drops table captions: {gfm_table:?}"
+    );
+
+    let deflist_md = "Term\n:   Definition\n";
+    assert!(
+        codes(&audit(deflist_md, "gfm")).contains(&"definition-list-degraded"),
+        "plain gfm should flag definition lists"
+    );
+    assert!(
+        !codes(&audit(deflist_md, "gfm+definition_lists")).contains(&"definition-list-degraded"),
+        "gfm+definition_lists preserves definition lists"
+    );
+    assert!(
+        codes(&audit(deflist_md, "markdown-definition_lists"))
+            .contains(&"definition-list-degraded"),
+        "markdown-definition_lists degrades definition lists"
+    );
+}

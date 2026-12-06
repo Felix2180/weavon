@@ -877,6 +877,27 @@ impl<H: Host> Host for CachedHost<H> {
         self.inner.read_font(path, max_bytes)
     }
 
+    fn read_regular_file(&mut self, path: &str, max_bytes: Option<usize>) -> io::Result<Vec<u8>> {
+        let Some(full) = self.cached_path(path) else {
+            return self.inner.read_regular_file(path, max_bytes);
+        };
+        match FileKey::of(&full) {
+            Ok(key) if max_bytes.is_none_or(|max| key.len <= max as u64) => {
+                let bytes = self.cache.read_shared(&full)?;
+                if let Some(max) = max_bytes
+                    && bytes.len() > max
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::FileTooLarge,
+                        format!("{path}: the file is larger than {max} bytes"),
+                    ));
+                }
+                Ok(bytes.to_vec())
+            }
+            _ => self.inner.read_regular_file(path, max_bytes),
+        }
+    }
+
     fn file_exists(&mut self, path: &str) -> bool {
         self.inner.file_exists(path)
     }
@@ -996,6 +1017,15 @@ impl<H: Host> Host for CachedHost<H> {
 
     fn run_process_with(&mut self, request: &ProcessRequest<'_>) -> io::Result<ProcessOutput> {
         self.inner.run_process_with(request)
+    }
+
+    fn run_process_until(
+        &mut self,
+        request: &ProcessRequest<'_>,
+        deadline: Option<std::time::Instant>,
+        cancel: Option<&weavon_core::CancelToken>,
+    ) -> io::Result<ProcessOutput> {
+        self.inner.run_process_until(request, deadline, cancel)
     }
 
     fn create_temporary_directory(&mut self, parent: &str, template: &str) -> io::Result<Text> {

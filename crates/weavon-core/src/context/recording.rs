@@ -305,6 +305,15 @@ impl<H: Host> Host for RecordingHost<H> {
         self.inner.run_process_with(request)
     }
 
+    fn run_process_until(
+        &mut self,
+        request: &ProcessRequest<'_>,
+        deadline: Option<std::time::Instant>,
+        cancel: Option<&crate::CancelToken>,
+    ) -> io::Result<ProcessOutput> {
+        self.inner.run_process_until(request, deadline, cancel)
+    }
+
     fn create_temporary_directory(&mut self, parent: &str, template: &str) -> io::Result<Text> {
         self.inner.create_temporary_directory(parent, template)
     }
@@ -402,5 +411,47 @@ mod tests {
             log.read_digests().get("missing.md"),
             Some(&ReadDigest::Inconsistent)
         );
+    }
+
+    #[test]
+    fn forwards_run_process_until_deadline_and_cancel() {
+        struct ProbeHost {
+            saw_deadline: bool,
+            saw_cancel: bool,
+        }
+        impl Host for ProbeHost {
+            fn run_process_until(
+                &mut self,
+                _request: &ProcessRequest<'_>,
+                deadline: Option<std::time::Instant>,
+                cancel: Option<&crate::CancelToken>,
+            ) -> io::Result<ProcessOutput> {
+                self.saw_deadline = deadline.is_some();
+                self.saw_cancel = cancel.is_some();
+                Ok(ProcessOutput {
+                    exit_code: 0,
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                })
+            }
+        }
+        let (mut host, _log) = RecordingHost::new(ProbeHost {
+            saw_deadline: false,
+            saw_cancel: false,
+        });
+        let cancel = crate::CancelToken::new();
+        let request = ProcessRequest {
+            program: "true",
+            arguments: &[],
+            input: b"",
+            working_directory: None,
+            environment: &[],
+            max_stdout_bytes: None,
+            max_stderr_bytes: None,
+        };
+        host.run_process_until(&request, Some(std::time::Instant::now()), Some(&cancel))
+            .unwrap();
+        assert!(host.inner().saw_deadline);
+        assert!(host.inner().saw_cancel);
     }
 }

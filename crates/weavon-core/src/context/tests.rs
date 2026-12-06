@@ -1767,3 +1767,38 @@ fn curl_connects_only_to_the_checked_address() {
     .unwrap();
     assert_eq!(response.status, 200);
 }
+
+#[test]
+fn open_regular_nofollow_reads_regular_and_rejects_dir_and_symlink() {
+    let dir = std::env::temp_dir().join(format!(
+        "weavon-nofollow-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("regular.txt");
+    std::fs::write(&file, b"hello").unwrap();
+
+    assert_eq!(
+        super::read_regular_nofollow_file(&file, Some(10)).unwrap(),
+        b"hello"
+    );
+    assert_eq!(
+        super::read_regular_nofollow_file(&file, Some(2))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::FileTooLarge
+    );
+    assert_eq!(
+        super::open_regular_nofollow(&dir).unwrap_err().kind(),
+        io::ErrorKind::IsADirectory
+    );
+    #[cfg(unix)]
+    {
+        let link = dir.join("link.txt");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(super::open_regular_nofollow(&link).is_err());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

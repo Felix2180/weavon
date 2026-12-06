@@ -219,6 +219,65 @@ pub fn write_real_media_file(root_dir: &str, rel_path: &str, contents: &[u8]) ->
     }
 }
 
+/// Opens a regular file without following a final symbolic link and without
+/// blocking on FIFOs or devices.
+///
+/// On Unix, opens with `O_NOFOLLOW | O_NONBLOCK` (with macOS APFS `ENOATTR`
+/// retry/fallback for confirmed non-symlink regular files) and checks
+/// `file.metadata()?.is_file()` on the opened descriptor before returning it.
+/// On non-Unix, verifies `symlink_metadata(path)` is a non-symlink regular file
+/// and re-verifies `file.metadata()?.is_file()` on the opened handle.
+pub fn open_regular_nofollow(path: &Path) -> io::Result<std::fs::File> {
+    #[cfg(unix)]
+    let file = open_nonblock_unix(path, true)?;
+    #[cfg(not(unix))]
+    let file = {
+        let sym_meta = std::fs::symlink_metadata(path)?;
+        if sym_meta.file_type().is_symlink() || !sym_meta.file_type().is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{}: not a regular file", path.display()),
+            ));
+        }
+        std::fs::File::open(path)?
+    };
+    let meta = file.metadata()?;
+    if meta.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::IsADirectory,
+            format!("{}: is a directory", path.display()),
+        ));
+    }
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{}: not a regular file", path.display()),
+        ));
+    }
+    Ok(file)
+}
+
+/// Reads a regular file without following a final symbolic link and without
+/// blocking on FIFOs or devices.
+pub fn read_regular_nofollow_file(path: &Path, max_bytes: Option<usize>) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut file = open_regular_nofollow(path)?;
+    let mut bytes = Vec::new();
+    match max_bytes {
+        Some(max) => {
+            let limit = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
+            file.take(limit).read_to_end(&mut bytes)?;
+            if bytes.len() > max {
+                return Err(too_large(max));
+            }
+        }
+        None => {
+            file.read_to_end(&mut bytes)?;
+        }
+    }
+    Ok(bytes)
+}
+
 /// Reads a real regular file without blocking on FIFOs or devices.
 ///
 /// Opens with `O_NONBLOCK` on Unix and verifies `file.metadata()?.is_file()` on
@@ -227,7 +286,7 @@ pub fn write_real_media_file(root_dir: &str, rel_path: &str, contents: &[u8]) ->
 pub fn read_real_regular_file(path: &str, max_bytes: Option<usize>) -> io::Result<Vec<u8>> {
     use std::io::Read;
     #[cfg(unix)]
-    let file = open_nonblock_unix(path)?;
+    let file = open_nonblock_unix(Path::new(path), false)?;
     #[cfg(not(unix))]
     let file = std::fs::File::open(path)?;
     let meta = file.metadata()?;
@@ -278,20 +337,26 @@ pub fn read_real_file_limited(path: &str, max_bytes: usize) -> io::Result<Vec<u8
 }
 
 /// Opens a file with `O_NONBLOCK` on Unix so a FIFO without a writer never
-/// stalls the caller.
+/// stalls the caller. When `nofollow` is `true`, also sets `O_NOFOLLOW`.
 ///
 /// On macOS APFS, opening a freshly copied `UF_COMPRESSED` (`decmpfs`) regular
 /// file with `O_NONBLOCK` can transiently return `ENOATTR` (errno 93). Retry
 /// once with `O_NONBLOCK`, and if that still returns `ENOATTR` for a confirmed
-/// non-symlink regular file, fall back to a blocking open.
+/// non-symlink regular file, fall back to a blocking open (still preserving
+/// `O_NOFOLLOW` when requested).
 #[cfg(unix)]
-fn open_nonblock_unix(path: &str) -> io::Result<std::fs::File> {
+fn open_nonblock_unix(path: &Path, nofollow: bool) -> io::Result<std::fs::File> {
     use nix::fcntl::OFlag;
     use std::os::unix::fs::OpenOptionsExt;
+    let base_flags = if nofollow {
+        OFlag::O_NOFOLLOW
+    } else {
+        OFlag::empty()
+    };
     let open_nb = || {
         std::fs::OpenOptions::new()
             .read(true)
-            .custom_flags(OFlag::O_NONBLOCK.bits())
+            .custom_flags((base_flags | OFlag::O_NONBLOCK).bits())
             .open(path)
     };
     match open_nb() {
@@ -305,7 +370,12 @@ fn open_nonblock_unix(path: &str) -> io::Result<std::fs::File> {
                         && std::fs::symlink_metadata(path)
                             .is_ok_and(|meta| meta.file_type().is_file()) =>
                 {
-                    std::fs::File::open(path)
+                    let mut opts = std::fs::OpenOptions::new();
+                    opts.read(true);
+                    if !base_flags.is_empty() {
+                        opts.custom_flags(base_flags.bits());
+                    }
+                    opts.open(path)
                 }
                 Err(err2) => Err(err2),
             }
@@ -321,7 +391,7 @@ fn open_without_waiting(path: &str) -> io::Result<std::fs::File> {
     #[cfg(unix)]
     {
         use nix::fcntl::{FcntlArg, OFlag, fcntl};
-        let file = open_nonblock_unix(path)?;
+        let file = open_nonblock_unix(Path::new(path), false)?;
         if !file.metadata()?.is_file() {
             fcntl(&file, FcntlArg::F_SETFL(OFlag::empty())).map_err(io::Error::from)?;
         }

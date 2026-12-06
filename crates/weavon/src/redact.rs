@@ -1293,7 +1293,7 @@ fn word_end(s: &str, end: usize) -> bool {
 }
 
 fn email_local(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b"._+-".contains(&b)
+    b.is_ascii_alphanumeric() || b".!$%'*+^_`{|}~-".contains(&b)
 }
 
 fn email(text: &str) -> usize {
@@ -1502,8 +1502,12 @@ fn phone(text: &str) -> usize {
             continue;
         }
         let nanp = match (count, groups.get(..=group).unwrap_or(&[])) {
-            (10, [3, 3, 4]) => digits[0] >= b'2',
-            (11, [1, 3, 3, 4]) => digits[0] == b'1' && digits[1] >= b'2',
+            (10, [3, 3, 4]) => digits[0] >= b'2' && (digits[3] >= b'2' || &digits[..3] == b"555"),
+            (11, [1, 3, 3, 4]) => {
+                digits[0] == b'1'
+                    && digits[1] >= b'2'
+                    && (digits[4] >= b'2' || &digits[1..4] == b"555")
+            }
             _ => false,
         };
         if (international && (8..=15).contains(&count) && digits[0] >= b'1') || (grouped && nanp) {
@@ -1791,27 +1795,31 @@ fn contains_ascii_ci(haystack: &str, needle: &[u8]) -> bool {
 }
 
 fn has_doc_aws_context(text: &str) -> bool {
-    const MARKERS: &[&[u8]] = &[
+    const CI_MARKERS: &[&[u8]] = &[
         b"aws",
-        b"akia",
-        b"asia",
         b"secret_access_key",
         b"secret access key",
         b"secret_key",
         b"secret key",
     ];
-    MARKERS.iter().any(|m| contains_ascii_ci(text, m))
+    CI_MARKERS.iter().any(|m| contains_ascii_ci(text, m))
+        || text.contains("AKIA")
+        || text.contains("ASIA")
 }
 
 fn has_local_aws_context(prefix: &str, suffix: &str) -> bool {
-    const MARKERS: &[&[u8]] = &[b"aws", b"secret", b"akia", b"asia"];
+    const CI_MARKERS: &[&[u8]] = &[b"aws", b"secret"];
     let pre_start = prefix.ceil_char_boundary(prefix.len().saturating_sub(200));
     let pre_win = str_from(prefix, pre_start);
     let suf_end = suffix.floor_char_boundary(suffix.len().min(120));
     let suf_win = str_to(suffix, suf_end);
-    MARKERS
+    CI_MARKERS
         .iter()
         .any(|m| contains_ascii_ci(pre_win, m) || contains_ascii_ci(suf_win, m))
+        || pre_win.contains("AKIA")
+        || pre_win.contains("ASIA")
+        || suf_win.contains("AKIA")
+        || suf_win.contains("ASIA")
 }
 
 fn doc_has_aws_secret_context(doc: &Pandoc) -> bool {
@@ -3421,6 +3429,11 @@ mod tests {
             engine("(555) 123-4567 / 555-123-4567 / 555.123.4567", &pii).0,
             "[REDACTED:PHONE] / [REDACTED:PHONE] / [REDACTED:PHONE]"
         );
+        // Version numbers with invalid NANP exchange digits must not match as phones.
+        assert_eq!(
+            engine("release 202.101.2026", &pii).0,
+            "release 202.101.2026"
+        );
 
         let secrets = RedactOptions {
             profile: RedactProfile::Secrets,
@@ -3437,6 +3450,10 @@ mod tests {
             redacted,
             "AWS Access Key: [REDACTED:SECRET]\nAWS Secret Access Key: [REDACTED:SECRET]"
         );
+
+        // Prose mentioning "Asia" must not trigger case-insensitive ASIA AWS key context.
+        let asia_prose = "Notes from Asia: wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+        assert_eq!(engine(asia_prose, &secrets).0, asia_prose);
 
         let sha1 = "commit 0123456789abcdef0123456789abcdef01234567 in aws repo";
         assert_eq!(engine(sha1, &secrets).0, sha1);
@@ -3455,6 +3472,10 @@ mod tests {
         assert_eq!(
             engine("https://example.org/?email=alice%40example.com", &pii).0,
             "https://example.org/?email=[REDACTED:EMAIL]"
+        );
+        assert_eq!(
+            engine("mail a!b@example.com or mailto:a!b@example.com", &pii).0,
+            "mail [REDACTED:EMAIL] or mailto:[REDACTED:EMAIL]"
         );
     }
 

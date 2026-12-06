@@ -126,6 +126,9 @@ const SSE_KEEPALIVE: Duration = Duration::from_secs(15);
 /// Maximum concurrent SSE subscriber streams so long-lived event streams never
 /// starve `/content`, `/sync`, `/cursor`, or `/sourcemap`.
 const MAX_SSE_CLIENTS: usize = 16;
+/// Maximum concurrent WebSocket subscribers so long-lived sockets cannot exhaust
+/// server threads or fan-out work.
+const MAX_WS_CLIENTS: usize = 16;
 /// Maximum JSON body accepted by `/sync`, `/scroll`, and `/cursor`.
 const MAX_SYNC_BODY_BYTES: usize = 64 << 10;
 /// Maximum number of JSON values parsed in sync/cursor payloads.
@@ -382,6 +385,21 @@ impl State {
             .from
             .clone()
             .or_else(|| infer_from_extension(name).map(str::to_owned));
+        options.include_root = self
+            .config
+            .input
+            .as_deref()
+            .or_else(|| (!name.is_empty()).then_some(std::path::Path::new(name)))
+            .map(|path| {
+                let parent = match path.parent() {
+                    Some(p) if !p.as_os_str().is_empty() => p,
+                    _ => std::path::Path::new("."),
+                };
+                std::fs::canonicalize(parent)
+                    .unwrap_or_else(|_| parent.to_path_buf())
+                    .to_string_lossy()
+                    .into_owned()
+            });
         let deps = |files: Vec<String>| files.into_iter().map(PathBuf::from).collect();
         let result = match self.config.format {
             PreviewFormat::Pdf => {
@@ -726,7 +744,13 @@ impl State {
             }
             ("GET", "/") => {
                 let body = shell(self.config.format);
-                sse::write_response(&mut out, 200, &[html, nosniff], body.as_bytes())
+                let headers = [
+                    html,
+                    nosniff,
+                    ("X-Frame-Options", "DENY"),
+                    ("Content-Security-Policy", "frame-ancestors 'none'"),
+                ];
+                sse::write_response(&mut out, 200, &headers, body.as_bytes())
             }
             ("GET", "/content") => {
                 let body = page().body.clone();
@@ -883,16 +907,29 @@ impl State {
             stream: writer,
             write: Mutex::new(()),
         });
+        let id = self.next_client.fetch_add(1, Ordering::Relaxed);
         {
             let _guard = lock(&client.write);
+            {
+                let mut clients = lock(&self.clients);
+                if clients.len() >= MAX_WS_CLIENTS {
+                    drop(clients);
+                    drop(_guard);
+                    let mut out = stream;
+                    let _ =
+                        sse::write_response(&mut out, 503, &[], b"too many WebSocket subscribers");
+                    return;
+                }
+                clients.push((id, Arc::clone(&client)));
+            }
             if io::Write::write_all(&mut &client.stream, ws::handshake_response(key).as_bytes())
                 .is_err()
             {
+                drop(_guard);
+                lock(&self.clients).retain(|(c, _)| *c != id);
                 return;
             }
         }
-        let id = self.next_client.fetch_add(1, Ordering::Relaxed);
-        lock(&self.clients).push((id, Arc::clone(&client)));
         let mut messages = ws::MessageReader::default();
         let (mut seen, mut pinged) = (Instant::now(), Instant::now());
         let mut input = stream;
@@ -1401,9 +1438,7 @@ fn collect_single_block(
 /// `data-source-line-end` (plus `data-wv-line` on headings) using Track C's
 /// [`SpanTable`] and [`LineIndex`], and returns the matching
 /// [`SourceMapEntry`] list for `GET /sourcemap`.
-///
-/// Strictly used by `weavon preview`; normal `weavon -t html` never calls this.
-pub(crate) fn annotate_with_source_map(
+fn annotate_with_source_map(
     html: &str,
     doc: &Pandoc,
     spans: &SpanTable,
@@ -2293,5 +2328,76 @@ mod tests {
 
         drop(streams);
         handle.shutdown();
+    }
+
+    #[test]
+    fn root_page_sets_clickjacking_headers_and_ws_cap_enforces_503() {
+        let handle = preview(PreviewFormat::Html);
+        handle.update("doc.md", "# Frame & WS Cap\n");
+        let addr = handle.local_addr();
+
+        let root = request_raw(addr, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(root.starts_with("HTTP/1.1 200"), "{root}");
+        assert!(root.contains("X-Frame-Options: DENY\r\n"), "{root}");
+        assert!(
+            root.contains("Content-Security-Policy: frame-ancestors 'none'\r\n"),
+            "{root}"
+        );
+
+        let ws_req = "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+        let mut sockets = Vec::with_capacity(MAX_WS_CLIENTS);
+        for _ in 0..MAX_WS_CLIENTS {
+            let mut s = TcpStream::connect(addr).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            s.write_all(ws_req.as_bytes()).unwrap();
+            let mut head = [0u8; 256];
+            let n = s.read(&mut head).unwrap();
+            let text = String::from_utf8_lossy(&head[..n]);
+            assert!(text.starts_with("HTTP/1.1 101"), "{text}");
+            sockets.push(s);
+        }
+
+        let overflow = request_raw(addr, ws_req);
+        assert!(overflow.starts_with("HTTP/1.1 503"), "{overflow}");
+
+        let content = request_raw(addr, "GET /content HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(content.starts_with("HTTP/1.1 200"), "{content}");
+
+        drop(sockets);
+        handle.shutdown();
+    }
+
+    #[test]
+    fn preview_jails_x_include_to_watched_file_directory() {
+        let base = std::env::temp_dir().join(format!(
+            "weavon-preview-jail-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let sub = base.join("docs");
+        std::fs::create_dir_all(&sub).unwrap();
+        let secret = base.join("secret.md");
+        std::fs::write(&secret, "TOP_SECRET_VALUE\n").unwrap();
+        let doc = sub.join("main.md");
+        std::fs::write(&doc, "# Main\n\n!include ../secret.md\n").unwrap();
+
+        let handle = start_preview(PreviewConfig {
+            input: Some(doc),
+            from: Some("markdown+x_include".into()),
+            format: PreviewFormat::Html,
+            addr: "127.0.0.1:0".into(),
+        })
+        .unwrap();
+        let content = request_raw(
+            handle.local_addr(),
+            "GET /content HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        assert!(
+            !content.contains("TOP_SECRET_VALUE"),
+            "preview leaked file outside include_root: {content}"
+        );
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

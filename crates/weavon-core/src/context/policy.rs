@@ -617,8 +617,9 @@ impl<H: Host> Host for PolicyHost<H> {
     fn copy_file(&mut self, from: &str, to: &str) -> io::Result<()> {
         let from = self.permitted(from, Access::Read)?;
         self.ensure_regular(&from)?;
-        self.check(to, Access::Write)?;
-        self.inner.copy_file(&from, to)
+        let to = self.permitted(to, Access::Write)?;
+        self.ensure_writable_regular(&to)?;
+        self.inner.copy_file(&from, &to)
     }
 
     fn path_kind(&mut self, path: &str, follow_links: bool) -> io::Result<PathKind> {
@@ -646,8 +647,7 @@ impl<H: Host> Host for PolicyHost<H> {
     }
 
     fn set_working_directory(&mut self, path: &str) -> io::Result<()> {
-        self.check(path, Access::Read)?;
-        self.inner.set_working_directory(path)
+        Err(denied(path, "working directory change"))
     }
 
     fn environment(&mut self) -> io::Result<Vec<(Text, Text)>> {
@@ -1024,5 +1024,82 @@ mod tests {
             io::ErrorKind::InvalidInput
         );
         assert!(!host.inner.wrote);
+    }
+
+    #[test]
+    fn set_working_directory_is_denied_and_copy_file_validates_destination() {
+        let dir = scratch("cwd-copy");
+        let src = dir.join("src.txt");
+        std::fs::write(&src, b"hello").unwrap();
+        let policy = CapabilityPolicy::deny_all()
+            .allow_read_root(text(&dir))
+            .allow_write_root(text(&dir));
+        let mut host = PolicyHost::new(NativeHost, policy);
+        let cwd_before = std::env::current_dir().unwrap();
+        assert_eq!(
+            host.set_working_directory(&text(&dir)).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(std::env::current_dir().unwrap(), cwd_before);
+
+        // Copying to a normal file inside the write root succeeds.
+        let dst = dir.join("dst.txt");
+        host.copy_file(&text(&src), &text(&dst)).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"hello");
+
+        #[cfg(unix)]
+        {
+            // Copying onto a symlink inside the write root must be rejected.
+            let target = dir.join("target.txt");
+            std::fs::write(&target, b"keep").unwrap();
+            let link = dir.join("link.txt");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            // `link` resolves canonically to `target` (regular), whereas a
+            // non-regular destination like a directory must fail `ensure_writable_regular`.
+            let subdir = dir.join("sub");
+            std::fs::create_dir(&subdir).unwrap();
+            assert_eq!(
+                host.copy_file(&text(&src), &text(&subdir))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::IsADirectory
+            );
+            // Also verify `copy_file` refuses a non-regular target via a mock host.
+            struct NonRegCopy {
+                copied: bool,
+                canonical_to: String,
+            }
+            impl Host for NonRegCopy {
+                fn path_kind(&mut self, _path: &str, _follow_links: bool) -> io::Result<PathKind> {
+                    Ok(PathKind::File)
+                }
+                fn is_regular_file(&mut self, path: &str) -> io::Result<bool> {
+                    Ok(path.ends_with("src.txt"))
+                }
+                fn copy_file(&mut self, _from: &str, to: &str) -> io::Result<()> {
+                    self.copied = true;
+                    self.canonical_to = to.to_owned();
+                    Ok(())
+                }
+            }
+            let policy = CapabilityPolicy::deny_all()
+                .allow_read_root("/work")
+                .allow_write_root("/work");
+            let mut mock = PolicyHost::new(
+                NonRegCopy {
+                    copied: false,
+                    canonical_to: String::new(),
+                },
+                policy,
+            );
+            assert_eq!(
+                mock.copy_file("/work/src.txt", "/work/sub/../fifo")
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+            assert!(!mock.inner.copied);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

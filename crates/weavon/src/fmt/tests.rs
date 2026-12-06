@@ -280,3 +280,61 @@ fn preserves_gfm_alerts_fenced_code_html_citations_examples_and_criticmarkup() {
     assert!(mismatch.contains("line 1"), "{mismatch}");
     assert!(mismatch.contains("Para vs HorizontalRule"), "{mismatch}");
 }
+
+#[test]
+fn preserves_explicit_grid_table_widths_and_table_soft_breaks_under_wrap_preserve() {
+    let grid = "\
++-------+---------------+
+| A     | B             |
++=======+===============+
+| 1     | 2             |
++-------+---------------+
+";
+    let res = format_markdown(grid, &FmtOptions::default(), &mut native()).unwrap();
+    assert!(
+        res.formatted.contains("+=======+===============+"),
+        "explicit grid table column widths must not be discarded into a pipe table:\n{}",
+        res.formatted
+    );
+    let second = format_markdown(&res.formatted, &FmtOptions::default(), &mut native()).unwrap();
+    assert!(!second.changed, "{}", second.formatted);
+
+    // `normalized(..., false)` must not ignore soft-break differences inside tables.
+    let opts = reader_options(grid);
+    let soft_grid = "\
++----------+----------+
+| A        | B        |
++==========+==========+
+| line one | x        |
+| line two |          |
++----------+----------+
+";
+    let flat_grid = "\
++----------+----------+
+| A        | B        |
++==========+==========+
+| line one | x        |
++----------+----------+
+";
+    let soft_doc = weavon_markdown::read_markdown(soft_grid, "", &opts, &mut native()).unwrap();
+    let mut space_doc = soft_doc.clone();
+    walk_inlines_mut(&mut space_doc, |inline| {
+        if *inline == Inline::SoftBreak {
+            *inline = Inline::Space;
+        }
+    });
+    assert_ne!(
+        normalized(soft_doc.clone(), false),
+        normalized(space_doc.clone(), false),
+        "wrap=preserve must detect table cell soft-break changes"
+    );
+    assert_eq!(normalized(soft_doc, true), normalized(space_doc, true));
+
+    let res_soft = format_markdown(soft_grid, &FmtOptions::default(), &mut native()).unwrap();
+    assert!(
+        res_soft.formatted.contains("line one") && res_soft.formatted.contains("line two"),
+        "{}",
+        res_soft.formatted
+    );
+    let _ = format_markdown(flat_grid, &FmtOptions::default(), &mut native()).unwrap();
+}

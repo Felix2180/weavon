@@ -554,3 +554,123 @@ fn split_code_and_tables_enforce_max_tokens_and_preserve_links_and_image_alt() {
         "![Architecture diagram](arch.png)"
     );
 }
+
+#[test]
+fn chunking_keeps_tight_code_fragments_links_under_overlap_table_headers_and_rich_captions() {
+    // 1. Tight fenced code fragments stay within max_tokens when feasible.
+    let tight_code = format!("```rust\nlet payload = \"{}\";\n```\n", "x".repeat(120));
+    let code_chunks = chunk_document(
+        &read(&tight_code),
+        &ChunkOptions {
+            max_tokens: 12,
+            overlap_tokens: 0,
+            ..ChunkOptions::default()
+        },
+        &mut native(),
+    )
+    .unwrap();
+    assert!(code_chunks.len() > 2);
+    for chunk in &code_chunks {
+        assert!(
+            chunk.token_estimate <= 12,
+            "code fragment exceeded max_tokens=12: {} -> {}",
+            chunk.token_estimate,
+            chunk.markdown
+        );
+    }
+
+    // 2. A link that fits max_tokens (30) must not be split even when overlap (15)
+    //    leaves a smaller target budget (15 < link tokens <= 30).
+    let link = "[Comprehensive Weavon architecture and chunking design guide](https://weavon.org/docs/architecture/chunking/overview.html)";
+    let link_tokens = estimate_tokens(link);
+    assert!(
+        link_tokens > 15 && link_tokens <= 30,
+        "link_tokens={link_tokens}"
+    );
+    let para = format!("{} {link} {}\n", words(15, "alpha"), words(15, "omega"));
+    let link_chunks = chunk_document(
+        &read(&para),
+        &ChunkOptions {
+            max_tokens: 30,
+            overlap_tokens: 15,
+            ..ChunkOptions::default()
+        },
+        &mut native(),
+    )
+    .unwrap();
+    assert!(
+        link_chunks.iter().any(|c| c.markdown.contains(link)),
+        "link that fits full chunk budget was split: {link_chunks:#?}"
+    );
+    for chunk in &link_chunks {
+        assert!(
+            chunk.token_estimate <= 30,
+            "chunk exceeded max_tokens=30: {} -> {}",
+            chunk.token_estimate,
+            chunk.markdown
+        );
+    }
+
+    // 3. Splitting a table preserves the table header row rather than emitting
+    //    headerless table fragments.
+    let table_md = "\
+| Metric Name | Measured Result |
+|---|---|
+| latency p95 | 12 milliseconds |
+| throughput  | 450 docs/sec    |
+";
+    let table_chunks = chunk_document(
+        &read(table_md),
+        &ChunkOptions {
+            max_tokens: 24,
+            overlap_tokens: 0,
+            ..ChunkOptions::default()
+        },
+        &mut native(),
+    )
+    .unwrap();
+    assert!(!table_chunks.is_empty());
+    assert!(
+        table_chunks
+            .iter()
+            .any(|c| c.markdown.contains("Metric Name") && c.markdown.contains("Measured Result")),
+        "table header row was dropped: {table_chunks:#?}"
+    );
+
+    // 4. Figure caption deduplication must NOT discard captions containing links
+    //    or rich inline markup, even when their plain text matches the alt text.
+    let mut rich_fig_doc = Pandoc {
+        meta: Meta::default(),
+        blocks: vec![Block::figure(
+            Attr::default(),
+            weavon_ast::Caption {
+                short: None,
+                long: vec![Block::Plain(vec![Inline::link(
+                    Attr::default(),
+                    vec![Inline::Str("Logo".into())],
+                    weavon_ast::Target::new("https://example.com", ""),
+                )])],
+            },
+            vec![Block::Plain(vec![Inline::image(
+                Attr::default(),
+                vec![Inline::Str("Logo".into())],
+                weavon_ast::Target::new("logo.png", ""),
+            )])],
+        )],
+    };
+    clean_ast_for_llm(&mut rich_fig_doc, None);
+    assert!(
+        matches!(rich_fig_doc.blocks.first(), Some(Block::Figure(_))),
+        "figure with link caption should not be unwrapped: {:?}",
+        rich_fig_doc.blocks
+    );
+    let fig_chunks =
+        chunk_document(&rich_fig_doc, &ChunkOptions::default(), &mut native()).unwrap();
+    assert!(
+        fig_chunks[0]
+            .markdown
+            .contains("[Logo](https://example.com)"),
+        "link in figure caption was dropped: {}",
+        fig_chunks[0].markdown
+    );
+}

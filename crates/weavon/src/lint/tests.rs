@@ -323,6 +323,12 @@ fn lint_sarif_populates_rule_descriptions_and_known_rules_reject_unknown() {
         ),
         Some((4, 9))
     );
+    assert_eq!(
+        parse_error_line_col(
+            "Error reading bibliography file 'line 9.bib':\n(line 4, column 9):\nunexpected ')'"
+        ),
+        Some((4, 9))
+    );
 
     let text = "# One\n\n### Three\n\n![](x.png)\n";
     let (diagnostics, context) = lint(text, &LintOptions::default());

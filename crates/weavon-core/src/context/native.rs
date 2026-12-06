@@ -702,6 +702,7 @@ impl Host for ConfiguredNativeHost {
         fn set_environment_variable(&mut self, name: &str, value: Option<&str>) -> io::Result<()>;
         fn run_process(&mut self, program: &str, arguments: &[Text], input: &[u8]) -> io::Result<ProcessOutput>;
         fn run_process_with(&mut self, request: &ProcessRequest<'_>) -> io::Result<ProcessOutput>;
+        fn run_process_until(&mut self, request: &ProcessRequest<'_>, deadline: Option<std::time::Instant>, cancel: Option<&crate::CancelToken>) -> io::Result<ProcessOutput>;
         fn create_temporary_directory(&mut self, parent: &str, template: &str) -> io::Result<Text>;
     }
 }

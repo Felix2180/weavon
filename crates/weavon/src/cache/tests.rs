@@ -623,3 +623,66 @@ fn concurrent_template_misses_single_flight_compile_once() {
         .unwrap();
     assert!(!Arc::ptr_eq(&file_results[0], &diff_depth));
 }
+
+#[test]
+fn cached_host_forwards_run_process_until_and_read_regular_file() {
+    struct ProbeHost {
+        saw_deadline: bool,
+        saw_cancel: bool,
+        saw_regular_read: bool,
+    }
+    impl Host for ProbeHost {
+        fn is_sandboxed(&self) -> bool {
+            true
+        }
+        fn read_regular_file(
+            &mut self,
+            _path: &str,
+            _max_bytes: Option<usize>,
+        ) -> io::Result<Vec<u8>> {
+            self.saw_regular_read = true;
+            Ok(b"regular".to_vec())
+        }
+        fn run_process_until(
+            &mut self,
+            _request: &ProcessRequest<'_>,
+            deadline: Option<std::time::Instant>,
+            cancel: Option<&weavon_core::CancelToken>,
+        ) -> io::Result<ProcessOutput> {
+            self.saw_deadline = deadline.is_some();
+            self.saw_cancel = cancel.is_some();
+            Ok(ProcessOutput {
+                exit_code: 0,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+    let mut host = CachedHost::new(
+        ProbeHost {
+            saw_deadline: false,
+            saw_cancel: false,
+            saw_regular_read: false,
+        },
+        BatchCache::new(),
+    );
+    assert_eq!(
+        host.read_regular_file("a.txt", Some(16)).unwrap(),
+        b"regular"
+    );
+    assert!(host.inner.saw_regular_read);
+    let cancel = weavon_core::CancelToken::new();
+    let request = ProcessRequest {
+        program: "true",
+        arguments: &[],
+        input: b"",
+        working_directory: None,
+        environment: &[],
+        max_stdout_bytes: None,
+        max_stderr_bytes: None,
+    };
+    host.run_process_until(&request, Some(std::time::Instant::now()), Some(&cancel))
+        .unwrap();
+    assert!(host.inner.saw_deadline);
+    assert!(host.inner.saw_cancel);
+}

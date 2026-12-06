@@ -277,7 +277,7 @@ impl Service {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(connection)) => {
                 if self.shared.compat.is_native()
-                    && is_healthz_probe(prefix)
+                    && probe_healthz_stream(&connection.stream, prefix)
                     && let Some(health) = &self.health
                     && let Ok(sender) = health.sender()
                 {
@@ -438,11 +438,84 @@ struct PendingConnection {
     idle_deadline: Instant,
 }
 
+const HEALTHZ_PROBE_TIMEOUT: Duration = Duration::from_millis(100);
+
 fn is_healthz_probe(prefix: &[u8]) -> bool {
-    prefix.starts_with(b"GET /healthz ")
-        || prefix.starts_with(b"GET /healthz?")
-        || prefix.starts_with(b"HEAD /healthz ")
-        || prefix.starts_with(b"HEAD /healthz?")
+    let Some(rest) = prefix
+        .strip_prefix(b"GET ")
+        .or_else(|| prefix.strip_prefix(b"HEAD "))
+    else {
+        return false;
+    };
+    let Some(after) = rest.strip_prefix(b"/healthz") else {
+        return false;
+    };
+    let after = after.strip_prefix(b"/").unwrap_or(after);
+    matches!(after.first(), Some(b' ' | b'?' | b'#'))
+}
+
+fn could_be_healthz_probe(prefix: &[u8]) -> bool {
+    if is_healthz_probe(prefix) {
+        return true;
+    }
+    const CANDIDATES: &[&[u8]] = &[
+        b"GET /healthz ",
+        b"GET /healthz?",
+        b"GET /healthz#",
+        b"GET /healthz/ ",
+        b"GET /healthz/?",
+        b"GET /healthz/#",
+        b"HEAD /healthz ",
+        b"HEAD /healthz?",
+        b"HEAD /healthz#",
+        b"HEAD /healthz/ ",
+        b"HEAD /healthz/?",
+        b"HEAD /healthz/#",
+    ];
+    CANDIDATES
+        .iter()
+        .any(|candidate| candidate.starts_with(prefix))
+}
+
+fn probe_healthz_stream(stream: &TcpStream, initial: &[u8]) -> bool {
+    if is_healthz_probe(initial) {
+        return true;
+    }
+    if !could_be_healthz_probe(initial) {
+        return false;
+    }
+    if stream.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let deadline = Instant::now() + HEALTHZ_PROBE_TIMEOUT;
+    let mut buf = [0_u8; 64];
+    loop {
+        match stream.peek(&mut buf) {
+            Ok(0) => return false,
+            Ok(n) => {
+                let slice = &buf[..n];
+                if is_healthz_probe(slice) {
+                    return true;
+                }
+                if !could_be_healthz_probe(slice)
+                    || slice.windows(2).any(|w| w == b"\r\n")
+                    || n == buf.len()
+                {
+                    return false;
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) => {}
+            Err(_) => return false,
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
 }
 
 struct Preparation(Option<JoinHandle<()>>);
@@ -1268,5 +1341,39 @@ mod tests {
             response.contains("busy") && !response.contains("in time"),
             "{response}"
         );
+    }
+
+    #[test]
+    fn healthz_probe_handles_trailing_slash_and_fragmented_request_line() {
+        assert!(is_healthz_probe(b"GET /healthz HTTP/1.1\r\n"));
+        assert!(is_healthz_probe(b"GET /healthz/ HTTP/1.1\r\n"));
+        assert!(is_healthz_probe(b"GET /healthz/?x=1 HTTP/1.1\r\n"));
+        assert!(is_healthz_probe(b"HEAD /healthz/ HTTP/1.1\r\n"));
+        assert!(!is_healthz_probe(b"GET /healthz/other HTTP/1.1\r\n"));
+        assert!(!is_healthz_probe(b"POST /healthz HTTP/1.1\r\n"));
+        assert!(could_be_healthz_probe(b"GET /he"));
+        assert!(could_be_healthz_probe(b"GET /healthz/"));
+        assert!(!could_be_healthz_probe(b"GET /healthz/f"));
+
+        // Fragmented request line over TCP still succeeds without consuming bytes.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let writer = thread::spawn(move || {
+            let mut client = TcpStream::connect(addr).unwrap();
+            client.write_all(b"GET /he").unwrap();
+            client.flush().unwrap();
+            thread::sleep(Duration::from_millis(15));
+            client
+                .write_all(b"althz/ HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .unwrap();
+            client.flush().unwrap();
+        });
+        let (mut server_stream, _) = listener.accept().unwrap();
+        assert!(probe_healthz_stream(&server_stream, b""));
+        server_stream.set_nonblocking(false).unwrap();
+        let mut full = Vec::new();
+        server_stream.read_to_end(&mut full).unwrap();
+        assert!(full.starts_with(b"GET /healthz/ HTTP/1.1\r\n"));
+        writer.join().unwrap();
     }
 }

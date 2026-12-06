@@ -108,6 +108,10 @@ impl Host for ScopedNativeHost {
         NativeHost.read_file_limited(&self.resolve(path), max_bytes)
     }
 
+    fn read_regular_file(&mut self, path: &str, max_bytes: Option<usize>) -> io::Result<Vec<u8>> {
+        NativeHost.read_regular_file(&self.resolve(path), max_bytes)
+    }
+
     fn file_exists(&mut self, path: &str) -> bool {
         NativeHost.file_exists(&self.resolve(path))
     }
@@ -256,6 +260,20 @@ impl Host for ScopedNativeHost {
     }
 
     fn run_process_with(&mut self, request: &ProcessRequest<'_>) -> io::Result<ProcessOutput> {
+        self.run_process_until(request, None, None)
+    }
+
+    fn run_process_until(
+        &mut self,
+        request: &ProcessRequest<'_>,
+        deadline: Option<Instant>,
+        cancel: Option<&crate::CancelToken>,
+    ) -> io::Result<ProcessOutput> {
+        let effective_deadline = match (self.deadline, deadline) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        check_abort(request.program, effective_deadline, cancel)?;
         // A program path with a separator is relative to the working
         // directory, as it is for a process that changed its directory.
         let program = if request.program.contains(['/', '\\']) {
@@ -276,10 +294,11 @@ impl Host for ScopedNativeHost {
         if let Some(directory) = directory {
             command.current_dir(directory);
         }
-        // With a deadline, the child leads a new process group, so `stop`
-        // can kill each grandchild process too.
+        // With a deadline or cancel token, the child leads a new process
+        // group, so `stop` can kill each grandchild process too.
+        let group_leader = effective_deadline.is_some() || cancel.is_some();
         #[cfg(unix)]
-        if self.deadline.is_some() {
+        if group_leader {
             std::os::unix::process::CommandExt::process_group(&mut command, 0);
         }
         let changes = self.env_overrides.iter().chain(request.environment.iter());
@@ -289,7 +308,7 @@ impl Host for ScopedNativeHost {
                 None => command.env_remove(name),
             };
         }
-        run_command(command, request, self.deadline)
+        run_command(command, request, effective_deadline, cancel, group_leader)
     }
 
     fn processor_time(&mut self) -> io::Result<Duration> {
@@ -301,15 +320,34 @@ impl Host for ScopedNativeHost {
     }
 }
 
-/// Runs a prepared command until its end or the deadline.
+fn check_abort(
+    program: &str,
+    deadline: Option<Instant>,
+    cancel: Option<&crate::CancelToken>,
+) -> io::Result<()> {
+    if cancel.is_some_and(crate::CancelToken::is_cancelled) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "The conversion was cancelled.",
+        ));
+    }
+    if deadline.is_some_and(|d| Instant::now() >= d) {
+        return Err(timed_out(program));
+    }
+    Ok(())
+}
+
+/// Runs a prepared command until its end, the deadline, or cancellation.
 ///
 /// The threads that write standard input and read the output own their
-/// pipes. So at an error or at the deadline the function returns at once,
-/// also when a grandchild process keeps a pipe open.
+/// pipes. So at an error, cancellation, or the deadline the function returns
+/// at once, also when a grandchild process keeps a pipe open.
 fn run_command(
     mut command: Command,
     request: &ProcessRequest<'_>,
     deadline: Option<Instant>,
+    cancel: Option<&crate::CancelToken>,
+    group_leader: bool,
 ) -> io::Result<ProcessOutput> {
     let mut child = command.spawn()?;
     if let Some(mut stdin) = child.stdin.take() {
@@ -335,29 +373,50 @@ fn run_command(
         sender,
     );
     let mut outputs: [Vec<u8>; 2] = Default::default();
-    for _ in 0..2 {
-        let received = match deadline {
-            Some(deadline) => receiver
+    let mut finished = 0;
+    while finished < 2 {
+        let received = match (deadline, cancel) {
+            (_, Some(_)) => {
+                let slice = Duration::from_millis(25);
+                let wait = deadline
+                    .map(|d| d.saturating_duration_since(Instant::now()).min(slice))
+                    .unwrap_or(slice);
+                match receiver.recv_timeout(wait) {
+                    Ok(item) => Ok(item),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if let Err(error) = check_abort(request.program, deadline, cancel) {
+                            stop(&mut child, group_leader);
+                            return Err(error);
+                        }
+                        continue;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        Err(io::Error::other("process pipe channel disconnected"))
+                    }
+                }
+            }
+            (Some(deadline), None) => receiver
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .map_err(|error| match error {
                     mpsc::RecvTimeoutError::Timeout => timed_out(request.program),
                     mpsc::RecvTimeoutError::Disconnected => io::Error::other(error),
                 }),
-            None => receiver.recv().map_err(io::Error::other),
+            (None, None) => receiver.recv().map_err(io::Error::other),
         };
         match received.and_then(|(index, result)| Ok((index, result?))) {
             Ok((index, bytes)) => {
                 if let Some(slot) = outputs.get_mut(index) {
                     *slot = bytes;
                 }
+                finished += 1;
             }
             Err(error) => {
-                stop(&mut child, deadline.is_some());
+                stop(&mut child, group_leader);
                 return Err(error);
             }
         }
     }
-    let status = wait_until(&mut child, deadline, request.program)?;
+    let status = wait_until(&mut child, deadline, cancel, group_leader, request.program)?;
     let [stdout, stderr] = outputs;
     Ok(ProcessOutput {
         exit_code: exit_code(status),
@@ -403,44 +462,45 @@ fn read_pipe<R: Read + Send + 'static>(
     });
 }
 
-/// Waits for the end of `child`, and stops it at the deadline.
+/// Waits for the end of `child`, and stops it at the deadline or cancel.
 fn wait_until(
     child: &mut Child,
     deadline: Option<Instant>,
+    cancel: Option<&crate::CancelToken>,
+    group_leader: bool,
     program: &str,
 ) -> io::Result<ExitStatus> {
-    let Some(deadline) = deadline else {
+    if deadline.is_none() && cancel.is_none() {
         return child.wait();
-    };
+    }
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
             Ok(None) => {}
             Err(error) => {
-                stop(child, true);
+                stop(child, group_leader);
                 return Err(error);
             }
         }
-        if Instant::now() >= deadline {
-            stop(child, true);
-            return Err(timed_out(program));
+        if let Err(error) = check_abort(program, deadline, cancel) {
+            stop(child, group_leader);
+            return Err(error);
         }
         std::thread::sleep(Duration::from_millis(5));
     }
 }
 
 /// Kills `child` and waits for its end. On Unix, when `child` leads its
-/// own process group, the kill goes to that group first. The child is not
-/// reaped yet, so its id still names its group.
+/// own process group, the kill goes to that group first via `killpg`. The
+/// child is not reaped yet, so its id still names its group.
 fn stop(child: &mut Child, group_leader: bool) {
     #[cfg(unix)]
-    if group_leader {
-        let _ = Command::new("kill")
-            .args(["-KILL", "--", &format!("-{}", child.id())])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+    if group_leader
+        && let Ok(raw_pid) = i32::try_from(child.id())
+        && raw_pid > 0
+    {
+        let pgid = nix::unistd::Pid::from_raw(raw_pid);
+        let _ = nix::sys::signal::killpg(pgid, nix::sys::signal::Signal::SIGKILL);
     }
     #[cfg(not(unix))]
     let _ = group_leader;
@@ -636,5 +696,42 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_process_until_respects_cancel_and_read_regular_file_rejects_dir() {
+        let dir = scratch("until-reg");
+        std::fs::write(Path::new(&dir).join("a.txt"), b"ok").unwrap();
+        let mut host = ScopedNativeHost::new();
+        host.set_working_directory(&dir).unwrap();
+        assert_eq!(host.read_regular_file("a.txt", Some(10)).unwrap(), b"ok");
+        assert_eq!(
+            host.read_regular_file(".", None).unwrap_err().kind(),
+            io::ErrorKind::IsADirectory
+        );
+        let cancel = crate::CancelToken::new();
+        let cancel_bg = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            cancel_bg.cancel();
+        });
+        let args = [Text::from("-c"), Text::from("sleep 30")];
+        let request = ProcessRequest {
+            program: "sh",
+            arguments: &args,
+            input: b"",
+            working_directory: None,
+            environment: &[],
+            max_stdout_bytes: None,
+            max_stderr_bytes: None,
+        };
+        let started = Instant::now();
+        let err = host
+            .run_process_until(&request, None, Some(&cancel))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

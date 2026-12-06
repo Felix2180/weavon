@@ -106,9 +106,13 @@ pub fn rule_metadata(code: &str) -> Option<(&'static str, &'static str)> {
 
 /// Extracts a 1-based `(line, column)` location from a parser error message
 /// such as `(line 3, column 12)` or `line 4, column 2` or `line 4:`.
+///
+/// Uses the last `line N` occurrence so a filename containing `line 9.bib`
+/// earlier in the message does not hijack the reported line number.
 pub fn parse_error_line_col(message: &str) -> Option<(u32, u32)> {
     let bytes = message.as_bytes();
     let mut pos = 0;
+    let mut found = None;
     while let Some(rel) = message[pos..].to_ascii_lowercase().find("line ") {
         let start = pos + rel + 5;
         let rest = &message[start..];
@@ -132,11 +136,11 @@ pub fn parse_error_line_col(message: &str) -> Option<(u32, u32)> {
             } else {
                 None
             };
-            return Some((line, col.unwrap_or(1)));
+            found = Some((line, col.unwrap_or(1)));
         }
         pos = start.min(bytes.len());
     }
-    None
+    found
 }
 
 /// Renders lint diagnostics as SARIF 2.1.0 with populated `shortDescription`

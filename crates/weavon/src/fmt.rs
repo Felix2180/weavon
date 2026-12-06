@@ -71,10 +71,18 @@ pub fn format_markdown(
     // Windows line ends become `\n`, so the output never mixes the two.
     let text = source.replace("\r\n", "\n");
     let reader_options = reader_options(&text);
-    let doc = weavon_markdown::read_markdown(&text, "", &reader_options, context)?;
+    let mut doc_ctx = Context::pure();
+    doc_ctx.limits = context.limits;
+    doc_ctx.set_track_source_spans(true);
+    let doc = weavon_markdown::read_markdown(&text, "", &reader_options, &mut doc_ctx)?;
+    let doc_spans = doc_ctx.span_table().clone();
     context.check_deadline()?;
     let parts = MetadataParts::split(&text);
-    let body = weavon_markdown::read_markdown(&parts.body, "", &reader_options, context)?;
+    let mut body_ctx = Context::pure();
+    body_ctx.limits = context.limits;
+    body_ctx.set_track_source_spans(true);
+    let body = weavon_markdown::read_markdown(&parts.body, "", &reader_options, &mut body_ctx)?;
+    let body_spans = body_ctx.span_table().clone();
     context.check_deadline()?;
     let mut writer_options = WriterOptions::default();
     writer_options.extensions = default_extensions("markdown");
@@ -96,6 +104,8 @@ pub fn format_markdown(
     let has_alerts = text.contains("[!");
     prepare_blocks_for_round_trip(
         &mut body,
+        &parts.body,
+        &body_spans,
         has_alerts,
         &writer_options,
         &reader_options,
@@ -114,10 +124,17 @@ pub fn format_markdown(
     }
     if options.verify_ast {
         context.check_deadline()?;
-        let again = weavon_markdown::read_markdown(&formatted, "", &reader_options, context)?;
+        let mut again_ctx = Context::pure();
+        again_ctx.limits = context.limits;
+        again_ctx.set_track_source_spans(true);
+        let again =
+            weavon_markdown::read_markdown(&formatted, "", &reader_options, &mut again_ctx)?;
+        let again_spans = again_ctx.span_table().clone();
         let normalize_breaks = options.wrap != WrapOption::WrapPreserve;
-        let expected = normalized(doc, normalize_breaks);
-        let actual = normalized(again, normalize_breaks);
+        let mut expected = normalized(doc, normalize_breaks);
+        let mut actual = normalized(again, normalize_breaks);
+        normalize_pipe_table_widths(&mut expected, &doc_spans, &text);
+        normalize_pipe_table_widths(&mut actual, &again_spans, &formatted);
         if expected != actual {
             let detail = describe_ast_mismatch(&expected, &actual, &text, &reader_options, context);
             let message = format!(
@@ -139,6 +156,8 @@ pub fn format_markdown(
 
 fn prepare_blocks_for_round_trip(
     doc: &mut Pandoc,
+    body_source: &str,
+    body_spans: &weavon_core::SpanTable,
     preserve_alerts: bool,
     writer_options: &WriterOptions,
     reader_options: &ReaderOptions,
@@ -146,7 +165,14 @@ fn prepare_blocks_for_round_trip(
 ) -> Result<()> {
     preserve_empty_spans(doc);
     restore_citation_spaces(doc);
-    prefer_pipe_tables(doc);
+    prefer_pipe_tables(
+        doc,
+        body_source,
+        body_spans,
+        writer_options,
+        reader_options,
+        context,
+    )?;
     fence_plain_code_blocks(doc);
     preserve_example_lists(doc, writer_options, context)?;
     fence_raw_blocks(doc, writer_options, reader_options, context)?;
@@ -258,16 +284,148 @@ fn is_pipe_table_compatible(table: &Table) -> bool {
     true
 }
 
-fn prefer_pipe_tables(doc: &mut Pandoc) {
-    walk_blocks_mut(doc, |block| {
-        if let Block::Table(table) = block
-            && is_pipe_table_compatible(table)
-        {
-            for spec in &mut table.col_specs {
-                spec.width = ColWidth::ColWidthDefault;
+fn is_grid_table_source(slice: &str) -> bool {
+    slice.lines().any(|line| {
+        let trimmed = line.trim_start_matches([' ', '\t', '>']).trim_end();
+        trimmed.len() >= 3
+            && trimmed.starts_with('+')
+            && trimmed.ends_with('+')
+            && trimmed[1..trimmed.len() - 1]
+                .bytes()
+                .all(|b| matches!(b, b'-' | b'=' | b'+' | b':'))
+    })
+}
+
+fn is_pipe_table_source(slice: &str) -> bool {
+    !is_grid_table_source(slice)
+        && slice.lines().any(|line| {
+            let trimmed = line.trim_start_matches([' ', '\t', '>']).trim_end();
+            trimmed.contains('|')
+                && trimmed.contains('-')
+                && trimmed
+                    .bytes()
+                    .all(|b| matches!(b, b'|' | b'-' | b':' | b' ' | b'\t'))
+        })
+}
+
+fn walk_blocks_with_paths(
+    blocks: &mut [Block],
+    path: &mut Vec<u32>,
+    f: &mut impl FnMut(&NodePath, usize, &mut Block),
+) {
+    for (idx, block) in blocks.iter_mut().enumerate() {
+        let Ok(i) = u32::try_from(idx) else {
+            continue;
+        };
+        path.push(i);
+        let depth = path.len();
+        let node_path = NodePath::from_indices(path.iter().copied());
+        f(&node_path, depth, block);
+        match block {
+            Block::BlockQuote(children) => walk_blocks_with_paths(children, path, f),
+            Block::Div(b) => walk_blocks_with_paths(&mut b.1, path, f),
+            Block::BulletList(items) => {
+                for (item_idx, item) in items.iter_mut().enumerate() {
+                    if let Ok(ii) = u32::try_from(item_idx) {
+                        path.push(ii);
+                        walk_blocks_with_paths(item, path, f);
+                        path.pop();
+                    }
+                }
             }
+            Block::OrderedList(b) => {
+                for (item_idx, item) in b.1.iter_mut().enumerate() {
+                    if let Ok(ii) = u32::try_from(item_idx) {
+                        path.push(ii);
+                        walk_blocks_with_paths(item, path, f);
+                        path.pop();
+                    }
+                }
+            }
+            Block::Figure(b) => {
+                for (child_idx, child) in b.2.iter_mut().enumerate() {
+                    if let Ok(ci) = u32::try_from(child_idx + 1) {
+                        path.push(ci);
+                        let child_depth = path.len();
+                        let child_path = NodePath::from_indices(path.iter().copied());
+                        f(&child_path, child_depth, child);
+                        path.pop();
+                    }
+                }
+            }
+            _ => {}
         }
-    });
+        path.pop();
+    }
+}
+
+fn prefer_pipe_tables(
+    doc: &mut Pandoc,
+    body_source: &str,
+    body_spans: &weavon_core::SpanTable,
+    writer_options: &WriterOptions,
+    reader_options: &ReaderOptions,
+    context: &Context,
+) -> Result<()> {
+    let mut failure = None;
+    let mut path = Vec::new();
+    walk_blocks_with_paths(
+        &mut doc.blocks,
+        &mut path,
+        &mut |node_path, depth, block| {
+            if failure.is_some() {
+                return;
+            }
+            let Block::Table(table) = block else {
+                return;
+            };
+            let slice = body_spans
+                .get(node_path)
+                .and_then(|span| span.slice(body_source));
+            if slice.is_some_and(is_pipe_table_source) && is_pipe_table_compatible(table) {
+                for spec in &mut table.col_specs {
+                    spec.width = ColWidth::ColWidthDefault;
+                }
+                return;
+            }
+            // Preserve explicit grid tables verbatim when the writer's column width
+            // or wrapping would alter their explicit column widths or soft breaks.
+            if let Some(raw) = slice.filter(|s| is_grid_table_source(s))
+                && depth == 1
+            {
+                let sub = Pandoc {
+                    meta: Meta::default(),
+                    blocks: vec![block.clone()],
+                };
+                let mut trial = Context::pure();
+                trial.limits = context.limits;
+                let written = match weavon_markdown_writer::write_round_trip_markdown(
+                    &sub,
+                    writer_options,
+                    &mut trial,
+                ) {
+                    Ok(text) => text,
+                    Err(err) => {
+                        failure = Some(err);
+                        return;
+                    }
+                };
+                let mut re_read_ctx = Context::pure();
+                re_read_ctx.limits = context.limits;
+                let round_tripped =
+                    weavon_markdown::read_markdown(&written, "", reader_options, &mut re_read_ctx);
+                let normalize_breaks = writer_options.wrap_text != WrapOption::WrapPreserve;
+                let matches = round_tripped.is_ok_and(|parsed| {
+                    normalized(parsed, normalize_breaks) == normalized(sub, normalize_breaks)
+                });
+                if !matches {
+                    let preserved = raw.trim_end_matches('\n');
+                    *block = Block::raw_block(Format::new("markdown"), preserved.into());
+                }
+            }
+        },
+    );
+    failure.map_or(Ok(()), Err)
 }
 
 fn fence_plain_code_blocks(doc: &mut Pandoc) {
@@ -755,9 +913,27 @@ fn yaml_blocks(source: &str) -> Vec<(usize, usize)> {
     blocks
 }
 
+/// Normalizes cosmetic column widths on tables that came from Markdown pipe
+/// tables, while keeping explicit grid-table column widths intact.
+fn normalize_pipe_table_widths(doc: &mut Pandoc, spans: &weavon_core::SpanTable, source: &str) {
+    let mut path = Vec::new();
+    walk_blocks_with_paths(&mut doc.blocks, &mut path, &mut |node_path, _, block| {
+        if let Block::Table(table) = block
+            && is_pipe_table_compatible(table)
+            && spans
+                .get(node_path)
+                .and_then(|span| span.slice(source))
+                .is_some_and(is_pipe_table_source)
+        {
+            for spec in &mut table.col_specs {
+                spec.width = ColWidth::ColWidthDefault;
+            }
+        }
+    });
+}
+
 /// Returns the document with a space in place of each soft break when
-/// `breaks` is set, and normalizes cosmetic pipe-table column widths and
-/// table-cell soft breaks.
+/// `breaks` is set.
 fn normalized(mut doc: Pandoc, breaks: bool) -> Pandoc {
     if breaks {
         walk_inlines_mut(&mut doc, |inline| {
@@ -766,20 +942,6 @@ fn normalized(mut doc: Pandoc, breaks: bool) -> Pandoc {
             }
         });
     }
-    walk_blocks_mut(&mut doc, |block| {
-        if let Block::Table(table) = block {
-            if is_pipe_table_compatible(table) {
-                for spec in &mut table.col_specs {
-                    spec.width = ColWidth::ColWidthDefault;
-                }
-            }
-            walk_inlines_mut(&mut **table, |inline| {
-                if *inline == Inline::SoftBreak {
-                    *inline = Inline::Space;
-                }
-            });
-        }
-    });
     doc
 }
 

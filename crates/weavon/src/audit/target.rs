@@ -39,6 +39,8 @@ struct Profile {
     /// The target has no merged cells, no second head row and no cell
     /// with blocks.
     simple_tables: bool,
+    /// The target preserves table captions (for example MediaWiki `|+`).
+    keeps_table_captions: bool,
     /// The target writes TeX math as text.
     math_as_text: bool,
     /// The target writes notes as text at the end, not as notes.
@@ -91,6 +93,7 @@ const BASE: Profile = Profile {
     drops_attributes: false,
     keeps_custom_style: false,
     simple_tables: false,
+    keeps_table_captions: false,
     math_as_text: false,
     flattens_notes: false,
     keeps_citations: false,
@@ -289,6 +292,7 @@ fn profile(target: &str) -> Profile {
         "mediawiki" => Profile {
             raw: only(&["mediawiki", "html", "html5"]),
             simple_tables: true,
+            keeps_table_captions: true,
             metadata: MetadataSupport::None,
             ..BASE
         },
@@ -331,7 +335,8 @@ pub fn analyze_document(
     context: &mut Context,
 ) -> Vec<LossEvent> {
     let target = base_name(&options.target);
-    let profile = profile(&target);
+    let mut profile = profile(&target);
+    apply_format_extensions(&options.target, &target, &mut profile);
     let mut walker = Walker {
         target: &target,
         profile,
@@ -822,7 +827,7 @@ impl Walker<'_> {
         if table.head.rows.len() > 1 {
             problems.push(format!("{} head rows", table.head.rows.len()));
         }
-        if !table.caption.long.is_empty() {
+        if !table.caption.long.is_empty() && !self.profile.keeps_table_captions {
             problems.push("a table caption".to_owned());
         }
         if block_cells > 0 {
@@ -844,6 +849,24 @@ impl Walker<'_> {
             None,
             None,
         );
+    }
+}
+
+/// Applies explicit target format extension toggles (such as
+/// `gfm+definition_lists` or `markdown-definition_lists`) to `profile`.
+fn apply_format_extensions(target_spec: &str, target: &str, profile: &mut Profile) {
+    if target == "plain" {
+        return;
+    }
+    let supported = weavon_core::supported_extensions(target);
+    if !supported.contains(weavon_core::Extension::DefinitionLists) {
+        return;
+    }
+    let spec = weavon_core::FormatSpec::parse(target_spec);
+    for (enabled, ext) in &spec.changes {
+        if ext.as_str() == "definition_lists" {
+            profile.flattens_definition_lists = !*enabled;
+        }
     }
 }
 
