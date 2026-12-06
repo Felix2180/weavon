@@ -118,6 +118,8 @@ pub(crate) enum KnownTag {
     Fallback,
 }
 
+const _: () = assert!(KnownTag::Fallback as u32 <= KNOWN_TAG_MASK);
+
 impl KnownTag {
     #[inline]
     fn from_bits(bits: u8) -> Self {

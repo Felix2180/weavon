@@ -373,8 +373,12 @@ fn self_close_html_void_tags(input: &str) -> String {
             // Scan to matching `>` respecting quoted attribute values.
             let mut j = name_end;
             let mut quote: Option<u8> = None;
+            let mut saw_gt = false;
             while j < bytes.len() {
                 let b = bytes[j];
+                if b == b'>' {
+                    saw_gt = true;
+                }
                 match quote {
                     Some(q) if b == q => quote = None,
                     Some(_) => {}
@@ -396,6 +400,10 @@ fn self_close_html_void_tags(input: &str) -> String {
                 }
                 i = j + 1;
                 continue;
+            }
+            if !saw_gt {
+                out.push_str(rest);
+                break;
             }
         }
         if let Some(ch) = rest.chars().next() {
@@ -801,29 +809,104 @@ fn render_ac_image(el: &XmlElement, out: &mut String) {
 }
 
 fn storage_fallback_tagsoup(xml: &str) -> String {
-    // Strip `<ac:...>` and `<ri:...>` wrappers gracefully while skipping `<ac:parameter>` metadata.
+    // Strip `<ac:...>` and `<ri:...>` wrappers gracefully while skipping `<ac:parameter>` metadata,
+    // except preserving `<ac:structured-macro ac:name="status">` title/colour badges.
+    #[derive(Default)]
+    struct StatusMacro {
+        title: String,
+        colour: String,
+    }
+    enum MacroFrame {
+        Status(StatusMacro),
+        Other,
+    }
+    enum ParamCapture {
+        Skip,
+        StatusTitle,
+        StatusColour,
+    }
+    let emit_status = |status: StatusMacro, out: &mut String| {
+        let label = status.title.trim();
+        if label.is_empty() {
+            return;
+        }
+        let colour = slugify(&status.colour);
+        if colour.is_empty() {
+            out.push_str(&format!(
+                r#"<span class="status">{}</span>"#,
+                escape_html_text(label)
+            ));
+        } else {
+            out.push_str(&format!(
+                r#"<span class="status status-{}">{}</span>"#,
+                escape_html_attr(&colour),
+                escape_html_text(label)
+            ));
+        }
+    };
+
     let tokens = weavon_tagsoup::tokenize_borrowed(xml);
     let mut out = String::with_capacity(xml.len());
-    let mut skip_param_depth = 0usize;
+    let mut macros: Vec<MacroFrame> = Vec::new();
+    let mut params: Vec<ParamCapture> = Vec::new();
     for token in &tokens.tokens {
         match &token.kind {
-            BorrowedTokenKind::Text(t) => {
-                if skip_param_depth == 0 {
-                    escape_into(t, &mut out);
+            BorrowedTokenKind::Text(t) => match params.last() {
+                None => escape_into(t, &mut out),
+                Some(ParamCapture::Skip) => {}
+                Some(ParamCapture::StatusTitle) => {
+                    if let Some(MacroFrame::Status(status)) = macros.last_mut() {
+                        status.title.push_str(t);
+                    }
                 }
-            }
+                Some(ParamCapture::StatusColour) => {
+                    if let Some(MacroFrame::Status(status)) = macros.last_mut() {
+                        status.colour.push_str(t);
+                    }
+                }
+            },
             BorrowedTokenKind::Open(name, range) => {
+                let raw_attrs = tokens.attrs.get(range.as_range()).unwrap_or(&[]);
+                let ac_name = || {
+                    raw_attrs
+                        .iter()
+                        .find(|(k, _)| {
+                            k.eq_ignore_ascii_case("ac:name") || k.eq_ignore_ascii_case("name")
+                        })
+                        .map(|(_, v)| v.as_ref())
+                };
+                if name.eq_ignore_ascii_case("ac:structured-macro") {
+                    if ac_name().is_some_and(|v| v.eq_ignore_ascii_case("status")) {
+                        macros.push(MacroFrame::Status(StatusMacro::default()));
+                    } else {
+                        macros.push(MacroFrame::Other);
+                    }
+                    continue;
+                }
                 if name.eq_ignore_ascii_case("ac:parameter") {
-                    skip_param_depth += 1;
+                    let capture = if params.is_empty()
+                        && matches!(macros.last(), Some(MacroFrame::Status(_)))
+                    {
+                        match ac_name() {
+                            Some(n) if n.eq_ignore_ascii_case("title") => ParamCapture::StatusTitle,
+                            Some(n)
+                                if n.eq_ignore_ascii_case("colour")
+                                    || n.eq_ignore_ascii_case("color") =>
+                            {
+                                ParamCapture::StatusColour
+                            }
+                            _ => ParamCapture::Skip,
+                        }
+                    } else {
+                        ParamCapture::Skip
+                    };
+                    params.push(capture);
                     continue;
                 }
-                if skip_param_depth > 0 || name.contains(':') {
+                if !params.is_empty() || name.contains(':') {
                     continue;
                 }
-                let attrs: Vec<(Text, Text)> = tokens
-                    .attrs
-                    .get(range.as_range())
-                    .unwrap_or(&[])
+                let attrs: Vec<(Text, Text)> = raw_attrs
                     .iter()
                     .map(|(k, v)| {
                         (
@@ -836,14 +919,25 @@ fn storage_fallback_tagsoup(xml: &str) -> String {
             }
             BorrowedTokenKind::Close(name) => {
                 if name.eq_ignore_ascii_case("ac:parameter") {
-                    skip_param_depth = skip_param_depth.saturating_sub(1);
+                    params.pop();
                     continue;
                 }
-                if skip_param_depth == 0 && !name.contains(':') {
+                if name.eq_ignore_ascii_case("ac:structured-macro") {
+                    if let Some(MacroFrame::Status(status)) = macros.pop() {
+                        emit_status(status, &mut out);
+                    }
+                    continue;
+                }
+                if params.is_empty() && !name.contains(':') {
                     render_close(name, &mut out);
                 }
             }
             BorrowedTokenKind::Comment(_) => {}
+        }
+    }
+    while let Some(frame) = macros.pop() {
+        if let MacroFrame::Status(status) = frame {
+            emit_status(status, &mut out);
         }
     }
     out

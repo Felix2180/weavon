@@ -292,12 +292,10 @@ fn directory(path: &str) -> String {
 
 /// Replaces each tab with spaces to the next tab stop, as Pandoc does before it parses.
 fn expand_tabs(text: &str, tab_stop: i64) -> Cow<'_, str> {
-    let Ok(stop) = usize::try_from(tab_stop) else {
-        return Cow::Borrowed(text);
-    };
-    if stop == 0 || !text.contains('\t') {
+    if tab_stop <= 0 || !text.contains('\t') {
         return Cow::Borrowed(text);
     }
+    let stop = usize::try_from(tab_stop.clamp(1, 256)).unwrap_or(256);
     let mut out = String::with_capacity(text.len());
     let mut column = 0;
     for c in text.chars() {
@@ -476,6 +474,10 @@ mod tests {
         assert_eq!(expand_tabs("\ta\tbc\td\n\tx", 4), "    a   bc  d\n    x");
         assert_eq!(expand_tabs("\ta", 0), "\ta");
         assert_eq!(expand_tabs("\ta", -1), "\ta");
+        assert_eq!(
+            expand_tabs("\ta", i64::MAX),
+            format!("{}a", " ".repeat(256))
+        );
     }
 
     #[test]

@@ -940,3 +940,38 @@ fn wrapped_hard_break_paragraph_uses_hanging_continuation_indent() {
     };
     assert_eq!(lines.len(), 2);
 }
+
+#[test]
+fn consecutive_hard_breaks_do_not_emit_extra_empty_line_block_bar() {
+    let consecutive = write(
+        vec![Block::Para(vec![
+            Inline::Str("A".into()),
+            Inline::LineBreak,
+            Inline::LineBreak,
+            Inline::Str("B".into()),
+        ])],
+        &WriterOptions::default(),
+    );
+    assert_eq!(consecutive, "| A\n| B\n");
+
+    let trailing = write(
+        vec![Block::Para(vec![
+            Inline::Str("A".into()),
+            Inline::LineBreak,
+        ])],
+        &WriterOptions::default(),
+    );
+    assert_eq!(trailing, "| A\n");
+
+    let with_space = write(
+        vec![Block::Para(vec![
+            Inline::Str("A".into()),
+            Inline::LineBreak,
+            Inline::Space,
+            Inline::LineBreak,
+            Inline::Str("B".into()),
+        ])],
+        &WriterOptions::default(),
+    );
+    assert_eq!(with_space, "| A\n| \n| B\n");
+}

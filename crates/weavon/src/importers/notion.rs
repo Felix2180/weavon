@@ -928,6 +928,25 @@ fn cleanup_notion_html_blocks(blocks: &mut Vec<Block>, inside_callout: bool) {
                 }
             }
             Block::Figure(b) => cleanup_notion_html_blocks(&mut b.2, inside_callout),
+            Block::Table(table) => {
+                for row in &mut table.head.rows {
+                    for cell in &mut row.cells {
+                        cleanup_notion_html_blocks(&mut cell.content, inside_callout);
+                    }
+                }
+                for body in &mut table.bodies {
+                    for row in body.head.iter_mut().chain(body.body.iter_mut()) {
+                        for cell in &mut row.cells {
+                            cleanup_notion_html_blocks(&mut cell.content, inside_callout);
+                        }
+                    }
+                }
+                for row in &mut table.foot.rows {
+                    for cell in &mut row.cells {
+                        cleanup_notion_html_blocks(&mut cell.content, inside_callout);
+                    }
+                }
+            }
             _ => {}
         }
         cleaned.push(block);

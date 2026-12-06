@@ -1600,4 +1600,22 @@ mod gdocs_integration_tests {
             r#"<style>.lst-kix_abc-0>li:before{content:"x"}</style><p class="c0">Item</p>"#
         ));
     }
+
+    #[test]
+    fn ordinary_html_body_doc_content_preserves_span_ids_in_native_mode() {
+        let html = concat!(
+            r#"<html><head><meta content="text/html; charset=UTF-8" http-equiv="content-type">"#,
+            r#"<style>.doc-content{margin:0 auto}</style></head>"#,
+            r#"<body class="doc-content"><p><span id="keep-id">Text</span></p></body></html>"#,
+        );
+        let mut opts = ReaderOptions::default();
+        opts.extensions = Extensions::from_list(&[Extension::NativeSpans]);
+        let mut ctx = Context::pure().with_compat(CompatMode::Native);
+        let doc = read_html(html, "", &opts, &mut ctx).unwrap();
+        let out = json::value_to_json(&doc.blocks);
+        assert!(
+            out.contains(r#""keep-id""#),
+            "ordinary HTML body.doc-content lost span id: {out}"
+        );
+    }
 }

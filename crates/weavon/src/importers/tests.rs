@@ -671,3 +671,83 @@ fn notion_html_strips_empty_callout_divs_and_todo_children_wrappers() {
         vec!["Second%20page%200123456789abcdef0123456789abcdef.md"]
     );
 }
+
+#[test]
+fn confluence_unclosed_angle_brackets_stay_linear_time() {
+    let mut input = String::with_capacity(100_032);
+    input.push_str("<p>");
+    for _ in 0..50_000 {
+        input.push_str("<a");
+    }
+    let start = std::time::Instant::now();
+    let mut ctx = Context::pure().with_compat(CompatMode::Native);
+    let _ = read_confluence(input.as_bytes(), &ReaderOptions::default(), &mut ctx);
+    assert!(
+        start.elapsed().as_secs() < 5,
+        "50,000 unclosed `<` tags took too long: {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn confluence_tagsoup_fallback_preserves_status_macro_title() {
+    let html = concat!(
+        r#"<input disabled>"#,
+        r#"<p>Release: <ac:structured-macro ac:name="status">"#,
+        r#"<ac:parameter ac:name="colour">Green</ac:parameter>"#,
+        r#"<ac:parameter ac:name="title">Approved</ac:parameter>"#,
+        r#"</ac:structured-macro></p>"#,
+    );
+    let mut ctx = Context::pure().with_compat(CompatMode::Native);
+    let doc = read_confluence(html.as_bytes(), &ReaderOptions::default(), &mut ctx).expect("read");
+    let text = weavon_core::shared::stringify_blocks(&doc.blocks);
+    assert!(text.contains("Approved"), "lost status title: {text}");
+    let mut found_status_span = false;
+    let mut check = doc.clone();
+    walk_inlines_mut(&mut check, |inline| {
+        if let Inline::Span(s) = inline
+            && s.0.has_class("status")
+            && s.0.has_class("status-green")
+            && weavon_core::shared::stringify(&s.1).as_str() == "Approved"
+        {
+            found_status_span = true;
+        }
+    });
+    assert!(found_status_span, "expected status badge span in {doc:?}");
+}
+
+#[test]
+fn notion_html_cleans_callout_wrapper_divs_inside_table_cells() {
+    let html = concat!(
+        r#"<!DOCTYPE html><html><body><article class="page"><div class="page-body">"#,
+        r#"<table><tbody><tr><td>"#,
+        r#"<figure class="callout"><div style="font-size:1.5em"><span class="icon">💡</span></div>"#,
+        r#"<div style="width:100%"><p>Inside cell.</p></div></figure>"#,
+        r#"</td></tr></tbody></table>"#,
+        r#"</div></article></body></html>"#,
+    );
+    let mut ctx = Context::pure().with_compat(CompatMode::Native);
+    let doc = read_notion(html.as_bytes(), &ReaderOptions::default(), &mut ctx).expect("read");
+    let table = doc
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Table(t) => Some(t),
+            _ => None,
+        })
+        .expect("expected table");
+    let cell_blocks = &table.bodies[0].body[0].cells[0].content;
+    let callout = cell_blocks
+        .iter()
+        .find_map(Callout::from_block)
+        .expect("expected callout in table cell");
+    assert_eq!(callout.kind, CalloutKind::Tip);
+    assert!(
+        !callout
+            .body
+            .iter()
+            .any(|b| matches!(b, Block::Div(d) if d.0.id.is_empty() && d.0.classes.is_empty())),
+        "callout inside table cell must not contain plain wrapper divs: {:?}",
+        callout.body
+    );
+}

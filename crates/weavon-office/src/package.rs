@@ -1,9 +1,10 @@
+use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 
 use weavon_archive::opc::{self, Relationship};
 use weavon_archive::xml::{self, XmlDoc, XmlElement, XmlError, XmlLimits, XmlOptions};
 use weavon_archive::zip::{Archive, ArchiveLimits};
-use weavon_ast::{Block, ColSpec, Row, Table, TableBody, TableHead};
+use weavon_ast::{Block, ColSpec, Row, Table, TableBody, TableHead, Text};
 use weavon_core::{Context, Error, Limits, PathKind, Result, SourcePackage};
 
 pub(crate) const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -140,29 +141,34 @@ impl Drop for PartXml {
     }
 }
 
-pub(crate) struct RelIndex(Vec<(String, Relationship)>);
+pub(crate) struct RelIndex {
+    entries: Vec<Relationship>,
+    index: HashMap<Text, usize>,
+}
 
 impl RelIndex {
     pub(crate) fn get(&self, id: &str) -> Option<&Relationship> {
-        self.0.iter().find(|(k, _)| k == id).map(|(_, v)| v)
+        self.index.get(id).and_then(|&idx| self.entries.get(idx))
     }
 
     pub(crate) fn values(&self) -> impl Iterator<Item = &Relationship> {
-        self.0.iter().map(|(_, v)| v)
+        self.entries.iter()
     }
 }
 
 pub(crate) fn rel_index(relationships: Vec<Relationship>) -> RelIndex {
-    let mut entries: Vec<(String, Relationship)> = Vec::with_capacity(relationships.len());
+    let mut entries: Vec<Relationship> = Vec::with_capacity(relationships.len());
+    let mut index: HashMap<Text, usize> = HashMap::with_capacity(relationships.len());
     for rel in relationships {
-        let key = rel.id.to_string();
-        if let Some((_, slot)) = entries.iter_mut().find(|(k, _)| k == &key) {
-            *slot = rel;
+        if let Some(&slot) = index.get(rel.id.as_str()) {
+            entries[slot] = rel;
         } else {
-            entries.push((key, rel));
+            let slot = entries.len();
+            index.insert(rel.id.clone(), slot);
+            entries.push(rel);
         }
     }
-    RelIndex(entries)
+    RelIndex { entries, index }
 }
 
 pub(crate) fn rel_kind(rel: &Relationship, kind: &str) -> bool {
@@ -217,4 +223,64 @@ pub(crate) fn resource_path(context: &mut Context, name: &str) -> Option<String>
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rel(id: &str, target: &str) -> Relationship {
+        Relationship {
+            id: Text::from(id),
+            kind: Text::from("http://example.com/rel"),
+            target: Text::from(target),
+            external: false,
+        }
+    }
+
+    #[test]
+    fn rel_index_preserves_insertion_order_last_wins_and_is_linear() {
+        let idx = rel_index(vec![
+            rel("rId1", "first.xml"),
+            rel("rId2", "second.xml"),
+            rel("rId1", "override.xml"),
+            rel("rId3", "third.xml"),
+        ]);
+        let ordered: Vec<(&str, &str)> = idx
+            .values()
+            .map(|r| (r.id.as_str(), r.target.as_str()))
+            .collect();
+        assert_eq!(
+            ordered,
+            vec![
+                ("rId1", "override.xml"),
+                ("rId2", "second.xml"),
+                ("rId3", "third.xml"),
+            ]
+        );
+        assert_eq!(
+            idx.get("rId1").map(|r| r.target.as_str()),
+            Some("override.xml")
+        );
+        assert_eq!(
+            idx.get("rId2").map(|r| r.target.as_str()),
+            Some("second.xml")
+        );
+        assert!(idx.get("missing").is_none());
+
+        let start = std::time::Instant::now();
+        let many: Vec<_> = (0..50_000)
+            .map(|i| rel(&format!("rId{i}"), &format!("part{i}.xml")))
+            .collect();
+        let big = rel_index(many);
+        assert_eq!(
+            big.get("rId49999").map(|r| r.target.as_str()),
+            Some("part49999.xml")
+        );
+        assert!(
+            start.elapsed().as_secs() < 5,
+            "50,000 relationships took too long: {:?}",
+            start.elapsed()
+        );
+    }
 }

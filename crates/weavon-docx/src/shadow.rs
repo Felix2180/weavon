@@ -9,6 +9,15 @@ pub(crate) fn document_hash(doc: &Pandoc) -> BlockHash {
     ))
 }
 
+/// Identifies an originally read core-property value so shadow replay only
+/// updates `docProps/core.xml` when metadata actually differs from what was read.
+pub(crate) fn meta_property_hash(key: &str, value: &str) -> BlockHash {
+    hash_block(&Block::raw_block(
+        weavon_ast::Format::new("weavon-docx-meta"),
+        format!("{key}\0{value}").into(),
+    ))
+}
+
 /// Identifies a native field in the document and in the side table.
 pub(crate) fn field_attr(key: &str, instruction: &str) -> Attr {
     Attr::new(

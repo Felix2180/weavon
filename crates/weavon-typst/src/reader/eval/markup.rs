@@ -3,7 +3,7 @@ use std::rc::Rc;
 use super::super::lower::{Flow, Item, finish, inline_text, wrap};
 use super::super::parser::{Expr, Kind, Mark};
 use super::super::{Attr, Block, Extension, Inline, MathType, Result, limit_error, lower, math};
-use super::{EvalResult, Evaluator, Interrupt, Scope, Value};
+use super::{EvalResult, Evaluator, Interrupt, Scope, Selector, Value};
 
 impl<'a> Evaluator<'a, '_> {
     pub(super) fn markup(&mut self, marks: &'a [Mark<'a>], depth: usize) -> EvalResult<'a, Flow> {
@@ -194,13 +194,17 @@ impl<'a> Evaluator<'a, '_> {
             );
         }
         if let Some(rule) = self.rule(0, 1 + text.len() / 64, |rule| {
-            rule.selector.len() <= text.len() && text.contains(rule.selector.as_ref())
-        })? {
-            for (i, part) in text.split(rule.selector.as_ref()).enumerate() {
+            matches!(
+                &rule.selector,
+                Selector::Text(sel) if sel.len() <= text.len() && text.contains(sel.as_ref())
+            )
+        })? && let Selector::Text(selector) = rule.selector
+        {
+            for (i, part) in text.split(selector.as_ref()).enumerate() {
                 if i > 0 {
                     let value = self.transform(
                         rule.transform.clone(),
-                        Value::Text(rule.selector.clone()),
+                        Value::Text(selector.clone()),
                         depth,
                         0,
                     )?;
@@ -230,7 +234,10 @@ impl<'a> Evaluator<'a, '_> {
         ));
         let selector = format!("heading:{level}");
         if let Some(rule) = self.rule(0, 1, |rule| {
-            rule.selector.as_ref() == "heading" || rule.selector.as_ref() == selector
+            matches!(
+                &rule.selector,
+                Selector::Element(sel) if sel.as_ref() == "heading" || sel.as_ref() == selector
+            )
         })? {
             let value = self.new_content(Flow::from([heading]), 0)?;
             let changed = self.transform(rule.transform, value, depth, 0)?;

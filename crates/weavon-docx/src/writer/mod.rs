@@ -3,7 +3,7 @@ mod collab;
 mod inlines;
 mod limits;
 mod media;
-mod metadata;
+pub(crate) mod metadata;
 mod notes;
 mod numbering;
 mod package;
@@ -42,6 +42,15 @@ use weavon_core::{
 use weavon_highlight::Registry;
 
 use self::xml::{Budget, Xml};
+
+pub(crate) const CORE_PROPERTY_SEPARATORS: &[(&str, &str)] = &[
+    ("title", ""),
+    ("author", "; "),
+    ("description", ""),
+    ("lang", ""),
+    ("subject", ""),
+    ("keywords", ", "),
+];
 
 pub(crate) struct DocxWriter;
 
@@ -136,6 +145,7 @@ impl BinaryWriter for DocxWriter {
             links: Vec::new(),
             part_links,
             link_part: LinkPart::Document,
+            has_comment_links: false,
             updated_comment_ids: Vec::new(),
             comment_ids: Vec::new(),
             used_comment_ids: Vec::new(),
@@ -212,6 +222,7 @@ struct Renderer<'a> {
     links: Vec<(String, u64)>,
     part_links: Option<[PartLinks; 2]>,
     link_part: LinkPart,
+    has_comment_links: bool,
     updated_comment_ids: Vec<u64>,
     comment_ids: Vec<(String, u64)>,
     used_comment_ids: Vec<u64>,
@@ -429,6 +440,9 @@ impl Renderer<'_> {
             return Ok(id);
         }
 
+        if matches!(self.link_part, LinkPart::Comments) {
+            self.has_comment_links = true;
+        }
         if let Some(&(_, id)) = self.links.iter().find(|(k, _)| k == target) {
             return Ok(id);
         }

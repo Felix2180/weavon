@@ -23,6 +23,7 @@ const DOC: &str = "word/document.xml";
 const TYPES: &str = "[Content_Types].xml";
 const DOC_RELS: &str = "word/_rels/document.xml.rels";
 const NOTE_RELS: &str = "word/_rels/footnotes.xml.rels";
+const COMMENT_RELS: &str = "word/_rels/comments.xml.rels";
 const STYLES: &str = "word/styles.xml";
 const NUMBERING: &str = "word/numbering.xml";
 const RELS_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -716,7 +717,7 @@ impl Renderer<'_> {
         ];
         let total = self.context.limits.max_archive_size;
         let max_entries = self.context.limits.max_archive_entries;
-        if 16usize
+        if (16usize + usize::from(self.has_comment_links))
             .saturating_add(
                 reference
                     .parts
@@ -767,6 +768,22 @@ impl Renderer<'_> {
             )?
             .as_bytes(),
         )?;
+        if self.has_comment_links {
+            if let Some(idx) = reference.parts.iter().position(|(k, _)| k == COMMENT_RELS) {
+                reference.parts.swap_remove(idx);
+            }
+            write(
+                COMMENT_RELS,
+                relationships(
+                    budget,
+                    self.relations
+                        .iter()
+                        .filter(|rel| is_kind(rel, "hyperlink")),
+                    |_| true,
+                )?
+                .as_bytes(),
+            )?;
+        }
         write(
             NUMBERING,
             self.numbering

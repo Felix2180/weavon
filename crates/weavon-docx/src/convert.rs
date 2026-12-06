@@ -359,6 +359,15 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
             .blocks
             .entry(crate::shadow::document_hash(&doc))
             .or_default();
+        for &(key, separator) in crate::writer::CORE_PROPERTY_SEPARATORS {
+            if let Some(value) = doc.meta.0.get(key) {
+                let text = crate::writer::metadata::core_value(value, separator);
+                shadow
+                    .blocks
+                    .entry(crate::shadow::meta_property_hash(key, &text))
+                    .or_default();
+            }
+        }
         shadow.archive = Some(Arc::from(bytes));
         context.office_shadow = Some(shadow);
     }
@@ -1095,38 +1104,34 @@ impl<'a, 'b> Converter<'a, 'b> {
             }
         };
 
-        let (mut props, style_names) = match route {
-            ParaRoute::DirectPara | ParaRoute::DirectHeader(..) if has_non_ws => {
-                if let Some((blocks, list_counters)) = direct {
-                    if !out.is_empty() {
-                        self.build_blocks_into(out, true, true, None, list_counters, blocks)?;
-                    }
-                    match route {
-                        ParaRoute::DirectHeader(level, custom_class) => {
-                            self.has_headings = true;
-                            if !self.keep_heading_edges() {
-                                trim_para_edges_in_place(&mut inlines);
-                            }
-                            blocks.push(Block::header(
-                                level,
-                                Attr::new("", custom_class.into_iter().collect(), Vec::new()),
-                                inlines,
-                            ));
-                        }
-                        ParaRoute::DirectPara => {
-                            trim_para_edges_in_place(&mut inlines);
-                            blocks.push(Block::Para(inlines));
-                        }
-                        ParaRoute::Buffered(_) => unreachable!(),
-                    }
-                    return Ok(true);
+        let (mut props, style_names) = match (route, has_non_ws, direct) {
+            (ParaRoute::DirectHeader(level, custom_class), true, Some((blocks, list_counters))) => {
+                if !out.is_empty() {
+                    self.build_blocks_into(out, true, true, None, list_counters, blocks)?;
                 }
+                self.has_headings = true;
+                if !self.keep_heading_edges() {
+                    trim_para_edges_in_place(&mut inlines);
+                }
+                blocks.push(Block::header(
+                    level,
+                    Attr::new("", custom_class.into_iter().collect(), Vec::new()),
+                    inlines,
+                ));
+                return Ok(true);
+            }
+            (ParaRoute::DirectPara, true, Some((blocks, list_counters))) => {
+                if !out.is_empty() {
+                    self.build_blocks_into(out, true, true, None, list_counters, blocks)?;
+                }
+                trim_para_edges_in_place(&mut inlines);
+                blocks.push(Block::Para(inlines));
+                return Ok(true);
+            }
+            (ParaRoute::DirectPara | ParaRoute::DirectHeader(..), _, _) => {
                 self.styles.resolve_para_by_id(style_id)
             }
-            ParaRoute::DirectPara | ParaRoute::DirectHeader(..) => {
-                self.styles.resolve_para_by_id(style_id)
-            }
-            ParaRoute::Buffered(pair) => *pair,
+            (ParaRoute::Buffered(pair), _, _) => *pair,
         };
         if fp.has_num_pr {
             let num_start = fp.num_id_start as usize;

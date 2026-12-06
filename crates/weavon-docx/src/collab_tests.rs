@@ -549,6 +549,76 @@ fn heading_style_survives_after_deleted_paragraph_in_compat_and_native() {
     );
 }
 
+#[test]
+fn surviving_heading_with_deleted_mark_before_next_heading_keeps_both_headings() {
+    let document = br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p>
+      <w:pPr>
+        <w:pStyle w:val="Heading1"/>
+        <w:rPr><w:del w:id="1" w:author="Ada"/></w:rPr>
+      </w:pPr>
+      <w:r><w:t>First</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:pPr><w:pStyle w:val="Heading2"/></w:pPr>
+      <w:r><w:t>Second</w:t></w:r>
+    </w:p>
+  </w:body>
+</w:document>"#;
+    let styles = br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style>
+  <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/></w:style>
+</w:styles>"#;
+    let rels = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"#;
+    let doc_rels = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>"#;
+    let types = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+</Types>"#;
+    let mut writer = weavon_archive::zip::ArchiveWriter::with_input_limit(1 << 20);
+    for (name, bytes) in [
+        ("[Content_Types].xml", types.as_slice()),
+        ("_rels/.rels", rels.as_slice()),
+        ("word/_rels/document.xml.rels", doc_rels.as_slice()),
+        ("word/styles.xml", styles.as_slice()),
+        ("word/document.xml", document.as_slice()),
+    ] {
+        writer.write_deflated(name, bytes).unwrap();
+    }
+    let bytes = writer.finish().unwrap();
+
+    for mode in [CompatMode::Pandoc3_14, CompatMode::Native] {
+        let mut options = ReaderOptions::default();
+        options.track_changes = TrackChanges::AcceptChanges;
+        let back =
+            crate::convert::read_docx(&bytes, &options, &mut Context::pure().with_compat(mode))
+                .unwrap();
+        assert_eq!(back.blocks.len(), 2, "{mode:?}: {:?}", back.blocks);
+        let Block::Header(first) = &back.blocks[0] else {
+            panic!("expected first Header in {mode:?}: {:?}", back.blocks);
+        };
+        let Block::Header(second) = &back.blocks[1] else {
+            panic!("expected second Header in {mode:?}: {:?}", back.blocks);
+        };
+        assert_eq!(first.0, 1);
+        assert_eq!(first.2, words("First"));
+        assert_eq!(second.0, 2);
+        assert_eq!(second.2, words("Second"));
+    }
+}
+
 fn keep_me() -> Pandoc {
     doc(vec![Block::Para(vec![
         Inline::Str("Text".into()),

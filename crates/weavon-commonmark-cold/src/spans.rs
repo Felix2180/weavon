@@ -24,10 +24,15 @@ pub struct SpanMap {
 
 impl SpanMap {
     pub fn new(text: String, tab_stop: i64) -> Self {
+        let tab_stop = if tab_stop <= 0 {
+            0
+        } else {
+            usize::try_from(tab_stop.clamp(1, 256)).unwrap_or(256)
+        };
         SpanMap {
             lines: LineIndex::new(&text),
             text,
-            tab_stop: usize::try_from(tab_stop).unwrap_or(0),
+            tab_stop,
         }
     }
 
@@ -167,7 +172,7 @@ impl Cursor {
                 return Some(self.byte);
             }
             self.col = match c {
-                '\t' => self.col + map.tab_stop - (self.col - 1) % map.tab_stop,
+                '\t' if map.tab_stop > 0 => self.col + map.tab_stop - (self.col - 1) % map.tab_stop,
                 _ => self.col + 1,
             };
             self.byte += c.len_utf8();
@@ -185,5 +190,21 @@ pub struct Spans {
 impl Spans {
     pub fn record(&self, kind: NodeKind, span: SourceSpan) {
         self.recorder.borrow_mut().record(kind, span);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn span_map_clamps_huge_tab_stop_and_keeps_zero() {
+        let clamped = SpanMap::new("\ta".into(), i64::MAX);
+        assert_eq!(clamped.tab_stop, 256);
+        assert_eq!(clamped.offset(Point { line: 1, col: 257 }), Some(1));
+
+        let preserved = SpanMap::new("\ta".into(), 0);
+        assert_eq!(preserved.tab_stop, 0);
+        assert_eq!(preserved.offset(Point { line: 1, col: 2 }), Some(1));
     }
 }

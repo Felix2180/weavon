@@ -883,21 +883,7 @@ fn match_glob(glob: &str, name: &str) -> bool {
 
 /// The text of a string as Haskell's `show` gives it, for error messages.
 fn haskell_show(s: &str) -> String {
-    let mut out = String::from("\"");
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 || (c as u32) > 0x7e => {
-                out.push_str(&format!("\\{}", c as u32));
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
+    weavon_ast::json::show_string(s)
 }
 
 #[cfg(test)]
@@ -911,6 +897,14 @@ mod tests {
 
     fn names(list: &str) -> Vec<String> {
         list.split(' ').map(String::from).collect()
+    }
+
+    #[test]
+    fn haskell_show_delegates_to_weavon_ast_show_string() {
+        assert_eq!(haskell_show("\x7f"), "\"\\DEL\"");
+        assert_eq!(haskell_show("\u{000e}H"), "\"\\SO\\&H\"");
+        assert_eq!(haskell_show("\u{001f}0"), "\"\\US0\"");
+        assert_eq!(haskell_show("a\"b\\c\n\t"), "\"a\\\"b\\\\c\\n\\t\"");
     }
 
     /// `load_dir` reads only the `.xml` names that the caller lists, with

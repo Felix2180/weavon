@@ -1388,3 +1388,109 @@ fn yaml_toc_metadata_writes_toc_field_in_compat_and_native() {
         );
     }
 }
+
+#[test]
+fn yaml_toc_lof_lot_match_pandoc_3_14_truthiness_and_var_precedence() {
+    use weavon_archive::zip::{Archive, ArchiveLimits};
+    use weavon_ast::{Attr, Block, Inline, MetaValue, Pandoc};
+    use weavon_core::CompatMode;
+    use weavon_templates::Val;
+
+    let read_doc_xml = |bytes: &[u8]| {
+        let mut archive = Archive::open(bytes, ArchiveLimits::default()).unwrap();
+        String::from_utf8(archive.read("word/document.xml").unwrap().unwrap()).unwrap()
+    };
+
+    let base_doc = || Pandoc {
+        blocks: vec![Block::header(
+            1,
+            Attr::new("a", vec![], vec![]),
+            vec![Inline::Str("A".into())],
+        )],
+        ..Pandoc::default()
+    };
+
+    // YAML `toc: true` + `-V toc=false` still emits TOC in Pandoc 3.14.
+    let mut doc = base_doc();
+    doc.meta.insert("toc", MetaValue::MetaBool(true));
+    let mut opts = WriterOptions::default();
+    opts.variables.insert("toc", Val::Bool(false));
+    let xml = read_doc_xml(
+        &super::DocxWriter
+            .write(
+                &doc,
+                &opts,
+                &mut Context::pure().with_compat(CompatMode::Pandoc3_14),
+            )
+            .unwrap(),
+    );
+    assert!(xml.contains("Table of Contents"), "{xml}");
+
+    // Quoted `"false"` (both MetaString and MetaInlines) is truthy in Pandoc 3.14.
+    for (field, gallery) in [
+        ("toc", "Table of Contents"),
+        ("lof", "List of Figures"),
+        ("lot", "List of Tables"),
+    ] {
+        for value in [
+            MetaValue::MetaString("false".into()),
+            MetaValue::MetaInlines(vec![Inline::Str("false".into())]),
+        ] {
+            let mut doc = base_doc();
+            doc.meta.insert(field, value);
+            let xml = read_doc_xml(
+                &super::DocxWriter
+                    .write(
+                        &doc,
+                        &WriterOptions::default(),
+                        &mut Context::pure().with_compat(CompatMode::Pandoc3_14),
+                    )
+                    .unwrap(),
+            );
+            assert!(xml.contains(gallery), "{field}: missing {gallery} in {xml}");
+        }
+
+        // Empty string, empty list, or `-V <field>=MARKER` must not emit or leak raw text.
+        for value in [
+            MetaValue::MetaString(String::new().into()),
+            MetaValue::MetaList(vec![MetaValue::MetaString("LEAK_MARKER".into())]),
+        ] {
+            let mut doc = base_doc();
+            doc.meta.insert(field, value);
+            let xml = read_doc_xml(
+                &super::DocxWriter
+                    .write(
+                        &doc,
+                        &WriterOptions::default(),
+                        &mut Context::pure().with_compat(CompatMode::Pandoc3_14),
+                    )
+                    .unwrap(),
+            );
+            assert!(
+                !xml.contains(gallery),
+                "{field}: unexpected {gallery} in {xml}"
+            );
+            assert!(
+                !xml.contains("LEAK_MARKER"),
+                "{field}: leaked value in {xml}"
+            );
+        }
+
+        let mut opts = WriterOptions::default();
+        opts.variables.insert(field, Val::text("LEAK_VAR"));
+        let xml = read_doc_xml(
+            &super::DocxWriter
+                .write(
+                    &base_doc(),
+                    &opts,
+                    &mut Context::pure().with_compat(CompatMode::Pandoc3_14),
+                )
+                .unwrap(),
+        );
+        assert!(
+            !xml.contains(gallery),
+            "{field}: unexpected {gallery} in {xml}"
+        );
+        assert!(!xml.contains("LEAK_VAR"), "{field}: leaked var in {xml}");
+    }
+}

@@ -291,8 +291,14 @@ impl Drop for Function<'_> {
 }
 
 #[derive(Clone)]
+enum Selector {
+    Text(Rc<str>),
+    Element(Rc<str>),
+}
+
+#[derive(Clone)]
 struct Rule<'a> {
-    selector: Rc<str>,
+    selector: Selector,
     transform: Value<'a>,
 }
 

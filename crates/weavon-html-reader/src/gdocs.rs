@@ -191,5 +191,13 @@ mod tests {
         assert!(!is_google_docs_html(
             r#"<html><body><div class="doc-content"><p>Normal docs site</p></div></body></html>"#
         ));
+        // Ordinary HTML with `<body class="doc-content">` (even with utf-8 meta or plain style)
+        // must not trigger Google Docs normalization or strip span IDs.
+        for plain in [
+            r#"<html><head><meta content="text/html; charset=UTF-8" http-equiv="content-type"></head><body class="doc-content"><p><span id="keep">Text</span></p></body></html>"#,
+            r#"<html><head><style>.doc-content{max-width:800px}</style></head><body class="doc-content"><p><span id="keep">Text</span></p></body></html>"#,
+        ] {
+            assert!(!is_google_docs_html(plain), "false positive on {plain}");
+        }
     }
 }

@@ -6,7 +6,7 @@ use super::super::{Block, Result, limit_error, parser};
 use super::builtins::builtin;
 use super::{
     Args, Bindings, Control, EvalResult, EvaluationScope, Evaluator, Function, Interrupt, Rule,
-    Scope, Value, evaluate_file,
+    Scope, Selector, Value, evaluate_file,
 };
 
 impl<'a> Evaluator<'a, '_> {
@@ -80,12 +80,24 @@ impl<'a> Evaluator<'a, '_> {
             }
             Kind::Set(rule, condition) => self.eval_set(rule, condition.as_deref(), depth, pos)?,
             Kind::Show(Some(selector), transform) => {
-                let selector = self.eval(selector, depth)?;
-                let selector = self.text(&selector, pos)?;
+                let value = self.eval(selector, depth)?;
+                let selector = match &value {
+                    Value::Builtin(name) => {
+                        self.text(&value, pos)?;
+                        (!name.is_empty()).then(|| Selector::Element(Rc::from(name.as_str())))
+                    }
+                    Value::Text(_) => {
+                        let text = self.text(&value, pos)?;
+                        (!text.is_empty()).then(|| Selector::Text(text.into()))
+                    }
+                    _ => None,
+                };
                 let transform = self.eval(transform, depth)?;
-                if !selector.is_empty() && !matches!(transform, Value::None) {
+                if let Some(selector) = selector
+                    && !matches!(transform, Value::None)
+                {
                     self.rules.push(Rule {
-                        selector: selector.into(),
+                        selector,
                         transform,
                     });
                 }

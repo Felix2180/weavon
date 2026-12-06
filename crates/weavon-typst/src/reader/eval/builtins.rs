@@ -1,4 +1,4 @@
-use super::{EvalResult, Evaluator, Scope, Value};
+use super::{EvalResult, Evaluator, Scope, Selector, Value};
 
 impl<'a> Evaluator<'a, '_> {
     pub(super) fn binary(
@@ -264,11 +264,12 @@ impl<'a> Evaluator<'a, '_> {
             } else {
                 "heading".into()
             }),
+            "raw.where" => Value::Builtin("raw".into()),
             _ if name
                 .strip_suffix(".where")
                 .is_some_and(|element| builtin(element.split('.').next().unwrap_or(""))) =>
             {
-                Value::Builtin(name.strip_suffix(".where").unwrap_or(name).into())
+                Value::Builtin(name.into())
             }
             "rgb" | "luma" | "cmyk" => Value::Builtin(name.into()),
             "style" => self.transform(first, Value::None, depth, pos)?,
@@ -354,7 +355,8 @@ impl<'a> Evaluator<'a, '_> {
             _ if builtin(name) => {
                 let element = Value::element(name, pos, values, named);
                 if let Some(rule) = self.rule(pos, 1, |rule| {
-                    rule.selector.as_ref() == name && matches!(rule.transform, Value::Builtin(_))
+                    matches!(&rule.selector, Selector::Element(sel) if sel.as_ref() == name)
+                        && matches!(rule.transform, Value::Builtin(_))
                 })? {
                     self.transform(rule.transform, element, depth, pos)?
                 } else {

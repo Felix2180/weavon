@@ -542,10 +542,16 @@ pub(super) fn finish(
         set_update(&mut updates, rels_path, bytes);
     }
 
+    let shadow = renderer
+        .replay
+        .as_ref()
+        .map(|replay| &replay.shadow)
+        .ok_or_else(size_error)?;
     if let Some(core_bytes) = update_core_properties(
         &package,
         &binding.core,
         meta,
+        shadow,
         stamp,
         &renderer.budget,
         renderer.context,
@@ -609,14 +615,20 @@ fn update_core_properties(
     package: &SourcePackage,
     core_path: &str,
     meta: &Meta,
+    shadow: &OfficeShadow,
     stamp: i64,
     budget: &crate::writer::xml::Budget,
     context: &Context,
 ) -> Result<Option<Vec<u8>>> {
-    let has_core_meta = CORE_PROPERTIES
-        .iter()
-        .any(|(key, ..)| meta.0.contains_key(*key));
-    if !has_core_meta {
+    let any_modified = CORE_PROPERTIES.iter().any(|&(key, _, _, _, separator)| {
+        meta.0.get(key).is_some_and(|value| {
+            let desired = metadata::core_value(value, separator);
+            !shadow
+                .blocks
+                .contains_key(&crate::shadow::meta_property_hash(key, &desired))
+        })
+    });
+    if !any_modified {
         return Ok(None);
     }
     let Some(original) = package.get(core_path) else {
@@ -629,6 +641,12 @@ fn update_core_properties(
             continue;
         };
         let desired = metadata::core_value(value, separator);
+        if shadow
+            .blocks
+            .contains_key(&crate::shadow::meta_property_hash(key, &desired))
+        {
+            continue;
+        }
         let text_nodes = || {
             if desired.is_empty() {
                 Vec::new()
@@ -642,16 +660,26 @@ fn update_core_properties(
                 changed = true;
             }
         } else {
-            let prefix = doc
+            let (prefix, child_ns_decls) = if let Some(existing_prefix) = doc
                 .root
                 .ns_decls
                 .iter()
                 .find_map(|(prefix, uri)| (uri.as_ref() == ns_uri).then(|| prefix.clone()))
-                .unwrap_or_else(|| {
-                    let prefix = Some(Arc::from(default_prefix));
-                    doc.root.ns_decls.push((prefix.clone(), Arc::from(ns_uri)));
-                    prefix
-                });
+            {
+                (existing_prefix, Vec::new())
+            } else if !doc
+                .root
+                .ns_decls
+                .iter()
+                .any(|(prefix, _)| prefix.as_deref() == Some(default_prefix))
+            {
+                let prefix = Some(Arc::from(default_prefix));
+                doc.root.ns_decls.push((prefix.clone(), Arc::from(ns_uri)));
+                (prefix, Vec::new())
+            } else {
+                let prefix = Some(Arc::from(default_prefix));
+                (prefix.clone(), vec![(prefix, Arc::from(ns_uri))])
+            };
             doc.root.children.push(XmlNode::Element(XmlElement {
                 name: QName {
                     ns: Some(Arc::from(ns_uri)),
@@ -659,7 +687,7 @@ fn update_core_properties(
                     local: local.into(),
                 },
                 attrs: Vec::new(),
-                ns_decls: Vec::new(),
+                ns_decls: child_ns_decls,
                 children: text_nodes(),
             }));
             changed = true;

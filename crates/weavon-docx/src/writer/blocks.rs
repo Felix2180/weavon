@@ -206,6 +206,29 @@ impl Renderer<'_> {
             flow.bibliography
         };
         let mut body = out.fragment();
+        if self.live_citations
+            && attr.id.starts_with("eq:")
+            && let [Block::Para(inlines) | Block::Plain(inlines)] = blocks
+            && let [Inline::Math(MathType::DisplayMath, tex)] = inlines.as_slice()
+            && let Some((formula, number)) = super::inlines::split_equation_number(tex)
+        {
+            let mut eq_flow = Flow {
+                bibliography,
+                custom: style.as_deref().or(flow.custom),
+                bidi: attr.get("dir").map_or(flow.bidi, |dir| dir == "rtl"),
+                run: flow.run.with_attr(attr),
+                ..flow
+            };
+            self.open_paragraph(out, &mut eq_flow, None);
+            self.math(out, MathType::DisplayMath, formula, eq_flow.run, depth + 1)?;
+            eq_flow.run.markup(out, "<w:tab />");
+            let bookmark = self.bookmark(out, &attr.id);
+            eq_flow.run.text(out, &number);
+            bookmark_end(out, bookmark);
+            out.raw("</w:p>");
+            self.first = true;
+            return Ok(());
+        }
         // Bibliography divs get their bookmark IDs after their contents.
         let bookmark = if bibliography.is_some() {
             None

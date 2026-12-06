@@ -75,7 +75,10 @@ impl Writer<'_> {
                 if ils.iter().any(|i| matches!(i, Inline::LineBreak)) =>
             {
                 let mut out = Vec::new();
-                for line in ils.split(|i| matches!(i, Inline::LineBreak)) {
+                for (idx, line) in ils.split(|i| matches!(i, Inline::LineBreak)).enumerate() {
+                    if idx > 0 && line.is_empty() {
+                        continue;
+                    }
                     out.push(hang(2, literal("| "), self.inlines(line, depth)?));
                 }
                 vcat(out)

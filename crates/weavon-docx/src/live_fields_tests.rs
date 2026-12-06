@@ -234,8 +234,7 @@ fn zotero_citations_round_trip_through_live_fields() {
     assert_eq!(text(1, "label"), "\"chapter\"");
     assert_eq!(text(2, "locator"), "\"12\"");
     assert_eq!(text(2, "label"), "");
-    // `AuthorInText` (`@smith`) omits `author-only` so a Zotero refresh keeps the year.
-    assert_eq!(text(3, "author-only"), "");
+    assert_eq!(text(3, "author-only"), "true");
     assert_eq!(text(3, "itemData"), text(0, "itemData"));
     // The field shows the citation text until Word updates it.
     assert!(xml.contains("w:fldCharType=\"separate\""));
@@ -244,9 +243,7 @@ fn zotero_citations_round_trip_through_live_fields() {
     let back = read_native(&bytes, TrackChanges::AcceptChanges);
     let read = cites(&back);
     assert_eq!(read.len(), 1);
-    let mut expected_citations = citations;
-    expected_citations[3].mode = CitationMode::NormalCitation;
-    assert_eq!(read[0].0, expected_citations);
+    assert_eq!(read[0].0, citations);
     assert_eq!(read[0].1, display);
     let references = back.meta.get("references").expect("references");
     let MetaValue::MetaList(references) = references else {
@@ -1092,7 +1089,7 @@ fn criticmarkup_markdown_round_trips_through_docx() {
 
 #[test]
 fn citations_markdown_round_trips_through_docx() {
-    let source = "---\ndocx-live-fields: true\n---\n\nSee [see @smith, pp. 42-45, and more] and [@smith; -@jones; @lee, 12].\n";
+    let source = "---\ndocx-live-fields: true\n---\n\nSee [see @smith, pp. 42-45, and more] and @smith [-@jones; @lee, 12].\n";
     let doc = read_markdown(source);
     let bytes = write_native(&doc);
     let back = read_native(&bytes, TrackChanges::AcceptChanges);
@@ -1102,7 +1099,7 @@ fn citations_markdown_round_trips_through_docx() {
     });
     assert_eq!(
         markdown,
-        "See [see @smith, pp. 42-45, and more] and [@smith; -@jones; @lee, 12].\n"
+        "See [see @smith, pp. 42-45, and more] and @smith [-@jones; @lee, 12].\n"
     );
 }
 
@@ -1224,6 +1221,28 @@ fn live_fields_with_number_sections_covers_all_four_crossref_types_and_narrative
     assert_eq!(xml.matches("<w:hyperlink").count(), 1, "{xml}");
     assert!(xml.contains(">sec.\u{a0}1</w:t>"), "{xml}");
     assert!(xml.contains(">eq.\u{a0}1</w:t>"), "{xml}");
+    let sec_ref = refs[2];
+    assert!(
+        sec_ref.ends_with("\\r \\h"),
+        "numbered section REF should use \\r switch: {sec_ref} (all: {refs:?})"
+    );
+    let eq_target = refs[3].split_whitespace().nth(1).unwrap();
+    let eq_start = xml
+        .find(&format!("w:name=\"{eq_target}\""))
+        .unwrap_or_else(|| panic!("missing equation bookmark {eq_target} in {xml}"));
+    let eq_after = &xml[eq_start..];
+    let eq_end = eq_after
+        .find("<w:bookmarkEnd")
+        .expect("missing bookmarkEnd");
+    let eq_bookmarked = &eq_after[..eq_end];
+    assert!(
+        eq_bookmarked.contains(">(1)</w:t>"),
+        "equation bookmark should cover the equation number: {eq_bookmarked}"
+    );
+    assert!(
+        !eq_bookmarked.contains("<m:oMathPara"),
+        "equation bookmark should not wrap the display math body: {eq_bookmarked}"
+    );
 
     let zotero = fields
         .iter()
@@ -1233,7 +1252,33 @@ fn live_fields_with_number_sections_covers_all_four_crossref_types_and_narrative
         zotero.contains("\"plainCitation\":\"Knuth (1984)\""),
         "{zotero}"
     );
-    assert!(!zotero.contains("\"author-only\""), "{zotero}");
+    assert!(zotero.contains("\"author-only\":true"), "{zotero}");
+}
+
+#[test]
+fn criticmarkup_comment_hyperlinks_emit_comments_rels() {
+    let source = "Body {>>See [docs](https://example.com/guide) for details<<} end.\n";
+    let doc = read_markdown(source);
+    let bytes = write_native(&doc);
+    let comments = part(&bytes, "word/comments.xml");
+    let rel_id_start = comments
+        .find("r:id=\"")
+        .expect("expected hyperlink r:id in word/comments.xml")
+        + "r:id=\"".len();
+    let rel_id_end = comments[rel_id_start..].find('"').unwrap() + rel_id_start;
+    let rel_id = &comments[rel_id_start..rel_id_end];
+    let comment_rels = part(&bytes, "word/_rels/comments.xml.rels");
+    assert!(
+        comment_rels.contains(&format!("Id=\"{rel_id}\"")),
+        "missing {rel_id} in comments.xml.rels: {comment_rels}"
+    );
+    assert!(
+        comment_rels.contains("Target=\"https://example.com/guide\""),
+        "{comment_rels}"
+    );
+    let all = read_native(&bytes, TrackChanges::AllChanges);
+    let md = write_markdown(&all);
+    assert!(md.contains("https://example.com/guide"), "{md}");
 }
 
 #[test]

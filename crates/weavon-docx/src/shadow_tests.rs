@@ -648,3 +648,87 @@ fn native_docx_metadata_override_updates_core_xml_and_preserves_other_properties
         entries(&original_docx)["docProps/core.xml"]
     );
 }
+
+#[test]
+fn shadow_body_edit_keeps_stored_core_title_and_avoids_duplicate_xmlns_dc() {
+    let mut initial = Pandoc {
+        blocks: vec![Block::Para(vec![Inline::Str("Body".into())])],
+        ..Pandoc::default()
+    };
+    initial.meta.insert(
+        "title",
+        weavon_ast::MetaValue::MetaString("Body Title".into()),
+    );
+    let mut ctx = Context::pure().with_compat(CompatMode::Native);
+    let generated = DocxWriter
+        .write(&initial, &WriterOptions::default(), &mut ctx)
+        .unwrap();
+    let mut files = entries(&generated);
+    let core_xml = std::str::from_utf8(&files["docProps/core.xml"]).unwrap();
+    let divergent_core = core_xml
+        .replace(
+            "<dc:title>Body Title</dc:title>",
+            "<dc:title>Stored Title</dc:title>",
+        )
+        .replace(
+            "<dcterms:modified xsi:type=\"dcterms:W3CDTF\">",
+            "<dcterms:modified xsi:type=\"dcterms:W3CDTF\">2020-01-01T00:00:00Z<!--",
+        )
+        .replace("</dcterms:modified>", "--></dcterms:modified>");
+    files.insert("docProps/core.xml".into(), divergent_core.into_bytes());
+    let original_docx = zip_parts(files.clone());
+
+    // Body-only edit must NOT overwrite stored core.xml title or touch dcterms:modified.
+    let mut ctx = Context::pure().with_compat(CompatMode::Native);
+    let mut ast = read(&original_docx, &mut ctx);
+    ast.blocks
+        .push(Block::Para(vec![Inline::Str("Edited body".into())]));
+    let body_only = DocxWriter
+        .write(&ast, &WriterOptions::default(), &mut ctx)
+        .unwrap();
+    assert_eq!(
+        entries(&body_only)["docProps/core.xml"],
+        entries(&original_docx)["docProps/core.xml"]
+    );
+
+    // When core.xml binds `xmlns:dc` to another URI and lacks `<dc:title>`, updating title
+    // must not emit a duplicate `xmlns:dc` attribute on the root element.
+    let custom_dc_core = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>"#,
+        r#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" "#,
+        r#"xmlns:dc="http://example.com/custom-dc" "#,
+        r#"xmlns:dcterms="http://purl.org/dc/terms/" "#,
+        r#"xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">"#,
+        r#"<dcterms:modified xsi:type="dcterms:W3CDTF">2020-01-01T00:00:00Z</dcterms:modified>"#,
+        r#"</cp:coreProperties>"#,
+    );
+    files.insert(
+        "docProps/core.xml".into(),
+        custom_dc_core.as_bytes().to_vec(),
+    );
+    let custom_dc_docx = zip_parts(files);
+    let mut ctx = Context::pure().with_compat(CompatMode::Native);
+    let mut ast = read(&custom_dc_docx, &mut ctx);
+    ast.meta.insert(
+        "title",
+        weavon_ast::MetaValue::MetaString("Fresh Title".into()),
+    );
+    let updated = DocxWriter
+        .write(&ast, &WriterOptions::default(), &mut ctx)
+        .unwrap();
+    let updated_files = entries(&updated);
+    let updated_core = std::str::from_utf8(&updated_files["docProps/core.xml"]).unwrap();
+    let parsed = weavon_archive::xml::parse(
+        updated_core,
+        &weavon_archive::xml::XmlLimits::default(),
+        weavon_archive::xml::XmlOptions::default(),
+    )
+    .expect("updated core.xml must be well-formed XML without duplicate xmlns:dc");
+    assert_eq!(
+        parsed
+            .root
+            .child("http://purl.org/dc/elements/1.1/", "title")
+            .map(|el| el.all_text()),
+        Some("Fresh Title".into())
+    );
+}

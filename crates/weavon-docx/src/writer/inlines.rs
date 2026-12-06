@@ -416,43 +416,45 @@ impl Renderer<'_> {
     /// on: a link to a numbered figure or table gives a field that shows
     /// the caption label (`Figure 1`), a link to a bookmarked equation
     /// gives a field to that bookmark, and a link to a heading with the
-    /// heading text or numbered section reference gives a field to that
-    /// heading. Word updates the field text, and the field is still a link
-    /// (`\h`).
+    /// heading text gives a `REF <bookmark> \h` field while a numbered
+    /// section reference gives a `REF <bookmark> \r \h` field so Word `F9`
+    /// refresh produces the section number instead of the full heading text.
     fn cross_reference(&self, target: &Target, children: &[Inline]) -> Option<String> {
         if !self.live_citations {
             return None;
         }
         let id = target.url.strip_prefix('#')?;
-        let bookmark = match self
+        let (bookmark, section_number) = match self
             .cross_refs
             .iter()
             .find(|(k, _)| k == id)
             .map(|(_, v)| v)?
         {
-            CrossRef::Caption => self.bookmark_target(self.caption_bookmarks.get(id)?),
-            CrossRef::Bookmark => self.bookmark_target(id),
+            CrossRef::Caption => (self.bookmark_target(self.caption_bookmarks.get(id)?), false),
+            CrossRef::Bookmark => (self.bookmark_target(id), false),
             CrossRef::Heading {
                 text,
                 number,
                 raw_number,
             } => {
                 let display = stringify(children);
-                if *text == display
-                    || number
-                        .as_deref()
-                        .is_some_and(|num| is_section_ref(&display, num))
+                if *text == display {
+                    (self.bookmark_target(id), false)
+                } else if number
+                    .as_deref()
+                    .is_some_and(|num| is_section_ref(&display, num))
                     || raw_number
                         .as_deref()
                         .is_some_and(|num| is_section_ref(&display, num))
                 {
-                    self.bookmark_target(id)
+                    (self.bookmark_target(id), true)
                 } else {
                     return None;
                 }
             }
         };
-        Some(weavon_data::concat3("REF ", &bookmark, " \\h"))
+        let switches = if section_number { " \\r \\h" } else { " \\h" };
+        Some(weavon_data::concat3("REF ", &bookmark, switches))
     }
 
     /// Returns `instruction` with the bookmark of a `REF` or `PAGEREF`
@@ -525,6 +527,28 @@ impl Renderer<'_> {
         run: Run<'_>,
         depth: usize,
     ) -> Result<()> {
+        if self.live_citations && attr.id.starts_with("eq:") {
+            let styled_run = run.with_attr(attr);
+            if let [Inline::Math(MathType::DisplayMath, tex)] = children
+                && let Some((formula, number)) = split_equation_number(tex)
+            {
+                self.math(out, MathType::DisplayMath, formula, styled_run, depth)?;
+                styled_run.markup(out, "<w:tab />");
+                let bookmark = self.bookmark(out, &attr.id);
+                styled_run.text(out, &number);
+                bookmark_end(out, bookmark);
+                return Ok(());
+            }
+            if let [Inline::Math(MathType::DisplayMath, tex), rest @ ..] = children
+                && !rest.is_empty()
+            {
+                self.math(out, MathType::DisplayMath, tex, styled_run, depth)?;
+                let bookmark = self.bookmark(out, &attr.id);
+                self.span_content(out, attr, rest, run, depth)?;
+                bookmark_end(out, bookmark);
+                return Ok(());
+            }
+        }
         let bookmark = self.bookmark(out, &attr.id);
         self.span_content(out, attr, children, run, depth)?;
         bookmark_end(out, bookmark);
@@ -644,7 +668,7 @@ impl Renderer<'_> {
         Ok(())
     }
 
-    fn math(
+    pub(super) fn math(
         &mut self,
         out: &mut Xml,
         kind: MathType,
@@ -717,6 +741,33 @@ fn is_east_asian(ch: char) -> bool {
             | '\u{FF00}'..='\u{FFEE}'
             | '\u{20000}'..='\u{323AF}'
     )
+}
+
+pub(super) fn split_equation_number(tex: &str) -> Option<(&str, std::borrow::Cow<'_, str>)> {
+    if let Some((body, tag)) = tex.rsplit_once("\\qquad") {
+        let tag = tag.trim();
+        let body = body.trim_end();
+        if !body.is_empty() && !tag.is_empty() {
+            return Some((body, std::borrow::Cow::Borrowed(tag)));
+        }
+    }
+    if let Some((body, tag)) = tex.rsplit_once("\\quad") {
+        let tag = tag.trim();
+        let body = body.trim_end();
+        if !body.is_empty() && (tag.starts_with('(') || tag.starts_with('[')) {
+            return Some((body, std::borrow::Cow::Borrowed(tag)));
+        }
+    }
+    if let Some((body, rest)) = tex.rsplit_once("\\tag{")
+        && let Some(inner) = rest.trim_end().strip_suffix('}')
+    {
+        let body = body.trim_end();
+        let inner = inner.trim();
+        if !body.is_empty() && !inner.is_empty() {
+            return Some((body, std::borrow::Cow::Owned(format!("({inner})"))));
+        }
+    }
+    None
 }
 
 fn is_section_ref(display: &str, number: &str) -> bool {

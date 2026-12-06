@@ -324,9 +324,10 @@ impl Renderer<'_> {
 
     /// Writes a `comment` span: an empty comment range at this point and the
     /// span content as the comment text in `word/comments.xml`. Returns
-    /// `false`, and writes nothing, when `x_criticmarkup` is off or the span
-    /// has no `comment` class. Without `x_criticmarkup`, the span text stays
-    /// in the body, as in Pandoc 3.13.
+    /// `false`, and writes nothing, when neither native mode nor
+    /// `x_criticmarkup` is active or the span has no `comment` class. Without
+    /// native mode or `x_criticmarkup`, the span text stays in the body, as in
+    /// Pandoc 3.13.
     pub(super) fn comment_span(
         &mut self,
         out: &mut Xml,
@@ -351,8 +352,8 @@ impl Renderer<'_> {
     /// Writes a CriticMarkup highlight with a comment, `{==text==}{>>note<<}`:
     /// a `mark` span directly before a `comment` span. The comment range is
     /// the highlighted text, and the text keeps its highlight. Returns
-    /// `false`, and writes nothing, when `x_criticmarkup` is off or the spans
-    /// are of other kinds.
+    /// `false`, and writes nothing, when neither native mode nor
+    /// `x_criticmarkup` is active or the spans are of other kinds.
     pub(super) fn ranged_comment(
         &mut self,
         out: &mut Xml,

@@ -113,8 +113,7 @@ impl Renderer<'_> {
                 Val::text(id.into_string()?),
             );
         }
-        let toc = self.options.table_of_contents
-            || (!self.options.variables.0.contains_key("toc") && meta_truthy(&doc.meta, "toc"));
+        let toc = self.options.table_of_contents || meta_truthy(&doc.meta, "toc");
         if toc {
             let gallery = "Table of Contents";
             let value = doc.meta.0.get("toc-title");
@@ -136,21 +135,19 @@ impl Renderer<'_> {
                 "toc",
                 Val::text(self.contents(title, gallery, &instruction, flow)?),
             );
+        } else {
+            fields.0.remove("toc");
         }
         for (enabled, field, term, gallery, style) in [
             (
-                self.options.list_of_figures
-                    || (!self.options.variables.0.contains_key("lof")
-                        && meta_truthy(&doc.meta, "lof")),
+                self.options.list_of_figures || meta_truthy(&doc.meta, "lof"),
                 "lof",
                 "ListOfFigures",
                 "List of Figures",
                 "Image Caption",
             ),
             (
-                self.options.list_of_tables
-                    || (!self.options.variables.0.contains_key("lot")
-                        && meta_truthy(&doc.meta, "lot")),
+                self.options.list_of_tables || meta_truthy(&doc.meta, "lot"),
                 "lot",
                 "ListOfTables",
                 "List of Tables",
@@ -172,6 +169,8 @@ impl Renderer<'_> {
                     field,
                     Val::text(self.contents(&[Inline::Str(title)], gallery, &instruction, flow)?),
                 );
+            } else {
+                fields.0.remove(field);
             }
         }
         fields.insert("body", Val::text(body.into_string()?));
@@ -231,18 +230,14 @@ impl Renderer<'_> {
 pub(super) fn meta_truthy(meta: &Meta, key: &str) -> bool {
     match meta.0.get(key) {
         Some(MetaValue::MetaBool(value)) => *value,
-        Some(MetaValue::MetaString(value)) => matches!(value.as_str(), "true" | "True" | "TRUE"),
-        Some(MetaValue::MetaInlines(inlines)) => {
-            matches!(
-                weavon_core::shared::stringify(inlines).as_str(),
-                "true" | "True" | "TRUE"
-            )
-        }
+        Some(MetaValue::MetaString(value)) => !value.is_empty(),
+        Some(MetaValue::MetaInlines(inlines)) => !inlines.is_empty(),
+        Some(MetaValue::MetaBlocks(blocks)) => !blocks.is_empty(),
         _ => false,
     }
 }
 
-pub(super) fn core_value(value: &MetaValue, separator: &str) -> String {
+pub(crate) fn core_value(value: &MetaValue, separator: &str) -> String {
     match value {
         MetaValue::MetaList(list) => {
             let mut out = String::new();

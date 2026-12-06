@@ -935,3 +935,29 @@ fn standalone_typst_template_with_figure_where_reads_cleanly() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn show_figure_where_does_not_rewrite_prose_word_figure() -> Result<()> {
+    let source = concat!(
+        "#show figure.where(kind: image): [REPLACED]\n",
+        "#show \"Typst\": [*Typst*]\n\n",
+        "See the figure in Typst prose.\n",
+    );
+    let doc = read(source, &options(), &mut Context::pure())?;
+    let text = weavon_core::shared::stringify_blocks(&doc.blocks);
+    assert!(
+        text.contains("See the figure in Typst prose."),
+        "prose word `figure` was corrupted: {doc:?}"
+    );
+    assert!(!text.contains("REPLACED"), "{doc:?}");
+    let [Block::Para(inlines)] = doc.blocks.as_slice() else {
+        panic!("expected paragraph, got {:?}", doc.blocks);
+    };
+    assert!(
+        inlines
+            .iter()
+            .any(|i| matches!(i, Inline::Strong(s) if weavon_core::shared::stringify(s).as_str() == "Typst")),
+        "text show rule should still apply: {inlines:?}"
+    );
+    Ok(())
+}

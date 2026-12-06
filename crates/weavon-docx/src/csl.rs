@@ -696,10 +696,12 @@ fn citation_item(w: &mut JsonWriter, text: &CitationText<'_>, sources: &HashMap<
                 w.bool(true);
             });
         }
-        // Pandoc's `AuthorInText` (`@key`) displays both author and year
-        // (`Knuth (1984)`). Zotero's `author-only` strips the year on refresh,
-        // so narrative citations stay normal items.
-        CitationMode::AuthorInText | CitationMode::NormalCitation => {}
+        CitationMode::AuthorInText => {
+            w.field("author-only", |w| {
+                w.bool(true);
+            });
+        }
+        CitationMode::NormalCitation => {}
     }
 }
 

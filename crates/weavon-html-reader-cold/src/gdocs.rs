@@ -166,12 +166,13 @@ pub fn verify_google_docs_tokens(input: &str) -> bool {
         }
     }
 
-    if has_style_tag && has_doc_content {
+    if has_style_tag
+        && has_doc_content
+        && (has_gdocs_css || has_c_class || has_google_redirect || has_gdocs_struct)
+    {
         return true;
     }
-    if has_body_doc_content
-        && (has_c_class || has_google_redirect || has_gdocs_struct || has_utf8_meta)
-    {
+    if has_body_doc_content && (has_c_class || has_google_redirect || has_gdocs_struct) {
         return true;
     }
     if !has_gdocs_css && !has_utf8_meta {

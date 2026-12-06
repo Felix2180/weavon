@@ -447,11 +447,18 @@ impl<'a, 'b> Converter<'a, 'b> {
                         }
                     };
                     let mut drop_cap_rule = false;
-                    if mode != MergeMode::None
-                        && let Some(BodyItem::Para(prev)) = out.last_mut()
-                    {
+                    let can_merge = match (mode, out.last()) {
+                        (MergeMode::None, _) => false,
+                        (MergeMode::Direct, Some(BodyItem::Para(_))) => true,
+                        (MergeMode::WithSpace, Some(BodyItem::Para(prev))) => {
+                            !(prev.style_names.is_heading() && has_surviving_text(&prev.inlines))
+                        }
+                        _ => false,
+                    };
+                    if can_merge && let Some(BodyItem::Para(prev)) = out.last_mut() {
+                        let prev_has_text = has_surviving_text(&prev.inlines);
                         if mode == MergeMode::WithSpace
-                            && !prev.inlines.is_empty()
+                            && prev_has_text
                             && !p.inlines.is_empty()
                             && !prev.inlines.last().is_some_and(is_space)
                             && !p.inlines.first().is_some_and(is_space)
@@ -465,9 +472,9 @@ impl<'a, 'b> Converter<'a, 'b> {
                             prev.props = p.props;
                             prev.style_names = p.style_names;
                             drop_cap_rule = std::mem::replace(&mut prev.rule, p.rule);
-                        } else if mode == MergeMode::WithSpace {
-                            // The deleted or rejected paragraph mark disappears, so the
-                            // following paragraph's mark and properties survive.
+                        } else if mode == MergeMode::WithSpace && !prev_has_text {
+                            // Only inherit the following paragraph's properties when the deleted
+                            // paragraph has no surviving text.
                             prev.props = p.props;
                             prev.style_names = p.style_names;
                             prev.rule = p.rule;
@@ -1030,4 +1037,12 @@ fn append_source_code_inlines(inlines: &mut Vec<Inline>, out: &mut Text) {
     } else if !taken.is_empty() {
         out.push_str(&stringify(&taken));
     }
+}
+
+fn has_surviving_text(inlines: &[Inline]) -> bool {
+    inlines.iter().any(|inl| match inl {
+        Inline::Space | Inline::SoftBreak => false,
+        Inline::Span(b) => has_surviving_text(&b.1),
+        _ => true,
+    })
 }
