@@ -57,6 +57,8 @@ pub(crate) struct Env<'a> {
 pub(crate) struct Buffers {
     /// The empty node vector of the last parse.
     nodes: Cell<Vec<Node<'static>>>,
+    /// The empty bracket stack of the last parse.
+    brackets: Cell<Vec<Bracket>>,
 }
 
 impl Buffers {
@@ -73,6 +75,23 @@ impl Buffers {
         } else {
             recycle(nodes)
         });
+    }
+
+    fn take_brackets(&self) -> Vec<Bracket> {
+        let mut brackets = self.brackets.take();
+        brackets.clear();
+        brackets
+    }
+
+    fn keep_brackets(&self, mut brackets: Vec<Bracket>) {
+        brackets.clear();
+        let kept = self.brackets.take();
+        self.brackets
+            .set(if kept.capacity() >= brackets.capacity() {
+                kept
+            } else {
+                brackets
+            });
     }
 }
 
@@ -237,43 +256,124 @@ struct Parser<'a, 'e> {
     has_delims: bool,
 }
 
+#[inline]
+fn trim_ascii_ws(text: &str) -> &str {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    let mut end = bytes.len();
+    while start < end && matches!(bytes[start], b' ' | b'\t' | b'\n' | b'\r') {
+        start += 1;
+    }
+    while end > start && matches!(bytes[end - 1], b' ' | b'\t' | b'\n' | b'\r') {
+        end -= 1;
+    }
+    &text[start..end]
+}
+
 /// Parses inline content. Leading and trailing white space is removed first.
 pub(crate) fn parse_inlines(
     text: &str,
     env: &Env<'_>,
     source: Option<InlineSource<'_>>,
 ) -> Vec<Inline> {
-    let trimmed = text.trim_matches(|c| c == ' ' || c == '\t' || c == '\n' || c == '\r');
+    let trimmed = trim_ascii_ws(text);
     if trimmed.is_empty() {
         return Vec::new();
     }
     if source.is_none() && !env.config.autolink && !env.config.hard_line_breaks {
         let bytes = trimmed.as_bytes();
-        let special = &env.config.special;
+        let tbl = &env.config.plain_fast;
+        let len = bytes.len();
         let mut plain = true;
-        let mut i = 0;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if special[usize::from(b)] {
-                if b == b' ' {
-                    // Single/multiple spaces are plain unless 2+ spaces precede `\n`.
-                } else if b == b'\n' {
-                    if i >= 2 && bytes[i - 1] == b' ' && bytes[i - 2] == b' ' {
+        let mut ws_runs = 0usize;
+        let mut i = 0usize;
+        while i < len {
+            let cls = tbl[usize::from(bytes[i])];
+            if cls == 0 {
+                i += 1;
+                continue;
+            }
+            match cls {
+                1 => {
+                    // Space run: plain unless 2+ spaces precede `\n`.
+                    let sp_start = i;
+                    i += 1;
+                    while i < len && bytes[i] == b' ' {
+                        i += 1;
+                    }
+                    if i < len && bytes[i] == b'\n' {
+                        if i - sp_start >= 2 {
+                            plain = false;
+                            break;
+                        }
+                        i += 1;
+                        while i < len && matches!(bytes[i], b' ' | b'\t' | b'\n') {
+                            i += 1;
+                        }
+                    } else {
+                        while i < len && matches!(bytes[i], b' ' | b'\t' | b'\n') {
+                            if bytes[i] == b'\n'
+                                && i >= 2
+                                && bytes[i - 1] == b' '
+                                && bytes[i - 2] == b' '
+                            {
+                                plain = false;
+                                break;
+                            }
+                            i += 1;
+                        }
+                        if !plain {
+                            break;
+                        }
+                    }
+                    ws_runs += 1;
+                }
+                2 | 5 => {
+                    // `\n` or `\t` whitespace run.
+                    i += 1;
+                    while i < len && matches!(bytes[i], b' ' | b'\t' | b'\n') {
+                        if bytes[i] == b'\n'
+                            && i >= 2
+                            && bytes[i - 1] == b' '
+                            && bytes[i - 2] == b' '
+                        {
+                            plain = false;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    if !plain {
+                        break;
+                    }
+                    ws_runs += 1;
+                }
+                3 => {
+                    // Under `smart`, only `...` triggers ellipsis replacement.
+                    if i + 2 < len && bytes[i + 1] == b'.' && bytes[i + 2] == b'.' {
                         plain = false;
                         break;
                     }
-                } else {
+                    i += 1;
+                }
+                4 => {
+                    // Under `smart`, only `--` or longer triggers en/em-dash replacement.
+                    if i + 1 < len && bytes[i + 1] == b'-' {
+                        plain = false;
+                        break;
+                    }
+                    i += 1;
+                }
+                _ => {
                     plain = false;
                     break;
                 }
-            } else if b == b'\r' {
-                plain = false;
-                break;
             }
-            i += 1;
         }
         if plain {
-            let mut out = Inlines(Vec::with_capacity(trimmed.len() / 3 + 2));
+            if ws_runs == 0 {
+                return vec![Inline::Str(weavon_ast::Text::new(trimmed))];
+            }
+            let mut out = Inlines(Vec::with_capacity(ws_runs * 2 + 1));
             out.text(trimmed);
             return out.into_vec();
         }
@@ -292,7 +392,7 @@ pub(crate) fn parse_inlines(
         nodes: env.buffers.take_nodes(),
         head: None,
         tail: None,
-        brackets: Vec::new(),
+        brackets: env.buffers.take_brackets(),
         memo: HtmlMemo::default(),
         runs: None,
         close_memo: None,
@@ -311,6 +411,7 @@ pub(crate) fn parse_inlines(
     let head = parser.head;
     let (out, _) = parser.emit_seq(head, None, false);
     env.buffers.keep_nodes(parser.nodes);
+    env.buffers.keep_brackets(parser.brackets);
     out
 }
 

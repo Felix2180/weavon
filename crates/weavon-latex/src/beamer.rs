@@ -267,7 +267,7 @@ impl LatexWriter<'_> {
                 } if *div_level <= level && outer_title.is_none() => {
                     self.write_end_run(&mut run, wrote, outer_title, opened_by_rule, false, bare)?;
                     opened_by_rule = false;
-                    self.write_vsep_item(wrote, false, |w| w.write_div_node(attr, children))?;
+                    self.write_vsep_item(wrote, |w| w.write_div_node(attr, children))?;
                     bare = true;
                 }
                 Node::Section {
@@ -287,7 +287,7 @@ impl LatexWriter<'_> {
                     )?;
                     opened_by_rule = false;
                     if *section_level < level {
-                        self.write_vsep_item(wrote, false, |w| {
+                        self.write_vsep_item(wrote, |w| {
                             let notes = attr.has_class("notes");
                             if notes {
                                 w.out.text("\\note{");
@@ -301,7 +301,7 @@ impl LatexWriter<'_> {
                             // A language or a direction holds the section and its slides.
                             let res = w.write_language_and_direction(attr, |w| {
                                 let mut inner_wrote = false;
-                                w.write_vsep_item(&mut inner_wrote, false, |w| {
+                                w.write_vsep_item(&mut inner_wrote, |w| {
                                     w.enter()?;
                                     let header = match heading_id {
                                         Some(id) => {
@@ -388,7 +388,7 @@ impl LatexWriter<'_> {
             || (title.is_some()
                 && matches!(nodes.as_slice(), [Node::Block(Block::Div(b))] if b.0.has_class("notes")))
         {
-            return self.write_vsep_item(wrote, false, |w| w.write_nodes(&nodes));
+            return self.write_vsep_item(wrote, |w| w.write_nodes(&nodes));
         }
         if *wrote {
             self.out.blankline();
@@ -492,7 +492,7 @@ impl LatexWriter<'_> {
     fn write_nodes(&mut self, nodes: &[&Node<'_>]) -> Result<()> {
         let mut wrote = false;
         for node in nodes {
-            self.write_vsep_item(&mut wrote, false, |w| w.write_node(node))?;
+            self.write_vsep_item(&mut wrote, |w| w.write_node(node))?;
         }
         Ok(())
     }

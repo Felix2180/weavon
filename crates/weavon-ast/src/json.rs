@@ -115,16 +115,16 @@ impl std::error::Error for JsonError {}
 pub fn to_json(doc: &Pandoc) -> String {
     // A top-level block gives about 230 to 430 bytes of JSON, so this
     // capacity saves most of the copies of a growing buffer.
-    let mut out = String::with_capacity(doc.blocks.len().saturating_mul(256).max(64));
+    let mut out = Vec::with_capacity(doc.blocks.len().saturating_mul(256).max(64));
     encode::Encode::encode(doc, &mut out);
-    out
+    String::from_utf8(out).unwrap_or_default()
 }
 
 /// Writes a part of a document as JSON, for example one block for a filter.
 pub fn value_to_json<T: ToJson + ?Sized>(value: &T) -> String {
-    let mut out = String::new();
+    let mut out = Vec::new();
     value.encode(&mut out);
-    out
+    String::from_utf8(out).unwrap_or_default()
 }
 
 /// Writes a document as JSON to `writer`.

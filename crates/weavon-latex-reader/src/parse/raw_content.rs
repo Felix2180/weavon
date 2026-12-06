@@ -107,6 +107,9 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     pub(super) fn expanded_verb(&mut self, out: &mut Inlines) -> R<bool> {
+        if self.has_text_runs {
+            self.materialize_all_text_runs();
+        }
         let mut tokens = self.scan();
         let Some(Kind::Other(delimiter)) = tokens.next().map(|tok| tok.kind()) else {
             return Ok(false);
@@ -196,8 +199,14 @@ impl<'a, 'c> Parser<'a, 'c> {
                                 + self.tokens[start_pos - 1].span.len()
                                 == rest_start
                             && self.tokens[start_pos - 1].span.len() == source.len()
-                            && &self.input[self.tokens[start_pos - 1].span.byte_start()..rest_start]
-                                == source
+                            && (std::ptr::eq(
+                                self.input
+                                    [self.tokens[start_pos - 1].span.byte_start()..rest_start]
+                                    .as_ptr(),
+                                source.as_ptr(),
+                            ) || &self.input
+                                [self.tokens[start_pos - 1].span.byte_start()..rest_start]
+                                == source)
                         {
                             Text::new(
                                 &self.input[self.tokens[start_pos - 1].span.byte_start()..rest_end],
@@ -260,31 +269,31 @@ impl<'a, 'c> Parser<'a, 'c> {
         skip_spaces: bool,
         spaces_after_option: bool,
     ) -> R<()> {
+        let tokens = &self.tokens;
         let start_pos = self.position;
         let mut pos = start_pos;
+        let mut extra_bumps = 0usize;
         if skip_spaces {
-            while self
-                .tokens
+            while tokens
                 .get(pos)
                 .is_some_and(|tok| tok.tag() == KindTag::Space)
             {
                 pos += 1;
             }
         }
-        if self
-            .tokens
+        if tokens
             .get(pos)
             .is_some_and(|tok| tok.tag() == KindTag::Other && tok.raw_payload() == u32::from(b'*'))
         {
             pos += 1;
         }
-        while let Some(&tok) = self.tokens.get(pos) {
+        while let Some(&tok) = tokens.get(pos) {
             match tok.tag() {
                 KindTag::Open => {
                     pos += 1;
                     let mut nesting = 0usize;
                     let mut closed = false;
-                    while let Some(&t) = self.tokens.get(pos) {
+                    while let Some(&t) = tokens.get(pos) {
                         pos += 1;
                         match t.tag() {
                             KindTag::Open => nesting += 1,
@@ -293,18 +302,21 @@ impl<'a, 'c> Parser<'a, 'c> {
                                 break;
                             }
                             KindTag::Close => nesting -= 1,
+                            KindTag::TextRun => {
+                                extra_bumps += t.raw_payload() as usize * 2 - 2;
+                            }
                             _ => {}
                         }
                     }
                     if !closed {
                         if pos > start_pos {
                             if self.spans.is_some() {
-                                let last = self.tokens[pos - 1];
+                                let last = tokens[pos - 1];
                                 if last.depth == 0 && last.span.is_source() {
                                     self.source_end = last.span.byte_start() + last.span.len();
                                 }
                             }
-                            self.bumps += pos - start_pos;
+                            self.bumps += (pos - start_pos) + extra_bumps;
                             self.position = pos;
                             self.expansion_call = None;
                         }
@@ -315,7 +327,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 KindTag::Other if tok.raw_payload() == u32::from(b'[') => {
                     pos += 1;
                     let mut nesting = 0usize;
-                    while let Some(&t) = self.tokens.get(pos) {
+                    while let Some(&t) = tokens.get(pos) {
                         pos += 1;
                         match t.tag() {
                             KindTag::Open => nesting += 1,
@@ -325,11 +337,14 @@ impl<'a, 'c> Parser<'a, 'c> {
                             {
                                 break;
                             }
+                            KindTag::TextRun => {
+                                extra_bumps += t.raw_payload() as usize * 2 - 2;
+                            }
                             _ => {}
                         }
                     }
                     if spaces_after_option {
-                        while self.tokens.get(pos).is_some_and(|t| {
+                        while tokens.get(pos).is_some_and(|t| {
                             matches!(
                                 t.tag(),
                                 KindTag::Space | KindTag::Newline | KindTag::Comment
@@ -344,12 +359,12 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
         if pos > start_pos {
             if self.spans.is_some() {
-                let last = self.tokens[pos - 1];
+                let last = tokens[pos - 1];
                 if last.depth == 0 && last.span.is_source() {
                     self.source_end = last.span.byte_start() + last.span.len();
                 }
             }
-            self.bumps += pos - start_pos;
+            self.bumps += (pos - start_pos) + extra_bumps;
             self.position = pos;
             self.expansion_call = None;
         }

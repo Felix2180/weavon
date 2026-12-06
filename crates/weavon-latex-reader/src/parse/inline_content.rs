@@ -39,6 +39,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             {
                 let tokens = &self.tokens;
                 let input = self.input;
+                let input_is_ascii = self.input_is_ascii;
                 let code_text = self.code_text > 0;
                 let fast_symbols = self.spans.is_none() && self.field.is_none();
                 let macro_mask = if self.extensions.contains(Extension::LatexMacros) {
@@ -46,7 +47,20 @@ impl<'a, 'c> Parser<'a, 'c> {
                 } else {
                     0
                 };
+                let env_non_empty = !self.environments.is_empty();
+                let fast_unknown = fast_symbols
+                    && !self.extensions.contains(Extension::RawTex)
+                    && self.copies == 0
+                    && self.depth < self.max_depth
+                    && self.flags.is_empty();
+                let mut lc = self.line_cursor.get();
+                let mut lc_dirty = false;
+                let line_offsets = &self.line_offsets;
+                let last_line_idx = &self.last_line_idx;
+                let source_name = &self.source_name;
+                let context = &mut *self.context;
                 let mut pos = self.position;
+                let mut extra_bumps = 0usize;
                 let mut last_kind: u8 = match out.0.last() {
                     None => 0,
                     Some(Inline::Str(s)) if !s.is_empty() => 1,
@@ -57,6 +71,137 @@ impl<'a, 'c> Parser<'a, 'c> {
                 };
                 while let Some(&tok) = tokens.get(pos) {
                     match tok.tag() {
+                        KindTag::Word if fast_unknown && tok.span.is_source() && !tok.frozen => {
+                            let word_start = tok.span.byte_start();
+                            let word_len = tok.span.len();
+                            let source = &input[word_start..word_start + word_len];
+                            let src_bytes = source.as_bytes();
+                            if src_bytes.len() >= 2 && src_bytes[0] == b'\\' {
+                                let w = &src_bytes[1..];
+                                let b0 = w[0];
+                                let cannot_expand = (macro_mask & (1u128 << b0.min(127))) == 0
+                                    && !(env_non_empty && matches!(b0, b'b' | b'e'))
+                                    && (w.len() < 5
+                                        || !expansion::is_builtin_expandable_prefix(b0, w[1]));
+                                if cannot_expand && !inline_commands::is_maybe_known_word(w) {
+                                    let mut scan = pos + 1;
+                                    let mut suffix_extra = 0usize;
+                                    if b0.is_ascii_alphabetic() || b0 == b'@' {
+                                        while tokens
+                                            .get(scan)
+                                            .is_some_and(|t| t.tag() == KindTag::Space)
+                                        {
+                                            scan += 1;
+                                        }
+                                    }
+                                    if tokens.get(scan).is_some_and(|t| {
+                                        t.tag() == KindTag::Other
+                                            && t.raw_payload() == u32::from(b'*')
+                                    }) {
+                                        scan += 1;
+                                    }
+                                    let mut closed_ok = true;
+                                    while let Some(&t) = tokens.get(scan) {
+                                        match t.tag() {
+                                            KindTag::Open => {
+                                                scan += 1;
+                                                let mut nesting = 0usize;
+                                                let mut closed = false;
+                                                while let Some(&inner) = tokens.get(scan) {
+                                                    scan += 1;
+                                                    match inner.tag() {
+                                                        KindTag::Open => nesting += 1,
+                                                        KindTag::Close if nesting == 0 => {
+                                                            closed = true;
+                                                            break;
+                                                        }
+                                                        KindTag::Close => nesting -= 1,
+                                                        KindTag::TextRun => {
+                                                            suffix_extra +=
+                                                                inner.raw_payload() as usize * 2
+                                                                    - 2;
+                                                        }
+                                                        _ => {}
+                                                    }
+                                                }
+                                                if !closed {
+                                                    closed_ok = false;
+                                                    break;
+                                                }
+                                            }
+                                            KindTag::Other
+                                                if t.raw_payload() == u32::from(b'[') =>
+                                            {
+                                                scan += 1;
+                                                let mut nesting = 0usize;
+                                                while let Some(&inner) = tokens.get(scan) {
+                                                    scan += 1;
+                                                    match inner.tag() {
+                                                        KindTag::Open => nesting += 1,
+                                                        KindTag::Close => {
+                                                            nesting = nesting.saturating_sub(1);
+                                                        }
+                                                        KindTag::Other
+                                                            if inner.raw_payload()
+                                                                == u32::from(b']')
+                                                                && nesting == 0 =>
+                                                        {
+                                                            break;
+                                                        }
+                                                        KindTag::TextRun => {
+                                                            suffix_extra +=
+                                                                inner.raw_payload() as usize * 2
+                                                                    - 2;
+                                                        }
+                                                        _ => {}
+                                                    }
+                                                }
+                                            }
+                                            _ => break,
+                                        }
+                                    }
+                                    if closed_ok
+                                        && let Some(&next) = tokens.get(scan)
+                                        && next.span.is_source()
+                                    {
+                                        let suffix_end = if scan == pos + 1 {
+                                            word_start + word_len
+                                        } else {
+                                            let first_suffix = tokens[pos + 1];
+                                            let last_suffix = tokens[scan - 1];
+                                            if first_suffix.span.is_source()
+                                                && last_suffix.span.is_source()
+                                                && first_suffix.span.byte_start()
+                                                    == word_start + word_len
+                                            {
+                                                last_suffix.span.byte_start()
+                                                    + last_suffix.span.len()
+                                            } else {
+                                                break;
+                                            }
+                                        };
+                                        let raw = Text::new(&input[word_start..suffix_end]);
+                                        let (line, column) = stream::advance_line_cursor(
+                                            input,
+                                            input_is_ascii,
+                                            &mut lc,
+                                            line_offsets,
+                                            last_line_idx,
+                                            next.span.byte_start(),
+                                        );
+                                        lc_dirty = true;
+                                        context.report(LogMessage::SkippedContent(
+                                            raw,
+                                            SourcePos::new(source_name.clone(), line, column),
+                                        ));
+                                        extra_bumps += suffix_extra;
+                                        pos = scan;
+                                        continue;
+                                    }
+                                }
+                            }
+                            break;
+                        }
                         KindTag::Space => {
                             pos += 1;
                             if last_kind == 0 && trim_leading {
@@ -123,6 +268,30 @@ impl<'a, 'c> Parser<'a, 'c> {
                                 out.0.push(Inline::Str(text));
                                 last_kind = 1;
                             }
+                        }
+                        KindTag::TextRun if tok.span.is_source() => {
+                            let start_byte = tok.span.byte_start();
+                            let end_byte = start_byte + tok.span.len();
+                            let run = &input[start_byte..end_byte];
+                            let words = tok.raw_payload() as usize;
+                            extra_bumps += words * 2 - 2;
+                            out.0.reserve(words * 2);
+                            let mut iter = run.split(' ');
+                            if let Some(first) = iter.next() {
+                                if last_kind == 1 {
+                                    if let Some(Inline::Str(last)) = out.0.last_mut() {
+                                        last.push_str(first);
+                                    }
+                                } else {
+                                    out.0.push(Inline::Str(Text::new(first)));
+                                }
+                                for word in iter {
+                                    out.0.push(Inline::Space);
+                                    out.0.push(Inline::Str(Text::new(word)));
+                                }
+                                last_kind = 1;
+                            }
+                            pos += 1;
                         }
                         KindTag::Letters if tok.span.is_source() => {
                             let start_byte = tok.span.byte_start();
@@ -197,10 +366,33 @@ impl<'a, 'c> Parser<'a, 'c> {
                         _ => break,
                     }
                 }
+                if lc_dirty {
+                    self.line_cursor.set(lc);
+                }
                 if pos > self.position {
-                    self.bumps += pos - self.position;
+                    self.bumps += (pos - self.position) + extra_bumps;
                     self.position = pos;
                     self.expansion_call = None;
+                }
+                if fast_symbols
+                    && let Some(&tok) = self.tokens.get(pos)
+                    && tok.tag() == KindTag::Word
+                    && tok.span.is_source()
+                    && !tok.frozen
+                {
+                    let start_byte = tok.span.byte_start();
+                    let source = &self.input[start_byte..start_byte + tok.span.len()];
+                    if self.word_bytes_cannot_expand(source.as_bytes()) {
+                        self.round(&mut rounds)?;
+                        let name = source.strip_prefix('\\').unwrap_or(source);
+                        if matches!(until, Until::Paragraph | Until::Quote(_))
+                            && self.starts_block(name)
+                        {
+                            break;
+                        }
+                        self.inline_word(tok, source, name, out, until)?;
+                        continue;
+                    }
                 }
             }
             let Some(kind) = self.peek_kind()? else {

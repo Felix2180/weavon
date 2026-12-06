@@ -238,6 +238,8 @@ pub(crate) struct Parser<'a, 'c> {
     rounds: usize,
     /// The number of tokens of the input.
     input_tokens: usize,
+    /// True when `self.tokens` may contain compact `KindTag::TextRun` tokens.
+    has_text_runs: bool,
     /// The name of the input file for error messages; empty for standard input.
     pub(crate) source_name: Text,
     /// The depth of `with_tokens`: rules that read a copy of tokens.
@@ -316,7 +318,8 @@ impl<'a, 'c> Parser<'a, 'c> {
         Ok(Parser {
             spans: context.span_recorder(),
             source_end: 0,
-            input_tokens: tokens.len(),
+            input_tokens: tokenized.logical_tokens,
+            has_text_runs: tokenized.has_text_runs,
             tokens,
             position: 0,
             pending: Vec::new(),

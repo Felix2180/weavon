@@ -241,12 +241,17 @@ impl<'a, 'c> Parser<'a, 'c> {
         ) {
             return self.known_environment(name, class.kind, blocks, in_item);
         }
-        let start = self.snapshot();
+        let mut start = self.snapshot();
         let failed = start.as_ref().and_then(|s| s.source_position);
         let mut tabular_failed =
             failed.is_some_and(|p| self.failed_tables.contains(&p)) && !plain_scans();
         if !tabular_failed {
-            let Some(snapshot) = start.clone() else {
+            let snapshot = if class.kind == EnvironmentKind::Tabular && !raw_tex {
+                start.clone()
+            } else {
+                start.take()
+            };
+            let Some(snapshot) = snapshot else {
                 return self.known_environment(name, class.kind, blocks, in_item);
             };
             let prev_len = blocks.len();
@@ -649,7 +654,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                 Vec::new()
             };
             let content = self.blocks(End::Item(name))?;
-            terms.push(term);
+            if name == "description" {
+                terms.push(term);
+            }
             items.push(content);
         }
         if items.is_empty() && bare && self.bumps == counted {

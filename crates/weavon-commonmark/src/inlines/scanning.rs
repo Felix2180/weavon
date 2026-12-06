@@ -59,19 +59,35 @@ impl<'a, 'e> Parser<'a, 'e> {
                 crate::steps::add(1);
                 pos += 1;
             }
-            if pos >= len || s[pos] != b' ' {
+            if pos >= len {
                 self.pos = pos;
                 return;
             }
-            let sp_start = pos;
-            while pos < len && s[pos] == b' ' {
-                pos += 1;
+            match s[pos] {
+                b' ' => {
+                    let sp_start = pos;
+                    while pos < len && s[pos] == b' ' {
+                        pos += 1;
+                    }
+                    if pos < len && s[pos] == b'\n' {
+                        self.pos = sp_start;
+                        return;
+                    }
+                    crate::steps::add((pos - sp_start) as u64);
+                }
+                b'.' if !(pos + 2 < len && s[pos + 1] == b'.' && s[pos + 2] == b'.') => {
+                    crate::steps::add(1);
+                    pos += 1;
+                }
+                b'-' if !(pos + 1 < len && s[pos + 1] == b'-') => {
+                    crate::steps::add(1);
+                    pos += 1;
+                }
+                _ => {
+                    self.pos = pos;
+                    return;
+                }
             }
-            if pos < len && s[pos] == b'\n' {
-                self.pos = sp_start;
-                return;
-            }
-            crate::steps::add((pos - sp_start) as u64);
         }
     }
 

@@ -27,45 +27,66 @@ pub(super) fn load_registry(options: &WriterOptions) -> Result<Option<Registry>>
     Ok(Some(registry))
 }
 
-/// The result of highlighting code with a known syntax or with line numbers.
-pub(super) enum Highlight {
-    /// The formatted code.
-    Code(String),
-    /// The highlighter failed.
+/// The outcome of attempting to highlight code into `LatexWriter::highlight_buf`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HighlightOutcome {
+    /// Highlighted LaTeX was written into `LatexWriter::highlight_buf`.
+    Written,
+    /// Highlighting was selected, but the tokenizer failed.
     Failed,
 }
 
+/// Lookup table for bytes needing LaTeX escaping in `Highlighting` / `\VERB`.
+/// Bit 0 = always escaped; Bit 1 = escaped only in inline `\VERB|...|` (`|`).
+const ESCAPE_FLAG: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let always = *b"\\{}_&%#`'-~^><";
+    let mut i = 0;
+    while i < always.len() {
+        t[always[i] as usize] = 1;
+        i += 1;
+    }
+    t[b'|' as usize] = 2;
+    t
+};
+
 impl LatexWriter<'_> {
-    /// Formats highlighted code. Returns `None` when the options and classes
-    /// do not select highlighting. Reports tokenizer errors before falling back
-    /// to plain LaTeX code.
-    pub(super) fn highlight(&mut self, attr: &Attr, code: &str, inline: bool) -> Option<Highlight> {
+    /// Formats highlighted code into `self.highlight_buf`. Returns `None` when
+    /// options and classes do not select highlighting. Reports tokenizer errors
+    /// before falling back to plain LaTeX code.
+    pub(super) fn highlight_into(
+        &mut self,
+        attr: &Attr,
+        code: &str,
+        inline: bool,
+    ) -> Option<HighlightOutcome> {
         if self.options.listings {
             return None;
         }
         self.options.highlight_style.as_ref()?;
-        let use_embedded = self.registry.is_none();
-        let has_syntax = if use_embedded {
-            Registry::embedded().lookup_classes(&attr.classes).is_some()
+        let embedded_syntax = if self.registry.is_none() {
+            Registry::embedded().lookup_classes(&attr.classes)
         } else {
-            self.registry
-                .as_ref()
-                .and_then(|r| r.lookup_classes(&attr.classes))
-                .is_some()
+            None
         };
+        let custom_syntax = self
+            .registry
+            .as_ref()
+            .and_then(|r| r.lookup_classes(&attr.classes));
+        let has_syntax = embedded_syntax.is_some() || custom_syntax.is_some();
         let number_lines = has_number_lines(attr);
         if !has_syntax && !number_lines {
             return None;
         }
         const BLOCK_END: &str = "\n\\end{Highlighting}\n\\end{Shaded}";
-        let mut output = if inline {
-            let mut s = String::with_capacity(code.len().saturating_mul(2) + 16);
-            s.push_str("\\VERB|");
-            s
+        let mut output = std::mem::take(&mut self.highlight_buf);
+        output.clear();
+        if inline {
+            output.reserve(code.len().saturating_mul(2) + 16);
+            output.push_str("\\VERB|");
         } else if !number_lines {
-            let mut s = String::with_capacity(code.len().saturating_mul(2) + 96);
-            s.push_str("\\begin{Shaded}\n\\begin{Highlighting}[]\n");
-            s
+            output.reserve(code.len().saturating_mul(2) + 96);
+            output.push_str("\\begin{Shaded}\n\\begin{Highlighting}[]\n");
         } else {
             let start_from = attr
                 .get("startFrom")
@@ -77,11 +98,10 @@ impl LatexWriter<'_> {
                 "",
             );
             opts.number_lines = true;
-            let mut output = format_latex_block(&opts, &[]);
-            output.truncate(output.len() - BLOCK_END.len());
-            output.reserve(code.len().saturating_mul(2));
-            output
-        };
+            let header = format_latex_block(&opts, &[]);
+            output.reserve(header.len() + code.len().saturating_mul(2));
+            output.push_str(&header[..header.len() - BLOCK_END.len()]);
+        }
         let mut renderer = CodeLatex {
             output: &mut output,
             inline,
@@ -90,20 +110,14 @@ impl LatexWriter<'_> {
         };
         let lines = code.split_terminator('\n');
         if has_syntax {
-            let result = if use_embedded {
-                if let Some(syntax) = Registry::embedded().lookup_classes(&attr.classes) {
-                    let session = self
-                        .highlight_session
-                        .get_or_insert_with(|| SliceSession::new(Registry::embedded()));
-                    session.tokenize_slices(syntax, code, self.max_depth, |line, kind, text| {
-                        renderer.token(line, kind, text);
-                    })
-                } else {
-                    Ok(())
-                }
-            } else if let Some(registry) = self.registry.as_ref()
-                && let Some(syntax) = registry.lookup_classes(&attr.classes)
-            {
+            let result = if let Some(syntax) = embedded_syntax {
+                let session = self
+                    .highlight_session
+                    .get_or_insert_with(|| SliceSession::new(Registry::embedded()));
+                session.tokenize_slices(syntax, code, self.max_depth, |line, kind, text| {
+                    renderer.token(line, kind, text);
+                })
+            } else if let (Some(registry), Some(syntax)) = (self.registry.as_ref(), custom_syntax) {
                 tokenize_slices(
                     registry,
                     syntax,
@@ -117,9 +131,10 @@ impl LatexWriter<'_> {
                 Ok(())
             };
             if let Err(error) = result {
+                self.highlight_buf = output;
                 self.warnings
                     .push(LogMessage::CouldNotHighlight(error.into()));
-                return Some(Highlight::Failed);
+                return Some(HighlightOutcome::Failed);
             }
             renderer.advance_to(lines.count().saturating_sub(1));
         } else {
@@ -133,7 +148,23 @@ impl LatexWriter<'_> {
         } else {
             output.push_str(BLOCK_END);
         }
-        Some(Highlight::Code(output))
+        self.highlight_buf = output;
+        Some(HighlightOutcome::Written)
+    }
+
+    /// Emits `self.highlight_buf` for a highlighted code block, using the
+    /// ASCII multiline sink fast path when possible.
+    pub(super) fn emit_highlighted_block(&mut self) {
+        let formatted = &self.highlight_buf;
+        let all_ascii = formatted
+            .bytes()
+            .all(|b| (0x20..=0x7e).contains(&b) || b == b'\n');
+        if all_ascii {
+            // `formatted` always ends with "\n\\end{Shaded}" (12 bytes).
+            self.out.text_ascii_multiline(formatted, 12);
+        } else {
+            self.out.text(formatted);
+        }
     }
 }
 
@@ -145,6 +176,7 @@ struct CodeLatex<'a> {
 }
 
 impl CodeLatex<'_> {
+    #[inline]
     fn advance_to(&mut self, line: usize) {
         if line > self.line {
             self.close_token();
@@ -155,6 +187,7 @@ impl CodeLatex<'_> {
         }
     }
 
+    #[inline]
     fn token(&mut self, line: usize, kind: TokenType, text: &str) {
         self.advance_to(line);
         if self.token.is_none_or(|(current, _)| current != kind) {
@@ -173,17 +206,27 @@ impl CodeLatex<'_> {
             }
         }
         // The oracle leaves a Normal token with only white space outside a macro.
-        if let Some((_, Some(start))) = self.token
-            && text
-                .chars()
-                .any(|c| !c.is_whitespace() || matches!(c, '\u{85}' | '\u{2028}' | '\u{2029}'))
-        {
-            self.output.insert_str(start, "\\NormalTok{");
-            self.token = Some((kind, None));
+        if let Some((_, Some(start))) = self.token {
+            let has_non_ws = if text.is_ascii() {
+                text.bytes()
+                    .any(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n' | 0x0b | 0x0c))
+            } else {
+                text.chars()
+                    .any(|c| !c.is_whitespace() || matches!(c, '\u{85}' | '\u{2028}' | '\u{2029}'))
+            };
+            if has_non_ws {
+                if start == self.output.len() {
+                    self.output.push_str("\\NormalTok{");
+                } else {
+                    self.output.insert_str(start, "\\NormalTok{");
+                }
+                self.token = Some((kind, None));
+            }
         }
         escape_into(self.output, text, self.inline);
     }
 
+    #[inline]
     fn close_token(&mut self) {
         if matches!(self.token.take(), Some((_, None))) {
             self.output.push('}');
@@ -198,14 +241,23 @@ pub(super) fn highlight_escape(code: &str) -> String {
     output
 }
 
+#[inline]
 fn escape_into(output: &mut String, code: &str, inline: bool) {
+    let mask = if inline { 3u8 } else { 1u8 };
+    let bytes = code.as_bytes();
     let mut start = 0;
-    for (index, byte) in code.bytes().enumerate() {
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if (ESCAPE_FLAG[usize::from(byte)] & mask) == 0 {
+            index += 1;
+            continue;
+        }
         let escaped = match byte {
             b'\\' => "\\textbackslash{}",
             b'{' => "\\{",
             b'}' => "\\}",
-            b'|' if inline => "\\VerbBar{}",
+            b'|' => "\\VerbBar{}",
             b'_' => "\\_",
             b'&' => "\\&",
             b'%' => "\\%",
@@ -217,13 +269,18 @@ fn escape_into(output: &mut String, code: &str, inline: bool) {
             b'^' => "\\^{}",
             b'>' => "\\textgreater{}",
             b'<' => "\\textless{}",
-            _ => continue,
+            _ => unreachable!(),
         };
-        output.push_str(code.get(start..index).unwrap_or_default());
+        if start < index {
+            output.push_str(&code[start..index]);
+        }
         output.push_str(escaped);
         start = index + 1;
+        index += 1;
     }
-    output.push_str(code.get(start..).unwrap_or_default());
+    if start < bytes.len() {
+        output.push_str(&code[start..]);
+    }
 }
 
 #[cfg(test)]
@@ -256,7 +313,8 @@ mod tests {
                     &owned.language,
                 );
                 for inline in [true, false] {
-                    let Some(Highlight::Code(actual)) = writer.highlight(&attr, code, inline)
+                    let Some(HighlightOutcome::Written) =
+                        writer.highlight_into(&attr, code, inline)
                     else {
                         panic!("Expected highlighted code");
                     };
@@ -265,7 +323,10 @@ mod tests {
                     } else {
                         format_latex_block(&opts, &owned.lines)
                     };
-                    assert_eq!(actual, expected, "{classes:?} {inline} {code:?}");
+                    assert_eq!(
+                        writer.highlight_buf, expected,
+                        "{classes:?} {inline} {code:?}"
+                    );
                 }
             }
         }

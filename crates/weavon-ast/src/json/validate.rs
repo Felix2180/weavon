@@ -11,7 +11,9 @@ use std::borrow::Cow;
 use super::decode::Decimal;
 use super::haskell::show_double;
 use super::parse::unescape;
-use super::swar::find_special;
+use super::swar::{
+    find_special, special_bits, starts_with_6, starts_with_8, starts_with_10, starts_with_16,
+};
 use crate::API_VERSION;
 
 /// Recursion depth cap, matching `fast.rs` so validation stays stack-safe.
@@ -22,14 +24,17 @@ const _: () = assert!(
     API_VERSION[0] == 1 && API_VERSION[1] == 23 && API_VERSION[2] == 1 && API_VERSION[3] == 2
 );
 
-const EMPTY_ATTR: &[u8] = br#"["",[],[]]"#;
-const INLINE_STR_QUOTE: &[u8] = br#"{"t":"Str","c":""#;
+const EMPTY_ATTR: &[u8; 10] = br#"["",[],[]]"#;
+const INLINE_STR_QUOTE: &[u8; 16] = br#"{"t":"Str","c":""#;
+const CLOSE_STR_COMMA_SPACE: &[u8; 16] = br#""},{"t":"Space"}"#;
 const INLINE_SPACE: &[u8] = br#"{"t":"Space"}"#;
 const INLINE_SOFTBREAK: &[u8] = br#"{"t":"SoftBreak"}"#;
 const COMMA_INLINE_SPACE: &[u8] = br#",{"t":"Space"}"#;
 const COMMA_INLINE_SOFTBREAK: &[u8] = br#",{"t":"SoftBreak"}"#;
-const BLOCK_PARA: &[u8] = br#"{"t":"Para","c":"#;
-const BLOCK_PLAIN: &[u8] = br#"{"t":"Plain","c":"#;
+const BLOCK_PARA: &[u8; 16] = br#"{"t":"Para","c":"#;
+const BLOCK_PLAIN_16: &[u8; 16] = br#"{"t":"Plain","c""#;
+const TAG_OPEN: &[u8; 6] = br#"{"t":""#;
+const TAG_CONTENT: &[u8; 6] = br#"","c":"#;
 
 /// Returns `true` when `bytes` is a complete, canonical Pandoc AST JSON
 /// document within `max_depth` whose decode-then-encode output is guaranteed
@@ -191,7 +196,21 @@ impl<'a> Validator<'a> {
     }
 
     /// Validates a canonical `i64` literal as emitted by `encode.rs`.
+    #[inline]
     fn skip_canonical_int(&mut self) -> bool {
+        if let Some(&b) = self.bytes.get(self.pos)
+            && b.is_ascii_digit()
+            && matches!(self.bytes.get(self.pos + 1), Some(b',' | b']' | b'}'))
+        {
+            self.pos += 1;
+            return true;
+        }
+        self.skip_canonical_int_slow()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn skip_canonical_int_slow(&mut self) -> bool {
         let neg = self.eat(b'-');
         let start = self.pos;
         match self.bytes.get(self.pos).copied() {
@@ -274,17 +293,19 @@ impl<'a> Validator<'a> {
     /// Reads `{"t":"NAME"}` or `{"t":"NAME","c":`.
     /// When the second tuple item is `true`, `self.depth` has been incremented
     /// and the caller must finish with `self.close(b'}')`.
+    #[inline]
     fn read_tag(&mut self) -> Option<(&'a [u8], bool)> {
-        if self.depth >= self.limit || !self.eat_bytes(br#"{"t":""#) {
+        let tail = self.bytes.get(self.pos..)?;
+        if self.depth >= self.limit || !starts_with_6(tail, TAG_OPEN) {
             return None;
         }
-        let start = self.pos;
+        let start = self.pos + 6;
         let end = find_special(self.bytes, start)?;
-        let tail = self.bytes.get(end..)?;
-        if tail.starts_with(br#""}"#) {
+        let after = self.bytes.get(end..)?;
+        if after.len() >= 2 && after[0] == b'"' && after[1] == b'}' {
             self.pos = end + 2;
             Some((&self.bytes[start..end], false))
-        } else if tail.starts_with(br#"","c":"#) {
+        } else if starts_with_6(after, TAG_CONTENT) {
             self.pos = end + 6;
             self.depth += 1;
             Some((&self.bytes[start..end], true))
@@ -333,7 +354,13 @@ impl<'a> Validator<'a> {
     }
 
     fn attr(&mut self) -> bool {
-        if self.depth + 2 <= self.limit && self.eat_bytes(EMPTY_ATTR) {
+        if self.depth + 2 <= self.limit
+            && self
+                .bytes
+                .get(self.pos..)
+                .is_some_and(|tail| starts_with_10(tail, EMPTY_ATTR))
+        {
+            self.pos += 10;
             return true;
         }
         self.open(b'[')
@@ -380,34 +407,94 @@ impl<'a> Validator<'a> {
             return true;
         }
         let can_leaf = self.depth < self.limit;
+        let bytes = self.bytes;
+        let mut pos = self.pos;
         loop {
             if can_leaf {
-                let tail = &self.bytes[self.pos..];
-                if tail.starts_with(INLINE_STR_QUOTE) {
-                    self.pos += INLINE_STR_QUOTE.len();
+                let tail = &bytes[pos..];
+                if starts_with_16(tail, INLINE_STR_QUOTE) {
+                    pos += 16;
+                    // Fast path for unescaped words whose closing quote falls in the first 8 bytes.
+                    #[cfg(target_endian = "little")]
+                    if let Some((first, _)) = bytes[pos..].split_first_chunk::<8>() {
+                        let mask = special_bits(u64::from_ne_bytes(*first));
+                        if mask != 0 {
+                            let end = pos + ((mask.trailing_zeros() as usize) >> 3);
+                            if bytes[end] == b'"' {
+                                let after = &bytes[end..];
+                                if starts_with_16(after, CLOSE_STR_COMMA_SPACE) {
+                                    pos = end + 16;
+                                    match bytes.get(pos) {
+                                        Some(b',') => {
+                                            pos += 1;
+                                            continue;
+                                        }
+                                        Some(b']') => {
+                                            self.pos = pos + 1;
+                                            self.depth -= 1;
+                                            return true;
+                                        }
+                                        _ => return false,
+                                    }
+                                }
+                                if after.get(1) == Some(&b'}') {
+                                    pos = end + 2;
+                                    if bytes[pos..].starts_with(COMMA_INLINE_SOFTBREAK) {
+                                        pos += COMMA_INLINE_SOFTBREAK.len();
+                                    }
+                                    match bytes.get(pos) {
+                                        Some(b',') => {
+                                            pos += 1;
+                                            continue;
+                                        }
+                                        Some(b']') => {
+                                            self.pos = pos + 1;
+                                            self.depth -= 1;
+                                            return true;
+                                        }
+                                        _ => return false,
+                                    }
+                                }
+                                return false;
+                            }
+                        }
+                    }
+                    self.pos = pos;
                     if !self.skip_canonical_string_body() || !self.eat(b'}') {
                         return false;
                     }
-                    let after = &self.bytes[self.pos..];
+                    pos = self.pos;
+                    let after = &bytes[pos..];
                     if after.starts_with(COMMA_INLINE_SPACE) {
-                        self.pos += COMMA_INLINE_SPACE.len();
+                        pos += COMMA_INLINE_SPACE.len();
                     } else if after.starts_with(COMMA_INLINE_SOFTBREAK) {
-                        self.pos += COMMA_INLINE_SOFTBREAK.len();
+                        pos += COMMA_INLINE_SOFTBREAK.len();
                     }
-                } else if tail.starts_with(INLINE_SPACE) {
-                    self.pos += INLINE_SPACE.len();
+                } else if tail.len() >= INLINE_SPACE.len()
+                    && starts_with_8(tail, br#"{"t":"Sp"#)
+                    && &tail[8..INLINE_SPACE.len()] == br#"ace"}"#
+                {
+                    pos += INLINE_SPACE.len();
                 } else if tail.starts_with(INLINE_SOFTBREAK) {
-                    self.pos += INLINE_SOFTBREAK.len();
-                } else if !self.inline() {
+                    pos += INLINE_SOFTBREAK.len();
+                } else {
+                    self.pos = pos;
+                    if !self.inline() {
+                        return false;
+                    }
+                    pos = self.pos;
+                }
+            } else {
+                self.pos = pos;
+                if !self.inline() {
                     return false;
                 }
-            } else if !self.inline() {
-                return false;
+                pos = self.pos;
             }
-            match self.bytes.get(self.pos) {
-                Some(b',') => self.pos += 1,
+            match bytes.get(pos) {
+                Some(b',') => pos += 1,
                 Some(b']') => {
-                    self.pos += 1;
+                    self.pos = pos + 1;
                     self.depth -= 1;
                     return true;
                 }
@@ -488,7 +575,21 @@ impl<'a> Validator<'a> {
         }
         let can_fast = self.depth < self.limit;
         loop {
-            if can_fast && (self.eat_bytes(BLOCK_PARA) || self.eat_bytes(BLOCK_PLAIN)) {
+            let matched = if can_fast {
+                let tail = &self.bytes[self.pos..];
+                if starts_with_16(tail, BLOCK_PARA) {
+                    self.pos += 16;
+                    true
+                } else if starts_with_16(tail, BLOCK_PLAIN_16) && tail.get(16) == Some(&b':') {
+                    self.pos += 17;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if matched {
                 self.depth += 1;
                 if !self.inlines() || !self.close(b'}') {
                     return false;

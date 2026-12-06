@@ -25,6 +25,8 @@ struct Converter<'a> {
     /// The label of the footnote body that is converted.
     current_note: Option<String>,
     heading_ids: HashMap<usize, String>,
+    /// First-pass parsed heading inlines reused during conversion when proven identical.
+    heading_inlines: HashMap<usize, Vec<Inline>>,
     buffers: crate::inlines::Buffers,
     /// The source spans, for `Context::track_source_spans`.
     spans: Option<&'a Spans>,
@@ -50,6 +52,7 @@ pub(crate) fn convert(tree: &mut Tree, config: &Config, spans: Option<&Spans>) -
         notes: HashMap::new(),
         current_note: None,
         heading_ids: HashMap::new(),
+        heading_inlines: HashMap::new(),
         buffers: crate::inlines::Buffers::default(),
         spans,
         list_end: None,
@@ -174,17 +177,20 @@ fn add_block_attrs(pairs: &attrs::Pairs, block: &mut Block) {
     }
 }
 
-/// The node indexes of the tree in document order.
-fn document_order(nodes: &[Node], root: &[usize]) -> Vec<usize> {
-    let mut order = Vec::new();
+/// The heading node indexes of the tree in document order.
+fn heading_order(nodes: &[Node], root: &[usize]) -> Vec<usize> {
+    let mut headings = Vec::new();
     let mut stack: Vec<usize> = root.iter().copied().rev().collect();
     while let Some(index) = stack.pop() {
-        order.push(index);
         if let Some(node) = nodes.get(index) {
-            stack.extend(node.children.iter().rev());
+            if matches!(node.kind, Kind::Heading { .. }) {
+                headings.push(index);
+            } else if !node.children.is_empty() {
+                stack.extend(node.children.iter().rev());
+            }
         }
     }
-    order
+    headings
 }
 
 impl Converter<'_> {
@@ -193,11 +199,14 @@ impl Converter<'_> {
     /// Pandoc 3.13 / I-SHARED-05), and then registers implicit heading
     /// references for the final inline conversion pass.
     fn assign_heading_ids(&mut self, root: &[usize]) {
-        let order = document_order(self.nodes, root);
-        let explicit: Vec<&str> = order
+        let headings = heading_order(self.nodes, root);
+        if headings.is_empty() {
+            return;
+        }
+        let explicit: Vec<&str> = headings
             .iter()
             .filter_map(|&index| self.nodes.get(index))
-            .filter(|node| matches!(node.kind, Kind::Heading { .. }) && !node.id().is_empty())
+            .filter(|node| !node.id().is_empty())
             .map(Node::id)
             .collect();
         let mut set = CommonmarkIdentifierSet::with_explicit(explicit);
@@ -206,20 +215,23 @@ impl Converter<'_> {
         } else {
             weavon_core::Extensions::empty()
         };
+        let can_reuse_base =
+            !self.config.sourcepos && self.spans.is_none() && self.config.sources.is_empty();
         let mut pending_implicit: Vec<(String, String)> = Vec::new();
-        for &index in &order {
+        for &index in &headings {
             let Some(node) = self.nodes.get(index) else {
                 continue;
             };
-            if !matches!(node.kind, Kind::Heading { .. }) {
-                continue;
-            }
             let id = if node.id().is_empty() && self.config.auto_identifiers {
                 let inlines = self.inlines(&node.content, node.depth);
                 let base = commonmark_auto_identifier(&inlines, extensions);
                 let id = set.unique(&base);
-                self.heading_ids.insert(index, id.to_string());
-                id.to_string()
+                let id_str = id.to_string();
+                self.heading_ids.insert(index, id_str.clone());
+                if can_reuse_base && (!self.config.implicit_refs || !node.content.contains('[')) {
+                    self.heading_inlines.insert(index, inlines);
+                }
+                id_str
             } else {
                 node.id().to_owned()
             };
@@ -342,7 +354,7 @@ impl Converter<'_> {
     }
 
     fn blocks(&mut self, children: &[usize], depth: usize) -> Vec<Block> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(children.len());
         for &index in children {
             let before = out.len();
             self.block(index, depth, &mut out);
@@ -469,7 +481,12 @@ impl Converter<'_> {
                 out.push(Block::Para(inlines));
             }
             Dispatch::Heading(level) => {
-                let inlines = self.take_node_inlines(index, depth);
+                let inlines = if let Some(cached) = self.heading_inlines.remove(&index) {
+                    self.nodes[index].content.clear();
+                    cached
+                } else {
+                    self.take_node_inlines(index, depth)
+                };
                 let mut attr = self.nodes[index]
                     .attr
                     .take()
@@ -600,7 +617,7 @@ impl Converter<'_> {
                     positions,
                     ..
                 } = data;
-                let cell = |text: &String, position: Option<&CellPos>| {
+                let cell = |text: &weavon_ast::Text, position: Option<&CellPos>| {
                     let inlines = self.parse_inlines(
                         text,
                         depth + 1,
@@ -620,7 +637,7 @@ impl Converter<'_> {
                         ..Cell::default()
                     }
                 };
-                let row = |index: usize, cells: &Vec<String>| Row {
+                let row = |index: usize, cells: &[weavon_ast::Text]| Row {
                     attr: Attr::default(),
                     cells: cells
                         .iter()

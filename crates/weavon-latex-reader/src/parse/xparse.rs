@@ -542,6 +542,9 @@ impl Parser<'_, '_> {
         signature: &Signature,
         environment: Option<&str>,
     ) -> R<Option<Vec<Vec<Tok>>>> {
+        if self.has_text_runs {
+            self.materialize_all_text_runs();
+        }
         let mut entries = Vec::new();
         for parameter in &signature.0 {
             let argument = match &parameter.kind {

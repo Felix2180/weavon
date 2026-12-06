@@ -15,6 +15,24 @@ pub(crate) fn eq_case_fold(a: &str, b: &str) -> bool {
         .eq(b.chars().flat_map(fold_char))
 }
 
+/// Hashes `s` by its full Unicode 16.0.0 case fold so equal [`crate::Format`]
+/// values produce the same hash stream.
+pub(crate) fn hash_case_fold<H: std::hash::Hasher>(s: &str, state: &mut H) {
+    if s.is_ascii() {
+        for b in s.bytes() {
+            state.write_u8(b.to_ascii_lowercase());
+        }
+    } else {
+        let mut buf = [0u8; 4];
+        for ch in s.chars().flat_map(fold_char) {
+            for &byte in ch.encode_utf8(&mut buf).as_bytes() {
+                state.write_u8(byte);
+            }
+        }
+    }
+    state.write_u8(0xFF);
+}
+
 enum FoldedChar {
     One(Option<char>),
     Str(Chars<'static>),

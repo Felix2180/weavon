@@ -377,6 +377,10 @@ pub(crate) enum KindTag {
     Verb = 16,
     InlineCode = 17,
     Verbatim = 18,
+    /// Two or more ASCII `Letters` tokens separated by single `' '` spaces.
+    /// `payload` holds the word count (`>= 2`), representing `2 * payload - 1`
+    /// logical tokens (`Letters, Space, Letters, ...`).
+    TextRun = 19,
 }
 
 impl Kind {
@@ -500,6 +504,7 @@ impl Tok {
             },
             KindTag::InlineCode => Kind::InlineCode(self.payload),
             KindTag::Verbatim => Kind::Verbatim,
+            KindTag::TextRun => Kind::Letters,
         }
     }
 
@@ -569,6 +574,8 @@ pub(crate) fn line_column_at(input: &str, byte_offset: usize) -> (u32, u32) {
 /// Result of tokenizing the primary document input.
 pub(crate) struct Tokenized {
     pub(crate) tokens: Vec<Tok>,
+    pub(crate) logical_tokens: usize,
+    pub(crate) has_text_runs: bool,
     pub(crate) has_part: bool,
     pub(crate) has_chapter: bool,
     pub(crate) input_is_ascii: bool,
@@ -582,7 +589,7 @@ pub(crate) fn tokenize(
 ) -> Result<Tokenized, SpanLimit> {
     let base_start = TextSpan::try_source(0, input.len())?.start;
     let input_is_ascii = input.is_ascii();
-    let capacity = (input.len() * 2) / 5 + 32;
+    let capacity = input.len() / 4 + 32;
     let mut tokenizer = Tokenizer {
         input,
         bytes: input.as_bytes(),
@@ -591,6 +598,9 @@ pub(crate) fn tokenize(
         expl_syntax: false,
         literate_haskell,
         input_is_ascii,
+        coalesce_text_runs: !literate_haskell,
+        extra_logical_tokens: 0,
+        has_text_runs: false,
         out: Vec::with_capacity(capacity),
         line_end: 0,
         line_last: HashMap::new(),
@@ -603,8 +613,11 @@ pub(crate) fn tokenize(
         error: None,
     };
     tokenizer.run()?;
+    let logical_tokens = tokenizer.out.len() + tokenizer.extra_logical_tokens;
     Ok(Tokenized {
         tokens: tokenizer.out,
+        logical_tokens,
+        has_text_runs: tokenizer.has_text_runs,
         has_part: tokenizer.has_part,
         has_chapter: tokenizer.has_chapter,
         input_is_ascii,
@@ -633,6 +646,9 @@ pub(crate) fn tokenize_into_arena(
         expl_syntax: false,
         literate_haskell,
         input_is_ascii: text.is_ascii(),
+        coalesce_text_runs: false,
+        extra_logical_tokens: 0,
+        has_text_runs: false,
         out: Vec::with_capacity(capacity),
         line_end: 0,
         line_last: HashMap::new(),
@@ -671,6 +687,9 @@ pub(crate) fn tokenize_for_include(
         expl_syntax: false,
         literate_haskell,
         input_is_ascii: text.is_ascii(),
+        coalesce_text_runs: false,
+        extra_logical_tokens: 0,
+        has_text_runs: false,
         out: Vec::with_capacity(capacity),
         line_end: 0,
         line_last: HashMap::new(),
@@ -784,6 +803,9 @@ struct Tokenizer<'a, 'p> {
     expl_syntax: bool,
     literate_haskell: bool,
     input_is_ascii: bool,
+    coalesce_text_runs: bool,
+    extra_logical_tokens: usize,
+    has_text_runs: bool,
     out: Vec<Tok>,
     /// The end byte offset of the line that `line_last` describes.
     line_end: usize,
@@ -843,6 +865,9 @@ impl<'a> Tokenizer<'a, '_> {
         let len = bytes.len();
         let base_start = self.base_start;
         let is_ascii = self.input_is_ascii;
+        let coalesce_runs = self.coalesce_text_runs;
+        let track_groups = self.stop_at_endinput;
+        let mut fast_bs = !self.at_letter && !self.expl_syntax && !track_groups;
         let mut out = std::mem::take(&mut self.out);
         let mut pos = self.pos;
         let mut prev_escaped_nl = false;
@@ -862,6 +887,52 @@ impl<'a> Tokenizer<'a, '_> {
                         self.letters_unicode(pos);
                         pos = self.pos;
                         out = std::mem::take(&mut self.out);
+                    } else if coalesce_runs
+                        && pos + 1 < len
+                        && bytes[pos] == b' '
+                        && BYTE_CLASS[usize::from(bytes[pos + 1])] == CLS_ALNUM
+                    {
+                        let mut run_end = pos;
+                        let mut words = 1u32;
+                        let mut scan = pos;
+                        while scan + 1 < len
+                            && bytes[scan] == b' '
+                            && BYTE_CLASS[usize::from(bytes[scan + 1])] == CLS_ALNUM
+                        {
+                            let mut w_end = scan + 2;
+                            while w_end < len && BYTE_CLASS[usize::from(bytes[w_end])] == CLS_ALNUM
+                            {
+                                w_end += 1;
+                            }
+                            if !is_ascii && w_end < len && bytes[w_end] >= 0x80 {
+                                break;
+                            }
+                            run_end = w_end;
+                            words += 1;
+                            scan = w_end;
+                        }
+                        if words >= 2 {
+                            out.push(Tok::from_raw(
+                                KindTag::TextRun,
+                                words,
+                                TextSpan {
+                                    start: base_start + start as u32,
+                                    len: (run_end - start) as u32,
+                                },
+                            ));
+                            self.extra_logical_tokens += (words as usize) * 2 - 2;
+                            self.has_text_runs = true;
+                            pos = run_end;
+                        } else {
+                            out.push(Tok::from_raw(
+                                KindTag::Letters,
+                                0,
+                                TextSpan {
+                                    start: base_start + start as u32,
+                                    len: (pos - start) as u32,
+                                },
+                            ));
+                        }
                     } else {
                         out.push(Tok::from_raw(
                             KindTag::Letters,
@@ -913,7 +984,7 @@ impl<'a> Tokenizer<'a, '_> {
                 CLS_BACKSLASH => {
                     // Fast inline path for common ASCII control words and symbols when
                     // no special catcode or `\endinput` stop mode is active.
-                    if !self.at_letter && !self.expl_syntax && !self.stop_at_endinput {
+                    if fast_bs {
                         let start = pos;
                         let mut end = start + 1;
                         while end < len && IS_ASCII_ALPHA[usize::from(bytes[end])] {
@@ -958,6 +1029,7 @@ impl<'a> Tokenizer<'a, '_> {
                     self.control_sequence();
                     pos = self.pos;
                     out = std::mem::take(&mut self.out);
+                    fast_bs = !self.at_letter && !self.expl_syntax && !track_groups;
                     prev_escaped_nl = out
                         .last()
                         .is_some_and(|t| t.tag == KindTag::Symbol && t.payload == u32::from(b'\n'));
@@ -1011,7 +1083,9 @@ impl<'a> Tokenizer<'a, '_> {
                 }
                 CLS_OPEN => {
                     prev_escaped_nl = false;
-                    self.open_groups += 1;
+                    if track_groups {
+                        self.open_groups += 1;
+                    }
                     out.push(Tok::from_raw(
                         KindTag::Open,
                         0,
@@ -1024,7 +1098,9 @@ impl<'a> Tokenizer<'a, '_> {
                 }
                 CLS_CLOSE => {
                     prev_escaped_nl = false;
-                    self.open_groups = self.open_groups.saturating_sub(1);
+                    if track_groups {
+                        self.open_groups = self.open_groups.saturating_sub(1);
+                    }
                     out.push(Tok::from_raw(
                         KindTag::Close,
                         0,

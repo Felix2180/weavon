@@ -20,8 +20,8 @@ pub(super) fn is_special(byte: u8) -> bool {
 /// below 0x20 or equal to `"` or `\`. A byte from 0x80 never matches. A
 /// bit above the first match can be set without a match, so a caller uses
 /// the word only to find a group with a match.
-#[inline]
-fn special_bits(word: u64) -> u64 {
+#[inline(always)]
+pub(super) fn special_bits(word: u64) -> u64 {
     let below_space = word.wrapping_sub(ONES * 0x20);
     let quote = word ^ (ONES * u64::from(b'"'));
     let backslash = word ^ (ONES * u64::from(b'\\'));
@@ -30,15 +30,95 @@ fn special_bits(word: u64) -> u64 {
         & HIGHS
 }
 
+/// Compares the first 8 bytes of `bytes` against an 8-byte literal using a
+/// single native-endian `u64` load (avoids `bcmp` calls under `opt-level = "s"`).
+#[inline(always)]
+pub(super) fn starts_with_8(bytes: &[u8], expected: &[u8; 8]) -> bool {
+    let Some((chunk, _)) = bytes.split_first_chunk::<8>() else {
+        return false;
+    };
+    u64::from_ne_bytes(*chunk) == u64::from_ne_bytes(*expected)
+}
+
+/// Compares the first 16 bytes of `bytes` against a 16-byte literal using two
+/// native-endian `u64` loads.
+#[inline(always)]
+pub(super) fn starts_with_16(bytes: &[u8], expected: &[u8; 16]) -> bool {
+    let Some((chunk, _)) = bytes.split_first_chunk::<16>() else {
+        return false;
+    };
+    let (a, b) = chunk.split_at(8);
+    let (ea, eb) = expected.split_at(8);
+    let a = [a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]];
+    let b = [b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]];
+    let ea = [ea[0], ea[1], ea[2], ea[3], ea[4], ea[5], ea[6], ea[7]];
+    let eb = [eb[0], eb[1], eb[2], eb[3], eb[4], eb[5], eb[6], eb[7]];
+    u64::from_ne_bytes(a) == u64::from_ne_bytes(ea)
+        && u64::from_ne_bytes(b) == u64::from_ne_bytes(eb)
+}
+
+/// Compares the first 10 bytes of `bytes` against a 10-byte literal using an
+/// overlapping pair of `u64` + `u16` loads.
+#[inline(always)]
+pub(super) fn starts_with_10(bytes: &[u8], expected: &[u8; 10]) -> bool {
+    let Some((chunk, _)) = bytes.split_first_chunk::<10>() else {
+        return false;
+    };
+    let lo = [
+        chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+    ];
+    let elo = [
+        expected[0],
+        expected[1],
+        expected[2],
+        expected[3],
+        expected[4],
+        expected[5],
+        expected[6],
+        expected[7],
+    ];
+    u64::from_ne_bytes(lo) == u64::from_ne_bytes(elo)
+        && u16::from_ne_bytes([chunk[8], chunk[9]])
+            == u16::from_ne_bytes([expected[8], expected[9]])
+}
+
+/// Compares the first 6 bytes of `bytes` against a 6-byte literal.
+#[inline(always)]
+pub(super) fn starts_with_6(bytes: &[u8], expected: &[u8; 6]) -> bool {
+    let Some((chunk, _)) = bytes.split_first_chunk::<6>() else {
+        return false;
+    };
+    u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])
+        == u32::from_ne_bytes([expected[0], expected[1], expected[2], expected[3]])
+        && u16::from_ne_bytes([chunk[4], chunk[5]])
+            == u16::from_ne_bytes([expected[4], expected[5]])
+}
+
 /// Returns `true` if any byte in `bytes` is `"`, `\` or `< 0x20`.
 ///
-/// Uses branchless packed SWAR loads for short slices (`< 8` bytes, which make
-/// up over 90% of Pandoc `Str` nodes) and 8-byte SWAR chunks with an
+/// Uses branchless packed SWAR loads for short slices (`<= 16` bytes, which make
+/// up over 99% of Pandoc `Str` nodes) and 8-byte SWAR chunks with an
 /// overlapping tail load for longer slices.
-#[inline]
+#[inline(always)]
 pub(super) fn has_special(bytes: &[u8]) -> bool {
     let len = bytes.len();
     if len >= 8 {
+        if len <= 16 {
+            let first = u64::from_ne_bytes([
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            ]);
+            let last = u64::from_ne_bytes([
+                bytes[len - 8],
+                bytes[len - 7],
+                bytes[len - 6],
+                bytes[len - 5],
+                bytes[len - 4],
+                bytes[len - 3],
+                bytes[len - 2],
+                bytes[len - 1],
+            ]);
+            return (special_bits(first) | special_bits(last)) != 0;
+        }
         return has_special_long(bytes);
     }
     if len >= 4 {
@@ -70,6 +150,7 @@ pub(super) fn has_special(bytes: &[u8]) -> bool {
     special_bits(word) != 0
 }
 
+#[cold]
 #[inline(never)]
 fn has_special_long(bytes: &[u8]) -> bool {
     let (chunks, remainder) = bytes.as_chunks::<8>();
@@ -89,19 +170,34 @@ fn has_special_long(bytes: &[u8]) -> bool {
 
 /// Returns the index of the first special byte of `bytes` at or after
 /// `from`.
-#[inline]
+#[inline(always)]
 pub(super) fn find_special(bytes: &[u8], from: usize) -> Option<usize> {
     let rest = bytes.get(from..)?;
-    if rest.len() < 8 {
-        for (i, &byte) in rest.iter().enumerate() {
-            if is_special(byte) {
-                return Some(from + i);
+    if let Some((first, tail)) = rest.split_first_chunk::<8>() {
+        let mask = special_bits(u64::from_ne_bytes(*first));
+        if mask != 0 {
+            #[cfg(target_endian = "little")]
+            {
+                return Some(from + ((mask.trailing_zeros() as usize) >> 3));
+            }
+            #[cfg(not(target_endian = "little"))]
+            if let Some(index) = first.iter().position(|&byte| is_special(byte)) {
+                return Some(from + index);
             }
         }
-        return None;
+        return find_special_rest(tail, from + 8);
     }
+    for (i, &byte) in rest.iter().enumerate() {
+        if is_special(byte) {
+            return Some(from + i);
+        }
+    }
+    None
+}
+
+#[inline(never)]
+fn find_special_rest(rest: &[u8], mut offset: usize) -> Option<usize> {
     let (chunks, remainder) = rest.as_chunks::<8>();
-    let mut offset = from;
     for chunk in chunks {
         let mask = special_bits(u64::from_ne_bytes(*chunk));
         if mask != 0 {

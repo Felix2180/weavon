@@ -69,63 +69,14 @@ impl<'a, 'c> Parser<'a, 'c> {
 
     /// Computes the 1-based `(line, column)` of a byte offset in `self.input`.
     pub(super) fn offset_line_column(&self, offset: usize) -> (u32, u32) {
-        let clamped = offset.min(self.input.len());
-        let (cur_off, mut line, mut line_start) = self.line_cursor.get();
-        if clamped >= cur_off && clamped - cur_off <= 16_384 {
-            let slice = &self.input.as_bytes()[cur_off..clamped];
-            let mut nl_count = 0u32;
-            let mut last_nl = None;
-            for (rel, &b) in slice.iter().enumerate() {
-                if b == b'\n' {
-                    nl_count = nl_count.saturating_add(1);
-                    last_nl = Some(rel);
-                }
-            }
-            if let Some(rel) = last_nl {
-                line = line.saturating_add(nl_count);
-                line_start = cur_off + rel + 1;
-            }
-            self.line_cursor.set((clamped, line, line_start));
-            let col = if self.input_is_ascii {
-                clamped - line_start
-            } else {
-                self.input
-                    .get(line_start..clamped)
-                    .map_or(0, |s| s.chars().count())
-            };
-            return (line, u32::try_from(col + 1).unwrap_or(u32::MAX));
-        }
-        let offsets = self.line_offsets();
-        let cached = self.last_line_idx.get();
-        let line_idx = if let Some(&start) = offsets.get(cached)
-            && clamped >= start
-        {
-            if offsets.get(cached + 1).is_none_or(|&next| clamped < next) {
-                cached
-            } else if offsets.get(cached + 2).is_none_or(|&next2| clamped < next2) {
-                cached + 1
-            } else {
-                offsets
-                    .partition_point(|&start| start <= clamped)
-                    .saturating_sub(1)
-            }
-        } else {
-            offsets
-                .partition_point(|&start| start <= clamped)
-                .saturating_sub(1)
-        };
-        self.last_line_idx.set(line_idx);
-        let line_start = offsets.get(line_idx).copied().unwrap_or(0);
-        let line = u32::try_from(line_idx + 1).unwrap_or(u32::MAX);
-        self.line_cursor.set((clamped, line, line_start));
-        let col = if self.input_is_ascii {
-            clamped.saturating_sub(line_start)
-        } else {
-            self.input
-                .get(line_start..clamped)
-                .map_or(0, |s| s.chars().count())
-        };
-        (line, u32::try_from(col + 1).unwrap_or(u32::MAX))
+        offset_line_column_in(
+            self.input,
+            self.input_is_ascii,
+            &self.line_cursor,
+            &self.line_offsets,
+            &self.last_line_idx,
+            offset,
+        )
     }
 
     /// Resolves a deferred `Origin` to a 1-based `(line, column)`.
@@ -210,7 +161,11 @@ impl<'a, 'c> Parser<'a, 'c> {
                 let pos = self.raw_position();
                 let tok = *self.tokens.get(pos)?;
                 self.position = pos + 1;
-                tok
+                if tok.tag() == KindTag::TextRun {
+                    self.expand_text_run_tail(tok)
+                } else {
+                    tok
+                }
             }
         };
         self.expansion_call = None;
@@ -225,6 +180,104 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
         }
         Some(tok)
+    }
+
+    /// Splits a compact `KindTag::TextRun` token into its first `Letters` token
+    /// and pushes the remaining `Space`/`Letters` tokens onto `self.pending`.
+    #[cold]
+    #[inline(never)]
+    fn expand_text_run_tail(&mut self, tok: Tok) -> Tok {
+        let floor = self.pending.len();
+        let bytes = tok.text(self.input, &self.pool).as_bytes();
+        let mut end = bytes.len();
+        let mut i = end;
+        while i > 0 {
+            i -= 1;
+            if bytes[i] == b' ' {
+                self.pending.push(Tok::from_raw(
+                    KindTag::Letters,
+                    0,
+                    tok.span.slice(i + 1, end - (i + 1)),
+                ));
+                self.pending
+                    .push(Tok::from_raw(KindTag::Space, 0, tok.span.slice(i, 1)));
+                end = i;
+            }
+        }
+        self.profile_valid = self.profile_valid.min(floor);
+        Tok::from_raw(KindTag::Letters, 0, tok.span.slice(0, end))
+    }
+
+    /// Expands all remaining `KindTag::TextRun` tokens in `self.tokens` into
+    /// individual `Letters` and `Space` tokens. Called lazily only before
+    /// lookahead-heavy macro features (`delimited_arguments`, `xparse`, `\verb`).
+    #[cold]
+    #[inline(never)]
+    pub(super) fn materialize_all_text_runs(&mut self) {
+        if !self.has_text_runs {
+            return;
+        }
+        self.has_text_runs = false;
+        let old_tokens = std::mem::take(&mut self.tokens);
+        let old_len = old_tokens.len();
+        let mut expanded = Vec::with_capacity(self.input_tokens.max(old_len));
+        let mut index_map = if self.skips.is_empty() {
+            Vec::new()
+        } else {
+            Vec::with_capacity(old_tokens.len() + 1)
+        };
+        let mut new_pos = 0usize;
+        let old_pos = self.position;
+        for (idx, tok) in old_tokens.into_iter().enumerate() {
+            if idx == old_pos {
+                new_pos = expanded.len();
+            }
+            if !self.skips.is_empty() {
+                index_map.push(expanded.len());
+            }
+            if tok.tag() == KindTag::TextRun {
+                let bytes = tok.text(self.input, &self.pool).as_bytes();
+                let mut start = 0usize;
+                for (i, &b) in bytes.iter().enumerate() {
+                    if b == b' ' {
+                        expanded.push(Tok::from_raw(
+                            KindTag::Letters,
+                            0,
+                            tok.span.slice(start, i - start),
+                        ));
+                        expanded.push(Tok::from_raw(KindTag::Space, 0, tok.span.slice(i, 1)));
+                        start = i + 1;
+                    }
+                }
+                expanded.push(Tok::from_raw(
+                    KindTag::Letters,
+                    0,
+                    tok.span.slice(start, bytes.len() - start),
+                ));
+            } else {
+                expanded.push(tok);
+            }
+        }
+        if old_pos >= old_len {
+            new_pos = expanded.len();
+        }
+        if !self.skips.is_empty() {
+            index_map.push(expanded.len());
+            let old_skips = std::mem::take(&mut self.skips);
+            for (from, to) in old_skips {
+                let new_from = index_map.get(from).copied().unwrap_or(expanded.len());
+                let new_to = index_map.get(to).copied().unwrap_or(expanded.len());
+                self.skips.insert(new_from, new_to);
+            }
+            new_pos = index_map.get(old_pos).copied().unwrap_or(expanded.len());
+        }
+        self.tokens = expanded;
+        self.position = new_pos;
+        self.group_ends = std::cell::OnceCell::new();
+        self.closed_begins = std::cell::OnceCell::new();
+        self.conditionals = std::cell::OnceCell::new();
+        self.failed_arguments = None;
+        self.failed_delimiters.clear();
     }
 
     /// Puts consumed tokens back into the input: the first one is next.
@@ -349,6 +402,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     fn with_copy<T>(&mut self, tokens: Vec<Tok>, run: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         self.nested(|parser| {
             let saved_tokens = std::mem::replace(&mut parser.tokens, tokens);
+            let saved_has_text_runs = std::mem::replace(&mut parser.has_text_runs, false);
             let saved_position = std::mem::replace(&mut parser.position, 0);
             let saved_pending = std::mem::take(&mut parser.pending);
             let saved_origins = std::mem::take(&mut parser.pending_origins);
@@ -373,6 +427,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             parser.failed_arguments = saved_failed;
             parser.failed_delimiters = saved_delimiters;
             parser.tokens = saved_tokens;
+            parser.has_text_runs = saved_has_text_runs;
             parser.position = saved_position;
             parser.pending = saved_pending;
             parser.pending_origins = saved_origins;
@@ -440,6 +495,149 @@ pub(super) fn match_environments(tokens: &[Tok], input: &str, pool: &TextPool) -
         }
     }
     closed
+}
+
+#[inline]
+pub(super) fn advance_line_cursor(
+    input: &str,
+    input_is_ascii: bool,
+    cursor: &mut (usize, u32, usize),
+    line_offsets: &std::cell::OnceCell<Vec<usize>>,
+    last_line_idx: &std::cell::Cell<usize>,
+    offset: usize,
+) -> (u32, u32) {
+    let (cur_off, line, line_start) = cursor;
+    let clamped = offset.min(input.len());
+    if clamped >= *cur_off && clamped - *cur_off <= 16_384 {
+        const MASK7F: u64 = 0x7F7F_7F7F_7F7F_7F7F;
+        const HI: u64 = 0x8080_8080_8080_8080;
+        const NL: u64 = 0x0A0A_0A0A_0A0A_0A0A;
+        let slice = &input.as_bytes()[*cur_off..clamped];
+        let mut nl_count = 0u32;
+        let mut last_nl: Option<usize> = None;
+        let mut i = 0usize;
+        while i + 8 <= slice.len() {
+            let word = u64::from_ne_bytes([
+                slice[i],
+                slice[i + 1],
+                slice[i + 2],
+                slice[i + 3],
+                slice[i + 4],
+                slice[i + 5],
+                slice[i + 6],
+                slice[i + 7],
+            ]);
+            let x = word ^ NL;
+            let mask = !(((x & MASK7F) + MASK7F) | x) & HI;
+            if mask != 0 {
+                nl_count = nl_count.saturating_add(mask.count_ones());
+                #[cfg(target_endian = "little")]
+                let last_in_word = 7 - (mask.leading_zeros() as usize >> 3);
+                #[cfg(target_endian = "big")]
+                let last_in_word = 7 - (mask.trailing_zeros() as usize >> 3);
+                last_nl = Some(i + last_in_word);
+            }
+            i += 8;
+        }
+        while i < slice.len() {
+            if slice[i] == b'\n' {
+                nl_count = nl_count.saturating_add(1);
+                last_nl = Some(i);
+            }
+            i += 1;
+        }
+        if let Some(rel) = last_nl {
+            *line = line.saturating_add(nl_count);
+            *line_start = *cur_off + rel + 1;
+        }
+        *cur_off = clamped;
+        let col = if input_is_ascii {
+            clamped - *line_start
+        } else {
+            input
+                .get(*line_start..clamped)
+                .map_or(0, |s| s.chars().count())
+        };
+        return (*line, u32::try_from(col + 1).unwrap_or(u32::MAX));
+    }
+    offset_line_column_slow(
+        input,
+        input_is_ascii,
+        cursor,
+        line_offsets,
+        last_line_idx,
+        clamped,
+    )
+}
+
+#[cold]
+#[inline(never)]
+fn offset_line_column_slow(
+    input: &str,
+    input_is_ascii: bool,
+    cursor: &mut (usize, u32, usize),
+    line_offsets: &std::cell::OnceCell<Vec<usize>>,
+    last_line_idx: &std::cell::Cell<usize>,
+    clamped: usize,
+) -> (u32, u32) {
+    let (cur_off, line, line_start) = cursor;
+    let offsets = line_offsets.get_or_init(|| {
+        std::iter::once(0)
+            .chain(input.match_indices('\n').map(|(index, _)| index + 1))
+            .collect()
+    });
+    let cached = last_line_idx.get();
+    let line_idx = if let Some(&start) = offsets.get(cached)
+        && clamped >= start
+    {
+        if offsets.get(cached + 1).is_none_or(|&next| clamped < next) {
+            cached
+        } else if offsets.get(cached + 2).is_none_or(|&next2| clamped < next2) {
+            cached + 1
+        } else {
+            offsets
+                .partition_point(|&start| start <= clamped)
+                .saturating_sub(1)
+        }
+    } else {
+        offsets
+            .partition_point(|&start| start <= clamped)
+            .saturating_sub(1)
+    };
+    last_line_idx.set(line_idx);
+    *line_start = offsets.get(line_idx).copied().unwrap_or(0);
+    *line = u32::try_from(line_idx + 1).unwrap_or(u32::MAX);
+    *cur_off = clamped;
+    let col = if input_is_ascii {
+        clamped.saturating_sub(*line_start)
+    } else {
+        input
+            .get(*line_start..clamped)
+            .map_or(0, |s| s.chars().count())
+    };
+    (*line, u32::try_from(col + 1).unwrap_or(u32::MAX))
+}
+
+#[inline]
+pub(super) fn offset_line_column_in(
+    input: &str,
+    input_is_ascii: bool,
+    line_cursor: &std::cell::Cell<(usize, u32, usize)>,
+    line_offsets: &std::cell::OnceCell<Vec<usize>>,
+    last_line_idx: &std::cell::Cell<usize>,
+    offset: usize,
+) -> (u32, u32) {
+    let mut cursor = line_cursor.get();
+    let res = advance_line_cursor(
+        input,
+        input_is_ascii,
+        &mut cursor,
+        line_offsets,
+        last_line_idx,
+        offset,
+    );
+    line_cursor.set(cursor);
+    res
 }
 
 pub(super) fn after_document(tokens: &[Tok], input: &str, pool: &TextPool) -> Option<usize> {

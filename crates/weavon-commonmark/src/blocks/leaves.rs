@@ -1,4 +1,4 @@
-use weavon_ast::Attr;
+use weavon_ast::{Attr, Text};
 
 use super::{Align, CodeBlockData, Kind, Parser, Start, TableData};
 use crate::attrs;
@@ -20,18 +20,23 @@ impl Parser<'_> {
         self.advance_next_nonspace();
         self.advance_offset(level, false);
         self.close_unmatched_blocks();
-        let content = self.line.get(self.offset..).unwrap_or("").to_owned();
-        let mut content = strip_closing_hashes(&content).to_owned();
+        let raw = self.line.get(self.offset..).unwrap_or("");
+        let stripped = strip_closing_hashes(raw);
         let mut attr = Attr::default();
-        if self.config.attributes {
-            let (rest, pairs) = trailing_attributes(&content);
+        let content = if self.config.attributes {
+            let (rest, pairs) = trailing_attributes(stripped);
             if let Some(pairs) = pairs {
-                content = strip_closing_hashes(rest).to_owned();
-                if !content.trim().is_empty() {
+                let inner = strip_closing_hashes(rest);
+                if !inner.trim().is_empty() {
                     attr = attrs::merge(pairs, Attr::default());
                 }
+                Text::new(inner)
+            } else {
+                Text::new(stripped)
             }
-        }
+        } else {
+            Text::new(stripped)
+        };
         let index = self.add_child(Kind::Heading {
             level: level as i64,
             setext: false,
@@ -67,7 +72,7 @@ impl Parser<'_> {
         if fence_char == b'`' && info.contains('`') {
             return Start::None;
         }
-        let info = info.trim_matches([' ', '\t']).to_owned();
+        let info = Text::new(info.trim_matches([' ', '\t']));
         self.close_unmatched_blocks();
         let fence_offset = self.indent;
         self.add_child(Kind::CodeBlock(Box::new(CodeBlockData {
@@ -127,7 +132,7 @@ impl Parser<'_> {
         }
         if content.trim().is_empty() {
             if let Some(node) = self.nodes.get_mut(container) {
-                node.content = content;
+                node.content = Text::from(content);
             }
             return Start::None;
         }
@@ -156,7 +161,7 @@ impl Parser<'_> {
                 level,
                 setext: true,
             };
-            node.content = content;
+            node.content = Text::from(content);
             node.set_attr(attr);
         }
         self.offset = self.line.len();
@@ -164,8 +169,16 @@ impl Parser<'_> {
     }
 
     pub(super) fn start_thematic_break(&mut self) -> Start {
-        let other_after = self.last_other.is_some_and(|i| i >= self.next_nonspace);
-        if self.indented || other_after || !is_thematic_break(self.rest()) {
+        if self.indented {
+            return Start::None;
+        }
+        let last_other = *self.last_other.get_or_insert_with(|| {
+            self.line
+                .bytes()
+                .rposition(|b| !matches!(b, b' ' | b'\t' | b'*' | b'-' | b'_'))
+        });
+        let other_after = last_other.is_some_and(|i| i >= self.next_nonspace);
+        if other_after || !is_thematic_break(self.rest()) {
             return Start::None;
         }
         self.close_unmatched_blocks();
@@ -181,25 +194,21 @@ impl Parser<'_> {
         let Some(aligns) = parse_dividers(self.rest()) else {
             return Start::None;
         };
-        let content = self
-            .nodes
-            .get(container)
-            .map(|n| n.content.clone())
-            .unwrap_or_default();
-        let lines: Vec<&str> = content.trim_end_matches('\n').split('\n').collect();
-        let [header_line] = lines.as_slice() else {
+        let Some(node) = self.nodes.get(container) else {
             return Start::None;
         };
+        let header_line = node.content.trim_end_matches('\n');
+        if header_line.contains('\n') {
+            return Start::None;
+        }
         let Some(mut header) = parse_cells(header_line, self.config.sourcepos) else {
             return Start::None;
         };
         if header.len() != aligns.len() {
             return Start::None;
         }
-        self.close_unmatched_blocks();
-        let table = self.tables.len();
         let positions = if self.config.sourcepos {
-            let origin = self.nodes[container]
+            let origin = node
                 .source
                 .as_deref()
                 .and_then(|s| s.anchors.first())
@@ -208,6 +217,8 @@ impl Parser<'_> {
         } else {
             Vec::new()
         };
+        self.close_unmatched_blocks();
+        let table = self.tables.len();
         let marker = self
             .config
             .sourcepos
@@ -250,7 +261,11 @@ impl Parser<'_> {
     }
 
     pub(super) fn add_table_row(&mut self, container: usize) {
-        let mut cells = self.table_row().unwrap_or_default();
+        let mut cells = self
+            .pending_table_row
+            .take()
+            .or_else(|| self.table_row())
+            .unwrap_or_default();
         let positions = self
             .config
             .sourcepos
@@ -261,7 +276,7 @@ impl Parser<'_> {
             cells.truncate(data.aligns.len());
             data.cells += cells.len();
             let mut row: Vec<_> = cells.into_iter().map(|cell| cell.text).collect();
-            row.resize_with(data.aligns.len(), String::new);
+            row.resize_with(data.aligns.len(), Text::default);
             data.rows.push(row);
             if let Some(positions) = positions {
                 data.positions.push(positions);
@@ -280,7 +295,7 @@ impl Parser<'_> {
             fence_char: 0,
             fence_len: 0,
             fence_offset: 0,
-            info: String::new(),
+            info: Text::default(),
         })));
         Start::Leaf
     }
@@ -588,12 +603,8 @@ fn parse_dividers(line: &str) -> Option<Vec<Align>> {
     } else {
         inner
     };
-    let parts: Vec<&str> = inner.split('|').collect();
-    if !has_lead && !has_trail && parts.len() < 2 {
-        return None;
-    }
     let mut aligns = Vec::new();
-    for part in parts {
+    for part in inner.split('|') {
         let p = part.trim_matches([' ', '\t']);
         let left = p.starts_with(':');
         let right = p.ends_with(':') && p.len() > 1;
@@ -611,12 +622,15 @@ fn parse_dividers(line: &str) -> Option<Vec<Align>> {
             (false, false) => Align::Default,
         });
     }
+    if !has_lead && !has_trail && aligns.len() < 2 {
+        return None;
+    }
     Some(aligns)
 }
 
 #[derive(Default)]
 pub(super) struct ParsedCell {
-    text: String,
+    text: Text,
     offset: usize,
     escapes: Vec<usize>,
 }
@@ -676,14 +690,23 @@ fn parse_cells(line: &str, sourcepos: bool) -> Option<Vec<ParsedCell>> {
                 seg_start = i;
             }
             Some(b'|') => {
-                current.push_str(trimmed.get(seg_start..i).unwrap_or(""));
-                cells.push(make_cell(
-                    &current,
-                    leading + start,
-                    std::mem::take(&mut escapes),
-                ));
+                if current.is_empty() {
+                    let seg = trimmed.get(seg_start..i).unwrap_or("");
+                    cells.push(make_cell(
+                        seg,
+                        leading + start,
+                        std::mem::take(&mut escapes),
+                    ));
+                } else {
+                    current.push_str(trimmed.get(seg_start..i).unwrap_or(""));
+                    cells.push(make_cell(
+                        &current,
+                        leading + start,
+                        std::mem::take(&mut escapes),
+                    ));
+                    current.clear();
+                }
                 start = i + 1;
-                current = String::new();
                 pipes += 1;
                 i += 1;
                 seg_start = i;
@@ -692,10 +715,14 @@ fn parse_cells(line: &str, sourcepos: bool) -> Option<Vec<ParsedCell>> {
             _ => i += 1,
         }
     }
-    let tail = trimmed.get(seg_start..).unwrap_or("");
-    current.push_str(tail);
     if !ended_with_pipe {
-        cells.push(make_cell(&current, leading + start, escapes));
+        let tail = trimmed.get(seg_start..).unwrap_or("");
+        if current.is_empty() {
+            cells.push(make_cell(tail, leading + start, escapes));
+        } else {
+            current.push_str(tail);
+            cells.push(make_cell(&current, leading + start, escapes));
+        }
     }
     if pipes == 0 {
         return None;
@@ -711,7 +738,7 @@ fn make_cell(text: &str, offset: usize, mut escapes: Vec<usize>) -> ParsedCell {
     }
     ParsedCell {
         escapes,
-        text: body.trim_end_matches([' ', '\t']).to_owned(),
+        text: Text::new(body.trim_end_matches([' ', '\t'])),
         offset: offset + leading,
     }
 }
@@ -726,11 +753,11 @@ mod tests {
             |cells: Vec<ParsedCell>| cells.into_iter().map(|cell| cell.text).collect::<Vec<_>>();
         assert_eq!(
             parse_cells("| a | b \\| c |", false).map(texts),
-            Some(vec!["a".to_owned(), "b | c".to_owned()])
+            Some(vec![Text::from("a"), Text::from("b | c")])
         );
         assert_eq!(
             parse_cells("a|b", false).map(texts),
-            Some(vec!["a".to_owned(), "b".to_owned()])
+            Some(vec![Text::from("a"), Text::from("b")])
         );
         assert!(parse_cells("ab", false).is_none());
         assert_eq!(

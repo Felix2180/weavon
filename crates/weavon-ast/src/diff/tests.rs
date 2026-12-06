@@ -506,3 +506,51 @@ fn a_table_without_a_header_gets_an_empty_header_and_aligned_separator() {
     let text = render_criticmarkup_diff(&doc(vec![Block::Table(table)]));
     assert_eq!(text, "|   |   |\n|:---|---:|\n| Apple | 1 |\n\n: Fruit");
 }
+
+#[test]
+fn raw_block_and_inline_format_case_differences_report_zero_diff() {
+    let raw_lower = Block::raw_block(Format::new("html"), "<hr/>".into());
+    let raw_upper = Block::raw_block(Format::new("HTML"), "<hr/>".into());
+    assert_eq!(raw_lower, raw_upper);
+    assert_eq!(key(&raw_lower), key(&raw_upper));
+
+    // Direct match (prefix/suffix fast path).
+    let result = diff_documents(
+        &doc(vec![raw_lower.clone()]),
+        &doc(vec![raw_upper.clone()]),
+        &DiffOptions::default(),
+    );
+    assert_eq!(result.stats, stats(1, 0, 0, 0));
+
+    // Interior match after a changed leading block (exercises Myers key hashing).
+    let result = diff_documents(
+        &doc(vec![para("before"), raw_lower, para("end")]),
+        &doc(vec![para("after"), raw_upper, para("end2")]),
+        &DiffOptions::default(),
+    );
+    assert_eq!(result.stats.blocks_unchanged, 1);
+    assert_eq!(result.stats.blocks_modified, 2);
+    assert_eq!(result.stats.blocks_added, 0);
+    assert_eq!(result.stats.blocks_removed, 0);
+
+    // RawInline case-insensitive match inside a changed paragraph.
+    let old_para = Block::Para(vec![
+        Inline::Str("old".into()),
+        Inline::Space,
+        Inline::raw_inline(Format::new("html"), "<b>x</b>".into()),
+        Inline::Space,
+        Inline::Str("tail".into()),
+    ]);
+    let new_para = Block::Para(vec![
+        Inline::Str("new".into()),
+        Inline::Space,
+        Inline::raw_inline(Format::new("HTML"), "<b>x</b>".into()),
+        Inline::Space,
+        Inline::Str("tail2".into()),
+    ]);
+    let (text, diff_stats) = run(vec![old_para], vec![new_para]);
+    assert_eq!(text, "{~~old~>new~~} <b>x</b> {~~tail~>tail2~~}");
+    assert_eq!(diff_stats.blocks_modified, 1);
+    assert_eq!(diff_stats.words_added, 2);
+    assert_eq!(diff_stats.words_removed, 2);
+}

@@ -80,6 +80,11 @@ impl Inlines {
         while i < len {
             let b = bytes[i];
             if b <= b' ' && matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
+                if b == b' ' && i > 0 && i + 1 < len && bytes[i + 1] > b' ' {
+                    self.0.push(Inline::Space);
+                    i += 1;
+                    continue;
+                }
                 let start = i;
                 let mut has_nl = b == b'\n' || b == b'\r';
                 i += 1;

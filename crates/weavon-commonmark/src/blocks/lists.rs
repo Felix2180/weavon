@@ -32,7 +32,8 @@ impl Parser<'_> {
         if (self.indented && !in_list) || self.indent >= 4 || !self.depth_ok() {
             return Start::None;
         }
-        let rest: Vec<u8> = self.rest().bytes().take(16).collect();
+        let rest_bytes = self.rest().as_bytes();
+        let rest = &rest_bytes[..rest_bytes.len().min(16)];
         let in_paragraph = matches!(self.kind(container), Kind::Paragraph);
         // A task list is not a parent list for the marker rules, as in the oracle.
         let parent = match self.kind(container) {
@@ -41,7 +42,7 @@ impl Parser<'_> {
         };
         let (kind, start, marker_len) = match rest.first() {
             Some(&c @ (b'*' | b'+' | b'-')) => (ListKind::Bullet(c), 1, 1),
-            _ => match ordered_marker(&rest, self.config.fancy_lists, parent) {
+            _ => match ordered_marker(rest, self.config.fancy_lists, parent) {
                 Some((style, delim, number, len)) => {
                     if in_paragraph && (number != 1 || style != NumStyle::Decimal) {
                         return Start::None;
@@ -154,7 +155,7 @@ impl Parser<'_> {
             self.next_nonspace = marker;
             self.anchor_content(index, text_start);
             if let Some(node) = self.nodes.get_mut(index) {
-                node.content = text;
+                node.content = weavon_ast::Text::from(text);
                 node.content.push('\n');
             }
             return Start::Consumed;
@@ -174,8 +175,7 @@ impl Parser<'_> {
         if !(after == b' ' || after == b'\t' || self.next_nonspace + 1 >= self.line.len()) {
             return Start::None;
         }
-        let container_kind = self.kind(container).clone();
-        let term = match container_kind {
+        let term = match self.kind(container) {
             Kind::DefItem { .. } => None,
             Kind::Paragraph => Some((container, true)),
             _ => match self.last_block(container) {
@@ -214,20 +214,24 @@ impl Parser<'_> {
     /// Turns a paragraph into a definition list item and puts it into a definition list.
     fn make_def_item(&mut self, para: usize, tight: bool) {
         let parent = self.parent(para);
-        let siblings = self
+        let (position, prev_child) = self
             .nodes
             .get(parent)
-            .map(|n| n.children.clone())
-            .unwrap_or_default();
-        let position = siblings.iter().position(|&c| c == para);
-        let previous = position
-            .and_then(|p| p.checked_sub(1))
-            .and_then(|p| siblings.get(p).copied())
-            .filter(|&p| matches!(self.kind(p), Kind::DefList));
+            .map(|n| {
+                let pos = n.children.iter().rposition(|&c| c == para);
+                let prev = pos
+                    .and_then(|p| p.checked_sub(1))
+                    .and_then(|p| n.children.get(p).copied());
+                (pos, prev)
+            })
+            .unwrap_or((None, None));
+        let previous = prev_child.filter(|&p| matches!(self.kind(p), Kind::DefList));
         let list = match previous {
             Some(list) => {
-                if let Some(node) = self.nodes.get_mut(parent) {
-                    node.children.retain(|&c| c != para);
+                if let Some(node) = self.nodes.get_mut(parent)
+                    && let Some(p) = position
+                {
+                    node.children.remove(p);
                 }
                 list
             }
@@ -277,13 +281,33 @@ impl Parser<'_> {
             return;
         };
         let task_item = matches!(node.kind, Kind::Item(ListData { task: Some(_), .. }));
-        let mut all = node.blanks_slice().to_vec();
+        let mut has_child_blanks = false;
         for &child in &node.children {
             if let Some(list) = self.nodes.get(child)
                 && let Kind::List(data) = list.kind
                 && (task_item || data.task.is_none())
+                && !list.blanks_slice().is_empty()
             {
-                all.extend_from_slice(list.blanks_slice());
+                has_child_blanks = true;
+                break;
+            }
+        }
+        if node.blanks_slice().is_empty() && !has_child_blanks {
+            if let Some(node) = self.nodes.get_mut(item) {
+                node.blank_end = false;
+                node.blank_inside = false;
+            }
+            return;
+        }
+        let mut all = node.blanks_slice().to_vec();
+        if has_child_blanks {
+            for &child in &node.children {
+                if let Some(list) = self.nodes.get(child)
+                    && let Kind::List(data) = list.kind
+                    && (task_item || data.task.is_none())
+                {
+                    all.extend_from_slice(list.blanks_slice());
+                }
             }
         }
         all.sort_unstable_by(|a, b| b.cmp(a));
@@ -309,17 +333,18 @@ impl Parser<'_> {
         let Some(node) = self.nodes.get(list) else {
             return true;
         };
-        let items: Vec<(bool, bool)> = node
-            .children
-            .iter()
-            .filter_map(|&item| self.nodes.get(item).map(|n| (n.blank_inside, n.blank_end)))
-            .collect();
-        let last_end = items.last().is_some_and(|&(_, end)| end);
-        let loose = items.iter().any(|&(inside, _)| inside)
-            || items
-                .iter()
-                .take(items.len().saturating_sub(1))
-                .any(|&(_, end)| end);
+        let mut last_end = false;
+        let mut loose = false;
+        let mut prev_end = false;
+        for &item in &node.children {
+            if let Some(n) = self.nodes.get(item) {
+                if prev_end || n.blank_inside {
+                    loose = true;
+                }
+                prev_end = n.blank_end;
+                last_end = n.blank_end;
+            }
+        }
         let line = self.current_line().saturating_sub(1);
         if last_end
             && let Some(node) = self.nodes.get_mut(list)
@@ -371,14 +396,58 @@ fn fancy_marker(
         return None;
     }
     let start = usize::from(paren);
-    let text = utf8_prefix(rest.get(start..)?);
-    let word_len: usize = text
-        .chars()
-        .take_while(|&c| crate::inlines::is_word_char(c))
-        .map(char::len_utf8)
-        .sum();
-    let word = text.get(..word_len)?;
-    let end = start + word_len;
+    let tail = rest.get(start..)?;
+    let (word, end) = if let Some(first) = tail.first()
+        && *first < 0x80
+    {
+        let mut w = 0;
+        while w < tail.len() && tail[w].is_ascii_alphanumeric() {
+            w += 1;
+        }
+        if tail.get(w).is_some_and(|&b| b >= 0x80) {
+            let text = utf8_prefix(tail);
+            let word_len: usize = text
+                .chars()
+                .take_while(|&c| crate::inlines::is_word_char(c))
+                .map(char::len_utf8)
+                .sum();
+            (text.get(..word_len)?, start + word_len)
+        } else {
+            // Fast delimiter reject before parsing numbers/Roman numerals.
+            let delim_ok = matches!(
+                (paren, tail.get(w)),
+                (true, Some(b')')) | (false, Some(b'.' | b')'))
+            );
+            if !delim_ok || w == 0 {
+                return None;
+            }
+            (std::str::from_utf8(&tail[..w]).ok()?, start + w)
+        }
+    } else {
+        let text = utf8_prefix(tail);
+        let word_len: usize = text
+            .chars()
+            .take_while(|&c| crate::inlines::is_word_char(c))
+            .map(char::len_utf8)
+            .sum();
+        let end = start + word_len;
+        let delim_ok = matches!(
+            (paren, rest.get(end)),
+            (true, Some(b')')) | (false, Some(b'.' | b')'))
+        );
+        if !delim_ok || word_len == 0 {
+            return None;
+        }
+        (text.get(..word_len)?, end)
+    };
+    let delim = match (paren, rest.get(end)) {
+        (true, Some(b')')) => b'(',
+        (false, Some(&d @ (b'.' | b')'))) => d,
+        _ => return None,
+    };
+    if series.is_some_and(|(_, d)| d != delim) {
+        return None;
+    }
     let (style, number) = match series {
         Some((style, _)) => (style, number_in_style(word, style)?),
         None => {
@@ -400,14 +469,6 @@ fn fancy_marker(
             }
         }
     };
-    let delim = match (paren, rest.get(end)) {
-        (true, Some(b')')) => b'(',
-        (false, Some(&d @ (b'.' | b')'))) => d,
-        _ => return None,
-    };
-    if series.is_some_and(|(_, d)| d != delim) {
-        return None;
-    }
     if delim == b'.' && matches!(style, NumStyle::UpperAlpha | NumStyle::UpperRoman) {
         let after = rest.get(end + 1..).unwrap_or(&[]);
         let spaces = after.iter().take_while(|&&b| b == b' ').count();

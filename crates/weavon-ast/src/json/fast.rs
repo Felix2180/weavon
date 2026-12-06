@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 
 use super::decode::{Decimal, small_int};
 use super::parse::unescape;
+use super::swar::{special_bits, starts_with_6, starts_with_8, starts_with_10, starts_with_16};
 use crate::{
     API_VERSION, Alignment, Attr, Block, Caption, Cell, Citation, CitationMode, ColSpec, ColWidth,
     Format, Inline, ListAttributes, ListNumberDelim, ListNumberStyle, MathType, Meta, MetaValue,
@@ -30,18 +31,18 @@ const MAX_DEPTH: usize = 128;
 /// Fast-path byte prefixes for compact `pandoc -t json` tags and common inlines.
 /// Every cursor advance derives from the prefix length so pattern and advance
 /// cannot diverge.
-const COMPACT_TAG_OPEN: &[u8] = br#"{"t":""#;
-const COMPACT_TAG_END: &[u8] = br#""}"#;
-const COMPACT_TAG_CONTENT: &[u8] = br#"","c":"#;
+const COMPACT_TAG_OPEN: &[u8; 6] = br#"{"t":""#;
+const COMPACT_TAG_CONTENT: &[u8; 6] = br#"","c":"#;
 const INLINE_SPACE: &[u8] = br#"{"t":"Space"}"#;
 const INLINE_SOFTBREAK: &[u8] = br#"{"t":"SoftBreak"}"#;
 const COMMA_INLINE_SPACE: &[u8] = br#",{"t":"Space"}"#;
 const COMMA_INLINE_SOFTBREAK: &[u8] = br#",{"t":"SoftBreak"}"#;
 const INLINE_STR_PREFIX: &[u8] = br#"{"t":"Str","c":"#;
-const INLINE_STR_QUOTE: &[u8] = br#"{"t":"Str","c":""#;
-const BLOCK_PARA: &[u8] = br#"{"t":"Para","c":"#;
-const BLOCK_PLAIN: &[u8] = br#"{"t":"Plain","c":"#;
-const EMPTY_ATTR_JSON: &[u8] = br#"["",[],[]]"#;
+const INLINE_STR_QUOTE: &[u8; 16] = br#"{"t":"Str","c":""#;
+const CLOSE_STR_COMMA_SPACE: &[u8; 16] = br#""},{"t":"Space"}"#;
+const BLOCK_PARA: &[u8; 16] = br#"{"t":"Para","c":"#;
+const BLOCK_PLAIN_16: &[u8; 16] = br#"{"t":"Plain","c""#;
+const EMPTY_ATTR_JSON: &[u8; 10] = br#"["",[],[]]"#;
 
 /// Returns the index of the first byte of `bytes` that ends the plain part
 /// of a string: `"`, `\\` or a control character, which the tape parser
@@ -87,8 +88,18 @@ impl<'a> Decoder<'a> {
         self.bytes.get(self.pos).copied()
     }
 
-    #[inline]
+    #[inline(always)]
     fn skip_space(&mut self) {
+        if let Some(&b) = self.bytes.get(self.pos)
+            && b <= b' '
+        {
+            self.skip_space_slow();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn skip_space_slow(&mut self) {
         while let Some(b' ' | b'\n' | b'\r' | b'\t') = self.peek() {
             self.pos += 1;
         }
@@ -181,56 +192,115 @@ impl<'a> Decoder<'a> {
         }
         let mut buffer = self.inline_buffers.pop().unwrap_or_default();
         let can_fast = self.depth < self.limit;
+        let bytes = self.bytes;
+        let text = self.text;
+        let mut pos = self.pos;
         loop {
-            let mut matched = false;
             if can_fast {
-                let tail = self.bytes.get(self.pos..)?;
-                if tail.starts_with(INLINE_STR_QUOTE) {
-                    let start = self.pos + INLINE_STR_QUOTE.len();
-                    if let Some(rel) = string_stop(&tail[INLINE_STR_QUOTE.len()..]) {
+                let tail = bytes.get(pos..)?;
+                if starts_with_16(tail, INLINE_STR_QUOTE) {
+                    let start = pos + 16;
+                    let mut fast_done = false;
+                    #[cfg(target_endian = "little")]
+                    if let Some((first, _)) = bytes[start..].split_first_chunk::<8>() {
+                        let mask = special_bits(u64::from_ne_bytes(*first));
+                        if mask != 0 {
+                            let end = start + ((mask.trailing_zeros() as usize) >> 3);
+                            if bytes[end] == b'"' {
+                                let after = &bytes[end..];
+                                if starts_with_16(after, CLOSE_STR_COMMA_SPACE) {
+                                    let raw = text.get(start..end)?;
+                                    buffer.push(Inline::Str(Text::new(raw)));
+                                    buffer.push(Inline::Space);
+                                    pos = end + 16;
+                                    match bytes.get(pos) {
+                                        Some(b',') => {
+                                            pos += 1;
+                                            continue;
+                                        }
+                                        Some(b']') => {
+                                            self.pos = pos + 1;
+                                            self.depth -= 1;
+                                            break;
+                                        }
+                                        _ => {
+                                            self.pos = pos;
+                                            if !self.more(b']')? {
+                                                break;
+                                            }
+                                            pos = self.pos;
+                                            continue;
+                                        }
+                                    }
+                                }
+                                if after.get(1) == Some(&b'}') {
+                                    let raw = text.get(start..end)?;
+                                    buffer.push(Inline::Str(Text::new(raw)));
+                                    pos = end + 2;
+                                    if bytes[pos..].starts_with(COMMA_INLINE_SOFTBREAK) {
+                                        pos += COMMA_INLINE_SOFTBREAK.len();
+                                        buffer.push(Inline::SoftBreak);
+                                    }
+                                    fast_done = true;
+                                }
+                            }
+                        }
+                    }
+                    if !fast_done && let Some(rel) = string_stop(&tail[16..]) {
                         let end = start + rel;
-                        if self.bytes.get(end) == Some(&b'"')
-                            && self.bytes.get(end + 1) == Some(&b'}')
-                        {
-                            let raw = self.text.get(start..end)?;
+                        if bytes.get(end) == Some(&b'"') && bytes.get(end + 1) == Some(&b'}') {
+                            let raw = text.get(start..end)?;
                             buffer.push(Inline::Str(Text::new(raw)));
-                            self.pos = end + 2;
-                            if let Some(after) = self.bytes.get(self.pos..) {
+                            pos = end + 2;
+                            if let Some(after) = bytes.get(pos..) {
                                 if after.starts_with(COMMA_INLINE_SPACE) {
-                                    self.pos += COMMA_INLINE_SPACE.len();
+                                    pos += COMMA_INLINE_SPACE.len();
                                     buffer.push(Inline::Space);
                                 } else if after.starts_with(COMMA_INLINE_SOFTBREAK) {
-                                    self.pos += COMMA_INLINE_SOFTBREAK.len();
+                                    pos += COMMA_INLINE_SOFTBREAK.len();
                                     buffer.push(Inline::SoftBreak);
                                 }
                             }
-                            matched = true;
+                            fast_done = true;
                         }
                     }
-                } else if tail.starts_with(INLINE_SPACE) {
-                    self.pos += INLINE_SPACE.len();
+                    if !fast_done {
+                        self.pos = pos;
+                        self.inline(&mut buffer)?;
+                        pos = self.pos;
+                    }
+                } else if tail.len() >= INLINE_SPACE.len()
+                    && starts_with_8(tail, br#"{"t":"Sp"#)
+                    && &tail[8..INLINE_SPACE.len()] == br#"ace"}"#
+                {
+                    pos += INLINE_SPACE.len();
                     buffer.push(Inline::Space);
-                    matched = true;
                 } else if tail.starts_with(INLINE_SOFTBREAK) {
-                    self.pos += INLINE_SOFTBREAK.len();
+                    pos += INLINE_SOFTBREAK.len();
                     buffer.push(Inline::SoftBreak);
-                    matched = true;
+                } else {
+                    self.pos = pos;
+                    self.inline(&mut buffer)?;
+                    pos = self.pos;
                 }
-            }
-            if !matched {
+            } else {
+                self.pos = pos;
                 self.inline(&mut buffer)?;
+                pos = self.pos;
             }
-            match self.bytes.get(self.pos) {
-                Some(b',') => self.pos += 1,
+            match bytes.get(pos) {
+                Some(b',') => pos += 1,
                 Some(b']') => {
-                    self.pos += 1;
+                    self.pos = pos + 1;
                     self.depth -= 1;
                     break;
                 }
                 _ => {
+                    self.pos = pos;
                     if !self.more(b']')? {
                         break;
                     }
+                    pos = self.pos;
                 }
             }
         }
@@ -250,13 +320,10 @@ impl<'a> Decoder<'a> {
             let mut matched = false;
             if can_fast {
                 let tail = self.bytes.get(self.pos..)?;
-                let is_para = tail.starts_with(BLOCK_PARA);
-                if is_para || tail.starts_with(BLOCK_PLAIN) {
-                    self.pos += if is_para {
-                        BLOCK_PARA.len()
-                    } else {
-                        BLOCK_PLAIN.len()
-                    };
+                let is_para = starts_with_16(tail, BLOCK_PARA);
+                if is_para || (starts_with_16(tail, BLOCK_PLAIN_16) && tail.get(16) == Some(&b':'))
+                {
+                    self.pos += if is_para { 16 } else { 17 };
                     self.depth += 1;
                     let inlines = self.inlines()?;
                     self.end()?;
@@ -395,7 +462,16 @@ impl<'a> Decoder<'a> {
         Some(())
     }
 
+    #[inline]
     fn int(&mut self) -> Option<i64> {
+        self.skip_space();
+        if let Some(&b) = self.bytes.get(self.pos)
+            && b.is_ascii_digit()
+            && matches!(self.bytes.get(self.pos + 1), Some(b',' | b']' | b'}'))
+        {
+            self.pos += 1;
+            return Some(i64::from(b - b'0'));
+        }
         let text = self.number()?;
         small_int(text).or_else(|| Decimal::parse(text).to_i64())
     }
@@ -456,22 +532,27 @@ impl<'a> Decoder<'a> {
     /// Reads `{"t":"NAME"}` or `{"t":"NAME","c":` without white space and
     /// without escapes in the name, the form of `pandoc -t json`. Gives
     /// `None` and reads nothing for all other text.
+    #[inline]
     fn compact_tag(&mut self) -> Option<(Cow<'a, str>, bool)> {
         if self.depth >= self.limit {
             return None;
         }
         self.skip_space();
-        let name = self.bytes.get(self.pos..)?.strip_prefix(COMPACT_TAG_OPEN)?;
-        let start = self.pos + COMPACT_TAG_OPEN.len();
-        let end = start + string_stop(name)?;
-        let after_name = self.bytes.get(end..)?;
-        let (content, next) = if after_name.starts_with(COMPACT_TAG_END) {
-            (false, end + COMPACT_TAG_END.len())
-        } else if after_name.starts_with(COMPACT_TAG_CONTENT) {
-            (true, end + COMPACT_TAG_CONTENT.len())
-        } else {
+        let tail = self.bytes.get(self.pos..)?;
+        if !starts_with_6(tail, COMPACT_TAG_OPEN) {
             return None;
-        };
+        }
+        let start = self.pos + 6;
+        let end = start + string_stop(&tail[6..])?;
+        let after_name = self.bytes.get(end..)?;
+        let (content, next) =
+            if after_name.len() >= 2 && after_name[0] == b'"' && after_name[1] == b'}' {
+                (false, end + 2)
+            } else if starts_with_6(after_name, COMPACT_TAG_CONTENT) {
+                (true, end + 6)
+            } else {
+                return None;
+            };
         // `start` and `end` are next to ASCII bytes, so they are character boundaries.
         let name = self.text.get(start..end)?;
         self.pos = next;
@@ -508,9 +589,9 @@ impl<'a> Decoder<'a> {
             && self
                 .bytes
                 .get(self.pos..)
-                .is_some_and(|tail| tail.starts_with(EMPTY_ATTR_JSON))
+                .is_some_and(|tail| starts_with_10(tail, EMPTY_ATTR_JSON))
         {
-            self.pos += EMPTY_ATTR_JSON.len();
+            self.pos += 10;
             return Some(Attr::default());
         }
         self.open(b'[')?;

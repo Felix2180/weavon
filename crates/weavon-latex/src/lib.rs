@@ -18,6 +18,7 @@ mod md5;
 #[cfg(test)]
 mod option_tests;
 pub mod shared;
+mod sink;
 mod standalone;
 mod table;
 #[cfg(test)]
@@ -31,7 +32,9 @@ use weavon_core::{
     CiteMethod, Context, Diagnostic, Error, Extension, LogMessage, MediaBag, Result,
     TemplateWriter, TopLevelDivision, WrapOption, Writer, WriterOptions,
 };
-use weavon_layout::{Sink, Tape};
+use weavon_layout::Tape;
+
+use crate::sink::LatexSink;
 
 pub use escape::{StringContext, escape_uri, string_to_latex, to_label};
 
@@ -68,7 +71,7 @@ pub fn inlines_to_doc(
         context.media = media;
     }
     let doc = result.map(|()| {
-        let out = std::mem::replace(&mut writer.out, Sink::recorder());
+        let out = std::mem::replace(&mut writer.out, LatexSink::recorder());
         out.into_tape().to_doc()
     });
     for warning in writer.warnings {
@@ -127,16 +130,21 @@ fn write(
             Some(_) => Some(writer.meta_context(&doc.meta)?),
             None => None,
         };
-        let blocks = body_blocks(&doc.blocks, options.cite_method);
         writer.out = if options.template.is_some() || cfg!(test) {
-            Sink::recorder()
+            LatexSink::recorder()
         } else {
-            Sink::new(width, usize::MAX)
+            LatexSink::new(width, usize::MAX)
         };
-        writer.out.reserve(blocks.len().saturating_mul(64));
         if beamer {
+            let blocks = body_blocks(&doc.blocks, options.cite_method);
+            writer.out.reserve(blocks.len().saturating_mul(64));
             writer.write_slides(&blocks)?;
+        } else if options.cite_method == CiteMethod::Citeproc {
+            writer.out.reserve(doc.blocks.len().saturating_mul(64));
+            writer.write_blocks(&doc.blocks)?;
         } else {
+            let blocks = body_blocks(&doc.blocks, options.cite_method);
+            writer.out.reserve(blocks.len().saturating_mul(64));
             writer.write_blocks_iter(blocks)?;
         }
         Ok(fields)
@@ -145,7 +153,7 @@ fn write(
         context.media = media;
     }
     let mut fields = body_result?;
-    let out = std::mem::replace(&mut writer.out, Sink::recorder());
+    let out = std::mem::replace(&mut writer.out, LatexSink::recorder());
     let text = match (&options.template, fields.as_mut()) {
         (Some(template), Some(fields)) => {
             let body = out.into_tape();
@@ -163,7 +171,7 @@ fn write(
     Ok(text.into())
 }
 
-fn finish_fragment(out: Sink, width: Option<usize>) -> String {
+fn finish_fragment(out: LatexSink, width: Option<usize>) -> String {
     if out.is_recorder() {
         let tape = out.into_tape();
         let text = tape.render(width);
@@ -179,7 +187,7 @@ fn finish_fragment(out: Sink, width: Option<usize>) -> String {
 /// the tape and the document of `weavon_layout` give the same text.
 #[cfg(test)]
 fn check_layout(tape: &Tape, text: &str, width: Option<usize>) {
-    let mut live = Sink::new(width, usize::MAX);
+    let mut live = weavon_layout::Sink::new(width, usize::MAX);
     live.append(tape);
     assert_eq!(
         live.finish().as_deref(),
@@ -223,7 +231,11 @@ pub(crate) struct LatexWriter<'a> {
     pub(crate) smart: bool,
     pub(crate) csquotes: bool,
     /// The output sink: a streaming layout engine, or a recorder for templates.
-    pub(crate) out: Sink,
+    pub(crate) out: LatexSink,
+    /// Reusable scratch buffer for escaping text without per-word heap allocations.
+    pub(crate) escape_buf: String,
+    /// Reusable scratch buffer for highlighted code blocks and inline code.
+    pub(crate) highlight_buf: String,
     /// The language of the BibLaTeX page labels.
     citation_lang: Option<String>,
     pub(crate) max_depth: usize,
@@ -323,7 +335,9 @@ impl<'a> LatexWriter<'a> {
                 .variables
                 .get("csquotes")
                 .is_some_and(standalone::csquotes_enabled),
-            out: Sink::recorder(),
+            out: LatexSink::recorder(),
+            escape_buf: String::new(),
+            highlight_buf: String::new(),
             citation_lang: None,
             max_depth,
             depth: 0,
@@ -427,6 +441,24 @@ impl<'a> LatexWriter<'a> {
 
     pub(crate) fn escape(&self, context: StringContext, text: &str) -> String {
         escape::escape_string(context, text, self.smart, self.options.prefer_ascii)
+    }
+
+    /// Escapes `text` into the reusable scratch buffer and emits it to `self.out`.
+    #[inline]
+    pub(crate) fn write_escaped_text(&mut self, context: StringContext, text: &str) {
+        self.escape_buf.clear();
+        escape::escape_into(
+            context,
+            text,
+            self.smart,
+            self.options.prefer_ascii,
+            &mut self.escape_buf,
+        );
+        if self.escape_buf.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+            self.out.text_sized(&self.escape_buf, self.escape_buf.len());
+        } else {
+            self.out.text(&self.escape_buf);
+        }
     }
 
     pub(crate) fn top_level_offset(&self) -> i64 {

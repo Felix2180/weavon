@@ -1,4 +1,4 @@
-use weavon_ast::Attr;
+use weavon_ast::{Attr, Text};
 
 use super::leaves::parse_reference;
 use super::{Continue, Kind, Parser, Start, alert_title};
@@ -7,10 +7,40 @@ use crate::scan::is_space_or_tab;
 
 impl Parser<'_> {
     pub(super) fn continue_block(&mut self, container: usize) -> Continue {
-        let kind = self.kind(container).clone();
-        match kind {
-            Kind::Document | Kind::List(_) => Continue::Matched,
-            Kind::BlockQuote => {
+        enum Cont {
+            Matched,
+            NotMatched,
+            BlockQuote,
+            Item(super::ListData),
+            FootnoteDef,
+            Div,
+            Definition(usize),
+            FencedCode(u8, usize, usize),
+            IndentedCode,
+            HtmlBlock(u8),
+            Paragraph,
+            Table(usize),
+        }
+        let cont = match self.kind(container) {
+            Kind::Document | Kind::List(_) | Kind::DefList | Kind::DefItem { .. } => Cont::Matched,
+            Kind::Heading { .. } | Kind::ThematicBreak => Cont::NotMatched,
+            Kind::BlockQuote => Cont::BlockQuote,
+            Kind::Item(data) => Cont::Item(*data),
+            Kind::FootnoteDef(_) => Cont::FootnoteDef,
+            Kind::Div { .. } => Cont::Div,
+            Kind::Definition { indent } => Cont::Definition(*indent),
+            Kind::CodeBlock(code) if code.fenced => {
+                Cont::FencedCode(code.fence_char, code.fence_len, code.fence_offset)
+            }
+            Kind::CodeBlock(_) => Cont::IndentedCode,
+            Kind::HtmlBlock(t) => Cont::HtmlBlock(*t),
+            Kind::Paragraph => Cont::Paragraph,
+            Kind::Table(table) => Cont::Table(*table),
+        };
+        match cont {
+            Cont::Matched => Continue::Matched,
+            Cont::NotMatched => Continue::NotMatched,
+            Cont::BlockQuote => {
                 if !self.indented && self.byte(self.next_nonspace) == b'>' {
                     self.advance_next_nonspace();
                     self.advance_offset(1, false);
@@ -22,7 +52,7 @@ impl Parser<'_> {
                     Continue::NotMatched
                 }
             }
-            Kind::Item(data) => {
+            Cont::Item(data) => {
                 // After a blank line, an item with no closed child continues only on a blank
                 // line (`listItemSpec`). The open last child is on the node stack upstream, not a
                 // child yet. A block of attribute lines is a child of the item upstream.
@@ -48,7 +78,7 @@ impl Parser<'_> {
                 }
                 Continue::Matched
             }
-            Kind::FootnoteDef(_) => {
+            Cont::FootnoteDef => {
                 if self.blank {
                     self.advance_next_nonspace();
                 } else if self.indent >= 4 {
@@ -58,7 +88,7 @@ impl Parser<'_> {
                 }
                 Continue::Matched
             }
-            Kind::Div { .. } => {
+            Cont::Div => {
                 if self.div_close_target() == Some(container) {
                     self.record_line(container, self.next_nonspace);
                     let parent = self.parent(container);
@@ -74,8 +104,7 @@ impl Parser<'_> {
                 }
                 Continue::Matched
             }
-            Kind::DefList | Kind::DefItem { .. } => Continue::Matched,
-            Kind::Definition { indent } => {
+            Cont::Definition(indent) => {
                 if self.indent >= indent {
                     self.advance_offset(indent, true);
                 } else if self.blank {
@@ -85,29 +114,29 @@ impl Parser<'_> {
                 }
                 Continue::Matched
             }
-            Kind::Heading { .. } | Kind::ThematicBreak => Continue::NotMatched,
-            Kind::CodeBlock(code) => {
-                if code.fenced {
-                    let rest = self.rest().as_bytes();
-                    let run = rest.iter().take_while(|&&b| b == code.fence_char).count();
-                    let after = rest.get(run..).unwrap_or(&[]);
-                    if self.indent <= 3
-                        && run >= code.fence_len
-                        && run >= 3
-                        && after.iter().all(|&b| is_space_or_tab(b))
-                    {
-                        self.record_line(container, self.next_nonspace);
-                        self.finalize(container);
-                        self.add_empty_paragraph();
-                        return Continue::LineDone;
-                    }
-                    let mut i = code.fence_offset;
-                    while i > 0 && is_space_or_tab(self.byte(self.offset)) {
-                        self.advance_offset(1, true);
-                        i -= 1;
-                    }
-                    Continue::Matched
-                } else if self.indent >= 4 {
+            Cont::FencedCode(fence_char, fence_len, fence_offset) => {
+                let rest = self.rest().as_bytes();
+                let run = rest.iter().take_while(|&&b| b == fence_char).count();
+                let after = rest.get(run..).unwrap_or(&[]);
+                if self.indent <= 3
+                    && run >= fence_len
+                    && run >= 3
+                    && after.iter().all(|&b| is_space_or_tab(b))
+                {
+                    self.record_line(container, self.next_nonspace);
+                    self.finalize(container);
+                    self.add_empty_paragraph();
+                    return Continue::LineDone;
+                }
+                let mut i = fence_offset;
+                while i > 0 && is_space_or_tab(self.byte(self.offset)) {
+                    self.advance_offset(1, true);
+                    i -= 1;
+                }
+                Continue::Matched
+            }
+            Cont::IndentedCode => {
+                if self.indent >= 4 {
                     self.advance_offset(4, true);
                     Continue::Matched
                 } else if self.blank {
@@ -117,32 +146,31 @@ impl Parser<'_> {
                     Continue::NotMatched
                 }
             }
-            Kind::HtmlBlock(t) => {
+            Cont::HtmlBlock(t) => {
                 if self.blank && (t == 6 || t == 7) {
                     Continue::NotMatched
                 } else {
                     Continue::Matched
                 }
             }
-            Kind::Paragraph => {
+            Cont::Paragraph => {
                 if self.blank {
                     Continue::NotMatched
                 } else {
                     Continue::Matched
                 }
             }
-            Kind::Table(_) => {
-                let full = match kind {
-                    Kind::Table(table) => self.tables.get(table).is_some_and(|data| {
-                        data.rows.len() * data.aligns.len() - data.cells
-                            > self.config.max_added_cells
-                    }),
-                    _ => false,
-                };
-                if self.blank || full || self.table_row().is_none() {
+            Cont::Table(table) => {
+                let full = self.tables.get(table).is_some_and(|data| {
+                    data.rows.len() * data.aligns.len() - data.cells > self.config.max_added_cells
+                });
+                if self.blank || full {
                     Continue::NotMatched
-                } else {
+                } else if let Some(row) = self.table_row() {
+                    self.pending_table_row = Some(row);
                     Continue::Matched
+                } else {
+                    Continue::NotMatched
                 }
             }
         }
@@ -329,7 +357,7 @@ impl Parser<'_> {
                 && alert_title(name).is_some()
             {
                 if let Some(node) = self.nodes.get_mut(index) {
-                    node.content = name.to_uppercase();
+                    node.content = Text::from(name.to_uppercase());
                 }
                 self.add_empty_paragraph();
                 return Start::Consumed;
@@ -438,8 +466,27 @@ impl Parser<'_> {
         if let Some(node) = self.nodes.get_mut(index) {
             node.open = false;
         }
-        let kind = self.kind(index).clone();
-        if matches!(kind, Kind::Div { .. })
+        enum Fin {
+            Other,
+            Div,
+            DefList,
+            Paragraph,
+            IndentedCode,
+            Item,
+            List(super::ListData),
+            FootnoteDef,
+        }
+        let fin = match self.kind(index) {
+            Kind::Div { .. } => Fin::Div,
+            Kind::DefList => Fin::DefList,
+            Kind::Paragraph => Fin::Paragraph,
+            Kind::CodeBlock(code) if !code.fenced => Fin::IndentedCode,
+            Kind::Item(_) => Fin::Item,
+            Kind::List(data) => Fin::List(*data),
+            Kind::FootnoteDef(_) => Fin::FootnoteDef,
+            _ => Fin::Other,
+        };
+        if matches!(fin, Fin::Div)
             && let Some(position) = self
                 .open_divs
                 .iter()
@@ -456,7 +503,7 @@ impl Parser<'_> {
             }
         }
         if self.config.positions
-            && matches!(kind, Kind::Div { .. } | Kind::DefList)
+            && matches!(fin, Fin::Div | Fin::DefList)
             && let Some(node) = self.nodes.get_mut(index)
             && let Some(source) = node.source.as_deref_mut()
         {
@@ -469,8 +516,8 @@ impl Parser<'_> {
                     + usize::from(closing_line || self.at_end),
             );
         }
-        match kind {
-            Kind::Paragraph => {
+        match fin {
+            Fin::Paragraph => {
                 let mut content = self
                     .nodes
                     .get_mut(index)
@@ -478,11 +525,10 @@ impl Parser<'_> {
                     .unwrap_or_default();
                 let refs_len = self.ref_definitions_len(index, &content);
                 if refs_len > 0 {
-                    content.drain(..refs_len);
+                    content = Text::new(&content[refs_len..]);
+                } else if content.capacity() > content.len().saturating_mul(2).saturating_add(256) {
+                    content = Text::new(&content);
                 }
-                // The text stays in the tree until the conversion ends; give
-                // back the room that `add_line` reserved.
-                content.shrink_to_fit();
                 let empty = content.trim_matches([' ', '\t', '\n']).is_empty()
                     && !self.nodes.get(index).is_some_and(|n| n.keep);
                 if let Some(node) = self.nodes.get_mut(index) {
@@ -497,7 +543,7 @@ impl Parser<'_> {
                     p.removed_children += 1;
                 }
             }
-            Kind::CodeBlock(code) if !code.fenced => {
+            Fin::IndentedCode => {
                 if let Some(node) = self.nodes.get_mut(index) {
                     let content = std::mem::take(&mut node.content);
                     let mut lines: Vec<&str> = content.split_terminator('\n').collect();
@@ -511,17 +557,17 @@ impl Parser<'_> {
                     }
                     let mut text = lines.join("\n");
                     text.push('\n');
-                    node.content = text;
+                    node.content = Text::from(text);
                 }
             }
-            Kind::Item(_) => self.finalize_item_blanks(index),
-            Kind::List(mut data) => {
+            Fin::Item => self.finalize_item_blanks(index),
+            Fin::List(mut data) => {
                 data.tight = self.finalize_list_blanks(index);
                 if let Some(node) = self.nodes.get_mut(index) {
                     node.kind = Kind::List(data);
                 }
             }
-            Kind::FootnoteDef(_) => {
+            Fin::FootnoteDef => {
                 if let Some(node) = self.nodes.get_mut(parent)
                     && node.children.last() == Some(&index)
                 {
@@ -529,7 +575,7 @@ impl Parser<'_> {
                 }
                 self.notes.push(index);
             }
-            _ => {}
+            Fin::Other | Fin::Div | Fin::DefList => {}
         }
         self.tip = parent;
     }

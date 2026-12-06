@@ -8,8 +8,8 @@ use weavon_layout::Tape;
 
 use crate::LatexWriter;
 use crate::escape::{StringContext, to_label};
-use crate::highlight::{Highlight, highlight_escape};
-use crate::inlines::is_invalid_in_bookmark;
+use crate::highlight::highlight_escape;
+use crate::inlines::{is_invalid_in_bookmark, is_plain_text};
 
 /// A string of `LANGUAGE_TEXT`: its start and end byte offsets.
 type Span = (u16, u16);
@@ -425,13 +425,11 @@ impl LatexWriter<'_> {
 
     /// Writes one item of a `vsep` sequence into `self.out`.
     ///
-    /// Streams directly for the first item and for items known to emit at least
-    /// one event. Records potentially empty later items into a pooled tape so
-    /// an empty item never leaves a trailing blank line.
+    /// Streams directly without temporary tapes by deferring the separating
+    /// blank line in [`LatexSink`] until the first event that emits output.
     pub(crate) fn write_vsep_item(
         &mut self,
         wrote: &mut bool,
-        definitely_non_empty: bool,
         render: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<()> {
         if !*wrote {
@@ -442,68 +440,10 @@ impl LatexWriter<'_> {
             }
             return Ok(());
         }
-        if definitely_non_empty {
-            self.out.blankline();
-            let mark = self.out.mark();
-            render(self)?;
-            debug_assert!(
-                self.out.wrote_since(mark),
-                "definitely_non_empty block wrote nothing"
-            );
-            return Ok(());
-        }
-        let tape = self.record(render)?;
-        if !tape.is_empty() {
-            self.out.blankline();
-            self.emit(tape);
-        } else {
-            self.out.recycle(tape);
-        }
-        Ok(())
-    }
-
-    /// Returns `true` when `block` is guaranteed to emit at least one layout event.
-    pub(crate) fn block_definitely_non_empty(&self, block: &Block) -> bool {
-        match block {
-            Block::HorizontalRule | Block::CodeBlock(_) | Block::Table(_) => true,
-            Block::BulletList(items) => !items.is_empty(),
-            Block::OrderedList(b) => !b.1.is_empty(),
-            Block::DefinitionList(items) => !items.is_empty(),
-            Block::BlockQuote(blocks) => {
-                !self.beamer
-                    || !matches!(
-                        blocks.as_slice(),
-                        [
-                            Block::BulletList(_)
-                                | Block::OrderedList(..)
-                                | Block::DefinitionList(_)
-                        ]
-                    )
-            }
-            Block::Header(b) => self.adjusted_header_level(b.0) <= 5,
-            Block::Para(inlines)
-                if inlines.is_empty()
-                    && self.options.extensions.contains(Extension::EmptyParagraphs) =>
-            {
-                true
-            }
-            Block::Para(inlines) if self.beamer && is_pause(inlines) => true,
-            Block::Para(inlines) | Block::Plain(inlines) => {
-                !self.skip_invalid
-                    && !self.skip_notes
-                    && inlines.iter().any(|inline| {
-                        matches!(inline, Inline::Str(text) if !text.is_empty())
-                            || matches!(
-                                inline,
-                                Inline::Space
-                                    | Inline::SoftBreak
-                                    | Inline::Code(_)
-                                    | Inline::Math(..)
-                            )
-                    })
-            }
-            Block::LineBlock(_) | Block::RawBlock(_) | Block::Figure(_) | Block::Div(_) => false,
-        }
+        let sep = self.out.defer_blankline();
+        let result = render(self);
+        self.out.end_deferred_sep(sep);
+        result
     }
 
     /// Renders a slice of blocks into `self.out`, separated by blank lines.
@@ -528,8 +468,7 @@ impl LatexWriter<'_> {
         blocks: impl IntoIterator<Item = &'b Block>,
     ) -> Result<()> {
         for block in blocks {
-            let non_empty = self.block_definitely_non_empty(block);
-            self.write_vsep_item(wrote, non_empty, |w| w.write_block_with_notes(block))?;
+            self.write_vsep_item(wrote, |w| w.write_block_with_notes(block))?;
         }
         Ok(())
     }
@@ -742,23 +681,26 @@ impl LatexWriter<'_> {
             self.out.text(code);
             self.out.cr();
             self.out.text("\\end{lstlisting}");
-        } else if let Some(highlight) = self.highlight(attr, code, false) {
-            match highlight {
-                Highlight::Code(formatted) => {
+        } else if let Some(outcome) = self.highlight_into(attr, code, false) {
+            match outcome {
+                crate::highlight::HighlightOutcome::Written => {
                     self.usage.highlighting = true;
-                    self.out.text(&formatted);
+                    self.emit_highlighted_block();
                 }
-                Highlight::Failed => {
+                crate::highlight::HighlightOutcome::Failed => {
                     inner_line_end = false;
                     self.out.text_parts(&["\\begin{", verbatim, "}"]);
                     self.out.cr();
-                    self.out.text(code);
+                    self.write_raw_code_body(code);
                     self.out.cr();
                     self.out.text_parts(&["\\end{", verbatim, "}"]);
                 }
             }
-        } else if code.contains(&format!("\\end{{{verbatim}}}"))
-            || (!attr.classes.is_empty() && self.options.highlight_style.is_some())
+        } else if code.contains(if self.in_note {
+            "\\end{Verbatim}"
+        } else {
+            "\\end{verbatim}"
+        }) || (!attr.classes.is_empty() && self.options.highlight_style.is_some())
         {
             self.usage.highlighting = true;
             let mut options = String::new();
@@ -792,7 +734,7 @@ impl LatexWriter<'_> {
             inner_line_end = false;
             self.out.text_parts(&["\\begin{", verbatim, "}"]);
             self.out.cr();
-            self.out.text(code);
+            self.write_raw_code_body(code);
             self.out.cr();
             self.out.text_parts(&["\\end{", verbatim, "}"]);
         }
@@ -803,6 +745,27 @@ impl LatexWriter<'_> {
         if !self.options.listings {
             self.out.cr();
         }
+    }
+
+    fn write_raw_code_body(&mut self, code: &str) {
+        let bytes = code.as_bytes();
+        if !bytes.is_empty() && bytes[0] != b'\n' && bytes[bytes.len() - 1] != b'\n' {
+            let mut last_nl = None;
+            let mut all_printable = true;
+            for (i, &b) in bytes.iter().enumerate() {
+                if b == b'\n' {
+                    last_nl = Some(i);
+                } else if !(0x20..=0x7e).contains(&b) {
+                    all_printable = false;
+                    break;
+                }
+            }
+            if all_printable && let Some(nl) = last_nl {
+                self.out.text_ascii_multiline(code, bytes.len() - nl - 1);
+                return;
+            }
+        }
+        self.out.text(code);
     }
 
     fn write_list_item(&mut self, blocks: &[Block], task_list: bool) -> Result<()> {
@@ -1015,28 +978,38 @@ impl LatexWriter<'_> {
         }
         let mut notes: Vec<Vec<(usize, Tape)>> = Vec::new();
         for (term, definitions) in items {
-            let has_equals = term
-                .iter()
-                .any(|inline| matches!(inline, Inline::Str(text) if text.contains('=')));
-            let was_in_term = std::mem::replace(&mut self.in_term, true);
-            let term = self.with_note_marks(|writer| writer.record(|w| w.write_inlines(term)));
-            self.in_term = was_in_term;
-            let (term_tape, term_notes) = term?;
-            if !term_notes.is_empty() {
-                notes.push(term_notes);
-            }
-            // A closing bracket or an equals sign can change how LaTeX reads the label.
-            let text = term_tape.render(None);
-            let braced = has_equals || text.replace("{]}", "").replace("\\]", "").contains(']');
+            let plain_term =
+                !self.options.prefer_ascii && self.depth < self.max_depth && is_plain_term(term);
             self.out.cr();
-            if braced {
-                self.out.text("\\item[{");
-                self.emit(term_tape);
-                self.out.text("}]");
-            } else {
+            if plain_term {
+                let was_in_term = std::mem::replace(&mut self.in_term, true);
                 self.out.text("\\item[");
-                self.emit(term_tape);
+                let res = self.write_inlines(term);
+                self.in_term = was_in_term;
+                res?;
                 self.out.text("]");
+            } else {
+                let has_equals = term
+                    .iter()
+                    .any(|inline| matches!(inline, Inline::Str(text) if text.contains('=')));
+                let was_in_term = std::mem::replace(&mut self.in_term, true);
+                let term = self.with_note_marks(|writer| writer.record(|w| w.write_inlines(term)));
+                self.in_term = was_in_term;
+                let (term_tape, term_notes) = term?;
+                if !term_notes.is_empty() {
+                    notes.push(term_notes);
+                }
+                // A closing bracket or an equals sign can change how LaTeX reads the label.
+                let braced = has_equals || has_unescaped_close_bracket(&term_tape.render(None));
+                if braced {
+                    self.out.text("\\item[{");
+                    self.emit(term_tape);
+                    self.out.text("}]");
+                } else {
+                    self.out.text("\\item[");
+                    self.emit(term_tape);
+                    self.out.text("]");
+                }
             }
             let first = definitions.first().and_then(|blocks| blocks.first());
             if matches!(first, Some(Block::Header(..) | Block::CodeBlock(..))) {
@@ -1112,11 +1085,6 @@ impl LatexWriter<'_> {
     }
 
     fn write_header_inner(&mut self, level: i64, attr: &Attr, inlines: &[Inline]) -> Result<()> {
-        let outer_saw_invalid = std::mem::replace(&mut self.saw_invalid, false);
-        let text = self.record(|w| w.write_inlines(inlines));
-        let invalid = self.saw_invalid;
-        self.saw_invalid |= outer_saw_invalid;
-        let text = text?;
         let level = self.adjusted_header_level(level);
         let section = match level {
             ..-1 => "",
@@ -1128,12 +1096,42 @@ impl LatexWriter<'_> {
             4 => "paragraph",
             5 => "subparagraph",
             _ => {
-                self.emit(text);
-                return Ok(());
+                return self.write_inlines(inlines);
             }
         };
         let unnumbered = attr.has_class("unnumbered");
         let unlisted = attr.has_class("unlisted");
+        let star = if unnumbered { "*" } else { "" };
+        if !self.options.prefer_ascii
+            && self.options.wrap_text != weavon_core::WrapOption::WrapPreserve
+            && self.depth < self.max_depth
+            && is_plain_heading_inlines(inlines)
+        {
+            if self.in_quote {
+                self.out.text("\\mbox{}%");
+                self.out.cr();
+            }
+            self.out.text_parts(&["\\", section, star, "{"]);
+            self.write_inlines(inlines)?;
+            self.out.text("}");
+            if !attr.id.is_empty() {
+                let label = crate::escape::to_label_cow(&attr.id);
+                self.out.text_parts(&["\\label{", &label, "}"]);
+            }
+            if unnumbered && !unlisted {
+                self.out.cr();
+                self.out
+                    .text_parts(&["\\addcontentsline{toc}{", section, "}{"]);
+                self.write_inlines(inlines)?;
+                self.out.text("}");
+            }
+            return Ok(());
+        }
+        let outer_saw_invalid = std::mem::replace(&mut self.saw_invalid, false);
+        let text = self.record(|w| w.write_inlines(inlines));
+        let invalid = self.saw_invalid;
+        self.saw_invalid |= outer_saw_invalid;
+        let text = text?;
         let only_invalid = inlines.iter().all(is_invalid_in_bookmark);
         let optional = if !unnumbered && invalid && !only_invalid {
             let cleaned = self.without_invalid(|w| w.record(|w| w.write_inlines(inlines)))?;
@@ -1151,7 +1149,6 @@ impl LatexWriter<'_> {
             &weavon_core::shared::stringify(inlines),
         );
         let is_plain = text.render(None) == plain;
-        let star = if unnumbered { "*" } else { "" };
         if self.in_quote {
             self.out.text("\\mbox{}%");
             self.out.cr();
@@ -1174,7 +1171,7 @@ impl LatexWriter<'_> {
             self.out.text("}}");
         }
         if !attr.id.is_empty() {
-            let label = to_label(&attr.id);
+            let label = crate::escape::to_label_cow(&attr.id);
             self.out.text_parts(&["\\label{", &label, "}"]);
         }
         if unnumbered && !unlisted {
@@ -1209,8 +1206,8 @@ impl LatexWriter<'_> {
             self.out.text("\\begin{center}");
             self.out.cr();
             let mut wrote = false;
-            self.write_vsep_item(&mut wrote, false, |w| w.write_blocks(blocks))?;
-            self.write_vsep_item(&mut wrote, false, |w| w.write_caption_text(&caption.long))?;
+            self.write_vsep_item(&mut wrote, |w| w.write_blocks(blocks))?;
+            self.write_vsep_item(&mut wrote, |w| w.write_caption_text(&caption.long))?;
             self.out.cr();
             self.out.text("\\end{center}");
             return Ok(());
@@ -1607,6 +1604,56 @@ fn is_pause(inlines: &[Inline]) -> bool {
 
 /// A list is tight when each item starts with a `Plain` block or holds only
 /// a tight list.
+fn is_plain_heading_inlines(inlines: &[Inline]) -> bool {
+    let mut prev_space = true;
+    for inline in inlines {
+        match inline {
+            Inline::Str(text) => {
+                if text.is_empty()
+                    || !is_plain_text(text)
+                    || text.starts_with(' ')
+                    || text.ends_with(' ')
+                    || text.contains("  ")
+                {
+                    return false;
+                }
+                prev_space = false;
+            }
+            Inline::Space | Inline::SoftBreak => {
+                if prev_space {
+                    return false;
+                }
+                prev_space = true;
+            }
+            _ => return false,
+        }
+    }
+    inlines.is_empty() || !prev_space
+}
+
+fn is_plain_term(inlines: &[Inline]) -> bool {
+    inlines.iter().all(|inline| match inline {
+        Inline::Str(text) => is_plain_text(text) && !text.contains('='),
+        Inline::Space | Inline::SoftBreak => true,
+        _ => false,
+    })
+}
+
+fn has_unescaped_close_bracket(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b']' {
+            let is_braced =
+                i > 0 && i + 1 < bytes.len() && bytes[i - 1] == b'{' && bytes[i + 1] == b'}';
+            let is_escaped = i > 0 && bytes[i - 1] == b'\\';
+            if !is_braced && !is_escaped {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn is_tight(items: &[Vec<Block>], max_depth: usize) -> bool {
     let Some(depth) = max_depth.checked_sub(1) else {
         return false;

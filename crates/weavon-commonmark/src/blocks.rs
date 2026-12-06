@@ -11,7 +11,7 @@ pub(crate) use lists::alert_title;
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use weavon_ast::Attr;
+use weavon_ast::{Attr, Text};
 
 use crate::inlines::LinkDef;
 use crate::scan::is_space_or_tab;
@@ -52,7 +52,7 @@ pub(crate) struct CodeBlockData {
     pub(crate) fence_char: u8,
     pub(crate) fence_len: usize,
     pub(crate) fence_offset: usize,
-    pub(crate) info: String,
+    pub(crate) info: Text,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -105,7 +105,7 @@ pub(crate) struct Node {
     /// Bytes of link definitions removed from the start of the inline text.
     pub(crate) content_origin: usize,
     pub(crate) depth: usize,
-    pub(crate) content: String,
+    pub(crate) content: Text,
     pub(crate) attr: Option<Box<Attr>>,
     /// Attributes from attribute lines before the block.
     pub(crate) block_attrs: Option<Box<attrs::Pairs>>,
@@ -140,7 +140,7 @@ impl Node {
             source: None,
             content_origin: 0,
             depth,
-            content: String::new(),
+            content: Text::default(),
             attr: None,
             block_attrs: None,
             keep: false,
@@ -179,8 +179,8 @@ impl Node {
 #[derive(Debug, Default)]
 pub(crate) struct TableData {
     pub(crate) aligns: Vec<Align>,
-    pub(crate) header: Vec<String>,
-    pub(crate) rows: Vec<Vec<String>>,
+    pub(crate) header: Vec<Text>,
+    pub(crate) rows: Vec<Vec<Text>>,
     pub(crate) positions: Vec<Vec<CellPos>>,
     /// The number of cells that the body rows hold in the source.
     pub(crate) cells: usize,
@@ -244,8 +244,12 @@ struct Parser<'c> {
     pending_attrs: Option<attrs::Pairs>,
     /// The container and the last line of the last block of attribute lines.
     attr_block: Option<(usize, usize)>,
-    /// The position of the last byte of the line that cannot be in a thematic break.
-    last_other: Option<usize>,
+    /// The position of the last byte of the line that cannot be in a thematic break,
+    /// computed lazily on the first thematic-break check for the current line.
+    last_other: Option<Option<usize>>,
+    /// Cached parsed cells for the current line when `continue_block` already
+    /// validated a pipe table continuation row.
+    pending_table_row: Option<Vec<leaves::ParsedCell>>,
 }
 
 /// Result of a block start.
@@ -265,14 +269,21 @@ enum Continue {
     LineDone,
 }
 
-pub(crate) fn parse(text: &str, config: &Config) -> Tree {
-    parse_with(text, config, false)
-}
-
 /// Parses blocks. With `open_last_line`, the last line of a text without a
 /// final line ending has no line ending, as in a metadata value: block starts
 /// that need a line ending do not match on it.
 pub(crate) fn parse_with(text: &str, config: &Config, open_last_line: bool) -> Tree {
+    parse_with_extra_newline(text, config, open_last_line, false)
+}
+
+/// Parses blocks, optionally behaving as if one trailing `\n` were appended to
+/// `text` without copying the input buffer.
+pub(crate) fn parse_with_extra_newline(
+    text: &str,
+    config: &Config,
+    open_last_line: bool,
+    extra_newline: bool,
+) -> Tree {
     let text = if text.contains('\0') {
         Cow::Owned(text.replace('\0', "\u{FFFD}"))
     } else {
@@ -287,7 +298,7 @@ pub(crate) fn parse_with(text: &str, config: &Config, open_last_line: bool) -> T
         div_chain_end: HashMap::new(),
         div_close: None,
         spaces: None,
-        open_last_line: open_last_line && !text.ends_with('\n'),
+        open_last_line: open_last_line && !extra_newline && !text.ends_with('\n'),
         full: &text,
         line_starts: Vec::new(),
         skip_lines: 0,
@@ -314,6 +325,7 @@ pub(crate) fn parse_with(text: &str, config: &Config, open_last_line: bool) -> T
         pending_attrs: None,
         attr_block: None,
         last_other: None,
+        pending_table_row: None,
         at_end: false,
     };
     if config.attributes {
@@ -323,7 +335,11 @@ pub(crate) fn parse_with(text: &str, config: &Config, open_last_line: bool) -> T
             start += line.len() + 1;
         }
     }
-    let body = text.strip_suffix('\n').unwrap_or(&text);
+    let body = if extra_newline {
+        text.as_ref()
+    } else {
+        text.strip_suffix('\n').unwrap_or(&text)
+    };
     let mut iter = body.split('\n').peekable();
     while let Some(line) = iter.next() {
         parser.is_last_line = parser.open_last_line && iter.peek().is_none();
@@ -503,11 +519,13 @@ impl<'c> Parser<'c> {
         }
         let rest = self.line.get(self.offset..).unwrap_or("");
         if let Some(node) = self.nodes.get_mut(tip) {
-            if node.content.capacity() == 0 {
-                // Most blocks have a few lines: one allocation holds them.
-                node.content.reserve((rest.len() + to_tab + 1).max(256));
+            let needed = rest.len() + to_tab + 1;
+            if node.content.is_empty() && needed > 24 {
+                node.content.reserve(needed);
             }
-            node.content.extend(std::iter::repeat_n(' ', to_tab));
+            if to_tab > 0 {
+                node.content.extend(std::iter::repeat_n(' ', to_tab));
+            }
             node.content.push_str(rest);
             if !self.is_last_line {
                 node.content.push('\n');
@@ -597,9 +615,8 @@ impl<'c> Parser<'c> {
         }
         crate::steps::add(1 + line.len() as u64 / 64);
         self.spaces = None;
-        self.last_other = line
-            .bytes()
-            .rposition(|b| !matches!(b, b' ' | b'\t' | b'*' | b'-' | b'_'));
+        self.last_other = None;
+        self.pending_table_row = None;
         self.offset = 0;
         self.column = 0;
         self.blank = false;
@@ -698,20 +715,32 @@ impl<'c> Parser<'c> {
                 node.last_line_blank = true;
                 node.blank_line = line;
             }
-            let kind = self.kind(container).clone();
+            let (
+                container_accepts_lines,
+                is_table,
+                is_block_quote_or_code_or_div,
+                is_item,
+                html_block_type,
+            ) = match self.kind(container) {
+                Kind::Paragraph => (true, false, false, false, None),
+                Kind::CodeBlock(_) => (true, false, true, false, None),
+                Kind::HtmlBlock(t) => (true, false, false, false, Some(*t)),
+                Kind::Table(_) => (true, true, false, false, None),
+                Kind::BlockQuote | Kind::Div { .. } => (false, false, true, false, None),
+                Kind::Item(_) => (false, false, false, true, None),
+                _ => (false, false, false, false, None),
+            };
             // A block start on the line makes it no blank line (`maybeBlank` upstream).
             if self.blank
                 && container == self.last_matched_container
-                && !accepts_lines(&kind)
+                && !container_accepts_lines
                 && let Some(node) = self.nodes.get_mut(container)
             {
                 node.push_blank(line);
             }
             let last_line_blank = self.blank
-                && !(matches!(kind, Kind::BlockQuote)
-                    || matches!(kind, Kind::CodeBlock { .. })
-                    || matches!(kind, Kind::Div { .. })
-                    || (matches!(kind, Kind::Item(_))
+                && !(is_block_quote_or_code_or_div
+                    || (is_item
                         && self.nodes.get(container).is_some_and(|n| {
                             n.children.is_empty() && n.start_line == self.line_number
                         })));
@@ -720,12 +749,12 @@ impl<'c> Parser<'c> {
                 node.last_line_blank = last_line_blank;
                 node.blank_line = line;
             }
-            if matches!(kind, Kind::Table(_)) {
+            if is_table {
                 self.add_table_row(container);
-            } else if accepts_lines(&kind) {
+            } else if container_accepts_lines {
                 self.add_line();
                 // On the first line of a comment, the end `-->` comes after `<!--`.
-                let skip = if kind == Kind::HtmlBlock(2)
+                let skip = if html_block_type == Some(2)
                     && self
                         .nodes
                         .get(container)
@@ -738,7 +767,7 @@ impl<'c> Parser<'c> {
                 } else {
                     self.offset
                 };
-                if let Kind::HtmlBlock(t @ 1..=5) = kind
+                if let Some(t @ 1..=5) = html_block_type
                     && html_block_ends(t, self.line.get(skip..).unwrap_or(""))
                 {
                     let continued = self
@@ -760,65 +789,93 @@ impl<'c> Parser<'c> {
     }
 
     fn try_starts(&mut self, container: usize) -> Start {
+        if self.indented {
+            return self.start_indented_code();
+        }
         let config = self.config;
-        if config.attributes {
-            let start = self.start_attributes(container);
-            if start != Start::None {
-                return start;
+        match self.byte(self.next_nonspace) {
+            b'{' => {
+                if config.attributes {
+                    return self.start_attributes(container);
+                }
+                Start::None
             }
-        }
-        let start = self.start_block_quote();
-        if start != Start::None {
-            return start;
-        }
-        let start = self.start_atx_heading();
-        if start != Start::None {
-            return start;
-        }
-        let start = self.start_fenced_code();
-        if start != Start::None {
-            return start;
-        }
-        if config.fenced_divs {
-            let start = self.start_div();
-            if start != Start::None {
-                return start;
+            b'>' => self.start_block_quote(),
+            b'#' => self.start_atx_heading(),
+            b'`' => self.start_fenced_code(),
+            b'~' => {
+                let start = self.start_fenced_code();
+                if start != Start::None {
+                    return start;
+                }
+                if config.definition_lists {
+                    return self.start_definition(container);
+                }
+                Start::None
             }
-        }
-        if config.definition_lists {
-            let start = self.start_definition(container);
-            if start != Start::None {
-                return start;
+            b':' => {
+                if config.fenced_divs {
+                    let start = self.start_div();
+                    if start != Start::None {
+                        return start;
+                    }
+                }
+                if config.definition_lists {
+                    let start = self.start_definition(container);
+                    if start != Start::None {
+                        return start;
+                    }
+                }
+                if config.pipe_tables {
+                    return self.start_table(container);
+                }
+                Start::None
             }
-        }
-        let start = self.start_html_block(container);
-        if start != Start::None {
-            return start;
-        }
-        let start = self.start_setext_heading(container);
-        if start != Start::None {
-            return start;
-        }
-        let start = self.start_thematic_break();
-        if start != Start::None {
-            return start;
-        }
-        if config.footnotes {
-            let start = self.start_footnote(container);
-            if start != Start::None {
-                return start;
+            b'<' => self.start_html_block(container),
+            b'=' => self.start_setext_heading(container),
+            b'-' => {
+                let start = self.start_setext_heading(container);
+                if start != Start::None {
+                    return start;
+                }
+                let start = self.start_thematic_break();
+                if start != Start::None {
+                    return start;
+                }
+                let start = self.start_list_item(container);
+                if start != Start::None {
+                    return start;
+                }
+                if config.pipe_tables {
+                    return self.start_table(container);
+                }
+                Start::None
             }
-        }
-        let start = self.start_list_item(container);
-        if start != Start::None {
-            return start;
-        }
-        if config.pipe_tables {
-            let start = self.start_table(container);
-            if start != Start::None {
-                return start;
+            b'*' => {
+                let start = self.start_thematic_break();
+                if start != Start::None {
+                    return start;
+                }
+                self.start_list_item(container)
             }
+            b'_' => self.start_thematic_break(),
+            b'[' => {
+                if config.footnotes {
+                    return self.start_footnote(container);
+                }
+                Start::None
+            }
+            b'|' => {
+                if config.pipe_tables {
+                    return self.start_table(container);
+                }
+                Start::None
+            }
+            b'+' | b'0'..=b'9' => self.start_list_item(container),
+            b'a'..=b'z' | b'A'..=b'Z' | b'(' | 0x80..=0xFF if config.fancy_lists => {
+                self.start_list_item(container)
+            }
+            _ => Start::None,
         }
-        self.start_indented_code()
     }
 }

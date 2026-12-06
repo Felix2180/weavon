@@ -129,6 +129,10 @@ pub(crate) struct Config {
     /// The bytes that end a run of plain text in the inline parse, from the
     /// extensions above (see `special_bytes`).
     pub(crate) special: [bool; 256],
+    /// Compact byte-class lookup table for the plain-text inline fast path:
+    /// `0` = plain word byte, `1` = `' '`, `2` = `'\n'`, `3` = `'.'`,
+    /// `4` = `'-'`, `5` = `'\t'`, `6` = special / `'\r'` (fall back to parser).
+    pub(crate) plain_fast: [u8; 256],
 }
 
 impl Config {
@@ -198,10 +202,33 @@ impl Config {
             max_depth: limits.max_nesting_depth.max(4),
             max_added_cells: limits.max_table_cells,
             special: [false; 256],
+            plain_fast: [0; 256],
         };
         config.special = special_bytes(&config);
+        config.plain_fast = plain_fast_table(&config.special);
         config
     }
+}
+
+/// Builds the byte-class table used by the plain-text inline fast path.
+fn plain_fast_table(special: &[bool; 256]) -> [u8; 256] {
+    let mut table = [0u8; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        if special[i] {
+            table[i] = match i as u8 {
+                b' ' => 1,
+                b'\n' => 2,
+                b'.' => 3,
+                b'-' => 4,
+                _ => 6,
+            };
+        }
+        i += 1;
+    }
+    table[b'\t' as usize] = 5;
+    table[b'\r' as usize] = 6;
+    table
 }
 
 fn read(sources: &Sources, options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
@@ -269,15 +296,14 @@ fn read(sources: &Sources, options: &ReaderOptions, context: &mut Context) -> Re
         body = rest;
     }
     // Pandoc parses the input with one more line ending, which an open block at the end keeps.
-    let mut owned = String::with_capacity(body.len() + 1);
-    owned.push_str(body);
-    owned.push('\n');
-    // Only the copy stays during the parse.
+    let mut tree = blocks::parse_with_extra_newline(body, &config, false, true);
+    let doc = Pandoc {
+        meta,
+        blocks: convert::convert(&mut tree, &config, spans.as_ref()),
+    };
     drop(text);
     drop(normal);
     drop(joined);
-    let mut doc = parse(&owned, &config, spans.as_ref());
-    doc.meta = meta;
     context.store_spans(spans.map(|s| s.recorder.into_inner()), &doc.blocks);
     Ok(doc)
 }
@@ -324,15 +350,6 @@ fn expand_tabs(text: &str, tab_stop: i64) -> Cow<'_, str> {
         }
     }
     Cow::Owned(out)
-}
-
-fn parse(text: &str, config: &Config, spans: Option<&spans::Spans>) -> Pandoc {
-    let mut tree = blocks::parse(text, config);
-    let blocks = convert::convert(&mut tree, config, spans);
-    Pandoc {
-        meta: Meta::default(),
-        blocks,
-    }
 }
 
 #[cfg(test)]

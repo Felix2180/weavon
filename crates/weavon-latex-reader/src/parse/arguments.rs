@@ -310,8 +310,13 @@ impl<'a, 'c> Parser<'a, 'c> {
             && !matches!(inner.kind(), Kind::Open | Kind::Close)
             && close.kind() == Kind::Close
         {
+            let inner_bumps = if inner.tag() == KindTag::TextRun {
+                inner.raw_payload() as usize * 2 - 1
+            } else {
+                1
+            };
             self.position += 3;
-            self.bumps += 3;
+            self.bumps += 2 + inner_bumps;
             self.expansion_call = None;
             return;
         }
@@ -331,13 +336,15 @@ impl<'a, 'c> Parser<'a, 'c> {
                 let mut chars = text.chars();
                 if let Some(first_ch) = chars.next() {
                     let first_len = first_ch.len_utf8();
-                    let rest = Tok::with_meta(
-                        Kind::Letters,
-                        tok.span.slice(first_len, text.len() - first_len),
-                        tok.depth,
-                        tok.frozen,
-                    );
-                    self.pending.push(rest);
+                    if text.len() > first_len {
+                        let rest = Tok::with_meta(
+                            Kind::Letters,
+                            tok.span.slice(first_len, text.len() - first_len),
+                            tok.depth,
+                            tok.frozen,
+                        );
+                        self.pending.push(rest);
+                    }
                 }
             }
             _ => {
@@ -369,26 +376,30 @@ impl<'a, 'c> Parser<'a, 'c> {
                 + self.tokens[self.position].span.len();
             let mut expected_byte = start_byte;
             let mut fast_end = None;
+            let mut extra_bumps = 0usize;
             while let Some(tok) = self.tokens.get(idx) {
                 if !tok.span.is_source() || tok.span.byte_start() != expected_byte {
                     break;
                 }
-                match tok.kind() {
-                    Kind::Word => break,
-                    Kind::Symbol(_) if check_symbols => break,
-                    Kind::Open => nesting += 1,
-                    Kind::Close if nesting == 0 => {
+                match tok.tag() {
+                    KindTag::Word => break,
+                    KindTag::Symbol if check_symbols => break,
+                    KindTag::Open => nesting += 1,
+                    KindTag::Close if nesting == 0 => {
                         fast_end = Some((idx, expected_byte));
                         break;
                     }
-                    Kind::Close => nesting -= 1,
+                    KindTag::Close => nesting -= 1,
+                    KindTag::TextRun => {
+                        extra_bumps += tok.raw_payload() as usize * 2 - 2;
+                    }
                     _ => {}
                 }
                 expected_byte += tok.span.len();
                 idx += 1;
             }
             if let Some((close_idx, end_byte)) = fast_end {
-                let consumed = close_idx + 1 - self.position;
+                let consumed = close_idx + 1 - self.position + extra_bumps;
                 self.position = close_idx + 1;
                 self.bumps += consumed;
                 self.expansion_call = None;
@@ -684,6 +695,10 @@ impl<'a, 'c> Parser<'a, 'c> {
     /// An argument that a macro or a conditional can give is not checked.
     /// The end of the input, or a paragraph break, is `unexpected ()`.
     pub(super) fn check_argument(&self, name: &str, skip: usize) -> R<()> {
+        if matches!(name, "item" | "end") || !inline_commands::is_maybe_known_word(name.as_bytes())
+        {
+            return Ok(());
+        }
         if !self.finished
             && self.pending.is_empty()
             && self.skips.is_empty()
@@ -691,8 +706,12 @@ impl<'a, 'c> Parser<'a, 'c> {
             && let Some(&next) = self.tokens.get(self.position + skip)
         {
             match next.tag() {
-                KindTag::Open
+                KindTag::Open => {
+                    let b0 = name.as_bytes().first().copied().unwrap_or(0);
                     if !matches!(
+                        b0,
+                        b'd' | b'g' | b'e' | b'x' | b'l' | b'n' | b'r' | b'p' | b'D'
+                    ) || !matches!(
                         name,
                         "def"
                             | "gdef"
@@ -703,9 +722,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                             | "renewcommand"
                             | "providecommand"
                             | "DeclareMathOperator"
-                    ) =>
-                {
-                    return Ok(());
+                    ) {
+                        return Ok(());
+                    }
                 }
                 KindTag::Word | KindTag::Symbol
                     if matches!(name, "def" | "gdef" | "edef" | "xdef" | "let") =>
@@ -1024,6 +1043,14 @@ struct ArgumentGrammar {
 
 #[inline]
 fn argument_grammar(name: &str) -> Option<ArgumentGrammar> {
+    let bytes = name.as_bytes();
+    let &b0 = bytes.first()?;
+    if b0.is_ascii_uppercase() && !matches!(b0, b'A' | b'C' | b'D' | b'G' | b'P' | b'S' | b'T') {
+        return None;
+    }
+    if bytes.last() == Some(&b'k') {
+        return None;
+    }
     use ArgumentOptions as Options;
     let group = ArgumentGrammar {
         required: ArgumentRule::Group,

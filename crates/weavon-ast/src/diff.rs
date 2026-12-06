@@ -50,14 +50,14 @@
 
 use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
-use std::fmt::{self, Debug, Write as _};
-use std::hash::Hasher;
+use std::fmt::{self, Write as _};
+use std::hash::{Hash, Hasher};
 use std::mem::discriminant;
 
 use crate::walk::{Visitor, Walkable};
 use crate::{
-    Alignment, Attr, Block, Caption, Cell, Inline, Pandoc, QuoteType, Row, Table, TableBody,
-    TableFoot, TableHead, Text,
+    Alignment, Attr, Block, Caption, Cell, Citation, ColSpec, ColWidth, Format, Inline, Pandoc,
+    QuoteType, Row, Table, TableBody, TableFoot, TableHead, Text,
 };
 
 /// The class of an inserted `Span` or `Div`.
@@ -372,31 +372,45 @@ impl<T> Copy for Step<'_, T> {}
 /// Aligns two lists. `pair` tells if an old item and a new item between two
 /// matches are one changed item. Its last argument is `true` when the gap has
 /// exactly one old item and one new item.
-fn align<'a, T: PartialEq + Debug>(
+fn align<'a, T: PartialEq + DiffHash>(
     old: &'a [T],
     new: &'a [T],
     pair: &mut dyn FnMut(&T, &T, bool) -> bool,
     budget: &mut Budget<'_>,
 ) -> Vec<Step<'a, T>> {
-    let old_keys: Vec<u64> = old.iter().map(key).collect();
-    let new_keys: Vec<u64> = new.iter().map(key).collect();
-    let same = |i: usize, j: usize| old_keys[i] == new_keys[j] && old[i] == new[j];
     let shorter = old.len().min(new.len());
-    let prefix = (0..shorter).take_while(|&i| same(i, i)).count();
+    let prefix = (0..shorter).take_while(|&i| old[i] == new[i]).count();
     let suffix = (0..shorter - prefix)
-        .take_while(|&i| same(old.len() - 1 - i, new.len() - 1 - i))
+        .take_while(|&i| old[old.len() - 1 - i] == new[new.len() - 1 - i])
         .count();
     let (n, m) = (old.len() - prefix - suffix, new.len() - prefix - suffix);
     budget.spend(old.len() + new.len());
-    let edits = myers(n, m, budget, |i, j| same(prefix + i, prefix + j));
     if budget.stopped {
         return Vec::new();
     }
-    let edits = edits.unwrap_or_else(|| {
-        let mut edits = vec![Edit::Old; n];
-        edits.resize(n + m, Edit::New);
-        edits
-    });
+    if n == 0 && m == 0 {
+        return new.iter().map(Step::Same).collect();
+    }
+    let old_mid = &old[prefix..old.len() - suffix];
+    let new_mid = &new[prefix..new.len() - suffix];
+    let edits = if n == 0 {
+        vec![Edit::New; m]
+    } else if m == 0 {
+        vec![Edit::Old; n]
+    } else {
+        let old_keys: Vec<u64> = old_mid.iter().map(key).collect();
+        let new_keys: Vec<u64> = new_mid.iter().map(key).collect();
+        let same = |i: usize, j: usize| old_keys[i] == new_keys[j] && old_mid[i] == new_mid[j];
+        let edits = myers(n, m, budget, same);
+        if budget.stopped {
+            return Vec::new();
+        }
+        edits.unwrap_or_else(|| {
+            let mut edits = vec![Edit::Old; n];
+            edits.resize(n + m, Edit::New);
+            edits
+        })
+    };
 
     let mut steps: Vec<Step<'a, T>> = Vec::with_capacity(old.len().max(new.len()));
     steps.extend(new[..prefix].iter().map(Step::Same));
@@ -451,19 +465,237 @@ fn pair_gap<'a, T>(
     steps.extend(new[next..].iter().map(Step::New));
 }
 
-/// A hash of the structure of a value. Equal values have equal keys.
-fn key<T: Debug>(value: &T) -> u64 {
-    struct HashWriter(DefaultHasher);
-    impl fmt::Write for HashWriter {
-        fn write_str(&mut self, text: &str) -> fmt::Result {
-            self.0.write(text.as_bytes());
-            Ok(())
+/// Structural fingerprint consistent with `PartialEq` (including case-insensitive
+/// [`Format`] comparison and signed-zero [`ColWidth`] equality).
+trait DiffHash {
+    fn diff_hash<H: Hasher>(&self, state: &mut H);
+}
+
+impl DiffHash for Format {
+    fn diff_hash<H: Hasher>(&self, state: &mut H) {
+        crate::case_fold::hash_case_fold(self.as_str(), state);
+    }
+}
+
+impl DiffHash for ColWidth {
+    fn diff_hash<H: Hasher>(&self, state: &mut H) {
+        match *self {
+            ColWidth::ColWidth(w) => {
+                0u8.hash(state);
+                let bits = if w == 0.0 {
+                    0.0f64.to_bits()
+                } else {
+                    w.to_bits()
+                };
+                bits.hash(state);
+            }
+            ColWidth::ColWidthDefault => 1u8.hash(state),
         }
     }
-    let mut writer = HashWriter(DefaultHasher::new());
-    // A `HashWriter` cannot fail.
-    let _ = write!(writer, "{value:?}");
-    writer.0.finish()
+}
+
+impl DiffHash for ColSpec {
+    fn diff_hash<H: Hasher>(&self, state: &mut H) {
+        self.align.hash(state);
+        self.width.diff_hash(state);
+    }
+}
+
+impl<T: DiffHash> DiffHash for [T] {
+    fn diff_hash<H: Hasher>(&self, state: &mut H) {
+        self.len().hash(state);
+        for item in self {
+            item.diff_hash(state);
+        }
+    }
+}
+
+impl<T: DiffHash> DiffHash for Vec<T> {
+    fn diff_hash<H: Hasher>(&self, state: &mut H) {
+        self.as_slice().diff_hash(state);
+    }
+}
+
+impl<T: DiffHash> DiffHash for Option<T> {
+    fn diff_hash<H: Hasher>(&self, state: &mut H) {
+        match self {
+            None => 0u8.hash(state),
+            Some(value) => {
+                1u8.hash(state);
+                value.diff_hash(state);
+            }
+        }
+    }
+}
+
+impl DiffHash for Citation {
+    fn diff_hash<H: Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+        self.prefix.diff_hash(state);
+        self.suffix.diff_hash(state);
+        self.mode.hash(state);
+        self.note_num.hash(state);
+        self.hash.hash(state);
+    }
+}
+
+impl DiffHash for Caption {
+    fn diff_hash<H: Hasher>(&self, state: &mut H) {
+        self.short.diff_hash(state);
+        self.long.diff_hash(state);
+    }
+}
+
+impl DiffHash for Cell {
+    fn diff_hash<H: Hasher>(&self, state: &mut H) {
+        self.attr.hash(state);
+        self.align.hash(state);
+        self.row_span.hash(state);
+        self.col_span.hash(state);
+        self.content.diff_hash(state);
+    }
+}
+
+impl DiffHash for Row {
+    fn diff_hash<H: Hasher>(&self, state: &mut H) {
+        self.attr.hash(state);
+        self.cells.diff_hash(state);
+    }
+}
+
+impl DiffHash for TableHead {
+    fn diff_hash<H: Hasher>(&self, state: &mut H) {
+        self.attr.hash(state);
+        self.rows.diff_hash(state);
+    }
+}
+
+impl DiffHash for TableBody {
+    fn diff_hash<H: Hasher>(&self, state: &mut H) {
+        self.attr.hash(state);
+        self.row_head_columns.hash(state);
+        self.head.diff_hash(state);
+        self.body.diff_hash(state);
+    }
+}
+
+impl DiffHash for TableFoot {
+    fn diff_hash<H: Hasher>(&self, state: &mut H) {
+        self.attr.hash(state);
+        self.rows.diff_hash(state);
+    }
+}
+
+impl DiffHash for Table {
+    fn diff_hash<H: Hasher>(&self, state: &mut H) {
+        self.attr.hash(state);
+        self.caption.diff_hash(state);
+        self.col_specs.diff_hash(state);
+        self.head.diff_hash(state);
+        self.bodies.diff_hash(state);
+        self.foot.diff_hash(state);
+    }
+}
+
+impl DiffHash for Inline {
+    fn diff_hash<H: Hasher>(&self, state: &mut H) {
+        discriminant(self).hash(state);
+        match self {
+            Inline::Str(text) => text.hash(state),
+            Inline::Emph(inlines)
+            | Inline::Underline(inlines)
+            | Inline::Strong(inlines)
+            | Inline::Strikeout(inlines)
+            | Inline::Superscript(inlines)
+            | Inline::Subscript(inlines)
+            | Inline::SmallCaps(inlines) => inlines.diff_hash(state),
+            Inline::Quoted(quote, inlines) => {
+                quote.hash(state);
+                inlines.diff_hash(state);
+            }
+            Inline::Cite(b) => {
+                b.0.diff_hash(state);
+                b.1.diff_hash(state);
+            }
+            Inline::Code(b) => {
+                b.0.hash(state);
+                b.1.hash(state);
+            }
+            Inline::Space | Inline::SoftBreak | Inline::LineBreak => {}
+            Inline::Math(math_type, text) => {
+                math_type.hash(state);
+                text.hash(state);
+            }
+            Inline::RawInline(b) => {
+                b.0.diff_hash(state);
+                b.1.hash(state);
+            }
+            Inline::Link(b) | Inline::Image(b) => {
+                b.0.hash(state);
+                b.1.diff_hash(state);
+                b.2.hash(state);
+            }
+            Inline::Note(blocks) => blocks.diff_hash(state),
+            Inline::Span(b) => {
+                b.0.hash(state);
+                b.1.diff_hash(state);
+            }
+        }
+    }
+}
+
+impl DiffHash for Block {
+    fn diff_hash<H: Hasher>(&self, state: &mut H) {
+        discriminant(self).hash(state);
+        match self {
+            Block::Plain(inlines) | Block::Para(inlines) => inlines.diff_hash(state),
+            Block::LineBlock(lines) => lines.diff_hash(state),
+            Block::CodeBlock(b) => {
+                b.0.hash(state);
+                b.1.hash(state);
+            }
+            Block::RawBlock(b) => {
+                b.0.diff_hash(state);
+                b.1.hash(state);
+            }
+            Block::BlockQuote(blocks) => blocks.diff_hash(state),
+            Block::OrderedList(b) => {
+                b.0.hash(state);
+                b.1.diff_hash(state);
+            }
+            Block::BulletList(items) => items.diff_hash(state),
+            Block::DefinitionList(items) => {
+                items.len().hash(state);
+                for (term, defs) in items {
+                    term.diff_hash(state);
+                    defs.diff_hash(state);
+                }
+            }
+            Block::Header(b) => {
+                b.0.hash(state);
+                b.1.hash(state);
+                b.2.diff_hash(state);
+            }
+            Block::HorizontalRule => {}
+            Block::Table(table) => table.diff_hash(state),
+            Block::Figure(b) => {
+                b.0.hash(state);
+                b.1.diff_hash(state);
+                b.2.diff_hash(state);
+            }
+            Block::Div(b) => {
+                b.0.hash(state);
+                b.1.diff_hash(state);
+            }
+        }
+    }
+}
+
+/// A hash of the structure of a value. Equal values have equal keys.
+fn key<T: DiffHash>(value: &T) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.diff_hash(&mut hasher);
+    hasher.finish()
 }
 
 // ---------------------------------------------------------------------------

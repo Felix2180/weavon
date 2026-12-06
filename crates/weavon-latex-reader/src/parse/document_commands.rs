@@ -3,7 +3,7 @@ use super::*;
 impl<'a, 'c> Parser<'a, 'c> {
     pub(super) fn blocks(&mut self, end: End) -> R<Vec<Block>> {
         let mut blocks = if matches!(end, End::Input | End::Environment("document")) {
-            Vec::with_capacity((self.tokens.len() / 64).min(16_384))
+            Vec::with_capacity((self.input_tokens / 64).min(16_384))
         } else {
             Vec::new()
         };
@@ -185,7 +185,12 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     pub(super) fn diagnostic_spelling(&self, tok: &Tok, next: Option<&Tok>) -> Text {
-        let text = self.tok_text(tok);
+        let raw_text = self.tok_text(tok);
+        let text = if tok.tag() == KindTag::TextRun {
+            raw_text.split(' ').next().unwrap_or(raw_text)
+        } else {
+            raw_text
+        };
         match tok.kind() {
             Kind::Par | Kind::Newline if text.starts_with('\n') => "\n".into(),
             Kind::Word | Kind::Par => match next.filter(|next| next.kind() == Kind::Space) {

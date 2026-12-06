@@ -10,8 +10,8 @@ use weavon_layout::Tape;
 use weavon_vector::SvgLimits;
 
 use crate::LatexWriter;
-use crate::escape::{StringContext, escape_uri, to_label};
-use crate::highlight::{Highlight, highlight_escape};
+use crate::escape::{StringContext, escape_code_cow, escape_url_cow, to_label_cow};
+use crate::highlight::{HighlightOutcome, highlight_escape};
 use crate::shared::{Dimension, Direction, dimension, inlines_any, show_fl, unescape_uri};
 
 const NBSP: char = '\u{a0}';
@@ -20,15 +20,16 @@ const SVG_RASTER_SCALE: f64 = 2.0;
 impl LatexWriter<'_> {
     /// Renders a list of inlines directly into `self.out`.
     pub(crate) fn write_inlines(&mut self, inlines: &[Inline]) -> Result<()> {
-        if !self.box_lines {
+        if !self.box_lines || !inlines.iter().any(|i| matches!(i, Inline::LineBreak)) {
             return self.write_inline_slice_unboxed(inlines);
         }
         self.write_inline_seq_boxed(inlines.iter())
     }
 
     fn write_inline_slice_unboxed(&mut self, inlines: &[Inline]) -> Result<()> {
+        let len = inlines.len();
         let mut i = 0;
-        while i < inlines.len() && matches!(inlines[i], Inline::LineBreak) {
+        while i < len && matches!(inlines[i], Inline::LineBreak) {
             self.out.text("\\hfill\\break\n");
             self.empty_line = false;
             i += 1;
@@ -37,7 +38,94 @@ impl LatexWriter<'_> {
         let mut previous: Option<&Inline> = None;
         let prefer_ascii = self.options.prefer_ascii;
         let wraps = self.options.wrap_text == WrapOption::WrapAuto;
-        while i < inlines.len() {
+        let under_depth = self.depth < self.max_depth;
+        while i < len {
+            // Register-local fast path for contiguous plain ASCII words and spaces.
+            if under_depth
+                && !prefer_ascii
+                && !matches!(previous, Some(Inline::Quoted(..)))
+                && let Some(mut fast) = self.out.try_fast_line()
+            {
+                let mut saw_str = false;
+                while i < len {
+                    match &inlines[i] {
+                        Inline::Str(text) => {
+                            if text.is_empty() {
+                                saw_str = true;
+                                previous = Some(&inlines[i]);
+                                after_break = false;
+                                i += 1;
+                                continue;
+                            }
+                            if !is_plain_text(text) {
+                                break;
+                            }
+                            if wraps {
+                                let followed_by_space = matches!(
+                                    inlines.get(i + 1),
+                                    Some(Inline::Space | Inline::SoftBreak)
+                                );
+                                if followed_by_space {
+                                    if fast.write_word_space(text) {
+                                        saw_str = true;
+                                        previous = inlines.get(i + 1);
+                                        after_break = false;
+                                        i += 2;
+                                        continue;
+                                    }
+                                    break;
+                                }
+                                if !fast.is_pending_space() && fast.write_word_no_space(text) {
+                                    saw_str = true;
+                                    previous = Some(&inlines[i]);
+                                    after_break = false;
+                                    i += 1;
+                                    continue;
+                                }
+                                break;
+                            }
+                            if fast.write_word_no_space(text) {
+                                saw_str = true;
+                                previous = Some(&inlines[i]);
+                                after_break = false;
+                                i += 1;
+                                continue;
+                            }
+                            break;
+                        }
+                        Inline::Space => {
+                            if wraps {
+                                fast.push_space();
+                                previous = Some(&inlines[i]);
+                                after_break = false;
+                                i += 1;
+                                continue;
+                            }
+                            if fast.write_word_no_space(" ") {
+                                previous = Some(&inlines[i]);
+                                after_break = false;
+                                i += 1;
+                                continue;
+                            }
+                            break;
+                        }
+                        Inline::SoftBreak if wraps => {
+                            fast.push_space();
+                            previous = Some(&inlines[i]);
+                            after_break = false;
+                            i += 1;
+                            continue;
+                        }
+                        _ => break,
+                    }
+                }
+                if saw_str {
+                    self.empty_line = false;
+                }
+                if i >= len {
+                    break;
+                }
+            }
             let inline = &inlines[i];
             if (matches!(previous, Some(Inline::Quoted(..)))
                 || matches!(inline, Inline::Quoted(..)))
@@ -51,7 +139,7 @@ impl LatexWriter<'_> {
             {
                 self.out.text_sized("\\strut ", 7);
             }
-            if self.depth < self.max_depth {
+            if under_depth {
                 match inline {
                     Inline::Str(text) => {
                         self.empty_line = false;
@@ -68,8 +156,7 @@ impl LatexWriter<'_> {
                             }
                             self.out.text_sized(text, text.len());
                         } else {
-                            let escaped = self.escape(StringContext::Text, text);
-                            self.out.text(&escaped);
+                            self.write_escaped_text(StringContext::Text, text);
                         }
                         previous = Some(inline);
                         after_break = false;
@@ -374,11 +461,10 @@ impl LatexWriter<'_> {
         match inline {
             // Most words have no character that needs an escape.
             Inline::Str(text) if !self.options.prefer_ascii && is_plain_text(text) => {
-                self.out.text(text);
+                self.out.text_sized(text, text.len());
             }
             Inline::Str(text) => {
-                let escaped = self.escape(StringContext::Text, text);
-                self.out.text(&escaped);
+                self.write_escaped_text(StringContext::Text, text);
             }
             Inline::Emph(inlines) => self.write_emphasis("emph", inline, inlines)?,
             Inline::Strong(inlines) => self.write_emphasis("textbf", inline, inlines)?,
@@ -531,11 +617,11 @@ impl LatexWriter<'_> {
         let highlight = if self.in_heading {
             None
         } else {
-            self.highlight(attr, code, true)
+            self.highlight_into(attr, code, true)
         };
-        if let Some(Highlight::Code(formatted)) = &highlight {
+        if highlight == Some(HighlightOutcome::Written) {
             self.usage.highlighting = true;
-            self.out.text_parts(&[protect, formatted]);
+            self.out.text_parts(&[protect, &self.highlight_buf]);
             return;
         }
         if highlight.is_none()
@@ -553,15 +639,20 @@ impl LatexWriter<'_> {
                 .text_parts(&[protect, "\\VERB|\\NormalTok{", &escaped, "}|"]);
             return;
         }
-        let escaped = self.escape(StringContext::Code, code).replace(' ', "\\ ");
-        self.out.text_parts(&[protect, "\\texttt{", &escaped, "}"]);
+        let escaped = escape_code_cow(
+            code,
+            self.smart,
+            self.options.prefer_ascii,
+            &mut self.escape_buf,
+        );
+        self.out.text_parts(&[protect, "\\texttt{", escaped, "}"]);
     }
 
     fn write_link(&mut self, attr: &Attr, inlines: &[Inline], target: &Target) -> Result<()> {
         self.write_inline_anchor(&attr.id);
         let url = &target.url;
         if let Some(identifier) = url.strip_prefix('#') {
-            let label = to_label(identifier);
+            let label = to_label_cow(identifier);
             if self.in_cite && identifier.starts_with("ref-") {
                 self.out.text_parts(&["\\citeproc{", &label, "}{"]);
             } else if self.beamer {
@@ -572,18 +663,23 @@ impl LatexWriter<'_> {
             self.write_inlines(inlines)?;
             self.out.text("}");
         } else {
-            let source = self.escape(StringContext::Url, &escape_uri(url));
+            let source = escape_url_cow(url);
+            let uri_matches = |a: &str, b: &str| {
+                if !a.contains('%') && !b.contains('%') {
+                    a == b
+                } else {
+                    unescape_uri(a) == unescape_uri(b)
+                }
+            };
             match inlines {
-                [Inline::Str(text)]
-                    if url.is_ascii() && unescape_uri(text) == unescape_uri(url) =>
-                {
+                [Inline::Str(text)] if url.is_ascii() && uri_matches(text, url) => {
                     self.usage.url = true;
                     self.out.text_parts(&["\\url{", &source, "}"]);
                 }
                 [Inline::Str(text)]
                     if url
                         .strip_prefix("mailto:")
-                        .is_some_and(|rest| unescape_uri(text) == unescape_uri(rest)) =>
+                        .is_some_and(|rest| uri_matches(text, rest)) =>
                 {
                     self.usage.url = true;
                     self.out.text_parts(&["\\href{", &source, "}{\\nolinkurl{"]);
@@ -604,7 +700,7 @@ impl LatexWriter<'_> {
         if identifier.is_empty() {
             return;
         }
-        let label = to_label(identifier);
+        let label = to_label_cow(identifier);
         if self.in_heading {
             self.out
                 .text_parts(&["\\protect\\hypertarget{", &label, "}{}"]);
@@ -1393,7 +1489,7 @@ const PLAIN_LATEX: [bool; 256] = {
 };
 
 #[inline]
-fn is_plain_text(text: &str) -> bool {
+pub(crate) fn is_plain_text(text: &str) -> bool {
     text.bytes().all(|byte| PLAIN_LATEX[usize::from(byte)])
 }
 

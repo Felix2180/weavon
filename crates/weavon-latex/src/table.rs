@@ -218,6 +218,49 @@ impl LatexWriter<'_> {
     }
 
     fn write_rows(&mut self, rows: &[Row], columns: &[Column], header: bool) -> Result<()> {
+        let simple_grid = rows
+            .iter()
+            .all(|row| row.cells.iter().all(|c| c.row_span <= 1 && c.col_span <= 1));
+        if simple_grid {
+            let count = columns.len();
+            for (row_index, row) in rows.iter().enumerate() {
+                if row_index > 0 {
+                    self.out.cr();
+                }
+                let mut wrote_part = false;
+                for index in 0..count {
+                    if index > 0 {
+                        if wrote_part {
+                            self.out.space();
+                        }
+                        self.out.text("&");
+                        wrote_part = true;
+                    }
+                    if let Some(cell) = row.cells.get(index) {
+                        let slot = Slot {
+                            cell,
+                            column: index,
+                            span: 1,
+                            row_span: 1,
+                        };
+                        if !wrote_part {
+                            let mark = self.out.mark();
+                            self.write_cell(&slot, columns, header)?;
+                            if self.out.wrote_since(mark) {
+                                wrote_part = true;
+                            }
+                        } else {
+                            let sep = self.out.defer_space();
+                            let res = self.write_cell(&slot, columns, header);
+                            self.out.end_deferred_sep(sep);
+                            res?;
+                        }
+                    }
+                }
+                self.out.text(" \\\\");
+            }
+            return Ok(());
+        }
         for (row_index, slots) in layout(rows, columns.len()).into_iter().enumerate() {
             if row_index > 0 {
                 self.out.cr();
@@ -238,45 +281,17 @@ impl LatexWriter<'_> {
                         if self.out.wrote_since(mark) {
                             wrote_part = true;
                         }
-                    } else if self.cell_definitely_non_empty(&slot, columns, header) {
-                        self.out.space();
-                        let mark = self.out.mark();
-                        self.write_cell(&slot, columns, header)?;
-                        debug_assert!(
-                            self.out.wrote_since(mark),
-                            "definitely non-empty table cell wrote nothing"
-                        );
                     } else {
-                        let tape = self.record(|w| w.write_cell(&slot, columns, header))?;
-                        if !tape.is_empty() {
-                            self.out.space();
-                            self.emit(tape);
-                        } else {
-                            self.out.recycle(tape);
-                        }
+                        let sep = self.out.defer_space();
+                        let res = self.write_cell(&slot, columns, header);
+                        self.out.end_deferred_sep(sep);
+                        res?;
                     }
                 }
             }
             self.out.text(" \\\\");
         }
         Ok(())
-    }
-
-    fn cell_definitely_non_empty(&self, slot: &Slot<'_>, columns: &[Column], header: bool) -> bool {
-        if slot.row_span > 1 || slot.span > 1 {
-            return true;
-        }
-        let spanned = &columns[slot.column.min(columns.len().saturating_sub(1))..];
-        let sized = spanned
-            .first()
-            .is_some_and(|c| c.explicit && c.width.is_some_and(|w| w > 0.0));
-        if header && sized && slot.span == 1 {
-            return true;
-        }
-        slot.cell
-            .content
-            .iter()
-            .any(|block| self.block_definitely_non_empty(block))
     }
 
     /// Renders the blocks of a cell. A line break in a table with no widths
@@ -398,7 +413,7 @@ fn columns(table: &Table) -> Vec<Column> {
         .col_specs
         .iter()
         .any(|spec| matches!(spec.width, ColWidth::ColWidth(_)));
-    let all_simple = all_cells_simple(table);
+    let all_simple = explicit || all_cells_simple(table);
     table
         .col_specs
         .iter()
@@ -440,18 +455,27 @@ fn all_cells_simple(table: &Table) -> bool {
         _ => false,
     };
     let count = table.col_specs.len();
-    let mut sections: Vec<&[Row]> = vec![&table.head.rows, &table.foot.rows];
-    for body in &table.bodies {
-        sections.push(&body.head);
-        sections.push(&body.body);
-    }
-    sections.into_iter().all(|rows| {
-        layout(rows, count)
+    let check_rows = |rows: &[Row]| {
+        if rows
             .iter()
-            .flatten()
-            .flatten()
-            .all(|slot| simple(slot.cell))
-    })
+            .all(|row| row.cells.iter().all(|c| c.row_span <= 1 && c.col_span <= 1))
+        {
+            rows.iter()
+                .all(|row| row.cells.iter().take(count).all(simple))
+        } else {
+            layout(rows, count)
+                .iter()
+                .flatten()
+                .flatten()
+                .all(|slot| simple(slot.cell))
+        }
+    };
+    check_rows(&table.head.rows)
+        && check_rows(&table.foot.rows)
+        && table
+            .bodies
+            .iter()
+            .all(|body| check_rows(&body.head) && check_rows(&body.body))
 }
 
 /// A cell at its place in the grid of the table.

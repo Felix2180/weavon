@@ -317,8 +317,16 @@ impl<'a, 'c> Parser<'a, 'c> {
         let Some(tok) = self.peek_raw() else {
             return;
         };
-        if tok.kind() == Kind::Letters && self.tok_text(tok).bytes().all(|b| b.is_ascii_digit()) {
-            self.bump();
+        if tok.kind() == Kind::Letters {
+            let text = self.tok_text(tok);
+            let word = if tok.tag() == KindTag::TextRun {
+                text.split(' ').next().unwrap_or(text)
+            } else {
+                text
+            };
+            if word.bytes().all(|b| b.is_ascii_digit()) {
+                self.bump();
+            }
         }
     }
 

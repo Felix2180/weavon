@@ -181,16 +181,83 @@ impl LineIndex {
     /// Indexes a text. A text longer than `u32::MAX` bytes is indexed up to
     /// that offset.
     pub fn new(text: &str) -> Self {
-        let mut starts = Vec::with_capacity(text.len() / 40 + 1);
-        starts.push(0);
-        let len = u32::try_from(text.len()).unwrap_or(u32::MAX);
-        for (index, byte) in text.bytes().enumerate() {
-            if byte == b'\n' {
-                let Ok(next) = u32::try_from(index + 1) else {
-                    break;
-                };
+        let max_len = text.len().min(u32::MAX as usize);
+        let len = max_len as u32;
+        let bytes = &text.as_bytes()[..max_len];
+        let mut starts = vec![0u32];
+
+        const MASK7F: u64 = 0x7F7F_7F7F_7F7F_7F7F;
+        const HI: u64 = 0x8080_8080_8080_8080;
+        const NL: u64 = 0x0A0A_0A0A_0A0A_0A0A;
+
+        #[inline(always)]
+        fn nl_mask(bytes: &[u8], i: usize) -> u64 {
+            let word = u64::from_ne_bytes([
+                bytes[i],
+                bytes[i + 1],
+                bytes[i + 2],
+                bytes[i + 3],
+                bytes[i + 4],
+                bytes[i + 5],
+                bytes[i + 6],
+                bytes[i + 7],
+            ]);
+            let x = word ^ NL;
+            !(((x & MASK7F) + MASK7F) | x) & HI
+        }
+
+        #[inline]
+        fn push_mask(starts: &mut Vec<u32>, mut mask: u64, base: usize, max_len: usize) {
+            if starts.len() == 1 && max_len >= 512 {
+                starts.reserve((max_len - base) / 40);
+            }
+            while mask != 0 {
+                #[cfg(target_endian = "little")]
+                let lane = (mask.trailing_zeros() as usize) >> 3;
+                #[cfg(target_endian = "big")]
+                let lane = (mask.leading_zeros() as usize) >> 3;
+                if let Ok(next) = u32::try_from(base + lane + 1) {
+                    starts.push(next);
+                }
+                #[cfg(target_endian = "little")]
+                {
+                    mask &= mask - 1;
+                }
+                #[cfg(target_endian = "big")]
+                {
+                    mask ^= 1u64 << (63 - (mask.leading_zeros() as usize));
+                }
+            }
+        }
+
+        let mut i = 0usize;
+        while i + 16 <= max_len {
+            let m0 = nl_mask(bytes, i);
+            let m1 = nl_mask(bytes, i + 8);
+            if (m0 | m1) != 0 {
+                if m0 != 0 {
+                    push_mask(&mut starts, m0, i, max_len);
+                }
+                if m1 != 0 {
+                    push_mask(&mut starts, m1, i + 8, max_len);
+                }
+            }
+            i += 16;
+        }
+        while i + 8 <= max_len {
+            let m = nl_mask(bytes, i);
+            if m != 0 {
+                push_mask(&mut starts, m, i, max_len);
+            }
+            i += 8;
+        }
+        while i < max_len {
+            if bytes[i] == b'\n'
+                && let Ok(next) = u32::try_from(i + 1)
+            {
                 starts.push(next);
             }
+            i += 1;
         }
         LineIndex { starts, len }
     }

@@ -169,13 +169,14 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     pub(super) fn skip_overlay(&mut self) {
-        let mut tokens = self.scan();
-        if !tokens
-            .next()
-            .is_some_and(|token| token.kind() == Kind::Other('<'))
+        if !self
+            .peek_raw()
+            .is_some_and(|tok| tok.tag() == KindTag::Other && tok.raw_payload() == u32::from(b'<'))
         {
             return;
         }
+        let mut tokens = self.scan();
+        let _ = tokens.next();
         let close = tokens
             .take_while(|token| {
                 !matches!(
@@ -406,6 +407,13 @@ impl<'a, 'c> Parser<'a, 'c> {
         depth: u32,
         out: &mut Inlines,
     ) -> R<()> {
+        if let Some(&b0) = name.as_bytes().first()
+            && b0.is_ascii_uppercase()
+            && name.len() >= 2
+            && !matches!(b0, b'A' | b'C' | b'O' | b'P' | b'T')
+        {
+            return self.unknown_inline(source, out);
+        }
         match name {
             "centering" | "noindent" if !self.raw_tex() => {
                 self.star();
@@ -610,7 +618,12 @@ impl<'a, 'c> Parser<'a, 'c> {
             if name != "kern" {
                 for keyword in ["plus", "minus"] {
                     let next = self.scan().find(|tok| tok.kind() != Kind::Space);
-                    if next.is_some_and(|tok| self.tok_text(tok) == keyword) {
+                    if next.is_some_and(|tok| {
+                        let t = self.tok_text(tok);
+                        t == keyword
+                            || (tok.tag() == KindTag::TextRun
+                                && t.split(' ').next() == Some(keyword))
+                    }) {
                         self.skip_word_spaces();
                         self.bump();
                         self.tex_length()?;
@@ -756,7 +769,11 @@ pub(super) fn babel_language(name: &str) -> Option<&'static str> {
     }
 }
 
+#[inline]
 fn language_command(name: &str) -> Option<&'static str> {
+    if name.len() < 10 {
+        return None;
+    }
     match name.strip_prefix("text")? {
         "german" => Some("de"),
         language => babel_language(language),
@@ -953,4 +970,387 @@ fn acronym_form(name: &str) -> Option<&'static str> {
         "acrshort" | "Acrshort" => "singular+abbrv",
         _ => return None,
     })
+}
+
+const KNOWN_WORDS: &[&str] = &[
+    // starts_block / is_latex_block_only / is_block_only / sectioning_level
+    "begin",
+    "end",
+    "textcolor",
+    "colorbox",
+    "write",
+    "part",
+    "chapter",
+    "section",
+    "subsection",
+    "subsubsection",
+    "paragraph",
+    "subparagraph",
+    "item",
+    "rule",
+    "title",
+    "author",
+    "date",
+    "maketitle",
+    "caption",
+    "documentclass",
+    "bibliography",
+    "addbibresource",
+    "bibliographystyle",
+    "usepackage",
+    "listoffigures",
+    "listoftables",
+    "newtheorem",
+    "theoremstyle",
+    "addtocounter",
+    "graphicspath",
+    "setmainlanguage",
+    "setdefaultlanguage",
+    "lstinputlisting",
+    "raggedright",
+    "parbox",
+    "include",
+    "ExplSyntaxOn",
+    "ExplSyntaxOff",
+    "DeclareTitlecaseExclusions",
+    "blockquote",
+    "blockcquote",
+    "foreignblockquote",
+    "minisec",
+    "endinput",
+    "subfile",
+    "epigraph",
+    // definitions / xparse
+    "newcommand",
+    "renewcommand",
+    "providecommand",
+    "DeclareRobustCommand",
+    "def",
+    "gdef",
+    "edef",
+    "xdef",
+    "global",
+    "let",
+    "newenvironment",
+    "renewenvironment",
+    "provideenvironment",
+    "DeclareMathOperator",
+    "NewDocumentCommand",
+    "RenewDocumentCommand",
+    "ProvideDocumentCommand",
+    "DeclareDocumentCommand",
+    "NewDocumentEnvironment",
+    "RenewDocumentEnvironment",
+    "ProvideDocumentEnvironment",
+    "DeclareDocumentEnvironment",
+    "NewExpandableDocumentCommand",
+    "RenewExpandableDocumentCommand",
+    "ProvideExpandableDocumentCommand",
+    "DeclareExpandableDocumentCommand",
+    "NewCommandCopy",
+    "RenewCommandCopy",
+    "DeclareCommandCopy",
+    "NewEnvironmentCopy",
+    "RenewEnvironmentCopy",
+    "DeclareEnvironmentCopy",
+    // command()
+    "emph",
+    "textit",
+    "textsl",
+    "textbf",
+    "underline",
+    "uline",
+    "sout",
+    "textsc",
+    "textsuperscript",
+    "textsubscript",
+    "textsf",
+    "textrm",
+    "em",
+    "it",
+    "itshape",
+    "sl",
+    "slshape",
+    "bf",
+    "bfseries",
+    "scshape",
+    "small",
+    "footnotesize",
+    "large",
+    "Large",
+    "tiny",
+    "scriptsize",
+    "normalsize",
+    "huge",
+    "LARGE",
+    "Huge",
+    "rm",
+    "hfill",
+    "vfill",
+    "tt",
+    "ttfamily",
+    "textup",
+    "textmd",
+    "textnormal",
+    "vbox",
+    "texttt",
+    "mbox",
+    "hbox",
+    "LaTeX",
+    "TeX",
+    "ldots",
+    "dots",
+    "vdots",
+    "newline",
+    "NeedsTeXFormat",
+    "nohyphens",
+    "textnhtt",
+    "nhttfamily",
+    "url",
+    "nolinkurl",
+    "hyperlink",
+    "hypertarget",
+    "hyperref",
+    "href",
+    "label",
+    "ref",
+    "vref",
+    "eqref",
+    "autoref",
+    "cref",
+    "Cref",
+    "includegraphics",
+    "alert",
+    "hl",
+    "lettrine",
+    "passthrough",
+    "pandocbounded",
+    "faCheck",
+    "faClose",
+    "faTimes",
+    "faRemove",
+    "footnote",
+    "thanks",
+    "enquote",
+    "foreignquote",
+    "hyphenquote",
+    "foreignlanguage",
+    "MakeUppercase",
+    "uppercase",
+    "MakeLowercase",
+    "lowercase",
+    "MakeTitlecase",
+    "NoCaseChange",
+    "SI",
+    "qty",
+    "si",
+    "num",
+    "ang",
+    "SIlist",
+    "SIrange",
+    "numlist",
+    "numrange",
+    "ensuremath",
+    // caption_term
+    "figurename",
+    "tablename",
+    "contentsname",
+    "refname",
+    "abstractname",
+    "proofname",
+    "lstlistingname",
+    "bibname",
+    "chaptername",
+    "partname",
+    "listfigurename",
+    "listtablename",
+    "indexname",
+    "prefacename",
+    "pagename",
+    "seename",
+    "glossaryname",
+    "enclname",
+    "ccname",
+    "headtoname",
+    // language_command
+    "textfrench",
+    "textgerman",
+    "textngerman",
+    "textswissgerman",
+    "textnswissgerman",
+    "textitalian",
+    "textenglish",
+    "textspanish",
+    // acronym_form
+    "gls",
+    "Gls",
+    "ac",
+    "glspl",
+    "Glspl",
+    "acp",
+    "glsdesc",
+    "Glsdesc",
+    "acrlong",
+    "Acrlong",
+    "acrfull",
+    "Acrfull",
+    "acrshort",
+    "Acrshort",
+    // other_inline_command
+    "centering",
+    "noindent",
+    "footnotemark",
+    "footnotetext",
+    "pandocfootnotemark",
+    "pandocfootnotetext",
+    "c",
+    "v",
+    "u",
+    "H",
+    "r",
+    "k",
+    "d",
+    "b",
+    "t",
+    "verb",
+    "lstinline",
+    "mintinline",
+    "hskip",
+    "vskip",
+    "kern",
+    "input",
+    "today",
+    "nocite",
+    "texorpdfstring",
+    "char",
+    "ifdim",
+    "footcite",
+    // letter_symbol
+    "ss",
+    "o",
+    "O",
+    "ae",
+    "AE",
+    "oe",
+    "OE",
+    "aa",
+    "AA",
+    "l",
+    "L",
+    "i",
+    "j",
+    "textbackslash",
+    "copyright",
+    "textcopyright",
+    "textregistered",
+    "textdegree",
+    "textasciitilde",
+    "textasciicircum",
+    "textless",
+    "textgreater",
+    "textquoteleft",
+    "textquoteright",
+    "textquotedblleft",
+    "textquotedblright",
+    "guillemotleft",
+    "guillemotright",
+    "S",
+    "P",
+    "pounds",
+    "euro",
+    "hyp",
+    "bshyp",
+    "fshyp",
+    "dothyp",
+    "colonhyp",
+    "textbullet",
+    "slash",
+    // citation_mode / multi_citation_mode
+    "cite",
+    "citep",
+    "citealp",
+    "parencite",
+    "autocite",
+    "Cite",
+    "Parencite",
+    "Autocite",
+    "citet",
+    "citealt",
+    "textcite",
+    "Textcite",
+    "Citet",
+    "Citep",
+    "citeauthor",
+    "citeyear",
+    "citeyearpar",
+    "cites",
+    "Cites",
+    "parencites",
+    "Parencites",
+    "autocites",
+    "Autocites",
+    "supercites",
+    "footcites",
+    "textcites",
+    "Textcites",
+    // unknown_inline special spaces_after_option + pageref
+    "linebreak",
+    "nolinebreak",
+    "pagebreak",
+    "nopagebreak",
+    "pageref",
+];
+
+#[inline(always)]
+const fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut i = 0;
+    while i < bytes.len() {
+        h ^= bytes[i] as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+        i += 1;
+    }
+    h
+}
+
+const KNOWN_WORD_FILTER: [u64; 32] = {
+    let mut bits = [0u64; 32];
+    let mut i = 0;
+    while i < KNOWN_WORDS.len() {
+        let h = fnv1a_64(KNOWN_WORDS[i].as_bytes());
+        let b1 = (h as usize) & 2047;
+        let b2 = ((h >> 11) as usize) & 2047;
+        bits[b1 >> 6] |= 1u64 << (b1 & 63);
+        bits[b2 >> 6] |= 1u64 << (b2 & 63);
+        i += 1;
+    }
+    bits
+};
+
+/// Fast conservative Bloom filter over every control word that has special
+/// handling in inline, block, definition, or argument-grammar dispatch.
+/// Returning `false` guarantees the command goes straight to `unknown_inline`
+/// without `spaces_after_option`.
+#[inline(always)]
+pub(super) fn is_maybe_known_word(bytes: &[u8]) -> bool {
+    let h = fnv1a_64(bytes);
+    let b1 = (h as usize) & 2047;
+    let b2 = ((h >> 11) as usize) & 2047;
+    (KNOWN_WORD_FILTER[b1 >> 6] & (1u64 << (b1 & 63))) != 0
+        && (KNOWN_WORD_FILTER[b2 >> 6] & (1u64 << (b2 & 63))) != 0
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::*;
+
+    #[test]
+    fn known_word_filter_has_no_false_negatives() {
+        for &word in KNOWN_WORDS {
+            assert!(
+                is_maybe_known_word(word.as_bytes()),
+                "known word {word:?} missed Bloom filter"
+            );
+        }
+    }
 }

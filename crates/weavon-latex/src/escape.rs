@@ -1,5 +1,7 @@
 //! Escaping of text for LaTeX output.
 
+use std::borrow::Cow;
+
 /// The context of a string. Each context has its own escaping rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StringContext {
@@ -10,6 +12,34 @@ pub enum StringContext {
     /// A URL in `\href` or `\url`.
     Url,
 }
+
+/// Lookup table of ASCII bytes that never need escaping in [`StringContext::Text`]
+/// when `prefer_ascii` is `false`.
+const PLAIN_TEXT_RUN: [bool; 256] = {
+    let mut table = [false; 256];
+    let mut b = b'0';
+    while b <= b'9' {
+        table[b as usize] = true;
+        b += 1;
+    }
+    let mut b = b'A';
+    while b <= b'Z' {
+        table[b as usize] = true;
+        b += 1;
+    }
+    let mut b = b'a';
+    while b <= b'z' {
+        table[b as usize] = true;
+        b += 1;
+    }
+    let extra = *b" .,;:()*+=/@\"";
+    let mut i = 0;
+    while i < extra.len() {
+        table[extra[i] as usize] = true;
+        i += 1;
+    }
+    table
+};
 
 /// Escapes a string for LaTeX.
 ///
@@ -26,16 +56,35 @@ pub(crate) fn escape_string(
     prefer_ascii: bool,
 ) -> String {
     let mut out = String::with_capacity(input.len() + 8);
+    escape_into(context, input, ligatures, prefer_ascii, &mut out);
+    out
+}
+
+/// Appends the LaTeX-escaped form of `input` into `out` without allocating
+/// when `out` has sufficient capacity.
+pub(crate) fn escape_into(
+    context: StringContext,
+    input: &str,
+    ligatures: bool,
+    prefer_ascii: bool,
+    out: &mut String,
+) {
+    if context == StringContext::Url {
+        escape_url_into(input, out);
+        return;
+    }
     let mut chars = input.chars();
+    let code = context == StringContext::Code;
     loop {
-        // A letter, a digit or a space needs an escape only before an
-        // accent in `prefer_ascii` mode, so a run of them is copied as is.
+        // A plain ASCII byte needs an escape only before an accent in
+        // `prefer_ascii` mode, so a run of them is copied as is.
         if !prefer_ascii {
             let rest = chars.as_str();
-            let plain = rest
-                .bytes()
-                .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b' ')
-                .count();
+            let bytes = rest.as_bytes();
+            let mut plain = 0;
+            while plain < bytes.len() && PLAIN_TEXT_RUN[usize::from(bytes[plain])] {
+                plain += 1;
+            }
             if plain > 0 {
                 out.push_str(&rest[..plain]);
                 chars = rest[plain..].chars();
@@ -43,10 +92,7 @@ pub(crate) fn escape_string(
         }
         let Some(c) = chars.next() else { break };
         let next = chars.clone().next();
-        let code = context == StringContext::Code;
-        let url = context == StringContext::Url;
         if prefer_ascii
-            && !url
             && !code
             && let Some(accent) = next.and_then(accent_command)
             && c.is_alphabetic()
@@ -73,29 +119,25 @@ pub(crate) fn escape_string(
             }
         };
         match c {
-            '{' | '}' | '$' | '%' | '&' | '_' | '#' if url && c != '%' && c != '#' => out.push(c),
             '{' | '}' | '$' | '%' | '&' | '_' | '#' => {
                 out.push('\\');
                 out.push(c);
             }
-            '~' if url => out.push('~'),
-            '\\' if url => out.push('/'),
-            _ if url => out.push(c),
             '-' => {
                 out.push('-');
                 if next == Some('-') {
                     out.push_str("\\/");
                 }
             }
-            '~' => command(&mut out, "\\textasciitilde", command_next(), code),
+            '~' => command(out, "\\textasciitilde", command_next(), code),
             '^' => out.push_str("\\^{}"),
-            '\\' => command(&mut out, "\\textbackslash", command_next(), code),
-            '|' => command(&mut out, "\\textbar", command_next(), code),
-            '<' => command(&mut out, "\\textless", command_next(), code),
-            '>' => command(&mut out, "\\textgreater", command_next(), code),
+            '\\' => command(out, "\\textbackslash", command_next(), code),
+            '|' => command(out, "\\textbar", command_next(), code),
+            '<' => command(out, "\\textless", command_next(), code),
+            '>' => command(out, "\\textgreater", command_next(), code),
             '[' => out.push_str("{[}"),
             ']' => out.push_str("{]}"),
-            '\'' => command(&mut out, "\\textquotesingle", command_next(), code),
+            '\'' => command(out, "\\textquotesingle", command_next(), code),
             '`' if code => out.push_str("\\textasciigrave{}"),
             '\u{a0}' => out.push('~'),
             '\u{200b}' => out.push_str("\\hspace{0pt}"),
@@ -106,18 +148,142 @@ pub(crate) fn escape_string(
                 out.push(c);
                 out.push_str("{\\kern0pt}");
             }
-            '\u{2026}' if ligatures && !code => command(&mut out, "\\ldots", command_next(), false),
-            '\u{2018}' if ligatures && !code => quote(&mut out, "`", next),
-            '\u{2019}' if ligatures && !code => quote(&mut out, "'", next),
-            '\u{201C}' if ligatures && !code => quote(&mut out, "``", next),
-            '\u{201D}' if ligatures && !code => quote(&mut out, "''", next),
+            '\u{2026}' if ligatures && !code => command(out, "\\ldots", command_next(), false),
+            '\u{2018}' if ligatures && !code => quote(out, "`", next),
+            '\u{2019}' if ligatures && !code => quote(out, "'", next),
+            '\u{201C}' if ligatures && !code => quote(out, "``", next),
+            '\u{201D}' if ligatures && !code => quote(out, "''", next),
             '\u{2013}' if ligatures && !code => out.push_str("--"),
             '\u{2014}' if ligatures && !code => out.push_str("---"),
-            _ if prefer_ascii && !c.is_ascii() => escape_ascii(&mut out, c, command_next, code),
+            _ if prefer_ascii && !c.is_ascii() => escape_ascii(out, c, command_next, code),
             _ => out.push(c),
         }
     }
-    out
+}
+
+/// Appends the `StringContext::Url`-escaped form of `input` into `out`.
+fn escape_url_into(input: &str, out: &mut String) {
+    let bytes = input.as_bytes();
+    let mut start = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        let replacement = match b {
+            b'%' => "\\%",
+            b'#' => "\\#",
+            b'\\' => "/",
+            _ => continue,
+        };
+        out.push_str(&input[start..i]);
+        out.push_str(replacement);
+        start = i + 1;
+    }
+    out.push_str(&input[start..]);
+}
+
+/// Borrows `input` when it needs neither URI percent-encoding nor LaTeX URL
+/// escaping; otherwise returns the escaped string.
+pub(crate) fn escape_url_cow(input: &str) -> Cow<'_, str> {
+    let needs_work = input.bytes().any(|b| {
+        b <= b' '
+            || b >= 0x80
+            || matches!(
+                b,
+                b'<' | b'>'
+                    | b'|'
+                    | b'"'
+                    | b'{'
+                    | b'}'
+                    | b'['
+                    | b']'
+                    | b'^'
+                    | b'`'
+                    | b'%'
+                    | b'#'
+                    | b'\\'
+            )
+    });
+    if !needs_work {
+        return Cow::Borrowed(input);
+    }
+    let uri = escape_uri_cow(input);
+    if !uri.bytes().any(|b| matches!(b, b'%' | b'#' | b'\\')) {
+        return uri;
+    }
+    let mut out = String::with_capacity(uri.len() + 8);
+    escape_url_into(&uri, &mut out);
+    Cow::Owned(out)
+}
+
+/// Escapes inline code for `\texttt{...}`, turning spaces into `\ ` without
+/// intermediate allocations when `input` is plain.
+pub(crate) fn escape_code_cow<'a>(
+    input: &'a str,
+    ligatures: bool,
+    prefer_ascii: bool,
+    buf: &'a mut String,
+) -> &'a str {
+    if !prefer_ascii
+        && input
+            .bytes()
+            .all(|b| b != b' ' && PLAIN_TEXT_RUN[usize::from(b)])
+    {
+        return input;
+    }
+    buf.clear();
+    let mut chars = input.chars();
+    loop {
+        if !prefer_ascii {
+            let rest = chars.as_str();
+            let bytes = rest.as_bytes();
+            let mut plain = 0;
+            while plain < bytes.len()
+                && bytes[plain] != b' '
+                && PLAIN_TEXT_RUN[usize::from(bytes[plain])]
+            {
+                plain += 1;
+            }
+            if plain > 0 {
+                buf.push_str(&rest[..plain]);
+                chars = rest[plain..].chars();
+            }
+        }
+        let Some(c) = chars.next() else { break };
+        if c == ' ' {
+            buf.push_str("\\ ");
+            continue;
+        }
+        let next = chars.clone().next();
+        let command_next = || next;
+        match c {
+            '{' | '}' | '$' | '%' | '&' | '_' | '#' => {
+                buf.push('\\');
+                buf.push(c);
+            }
+            '-' => {
+                buf.push('-');
+                if next == Some('-') {
+                    buf.push_str("\\/");
+                }
+            }
+            '~' => command(buf, "\\textasciitilde", command_next(), true),
+            '^' => buf.push_str("\\^{}"),
+            '\\' => command(buf, "\\textbackslash", command_next(), true),
+            '|' => command(buf, "\\textbar", command_next(), true),
+            '<' => command(buf, "\\textless", command_next(), true),
+            '>' => command(buf, "\\textgreater", command_next(), true),
+            '[' => buf.push_str("{[}"),
+            ']' => buf.push_str("{]}"),
+            '\'' => command(buf, "\\textquotesingle", command_next(), true),
+            '`' => buf.push_str("\\textasciigrave{}"),
+            '\u{a0}' => buf.push('~'),
+            '\u{200b}' => buf.push_str("\\hspace{0pt}"),
+            '\u{202f}' => buf.push_str("\\,"),
+            '\u{ad}' => buf.push_str("\\-"),
+            _ if prefer_ascii && !c.is_ascii() => escape_ascii(buf, c, command_next, true),
+            _ => buf.push(c),
+        }
+    }
+    let _ = ligatures;
+    buf.as_str()
 }
 
 fn escape_ascii(out: &mut String, c: char, next: impl FnOnce() -> Option<char>, code: bool) {
@@ -270,18 +436,31 @@ fn quote(out: &mut String, ligature: &str, next: Option<char>) {
 /// Percent-encodes the characters that are not safe in a URI, as Pandoc's
 /// `escapeURI` does: white space and ``<>|"{}[]^` ``.
 pub fn escape_uri(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
+    escape_uri_cow(input).into_owned()
+}
+
+pub(crate) fn escape_uri_cow(input: &str) -> Cow<'_, str> {
+    let needs_escape = input
+        .chars()
+        .any(|c| c.is_whitespace() || "<>|\"{}[]^`".contains(c));
+    if !needs_escape {
+        return Cow::Borrowed(input);
+    }
+    let mut out = String::with_capacity(input.len() + 8);
     for c in input.chars() {
         if c.is_whitespace() || "<>|\"{}[]^`".contains(c) {
             let mut buffer = [0u8; 4];
             for byte in c.encode_utf8(&mut buffer).bytes() {
-                out.push_str(&format!("%{byte:02X}"));
+                const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                out.push('%');
+                out.push(char::from(HEX[usize::from(byte >> 4)]));
+                out.push(char::from(HEX[usize::from(byte & 0xf)]));
             }
         } else {
             out.push(c);
         }
     }
-    out
+    Cow::Owned(out)
 }
 
 /// Makes a LaTeX label from an identifier, as Pandoc does: the characters
@@ -290,7 +469,18 @@ pub fn escape_uri(input: &str) -> String {
 /// ASCII letter, a digit or one of `_-+=:;.` becomes `ux` and a hexadecimal
 /// number.
 pub fn to_label(identifier: &str) -> String {
-    let mut out = String::with_capacity(identifier.len());
+    to_label_cow(identifier).into_owned()
+}
+
+/// Borrows `identifier` when it is already a valid LaTeX label.
+pub(crate) fn to_label_cow(identifier: &str) -> Cow<'_, str> {
+    let plain = identifier.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+' | b'=' | b':' | b';' | b'.')
+    });
+    if plain {
+        return Cow::Borrowed(identifier);
+    }
+    let mut out = String::with_capacity(identifier.len() + 8);
     for c in identifier.chars() {
         match c {
             '[' | ']' | '^' | '`' | '{' | '|' | '}' => {
@@ -302,7 +492,7 @@ pub fn to_label(identifier: &str) -> String {
             _ => out.push_str(&format!("ux{:x}", u32::from(c))),
         }
     }
-    out
+    Cow::Owned(out)
 }
 
 #[cfg(test)]

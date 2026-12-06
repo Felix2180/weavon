@@ -214,7 +214,7 @@ impl EnvironmentMacro {
 /// can match any built-in expandable command in `expand_slow` when `flags` is
 /// empty and no user macros or user environments match.
 #[inline(always)]
-fn is_builtin_expandable_prefix(b0: u8, b1: u8) -> bool {
+pub(super) fn is_builtin_expandable_prefix(b0: u8, b1: u8) -> bool {
     matches!(
         (b0, b1),
         (b'b', b'g')
@@ -371,14 +371,13 @@ impl<'a, 'c> Parser<'a, 'c> {
         Ok(result)
     }
 
-    /// Fast soundness-preserving check that a `Kind::Word` token cannot trigger
-    /// any branch of `expand_slow`, bypassing the slow macro lookup path.
+    /// Fast soundness-preserving check that a `Kind::Word` token's bytes cannot
+    /// trigger any branch of `expand_slow`, bypassing the slow macro lookup path.
     #[inline]
-    fn word_cannot_expand(&self, tok: &Tok) -> bool {
+    pub(super) fn word_bytes_cannot_expand(&self, bytes: &[u8]) -> bool {
         if !self.flags.is_empty() {
             return false;
         }
-        let bytes = tok.text(self.input, &self.pool).as_bytes();
         if bytes.len() < 2 || bytes[0] != b'\\' {
             return false;
         }
@@ -391,6 +390,13 @@ impl<'a, 'c> Parser<'a, 'c> {
             return false;
         }
         w.len() < 5 || !is_builtin_expandable_prefix(b0, w[1])
+    }
+
+    /// Fast soundness-preserving check that a `Kind::Word` token cannot trigger
+    /// any branch of `expand_slow`, bypassing the slow macro lookup path.
+    #[inline]
+    fn word_cannot_expand(&self, tok: &Tok) -> bool {
+        self.word_bytes_cannot_expand(tok.text(self.input, &self.pool).as_bytes())
     }
 
     /// Expands macros until the next token is not a macro.
@@ -639,6 +645,9 @@ impl<'a, 'c> Parser<'a, 'c> {
     /// last undelimited argument split. `None` when the input does not
     /// match: Pandoc then reads the macro as an unknown command.
     fn delimited_arguments(&mut self, delimiters: &Delimiters) -> R<Option<DelimitedMatch>> {
+        if self.has_text_runs {
+            self.materialize_all_text_runs();
+        }
         let in_input = self.pending.is_empty() && self.skips.is_empty() && !plain_scans();
         let start = self.raw_position();
         let key = (delimiters.id, self.restricted_inlines);
@@ -869,7 +878,13 @@ impl<'a, 'c> Parser<'a, 'c> {
                     }
                     found += 1;
                 }
-                Kind::Letters => found += self.tok_text(tok).chars().count(),
+                Kind::Letters => {
+                    if tok.tag() == KindTag::TextRun {
+                        found += tok.span.len() - (tok.raw_payload() as usize - 1);
+                    } else {
+                        found += self.tok_text(tok).chars().count();
+                    }
+                }
                 _ => found += 1,
             }
         }
