@@ -1,13 +1,13 @@
 //! OOXML `styles.xml` parsing and cycle-safe `basedOn` style inheritance.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use weavon_ast::{Alignment, Text};
 
 use crate::ns::DocxNs;
-use crate::xml::{CompactDoc, ElemRef};
+use crate::xml::{CompactDoc, ElemRef, KnownTag};
 
 const MAX_STYLE_CHAIN: usize = 64;
 /// Default cumulative style-resolution step budget per stylesheet.
@@ -416,12 +416,12 @@ impl RunProps {
                 }
                 continue;
             }
-            match child.local() {
-                "b" => p.set(RunFlag::Bold, Some(ns.toggle_val(child))),
-                "i" => p.set(RunFlag::Italic, Some(ns.toggle_val(child))),
-                "strike" => p.set(RunFlag::Strike, Some(ns.toggle_val(child))),
-                "dstrike" => p.set(RunFlag::DoubleStrike, Some(ns.toggle_val(child))),
-                "u" => {
+            match child.known_tag() {
+                KnownTag::B => p.set(RunFlag::Bold, Some(ns.toggle_val(child))),
+                KnownTag::I => p.set(RunFlag::Italic, Some(ns.toggle_val(child))),
+                KnownTag::Strike => p.set(RunFlag::Strike, Some(ns.toggle_val(child))),
+                KnownTag::DStrike => p.set(RunFlag::DoubleStrike, Some(ns.toggle_val(child))),
+                KnownTag::U => {
                     let on = match ns.w_attr(child, "val") {
                         None => true,
                         Some(v) => {
@@ -433,9 +433,9 @@ impl RunProps {
                     };
                     p.set(RunFlag::Underline, Some(on));
                 }
-                "smallCaps" => p.set(RunFlag::SmallCaps, Some(ns.toggle_val(child))),
-                "caps" => p.set(RunFlag::AllCaps, Some(ns.toggle_val(child))),
-                "vertAlign" => {
+                KnownTag::SmallCaps => p.set(RunFlag::SmallCaps, Some(ns.toggle_val(child))),
+                KnownTag::Caps => p.set(RunFlag::AllCaps, Some(ns.toggle_val(child))),
+                KnownTag::VertAlign => {
                     if let Some(v) = ns.w_attr(child, "val") {
                         p.set_align(match v {
                             "superscript" => Some(VertAlign::Superscript),
@@ -445,17 +445,17 @@ impl RunProps {
                         });
                     }
                 }
-                "highlight" => {
+                KnownTag::Highlight => {
                     if let Some(v) = ns.w_attr(child, "val") {
                         p.set(RunFlag::Highlight, Some(!v.eq_ignore_ascii_case("none")));
                     }
                 }
-                "rStyle" => {
-                    if let Some(v) = ns.w_attr(child, "val") {
+                KnownTag::RStyle => {
+                    if let Some(v) = ns.w_attr_val(child) {
                         *style_id_out = Some(v);
                     }
                 }
-                "rFonts" => {
+                KnownTag::RFonts => {
                     if direct_fonts.is_none() {
                         direct_fonts = Some(child);
                     }
@@ -573,6 +573,8 @@ fn parse_jc_alignment(jc: &str) -> Alignment {
 /// Extra metadata collected in the same single pass over `<w:pPr>`.
 #[derive(Clone, Copy, Default)]
 pub struct ParaPrExtras<'a> {
+    /// Direct `<w:pStyle w:val="..."/>` style ID (borrowed, zero `Arc` clone).
+    pub style_id: Option<&'a str>,
     /// Direct `<w:rPr>` child of `<w:pPr>` (for tracked paragraph mark changes).
     pub r_pr: Option<ElemRef<'a>>,
     /// Whether `<w:pPr>/<w:pBdr>/<w:bottom>` is present.
@@ -603,27 +605,27 @@ impl ParaProps {
             if !ns.in_w(child) {
                 continue;
             }
-            match child.local() {
-                "pStyle" => {
-                    if let Some(v) = ns.w_attr(child, "val") {
+            match child.known_tag() {
+                KnownTag::PStyle => {
+                    if let Some(v) = ns.w_attr_val(child) {
                         *style_id_out = Some(v);
                         p.has_explicit_style = true;
                     }
                 }
-                "numPr" => {
+                KnownTag::NumPr => {
                     let mut num_id = None;
                     let mut ilvl = 0i64;
                     for nc in child.elements() {
                         if !ns.in_w(nc) {
                             continue;
                         }
-                        match nc.local() {
-                            "numId" if num_id.is_none() => {
-                                num_id = ns.w_attr(nc, "val").map(Text::from);
+                        match nc.known_tag() {
+                            KnownTag::NumId if num_id.is_none() => {
+                                num_id = ns.w_attr_val(nc).map(Text::from);
                             }
-                            "ilvl" => {
+                            KnownTag::Ilvl => {
                                 if let Some(v) =
-                                    ns.w_attr(nc, "val").and_then(|v| v.parse::<i64>().ok())
+                                    ns.w_attr_val(nc).and_then(|v| v.parse::<i64>().ok())
                                 {
                                     ilvl = v;
                                 }
@@ -635,7 +637,7 @@ impl ParaProps {
                         p.num_pr = Some(NumPr { num_id, ilvl });
                     }
                 }
-                "ind" => {
+                KnownTag::Ind => {
                     if let Some(v) = ns
                         .w_attr(child, "left")
                         .or_else(|| ns.w_attr(child, "start"))
@@ -652,22 +654,22 @@ impl ParaProps {
                         p.direct_indent_hanging = Some(v);
                     }
                 }
-                "jc" => {
-                    if let Some(v) = ns.w_attr(child, "val") {
+                KnownTag::Jc => {
+                    if let Some(v) = ns.w_attr_val(child) {
                         p.direct_jc = Some(parse_jc_alignment(v));
                     }
                 }
-                "framePr" => {
+                KnownTag::FramePr => {
                     if let Some(dc) = ns.w_attr(child, "dropCap")
                         && (dc.eq_ignore_ascii_case("drop") || dc.eq_ignore_ascii_case("margin"))
                     {
                         p.drop_cap = true;
                     }
                 }
-                "rPr" if extras.r_pr.is_none() => {
+                KnownTag::RPr if extras.r_pr.is_none() => {
                     extras.r_pr = Some(child);
                 }
-                "pBdr" if !extras.bottom_border => {
+                KnownTag::PBdr if !extras.bottom_border => {
                     extras.bottom_border = ns.w_child(child, "bottom").is_some();
                 }
                 _ => {}
@@ -726,10 +728,53 @@ struct ResolvedStyle {
     reusable: bool,
 }
 
+const HOT_STYLE_SLOTS: usize = 16;
+
+#[inline(always)]
+fn hot_style_slot(id: &str) -> usize {
+    let b = id.as_bytes();
+    let first = b.first().copied().unwrap_or(0) as usize;
+    let last = b.last().copied().unwrap_or(0) as usize;
+    (b.len().wrapping_mul(5) ^ first ^ (last << 2)) & (HOT_STYLE_SLOTS - 1)
+}
+
 #[derive(Debug, Clone, Default)]
 struct StyleCache {
-    resolved: HashMap<Text, ResolvedStyle>,
+    entries: Vec<ResolvedStyle>,
+    index: HashMap<Text, usize>,
+    /// 16-slot direct-mapped front cache (`entry_idx + 1`, `0` = empty) to bypass
+    /// SipHash on repeated lookups of hot paragraph/run styles with zero HashDoS risk.
+    hot: [Cell<u32>; HOT_STYLE_SLOTS],
     steps_used: usize,
+}
+
+impl StyleCache {
+    #[inline(always)]
+    fn get_cached(&self, id: &str) -> Option<&ResolvedStyle> {
+        let slot = hot_style_slot(id);
+        let packed = self.hot[slot].get() as usize;
+        if packed != 0
+            && let Some(entry) = self.entries.get(packed - 1)
+            && entry.id_arc.as_ref() == id
+        {
+            return Some(entry);
+        }
+        let &idx = self.index.get(id)?;
+        if let Ok(packed_u32) = u32::try_from(idx + 1) {
+            self.hot[slot].set(packed_u32);
+        }
+        self.entries.get(idx)
+    }
+
+    fn insert_cached(&mut self, id: Text, resolved: ResolvedStyle) {
+        let slot = hot_style_slot(id.as_str());
+        let idx = self.entries.len();
+        self.entries.push(resolved);
+        self.index.insert(id, idx);
+        if let Ok(packed_u32) = u32::try_from(idx + 1) {
+            self.hot[slot].set(packed_u32);
+        }
+    }
 }
 
 /// Parsed style sheet from `word/styles.xml` with lazy, memoized, budgeted resolution.
@@ -899,14 +944,14 @@ impl StyleSheet {
     /// Resolves `id` on demand, reusing cached reusable parents and enforcing
     /// cumulative step and entry budgets, and invokes `f` with the result.
     fn with_resolved<R>(&self, id: &str, f: impl FnOnce(Option<&ResolvedStyle>) -> R) -> R {
-        if let Some(entry) = self.cache.borrow().resolved.get(id) {
+        if let Some(entry) = self.cache.borrow().get_cached(id) {
             return f(Some(entry));
         }
         if !self.styles.contains_key(id) {
             return f(None);
         }
         let uncached = self.resolve_uncached(id);
-        if let Some(entry) = self.cache.borrow().resolved.get(id) {
+        if let Some(entry) = self.cache.borrow().get_cached(id) {
             return f(Some(entry));
         }
         f(uncached.as_ref())
@@ -914,10 +959,10 @@ impl StyleSheet {
 
     fn resolve_uncached(&self, id: &str) -> Option<ResolvedStyle> {
         let mut cache = self.cache.borrow_mut();
-        if cache.resolved.contains_key(id) {
+        if cache.index.contains_key(id) {
             return None;
         }
-        if cache.steps_used >= self.step_budget || cache.resolved.len() >= self.entry_budget {
+        if cache.steps_used >= self.step_budget || cache.index.len() >= self.entry_budget {
             let def = self.styles.get(id)?;
             return Some(build_resolved_from_chain(id, &[def]));
         }
@@ -928,7 +973,8 @@ impl StyleSheet {
         let mut fallback_direct = false;
 
         while let Some(cur_id) = cur {
-            if let Some(cached) = cache.resolved.get(cur_id) {
+            if let Some(&idx) = cache.index.get(cur_id) {
+                let cached = &cache.entries[idx];
                 if cached.reusable && walked.len() + cached.depth <= MAX_STYLE_CHAIN {
                     base_parent = Some(cached.clone());
                 } else {
@@ -959,22 +1005,20 @@ impl StyleSheet {
             // repeated lookups of the same style deterministic under tight
             // entry budgets instead of filling the last slot with an ancestor
             // and falling back to direct-only properties on the second lookup.
-            let remaining_slots = self.entry_budget.saturating_sub(cache.resolved.len());
+            let remaining_slots = self.entry_budget.saturating_sub(cache.index.len());
             let skip_caching = walked.len().saturating_sub(remaining_slots);
             let mut last_built: Option<ResolvedStyle> = None;
             for (idx, (style_id, def)) in walked.into_iter().rev().enumerate() {
                 let resolved = extend_resolved(style_id, def, parent.as_ref());
-                if idx >= skip_caching && cache.resolved.len() < self.entry_budget {
-                    cache
-                        .resolved
-                        .insert(Text::from(style_id), resolved.clone());
+                if idx >= skip_caching && cache.index.len() < self.entry_budget {
+                    cache.insert_cached(Text::from(style_id), resolved.clone());
                     parent = Some(resolved);
                 } else {
                     last_built = Some(resolved);
                     parent = last_built.clone();
                 }
             }
-            return if cache.resolved.contains_key(id) {
+            return if cache.index.contains_key(id) {
                 None
             } else {
                 last_built
@@ -1003,8 +1047,8 @@ impl StyleSheet {
             return Some(build_resolved_from_chain(id, &[def]));
         }
         let resolved = build_resolved_from_chain(id, &chain);
-        if cache.resolved.len() < self.entry_budget {
-            cache.resolved.insert(Text::from(id), resolved);
+        if cache.index.len() < self.entry_budget {
+            cache.insert_cached(Text::from(id), resolved);
             None
         } else {
             Some(resolved)
@@ -1013,7 +1057,7 @@ impl StyleSheet {
 
     #[cfg(test)]
     pub(crate) fn resolved_count(&self) -> usize {
-        self.cache.borrow().resolved.len()
+        self.cache.borrow().index.len()
     }
 
     #[cfg(test)]
@@ -1028,31 +1072,69 @@ impl StyleSheet {
         p_pr_el: Option<ElemRef<'a>>,
         ns: &DocxNs,
     ) -> (ParaProps, StyleNames, ParaPrExtras<'a>) {
+        // Fast path: `<w:pPr>` has a single `<w:pStyle w:val="..."/>` child
+        // (the common case for ~90%+ of paragraphs). Skips `ParaProps::default()`
+        // staging, direct-field overlay checks, and `Arc<str>` style_id cloning.
+        if let Some(el) = p_pr_el {
+            let mut children = el.elements();
+            if let Some(first) = children.next()
+                && children.next().is_none()
+                && ns.is_w_tag(first, KnownTag::PStyle)
+                && let Some(id) = ns.w_attr_val(first)
+            {
+                let (mut resolved_p, names, style_left) = self.with_resolved(id, |cached| {
+                    if let Some(cached) = cached {
+                        (
+                            cached.para_props.clone(),
+                            cached.names.clone(),
+                            cached.style_indent_left,
+                        )
+                    } else {
+                        (
+                            ParaProps::default(),
+                            StyleNames::from_vec(vec![Text::from(id)]),
+                            0,
+                        )
+                    }
+                });
+                resolved_p.has_explicit_style = true;
+                resolved_p.style_indent_left = style_left;
+                return (
+                    resolved_p,
+                    names,
+                    ParaPrExtras {
+                        style_id: Some(id),
+                        r_pr: None,
+                        bottom_border: false,
+                    },
+                );
+            }
+        }
+
         let mut direct = ParaProps::default();
         let mut direct_style_id: Option<&str> = None;
         let mut extras = ParaPrExtras::default();
         if let Some(el) = p_pr_el {
             ParaProps::parse_direct(el, ns, &mut direct, &mut direct_style_id, &mut extras);
         }
+        extras.style_id = direct_style_id;
         let style_id = direct_style_id.or(self.default_para_style.as_deref());
 
         let (mut resolved_p, names, style_left) = if let Some(id) = style_id {
             self.with_resolved(id, |cached| {
                 if let Some(cached) = cached {
-                    let mut rp = cached.para_props.clone();
-                    if direct_style_id.is_some() {
-                        rp.style_id = Some(Arc::clone(&cached.id_arc));
-                    }
-                    (rp, cached.names.clone(), cached.style_indent_left)
+                    (
+                        cached.para_props.clone(),
+                        cached.names.clone(),
+                        cached.style_indent_left,
+                    )
                 } else {
-                    let mut rp = ParaProps::default();
                     let names = if direct_style_id.is_some() {
-                        rp.style_id = Some(Arc::from(id));
                         StyleNames::from_vec(vec![Text::from(id)])
                     } else {
                         StyleNames::new()
                     };
-                    (rp, names, 0)
+                    (ParaProps::default(), names, 0)
                 }
             })
         } else {
@@ -1092,12 +1174,27 @@ impl StyleSheet {
         let Some(el) = r_pr_el else {
             return RunProps::default();
         };
-        let mut direct = RunProps::default();
-        let mut direct_style_id: Option<&str> = None;
-        RunProps::parse_into(el, ns, &mut direct, &mut direct_style_id);
-
-        let Some(style_id) = direct_style_id else {
-            return direct;
+        // Fast path: `<w:rPr>` has only `<w:rStyle w:val="..."/>` (the common
+        // case for Hyperlink, VerbatimChar, and syntax-highlighted runs).
+        let mut children = el.elements();
+        let style_only = if let Some(first) = children.next()
+            && children.next().is_none()
+            && ns.is_w_tag(first, KnownTag::RStyle)
+        {
+            ns.w_attr_val(first)
+        } else {
+            None
+        };
+        let (style_id, direct) = if let Some(sid) = style_only {
+            (sid, None)
+        } else {
+            let mut direct = RunProps::default();
+            let mut direct_style_id: Option<&str> = None;
+            RunProps::parse_into(el, ns, &mut direct, &mut direct_style_id);
+            let Some(sid) = direct_style_id else {
+                return direct;
+            };
+            (sid, Some(direct))
         };
 
         let mut out = RunProps::default();
@@ -1140,7 +1237,9 @@ impl StyleSheet {
                 }
             }
         });
-        out.overlay(&direct);
+        if let Some(direct) = direct {
+            out.overlay(&direct);
+        }
         out
     }
 }

@@ -16,16 +16,24 @@ impl<'a, 'b> Converter<'a, 'b> {
         items: &mut Vec<RawInline>,
     ) -> (Vec<Inline>, bool) {
         let mut atoms = std::mem::take(&mut self.run_atoms);
-        let res = self.render_items(items, &mut atoms);
+        let text_buf = std::mem::take(&mut self.run_text_buf);
+        let mut scratch = std::mem::take(&mut self.inline_scratch);
+        let res = self.render_items_top(items, &mut atoms, &text_buf, &mut scratch);
+        scratch.clear();
+        self.inline_scratch = scratch;
+        self.run_text_buf = text_buf;
         self.run_atoms = atoms;
         res
     }
 
-    fn render_items(
+    fn render_items_top(
         &self,
         items: &mut Vec<RawInline>,
         atoms: &mut [RunAtom],
+        text_buf: &str,
+        scratch: &mut Vec<Inline>,
     ) -> (Vec<Inline>, bool) {
+        scratch.clear();
         if let [
             RawInline::Run {
                 props,
@@ -38,29 +46,37 @@ impl<'a, 'b> Converter<'a, 'b> {
                 .all(|atom| !matches!(atom, RunAtom::Inline(_)))
         {
             let range = range.clone();
-            let mut out =
-                Vec::with_capacity(atoms[range.clone()].iter().map(atom_token_bound).sum());
-            push_atom_range(atoms, range, &mut out, 0);
+            push_atom_range(atoms, text_buf, range, scratch, 0);
             items.clear();
+            let mut out = Vec::with_capacity(scratch.len());
+            out.append(scratch);
             return (out, false);
         }
 
+        self.render_items_into(items, atoms, text_buf, scratch)
+    }
+
+    fn render_items(
+        &self,
+        items: &mut Vec<RawInline>,
+        atoms: &mut [RunAtom],
+        text_buf: &str,
+    ) -> (Vec<Inline>, bool) {
+        let mut out = Vec::new();
+        self.render_items_into(items, atoms, text_buf, &mut out)
+    }
+
+    fn render_items_into(
+        &self,
+        items: &mut Vec<RawInline>,
+        atoms: &mut [RunAtom],
+        text_buf: &str,
+        out: &mut Vec<Inline>,
+    ) -> (Vec<Inline>, bool) {
         let mut settled = Vec::new();
         let mut stable = 0;
-        // An upper bound of the length for a paragraph without barriers.
-        let estimate = items
-            .iter()
-            .map(|item| match item {
-                RawInline::Run {
-                    props,
-                    atoms: range,
-                } if !self.wraps_run(props) => {
-                    atoms[range.clone()].iter().map(atom_token_bound).sum()
-                }
-                _ => 1,
-            })
-            .sum();
-        let mut out = Vec::with_capacity(estimate);
+        let mut has_fmt_or_special = false;
+        let mut prev_was_code = false;
         let mut items = items.drain(..).peekable();
         while let Some(item) = items.next() {
             match item {
@@ -69,8 +85,10 @@ impl<'a, 'b> Converter<'a, 'b> {
                     atoms: range,
                 } => {
                     if !props.has_formatting() {
-                        let floor = out.len();
-                        push_atom_range(atoms, range, &mut out, floor);
+                        prev_was_code = false;
+                        if push_atom_range(atoms, text_buf, range, out, 0) {
+                            has_fmt_or_special = true;
+                        }
                         while matches!(
                             items.peek(),
                             Some(RawInline::Run { props: next, .. }) if *next == props
@@ -78,14 +96,15 @@ impl<'a, 'b> Converter<'a, 'b> {
                             if let Some(RawInline::Run {
                                 atoms: next_range, ..
                             }) = items.next()
+                                && push_atom_range(atoms, text_buf, next_range, out, 0)
                             {
-                                push_atom_range(atoms, next_range, &mut out, floor);
+                                has_fmt_or_special = true;
                             }
                         }
                     } else if props.is_code_char() {
                         let mut text = Text::default();
                         let mut trailing = Vec::new();
-                        collect_code_atom_range(atoms, range, &mut text, &mut trailing);
+                        collect_code_atom_range(atoms, text_buf, range, &mut text, &mut trailing);
                         while matches!(
                             items.peek(),
                             Some(RawInline::Run { props: next, .. }) if *next == props
@@ -96,16 +115,27 @@ impl<'a, 'b> Converter<'a, 'b> {
                             {
                                 collect_code_atom_range(
                                     atoms,
+                                    text_buf,
                                     next_range,
                                     &mut text,
                                     &mut trailing,
                                 );
                             }
                         }
-                        finish_code_run(&props, text, trailing, &mut out);
+                        if prev_was_code
+                            || !trailing.is_empty()
+                            || props.vert_align().is_some()
+                            || props.is_on(RunFlag::Highlight)
+                        {
+                            has_fmt_or_special = true;
+                        }
+                        finish_code_run(&props, text, trailing, out);
+                        prev_was_code = true;
                     } else {
+                        has_fmt_or_special = true;
+                        prev_was_code = false;
                         let floor = out.len();
-                        push_atom_range(atoms, range, &mut out, floor);
+                        push_atom_range(atoms, text_buf, range, out, floor);
                         while matches!(
                             items.peek(),
                             Some(RawInline::Run { props: next, .. }) if *next == props
@@ -114,21 +144,27 @@ impl<'a, 'b> Converter<'a, 'b> {
                                 atoms: next_range, ..
                             }) = items.next()
                             {
-                                push_atom_range(atoms, next_range, &mut out, floor);
+                                push_atom_range(atoms, text_buf, next_range, out, floor);
                             }
                         }
                         if out.len() > floor && self.wraps_run(&props) {
-                            self.wrap_rendered_run(&props, &mut out, floor);
+                            self.wrap_rendered_run(&props, out, floor);
                         }
                     }
                 }
-                RawInline::Inline(inl) => out.push(inl),
+                RawInline::Inline(inl) => {
+                    has_fmt_or_special = true;
+                    prev_was_code = false;
+                    out.push(inl);
+                }
                 RawInline::Tracked {
                     class,
                     info,
                     mut items,
                 } => {
-                    let (inner, _) = self.render_items(&mut items, atoms);
+                    has_fmt_or_special = true;
+                    prev_was_code = false;
+                    let (inner, _) = self.render_items(&mut items, atoms, text_buf);
                     out.push(make_change_span(class, &info, inner));
                 }
                 RawInline::Link {
@@ -136,8 +172,9 @@ impl<'a, 'b> Converter<'a, 'b> {
                     title,
                     mut items,
                 } => {
-                    let (inner, _) = self.render_items(&mut items, atoms);
-                    emit_wrapped_moving_spaces(inner, &mut out, |core| {
+                    prev_was_code = false;
+                    let (inner, _) = self.render_items(&mut items, atoms, text_buf);
+                    emit_wrapped_moving_spaces(inner, out, |core| {
                         Inline::link(
                             Attr::default(),
                             core,
@@ -146,7 +183,11 @@ impl<'a, 'b> Converter<'a, 'b> {
                     });
                 }
                 RawInline::FormatBarrier => {
-                    settle(&mut settled, &mut stable, std::mem::take(&mut out));
+                    has_fmt_or_special = true;
+                    prev_was_code = false;
+                    let mut pending = Vec::with_capacity(out.len());
+                    pending.append(out);
+                    settle(&mut settled, &mut stable, pending);
                 }
                 RawInline::FldBegin
                 | RawInline::FldSeparate
@@ -154,12 +195,18 @@ impl<'a, 'b> Converter<'a, 'b> {
                 | RawInline::FldInstr(_) => {}
             }
         }
-        if settled.is_empty() {
-            settled = out;
+        let combined = if settled.is_empty() {
+            let mut exact = Vec::with_capacity(out.len());
+            exact.append(out);
+            exact
         } else {
-            settled.extend(out);
+            settled.append(out);
+            settled
+        };
+        if !has_fmt_or_special {
+            return (combined, false);
         }
-        let merged_fmt = normalize_inline_list(settled);
+        let merged_fmt = normalize_inline_list(combined);
         if lift_is_noop(&merged_fmt) {
             (merged_fmt, false)
         } else {
@@ -192,53 +239,65 @@ impl<'a, 'b> Converter<'a, 'b> {
     /// keeping spaces inside so adjacent runs sharing an outer wrapper merge cleanly
     /// before edge spaces are lifted out.
     fn wrap_rendered_run(&self, props: &RunProps, out: &mut Vec<Inline>, floor: usize) {
-        let mut inlines = if floor == 0 {
-            std::mem::take(out)
-        } else {
-            out.split_off(floor)
-        };
+        let mut inlines: Vec<Inline> = out.drain(floor..).collect();
+        let mut wrapped: Option<Inline> = None;
+
+        macro_rules! wrap_with {
+            ($ctor:expr) => {
+                let inner = match wrapped.take() {
+                    Some(w) => vec![w],
+                    None => std::mem::take(&mut inlines),
+                };
+                wrapped = Some($ctor(inner));
+            };
+        }
 
         if props.is_on(RunFlag::Underline) {
-            inlines = vec![Inline::Underline(inlines)];
+            wrap_with!(Inline::Underline);
         }
         match props.vert_align() {
-            Some(VertAlign::Superscript) => inlines = vec![Inline::Superscript(inlines)],
-            Some(VertAlign::Subscript) => inlines = vec![Inline::Subscript(inlines)],
+            Some(VertAlign::Superscript) => {
+                wrap_with!(Inline::Superscript);
+            }
+            Some(VertAlign::Subscript) => {
+                wrap_with!(Inline::Subscript);
+            }
             _ => {}
         }
         if props.is_strikeout() {
-            inlines = vec![Inline::Strikeout(inlines)];
+            wrap_with!(Inline::Strikeout);
         }
         if props.is_on(RunFlag::SmallCaps) {
-            inlines = vec![Inline::SmallCaps(inlines)];
+            wrap_with!(Inline::SmallCaps);
         }
         if props.is_on(RunFlag::Highlight) {
-            inlines = vec![Inline::span(
-                Attr::new("", vec!["mark".into()], vec![]),
-                inlines,
-            )];
+            wrap_with!(|v| Inline::span(Attr::new("", vec!["mark".into()], vec![]), v));
         }
         if props.is_on(RunFlag::Bold) {
-            inlines = vec![Inline::Strong(inlines)];
+            wrap_with!(Inline::Strong);
         }
         if props.is_on(RunFlag::Italic) {
-            inlines = vec![Inline::Emph(inlines)];
+            wrap_with!(Inline::Emph);
         }
         if self.keep_styles()
             && let Some(style_name) = props.style_name()
             && !is_default_char_style(style_name)
         {
-            inlines = vec![Inline::span(
+            wrap_with!(|v| Inline::span(
                 Attr::new(
                     "",
                     vec![],
                     vec![("custom-style".into(), weavon_ast::Text::new(style_name))],
                 ),
-                inlines,
-            )];
+                v,
+            ));
         }
 
-        out.extend(inlines);
+        if let Some(w) = wrapped {
+            out.push(w);
+        } else {
+            out.extend(inlines);
+        }
     }
 
     #[cfg(test)]
@@ -246,24 +305,25 @@ impl<'a, 'b> Converter<'a, 'b> {
         &self,
         props: &RunProps,
         atoms: impl IntoIterator<Item = RunAtom>,
+        text_buf: &str,
         out: &mut Vec<Inline>,
     ) {
         let mut buf: Vec<RunAtom> = atoms.into_iter().collect();
         let range = 0..buf.len();
         if !props.has_formatting() {
             let floor = out.len();
-            push_atom_range(&mut buf, range, out, floor);
+            push_atom_range(&mut buf, text_buf, range, out, floor);
             return;
         }
         if props.is_code_char() {
             let mut text = Text::default();
             let mut trailing = Vec::new();
-            collect_code_atom_range(&mut buf, range, &mut text, &mut trailing);
+            collect_code_atom_range(&mut buf, text_buf, range, &mut text, &mut trailing);
             finish_code_run(props, text, trailing, out);
             return;
         }
         let floor = out.len();
-        push_atom_range(&mut buf, range, out, floor);
+        push_atom_range(&mut buf, text_buf, range, out, floor);
         if out.len() > floor && self.wraps_run(props) {
             self.wrap_rendered_run(props, out, floor);
         }
@@ -277,13 +337,14 @@ fn take_atom(atom: &mut RunAtom) -> RunAtom {
 
 fn collect_code_atom_range(
     atoms: &mut [RunAtom],
+    text_buf: &str,
     range: Range<usize>,
     text: &mut Text,
     trailing: &mut Vec<Inline>,
 ) {
     for atom in &mut atoms[range] {
         match take_atom(atom) {
-            RunAtom::Text(t) => text.push_str(&t),
+            RunAtom::Text(r) => text.push_str(&text_buf[r]),
             RunAtom::Tab => text.push('\t'),
             RunAtom::LineBreak => text.push('\n'),
             RunAtom::Inline(inl) => trailing.push(*inl),
@@ -292,17 +353,26 @@ fn collect_code_atom_range(
 }
 
 fn finish_code_run(props: &RunProps, text: Text, trailing: Vec<Inline>, out: &mut Vec<Inline>) {
-    let mut res = Vec::new();
+    let align = props.vert_align();
+    let highlight = props.is_on(RunFlag::Highlight);
+    if !matches!(align, Some(VertAlign::Superscript | VertAlign::Subscript)) && !highlight {
+        if !text.is_empty() {
+            out.push(Inline::code(Attr::default(), text));
+        }
+        out.extend(trailing);
+        return;
+    }
+    let mut res = Vec::with_capacity(usize::from(!text.is_empty()) + trailing.len());
     if !text.is_empty() {
         res.push(Inline::code(Attr::default(), text));
     }
     res.extend(trailing);
-    match props.vert_align() {
+    match align {
         Some(VertAlign::Superscript) => res = vec![Inline::Superscript(res)],
         Some(VertAlign::Subscript) => res = vec![Inline::Subscript(res)],
         _ => {}
     }
-    if props.is_on(RunFlag::Highlight) {
+    if highlight {
         res = vec![Inline::span(
             Attr::new("", vec!["mark".into()], vec![]),
             res,
@@ -313,27 +383,24 @@ fn finish_code_run(props: &RunProps, text: Text, trailing: Vec<Inline>, out: &mu
 
 fn push_atom_range(
     atoms: &mut [RunAtom],
+    text_buf: &str,
     range: Range<usize>,
     out: &mut Vec<Inline>,
     floor: usize,
-) {
+) -> bool {
+    let mut saw_inline = false;
     for atom in &mut atoms[range] {
         match take_atom(atom) {
-            RunAtom::Text(t) => push_text_tokens(&t, out, floor),
+            RunAtom::Text(r) => push_text_tokens(&text_buf[r], out, floor),
             RunAtom::Tab => push_merging_space_after(out, floor, Inline::Space),
             RunAtom::LineBreak => out.push(Inline::LineBreak),
-            RunAtom::Inline(inline) => push_normalized_after(out, floor, *inline),
+            RunAtom::Inline(inline) => {
+                saw_inline = true;
+                push_normalized_after(out, floor, *inline);
+            }
         }
     }
-}
-
-/// A fast O(1) capacity estimate for the inlines that `atom` gives in a run.
-#[inline(always)]
-fn atom_token_bound(atom: &RunAtom) -> usize {
-    match atom {
-        RunAtom::Text(text) => text.len() / 3 + 1,
-        _ => 1,
-    }
+    saw_inline
 }
 
 pub(super) fn tokenize_plain_inlines(text: &str) -> Vec<Inline> {
@@ -375,7 +442,7 @@ pub(super) fn tokenize_text_preserving_edges(text: &str) -> Vec<Inline> {
 /// Pushes the tokens of `tokenize_text_preserving_edges(text)` with
 /// [`push_normalized_after`]. The result is the same: the normalization
 /// merges adjacent spaces as the tokenizer does.
-fn push_text_tokens(text: &str, out: &mut Vec<Inline>, floor: usize) {
+pub(super) fn push_text_tokens(text: &str, out: &mut Vec<Inline>, floor: usize) {
     let bytes = text.as_bytes();
     let len = bytes.len();
     let mut i = 0;
@@ -456,15 +523,19 @@ fn push_merging_space_after(out: &mut Vec<Inline>, floor: usize, inline: Inline)
     out.push(inline);
 }
 
-pub(super) fn flatten_code_inlines(items: &[RawInline], atoms: &[RunAtom]) -> Vec<Inline> {
+pub(super) fn flatten_code_inlines(
+    items: &[RawInline],
+    atoms: &[RunAtom],
+    text_buf: &str,
+) -> Vec<Inline> {
     let mut text = Text::default();
-    fn collect(items: &[RawInline], atoms: &[RunAtom], out: &mut Text) {
+    fn collect(items: &[RawInline], atoms: &[RunAtom], text_buf: &str, out: &mut Text) {
         for item in items {
             match item {
                 RawInline::Run { atoms: range, .. } => {
                     for atom in &atoms[range.clone()] {
                         match atom {
-                            RunAtom::Text(t) => out.push_str(t),
+                            RunAtom::Text(r) => out.push_str(&text_buf[r.clone()]),
                             RunAtom::Tab => out.push('\t'),
                             RunAtom::LineBreak => out.push('\n'),
                             RunAtom::Inline(_) => {}
@@ -472,13 +543,13 @@ pub(super) fn flatten_code_inlines(items: &[RawInline], atoms: &[RunAtom]) -> Ve
                     }
                 }
                 RawInline::Tracked { items, .. } | RawInline::Link { items, .. } => {
-                    collect(items, atoms, out);
+                    collect(items, atoms, text_buf, out);
                 }
                 _ => {}
             }
         }
     }
-    collect(items, atoms, &mut text);
+    collect(items, atoms, text_buf, &mut text);
     if text.is_empty() {
         Vec::new()
     } else {
@@ -861,11 +932,39 @@ fn wrap_moving_spaces(
 }
 
 fn emit_wrapped_moving_spaces(
-    inlines: Vec<Inline>,
+    mut inlines: Vec<Inline>,
     out: &mut Vec<Inline>,
     wrap: impl FnOnce(Vec<Inline>) -> Inline,
 ) {
-    out.extend(wrap_moving_spaces(inlines, wrap));
+    let lead = inlines.iter().take_while(|i| is_space(i)).count();
+    if lead > 0 {
+        for sp in inlines.drain(..lead) {
+            push_merging_space(out, sp);
+        }
+    }
+    let mut has_tail = false;
+    let mut tail_soft = false;
+    while inlines.last().is_some_and(is_space) {
+        if let Some(sp) = inlines.pop() {
+            has_tail = true;
+            if matches!(sp, Inline::SoftBreak) {
+                tail_soft = true;
+            }
+        }
+    }
+    if !inlines.is_empty() {
+        out.push(wrap(inlines));
+    }
+    if has_tail {
+        push_merging_space(
+            out,
+            if tail_soft {
+                Inline::SoftBreak
+            } else {
+                Inline::Space
+            },
+        );
+    }
 }
 
 fn is_default_char_style(name: &str) -> bool {
@@ -924,6 +1023,8 @@ mod tests {
             media_cache: HashMap::new(),
             raw_scratch: Vec::new(),
             run_atoms: Vec::new(),
+            run_text_buf: String::new(),
+            inline_scratch: Vec::new(),
             table_cells_used: 0,
             depth: 0,
             page_width: DEFAULT_PAGE_WIDTH,
@@ -933,6 +1034,13 @@ mod tests {
             has_notes: false,
             has_tracked_changes: false,
             has_comments: false,
+            has_mergeable_para: false,
+            has_needs_normalize: false,
+            has_meta_divs: false,
+            has_headings: false,
+            has_nested_headings: false,
+            needs_post_trim: false,
+            in_code_para: false,
         };
         f(&mut converter)
     }
@@ -943,6 +1051,7 @@ mod tests {
         conv: &Converter<'_, '_>,
         items: Vec<RawInline>,
         atoms: &[RunAtom],
+        text_buf: &str,
     ) -> Vec<Inline> {
         let mut merged: Vec<RawInline> = Vec::with_capacity(items.len());
         let mut merged_atoms = Vec::new();
@@ -982,13 +1091,14 @@ mod tests {
                     conv.render_run_keeping_spaces(
                         &props,
                         merged_atoms[range].iter().cloned(),
+                        text_buf,
                         &mut run,
                     );
                     out.extend(run);
                 }
                 RawInline::Inline(inl) => out.push(inl),
                 RawInline::Tracked { class, info, items } => {
-                    let inner = render_reference(conv, items, atoms);
+                    let inner = render_reference(conv, items, atoms, text_buf);
                     out.push(make_change_span(class, &info, inner));
                 }
                 RawInline::Link {
@@ -996,7 +1106,7 @@ mod tests {
                     title,
                     items,
                 } => {
-                    let inner = render_reference(conv, items, atoms);
+                    let inner = render_reference(conv, items, atoms, text_buf);
                     emit_wrapped_moving_spaces(inner, &mut out, |core| {
                         Inline::link(
                             Attr::default(),
@@ -1054,26 +1164,43 @@ mod tests {
                 )
         }
 
-        fn atom(&mut self) -> RunAtom {
+        fn atom(&mut self, text_buf: &mut String) -> RunAtom {
             const TEXTS: [&str; 7] = ["a", "b c", " ", " d", "e ", "\n", "  f  "];
             match self.below(10) {
                 0 => RunAtom::Tab,
                 1 => RunAtom::LineBreak,
-                _ => RunAtom::Text(TEXTS[self.below(TEXTS.len() as u64) as usize].into()),
+                _ => {
+                    let s = TEXTS[self.below(TEXTS.len() as u64) as usize];
+                    let start = text_buf.len();
+                    text_buf.push_str(s);
+                    RunAtom::Text(start..text_buf.len())
+                }
             }
         }
 
-        fn items(&mut self, depth: u32, atoms: &mut Vec<RunAtom>) -> Vec<RawInline> {
+        fn items(
+            &mut self,
+            depth: u32,
+            atoms: &mut Vec<RunAtom>,
+            text_buf: &mut String,
+        ) -> Vec<RawInline> {
             let count = self.below(if depth == 0 { 14 } else { 5 });
-            (0..count).map(|_| self.item(depth, atoms)).collect()
+            (0..count)
+                .map(|_| self.item(depth, atoms, text_buf))
+                .collect()
         }
 
-        fn item(&mut self, depth: u32, atoms: &mut Vec<RunAtom>) -> RawInline {
+        fn item(
+            &mut self,
+            depth: u32,
+            atoms: &mut Vec<RunAtom>,
+            text_buf: &mut String,
+        ) -> RawInline {
             match self.below(20) {
                 0..=8 => {
                     let props = self.props();
                     let start = atoms.len();
-                    atoms.extend((0..=self.below(3)).map(|_| self.atom()));
+                    atoms.extend((0..=self.below(3)).map(|_| self.atom(text_buf)));
                     RawInline::Run {
                         props,
                         atoms: start..atoms.len(),
@@ -1084,7 +1211,7 @@ mod tests {
                 17 if depth == 0 => RawInline::Link {
                     target: "#t".into(),
                     title: Text::default(),
-                    items: self.items(depth + 1, atoms),
+                    items: self.items(depth + 1, atoms, text_buf),
                 },
                 18 if depth == 0 => RawInline::Tracked {
                     class: "insertion",
@@ -1092,16 +1219,23 @@ mod tests {
                         author: "A".into(),
                         date: Text::default(),
                     },
-                    items: self.items(depth + 1, atoms),
+                    items: self.items(depth + 1, atoms, text_buf),
                 },
                 _ => RawInline::Inline(Inline::Str("g".into())),
             }
         }
     }
 
-    fn run(props: RunProps, text: &str, atoms: &mut Vec<RunAtom>) -> RawInline {
+    fn run(
+        props: RunProps,
+        text: &str,
+        atoms: &mut Vec<RunAtom>,
+        text_buf: &mut String,
+    ) -> RawInline {
         let start = atoms.len();
-        atoms.push(RunAtom::Text(text.into()));
+        let t_start = text_buf.len();
+        text_buf.push_str(text);
+        atoms.push(RunAtom::Text(t_start..text_buf.len()));
         RawInline::Run {
             props,
             atoms: start..atoms.len(),
@@ -1114,25 +1248,28 @@ mod tests {
         let bold_underline = underline.clone().with_flag(RunFlag::Bold, Some(true));
         let italic_underline = underline.clone().with_flag(RunFlag::Italic, Some(true));
         let mut atoms = Vec::new();
+        let mut text_buf = String::new();
         let initial = vec![
-            run(bold_underline, "y", &mut atoms),
-            run(italic_underline, "a", &mut atoms),
+            run(bold_underline, "y", &mut atoms, &mut text_buf),
+            run(italic_underline, "a", &mut atoms, &mut text_buf),
             RawInline::FormatBarrier,
-            run(underline.clone(), "z ", &mut atoms),
+            run(underline.clone(), "z ", &mut atoms, &mut text_buf),
             RawInline::FormatBarrier,
-            run(underline, " w", &mut atoms),
+            run(underline, " w", &mut atoms, &mut text_buf),
         ];
         let mut random = Random(0x9e37_79b9_7f4a_7c15);
-        let cases = std::iter::once((initial, atoms)).chain((0..20_000).map(|_| {
+        let cases = std::iter::once((initial, atoms, text_buf)).chain((0..20_000).map(|_| {
             let mut atoms = Vec::new();
-            let items = random.items(0, &mut atoms);
-            (items, atoms)
+            let mut text_buf = String::new();
+            let items = random.items(0, &mut atoms, &mut text_buf);
+            (items, atoms, text_buf)
         }));
-        for (index, (items, atoms)) in cases.enumerate() {
+        for (index, (items, atoms, text_buf)) in cases.enumerate() {
             let keep_styles = index % 2 == 1;
             let (expected, actual) = with_converter(keep_styles, |conv| {
-                (render_reference(conv, items.clone(), &atoms), {
+                (render_reference(conv, items.clone(), &atoms, &text_buf), {
                     conv.run_atoms = atoms;
+                    conv.run_text_buf = text_buf;
                     conv.render_raw_inlines(&mut items.clone())
                 })
             });
@@ -1145,6 +1282,7 @@ mod tests {
         const PAIRS: usize = 50_000;
         let bold = RunProps::default().with_flag(RunFlag::Bold, Some(true));
         let mut atoms = Vec::new();
+        let mut text_buf = String::new();
         let mut items: Vec<RawInline> = (0..PAIRS)
             .flat_map(|index| {
                 let props = if index % 2 == 0 {
@@ -1152,12 +1290,16 @@ mod tests {
                 } else {
                     RunProps::default()
                 };
-                [run(props, "a ", &mut atoms), RawInline::FormatBarrier]
+                [
+                    run(props, "a ", &mut atoms, &mut text_buf),
+                    RawInline::FormatBarrier,
+                ]
             })
             .collect();
         WORK_ITEMS.with(|count| count.set(0));
         let inlines = with_converter(false, |conv| {
             conv.run_atoms = atoms;
+            conv.run_text_buf = text_buf;
             conv.render_raw_inlines(&mut items)
         });
         let work = WORK_ITEMS.with(Cell::get);

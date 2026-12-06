@@ -1,9 +1,9 @@
 //! OOXML namespace resolution following Pandoc's dynamic root `w` prefix rule.
 
 use crate::xml::{
-    A_STRICT_ID, A_TRANS_ID, Arena, CompactDoc, ElemRef, M_STRICT_ID, M_TRANS_ID, MC_NS_ID,
-    PIC_STRICT_ID, PIC_TRANS_ID, R_STRICT_ID, R_TRANS_ID, SymId, V_NS_ID, W14_NS_ID, WP_STRICT_ID,
-    WP_TRANS_ID, WPS_NS_ID,
+    A_STRICT_ID, A_TRANS_ID, Arena, CompactDoc, ElemRef, KnownTag, M_STRICT_ID, M_TRANS_ID,
+    MC_NS_ID, PIC_STRICT_ID, PIC_TRANS_ID, R_STRICT_ID, R_TRANS_ID, SymId, V_NS_ID, W14_NS_ID,
+    WP_STRICT_ID, WP_TRANS_ID, WPS_NS_ID,
 };
 
 /// Standard Transitional OOXML relationship namespace URI.
@@ -89,6 +89,12 @@ impl DocxNs {
         self.w_uri != 0 && el.ns_id() == self.w_uri && el.local_is(local)
     }
 
+    /// Returns `true` if `el` is a WordprocessingML element matching [`KnownTag`].
+    #[inline(always)]
+    pub(crate) fn is_w_tag(&self, el: ElemRef<'_>, tag: KnownTag) -> bool {
+        self.w_uri != 0 && el.ns_id() == self.w_uri && el.known_tag() == tag
+    }
+
     /// Returns `true` if `el` is in the WordprocessingML namespace.
     #[inline(always)]
     pub fn in_w(&self, el: ElemRef<'_>) -> bool {
@@ -103,6 +109,16 @@ impl DocxNs {
         }
         el.elements()
             .find(|&c| c.ns_id() == self.w_uri && c.local_is(local))
+    }
+
+    /// Returns the first direct WordprocessingML child matching [`KnownTag`].
+    #[inline(always)]
+    pub(crate) fn w_child_tag<'a>(&self, el: ElemRef<'a>, tag: KnownTag) -> Option<ElemRef<'a>> {
+        if self.w_uri == 0 {
+            return None;
+        }
+        el.elements()
+            .find(|&c| c.ns_id() == self.w_uri && c.known_tag() == tag)
     }
 
     /// Iterates direct WordprocessingML children with local name `local`.
@@ -121,7 +137,13 @@ impl DocxNs {
     /// unqualified attribute of the same local name when absent.
     #[inline]
     pub fn w_attr<'a>(&self, el: ElemRef<'a>, local: &str) -> Option<&'a str> {
-        el.attr_ns_or_unqualified(self.w_uri, local)
+        el.attr_w(self.w_uri, local)
+    }
+
+    /// Reads the ubiquitous `w:val` (or unqualified `val`) attribute.
+    #[inline]
+    pub(crate) fn w_attr_val<'a>(&self, el: ElemRef<'a>) -> Option<&'a str> {
+        el.attr_w_val(self.w_uri)
     }
 
     /// Reads an `r:local` relationship attribute (matching root `r` URI,
@@ -173,7 +195,7 @@ impl DocxNs {
     /// Parses an OOXML boolean toggle element (`<w:b/>` => `true`, `val="0"|"false"|"off"|"none"` => `false`).
     #[inline]
     pub fn toggle_val(&self, el: ElemRef<'_>) -> bool {
-        match self.w_attr(el, "val") {
+        match self.w_attr_val(el) {
             None => true,
             Some(v) => {
                 !(v == "0"

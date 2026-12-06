@@ -10,11 +10,10 @@ use weavon_ast::sort::SortCold;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 
-use flate2::Compression;
-use flate2::bufread::DeflateDecoder;
 use flate2::write::DeflateEncoder;
+use flate2::{Compression, Decompress, FlushDecompress, Status};
 use weavon_ast::Text;
 use weavon_core::Limits;
 use weavon_core::shared::civil_date;
@@ -631,17 +630,12 @@ impl<'a> Archive<'a> {
             return Err(corrupt(name, "encrypted entries are not supported"));
         }
         let data = entry_data(self.bytes, &entry).map_err(|detail| corrupt(name, detail))?;
-        let mut reader: Box<dyn Read + 'a> = match entry.method {
-            STORED => Box::new(data),
-            DEFLATED => Box::new(DeflateDecoder::new(data)),
-            method => {
-                return Err(corrupt(
-                    name,
-                    format!("unsupported compression method {method}"),
-                ));
-            }
-        };
-
+        if !matches!(entry.method, STORED | DEFLATED) {
+            return Err(corrupt(
+                name,
+                format!("unsupported compression method {}", entry.method),
+            ));
+        }
         let compressed = data.len() as u64;
         let declared = entry.uncompressed;
         let remaining_total = self.limits.max_total.saturating_sub(self.used);
@@ -669,35 +663,21 @@ impl<'a> Archive<'a> {
                 limit: self.limits.max_total,
             });
         }
+
+        if entry.method == STORED && compressed == declared {
+            self.used = self.used.saturating_add(declared);
+            if crc32_bytes(data) != entry.crc {
+                return Err(corrupt(name, "CRC-32 does not match the central directory"));
+            }
+            return Ok(data.to_vec());
+        }
+
         let read_cap = self.limits.max_entry.min(remaining_total);
-        // Reading one byte past the smaller bound detects a size that lies
-        // and an entry that is too large, before a large buffer exists.
-        let read_limit = declared.min(read_cap).saturating_add(1);
 
-        // Pre-allocate conservatively (never trusting a huge declared size).
-        let initial_cap =
-            usize::try_from(declared.min(read_cap).min(MAX_PREALLOC_BYTES)).unwrap_or(0);
-        let mut buf = Vec::with_capacity(initial_cap);
-        let mut actual: u64 = 0;
-        let mut crc = flate2::Crc::new();
-        let mut chunk = [0u8; 32 * 1024];
-
-        while actual < read_limit {
-            let chunk_len = chunk
-                .len()
-                .min(usize::try_from(read_limit - actual).unwrap_or(usize::MAX));
-            let n = match reader.read(&mut chunk[..chunk_len]) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(corrupt(name, error.to_string())),
-            };
-            let n64 = n as u64;
-            actual = actual.saturating_add(n64);
-            // Charge inflated bytes immediately so failed reads (CRC/ratio/limit)
-            // cannot escape the cumulative archive budget.
-            self.used = self.used.saturating_add(n64);
-
+        if entry.method == STORED {
+            let read_limit = declared.min(read_cap).saturating_add(1);
+            let actual = compressed.min(read_limit);
+            self.used = self.used.saturating_add(actual);
             if actual > self.limits.max_entry {
                 return Err(ArchiveError::EntryTooLarge {
                     name: name.into(),
@@ -721,16 +701,128 @@ impl<'a> Archive<'a> {
                     limit: self.limits.max_total,
                 });
             }
-            if actual > declared {
-                break;
-            }
-            if buf.len().saturating_add(n) > buf.capacity()
-                && let Some(extra) = next_zip_buffer_extra(buf.len(), n, declared, read_cap)
-            {
+            return Err(corrupt(
+                name,
+                "entry size does not match the declared uncompressed size",
+            ));
+        }
+
+        if entry.method != DEFLATED {
+            return Err(corrupt(
+                name,
+                format!("unsupported compression method {}", entry.method),
+            ));
+        }
+
+        let ratio_cap = self.limits.max_ratio.map_or(u64::MAX, |max_ratio| {
+            RATIO_CHECK_MIN_BYTES.max(max_ratio.saturating_mul(compressed.max(1)))
+        });
+        // Maximum valid output bytes that can satisfy declared, entry/total,
+        // and compression-ratio limits before a 1-byte overflow probe.
+        let safe_target = declared.min(read_cap).min(ratio_cap);
+        let initial_cap = usize::try_from(safe_target.min(MAX_PREALLOC_BYTES)).unwrap_or(0);
+        let mut buf = Vec::with_capacity(initial_cap);
+        let mut actual: u64 = 0;
+        let mut crc = flate2::Crc::new();
+        let mut decomp = Decompress::new(false);
+        let mut in_pos = 0usize;
+        let mut stream_done = false;
+
+        // Inflate directly into `buf`'s spare capacity (zero intermediate chunk
+        // copy) while bounding buffer growth to `safe_target`.
+        while actual < safe_target {
+            if buf.len() == buf.capacity() {
+                let Some(extra) = next_zip_buffer_extra(buf.len(), 1, safe_target, read_cap) else {
+                    break;
+                };
                 buf.reserve_exact(extra);
             }
-            buf.extend_from_slice(&chunk[..n]);
-            crc.update(&chunk[..n]);
+            let prev_in = decomp.total_in();
+            let prev_out = decomp.total_out();
+            let prev_len = buf.len();
+            let status = decomp
+                .decompress_vec(&data[in_pos..], &mut buf, FlushDecompress::None)
+                .map_err(|error| corrupt(name, error.to_string()))?;
+            let consumed = (decomp.total_in() - prev_in) as usize;
+            let produced = decomp.total_out() - prev_out;
+            in_pos += consumed;
+            actual = actual.saturating_add(produced);
+            // Charge inflated bytes immediately so failed reads (CRC/ratio/limit)
+            // cannot escape the cumulative archive budget.
+            self.used = self.used.saturating_add(produced);
+            if buf.len() > prev_len {
+                crc.update(&buf[prev_len..]);
+            }
+            match status {
+                Status::StreamEnd => {
+                    stream_done = true;
+                    break;
+                }
+                Status::Ok => {
+                    if consumed == 0 && produced == 0 {
+                        return Err(corrupt(name, "truncated deflate stream"));
+                    }
+                }
+                Status::BufError => {
+                    if buf.len() < buf.capacity()
+                        && (in_pos >= data.len() || (consumed == 0 && produced == 0))
+                    {
+                        return Err(corrupt(name, "truncated deflate stream"));
+                    }
+                }
+            }
+        }
+
+        // Probe one byte past `safe_target` when the stream has not yet emitted
+        // `Status::StreamEnd`, detecting lying sizes and limit violations
+        // without allocating past `safe_target`.
+        if !stream_done {
+            let mut probe = [0u8; 1];
+            loop {
+                let prev_in = decomp.total_in();
+                let prev_out = decomp.total_out();
+                let status = decomp
+                    .decompress(&data[in_pos..], &mut probe, FlushDecompress::None)
+                    .map_err(|error| corrupt(name, error.to_string()))?;
+                let consumed = (decomp.total_in() - prev_in) as usize;
+                let produced = decomp.total_out() - prev_out;
+                in_pos += consumed;
+                actual = actual.saturating_add(produced);
+                self.used = self.used.saturating_add(produced);
+                if actual > self.limits.max_entry {
+                    return Err(ArchiveError::EntryTooLarge {
+                        name: name.into(),
+                        limit: self.limits.max_entry,
+                    });
+                }
+                if let Some(max_ratio) = self.limits.max_ratio
+                    && actual > RATIO_CHECK_MIN_BYTES
+                {
+                    let ratio = actual.div_ceil(compressed.max(1));
+                    if ratio > max_ratio {
+                        return Err(ArchiveError::CompressionRatioExceeded {
+                            name: name.into(),
+                            ratio,
+                            limit: max_ratio,
+                        });
+                    }
+                }
+                if self.used > self.limits.max_total {
+                    return Err(ArchiveError::TotalTooLarge {
+                        limit: self.limits.max_total,
+                    });
+                }
+                if produced > 0 {
+                    break;
+                }
+                match status {
+                    Status::StreamEnd => break,
+                    Status::Ok if consumed > 0 => continue,
+                    Status::Ok | Status::BufError => {
+                        return Err(corrupt(name, "truncated deflate stream"));
+                    }
+                }
+            }
         }
 
         if actual != declared {

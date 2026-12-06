@@ -15,14 +15,596 @@ use super::formatting::tokenize_plain_inlines;
 use super::runs::RunAtom;
 use super::{BodyItem, Converter, PartSource, map_read_error, parse_xml_optional};
 use crate::ns::DocxNs;
-use crate::xml::{CompactDoc, ElemId, ElemRef};
+use crate::xml::{
+    CompactDoc, ElemId, ElemRef, MAX_INDEX, decode_owned_utf8, first_invalid_xml_char,
+    parse_char_ref, prolog_has_doctype,
+};
 
-pub(super) type RelsMap = HashMap<Text, Relationship>;
+const MAX_DENSE_RIDS: usize = 16_384;
+const REL_EXTERNAL_BIT: u32 = 1 << 30;
+const REL_DECODED_BIT: u32 = 1 << 31;
+const REL_LEN_MASK: u32 = (1 << 30) - 1;
+const REL_EMPTY: u32 = u32::MAX;
+
+#[derive(Clone, Copy)]
+struct SpanRef {
+    start: u32,
+    len_and_src: u32,
+}
+
+impl SpanRef {
+    #[inline(always)]
+    fn from_source(start: usize, len: usize) -> Self {
+        Self {
+            start: start as u32,
+            len_and_src: len as u32,
+        }
+    }
+
+    #[inline(always)]
+    fn from_decoded(start: usize, len: usize) -> Self {
+        Self {
+            start: start as u32,
+            len_and_src: (len as u32) | REL_DECODED_BIT,
+        }
+    }
+
+    #[inline(always)]
+    fn resolve<'a>(self, source: &'a str, decoded: &'a str) -> &'a str {
+        let start = self.start as usize;
+        let len = (self.len_and_src & REL_LEN_MASK) as usize;
+        let buf = if (self.len_and_src & REL_DECODED_BIT) == 0 {
+            source
+        } else {
+            decoded
+        };
+        buf.get(start..start + len).unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RelSpan {
+    target_start: u32,
+    target_meta: u32,
+}
+
+impl RelSpan {
+    const EMPTY: Self = Self {
+        target_start: REL_EMPTY,
+        target_meta: 0,
+    };
+
+    #[inline(always)]
+    fn new(target: SpanRef, external: bool) -> Self {
+        Self {
+            target_start: target.start,
+            target_meta: target.len_and_src | if external { REL_EXTERNAL_BIT } else { 0 },
+        }
+    }
+
+    #[inline(always)]
+    fn is_present(self) -> bool {
+        self.target_start != REL_EMPTY
+    }
+
+    #[inline(always)]
+    fn resolve<'a>(self, source: &'a str, decoded: &'a str) -> RelRef<'a> {
+        let external = (self.target_meta & REL_EXTERNAL_BIT) != 0;
+        let start = self.target_start as usize;
+        let len = (self.target_meta & REL_LEN_MASK) as usize;
+        let buf = if (self.target_meta & REL_DECODED_BIT) == 0 {
+            source
+        } else {
+            decoded
+        };
+        RelRef {
+            target: buf.get(start..start + len).unwrap_or_default(),
+            external,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RelRef<'a> {
+    pub(super) target: &'a str,
+    pub(super) external: bool,
+}
+
+/// Compact relationship index for an OPC `.rels` part, parsed directly from
+/// UTF-8 XML bytes without constructing a DOM tree.
+#[derive(Default)]
+pub(super) struct RelsIndex {
+    source: String,
+    decoded: String,
+    dense_rids: Vec<RelSpan>,
+    sparse: HashMap<Text, RelSpan>,
+    internal: Vec<(SpanRef, SpanRef)>,
+}
+
+impl RelsIndex {
+    #[inline]
+    fn get(&self, rid: &str) -> Option<RelRef<'_>> {
+        if !self.dense_rids.is_empty()
+            && let Some(idx) = parse_dense_rid(rid)
+            && let Some(&span) = self.dense_rids.get(idx)
+            && span.is_present()
+        {
+            return Some(span.resolve(&self.source, &self.decoded));
+        }
+        self.sparse
+            .get(rid)
+            .map(|&span| span.resolve(&self.source, &self.decoded))
+    }
+
+    fn find_internal_target(&self, part: &str, suffix: &str) -> Option<String> {
+        self.internal.iter().find_map(|&(kind_span, target_span)| {
+            let kind = kind_span.resolve(&self.source, &self.decoded);
+            kind.ends_with(suffix).then(|| {
+                let target = target_span.resolve(&self.source, &self.decoded);
+                resolve_target(part, target)
+            })?
+        })
+    }
+
+    fn parse_bytes(bytes: Vec<u8>, limits: &XmlLimits) -> Self {
+        let Ok((source, start_offset)) = decode_owned_utf8(bytes) else {
+            return Self::default();
+        };
+        if source.len() > MAX_INDEX {
+            return Self::default();
+        }
+        let content = &source[start_offset..];
+        if first_invalid_xml_char(content).is_some() {
+            return Self::default();
+        }
+
+        let within_budget = !prolog_has_doctype(content)
+            && content.len() / 4 <= limits.max_nodes
+            && content.len().saturating_mul(18) <= limits.max_dom_bytes;
+
+        if within_budget {
+            match try_parse_rels_fast(source, start_offset, limits.max_attr_bytes) {
+                Ok(index) => return index,
+                Err(source) => {
+                    return CompactDoc::parse_owned(source, start_offset, limits)
+                        .ok()
+                        .map(|doc| Self::from_doc(&doc))
+                        .unwrap_or_default();
+                }
+            }
+        }
+
+        CompactDoc::parse_owned(source, start_offset, limits)
+            .ok()
+            .map(|doc| Self::from_doc(&doc))
+            .unwrap_or_default()
+    }
+
+    fn from_doc(doc: &CompactDoc) -> Self {
+        let root = doc.root();
+        let mut out = Self::default();
+        for el in root.elements() {
+            if let Some(rel) = parse_relationship_el(el) {
+                let target_span = push_decoded_span(&mut out.decoded, &rel.target);
+                if !rel.external {
+                    let kind_span = push_decoded_span(&mut out.decoded, &rel.kind);
+                    out.internal.push((kind_span, target_span));
+                }
+                let entry = RelSpan::new(target_span, rel.external);
+                out.sparse.insert(rel.id, entry);
+            }
+        }
+        out
+    }
+}
+
+#[inline(always)]
+fn push_decoded_span(decoded: &mut String, s: &str) -> SpanRef {
+    let start = decoded.len();
+    decoded.push_str(s);
+    SpanRef::from_decoded(start, s.len())
+}
+
+#[inline(always)]
+fn parse_dense_rid(rid: &str) -> Option<usize> {
+    let digits = rid.as_bytes().strip_prefix(b"rId")?;
+    if digits.is_empty() || digits.len() > 5 || (digits.len() > 1 && digits[0] == b'0') {
+        return None;
+    }
+    let mut val = 0usize;
+    for &b in digits {
+        let d = b.wrapping_sub(b'0');
+        if d > 9 {
+            return None;
+        }
+        val = val * 10 + usize::from(d);
+    }
+    (val < MAX_DENSE_RIDS).then_some(val)
+}
+
+#[inline(always)]
+fn rels_is_ws(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+#[inline(always)]
+fn rels_skip_ws(bytes: &[u8], mut pos: usize) -> usize {
+    while pos < bytes.len() && rels_is_ws(bytes[pos]) {
+        pos += 1;
+    }
+    pos
+}
+
+fn decode_attr_entities(raw: &str, decoded: &mut String, max_attr_bytes: usize) -> Option<SpanRef> {
+    let out_start = decoded.len();
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    let mut copy_start = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'&' {
+            if i > copy_start {
+                decoded.push_str(&raw[copy_start..i]);
+            }
+            let after = &raw[i + 1..];
+            let semi = after.find(';')?;
+            let name = &after[..semi];
+            match name {
+                "amp" => decoded.push('&'),
+                "lt" => decoded.push('<'),
+                "gt" => decoded.push('>'),
+                "quot" => decoded.push('"'),
+                "apos" => decoded.push('\''),
+                _ if name.starts_with('#') => {
+                    decoded.push(parse_char_ref(&name[1..])?);
+                }
+                _ => return None,
+            }
+            if decoded.len() - out_start > max_attr_bytes {
+                return None;
+            }
+            i += semi + 2;
+            copy_start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if copy_start < bytes.len() {
+        decoded.push_str(&raw[copy_start..]);
+    }
+    let len = decoded.len() - out_start;
+    if len > max_attr_bytes || decoded.len() > MAX_INDEX {
+        return None;
+    }
+    Some(SpanRef::from_decoded(out_start, len))
+}
+
+fn try_parse_rels_fast(
+    source: String,
+    start_offset: usize,
+    max_attr_bytes: usize,
+) -> std::result::Result<RelsIndex, String> {
+    let mut decoded = String::new();
+    let mut dense_rids: Vec<RelSpan> = Vec::new();
+    let mut sparse: HashMap<Text, RelSpan> = HashMap::new();
+    let mut internal: Vec<(SpanRef, SpanRef)> = Vec::new();
+
+    let ok = parse_rels_body(
+        &source,
+        start_offset,
+        max_attr_bytes,
+        &mut decoded,
+        &mut dense_rids,
+        &mut sparse,
+        &mut internal,
+    );
+    if ok {
+        Ok(RelsIndex {
+            source,
+            decoded,
+            dense_rids,
+            sparse,
+            internal,
+        })
+    } else {
+        Err(source)
+    }
+}
+
+fn parse_rels_body(
+    source: &str,
+    start_offset: usize,
+    max_attr_bytes: usize,
+    decoded: &mut String,
+    dense_rids: &mut Vec<RelSpan>,
+    sparse: &mut HashMap<Text, RelSpan>,
+    internal: &mut Vec<(SpanRef, SpanRef)>,
+) -> bool {
+    let bytes = source.as_bytes();
+    let len = bytes.len();
+    let mut pos = start_offset;
+    let max_dense_idx = (len / 32).clamp(64, MAX_DENSE_RIDS);
+
+    // Skip leading whitespace and XML declaration / PIs.
+    loop {
+        pos = rels_skip_ws(bytes, pos);
+        if pos + 1 >= len || bytes[pos] != b'<' {
+            return false;
+        }
+        if bytes[pos + 1] == b'?' {
+            let Some(rel) = source[pos + 2..].find("?>") else {
+                return false;
+            };
+            pos += 4 + rel;
+            continue;
+        }
+        break;
+    }
+
+    // Parse root `<Relationships ...>` tag (unprefixed only; prefixed falls back).
+    let root_start = pos + 1;
+    let mut p = root_start;
+    while p < len && !matches!(bytes[p], b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>') {
+        if bytes[p] == b':' || bytes[p] == b'<' {
+            return false;
+        }
+        p += 1;
+    }
+    let root_name = &bytes[root_start..p];
+    if root_name.is_empty() {
+        return false;
+    }
+    // Skip root attributes to `>` or `/>`.
+    let mut root_empty = false;
+    loop {
+        p = rels_skip_ws(bytes, p);
+        if p >= len {
+            return false;
+        }
+        if bytes[p] == b'>' {
+            p += 1;
+            break;
+        }
+        if bytes[p] == b'/' {
+            if p + 1 < len && bytes[p + 1] == b'>' {
+                p += 2;
+                root_empty = true;
+                break;
+            }
+            return false;
+        }
+        let ks = p;
+        while p < len
+            && !matches!(
+                bytes[p],
+                b' ' | b'\t' | b'\r' | b'\n' | b'=' | b'/' | b'>' | b'<'
+            )
+        {
+            p += 1;
+        }
+        if p == ks {
+            return false;
+        }
+        p = rels_skip_ws(bytes, p);
+        if p >= len || bytes[p] != b'=' {
+            return false;
+        }
+        p = rels_skip_ws(bytes, p + 1);
+        if p >= len || !matches!(bytes[p], b'"' | b'\'') {
+            return false;
+        }
+        let quote = bytes[p];
+        p += 1;
+        while p < len && bytes[p] != quote {
+            if bytes[p] == b'<' || bytes[p] == b'&' {
+                return false;
+            }
+            p += 1;
+        }
+        if p >= len {
+            return false;
+        }
+        p += 1;
+    }
+    if root_empty {
+        return rels_skip_ws(bytes, p) == len;
+    }
+
+    pos = p;
+    loop {
+        pos = rels_skip_ws(bytes, pos);
+        if pos + 1 >= len || bytes[pos] != b'<' {
+            return false;
+        }
+        if bytes[pos + 1] == b'/' {
+            let close_start = pos + 2;
+            let close_end = close_start + root_name.len();
+            if close_end >= len || &bytes[close_start..close_end] != root_name {
+                return false;
+            }
+            let after = rels_skip_ws(bytes, close_end);
+            if after >= len || bytes[after] != b'>' {
+                return false;
+            }
+            return rels_skip_ws(bytes, after + 1) == len;
+        }
+        if bytes[pos + 1] == b'!' || bytes[pos + 1] == b'?' {
+            return false;
+        }
+
+        let name_start = pos + 1;
+        let mut np = name_start;
+        while np < len && !matches!(bytes[np], b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>') {
+            if bytes[np] == b'<' {
+                return false;
+            }
+            np += 1;
+        }
+        let tag_name = &bytes[name_start..np];
+        if tag_name != b"Relationship" {
+            return false;
+        }
+
+        let mut id_span: Option<SpanRef> = None;
+        let mut kind_span: Option<SpanRef> = None;
+        let mut target_span: Option<SpanRef> = None;
+        let mut external = false;
+        let mut seen_target_mode = false;
+        let empty;
+
+        pos = np;
+        loop {
+            pos = rels_skip_ws(bytes, pos);
+            if pos >= len {
+                return false;
+            }
+            let b = bytes[pos];
+            if b == b'>' {
+                pos += 1;
+                empty = false;
+                break;
+            }
+            if b == b'/' {
+                if pos + 1 < len && bytes[pos + 1] == b'>' {
+                    pos += 2;
+                    empty = true;
+                    break;
+                }
+                return false;
+            }
+            let ks = pos;
+            while pos < len
+                && !matches!(
+                    bytes[pos],
+                    b' ' | b'\t' | b'\r' | b'\n' | b'=' | b'/' | b'>' | b'<'
+                )
+            {
+                pos += 1;
+            }
+            let ke = pos;
+            if ke == ks {
+                return false;
+            }
+            let key = &bytes[ks..ke];
+            // Bail to full XML parser if `xmlns` or prefixed attributes appear on `<Relationship>`.
+            if key.contains(&b':') || key == b"xmlns" {
+                return false;
+            }
+            pos = rels_skip_ws(bytes, pos);
+            if pos >= len || bytes[pos] != b'=' {
+                return false;
+            }
+            pos = rels_skip_ws(bytes, pos + 1);
+            if pos >= len {
+                return false;
+            }
+            let quote = bytes[pos];
+            if quote != b'"' && quote != b'\'' {
+                return false;
+            }
+            pos += 1;
+            let vs = pos;
+            let mut has_amp = false;
+            while pos < len {
+                let vb = bytes[pos];
+                if vb == quote {
+                    break;
+                }
+                if vb == b'&' {
+                    has_amp = true;
+                } else if vb == b'<' {
+                    return false;
+                }
+                pos += 1;
+            }
+            if pos >= len {
+                return false;
+            }
+            let ve = pos;
+            pos += 1;
+
+            let span = if !has_amp {
+                let vlen = ve - vs;
+                if vlen > max_attr_bytes {
+                    return false;
+                }
+                SpanRef::from_source(vs, vlen)
+            } else {
+                let Some(sp) = decode_attr_entities(&source[vs..ve], decoded, max_attr_bytes)
+                else {
+                    return false;
+                };
+                sp
+            };
+
+            match key {
+                b"Id" => {
+                    if id_span.is_some() {
+                        return false;
+                    }
+                    id_span = Some(span);
+                }
+                b"Type" => {
+                    if kind_span.is_some() {
+                        return false;
+                    }
+                    kind_span = Some(span);
+                }
+                b"Target" => {
+                    if target_span.is_some() {
+                        return false;
+                    }
+                    target_span = Some(span);
+                }
+                b"TargetMode" => {
+                    if seen_target_mode {
+                        return false;
+                    }
+                    seen_target_mode = true;
+                    external = span
+                        .resolve(source, decoded)
+                        .eq_ignore_ascii_case("External");
+                }
+                _ => return false,
+            }
+        }
+
+        if !empty {
+            pos = rels_skip_ws(bytes, pos);
+            const CLOSE: &[u8] = b"</Relationship";
+            if pos + CLOSE.len() >= len || &bytes[pos..pos + CLOSE.len()] != CLOSE {
+                return false;
+            }
+            pos = rels_skip_ws(bytes, pos + CLOSE.len());
+            if pos >= len || bytes[pos] != b'>' {
+                return false;
+            }
+            pos += 1;
+        }
+
+        if let (Some(id_sp), Some(kind_sp), Some(target_sp)) = (id_span, kind_span, target_span) {
+            if !external {
+                internal.push((kind_sp, target_sp));
+            }
+            let entry = RelSpan::new(target_sp, external);
+            let id_str = id_sp.resolve(source, decoded);
+            if let Some(idx) = parse_dense_rid(id_str)
+                && idx < max_dense_idx
+            {
+                if idx >= dense_rids.len() {
+                    dense_rids.resize(idx + 1, RelSpan::EMPTY);
+                }
+                dense_rids[idx] = entry;
+            } else {
+                sparse.insert(Text::from(id_str), entry);
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum PartRels<'a> {
-    Loaded(&'a RelsMap),
-    Notes(&'a OnceCell<RelsMap>),
+    Loaded(&'a RelsIndex),
+    Lazy(&'a OnceCell<RelsIndex>),
 }
 
 impl<'a> PartRels<'a> {
@@ -32,10 +614,10 @@ impl<'a> PartRels<'a> {
         part_path: &str,
         archive: &mut PartSource<'_>,
         context: &weavon_core::Context,
-    ) -> Option<&'a Relationship> {
+    ) -> Option<RelRef<'a>> {
         let rels = match self {
             Self::Loaded(rels) => rels,
-            Self::Notes(rels) => rels.get_or_init(|| {
+            Self::Lazy(rels) => rels.get_or_init(|| {
                 load_part_rels(archive, part_path, &XmlLimits::from_limits(&context.limits))
             }),
         };
@@ -82,47 +664,43 @@ pub(super) fn load_part_rels(
     archive: &mut PartSource<'_>,
     part: &str,
     limits: &XmlLimits,
-) -> RelsMap {
+) -> RelsIndex {
     let rels_path = rels_part_for(part);
     let Ok(Some(bytes)) = archive.read(&rels_path) else {
-        return HashMap::new();
+        return RelsIndex::default();
     };
-    let Some(doc) = parse_xml_optional(bytes, limits) else {
-        return HashMap::new();
-    };
-    let root = doc.root();
-    let count = root.elements().count();
-    let mut map = HashMap::with_capacity(count);
-    for el in root.elements() {
-        if let Some(rel) = parse_relationship_el(el) {
-            map.insert(rel.id.clone(), rel);
-        }
-    }
-    map
+    RelsIndex::parse_bytes(bytes, limits)
 }
 
-fn find_rel_target(part: &str, rels: &RelsMap, suffix: &str) -> Option<String> {
-    rels.values()
-        .find(|r| !r.external && r.kind.ends_with(suffix))
-        .and_then(|r| resolve_target(part, &r.target))
+fn find_rel_target(part: &str, rels: &RelsIndex, suffix: &str) -> Option<String> {
+    rels.find_internal_target(part, suffix)
+}
+
+pub(super) fn load_optional_part_bytes(
+    archive: &mut PartSource<'_>,
+    parent_part: &str,
+    rels: &RelsIndex,
+    kind_suffix: &str,
+) -> Option<Vec<u8>> {
+    let path = find_rel_target(parent_part, rels, kind_suffix)?;
+    archive.read(&path).ok()?
 }
 
 pub(super) fn load_optional_part(
     archive: &mut PartSource<'_>,
     parent_part: &str,
-    rels: &RelsMap,
+    rels: &RelsIndex,
     kind_suffix: &str,
     limits: &XmlLimits,
 ) -> Option<CompactDoc> {
-    let path = find_rel_target(parent_part, rels, kind_suffix)?;
-    let bytes = archive.read(&path).ok()??;
+    let bytes = load_optional_part_bytes(archive, parent_part, rels, kind_suffix)?;
     parse_xml_optional(bytes, limits)
 }
 
 #[derive(Default)]
 pub(super) struct NotesPart {
     part_path: String,
-    rels: OnceCell<RelsMap>,
+    rels: OnceCell<RelsIndex>,
     ns: DocxNs,
     doc: Option<CompactDoc>,
     notes: HashMap<Text, ElemId>,
@@ -137,7 +715,7 @@ impl NotesPart {
 pub(super) fn load_notes_part(
     archive: &mut PartSource<'_>,
     parent_part: &str,
-    parent_rels: &RelsMap,
+    parent_rels: &RelsIndex,
     kind_suffix: &str,
     elem_local: &str,
     limits: &XmlLimits,
@@ -187,7 +765,7 @@ pub(super) struct CommentDef {
 #[derive(Default)]
 pub(super) struct CommentsPart {
     part_path: String,
-    rels: RelsMap,
+    rels: OnceCell<RelsIndex>,
     ns: DocxNs,
     doc: Option<CompactDoc>,
     pub(super) comments: HashMap<Text, CommentDef>,
@@ -202,7 +780,7 @@ impl CommentsPart {
 pub(super) fn load_comments_part(
     archive: &mut PartSource<'_>,
     parent_part: &str,
-    parent_rels: &RelsMap,
+    parent_rels: &RelsIndex,
     limits: &XmlLimits,
 ) -> CommentsPart {
     let Some(part_path) = find_rel_target(parent_part, parent_rels, "/comments") else {
@@ -234,10 +812,9 @@ pub(super) fn load_comments_part(
     if comments.is_empty() {
         return CommentsPart::default();
     }
-    let rels = load_part_rels(archive, &part_path, limits);
     CommentsPart {
         part_path,
-        rels,
+        rels: OnceCell::new(),
         ns,
         doc: Some(doc),
         comments,
@@ -322,7 +899,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             doc.elem(note_id),
             &part.ns,
             &part.part_path,
-            PartRels::Notes(&part.rels),
+            PartRels::Lazy(&part.rels),
         );
         self.active_notes[kind as usize].remove(id);
         let mut blocks = self.build_blocks(parsed?, false, false)?;
@@ -398,7 +975,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             doc.elem(comment.element),
             &comments.ns,
             &comments.part_path,
-            PartRels::Loaded(&comments.rels),
+            PartRels::Lazy(&comments.rels),
         );
         self.active_comments.remove(id);
         let items = res?;
@@ -469,7 +1046,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     Inline::link(
                         Attr::default(),
                         vec![img],
-                        Target::new(rel.target.clone(), ""),
+                        Target::new(Text::from(rel.target), ""),
                     )
                 } else {
                     img
@@ -565,11 +1142,11 @@ impl<'a, 'b> Converter<'a, 'b> {
             return Ok(Some(Inline::image(
                 Attr::new("", vec![], kvs),
                 alt,
-                Target::new(rel.target.clone(), title),
+                Target::new(Text::from(rel.target), title),
             )));
         }
 
-        let Some(resolved) = resolve_target(part_path, &rel.target) else {
+        let Some(resolved) = resolve_target(part_path, rel.target) else {
             return Ok(None);
         };
         if let Some(cached) = self.media_cache.get(&resolved) {

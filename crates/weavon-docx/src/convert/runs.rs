@@ -10,7 +10,7 @@ use crate::ns::DocxNs;
 use crate::omml::omml_to_tex;
 use crate::styles::{RunFlag, RunProps};
 use crate::symbol::decode_symbol;
-use crate::xml::ElemRef;
+use crate::xml::{ElemRef, KnownTag};
 
 #[derive(Debug)]
 #[cfg_attr(test, derive(Clone))]
@@ -40,7 +40,7 @@ pub(super) enum RawInline {
 #[derive(Debug)]
 #[cfg_attr(test, derive(Clone))]
 pub(super) enum RunAtom {
-    Text(Text),
+    Text(Range<usize>),
     Tab,
     LineBreak,
     /// An image or a drawing: rare, so the box keeps each atom small.
@@ -74,238 +74,11 @@ impl<'a, 'b> Converter<'a, 'b> {
             self.charge_expanded_node()?;
         }
 
-        if ns.is_w(el, "r") {
-            self.parse_run(
-                el,
-                ns,
-                part_path,
-                rels,
-                in_deleted,
-                in_link,
-                out,
-                extra_blocks,
-                caption_blocks,
-            )?;
-        } else if ns.is_w(el, "hyperlink") {
-            let base_url = ns
-                .r_attr(el, "id")
-                .and_then(|rid| rels.get(rid, part_path, self.archive, self.context))
-                .map(|r| r.target.as_str());
-            let anchor = ns.w_attr(el, "anchor");
-            let target = match (base_url, anchor) {
-                (Some(u), Some(a)) if !a.is_empty() => {
-                    let mut out = Text::new(u);
-                    out.push('#');
-                    out.push_str(a);
-                    out
-                }
-                (Some(u), _) => Text::new(u),
-                (None, Some(a)) if !a.is_empty() => {
-                    let mut out = Text::default();
-                    out.push('#');
-                    out.push_str(a);
-                    out
-                }
-                _ => Text::default(),
-            };
-            let title = Text::new(ns.w_attr(el, "tooltip").unwrap_or(""));
-            let mut inner = Vec::new();
-            self.depth += 1;
-            for c in el.elements() {
-                self.parse_inline_element(
-                    c,
-                    ns,
-                    part_path,
-                    rels,
-                    in_deleted,
-                    true,
-                    &mut inner,
-                    extra_blocks,
-                    caption_blocks,
-                )?;
-            }
-            self.depth -= 1;
-            if target.is_empty() {
-                out.extend(inner);
-            } else {
-                out.push(RawInline::Link {
-                    target,
-                    title,
-                    items: inner,
-                });
-            }
-        } else if ns.is_w(el, "fldSimple") {
-            let instr = Text::new(ns.w_attr(el, "instr").unwrap_or(""));
-            let is_hl = instr.trim().to_ascii_uppercase().starts_with("HYPERLINK ");
-            out.push(RawInline::FldBegin);
-            out.push(RawInline::FldInstr(instr));
-            out.push(RawInline::FldSeparate);
-            self.depth += 1;
-            for c in el.elements() {
-                self.parse_inline_element(
-                    c,
-                    ns,
-                    part_path,
-                    rels,
-                    in_deleted,
-                    in_link || is_hl,
-                    out,
-                    extra_blocks,
-                    caption_blocks,
-                )?;
-            }
-            self.depth -= 1;
-            out.push(RawInline::FldEnd);
-        } else if ns.is_w(el, "bookmarkStart") {
-            if let Some(name) = ns.w_attr(el, "name")
-                && !name.is_empty()
-            {
-                if name.eq_ignore_ascii_case("_GoBack") {
-                    out.push(RawInline::FormatBarrier);
-                } else {
-                    self.has_anchors = true;
-                    out.push(RawInline::Inline(Inline::span(
-                        Attr::new(name, vec!["anchor".into()], vec![]),
-                        Vec::new(),
-                    )));
-                }
-            }
-        } else if ns.is_w(el, "ins") || ns.is_w(el, "moveTo") {
-            match self.options.track_changes {
-                TrackChanges::RejectChanges => {}
-                TrackChanges::AcceptChanges => {
-                    let mut inner = Vec::new();
-                    self.depth += 1;
-                    for c in el.elements() {
-                        self.parse_inline_element(
-                            c,
-                            ns,
-                            part_path,
-                            rels,
-                            false,
-                            in_link,
-                            &mut inner,
-                            extra_blocks,
-                            caption_blocks,
-                        )?;
-                    }
-                    self.depth -= 1;
-                    // Do not let standalone `w:instrText` inside a tracked change
-                    // hijack an enclosing paragraph-level field instruction.
-                    let has_fld_begin = inner.iter().any(|r| matches!(r, RawInline::FldBegin));
-                    if has_fld_begin {
-                        out.extend(inner);
-                    } else {
-                        out.extend(
-                            inner
-                                .into_iter()
-                                .filter(|r| !matches!(r, RawInline::FldInstr(_))),
-                        );
-                    }
-                }
-                TrackChanges::AllChanges => {
-                    let info = parse_change_info(el, ns);
-                    let mut inner = Vec::new();
-                    self.depth += 1;
-                    for c in el.elements() {
-                        self.parse_inline_element(
-                            c,
-                            ns,
-                            part_path,
-                            rels,
-                            false,
-                            in_link,
-                            &mut inner,
-                            extra_blocks,
-                            caption_blocks,
-                        )?;
-                    }
-                    self.depth -= 1;
-                    self.has_tracked_changes = true;
-                    out.push(RawInline::Tracked {
-                        class: "insertion",
-                        info,
-                        items: inner,
-                    });
-                }
-            }
-        } else if ns.is_w(el, "del") || ns.is_w(el, "moveFrom") {
-            match self.options.track_changes {
-                TrackChanges::AcceptChanges => {}
-                TrackChanges::RejectChanges => {
-                    self.depth += 1;
-                    for c in el.elements() {
-                        self.parse_inline_element(
-                            c,
-                            ns,
-                            part_path,
-                            rels,
-                            true,
-                            in_link,
-                            out,
-                            extra_blocks,
-                            caption_blocks,
-                        )?;
-                    }
-                    self.depth -= 1;
-                }
-                TrackChanges::AllChanges => {
-                    let info = parse_change_info(el, ns);
-                    let mut inner = Vec::new();
-                    self.depth += 1;
-                    for c in el.elements() {
-                        self.parse_inline_element(
-                            c,
-                            ns,
-                            part_path,
-                            rels,
-                            true,
-                            in_link,
-                            &mut inner,
-                            extra_blocks,
-                            caption_blocks,
-                        )?;
-                    }
-                    self.depth -= 1;
-                    self.has_tracked_changes = true;
-                    out.push(RawInline::Tracked {
-                        class: "deletion",
-                        info,
-                        items: inner,
-                    });
-                }
-            }
-        } else if ns.is_w(el, "commentRangeStart") {
-            if let Some(span) = self.comment_start(el, ns)? {
-                self.has_comments = true;
-                out.push(RawInline::Inline(span));
-            }
-        } else if ns.is_w(el, "commentRangeEnd") {
-            if let Some(span) = self.comment_end(el, ns) {
-                self.has_comments = true;
-                out.push(RawInline::Inline(span));
-            }
-        } else if ns.is_w(el, "sdt") {
-            let checkbox = ns
-                .w_child(el, "sdtPr")
-                .and_then(|pr| pr.elements().find(|&c| ns.is_w14(c, "checkbox")))
-                .and_then(|cb| cb.elements().find(|&c| ns.is_w14(c, "checked")))
-                .and_then(|ch| ch.attr_local("val"));
-            if let Some(val) = checkbox {
-                let sym = if val == "1" { "\u{2612}" } else { "\u{2610}" };
-                let start = self.run_atoms.len();
-                self.run_atoms.push(RunAtom::Text(sym.into()));
-                out.push(RawInline::Run {
-                    props: RunProps::default(),
-                    atoms: start..self.run_atoms.len(),
-                });
-                return Ok(());
-            }
-            if let Some(content) = ns.w_child(el, "sdtContent") {
-                self.depth += 1;
-                for c in content.elements() {
-                    self.parse_inline_element(
-                        c,
+        if ns.in_w(el) {
+            match el.known_tag() {
+                KnownTag::R => {
+                    self.parse_run(
+                        el,
                         ns,
                         part_path,
                         rels,
@@ -316,35 +89,274 @@ impl<'a, 'b> Converter<'a, 'b> {
                         caption_blocks,
                     )?;
                 }
-                self.depth -= 1;
+                KnownTag::Hyperlink => {
+                    let base_url = ns
+                        .r_attr(el, "id")
+                        .and_then(|rid| rels.get(rid, part_path, self.archive, self.context))
+                        .map(|r| r.target);
+                    let anchor = ns.w_attr(el, "anchor");
+                    let target = match (base_url, anchor) {
+                        (Some(u), Some(a)) if !a.is_empty() => {
+                            let mut out = Text::new(u);
+                            out.push('#');
+                            out.push_str(a);
+                            out
+                        }
+                        (Some(u), _) => Text::new(u),
+                        (None, Some(a)) if !a.is_empty() => {
+                            let mut out = Text::default();
+                            out.push('#');
+                            out.push_str(a);
+                            out
+                        }
+                        _ => Text::default(),
+                    };
+                    let title = Text::new(ns.w_attr(el, "tooltip").unwrap_or(""));
+                    let mut inner = Vec::with_capacity(1);
+                    self.depth += 1;
+                    for c in el.elements() {
+                        self.parse_inline_element(
+                            c,
+                            ns,
+                            part_path,
+                            rels,
+                            in_deleted,
+                            true,
+                            &mut inner,
+                            extra_blocks,
+                            caption_blocks,
+                        )?;
+                    }
+                    self.depth -= 1;
+                    if target.is_empty() {
+                        out.extend(inner);
+                    } else {
+                        out.push(RawInline::Link {
+                            target,
+                            title,
+                            items: inner,
+                        });
+                    }
+                }
+                KnownTag::FldSimple => {
+                    let instr = Text::new(ns.w_attr(el, "instr").unwrap_or(""));
+                    let is_hl = instr.trim().to_ascii_uppercase().starts_with("HYPERLINK ");
+                    out.push(RawInline::FldBegin);
+                    out.push(RawInline::FldInstr(instr));
+                    out.push(RawInline::FldSeparate);
+                    self.depth += 1;
+                    for c in el.elements() {
+                        self.parse_inline_element(
+                            c,
+                            ns,
+                            part_path,
+                            rels,
+                            in_deleted,
+                            in_link || is_hl,
+                            out,
+                            extra_blocks,
+                            caption_blocks,
+                        )?;
+                    }
+                    self.depth -= 1;
+                    out.push(RawInline::FldEnd);
+                }
+                KnownTag::BookmarkStart => {
+                    if let Some(name) = ns.w_attr(el, "name")
+                        && !name.is_empty()
+                    {
+                        if name.eq_ignore_ascii_case("_GoBack") {
+                            out.push(RawInline::FormatBarrier);
+                        } else {
+                            self.has_anchors = true;
+                            out.push(RawInline::Inline(Inline::span(
+                                Attr::new(name, vec!["anchor".into()], vec![]),
+                                Vec::new(),
+                            )));
+                        }
+                    }
+                }
+                KnownTag::Ins | KnownTag::MoveTo => match self.options.track_changes {
+                    TrackChanges::RejectChanges => {}
+                    TrackChanges::AcceptChanges => {
+                        let mut inner = Vec::new();
+                        self.depth += 1;
+                        for c in el.elements() {
+                            self.parse_inline_element(
+                                c,
+                                ns,
+                                part_path,
+                                rels,
+                                false,
+                                in_link,
+                                &mut inner,
+                                extra_blocks,
+                                caption_blocks,
+                            )?;
+                        }
+                        self.depth -= 1;
+                        let has_fld_begin = inner.iter().any(|r| matches!(r, RawInline::FldBegin));
+                        if has_fld_begin {
+                            out.extend(inner);
+                        } else {
+                            out.extend(
+                                inner
+                                    .into_iter()
+                                    .filter(|r| !matches!(r, RawInline::FldInstr(_))),
+                            );
+                        }
+                    }
+                    TrackChanges::AllChanges => {
+                        let info = parse_change_info(el, ns);
+                        let mut inner = Vec::new();
+                        self.depth += 1;
+                        for c in el.elements() {
+                            self.parse_inline_element(
+                                c,
+                                ns,
+                                part_path,
+                                rels,
+                                false,
+                                in_link,
+                                &mut inner,
+                                extra_blocks,
+                                caption_blocks,
+                            )?;
+                        }
+                        self.depth -= 1;
+                        self.has_tracked_changes = true;
+                        out.push(RawInline::Tracked {
+                            class: "insertion",
+                            info,
+                            items: inner,
+                        });
+                    }
+                },
+                KnownTag::Del | KnownTag::MoveFrom => match self.options.track_changes {
+                    TrackChanges::AcceptChanges => {}
+                    TrackChanges::RejectChanges => {
+                        self.depth += 1;
+                        for c in el.elements() {
+                            self.parse_inline_element(
+                                c,
+                                ns,
+                                part_path,
+                                rels,
+                                true,
+                                in_link,
+                                out,
+                                extra_blocks,
+                                caption_blocks,
+                            )?;
+                        }
+                        self.depth -= 1;
+                    }
+                    TrackChanges::AllChanges => {
+                        let info = parse_change_info(el, ns);
+                        let mut inner = Vec::new();
+                        self.depth += 1;
+                        for c in el.elements() {
+                            self.parse_inline_element(
+                                c,
+                                ns,
+                                part_path,
+                                rels,
+                                true,
+                                in_link,
+                                &mut inner,
+                                extra_blocks,
+                                caption_blocks,
+                            )?;
+                        }
+                        self.depth -= 1;
+                        self.has_tracked_changes = true;
+                        out.push(RawInline::Tracked {
+                            class: "deletion",
+                            info,
+                            items: inner,
+                        });
+                    }
+                },
+                KnownTag::CommentRangeStart => {
+                    if let Some(span) = self.comment_start(el, ns)? {
+                        self.has_comments = true;
+                        out.push(RawInline::Inline(span));
+                    }
+                }
+                KnownTag::CommentRangeEnd => {
+                    if let Some(span) = self.comment_end(el, ns) {
+                        self.has_comments = true;
+                        out.push(RawInline::Inline(span));
+                    }
+                }
+                KnownTag::Sdt => {
+                    let checkbox = ns
+                        .w_child_tag(el, KnownTag::SdtPr)
+                        .and_then(|pr| pr.elements().find(|&c| ns.is_w14(c, "checkbox")))
+                        .and_then(|cb| cb.elements().find(|&c| ns.is_w14(c, "checked")))
+                        .and_then(|ch| ch.attr_local("val"));
+                    if let Some(val) = checkbox {
+                        let sym = if val == "1" { "\u{2612}" } else { "\u{2610}" };
+                        let t_start = self.run_text_buf.len();
+                        self.run_text_buf.push_str(sym);
+                        let t_end = self.run_text_buf.len();
+                        let start = self.run_atoms.len();
+                        self.run_atoms.push(RunAtom::Text(t_start..t_end));
+                        out.push(RawInline::Run {
+                            props: RunProps::default(),
+                            atoms: start..self.run_atoms.len(),
+                        });
+                        return Ok(());
+                    }
+                    if let Some(content) = ns.w_child_tag(el, KnownTag::SdtContent) {
+                        self.depth += 1;
+                        for c in content.elements() {
+                            self.parse_inline_element(
+                                c,
+                                ns,
+                                part_path,
+                                rels,
+                                in_deleted,
+                                in_link,
+                                out,
+                                extra_blocks,
+                                caption_blocks,
+                            )?;
+                        }
+                        self.depth -= 1;
+                    }
+                }
+                KnownTag::SmartTag | KnownTag::CustomXml => {
+                    self.depth += 1;
+                    for c in el.elements() {
+                        self.parse_inline_element(
+                            c,
+                            ns,
+                            part_path,
+                            rels,
+                            in_deleted,
+                            in_link,
+                            out,
+                            extra_blocks,
+                            caption_blocks,
+                        )?;
+                    }
+                    self.depth -= 1;
+                }
+                _ => {}
             }
-        } else if ns.is_w(el, "smartTag") || ns.is_w(el, "customXml") {
-            self.depth += 1;
-            for c in el.elements() {
-                self.parse_inline_element(
-                    c,
-                    ns,
-                    part_path,
-                    rels,
-                    in_deleted,
-                    in_link,
-                    out,
-                    extra_blocks,
-                    caption_blocks,
-                )?;
-            }
-            self.depth -= 1;
-        } else if ns.is_m(el, "oMath") {
+        } else if el.known_tag() == KnownTag::OMath && ns.in_m(el) {
             let tex = omml_to_tex(el, ns, self.context.limits.max_nesting_depth);
             out.push(RawInline::Inline(Inline::Math(MathType::InlineMath, tex)));
-        } else if ns.is_m(el, "oMathPara") {
+        } else if el.known_tag() == KnownTag::OMathPara && ns.in_m(el) {
             for sub in el.elements() {
-                if ns.is_m(sub, "oMath") {
+                if sub.known_tag() == KnownTag::OMath && ns.in_m(sub) {
                     let tex = omml_to_tex(sub, ns, self.context.limits.max_nesting_depth);
                     out.push(RawInline::Inline(Inline::Math(MathType::DisplayMath, tex)));
                 }
             }
-        } else if ns.is_mc(el, "AlternateContent")
+        } else if el.known_tag() == KnownTag::AlternateContent
+            && ns.is_mc(el, "AlternateContent")
             && let Some(chosen) = choose_alternate_content(el, ns)
         {
             self.depth += 1;
@@ -383,31 +395,64 @@ impl<'a, 'b> Converter<'a, 'b> {
         let Some(first) = children.next() else {
             return Ok(());
         };
-        if ns.is_w(first, "t") && children.next().is_none() {
+        if ns.is_w_tag(first, KnownTag::T) && children.next().is_none() {
             if self.in_expanded_note_or_comment() {
                 self.charge_expanded_node()?;
             }
             let text = self.run_text(first)?;
             if !text.is_empty() {
-                push_run_text(&mut self.run_atoms, out, &RunProps::default(), &text, None);
+                push_run_text(
+                    &mut self.run_atoms,
+                    &mut self.run_text_buf,
+                    out,
+                    &RunProps::default(),
+                    &text,
+                    None,
+                );
             }
             return Ok(());
         }
-        if ns.is_w(first, "rPr")
+        if ns.is_w_tag(first, KnownTag::RPr)
             && let Some(second) = children.next()
-            && ns.is_w(second, "t")
+            && ns.is_w_tag(second, KnownTag::T)
             && children.next().is_none()
         {
             if self.in_expanded_note_or_comment() {
                 self.charge_expanded_node()?;
             }
+            let raw_text = self.run_text(second)?;
+            if raw_text.is_empty() {
+                return Ok(());
+            }
+            // In `SourceCode` paragraphs, `flatten_code_inlines` discards all
+            // `RunProps` formatting; skip `StyleSheet` resolution unless non-ASCII
+            // text contains PUA symbol codepoints needing the run's font name.
+            if self.in_code_para
+                && (raw_text.is_ascii()
+                    || !raw_text
+                        .chars()
+                        .any(|c| (0xF000..=0xF0FF).contains(&u32::from(c))))
+            {
+                push_run_plain_str(
+                    &mut self.run_atoms,
+                    &mut self.run_text_buf,
+                    out,
+                    &RunProps::default(),
+                    &raw_text,
+                );
+                return Ok(());
+            }
             let props = self
                 .styles
                 .resolve_run_el(Some(first), ns, self.keep_styles(), in_link);
-            let raw_text = self.run_text(second)?;
-            if !raw_text.is_empty() {
-                push_run_text(&mut self.run_atoms, out, &props, &raw_text, props.font());
-            }
+            push_run_text(
+                &mut self.run_atoms,
+                &mut self.run_text_buf,
+                out,
+                &props,
+                &raw_text,
+                props.font(),
+            );
             return Ok(());
         }
 
@@ -417,96 +462,158 @@ impl<'a, 'b> Converter<'a, 'b> {
         // fallback, the run is an ordinary run.
         let el = el
             .elements()
-            .find(|&child| ns.is_mc(child, "AlternateContent"))
+            .find(|&child| {
+                child.known_tag() == KnownTag::AlternateContent
+                    && ns.is_mc(child, "AlternateContent")
+            })
             .and_then(|alternate| {
-                alternate
-                    .elements()
-                    .find(|&branch| ns.is_mc(branch, "Fallback"))
+                alternate.elements().find(|&branch| {
+                    branch.known_tag() == KnownTag::Fallback && ns.is_mc(branch, "Fallback")
+                })
             })
             .unwrap_or(el);
-        let props =
-            self.styles
-                .resolve_run_el(ns.w_child(el, "rPr"), ns, self.keep_styles(), in_link);
+        let props = self.styles.resolve_run_el(
+            ns.w_child_tag(el, KnownTag::RPr),
+            ns,
+            self.keep_styles(),
+            in_link,
+        );
 
         for child in el.elements() {
-            if ns.is_w(child, "rPr") {
+            if !ns.in_w(child) {
+                continue;
+            }
+            let tag = child.known_tag();
+            if tag == KnownTag::RPr {
                 continue;
             }
             if self.in_expanded_note_or_comment() {
                 self.charge_expanded_node()?;
             }
-            if ns.is_w(child, "t") || (in_deleted && ns.is_w(child, "delText")) {
-                let raw_text = self.run_text(child)?;
-                if !raw_text.is_empty() {
-                    push_run_text(&mut self.run_atoms, out, &props, &raw_text, props.font());
+            match tag {
+                KnownTag::T => {
+                    let raw_text = self.run_text(child)?;
+                    if !raw_text.is_empty() {
+                        push_run_text(
+                            &mut self.run_atoms,
+                            &mut self.run_text_buf,
+                            out,
+                            &props,
+                            &raw_text,
+                            props.font(),
+                        );
+                    }
                 }
-            } else if ns.is_w(child, "tab") {
-                push_run_atom(&mut self.run_atoms, out, &props, RunAtom::Tab);
-            } else if ns.is_w(child, "br") || ns.is_w(child, "cr") {
-                push_run_atom(&mut self.run_atoms, out, &props, RunAtom::LineBreak);
-            } else if ns.is_w(child, "softHyphen") {
-                push_run_plain_str(&mut self.run_atoms, out, &props, "\u{00AD}");
-            } else if ns.is_w(child, "noBreakHyphen") {
-                push_run_plain_str(&mut self.run_atoms, out, &props, "\u{2011}");
-            } else if ns.is_w(child, "sym") {
-                let font = ns.w_attr(child, "font");
-                if let Some(hex) = ns.w_attr(child, "char")
-                    && let Some(decoded) = decode_symbol(font, hex)
-                {
-                    push_run_plain_str(&mut self.run_atoms, out, &props, &decoded);
+                KnownTag::DelText if in_deleted => {
+                    let raw_text = self.run_text(child)?;
+                    if !raw_text.is_empty() {
+                        push_run_text(
+                            &mut self.run_atoms,
+                            &mut self.run_text_buf,
+                            out,
+                            &props,
+                            &raw_text,
+                            props.font(),
+                        );
+                    }
                 }
-            } else if ns.is_w(child, "fldChar") {
-                match ns.w_attr(child, "fldCharType") {
+                KnownTag::Tab => {
+                    push_run_atom(&mut self.run_atoms, out, &props, RunAtom::Tab);
+                }
+                KnownTag::Br | KnownTag::Cr => {
+                    push_run_atom(&mut self.run_atoms, out, &props, RunAtom::LineBreak);
+                }
+                KnownTag::SoftHyphen => {
+                    push_run_plain_str(
+                        &mut self.run_atoms,
+                        &mut self.run_text_buf,
+                        out,
+                        &props,
+                        "\u{00AD}",
+                    );
+                }
+                KnownTag::NoBreakHyphen => {
+                    push_run_plain_str(
+                        &mut self.run_atoms,
+                        &mut self.run_text_buf,
+                        out,
+                        &props,
+                        "\u{2011}",
+                    );
+                }
+                KnownTag::Sym => {
+                    let font = ns.w_attr(child, "font");
+                    if let Some(hex) = ns.w_attr(child, "char")
+                        && let Some(decoded) = decode_symbol(font, hex)
+                    {
+                        push_run_plain_str(
+                            &mut self.run_atoms,
+                            &mut self.run_text_buf,
+                            out,
+                            &props,
+                            &decoded,
+                        );
+                    }
+                }
+                KnownTag::FldChar => match ns.w_attr(child, "fldCharType") {
                     Some("begin") => out.push(RawInline::FldBegin),
                     Some("separate") => out.push(RawInline::FldSeparate),
                     Some("end") => out.push(RawInline::FldEnd),
                     _ => {}
+                },
+                KnownTag::InstrText => {
+                    let text = self.run_text(child)?;
+                    out.push(RawInline::FldInstr(Text::new(text.as_ref())));
                 }
-            } else if ns.is_w(child, "instrText")
-                || (in_deleted
-                    && self.options.track_changes != TrackChanges::AcceptChanges
-                    && ns.is_w(child, "delInstrText"))
-            {
-                let text = self.run_text(child)?;
-                out.push(RawInline::FldInstr(Text::new(text.as_ref())));
-            } else if ns.is_w(child, "footnoteReference") {
-                if let Some(id) = ns.w_attr(child, "id") {
-                    let note = self.expand_note(NoteKind::Footnote, id)?;
-                    out.push(RawInline::Inline(note));
+                KnownTag::DelInstrText
+                    if in_deleted && self.options.track_changes != TrackChanges::AcceptChanges =>
+                {
+                    let text = self.run_text(child)?;
+                    out.push(RawInline::FldInstr(Text::new(text.as_ref())));
                 }
-            } else if ns.is_w(child, "endnoteReference") {
-                if let Some(id) = ns.w_attr(child, "id") {
-                    let note = self.expand_note(NoteKind::Endnote, id)?;
-                    out.push(RawInline::Inline(note));
+                KnownTag::FootnoteReference => {
+                    if let Some(id) = ns.w_attr(child, "id") {
+                        let note = self.expand_note(NoteKind::Footnote, id)?;
+                        out.push(RawInline::Inline(note));
+                    }
                 }
-            } else if ns.is_w(child, "drawing") {
-                let mut drawing_atoms = Vec::new();
-                self.parse_drawing(
-                    child,
-                    ns,
-                    part_path,
-                    rels,
-                    &mut drawing_atoms,
-                    extra_blocks,
-                    caption_blocks,
-                )?;
-                for atom in drawing_atoms {
-                    push_run_atom(&mut self.run_atoms, out, &props, atom);
+                KnownTag::EndnoteReference => {
+                    if let Some(id) = ns.w_attr(child, "id") {
+                        let note = self.expand_note(NoteKind::Endnote, id)?;
+                        out.push(RawInline::Inline(note));
+                    }
                 }
-            } else if ns.is_w(child, "pict") || ns.is_w(child, "object") {
-                let mut pict_atoms = Vec::new();
-                self.parse_vml_pict(
-                    child,
-                    ns,
-                    part_path,
-                    rels,
-                    &mut pict_atoms,
-                    extra_blocks,
-                    caption_blocks,
-                )?;
-                for atom in pict_atoms {
-                    push_run_atom(&mut self.run_atoms, out, &props, atom);
+                KnownTag::Drawing => {
+                    let mut drawing_atoms = Vec::new();
+                    self.parse_drawing(
+                        child,
+                        ns,
+                        part_path,
+                        rels,
+                        &mut drawing_atoms,
+                        extra_blocks,
+                        caption_blocks,
+                    )?;
+                    for atom in drawing_atoms {
+                        push_run_atom(&mut self.run_atoms, out, &props, atom);
+                    }
                 }
+                KnownTag::Pict | KnownTag::Object => {
+                    let mut pict_atoms = Vec::new();
+                    self.parse_vml_pict(
+                        child,
+                        ns,
+                        part_path,
+                        rels,
+                        &mut pict_atoms,
+                        extra_blocks,
+                        caption_blocks,
+                    )?;
+                    for atom in pict_atoms {
+                        push_run_atom(&mut self.run_atoms, out, &props, atom);
+                    }
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -537,8 +644,10 @@ fn push_run_atom(
     }
 }
 
-fn push_run_plain_str(
+#[inline]
+pub(super) fn push_run_plain_str(
     atoms: &mut Vec<RunAtom>,
+    text_buf: &mut String,
     out: &mut Vec<RawInline>,
     props: &RunProps,
     text: &str,
@@ -549,16 +658,23 @@ fn push_run_plain_str(
     }) = out.last()
         && *previous == *props
         && range.end == atoms.len()
-        && let Some(RunAtom::Text(previous)) = atoms.last_mut()
+        && let Some(RunAtom::Text(prev_range)) = atoms.last_mut()
+        && prev_range.end == text_buf.len()
     {
-        previous.push_str(text);
+        text_buf.push_str(text);
+        prev_range.end = text_buf.len();
     } else {
-        push_run_atom(atoms, out, props, RunAtom::Text(Text::new(text)));
+        let start = text_buf.len();
+        text_buf.push_str(text);
+        let end = text_buf.len();
+        push_run_atom(atoms, out, props, RunAtom::Text(start..end));
     }
 }
 
+#[inline]
 fn push_run_text(
     atoms: &mut Vec<RunAtom>,
+    text_buf: &mut String,
     out: &mut Vec<RawInline>,
     props: &RunProps,
     text: &str,
@@ -569,11 +685,11 @@ fn push_run_text(
             .chars()
             .any(|c| (0xF000..=0xF0FF).contains(&u32::from(c)))
     {
-        push_run_plain_str(atoms, out, props, text);
+        push_run_plain_str(atoms, text_buf, out, props, text);
         return;
     }
     let decoded = decode_pua_text(Cow::Borrowed(text), font);
-    push_run_plain_str(atoms, out, props, &decoded);
+    push_run_plain_str(atoms, text_buf, out, props, &decoded);
 }
 
 pub(super) fn strip_hyperlink_underline(mut items: Vec<RawInline>) -> Vec<RawInline> {

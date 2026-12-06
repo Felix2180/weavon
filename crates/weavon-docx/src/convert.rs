@@ -26,17 +26,18 @@ use self::document::{
     join_change_spans, nest_comment_ends,
 };
 use self::fields::is_caption_label;
-use self::formatting::flatten_code_inlines;
+use self::formatting::{flatten_code_inlines, push_text_tokens};
 use self::parts::{
     CommentsPart, NotesPart, PartRels, choose_alternate_content, is_vml_rule, load_comments_part,
-    load_notes_part, load_optional_part, load_part_rels, parse_relationships,
+    load_notes_part, load_optional_part, load_optional_part_bytes, load_part_rels,
+    parse_relationships,
 };
-use self::runs::{RawInline, RunAtom, make_change_span, parse_change_info};
+use self::runs::{RawInline, RunAtom, make_change_span, parse_change_info, push_run_plain_str};
 use crate::ns::DocxNs;
 use crate::numbering::Numbering;
 use crate::omml::omml_to_tex;
 use crate::styles::{ParaProps, StyleNames, StyleSheet};
-use crate::xml::{CompactDoc, ElemRef, StreamError, stream_docx_body};
+use crate::xml::{CompactDoc, ElemRef, KnownTag, StreamError, stream_docx_body};
 
 const DOC_ERROR: &str = "couldn't parse docx file: DocxError";
 const DEFAULT_PAGE_WIDTH: f64 = 9360.0;
@@ -94,15 +95,9 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
     let styles = load_optional_part(&mut archive, &main_part, &doc_rels, "/styles", &xml_limits)
         .map(|doc| StyleSheet::parse_with_limits(&doc, xml_limits.max_nodes))
         .unwrap_or_default();
-    let numbering = load_optional_part(
-        &mut archive,
-        &main_part,
-        &doc_rels,
-        "/numbering",
-        &xml_limits,
-    )
-    .map(|doc| Numbering::parse(&doc))
-    .unwrap_or_default();
+    let numbering = load_optional_part_bytes(&mut archive, &main_part, &doc_rels, "/numbering")
+        .and_then(|bytes| Numbering::parse_bytes(bytes, &xml_limits))
+        .unwrap_or_default();
 
     let footnotes = load_notes_part(
         &mut archive,
@@ -160,6 +155,8 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         media_cache: HashMap::new(),
         raw_scratch: Vec::new(),
         run_atoms: Vec::new(),
+        run_text_buf: String::with_capacity(512),
+        inline_scratch: Vec::with_capacity(64),
         table_cells_used: 0,
         depth: 0,
         page_width: DEFAULT_PAGE_WIDTH,
@@ -169,6 +166,13 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         has_notes: false,
         has_tracked_changes: false,
         has_comments: false,
+        has_mergeable_para: false,
+        has_needs_normalize: false,
+        has_meta_divs: false,
+        has_headings: false,
+        has_nested_headings: false,
+        needs_post_trim: false,
+        in_code_para: false,
     };
 
     let has_external_tables =
@@ -178,17 +182,17 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         main_bytes,
         &xml_limits,
         has_external_tables,
-        |root, arena, body_opt| {
+        |root, arena| {
             let main_ns = DocxNs::from_arena(arena);
             if main_ns.w_uri == 0 || !main_ns.is_w(root, "document") || root.prefix() != Some("w") {
                 return Err(Error::Some(DOC_ERROR.into()));
             }
-            let page_width = body_opt
-                .map(|body| extract_page_width(body, &main_ns))
-                .unwrap_or(DEFAULT_PAGE_WIDTH);
-            Ok((main_ns.w_uri, (main_ns, page_width)))
+            Ok((main_ns.w_uri, (main_ns, DEFAULT_PAGE_WIDTH)))
         },
-        |child, &(main_ns, page_width)| {
+        |sect, (main_ns, page_width)| {
+            *page_width = extract_page_width_from_sect(sect, main_ns);
+        },
+        |child, &mut (main_ns, page_width)| {
             conv.page_width = page_width;
             conv.depth = 1;
             let start = raw_items.len();
@@ -222,18 +226,32 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
     drop(doc_rels);
     let mut provenance = replay.then(Vec::new);
     let mut blocks = conv.build_blocks_with_origins(raw_items, true, true, provenance.as_mut())?;
+    let mut loose_added = false;
     if let Some(loose) = conv.loose_comments.take().filter(|loose| !loose.is_empty()) {
         blocks.push(Block::Para(loose));
+        loose_added = true;
     }
     let has_anchors = conv.has_anchors;
     let has_notes = conv.has_notes;
     let has_tracked_changes = conv.has_tracked_changes;
     let has_comments = conv.has_comments;
+    let has_meta_divs = conv.has_meta_divs;
+    let has_headings = conv.has_headings;
+    let has_nested_headings = conv.has_nested_headings;
+    let needs_post_trim =
+        conv.needs_post_trim || has_meta_divs || has_tracked_changes || loose_added;
     let references: Vec<MetaValue> = conv.references.into_values().collect();
     let shadow = conv.shadow.take();
 
     let pre_metadata_len = blocks.len();
-    let mut meta = extract_metadata(&mut blocks, !native);
+    let mut meta = if has_meta_divs {
+        extract_metadata(&mut blocks, !native)
+    } else {
+        if needs_post_trim {
+            document::trim_all_block_edges(&mut blocks, !native);
+        }
+        weavon_ast::Meta::default()
+    };
     let meta_blocks = pre_metadata_len - blocks.len();
     if !references.is_empty() {
         meta.insert("references", MetaValue::MetaList(references));
@@ -243,7 +261,16 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
     if has_tracked_changes {
         join_change_spans(&mut blocks);
     }
-    apply_identifiers_and_bookmarks(&mut blocks, options, has_anchors, has_notes, native);
+    if has_headings || has_notes || has_anchors {
+        apply_identifiers_and_bookmarks(
+            &mut blocks,
+            options,
+            has_anchors,
+            has_notes,
+            has_nested_headings,
+            native,
+        );
+    }
     let mut doc = Pandoc { meta, blocks };
     if options.track_changes == TrackChanges::AllChanges && has_comments {
         if native_features {
@@ -365,14 +392,11 @@ fn has_revisions(source: &SourcePackage, main_part: &str) -> bool {
     })
 }
 
-fn extract_page_width(body: ElemRef<'_>, ns: &DocxNs) -> f64 {
-    let Some(sect) = ns.w_child(body, "sectPr") else {
+fn extract_page_width_from_sect(sect: ElemRef<'_>, ns: &DocxNs) -> f64 {
+    let Some(pg_sz) = ns.w_child_tag(sect, KnownTag::PgSz) else {
         return DEFAULT_PAGE_WIDTH;
     };
-    let Some(pg_sz) = ns.w_child(sect, "pgSz") else {
-        return DEFAULT_PAGE_WIDTH;
-    };
-    let Some(pg_mar) = ns.w_child(sect, "pgMar") else {
+    let Some(pg_mar) = ns.w_child_tag(sect, KnownTag::PgMar) else {
         return DEFAULT_PAGE_WIDTH;
     };
     let w = ns.w_attr(pg_sz, "w").and_then(|s| s.parse::<f64>().ok());
@@ -572,8 +596,10 @@ struct Converter<'a, 'b> {
     max_expanded_text_bytes: u64,
     media_cache: HashMap<String, Option<Text>>,
     raw_scratch: Vec<RawInline>,
-    // Runs hold indices into this buffer. A nested paragraph uses only its tail.
+    // Runs hold indices into these buffers. A nested paragraph uses only their tails.
     run_atoms: Vec<RunAtom>,
+    run_text_buf: String,
+    inline_scratch: Vec<Inline>,
     table_cells_used: usize,
     depth: usize,
     page_width: f64,
@@ -591,6 +617,21 @@ struct Converter<'a, 'b> {
     has_tracked_changes: bool,
     /// `true` if any `comment-start` or `comment-end` span was emitted.
     has_comments: bool,
+    /// `true` if any paragraph has a drop-cap or mergeable paragraph-mark change.
+    has_mergeable_para: bool,
+    /// `true` if any paragraph set `needs_normalize`.
+    has_needs_normalize: bool,
+    /// `true` if any `__docx_meta` wrapper div was emitted.
+    has_meta_divs: bool,
+    /// `true` if any `Block::Header` was emitted.
+    has_headings: bool,
+    /// `true` if any `Block::Header` was emitted inside a nested container.
+    has_nested_headings: bool,
+    /// `true` if a table, figure, or definition list requires a post-pass edge trim.
+    needs_post_trim: bool,
+    /// `true` while parsing inline runs of a `SourceCode` paragraph whose
+    /// output is flattened to plain text (so run styles can be skipped for ASCII runs).
+    in_code_para: bool,
 }
 
 impl<'a, 'b> Converter<'a, 'b> {
@@ -655,51 +696,63 @@ impl<'a, 'b> Converter<'a, 'b> {
         if self.in_expanded_note_or_comment() {
             self.charge_expanded_node()?;
         }
-        if ns.is_w(el, "p") {
-            let mut p = self.parse_paragraph(el, ns, part_path, rels)?;
-            if let Some(loose) = self
-                .loose_comments
-                .as_mut()
-                .filter(|loose| !loose.is_empty())
-            {
-                p.inlines.splice(0..0, loose.drain(..));
-            }
-            out.push(BodyItem::Para(p));
-        } else if self.loose_comments.is_some() && ns.is_w(el, "commentRangeStart") {
-            if let Some(span) = self.comment_start(el, ns)?
-                && let Some(loose) = self.loose_comments.as_mut()
-            {
-                self.has_comments = true;
-                loose.push(span);
-            }
-        } else if self.loose_comments.is_some() && ns.is_w(el, "commentRangeEnd") {
-            if let Some(span) = self.comment_end(el, ns) {
-                self.has_comments = true;
-                match out.last_mut() {
-                    Some(BodyItem::Para(p)) => p.inlines.push(span),
-                    _ => self.loose_comments.get_or_insert_default().push(span),
+        if ns.in_w(el) {
+            match el.known_tag() {
+                KnownTag::P => {
+                    let mut p = self.parse_paragraph(el, ns, part_path, rels)?;
+                    if let Some(loose) = self
+                        .loose_comments
+                        .as_mut()
+                        .filter(|loose| !loose.is_empty())
+                    {
+                        p.inlines.splice(0..0, loose.drain(..));
+                    }
+                    out.push(BodyItem::Para(p));
                 }
-            }
-        } else if ns.is_w(el, "tbl") {
-            let (table, list_level) = self.parse_table(el, ns, part_path, rels)?;
-            out.push(BodyItem::Table(table, list_level));
-        } else if ns.is_w(el, "sdt") {
-            if let Some(content) = ns.w_child(el, "sdtContent") {
-                let inner = self.parse_body_children(content, ns, part_path, rels)?;
-                out.extend(inner);
-            }
-        } else if ns.is_w(el, "smartTag") || ns.is_w(el, "customXml") {
-            let inner = self.parse_body_children(el, ns, part_path, rels)?;
-            out.extend(inner);
-        } else if ns.is_w(el, "ins") || ns.is_w(el, "moveTo") {
-            if self.options.track_changes != TrackChanges::RejectChanges {
-                let inner = self.parse_body_children(el, ns, part_path, rels)?;
-                out.extend(inner);
-            }
-        } else if ns.is_w(el, "del") || ns.is_w(el, "moveFrom") {
-            if self.options.track_changes != TrackChanges::AcceptChanges {
-                let inner = self.parse_body_children(el, ns, part_path, rels)?;
-                out.extend(inner);
+                KnownTag::CommentRangeStart if self.loose_comments.is_some() => {
+                    if let Some(span) = self.comment_start(el, ns)?
+                        && let Some(loose) = self.loose_comments.as_mut()
+                    {
+                        self.has_comments = true;
+                        loose.push(span);
+                    }
+                }
+                KnownTag::CommentRangeEnd if self.loose_comments.is_some() => {
+                    if let Some(span) = self.comment_end(el, ns) {
+                        self.has_comments = true;
+                        match out.last_mut() {
+                            Some(BodyItem::Para(p)) => p.inlines.push(span),
+                            _ => self.loose_comments.get_or_insert_default().push(span),
+                        }
+                    }
+                }
+                KnownTag::Tbl => {
+                    let (table, list_level) = self.parse_table(el, ns, part_path, rels)?;
+                    out.push(BodyItem::Table(table, list_level));
+                }
+                KnownTag::Sdt => {
+                    if let Some(content) = ns.w_child_tag(el, KnownTag::SdtContent) {
+                        let inner = self.parse_body_children(content, ns, part_path, rels)?;
+                        out.extend(inner);
+                    }
+                }
+                KnownTag::SmartTag | KnownTag::CustomXml => {
+                    let inner = self.parse_body_children(el, ns, part_path, rels)?;
+                    out.extend(inner);
+                }
+                KnownTag::Ins | KnownTag::MoveTo
+                    if self.options.track_changes != TrackChanges::RejectChanges =>
+                {
+                    let inner = self.parse_body_children(el, ns, part_path, rels)?;
+                    out.extend(inner);
+                }
+                KnownTag::Del | KnownTag::MoveFrom
+                    if self.options.track_changes != TrackChanges::AcceptChanges =>
+                {
+                    let inner = self.parse_body_children(el, ns, part_path, rels)?;
+                    out.extend(inner);
+                }
+                _ => {}
             }
         } else if ns.is_mc(el, "AlternateContent")
             && let Some(chosen) = choose_alternate_content(el, ns)
@@ -718,11 +771,11 @@ impl<'a, 'b> Converter<'a, 'b> {
         rels: PartRels<'_>,
     ) -> Result<ParsedPara> {
         self.context.check_deadline()?;
-        let p_pr_el = ns.w_child(el, "pPr");
+        let p_pr_el = ns.w_child_tag(el, KnownTag::PPr);
         let (mut props, style_names, p_pr_extras) = self.styles.resolve_para_el(p_pr_el, ns);
 
         if props.num_pr.is_none()
-            && let Some(sid) = props.style_id.as_deref()
+            && let Some(sid) = p_pr_extras.style_id.or(props.style_id.as_deref())
             && let Some((nid, ilvl)) = self.numbering.by_style_id(sid)
         {
             props.num_pr = Some(crate::styles::NumPr {
@@ -734,9 +787,9 @@ impl<'a, 'b> Converter<'a, 'b> {
         let mark_change = p_pr_extras
             .r_pr
             .map(|rpr| {
-                if let Some(ins) = ns.w_child(rpr, "ins") {
+                if let Some(ins) = ns.w_child_tag(rpr, KnownTag::Ins) {
                     ParaMarkChange::Inserted(Box::new(parse_change_info(ins, ns)))
-                } else if let Some(del) = ns.w_child(rpr, "del") {
+                } else if let Some(del) = ns.w_child_tag(rpr, KnownTag::Del) {
                     ParaMarkChange::Deleted(Box::new(parse_change_info(del, ns)))
                 } else {
                     ParaMarkChange::None
@@ -744,60 +797,183 @@ impl<'a, 'b> Converter<'a, 'b> {
             })
             .unwrap_or(ParaMarkChange::None);
 
+        if props.drop_cap
+            || matches!(
+                (&self.options.track_changes, &mark_change),
+                (TrackChanges::RejectChanges, ParaMarkChange::Inserted(_))
+                    | (TrackChanges::AcceptChanges, ParaMarkChange::Deleted(_))
+            )
+        {
+            self.has_mergeable_para = true;
+        }
+
         let is_code_para = is_source_code_style(&style_names);
-        let atom_start = self.run_atoms.len();
-        let mut raw_inlines = std::mem::take(&mut self.raw_scratch);
-        let mut extra_blocks = Vec::new();
-        let mut caption_blocks = Vec::new();
 
         // In a caption, Pandoc drops the content up to the end of the first
         // simple label field (for example "Table 1"). The bookmarks stay.
         let label_end = if is_caption_style(&style_names) {
             el.elements().position(|child| {
-                ns.is_w(child, "fldSimple")
+                ns.is_w_tag(child, KnownTag::FldSimple)
                     && ns.w_attr(child, "instr").is_some_and(is_caption_label)
             })
         } else {
             None
         };
-        for (index, child) in el.elements().enumerate() {
-            if ns.is_w(child, "pPr")
-                || label_end.is_some_and(|end| index <= end && !ns.is_w(child, "bookmarkStart"))
+
+        let in_expanded = self.in_expanded_note_or_comment();
+        let depth_ok = self.depth <= self.context.limits.max_nesting_depth;
+
+        // Fast path for a plain single-run paragraph (`<w:p><w:pPr>...</w:pPr><w:r><w:t>TEXT</w:t></w:r></w:p>`):
+        // tokenizes directly into `inline_scratch` without staging `run_text_buf`, `run_atoms`,
+        // `raw_inlines`, or running `resolve_fields`.
+        if !is_code_para
+            && label_end.is_none()
+            && !in_expanded
+            && depth_ok
+            && self.options.track_changes != TrackChanges::AllChanges
+        {
+            let mut body_elems = el.elements().filter(|&c| !ns.is_w_tag(c, KnownTag::PPr));
+            if let Some(only_run) = body_elems.next()
+                && body_elems.next().is_none()
+                && ns.is_w_tag(only_run, KnownTag::R)
             {
-                continue;
-            }
-            if ns.is_m(child, "oMathPara") {
-                for sub in child.elements() {
-                    if ns.is_m(sub, "oMath") {
-                        let tex = omml_to_tex(sub, ns, self.context.limits.max_nesting_depth);
-                        raw_inlines
-                            .push(RawInline::Inline(Inline::Math(MathType::DisplayMath, tex)));
+                let mut r_children = only_run.elements();
+                if let Some(only_t) = r_children.next()
+                    && r_children.next().is_none()
+                    && ns.is_w_tag(only_t, KnownTag::T)
+                {
+                    let text = only_t.text_cow();
+                    if text.is_ascii()
+                        || !text
+                            .chars()
+                            .any(|c| (0xF000..=0xF0FF).contains(&u32::from(c)))
+                    {
+                        let inlines = if text.is_empty() {
+                            Vec::new()
+                        } else {
+                            self.inline_scratch.clear();
+                            push_text_tokens(&text, &mut self.inline_scratch, 0);
+                            let mut out = Vec::with_capacity(self.inline_scratch.len());
+                            out.append(&mut self.inline_scratch);
+                            out
+                        };
+                        return Ok(ParsedPara {
+                            props,
+                            style_names,
+                            inlines,
+                            mark_change,
+                            extra: None,
+                            has_seq_any: false,
+                            is_bibl_start: false,
+                            is_bibl_end: false,
+                            rule: p_pr_extras.bottom_border,
+                            needs_normalize: false,
+                        });
                     }
                 }
-                continue;
             }
-            self.parse_inline_element(
-                child,
-                ns,
-                part_path,
-                rels,
-                false,
-                false,
-                &mut raw_inlines,
-                &mut extra_blocks,
-                &mut caption_blocks,
-            )?;
         }
+
+        let atom_start = self.run_atoms.len();
+        let text_start = self.run_text_buf.len();
+        let mut raw_inlines = std::mem::take(&mut self.raw_scratch);
+        let mut extra_blocks = Vec::new();
+        let mut caption_blocks = Vec::new();
+
+        let prev_in_code_para = self.in_code_para;
+        self.in_code_para = is_code_para;
+        let parse_res: Result<()> = (|| {
+            for (index, child) in el.elements().enumerate() {
+                if ns.is_w_tag(child, KnownTag::PPr)
+                    || label_end.is_some_and(|end| {
+                        index <= end && !ns.is_w_tag(child, KnownTag::BookmarkStart)
+                    })
+                {
+                    continue;
+                }
+                // Direct inline fast path for plain `<w:r><w:t>TEXT</w:t></w:r>` and
+                // `SourceCode` `<w:r><w:rPr>...</w:rPr><w:t>TEXT</w:t></w:r>` runs,
+                // avoiding 10-argument stack-spilling calls to `parse_inline_element` + `parse_run`.
+                if !in_expanded && depth_ok && ns.is_w_tag(child, KnownTag::R) {
+                    let mut rc = child.elements();
+                    if let Some(first) = rc.next() {
+                        let fast_t = if ns.is_w_tag(first, KnownTag::T) && rc.next().is_none() {
+                            Some(first)
+                        } else if is_code_para
+                            && ns.is_w_tag(first, KnownTag::RPr)
+                            && let Some(second) = rc.next()
+                            && ns.is_w_tag(second, KnownTag::T)
+                            && rc.next().is_none()
+                        {
+                            Some(second)
+                        } else {
+                            None
+                        };
+                        if let Some(t_el) = fast_t {
+                            let text = t_el.text_cow();
+                            if text.is_empty() {
+                                continue;
+                            }
+                            if text.is_ascii()
+                                || !text
+                                    .chars()
+                                    .any(|c| (0xF000..=0xF0FF).contains(&u32::from(c)))
+                            {
+                                push_run_plain_str(
+                                    &mut self.run_atoms,
+                                    &mut self.run_text_buf,
+                                    &mut raw_inlines,
+                                    &crate::styles::RunProps::default(),
+                                    &text,
+                                );
+                                continue;
+                            }
+                        }
+                    }
+                }
+                if child.known_tag() == KnownTag::OMathPara && ns.in_m(child) {
+                    for sub in child.elements() {
+                        if sub.known_tag() == KnownTag::OMath && ns.in_m(sub) {
+                            let tex = omml_to_tex(sub, ns, self.context.limits.max_nesting_depth);
+                            raw_inlines
+                                .push(RawInline::Inline(Inline::Math(MathType::DisplayMath, tex)));
+                        }
+                    }
+                    continue;
+                }
+                self.parse_inline_element(
+                    child,
+                    ns,
+                    part_path,
+                    rels,
+                    false,
+                    false,
+                    &mut raw_inlines,
+                    &mut extra_blocks,
+                    &mut caption_blocks,
+                )?;
+            }
+            Ok(())
+        })();
+        self.in_code_para = prev_in_code_para;
+        parse_res?;
 
         let (mut resolved, seq_info) = self.resolve_fields(raw_inlines)?;
         let (mut inlines, needs_normalize) = if is_code_para {
-            (flatten_code_inlines(&resolved, &self.run_atoms), false)
+            (
+                flatten_code_inlines(&resolved, &self.run_atoms, &self.run_text_buf),
+                false,
+            )
         } else {
             self.render_raw_inlines_tracked(&mut resolved)
         };
+        if needs_normalize {
+            self.has_needs_normalize = true;
+        }
         resolved.clear();
         self.raw_scratch = resolved;
         self.run_atoms.truncate(atom_start);
+        self.run_text_buf.truncate(text_start);
         if label_end.is_some() && self.context.compat_mode().is_native() {
             strip_caption_separator(&mut inlines);
         }

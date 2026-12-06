@@ -10,7 +10,7 @@ homepage.workspace = true
 authors.workspace = true
 
 [dependencies]
-flate2 = { workspace = true }
+flate2 = { workspace = true, features = ["runtime_detection"] }
 weavon-ast = { workspace = true }
 weavon-core = { workspace = true }
 

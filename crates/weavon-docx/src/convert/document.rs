@@ -148,6 +148,7 @@ pub(super) fn apply_identifiers_and_bookmarks(
     options: &ReaderOptions,
     has_anchors: bool,
     has_notes: bool,
+    has_nested_headings: bool,
     native: bool,
 ) {
     // Pandoc's DOCX reader always assigns heading identifiers (oracle-verified:
@@ -162,6 +163,7 @@ pub(super) fn apply_identifiers_and_bookmarks(
         auto_ids,
         has_anchors && !native,
         has_notes,
+        has_nested_headings,
         &mut id_set,
         &mut retarget,
     );
@@ -356,16 +358,35 @@ fn is_anchor_span(inl: &Inline) -> Option<&str> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn assign_heading_ids(
     blocks: &mut [Block],
     options: &ReaderOptions,
     auto_ids: bool,
     has_anchors: bool,
     has_notes: bool,
+    has_nested_headings: bool,
     id_set: &mut IdentifierSet,
     retarget: &mut HashMap<Text, Text>,
 ) {
     let mut scratch = Text::default();
+    if !has_notes && !has_nested_headings {
+        for block in blocks.iter_mut() {
+            if matches!(block, Block::Header(_)) {
+                assign_heading_ids_block(
+                    block,
+                    options,
+                    auto_ids,
+                    has_anchors,
+                    false,
+                    id_set,
+                    retarget,
+                    &mut scratch,
+                );
+            }
+        }
+        return;
+    }
     for block in blocks.iter_mut() {
         assign_heading_ids_block(
             block,
