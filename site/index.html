@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Weavon, Pandoc 3.13 compatible document converter in Rust</title>
-<meta name="description" content="Weavon 0.2.0 is a Pandoc 3.13 compatible document converter in Rust. 15.3x to 49.7x faster, 9.26 MB binary, 99.93% parity, embedded PDF, MCP, and LSP.">
+<title>Weavon, Pandoc 3.14 compatible document converter in Rust</title>
+<meta name="description" content="Weavon 0.3.0 is a Pandoc 3.14 compatible document converter in Rust. 23.3x to 104.7x faster, 8.68 MB binary, 99.93% parity, embedded PDF, MCP, and LSP.">
 <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
@@ -26,20 +26,20 @@
 <link rel="stylesheet" href="./home.css">
 <meta property="og:site_name" content="Weavon">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Weavon, Pandoc 3.13 compatible document converter in Rust">
-<meta property="og:description" content="Weavon 0.2.0 is a Pandoc 3.13 compatible document converter in Rust. 15.3x to 49.7x faster, 9.26 MB binary, 99.93% parity, embedded PDF, MCP, and LSP.">
+<meta property="og:title" content="Weavon, Pandoc 3.14 compatible document converter in Rust">
+<meta property="og:description" content="Weavon 0.3.0 is a Pandoc 3.14 compatible document converter in Rust. 23.3x to 104.7x faster, 8.68 MB binary, 99.93% parity, embedded PDF, MCP, and LSP.">
 <meta property="og:url" content="https://weavon.org/">
 <meta property="og:image" content="https://weavon.org/assets/og-card.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Weavon v0.2.0 monochrome card: weavon, Drop-in Pandoc 3.13 in 9.26 MB of Rust, five folded format sheets, 15.3x to 49.7x faster, 99.93% parity, and weavon.org.">
+<meta property="og:image:alt" content="Weavon v0.3.0 social card with the weavon wordmark, Drop-in Pandoc 3.14 in 8.68 MB of Rust, five folded format sheets, 23.3x to 104.7x faster, 99.93% parity, and weavon.org.">
 <meta property="og:locale" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Weavon, Pandoc 3.13 compatible document converter in Rust">
-<meta name="twitter:description" content="Weavon 0.2.0 is a Pandoc 3.13 compatible document converter in Rust. 15.3x to 49.7x faster, 9.26 MB binary, 99.93% parity, embedded PDF, MCP, and LSP.">
+<meta name="twitter:title" content="Weavon, Pandoc 3.14 compatible document converter in Rust">
+<meta name="twitter:description" content="Weavon 0.3.0 is a Pandoc 3.14 compatible document converter in Rust. 23.3x to 104.7x faster, 8.68 MB binary, 99.93% parity, embedded PDF, MCP, and LSP.">
 <meta name="twitter:image" content="https://weavon.org/assets/og-card.png">
-<meta name="twitter:image:alt" content="Weavon v0.2.0 monochrome card: weavon, Drop-in Pandoc 3.13 in 9.26 MB of Rust, five folded format sheets, 15.3x to 49.7x faster, 99.93% parity, and weavon.org.">
+<meta name="twitter:image:alt" content="Weavon v0.3.0 social card with the weavon wordmark, Drop-in Pandoc 3.14 in 8.68 MB of Rust, five folded format sheets, 23.3x to 104.7x faster, 99.93% parity, and weavon.org.">
 <script>(function(){var r=document.documentElement;r.classList.add("js");try{var t=localStorage.getItem("weavon-theme");if(t==="dark"||t==="light"){r.dataset.theme=t;}else if(matchMedia("(prefers-color-scheme:dark)").matches){r.dataset.theme="dark";}else{r.dataset.theme="light";}}catch(e){r.dataset.theme="light";}})()</script>
 <script type="application/ld+json">
 {
@@ -60,7 +60,7 @@
       "@id": "https://weavon.org/#website",
       "name": "Weavon",
       "url": "https://weavon.org/",
-      "description": "Weavon 0.2.0 is a Pandoc 3.13 compatible document converter in Rust. 15.3x to 49.7x faster, 9.26 MB binary, 99.93% parity, embedded PDF, MCP, and LSP.",
+      "description": "Weavon 0.3.0 is a Pandoc 3.14 compatible document converter in Rust. 23.3x to 104.7x faster, 8.68 MB binary, 99.93% parity, embedded PDF, MCP, and LSP.",
       "inLanguage": "en",
       "publisher": {
         "@id": "https://weavon.org/#organization"
@@ -71,10 +71,10 @@
       "@id": "https://weavon.org/#software",
       "name": "Weavon",
       "url": "https://weavon.org/",
-      "description": "An independent document converter in Rust compatible with Pandoc 3.13. It reads 52 formats, writes 77 formats, and adds embedded PDF, MCP, LSP, and WASM filters.",
+      "description": "An independent document converter in Rust compatible with Pandoc 3.14. It reads 52 formats, writes 77 formats, and adds embedded PDF, MCP, LSP, and WASM filters.",
       "applicationCategory": "DeveloperApplication",
       "operatingSystem": "macOS, Linux, Windows",
-      "softwareVersion": "0.2.0",
+      "softwareVersion": "0.3.0",
       "programmingLanguage": "Rust",
       "license": [
         "https://spdx.org/licenses/MIT.html",
@@ -93,15 +93,16 @@
         "@id": "https://weavon.org/#organization"
       },
       "featureList": [
-        "Pandoc 3.13 compatible command line (compat mode)",
+        "Pandoc 3.14 compatible command line (compat mode, with --compat=pandoc-3.13 as an alias)",
         "52 input formats and 77 output formats",
-        "194 of 194 Pandoc 3.13 built-in syntax highlighting languages",
+        "194 built-in syntax highlighting languages",
         "Lua 5.4 filters (468 of 468 APIs) and pure-Rust sandboxed WebAssembly filters",
-        "Embedded PDF 1.7, PDF/A-2u, and PDF/UA-1 engine with bundled Croscore fonts and presets",
+        "Embedded PDF 1.7, PDF/A-2u, and PDF/UA-1 engine with bundled Croscore fonts, presets, CSS Paged Media, and compliance checks",
         "Lossless DOCX and PPTX round-trip and semantic tracked-changes diff",
         "Native MCP server (weavon mcp), LSP server (weavon lsp), and hot-reload preview",
         "Native weavon extract, deterministic weavon redact, and weavon git-setup",
-        "Python ctypes wheels (optional PyO3), Node.js WebAssembly (optional N-API), and client-side WebAssembly bindings"
+        "Python ctypes wheels (optional PyO3), Node.js WebAssembly (optional N-API), and client-side WebAssembly bindings",
+        "Notion, Confluence, and Google Docs import, x_charts data charts, weavon merge, and weavon audit"
       ],
       "sameAs": [
         "https://github.com/weavon/weavon"
@@ -132,7 +133,7 @@
 <div class="hw">
 <div class="hero-copy">
 <h1 class="mega" id="h1" aria-label="weavon"><span style="--i:0" aria-hidden="true">w</span><span style="--i:1" aria-hidden="true">e</span><span style="--i:2" aria-hidden="true">a</span><span style="--i:3" aria-hidden="true">v</span><span style="--i:4" aria-hidden="true">o</span><span style="--i:5" aria-hidden="true">n</span></h1>
-<p class="claim">Drop-in Pandoc 3.13 <span>in 9.26 MB of Rust.</span></p>
+<p class="claim">Drop-in Pandoc 3.14 <span>in 8.68 MB of Rust.</span></p>
 <div class="term inv slab" id="heroTerm">
 <div class="term-head">
 <div class="seg" role="tablist" aria-label="Installer" data-seg="hero"><button type="button" role="tab" aria-selected="true" data-k="sh" data-cmd="curl -fsSL https://weavon.org/install.sh | sh" data-pd="curl -fsSL https://weavon.org/install.sh | sh -s -- --as-pandoc" data-os="unix">sh</button><button type="button" role="tab" aria-selected="false" data-k="brew" data-cmd="brew install weavon/tap/weavon" data-pd="brew install weavon/tap/weavon &amp;&amp; weavon setup --as-pandoc">brew</button><button type="button" role="tab" aria-selected="false" data-k="cargo" data-cmd="cargo binstall --git https://github.com/weavon/weavon weavon-cli" data-pd="cargo binstall --git https://github.com/weavon/weavon weavon-cli &amp;&amp; weavon setup --as-pandoc">cargo</button><button type="button" role="tab" aria-selected="false" data-k="ps1" data-cmd="irm https://weavon.org/install.ps1 | iex" data-pd="&amp; ([scriptblock]::Create((irm https://weavon.org/install.ps1))) -AsPandoc" data-os="windows">ps1</button></div>
@@ -153,8 +154,8 @@
 <canvas class="fx-cv" id="fxcv" aria-hidden="true"></canvas>
 </div>
 <div class="deck-ui">
-<p class="ticker num" id="ticker"><b>md -&gt; html</b> · 62.61 ms · 36.7× faster</p>
-<div class="seg fmt" role="tablist" aria-label="Format" data-seg="fmt"><button type="button" role="tab" aria-selected="true" data-k="md" data-io="md -&gt; html" data-ms="62.61" data-x="36.7">md</button><button type="button" role="tab" aria-selected="false" data-k="tex" data-io="latex -&gt; json" data-ms="26.06" data-x="22.0">tex</button><button type="button" role="tab" aria-selected="false" data-k="docx" data-io="docx -&gt; json" data-ms="54.65" data-x="33.0">docx</button><button type="button" role="tab" aria-selected="false" data-k="html" data-io="html -&gt; json" data-ms="19.53" data-x="41.3">html</button><button type="button" role="tab" aria-selected="false" data-k="pdf" data-io="md -&gt; pdf" data-note="embedded engine · no TeX">pdf</button></div>
+<p class="ticker num" id="ticker"><b>md -&gt; html</b> · 23.17 ms · 104.5× faster</p>
+<div class="seg fmt" role="tablist" aria-label="Format" data-seg="fmt"><button type="button" role="tab" aria-selected="true" data-k="md" data-io="md -&gt; html" data-ms="23.17" data-x="104.5">md</button><button type="button" role="tab" aria-selected="false" data-k="tex" data-io="latex -&gt; json" data-ms="17.26" data-x="33.9">tex</button><button type="button" role="tab" aria-selected="false" data-k="docx" data-io="docx -&gt; json" data-ms="22.76" data-x="80.6">docx</button><button type="button" role="tab" aria-selected="false" data-k="html" data-io="html -&gt; json" data-ms="10.53" data-x="71.0">html</button><button type="button" role="tab" aria-selected="false" data-k="pdf" data-io="md -&gt; pdf" data-note="embedded engine · no TeX">pdf</button></div>
 </div>
 </div>
 </div>
@@ -236,10 +237,10 @@ end</pre></div></div><div class="tpane"><div class="pane-h">out.html</div><div c
 <g transform="translate(180 314.75) scale(.3125)"><g class="np" id="dioPanda"><path class="np-rim" d="M128 39.6C151.6 39.6 177.8 47.2 200.5 70.5C218.4 88.9 237.7 131.1 236 160.6C234.9 179.4 224.9 198.4 196.7 210.3C164.6 223.9 152.8 235.6 128 235.6C103.2 235.6 91.4 223.9 59.3 210.3C31.1 198.4 21.1 179.4 20 160.6C18.3 131.1 37.6 88.9 55.5 70.5C78.2 47.2 104.4 39.6 128 39.6Z" stroke-width="20.2"/><g class="np-ear-g" data-ear="l" data-px="83.31" data-py="83.62"><circle class="np-rim" cx="46.75" cy="50.9" r="40.55"/><circle class="np-ear" cx="46.75" cy="50.9" r="36.35"/></g><g class="np-ear-g" data-ear="r" data-px="172.69" data-py="83.62"><circle class="np-rim" cx="209.25" cy="50.9" r="40.55"/><circle class="np-ear" cx="209.25" cy="50.9" r="36.35"/></g><path class="np-face" d="M128 39.6C151.6 39.6 177.8 47.2 200.5 70.5C218.4 88.9 237.7 131.1 236 160.6C234.9 179.4 224.9 198.4 196.7 210.3C164.6 223.9 152.8 235.6 128 235.6C103.2 235.6 91.4 223.9 59.3 210.3C31.1 198.4 21.1 179.4 20 160.6C18.3 131.1 37.6 88.9 55.5 70.5C78.2 47.2 104.4 39.6 128 39.6Z" stroke-width="11.8"/><g class="np-ink"><rect x="63.23" y="101.67" width="41.25" height="67.46" rx="17.77" transform="rotate(41.79 83.86 135.4)"/><rect x="151.51" y="101.67" width="41.25" height="67.46" rx="17.77" transform="rotate(-41.79 172.14 135.4)"/></g><g class="np-eye"><circle class="np-glint" cx="87.5" cy="126.9" r="8.2"/></g><g class="np-eye"><circle class="np-glint" cx="168.5" cy="126.9" r="8.2"/></g><g class="np-happy"><path d="M69.86 141.4L83.86 126.4L97.86 141.4"/><path d="M158.14 141.4L172.14 126.4L186.14 141.4"/></g><path class="np-ink" d="M112.55 168.2L143.45 168.2A4.93 4.93 0 0 1 147.25 176.27L131.8 194.99A4.93 4.93 0 0 1 124.2 194.99L108.75 176.27A4.93 4.93 0 0 1 112.55 168.2Z"/><ellipse class="np-paw" cx="78" cy="226" rx="25" ry="15"/><ellipse class="np-paw" cx="178" cy="226" rx="25" ry="15"/></g></g>
 </svg></div>
 <div>
-<div class="rows" id="rows"><div class="srow"><span class="k">formats</span><span class="v num">52 readers · 77 writers</span></div><div class="srow"><span class="k">parity</span><span class="v num">65,891 / 65,937 units</span></div><div class="srow"><span class="k">filters</span><span class="v num">468 / 468 Lua 5.4</span></div><div class="srow"><span class="k">pdf</span><span class="v num">Embedded PDF 1.7 / PDF/UA</span></div><div class="srow"><span class="k">surfaces</span><span class="v num">MCP · LSP · WASM · Python · Node</span></div></div>
-<div class="modes inv slab rv" id="modes" data-modes="{&quot;pandoc&quot;:[[&quot;$ pandoc in.md -o out.html&quot;,&quot;2,300.01 ms · 262.2 MiB&quot;],[&quot;$ pandoc in.md -o out.pdf&quot;,&quot;needs a TeX engine&quot;]],&quot;weavon&quot;:[[&quot;$ weavon in.md -o out.html&quot;,&quot;62.61 ms · 29.3 MiB · same bytes&quot;],[&quot;$ weavon in.md -o out.pdf&quot;,&quot;embedded engine · no TeX&quot;]]}">
+<div class="rows" id="rows"><div class="srow"><span class="k">formats</span><span class="v num">52 readers · 77 writers</span></div><div class="srow"><span class="k">parity</span><span class="v num">66,073 / 66,119 units</span></div><div class="srow"><span class="k">filters</span><span class="v num">468 / 468 Lua 5.4</span></div><div class="srow"><span class="k">pdf</span><span class="v num">Embedded PDF 1.7 / PDF/UA</span></div><div class="srow"><span class="k">surfaces</span><span class="v num">MCP · LSP · WASM · Python · Node</span></div></div>
+<div class="modes inv slab rv" id="modes" data-modes="{&quot;pandoc&quot;:[[&quot;$ pandoc in.md -o out.html&quot;,&quot;2,421.90 ms · 261.1 MiB&quot;],[&quot;$ pandoc in.md -o out.pdf&quot;,&quot;needs a TeX engine&quot;]],&quot;weavon&quot;:[[&quot;$ weavon in.md -o out.html&quot;,&quot;23.17 ms · 29.4 MiB · same bytes&quot;],[&quot;$ weavon in.md -o out.pdf&quot;,&quot;embedded engine · no TeX&quot;]]}">
 <div class="term-head"><div class="seg" role="radiogroup" aria-label="Command" data-seg="mode"><button type="button" role="radio" aria-checked="false" data-k="pandoc">pandoc</button><button type="button" role="radio" aria-checked="true" data-k="weavon">weavon</button></div></div>
-<div class="mbody" id="modeBody"><div class="mline"><code>$ weavon in.md -o out.html</code><span class="r">62.61 ms · 29.3 MiB · same bytes</span></div><div class="mline"><code>$ weavon in.md -o out.pdf</code><span class="r">embedded engine · no TeX</span></div></div>
+<div class="mbody" id="modeBody"><div class="mline"><code>$ weavon in.md -o out.html</code><span class="r">23.17 ms · 29.4 MiB · same bytes</span></div><div class="mline"><code>$ weavon in.md -o out.pdf</code><span class="r">embedded engine · no TeX</span></div></div>
 </div>
 </div>
 </div>
@@ -268,14 +269,14 @@ end</pre></div></div><div class="tpane"><div class="pane-h">out.html</div><div c
 </div>
 <div class="container footer-inner">
 <p class="brand brand-sm" aria-label="Weavon"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path d="M22 8H42L54 20V57H10V20Z" fill="none" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><path class="mk-ear mk-ear-l" d="M22 8V20H10Z" fill="var(--panda-ink)" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><path class="mk-ear mk-ear-r" d="M42 8V20H54Z" fill="var(--panda-ink)" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><g fill="var(--panda-ink)"><ellipse cx="24.5" cy="35.5" rx="4.6" ry="6.6" transform="rotate(32 24.5 35.5)"/><ellipse cx="39.5" cy="35.5" rx="4.6" ry="6.6" transform="rotate(-32 39.5 35.5)"/><ellipse cx="32" cy="46" rx="3.6" ry="2.6"/></g></svg></p>
-<nav class="footer-nav" aria-label="Footer"><a href="./">Overview</a><a href="./playground.html">Playground</a><a href="./benchmarks.html">Benchmarks</a><a href="./dashboard.html">Compatibility</a><a href="./install.html">Install</a><a href="https://github.com/weavon/weavon">GitHub</a><a href="https://github.com/weavon/weavon/releases">Releases</a><a href="https://github.com/weavon/weavon/blob/main/docs/INTEGRATIONS.md">Integrations</a></nav>
+<nav class="footer-nav" aria-label="Footer"><a href="./">Overview</a><a href="./playground.html">Playground</a><a href="./benchmarks.html">Benchmarks</a><a href="./dashboard.html">Compatibility</a><a href="./install.html">Install</a><a href="https://github.com/weavon/weavon">GitHub</a><a href="https://github.com/weavon/weavon/releases">Releases</a><a href="https://github.com/weavon/weavon/discussions/new?category=ideas">Ideas</a><a href="https://github.com/weavon/weavon/issues">Issues</a><a href="https://github.com/weavon/weavon/blob/main/docs/INTEGRATIONS.md">Integrations</a></nav>
 <details class="footer-more fold" open>
 <summary>Guides and feeds</summary>
 <nav class="footer-more-nav" aria-label="Guides and feeds"><a href="./pandoc-rust.html">Pandoc in Rust</a><a href="./weavon-vs-carta.html">Weavon vs Carta</a><a href="./weavon-vs-ferrodoc.html">Weavon vs ferrodoc</a><a href="./docx-to-markdown.html">DOCX to Markdown</a><a href="./pdf-to-markdown-rust.html">PDF to Markdown</a><a href="./markitdown-alternative.html">MarkItDown alternative</a><a href="./weavon-mcp.html">Weavon MCP</a><a href="./weavon-lsp.html">Weavon LSP</a><a href="./pandoc-replacement.html">Migration guide</a><a href="./faster-pandoc.html">Performance deep dive</a><a href="./better-pandoc.html">Native workflows</a><a href="./pandoc-vs-weavon.html">Compare tools</a><a href="./best-pandoc-alternative.html">Alternatives</a><a href="./markdown-to-pdf-without-latex.html">PDF without LaTeX</a><a href="./embedded-pdf.html">Embedded PDF</a><a href="./llm-rag-pipeline.html">LLM and RAG</a><a href="./pandoc-lua-filters-rust.html">Lua filters</a><a href="./docx-diff-tracked-changes.html">Word DOCX diff</a><a href="./pandoc-server-rust.html">HTTP server</a><a href="./pandoc-wasm-browser.html">Browser WebAssembly</a><a href="./pandoc-python-node-bindings.html">Python and Node</a><a href="./llms.txt">LLMs.txt</a><a href="./feed.xml">Atom feed</a></nav>
 </details>
 </div>
 <div class="container footer-legal">
-<span>Weavon 0.2.0, MIT or Apache-2.0. Independent project, design owed to John MacFarlane and the Pandoc contributors. See <code>THIRD_PARTY_NOTICES.md</code>.</span>
+<span>Weavon 0.3.0, MIT or Apache-2.0. Independent project, design owed to John MacFarlane and the Pandoc contributors. See <code>THIRD_PARTY_NOTICES.md</code>.</span>
 </div>
 </footer>
 <nav class="sec-dock at-hero" id="secDock" aria-label="Sections"><span class="knob" aria-hidden="true"></span><a href="#hero" data-sec="hero" aria-label="weavon" class=on><b aria-hidden="true">00</b><span class="lbl">weavon</span></a><a href="#bench" data-sec="bench" aria-label="bench"><b aria-hidden="true">01</b><span class="lbl">bench</span></a><a href="#try" data-sec="try" aria-label="try"><b aria-hidden="true">02</b><span class="lbl">try</span></a><a href="#spec" data-sec="spec" aria-label="spec"><b aria-hidden="true">03</b><span class="lbl">spec</span></a><a href="#install" data-sec="install" aria-label="install"><b aria-hidden="true">04</b><span class="lbl">install</span></a></nav>

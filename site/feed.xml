@@ -1,14 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
   <title>Weavon releases</title>
-  <subtitle>Releases and measurements of Weavon, a Pandoc 3.13 compatible document converter in Rust.</subtitle>
+  <subtitle>Releases and measurements of Weavon, a Pandoc 3.14 compatible document converter in Rust.</subtitle>
   <id>https://weavon.org/</id>
   <link rel="self" type="application/atom+xml" href="https://weavon.org/feed.xml"/>
   <link rel="alternate" type="text/html" href="https://weavon.org/"/>
-  <updated>2026-12-04T00:00:00Z</updated>
+  <updated>2026-12-06T00:00:00Z</updated>
   <author><name>Weavon</name><uri>https://github.com/weavon/weavon</uri></author>
   <icon>https://weavon.org/assets/favicon.svg</icon>
   <rights>MIT OR Apache-2.0</rights>
+  <entry>
+    <title>Weavon 0.3.0</title>
+    <id>https://weavon.org/#release-0.3.0</id>
+    <link rel="alternate" type="text/html" href="https://weavon.org/"/>
+    <updated>2026-12-06T00:00:00Z</updated>
+    <published>2026-12-06T00:00:00Z</published>
+    <summary>Weavon 0.3.0 is an independent Pandoc 3.14 compatible converter in Rust. 66,073 of 66,119 conformance units match Pandoc 3.14, the stripped binary shrinks to 8.68 MB, and quiet Apple M1 medians run 23.3 to 104.7 times faster. Version 0.3.0 adds CSS Paged Media and compliance checks to embedded PDF, live Word fields, Notion, Confluence, and Google Docs import, x_charts, weavon merge, weavon audit, cancellation in the bindings, crates.io packages, and static Linux musl binaries.</summary>
+  </entry>
+  <entry>
+    <title>Weavon website refresh for 0.3.0</title>
+    <id>https://weavon.org/#site-2026-12-06</id>
+    <link rel="alternate" type="text/html" href="https://weavon.org/benchmarks.html"/>
+    <updated>2026-12-06T00:00:00Z</updated>
+    <published>2026-12-06T00:00:00Z</published>
+    <summary>The weavon.org pages now show the Weavon 0.3.0 results against Pandoc 3.14. The 11-workload Carta and ferrodoc comparison keeps its 2026-12-04 labels, and a new Ideas link opens GitHub Discussions.</summary>
+  </entry>
   <entry>
     <title>Weavon 0.2.0</title>
     <id>https://weavon.org/#release-0.2.0</id>

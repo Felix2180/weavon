@@ -42,7 +42,13 @@ REPO = D.REPO_URL
 RELEASES = f"{REPO}/releases"
 INTEGRATIONS = f"{REPO}/blob/main/docs/INTEGRATIONS.md"
 OG_IMAGE = f"{ORIGIN}assets/og-card.png"
-OG_ALT = "Weavon v0.2.0 monochrome card: weavon, Drop-in Pandoc 3.13 in 9.26 MB of Rust, five folded format sheets, 15.3x to 49.7x faster, 99.93% parity, and weavon.org."
+_SPEEDS = [pandoc / weavon for _, weavon, pandoc, _, _ in D.WALL_ROWS]
+OG_ALT = (
+    f"Weavon v{D.WEAVON_VERSION} social card with the weavon wordmark, Drop-in Pandoc {D.PANDOC_VERSION} "
+    f"in {D.BINARY_BYTES['weavon'] / 1e6:.2f} MB of Rust, five folded format sheets, "
+    f"{min(_SPEEDS):.1f}x to {max(_SPEEDS):.1f}x faster, "
+    f"{100 * D.CONFORMANCE['passing'] / D.CONFORMANCE['total']:.2f}% parity, and weavon.org."
+)
 LICENSES = ["https://spdx.org/licenses/MIT.html", "https://spdx.org/licenses/Apache-2.0.html"]
 INDEXNOW_KEY = "a8d3f6c2e9417b50d4f8c1e3a6b9072d"
 GSC_FILE = "google2f74e80c9b2d96cd.html"
@@ -68,6 +74,8 @@ FOOTER_PRIMARY = [
     ("./install.html", "Install"),
     (REPO, "GitHub"),
     (RELEASES, "Releases"),
+    (D.IDEAS_URL, "Ideas"),
+    (D.ISSUES_URL, "Issues"),
     (INTEGRATIONS, "Integrations"),
 ]
 
@@ -116,7 +124,7 @@ def fmt_ms(value: float) -> str:
 
 
 def speedups() -> list[float]:
-    return [pandoc / weavon for _, weavon, pandoc, _, _ in D.WALL_ROWS]
+    return list(_SPEEDS)
 
 
 def speed_span() -> str:
@@ -183,7 +191,16 @@ def facts_tokens() -> dict[str, str]:
         "ferrodoc_faster": str(comp["ferrodoc_faster"]),
         "ferrodoc_ran": str(comp["ferrodoc_ran"]),
         "formats_total": str(caps["inputFormats"]["total"] + caps["outputFormats"]["total"]),
-        "weavon_mb": f"{D.BINARY_SIZES[0][1] / 1e6:.2f} MB",
+        "weavon_mb": f"{D.BINARY_BYTES['weavon'] / 1e6:.2f} MB",
+        "weavon_mib": f"{D.BINARY_BYTES['weavon'] / 2**20:.2f} MiB",
+        "pandoc_mb": f"{D.BINARY_BYTES['pandoc'] / 1e6:.2f} MB",
+        "size_ratio": f"{D.BINARY_BYTES['pandoc'] / D.BINARY_BYTES['weavon']:.1f}",
+        "pandoc_version": D.PANDOC_VERSION,
+        "cold_weavon": f"{D.COLD_START['weavonMs']:.2f} ms",
+        "cold_pandoc": f"{D.COLD_START['pandocMs']:.2f} ms",
+        "crates": str(D.CRATES),
+        "crates_forbid": str(D.CRATES_FORBID_UNSAFE),
+        "byte_identical": fmt_int(D.CONFORMANCE["byteIdentical"]),
         "corpus_pct": f"{100 * corpus['pass'] / corpus['units']:.0f}%",
         "corpus_total": fmt_int(corpus["units"]),
         "highlight_langs": str(D.HIGHLIGHT_LANGUAGES),
@@ -279,12 +296,12 @@ def compare_group(metric: str, case: tuple) -> str:
         value = compare_value(metric, cell)
         text = fmt_ms(value) if metric == "speed" else f"{value:g} MiB"
         if cell[2] == D.REFERENCE:
-            mark, note = "reference", "Pandoc 3.13 reference output."
+            mark, note = "reference", f"Pandoc {D.COMPETITOR_PANDOC} reference output."
         else:
             mark = "equal" if cell[2] is None else "differs"
             if cell[2] is None:
                 relation = f"{pandoc[0] / value:.1f}x faster than Pandoc." if metric == "speed" else f"{100 * value / pandoc[1]:.0f}% of Pandoc memory."
-                note = f"Byte-equal to Pandoc 3.13. {relation}"
+                note = f"Byte-equal to Pandoc {D.COMPETITOR_PANDOC}. {relation}"
             else:
                 note = cell[2]
         bars.append(compare_bar(key, name, value, scale, text, mark, note))
@@ -314,15 +331,15 @@ def compare_chart(chart_id: str, cases: list[str] | None = None) -> str:
         compare_bar(key, name, total if key == "pandoc" else counts[f"{key}_equal"], total,
                     "Reference" if key == "pandoc" else f'{counts[f"{key}_equal"]} of {counts[f"{key}_ran"]}',
                     "reference" if key == "pandoc" else ("equal" if counts[f"{key}_equal"] == total else "differs"),
-                    "Pandoc 3.13 reference output." if key == "pandoc"
-                    else f'{counts[f"{key}_equal"]} of {counts[f"{key}_ran"]} measured cases match Pandoc 3.13 byte for byte.')
+                    f"Pandoc {D.COMPETITOR_PANDOC} reference output." if key == "pandoc"
+                    else f'{counts[f"{key}_equal"]} of {counts[f"{key}_ran"]} measured cases match Pandoc {D.COMPETITOR_PANDOC} byte for byte.')
         for key, name, _, _ in D.COMPETITOR_TOOLS
     )
     metrics = [
         ("speed", "Speed", "gauge", "".join(compare_group("speed", case) for case in chosen), True),
         ("memory", "Peak memory", "memory", "".join(compare_group("memory", case) for case in chosen), True),
         ("size", "Binary size", "size", f'<div class="compare-group"><h3 class="compare-title">Release binary size</h3><ul class="cbars">{size_bars}</ul>{compare_axis(size_scale / 1e6, "MB")}</div>', False),
-        ("parity", "Pandoc parity", "equal", f'<div class="compare-group"><h3 class="compare-title">Byte-equal cases against Pandoc 3.13</h3><ul class="cbars">{parity_bars}</ul>{compare_axis(total, "count")}</div>', False),
+        ("parity", "Pandoc parity", "equal", f'<div class="compare-group"><h3 class="compare-title">Byte-equal cases against Pandoc {D.COMPETITOR_PANDOC}</h3><ul class="cbars">{parity_bars}</ul>{compare_axis(total, "count")}</div>', False),
     ]
     tabs, panels = [], []
     for index, (key, label, glyph, body, by_case) in enumerate(metrics):
@@ -432,7 +449,7 @@ def efficiency_plot_svg() -> str:
         '<div class="svg-scroll">'
         '<svg class="bench-svg" viewBox="0 0 760 360" role="img" aria-labelledby="svg-eff-title svg-eff-desc">'
         '<title id="svg-eff-title">1 MB CommonMark to JSON median time against peak memory</title>'
-        '<desc id="svg-eff-desc">Scatter plot comparing Weavon 0.2.0, Carta 0.0.16, ferrodoc 1.0.1, and Pandoc 3.13 on 1 MB CommonMark to JSON wall time and peak RSS.</desc>'
+        f'<desc id="svg-eff-desc">Scatter plot comparing Weavon {D.COMPETITOR_WEAVON}, Carta 0.0.16, ferrodoc 1.0.1, and Pandoc {D.COMPETITOR_PANDOC} on 1 MB CommonMark to JSON wall time and peak RSS, measured on {D.COMPETITOR_METHOD["date"]}.</desc>'
         f'{zone}{"".join(vgrid)}{"".join(hgrid)}'
         f'<line x1="{x0:.0f}" y1="{y1:.0f}" x2="{x1:.0f}" y2="{y1:.0f}" class="svg-axis"/>'
         f'<line x1="{x0:.0f}" y1="{y0:.0f}" x2="{x0:.0f}" y2="{y1:.0f}" class="svg-axis"/>'
@@ -513,7 +530,7 @@ def binary_coverage_svg() -> str:
         '<div class="svg-scroll">'
         '<svg class="bench-svg" viewBox="0 0 760 340" role="img" aria-labelledby="svg-cov-title svg-cov-desc">'
         '<title id="svg-cov-title">Benchmarked ARM64 binary size against byte-equal Pandoc parity</title>'
-        '<desc id="svg-cov-desc">Scatter plot comparing benchmarked ARM64 binary size in megabytes and byte-equal Pandoc parity for Weavon 0.2.0, Carta 0.0.16, ferrodoc 1.0.1, and Pandoc 3.13.</desc>'
+        f'<desc id="svg-cov-desc">Scatter plot comparing benchmarked ARM64 binary size in megabytes and byte-equal Pandoc parity for Weavon {D.COMPETITOR_WEAVON}, Carta 0.0.16, ferrodoc 1.0.1, and Pandoc {D.COMPETITOR_PANDOC}, measured on {D.COMPETITOR_METHOD["date"]}.</desc>'
         f'{zone}{"".join(vgrid)}{"".join(hgrid)}'
         f'<line x1="{x0:.0f}" y1="{y1:.0f}" x2="{x1:.0f}" y2="{y1:.0f}" class="svg-axis"/>'
         f'<line x1="{x0:.0f}" y1="{y0:.0f}" x2="{x0:.0f}" y2="{y1:.0f}" class="svg-axis"/>'
@@ -526,9 +543,9 @@ def binary_coverage_svg() -> str:
 
 
 def workload_speedup_svg(compact: bool = False) -> str:
-    """Inline SVG linear horizontal speedup bar chart across all 11 v0.2.0 workloads."""
+    """Inline SVG linear horizontal speedup bar chart across the 11 workloads of the current release."""
     rows = [(name, pandoc / weavon, weavon, pandoc) for name, weavon, pandoc, _, _ in D.WALL_ROWS]
-    max_x = 55.0
+    max_x = 110.0
     width = 520 if compact else 760
     x0, x1 = (232.0, 476.0) if compact else (236.0, 686.0)
     row_h, top_pad = 34.0, 26.0
@@ -536,7 +553,7 @@ def workload_speedup_svg(compact: bool = False) -> str:
     y1 = top_pad + len(rows) * row_h
 
     grid = []
-    for tick in (0, 10, 20, 30, 40, 50):
+    for tick in (0, 20, 40, 60, 80, 100):
         px = x0 + (tick / max_x) * (x1 - x0)
         grid.append(
             f'<line x1="{px:.1f}" y1="{top_pad - 6:.0f}" x2="{px:.1f}" y2="{y1:.0f}" class="svg-grid"/>'
@@ -561,12 +578,12 @@ def workload_speedup_svg(compact: bool = False) -> str:
         '<figure class="svg-card">'
         '<div class="svg-scroll">'
         f'<svg class="bench-svg" viewBox="0 0 {width} {height}" role="img" aria-labelledby="svg-spd-title svg-spd-desc">'
-        '<title id="svg-spd-title">Weavon 0.2.0 speedup over Pandoc 3.13 across 11 workloads</title>'
-        f'<desc id="svg-spd-desc">Linear horizontal bar chart showing Weavon 0.2.0 median wall-time speedup over Pandoc 3.13 from {min(speedups()):.1f}x to {max(speedups()):.1f}x on Apple Silicon ARM64.</desc>'
+        f'<title id="svg-spd-title">Weavon {D.WEAVON_VERSION} speedup over Pandoc {D.PANDOC_VERSION} across 11 workloads</title>'
+        f'<desc id="svg-spd-desc">Linear horizontal bar chart showing Weavon {D.WEAVON_VERSION} median wall-time speedup over Pandoc {D.PANDOC_VERSION} from {min(speedups()):.1f}x to {max(speedups()):.1f}x on Apple Silicon ARM64.</desc>'
         f'{"".join(grid)}'
         f'<line x1="{x0:.0f}" y1="{top_pad - 6:.0f}" x2="{x0:.0f}" y2="{y1:.0f}" class="svg-axis"/>'
         f'{"".join(bars)}'
-        f'<text x="{(x0 + x1) / 2:.0f}" y="{height - 6}" text-anchor="middle" font-size="12.5" class="svg-axis-title">Median wall-time speedup over Pandoc 3.13 (higher is faster)</text>'
+        f'<text x="{(x0 + x1) / 2:.0f}" y="{height - 6}" text-anchor="middle" font-size="12.5" class="svg-axis-title">Median wall-time speedup over Pandoc {D.PANDOC_VERSION} (higher is faster)</text>'
         "</svg></div>"
         "</figure>"
     )
@@ -641,7 +658,7 @@ def dropin_html() -> str:
                 ("out", f"pandoc {D.PANDOC_VERSION}"),
                 ("comment", f"Weavon {D.WEAVON_VERSION} (compatible with Pandoc {D.PANDOC_VERSION})"),
                 ("cmd", "pandoc paper.md --citeproc -o paper.html"),
-                ("out", "Wrote paper.html in 62.6 ms (byte-equal to Pandoc 3.13)"),
+                ("out", f"Wrote paper.html in 23.2 ms (byte-equal to Pandoc {D.PANDOC_VERSION})"),
                 ("cursor", "pandoc notes.md --lua-filter count.lua -o notes.docx"),
             ],
         ),
@@ -806,6 +823,8 @@ def latest_json() -> dict:
                 "passing": suite["totals"]["pass"],
                 "failing": suite["totals"]["fail"],
                 "total": suite["totals"]["run"],
+                "recordedFor": "v0.2.0",
+                "oracle": "Pandoc 3.13",
                 "note": "The 3 failures are the shell completion tests, because the Pandoc scripts are GPL text.",
             },
             "corpus": {
@@ -822,12 +841,29 @@ def latest_json() -> dict:
     }
 
 
+def pdf_engine_rows(rows: list[tuple]) -> list[dict]:
+    return [
+        {
+            "workloadKey": wl_key,
+            "workload": wl_label,
+            "engineKey": eng_key,
+            "engine": eng_label,
+            "medianMs": med,
+            "p95Ms": p95,
+            "maxSingleProcessRssMiB": rss,
+            "output": output,
+        }
+        for wl_key, wl_label, eng_key, eng_label, med, p95, rss, output in rows
+    ]
+
+
 def benchmarks_json() -> dict:
     return {
         "schema": 1,
         "weavonVersion": D.WEAVON_VERSION,
         "pandocVersion": D.PANDOC_VERSION,
         "siteCommit": D.SITE_COMMIT,
+        "measuredDate": D.WALL_METHOD["date"],
         "source": "docs/BENCHMARKS.md",
         "coldStart": D.COLD_START,
         "wallTime": {
@@ -839,9 +875,10 @@ def benchmarks_json() -> dict:
             ],
         },
         "v010Comparison": {slug: {"medianMs": ms, "peakRssMiB": rss} for slug, (ms, rss) in D.V010_WALL_BY_SLUG.items()},
-        "binarySize": [{"name": name, "bytes": size, "mib": round(size / 2**20, 2)} for name, size in D.BINARY_SIZES],
+        "binarySize": [{"key": key, "name": name, "bytes": size, "mib": round(size / 2**20, 2)} for key, name, size in D.BINARY_SIZES],
         "releaseBinaries": [
             {
+                "version": D.RELEASE_BINARY_VERSION,
                 "platform": plat,
                 "target": target,
                 "binary": binary,
@@ -872,19 +909,11 @@ def benchmarks_json() -> dict:
                 }
                 for key, label, version, input_kind, b_bytes, deps in D.PDF_ENGINES_FOOTPRINT
             ],
-            "rows": [
-                {
-                    "workloadKey": wl_key,
-                    "workload": wl_label,
-                    "engineKey": eng_key,
-                    "engine": eng_label,
-                    "medianMs": med,
-                    "p95Ms": p95,
-                    "maxSingleProcessRssMiB": rss,
-                    "output": output,
-                }
-                for wl_key, wl_label, eng_key, eng_label, med, p95, rss, output in D.PDF_ENGINES_ROWS
-            ],
+            "rows": pdf_engine_rows(D.PDF_ENGINES_ROWS),
+            "earlierRunWithTypst": {
+                "method": D.PDF_ENGINES_EARLIER["method"],
+                "rows": pdf_engine_rows(D.PDF_ENGINES_EARLIER["rows"]),
+            },
         },
         "release": {
             "method": D.RELEASE_METHOD,
@@ -911,6 +940,9 @@ def benchmarks_json() -> dict:
         },
         "competitors": {
             "method": D.COMPETITOR_METHOD,
+            "weavonVersion": D.COMPETITOR_WEAVON,
+            "pandocVersion": D.COMPETITOR_PANDOC,
+            "coldStart": D.COMPETITOR_COLD_START,
             "unit": "ms",
             "tools": [{"key": key, "name": name, "version": version, "programBytes": size} for key, name, version, size in D.COMPETITOR_TOOLS],
             "cases": [
@@ -938,7 +970,7 @@ def facts_json() -> dict:
     t = facts_tokens()
     return {
         "name": "Weavon",
-        "description": "An independent document converter in Rust compatible with Pandoc 3.13.",
+        "description": f"An independent document converter in Rust compatible with Pandoc {D.PANDOC_VERSION}.",
         "url": ORIGIN,
         "repository": REPO,
         "version": D.WEAVON_VERSION,
@@ -949,19 +981,23 @@ def facts_json() -> dict:
         "affiliation": "Independent project. Not affiliated with or endorsed by John MacFarlane or the Pandoc project.",
         "siteCommit": D.SITE_COMMIT,
         "updated": D.SITE_DATE,
+        "ideas": D.IDEAS_URL,
+        "issues": D.ISSUES_URL,
         "facts": [
-            {"claim": f"{t['units_pass']} of {t['units_total']} conformance units give the same output, warnings, and exit code as Pandoc 3.13 ({t['units_pct']}).", "source": "spec/baseline.json"},
-            {"claim": "46 conformance units differ on purpose, and 0 units regress. Each deliberate unit has a GPL data part or an oracle crash.", "source": "PROGRESS.md"},
+            {"claim": f"{t['units_pass']} of {t['units_total']} conformance units give the same output, warnings, and exit code as Pandoc {D.PANDOC_VERSION} ({t['units_pct']}), and {t['byte_identical']} of them are byte-identical.", "source": "spec/baseline.json"},
+            {"claim": "46 conformance units differ on purpose, and 0 units regress. Each deliberate unit has a GPL data part or an oracle crash.", "source": "README.md"},
             {"claim": f"{t['in_pass']} of {t['in_total']} input formats and {t['out_pass']} of {t['out_total']} output formats pass. No format fails.", "source": "spec/capabilities.json"},
             {"claim": f"{t['ext_pass']} of {t['ext_total']} extensions and {t['opt_pass']} of {t['opt_total']} options pass.", "source": "spec/capabilities.json"},
-            {"claim": "2,228 of 2,231 Pandoc 3.13 test suite tests pass. The 3 failures are the GPL shell completion scripts.", "source": "spec/pandoc-testsuite.json"},
+            {"claim": "2,228 of 2,231 tests of the Pandoc 3.13 test suite pass, as recorded for v0.2.0. The 3 failures are the GPL shell completion scripts.", "source": "spec/pandoc-testsuite.json"},
             {"claim": "690 of 690 real-document conversions (230 documents, 3 output formats) are equal.", "source": "spec/corpus.json"},
-            {"claim": "25 of 25 server parity groups are equal over HTTP and CGI. The full server matrix has 67,813 of 67,828 equal units, and the 15 other units are deliberate.", "source": "PROGRESS.md"},
-            {"claim": "468 of 468 Pandoc 3.13 Lua API names match.", "source": "PROGRESS.md"},
-            {"claim": f"On quiet Apple Silicon ARM64 medians across 11 workloads (1 MB inputs, 106 KB DOCX), Weavon 0.2.0 is {t['speed_span']} faster than Pandoc 3.13 and uses 5.6 to 19.2 times lower peak RSS.", "source": "docs/BENCHMARKS.md"},
-            {"claim": "The stripped ARM64 dist binary is 9,256,784 bytes (9.26 MB, 8.83 MiB), 120.7 KB smaller than v0.1.0, 21.1 times smaller than Pandoc 3.13 (195.35 MB), and links only /usr/lib/libSystem.B.dylib on macOS.", "source": "docs/BENCHMARKS.md"},
-            {"claim": "Weavon 0.2.0 beats Carta 0.0.16 on 9 of 11 workloads, uses lower peak RSS on all 11 of 11, and matches Pandoc 3.13 byte for byte in all 11 cases (Carta matches 4 default; Carta is 1.2 to 3.0 ms faster on highlighted json-html and json-latex).", "source": "docs/BENCHMARKS.md"},
-            {"claim": "47 of 50 workspace crates enforce #![forbid(unsafe_code)], and v0.2.0 adds embedded PDF presets and Croscore fonts, lossless DOCX and PPTX round-trip, sandboxed WASM filters, Python ctypes wheels (optional PyO3), Node.js WebAssembly (optional N-API), MCP, LSP, preview, extract, and redact.", "source": "README.md"},
+            {"claim": "25 of 25 server parity groups are equal over HTTP and CGI. The full server matrix has 67,813 of 67,828 equal units, and the 15 other units are deliberate, as recorded for v0.2.0 against Pandoc 3.13.", "source": "PROGRESS.md"},
+            {"claim": "468 of 468 Pandoc Lua API names match.", "source": "PROGRESS.md"},
+            {"claim": f"On quiet Apple M1 medians across 11 workloads (1 MB inputs, 106 KB DOCX) on {D.WALL_METHOD['date']}, Weavon {D.WEAVON_VERSION} is {t['speed_span']} faster than Pandoc {D.PANDOC_VERSION}, uses {t['rss_min']} to {t['rss_max']} times lower peak RSS, and writes byte-identical output in all 11 cases.", "source": "docs/BENCHMARKS.md"},
+            {"claim": f"The stripped macOS ARM64 dist binary of Weavon {D.WEAVON_VERSION} is 8,680,800 bytes ({t['weavon_mb']}, {t['weavon_mib']}), 575,984 bytes (6.2%) smaller than v0.2.0, {t['size_ratio']} times smaller than Pandoc {D.PANDOC_VERSION} ({t['pandoc_mb']}), and links only /usr/lib/libSystem.B.dylib on macOS.", "source": "docs/BENCHMARKS.md"},
+            {"claim": f"On cold start (--version), Weavon {D.WEAVON_VERSION} takes {t['cold_weavon']} and 2.6 MiB RSS, and Pandoc {D.PANDOC_VERSION} takes {t['cold_pandoc']} and 36.7 MiB.", "source": "docs/BENCHMARKS.md"},
+            {"claim": "In the 2026-12-04 run with Carta 0.0.16 and Pandoc 3.13, Weavon 0.2.0 is faster than Carta on 9 of 11 workloads, uses lower peak RSS on all 11 of 11, and matches Pandoc 3.13 byte for byte in all 11 cases. Default Carta matches 4 cases and is 1.2 to 3.0 ms faster on highlighted json-html and json-latex.", "source": "docs/BENCHMARKS.md"},
+            {"claim": f"{t['crates_forbid']} of {t['crates']} workspace crates enforce #![forbid(unsafe_code)], and only weavon-c, weavon-lua, and weavon-wasm hold audited unsafe code at a boundary. {D.CRATES_PUBLISHED} crates are published on crates.io.", "source": "README.md"},
+            {"claim": f"Weavon {D.WEAVON_VERSION} targets Pandoc {D.PANDOC_VERSION} in compat mode and keeps --compat=pandoc-3.13 as an alias. It adds CSS Paged Media and PDF/A-2u and PDF/UA-1 checks in the embedded PDF engine, live Word fields, Notion, Confluence, and Google Docs import, x_charts, weavon merge, weavon audit, cancellation in the bindings, crates.io packages, and static Linux musl binaries.", "source": "CHANGELOG.md"},
         ],
         "pages": [canonical(page) for page in PAGES],
         "data": {
@@ -1008,7 +1044,7 @@ def dashboard_schema() -> dict:
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": f"{ORIGIN}data/dashboard.schema.json",
         "title": "Weavon compatibility report",
-        "description": "The format of data/latest.json: the parity of Weavon with Pandoc 3.13.",
+        "description": f"The format of data/latest.json, which gives the parity of Weavon with Pandoc {D.PANDOC_VERSION}.",
         "type": "object",
         "required": [
             "schema", "weavonVersion", "pandocVersion", "siteCommit", "measuredRelease", "measuredDate",
@@ -1112,11 +1148,11 @@ def og_svg() -> str:
     mark = brand.origami_body("#080808")
     t = facts_tokens()
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630">
-<title>Weavon {D.WEAVON_VERSION}, Drop-in Pandoc {D.PANDOC_VERSION} in 9.26 MB of Rust</title>
+<title>Weavon {D.WEAVON_VERSION}, Drop-in Pandoc {D.PANDOC_VERSION} in {t["weavon_mb"]} of Rust</title>
 <rect width="1200" height="630" fill="#fafafa"/>
 <g transform="translate(64 46) scale(0.5)">{mark}</g>
 <text x="60" y="294" fill="#080808" font-family="{sans}" font-size="116" font-weight="600" letter-spacing="-7.5">weavon</text>
-<text font-family="{sans}" font-size="28" font-weight="500" letter-spacing="-0.6"><tspan x="64" y="348" fill="#080808">Drop-in Pandoc {D.PANDOC_VERSION}</tspan><tspan x="64" y="384" fill="#656565">in 9.26 MB of Rust.</tspan></text>
+<text font-family="{sans}" font-size="28" font-weight="500" letter-spacing="-0.6"><tspan x="64" y="348" fill="#080808">Drop-in Pandoc {D.PANDOC_VERSION}</tspan><tspan x="64" y="384" fill="#656565">in {t["weavon_mb"]} of Rust.</tspan></text>
 <rect x="64" y="420" width="444" height="44" rx="10" fill="#080808"/>
 <text x="84" y="447" fill="#fafafa" font-family="{mono}" font-size="14">$ curl -fsSL https://weavon.org/install.sh | sh</text>
 <g transform="translate(860 305)">
@@ -1127,7 +1163,7 @@ def og_svg() -> str:
 <g transform="translate(0 -10)"><path d="M-88-118H58L88-88V118H-88Z" fill="#ffffff" stroke="#080808" stroke-width="2" stroke-linejoin="round"/><path d="M58-118V-88H88Z" fill="#080808"/><text x="-68" y="-82" fill="#080808" font-family="{mono}" font-size="13" font-weight="500">.md</text><text x="-68" y="-44" fill="#080808" font-family="{sans}" font-size="28" font-weight="600">#</text><rect x="-42" y="-58" width="76" height="8" rx="2" fill="#080808"/><rect x="-68" y="-26" width="132" height="4" rx="2" fill="#080808" fill-opacity="0.18"/><rect x="-68" y="-12" width="120" height="4" rx="2" fill="#080808" fill-opacity="0.18"/><rect x="-68" y="2" width="84" height="4" rx="2" fill="#080808" fill-opacity="0.18"/></g>
 </g>
 <line x1="64" y1="548" x2="1136" y2="548" stroke="#e2e2e2" stroke-width="1"/>
-<text x="64" y="582" fill="#656565" font-family="{mono}" font-size="14">{t["speed_min"]}x to {t["speed_max"]}x faster · 99.93% parity · 52 in · 77 out · MIT or Apache-2.0</text>
+<text x="64" y="582" fill="#656565" font-family="{mono}" font-size="14">{t["speed_min"]}x to {t["speed_max"]}x faster · {t["units_pct"]} parity · {t["in_total"]} in · {t["out_total"]} out · MIT or Apache-2.0</text>
 <text x="1136" y="582" text-anchor="end" fill="#080808" font-family="{mono}" font-size="15" font-weight="500">weavon.org</text>
 </svg>
 """
@@ -1424,7 +1460,7 @@ def software() -> dict:
         "@id": SOFTWARE_ID,
         "name": "Weavon",
         "url": ORIGIN,
-        "description": "An independent document converter in Rust compatible with Pandoc 3.13. It reads 52 formats, writes 77 formats, and adds embedded PDF, MCP, LSP, and WASM filters.",
+        "description": f"An independent document converter in Rust compatible with Pandoc {D.PANDOC_VERSION}. It reads 52 formats, writes 77 formats, and adds embedded PDF, MCP, LSP, and WASM filters.",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "macOS, Linux, Windows",
         "softwareVersion": D.WEAVON_VERSION,
@@ -1437,15 +1473,16 @@ def software() -> dict:
         "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
         "publisher": {"@id": ORG_ID},
         "featureList": [
-            "Pandoc 3.13 compatible command line (compat mode)",
+            f"Pandoc {D.PANDOC_VERSION} compatible command line (compat mode, with --compat=pandoc-3.13 as an alias)",
             "52 input formats and 77 output formats",
-            "194 of 194 Pandoc 3.13 built-in syntax highlighting languages",
+            "194 built-in syntax highlighting languages",
             "Lua 5.4 filters (468 of 468 APIs) and pure-Rust sandboxed WebAssembly filters",
-            "Embedded PDF 1.7, PDF/A-2u, and PDF/UA-1 engine with bundled Croscore fonts and presets",
+            "Embedded PDF 1.7, PDF/A-2u, and PDF/UA-1 engine with bundled Croscore fonts, presets, CSS Paged Media, and compliance checks",
             "Lossless DOCX and PPTX round-trip and semantic tracked-changes diff",
             "Native MCP server (weavon mcp), LSP server (weavon lsp), and hot-reload preview",
             "Native weavon extract, deterministic weavon redact, and weavon git-setup",
             "Python ctypes wheels (optional PyO3), Node.js WebAssembly (optional N-API), and client-side WebAssembly bindings",
+            "Notion, Confluence, and Google Docs import, x_charts data charts, weavon merge, and weavon audit",
         ],
         "sameAs": [REPO],
     }
@@ -1623,10 +1660,10 @@ def render_article(page: str, spec: dict) -> str:
             graph.append(
                 item_list(
                     page,
-                    "Document converters compared with Pandoc 3.13",
+                    "Document converters compared with Pandoc",
                     [
                         ("Weavon", ORIGIN),
-                        ("Pandoc 3.13", "https://pandoc.org/"),
+                        (f"Pandoc {D.PANDOC_VERSION}", "https://pandoc.org/"),
                         ("Carta", "https://github.com/mfkrause/carta"),
                         ("ferrodoc", "https://github.com/alexgaoth/ferrodoc"),
                     ],
@@ -1649,7 +1686,7 @@ def bars_html(rows: list[tuple]) -> str:
             f'<div class="bar bar-pandoc"><span class="bar-track"><span class="bar-fill" style="--w:1"></span></span>'
             f'<span class="bar-value">{fmt_ms(pandoc)}</span></div></div></li>'
         )
-    legend = '<ul class="legend"><li class="legend-weavon">Weavon 0.2.0</li><li>Pandoc 3.13</li></ul>'
+    legend = f'<ul class="legend"><li class="legend-weavon">Weavon {D.WEAVON_VERSION}</li><li>Pandoc {D.PANDOC_VERSION}</li></ul>'
     return legend + '\n<ul class="bars">\n' + "\n".join(items) + "\n</ul>"
 
 
@@ -1703,6 +1740,9 @@ def benchmarks_body(data: dict) -> str:
         for r in data["releaseBinaries"]
     ]
     proc_rows = [[escape(r["name"]), fmt_ms(r["inProcessMs"]), fmt_ms(r["commandLineMs"])] for r in data["inProcess"]]
+    release_version = data["releaseBinaries"][0]["version"]
+    release_mb = [r["binaryBytes"] / 1e6 for r in data["releaseBinaries"]]
+    archive_mb = [r["archiveBytes"] / 1e6 for r in data["releaseBinaries"]]
     wasm_rows = [[escape(r["name"]), fmt_int(r["rawBytes"]), fmt_int(r["gzipBytes"])] for r in data["wasm"]]
     pdf_data = data["pdfEngines"]
     pdf_m = pdf_data["method"]
@@ -1716,17 +1756,24 @@ def benchmarks_body(data: dict) -> str:
         ]
         for r in pdf_data["footprint"]
     ]
-    pdf_runtime_rows = [
-        [
-            escape(r["workload"]),
-            escape(r["engine"]),
-            fmt_ms(r["medianMs"]),
-            fmt_ms(r["p95Ms"]),
-            f'{r["maxSingleProcessRssMiB"]:.1f} MiB',
-            escape(r["output"]),
+    def pdf_runtime(rows: list[dict]) -> list[list[str]]:
+        return [
+            [
+                escape(r["workload"]),
+                escape(r["engine"]),
+                fmt_ms(r["medianMs"]),
+                fmt_ms(r["p95Ms"]),
+                f'{r["maxSingleProcessRssMiB"]:.1f} MiB',
+                escape(r["output"]),
+            ]
+            for r in rows
         ]
-        for r in pdf_data["rows"]
-    ]
+
+    pdf_runtime_rows = pdf_runtime(pdf_data["rows"])
+    pdf_earlier = pdf_data["earlierRunWithTypst"]
+    pdf_earlier_rows = pdf_runtime(pdf_earlier["rows"])
+    pdf_report = {r["engineKey"]: r for r in pdf_data["rows"] if r["workloadKey"] == "tech-report"}
+    pdf_typst = {r["engineKey"]: r for r in pdf_earlier["rows"] if r["workloadKey"] == "tech-report"}
     rel = data["release"]
     summary_rows = [[escape(r["name"]), r["weavon"], r["pandoc"], r["ratio"]] for r in rel["summary"]]
     conv_rows = [
@@ -1742,27 +1789,29 @@ def benchmarks_body(data: dict) -> str:
     ]
     comp = data["competitors"]
     comp_headers = [("Conversion", False)] + [(f'{t["name"]} {t["version"]}', False) for t in comp["tools"]]
+    cold = data["coldStart"]
     m = data["wallTime"]["method"]
     rm = rel["method"]
     cm = comp["method"]
     notes = "".join(f"<li>{inline(note)}</li>" for note in rel["notes"])
     comp_notes = "".join(f"<li>{inline(note)}</li>" for note in comp["notes"])
-    sizes = {r["name"]: r for r in data["binarySize"]}
-    weavon_size = data["binarySize"][0]
+    sizes = {r["key"]: r for r in data["binarySize"]}
+    weavon_size = sizes["weavon"]
     wasm_core = data["wasm"][0]
     wasm_pdf = data["wasm"][1]
     tiles = site_copy._tiles([
-        ("size", f'{weavon_size["bytes"] / 1e6:.2f} MB', "Weavon 0.2.0 stripped binary (120.7 KB smaller than v0.1.0)"),
-        ("package", f'{sizes["Pandoc 3.13 release binary"]["mib"]:.1f} MiB', "Pandoc 3.13 release binary"),
+        ("size", f'{weavon_size["bytes"] / 1e6:.2f} MB', f"Weavon {D.WEAVON_VERSION} stripped binary, 6.2% smaller than v0.2.0"),
+        ("package", f'{sizes["pandoc"]["bytes"] / 1e6:.2f} MB', f"Pandoc {D.PANDOC_VERSION} release binary"),
         ("globe", f'{wasm_core["gzipBytes"] / 2**20:.2f} MiB', "Core browser bundle, gzipped"),
         ("pdf", f'{wasm_pdf["gzipBytes"] / 2**20:.2f} MiB', "Browser bundle with PDF, gzipped"),
     ])
     return f"""<section id="compare" aria-labelledby="compare-title">
-<h2 id="compare-title">Weavon 0.2.0, Carta, ferrodoc, and Pandoc on one computer</h2>
+<h2 id="compare-title">Weavon {comp["weavonVersion"]}, Carta, ferrodoc, and Pandoc {comp["pandocVersion"]} on {escape(cm["date"])}</h2>
 <!--compare-->
 <details class="fold"><summary>Full table and method</summary>
-<p class="prose">All tools ran in one quiet Apple Silicon ARM64 session, and each output was compared byte for byte against Pandoc 3.13. Carta matched Pandoc in [[carta_equal]] of 11 cases, and ferrodoc matched in [[ferrodoc_equal]] of [[ferrodoc_ran]] measured cases.</p>
-{table("bench-competitors", f"Median wall time, peak RSS, and parity with Pandoc 3.13 on {escape(cm['date'])}.", comp_headers, competitor_rows(data))}
+<p class="prose">These four tools ran in one quiet session on {escape(cm["date"])}, and each output was compared byte for byte with Pandoc {comp["pandocVersion"]}. Weavon {D.WEAVON_VERSION} was not part of this run, and its own results against Pandoc {D.PANDOC_VERSION} are in the next section.</p>
+<p class="prose">Carta matched Pandoc in [[carta_equal]] of 11 cases, and ferrodoc matched in [[ferrodoc_equal]] of [[ferrodoc_ran]] measured cases.</p>
+{table("bench-competitors", f"Median wall time, peak RSS, and parity with Pandoc {comp['pandocVersion']} on {escape(cm['date'])}.", comp_headers, competitor_rows(data))}
 <ul class="prose small muted">{comp_notes}<li>{escape(cm["runner"])} {escape(cm["load"])}</li><li>{escape(cm["binaries"])}</li></ul>
 </details>
 </section>
@@ -1771,8 +1820,8 @@ def benchmarks_body(data: dict) -> str:
 <!--svg-speedup-->
 {bars_html(D.WALL_ROWS)}
 <details class="fold"><summary>Table and method</summary>
-{table("bench-wall", f"Median wall time and peak memory on {escape(m['date'])}. Peak RSS includes the shared libraries on macOS.", [("Conversion", False), ("Weavon 0.2.0", True), ("Pandoc 3.13", True), ("Speedup", True), ("Weavon peak RSS", True), ("Pandoc peak RSS", True)], wall_rows)}
-<ul class="prose small muted"><li>The computer is a {escape(m["machine"])}, with {escape(m["os"])}.</li><li>{inline(m["weavonBuild"])}</li><li>The Pandoc program is {escape(m["pandoc"])}.</li><li>{inline(m["runs"])}</li><li>{inline(m["binaryLocation"])} {inline(m["output"])}</li><li>Cold start (--version) takes 2.65 ms and 2.5 MiB RSS, beating Carta 0.0.16 (2.74 ms, 3.4 MiB) and Pandoc 3.13 (29.94 ms, 36.7 MiB).</li></ul>
+{table("bench-wall", f"Median wall time and peak memory on {escape(m['date'])}. Peak RSS includes the shared libraries on macOS.", [("Conversion", False), (f"Weavon {D.WEAVON_VERSION}", True), (f"Pandoc {D.PANDOC_VERSION}", True), ("Speedup", True), ("Weavon peak RSS", True), ("Pandoc peak RSS", True)], wall_rows)}
+<ul class="prose small muted"><li>The computer is an {escape(m["machine"])}, with {escape(m["os"])}.</li><li>{inline(m["weavonBuild"])}</li><li>The Pandoc program is {escape(m["pandoc"])}.</li><li>{inline(m["runs"])}</li><li>{inline(m["recheck"])}</li><li>{inline(m["binaryLocation"])} {inline(m["output"])}</li><li>Cold start (--version) takes {cold["weavonMs"]:.2f} ms and {cold["weavonRssMiB"]:g} MiB RSS for Weavon {cold["weavonVersion"]}, and {cold["pandocMs"]:.2f} ms and {cold["pandocRssMiB"]:g} MiB for Pandoc {cold["pandocVersion"]}.</li></ul>
 </details>
 </section>
 <section id="corpus" aria-labelledby="corpus-title">
@@ -1794,13 +1843,13 @@ def benchmarks_body(data: dict) -> str:
 <div class="svg-charts is-wide">
 <!--svg-coverage-->
 </div>
-<p class="prose small muted">Published v0.2.0 release binaries range from 9.32 MB on macOS ARM64 to 13.70 MB on Linux x86_64, with compressed downloads from 5.96 MB to 6.92 MB.</p>
+<p class="prose small muted">The published v{release_version} release binaries range from {min(release_mb):.2f} MB to {max(release_mb):.2f} MB, with compressed downloads from {min(archive_mb):.2f} MB to {max(archive_mb):.2f} MB. The v{D.WEAVON_VERSION} archives replace them when the release CI publishes.</p>
 <details class="fold"><summary>Exact sizes</summary>
 {table("bench-size", "Size of the stripped ARM64 program.", [("Build", False), ("Bytes", True), ("MiB", True)], size_rows)}
-<p class="prose">The benchmarked stripped macOS ARM64 v0.2.0 binary is 9,256,784 bytes (9.26 MB, 8.83 MiB), 120.7 KB smaller than v0.1.0, and links only <code>/usr/lib/libSystem.B.dylib</code> on macOS.</p>
-{table("bench-platforms", "Published v0.2.0 release binary and archive sizes across all five supported targets.", [("Platform", False), ("Target", False), ("Stripped binary", True), ("Archive download", True)], platform_rows)}
-{table("bench-wasm", "WebAssembly bundles (core Markdown and HTML, plus PDF).", [("Bundle", False), ("Raw bytes", True), ("gzip -9 bytes", True)], wasm_rows)}
-<p class="prose">In Node.js v22.23.2, the dist WebAssembly core bundle converts 100 KB Markdown to HTML in 9.62 ms and 100 KB CommonMark to HTML in 6.48 ms, while adding the pdf feature gives 2.04 MiB gzipped.</p>
+<p class="prose">The benchmarked stripped macOS ARM64 v{D.WEAVON_VERSION} binary is {fmt_int(weavon_size["bytes"])} bytes ({weavon_size["bytes"] / 1e6:.2f} MB, {weavon_size["mib"]:.2f} MiB). It is 575,984 bytes smaller than v0.2.0 and links only <code>/usr/lib/libSystem.B.dylib</code> on macOS.</p>
+{table("bench-platforms", f"Published v{release_version} release binary and archive sizes across all five supported targets.", [("Platform", False), ("Target", False), ("Stripped binary", True), ("Archive download", True)], platform_rows)}
+{table("bench-wasm", f"Weavon {D.WEAVON_VERSION} WebAssembly bundles (core Markdown and HTML, plus PDF).", [("Bundle", False), ("Raw bytes", True), ("gzip -9 bytes", True)], wasm_rows)}
+<p class="prose">With the pdf feature, the v{D.WEAVON_VERSION} WebAssembly bundle is {wasm_pdf["gzipBytes"] / 2**20:.2f} MiB gzipped. In Node.js v22.23.2, the v0.2.0 dist core bundle converted 100 KB Markdown to HTML in 9.62 ms.</p>
 </details>
 </section>
 <section id="in-process" aria-labelledby="in-process-title">
@@ -1809,11 +1858,15 @@ def benchmarks_body(data: dict) -> str:
 </section>
 <section id="pdf-engines" aria-labelledby="pdf-engines-title">
 <h2 id="pdf-engines-title">Embedded PDF vs Typst and Tectonic</h2>
-<p class="prose">On an 8-section Markdown report, embedded PDF takes 32.59 ms (10.1 MiB RSS), vs 261.98 ms in Pandoc with Typst and 1,474.02 ms with Tectonic. Native Typst (<code>.typ</code>) takes 132.93 ms and native Tectonic (<code>.tex</code>) takes 283.04 ms.</p>
+<p class="prose">On an 8-section Markdown report, embedded PDF in Weavon {D.WEAVON_VERSION} takes {fmt_ms(pdf_report["weavon-embedded"]["medianMs"])} ({pdf_report["weavon-embedded"]["maxSingleProcessRssMiB"]:.1f} MiB RSS). Pandoc {D.PANDOC_VERSION} with Tectonic takes {fmt_ms(pdf_report["pandoc-tectonic"]["medianMs"])}, and native Tectonic takes {fmt_ms(pdf_report["tectonic"]["medianMs"])}.</p>
 {table("bench-pdf-runtime", f"Median wall time, p95 wall time, and max single-process RSS on {escape(pdf_m['date'])}.", [("Workload", False), ("Engine", False), ("Median wall", True), ("p95 wall", True), ("Max RSS", True), ("Output", True)], pdf_runtime_rows)}
 <details class="fold"><summary>Footprint and method</summary>
-{table("bench-pdf-footprint", "Measured binary sizes and external dependencies for all five PDF engines.", [("Engine", False), ("Version", False), ("Input", False), ("Binary size", True), ("External dependencies", False)], pdf_footprint_rows)}
+{table("bench-pdf-footprint", f"Measured binary sizes and external dependencies of the PDF engines on {escape(pdf_m['date'])}.", [("Engine", False), ("Version", False), ("Input", False), ("Binary size", True), ("External dependencies", False)], pdf_footprint_rows)}
 <ul class="prose small muted"><li>Measured on {escape(pdf_m["date"])} ({escape(pdf_m["machine"])}).</li><li>{inline(pdf_m["runs"])}</li><li>{escape(pdf_m["inputs"])}</li><li>{inline(pdf_m["note"])}</li><li>Reproduce locally with <code>{escape(pdf_m["command"])}</code>.</li></ul>
+</details>
+<details class="fold"><summary>Earlier run with Typst on {escape(pdf_earlier["method"]["date"])}</summary>
+<p class="prose small muted">On the same report, a pre-v{D.WEAVON_VERSION} build took {fmt_ms(pdf_typst["weavon-embedded"]["medianMs"])}, native Typst took {fmt_ms(pdf_typst["typst"]["medianMs"])}, and Pandoc 3.13 with Typst took {fmt_ms(pdf_typst["pandoc-typst"]["medianMs"])}. {escape(pdf_earlier["method"]["note"])}</p>
+{table("bench-pdf-typst", f"Median wall time, p95 wall time, and max single-process RSS on {escape(pdf_earlier['method']['date'])} ({escape(pdf_earlier['method']['machine'])}).", [("Workload", False), ("Engine", False), ("Median wall", True), ("p95 wall", True), ("Max RSS", True), ("Output", True)], pdf_earlier_rows)}
 </details>
 </section>
 <section id="release" aria-labelledby="release-title">
@@ -1833,7 +1886,7 @@ cargo build --profile dist -p weavon-cli
 env -u GHCRTS python3 tools/bench/run.py --program target/dist/weavon \\
   --compare "$WEAVON_ORACLE_PANDOC" --expect-equal --runs 15 --max-runs 30 \\
   --benchmarks BENCH/launch.toml --out benchmarks/results/{D.WEAVON_VERSION}-macos-arm64.json''', "Benchmark commands")}
-<p class="prose small muted">Reproduce the 5-engine PDF comparison with <code>python3 tools/bench/pdf_engines.py --runs 11 --warmup 2</code>.</p>
+<p class="prose small muted">Reproduce the PDF engine comparison with <code>python3 tools/bench/pdf_engines.py --runs 11 --warmup 2</code>.</p>
 <noscript><p class="noscript-note">Every chart and table on this page is static HTML. JavaScript adds the metric tabs and the theme switch.</p></noscript>
 </section>"""
 
@@ -1893,7 +1946,7 @@ def dashboard_body(latest: dict) -> str:
         return (
             f'<section id="{key}" class="matrix" aria-labelledby="{key}-title"><h2 id="{key}-title">{title}<span class="h-count num" data-count>{len(rows)}</span></h2>'
             f'<div class="table-scroll"><table id="table-{key}" data-filterable><caption class="sr-only">{caption}</caption>'
-            '<thead><tr><th scope="col">Name</th><th scope="col">Status</th><th scope="col">Units equal to Pandoc 3.13</th></tr></thead>'
+            f'<thead><tr><th scope="col">Name</th><th scope="col">Status</th><th scope="col">Units equal to Pandoc {D.PANDOC_VERSION}</th></tr></thead>'
             f'<tbody>{"".join(body)}</tbody></table></div></section>'
         )
 
@@ -1918,9 +1971,9 @@ def dashboard_body(latest: dict) -> str:
 </div>
 <noscript><p class="noscript-note">The filter needs JavaScript. All tables below are complete static HTML.</p></noscript>
 </section>
-{section("inputFormats", "Input formats", "Readers of Pandoc 3.13 and their parity units.")}
-{section("outputFormats", "Output formats", "Writers of Pandoc 3.13 and their parity units.")}
-{section("extensions", "Extensions", "Pandoc 3.13 extensions and their parity units.")}
+{section("inputFormats", "Input formats", f"Readers of Pandoc {D.PANDOC_VERSION} and their parity units.")}
+{section("outputFormats", "Output formats", f"Writers of Pandoc {D.PANDOC_VERSION} and their parity units.")}
+{section("extensions", "Extensions", f"Pandoc {D.PANDOC_VERSION} extensions and their parity units.")}
 {section("options", "Options", "Command-line options and their parity units.")}
 <section id="deliberate" aria-labelledby="deliberate-title">
 <h2 id="deliberate-title">Deliberate differences</h2>
@@ -1935,7 +1988,7 @@ def bench_lead() -> str:
     caps = facts_tokens()
     equal = competitor_counts()["weavon_equal"]
     cells = [
-        (f'{max(speedups()):.1f}<i>×</i>', "Peak speedup over Pandoc 3.13"),
+        (f'{max(speedups()):.1f}<i>×</i>', f"Peak speedup over Pandoc {D.PANDOC_VERSION}"),
         (caps["weavon_mb"].replace(" MB", "<i>MB</i>"), "Stripped binary"),
         (f'{caps["rss_max"]}<i>×</i>', "Lower peak memory"),
         (f'{equal}<i>/</i>{len(D.COMPETITOR_CASES)}', "Byte-equal workloads"),
@@ -2015,7 +2068,7 @@ def playground_main() -> str:
 </div>
 <label class="check"><input id="pg-standalone" type="checkbox"> Standalone</label>
 <label class="check"><input id="pg-main" type="checkbox" data-native="true"> Main content only</label>
-<label class="check"><input id="pg-compat" type="checkbox" aria-describedby="pg-compat-hint"> Pandoc 3.13 compat</label>
+<label class="check"><input id="pg-compat" type="checkbox" aria-describedby="pg-compat-hint"> Pandoc {D.PANDOC_VERSION} compat</label>
 </div>
 <div class="options" role="tabpanel" id="pg-opt-diff" aria-labelledby="pg-tab-diff">
 <label class="field field-inline"><span>Output</span><span class="select-wrap"><select id="pg-diff-to"><option value="html">HTML with ins and del</option><option value="criticmarkup">CriticMarkup</option><option value="markdown">Markdown</option><option value="json">JSON</option><option value="pdf">PDF redline</option></select>{chevron}</span></label>
@@ -2034,7 +2087,7 @@ def playground_main() -> str:
 <button id="pg-run" class="button btn-primary" type="button" disabled aria-keyshortcuts="Control+Enter Meta+Enter">Run</button>
 </div>
 </div>
-<p id="pg-compat-hint" class="pane-foot" role="note" hidden>Pandoc 3.13 compat disables native options such as PDF 1.7 output and PDF input. Uncheck it to run the embedded PDF engine in WebAssembly.</p>
+<p id="pg-compat-hint" class="pane-foot" role="note" hidden>Pandoc {D.PANDOC_VERSION} compat disables native options such as PDF 1.7 output and PDF input. Uncheck it to run the embedded PDF engine in WebAssembly.</p>
 </div>
 <div class="panes">
 <section class="pane" id="pg-pane-single" aria-labelledby="pg-input-title">
@@ -2102,8 +2155,8 @@ def render_benchmarks(data: dict) -> str:
     spec["toc"] = {"compare": "Compare tools", "wall-time": "Wall time", "corpus": "Real documents", "memory": "Peak memory", "size": "Binary size", "in-process": "In one process", "release": "Release 0.1.0", "method": "Reproduce"}
     spec["dataset"] = dataset(
         "benchmarks.html",
-        f"Weavon {D.WEAVON_VERSION} benchmarks against Pandoc 3.13",
-        "Quiet Apple Silicon ARM64 medians, peak memory, binary size, and WebAssembly bundle size of Weavon 0.2.0, Weavon 0.1.0, Pandoc 3.13, Carta, and ferrodoc.",
+        f"Weavon {D.WEAVON_VERSION} benchmarks against Pandoc {D.PANDOC_VERSION}",
+        f"Quiet Apple Silicon medians, peak memory, binary size, and WebAssembly bundle size of Weavon {D.WEAVON_VERSION} against Pandoc {D.PANDOC_VERSION}, plus the {D.COMPETITOR_METHOD['date']} run of Weavon {D.COMPETITOR_WEAVON}, Carta, ferrodoc, and Pandoc {D.COMPETITOR_PANDOC}.",
         [f"data/benchmarks-{D.WEAVON_VERSION}.json"],
         ["median wall time", "CPU time", "peak resident set size", "binary size", "gzip bundle size"],
     )
@@ -2116,8 +2169,8 @@ def render_dashboard(latest: dict) -> str:
     spec["lead"] = fill(dashboard_lead(latest))
     spec["dataset"] = dataset(
         "dashboard.html",
-        "Weavon compatibility report for Pandoc 3.13",
-        "The parity status of each Pandoc 3.13 input format, output format, extension, and option in Weavon, with conformance, test suite, corpus, and server results.",
+        f"Weavon compatibility report for Pandoc {D.PANDOC_VERSION}",
+        f"The parity status of each Pandoc {D.PANDOC_VERSION} input format, output format, extension, and option in Weavon, with conformance, test suite, corpus, and server results.",
         ["data/latest.json"],
         ["conformance units", "input formats", "output formats", "extensions", "options"],
     )
@@ -2231,9 +2284,9 @@ CRAWLERS = [
 def robots_txt() -> str:
     lines = [
         "# Weavon website (https://weavon.org). All crawlers and AI agents may read every page.",
-        f"# Short reference for language models: {ORIGIN}llms.txt",
-        f"# Full reference in one file: {ORIGIN}llms-full.txt",
-        f"# Release feed: {ORIGIN}feed.xml",
+        f"# The short reference for language models is at {ORIGIN}llms.txt",
+        f"# The full reference in one file is at {ORIGIN}llms-full.txt",
+        f"# The release feed is at {ORIGIN}feed.xml",
         "",
         "User-agent: *",
         "Allow: /",
@@ -2252,19 +2305,42 @@ def sitemap_xml() -> str:
     return f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{urls}</urlset>\n'
 
 
+# Earlier feed entries. Their text stays as it was on the day of publication.
+FEED_HISTORY = f"""  <entry>
+    <title>Weavon 0.2.0</title>
+    <id>{ORIGIN}#release-0.2.0</id>
+    <link rel="alternate" type="text/html" href="{ORIGIN}"/>
+    <updated>2026-12-04T00:00:00Z</updated>
+    <published>2026-12-04T00:00:00Z</published>
+    <summary>{escape("Weavon 0.2.0 is an independent Pandoc 3.13 compatible converter in Rust. 65,891 of 65,937 conformance units match Pandoc 3.13, the stripped binary shrinks to 9.26 MB, and quiet Apple Silicon medians run 15.3 to 49.7 times faster. Version 0.2.0 adds embedded PDF presets and Croscore fonts, lossless DOCX and PPTX round-trip, sandboxed WASM filters, Python ctypes wheels (optional PyO3), Node.js WebAssembly (optional N-API), weavon mcp, weavon lsp, weavon preview, weavon extract, and weavon redact.")}</summary>
+  </entry>
+  <entry>
+    <title>Weavon website on weavon.org</title>
+    <id>{ORIGIN}#site-2026-12-04</id>
+    <link rel="alternate" type="text/html" href="{ORIGIN}playground.html"/>
+    <updated>2026-12-04T00:00:00Z</updated>
+    <published>2026-12-04T00:00:00Z</published>
+    <summary>{escape("Weavon now lives at weavon.org with an embedded browser WebAssembly workbench, light and dark themes, 11-workload v0.2.0 benchmarks, and eight new comparison and protocol guides.")}</summary>
+  </entry>
+"""
+
+
 def feed_xml() -> str:
     t = facts_tokens()
     entry_text = (
-        f"Weavon {D.WEAVON_VERSION} is an independent Pandoc 3.13 compatible converter in Rust. "
-        f"{t['units_pass']} of {t['units_total']} conformance units match Pandoc 3.13, the stripped binary shrinks to 9.26 MB, "
-        f"and quiet Apple Silicon medians run {t['speed_span']} faster. Version 0.2.0 adds embedded PDF presets and Croscore fonts, "
-        "lossless DOCX and PPTX round-trip, sandboxed WASM filters, Python ctypes wheels (optional PyO3), Node.js WebAssembly (optional N-API), weavon mcp, weavon lsp, weavon preview, weavon extract, and weavon redact."
+        f"Weavon {D.WEAVON_VERSION} is an independent Pandoc {D.PANDOC_VERSION} compatible converter in Rust. "
+        f"{t['units_pass']} of {t['units_total']} conformance units match Pandoc {D.PANDOC_VERSION}, the stripped binary shrinks to {t['weavon_mb']}, "
+        f"and quiet Apple M1 medians run {t['speed_span']} faster. Version {D.WEAVON_VERSION} adds CSS Paged Media and compliance checks to embedded PDF, "
+        "live Word fields, Notion, Confluence, and Google Docs import, x_charts, weavon merge, weavon audit, cancellation in the bindings, crates.io packages, and static Linux musl binaries."
     )
-    site_text = "Weavon now lives at weavon.org with an embedded browser WebAssembly workbench, light and dark themes, 11-workload v0.2.0 benchmarks, and eight new comparison and protocol guides."
+    site_text = (
+        f"The weavon.org pages now show the Weavon {D.WEAVON_VERSION} results against Pandoc {D.PANDOC_VERSION}. "
+        f"The 11-workload Carta and ferrodoc comparison keeps its {D.COMPETITOR_METHOD['date']} labels, and a new Ideas link opens GitHub Discussions."
+    )
     return f"""<?xml version="1.0" encoding="utf-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
   <title>Weavon releases</title>
-  <subtitle>Releases and measurements of Weavon, a Pandoc 3.13 compatible document converter in Rust.</subtitle>
+  <subtitle>Releases and measurements of Weavon, a Pandoc {D.PANDOC_VERSION} compatible document converter in Rust.</subtitle>
   <id>{ORIGIN}</id>
   <link rel="self" type="application/atom+xml" href="{ORIGIN}feed.xml"/>
   <link rel="alternate" type="text/html" href="{ORIGIN}"/>
@@ -2281,14 +2357,14 @@ def feed_xml() -> str:
     <summary>{escape(entry_text)}</summary>
   </entry>
   <entry>
-    <title>Weavon website on weavon.org</title>
+    <title>Weavon website refresh for {D.WEAVON_VERSION}</title>
     <id>{ORIGIN}#site-{D.SITE_DATE}</id>
-    <link rel="alternate" type="text/html" href="{ORIGIN}playground.html"/>
+    <link rel="alternate" type="text/html" href="{ORIGIN}benchmarks.html"/>
     <updated>{D.SITE_DATE}T00:00:00Z</updated>
     <published>{D.SITE_DATE}T00:00:00Z</published>
     <summary>{escape(site_text)}</summary>
   </entry>
-</feed>
+{FEED_HISTORY}</feed>
 """
 
 

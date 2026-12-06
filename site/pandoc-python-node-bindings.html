@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Python and Node.js bindings for Pandoc conversion without subprocesses</title>
-<meta name="description" content="Replace pypandoc and node-pandoc with Weavon 0.2.0. Prebuilt ctypes Python wheels, bundled Node.js WebAssembly, plus optional PyO3 and N-API native builds.">
+<meta name="description" content="Replace pypandoc and node-pandoc with Weavon 0.3.0. Prebuilt ctypes Python wheels, bundled Node.js WebAssembly, plus optional PyO3 and N-API native builds.">
 <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
@@ -25,19 +25,19 @@
 <meta property="og:site_name" content="Weavon">
 <meta property="og:type" content="article">
 <meta property="og:title" content="Python and Node.js bindings for Pandoc conversion without subprocesses">
-<meta property="og:description" content="Replace pypandoc and node-pandoc with Weavon 0.2.0. Prebuilt ctypes Python wheels, bundled Node.js WebAssembly, plus optional PyO3 and N-API native builds.">
+<meta property="og:description" content="Replace pypandoc and node-pandoc with Weavon 0.3.0. Prebuilt ctypes Python wheels, bundled Node.js WebAssembly, plus optional PyO3 and N-API native builds.">
 <meta property="og:url" content="https://weavon.org/pandoc-python-node-bindings.html">
 <meta property="og:image" content="https://weavon.org/assets/og-card.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Weavon v0.2.0 monochrome card: weavon, Drop-in Pandoc 3.13 in 9.26 MB of Rust, five folded format sheets, 15.3x to 49.7x faster, 99.93% parity, and weavon.org.">
+<meta property="og:image:alt" content="Weavon v0.3.0 social card with the weavon wordmark, Drop-in Pandoc 3.14 in 8.68 MB of Rust, five folded format sheets, 23.3x to 104.7x faster, 99.93% parity, and weavon.org.">
 <meta property="og:locale" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Python and Node.js bindings for Pandoc conversion without subprocesses">
-<meta name="twitter:description" content="Replace pypandoc and node-pandoc with Weavon 0.2.0. Prebuilt ctypes Python wheels, bundled Node.js WebAssembly, plus optional PyO3 and N-API native builds.">
+<meta name="twitter:description" content="Replace pypandoc and node-pandoc with Weavon 0.3.0. Prebuilt ctypes Python wheels, bundled Node.js WebAssembly, plus optional PyO3 and N-API native builds.">
 <meta name="twitter:image" content="https://weavon.org/assets/og-card.png">
-<meta name="twitter:image:alt" content="Weavon v0.2.0 monochrome card: weavon, Drop-in Pandoc 3.13 in 9.26 MB of Rust, five folded format sheets, 15.3x to 49.7x faster, 99.93% parity, and weavon.org.">
+<meta name="twitter:image:alt" content="Weavon v0.3.0 social card with the weavon wordmark, Drop-in Pandoc 3.14 in 8.68 MB of Rust, five folded format sheets, 23.3x to 104.7x faster, 99.93% parity, and weavon.org.">
 <script>(function(){var r=document.documentElement;r.classList.add("js");try{var t=localStorage.getItem("weavon-theme");if(t==="dark"||t==="light"){r.dataset.theme=t;}else if(matchMedia("(prefers-color-scheme:dark)").matches){r.dataset.theme="dark";}else{r.dataset.theme="light";}}catch(e){r.dataset.theme="light";}})()</script>
 <script type="application/ld+json">
 {
@@ -47,12 +47,12 @@
       "@type": "TechArticle",
       "@id": "https://weavon.org/pandoc-python-node-bindings.html#article",
       "headline": "Python and Node.js bindings for Pandoc conversion without subprocesses",
-      "description": "Replace pypandoc and node-pandoc with Weavon 0.2.0. Prebuilt ctypes Python wheels, bundled Node.js WebAssembly, plus optional PyO3 and N-API native builds.",
+      "description": "Replace pypandoc and node-pandoc with Weavon 0.3.0. Prebuilt ctypes Python wheels, bundled Node.js WebAssembly, plus optional PyO3 and N-API native builds.",
       "url": "https://weavon.org/pandoc-python-node-bindings.html",
       "mainEntityOfPage": "https://weavon.org/pandoc-python-node-bindings.html",
       "inLanguage": "en",
-      "datePublished": "2026-12-04",
-      "dateModified": "2026-12-04",
+      "datePublished": "2026-12-06",
+      "dateModified": "2026-12-06",
       "author": {
         "@id": "https://weavon.org/#organization"
       },
@@ -145,7 +145,7 @@
         },
         {
           "@type": "Question",
-          "name": "How do the Python native bindings work in v0.2.0?",
+          "name": "How do the Python native bindings work?",
           "acceptedAnswer": {
             "@type": "Answer",
             "text": "The PyPI package ships libweavon_c via ctypes. When you build the optional PyO3 extension from source (bindings/python/native), Weavon loads it automatically with zero-copy AST traversal."
@@ -153,7 +153,7 @@
         },
         {
           "@type": "Question",
-          "name": "How do the Node.js bindings work in v0.2.0?",
+          "name": "How do the Node.js bindings work?",
           "acceptedAnswer": {
             "@type": "Answer",
             "text": "The npm package ships the bundled weavon_wasm.wasm module on Node.js 22 or later with full TypeScript types. When you build the optional N-API addon from source (bindings/node/native), Weavon loads it automatically."
@@ -237,8 +237,8 @@ export default { plugins: [weavonPlugin()] };</code></pre>
 <h2 class="band-title" id="faq-title">Questions</h2>
 <div class="faq-list faq">
 <details class="faq-item"><summary>How does Weavon replace pypandoc?</summary><div class="faq-answer"><div class="faq-inner"><p>Change your import to <code class="long">from weavon import compat as pypandoc</code>. <code>convert_text</code>, <code>convert_file</code>, and <code>get_pandoc_version</code> run in-process with no <code>pandoc</code> binary.</p></div></div></details>
-<details class="faq-item"><summary>How do the Python native bindings work in v0.2.0?</summary><div class="faq-answer"><div class="faq-inner"><p>The PyPI package ships <code>libweavon_c</code> via <code>ctypes</code>. When you build the optional PyO3 extension from source (<code>bindings/python/native</code>), Weavon loads it automatically with zero-copy AST traversal.</p></div></div></details>
-<details class="faq-item"><summary>How do the Node.js bindings work in v0.2.0?</summary><div class="faq-answer"><div class="faq-inner"><p>The npm package ships the bundled <code>weavon_wasm.wasm</code> module on Node.js 22 or later with full TypeScript types. When you build the optional N-API addon from source (<code>bindings/node/native</code>), Weavon loads it automatically.</p></div></div></details>
+<details class="faq-item"><summary>How do the Python native bindings work?</summary><div class="faq-answer"><div class="faq-inner"><p>The PyPI package ships <code>libweavon_c</code> via <code>ctypes</code>. When you build the optional PyO3 extension from source (<code>bindings/python/native</code>), Weavon loads it automatically with zero-copy AST traversal.</p></div></div></details>
+<details class="faq-item"><summary>How do the Node.js bindings work?</summary><div class="faq-answer"><div class="faq-inner"><p>The npm package ships the bundled <code>weavon_wasm.wasm</code> module on Node.js 22 or later with full TypeScript types. When you build the optional N-API addon from source (<code>bindings/node/native</code>), Weavon loads it automatically.</p></div></div></details>
 <details class="faq-item"><summary>Can I write Pandoc AST filters in Python or TypeScript?</summary><div class="faq-answer"><div class="faq-inner"><p>Yes. Both bindings provide <code>parse</code>, bottom-up <code>walk</code>, node constructors, and <code>render</code> inside your host process.</p></div></div></details>
 </div>
 </section>
@@ -252,14 +252,14 @@ export default { plugins: [weavonPlugin()] };</code></pre>
 </div>
 <div class="container footer-inner">
 <p class="brand brand-sm" aria-label="Weavon"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path d="M22 8H42L54 20V57H10V20Z" fill="none" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><path class="mk-ear mk-ear-l" d="M22 8V20H10Z" fill="var(--panda-ink)" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><path class="mk-ear mk-ear-r" d="M42 8V20H54Z" fill="var(--panda-ink)" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><g fill="var(--panda-ink)"><ellipse cx="24.5" cy="35.5" rx="4.6" ry="6.6" transform="rotate(32 24.5 35.5)"/><ellipse cx="39.5" cy="35.5" rx="4.6" ry="6.6" transform="rotate(-32 39.5 35.5)"/><ellipse cx="32" cy="46" rx="3.6" ry="2.6"/></g></svg></p>
-<nav class="footer-nav" aria-label="Footer"><a href="./">Overview</a><a href="./playground.html">Playground</a><a href="./benchmarks.html">Benchmarks</a><a href="./dashboard.html">Compatibility</a><a href="./install.html">Install</a><a href="https://github.com/weavon/weavon">GitHub</a><a href="https://github.com/weavon/weavon/releases">Releases</a><a href="https://github.com/weavon/weavon/blob/main/docs/INTEGRATIONS.md">Integrations</a></nav>
+<nav class="footer-nav" aria-label="Footer"><a href="./">Overview</a><a href="./playground.html">Playground</a><a href="./benchmarks.html">Benchmarks</a><a href="./dashboard.html">Compatibility</a><a href="./install.html">Install</a><a href="https://github.com/weavon/weavon">GitHub</a><a href="https://github.com/weavon/weavon/releases">Releases</a><a href="https://github.com/weavon/weavon/discussions/new?category=ideas">Ideas</a><a href="https://github.com/weavon/weavon/issues">Issues</a><a href="https://github.com/weavon/weavon/blob/main/docs/INTEGRATIONS.md">Integrations</a></nav>
 <details class="footer-more fold" open>
 <summary>Guides and feeds</summary>
 <nav class="footer-more-nav" aria-label="Guides and feeds"><a href="./pandoc-rust.html">Pandoc in Rust</a><a href="./weavon-vs-carta.html">Weavon vs Carta</a><a href="./weavon-vs-ferrodoc.html">Weavon vs ferrodoc</a><a href="./docx-to-markdown.html">DOCX to Markdown</a><a href="./pdf-to-markdown-rust.html">PDF to Markdown</a><a href="./markitdown-alternative.html">MarkItDown alternative</a><a href="./weavon-mcp.html">Weavon MCP</a><a href="./weavon-lsp.html">Weavon LSP</a><a href="./pandoc-replacement.html">Migration guide</a><a href="./faster-pandoc.html">Performance deep dive</a><a href="./better-pandoc.html">Native workflows</a><a href="./pandoc-vs-weavon.html">Compare tools</a><a href="./best-pandoc-alternative.html">Alternatives</a><a href="./markdown-to-pdf-without-latex.html">PDF without LaTeX</a><a href="./embedded-pdf.html">Embedded PDF</a><a href="./llm-rag-pipeline.html">LLM and RAG</a><a href="./pandoc-lua-filters-rust.html">Lua filters</a><a href="./docx-diff-tracked-changes.html">Word DOCX diff</a><a href="./pandoc-server-rust.html">HTTP server</a><a href="./pandoc-wasm-browser.html">Browser WebAssembly</a><a href="./pandoc-python-node-bindings.html">Python and Node</a><a href="./llms.txt">LLMs.txt</a><a href="./feed.xml">Atom feed</a></nav>
 </details>
 </div>
 <div class="container footer-legal">
-<span>Weavon 0.2.0, MIT or Apache-2.0. Independent project, design owed to John MacFarlane and the Pandoc contributors. See <code>THIRD_PARTY_NOTICES.md</code>.</span>
+<span>Weavon 0.3.0, MIT or Apache-2.0. Independent project, design owed to John MacFarlane and the Pandoc contributors. See <code>THIRD_PARTY_NOTICES.md</code>.</span>
 </div>
 </footer>
 <dialog class="pal" id="pal" aria-label="Quick jump" data-pages="[[&quot;./&quot;,&quot;Overview&quot;],[&quot;./playground.html&quot;,&quot;Playground&quot;],[&quot;./benchmarks.html&quot;,&quot;Benchmarks&quot;],[&quot;./dashboard.html&quot;,&quot;Compatibility&quot;],[&quot;./install.html&quot;,&quot;Install&quot;],[&quot;./pandoc-rust.html&quot;,&quot;Pandoc in Rust&quot;],[&quot;./weavon-vs-carta.html&quot;,&quot;Weavon vs Carta&quot;],[&quot;./weavon-vs-ferrodoc.html&quot;,&quot;Weavon vs ferrodoc&quot;],[&quot;./docx-to-markdown.html&quot;,&quot;DOCX to Markdown&quot;],[&quot;./pdf-to-markdown-rust.html&quot;,&quot;PDF to Markdown&quot;],[&quot;./markitdown-alternative.html&quot;,&quot;MarkItDown alternative&quot;],[&quot;./weavon-mcp.html&quot;,&quot;Weavon MCP&quot;],[&quot;./weavon-lsp.html&quot;,&quot;Weavon LSP&quot;],[&quot;./pandoc-replacement.html&quot;,&quot;Migration guide&quot;],[&quot;./faster-pandoc.html&quot;,&quot;Performance deep dive&quot;],[&quot;./better-pandoc.html&quot;,&quot;Native workflows&quot;],[&quot;./pandoc-vs-weavon.html&quot;,&quot;Compare tools&quot;],[&quot;./best-pandoc-alternative.html&quot;,&quot;Alternatives&quot;],[&quot;./markdown-to-pdf-without-latex.html&quot;,&quot;PDF without LaTeX&quot;],[&quot;./embedded-pdf.html&quot;,&quot;Embedded PDF&quot;],[&quot;./llm-rag-pipeline.html&quot;,&quot;LLM and RAG&quot;],[&quot;./pandoc-lua-filters-rust.html&quot;,&quot;Lua filters&quot;],[&quot;./docx-diff-tracked-changes.html&quot;,&quot;Word DOCX diff&quot;],[&quot;./pandoc-server-rust.html&quot;,&quot;HTTP server&quot;],[&quot;./pandoc-wasm-browser.html&quot;,&quot;Browser WebAssembly&quot;],[&quot;./pandoc-python-node-bindings.html&quot;,&quot;Python and Node&quot;],[&quot;https://github.com/weavon/weavon&quot;,&quot;GitHub&quot;]]">

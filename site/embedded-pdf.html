@@ -31,13 +31,13 @@
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Weavon v0.2.0 monochrome card: weavon, Drop-in Pandoc 3.13 in 9.26 MB of Rust, five folded format sheets, 15.3x to 49.7x faster, 99.93% parity, and weavon.org.">
+<meta property="og:image:alt" content="Weavon v0.3.0 social card with the weavon wordmark, Drop-in Pandoc 3.14 in 8.68 MB of Rust, five folded format sheets, 23.3x to 104.7x faster, 99.93% parity, and weavon.org.">
 <meta property="og:locale" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Embedded PDF engine in Weavon without TeX">
 <meta name="twitter:description" content="Write PDF 1.7, PDF/A-2u, and PDF/UA-1 from Markdown with no TeX Live. Bundled Croscore fonts, YAML and CSS presets, SVG to PDF vectors, and 2-column layout in pure Rust.">
 <meta name="twitter:image" content="https://weavon.org/assets/og-card.png">
-<meta name="twitter:image:alt" content="Weavon v0.2.0 monochrome card: weavon, Drop-in Pandoc 3.13 in 9.26 MB of Rust, five folded format sheets, 15.3x to 49.7x faster, 99.93% parity, and weavon.org.">
+<meta name="twitter:image:alt" content="Weavon v0.3.0 social card with the weavon wordmark, Drop-in Pandoc 3.14 in 8.68 MB of Rust, five folded format sheets, 23.3x to 104.7x faster, 99.93% parity, and weavon.org.">
 <script>(function(){var r=document.documentElement;r.classList.add("js");try{var t=localStorage.getItem("weavon-theme");if(t==="dark"||t==="light"){r.dataset.theme=t;}else if(matchMedia("(prefers-color-scheme:dark)").matches){r.dataset.theme="dark";}else{r.dataset.theme="light";}}catch(e){r.dataset.theme="light";}})()</script>
 <script type="application/ld+json">
 {
@@ -51,8 +51,8 @@
       "url": "https://weavon.org/embedded-pdf.html",
       "mainEntityOfPage": "https://weavon.org/embedded-pdf.html",
       "inLanguage": "en",
-      "datePublished": "2026-12-04",
-      "dateModified": "2026-12-04",
+      "datePublished": "2026-12-06",
+      "dateModified": "2026-12-06",
       "author": {
         "@id": "https://weavon.org/#organization"
       },
@@ -85,7 +85,7 @@
       "description": "A PDF 1.7, PDF/A-2u, and PDF/UA-1 writer in pure Rust inside Weavon with bundled Croscore fonts, presets, and SVG vectors.",
       "applicationCategory": "DeveloperApplication",
       "operatingSystem": "macOS, Linux, Windows",
-      "softwareVersion": "0.2.0",
+      "softwareVersion": "0.3.0",
       "license": [
         "https://spdx.org/licenses/MIT.html",
         "https://spdx.org/licenses/Apache-2.0.html"
@@ -180,7 +180,7 @@
           "name": "Which fonts does the embedded PDF engine use?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Version 0.2.0 bundles Croscore Arimo and Cousine font subsets for Latin text out of the box. For CJK, Arabic, or extended math scripts, run weavon setup --fonts cjk,arabic,math or use --pdf-engine=lualatex."
+            "text": "Weavon bundles Croscore Arimo and Cousine font subsets for Latin text out of the box. For CJK, Arabic, or extended math scripts, run weavon setup --fonts cjk,arabic,math or use --pdf-engine=lualatex."
           }
         },
         {
@@ -212,7 +212,7 @@
           "name": "Does the embedded engine work in compat mode?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "No. It is a native feature, and compat mode calls the 15 external engines of --pdf-engine just like Pandoc 3.13."
+            "text": "No. It is a native feature, and compat mode calls the 15 external engines of --pdf-engine just like Pandoc 3.14."
           }
         }
       ]
@@ -245,12 +245,12 @@
 </header>
 
 <div class="container doc-grid">
-<aside class="toc"><nav class="chapter-nav" aria-label="On this page"><ol class="chapter-links"><li><a href="#what"><span class="toc-n num" aria-hidden="true">01</span><span class="toc-t">What the v0.2.0 engine writes</span></a></li><li><a href="#where"><span class="toc-n num" aria-hidden="true">02</span><span class="toc-t">Where it runs</span></a></li><li><a href="#limits"><span class="toc-n num" aria-hidden="true">03</span><span class="toc-t">Known limits</span></a></li><li><a href="#reader"><span class="toc-n num" aria-hidden="true">04</span><span class="toc-t">Multi-column XY-cut PDF reader</span></a></li><li><a href="#steps"><span class="toc-n num" aria-hidden="true">05</span><span class="toc-t">Make a PDF</span></a></li><li><a href="#faq"><span class="toc-n num" aria-hidden="true">06</span><span class="toc-t">Questions</span></a></li></ol></nav></aside>
+<aside class="toc"><nav class="chapter-nav" aria-label="On this page"><ol class="chapter-links"><li><a href="#what"><span class="toc-n num" aria-hidden="true">01</span><span class="toc-t">What the v0.3.0 engine writes</span></a></li><li><a href="#where"><span class="toc-n num" aria-hidden="true">02</span><span class="toc-t">Where it runs</span></a></li><li><a href="#limits"><span class="toc-n num" aria-hidden="true">03</span><span class="toc-t">Known limits</span></a></li><li><a href="#reader"><span class="toc-n num" aria-hidden="true">04</span><span class="toc-t">Multi-column XY-cut PDF reader</span></a></li><li><a href="#steps"><span class="toc-n num" aria-hidden="true">05</span><span class="toc-t">Make a PDF</span></a></li><li><a href="#faq"><span class="toc-n num" aria-hidden="true">06</span><span class="toc-t">Questions</span></a></li></ol></nav></aside>
 <div class="article">
 <section id="what" aria-labelledby="what-title">
-<h2 id="what-title">What the v0.2.0 engine writes</h2>
+<h2 id="what-title">What the v0.3.0 engine writes</h2>
 <div class="swap"><figure class="swap-before"><figcaption>With TeX Live</figcaption><pre><code>pandoc paper.md -o paper.pdf</code></pre></figure><figure class="swap-after"><figcaption>With embedded PDF</figcaption><pre><code>weavon paper.md --pdf-engine=embedded --pdf-preset=report -o paper.pdf</code></pre></figure></div>
-<ul class="checks"><li style="--i:0"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>PDF 1.7, PDF/A-2u archival, and PDF/UA-1 accessibility tags</span></li><li style="--i:1"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>Bundled Croscore Arimo and Cousine TrueType font subsets</span></li><li style="--i:2"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>Pure-Rust SVG to PDF vector graphics (no raster blur)</span></li><li style="--i:3"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>Six built-in YAML and CSS presets (<code>article</code>, <code>report</code>, <code>book</code>, <code>letter</code>, <code>resume</code>, <code>slides</code>)</span></li><li style="--i:4"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>Two-column layout, bookmarks, links, tables, code, callouts, and footnotes</span></li><li style="--i:5"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>Reproducible bytes with <code>SOURCE_DATE_EPOCH</code> and PDF redlines from <code>weavon diff</code></span></li></ul>
+<ul class="checks"><li style="--i:0"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>PDF 1.7, PDF/A-2u archival, and PDF/UA-1 accessibility tags</span></li><li style="--i:1"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>Bundled Croscore Arimo and Cousine TrueType font subsets</span></li><li style="--i:2"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>Pure-Rust SVG to PDF vector graphics (no raster blur)</span></li><li style="--i:3"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>Six built-in YAML and CSS presets (<code>article</code>, <code>report</code>, <code>book</code>, <code>letter</code>, <code>resume</code>, <code>slides</code>)</span></li><li style="--i:4"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>Two-column layout, bookmarks, links, tables, code, callouts, and footnotes</span></li><li style="--i:5"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>CSS Paged Media with <code>@page</code>, <code>break-inside</code>, <code>target-counter</code>, and flexbox</span></li><li style="--i:6"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>Reproducible bytes with <code>SOURCE_DATE_EPOCH</code> and PDF redlines from <code>weavon diff</code></span></li></ul>
 </section>
 <section id="where" aria-labelledby="where-title">
 <h2 id="where-title">Where it runs</h2>
@@ -282,11 +282,11 @@
 <h2 class="band-title" id="faq-title">Questions</h2>
 <div class="faq-list faq">
 <details class="faq-item"><summary>How do I make a PDF without LaTeX?</summary><div class="faq-answer"><div class="faq-inner"><p>Run <code class="long">weavon input.md --pdf-engine=embedded -o output.pdf</code>. The embedded engine writes PDF 1.7 directly with no TeX Live and no external program.</p></div></div></details>
-<details class="faq-item"><summary>Which fonts does the embedded PDF engine use?</summary><div class="faq-answer"><div class="faq-inner"><p>Version 0.2.0 bundles Croscore Arimo and Cousine font subsets for Latin text out of the box. For CJK, Arabic, or extended math scripts, run <code class="long">weavon setup --fonts cjk,arabic,math</code> or use <code>--pdf-engine=lualatex</code>.</p></div></div></details>
+<details class="faq-item"><summary>Which fonts does the embedded PDF engine use?</summary><div class="faq-answer"><div class="faq-inner"><p>Weavon bundles Croscore Arimo and Cousine font subsets for Latin text out of the box. For CJK, Arabic, or extended math scripts, run <code class="long">weavon setup --fonts cjk,arabic,math</code> or use <code>--pdf-engine=lualatex</code>.</p></div></div></details>
 <details class="faq-item"><summary>Does the embedded PDF engine support SVG diagrams and presets?</summary><div class="faq-answer"><div class="faq-inner"><p>Yes. It renders SVG images and diagrams directly to PDF vector paths, supports 2-column layout, and includes six YAML and CSS presets (<code>article</code>, <code>report</code>, <code>book</code>, <code>letter</code>, <code>resume</code>, <code>slides</code>).</p></div></div></details>
 <details class="faq-item"><summary>Is the PDF accessible and archival?</summary><div class="faq-answer"><div class="faq-inner"><p>The engine supports PDF/UA-1 accessibility tagging (including alt text for figures) and PDF/A-2u archival output.</p></div></div></details>
 <details class="faq-item"><summary>Is the PDF output reproducible?</summary><div class="faq-answer"><div class="faq-inner"><p>Yes. With <code>SOURCE_DATE_EPOCH</code> set, every run writes identical bytes.</p></div></div></details>
-<details class="faq-item"><summary>Does the embedded engine work in compat mode?</summary><div class="faq-answer"><div class="faq-inner"><p>No. It is a native feature, and compat mode calls the 15 external engines of <code>--pdf-engine</code> just like Pandoc 3.13.</p></div></div></details>
+<details class="faq-item"><summary>Does the embedded engine work in compat mode?</summary><div class="faq-answer"><div class="faq-inner"><p>No. It is a native feature, and compat mode calls the 15 external engines of <code>--pdf-engine</code> just like Pandoc 3.14.</p></div></div></details>
 </div>
 </section>
 </div>
@@ -299,14 +299,14 @@
 </div>
 <div class="container footer-inner">
 <p class="brand brand-sm" aria-label="Weavon"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path d="M22 8H42L54 20V57H10V20Z" fill="none" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><path class="mk-ear mk-ear-l" d="M22 8V20H10Z" fill="var(--panda-ink)" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><path class="mk-ear mk-ear-r" d="M42 8V20H54Z" fill="var(--panda-ink)" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><g fill="var(--panda-ink)"><ellipse cx="24.5" cy="35.5" rx="4.6" ry="6.6" transform="rotate(32 24.5 35.5)"/><ellipse cx="39.5" cy="35.5" rx="4.6" ry="6.6" transform="rotate(-32 39.5 35.5)"/><ellipse cx="32" cy="46" rx="3.6" ry="2.6"/></g></svg></p>
-<nav class="footer-nav" aria-label="Footer"><a href="./">Overview</a><a href="./playground.html">Playground</a><a href="./benchmarks.html">Benchmarks</a><a href="./dashboard.html">Compatibility</a><a href="./install.html">Install</a><a href="https://github.com/weavon/weavon">GitHub</a><a href="https://github.com/weavon/weavon/releases">Releases</a><a href="https://github.com/weavon/weavon/blob/main/docs/INTEGRATIONS.md">Integrations</a></nav>
+<nav class="footer-nav" aria-label="Footer"><a href="./">Overview</a><a href="./playground.html">Playground</a><a href="./benchmarks.html">Benchmarks</a><a href="./dashboard.html">Compatibility</a><a href="./install.html">Install</a><a href="https://github.com/weavon/weavon">GitHub</a><a href="https://github.com/weavon/weavon/releases">Releases</a><a href="https://github.com/weavon/weavon/discussions/new?category=ideas">Ideas</a><a href="https://github.com/weavon/weavon/issues">Issues</a><a href="https://github.com/weavon/weavon/blob/main/docs/INTEGRATIONS.md">Integrations</a></nav>
 <details class="footer-more fold" open>
 <summary>Guides and feeds</summary>
 <nav class="footer-more-nav" aria-label="Guides and feeds"><a href="./pandoc-rust.html">Pandoc in Rust</a><a href="./weavon-vs-carta.html">Weavon vs Carta</a><a href="./weavon-vs-ferrodoc.html">Weavon vs ferrodoc</a><a href="./docx-to-markdown.html">DOCX to Markdown</a><a href="./pdf-to-markdown-rust.html">PDF to Markdown</a><a href="./markitdown-alternative.html">MarkItDown alternative</a><a href="./weavon-mcp.html">Weavon MCP</a><a href="./weavon-lsp.html">Weavon LSP</a><a href="./pandoc-replacement.html">Migration guide</a><a href="./faster-pandoc.html">Performance deep dive</a><a href="./better-pandoc.html">Native workflows</a><a href="./pandoc-vs-weavon.html">Compare tools</a><a href="./best-pandoc-alternative.html">Alternatives</a><a href="./markdown-to-pdf-without-latex.html">PDF without LaTeX</a><a href="./embedded-pdf.html">Embedded PDF</a><a href="./llm-rag-pipeline.html">LLM and RAG</a><a href="./pandoc-lua-filters-rust.html">Lua filters</a><a href="./docx-diff-tracked-changes.html">Word DOCX diff</a><a href="./pandoc-server-rust.html">HTTP server</a><a href="./pandoc-wasm-browser.html">Browser WebAssembly</a><a href="./pandoc-python-node-bindings.html">Python and Node</a><a href="./llms.txt">LLMs.txt</a><a href="./feed.xml">Atom feed</a></nav>
 </details>
 </div>
 <div class="container footer-legal">
-<span>Weavon 0.2.0, MIT or Apache-2.0. Independent project, design owed to John MacFarlane and the Pandoc contributors. See <code>THIRD_PARTY_NOTICES.md</code>.</span>
+<span>Weavon 0.3.0, MIT or Apache-2.0. Independent project, design owed to John MacFarlane and the Pandoc contributors. See <code>THIRD_PARTY_NOTICES.md</code>.</span>
 </div>
 </footer>
 <dialog class="pal" id="pal" aria-label="Quick jump" data-pages="[[&quot;./&quot;,&quot;Overview&quot;],[&quot;./playground.html&quot;,&quot;Playground&quot;],[&quot;./benchmarks.html&quot;,&quot;Benchmarks&quot;],[&quot;./dashboard.html&quot;,&quot;Compatibility&quot;],[&quot;./install.html&quot;,&quot;Install&quot;],[&quot;./pandoc-rust.html&quot;,&quot;Pandoc in Rust&quot;],[&quot;./weavon-vs-carta.html&quot;,&quot;Weavon vs Carta&quot;],[&quot;./weavon-vs-ferrodoc.html&quot;,&quot;Weavon vs ferrodoc&quot;],[&quot;./docx-to-markdown.html&quot;,&quot;DOCX to Markdown&quot;],[&quot;./pdf-to-markdown-rust.html&quot;,&quot;PDF to Markdown&quot;],[&quot;./markitdown-alternative.html&quot;,&quot;MarkItDown alternative&quot;],[&quot;./weavon-mcp.html&quot;,&quot;Weavon MCP&quot;],[&quot;./weavon-lsp.html&quot;,&quot;Weavon LSP&quot;],[&quot;./pandoc-replacement.html&quot;,&quot;Migration guide&quot;],[&quot;./faster-pandoc.html&quot;,&quot;Performance deep dive&quot;],[&quot;./better-pandoc.html&quot;,&quot;Native workflows&quot;],[&quot;./pandoc-vs-weavon.html&quot;,&quot;Compare tools&quot;],[&quot;./best-pandoc-alternative.html&quot;,&quot;Alternatives&quot;],[&quot;./markdown-to-pdf-without-latex.html&quot;,&quot;PDF without LaTeX&quot;],[&quot;./embedded-pdf.html&quot;,&quot;Embedded PDF&quot;],[&quot;./llm-rag-pipeline.html&quot;,&quot;LLM and RAG&quot;],[&quot;./pandoc-lua-filters-rust.html&quot;,&quot;Lua filters&quot;],[&quot;./docx-diff-tracked-changes.html&quot;,&quot;Word DOCX diff&quot;],[&quot;./pandoc-server-rust.html&quot;,&quot;HTTP server&quot;],[&quot;./pandoc-wasm-browser.html&quot;,&quot;Browser WebAssembly&quot;],[&quot;./pandoc-python-node-bindings.html&quot;,&quot;Python and Node&quot;],[&quot;https://github.com/weavon/weavon&quot;,&quot;GitHub&quot;]]">

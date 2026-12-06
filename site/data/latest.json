@@ -1,12 +1,12 @@
 {
   "$schema": "./dashboard.schema.json",
   "schema": 1,
-  "weavonVersion": "0.2.0",
-  "pandocVersion": "3.13",
-  "siteCommit": "01a07bc",
-  "measuredRelease": "v0.2.0",
-  "measuredDate": "2026-12-04",
-  "generatedDate": "2026-12-04",
+  "weavonVersion": "0.3.0",
+  "pandocVersion": "3.14",
+  "siteCommit": "97ca2ee",
+  "measuredRelease": "v0.3.0",
+  "measuredDate": "2026-12-06",
+  "generatedDate": "2026-12-06",
   "sources": [
     "spec/capabilities.json",
     "spec/baseline.json",
@@ -16,9 +16,9 @@
   ],
   "summary": {
     "conformance": {
-      "passing": 65891,
-      "total": 65937,
-      "byteIdentical": 65776,
+      "passing": 66073,
+      "total": 66119,
+      "byteIdentical": 65958,
       "skipped": 420,
       "deliberate": 46,
       "regressions": 0,
@@ -56,6 +56,8 @@
       "passing": 2228,
       "failing": 3,
       "total": 2231,
+      "recordedFor": "v0.2.0",
+      "oracle": "Pandoc 3.13",
       "note": "The 3 failures are the shell completion tests, because the Pandoc scripts are GPL text."
     },
     "corpus": {
@@ -69,6 +71,8 @@
       ]
     },
     "server": {
+      "recordedFor": "v0.2.0",
+      "oracle": "Pandoc 3.13",
       "parityGroups": 25,
       "parityGroupsEqual": 25,
       "checks": 50,
@@ -405,13 +409,13 @@
       "checks": [
         {
           "kind": "end_to_end",
-          "passing": 1847,
-          "total": 1847
+          "passing": 1851,
+          "total": 1851
         },
         {
           "kind": "read",
-          "passing": 2921,
-          "total": 2921
+          "passing": 3091,
+          "total": 3091
         }
       ]
     },
@@ -432,8 +436,8 @@
       "checks": [
         {
           "kind": "read",
-          "passing": 16,
-          "total": 16
+          "passing": 19,
+          "total": 19
         }
       ]
     },
@@ -443,8 +447,8 @@
       "checks": [
         {
           "kind": "read",
-          "passing": 19,
-          "total": 19
+          "passing": 20,
+          "total": 20
         }
       ]
     },
@@ -1220,13 +1224,13 @@
       "checks": [
         {
           "kind": "end_to_end",
-          "passing": 970,
-          "total": 970
+          "passing": 974,
+          "total": 974
         },
         {
           "kind": "write",
-          "passing": 970,
-          "total": 970
+          "passing": 974,
+          "total": 974
         }
       ]
     },
@@ -2020,8 +2024,8 @@
       "checks": [
         {
           "kind": "units",
-          "passing": 9,
-          "total": 9
+          "passing": 10,
+          "total": 10
         }
       ]
     },
@@ -2350,8 +2354,8 @@
       "checks": [
         {
           "kind": "units",
-          "passing": 4,
-          "total": 4
+          "passing": 5,
+          "total": 5
         }
       ]
     },
@@ -2427,8 +2431,8 @@
       "checks": [
         {
           "kind": "units",
-          "passing": 135,
-          "total": 135
+          "passing": 184,
+          "total": 184
         }
       ]
     },
@@ -2438,8 +2442,8 @@
       "checks": [
         {
           "kind": "units",
-          "passing": 14,
-          "total": 14
+          "passing": 16,
+          "total": 16
         }
       ]
     },
@@ -2658,8 +2662,8 @@
       "checks": [
         {
           "kind": "units",
-          "passing": 2475,
-          "total": 2475
+          "passing": 2476,
+          "total": 2476
         }
       ]
     },

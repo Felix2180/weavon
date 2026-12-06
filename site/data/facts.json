@@ -1,24 +1,26 @@
 {
   "name": "Weavon",
-  "description": "An independent document converter in Rust compatible with Pandoc 3.13.",
+  "description": "An independent document converter in Rust compatible with Pandoc 3.14.",
   "url": "https://weavon.org/",
   "repository": "https://github.com/weavon/weavon",
-  "version": "0.2.0",
-  "release": "https://github.com/weavon/weavon/releases/tag/v0.2.0",
-  "compatibleWith": "Pandoc 3.13",
+  "version": "0.3.0",
+  "release": "https://github.com/weavon/weavon/releases/tag/v0.3.0",
+  "compatibleWith": "Pandoc 3.14",
   "language": "Rust",
   "license": "MIT OR Apache-2.0",
   "affiliation": "Independent project. Not affiliated with or endorsed by John MacFarlane or the Pandoc project.",
-  "siteCommit": "01a07bc",
-  "updated": "2026-12-04",
+  "siteCommit": "97ca2ee",
+  "updated": "2026-12-06",
+  "ideas": "https://github.com/weavon/weavon/discussions/new?category=ideas",
+  "issues": "https://github.com/weavon/weavon/issues",
   "facts": [
     {
-      "claim": "65,891 of 65,937 conformance units give the same output, warnings, and exit code as Pandoc 3.13 (99.93%).",
+      "claim": "66,073 of 66,119 conformance units give the same output, warnings, and exit code as Pandoc 3.14 (99.93%), and 65,958 of them are byte-identical.",
       "source": "spec/baseline.json"
     },
     {
       "claim": "46 conformance units differ on purpose, and 0 units regress. Each deliberate unit has a GPL data part or an oracle crash.",
-      "source": "PROGRESS.md"
+      "source": "README.md"
     },
     {
       "claim": "50 of 52 input formats and 75 of 77 output formats pass. No format fails.",
@@ -29,7 +31,7 @@
       "source": "spec/capabilities.json"
     },
     {
-      "claim": "2,228 of 2,231 Pandoc 3.13 test suite tests pass. The 3 failures are the GPL shell completion scripts.",
+      "claim": "2,228 of 2,231 tests of the Pandoc 3.13 test suite pass, as recorded for v0.2.0. The 3 failures are the GPL shell completion scripts.",
       "source": "spec/pandoc-testsuite.json"
     },
     {
@@ -37,28 +39,36 @@
       "source": "spec/corpus.json"
     },
     {
-      "claim": "25 of 25 server parity groups are equal over HTTP and CGI. The full server matrix has 67,813 of 67,828 equal units, and the 15 other units are deliberate.",
+      "claim": "25 of 25 server parity groups are equal over HTTP and CGI. The full server matrix has 67,813 of 67,828 equal units, and the 15 other units are deliberate, as recorded for v0.2.0 against Pandoc 3.13.",
       "source": "PROGRESS.md"
     },
     {
-      "claim": "468 of 468 Pandoc 3.13 Lua API names match.",
+      "claim": "468 of 468 Pandoc Lua API names match.",
       "source": "PROGRESS.md"
     },
     {
-      "claim": "On quiet Apple Silicon ARM64 medians across 11 workloads (1 MB inputs, 106 KB DOCX), Weavon 0.2.0 is 15.3 to 49.7 times faster than Pandoc 3.13 and uses 5.6 to 19.2 times lower peak RSS.",
+      "claim": "On quiet Apple M1 medians across 11 workloads (1 MB inputs, 106 KB DOCX) on 2026-12-06, Weavon 0.3.0 is 23.3 to 104.7 times faster than Pandoc 3.14, uses 6.9 to 28.2 times lower peak RSS, and writes byte-identical output in all 11 cases.",
       "source": "docs/BENCHMARKS.md"
     },
     {
-      "claim": "The stripped ARM64 dist binary is 9,256,784 bytes (9.26 MB, 8.83 MiB), 120.7 KB smaller than v0.1.0, 21.1 times smaller than Pandoc 3.13 (195.35 MB), and links only /usr/lib/libSystem.B.dylib on macOS.",
+      "claim": "The stripped macOS ARM64 dist binary of Weavon 0.3.0 is 8,680,800 bytes (8.68 MB, 8.28 MiB), 575,984 bytes (6.2%) smaller than v0.2.0, 22.7 times smaller than Pandoc 3.14 (196.96 MB), and links only /usr/lib/libSystem.B.dylib on macOS.",
       "source": "docs/BENCHMARKS.md"
     },
     {
-      "claim": "Weavon 0.2.0 beats Carta 0.0.16 on 9 of 11 workloads, uses lower peak RSS on all 11 of 11, and matches Pandoc 3.13 byte for byte in all 11 cases (Carta matches 4 default; Carta is 1.2 to 3.0 ms faster on highlighted json-html and json-latex).",
+      "claim": "On cold start (--version), Weavon 0.3.0 takes 4.60 ms and 2.6 MiB RSS, and Pandoc 3.14 takes 32.66 ms and 36.7 MiB.",
       "source": "docs/BENCHMARKS.md"
     },
     {
-      "claim": "47 of 50 workspace crates enforce #![forbid(unsafe_code)], and v0.2.0 adds embedded PDF presets and Croscore fonts, lossless DOCX and PPTX round-trip, sandboxed WASM filters, Python ctypes wheels (optional PyO3), Node.js WebAssembly (optional N-API), MCP, LSP, preview, extract, and redact.",
+      "claim": "In the 2026-12-04 run with Carta 0.0.16 and Pandoc 3.13, Weavon 0.2.0 is faster than Carta on 9 of 11 workloads, uses lower peak RSS on all 11 of 11, and matches Pandoc 3.13 byte for byte in all 11 cases. Default Carta matches 4 cases and is 1.2 to 3.0 ms faster on highlighted json-html and json-latex.",
+      "source": "docs/BENCHMARKS.md"
+    },
+    {
+      "claim": "58 of 61 workspace crates enforce #![forbid(unsafe_code)], and only weavon-c, weavon-lua, and weavon-wasm hold audited unsafe code at a boundary. 60 crates are published on crates.io.",
       "source": "README.md"
+    },
+    {
+      "claim": "Weavon 0.3.0 targets Pandoc 3.14 in compat mode and keeps --compat=pandoc-3.13 as an alias. It adds CSS Paged Media and PDF/A-2u and PDF/UA-1 checks in the embedded PDF engine, live Word fields, Notion, Confluence, and Google Docs import, x_charts, weavon merge, weavon audit, cancellation in the bindings, crates.io packages, and static Linux musl binaries.",
+      "source": "CHANGELOG.md"
     }
   ],
   "pages": [
@@ -91,7 +101,7 @@
   ],
   "data": {
     "compatibility": "https://weavon.org/data/latest.json",
-    "benchmarks": "https://weavon.org/data/benchmarks-0.2.0.json",
+    "benchmarks": "https://weavon.org/data/benchmarks-0.3.0.json",
     "llms": "https://weavon.org/llms.txt",
     "llmsFull": "https://weavon.org/llms-full.txt",
     "sitemap": "https://weavon.org/sitemap.xml"

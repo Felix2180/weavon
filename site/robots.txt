@@ -1,7 +1,7 @@
 # Weavon website (https://weavon.org). All crawlers and AI agents may read every page.
-# Short reference for language models: https://weavon.org/llms.txt
-# Full reference in one file: https://weavon.org/llms-full.txt
-# Release feed: https://weavon.org/feed.xml
+# The short reference for language models is at https://weavon.org/llms.txt
+# The full reference in one file is at https://weavon.org/llms-full.txt
+# The release feed is at https://weavon.org/feed.xml
 
 User-agent: *
 Allow: /

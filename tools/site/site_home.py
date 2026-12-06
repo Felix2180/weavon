@@ -38,7 +38,7 @@ PDF_NOTE = "embedded engine · no TeX"
 
 PREVIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;"
 SAMPLE_MD = "# Hello, weavon\n\nPandoc **compatible**. Written in *Rust*.\n\n- 52 readers\n- 77 writers\n\n> PDF without TeX."
-# The Pandoc 3.13 HTML output of SAMPLE_MD. The preview shows it before the WebAssembly module loads.
+# The Pandoc 3.14 HTML output of SAMPLE_MD, checked against the Pandoc 3.14 binary. The preview shows it before the WebAssembly module loads.
 SAMPLE_HTML = (
     '<h1 id="hello-weavon">Hello, weavon</h1>\n<p>Pandoc <strong>compatible</strong>. Written in <em>Rust</em>.</p>\n'
     "<ul>\n<li>52 readers</li>\n<li>77 writers</li>\n</ul>\n<blockquote>\n<p>PDF without TeX.</p>\n</blockquote>\n"
@@ -58,8 +58,16 @@ def fmt(value: float, digits: int) -> str:
 # Receipts
 
 
+def release_cases() -> dict[str, dict]:
+    """The current release against the current Pandoc target, by workload: median ms, peak MiB, and speedup."""
+    return {
+        slug: {"ms": weavon, "rss": w_rss, "pandocMs": pandoc, "pandocRss": p_rss, "x": round(pandoc / weavon, 1)}
+        for slug, (_, weavon, pandoc, w_rss, p_rss) in zip(D.WALL_SLUGS, D.WALL_ROWS)
+    }
+
+
 def bench_data() -> dict:
-    """The race data: per workload the median ms and peak MiB of each lane, and the Pandoc speedup."""
+    """The race data of the four-tool run: per workload the median ms and peak MiB of each lane, and the Pandoc speedup."""
     sizes = {key: size for key, _, _, size in D.COMPETITOR_TOOLS}
     versions = {key: version for key, _, version, _ in D.COMPETITOR_TOOLS}
     cases = []
@@ -69,7 +77,7 @@ def bench_data() -> dict:
             cell = cells[key]
             rows.append(None if cell[0] == D.UNSUPPORTED else [cell[0], cell[1]])
         cases.append({"k": slug, "r": rows, "x": round(cells["pandoc"][0] / cells["weavon"][0], 1)})
-    carta_full = D.BINARY_SIZES[3][1]
+    carta_full = D.BINARY_BYTES["carta-full"]
     size = [round(sizes["weavon"] / 1e6, 2), round(sizes["ferrodoc"] / 1e6, 2), round(carta_full / 1e6, 2), round(sizes["pandoc"] / 1e6, 2)]
     tools = [{"n": key, "v": versions[key], **({flag: True} if flag else {})} for key, flag in LANES]
     return {"tools": tools, "cases": cases, "size": size}
@@ -173,7 +181,7 @@ def ticker_text(io: str, ms: float | None = None, x: float | None = None, note: 
     return f"<b>{escape(io)}</b> · {escape(tail)}"
 
 
-def hero(cases: dict) -> str:
+def hero(cases: dict[str, dict]) -> str:
     sheets, pills = [], []
     for key, label, slug in SHEETS:
         sheets.append(
@@ -182,7 +190,7 @@ def hero(cases: dict) -> str:
         )
         if slug:
             case = cases[slug]
-            data = {"io": slug.replace("-", " -> "), "ms": case["r"][0][0], "x": case["x"]}
+            data = {"io": slug.replace("-", " -> "), "ms": case["ms"], "x": case["x"]}
         else:
             data = {"io": "md -> pdf", "note": PDF_NOTE}
         pills.append((key, key, data))
@@ -193,7 +201,7 @@ def hero(cases: dict) -> str:
 <div class="hw">
 <div class="hero-copy">
 <h1 class="mega" id="h1" aria-label="weavon">{letters}</h1>
-<p class="claim">Drop-in Pandoc {D.PANDOC_VERSION} <span>in 9.26 MB of Rust.</span></p>
+<p class="claim">Drop-in Pandoc {D.PANDOC_VERSION} <span>in {D.BINARY_BYTES["weavon"] / 1e6:.2f} MB of Rust.</span></p>
 <div class="term inv slab" id="heroTerm">
 <div class="term-head">
 <div class="seg" role="tablist" aria-label="Installer" data-seg="hero">{tab_buttons(hero_tabs, "sh")}</div>
@@ -444,14 +452,13 @@ def install() -> str:
 
 
 def home_main(facts: dict) -> str:
-    data = bench_data()
-    cases = {case["k"]: case for case in data["cases"]}
-    md, pandoc = cases[DEFAULT_CASE]["r"][0], cases[DEFAULT_CASE]["r"][3]
+    cases = release_cases()
+    md = cases[DEFAULT_CASE]
     modes = {
-        "pandoc": [["$ pandoc in.md -o out.html", f"{fmt(pandoc[0], 2)} ms · {pandoc[1]:.1f} MiB"], ["$ pandoc in.md -o out.pdf", "needs a TeX engine"]],
-        "weavon": [["$ weavon in.md -o out.html", f"{fmt(md[0], 2)} ms · {md[1]:.1f} MiB · same bytes"], ["$ weavon in.md -o out.pdf", PDF_NOTE]],
+        "pandoc": [["$ pandoc in.md -o out.html", f"{fmt(md['pandocMs'], 2)} ms · {md['pandocRss']:.1f} MiB"], ["$ pandoc in.md -o out.pdf", "needs a TeX engine"]],
+        "weavon": [["$ weavon in.md -o out.html", f"{fmt(md['ms'], 2)} ms · {md['rss']:.1f} MiB · same bytes"], ["$ weavon in.md -o out.pdf", PDF_NOTE]],
     }
-    return "\n".join([hero(cases), bench(data), try_section(), spec(facts, modes), install()])
+    return "\n".join([hero(cases), bench(bench_data()), try_section(), spec(facts, modes), install()])
 
 
 def colophon() -> str:

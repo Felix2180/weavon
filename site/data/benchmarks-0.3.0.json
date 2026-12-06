@@ -1,119 +1,120 @@
 {
   "schema": 1,
-  "weavonVersion": "0.2.0",
-  "pandocVersion": "3.13",
-  "siteCommit": "01a07bc",
+  "weavonVersion": "0.3.0",
+  "pandocVersion": "3.14",
+  "siteCommit": "97ca2ee",
+  "measuredDate": "2026-12-06",
   "source": "docs/BENCHMARKS.md",
   "coldStart": {
-    "weavonMs": 2.65,
-    "weavonRssMiB": 2.5,
-    "cartaMs": 2.74,
-    "cartaRssMiB": 3.4,
-    "ferrodocMs": 2.2,
-    "ferrodocRssMiB": 2.3,
-    "pandocMs": 29.94,
+    "date": "2026-12-06",
+    "weavonVersion": "0.3.0",
+    "pandocVersion": "3.14",
+    "weavonMs": 4.6,
+    "weavonRssMiB": 2.6,
+    "pandocMs": 32.66,
     "pandocRssMiB": 36.7
   },
   "wallTime": {
     "method": {
-      "date": "2026-12-04",
-      "machine": "Apple Silicon ARM64, 16 GiB memory, quiet machine",
+      "date": "2026-12-06",
+      "machine": "Apple M1 (Darwin 27.0.0, arm64), with a 1-minute load average of 5.33 at the start and 4.17 at the end",
       "os": "macOS (arm64)",
-      "weavonBuild": "Weavon v0.2.0 stripped dist profile (9,256,784 bytes, 9.26 MB, 8.83 MiB, 120.7 KB smaller than v0.1.0, linking only `/usr/lib/libSystem.B.dylib`) with opt-level z default, fat LTO, one codegen unit, and panic abort (exit code 62 on internal error). The dist-lib profile keeps panic unwind for the C ABI, Python bindings, and source-built containers.",
-      "pandoc": "pandoc 3.13, official arm64 macOS release binary, run with env -u GHCRTS",
-      "runs": "Quiet interleaved medians across 11 conversion workloads (1 MB inputs and 106 KB DOCX). Peak RSS comes from `/usr/bin/time -l`.",
-      "binaryLocation": "Each stripped binary ran locally on APFS with identical staged inputs.",
-      "output": "The `--compat=pandoc-3.13` output is byte-equal to Pandoc 3.13 in all 11 conversion cases."
+      "weavonBuild": "Weavon v0.3.0 stripped dist profile (8,680,800 bytes, 8.68 MB, 8.28 MiB, 575,984 bytes or 6.2% smaller than v0.2.0, linking only `/usr/lib/libSystem.B.dylib`) with opt-level z by default, fat LTO, one codegen unit, and panic abort (exit code 62 on internal error). The dist-lib profile keeps panic unwind for the C ABI, Python bindings, and source-built containers.",
+      "pandoc": "pandoc 3.14, the official arm64 macOS release binary (196,964,448 bytes), run without GHCRTS",
+      "runs": "Each of the 11 workloads has 21 timed Weavon runs and 7 interleaved Pandoc 3.14 runs after 2 warm-up runs. Peak RSS is the median of 3 `/usr/bin/time -l` runs.",
+      "recheck": "The `md-html-plain` row comes from a second quiet check right after the main run, with 21 Weavon runs and 7 Pandoc runs at a 1-minute load average of 4.16 to 3.84. The main run gave a noisy Pandoc median of 2,660.07 ms for this row. The check gives 21.29 ms for Weavon and 2,229.93 ms for Pandoc 3.14, in line with `md-html` at 23.17 ms and 2,421.90 ms.",
+      "binaryLocation": "Each stripped binary ran locally with identical staged inputs.",
+      "output": "The `--compat=pandoc-3.14` output is byte-equal to Pandoc 3.14 in all 11 conversion cases."
     },
     "unit": "ms",
     "rows": [
       {
         "name": "CommonMark to JSON",
-        "weavonMs": 28.51,
-        "pandocMs": 762.98,
-        "weavonPeakRssMiB": 27.1,
-        "pandocPeakRssMiB": 229.3,
-        "speedup": 26.8
+        "weavonMs": 17.89,
+        "pandocMs": 662.56,
+        "weavonPeakRssMiB": 22.8,
+        "pandocPeakRssMiB": 229.0,
+        "speedup": 37.0
       },
       {
         "name": "HTML to JSON",
-        "weavonMs": 19.53,
-        "pandocMs": 807.27,
-        "weavonPeakRssMiB": 20.0,
-        "pandocPeakRssMiB": 383.2,
-        "speedup": 41.3
+        "weavonMs": 10.53,
+        "pandocMs": 747.39,
+        "weavonPeakRssMiB": 18.8,
+        "pandocPeakRssMiB": 370.9,
+        "speedup": 71.0
       },
       {
         "name": "JSON to JSON",
-        "weavonMs": 7.87,
-        "pandocMs": 129.86,
-        "weavonPeakRssMiB": 9.3,
-        "pandocPeakRssMiB": 141.4,
-        "speedup": 16.5
+        "weavonMs": 5.15,
+        "pandocMs": 120.22,
+        "weavonPeakRssMiB": 5.0,
+        "pandocPeakRssMiB": 141.1,
+        "speedup": 23.3
       },
       {
         "name": "JSON to HTML",
-        "weavonMs": 13.95,
-        "pandocMs": 247.4,
-        "weavonPeakRssMiB": 11.1,
-        "pandocPeakRssMiB": 155.0,
-        "speedup": 17.7
+        "weavonMs": 7.87,
+        "pandocMs": 253.35,
+        "weavonPeakRssMiB": 9.3,
+        "pandocPeakRssMiB": 154.8,
+        "speedup": 32.2
       },
       {
         "name": "JSON to HTML, no highlighting",
-        "weavonMs": 9.52,
-        "pandocMs": 202.81,
-        "weavonPeakRssMiB": 10.2,
-        "pandocPeakRssMiB": 149.3,
-        "speedup": 21.3
+        "weavonMs": 6.93,
+        "pandocMs": 205.69,
+        "weavonPeakRssMiB": 8.4,
+        "pandocPeakRssMiB": 149.1,
+        "speedup": 29.7
       },
       {
         "name": "JSON to LaTeX",
-        "weavonMs": 14.41,
-        "pandocMs": 220.34,
-        "weavonPeakRssMiB": 10.7,
-        "pandocPeakRssMiB": 153.6,
-        "speedup": 15.3
+        "weavonMs": 8.32,
+        "pandocMs": 234.11,
+        "weavonPeakRssMiB": 9.1,
+        "pandocPeakRssMiB": 153.4,
+        "speedup": 28.1
       },
       {
         "name": "JSON to LaTeX, no highlighting",
-        "weavonMs": 9.89,
-        "pandocMs": 182.8,
-        "weavonPeakRssMiB": 9.9,
-        "pandocPeakRssMiB": 151.9,
-        "speedup": 18.5
+        "weavonMs": 7.19,
+        "pandocMs": 193.66,
+        "weavonPeakRssMiB": 8.2,
+        "pandocPeakRssMiB": 151.7,
+        "speedup": 26.9
       },
       {
         "name": "Markdown to HTML",
-        "weavonMs": 62.61,
-        "pandocMs": 2300.01,
-        "weavonPeakRssMiB": 29.3,
-        "pandocPeakRssMiB": 262.2,
-        "speedup": 36.7
+        "weavonMs": 23.17,
+        "pandocMs": 2421.9,
+        "weavonPeakRssMiB": 29.4,
+        "pandocPeakRssMiB": 261.1,
+        "speedup": 104.5
       },
       {
         "name": "Markdown to HTML, no highlighting",
-        "weavonMs": 44.82,
-        "pandocMs": 2227.26,
-        "weavonPeakRssMiB": 28.2,
-        "pandocPeakRssMiB": 249.5,
-        "speedup": 49.7
+        "weavonMs": 21.29,
+        "pandocMs": 2229.93,
+        "weavonPeakRssMiB": 28.3,
+        "pandocPeakRssMiB": 249.4,
+        "speedup": 104.7
       },
       {
         "name": "LaTeX to JSON",
-        "weavonMs": 26.06,
-        "pandocMs": 574.36,
-        "weavonPeakRssMiB": 27.3,
-        "pandocPeakRssMiB": 152.5,
-        "speedup": 22.0
+        "weavonMs": 17.26,
+        "pandocMs": 584.84,
+        "weavonPeakRssMiB": 21.9,
+        "pandocPeakRssMiB": 152.2,
+        "speedup": 33.9
       },
       {
         "name": "DOCX (106 KB) to JSON",
-        "weavonMs": 54.65,
-        "pandocMs": 1805.26,
-        "weavonPeakRssMiB": 35.9,
-        "pandocPeakRssMiB": 463.2,
-        "speedup": 33.0
+        "weavonMs": 22.76,
+        "pandocMs": 1833.91,
+        "weavonPeakRssMiB": 22.9,
+        "pandocPeakRssMiB": 463.1,
+        "speedup": 80.6
       }
     ]
   },
@@ -165,31 +166,49 @@
   },
   "binarySize": [
     {
+      "key": "weavon",
+      "name": "Weavon v0.3.0 (dist, stripped ARM64)",
+      "bytes": 8680800,
+      "mib": 8.28
+    },
+    {
+      "key": "weavon-0.2.0",
       "name": "Weavon v0.2.0 (dist, stripped ARM64)",
       "bytes": 9256784,
       "mib": 8.83
     },
     {
+      "key": "weavon-0.1.0",
       "name": "Weavon v0.1.0 (dist, stripped ARM64)",
       "bytes": 9377520,
       "mib": 8.94
     },
     {
+      "key": "carta",
       "name": "Carta 0.0.16 (binary only)",
       "bytes": 11523152,
       "mib": 10.99
     },
     {
+      "key": "carta-full",
       "name": "Carta 0.0.16 (binary plus syntax directory)",
       "bytes": 16372808,
       "mib": 15.61
     },
     {
+      "key": "ferrodoc",
       "name": "ferrodoc 1.0.1 (narrower scope)",
       "bytes": 4915952,
       "mib": 4.69
     },
     {
+      "key": "pandoc",
+      "name": "Pandoc 3.14 release binary",
+      "bytes": 196964448,
+      "mib": 187.84
+    },
+    {
+      "key": "pandoc-3.13",
       "name": "Pandoc 3.13 release binary",
       "bytes": 195352064,
       "mib": 186.3
@@ -197,6 +216,7 @@
   ],
   "releaseBinaries": [
     {
+      "version": "0.2.0",
       "platform": "macOS ARM64",
       "target": "aarch64-apple-darwin",
       "binary": "weavon",
@@ -209,6 +229,7 @@
       "archiveMiB": 5.68
     },
     {
+      "version": "0.2.0",
       "platform": "macOS x86_64",
       "target": "x86_64-apple-darwin",
       "binary": "weavon",
@@ -221,6 +242,7 @@
       "archiveMiB": 6.18
     },
     {
+      "version": "0.2.0",
       "platform": "Linux ARM64",
       "target": "aarch64-unknown-linux-gnu",
       "binary": "weavon",
@@ -233,6 +255,7 @@
       "archiveMiB": 6.22
     },
     {
+      "version": "0.2.0",
       "platform": "Linux x86_64",
       "target": "x86_64-unknown-linux-gnu",
       "binary": "weavon",
@@ -245,6 +268,7 @@
       "archiveMiB": 6.6
     },
     {
+      "version": "0.2.0",
       "platform": "Windows x86_64",
       "target": "x86_64-pc-windows-msvc",
       "binary": "weavon.exe",
@@ -282,49 +306,39 @@
   "wasm": [
     {
       "name": "Core (Markdown and HTML, dist)",
-      "rawBytes": 4415781,
-      "gzipBytes": 1952445
+      "rawBytes": 4550959,
+      "gzipBytes": 1909962
     },
     {
       "name": "Core plus PDF (dist, --features pdf)",
-      "rawBytes": 4899614,
-      "gzipBytes": 2133909
+      "rawBytes": 5798975,
+      "gzipBytes": 2528564
     },
     {
       "name": "Core (Markdown and HTML, dist-wasm)",
-      "rawBytes": 3995659,
-      "gzipBytes": 1798658
+      "rawBytes": 4297284,
+      "gzipBytes": 1824734
     }
   ],
   "pdfEngines": {
     "method": {
-      "date": "2026-12-05",
-      "machine": "Apple M1, Darwin 27.0.0, arm64, 1m load 2.77 to 2.77",
+      "date": "2026-12-06",
+      "machine": "Apple M1, Darwin 27.0.0, arm64, 1-minute load average 4.17 to 3.47",
       "runs": "2 warm-up runs followed by 11 interleaved timed rounds per workload. Max single-process RSS is the median of 3 `/usr/bin/time -l` runs (largest individual process peak, not simultaneous parent plus child memory).",
-      "inputs": "Short note (934 B Markdown, 977 B Typst, 1,216 B LaTeX) and 8-section technical report (13,043 B Markdown, 12,825 B Typst, 14,221 B LaTeX) with tables, code blocks, footnotes, and display math.",
-      "note": "Direct Typst and Tectonic runs compile native source files while Weavon and Pandoc convert Markdown end to end. Local `target/dist/weavon` (9,437,664 B) was measured alongside official Typst 0.15.1, Homebrew Tectonic 0.17.0 with a warm TeX bundle cache, and Pandoc 3.13.",
+      "inputs": "Short note (934 B Markdown, 1,216 B LaTeX) and 8-section technical report (13,043 B Markdown, 14,221 B LaTeX) with tables, code blocks, footnotes, and display math.",
+      "note": "Direct Tectonic runs compile native LaTeX source files while Weavon and Pandoc convert Markdown end to end. The stripped Weavon v0.3.0 `dist` binary (8,680,800 B) was measured alongside Homebrew Tectonic 0.17.0 with a warm TeX bundle cache and Pandoc 3.14. Typst was not installed on this host.",
       "command": "python3 tools/bench/pdf_engines.py --runs 11 --warmup 2"
     },
     "footprint": [
       {
         "key": "weavon-embedded",
         "engine": "Weavon embedded PDF",
-        "version": "weavon 0.2.0",
+        "version": "weavon 0.3.0",
         "input": "markdown",
-        "binaryBytes": 9437664,
-        "binaryMb": 9.44,
-        "binaryMiB": 9.0,
+        "binaryBytes": 8680800,
+        "binaryMb": 8.68,
+        "binaryMiB": 8.28,
         "dependencies": "0 external engines, 1 shared lib"
-      },
-      {
-        "key": "typst",
-        "engine": "Typst native",
-        "version": "typst 0.15.1 (9dfd3a08)",
-        "input": "typst",
-        "binaryBytes": 45029488,
-        "binaryMb": 45.03,
-        "binaryMiB": 42.94,
-        "dependencies": "0 external engines, 5 shared libs"
       },
       {
         "key": "tectonic",
@@ -337,23 +351,13 @@
         "dependencies": "TeX bundle cache, 17 shared libs"
       },
       {
-        "key": "pandoc-typst",
-        "engine": "Pandoc with Typst",
-        "version": "pandoc 3.13 + typst 0.15.1 (9dfd3a08)",
-        "input": "markdown",
-        "binaryBytes": 240399664,
-        "binaryMb": 240.4,
-        "binaryMiB": 229.26,
-        "dependencies": "1 external engine (typst), 7 shared libs"
-      },
-      {
         "key": "pandoc-tectonic",
         "engine": "Pandoc with Tectonic",
-        "version": "pandoc 3.13 + Tectonic 0.17.0",
+        "version": "pandoc 3.14 + Tectonic 0.17.0",
         "input": "markdown",
-        "binaryBytes": 215162848,
-        "binaryMb": 215.16,
-        "binaryMiB": 205.2,
+        "binaryBytes": 216757120,
+        "binaryMb": 216.76,
+        "binaryMiB": 206.72,
         "dependencies": "1 external engine (tectonic) and TeX bundle, 19 shared libs"
       }
     ],
@@ -363,49 +367,29 @@
         "workload": "Cold start (--version)",
         "engineKey": "weavon-embedded",
         "engine": "Weavon embedded PDF",
-        "medianMs": 4.8,
-        "p95Ms": 4.98,
-        "maxSingleProcessRssMiB": 2.7,
+        "medianMs": 4.55,
+        "p95Ms": 5.51,
+        "maxSingleProcessRssMiB": 2.6,
         "output": "weavon --version"
-      },
-      {
-        "workloadKey": "cold-start",
-        "workload": "Cold start (--version)",
-        "engineKey": "typst",
-        "engine": "Typst native",
-        "medianMs": 6.85,
-        "p95Ms": 7.38,
-        "maxSingleProcessRssMiB": 8.6,
-        "output": "typst --version"
       },
       {
         "workloadKey": "cold-start",
         "workload": "Cold start (--version)",
         "engineKey": "tectonic",
         "engine": "Tectonic native",
-        "medianMs": 10.8,
-        "p95Ms": 11.08,
+        "medianMs": 10.9,
+        "p95Ms": 13.92,
         "maxSingleProcessRssMiB": 8.5,
         "output": "tectonic --version"
       },
       {
         "workloadKey": "cold-start",
         "workload": "Cold start (--version)",
-        "engineKey": "pandoc-typst",
-        "engine": "Pandoc with Typst",
-        "medianMs": 35.71,
-        "p95Ms": 36.27,
-        "maxSingleProcessRssMiB": 36.5,
-        "output": "pandoc --version"
-      },
-      {
-        "workloadKey": "cold-start",
-        "workload": "Cold start (--version)",
         "engineKey": "pandoc-tectonic",
         "engine": "Pandoc with Tectonic",
-        "medianMs": 34.73,
-        "p95Ms": 37.13,
-        "maxSingleProcessRssMiB": 36.5,
+        "medianMs": 33.26,
+        "p95Ms": 36.16,
+        "maxSingleProcessRssMiB": 36.6,
         "output": "pandoc --version"
       },
       {
@@ -413,49 +397,29 @@
         "workload": "Short note (1 page)",
         "engineKey": "weavon-embedded",
         "engine": "Weavon embedded PDF",
-        "medianMs": 23.84,
-        "p95Ms": 24.6,
-        "maxSingleProcessRssMiB": 8.9,
-        "output": "29,782 B, 1p"
-      },
-      {
-        "workloadKey": "short-note",
-        "workload": "Short note (1 page)",
-        "engineKey": "typst",
-        "engine": "Typst native",
-        "medianMs": 102.3,
-        "p95Ms": 138.23,
-        "maxSingleProcessRssMiB": 44.4,
-        "output": "40,645 B, 1p"
+        "medianMs": 29.72,
+        "p95Ms": 32.51,
+        "maxSingleProcessRssMiB": 11.5,
+        "output": "30,034 B, 1p"
       },
       {
         "workloadKey": "short-note",
         "workload": "Short note (1 page)",
         "engineKey": "tectonic",
         "engine": "Tectonic native",
-        "medianMs": 233.88,
-        "p95Ms": 330.61,
+        "medianMs": 233.52,
+        "p95Ms": 243.65,
         "maxSingleProcessRssMiB": 228.2,
         "output": "27,164 B, 1p"
       },
       {
         "workloadKey": "short-note",
         "workload": "Short note (1 page)",
-        "engineKey": "pandoc-typst",
-        "engine": "Pandoc with Typst",
-        "medianMs": 198.17,
-        "p95Ms": 207.94,
-        "maxSingleProcessRssMiB": 110.6,
-        "output": "40,616 B, 1p"
-      },
-      {
-        "workloadKey": "short-note",
-        "workload": "Short note (1 page)",
         "engineKey": "pandoc-tectonic",
         "engine": "Pandoc with Tectonic",
-        "medianMs": 1300.97,
-        "p95Ms": 2687.02,
-        "maxSingleProcessRssMiB": 251.7,
+        "medianMs": 1267.32,
+        "p95Ms": 1313.59,
+        "maxSingleProcessRssMiB": 251.5,
         "output": "28,307 B, 1p"
       },
       {
@@ -463,52 +427,191 @@
         "workload": "Technical report (8 sections)",
         "engineKey": "weavon-embedded",
         "engine": "Weavon embedded PDF",
-        "medianMs": 32.59,
-        "p95Ms": 34.23,
-        "maxSingleProcessRssMiB": 10.1,
-        "output": "127,001 B, 10p"
-      },
-      {
-        "workloadKey": "tech-report",
-        "workload": "Technical report (8 sections)",
-        "engineKey": "typst",
-        "engine": "Typst native",
-        "medianMs": 132.93,
-        "p95Ms": 135.47,
-        "maxSingleProcessRssMiB": 57.0,
-        "output": "170,778 B, 7p"
+        "medianMs": 40.92,
+        "p95Ms": 44.31,
+        "maxSingleProcessRssMiB": 12.5,
+        "output": "130,312 B, 10p"
       },
       {
         "workloadKey": "tech-report",
         "workload": "Technical report (8 sections)",
         "engineKey": "tectonic",
         "engine": "Tectonic native",
-        "medianMs": 283.04,
-        "p95Ms": 284.92,
-        "maxSingleProcessRssMiB": 229.5,
-        "output": "64,484 B, 9p"
-      },
-      {
-        "workloadKey": "tech-report",
-        "workload": "Technical report (8 sections)",
-        "engineKey": "pandoc-typst",
-        "engine": "Pandoc with Typst",
-        "medianMs": 261.98,
-        "p95Ms": 296.84,
-        "maxSingleProcessRssMiB": 113.0,
-        "output": "177,571 B, 9p"
+        "medianMs": 275.45,
+        "p95Ms": 283.71,
+        "maxSingleProcessRssMiB": 229.6,
+        "output": "64,485 B, 9p"
       },
       {
         "workloadKey": "tech-report",
         "workload": "Technical report (8 sections)",
         "engineKey": "pandoc-tectonic",
         "engine": "Pandoc with Tectonic",
-        "medianMs": 1474.02,
-        "p95Ms": 1578.7,
+        "medianMs": 1433.46,
+        "p95Ms": 1468.15,
         "maxSingleProcessRssMiB": 252.8,
-        "output": "71,409 B, 10p"
+        "output": "71,407 B, 10p"
       }
-    ]
+    ],
+    "earlierRunWithTypst": {
+      "method": {
+        "date": "2026-12-05",
+        "machine": "Apple M1, Darwin 27.0.0, arm64, 1-minute load average 2.77 to 2.77",
+        "note": "A pre-v0.3.0 Weavon build (9,437,664 B) was measured alongside official Typst 0.15.1, Homebrew Tectonic 0.17.0 with a warm TeX bundle cache, and Pandoc 3.13. Direct Typst and Tectonic runs compile native source files."
+      },
+      "rows": [
+        {
+          "workloadKey": "cold-start",
+          "workload": "Cold start (--version)",
+          "engineKey": "weavon-embedded",
+          "engine": "Weavon embedded PDF",
+          "medianMs": 4.8,
+          "p95Ms": 4.98,
+          "maxSingleProcessRssMiB": 2.7,
+          "output": "weavon --version"
+        },
+        {
+          "workloadKey": "cold-start",
+          "workload": "Cold start (--version)",
+          "engineKey": "typst",
+          "engine": "Typst native",
+          "medianMs": 6.85,
+          "p95Ms": 7.38,
+          "maxSingleProcessRssMiB": 8.6,
+          "output": "typst --version"
+        },
+        {
+          "workloadKey": "cold-start",
+          "workload": "Cold start (--version)",
+          "engineKey": "tectonic",
+          "engine": "Tectonic native",
+          "medianMs": 10.8,
+          "p95Ms": 11.08,
+          "maxSingleProcessRssMiB": 8.5,
+          "output": "tectonic --version"
+        },
+        {
+          "workloadKey": "cold-start",
+          "workload": "Cold start (--version)",
+          "engineKey": "pandoc-typst",
+          "engine": "Pandoc with Typst",
+          "medianMs": 35.71,
+          "p95Ms": 36.27,
+          "maxSingleProcessRssMiB": 36.5,
+          "output": "pandoc --version"
+        },
+        {
+          "workloadKey": "cold-start",
+          "workload": "Cold start (--version)",
+          "engineKey": "pandoc-tectonic",
+          "engine": "Pandoc with Tectonic",
+          "medianMs": 34.73,
+          "p95Ms": 37.13,
+          "maxSingleProcessRssMiB": 36.5,
+          "output": "pandoc --version"
+        },
+        {
+          "workloadKey": "short-note",
+          "workload": "Short note (1 page)",
+          "engineKey": "weavon-embedded",
+          "engine": "Weavon embedded PDF",
+          "medianMs": 23.84,
+          "p95Ms": 24.6,
+          "maxSingleProcessRssMiB": 8.9,
+          "output": "29,782 B, 1p"
+        },
+        {
+          "workloadKey": "short-note",
+          "workload": "Short note (1 page)",
+          "engineKey": "typst",
+          "engine": "Typst native",
+          "medianMs": 102.3,
+          "p95Ms": 138.23,
+          "maxSingleProcessRssMiB": 44.4,
+          "output": "40,645 B, 1p"
+        },
+        {
+          "workloadKey": "short-note",
+          "workload": "Short note (1 page)",
+          "engineKey": "tectonic",
+          "engine": "Tectonic native",
+          "medianMs": 233.88,
+          "p95Ms": 330.61,
+          "maxSingleProcessRssMiB": 228.2,
+          "output": "27,164 B, 1p"
+        },
+        {
+          "workloadKey": "short-note",
+          "workload": "Short note (1 page)",
+          "engineKey": "pandoc-typst",
+          "engine": "Pandoc with Typst",
+          "medianMs": 198.17,
+          "p95Ms": 207.94,
+          "maxSingleProcessRssMiB": 110.6,
+          "output": "40,616 B, 1p"
+        },
+        {
+          "workloadKey": "short-note",
+          "workload": "Short note (1 page)",
+          "engineKey": "pandoc-tectonic",
+          "engine": "Pandoc with Tectonic",
+          "medianMs": 1300.97,
+          "p95Ms": 2687.02,
+          "maxSingleProcessRssMiB": 251.7,
+          "output": "28,307 B, 1p"
+        },
+        {
+          "workloadKey": "tech-report",
+          "workload": "Technical report (8 sections)",
+          "engineKey": "weavon-embedded",
+          "engine": "Weavon embedded PDF",
+          "medianMs": 32.59,
+          "p95Ms": 34.23,
+          "maxSingleProcessRssMiB": 10.1,
+          "output": "127,001 B, 10p"
+        },
+        {
+          "workloadKey": "tech-report",
+          "workload": "Technical report (8 sections)",
+          "engineKey": "typst",
+          "engine": "Typst native",
+          "medianMs": 132.93,
+          "p95Ms": 135.47,
+          "maxSingleProcessRssMiB": 57.0,
+          "output": "170,778 B, 7p"
+        },
+        {
+          "workloadKey": "tech-report",
+          "workload": "Technical report (8 sections)",
+          "engineKey": "tectonic",
+          "engine": "Tectonic native",
+          "medianMs": 283.04,
+          "p95Ms": 284.92,
+          "maxSingleProcessRssMiB": 229.5,
+          "output": "64,484 B, 9p"
+        },
+        {
+          "workloadKey": "tech-report",
+          "workload": "Technical report (8 sections)",
+          "engineKey": "pandoc-typst",
+          "engine": "Pandoc with Typst",
+          "medianMs": 261.98,
+          "p95Ms": 296.84,
+          "maxSingleProcessRssMiB": 113.0,
+          "output": "177,571 B, 9p"
+        },
+        {
+          "workloadKey": "tech-report",
+          "workload": "Technical report (8 sections)",
+          "engineKey": "pandoc-tectonic",
+          "engine": "Pandoc with Tectonic",
+          "medianMs": 1474.02,
+          "p95Ms": 1578.7,
+          "maxSingleProcessRssMiB": 252.8,
+          "output": "71,409 B, 10p"
+        }
+      ]
+    }
   },
   "release": {
     "method": {
@@ -951,7 +1054,20 @@
       "metric": "Median wall time in milliseconds and peak RSS in MiB from /usr/bin/time -l.",
       "parity": "Each output is compared byte for byte with the output of Pandoc 3.13.",
       "binaries": "Stripped ARM64 binaries of Weavon 0.2.0 (9.26 MB, 8.83 MiB, 1 dynamic library), Weavon 0.1.0 (9.38 MB), Carta 0.0.16 (11.52 MB binary plus its required 4.85 MB syntax directory, 16.37 MB total), ferrodoc 1.0.1 (4.92 MB, narrower scope), and Pandoc 3.13 (195.35 MB release binary).",
-      "load": "Measured on a quiet Apple Silicon macOS machine."
+      "load": "Measured on a quiet Apple Silicon macOS machine on 2026-12-04. Weavon v0.3.0 and Pandoc 3.14 were measured separately on 2026-12-06."
+    },
+    "weavonVersion": "0.2.0",
+    "pandocVersion": "3.13",
+    "coldStart": {
+      "date": "2026-12-04",
+      "weavonMs": 2.65,
+      "weavonRssMiB": 2.5,
+      "cartaMs": 2.74,
+      "cartaRssMiB": 3.4,
+      "ferrodocMs": 2.2,
+      "ferrodocRssMiB": 2.3,
+      "pandocMs": 29.94,
+      "pandocRssMiB": 36.7
     },
     "unit": "ms",
     "tools": [
@@ -1033,7 +1149,7 @@
           },
           "ferrodoc": {
             "supported": false,
-            "note": "Not included in the v0.2.0 quiet run."
+            "note": "Not included in the 2026-12-04 quiet run."
           },
           "pandoc": {
             "supported": true,
@@ -1222,7 +1338,7 @@
           },
           "ferrodoc": {
             "supported": false,
-            "note": "Not included in the v0.2.0 quiet run."
+            "note": "Not included in the 2026-12-04 quiet run."
           },
           "pandoc": {
             "supported": true,
@@ -1252,7 +1368,7 @@
           },
           "ferrodoc": {
             "supported": false,
-            "note": "Not included in the v0.2.0 quiet run."
+            "note": "Not included in the 2026-12-04 quiet run."
           },
           "pandoc": {
             "supported": true,
@@ -1312,7 +1428,7 @@
           },
           "ferrodoc": {
             "supported": false,
-            "note": "Not included in the v0.2.0 quiet run."
+            "note": "Not included in the 2026-12-04 quiet run."
           },
           "pandoc": {
             "supported": true,
@@ -1324,12 +1440,13 @@
       }
     ],
     "notes": [
-      "Weavon v0.2.0 beats Pandoc 3.13 by 15.3x to 49.7x in median wall time and uses 5.6x to 19.2x lower peak RSS while writing identical bytes in all 11 cases.",
+      "All rows in this table come from the 2026-12-04 run of Weavon v0.2.0, Carta 0.0.16, ferrodoc 1.0.1, and Pandoc 3.13. Weavon v0.3.0 was measured against Pandoc 3.14 on 2026-12-06, in the wall time table below.",
+      "In this run, Weavon v0.2.0 ran 15.3x to 49.7x as fast as Pandoc 3.13 in median wall time and used 5.6x to 19.2x lower peak RSS while writing identical bytes in all 11 cases.",
       "Weavon v0.2.0 is faster than Carta 0.0.16 on 9 of 11 workloads and uses lower peak RSS than Carta on all 11 of 11 workloads (1.08x to 3.35x lower RSS).",
-      "Carta 0.0.16 is 3.02 ms faster on highlighted JSON to HTML (10.93 vs 13.95 ms, though Carta skips MathML by default) and 1.20 ms faster on highlighted JSON to LaTeX (13.21 vs 14.41 ms) because weavon-highlight compiles with opt-level z to keep the single binary at 9.26 MB.",
+      "Carta 0.0.16 is 3.02 ms faster on highlighted JSON to HTML (10.93 vs 13.95 ms, though Carta skips MathML by default) and 1.20 ms faster on highlighted JSON to LaTeX (13.21 vs 14.41 ms) because weavon-highlight compiles with opt-level z to keep the single binary small.",
       "Compared with Weavon v0.1.0, v0.2.0 shrinks the stripped ARM64 binary by 120.7 KB (9,256,784 B vs 9,377,520 B), speeds up CommonMark to JSON by 1.73x (28.51 vs 49.37 ms), and cuts LaTeX to JSON peak RSS from 36.5 to 27.3 MiB.",
       "Against ferrodoc 1.0.1 across the 6 measured workloads, Weavon v0.2.0 is faster and uses lower peak RSS in all 6 of 6 cases while matching Pandoc 3.13 byte for byte in all 6 (ferrodoc matches 3 of 6 and has no LaTeX reader).",
-      "On cold start (--version), Weavon takes 2.65 ms and 2.5 MiB RSS against 2.74 ms for Carta 0.0.16 and 29.94 ms for Pandoc 3.13, while ferrodoc 1.0.1 starts in 2.20 ms (2.3 MiB) because it omits the LaTeX reader, Lua 5.4, citeproc, PDF, Office, and the HTTP server."
+      "On cold start (--version), Weavon v0.2.0 takes 2.65 ms and 2.5 MiB RSS against 2.74 ms for Carta 0.0.16 and 29.94 ms for Pandoc 3.13, while ferrodoc 1.0.1 starts in 2.20 ms (2.3 MiB) because it omits the LaTeX reader, Lua 5.4, citeproc, PDF, Office, and the HTTP server."
     ]
   }
 }

@@ -11,6 +11,7 @@ param(
     [switch] $AsPandoc,
     [switch] $Force,
     [switch] $Uninstall,
+    [switch] $NoModifyPath,
     [string] $ReleaseBaseUrl = $env:WEAVON_RELEASE_BASE_URL
 )
 
@@ -21,6 +22,7 @@ function Install-Weavon {
         [bool] $AsPandoc,
         [bool] $Force,
         [bool] $Uninstall,
+        [bool] $NoModifyPath,
         [string] $ReleaseBaseUrl
     )
     $ErrorActionPreference = 'Stop'
@@ -34,6 +36,7 @@ function Install-Weavon {
     if ($env:WEAVON_AS_PANDOC -in @('1', 'true', 'yes')) { $AsPandoc = $true }
     $Exe = Join-Path $InstallDir 'weavon.exe'
     $PandocExe = Join-Path $InstallDir 'pandoc.exe'
+    $PathMarker = Join-Path $InstallDir '.weavon-path-owned'
 
     function Say([string] $Text) { Write-Host 'weavon: ' -ForegroundColor Green -NoNewline; Write-Host $Text }
     function Note([string] $Text) { Write-Host 'weavon: ' -ForegroundColor Yellow -NoNewline; Write-Host $Text }
@@ -81,11 +84,15 @@ function Install-Weavon {
         }
         Get-ChildItem -LiteralPath $InstallDir -Filter 'weavon.exe.old*' -ErrorAction SilentlyContinue |
             Remove-Item -Force -ErrorAction SilentlyContinue
-        $parts = @((Get-UserPath) -split ';' | Where-Object { $_ -and -not (Test-SameFolder $_ $InstallDir) })
-        if ($parts.Count -ne @((Get-UserPath) -split ';' | Where-Object { $_ }).Count) {
-            Set-UserPath ($parts -join ';')
-            Say "removed $InstallDir from your user PATH"
-            $removed = $true
+        if (Test-Path -LiteralPath $PathMarker) {
+            $currentParts = @((Get-UserPath) -split ';' | Where-Object { $_ })
+            $parts = @($currentParts | Where-Object { -not (Test-SameFolder $_ $InstallDir) })
+            if ($parts.Count -ne $currentParts.Count) {
+                Set-UserPath ($parts -join ';')
+                Say "removed $InstallDir from your user PATH"
+                $removed = $true
+            }
+            Remove-Item -LiteralPath $PathMarker -Force -ErrorAction SilentlyContinue
         }
         if ((Test-Path -LiteralPath $InstallDir) -and -not (Get-ChildItem -LiteralPath $InstallDir -Force)) {
             Remove-Item -LiteralPath $InstallDir -Force
@@ -112,7 +119,7 @@ function Install-Weavon {
         try {
             $Version = (Invoke-RestMethod -UseBasicParsing -Uri $ApiUrl).tag_name
         } catch {
-            throw "weavon: could not find the latest release. Use -Version TAG, for example -Version v0.2.0."
+            throw "weavon: could not find the latest release. Use -Version TAG, for example -Version v0.3.0."
         }
     }
     $Tag = if ($Version.StartsWith('v')) { $Version } else { "v$Version" }
@@ -177,16 +184,20 @@ function Install-Weavon {
             Say "made $PandocExe (drop-in mode)"
         }
 
-        $userPath = Get-UserPath
-        $onPath = @($userPath -split ';' | Where-Object { $_ -and (Test-SameFolder $_ $InstallDir) }).Count -gt 0
-        if (-not $onPath) {
-            $parts = @($userPath -split ';' | Where-Object { $_ }) + $InstallDir
-            Set-UserPath ($parts -join ';')
-            Say "added $InstallDir to your user PATH. Open a new terminal to use it."
+        if (-not $NoModifyPath) {
+            $userPath = Get-UserPath
+            $onPath = @($userPath -split ';' | Where-Object { $_ -and (Test-SameFolder $_ $InstallDir) }).Count -gt 0
+            if (-not $onPath) {
+                $parts = @($userPath -split ';' | Where-Object { $_ }) + $InstallDir
+                Set-UserPath ($parts -join ';')
+                Set-Content -LiteralPath $PathMarker -Value '1' -NoNewline
+                Say "added $InstallDir to your user PATH. Open a new terminal to use it."
+            }
+            if (-not (@($env:Path -split ';' | Where-Object { $_ -and (Test-SameFolder $_ $InstallDir) }).Count -gt 0)) {
+                $env:Path = "$InstallDir;$env:Path"
+            }
         }
-        if (-not (@($env:Path -split ';' | Where-Object { $_ -and (Test-SameFolder $_ $InstallDir) }).Count -gt 0)) {
-            $env:Path = "$InstallDir;$env:Path"
-        }
+        Say "try it:    '# Hello' | weavon -t html"
         Say 'next step: weavon doctor'
     } finally {
         Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
@@ -195,4 +206,4 @@ function Install-Weavon {
 }
 
 Install-Weavon -Version $Version -InstallDir $InstallDir -AsPandoc $AsPandoc.IsPresent -Force $Force.IsPresent `
-    -Uninstall $Uninstall.IsPresent -ReleaseBaseUrl $ReleaseBaseUrl
+    -Uninstall $Uninstall.IsPresent -NoModifyPath $NoModifyPath.IsPresent -ReleaseBaseUrl $ReleaseBaseUrl

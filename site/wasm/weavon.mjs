@@ -18,6 +18,8 @@ export const ResultCode = Object.freeze({
   CONVERT: 2,
   PANIC: 3,
   UTF8: 4,
+  CANCELLED: 5,
+  TIMEOUT: 6,
 });
 
 /** The largest buffer in bytes that the module accepts (32 MiB). */
@@ -25,8 +27,8 @@ export const MAX_REQUEST_BYTES = 32 * 1024 * 1024;
 
 /** An error of the module. `code` is one of the `ResultCode` values. */
 export class WeavonError extends Error {
-  constructor(message, code) {
-    super(message);
+  constructor(message, code, options) {
+    super(message, options);
     this.name = "WeavonError";
     this.code = code;
   }

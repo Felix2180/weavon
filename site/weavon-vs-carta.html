@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Weavon vs Carta 0.0.16 head-to-head comparison</title>
-<meta name="description" content="Quiet Apple Silicon comparison of Weavon 0.2.0 and Carta 0.0.16 across 11 conversion workloads, peak RSS, binary size, and Pandoc 3.13 byte parity.">
+<meta name="description" content="The 2026-12-04 Apple Silicon run of Weavon 0.2.0 and Carta 0.0.16 on 11 conversion workloads, peak RSS, binary size, and Pandoc 3.13 byte parity.">
 <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
@@ -25,19 +25,19 @@
 <meta property="og:site_name" content="Weavon">
 <meta property="og:type" content="article">
 <meta property="og:title" content="Weavon vs Carta 0.0.16 head-to-head comparison">
-<meta property="og:description" content="Quiet Apple Silicon comparison of Weavon 0.2.0 and Carta 0.0.16 across 11 conversion workloads, peak RSS, binary size, and Pandoc 3.13 byte parity.">
+<meta property="og:description" content="The 2026-12-04 Apple Silicon run of Weavon 0.2.0 and Carta 0.0.16 on 11 conversion workloads, peak RSS, binary size, and Pandoc 3.13 byte parity.">
 <meta property="og:url" content="https://weavon.org/weavon-vs-carta.html">
 <meta property="og:image" content="https://weavon.org/assets/og-card.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Weavon v0.2.0 monochrome card: weavon, Drop-in Pandoc 3.13 in 9.26 MB of Rust, five folded format sheets, 15.3x to 49.7x faster, 99.93% parity, and weavon.org.">
+<meta property="og:image:alt" content="Weavon v0.3.0 social card with the weavon wordmark, Drop-in Pandoc 3.14 in 8.68 MB of Rust, five folded format sheets, 23.3x to 104.7x faster, 99.93% parity, and weavon.org.">
 <meta property="og:locale" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Weavon vs Carta 0.0.16 head-to-head comparison">
-<meta name="twitter:description" content="Quiet Apple Silicon comparison of Weavon 0.2.0 and Carta 0.0.16 across 11 conversion workloads, peak RSS, binary size, and Pandoc 3.13 byte parity.">
+<meta name="twitter:description" content="The 2026-12-04 Apple Silicon run of Weavon 0.2.0 and Carta 0.0.16 on 11 conversion workloads, peak RSS, binary size, and Pandoc 3.13 byte parity.">
 <meta name="twitter:image" content="https://weavon.org/assets/og-card.png">
-<meta name="twitter:image:alt" content="Weavon v0.2.0 monochrome card: weavon, Drop-in Pandoc 3.13 in 9.26 MB of Rust, five folded format sheets, 15.3x to 49.7x faster, 99.93% parity, and weavon.org.">
+<meta name="twitter:image:alt" content="Weavon v0.3.0 social card with the weavon wordmark, Drop-in Pandoc 3.14 in 8.68 MB of Rust, five folded format sheets, 23.3x to 104.7x faster, 99.93% parity, and weavon.org.">
 <script>(function(){var r=document.documentElement;r.classList.add("js");try{var t=localStorage.getItem("weavon-theme");if(t==="dark"||t==="light"){r.dataset.theme=t;}else if(matchMedia("(prefers-color-scheme:dark)").matches){r.dataset.theme="dark";}else{r.dataset.theme="light";}}catch(e){r.dataset.theme="light";}})()</script>
 <script type="application/ld+json">
 {
@@ -47,12 +47,12 @@
       "@type": "TechArticle",
       "@id": "https://weavon.org/weavon-vs-carta.html#article",
       "headline": "Weavon vs Carta 0.0.16 head-to-head comparison",
-      "description": "Quiet Apple Silicon comparison of Weavon 0.2.0 and Carta 0.0.16 across 11 conversion workloads, peak RSS, binary size, and Pandoc 3.13 byte parity.",
+      "description": "The 2026-12-04 Apple Silicon run of Weavon 0.2.0 and Carta 0.0.16 on 11 conversion workloads, peak RSS, binary size, and Pandoc 3.13 byte parity.",
       "url": "https://weavon.org/weavon-vs-carta.html",
       "mainEntityOfPage": "https://weavon.org/weavon-vs-carta.html",
       "inLanguage": "en",
-      "datePublished": "2026-12-04",
-      "dateModified": "2026-12-04",
+      "datePublished": "2026-12-06",
+      "dateModified": "2026-12-06",
       "author": {
         "@id": "https://weavon.org/#organization"
       },
@@ -104,7 +104,7 @@
           "name": "Why is Carta faster on highlighted JSON to HTML and JSON to LaTeX?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Weavon compiles weavon-highlight with opt-level = \"z\" to keep its self-contained binary at 9.26 MB. Carta also skips MathML on json-html by default, saving work at the cost of Pandoc parity."
+            "text": "Weavon compiles weavon-highlight with opt-level = \"z\" to keep its self-contained binary small. Carta also skips MathML on json-html by default, saving work at the cost of Pandoc parity."
           }
         },
         {
@@ -112,7 +112,7 @@
           "name": "Does Weavon need an external syntax directory like Carta?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "No. Weavon compresses all 194 built-in Pandoc 3.13 syntax definitions inside the single 9.26 MB binary and unpacks them on first use."
+            "text": "No. Weavon compresses all 194 built-in syntax definitions inside the single 8.68 MB binary and unpacks them on first use."
           }
         },
         {
@@ -120,7 +120,7 @@
           "name": "Which converter uses less memory?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Weavon 0.2.0 uses lower peak RSS than Carta 0.0.16 on all 11 measured workloads, from 1.08x lower on JSON to HTML to 3.35x lower on DOCX to JSON (35.9 MiB vs 120.1 MiB)."
+            "text": "In the 2026-12-04 run, Weavon 0.2.0 uses lower peak RSS than Carta 0.0.16 on all 11 measured workloads, from 1.08x lower on JSON to HTML to 3.35x lower on DOCX to JSON (35.9 MiB vs 120.1 MiB)."
           }
         },
         {
@@ -128,7 +128,7 @@
           "name": "Which converter matches Pandoc 3.13 bytes more often?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Weavon matches Pandoc 3.13 byte for byte in all 11 timed cases, while default Carta 0.0.16 matches in 4 of 11 cases."
+            "text": "Weavon 0.2.0 matches Pandoc 3.13 byte for byte in all 11 timed cases, while default Carta 0.0.16 matches in 4 of 11 cases."
           }
         }
       ]
@@ -165,8 +165,9 @@
 <div class="article">
 <section id="summary" aria-labelledby="summary-title">
 <h2 id="summary-title">Eleven workloads on Apple Silicon ARM64</h2>
-<ul class="metrics"><li style="--i:0"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4.4 17.5a8.5 8.5 0 1 1 15.2 0"/><path d="M12 14.2l4.2-4.4"/><circle cx="12" cy="14.5" r="1.3"/></svg><strong class="metric-value">9 of 11</strong><span class="metric-label">Workloads where Weavon beats Carta on median time</span></li><li style="--i:1"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9.5 3v3M14.5 3v3M9.5 18v3M14.5 18v3M3 9.5h3M3 14.5h3M18 9.5h3M18 14.5h3"/></svg><strong class="metric-value">11 of 11</strong><span class="metric-label">Workloads where Weavon uses lower peak RSS</span></li><li style="--i:2"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><strong class="metric-value">11 vs 4</strong><span class="metric-label">Byte-equal cases against Pandoc 3.13 by default</span></li><li style="--i:3"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8.5h14l-1.3 10.7a2 2 0 0 1-2 1.8H8.3a2 2 0 0 1-2-1.8L5 8.5z"/><path d="M9 8.5a3 3 0 0 1 6 0"/></svg><strong class="metric-value">9.26 vs 16.37 MB</strong><span class="metric-label">Self-contained binary vs Carta plus syntax folder</span></li></ul>
-<div class="table-scroll"><table id="carta-table"><caption class="sr-only">Quiet Apple Silicon ARM64 medians for Weavon 0.2.0 and Carta 0.0.16 across 11 workloads (1 MB inputs, 106 KB DOCX).</caption>
+<ul class="metrics"><li style="--i:0"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4.4 17.5a8.5 8.5 0 1 1 15.2 0"/><path d="M12 14.2l4.2-4.4"/><circle cx="12" cy="14.5" r="1.3"/></svg><strong class="metric-value">9 of 11</strong><span class="metric-label">Workloads where Weavon beats Carta on median time</span></li><li style="--i:1"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9.5 3v3M14.5 3v3M9.5 18v3M14.5 18v3M3 9.5h3M3 14.5h3M18 9.5h3M18 14.5h3"/></svg><strong class="metric-value">11 of 11</strong><span class="metric-label">Workloads where Weavon uses lower peak RSS</span></li><li style="--i:2"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><strong class="metric-value">11 vs 4</strong><span class="metric-label">Byte-equal cases against Pandoc 3.13 by default</span></li><li style="--i:3"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8.5h14l-1.3 10.7a2 2 0 0 1-2 1.8H8.3a2 2 0 0 1-2-1.8L5 8.5z"/><path d="M9 8.5a3 3 0 0 1 6 0"/></svg><strong class="metric-value">8.68 MB vs 16.37 MB</strong><span class="metric-label">Weavon 0.3.0 binary vs Carta plus syntax folder</span></li></ul>
+<p class="prose">These rows come from the 2026-12-04 run of Weavon 0.2.0, Carta 0.0.16, and Pandoc 3.13. The results of Weavon 0.3.0 against Pandoc 3.14 are on the <a href="./benchmarks.html#wall-time">benchmarks page</a>.</p>
+<div class="table-scroll"><table id="carta-table"><caption class="sr-only">Quiet Apple Silicon ARM64 medians for Weavon 0.2.0 and Carta 0.0.16 across 11 workloads (1 MB inputs, 106 KB DOCX), measured on 2026-12-04.</caption>
 <thead><tr><th scope="col">Workload</th><th scope="col" class="num">Weavon 0.2.0</th><th scope="col" class="num">Carta 0.0.16</th><th scope="col" class="num">Weavon RSS</th><th scope="col" class="num">Carta RSS</th><th scope="col">Pandoc parity</th></tr></thead>
 <tbody>
 <tr><th scope="row">CommonMark to JSON</th><td class="num">28.51 ms</td><td class="num">50.32 ms</td><td class="num">27.1 MiB</td><td class="num">49.4 MiB</td><td>Both exact</td></tr>
@@ -184,10 +185,10 @@
 </section>
 <section id="scope" aria-labelledby="scope-title">
 <h2 id="scope-title">Deployment and feature scope</h2>
-<div class="table-scroll"><table id="carta-scope"><caption class="sr-only">Packaging and built-in capabilities of Weavon 0.2.0 and Carta 0.0.16.</caption>
-<thead><tr><th scope="col">Area</th><th scope="col">Weavon 0.2.0</th><th scope="col">Carta 0.0.16</th></tr></thead>
+<div class="table-scroll"><table id="carta-scope"><caption class="sr-only">Packaging and built-in capabilities of Weavon 0.3.0 and Carta 0.0.16.</caption>
+<thead><tr><th scope="col">Area</th><th scope="col">Weavon 0.3.0</th><th scope="col">Carta 0.0.16</th></tr></thead>
 <tbody>
-<tr><th scope="row">Install footprint</th><td>9.26 MB single stripped binary, zero extra files</td><td>11.52 MB binary plus 4.85 MB required <code>syntax/</code> folder (16.37 MB)</td></tr>
+<tr><th scope="row">Install footprint</th><td>8.68 MB single stripped binary, zero extra files</td><td>11.52 MB binary plus 4.85 MB required <code>syntax/</code> folder (16.37 MB)</td></tr>
 <tr><th scope="row">Highlight languages</th><td>194 built-in languages compressed inside the binary</td><td>External KDE XML files loaded from <code>syntax/</code></td></tr>
 <tr><th scope="row">Embedded PDF</th><td>Pure-Rust PDF 1.7 with Croscore fonts, presets, PDF/A-2u, PDF/UA-1</td><td>Requires external PDF engine</td></tr>
 <tr><th scope="row">Native tools</th><td>MCP, LSP, live preview, extract, redact, diff, chunk, lint, WASM filters</td><td>Converter focused on Pandoc CLI workflows</td></tr>
@@ -196,7 +197,7 @@
 <section id="where-carta-wins" aria-labelledby="where-carta-wins-title">
 <h2 id="where-carta-wins-title">Where Carta is the better choice</h2>
 <ul class="caveats">
-<li>Highlighted JSON to HTML (10.93 ms vs 13.95 ms) and highlighted JSON to LaTeX (13.21 ms vs 14.41 ms) run 1.2 to 3.0 ms faster in Carta because <code>weavon-highlight</code> compiles with <code>opt-level = "z"</code> for binary size, and Carta writes math spans instead of MathML by default.</li>
+<li>In the 2026-12-04 run, highlighted JSON to HTML (10.93 ms vs 13.95 ms) and highlighted JSON to LaTeX (13.21 ms vs 14.41 ms) ran 1.2 to 3.0 ms faster in Carta than in Weavon 0.2.0 because <code>weavon-highlight</code> compiles with <code>opt-level = "z"</code> for binary size, and Carta writes math spans instead of MathML by default.</li>
 <li>Carta keeps syntax XML files unpacked on disk in a separate <code>syntax/</code> directory, which is convenient if you prefer editing those XML files directly instead of passing <code>--syntax-definition</code>.</li>
 <li>If you want to benchmark multiple Rust converters against your own documents, run both side by side and diff the output with <code>cmp</code>.</li>
 </ul>
@@ -205,10 +206,10 @@
 <section class="band" id="faq" aria-labelledby="faq-title">
 <h2 class="band-title" id="faq-title">Questions</h2>
 <div class="faq-list faq">
-<details class="faq-item"><summary>Why is Carta faster on highlighted JSON to HTML and JSON to LaTeX?</summary><div class="faq-answer"><div class="faq-inner"><p>Weavon compiles <code>weavon-highlight</code> with <code>opt-level = &quot;z&quot;</code> to keep its self-contained binary at 9.26 MB. Carta also skips MathML on <code>json-html</code> by default, saving work at the cost of Pandoc parity.</p></div></div></details>
-<details class="faq-item"><summary>Does Weavon need an external syntax directory like Carta?</summary><div class="faq-answer"><div class="faq-inner"><p>No. Weavon compresses all 194 built-in Pandoc 3.13 syntax definitions inside the single 9.26 MB binary and unpacks them on first use.</p></div></div></details>
-<details class="faq-item"><summary>Which converter uses less memory?</summary><div class="faq-answer"><div class="faq-inner"><p>Weavon 0.2.0 uses lower peak RSS than Carta 0.0.16 on all 11 measured workloads, from 1.08x lower on JSON to HTML to 3.35x lower on DOCX to JSON (35.9 MiB vs 120.1 MiB).</p></div></div></details>
-<details class="faq-item"><summary>Which converter matches Pandoc 3.13 bytes more often?</summary><div class="faq-answer"><div class="faq-inner"><p>Weavon matches Pandoc 3.13 byte for byte in all 11 timed cases, while default Carta 0.0.16 matches in 4 of 11 cases.</p></div></div></details>
+<details class="faq-item"><summary>Why is Carta faster on highlighted JSON to HTML and JSON to LaTeX?</summary><div class="faq-answer"><div class="faq-inner"><p>Weavon compiles <code>weavon-highlight</code> with <code>opt-level = &quot;z&quot;</code> to keep its self-contained binary small. Carta also skips MathML on <code>json-html</code> by default, saving work at the cost of Pandoc parity.</p></div></div></details>
+<details class="faq-item"><summary>Does Weavon need an external syntax directory like Carta?</summary><div class="faq-answer"><div class="faq-inner"><p>No. Weavon compresses all 194 built-in syntax definitions inside the single 8.68 MB binary and unpacks them on first use.</p></div></div></details>
+<details class="faq-item"><summary>Which converter uses less memory?</summary><div class="faq-answer"><div class="faq-inner"><p>In the 2026-12-04 run, Weavon 0.2.0 uses lower peak RSS than Carta 0.0.16 on all 11 measured workloads, from 1.08x lower on JSON to HTML to 3.35x lower on DOCX to JSON (35.9 MiB vs 120.1 MiB).</p></div></div></details>
+<details class="faq-item"><summary>Which converter matches Pandoc 3.13 bytes more often?</summary><div class="faq-answer"><div class="faq-inner"><p>Weavon 0.2.0 matches Pandoc 3.13 byte for byte in all 11 timed cases, while default Carta 0.0.16 matches in 4 of 11 cases.</p></div></div></details>
 </div>
 </section>
 </div>
@@ -221,14 +222,14 @@
 </div>
 <div class="container footer-inner">
 <p class="brand brand-sm" aria-label="Weavon"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path d="M22 8H42L54 20V57H10V20Z" fill="none" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><path class="mk-ear mk-ear-l" d="M22 8V20H10Z" fill="var(--panda-ink)" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><path class="mk-ear mk-ear-r" d="M42 8V20H54Z" fill="var(--panda-ink)" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><g fill="var(--panda-ink)"><ellipse cx="24.5" cy="35.5" rx="4.6" ry="6.6" transform="rotate(32 24.5 35.5)"/><ellipse cx="39.5" cy="35.5" rx="4.6" ry="6.6" transform="rotate(-32 39.5 35.5)"/><ellipse cx="32" cy="46" rx="3.6" ry="2.6"/></g></svg></p>
-<nav class="footer-nav" aria-label="Footer"><a href="./">Overview</a><a href="./playground.html">Playground</a><a href="./benchmarks.html">Benchmarks</a><a href="./dashboard.html">Compatibility</a><a href="./install.html">Install</a><a href="https://github.com/weavon/weavon">GitHub</a><a href="https://github.com/weavon/weavon/releases">Releases</a><a href="https://github.com/weavon/weavon/blob/main/docs/INTEGRATIONS.md">Integrations</a></nav>
+<nav class="footer-nav" aria-label="Footer"><a href="./">Overview</a><a href="./playground.html">Playground</a><a href="./benchmarks.html">Benchmarks</a><a href="./dashboard.html">Compatibility</a><a href="./install.html">Install</a><a href="https://github.com/weavon/weavon">GitHub</a><a href="https://github.com/weavon/weavon/releases">Releases</a><a href="https://github.com/weavon/weavon/discussions/new?category=ideas">Ideas</a><a href="https://github.com/weavon/weavon/issues">Issues</a><a href="https://github.com/weavon/weavon/blob/main/docs/INTEGRATIONS.md">Integrations</a></nav>
 <details class="footer-more fold" open>
 <summary>Guides and feeds</summary>
 <nav class="footer-more-nav" aria-label="Guides and feeds"><a href="./pandoc-rust.html">Pandoc in Rust</a><a href="./weavon-vs-carta.html">Weavon vs Carta</a><a href="./weavon-vs-ferrodoc.html">Weavon vs ferrodoc</a><a href="./docx-to-markdown.html">DOCX to Markdown</a><a href="./pdf-to-markdown-rust.html">PDF to Markdown</a><a href="./markitdown-alternative.html">MarkItDown alternative</a><a href="./weavon-mcp.html">Weavon MCP</a><a href="./weavon-lsp.html">Weavon LSP</a><a href="./pandoc-replacement.html">Migration guide</a><a href="./faster-pandoc.html">Performance deep dive</a><a href="./better-pandoc.html">Native workflows</a><a href="./pandoc-vs-weavon.html">Compare tools</a><a href="./best-pandoc-alternative.html">Alternatives</a><a href="./markdown-to-pdf-without-latex.html">PDF without LaTeX</a><a href="./embedded-pdf.html">Embedded PDF</a><a href="./llm-rag-pipeline.html">LLM and RAG</a><a href="./pandoc-lua-filters-rust.html">Lua filters</a><a href="./docx-diff-tracked-changes.html">Word DOCX diff</a><a href="./pandoc-server-rust.html">HTTP server</a><a href="./pandoc-wasm-browser.html">Browser WebAssembly</a><a href="./pandoc-python-node-bindings.html">Python and Node</a><a href="./llms.txt">LLMs.txt</a><a href="./feed.xml">Atom feed</a></nav>
 </details>
 </div>
 <div class="container footer-legal">
-<span>Weavon 0.2.0, MIT or Apache-2.0. Independent project, design owed to John MacFarlane and the Pandoc contributors. See <code>THIRD_PARTY_NOTICES.md</code>.</span>
+<span>Weavon 0.3.0, MIT or Apache-2.0. Independent project, design owed to John MacFarlane and the Pandoc contributors. See <code>THIRD_PARTY_NOTICES.md</code>.</span>
 </div>
 </footer>
 <dialog class="pal" id="pal" aria-label="Quick jump" data-pages="[[&quot;./&quot;,&quot;Overview&quot;],[&quot;./playground.html&quot;,&quot;Playground&quot;],[&quot;./benchmarks.html&quot;,&quot;Benchmarks&quot;],[&quot;./dashboard.html&quot;,&quot;Compatibility&quot;],[&quot;./install.html&quot;,&quot;Install&quot;],[&quot;./pandoc-rust.html&quot;,&quot;Pandoc in Rust&quot;],[&quot;./weavon-vs-carta.html&quot;,&quot;Weavon vs Carta&quot;],[&quot;./weavon-vs-ferrodoc.html&quot;,&quot;Weavon vs ferrodoc&quot;],[&quot;./docx-to-markdown.html&quot;,&quot;DOCX to Markdown&quot;],[&quot;./pdf-to-markdown-rust.html&quot;,&quot;PDF to Markdown&quot;],[&quot;./markitdown-alternative.html&quot;,&quot;MarkItDown alternative&quot;],[&quot;./weavon-mcp.html&quot;,&quot;Weavon MCP&quot;],[&quot;./weavon-lsp.html&quot;,&quot;Weavon LSP&quot;],[&quot;./pandoc-replacement.html&quot;,&quot;Migration guide&quot;],[&quot;./faster-pandoc.html&quot;,&quot;Performance deep dive&quot;],[&quot;./better-pandoc.html&quot;,&quot;Native workflows&quot;],[&quot;./pandoc-vs-weavon.html&quot;,&quot;Compare tools&quot;],[&quot;./best-pandoc-alternative.html&quot;,&quot;Alternatives&quot;],[&quot;./markdown-to-pdf-without-latex.html&quot;,&quot;PDF without LaTeX&quot;],[&quot;./embedded-pdf.html&quot;,&quot;Embedded PDF&quot;],[&quot;./llm-rag-pipeline.html&quot;,&quot;LLM and RAG&quot;],[&quot;./pandoc-lua-filters-rust.html&quot;,&quot;Lua filters&quot;],[&quot;./docx-diff-tracked-changes.html&quot;,&quot;Word DOCX diff&quot;],[&quot;./pandoc-server-rust.html&quot;,&quot;HTTP server&quot;],[&quot;./pandoc-wasm-browser.html&quot;,&quot;Browser WebAssembly&quot;],[&quot;./pandoc-python-node-bindings.html&quot;,&quot;Python and Node&quot;],[&quot;https://github.com/weavon/weavon&quot;,&quot;GitHub&quot;]]">

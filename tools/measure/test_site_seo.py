@@ -32,6 +32,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SITE = ROOT / "site"
 ORIGIN = "https://weavon.org/"
 REPO = "https://github.com/weavon/weavon"
+IDEAS = f"{REPO}/discussions/new?category=ideas"
+ISSUES = f"{REPO}/issues"
 OG_IMAGE = f"{ORIGIN}assets/og-card.png"
 ROBOTS = "index,follow,max-image-preview:large,max-snippet:-1"
 INDEXNOW_KEY = "a8d3f6c2e9417b50d4f8c1e3a6b9072d"
@@ -39,8 +41,8 @@ GSC_FILE = "google2f74e80c9b2d96cd.html"
 LICENSES = ["https://spdx.org/licenses/MIT.html", "https://spdx.org/licenses/Apache-2.0.html"]
 
 EXPECTED_PAGES = {
-    "index.html": "Weavon, Pandoc 3.13 compatible document converter in Rust",
-    "pandoc-rust.html": "Pandoc in Rust, fast and Pandoc 3.13 compatible",
+    "index.html": "Weavon, Pandoc 3.14 compatible document converter in Rust",
+    "pandoc-rust.html": "Pandoc in Rust, fast and Pandoc 3.14 compatible",
     "weavon-vs-carta.html": "Weavon vs Carta 0.0.16 head-to-head comparison",
     "weavon-vs-ferrodoc.html": "Weavon vs ferrodoc 1.0.1 head-to-head comparison",
     "docx-to-markdown.html": "Convert Word DOCX to Markdown fast in Rust with Weavon",
@@ -61,10 +63,10 @@ EXPECTED_PAGES = {
     "pandoc-server-rust.html": "Rust pandoc-server replacement for HTTP and CGI",
     "pandoc-wasm-browser.html": "Run Pandoc in the browser with WebAssembly using Weavon",
     "pandoc-python-node-bindings.html": "Python and Node.js bindings for Pandoc conversion without subprocesses",
-    "benchmarks.html": "Weavon benchmarks against Pandoc 3.13, Carta, and ferrodoc",
+    "benchmarks.html": "Weavon benchmarks against Pandoc 3.14, Carta, and ferrodoc",
     "install.html": "Install Weavon on macOS, Linux, and Windows",
     "playground.html": "Weavon playground, convert documents in your browser",
-    "dashboard.html": "Weavon compatibility report for Pandoc 3.13",
+    "dashboard.html": "Weavon compatibility report for Pandoc 3.14",
 }
 
 EXPECTED_GRAPHS = {
@@ -153,6 +155,8 @@ FOOTER = [
     ("./install.html", "Install"),
     (REPO, "GitHub"),
     (f"{REPO}/releases", "Releases"),
+    (IDEAS, "Ideas"),
+    (ISSUES, "Issues"),
     (f"{REPO}/blob/main/docs/INTEGRATIONS.md", "Integrations"),
     ("./pandoc-rust.html", "Pandoc in Rust"),
     ("./weavon-vs-carta.html", "Weavon vs Carta"),
@@ -550,7 +554,6 @@ def llms_prose(text: str) -> str:
             continue
         line = re.sub(r"^\s*(- |> )", "", line)
         line = re.sub(r"`[^`]*`", "", line)
-        line = re.sub(r"\]\([^)]*\): ", "] ", line)
         line = re.sub(r"https?://\S+", "", line)
         lines.append(line)
     return "\n".join(lines)
@@ -571,6 +574,8 @@ def punctuation_problems(text: str) -> list[str]:
             ("word slash", re.search(r"[A-Za-z]/[A-Za-z]|[A-Za-z] / [A-Za-z]", clean) is not None),
             ("spaced hyphen", " - " in clean),
             ("ampersand or arrow", re.search(r"&|→|->", clean) is not None),
+            ("exclamation mark", re.search(r"(?<!#)!(?!\[|=)", clean) is not None),
+            ("em or en dash", re.search("[\u2013\u2014]", clean) is not None),
         ]
         problems += [f"{label}: {line.strip()}" for label, bad in checks if bad]
     return problems
@@ -619,6 +624,7 @@ class SiteSeoTests(unittest.TestCase):
                 self.assertEqual(page.html_attrs.get("lang"), "en")
                 description = page.metas["description"][0]
                 self.assertTrue(60 <= len(description) <= 170, f"description length {len(description)}")
+                self.assertEqual(punctuation_problems(llms_prose(description)), [], "meta description punctuation")
                 self.assertEqual(page.metas["robots"], [ROBOTS])
                 self.assertEqual(page.metas["color-scheme"], ["light dark"])
                 self.assertEqual(page.metas["theme-color"], ["#fafafa", "#080808"])
@@ -1033,6 +1039,9 @@ class SiteSeoTests(unittest.TestCase):
                        "Carta 0.0.16", "ferrodoc 1.0.1", "install.sh | sh", "brew install weavon/tap/weavon", "weavon mcp", "weavon lsp"):
             self.assertIn(caveat, full)
         self.assertIn("weavon setup --fonts", short)
+        for text in (short, full):
+            self.assertIn(IDEAS, text)
+            self.assertIn(ISSUES, text)
 
     # Data and receipts -----------------------------------------------------
 
@@ -1085,7 +1094,7 @@ class SiteSeoTests(unittest.TestCase):
         self.assertEqual(len(bench["release"]["conversions"]), len(results["program"]))
 
     def test_benchmark_tables_match_data(self) -> None:
-        bench = load("data/benchmarks-0.2.0.json")
+        bench = load(f"data/benchmarks-{load('data/latest.json')['weavonVersion']}.json")
         _, page = parse("benchmarks.html")
 
         def ms(value: float) -> str:
@@ -1126,7 +1135,7 @@ class SiteSeoTests(unittest.TestCase):
             self.assertLess(row["weavonPeakRssMiB"], row["pandocPeakRssMiB"])
         speedups = [row["pandocMs"] / row["weavonMs"] for row in bench["wallTime"]["rows"]]
         span = f"{min(speedups):.1f} to {max(speedups):.1f} times"
-        self.assertEqual(span, "15.3 to 49.7 times")
+        self.assertEqual(span, "23.3 to 104.7 times")
         for name in ("faster-pandoc.html", "pandoc-vs-weavon.html", "llms.txt", "llms-full.txt"):
             self.assertIn(span, (SITE / name).read_text(encoding="utf-8"), name)
         for name in ("benchmarks.html", "faster-pandoc.html", "weavon-vs-carta.html"):
@@ -1163,7 +1172,7 @@ class SiteSeoTests(unittest.TestCase):
     def test_honest_provenance_and_pandoc_acknowledgement(self) -> None:
         for path in text_files():
             text = path.read_text(encoding="utf-8")
-            self.assertNotRegex(text, r"clean[- ]room", f"stale clean-room wording in {path.relative_to(SITE)}")
+            self.assertNotRegex(text, r"(?i)clean[- ]room", f"stale provenance wording in {path.relative_to(SITE)}")
         for name in ("index.html", "llms.txt", "llms-full.txt"):
             text = (SITE / name).read_text(encoding="utf-8")
             self.assertIn("John MacFarlane", text, name)
@@ -1276,10 +1285,10 @@ class SiteSeoTests(unittest.TestCase):
         for widget in ('id="hero"', 'id="bench"', 'id="try"', 'id="spec"', 'id="install"', 'id="wb-input"', 'id="wb-preview"', 'id="secDock"', 'id="peek"', 'id="palBtn"'):
             self.assertEqual(raw.count(widget), 1, widget)
         self.assertEqual(re.findall(r'<a href="#([a-z]+)" data-sec=', raw), ["hero", "bench", "try", "spec", "install"])
-        self.assertIn("Pandoc 3.13", raw)
+        self.assertIn("Pandoc 3.14", raw)
         self.assertNotIn("100% drop-in", raw.lower())
         race = json.loads(html.unescape(re.search(r'data-bench="([^"]*)"', raw).group(1)))
-        bench = load("data/benchmarks-0.2.0.json")
+        bench = load(f"data/benchmarks-{load('data/latest.json')['weavonVersion']}.json")
         cases = {case["key"]: case for case in bench["competitors"]["cases"]}
         self.assertEqual([case["k"] for case in race["cases"]], list(cases))
         self.assertEqual([tool["n"] for tool in race["tools"]], ["weavon", "ferrodoc", "carta", "pandoc"])
@@ -1321,12 +1330,12 @@ class SiteSeoTests(unittest.TestCase):
             "brew install weavon/tap/weavon",
             "scoop install weavon/weavon",
             "cargo binstall --git https://github.com/weavon/weavon weavon-cli",
-            "- uses: weavon/weavon@v0.2.0",
+            "- uses: weavon/weavon@v0.3.0",
             "ghcr.io/weavon/weavon",
             "id: weavon-lint",
             "pip install weavon",
             "npm install weavon",
-            "code --install-extension weavon-0.2.0.vsix",
+            "code --install-extension weavon-0.3.0.vsix",
             "/plugins/weavon.nvim",
         )
         for command in commands:
