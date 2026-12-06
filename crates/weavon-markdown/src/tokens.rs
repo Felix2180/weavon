@@ -343,7 +343,7 @@ fn same_line_tokens_stay_on_line(t: &str, rules: TokenRules) -> bool {
                             _ => p += 1,
                         }
                     }
-                    if p >= len {
+                    if p >= len || depth != 0 {
                         return false;
                     }
                 }
@@ -356,6 +356,9 @@ fn same_line_tokens_stay_on_line(t: &str, rules: TokenRules) -> bool {
                     let mut close_paren = None;
                     while k < len {
                         let c = bytes[k];
+                        if matches!(c, b'(' | b')') {
+                            return false;
+                        }
                         if c == q && slashes.is_multiple_of(2) {
                             let mut after = k + 1;
                             while after < len && bytes[after].is_ascii_whitespace() {

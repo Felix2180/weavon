@@ -85,7 +85,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     atoms: range,
                 } => {
                     if !props.has_formatting() {
-                        prev_was_code = false;
+                        let before = out.len();
                         if push_atom_range(atoms, text_buf, range, out, 0) {
                             has_fmt_or_special = true;
                         }
@@ -100,6 +100,9 @@ impl<'a, 'b> Converter<'a, 'b> {
                             {
                                 has_fmt_or_special = true;
                             }
+                        }
+                        if out.len() != before {
+                            prev_was_code = false;
                         }
                     } else if props.is_code_char() {
                         let mut text = Text::default();
@@ -129,8 +132,11 @@ impl<'a, 'b> Converter<'a, 'b> {
                         {
                             has_fmt_or_special = true;
                         }
+                        let before = out.len();
                         finish_code_run(&props, text, trailing, out);
-                        prev_was_code = true;
+                        if out.len() != before {
+                            prev_was_code = true;
+                        }
                     } else {
                         has_fmt_or_special = true;
                         prev_was_code = false;
@@ -172,7 +178,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     title,
                     mut items,
                 } => {
-                    prev_was_code = false;
+                    let before = out.len();
                     let (inner, _) = self.render_items(&mut items, atoms, text_buf);
                     emit_wrapped_moving_spaces(inner, out, |core| {
                         Inline::link(
@@ -181,6 +187,9 @@ impl<'a, 'b> Converter<'a, 'b> {
                             Target::new(target.clone(), title.clone()),
                         )
                     });
+                    if out.len() != before {
+                        prev_was_code = false;
+                    }
                 }
                 RawInline::FormatBarrier => {
                     has_fmt_or_special = true;
@@ -1308,5 +1317,32 @@ mod tests {
             work <= 10 * PAIRS,
             "{work} normalized or lifted items for {PAIRS} barriers"
         );
+    }
+
+    #[test]
+    fn empty_hyperlink_does_not_split_adjacent_inline_code() {
+        let code_props = RunProps::default().with_style(
+            Some("VerbatimChar"),
+            crate::styles::StyleNames::from(vec!["VerbatimChar".into()]),
+        );
+        assert!(code_props.is_code_char());
+
+        let mut atoms = Vec::new();
+        let mut text_buf = String::new();
+        let mut items = vec![
+            run(code_props.clone(), "a", &mut atoms, &mut text_buf),
+            RawInline::Link {
+                target: Text::from("#x"),
+                title: Text::default(),
+                items: Vec::new(),
+            },
+            run(code_props, "b", &mut atoms, &mut text_buf),
+        ];
+        let inlines = with_converter(false, |conv| {
+            conv.run_atoms = atoms;
+            conv.run_text_buf = text_buf;
+            conv.render_raw_inlines(&mut items)
+        });
+        assert_eq!(inlines, vec![Inline::code(Attr::default(), "ab".into())]);
     }
 }

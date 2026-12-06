@@ -1346,4 +1346,26 @@ mod tests {
             vec![Block::Para(vec![Inline::Str("aς".into())])]
         );
     }
+
+    #[test]
+    fn vertical_tab_does_not_advance_line_in_error_position() {
+        use weavon_core::{LogMessage, SourcePos};
+
+        let mut context = Context::pure();
+        context.hold_messages();
+        read(
+            &Sources::from_text("123456\n\x0B#"),
+            &options("latex"),
+            &mut context,
+        )
+        .expect("parse");
+        let messages = context.release_messages();
+        assert_eq!(
+            messages,
+            vec![LogMessage::ParsingUnescaped(
+                "#".into(),
+                SourcePos::new("", 2, 2),
+            )]
+        );
+    }
 }

@@ -337,7 +337,7 @@ fn canonicalize_compact(input: &str, tokens: &mut CompactTokens) {
         let tok = tokens.tokens[i];
         match tok.kind() {
             CompactKind::Open => {
-                let name = tok.text.resolve(input, &tokens.arena);
+                let name = tokens.resolve(input, tok.text);
                 if let Some(declaration) = name.strip_prefix('!') {
                     if !declaration
                         .bytes()
@@ -358,7 +358,7 @@ fn canonicalize_compact(input: &str, tokens: &mut CompactTokens) {
                     let range = tok.attr_range().as_range();
                     for j in range {
                         if let Some(attr) = tokens.attrs.get(j).copied() {
-                            let key = attr.key.resolve(input, &tokens.arena);
+                            let key = tokens.resolve(input, attr.key);
                             if !canonical(key) {
                                 let lowered = lower(key);
                                 tokens.attrs[j].key = tokens.push_arena(&lowered);
@@ -368,7 +368,7 @@ fn canonicalize_compact(input: &str, tokens: &mut CompactTokens) {
                 }
             }
             CompactKind::Close => {
-                let name = tok.text.resolve(input, &tokens.arena);
+                let name = tokens.resolve(input, tok.text);
                 if !canonical_tag(name) {
                     let lowered = lower(name);
                     let target = match lowered.rsplit_once(':') {

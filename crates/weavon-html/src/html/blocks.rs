@@ -301,6 +301,7 @@ impl Html<'_> {
                 if no_item_class
                     && self.slides.is_none()
                     && let [Block::Plain(inlines)] = definition.as_slice()
+                    && self.inlines_present(inlines)
                 {
                     let def_depth = self.enter(depth)?;
                     self.out.text_sized("<dd>", 4);
@@ -628,6 +629,7 @@ impl Html<'_> {
                 && self.slides.is_none()
                 && let [Block::Plain(inlines)] = item.as_slice()
                 && task_marker(item).is_none()
+                && self.inlines_present(inlines)
             {
                 let item_depth = self.enter(depth)?;
                 self.out.text_sized("<li>", 4);

@@ -219,6 +219,15 @@ fn to_byte_span(start: usize, end: usize) -> (u32, u32) {
 /// High bit of [`TextSpan::start`]: `0` = slice of source input, `1` = slice of `CompactTokens::arena`.
 const ARENA_BIT: u32 = 1 << 31;
 
+/// Sentinel length marking a wide span whose `(start, len)` lives in `CompactTokens::wide_spans`.
+const WIDE_SPAN_LEN: u32 = u32::MAX;
+
+/// Maximum byte offset directly representable in a compact [`TextSpan`] (`2 GiB - 1`).
+const MAX_COMPACT_OFFSET: usize = (ARENA_BIT - 1) as usize;
+
+/// Maximum byte length directly representable in a compact [`TextSpan`] (`4 GiB - 2`).
+const MAX_COMPACT_LEN: usize = (WIDE_SPAN_LEN - 1) as usize;
+
 /// Compact `Copy` byte span into either the source input or [`CompactTokens::arena`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TextSpan {
@@ -232,6 +241,7 @@ impl TextSpan {
 
     #[inline]
     pub(crate) fn source(start: usize, len: usize) -> Self {
+        debug_assert!(start <= MAX_COMPACT_OFFSET && len <= MAX_COMPACT_LEN);
         Self {
             start: (start as u32) & !ARENA_BIT,
             len: len as u32,
@@ -240,10 +250,16 @@ impl TextSpan {
 
     #[inline]
     pub(crate) fn arena(start: usize, len: usize) -> Self {
+        debug_assert!(start <= MAX_COMPACT_OFFSET && len <= MAX_COMPACT_LEN);
         Self {
             start: (start as u32) | ARENA_BIT,
             len: len as u32,
         }
+    }
+
+    #[inline]
+    fn is_wide(self) -> bool {
+        self.len == WIDE_SPAN_LEN
     }
 
     /// Returns `true` when this span borrows directly from the source input.
@@ -267,7 +283,7 @@ impl TextSpan {
     /// Resolves this span against `input` and `arena`.
     #[inline]
     pub fn resolve<'a>(self, input: &'a str, arena: &'a str) -> &'a str {
-        if self.len == 0 {
+        if self.len == 0 || self.is_wide() {
             return "";
         }
         let start = (self.start & !ARENA_BIT) as usize;
@@ -276,6 +292,34 @@ impl TextSpan {
             input.get(start..end).unwrap_or("")
         } else {
             arena.get(start..end).unwrap_or("")
+        }
+    }
+}
+
+#[inline]
+fn encode_span(
+    start: usize,
+    len: usize,
+    is_arena: bool,
+    wide_spans: &mut Vec<(usize, usize)>,
+) -> TextSpan {
+    if len == 0 {
+        return TextSpan::EMPTY;
+    }
+    if start <= MAX_COMPACT_OFFSET && len <= MAX_COMPACT_LEN {
+        if is_arena {
+            TextSpan::arena(start, len)
+        } else {
+            TextSpan::source(start, len)
+        }
+    } else {
+        let idx = wide_spans.len();
+        debug_assert!(idx <= MAX_COMPACT_OFFSET);
+        wide_spans.push((start, len));
+        let tag = if is_arena { ARENA_BIT } else { 0 };
+        TextSpan {
+            start: (idx as u32) | tag,
+            len: WIDE_SPAN_LEN,
         }
     }
 }
@@ -385,13 +429,45 @@ pub struct CompactTokens {
     pub attrs: Vec<CompactAttr>,
     /// Arena storing entity-decoded or canonicalized strings.
     pub arena: String,
+    /// Overflow table for spans whose offset exceeds 2 GiB (`MAX_COMPACT_OFFSET`)
+    /// or whose length exceeds `MAX_COMPACT_LEN`. Empty for all inputs `< 2 GiB`.
+    wide_spans: Vec<(usize, usize)>,
 }
 
 impl CompactTokens {
     /// Resolves a [`TextSpan`] against `input` and `self.arena`.
     #[inline]
     pub fn resolve<'a>(&'a self, input: &'a str, span: TextSpan) -> &'a str {
+        if span.is_wide() {
+            let idx = (span.start & !ARENA_BIT) as usize;
+            let Some(&(start, len)) = self.wide_spans.get(idx) else {
+                return "";
+            };
+            let end = start.saturating_add(len);
+            return if span.is_source() {
+                input.get(start..end).unwrap_or("")
+            } else {
+                self.arena.get(start..end).unwrap_or("")
+            };
+        }
         span.resolve(input, &self.arena)
+    }
+
+    #[inline]
+    fn source_slice<'a>(&self, input: &'a str, span: TextSpan) -> Option<&'a str> {
+        if !span.is_source() {
+            return None;
+        }
+        if span.is_empty() {
+            return Some("");
+        }
+        let (start, len) = if span.is_wide() {
+            *self.wide_spans.get((span.start & !ARENA_BIT) as usize)?
+        } else {
+            ((span.start & !ARENA_BIT) as usize, span.len as usize)
+        };
+        let end = start.saturating_add(len);
+        Some(input.get(start..end).unwrap_or(""))
     }
 
     /// Pushes an owned string into `self.arena` and returns its [`TextSpan`].
@@ -402,14 +478,14 @@ impl CompactTokens {
         }
         let start = self.arena.len();
         self.arena.push_str(text);
-        TextSpan::arena(start, text.len())
+        encode_span(start, text.len(), true, &mut self.wide_spans)
     }
 
     /// Returns a resolved view of the token at `index`.
     #[inline]
     pub fn view<'a>(&'a self, input: &'a str, index: usize) -> Option<CompactTokenView<'a>> {
         let tok = *self.tokens.get(index)?;
-        let text = tok.text.resolve(input, &self.arena);
+        let text = self.resolve(input, tok.text);
         Some(match tok.kind() {
             CompactKind::Open => CompactTokenView::Open(text, tok.attr_range()),
             CompactKind::Close => CompactTokenView::Close(text),
@@ -554,10 +630,10 @@ impl TextBuf {
     }
 
     #[inline]
-    fn take_span(&mut self, arena: &mut String) -> TextSpan {
+    fn take_span(&mut self, arena: &mut String, wide_spans: &mut Vec<(usize, usize)>) -> TextSpan {
         match std::mem::replace(self, Self::Empty) {
             Self::Empty => TextSpan::EMPTY,
-            Self::Slice(start, end) => TextSpan::source(start, end - start),
+            Self::Slice(start, end) => encode_span(start, end - start, false, wide_spans),
             Self::Owned(owned) => {
                 if owned.is_empty() {
                     return TextSpan::EMPTY;
@@ -565,7 +641,7 @@ impl TextBuf {
                 let start = arena.len();
                 let len = owned.len();
                 arena.push_str(&owned);
-                TextSpan::arena(start, len)
+                encode_span(start, len, true, wide_spans)
             }
         }
     }
@@ -739,6 +815,7 @@ struct CompactLexer<'a> {
     tokens: Vec<CompactToken>,
     attrs: Vec<CompactAttr>,
     arena: String,
+    wide_spans: Vec<(usize, usize)>,
     text: TextBuf,
     text_start: usize,
     /// Conservative hint: `true` when every emitted tag and attribute name is
@@ -757,6 +834,7 @@ pub fn tokenize_compact(input: &str) -> (CompactTokens, bool) {
         tokens: Vec::with_capacity(2 * tags + 1),
         attrs: Vec::with_capacity(eqs),
         arena: String::new(),
+        wide_spans: Vec::new(),
         text: TextBuf::Empty,
         text_start: 0,
         all_canonical: true,
@@ -767,6 +845,7 @@ pub fn tokenize_compact(input: &str) -> (CompactTokens, bool) {
             tokens: lexer.tokens,
             attrs: lexer.attrs,
             arena: lexer.arena,
+            wide_spans: lexer.wide_spans,
         },
         lexer.all_canonical,
     )
@@ -786,20 +865,15 @@ pub fn tokenize_borrowed(input: &str) -> BorrowedTokens<'_> {
 /// for HTML parsing.
 pub fn tokenize_borrowed_with_canonical_hint(input: &str) -> (BorrowedTokens<'_>, bool) {
     let (compact, all_canonical) = tokenize_compact(input);
-    let arena = &compact.arena;
     let span_to_cow = |span: TextSpan| -> Cow<'_, str> {
-        if span.is_empty() {
-            Cow::Borrowed("")
-        } else if span.is_source() {
-            let start = (span.start & !ARENA_BIT) as usize;
-            let end = start + span.len as usize;
-            Cow::Borrowed(input.get(start..end).unwrap_or(""))
+        if let Some(borrowed) = compact.source_slice(input, span) {
+            Cow::Borrowed(borrowed)
         } else {
-            Cow::Owned(span.resolve(input, arena).to_owned())
+            Cow::Owned(compact.resolve(input, span).to_owned())
         }
     };
     let mut tokens = Vec::with_capacity(compact.tokens.len());
-    for tok in compact.tokens {
+    for &tok in &compact.tokens {
         let text = span_to_cow(tok.text);
         let kind = match tok.kind() {
             CompactKind::Open => BorrowedTokenKind::Open(text, tok.attr_range()),
@@ -813,7 +887,7 @@ pub fn tokenize_borrowed_with_canonical_hint(input: &str) -> (BorrowedTokens<'_>
         });
     }
     let mut attrs = Vec::with_capacity(compact.attrs.len());
-    for attr in compact.attrs {
+    for &attr in &compact.attrs {
         attrs.push((span_to_cow(attr.key), span_to_cow(attr.value)));
     }
     (BorrowedTokens { tokens, attrs }, all_canonical)
@@ -1010,7 +1084,7 @@ impl<'a> CompactLexer<'a> {
             return;
         }
         let start = self.text_start;
-        let text = self.text.take_span(&mut self.arena);
+        let text = self.text.take_span(&mut self.arena, &mut self.wide_spans);
         self.tokens.push(CompactToken::new(
             CompactKind::Text,
             text,
@@ -1067,9 +1141,10 @@ impl<'a> CompactLexer<'a> {
                         _ => false,
                     });
             if followed_by_tag {
+                let span = encode_span(mark, end - mark, false, &mut self.wide_spans);
                 self.tokens.push(CompactToken::new(
                     CompactKind::Text,
-                    TextSpan::source(mark, end - mark),
+                    span,
                     to_byte_span(mark, end),
                     AttrRange::default(),
                 ));
@@ -1181,12 +1256,8 @@ impl<'a> CompactLexer<'a> {
         if !self.eof() && self.head_byte() == b'>' {
             self.byte += 1;
         }
-        self.push_token(
-            CompactKind::Comment,
-            TextSpan::source(start, end - start),
-            AttrRange::default(),
-            mark,
-        );
+        let span = encode_span(start, end - start, false, &mut self.wide_spans);
+        self.push_token(CompactKind::Comment, span, AttrRange::default(), mark);
     }
 
     fn cdata(&mut self) {
@@ -1283,7 +1354,7 @@ impl<'a> CompactLexer<'a> {
                 }
             };
         }
-        let content = text.take_span(&mut self.arena);
+        let content = text.take_span(&mut self.arena, &mut self.wide_spans);
         self.push_token(CompactKind::Comment, content, AttrRange::default(), mark);
     }
 
@@ -1300,7 +1371,7 @@ impl<'a> CompactLexer<'a> {
         let first_or = BYTE_FLAGS[usize::from(bytes[name_start])];
         let name_or = self.scan_until_mask_or(name_mask, first_or);
         let name_len = self.byte - name_start;
-        let name_span = TextSpan::source(name_start, name_len);
+        let name_span = encode_span(name_start, name_len, false, &mut self.wide_spans);
         if self.all_canonical {
             match tag_type {
                 TagType::Decl => {
@@ -1359,9 +1430,10 @@ impl<'a> CompactLexer<'a> {
                          has_val: &mut bool,
                          open_name: &mut bool,
                          attrs: &mut Vec<CompactAttr>,
-                         arena: &mut String| {
+                         arena: &mut String,
+                         wide_spans: &mut Vec<(usize, usize)>| {
             if *has_val {
-                let val_span = cur_val.take_span(arena);
+                let val_span = cur_val.take_span(arena, wide_spans);
                 if !is_close {
                     if *open_name {
                         if let Some(last) = attrs.last_mut() {
@@ -1427,7 +1499,8 @@ impl<'a> CompactLexer<'a> {
                         if (att_or & FLAG_NON_CANONICAL) != 0 {
                             self.all_canonical = false;
                         }
-                        let key_span = TextSpan::source(start, self.byte - start);
+                        let key_span =
+                            encode_span(start, self.byte - start, false, &mut self.wide_spans);
                         // Fast path: `key="plain"` or `key='plain'` with no `&` entity.
                         if self.byte + 1 < bytes.len() && bytes[self.byte] == b'=' {
                             let q = bytes[self.byte + 1];
@@ -1436,9 +1509,15 @@ impl<'a> CompactLexer<'a> {
                                 let val_end = find_two_bytes(bytes, val_start, q, b'&');
                                 if val_end < bytes.len() && bytes[val_end] == q {
                                     if !is_close {
+                                        let value = encode_span(
+                                            val_start,
+                                            val_end - val_start,
+                                            false,
+                                            &mut self.wide_spans,
+                                        );
                                         self.attrs.push(CompactAttr {
                                             key: key_span,
-                                            value: TextSpan::source(val_start, val_end - val_start),
+                                            value,
                                         });
                                     }
                                     open_name = false;
@@ -1510,7 +1589,8 @@ impl<'a> CompactLexer<'a> {
                         if (att_or & FLAG_NON_CANONICAL) != 0 {
                             self.all_canonical = false;
                         }
-                        let key_span = TextSpan::source(start, self.byte - start);
+                        let key_span =
+                            encode_span(start, self.byte - start, false, &mut self.wide_spans);
                         if self.byte + 1 < bytes.len() && bytes[self.byte] == b'=' {
                             let q = bytes[self.byte + 1];
                             if q == b'"' || q == b'\'' {
@@ -1518,9 +1598,15 @@ impl<'a> CompactLexer<'a> {
                                 let val_end = find_two_bytes(bytes, val_start, q, b'&');
                                 if val_end < bytes.len() && bytes[val_end] == q {
                                     if !is_close {
+                                        let value = encode_span(
+                                            val_start,
+                                            val_end - val_start,
+                                            false,
+                                            &mut self.wide_spans,
+                                        );
                                         self.attrs.push(CompactAttr {
                                             key: key_span,
-                                            value: TextSpan::source(val_start, val_end - val_start),
+                                            value,
                                         });
                                     }
                                     open_name = false;
@@ -1584,6 +1670,7 @@ impl<'a> CompactLexer<'a> {
                             &mut open_name,
                             &mut self.attrs,
                             &mut self.arena,
+                            &mut self.wide_spans,
                         );
                         state = TagState::AfterAttValueQuoted;
                     } else if b == b'&' {
@@ -1609,6 +1696,7 @@ impl<'a> CompactLexer<'a> {
                                 &mut open_name,
                                 &mut self.attrs,
                                 &mut self.arena,
+                                &mut self.wide_spans,
                             );
                             state = TagState::BeforeAttName;
                         }
@@ -1619,6 +1707,7 @@ impl<'a> CompactLexer<'a> {
                                 &mut open_name,
                                 &mut self.attrs,
                                 &mut self.arena,
+                                &mut self.wide_spans,
                             );
                             break TagEnd::Plain;
                         }
@@ -1629,6 +1718,7 @@ impl<'a> CompactLexer<'a> {
                                 &mut open_name,
                                 &mut self.attrs,
                                 &mut self.arena,
+                                &mut self.wide_spans,
                             );
                             state = TagState::XmlClose;
                         }
@@ -1675,6 +1765,7 @@ impl<'a> CompactLexer<'a> {
             &mut open_name,
             &mut self.attrs,
             &mut self.arena,
+            &mut self.wide_spans,
         );
         if is_close {
             self.push_token(CompactKind::Close, name_span, AttrRange::default(), mark);
@@ -2318,5 +2409,60 @@ mod tests {
         assert_eq!(line_column_at("a\tb\nc", 2), (1, 9));
         assert_eq!(line_column_at("a\tb\nc", 4), (2, 1));
         assert_eq!(line_column_at("a\tb\nc", 999), (2, 2));
+    }
+
+    #[test]
+    fn wide_text_spans_do_not_wrap_at_2gib_boundary() {
+        assert_eq!(std::mem::size_of::<TextSpan>(), 8);
+        assert_eq!(std::mem::size_of::<CompactToken>(), 24);
+
+        let mut wide_spans = Vec::new();
+        // Just below 2 GiB stays compact and does not touch wide_spans.
+        let compact_max = encode_span(MAX_COMPACT_OFFSET, 12, false, &mut wide_spans);
+        assert!(!compact_max.is_wide());
+        assert!(compact_max.is_source());
+        assert_eq!(compact_max.len(), 12);
+        assert!(wide_spans.is_empty());
+
+        // Exact 2 GiB source offset spills to wide_spans without clearing bit 31.
+        let two_gib = 1usize << 31;
+        let wide_src = encode_span(two_gib, 5, false, &mut wide_spans);
+        assert!(wide_src.is_wide());
+        assert!(wide_src.is_source());
+        assert_eq!(wide_spans[0], (two_gib, 5));
+
+        // Arena offset >= 2 GiB preserves arena flag and exact offset.
+        let wide_arena = encode_span(two_gib + 123, 7, true, &mut wide_spans);
+        assert!(wide_arena.is_wide());
+        assert!(!wide_arena.is_source());
+        assert_eq!(wide_spans[1], (two_gib + 123, 7));
+
+        // Length equal to sentinel (u32::MAX) also spills cleanly instead of colliding.
+        let wide_len = encode_span(4, WIDE_SPAN_LEN as usize, false, &mut wide_spans);
+        assert!(wide_len.is_wide());
+        assert!(wide_len.is_source());
+        assert_eq!(wide_spans[2], (4, WIDE_SPAN_LEN as usize));
+
+        // Verify CompactTokens::resolve and source_slice resolve wide source & arena spans.
+        let input = "01234hello_world";
+        let arena = "abcdefARENA_TEXT";
+        let tokens = CompactTokens {
+            tokens: Vec::new(),
+            attrs: Vec::new(),
+            arena: arena.to_string(),
+            wide_spans: vec![(5, 11), (6, 10)],
+        };
+        let src_span = TextSpan {
+            start: 0,
+            len: WIDE_SPAN_LEN,
+        };
+        let arena_span = TextSpan {
+            start: 1 | ARENA_BIT,
+            len: WIDE_SPAN_LEN,
+        };
+        assert_eq!(tokens.resolve(input, src_span), "hello_world");
+        assert_eq!(tokens.source_slice(input, src_span), Some("hello_world"));
+        assert_eq!(tokens.resolve(input, arena_span), "ARENA_TEXT");
+        assert_eq!(tokens.source_slice(input, arena_span), None);
     }
 }

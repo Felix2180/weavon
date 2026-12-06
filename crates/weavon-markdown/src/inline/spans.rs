@@ -427,21 +427,24 @@ impl<'s> Inl<'_, 's> {
             if let Some((k, (body, bytes))) = self.p.notes.get_key_value(key_str) {
                 let bytes = *bytes;
                 let key_rc = Rc::clone(k);
-                let entry = match body {
-                    crate::block::NoteBody::Blocks(blocks) => Ok(blocks.clone()),
-                    crate::block::NoteBody::PlainLine(src, start, end) => {
-                        Err((Rc::clone(src), *start, *end))
-                    }
-                };
                 self.i = close + 1;
                 self.p.used_notes.push(key_rc);
                 if self.p.counting {
                     self.p.note_number += 1;
                     return true;
                 }
-                if !self.p.charge_expansion(bytes) {
+                if let Some(left) = self.p.expansion_left.checked_sub(bytes) {
+                    self.p.expansion_left = left;
+                } else {
+                    let _ = self.p.charge_expansion(bytes);
                     return true;
                 }
+                let entry = match body {
+                    crate::block::NoteBody::Blocks(blocks) => Ok(blocks.clone()),
+                    crate::block::NoteBody::PlainLine(src, start, end) => {
+                        Err((Rc::clone(src), *start, *end))
+                    }
+                };
                 match entry {
                     Ok(blocks) => {
                         let note = self.note(blocks);

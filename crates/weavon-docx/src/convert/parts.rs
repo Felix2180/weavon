@@ -118,7 +118,7 @@ pub(super) struct RelsIndex {
     decoded: String,
     dense_rids: Vec<RelSpan>,
     sparse: HashMap<Text, RelSpan>,
-    internal: Vec<(SpanRef, SpanRef)>,
+    internal: Vec<(SpanRef, SpanRef, SpanRef)>,
 }
 
 impl RelsIndex {
@@ -137,13 +137,15 @@ impl RelsIndex {
     }
 
     fn find_internal_target(&self, part: &str, suffix: &str) -> Option<String> {
-        self.internal.iter().find_map(|&(kind_span, target_span)| {
-            let kind = kind_span.resolve(&self.source, &self.decoded);
-            kind.ends_with(suffix).then(|| {
-                let target = target_span.resolve(&self.source, &self.decoded);
-                resolve_target(part, target)
-            })?
-        })
+        self.internal
+            .iter()
+            .find_map(|&(_, kind_span, target_span)| {
+                let kind = kind_span.resolve(&self.source, &self.decoded);
+                kind.ends_with(suffix).then(|| {
+                    let target = target_span.resolve(&self.source, &self.decoded);
+                    resolve_target(part, target)
+                })?
+            })
     }
 
     fn parse_bytes(bytes: Vec<u8>, limits: &XmlLimits) -> Self {
@@ -186,12 +188,19 @@ impl RelsIndex {
         for el in root.elements() {
             if let Some(rel) = parse_relationship_el(el) {
                 let target_span = push_decoded_span(&mut out.decoded, &rel.target);
-                if !rel.external {
-                    let kind_span = push_decoded_span(&mut out.decoded, &rel.kind);
-                    out.internal.push((kind_span, target_span));
-                }
                 let entry = RelSpan::new(target_span, rel.external);
-                out.sparse.insert(rel.id, entry);
+                let replaced = out.sparse.insert(rel.id.clone(), entry).is_some();
+                if replaced {
+                    let id_str = rel.id.as_str();
+                    out.internal.retain(|&(prev_id, _, _)| {
+                        prev_id.resolve(&out.source, &out.decoded) != id_str
+                    });
+                }
+                if !rel.external {
+                    let id_span = push_decoded_span(&mut out.decoded, &rel.id);
+                    let kind_span = push_decoded_span(&mut out.decoded, &rel.kind);
+                    out.internal.push((id_span, kind_span, target_span));
+                }
             }
         }
         out
@@ -286,7 +295,7 @@ fn try_parse_rels_fast(
     let mut decoded = String::new();
     let mut dense_rids: Vec<RelSpan> = Vec::new();
     let mut sparse: HashMap<Text, RelSpan> = HashMap::new();
-    let mut internal: Vec<(SpanRef, SpanRef)> = Vec::new();
+    let mut internal: Vec<(SpanRef, SpanRef, SpanRef)> = Vec::new();
 
     let ok = parse_rels_body(
         &source,
@@ -317,7 +326,7 @@ fn parse_rels_body(
     decoded: &mut String,
     dense_rids: &mut Vec<RelSpan>,
     sparse: &mut HashMap<Text, RelSpan>,
-    internal: &mut Vec<(SpanRef, SpanRef)>,
+    internal: &mut Vec<(SpanRef, SpanRef, SpanRef)>,
 ) -> bool {
     let bytes = source.as_bytes();
     let len = bytes.len();
@@ -582,20 +591,25 @@ fn parse_rels_body(
         }
 
         if let (Some(id_sp), Some(kind_sp), Some(target_sp)) = (id_span, kind_span, target_span) {
-            if !external {
-                internal.push((kind_sp, target_sp));
-            }
             let entry = RelSpan::new(target_sp, external);
             let id_str = id_sp.resolve(source, decoded);
-            if let Some(idx) = parse_dense_rid(id_str)
+            let replaced = if let Some(idx) = parse_dense_rid(id_str)
                 && idx < max_dense_idx
             {
                 if idx >= dense_rids.len() {
                     dense_rids.resize(idx + 1, RelSpan::EMPTY);
                 }
+                let prev = dense_rids[idx];
                 dense_rids[idx] = entry;
+                prev.is_present()
             } else {
-                sparse.insert(Text::from(id_str), entry);
+                sparse.insert(Text::from(id_str), entry).is_some()
+            };
+            if replaced {
+                internal.retain(|&(prev_id, _, _)| prev_id.resolve(source, decoded) != id_str);
+            }
+            if !external {
+                internal.push((id_sp, kind_sp, target_sp));
             }
         }
     }
@@ -1252,4 +1266,59 @@ fn emu_to_inches(emu: f64) -> Text {
     }
     out.push_str("in");
     out
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replaced_relationship_overwrites_internal_target_in_fast_and_fallback_paths() {
+        let rels_replaced_by_external = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com" TargetMode="External"/>
+</Relationships>"#;
+        let limits = XmlLimits::default();
+        let fast = RelsIndex::parse_bytes(rels_replaced_by_external.as_bytes().to_vec(), &limits);
+        assert!(
+            fast.find_internal_target("word/document.xml", "/styles")
+                .is_none()
+        );
+        let r1 = fast.get("rId1").expect("rId1 present");
+        assert!(r1.external);
+        assert_eq!(r1.target, "https://example.com");
+
+        let doc = CompactDoc::parse_bytes(rels_replaced_by_external.as_bytes().to_vec(), &limits)
+            .expect("doc");
+        let fallback = RelsIndex::from_doc(&doc);
+        assert!(
+            fallback
+                .find_internal_target("word/document.xml", "/styles")
+                .is_none()
+        );
+        let r1_fb = fallback.get("rId1").expect("rId1 present");
+        assert!(r1_fb.external);
+        assert_eq!(r1_fb.target, "https://example.com");
+
+        // Replacing an internal relationship with a newer internal target also wins.
+        let rels_replaced_by_internal = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="old_styles.xml"/>
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="new_styles.xml"/>
+</Relationships>"#;
+        let fast2 = RelsIndex::parse_bytes(rels_replaced_by_internal.as_bytes().to_vec(), &limits);
+        assert_eq!(
+            fast2.find_internal_target("word/document.xml", "/styles"),
+            Some("word/new_styles.xml".to_string())
+        );
+        let doc2 = CompactDoc::parse_bytes(rels_replaced_by_internal.as_bytes().to_vec(), &limits)
+            .expect("doc2");
+        let fb2 = RelsIndex::from_doc(&doc2);
+        assert_eq!(
+            fb2.find_internal_target("word/document.xml", "/styles"),
+            Some("word/new_styles.xml".to_string())
+        );
+    }
 }

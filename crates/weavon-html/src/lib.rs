@@ -183,6 +183,35 @@ mod tests {
     }
 
     #[test]
+    fn empty_plain_in_list_and_definition_list_respects_max_nesting_depth() {
+        use weavon_ast::{Block, Inline};
+        use weavon_core::{Context, WriterOptions};
+
+        let mut context = Context::pure();
+        context.limits.max_nesting_depth = 2;
+        let options = WriterOptions::default();
+
+        let bullet = [Block::BulletList(vec![vec![Block::Plain(vec![])]])];
+        let bullet_html = render_blocks(&bullet, &options, &mut context)
+            .expect("empty Plain in BulletList should be skipped before depth check");
+        assert_eq!(bullet_html, "<ul>\n<li></li>\n</ul>");
+
+        let def_list = [Block::DefinitionList(vec![(
+            vec![],
+            vec![vec![Block::Plain(vec![])]],
+        )])];
+        let def_html = render_blocks(&def_list, &options, &mut context)
+            .expect("empty Plain in DefinitionList should be skipped before depth check");
+        assert_eq!(def_html, "<dl>\n<dt></dt>\n<dd>\n\n</dd>\n</dl>");
+
+        // A non-empty Plain at the same depth still trips max_nesting_depth = 2.
+        let non_empty = [Block::BulletList(vec![vec![Block::Plain(vec![
+            Inline::Str("x".into()),
+        ])]])];
+        assert!(render_blocks(&non_empty, &options, &mut context).is_err());
+    }
+
+    #[test]
     fn renders_epub_footnotes_and_marks_chapter_resources() {
         use weavon_ast::{Attr, Block, Format, Inline, MathType, Target};
         use weavon_core::{Context, WriterOptions};

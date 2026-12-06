@@ -530,3 +530,16 @@ fn a_passed_deadline_stops_before_the_first_line() {
         tokenize(&reg, syntax, "a\nb", 64).map_err(HighlightError::Failed)
     );
 }
+
+#[test]
+fn dynamic_string_detect_highlights_long_lines_past_loop_limit() {
+    let contexts = r##"
+      <context name="Normal" attribute="Normal Text" lineEndContext="#stay">
+        <RegExpr String="(x)" attribute="Keyword" context="Repeat"/>
+      </context>
+      <context name="Repeat" attribute="Normal Text" lineEndContext="#pop">
+        <StringDetect String="%1" dynamic="true" attribute="Keyword" context="#stay"/>
+      </context>"##;
+    let input = "x".repeat(1_100);
+    assert_eq!(run(contexts, &input), Ok(vec![line(&[(Kw, &input)])]));
+}

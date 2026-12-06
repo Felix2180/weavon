@@ -602,10 +602,10 @@ fn parse_ascii_i64(s: &str) -> Option<i64> {
     if bytes.is_empty() || bytes.len() > 18 {
         return s.parse::<i64>().ok();
     }
-    let (neg, digits) = if bytes[0] == b'-' {
-        (true, &bytes[1..])
-    } else {
-        (false, bytes)
+    let (neg, digits) = match bytes[0] {
+        b'-' => (true, &bytes[1..]),
+        b'+' => (false, &bytes[1..]),
+        _ => (false, bytes),
     };
     if digits.is_empty() {
         return None;
@@ -632,6 +632,9 @@ fn scan_tag_attrs(
     mut on_attr: impl FnMut(&[u8], usize, usize) -> bool,
 ) -> Option<(usize, bool)> {
     let len = bytes.len();
+    let mut seen_inline: [&[u8]; 8] = [&[]; 8];
+    let mut seen_len = 0usize;
+    let mut seen_overflow: Vec<&[u8]> = Vec::new();
     loop {
         pos = skip_ws(bytes, pos);
         if pos >= len {
@@ -661,6 +664,16 @@ fn scan_tag_attrs(
             return None;
         }
         let key = &bytes[ks..ke];
+        if seen_len > 0 && (seen_inline[..seen_len].contains(&key) || seen_overflow.contains(&key))
+        {
+            return None;
+        }
+        if seen_len < seen_inline.len() {
+            seen_inline[seen_len] = key;
+            seen_len += 1;
+        } else {
+            seen_overflow.push(key);
+        }
         if !allow_xmlns
             && key.len() >= 5
             && key[0] == b'x'
@@ -1134,10 +1147,39 @@ fn extract_num_abstract_and_overrides(
             };
             if let Some(abs_span) = val_span {
                 let ov_start = skip_ws(bytes, after_elem);
-                let ov_span = if ov_start >= body_end {
-                    (0, 0)
-                } else {
+                if ov_start >= body_end {
+                    return Some(Some((abs_span, (0, 0))));
+                }
+                let slice = &bytes[..body_end];
+                let mut check_pos = ov_start;
+                let mut has_override = false;
+                while check_pos < body_end {
+                    check_pos = skip_ws(slice, check_pos);
+                    if check_pos >= body_end {
+                        break;
+                    }
+                    if slice[check_pos] != b'<'
+                        || check_pos + 1 >= body_end
+                        || slice[check_pos + 1] == b'/'
+                    {
+                        return None;
+                    }
+                    let (tag_name, tag_after) = read_tag_name(slice, check_pos + 1)?;
+                    if tag_name == b"w:lvlOverride" {
+                        has_override = true;
+                    }
+                    let (tag_end, tag_empty) =
+                        scan_tag_attrs(slice, tag_after, false, |_, _, _| true)?;
+                    check_pos = if tag_empty {
+                        tag_end
+                    } else {
+                        skip_balanced_element(slice, tag_end, tag_name, 16)?
+                    };
+                }
+                let ov_span = if has_override {
                     (ov_start, body_end)
+                } else {
+                    (0, 0)
                 };
                 return Some(Some((abs_span, ov_span)));
             }
@@ -1712,6 +1754,77 @@ mod tests {
                     eager.has_start_override(num_id, ilvl)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn lazy_numbering_accepts_plus_signed_start_override() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:abstractNum w:abstractNumId="0">
+    <w:lvl w:ilvl="0">
+      <w:start w:val="1"/>
+      <w:numFmt w:val="decimal"/>
+      <w:lvlText w:val="%1."/>
+    </w:lvl>
+  </w:abstractNum>
+  <w:num w:numId="1">
+    <w:abstractNumId w:val="0"/>
+    <w:lvlOverride w:ilvl="0">
+      <w:startOverride w:val="+5"/>
+    </w:lvlOverride>
+  </w:num>
+</w:numbering>"#;
+        let limits = XmlLimits::default();
+        let doc = CompactDoc::parse_bytes(xml.as_bytes().to_vec(), &limits).expect("doc");
+        let eager = Numbering::parse(&doc);
+        let lazy = Numbering::parse_bytes(xml.as_bytes().to_vec(), &limits).expect("lazy");
+        assert!(matches!(lazy.inner, NumberingInner::Lazy(_)));
+        assert_eq!(
+            lazy.resolve("1", 0),
+            Some(ListKind::Ordered {
+                start: 5,
+                style: ListNumberStyle::Decimal,
+                delim: ListNumberDelim::Period,
+            })
+        );
+        assert_eq!(lazy.resolve("1", 0), eager.resolve("1", 0));
+    }
+
+    #[test]
+    fn lazy_numbering_rejects_duplicate_xml_attributes() {
+        let limits = XmlLimits::default();
+        let cases = [
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:abstractNum w:abstractNumId="0">
+    <w:lvl w:ilvl="0">
+      <w:start w:val="1"/>
+      <w:numFmt w:val="decimal"/>
+      <w:lvlText w:val="%1."/>
+    </w:lvl>
+  </w:abstractNum>
+  <w:num w:numId="1">
+    <w:abstractNumId w:val="0"/>
+    <w:lvlOverride w:ilvl="0">
+      <w:startOverride w:val="5" w:val="6"/>
+    </w:lvlOverride>
+  </w:num>
+</w:numbering>"#,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:abstractNum w:abstractNumId="0" w:abstractNumId="1"/>
+</w:numbering>"#,
+        ];
+        for xml in cases {
+            assert!(
+                CompactDoc::parse_bytes(xml.as_bytes().to_vec(), &limits).is_err(),
+                "CompactDoc should reject duplicate attributes"
+            );
+            assert!(
+                Numbering::parse_bytes(xml.as_bytes().to_vec(), &limits).is_none(),
+                "Numbering::parse_bytes should reject duplicate attributes"
+            );
         }
     }
 }

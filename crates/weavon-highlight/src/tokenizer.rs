@@ -1148,6 +1148,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         self.cursor.endline = end >= self.line.len();
         self.cursor.prev_char = last;
         self.cursor.char_column += chars;
+        self.cursor.loop_counter = 0;
         Some((start, end))
     }
 

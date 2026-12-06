@@ -1942,7 +1942,9 @@ impl ParserState {
             pos += 2;
             self.pos = pos;
             empty = true;
-        } else if let Some((after_pos, is_empty)) = match_xml_space_preserve(bytes, pos) {
+        } else if self.limits.max_attr_bytes >= 8
+            && let Some((after_pos, is_empty)) = match_xml_space_preserve(bytes, pos)
+        {
             self.charge_dom(1, 9 + 8)?;
             self.pos = after_pos;
             xml_space_preserve = true;
@@ -2100,6 +2102,7 @@ impl ParserState {
             && name_colon == Some(name_start + 1)
             && bytes[name_start] == b'w'
             && self.stack.len() + 1 < self.limits.max_depth
+            && self.limits.max_attr_bytes >= 8
             && let Some((t_tag_start, text_start, text_len, t_close_end, r_close_end)) =
                 scan_fused_wr_wt_plain(bytes, self.pos)
         {
@@ -3611,6 +3614,32 @@ mod tests {
             br#"<root xmlns:xml="http://www.w3.org/XML/1998/namespace" xml:space="preserve"/>"#
                 .to_vec();
         let doc = CompactDoc::parse_bytes(valid, &limits).expect("valid xmlns:xml binding");
+        assert_eq!(doc.root().attr_ns_id(XML_NS_ID, "space"), Some("preserve"));
+    }
+
+    #[test]
+    fn enforces_max_attr_bytes_on_xml_space_preserve_fast_paths() {
+        let mut limits = XmlLimits {
+            max_attr_bytes: 7,
+            ..XmlLimits::default()
+        };
+
+        assert!(matches!(
+            CompactDoc::parse_bytes(br#"<t xml:space="preserve"/>"#.to_vec(), &limits),
+            Err(XmlError::EntityBudget)
+        ));
+
+        let fused = format!(
+            r#"<w:document xmlns:w="{W_NS}"><w:body><w:p><w:r><w:t xml:space="preserve">hi</w:t></w:r></w:p></w:body></w:document>"#
+        );
+        assert!(matches!(
+            CompactDoc::parse_bytes(fused.as_bytes().to_vec(), &limits),
+            Err(XmlError::EntityBudget)
+        ));
+
+        limits.max_attr_bytes = 8;
+        let doc = CompactDoc::parse_bytes(br#"<t xml:space="preserve"/>"#.to_vec(), &limits)
+            .expect("exact 8-byte xml:space=preserve fits");
         assert_eq!(doc.root().attr_ns_id(XML_NS_ID, "space"), Some("preserve"));
     }
 }

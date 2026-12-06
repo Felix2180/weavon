@@ -1892,7 +1892,10 @@ impl Sink {
         if text.is_empty() {
             return;
         }
-        if self.stack.is_empty()
+        let bytes = text.as_bytes();
+        if bytes[0] != b'\n'
+            && bytes[bytes.len() - 1] != b'\n'
+            && self.stack.is_empty()
             && self.base_deferred.is_empty()
             && let Base::Layout(engine) = &mut self.base
             && !engine.exceeded
@@ -2817,5 +2820,34 @@ mod tests {
             );
             assert_eq!(sink.finish(), Some(doc.render(width)));
         }
+    }
+
+    #[test]
+    fn text_ascii_multiline_preserves_trailing_and_leading_newlines() {
+        let mut sink = Sink::new(None, usize::MAX);
+        sink.text_ascii_multiline("a\n", 0);
+        sink.cr();
+        sink.text("b");
+        assert_eq!(sink.finish(), Some("a\nb".to_string()));
+
+        let mut fast = Sink::new(None, usize::MAX);
+        fast.text_ascii_multiline("a\n", 0);
+        fast.blanklines(1);
+        fast.text("b");
+        let mut slow = Sink::new(None, usize::MAX);
+        slow.text("a\n");
+        slow.blanklines(1);
+        slow.text("b");
+        assert_eq!(fast.finish(), slow.finish());
+
+        let mut fast_lead = Sink::new(None, usize::MAX);
+        fast_lead.text("head");
+        fast_lead.blanklines(1);
+        fast_lead.text_ascii_multiline("\na", 1);
+        let mut slow_lead = Sink::new(None, usize::MAX);
+        slow_lead.text("head");
+        slow_lead.blanklines(1);
+        slow_lead.text("\na");
+        assert_eq!(fast_lead.finish(), slow_lead.finish());
     }
 }

@@ -577,4 +577,54 @@ mod tests {
             Some(&MetaValue::MetaInlines(vec![s("ac")]))
         );
     }
+
+    #[test]
+    fn same_line_token_check_preserves_multiline_code_span_with_unbalanced_paren() {
+        use weavon_ast::{Block, Inline};
+        use weavon_core::FormatSpec;
+
+        let mut options = ReaderOptions::default();
+        options.extensions = FormatSpec::parse("markdown-blank_before_header")
+            .extensions()
+            .expect("format");
+        for input in [
+            "x ](url \"(`\")\n# Heading\nend`\n",
+            "x ](url( \"`\")\n# Heading\nend`\n",
+        ] {
+            let doc = read_markdown(input, "", &options, &mut Context::pure()).expect("parse");
+            assert_eq!(
+                doc.blocks.len(),
+                1,
+                "expected single paragraph for {input:?}, got {:?}",
+                doc.blocks
+            );
+            let [Block::Para(inlines)] = doc.blocks.as_slice() else {
+                panic!("expected single Para for {input:?}, got {:?}", doc.blocks);
+            };
+            assert!(
+                inlines
+                    .iter()
+                    .any(|inl| matches!(inl, Inline::Code(b) if b.1.contains("# Heading"))),
+                "expected code span containing `# Heading` for {input:?}, got {inlines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejected_multiblock_footnote_expansion_respects_budget_without_repeated_clones() {
+        let mut options = ReaderOptions::default();
+        options.extensions = default_extensions("markdown");
+        let mut context = Context::pure();
+        context.limits.max_output_size = 1_024;
+        // Multi-block footnote body stored as NoteBody::Blocks, referenced many times.
+        let mut input = "[^big]".repeat(2_000);
+        input.push_str("\n\n[^big]: first paragraph\n\n");
+        for i in 0..200 {
+            input.push_str(&format!("    paragraph {i} with padding text\n\n"));
+        }
+        assert!(matches!(
+            read_markdown(&input, "", &options, &mut context),
+            Err(Error::App(_))
+        ));
+    }
 }
