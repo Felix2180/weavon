@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::fmt;
 
 use crate::collection::{self, FaceStyle, TTCF};
@@ -893,6 +894,9 @@ impl<'a> Face<'a> {
     /// Unicode and Mac Roman records (for example English and localized family
     /// names in a font collection).
     pub fn lookup_names(&self) -> Vec<(u16, String)> {
+        const MAX_LOOKUP_NAMES: usize = 64;
+        const MAX_LOOKUP_NAME_BYTES: usize = 64 * 1024;
+
         let name = self.opt_table(self.idx.name);
         let (Some(count), Some(storage)) = (u16_at(name, 2), u16_at(name, 4)) else {
             return Vec::new();
@@ -900,7 +904,12 @@ impl<'a> Face<'a> {
         let count = usize::from(count);
         let storage = usize::from(storage);
         let mut out = Vec::new();
+        let mut seen: HashSet<(u16, String)> = HashSet::new();
+        let mut decoded_bytes = 0usize;
         for i in 0..count {
+            if out.len() >= MAX_LOOKUP_NAMES || decoded_bytes >= MAX_LOOKUP_NAME_BYTES {
+                break;
+            }
             let r = 6 + 12 * i;
             let (Some(p), Some(e), Some(nid), Some(len), Some(off)) = (
                 u16_at(name, r),
@@ -922,6 +931,13 @@ impl<'a> Face<'a> {
             let Some(bytes) = slice(name, storage + usize::from(off), usize::from(len)) else {
                 continue;
             };
+            if bytes.is_empty() {
+                continue;
+            }
+            let remaining = MAX_LOOKUP_NAME_BYTES - decoded_bytes;
+            if bytes.len() > remaining {
+                continue;
+            }
             let text: String = if utf16 {
                 let units = bytes
                     .as_chunks::<2>()
@@ -937,8 +953,14 @@ impl<'a> Face<'a> {
                     .map(|&b| if b < 0x80 { char::from(b) } else { '?' })
                     .collect()
             };
-            if !text.is_empty() && !out.iter().any(|&(id, ref s)| id == nid && s == &text) {
-                out.push((nid, text));
+            decoded_bytes = decoded_bytes.saturating_add(bytes.len().max(text.len()));
+            if text.is_empty() || text.len() > remaining {
+                continue;
+            }
+            let key = (nid, text);
+            if !seen.contains(&key) {
+                out.push(key.clone());
+                seen.insert(key);
             }
         }
         out

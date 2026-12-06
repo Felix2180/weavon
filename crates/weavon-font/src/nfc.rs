@@ -1313,20 +1313,48 @@ fn push_canonical_decomp(c: char, span: Range<usize>, out: &mut Vec<(Range<usize
     }
 }
 
+/// Returns `true` when `c` is a `ccc == 0` second character in `COMP`
+/// (such as Bengali, Oriya, Tamil, Kannada, Malayalam, Sinhala, Myanmar,
+/// and Balinese two-part vowels).
+fn is_starter_composition_second(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x09BE
+            | 0x09D7
+            | 0x0B3E
+            | 0x0B56
+            | 0x0B57
+            | 0x0BBE
+            | 0x0BD7
+            | 0x0CC2
+            | 0x0CD5
+            | 0x0CD6
+            | 0x0D3E
+            | 0x0D57
+            | 0x0DCF
+            | 0x0DDF
+            | 0x102E
+            | 0x1B35
+    )
+}
+
 fn needs_nfc_pass(text: &str) -> bool {
     if text.is_ascii() {
         return false;
     }
     text.chars().any(|c| {
         let cp = u32::from(c);
-        (0x1100..=0x11FF).contains(&cp) || canonical_combining_class(c) > 0
+        (0x1100..=0x11FF).contains(&cp)
+            || canonical_combining_class(c) > 0
+            || is_starter_composition_second(c)
     })
 }
 
 /// Normalizes `text` into NFC canonical composition form.
 ///
 /// Returns `Cow::Borrowed` without allocating when `text` is ASCII or
-/// contains no combining marks or conjoining Hangul Jamo.
+/// contains no combining marks, conjoining Hangul Jamo, or starter
+/// composition tails.
 pub fn normalize_nfc(text: &str) -> Cow<'_, str> {
     if !needs_nfc_pass(text) {
         return Cow::Borrowed(text);
@@ -1340,6 +1368,48 @@ pub fn normalize_nfc(text: &str) -> Cow<'_, str> {
         Cow::Borrowed(text)
     } else {
         Cow::Owned(out)
+    }
+}
+
+/// Attaches byte spans of marks composed into `cluster[0]` onto touching
+/// surviving spans in `cluster` so the emitted ranges cover the whole source
+/// cluster without dropping composed marks or overlapping sibling ranges.
+fn flush_composed_spans(cluster: &mut [(Range<usize>, char)], pending: &mut Vec<Range<usize>>) {
+    if pending.is_empty() || cluster.is_empty() {
+        pending.clear();
+        return;
+    }
+    if pending.len() > 1 {
+        pending.sort_by_key(|r| (r.start, r.end));
+        let mut write = 0;
+        for read in 1..pending.len() {
+            if pending[read].start <= pending[write].end {
+                let end = pending[read].end;
+                pending[write].end = pending[write].end.max(end);
+            } else {
+                write += 1;
+                pending[write] = pending[read].clone();
+            }
+        }
+        pending.truncate(write + 1);
+    }
+    for span in pending.drain(..) {
+        if cluster
+            .iter()
+            .any(|(r, _)| r.start <= span.start && span.end <= r.end)
+        {
+            continue;
+        }
+        if let Some((target, _)) = cluster
+            .iter_mut()
+            .find(|(r, _)| r.start <= span.end && span.start <= r.end)
+        {
+            target.start = target.start.min(span.start);
+            target.end = target.end.max(span.end);
+        } else if let Some((target, _)) = cluster.first_mut() {
+            target.start = target.start.min(span.start);
+            target.end = target.end.max(span.end);
+        }
     }
 }
 
@@ -1382,6 +1452,7 @@ pub(crate) fn nfc_clusters(text: &str) -> Vec<(Range<usize>, char)> {
     }
     // Canonical composition (UAX #15).
     let mut out: Vec<(Range<usize>, char)> = Vec::with_capacity(expanded.len());
+    let mut pending: Vec<Range<usize>> = Vec::new();
     let mut starter_idx: Option<usize> = None;
     let mut last_ccc: u8 = 0;
     for (span, ch, ccc) in expanded {
@@ -1390,13 +1461,13 @@ pub(crate) fn nfc_clusters(text: &str) -> Vec<(Range<usize>, char)> {
             && let Some(composed) = compose_pair(out[si].1, ch)
         {
             out[si].1 = composed;
-            if si + 1 == out.len() {
-                out[si].0.start = out[si].0.start.min(span.start);
-                out[si].0.end = out[si].0.end.max(span.end);
-            }
+            pending.push(span);
             continue;
         }
         if ccc == 0 {
+            if let Some(si) = starter_idx {
+                flush_composed_spans(&mut out[si..], &mut pending);
+            }
             starter_idx = Some(out.len());
             last_ccc = 0;
         } else {
@@ -1404,5 +1475,40 @@ pub(crate) fn nfc_clusters(text: &str) -> Vec<(Range<usize>, char)> {
         }
         out.push((span, ch));
     }
+    if let Some(si) = starter_idx {
+        flush_composed_spans(&mut out[si..], &mut pending);
+    }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_comp_pair_triggers_fast_path_and_composes() {
+        for &(a, b, r) in COMP {
+            let Some(ca) = char::from_u32(u32::from(a)) else {
+                continue;
+            };
+            let Some(cb) = char::from_u32(u32::from(b)) else {
+                continue;
+            };
+            let Some(cr) = char::from_u32(u32::from(r)) else {
+                continue;
+            };
+            let mut pair = String::new();
+            pair.push(ca);
+            pair.push(cb);
+            assert!(
+                needs_nfc_pass(&pair),
+                "fast path skipped COMP pair U+{a:04X} + U+{b:04X}"
+            );
+            assert_eq!(
+                normalize_nfc(&pair).as_ref(),
+                cr.to_string(),
+                "failed to compose U+{a:04X} + U+{b:04X} -> U+{r:04X}"
+            );
+        }
+    }
 }

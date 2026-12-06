@@ -773,3 +773,123 @@ fn paragraph_direction_follows_first_strong_character() {
     assert_eq!(paragraph_direction("Weavon هو برنامج"), Direction::Ltr);
     assert_eq!(paragraph_direction("12345"), Direction::Ltr);
 }
+
+#[test]
+fn lookup_names_bounds_overlapping_and_repeated_name_records() {
+    let build_face = |name_table: Vec<u8>| {
+        let cmap = build_cmap(&[(u32::from('a'), 1)]).unwrap_or_default();
+        let data = font(&[square(), square()], cmap, vec![(*b"name", name_table)]);
+        FaceData::new(data, &FontLimits::default()).expect("parse")
+    };
+
+    // Case 1: 500 overlapping records slicing into one 32 KiB storage buffer.
+    let record_count: u16 = 500;
+    let storage_offset: u16 = 6 + 12 * record_count;
+    let mut overlapping = u16s(&[0, record_count, storage_offset]);
+    let mut storage = Vec::with_capacity(32 * 1024);
+    for i in 0..(16 * 1024u32) {
+        let ch = u16::from(b'A' + (i % 26) as u8);
+        storage.extend(ch.to_be_bytes());
+    }
+    for i in 0..record_count {
+        let off = (i * 2) % 1024;
+        overlapping.extend(u16s(&[3, 1, 0x409, 1, 20_000, off]));
+    }
+    overlapping.extend(&storage);
+    let face = build_face(overlapping);
+    let names = face.face().lookup_names();
+    assert!(!names.is_empty());
+    assert!(names.len() <= 64);
+    let total_bytes: usize = names.iter().map(|(_, s)| s.len()).sum();
+    assert!(total_bytes <= 64 * 1024);
+
+    // Case 2: 200 distinct short names are capped at 64.
+    let distinct_count: u16 = 200;
+    let mut distinct = u16s(&[0, distinct_count, 6 + 12 * distinct_count]);
+    let mut distinct_storage: Vec<u8> = Vec::new();
+    for i in 0..distinct_count {
+        let label = format!("Font{i:03}");
+        let off = u16::try_from(distinct_storage.len()).unwrap_or(0);
+        let len = u16::try_from(label.len()).unwrap_or(0);
+        distinct.extend(u16s(&[1, 0, 0, 1, len, off]));
+        distinct_storage.extend(label.as_bytes());
+    }
+    distinct.extend(distinct_storage);
+    let distinct_face = build_face(distinct);
+    assert_eq!(distinct_face.face().lookup_names().len(), 64);
+
+    // Case 3: Repeated records pointing to the same storage bytes deduplicate.
+    let repeat_count: u16 = 500;
+    let mut repeated = u16s(&[0, repeat_count, 6 + 12 * repeat_count]);
+    let label = b"Repeated";
+    let len = u16::try_from(label.len()).unwrap_or(0);
+    for _ in 0..repeat_count {
+        repeated.extend(u16s(&[1, 0, 0, 1, len, 0]));
+    }
+    repeated.extend(label);
+    let repeated_face = build_face(repeated);
+    assert_eq!(
+        repeated_face.face().lookup_names(),
+        vec![(1, "Repeated".to_owned())]
+    );
+}
+
+#[test]
+fn nfc_composes_starter_starter_two_part_vowels() {
+    assert_eq!(normalize_nfc("\u{09C7}\u{09BE}").as_ref(), "\u{09CB}");
+    assert_eq!(normalize_nfc("\u{0BC6}\u{0BBE}").as_ref(), "\u{0BCA}");
+    assert_eq!(normalize_nfc("\u{0B47}\u{0B3E}").as_ref(), "\u{0B4B}");
+    assert_eq!(normalize_nfc("\u{0D46}\u{0D3E}").as_ref(), "\u{0D4A}");
+    assert_eq!(
+        normalize_nfc("\u{0CC6}\u{0CC2}\u{0CD5}").as_ref(),
+        "\u{0CCB}"
+    );
+    assert_eq!(normalize_nfc("\u{0DD9}\u{0DCF}").as_ref(), "\u{0DDC}");
+}
+
+#[test]
+fn nfc_clusters_covers_full_source_span_across_non_adjacent_composition() {
+    let assert_exact_byte_partition = |text: &str, expected_chars: &[char]| {
+        let clusters = crate::nfc::nfc_clusters(text);
+        let chars: Vec<char> = clusters.iter().map(|(_, c)| *c).collect();
+        assert_eq!(chars, expected_chars, "composed chars for {text:?}");
+        let mut covered = vec![0usize; text.len()];
+        for (range, _) in &clusters {
+            assert!(!range.is_empty(), "empty range for {text:?}");
+            assert!(
+                text.is_char_boundary(range.start) && text.is_char_boundary(range.end),
+                "non-boundary range {range:?} for {text:?}"
+            );
+            for slot in &mut covered[range.clone()] {
+                *slot += 1;
+            }
+        }
+        assert!(
+            covered.iter().all(|&n| n == 1),
+            "cluster ranges for {text:?} must partition 0..{} without gaps or overlap: {clusters:?}",
+            text.len()
+        );
+    };
+
+    assert_exact_byte_partition("a\u{0316}\u{0301}", &['\u{00E1}', '\u{0316}']);
+    assert_exact_byte_partition("a\u{0301}\u{0316}", &['\u{00E1}', '\u{0316}']);
+    assert_exact_byte_partition("c\u{0300}\u{0327}", &['\u{00E7}', '\u{0300}']);
+    assert_exact_byte_partition("a\u{0316}\u{0301}b", &['\u{00E1}', '\u{0316}', 'b']);
+
+    // Verify `shape` exposes the full cluster span across the emitted glyphs.
+    let text = "a\u{0316}\u{0301}";
+    let glyphs: Vec<Vec<u8>> = (0..3).map(|_| square()).collect();
+    let cmap = build_cmap(&[(0x00E1, 1), (0x0316, 2)]).unwrap_or_default();
+    let data = font(&glyphs, cmap, vec![]);
+    let face = FaceData::new(data, &FontLimits::default()).expect("parse");
+    let stack = FontStack {
+        faces: vec![Arc::new(face)],
+    };
+    let run = shape(text, &stack, Direction::Ltr);
+    assert_eq!(run.glyphs.len(), 2);
+    assert_eq!(run.glyphs[0].glyph.0, 1);
+    assert_eq!(run.glyphs[1].glyph.0, 2);
+    let min_start = run.glyphs.iter().map(|g| g.cluster.start).min();
+    let max_end = run.glyphs.iter().map(|g| g.cluster.end).max();
+    assert_eq!((min_start, max_end), (Some(0), Some(text.len())));
+}
