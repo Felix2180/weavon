@@ -874,7 +874,7 @@ fn parse_simple_kv(text: &str) -> crate::StrResult<Val> {
             continue;
         }
         let Some((k, v)) = trimmed.split_once(':') else {
-            return Err(format!("cannot parse chart line '{trimmed}'"));
+            return Err(format!("cannot parse chart line '{trimmed}'").into());
         };
         let key = k.trim().to_owned();
         let raw_v = v.trim();
