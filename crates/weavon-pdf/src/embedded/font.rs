@@ -670,6 +670,9 @@ impl Fonts {
         } else {
             let _ = write!(out, "{} {} Td ", Num(x), Num(y));
         }
+        if let Some(actual) = actual_override {
+            let _ = write!(out, "/Span << /ActualText {} >> BDC ", text_string(actual));
+        }
         let mut mode = 0;
         for run in &runs {
             let variant = &self.variants[run.variant];
@@ -678,7 +681,11 @@ impl Fonts {
                 let _ = write!(out, "{want} Tr ");
                 mode = want;
             }
-            let actual = actual_override.or(run.actual.as_deref());
+            let actual = if actual_override.is_none() {
+                run.actual.as_deref()
+            } else {
+                None
+            };
             if let Some(actual) = actual {
                 let _ = write!(out, "/Span << /ActualText {} >> BDC ", text_string(actual));
             }
@@ -687,6 +694,9 @@ impl Fonts {
             if actual.is_some() {
                 out.push_str("EMC ");
             }
+        }
+        if actual_override.is_some() {
+            out.push_str("EMC ");
         }
         out.push_str("ET");
         if synthetic {

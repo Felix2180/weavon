@@ -8755,3 +8755,73 @@ fn pdf_max_pages_ignores_document_metadata_and_allows_cli_variable() {
         write_embedded_pdf_from_writer_options(&over_default, &opts, &mut sandbox_ctx).unwrap();
     assert_eq!(page_count(&pdf), 1001);
 }
+
+#[test]
+fn typesets_less_greater_and_cdot_without_question_mark_fallback() {
+    let mut context = Context::pure();
+    let document = doc(
+        &[],
+        vec![Block::Para(vec![
+            math(weavon_ast::MathType::InlineMath, r"a \less b"),
+            Inline::Str(",".into()),
+            Inline::Space,
+            math(weavon_ast::MathType::InlineMath, r"a \greater b"),
+            Inline::Str(",".into()),
+            Inline::Space,
+            math(weavon_ast::MathType::InlineMath, r"a \lt b"),
+            Inline::Str(",".into()),
+            Inline::Space,
+            math(weavon_ast::MathType::InlineMath, r"a \gt b"),
+            Inline::Str(",".into()),
+            Inline::Space,
+            math(weavon_ast::MathType::InlineMath, r"a \cdot b"),
+            Inline::Str(",".into()),
+            Inline::Space,
+            math(
+                weavon_ast::MathType::InlineMath,
+                r"a + \cdots + b \sim c \circ d \mid e \parallel f \setminus g \ast h",
+            ),
+        ])],
+    );
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut context).unwrap();
+    check_structure(&pdf);
+    assert!(
+        context.diagnostics().is_empty(),
+        "unexpected diagnostics: {:?}",
+        codes(&context)
+    );
+    let body = text(&pdf);
+    assert_eq!(body.matches("/S /Formula").count(), 6);
+    assert!(body.contains("(<) Tj"), "{body}");
+    assert!(body.contains("(>) Tj"), "{body}");
+    assert!(body.contains("(\u{B7}) Tj"), "{body}");
+    assert!(body.contains("(\u{B7}\u{B7}\u{B7}) Tj"), "{body}");
+    assert!(body.contains("(~) Tj"), "{body}");
+    assert!(body.contains("(\u{25E6}) Tj"), "{body}");
+    assert!(body.contains("(|) Tj"), "{body}");
+    assert!(body.contains("(\u{2016}) Tj"), "{body}");
+    assert!(body.contains(r"(\\) Tj"), "{body}");
+    assert!(body.contains("(*) Tj"), "{body}");
+    assert!(
+        !body.contains("(?) Tj"),
+        "missing-glyph `?` fallback emitted in PDF: {body}"
+    );
+    assert!(
+        body.contains("/Span << /ActualText <FEFF22C5> >> BDC "),
+        "expected U+22C5 ActualText for \\cdot"
+    );
+    assert!(
+        body.contains("/Span << /ActualText <FEFF22EF> >> BDC "),
+        "expected U+22EF ActualText for \\cdots"
+    );
+    // Verify ToUnicode CMap maps the middle-dot glyph to U+00B7, never U+003F (`?`).
+    let maps = unicode_maps(&String::from_utf8_lossy(&inflate_streams(&pdf)));
+    let all_mapped: Vec<&str> = maps
+        .values()
+        .flat_map(|m| m.values().map(String::as_str))
+        .collect();
+    assert!(all_mapped.contains(&"\u{00B7}"), "{all_mapped:?}");
+    assert!(all_mapped.contains(&"<"), "{all_mapped:?}");
+    assert!(all_mapped.contains(&">"), "{all_mapped:?}");
+    assert!(!all_mapped.contains(&"?"), "{all_mapped:?}");
+}

@@ -3039,6 +3039,7 @@ impl<'d> Layout<'d, '_> {
             );
             Mark::Elem(elem)
         };
+        let artifact = self.tags.is_artifact();
         let index = self.page;
         let page = &mut self.pages[index];
         self.tags.mark(&mut page.fg, index, mark);
@@ -3049,6 +3050,7 @@ impl<'d> Layout<'d, '_> {
             (x, baseline),
             size,
             color,
+            artifact,
         );
     }
 

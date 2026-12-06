@@ -327,7 +327,7 @@ mod tests {
             feed_bytes(&mut fp, m.as_bytes());
             feed_bytes(&mut fp, i.as_bytes());
         }
-        assert_eq!(fp, 0xd358_ded1_9c9e_13bb);
+        assert_eq!(fp, 0xe1fd_0cc0_bf70_b988);
 
         assert!(VARIANTS.windows(2).all(|w| text(w[0].0) < text(w[1].0)));
         let mut fp = 0xcbf2_9ce4_8422_2325_u64;

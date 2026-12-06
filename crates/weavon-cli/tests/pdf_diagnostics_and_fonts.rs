@@ -918,3 +918,48 @@ fn pdf_max_pages_cli_rejects_invalid_values() {
         );
     }
 }
+
+#[test]
+fn embedded_pdf_renders_less_greater_and_cdot_from_markdown_without_warnings() {
+    let fixture = Fixture::new("math-less-cdot");
+    fs::write(
+        fixture.path("math.md"),
+        "$a \\less b$, $a \\greater b$, $a \\lt b$, $a \\gt b$, $a \\cdot b$\n",
+    )
+    .unwrap();
+    let output = Command::new(WEAVON)
+        .current_dir(&fixture.0)
+        .args(["math.md", "--pdf-engine=embedded", "-o", "out.pdf"])
+        .arg("--data-dir")
+        .arg(fixture.path("data"))
+        .env_remove("XDG_DATA_HOME")
+        .output()
+        .unwrap();
+    let err = stderr(&output);
+    assert!(output.status.success(), "{err}");
+    assert!(err.is_empty(), "expected no warnings, got: {err}");
+    assert!(is_pdf(&fixture.path("out.pdf")));
+
+    // Round-trip via Weavon's PDF reader: verify `<`, `>`, and dot extract cleanly with no `?`.
+    let extracted = Command::new(WEAVON)
+        .current_dir(&fixture.0)
+        .args(["-f", "pdf", "-t", "plain", "out.pdf"])
+        .output()
+        .unwrap();
+    assert!(
+        extracted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&extracted.stderr)
+    );
+    let plain = String::from_utf8_lossy(&extracted.stdout);
+    assert!(
+        !plain.contains('?'),
+        "unexpected `?` in extracted PDF text: {plain}"
+    );
+    assert!(plain.contains('<'), "{plain}");
+    assert!(plain.contains('>'), "{plain}");
+    assert!(
+        plain.contains('\u{22C5}') || plain.contains('\u{00B7}'),
+        "expected dot operator or middle dot in extracted PDF text: {plain}"
+    );
+}

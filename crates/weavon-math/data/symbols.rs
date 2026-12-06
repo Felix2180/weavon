@@ -80,11 +80,11 @@ pub(crate) const SYMBOL_TEXT: &str = concat!(
     "\u{3A4}\u{3A5}\u{3A6}\u{3A7}\u{3A8}\u{3A9}\u{3B1}\u{3B2}\u{3B3}\u{3B4}\u{3B5}\u{3B6}",
     "\u{3B7}\u{3B8}\u{3B9}\u{3BA}\u{3BB}\u{3BC}\u{3BD}\u{3BE}\u{3BF}\u{3C0}\u{3C1}\u{3C3}",
     "\u{3C4}\u{3C5}\u{3C6}\u{3C7}\u{3C8}\u{3C9}\u{3D1}\u{3D5}\u{3D6}\u{3DD}\u{3F5}\u{3F6}()*:",
-    "<=>[\\]^_{|}~",
+    "<=>[\\]^_{|}~greater",
 );
 
 /// The rows of the symbol table, with spans of `SYMBOL_TEXT`.
-pub(crate) static SYMBOLS: [(Span, Class, Span, Span); 531] = [
+pub(crate) static SYMBOLS: [(Span, Class, Span, Span); 533] = [
     ((4061, 4063), Class::Text, (4093, 4095), (4093, 4095)),
     ((4063, 4065), Class::Text, (4095, 4097), (4095, 4097)),
     (
@@ -415,6 +415,7 @@ pub(crate) static SYMBOLS: [(Span, Class, Span, Span); 531] = [
     ((2597, 2601), Class::Rel, (4004, 4007), (4004, 4007)),
     ((2597, 2602), Class::Rel, (3491, 3494), (3491, 3494)),
     ((2602, 2607), Class::Rel, (3788, 3791), (3788, 3791)),
+    ((4245, 4252), Class::Rel, (4235, 4236), (4235, 4236)),
     ((289, 291), Class::Rel, (4235, 4236), (4235, 4236)),
     ((1445, 1454), Class::Rel, (3998, 4001), (3998, 4001)),
     ((2275, 2281), Class::Rel, (3755, 3758), (3755, 3758)),
@@ -470,6 +471,7 @@ pub(crate) static SYMBOLS: [(Span, Class, Span, Span); 531] = [
     ((1518, 1521), Class::Rel, (3476, 3479), (3476, 3479)),
     ((2865, 2869), Class::Rel, (3482, 3485), (3482, 3485)),
     ((1518, 1526), Class::Rel, (3476, 3479), (3476, 3479)),
+    ((1201, 1205), Class::Rel, (4233, 4234), (4233, 4234)),
     ((1201, 1211), Class::Rel, (3995, 3998), (3995, 3998)),
     ((2048, 2055), Class::Rel, (3752, 3755), (3752, 3755)),
     ((1481, 1490), Class::Rel, (3764, 3767), (3764, 3767)),

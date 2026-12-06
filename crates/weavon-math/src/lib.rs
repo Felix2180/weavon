@@ -416,8 +416,8 @@ mod tests {
             assert_eq!(symbols::symbol(name), Some((class, mathml)));
             assert_eq!(symbols::symbol(&format!("{name}\0")), None);
         }
-        assert_eq!(value, 0xAC6D_118F_FAAB_3756);
-        assert_eq!(symbols::symbols().count(), 531);
+        assert_eq!(value, 0xC107_8928_2894_75E1);
+        assert_eq!(symbols::symbols().count(), 533);
         assert_eq!(symbols::symbol(""), None);
     }
 
@@ -1081,6 +1081,87 @@ mod tests {
                 .contains(r"unexpected control sequence \mathds"),
             "{err:?}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn less_and_greater_match_lt_and_gt_across_renderers() -> Result<(), MathError> {
+        for (alias, canonical, glyph, mml_glyph) in [
+            (r"\less", r"\lt", "<", "&lt;"),
+            (r"\greater", r"\gt", ">", "&gt;"),
+        ] {
+            let expr = format!("a {alias} b");
+            let canon = format!("a {canonical} b");
+            assert_eq!(
+                to_mathml(MathType::InlineMath, &expr, DEFAULT_DEPTH)?,
+                format!(
+                    r#"<math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>a</mi><mo>{mml_glyph}</mo><mi>b</mi></mrow><annotation encoding="application/x-tex">{expr}</annotation></semantics></math>"#
+                )
+            );
+            assert_eq!(
+                to_inlines(MathType::InlineMath, &expr, DEFAULT_DEPTH)?,
+                to_inlines(MathType::InlineMath, &canon, DEFAULT_DEPTH)?
+            );
+            assert_eq!(
+                to_omml(MathType::InlineMath, &expr, DEFAULT_DEPTH)?,
+                to_omml(MathType::InlineMath, &canon, DEFAULT_DEPTH)?
+            );
+            assert_eq!(
+                to_typst(MathType::InlineMath, &expr, DEFAULT_DEPTH)?,
+                to_typst(MathType::InlineMath, &canon, DEFAULT_DEPTH)?
+            );
+            assert_eq!(
+                to_starmath(MathType::InlineMath, &expr, DEFAULT_DEPTH)?,
+                to_starmath(MathType::InlineMath, &canon, DEFAULT_DEPTH)?
+            );
+            assert_eq!(
+                to_eqn(MathType::InlineMath, &expr, DEFAULT_DEPTH)?,
+                to_eqn(MathType::InlineMath, &canon, DEFAULT_DEPTH)?
+            );
+            assert_eq!(
+                layout_tex(&expr, false, DEFAULT_DEPTH, &layout::EstimatedMetrics)?,
+                layout_tex(&canon, false, DEFAULT_DEPTH, &layout::EstimatedMetrics)?
+            );
+            assert_eq!(
+                to_mathml(MathType::InlineMath, alias, DEFAULT_DEPTH)?,
+                format!(
+                    r#"<math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mo>{mml_glyph}</mo><annotation encoding="application/x-tex">{alias}</annotation></semantics></math>"#
+                )
+            );
+            assert_eq!(
+                to_inlines(MathType::InlineMath, alias, DEFAULT_DEPTH)?,
+                vec![Inline::Str(glyph.into())]
+            );
+        }
+
+        // Negations match `\not\lt` and `\not\gt`.
+        assert_eq!(
+            to_inlines(MathType::InlineMath, r"\not\less", DEFAULT_DEPTH)?,
+            vec![Inline::Str("≮".into())]
+        );
+        assert_eq!(
+            to_inlines(MathType::InlineMath, r"\not\greater", DEFAULT_DEPTH)?,
+            vec![Inline::Str("≯".into())]
+        );
+        assert_eq!(
+            to_mathml(MathType::InlineMath, r"\not\less", DEFAULT_DEPTH)?,
+            r#"<math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mo>≮</mo><annotation encoding="application/x-tex">\not\less</annotation></semantics></math>"#
+        );
+        assert_eq!(
+            to_mathml(MathType::InlineMath, r"\not\greater", DEFAULT_DEPTH)?,
+            r#"<math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mo>≯</mo><annotation encoding="application/x-tex">\not\greater</annotation></semantics></math>"#
+        );
+
+        // Neither `\less`/`\greater` nor `\lt`/`\gt` is accepted as a delimiter.
+        assert!(
+            to_mathml(
+                MathType::InlineMath,
+                r"\left\less a \right\greater",
+                DEFAULT_DEPTH
+            )
+            .is_err()
+        );
+        assert!(to_mathml(MathType::InlineMath, r"\big\less", DEFAULT_DEPTH).is_err());
         Ok(())
     }
 }

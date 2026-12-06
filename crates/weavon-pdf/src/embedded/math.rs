@@ -49,23 +49,60 @@ fn font_for(font: MathFont) -> Font {
     }
 }
 
-/// Replaces each mathematical alphanumeric character that no font has with
-/// its plain letter or digit, for example `\u{211D}` with `R`.
+/// Replaces each mathematical alphanumeric or operator character that no font
+/// has with a visually matching fallback that the font chain covers, for
+/// example `\u{211D}` with `R` and `\u{22C5}` (`\cdot`) with `\u{00B7}` (`·`).
 fn plain_math<'t>(fonts: &Fonts, text: &'t str, font: Font) -> Cow<'t, str> {
     if text.chars().all(|c| c.is_ascii() || fonts.covers(c, font)) {
         return Cow::Borrowed(text);
     }
-    Cow::Owned(
-        text.chars()
-            .map(|c| {
-                if fonts.covers(c, font) {
-                    c
-                } else {
-                    plain_letter(c).unwrap_or(c)
-                }
-            })
-            .collect(),
-    )
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if fonts.covers(c, font) {
+            out.push(c);
+        } else if let Some(letter) = plain_letter(c).filter(|&l| fonts.covers(l, font)) {
+            out.push(letter);
+        } else if let Some(fallback) =
+            symbol_fallback(c).filter(|s| s.chars().all(|f| fonts.covers(f, font)))
+        {
+            out.push_str(fallback);
+        } else {
+            out.push(c);
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Returns a visually faithful fallback string for a math symbol that the
+/// bundled core fonts lack, used only when the active font chain does not
+/// cover the original code point.
+fn symbol_fallback(c: char) -> Option<&'static str> {
+    Some(match c {
+        // Centered dot operators (`\cdot`, `\centerdot`).
+        '\u{22C5}' | '\u{2B1D}' => "\u{00B7}",
+        // Midline ellipsis (`\cdots`, `\dotsb`, `\dotsi`, `\dotsm`).
+        '\u{22EF}' => "\u{00B7}\u{00B7}\u{00B7}",
+        // Tilde operator (`\sim`).
+        '\u{223C}' => "~",
+        // Divides (`\mid`).
+        '\u{2223}' => "|",
+        // Parallel (`\parallel`).
+        '\u{2225}' => "\u{2016}",
+        // Set minus (`\setminus`).
+        '\u{2216}' => "\\",
+        // Asterisk and star operators (`\ast`, `\star`).
+        '\u{2217}' | '\u{22C6}' => "*",
+        // Ring operator (`\circ`).
+        '\u{2218}' => "\u{25E6}",
+        // Triple and quadruple primes (`'''`, `''''`).
+        '\u{2034}' => "\u{2032}\u{2032}\u{2032}",
+        '\u{2057}' => "\u{2032}\u{2032}\u{2032}\u{2032}",
+        // Medium mathematical space (`\medspace`).
+        '\u{205F}' => "\u{2005}",
+        // Black medium square (`\blacksquare`).
+        '\u{25FC}' => "\u{25A0}",
+        _ => return None,
+    })
 }
 
 fn plain_letter(c: char) -> Option<char> {
@@ -101,7 +138,8 @@ fn plain_letter(c: char) -> Option<char> {
 }
 
 /// Draws a display list with its origin at `(x, baseline)`. One em is
-/// `size` points.
+/// `size` points. When `artifact` is `false`, any substituted fallback glyph
+/// preserves the original Unicode text in `/ActualText`.
 pub(super) fn draw(
     list: &DisplayList,
     fonts: &mut Fonts,
@@ -109,6 +147,7 @@ pub(super) fn draw(
     (x, baseline): (f64, f64),
     size: f64,
     color: Rgb,
+    artifact: bool,
 ) {
     let [r, g, b] = color;
     let at = |px: f64, py: f64| (x + px * size, baseline - py * size);
@@ -123,22 +162,36 @@ pub(super) fn draw(
                 text,
             } => {
                 let style = font_for(*font);
-                let text = plain_math(fonts, text, style);
+                let rendered = plain_math(fonts, text, style);
                 let stretch = if stretch_y.is_finite() && *stretch_y > 0.0 {
                     *stretch_y
                 } else {
                     1.0
                 };
-                fonts.show(
-                    out,
-                    &text,
-                    style,
-                    glyph_size * size,
-                    color,
-                    at(*gx, *gy),
-                    Direction::Ltr,
-                    stretch,
-                );
+                if !artifact && rendered.as_ref() != text.as_str() {
+                    fonts.show_with_actual(
+                        out,
+                        &rendered,
+                        text,
+                        style,
+                        glyph_size * size,
+                        color,
+                        at(*gx, *gy),
+                        Direction::Ltr,
+                        stretch,
+                    );
+                } else {
+                    fonts.show(
+                        out,
+                        &rendered,
+                        style,
+                        glyph_size * size,
+                        color,
+                        at(*gx, *gy),
+                        Direction::Ltr,
+                        stretch,
+                    );
+                }
             }
             MathItem::Rule {
                 x: rx,
@@ -422,6 +475,8 @@ fn symbol(name: &str) -> Option<&'static str> {
         "div" => "\u{F7}",
         "pm" => "\u{B1}",
         "mp" => "-+",
+        "lt" | "less" => " < ",
+        "gt" | "greater" => " > ",
         "le" | "leq" => " \u{2264} ",
         "ge" | "geq" => " \u{2265} ",
         "ne" | "neq" => " \u{2260} ",
@@ -474,7 +529,15 @@ mod tests {
             weavon_math::layout_tex(r"\frac{a}{\sqrt{b}}", true, 64, &FaceMetrics(&fonts)).unwrap();
         assert!(list.width > 0.0);
         let mut out = String::new();
-        draw(&list, &mut fonts, &mut out, (10.0, 100.0), 10.0, [0.0; 3]);
+        draw(
+            &list,
+            &mut fonts,
+            &mut out,
+            (10.0, 100.0),
+            10.0,
+            [0.0; 3],
+            false,
+        );
         assert!(out.contains(" re f"), "{out}");
         assert!(out.contains(" Tj") || out.contains(" TJ"), "{out}");
         assert!(out.contains(" m ") && out.contains(" l "), "{out}");
@@ -490,7 +553,71 @@ mod tests {
             "x\u{B2} + y_(ij) \u{2264} sqrt(z)"
         );
         assert_eq!(tex_to_text(r"\alpha \cdot \mathbf{v}"), "alpha \u{B7} v");
+        assert_eq!(tex_to_text(r"a \less b"), "a < b");
+        assert_eq!(tex_to_text(r"a \greater b"), "a > b");
+        assert_eq!(tex_to_text(r"a \lt b"), "a < b");
+        assert_eq!(tex_to_text(r"a \gt b"), "a > b");
         assert_eq!(tex_to_text(r"\sin x"), "sin x");
+    }
+
+    #[test]
+    fn renders_cdot_less_greater_and_common_operators_without_missing_glyphs() {
+        let mut fonts = Fonts::core().unwrap();
+        let formulas = [
+            r"a \less b",
+            r"a \greater b",
+            r"a \lt b",
+            r"a \gt b",
+            r"a \cdot b",
+            r"a \cdotp b",
+            r"a + \cdots + b",
+            r"a + \ldots + b",
+            r"a \times b \div c \pm d",
+            r"a \le b \ge c \ne d \approx e \equiv f \sim g",
+            r"a \to b \leftarrow c \leftrightarrow d",
+            r"a \mid b \parallel c \setminus d \ast e \star f \circ g \bullet h",
+            r"\sum \prod \int \partial \infty \cap \neg",
+        ];
+        let mut out = String::new();
+        for tex in formulas {
+            let list = weavon_math::layout_tex(tex, false, 64, &FaceMetrics(&fonts))
+                .unwrap_or_else(|e| panic!("failed to layout {tex}: {e:?}"));
+            assert!(list.width > 0.0, "{tex}");
+            draw(
+                &list,
+                &mut fonts,
+                &mut out,
+                (10.0, 100.0),
+                10.0,
+                [0.0; 3],
+                false,
+            );
+        }
+        let mut context = weavon_core::Context::pure();
+        fonts.report(&mut context);
+        assert!(
+            context.diagnostics().is_empty(),
+            "expected no missing glyph diagnostics, got: {:?}",
+            context.diagnostics()
+        );
+        // `\cdot` preserves U+22C5 in `/ActualText` while drawing U+00B7 (`·`).
+        assert!(
+            out.contains("/Span << /ActualText <FEFF22C5> >> BDC "),
+            "{out}"
+        );
+        // Artifact mode omits `/Span << /ActualText ... >> BDC`.
+        let list = weavon_math::layout_tex(r"a \cdot b", false, 64, &FaceMetrics(&fonts)).unwrap();
+        let mut artifact_out = String::new();
+        draw(
+            &list,
+            &mut fonts,
+            &mut artifact_out,
+            (10.0, 100.0),
+            10.0,
+            [0.0; 3],
+            true,
+        );
+        assert!(!artifact_out.contains("/ActualText"), "{artifact_out}");
     }
 
     #[test]
