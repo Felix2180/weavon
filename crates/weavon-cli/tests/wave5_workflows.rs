@@ -518,7 +518,13 @@ fn git_setup_global_uses_the_configured_attributes_file() {
     let installed = w.bytes("global attrs");
     let config = w.bytes("git-test-config");
     assert!(String::from_utf8_lossy(&installed).contains("*.docx diff=weavon"));
-    assert!(String::from_utf8_lossy(&config).contains("weavon extract --format markdown"));
+    let config_text = String::from_utf8_lossy(&config);
+    assert!(
+        config_text.contains("extract --format markdown --")
+            && (config_text.contains("weavon extract --format markdown")
+                || config_text.contains(WEAVON)),
+        "unexpected git config: {config_text}"
+    );
     run_setup(false);
     assert_eq!(w.bytes("global attrs"), installed);
     assert_eq!(w.bytes("git-test-config"), config);
