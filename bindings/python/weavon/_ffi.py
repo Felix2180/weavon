@@ -40,6 +40,7 @@ __all__ = [
     "WeavonTimeoutError",
     "WeavonUtf8Error",
     "Source",
+    "_CtypesCancelToken",
     "default_client",
 ]
 
@@ -99,7 +100,59 @@ class _ConvertOptions(ctypes.Structure):
         ("cancel_token", ctypes.c_void_p),
         ("standalone", ctypes.c_int32),
         ("math_method", ctypes.c_char_p),
+        ("table_of_contents", ctypes.c_int32),
     ]
+
+
+class _CtypesCancelToken:
+    """Cooperative cancellation token backed by native ``WeavonCancelToken`` handles."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._cancelled = False
+        self._handles: Dict[int, tuple] = {}
+
+    def cancel(self) -> None:
+        """Signals cancellation across every in-flight conversion sharing this token."""
+        with self._lock:
+            self._cancelled = True
+            for lib, ptr in self._handles.values():
+                lib.weavon_cancel_token_cancel(ptr)
+
+    def is_cancelled(self) -> bool:
+        """Returns ``True`` after ``cancel()`` has been called."""
+        with self._lock:
+            return self._cancelled
+
+    def _c_handle(self, lib: ctypes.CDLL) -> Optional[int]:
+        if not hasattr(lib, "weavon_cancel_token_new"):
+            return None
+        key = id(lib)
+        with self._lock:
+            entry = self._handles.get(key)
+            if entry is not None:
+                return entry[1]
+            ptr = lib.weavon_cancel_token_new()
+            if not ptr:
+                return None
+            if self._cancelled:
+                lib.weavon_cancel_token_cancel(ptr)
+            self._handles[key] = (lib, ptr)
+            return ptr
+
+    def __del__(self) -> None:
+        lock = getattr(self, "_lock", None)
+        handles = getattr(self, "_handles", None)
+        if lock is None or not handles:
+            return
+        with lock:
+            items = list(handles.values())
+            handles.clear()
+        for lib, ptr in items:
+            try:
+                lib.weavon_cancel_token_free(ptr)
+            except Exception:
+                pass
 
 
 class _Result(ctypes.Structure):
@@ -133,7 +186,7 @@ def _not_found(detail: str) -> WeavonLibraryNotFoundError:
     )
 
 
-def _load_library(lib_path: Union[str, "os.PathLike[str]", None]) -> ctypes.CDLL:
+def _load_library(lib_path: Union[str, "os.PathLike[str]", None]) -> tuple:
     """Loads the library from the first location that applies.
 
     The order is the ``lib_path`` argument, the ``WEAVON_LIB_PATH``
@@ -154,18 +207,20 @@ def _load_library(lib_path: Union[str, "os.PathLike[str]", None]) -> ctypes.CDLL
         if not path.is_file():
             raise _not_found(f"{label} names {str(path)!r}, and that file does not exist.")
         try:
-            return ctypes.CDLL(str(path))
+            resolved = str(path.resolve())
+            return ctypes.CDLL(resolved), resolved
         except OSError as exc:
             raise _not_found(f"Could not load {str(path)!r} from {label}: {exc}") from exc
 
     adjacent = Path(__file__).resolve().parent / name
     if adjacent.is_file():
-        return ctypes.CDLL(str(adjacent))
+        resolved = str(adjacent)
+        return ctypes.CDLL(resolved), resolved
 
     found = ctypes.util.find_library("weavon_c")
     for candidate in filter(None, (found, name)):
         try:
-            return ctypes.CDLL(candidate)
+            return ctypes.CDLL(candidate), str(candidate)
         except OSError:
             continue
     raise _not_found(f"Could not find {name}.")
@@ -190,6 +245,20 @@ def _bind(lib: ctypes.CDLL) -> None:
         function = getattr(lib, symbol)
         function.argtypes = argtypes
         function.restype = _Result
+    for symbol in ("weavon_list_input_formats", "weavon_list_output_formats"):
+        if hasattr(lib, symbol):
+            function = getattr(lib, symbol)
+            function.argtypes = [i32]
+            function.restype = _Result
+    if hasattr(lib, "weavon_cancel_token_new"):
+        lib.weavon_cancel_token_new.argtypes = []
+        lib.weavon_cancel_token_new.restype = ctypes.c_void_p
+        lib.weavon_cancel_token_cancel.argtypes = [ctypes.c_void_p]
+        lib.weavon_cancel_token_cancel.restype = None
+        lib.weavon_cancel_token_is_cancelled.argtypes = [ctypes.c_void_p]
+        lib.weavon_cancel_token_is_cancelled.restype = i32
+        lib.weavon_cancel_token_free.argtypes = [ctypes.c_void_p]
+        lib.weavon_cancel_token_free.restype = None
     if hasattr(lib, "weavon_convert_ex"):
         lib.weavon_convert_ex.argtypes = [buf, size, text, text, ctypes.POINTER(_ConvertOptions)]
         lib.weavon_convert_ex.restype = _Result
@@ -270,7 +339,7 @@ class WeavonClient:
     """
 
     def __init__(self, lib_path: Union[str, "os.PathLike[str]", None] = None) -> None:
-        self._lib = _load_library(lib_path)
+        self._lib, self.library_path = _load_library(lib_path)
         _bind(self._lib)
 
     def _call(self, symbol: str, *args: Any) -> bytes:
@@ -296,6 +365,26 @@ class WeavonClient:
         """Returns the Weavon version, for example ``"0.3.0"``."""
         return self._lib.weavon_version().decode("utf-8")
 
+    def input_formats(self, mode: CompatMode = CompatMode.NATIVE) -> List[str]:
+        """Returns the supported input format names for ``mode``."""
+        if not hasattr(self._lib, "weavon_list_input_formats"):
+            raise WeavonInvalidArgError(
+                "input_formats requires libweavon_c 0.3.0 or newer (weavon_list_input_formats).",
+                _ERR_INVALID_ARG,
+            )
+        text = _decode_result(self._call("weavon_list_input_formats", int(mode)), "input_formats")
+        return [line for line in text.split("\n") if line]
+
+    def output_formats(self, mode: CompatMode = CompatMode.NATIVE) -> List[str]:
+        """Returns the supported output format names for ``mode``."""
+        if not hasattr(self._lib, "weavon_list_output_formats"):
+            raise WeavonInvalidArgError(
+                "output_formats requires libweavon_c 0.3.0 or newer (weavon_list_output_formats).",
+                _ERR_INVALID_ARG,
+            )
+        text = _decode_result(self._call("weavon_list_output_formats", int(mode)), "output_formats")
+        return [line for line in text.split("\n") if line]
+
     def convert_bytes(
         self,
         source: Source,
@@ -308,7 +397,9 @@ class WeavonClient:
         base_url: Optional[str] = None,
         standalone: bool = False,
         math: Optional[str] = None,
+        toc: bool = False,
         timeout_ms: int = 0,
+        cancel_token: Any = None,
     ) -> bytes:
         """Converts a document and returns the output bytes.
 
@@ -325,12 +416,19 @@ class WeavonClient:
         math_c = _c_string(math, "math")
         timeout_val = _size(timeout_ms, "timeout_ms")
         mode_value = int(mode)
+        c_token = None
+        if cancel_token is not None:
+            if cancel_token.is_cancelled():
+                raise WeavonCancelledError("The conversion was cancelled.", _ERR_CANCELLED)
+            get_handle = getattr(cancel_token, "_c_handle", None)
+            if callable(get_handle):
+                c_token = get_handle(self._lib)
         default_math = math is None or (mode == CompatMode.NATIVE and math == "mathml")
-        needs_ex = bool(standalone) or not default_math or timeout_val > 0
+        needs_ex = bool(standalone) or bool(toc) or not default_math or timeout_val > 0 or c_token is not None
         if needs_ex:
             if not hasattr(self._lib, "weavon_convert_ex"):
                 raise WeavonInvalidArgError(
-                    "standalone, custom math, and timeout_ms require libweavon_c 0.3.0 or newer (weavon_convert_ex).",
+                    "standalone, toc, custom math, timeout_ms, and cancel_token require libweavon_c 0.3.0 or newer (weavon_convert_ex).",
                     _ERR_INVALID_ARG,
                 )
             opts = _ConvertOptions(
@@ -340,9 +438,10 @@ class WeavonClient:
                 clean=int(bool(clean)),
                 base_url=base_c,
                 timeout_ms=timeout_val,
-                cancel_token=None,
+                cancel_token=c_token,
                 standalone=int(bool(standalone)),
                 math_method=math_c,
+                table_of_contents=int(bool(toc)),
             )
             return self._call("weavon_convert_ex", data, len(data), from_c, to_c, ctypes.byref(opts))
         if main_content or clean or base_c is not None:
@@ -365,7 +464,9 @@ class WeavonClient:
         base_url: Optional[str] = None,
         standalone: bool = False,
         math: Optional[str] = None,
+        toc: bool = False,
         timeout_ms: int = 0,
+        cancel_token: Any = None,
     ) -> str:
         """Converts a document and returns the output text.
 
@@ -374,7 +475,8 @@ class WeavonClient:
         data = self.convert_bytes(
             source, to_format, from_format,
             mode=mode, main_content=main_content, clean=clean, base_url=base_url,
-            standalone=standalone, math=math, timeout_ms=timeout_ms,
+            standalone=standalone, math=math, toc=toc, timeout_ms=timeout_ms,
+            cancel_token=cancel_token,
         )
         return _decode_text(data, to_format)
 
@@ -469,12 +571,13 @@ class WeavonClient:
         clean: bool = False,
         base_url: Optional[str] = None,
         standalone: bool = False,
+        cancel_token: Any = None,
     ) -> Document:
         """Reads a document into a typed ``Document`` in the process."""
         raw = self.convert_bytes(
             source, "json", from_format,
             mode=mode, main_content=main_content, clean=clean, base_url=base_url,
-            standalone=standalone,
+            standalone=standalone, cancel_token=cancel_token,
         )
         return Document.from_json(raw)
 
@@ -486,6 +589,8 @@ class WeavonClient:
         mode: CompatMode = CompatMode.NATIVE,
         standalone: bool = False,
         math: Optional[str] = None,
+        toc: bool = False,
+        cancel_token: Any = None,
     ) -> bytes:
         """Writes a ``Document`` in a format and returns the output bytes."""
         if not isinstance(doc, Document):
@@ -494,7 +599,8 @@ class WeavonClient:
             )
         return self.convert_bytes(
             doc.to_json(), to_format, "json",
-            mode=mode, standalone=standalone, math=math,
+            mode=mode, standalone=standalone, math=math, toc=toc,
+            cancel_token=cancel_token,
         )
 
     def render(
@@ -505,13 +611,18 @@ class WeavonClient:
         mode: CompatMode = CompatMode.NATIVE,
         standalone: bool = False,
         math: Optional[str] = None,
+        toc: bool = False,
+        cancel_token: Any = None,
     ) -> str:
         """Writes a ``Document`` in a format and returns the output text.
 
         Use ``render_bytes`` for binary output, for example PDF or DOCX.
         """
         return _decode_text(
-            self.render_bytes(doc, to_format, mode=mode, standalone=standalone, math=math),
+            self.render_bytes(
+                doc, to_format, mode=mode, standalone=standalone, math=math, toc=toc,
+                cancel_token=cancel_token,
+            ),
             to_format,
             "render_bytes",
         )

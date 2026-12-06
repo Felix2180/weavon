@@ -229,6 +229,13 @@ jobs:
             export MACOSX_DEPLOYMENT_TARGET=12.0
           fi
           cargo build --locked --profile dist-lib --target "$TARGET" -p weavon-c
+          if [[ "$TARGET" == *-apple-darwin ]]; then
+            install_id="$(otool -D "target/$TARGET/dist-lib/$LIB_NAME" | tail -n 1)"
+            if [[ "$install_id" != "@rpath/libweavon_c.dylib" ]]; then
+              echo "Unexpected install name on target/$TARGET/dist-lib/$LIB_NAME: $install_id"
+              exit 1
+            fi
+          fi
           cp "target/$TARGET/dist-lib/$LIB_NAME" "bindings/python/weavon/$LIB_NAME"
           cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md bindings/python/
           cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md bindings/python/weavon/
@@ -332,7 +339,7 @@ jobs:
           (
             cd "$RUNNER_TEMP"
             unset WEAVON_LIB_PATH
-            "$venv_python" -c 'import weavon; html = weavon.convert("**hello**", "html", "markdown"); assert html.strip() == "<p><strong>hello</strong></p>", repr(html); print(weavon.version(), html.strip())'
+            "$venv_python" -c 'import weavon; from weavon import compat; assert weavon.__version__ == weavon.version(); html = weavon.convert("**hello**", "html", "markdown"); assert html.strip() == "<p><strong>hello</strong></p>", repr(html); full = compat.convert_text("# Hi", "html", extra_args=["--standalone"]); assert "<!DOCTYPE html>" in full; print(weavon.version(), html.strip())'
           )
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -427,8 +434,8 @@ jobs:
         working-directory: bindings/node
         run: |
           unset WEAVON_WASM_PATH
-          node --test tests/test_node.mjs tests/test_vite.mjs tests/test_ast_and_loader.mjs
-          node -e 'import("./index.mjs").then(async ({ loadWeavon }) => { const w = await loadWeavon(); const h = w.convert({ input: "**hello**", from: "markdown", to: "html" }); if (h.trim() !== "<p><strong>hello</strong></p>") throw new Error(h); })'
+          node --test tests/test_node.mjs tests/test_vite.mjs tests/test_native.mjs tests/test_ast_and_loader.mjs
+          node -e 'import("./index.mjs").then(async ({ loadWeavon, CancelToken, ResultCode }) => { const w = await loadWeavon(); const h = w.convert({ input: "**hello**", from: "markdown", to: "html" }); if (h.trim() !== "<p><strong>hello</strong></p>") throw new Error(h); const s = w.convert({ input: "# Hi", to: "html", standalone: true }); if (!s.includes("content=\"weavon ")) throw new Error(s); const t = new CancelToken(); t.cancel(); try { w.convert({ input: "# Hi", to: "html", cancelToken: t }); throw new Error("expected cancel"); } catch (e) { if (e.code !== ResultCode.CANCELLED) throw e; } })'
       # The module and licence files are added only in this job, so the
       # repository does not hold build outputs or duplicate notice files.
       - name: Add the module and licence files to the package

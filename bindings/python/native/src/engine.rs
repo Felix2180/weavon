@@ -23,12 +23,16 @@ use weavon::templates::{CompileError, Template};
 use weavon_ast::diff::{DiffOptions, diff_documents, render_criticmarkup_diff};
 use weavon_ast::{Pandoc, Text, drop_deep};
 use weavon_core::{
-    CancelToken, CompatMode, Context, Diagnostic, DiagnosticFormat, Error, Extension, FetchRequest,
-    FetchResponse, Host, HtmlMathMethod, Limits, Output, ProgressEvent, ProgressSink, PureHost,
-    Reader, ReaderOptions, Source, SourceMap, Sources, Stage, WriterOptions, default_extensions,
-    render_human, render_sarif, sniff_format,
+    CancelToken, CompatMode, Context, Diagnostic, DiagnosticFormat, Error, Extension,
+    FORMAT_EXTENSIONS, FetchRequest, FetchResponse, Host, HtmlMathMethod, Limits, Output,
+    ProgressEvent, ProgressSink, PureHost, Reader, ReaderOptions, Source, SourceMap, Sources,
+    Stage, WriterOptions, default_extensions, render_human, render_sarif, sniff_format,
+    templates::Val,
 };
 use weavon_pdf::{EmbeddedPdfOptions, PdfPreset, PdfStandard, write_embedded_pdf};
+
+/// Maximum nesting depth matching `weavon-c` and `weavon-wasm`.
+pub const MAX_NESTING_DEPTH: usize = 512;
 
 /// Structured engine failure mapped to `weavon._errors` exception classes.
 #[derive(Debug)]
@@ -44,7 +48,24 @@ pub enum EngineError {
 impl From<Error> for EngineError {
     fn from(error: Error) -> Self {
         match error {
-            Error::Utf8Decoding { .. } => EngineError::Utf8(error.to_string()),
+            Error::Utf8Decoding {
+                source,
+                offset,
+                byte,
+            } => {
+                let message = if source.is_empty() {
+                    format!(
+                        "UTF-8 decoding error at byte offset {offset} ({byte:02x}).\n\
+                         The input must be a UTF-8 encoded text."
+                    )
+                } else {
+                    format!(
+                        "UTF-8 decoding error in {source} at byte offset {offset} ({byte:02x}).\n\
+                         The input must be a UTF-8 encoded text."
+                    )
+                };
+                EngineError::Utf8(message)
+            }
             Error::Cancelled => EngineError::Cancelled(error.to_string()),
             Error::Timeout => EngineError::Timeout(error.to_string()),
             _ => EngineError::Convert(error.to_string()),
@@ -98,11 +119,14 @@ pub fn parse_compat(value: Option<&str>) -> Result<CompatMode, EngineError> {
     }
 }
 
-/// Parses HTML math method (`"mathml"`, `"plain"`, or `"svg"` in native mode).
+/// Parses HTML math method (`"mathml"`, `"plain"`, `"mathjax"`, `"katex"`, or `"svg"` in native mode).
 pub fn parse_math(value: Option<&str>, mode: CompatMode) -> Result<HtmlMathMethod, EngineError> {
+    let url = |name: &str| HtmlMathMethod::default_url(name).unwrap_or("").into();
     match value {
         None | Some("mathml") => Ok(HtmlMathMethod::MathMl),
         Some("plain") => Ok(HtmlMathMethod::PlainMath),
+        Some("mathjax") => Ok(HtmlMathMethod::MathJax(url("mathjax"))),
+        Some("katex") => Ok(HtmlMathMethod::KaTex(url("katex"))),
         Some("svg") if mode.is_native() => Ok(HtmlMathMethod::MathSvg),
         Some("svg") => Err(EngineError::InvalidArg(
             "math \"svg\" needs native mode. Remove compat or set it to \"native\".".to_owned(),
@@ -110,10 +134,51 @@ pub fn parse_math(value: Option<&str>, mode: CompatMode) -> Result<HtmlMathMetho
         Some(other) => {
             check_no_nul(other, "math")?;
             Err(EngineError::InvalidArg(
-                "math must be \"mathml\", \"plain\" or \"svg\".".to_owned(),
+                "math must be \"mathml\", \"plain\", \"svg\", \"mathjax\" or \"katex\".".to_owned(),
             ))
         }
     }
+}
+
+/// Returns sorted input format names supported for `mode`.
+pub fn list_input_formats(mode: CompatMode) -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = FORMAT_EXTENSIONS
+        .iter()
+        .map(|entry| entry.format)
+        .filter(|name| formats::reader_with_mode(name, mode).is_some())
+        .collect();
+    if mode.is_native() {
+        names.extend(
+            formats::native_reader_names()
+                .iter()
+                .copied()
+                .filter(|name| formats::reader_with_mode(name, mode).is_some()),
+        );
+    }
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+/// Returns sorted output format names supported for `mode`.
+pub fn list_output_formats(mode: CompatMode) -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = FORMAT_EXTENSIONS
+        .iter()
+        .map(|entry| entry.format)
+        .filter(|name| formats::writer_with_mode(name, mode).is_some())
+        .collect();
+    if mode.is_native() {
+        names.extend(
+            formats::native_writer_names()
+                .iter()
+                .copied()
+                .filter(|name| formats::writer_with_mode(name, mode).is_some()),
+        );
+        names.push("pdf");
+    }
+    names.sort_unstable();
+    names.dedup();
+    names
 }
 
 /// Progress sink that delivers Rust `ProgressEvent`s to a Python callable.
@@ -413,6 +478,7 @@ pub fn build_context(config: ContextConfig) -> (Context, Option<Arc<Mutex<Option
         Context::new(Box::new(PureHost::sandboxed()))
     };
     ctx.limits = Limits::restricted();
+    ctx.limits.max_nesting_depth = MAX_NESTING_DEPTH;
     ctx.set_compat_mode(config.mode);
     if let Some(token) = config.cancel_token {
         ctx.set_cancel_token(Some(token));
@@ -480,9 +546,27 @@ fn decode_utf8(bytes: &[u8], name: &str) -> Result<String, EngineError> {
 }
 
 /// Compiles the default template of a writer from embedded data.
-fn default_template(writer: &str, context: &Context) -> Result<Option<Template>, EngineError> {
+fn default_template(
+    writer: &str,
+    mode: CompatMode,
+    context: &Context,
+) -> Result<Option<Template>, EngineError> {
     let Some(source) = weavon_data::default_template(writer) else {
         return Ok(None);
+    };
+    let owned;
+    let source = if mode.is_native() && matches!(writer, "html" | "html5" | "html4") {
+        owned = source.replacen(
+            "<meta name=\"generator\" content=\"pandoc $pandoc-version$\" />",
+            &format!(
+                "<meta name=\"generator\" content=\"weavon {}\" />",
+                weavon::WEAVON_VERSION
+            ),
+            1,
+        );
+        owned.as_str()
+    } else {
+        source
     };
     let mut load = |path: &str| -> weavon_core::Result<String> {
         let name = path.rsplit('/').next().unwrap_or(path);
@@ -601,6 +685,7 @@ pub fn render_document(
     compat: CompatMode,
     standalone: bool,
     math: HtmlMathMethod,
+    toc: bool,
     context: &mut Context,
 ) -> Result<Output, EngineError> {
     check_no_nul(to, "to")?;
@@ -615,6 +700,7 @@ pub fn render_document(
         }
         let mut options = WriterOptions::default();
         options.native_features = true;
+        options.table_of_contents = toc;
         let bytes = weavon_pdf::write_embedded_pdf_from_writer_options(doc, &options, context)?;
         check_output_size(&bytes)?;
         return Ok(Output::Binary(bytes));
@@ -626,8 +712,14 @@ pub fn render_document(
     writer_options.extensions = to_spec.extensions_with_mode(compat)?;
     writer_options.native_features = compat.is_native();
     writer_options.html_math_method = math;
+    writer_options.table_of_contents = toc;
     if standalone && writer.renders_template() {
-        writer_options.template = default_template(&to_spec.name, context)?;
+        writer_options.template = default_template(&to_spec.name, compat, context)?;
+        if writer_options.variables.get("pandoc-version").is_none() {
+            writer_options
+                .variables
+                .insert("pandoc-version", Val::text(weavon::PANDOC_VERSION));
+        }
     }
     let output = writer.write(doc, &writer_options, context)?;
     match &output {
@@ -699,6 +791,7 @@ pub struct ConvertOpts {
     pub compat: CompatMode,
     pub standalone: bool,
     pub math: HtmlMathMethod,
+    pub toc: bool,
     pub main_content: bool,
     pub clean: bool,
     pub base_url: Option<String>,
@@ -734,6 +827,7 @@ pub fn convert_direct(
             CompatMode::Native,
             false,
             opts.math.clone(),
+            opts.toc,
             context,
         );
         drop_deep(doc);
@@ -747,13 +841,25 @@ pub fn convert_direct(
     pipeline.base_url = opts.base_url.clone();
     pipeline.enable_include = opts.enable_include;
     pipeline.writer_options.html_math_method = opts.math.clone();
+    pipeline.writer_options.table_of_contents = opts.toc;
     if opts.standalone {
         pipeline.reader_options.standalone = true;
         let writer_name = formats::format_spec_with_mode(&opts.to, mode).name;
         let renders = formats::writer_with_mode(&writer_name, mode)
             .is_some_and(|writer| writer.renders_template());
         if renders {
-            pipeline.writer_options.template = default_template(&writer_name, context)?;
+            pipeline.writer_options.template = default_template(&writer_name, mode, context)?;
+            if pipeline
+                .writer_options
+                .variables
+                .get("pandoc-version")
+                .is_none()
+            {
+                pipeline
+                    .writer_options
+                    .variables
+                    .insert("pandoc-version", Val::text(weavon::PANDOC_VERSION));
+            }
         }
     }
     let PipelineResult {

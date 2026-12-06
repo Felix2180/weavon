@@ -10,11 +10,18 @@
 //   doc.walk({ Str: (n) => ({ t: "Str", c: n.c.toUpperCase() }) });
 //   const html = doc.toFormat("html");
 
-import { createWeavon as createCoreWeavon, WeavonWasm, WeavonError, ResultCode } from "./core.mjs";
+import {
+  createWeavon as createCoreWeavon,
+  MAX_INPUT_BYTES,
+  MAX_REQUEST_BYTES,
+  WeavonWasm,
+  WeavonError,
+  ResultCode,
+} from "./core.mjs";
 import { walk, stringify } from "./ast.mjs";
 
 export * from "./ast.mjs";
-export { WeavonError, ResultCode };
+export { MAX_INPUT_BYTES, MAX_REQUEST_BYTES, WeavonError, ResultCode };
 
 const strictDecoder = new TextDecoder("utf-8", { fatal: true });
 const textDecoder = new TextDecoder("utf-8");
@@ -835,44 +842,83 @@ export class WeavonClient {
     return this.#core.sniffFormat(input);
   }
 
+  #prepareWasmOptions(options) {
+    if (
+      !(this.#core instanceof WeavonWasm) ||
+      options === null ||
+      typeof options !== "object" ||
+      Array.isArray(options) ||
+      !("cancelToken" in options)
+    ) {
+      return [options, undefined];
+    }
+    const { cancelToken, ...clean } = options;
+    checkNotCancelled(cancelToken);
+    return [clean, cancelToken];
+  }
+
   /** Converts a document and returns the output text. */
   convert(options) {
-    return this.#core.convert(options);
+    const [clean, cancelToken] = this.#prepareWasmOptions(options);
+    const out = this.#core.convert(clean);
+    checkNotCancelled(cancelToken);
+    return out;
   }
 
   /** Converts a document and returns the output bytes. */
   convertBytes(options) {
-    return this.#core.convertBytes(options);
+    const [clean, cancelToken] = this.#prepareWasmOptions(options);
+    const out = this.#core.convertBytes(clean);
+    checkNotCancelled(cancelToken);
+    return out;
   }
 
   /** Compares two documents. A PDF or DOCX diff gives bytes, other formats give text. */
   diff(options) {
-    return this.#core.diff(options);
+    const [clean, cancelToken] = this.#prepareWasmOptions(options);
+    const out = this.#core.diff(clean);
+    checkNotCancelled(cancelToken);
+    return out;
   }
 
   /** Splits a document into chunks for retrieval. */
   chunk(options) {
-    return this.#core.chunk(options);
+    const [clean, cancelToken] = this.#prepareWasmOptions(options);
+    const out = this.#core.chunk(clean);
+    checkNotCancelled(cancelToken);
+    return out;
   }
 
   /** Checks a document. */
   lint(options) {
-    return this.#core.lint(options);
+    const [clean, cancelToken] = this.#prepareWasmOptions(options);
+    const out = this.#core.lint(clean);
+    checkNotCancelled(cancelToken);
+    return out;
   }
 
   /** Reads a document into the Pandoc JSON AST in the process. */
   parse(input, options = {}) {
-    return JSON.parse(this.#core.convert({ ...options, input, to: "json" }));
+    const [clean, cancelToken] = this.#prepareWasmOptions(options);
+    const out = JSON.parse(this.#core.convert({ ...clean, input, to: "json" }));
+    checkNotCancelled(cancelToken);
+    return out;
   }
 
   /** Writes a Pandoc JSON AST document and returns the output text. */
   render(doc, options) {
-    return this.#core.convert(renderRequest(doc, options));
+    const [clean, cancelToken] = this.#prepareWasmOptions(options);
+    const out = this.#core.convert(renderRequest(doc, clean));
+    checkNotCancelled(cancelToken);
+    return out;
   }
 
   /** Writes a Pandoc JSON AST document and returns the output bytes, for example PDF. */
   renderBytes(doc, options) {
-    return this.#core.convertBytes(renderRequest(doc, options));
+    const [clean, cancelToken] = this.#prepareWasmOptions(options);
+    const out = this.#core.convertBytes(renderRequest(doc, clean));
+    checkNotCancelled(cancelToken);
+    return out;
   }
 
   /**
@@ -884,17 +930,20 @@ export class WeavonClient {
    * `convert`. The other options go to `render`.
    */
   transform(input, options) {
-    const { from, filter, mainContent, clean, baseUrl, ...renderOptions } = options ?? {};
+    const { from, filter, mainContent, clean, baseUrl, cancelToken, ...renderOptions } = options ?? {};
+    checkNotCancelled(cancelToken);
     const parseOptions = Object.fromEntries(
-      Object.entries({ from, compat: renderOptions.compat, mainContent, clean, baseUrl }).filter(
+      Object.entries({ from, compat: renderOptions.compat, mainContent, clean, baseUrl, cancelToken }).filter(
         ([, value]) => value !== undefined,
       ),
     );
     let doc = this.parse(input, parseOptions);
     for (const visitors of filter === undefined ? [] : [filter].flat()) {
+      checkNotCancelled(cancelToken);
       doc = walk(doc, visitors);
     }
-    return this.render(doc, renderOptions);
+    const finalRenderOptions = cancelToken !== undefined ? { ...renderOptions, cancelToken } : renderOptions;
+    return this.render(doc, finalRenderOptions);
   }
 }
 

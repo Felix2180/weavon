@@ -14,7 +14,13 @@ export declare const ResultCode: Readonly<{
 /** One of the `ResultCode` values. */
 export type ResultCodeValue = (typeof ResultCode)[keyof typeof ResultCode];
 
-/** The largest buffer in bytes that the module accepts (32 MiB). */
+/** The largest single input document plus media in bytes (16 MiB). */
+export declare const MAX_INPUT_BYTES: number;
+
+/**
+ * The largest serialized request buffer in bytes that the module allocates
+ * (32 MiB, covering base64 expansion or two 16 MiB diff inputs).
+ */
 export declare const MAX_REQUEST_BYTES: number;
 
 /** An error of the module. */
@@ -47,13 +53,18 @@ export interface WeavonVersion {
 
 /** The options of `WeavonWasm.convert` and `WeavonWasm.convertBytes`. */
 export interface ConvertOptions {
-  /** The document: text, or bytes for a binary format such as DOCX or EPUB. */
+  /**
+   * The document: text, or bytes for a binary format such as PDF (or DOCX/EPUB
+   * in a custom build with the `office` or `epub` feature).
+   */
   input?: string | BinaryInput;
   /** The document bytes as base64 text. Give `input` or `inputBase64`, not both. */
   inputBase64?: string;
   /**
-   * The input format, for example `markdown` or `docx`. With no format,
-   * native mode finds the format from the bytes and compat mode uses `markdown`.
+   * The input format, for example `markdown`, `html`, or `pdf` (other formats
+   * such as `docx` require the corresponding Cargo feature or native addon).
+   * With no format, native mode finds the format from the bytes and compat mode
+   * uses `markdown`.
    */
   from?: string;
   /** The output format, for example `html`, `markdown`, `json` or `pdf`. */
@@ -89,7 +100,11 @@ export interface DiffOptions {
   new: string;
   /** The input format of the two documents. The default finds it from the text. */
   from?: string;
-  /** The output format. The default is `criticmarkup`. */
+  /**
+   * The output format. The default is `criticmarkup`. `pdf` requires the `pdf`
+   * feature; `docx` requires a build with the `office` feature or the native
+   * N-API addon.
+   */
   to?: "criticmarkup" | "html" | "html5" | "markdown" | "md" | "json" | "docx" | "pdf";
   /** The author of each change mark. */
   author?: string;
@@ -177,7 +192,11 @@ export declare class WeavonWasm {
   private constructor();
   /** Returns the version, the Pandoc version and the Cargo features. */
   version(): WeavonVersion;
-  /** Returns the input format of the bytes, or `null` when no signature matches. */
+  /**
+   * Returns the detected input format of the bytes, or `null` when no format
+   * signature matches (plain text and Markdown return `null`; `convert` defaults
+   * to `"markdown"`).
+   */
   sniffFormat(input: string | BinaryInput): string | null;
   /** Converts a document and returns the output text. Use `convertBytes` for binary output. */
   convert(options: ConvertOptions): string;

@@ -5,7 +5,7 @@
  * files, does not use the network and does not start processes. A call
  * uses the restricted limits of the server. An input larger than 64 MiB
  * gives WEAVON_ERR_INVALID_ARG. An output larger than 64 MiB gives
- * WEAVON_ERR_CONVERT. The nesting depth limit is 64.
+ * WEAVON_ERR_CONVERT. The nesting depth limit is 512.
  *
  * The work of each call runs on a new thread with a stack of 8 MiB. So a
  * call from a thread with a small stack is safe.
@@ -205,6 +205,17 @@ WeavonResult weavon_convert_cancellable(const uint8_t *input, size_t input_len,
  * Extended conversion options for weavon_convert_ex.
  * Initialize with weavon_convert_options_default() so struct_size is set
  * and unused fields default safely to 0 / NULL.
+ *
+ * Forward and backward compatibility of struct_size:
+ * - 0: reads the full current WeavonConvertOptions layout (for callers that
+ *   zero-initialize the struct with `{0}`).
+ * - A valid field-aligned prefix size (at least covering mode, e.g. from an
+ *   older header): reads that prefix and leaves newer fields at defaults.
+ * - sizeof(WeavonConvertOptions): reads the full struct.
+ * - A larger aligned size from a newer header: accepted when every trailing
+ *   extension byte is 0, rejected with WEAVON_ERR_INVALID_ARG otherwise.
+ * - Any truncated, mid-field, misaligned, or oversized value is rejected with
+ *   WEAVON_ERR_INVALID_ARG before reading past struct_size.
  */
 typedef struct WeavonConvertOptions {
     /* Size of this struct in bytes (set to sizeof(WeavonConvertOptions)). */
@@ -225,6 +236,8 @@ typedef struct WeavonConvertOptions {
     int32_t standalone;
     /* HTML math method ("mathml", "plain", "svg", "mathjax", "katex"), or NULL. */
     const char *math_method;
+    /* Not 0: include a table of contents where the output format supports it. */
+    int32_t table_of_contents;
 } WeavonConvertOptions;
 
 /*

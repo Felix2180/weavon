@@ -14,10 +14,12 @@ seamlessly to the ``ctypes`` C ABI backend (``libweavon_c``).
 
 from __future__ import annotations
 
-import copy
-import json
-import threading
-from typing import Any, Callable, Dict, List, Optional, Sequence, Union
+import copy as _copy
+import json as _json
+from typing import TYPE_CHECKING as _TYPE_CHECKING
+
+if _TYPE_CHECKING:
+    from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 
 from . import ast, compat
 from ._ffi import (
@@ -32,6 +34,7 @@ from ._ffi import (
     WeavonPanicError,
     WeavonTimeoutError,
     WeavonUtf8Error,
+    _CtypesCancelToken,
     _decode_text,
     _size,
     default_client,
@@ -43,7 +46,10 @@ try:
 except ImportError:
     _native_mod = None
 
+__version__ = "0.3.0"
+
 __all__ = [
+    "__version__",
     "Attr",
     "Block",
     "CancelToken",
@@ -124,22 +130,7 @@ def backend() -> str:
     return "native" if _native_mod is not None else "ctypes"
 
 
-class _PureCancelToken:
-    """Pure-Python cooperative cancellation token used on the ctypes fallback backend."""
-
-    def __init__(self) -> None:
-        self._event = threading.Event()
-
-    def cancel(self) -> None:
-        """Signals cancellation."""
-        self._event.set()
-
-    def is_cancelled(self) -> bool:
-        """Returns ``True`` after ``cancel()`` has been called."""
-        return self._event.is_set()
-
-
-CancelToken: Any = _native_mod.CancelToken if _native_mod is not None else _PureCancelToken
+CancelToken: Any = _native_mod.CancelToken if _native_mod is not None else _CtypesCancelToken
 
 
 def _check_not_cancelled(cancel_token: Any) -> None:
@@ -270,6 +261,7 @@ class _NativeDocument(Document):
         compat: Union[str, int] = "native",
         standalone: bool = False,
         math: str = "mathml",
+        toc: bool = False,
         cancel_token: Any = None,
         progress: Any = None,
         read_file: Any = None,
@@ -280,6 +272,7 @@ class _NativeDocument(Document):
             compat=compat,
             standalone=standalone,
             math=math,
+            toc=toc,
             cancel_token=cancel_token,
             progress=progress,
             read_file=read_file,
@@ -312,7 +305,7 @@ class _NativeDocument(Document):
 
     def to_dict(self) -> Dict[str, Any]:
         """Returns the Pandoc JSON AST of this document as a Python ``dict``."""
-        return json.loads(self.to_json())
+        return _json.loads(self.to_json())
 
     def blocks_len(self) -> int:
         return self._inner.blocks_len()
@@ -374,6 +367,7 @@ class _CtypesDocument(Document):
         compat: Union[str, int] = "native",
         standalone: bool = False,
         math: str = "mathml",
+        toc: bool = False,
         cancel_token: Any = None,
         progress: Any = None,
         read_file: Any = None,
@@ -388,7 +382,13 @@ class _CtypesDocument(Document):
         _emit_progress(progress, "write")
         mode = _resolve_compat_mode(CompatMode.NATIVE, compat)
         data = default_client().render_bytes(
-            self._doc, to, mode=mode, standalone=standalone, math=math
+            self._doc,
+            to,
+            mode=mode,
+            standalone=standalone,
+            math=math,
+            toc=toc,
+            cancel_token=cancel_token,
         )
         _check_not_cancelled(cancel_token)
         base = to.split("+", 1)[0].split("-", 1)[0].lower()
@@ -421,7 +421,7 @@ class _CtypesDocument(Document):
         _emit_progress(progress, "layout")
         target = self._doc
         if preset is not None or standard is not None or css is not None:
-            target = copy.deepcopy(self._doc)
+            target = _copy.deepcopy(self._doc)
             if preset is not None:
                 target.meta["pdf-preset"] = MetaValue("MetaString", preset)
             if standard is not None:
@@ -434,7 +434,9 @@ class _CtypesDocument(Document):
             if css is not None:
                 target.meta["pdf-css"] = MetaValue("MetaString", css)
         _emit_progress(progress, "write")
-        pdf = default_client().render_bytes(target, "pdf", mode=CompatMode.NATIVE)
+        pdf = default_client().render_bytes(
+            target, "pdf", mode=CompatMode.NATIVE, cancel_token=cancel_token
+        )
         _check_not_cancelled(cancel_token)
         return pdf
 
@@ -542,6 +544,7 @@ def _parse_managed_document(
         clean=clean,
         base_url=base_url,
         standalone=standalone,
+        cancel_token=cancel_token,
     )
     _check_not_cancelled(cancel_token)
     return _CtypesDocument(ast_doc)
@@ -563,6 +566,7 @@ def convert(
     compat: Optional[Union[str, int]] = None,
     standalone: bool = False,
     math: str = "mathml",
+    toc: bool = False,
     main_content: bool = False,
     clean: bool = False,
     base_url: Optional[str] = None,
@@ -583,6 +587,7 @@ def convert(
             compat=effective,
             standalone=standalone,
             math=math,
+            toc=toc,
             main_content=main_content,
             clean=clean,
             base_url=base_url,
@@ -615,7 +620,9 @@ def convert(
         base_url=base_url,
         standalone=standalone,
         math=math,
+        toc=toc,
         timeout_ms=timeout_ms,
+        cancel_token=cancel_token,
     )
     _emit_progress(progress, "write")
     _check_not_cancelled(cancel_token)
@@ -631,6 +638,7 @@ def convert_bytes(
     compat: Optional[Union[str, int]] = None,
     standalone: bool = False,
     math: str = "mathml",
+    toc: bool = False,
     main_content: bool = False,
     clean: bool = False,
     base_url: Optional[str] = None,
@@ -651,6 +659,7 @@ def convert_bytes(
             compat=effective,
             standalone=standalone,
             math=math,
+            toc=toc,
             main_content=main_content,
             clean=clean,
             base_url=base_url,
@@ -678,7 +687,9 @@ def convert_bytes(
         base_url=base_url,
         standalone=standalone,
         math=math,
+        toc=toc,
         timeout_ms=timeout_ms,
+        cancel_token=cancel_token,
     )
     _emit_progress(progress, "write")
     _check_not_cancelled(cancel_token)
@@ -835,3 +846,6 @@ def render(doc: Document, to_format: str, *, mode: CompatMode = CompatMode.NATIV
             )
         return out
     return _decode_text(render_bytes(doc, to_format, mode=mode), to_format, "render_bytes")
+
+
+del annotations, _TYPE_CHECKING

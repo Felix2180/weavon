@@ -2,7 +2,13 @@
 
 This package converts, compares, chunks and checks documents in the JavaScript process. It also runs Pandoc AST filters that you write in JavaScript.
 
-The package uses the Weavon WebAssembly module (`weavon_wasm.wasm`). It starts no subprocess and has no npm dependency. It replaces `node-pandoc` and JSON filters that run as separate processes. It needs Node.js 22 or later. `createWeavon` also runs in browsers, Deno and Bun.
+The published npm package ships the Weavon WebAssembly module (`weavon_wasm.wasm`) compiled with Markdown, HTML, Pandoc JSON and PDF support. It starts no subprocess and has no npm dependency. It replaces `node-pandoc` and JSON filters that run as separate processes. It needs Node.js 22 or later. `createWeavon` also runs in browsers, Deno and Bun.
+
+## Supported formats
+
+The default npm WebAssembly bundle supports Markdown (and its dialects), HTML, Pandoc JSON and PDF (both reading and writing PDF 1.7 with the built-in engine, with no TeX install). Diff outputs in the default bundle include `criticmarkup`, `html`, `markdown`, `json` and `pdf`.
+
+The full format matrix (DOCX, LaTeX, EPUB, PPTX, ODT, RST, Org, Typst and over 50 input and 70 output formats) is available through the native Node-API addon, a custom WebAssembly build compiled with extra Cargo features such as `--features all-formats`, or the `weavon` CLI.
 
 ## Install and load
 
@@ -12,7 +18,7 @@ Install the package from npm. The published package includes `weavon_wasm.wasm`.
 npm install weavon
 ```
 
-Load it in Node.js with no arguments. `loadWeavon()` loads the packaged `weavon_wasm.wasm` automatically. Pass a path or `file:` URL, or set `WEAVON_WASM_PATH`, if you want to load a custom build.
+Load it in Node.js with no arguments. `loadWeavon()` loads the packaged `weavon_wasm.wasm` automatically, or uses the native Node-API addon when present. Pass a path or a `file` URL, or set `WEAVON_WASM_PATH`, if you want to load a custom WebAssembly build.
 
 ```js
 import { loadWeavon } from "weavon";
@@ -33,10 +39,14 @@ const weavon = await createWeavon(fetch("/weavon_wasm.wasm"));
 ```js
 const html = weavon.convert({ input: "# Hello\n\n$x^2$", from: "markdown", to: "html", math: "svg" });
 const pdf = weavon.convertBytes({ input: "# Report", to: "pdf" });
-weavon.sniffFormat(bytes); // for example "html", or null
+weavon.sniffFormat(bytes); // "html", "pdf", or null for plain text and Markdown
 ```
 
-`compat: "pandoc-3.14"` gives output that is byte-identical to Pandoc 3.14. `"pandoc-3.13"` is an alias of `"pandoc-3.14"`, so older code keeps working.
+`sniffFormat` returns `null` when no file signature matches, including plain text and Markdown, and `convert` defaults to `markdown` in that case. `compat: "pandoc-3.14"` gives output that is byte-identical to Pandoc 3.14. `"pandoc-3.13"` is an alias of `"pandoc-3.14"`, so older code keeps working.
+
+## Limits
+
+The WebAssembly module runs in a memory sandbox with no file or network access. `MAX_INPUT_BYTES` is 16 MiB for a single input document plus its `media` entries. `MAX_REQUEST_BYTES` is 32 MiB for the serialized JSON request buffer, which leaves room for base64 encoding of a 16 MiB binary input or two 16 MiB diff inputs. Output size is capped at 32 MiB and the nesting depth limit is 512.
 
 ## Compare, chunk and check
 
@@ -98,15 +108,25 @@ import { walk, para, str } from "weavon/ast";
 
 ## Cancellation
 
-Pass a `CancelToken` as `cancelToken`, and call `cancel()` to stop the conversion. Both backends throw a `WeavonError` with the code `ResultCode.CANCELLED`. With the Node-API addon, Weavon checks the token during the conversion. The WebAssembly backend checks the token before and after the conversion.
+Pass a `CancelToken` as `cancelToken` to `convert`, `convertAsync`, `WeavonClient.convert`, or the other conversion methods. When a token is already cancelled, both backends throw a `WeavonError` with `ResultCode.CANCELLED`.
 
 ```js
-import { CancelToken, convertAsync } from "weavon";
+import { CancelToken, ResultCode, WeavonError, loadWeavon } from "weavon";
 
+const weavon = await loadWeavon();
 const token = new CancelToken();
-setTimeout(() => token.cancel(), 2000);
-const html = await convertAsync(text, { from: "markdown", to: "html", cancelToken: token });
+token.cancel();
+
+try {
+  weavon.convert({ input: "# Draft", from: "markdown", to: "html", cancelToken: token });
+} catch (error) {
+  if (error instanceof WeavonError && error.code === ResultCode.CANCELLED) {
+    // handle cancellation
+  }
+}
 ```
+
+In-flight cancellation while a conversion is already running on the main JavaScript event loop requires the native Node-API addon, where `convertAsync` runs on the libuv thread pool off the main thread. On the WebAssembly backend, conversion runs synchronously on the calling thread, so a main-thread timer cannot run until conversion returns. To abort an in-flight WebAssembly conversion, run `weavon` inside a Node.js `worker_threads` `Worker` or a browser Web Worker and call `worker.terminate()`.
 
 ## Vite and Rollup
 

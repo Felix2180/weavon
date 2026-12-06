@@ -10,6 +10,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
+  CancelToken,
+  MAX_INPUT_BYTES,
+  MAX_REQUEST_BYTES,
   MAX_WALK_DEPTH,
   WeavonError,
   ResultCode,
@@ -358,4 +361,55 @@ test("deep documents and large tables give WeavonError, not RangeError", () => {
   }
   const rows = Array.from({ length: 200_000 }, () => [[plain([str("a")])]]);
   assert.equal(table([[plain([str("h")])]], rows).c[4][0][3].length, 200_000);
+});
+
+test("WeavonClient handles cancelToken cleanly and returns ResultCode.CANCELLED", () => {
+  const active = new CancelToken();
+  assert.equal(
+    weavon.convert({ input: "*hi*", from: "markdown", to: "html", cancelToken: active }),
+    "<p><em>hi</em></p>\n",
+  );
+  assert.ok(weavon.convertBytes({ input: "# Title", to: "pdf", cancelToken: active }).length > 0);
+  assert.equal(weavon.diff({ old: "a b", new: "a c", cancelToken: active }).trim(), "a {~~b~>c~~}");
+  assert.ok(weavon.chunk({ input: "# A\n\nBody.", cancelToken: active }).length >= 1);
+  assert.ok(Array.isArray(weavon.lint({ input: "# A\n\nBody.", cancelToken: active })));
+  const parsed = weavon.parse("*hi*", { from: "markdown", cancelToken: active });
+  assert.equal(weavon.render(parsed, { to: "html", cancelToken: active }), "<p><em>hi</em></p>\n");
+  assert.equal(
+    weavon.transform("*hi*", { from: "markdown", to: "html", cancelToken: active }),
+    "<p><em>hi</em></p>\n",
+  );
+
+  const cancelled = new CancelToken();
+  cancelled.cancel();
+  const isCancelled = (err) => err instanceof WeavonError && err.code === ResultCode.CANCELLED;
+  assert.throws(() => weavon.convert({ input: "*hi*", to: "html", cancelToken: cancelled }), isCancelled);
+  assert.throws(() => weavon.convertBytes({ input: "*hi*", to: "html", cancelToken: cancelled }), isCancelled);
+  assert.throws(() => weavon.diff({ old: "a", new: "b", cancelToken: cancelled }), isCancelled);
+  assert.throws(() => weavon.chunk({ input: "a", cancelToken: cancelled }), isCancelled);
+  assert.throws(() => weavon.lint({ input: "a", cancelToken: cancelled }), isCancelled);
+  assert.throws(() => weavon.parse("a", { cancelToken: cancelled }), isCancelled);
+  assert.throws(() => weavon.render(parsed, { to: "html", cancelToken: cancelled }), isCancelled);
+  assert.throws(() => weavon.transform("a", { to: "html", cancelToken: cancelled }), isCancelled);
+});
+
+test("WASM limits, standalone HTML generator metadata, and 80-deep HTML nesting", () => {
+  assert.equal(MAX_INPUT_BYTES, 16 * 1024 * 1024);
+  assert.equal(MAX_REQUEST_BYTES, 32 * 1024 * 1024);
+
+  const nativeHtml = weavon.convert({ input: "# Title\n\nBody.", to: "html", standalone: true });
+  assert.ok(nativeHtml.includes(`<meta name="generator" content="weavon ${weavon.version().version}" />`), nativeHtml);
+  assert.ok(!nativeHtml.includes('content="pandoc "'), nativeHtml);
+
+  const compatHtml = weavon.convert({
+    input: "# Title\n\nBody.",
+    to: "html",
+    standalone: true,
+    compat: "pandoc-3.14",
+  });
+  assert.ok(compatHtml.includes('<meta name="generator" content="pandoc 3.14" />'), compatHtml);
+
+  const deepHtml = `${"<div>".repeat(80)}<p>nested</p>${"</div>".repeat(80)}`;
+  const md = weavon.convert({ input: deepHtml, from: "html", to: "markdown" });
+  assert.ok(md.includes("nested"), md);
 });

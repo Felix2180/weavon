@@ -319,13 +319,50 @@ jobs:
           if [[ "$TARGET" == *-apple-darwin ]]; then
             test -f "target/$TARGET/dist-lib/libweavon_c.a"
             cp "target/$TARGET/dist-lib/libweavon_c.a" "$cname/lib/"
-            exported="$(nm -gU "target/$TARGET/dist-lib/$lib_file")"
+            install_id="$(otool -D "$cname/lib/$lib_file" | tail -n 1)"
+            if [[ "$install_id" != "@rpath/libweavon_c.dylib" ]]; then
+              echo "$cname/lib/$lib_file has unexpected install name: $install_id"
+              exit 1
+            fi
+            install_name_tool -id @rpath/libweavon_c.dylib "$cname/lib/$lib_file"
+            install_id_after="$(otool -D "$cname/lib/$lib_file" | tail -n 1)"
+            if [[ "$install_id_after" != "@rpath/libweavon_c.dylib" ]]; then
+              echo "$cname/lib/$lib_file has unexpected install name after guard: $install_id_after"
+              exit 1
+            fi
+            exported="$(nm -gU "$cname/lib/$lib_file")"
             for sym in "${required_syms[@]}"; do
               if ! grep -Eq "[[:space:]]_?${sym}$" <<<"$exported"; then
-                echo "target/$TARGET/dist-lib/$lib_file is missing exported symbol $sym"
+                echo "$cname/lib/$lib_file is missing exported symbol $sym"
                 exit 1
               fi
             done
+            smoke_dir="$(mktemp -d)"
+            mkdir -p "$smoke_dir/relocated"
+            cp "$cname/lib/$lib_file" "$smoke_dir/relocated/$lib_file"
+            cat > "$smoke_dir/smoke.c" <<'EOF'
+          #include "weavon.h"
+          #include <stdio.h>
+          #include <string.h>
+          int main(void) {
+              const char *src = "# Hi\n";
+              WeavonConvertOptions opts = weavon_convert_options_default();
+              opts.standalone = 1;
+              WeavonResult res = weavon_convert_ex((const uint8_t *)src, strlen(src), "markdown", "html", &opts);
+              if (res.status != WEAVON_OK || res.data == NULL || strstr((const char *)res.data, "<!DOCTYPE html>") == NULL) {
+                  weavon_result_free(&res);
+                  return 1;
+              }
+              weavon_result_free(&res);
+              printf("ok %s\n", weavon_version());
+              return 0;
+          }
+          EOF
+            cc -std=c99 -Wall -Wextra -Werror -I "$cname/include" "$smoke_dir/smoke.c" \
+              -L "$smoke_dir/relocated" -lweavon_c -Wl,-rpath,"$smoke_dir/relocated" \
+              -o "$smoke_dir/smoke"
+            (unset DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH; "$smoke_dir/smoke")
+            rm -rf "$smoke_dir"
           elif [[ "$TARGET" == *-unknown-linux-gnu ]]; then
             test -f "target/$TARGET/dist-lib/libweavon_c.a"
             cp "target/$TARGET/dist-lib/libweavon_c.a" "$cname/lib/"

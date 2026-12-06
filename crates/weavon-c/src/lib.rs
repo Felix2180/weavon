@@ -70,6 +70,12 @@ pub const WEAVON_COMPAT_PANDOC_3_13: i32 = 1;
 /// uses the same size.
 pub const CALL_STACK_BYTES: usize = 8 << 20;
 
+/// The maximum nesting depth accepted by C ABI calls. Raised above
+/// `Limits::restricted().max_nesting_depth` (64) so real-world HTML pages
+/// with deeply nested layout elements succeed while stack bombs still stop
+/// safely on the 8 MiB call stack.
+pub const MAX_NESTING_DEPTH: usize = 512;
+
 /// The result of a call. Release it with [`weavon_result_free`].
 ///
 /// On success, `data` holds `len` output bytes and one more 0 byte, and
@@ -126,6 +132,99 @@ pub struct WeavonConvertOptions {
     pub standalone: i32,
     /// Optional HTML math method (`"mathml"`, `"plain"`, `"svg"`, `"mathjax"`, `"katex"`), or null.
     pub math_method: *const c_char,
+    /// Non-zero: include a table of contents where the output format supports it.
+    pub table_of_contents: i32,
+}
+
+/// Maximum accepted `WeavonConvertOptions.struct_size` for forward
+/// compatibility with newer callers whose appended fields are zeroed.
+const MAX_OPTIONS_STRUCT_SIZE: usize = 4096;
+
+/// Returns `true` when `size` ends cleanly on a field boundary of
+/// [`WeavonConvertOptions`] at or after `mode`, without splitting any field.
+fn is_valid_options_prefix_size(size: usize) -> bool {
+    let min_size = std::mem::offset_of!(WeavonConvertOptions, mode) + std::mem::size_of::<i32>();
+    if size < min_size {
+        return false;
+    }
+    let align = std::mem::align_of::<WeavonConvertOptions>();
+    let round_up = |n: usize| n.div_ceil(align) * align;
+    let field_ends = [
+        std::mem::offset_of!(WeavonConvertOptions, mode) + std::mem::size_of::<i32>(),
+        std::mem::offset_of!(WeavonConvertOptions, main_content) + std::mem::size_of::<i32>(),
+        std::mem::offset_of!(WeavonConvertOptions, clean) + std::mem::size_of::<i32>(),
+        std::mem::offset_of!(WeavonConvertOptions, base_url) + std::mem::size_of::<*const c_char>(),
+        std::mem::offset_of!(WeavonConvertOptions, timeout_ms) + std::mem::size_of::<u64>(),
+        std::mem::offset_of!(WeavonConvertOptions, cancel_token)
+            + std::mem::size_of::<*const WeavonCancelToken>(),
+        std::mem::offset_of!(WeavonConvertOptions, standalone) + std::mem::size_of::<i32>(),
+        std::mem::offset_of!(WeavonConvertOptions, math_method)
+            + std::mem::size_of::<*const c_char>(),
+        std::mem::offset_of!(WeavonConvertOptions, table_of_contents) + std::mem::size_of::<i32>(),
+    ];
+    field_ends
+        .iter()
+        .any(|&end| size == end || size == round_up(end))
+}
+
+/// Reads caller-supplied [`WeavonConvertOptions`] with forward/backward
+/// `struct_size` compatibility.
+///
+/// # Safety
+///
+/// If `options` is non-null, it points to at least the leading `struct_size`
+/// field, and if `struct_size` is non-zero it points to `struct_size` readable
+/// bytes (or a full `WeavonConvertOptions` when `struct_size == 0`).
+#[allow(unsafe_code)]
+unsafe fn read_convert_options(
+    options: *const WeavonConvertOptions,
+) -> Result<WeavonConvertOptions, Failure> {
+    if options.is_null() {
+        return Ok(weavon_convert_options_default());
+    }
+    let full_size = std::mem::size_of::<WeavonConvertOptions>();
+    // SAFETY: caller guarantees `options` points to at least `struct_size`.
+    let struct_size = unsafe { ptr::read_unaligned(options.cast::<usize>()) };
+    if struct_size == 0 || struct_size == full_size {
+        // SAFETY: caller supplied a full `WeavonConvertOptions`.
+        return Ok(unsafe { ptr::read_unaligned(options) });
+    }
+    if struct_size < full_size {
+        if !is_valid_options_prefix_size(struct_size) {
+            return Err(Failure::InvalidArg(format!(
+                "invalid WeavonConvertOptions.struct_size {struct_size} (expected 0, a valid prefix size, or {full_size})"
+            )));
+        }
+        let mut opts = weavon_convert_options_default();
+        // SAFETY: `struct_size < full_size` is a validated field-complete
+        // prefix and the caller guarantees `struct_size` readable bytes.
+        unsafe {
+            ptr::copy_nonoverlapping(
+                options.cast::<u8>(),
+                (&raw mut opts).cast::<u8>(),
+                struct_size,
+            );
+        }
+        opts.struct_size = full_size;
+        return Ok(opts);
+    }
+    let align = std::mem::align_of::<WeavonConvertOptions>();
+    if struct_size > MAX_OPTIONS_STRUCT_SIZE || !struct_size.is_multiple_of(align) {
+        return Err(Failure::InvalidArg(format!(
+            "invalid WeavonConvertOptions.struct_size {struct_size} (expected 0, a valid prefix size, or {full_size})"
+        )));
+    }
+    // SAFETY: caller guarantees `struct_size` readable bytes.
+    let tail = unsafe {
+        std::slice::from_raw_parts(options.cast::<u8>().add(full_size), struct_size - full_size)
+    };
+    if tail.iter().any(|&byte| byte != 0) {
+        return Err(Failure::InvalidArg(format!(
+            "unsupported WeavonConvertOptions extension fields in struct_size {struct_size} (known size {full_size})"
+        )));
+    }
+    // SAFETY: caller guarantees at least `full_size` readable bytes.
+    Ok(unsafe { ptr::read_unaligned(options) })
 }
 
 /// Maximum representable conversion timeout (100 years in milliseconds),
@@ -167,6 +266,7 @@ pub extern "C" fn weavon_convert_options_default() -> WeavonConvertOptions {
         cancel_token: ptr::null(),
         standalone: 0,
         math_method: ptr::null(),
+        table_of_contents: 0,
     }
 }
 
@@ -193,23 +293,8 @@ pub unsafe extern "C" fn weavon_convert_ex(
 ) -> WeavonResult {
     guarded(
         || {
-            let opts = if options.is_null() {
-                weavon_convert_options_default()
-            } else {
-                // SAFETY: caller guarantees `options` points to at least the
-                // leading `struct_size` field; validate it before reading the
-                // full struct so a shorter caller layout never over-reads.
-                let struct_size = unsafe { ptr::read_unaligned(options.cast::<usize>()) };
-                if struct_size != 0 && struct_size != std::mem::size_of::<WeavonConvertOptions>() {
-                    return Err(Failure::InvalidArg(format!(
-                        "invalid WeavonConvertOptions.struct_size {} (expected {})",
-                        struct_size,
-                        std::mem::size_of::<WeavonConvertOptions>()
-                    )));
-                }
-                // SAFETY: `struct_size` is 0 or matches `WeavonConvertOptions`.
-                unsafe { *options }
-            };
+            // SAFETY: caller guarantees `options` is null or satisfies `read_convert_options`.
+            let opts = unsafe { read_convert_options(options)? };
             let mode = compat_mode(opts.mode)?;
             // SAFETY: caller guarantees pointer contracts for all arguments and option fields.
             let (input, from, to, base_url, math_method, cancel_token) = unsafe {
@@ -235,6 +320,7 @@ pub unsafe extern "C" fn weavon_convert_ex(
                 cancel_token,
                 standalone: opts.standalone != 0,
                 math_method,
+                table_of_contents: opts.table_of_contents != 0,
             };
             Ok((input, request))
         },
@@ -493,6 +579,7 @@ pub unsafe extern "C" fn weavon_convert_cancellable(
                 cancel_token,
                 standalone: false,
                 math_method: None,
+                table_of_contents: false,
             };
             Ok((input, request))
         },
@@ -778,11 +865,29 @@ impl Failure {
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
         match error {
-            Error::Utf8Decoding { .. } => Failure::Utf8(error.to_string()),
+            Error::Utf8Decoding {
+                source,
+                offset,
+                byte,
+            } => Failure::Utf8(format_utf8_error(&source, offset, byte)),
             Error::Cancelled => Failure::Cancelled(error.to_string()),
             Error::Timeout => Failure::Timeout(error.to_string()),
             _ => Failure::Convert(error.to_string()),
         }
+    }
+}
+
+fn format_utf8_error(source: &str, offset: u64, byte: u8) -> String {
+    if source.is_empty() {
+        format!(
+            "UTF-8 decoding error at byte offset {offset} ({byte:02x}).\n\
+             The input must be a UTF-8 encoded text."
+        )
+    } else {
+        format!(
+            "UTF-8 decoding error in {source} at byte offset {offset} ({byte:02x}).\n\
+             The input must be a UTF-8 encoded text."
+        )
     }
 }
 
@@ -886,10 +991,12 @@ fn compat_mode(mode: i32) -> Result<CompatMode, Failure> {
     }
 }
 
-/// Returns a context with no system access and the limits of the server.
+/// Returns a context with no system access and the restricted server limits
+/// (with `max_nesting_depth` raised to [`MAX_NESTING_DEPTH`]).
 fn sandboxed_context(mode: CompatMode) -> Context {
     let mut context = Context::new(Box::new(PureHost::sandboxed()));
     context.limits = Limits::restricted();
+    context.limits.max_nesting_depth = MAX_NESTING_DEPTH;
     context.set_compat_mode(mode);
     context
 }
@@ -960,6 +1067,7 @@ struct ConvertRequest<'a> {
     cancel_token: Option<CancelToken>,
     standalone: bool,
     math_method: Option<&'a str>,
+    table_of_contents: bool,
 }
 
 fn attach_control(context: &mut Context, request: &ConvertRequest<'_>) {
@@ -1029,32 +1137,37 @@ fn convert(input: &[u8], request: &ConvertRequest<'_>) -> Result<Vec<u8>, Failur
     options.main_content = request.main_content;
     options.clean = request.clean;
     options.base_url = request.base_url.map(str::to_owned);
+    options.writer_options.table_of_contents = request.table_of_contents;
     if let Some(math_name) = request.math_method {
         options.writer_options.html_math_method = parse_math_method(math_name, request.mode)?;
     }
     if request.standalone {
         let to_spec = formats::format_spec_with_mode(request.to, request.mode);
-        let template_fmt = match to_spec.name.as_str() {
-            "html" => "html5",
-            "epub" => "epub3",
-            "docbook" => "docbook4",
-            "jats" => "jats_archiving",
-            other => other,
-        };
         options.reader_options.standalone = true;
-        options.writer_options.template =
-            compile_default_template(template_fmt, context.limits.max_nesting_depth)
-                .map_err(|error| map_convert_error(error, &context))?;
-        if options
-            .writer_options
-            .variables
-            .get("pandoc-version")
-            .is_none()
-        {
-            options
+        let renders = formats::writer_with_mode(&to_spec.name, request.mode)
+            .is_some_and(|writer| writer.renders_template());
+        if renders {
+            let template_fmt = match to_spec.name.as_str() {
+                "html" => "html5",
+                "epub" => "epub3",
+                "docbook" => "docbook4",
+                "jats" => "jats_archiving",
+                other => other,
+            };
+            options.writer_options.template =
+                compile_default_template(template_fmt, context.limits.max_nesting_depth)
+                    .map_err(|error| map_convert_error(error, &context))?;
+            if options
                 .writer_options
                 .variables
-                .insert("pandoc-version", Val::text(PANDOC_VERSION));
+                .get("pandoc-version")
+                .is_none()
+            {
+                options
+                    .writer_options
+                    .variables
+                    .insert("pandoc-version", Val::text(PANDOC_VERSION));
+            }
         }
     }
     let PipelineResult {
@@ -1094,7 +1207,7 @@ fn convert_pdf(input: &[u8], request: &ConvertRequest<'_>) -> Result<Vec<u8>, Fa
             resolve_relative_urls(&mut document, base);
         }
         check_control(&context)?;
-        let bytes = write_pdf(&document, &mut context)
+        let bytes = write_pdf(&document, request.table_of_contents, &mut context)
             .map_err(|error| map_convert_error(error, &context))?;
         Ok(bytes)
     })();
@@ -1105,9 +1218,14 @@ fn convert_pdf(input: &[u8], request: &ConvertRequest<'_>) -> Result<Vec<u8>, Fa
 }
 
 /// Writes PDF 1.7 with the embedded engine. It runs no program.
-fn write_pdf(doc: &Pandoc, context: &mut Context) -> Result<Vec<u8>, Error> {
+fn write_pdf(
+    doc: &Pandoc,
+    table_of_contents: bool,
+    context: &mut Context,
+) -> Result<Vec<u8>, Error> {
     let mut options = WriterOptions::default();
     options.native_features = true;
+    options.table_of_contents = table_of_contents;
     weavon_pdf::write_embedded_pdf_from_writer_options(doc, &options, context)
 }
 
@@ -1170,7 +1288,7 @@ fn diff(
     // colored, underlined and struck-through text.
     let output = match writer {
         None => Ok(Output::Text(render_criticmarkup_diff(&document).into())),
-        Some("pdf") => write_pdf(&document, &mut context)
+        Some("pdf") => write_pdf(&document, false, &mut context)
             .map(Output::Binary)
             .map_err(Failure::from),
         Some(name) => write_native(&document, name, extra, &mut context),
@@ -1455,5 +1573,169 @@ mod tests {
             s
         };
         assert_eq!(frag_html, "<p><em>hi</em></p>\n");
+
+        // Table of contents emits a TOC nav block in standalone HTML.
+        let toc_src = b"# One\n\n## Two\n\nBody.\n";
+        let mut toc_opts = weavon_convert_options_default();
+        toc_opts.standalone = 1;
+        toc_opts.table_of_contents = 1;
+        #[allow(unsafe_code)]
+        let mut res_toc = unsafe {
+            weavon_convert_ex(
+                toc_src.as_ptr(),
+                toc_src.len(),
+                from.as_ptr(),
+                to.as_ptr(),
+                &toc_opts,
+            )
+        };
+        assert_eq!(res_toc.status, WEAVON_OK);
+        #[allow(unsafe_code)]
+        let toc_html = unsafe {
+            let s = std::str::from_utf8(std::slice::from_raw_parts(res_toc.data, res_toc.len))
+                .unwrap()
+                .to_owned();
+            weavon_result_free(&raw mut res_toc);
+            s
+        };
+        assert!(toc_html.contains("id=\"TOC\""), "{toc_html}");
+    }
+
+    #[test]
+    fn convert_ex_struct_size_forward_and_backward_compatibility() {
+        #[repr(C)]
+        struct V1Options {
+            struct_size: usize,
+            mode: i32,
+            main_content: i32,
+            clean: i32,
+            base_url: *const c_char,
+            timeout_ms: u64,
+            cancel_token: *const WeavonCancelToken,
+            standalone: i32,
+            math_method: *const c_char,
+        }
+
+        #[repr(C)]
+        struct FutureOptions {
+            base: WeavonConvertOptions,
+            extra_flag: u64,
+        }
+
+        let src = b"# Hi\n";
+        let from = CString::new("markdown").unwrap();
+        let to = CString::new("html").unwrap();
+
+        // struct_size == 0 works for zero-initialized callers.
+        let mut zero_sized = weavon_convert_options_default();
+        zero_sized.struct_size = 0;
+        zero_sized.standalone = 1;
+        #[allow(unsafe_code)]
+        let mut res = unsafe {
+            weavon_convert_ex(
+                src.as_ptr(),
+                src.len(),
+                from.as_ptr(),
+                to.as_ptr(),
+                &zero_sized,
+            )
+        };
+        assert_eq!(res.status, WEAVON_OK);
+        #[allow(unsafe_code)]
+        unsafe {
+            weavon_result_free(&raw mut res);
+        }
+
+        // Prefix struct (V1 layout without table_of_contents) works without over-reading.
+        let v1 = V1Options {
+            struct_size: std::mem::size_of::<V1Options>(),
+            mode: WEAVON_MODE_COMPAT_PANDOC_3_14,
+            main_content: 0,
+            clean: 0,
+            base_url: ptr::null(),
+            timeout_ms: 0,
+            cancel_token: ptr::null(),
+            standalone: 1,
+            math_method: ptr::null(),
+        };
+        #[allow(unsafe_code)]
+        let mut res_v1 = unsafe {
+            weavon_convert_ex(
+                src.as_ptr(),
+                src.len(),
+                from.as_ptr(),
+                to.as_ptr(),
+                (&raw const v1).cast::<WeavonConvertOptions>(),
+            )
+        };
+        assert_eq!(res_v1.status, WEAVON_OK);
+        #[allow(unsafe_code)]
+        unsafe {
+            weavon_result_free(&raw mut res_v1);
+        }
+
+        // Larger forward-compatible struct with zeroed extension field succeeds.
+        let future_zero = FutureOptions {
+            base: WeavonConvertOptions {
+                struct_size: std::mem::size_of::<FutureOptions>(),
+                ..weavon_convert_options_default()
+            },
+            extra_flag: 0,
+        };
+        #[allow(unsafe_code)]
+        let mut res_future_ok = unsafe {
+            weavon_convert_ex(
+                src.as_ptr(),
+                src.len(),
+                from.as_ptr(),
+                to.as_ptr(),
+                (&raw const future_zero).cast::<WeavonConvertOptions>(),
+            )
+        };
+        assert_eq!(res_future_ok.status, WEAVON_OK);
+        #[allow(unsafe_code)]
+        unsafe {
+            weavon_result_free(&raw mut res_future_ok);
+        }
+
+        // Larger struct with non-zero unknown extension field is rejected cleanly.
+        let future_nonzero = FutureOptions {
+            base: WeavonConvertOptions {
+                struct_size: std::mem::size_of::<FutureOptions>(),
+                ..weavon_convert_options_default()
+            },
+            extra_flag: 1,
+        };
+        #[allow(unsafe_code)]
+        let mut res_future_err = unsafe {
+            weavon_convert_ex(
+                src.as_ptr(),
+                src.len(),
+                from.as_ptr(),
+                to.as_ptr(),
+                (&raw const future_nonzero).cast::<WeavonConvertOptions>(),
+            )
+        };
+        assert_eq!(res_future_err.status, WEAVON_ERR_INVALID_ARG);
+        #[allow(unsafe_code)]
+        unsafe {
+            weavon_result_free(&raw mut res_future_err);
+        }
+
+        // Truncated, mid-field, and oversized corrupt struct_size values are rejected.
+        let full = std::mem::size_of::<WeavonConvertOptions>();
+        for bad_size in [1, std::mem::size_of::<usize>(), full - 1, usize::MAX] {
+            let mut bad = weavon_convert_options_default();
+            bad.struct_size = bad_size;
+            #[allow(unsafe_code)]
+            let mut r = unsafe {
+                weavon_convert_ex(src.as_ptr(), src.len(), from.as_ptr(), to.as_ptr(), &bad)
+            };
+            assert_eq!(r.status, WEAVON_ERR_INVALID_ARG, "bad_size={bad_size}");
+            #[allow(unsafe_code)]
+            unsafe {
+                weavon_result_free(&raw mut r);
+            }
+        }
     }
 }

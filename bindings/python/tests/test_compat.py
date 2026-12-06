@@ -47,6 +47,23 @@ class ImportTest(unittest.TestCase):
         self.assertTrue(issubclass(CompatError, RuntimeError))
         self.assertTrue(issubclass(CompatError, WeavonError))
 
+    def test_get_pandoc_formats_and_path(self) -> None:
+        inputs, outputs = pypandoc.get_pandoc_formats()
+        self.assertIn("markdown", inputs)
+        self.assertIn("html", inputs)
+        self.assertIn("docx", inputs)
+        self.assertNotIn("pdf", inputs)
+        self.assertIn("html", outputs)
+        self.assertIn("docx", outputs)
+        self.assertIn("latex", outputs)
+        self.assertEqual(inputs, sorted(inputs))
+        self.assertEqual(outputs, sorted(outputs))
+
+        path = pypandoc.get_pandoc_path()
+        self.assertIsInstance(path, str)
+        self.assertTrue(len(path) > 0)
+        self.assertTrue(Path(path).exists(), path)
+
 
 class ConvertTextTest(CompatTestCase):
     def test_markdown_to_html_matches_pandoc_mode(self) -> None:
@@ -106,16 +123,37 @@ class ConvertTextTest(CompatTestCase):
         self.assertIn("xelatex", str(ctx.exception))
         self.assertFalse((self.dir / "a.pdf").exists())
 
-    def test_standalone_is_refused_for_text_and_accepted_for_binary_output(self) -> None:
-        with self.assertRaises(CompatError) as ctx:
-            pypandoc.convert_text("# A", "html", extra_args=["--standalone"])
-        self.assertIn("--standalone", str(ctx.exception))
+    def test_standalone_and_common_extra_args_work(self) -> None:
+        html = pypandoc.convert_text("# A\n\n## B\n\nBody.", "html", extra_args=["--standalone"])
+        self.assertIn("<!DOCTYPE html>", html)
+        self.assertIn("pandoc 3.14", html)
+
+        tex = pypandoc.convert_text("# A\n\nBody.", "latex", extra_args=["-s"])
+        self.assertIn("\\documentclass", tex)
+
+        toc_html = pypandoc.convert_text("# One\n\n## Two\n\nBody.", "html", extra_args=["-s", "--toc"])
+        self.assertIn('id="TOC"', toc_html)
+
+        toc_long = pypandoc.convert_text(
+            "# One\n\n## Two\n\nBody.", "html", extra_args=["-s", "--table-of-contents"]
+        )
+        self.assertIn('id="TOC"', toc_long)
+
+        mathml = pypandoc.convert_text("$x^2$", "html", extra_args=["--mathml"])
+        self.assertIn("<math", mathml)
+        mathjax = pypandoc.convert_text("$x^2$", "html", extra_args=["-s", "--mathjax"])
+        self.assertIn("mathjax", mathjax.lower())
+        katex = pypandoc.convert_text("$x^2$", "html", extra_args=["-s", "--katex"])
+        self.assertIn("katex", katex.lower())
+        math_svg = pypandoc.convert_text("$x^2$", "html", extra_args=["--math-svg"])
+        self.assertIn("<svg", math_svg)
+
         out = self.dir / "a.docx"
         pypandoc.convert_text("# A", "docx", extra_args=["-s"], outputfile=out)
         self.assertTrue(zipfile.is_zipfile(out))
 
     def test_unsupported_options_raise_a_clear_error(self) -> None:
-        for args in (["--toc"], ["-M", "title=x"], ["--wrap=none"], ["-o", "x.html"]):
+        for args in (["-M", "title=x"], ["--wrap=none"], ["-o", "x.html"], ["--citeproc"]):
             with self.subTest(args=args), self.assertRaises(CompatError) as ctx:
                 pypandoc.convert_text("# A", "html", extra_args=args)
             self.assertIn(args[0], str(ctx.exception))
@@ -182,13 +220,38 @@ class ConvertFileTest(CompatTestCase):
         self.assertEqual(pypandoc.convert_file(self.write("a.md", "# A"), "html", outputfile=out), "")
         self.assertIn('<h1 id="a">A</h1>', out.read_text(encoding="utf-8"))
 
+    def test_convert_file_embeds_local_images_in_docx_and_pdf(self) -> None:
+        import base64
+
+        png_bytes = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        )
+        sub = self.dir / "docdir"
+        img_dir = sub / "img"
+        img_dir.mkdir(parents=True)
+        (img_dir / "dot.png").write_bytes(png_bytes)
+        src = sub / "notes.md"
+        src.write_text("# Report\n\n![A dot](img/dot.png)\n", encoding="utf-8")
+
+        out_docx = self.dir / "report.docx"
+        pypandoc.convert_file(src, "docx", outputfile=out_docx)
+        with zipfile.ZipFile(out_docx) as archive:
+            media = [name for name in archive.namelist() if name.startswith("word/media/")]
+            self.assertTrue(media, f"expected embedded image in DOCX, entries={archive.namelist()}")
+
+        out_pdf = self.dir / "report.pdf"
+        pypandoc.convert_file(src, "pdf", outputfile=out_pdf)
+        pdf_bytes = out_pdf.read_bytes()
+        self.assertTrue(pdf_bytes.startswith(b"%PDF-1.7"))
+        self.assertIn(b"/Subtype /Image", pdf_bytes)
+
     def test_each_extension_names_a_known_reader(self) -> None:
         for extension, name in sorted(pypandoc._EXTENSION_FORMATS.items()):
             if name in pypandoc._BINARY_INPUTS:
                 continue
             with self.subTest(extension=extension):
                 try:
-                    weavon.convert("a", "html", name, mode=CompatMode.PANDOC_3_13)
+                    weavon.convert("a", "html", name, mode=CompatMode.PANDOC_3_14)
                 except WeavonError as error:
                     self.assertNotIn("Unknown input format", str(error))
 

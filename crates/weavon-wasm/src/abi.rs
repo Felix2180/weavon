@@ -28,8 +28,8 @@ use std::ptr;
 use crate::api::{self, CODE_INVALID_ARG, CODE_PANIC, WasmOutput};
 
 /// The largest buffer in bytes that [`weavon_wasm_alloc`] gives and that an
-/// operation reads.
-pub const MAX_ALLOC_BYTES: usize = 32 << 20;
+/// operation reads (matches [`crate::api::MAX_REQUEST_BYTES`]).
+pub const MAX_ALLOC_BYTES: usize = crate::api::MAX_REQUEST_BYTES;
 
 /// The result of an operation. Release it with [`weavon_wasm_result_free`].
 #[derive(Debug)]

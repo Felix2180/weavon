@@ -36,7 +36,7 @@ use weavon_ast::drop_deep;
 use weavon_core::{
     CompatMode, Context, DiagnosticFormat, Error, Extension, HtmlMathMethod, Limits, MediaItem,
     Output, PureHost, SniffConfidence, WriterOptions, default_extensions, is_safe_media_segment,
-    render_human, render_json, render_sarif,
+    render_human, render_json, render_sarif, templates::Val,
 };
 
 use crate::base64;
@@ -53,10 +53,15 @@ pub const CODE_PANIC: i32 = 3;
 pub const CODE_UTF8: i32 = 4;
 
 /// The largest input in bytes: the text or decoded bytes of the document
-/// plus the decoded media files.
+/// plus the decoded media files (16 MiB).
 pub const MAX_INPUT_BYTES: usize = 16 << 20;
-/// The largest output in bytes.
+/// The largest serialized JSON request buffer in bytes (32 MiB, covering
+/// base64 expansion of a 16 MiB binary input or two 16 MiB diff inputs).
+pub const MAX_REQUEST_BYTES: usize = MAX_INPUT_BYTES * 2;
+/// The largest output in bytes (32 MiB).
 pub const MAX_OUTPUT_BYTES: usize = 32 << 20;
+/// The maximum nesting depth accepted by WebAssembly calls (matching the C ABI).
+pub const MAX_NESTING_DEPTH: usize = 512;
 /// The largest number of media files in one request.
 pub const MAX_MEDIA_FILES: usize = 256;
 /// The largest token count of one chunk that [`chunk`] accepts. A larger
@@ -107,9 +112,27 @@ enum Failure {
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
         match error {
-            Error::Utf8Decoding { .. } => Failure::Utf8(error.to_string()),
+            Error::Utf8Decoding {
+                source,
+                offset,
+                byte,
+            } => Failure::Utf8(format_utf8_error(&source, offset, byte)),
             _ => Failure::Convert(error.to_string()),
         }
+    }
+}
+
+fn format_utf8_error(source: &str, offset: u64, byte: u8) -> String {
+    if source.is_empty() {
+        format!(
+            "UTF-8 decoding error at byte offset {offset} ({byte:02x}).\n\
+             The input must be a UTF-8 encoded text."
+        )
+    } else {
+        format!(
+            "UTF-8 decoding error in {source} at byte offset {offset} ({byte:02x}).\n\
+             The input must be a UTF-8 encoded text."
+        )
     }
 }
 
@@ -135,10 +158,9 @@ fn finish(result: Result<Vec<u8>, Failure>) -> WasmOutput {
 /// Decodes a JSON request. An unknown field is an error, so a typing error
 /// in a field name does not go unseen.
 fn parse<T: DeserializeOwned>(request: &[u8]) -> Result<T, Failure> {
-    if request.len() > MAX_INPUT_BYTES * 2 {
+    if request.len() > MAX_REQUEST_BYTES {
         return Err(invalid(format!(
-            "the request is larger than the limit of {} bytes.",
-            MAX_INPUT_BYTES * 2
+            "the request is larger than the limit of {MAX_REQUEST_BYTES} bytes."
         )));
     }
     let text = std::str::from_utf8(request)
@@ -166,6 +188,7 @@ fn wasm_limits() -> Limits {
     limits.max_resource_size = MAX_INPUT_BYTES as u64;
     limits.max_embedded_size = MAX_OUTPUT_BYTES as u64;
     limits.max_archive_size = limits.max_archive_size.min((MAX_OUTPUT_BYTES * 2) as u64);
+    limits.max_nesting_depth = MAX_NESTING_DEPTH;
     limits
 }
 
@@ -310,7 +333,18 @@ fn convert_request(request: ConvertRequest) -> Result<Vec<u8>, Failure> {
         let renders = formats::writer_with_mode(&writer_name, mode)
             .is_some_and(|writer| writer.renders_template());
         if renders {
-            options.writer_options.template = default_template(&writer_name, &context)?;
+            options.writer_options.template = default_template(&writer_name, mode, &context)?;
+            if options
+                .writer_options
+                .variables
+                .get("pandoc-version")
+                .is_none()
+            {
+                options
+                    .writer_options
+                    .variables
+                    .insert("pandoc-version", Val::text(weavon::PANDOC_VERSION));
+            }
         }
     }
     let PipelineResult {
@@ -456,9 +490,27 @@ fn media_type(path: &str) -> &'static str {
 }
 
 /// Compiles the default template of a writer from the embedded data.
-fn default_template(writer: &str, context: &Context) -> Result<Option<Template>, Failure> {
+fn default_template(
+    writer: &str,
+    mode: CompatMode,
+    context: &Context,
+) -> Result<Option<Template>, Failure> {
     let Some(source) = weavon_data::default_template(writer) else {
         return Ok(None);
+    };
+    let owned;
+    let source = if mode.is_native() && matches!(writer, "html" | "html5" | "html4") {
+        owned = source.replacen(
+            "<meta name=\"generator\" content=\"pandoc $pandoc-version$\" />",
+            &format!(
+                "<meta name=\"generator\" content=\"weavon {}\" />",
+                weavon::WEAVON_VERSION
+            ),
+            1,
+        );
+        owned.as_str()
+    } else {
+        source
     };
     let mut load = |path: &str| -> Result<String, Error> {
         let name = path.rsplit('/').next().unwrap_or(path);

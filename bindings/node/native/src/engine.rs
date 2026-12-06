@@ -21,8 +21,12 @@ use weavon_core::{
     HtmlMathMethod, Limits, MediaItem, Output, ProgressEvent, ProgressSink, PureHost, Reader,
     ReaderOptions, SniffConfidence, Source, SourceMap, Sources, Stage, WriterOptions,
     default_extensions, is_safe_media_segment, render_human, render_sarif, sniff_format,
+    templates::Val,
 };
 use weavon_pdf::{EmbeddedPdfOptions, PdfPreset, PdfStandard, write_embedded_pdf};
+
+/// Maximum nesting depth matching `weavon-c` and `weavon-wasm`.
+pub const MAX_NESTING_DEPTH: usize = 512;
 
 /// Structured engine failure mapped to N-API errors.
 #[derive(Debug)]
@@ -36,7 +40,24 @@ pub enum EngineError {
 impl From<Error> for EngineError {
     fn from(error: Error) -> Self {
         match error {
-            Error::Utf8Decoding { .. } => EngineError::Utf8(error.to_string()),
+            Error::Utf8Decoding {
+                source,
+                offset,
+                byte,
+            } => {
+                let message = if source.is_empty() {
+                    format!(
+                        "UTF-8 decoding error at byte offset {offset} ({byte:02x}).\n\
+                         The input must be a UTF-8 encoded text."
+                    )
+                } else {
+                    format!(
+                        "UTF-8 decoding error in {source} at byte offset {offset} ({byte:02x}).\n\
+                         The input must be a UTF-8 encoded text."
+                    )
+                };
+                EngineError::Utf8(message)
+            }
             Error::Cancelled => EngineError::Cancelled(error.to_string()),
             _ => EngineError::Convert(error.to_string()),
         }
@@ -90,6 +111,7 @@ pub fn build_context(
 ) -> Result<Context, EngineError> {
     let mut ctx = Context::new(Box::new(PureHost::sandboxed()));
     ctx.limits = Limits::restricted();
+    ctx.limits.max_nesting_depth = MAX_NESTING_DEPTH;
     ctx.set_compat_mode(mode);
     if let Some(token) = cancel_token {
         ctx.set_cancel_token(Some(token));
@@ -167,9 +189,27 @@ fn decode_utf8(bytes: &[u8], name: &str) -> Result<String, EngineError> {
     }
 }
 
-fn default_template(writer: &str, context: &Context) -> Result<Option<Template>, EngineError> {
+fn default_template(
+    writer: &str,
+    mode: CompatMode,
+    context: &Context,
+) -> Result<Option<Template>, EngineError> {
     let Some(source) = weavon_data::default_template(writer) else {
         return Ok(None);
+    };
+    let owned;
+    let source = if mode.is_native() && matches!(writer, "html" | "html5" | "html4") {
+        owned = source.replacen(
+            "<meta name=\"generator\" content=\"pandoc $pandoc-version$\" />",
+            &format!(
+                "<meta name=\"generator\" content=\"weavon {}\" />",
+                weavon::WEAVON_VERSION
+            ),
+            1,
+        );
+        owned.as_str()
+    } else {
+        source
     };
     let mut load = |path: &str| -> weavon_core::Result<String> {
         let name = path.rsplit('/').next().unwrap_or(path);
@@ -317,7 +357,12 @@ pub fn render_document(
     writer_options.native_features = compat.is_native();
     writer_options.html_math_method = math;
     if standalone && writer.renders_template() {
-        writer_options.template = default_template(&to_spec.name, context)?;
+        writer_options.template = default_template(&to_spec.name, compat, context)?;
+        if writer_options.variables.get("pandoc-version").is_none() {
+            writer_options
+                .variables
+                .insert("pandoc-version", Val::text(weavon::PANDOC_VERSION));
+        }
     }
     let output = writer.write(doc, &writer_options, context)?;
     Ok(match output {
@@ -466,7 +511,18 @@ pub fn convert_direct(
         let renders = formats::writer_with_mode(&writer_name, mode)
             .is_some_and(|writer| writer.renders_template());
         if renders {
-            pipeline.writer_options.template = default_template(&writer_name, context)?;
+            pipeline.writer_options.template = default_template(&writer_name, mode, context)?;
+            if pipeline
+                .writer_options
+                .variables
+                .get("pandoc-version")
+                .is_none()
+            {
+                pipeline
+                    .writer_options
+                    .variables
+                    .insert("pandoc-version", Val::text(weavon::PANDOC_VERSION));
+            }
         }
     }
     let PipelineResult {

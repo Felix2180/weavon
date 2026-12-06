@@ -110,6 +110,30 @@ fn standalone_output_uses_the_default_template() {
     let html = text(&output);
     assert!(html.starts_with("<!DOCTYPE html>"), "{html}");
     assert!(html.contains("<title>Doc</title>"), "{html}");
+    assert!(
+        html.contains(&format!(
+            "<meta name=\"generator\" content=\"weavon {}\" />",
+            weavon::WEAVON_VERSION
+        )),
+        "{html}"
+    );
+    assert!(!html.contains("content=\"pandoc \""), "{html}");
+
+    let compat_output = convert(json!({
+        "input": "---\ntitle: Doc\n---\n\nBody",
+        "to": "html",
+        "standalone": true,
+        "compat": "pandoc-3.14",
+    }));
+    assert!(compat_output.is_ok(), "{}", text(&compat_output));
+    let compat_html = text(&compat_output);
+    assert!(
+        compat_html.contains(&format!(
+            "<meta name=\"generator\" content=\"pandoc {}\" />",
+            weavon::PANDOC_VERSION
+        )),
+        "{compat_html}"
+    );
 }
 
 #[test]
@@ -154,10 +178,15 @@ fn input_comes_from_text_or_base64_and_not_both() {
     error(&output, CODE_INVALID_ARG);
     let output = convert(json!({ "input_base64": "!!!", "to": "html" }));
     assert!(error(&output, CODE_INVALID_ARG).contains("input_base64"));
-    // Text input that is not UTF-8 is a UTF-8 error.
+    // Text input that is not UTF-8 is a UTF-8 error without double space when source is empty.
     let output =
         convert(json!({ "input_base64": base64(b"a\xffb"), "from": "markdown", "to": "html" }));
-    error(&output, CODE_UTF8);
+    let utf8_err = error(&output, CODE_UTF8);
+    assert!(!utf8_err.contains("in  at"), "{utf8_err}");
+    assert!(
+        utf8_err.starts_with("UTF-8 decoding error at byte offset 1 (ff)."),
+        "{utf8_err}"
+    );
 }
 
 #[test]
@@ -228,12 +257,27 @@ fn media_paths_must_be_safe_and_relative() {
 
 #[test]
 fn deep_input_does_not_overflow_the_stack() {
-    let deep = format!("{}x", "> ".repeat(5_000));
-    let output = convert(json!({ "input": deep, "to": "html" }));
-    assert!(output.code == CODE_OK || output.code == CODE_CONVERT);
-    let deep = format!("{}x{}", "[".repeat(20_000), "]".repeat(20_000));
-    let output = convert(json!({ "input": deep, "to": "json" }));
-    assert!(output.code == CODE_OK || output.code == CODE_CONVERT);
+    // Match `build.rs`'s 8 MiB WebAssembly stack (`-zstack-size=8388608`), since
+    // host debug test threads default to 2 MiB and have much larger unoptimized
+    // stack frames than optimized wasm32 builds.
+    std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(|| {
+            let html = format!("{}<p>deep</p>{}", "<div>".repeat(80), "</div>".repeat(80));
+            let ok = convert(json!({ "input": html, "from": "html", "to": "markdown" }));
+            assert!(ok.is_ok(), "{}", text(&ok));
+            assert!(text(&ok).contains("deep"));
+
+            let deep = format!("{}x", "> ".repeat(5_000));
+            let output = convert(json!({ "input": deep, "to": "html" }));
+            assert!(output.code == CODE_OK || output.code == CODE_CONVERT);
+            let deep = format!("{}x{}", "[".repeat(20_000), "]".repeat(20_000));
+            let output = convert(json!({ "input": deep, "to": "json" }));
+            assert!(output.code == CODE_OK || output.code == CODE_CONVERT);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[test]

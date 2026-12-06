@@ -175,6 +175,36 @@ fn invalid_utf8_is_a_utf8_error() {
     assert!(taken.error.unwrap().contains("from"));
     let bad_input = convert(b"caf\xE9\n", Some("markdown"), "html", 0);
     assert_eq!(bad_input.status, WEAVON_ERR_UTF8, "{:?}", bad_input.error);
+    let err = bad_input.error.unwrap();
+    assert!(
+        !err.contains("in  at"),
+        "double space in UTF-8 error: {err}"
+    );
+    assert!(
+        err.starts_with("UTF-8 decoding error at byte offset 3 (e9)."),
+        "{err}"
+    );
+}
+
+#[test]
+fn realistic_html_nesting_depth_succeeds_while_stack_bombs_stop_safely() {
+    let html = format!("{}<p>deep</p>{}", "<div>".repeat(80), "</div>".repeat(80));
+    let md = convert(
+        html.as_bytes(),
+        Some("html"),
+        "markdown",
+        WEAVON_MODE_NATIVE,
+    )
+    .text();
+    assert!(md.contains("deep"), "{md}");
+    let bomb = format!("{}x\n", "> ".repeat(1_000));
+    let res = convert(
+        bomb.as_bytes(),
+        Some("markdown"),
+        "html",
+        WEAVON_MODE_NATIVE,
+    );
+    assert_ne!(res.status, weavon_c::WEAVON_ERR_PANIC, "{:?}", res.error);
 }
 
 #[test]

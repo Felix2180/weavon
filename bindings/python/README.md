@@ -79,7 +79,7 @@ except WeavonTimeoutError:
     html = None
 ```
 
-To cancel a conversion from another thread, pass a `weavon.CancelToken` as `cancel_token` and call its `cancel()` method. A cancelled conversion raises `WeavonCancelledError`. The PyO3 backend checks the token during the conversion. The `ctypes` backend checks the token before and after the conversion.
+To cancel a conversion from another thread, pass a `weavon.CancelToken` as `cancel_token` and call its `cancel()` method. A cancelled conversion raises `WeavonCancelledError`. Both the PyO3 backend and the `ctypes` backend release the GIL during conversion and check the token mid-flight.
 
 The time limit and the cancellation are cooperative. Weavon checks them between the steps of a conversion and at checkpoints inside the readers and writers, so a conversion can run a short time after the limit before it stops.
 
@@ -153,7 +153,7 @@ html = pypandoc.convert_text("# Hello", "html", format="md")
 pypandoc.convert_file("report.md", "pdf", outputfile="report.pdf")
 ```
 
-`convert_text`, `convert_file` and `get_pandoc_version` take the same arguments as in pypandoc, and the output matches Pandoc 3.14. A PDF comes from the built-in engine, so it needs no TeX. The library writes the document body for text formats, so `extra_args` accepts `--pdf-engine=embedded` and, for binary formats such as DOCX, `--standalone`. Any other option raises `weavon.compat.CompatError`, which is a `RuntimeError` like the errors of pypandoc.
+`convert_text`, `convert_file`, `get_pandoc_formats`, `get_pandoc_path`, and `get_pandoc_version` take the same arguments as in pypandoc, and the output matches Pandoc 3.14. A PDF comes from the built-in engine, so it needs no TeX. `extra_args` accepts `-s`, `--standalone`, `--toc`, `--table-of-contents`, `--mathml`, `--mathjax`, `--katex`, `--math-svg`, and `--pdf-engine=embedded`. Any other CLI-only option raises `weavon.compat.CompatError`, which is a `RuntimeError` like the errors of pypandoc. When `convert_file` writes DOCX, PDF, or other packaged outputs, local images referenced from the input file are embedded from the input directory automatically.
 
 ## Errors
 

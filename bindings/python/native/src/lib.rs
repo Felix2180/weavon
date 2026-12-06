@@ -23,10 +23,13 @@ use crate::ast_bridge::{
 use crate::engine::{
     ContextConfig, ConvertOpts, EngineError, LintOutput, ParseOpts, build_context, check_no_nul,
     check_progress_error, chunk_direct, chunk_doc, convert_direct, diff_direct, lint_direct,
-    lint_doc, parse_compat, parse_document, parse_math, render_document, render_pdf, to_py_err,
+    lint_doc, list_input_formats as engine_list_input_formats,
+    list_output_formats as engine_list_output_formats, parse_compat, parse_document, parse_math,
+    render_document, render_pdf, to_py_err,
 };
 
 const DOC_BUSY_MSG: &str = "Document is busy (active operation or walk in progress)";
+const MAX_TIMEOUT_MS: u64 = 100 * 365 * 24 * 60 * 60 * 1_000;
 
 fn panic_payload_message(payload: &(dyn Any + Send)) -> String {
     let detail = payload
@@ -443,7 +446,7 @@ impl Document {
                 let (mut ctx, prog_err) = build_context(ContextConfig {
                     mode,
                     deadline: None,
-                cancel_token: token,
+                    cancel_token: token,
                     progress: progress_cb,
                     read_file: read_file_cb,
                     fetch: fetch_cb,
@@ -475,6 +478,7 @@ impl Document {
         compat = None,
         standalone = false,
         math = None,
+        toc = false,
         cancel_token = None,
         progress = None,
         read_file = None,
@@ -488,6 +492,7 @@ impl Document {
         compat: Option<&Bound<'_, PyAny>>,
         standalone: bool,
         math: Option<&Bound<'_, PyAny>>,
+        toc: bool,
         cancel_token: Option<&CancelToken>,
         progress: Option<&Bound<'_, PyAny>>,
         read_file: Option<&Bound<'_, PyAny>>,
@@ -509,7 +514,7 @@ impl Document {
                 let (mut ctx, prog_err) = build_context(ContextConfig {
                     mode,
                     deadline: None,
-                cancel_token: token,
+                    cancel_token: token,
                     progress: progress_cb,
                     read_file: read_file_cb,
                     fetch: fetch_cb,
@@ -520,6 +525,7 @@ impl Document {
                     mode,
                     standalone,
                     math_method,
+                    toc,
                     &mut ctx,
                 );
                 drop(checkout);
@@ -568,7 +574,7 @@ impl Document {
                 let (mut ctx, prog_err) = build_context(ContextConfig {
                     mode: CompatMode::Native,
                     deadline: None,
-                cancel_token: token,
+                    cancel_token: token,
                     progress: progress_cb,
                     read_file: read_file_cb,
                     fetch: fetch_cb,
@@ -676,7 +682,7 @@ impl Document {
                 let (mut ctx, prog_err) = build_context(ContextConfig {
                     mode: CompatMode::Native,
                     deadline: None,
-                cancel_token: token,
+                    cancel_token: token,
                     progress: progress_cb,
                     read_file: None,
                     fetch: None,
@@ -711,7 +717,7 @@ impl Document {
                 let (mut ctx, prog_err) = build_context(ContextConfig {
                     mode: CompatMode::Native,
                     deadline: None,
-                cancel_token: token,
+                    cancel_token: token,
                     progress: progress_cb,
                     read_file: None,
                     fetch: None,
@@ -733,6 +739,57 @@ fn version(py: Python<'_>) -> PyResult<&'static str> {
     catch_py_panic(py, || Ok(weavon::WEAVON_VERSION))
 }
 
+/// Returns the supported input format names for `compat` mode.
+#[pyfunction]
+#[pyo3(signature = (compat = None))]
+fn list_input_formats(
+    py: Python<'_>,
+    compat: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Vec<&'static str>> {
+    catch_py_panic(py, || {
+        let mode = extract_compat_arg(py, compat)?;
+        Ok(engine_list_input_formats(mode))
+    })
+}
+
+/// Returns the supported output format names for `compat` mode.
+#[pyfunction]
+#[pyo3(signature = (compat = None))]
+fn list_output_formats(
+    py: Python<'_>,
+    compat: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Vec<&'static str>> {
+    catch_py_panic(py, || {
+        let mode = extract_compat_arg(py, compat)?;
+        Ok(engine_list_output_formats(mode))
+    })
+}
+
+fn parse_deadline_py(py: Python<'_>, timeout_ms: u64) -> PyResult<Option<std::time::Instant>> {
+    if timeout_ms == 0 {
+        return Ok(None);
+    }
+    if timeout_ms > MAX_TIMEOUT_MS {
+        return Err(to_py_err(
+            py,
+            EngineError::InvalidArg(format!(
+                "timeout_ms {timeout_ms} exceeds maximum ({MAX_TIMEOUT_MS})"
+            )),
+        ));
+    }
+    std::time::Instant::now()
+        .checked_add(std::time::Duration::from_millis(timeout_ms))
+        .map(Some)
+        .ok_or_else(|| {
+            to_py_err(
+                py,
+                EngineError::InvalidArg(format!(
+                    "timeout_ms {timeout_ms} exceeds representable deadline"
+                )),
+            )
+        })
+}
+
 /// Converts a document and returns `str` for text formats or `bytes` for binary formats.
 #[pyfunction]
 #[pyo3(signature = (
@@ -743,6 +800,7 @@ fn version(py: Python<'_>) -> PyResult<&'static str> {
     compat = None,
     standalone = false,
     math = None,
+    toc = false,
     main_content = false,
     clean = false,
     base_url = None,
@@ -761,6 +819,7 @@ fn convert(
     compat: Option<&Bound<'_, PyAny>>,
     standalone: bool,
     math: Option<&Bound<'_, PyAny>>,
+    toc: bool,
     main_content: bool,
     clean: bool,
     base_url: Option<&Bound<'_, PyAny>>,
@@ -778,21 +837,7 @@ fn convert(
         let math_str = extract_opt_string(py, math, "math")?;
         let math_method = parse_math(math_str.as_deref(), mode).map_err(|e| to_py_err(py, e))?;
         let base_url = extract_opt_string(py, base_url, "base_url")?;
-        let deadline = if timeout_ms > 0 {
-            let Some(instant) = std::time::Instant::now()
-                .checked_add(std::time::Duration::from_millis(timeout_ms))
-            else {
-                return Err(to_py_err(
-                    py,
-                    EngineError::InvalidArg(format!(
-                        "timeout_ms {timeout_ms} exceeds representable deadline"
-                    )),
-                ));
-            };
-            Some(instant)
-        } else {
-            None
-        };
+        let deadline = parse_deadline_py(py, timeout_ms)?;
         let progress_cb = extract_callable_opt(progress, "progress")?;
         let read_file_cb = extract_callable_opt(read_file, "read_file")?;
         let fetch_cb = extract_callable_opt(fetch, "fetch")?;
@@ -814,6 +859,7 @@ fn convert(
                 compat: mode,
                 standalone,
                 math: math_method,
+                toc,
                 main_content,
                 clean,
                 base_url,
@@ -838,6 +884,7 @@ fn convert(
     compat = None,
     standalone = false,
     math = None,
+    toc = false,
     main_content = false,
     clean = false,
     base_url = None,
@@ -856,6 +903,7 @@ fn convert_bytes<'py>(
     compat: Option<&Bound<'_, PyAny>>,
     standalone: bool,
     math: Option<&Bound<'_, PyAny>>,
+    toc: bool,
     main_content: bool,
     clean: bool,
     base_url: Option<&Bound<'_, PyAny>>,
@@ -873,21 +921,7 @@ fn convert_bytes<'py>(
         let math_str = extract_opt_string(py, math, "math")?;
         let math_method = parse_math(math_str.as_deref(), mode).map_err(|e| to_py_err(py, e))?;
         let base_url = extract_opt_string(py, base_url, "base_url")?;
-        let deadline = if timeout_ms > 0 {
-            let Some(instant) = std::time::Instant::now()
-                .checked_add(std::time::Duration::from_millis(timeout_ms))
-            else {
-                return Err(to_py_err(
-                    py,
-                    EngineError::InvalidArg(format!(
-                        "timeout_ms {timeout_ms} exceeds representable deadline"
-                    )),
-                ));
-            };
-            Some(instant)
-        } else {
-            None
-        };
+        let deadline = parse_deadline_py(py, timeout_ms)?;
         let progress_cb = extract_callable_opt(progress, "progress")?;
         let read_file_cb = extract_callable_opt(read_file, "read_file")?;
         let fetch_cb = extract_callable_opt(fetch, "fetch")?;
@@ -909,6 +943,7 @@ fn convert_bytes<'py>(
                 compat: mode,
                 standalone,
                 math: math_method,
+                toc,
                 main_content,
                 clean,
                 base_url,
@@ -1102,6 +1137,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<CancelToken>()?;
     m.add_class::<Document>()?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
+    m.add_function(wrap_pyfunction!(list_input_formats, m)?)?;
+    m.add_function(wrap_pyfunction!(list_output_formats, m)?)?;
     m.add_function(wrap_pyfunction!(convert, m)?)?;
     m.add_function(wrap_pyfunction!(convert_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(diff, m)?)?;

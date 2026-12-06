@@ -61,6 +61,13 @@ Term
 class VersionTest(unittest.TestCase):
     def test_version_is_semver(self) -> None:
         self.assertRegex(weavon.version(), r"^\d+\.\d+\.\d+")
+        self.assertEqual(weavon.__version__, weavon.version())
+
+    def test_package_exports_are_clean(self) -> None:
+        self.assertIn("__version__", weavon.__all__)
+        for leaked in ("Any", "Dict", "List", "Optional", "Callable", "Sequence", "Union", "json", "threading", "copy", "annotations"):
+            self.assertNotIn(leaked, weavon.__all__)
+            self.assertFalse(hasattr(weavon, leaked), f"leaked attribute {leaked!r} on weavon")
 
     def test_client_with_explicit_path(self) -> None:
         import os
@@ -458,6 +465,24 @@ class StatusErrorMappingTest(unittest.TestCase):
         token.cancel()
         with self.assertRaises(weavon.WeavonCancelledError):
             weavon.convert("# Hi", "html", "markdown", cancel_token=token)
+
+    def test_cancel_token_aborts_conversion_mid_flight(self) -> None:
+        import threading
+
+        big = "\n\n".join(
+            f"## Section {i}\n\nParagraph {i} with *emphasis*, **strong**, and `code` text."
+            for i in range(2500)
+        )
+        token = weavon.CancelToken()
+        timer = threading.Timer(0.005, token.cancel)
+        timer.start()
+        try:
+            with self.assertRaises(weavon.WeavonCancelledError) as ctx:
+                weavon.convert_bytes(big, "pdf", "markdown", cancel_token=token)
+            self.assertEqual(ctx.exception.status, 5)
+        finally:
+            timer.cancel()
+            timer.join()
 
     def test_invalid_timeout_ms_rejected(self) -> None:
         for bad in (-1, True, "5", 1.5):
