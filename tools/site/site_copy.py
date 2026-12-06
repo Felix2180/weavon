@@ -1084,7 +1084,7 @@ cargo build --release -p weavon-cli</code></pre>
         ],
     },
     "faqs": [
-        ("Which platforms have prebuilt Weavon binaries?", f"The v{V} release ships macOS (ARM64, x86_64), Linux GNU (`GLIBC_2.35`, ARM64, x86_64), static Linux `musl` (`x86_64` and `aarch64`), and Windows x86_64 binaries. The v{RB} binaries were 9.32 MB to 13.70 MB, and the v{V} binaries are smaller."),
+        ("Which platforms have prebuilt Weavon binaries?", f"The v{V} release ships macOS (ARM64, x86_64), Linux GNU (`GLIBC_2.35`, ARM64, x86_64), static Linux `musl` (`x86_64`, `aarch64`), and Windows x86_64 binaries. The v{RB} binaries were 9.32 MB to 13.70 MB, and macOS ARM64 v{V} is 8.68 MB."),
         ("What do I need to build Weavon from source?", "You need Rust 1.99 or later and a C compiler, which compiles the bundled Lua 5.4.8 and LPeg 1.1.0 C sources."),
         ("How do I install the Python package?", "Run `pip install weavon`. Prebuilt wheels bundle `libweavon_c` via `ctypes` for macOS, Linux, and Windows, and the optional zero-copy PyO3 module builds from `bindings/python/native`."),
         ("How do I install the Node package?", "Run `npm install weavon` on Node.js 22 or later. The package bundles `weavon_wasm.wasm` with TypeScript types, and the optional N-API native addon builds from `bindings/node/native`."),

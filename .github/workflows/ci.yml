@@ -119,7 +119,7 @@ jobs:
         run: |
           cargo build --locked --profile dist -p weavon-cli --bin weavon
           ./target/dist/weavon --version | grep -q '^weavon '
-          bash -c 'exec -a pandoc ./target/dist/weavon --version' | grep -q '^pandoc 3\.13$'
+          bash -c 'exec -a pandoc ./target/dist/weavon --version' | grep -q '^pandoc 3\.14$'
           printf '# Hello\n\n**world**\n' | ./target/dist/weavon -f markdown -t html \
             | grep -qF '<h1 id="hello">Hello</h1>'
 
