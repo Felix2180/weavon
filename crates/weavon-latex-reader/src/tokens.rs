@@ -357,7 +357,7 @@ pub(crate) enum Kind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-enum KindTag {
+pub(crate) enum KindTag {
     Word = 0,
     Symbol = 1,
     Letters = 2,
@@ -430,6 +430,27 @@ pub(crate) struct Tok {
 const _: () = assert!(std::mem::size_of::<Tok>() <= 16);
 
 impl Tok {
+    #[inline(always)]
+    pub(crate) const fn from_raw(tag: KindTag, payload: u32, span: TextSpan) -> Self {
+        Self {
+            span,
+            payload,
+            depth: 0,
+            tag,
+            frozen: false,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn tag(&self) -> KindTag {
+        self.tag
+    }
+
+    #[inline(always)]
+    pub(crate) fn raw_payload(&self) -> u32 {
+        self.payload
+    }
+
     #[inline]
     pub(crate) fn new(kind: Kind, span: TextSpan) -> Self {
         let (tag, payload) = kind.encode();
@@ -552,6 +573,7 @@ pub(crate) struct Tokenized {
     pub(crate) skipped_line_starts: Vec<usize>,
     pub(crate) has_part: bool,
     pub(crate) has_chapter: bool,
+    pub(crate) input_is_ascii: bool,
 }
 
 /// Splits the primary input into tokens with source spans pointing into `input`.
@@ -561,6 +583,7 @@ pub(crate) fn tokenize(
     literate_haskell: bool,
 ) -> Result<Tokenized, SpanLimit> {
     let base_start = TextSpan::try_source(0, input.len())?.start;
+    let input_is_ascii = input.is_ascii();
     let capacity = (input.len() * 2) / 5 + 32;
     let mut skipped_line_starts = Vec::new();
     let mut tokenizer = Tokenizer {
@@ -570,6 +593,7 @@ pub(crate) fn tokenize(
         at_letter: false,
         expl_syntax: false,
         literate_haskell,
+        input_is_ascii,
         out: Vec::with_capacity(capacity),
         skipped_line_starts: Some(&mut skipped_line_starts),
         line_end: 0,
@@ -588,6 +612,7 @@ pub(crate) fn tokenize(
         has_part: tokenizer.has_part,
         has_chapter: tokenizer.has_chapter,
         skipped_line_starts,
+        input_is_ascii,
     })
 }
 
@@ -612,6 +637,7 @@ pub(crate) fn tokenize_into_arena(
         at_letter: false,
         expl_syntax: false,
         literate_haskell,
+        input_is_ascii: text.is_ascii(),
         out: Vec::with_capacity(capacity),
         skipped_line_starts: None,
         line_end: 0,
@@ -650,6 +676,7 @@ pub(crate) fn tokenize_for_include(
         at_letter: false,
         expl_syntax: false,
         literate_haskell,
+        input_is_ascii: text.is_ascii(),
         out: Vec::with_capacity(capacity),
         skipped_line_starts: None,
         line_end: 0,
@@ -666,6 +693,96 @@ pub(crate) fn tokenize_for_include(
     Ok(tokenizer.out)
 }
 
+const CLS_OTHER: u8 = 0;
+const CLS_ALNUM: u8 = 1;
+const CLS_SPACE: u8 = 2;
+const CLS_BACKSLASH: u8 = 3;
+const CLS_NEWLINE: u8 = 4;
+const CLS_OPEN: u8 = 5;
+const CLS_CLOSE: u8 = 6;
+const CLS_DOLLAR: u8 = 7;
+const CLS_TAB: u8 = 8;
+const CLS_SUP: u8 = 9;
+const CLS_SUB: u8 = 10;
+const CLS_TILDE: u8 = 11;
+const CLS_HASH: u8 = 12;
+const CLS_PERCENT: u8 = 13;
+const CLS_NON_ASCII: u8 = 14;
+
+const BYTE_CLASS: [u8; 256] = {
+    let mut t = [CLS_OTHER; 256];
+    let mut b = b'a';
+    while b <= b'z' {
+        t[b as usize] = CLS_ALNUM;
+        b += 1;
+    }
+    let mut b = b'A';
+    while b <= b'Z' {
+        t[b as usize] = CLS_ALNUM;
+        b += 1;
+    }
+    let mut b = b'0';
+    while b <= b'9' {
+        t[b as usize] = CLS_ALNUM;
+        b += 1;
+    }
+    t[b' ' as usize] = CLS_SPACE;
+    t[b'\t' as usize] = CLS_SPACE;
+    t[b'\\' as usize] = CLS_BACKSLASH;
+    t[b'\n' as usize] = CLS_NEWLINE;
+    t[b'{' as usize] = CLS_OPEN;
+    t[b'}' as usize] = CLS_CLOSE;
+    t[b'$' as usize] = CLS_DOLLAR;
+    t[b'&' as usize] = CLS_TAB;
+    t[b'^' as usize] = CLS_SUP;
+    t[b'_' as usize] = CLS_SUB;
+    t[b'~' as usize] = CLS_TILDE;
+    t[b'#' as usize] = CLS_HASH;
+    t[b'%' as usize] = CLS_PERCENT;
+    let mut b = 0x80usize;
+    while b < 256 {
+        t[b] = CLS_NON_ASCII;
+        b += 1;
+    }
+    t
+};
+
+const IS_ASCII_ALPHA: [bool; 256] = {
+    let mut t = [false; 256];
+    let mut b = b'a';
+    while b <= b'z' {
+        t[b as usize] = true;
+        b += 1;
+    }
+    let mut b = b'A';
+    while b <= b'Z' {
+        t[b as usize] = true;
+        b += 1;
+    }
+    t
+};
+
+/// Returns `true` if a control word beginning with `(b0, b1)` may require special
+/// tokenizer handling (`begingroup`, `begin`, `chapter`, `endgroup`, `ExplSyntax*`,
+/// `href`, `lstinline`, `makeat*`, `mintinline`, `nolinkurl`, `par`, `part`, `url`, `verb`).
+#[inline(always)]
+fn is_tokenizer_special_word(b0: u8, b1: u8) -> bool {
+    matches!(
+        (b0, b1),
+        (b'b', b'e')
+            | (b'c', b'h')
+            | (b'e', b'n')
+            | (b'E', b'x')
+            | (b'h', b'r')
+            | (b'l', b's')
+            | (b'm', b'a' | b'i')
+            | (b'n', b'o')
+            | (b'p', b'a')
+            | (b'u', b'r')
+            | (b'v', b'e')
+    )
+}
+
 struct Tokenizer<'a, 'p> {
     input: &'a str,
     bytes: &'a [u8],
@@ -673,6 +790,7 @@ struct Tokenizer<'a, 'p> {
     at_letter: bool,
     expl_syntax: bool,
     literate_haskell: bool,
+    input_is_ascii: bool,
     out: Vec<Tok>,
     skipped_line_starts: Option<&'p mut Vec<usize>>,
     /// The end byte offset of the line that `line_last` describes.
@@ -732,191 +850,332 @@ impl<'a> Tokenizer<'a, '_> {
         let bytes = self.bytes;
         let len = bytes.len();
         let base_start = self.base_start;
+        let is_ascii = self.input_is_ascii;
+        let mut out = std::mem::take(&mut self.out);
         let mut pos = self.pos;
+        let mut prev_escaped_nl = false;
         while pos < len {
             let b = bytes[pos];
-            if b < 0x80 {
-                match b {
-                    b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' => {
-                        let start = pos;
+            match BYTE_CLASS[usize::from(b)] {
+                CLS_ALNUM => {
+                    prev_escaped_nl = false;
+                    let start = pos;
+                    pos += 1;
+                    while pos < len && BYTE_CLASS[usize::from(bytes[pos])] == CLS_ALNUM {
                         pos += 1;
-                        while pos < len && bytes[pos].is_ascii_alphanumeric() {
+                    }
+                    if !is_ascii && pos < len && bytes[pos] >= 0x80 {
+                        self.out = out;
+                        self.pos = start;
+                        self.letters_unicode(pos);
+                        pos = self.pos;
+                        out = std::mem::take(&mut self.out);
+                    } else {
+                        out.push(Tok::from_raw(
+                            KindTag::Letters,
+                            0,
+                            TextSpan {
+                                start: base_start + start as u32,
+                                len: (pos - start) as u32,
+                            },
+                        ));
+                        if pos < len && bytes[pos] == b' ' {
+                            let sp_start = pos;
                             pos += 1;
-                        }
-                        if pos < len && bytes[pos] >= 0x80 {
-                            self.pos = start;
-                            self.letters_unicode(pos);
-                            pos = self.pos;
-                        } else {
-                            let n = (pos - start) as u32;
-                            self.out.push(Tok::new(
-                                Kind::Letters,
+                            if pos < len && BYTE_CLASS[usize::from(bytes[pos])] == CLS_SPACE {
+                                pos += 1;
+                                while pos < len && BYTE_CLASS[usize::from(bytes[pos])] == CLS_SPACE
+                                {
+                                    pos += 1;
+                                }
+                            }
+                            out.push(Tok::from_raw(
+                                KindTag::Space,
+                                0,
                                 TextSpan {
-                                    start: base_start + start as u32,
-                                    len: n,
+                                    start: base_start + sp_start as u32,
+                                    len: (pos - sp_start) as u32,
                                 },
                             ));
                         }
                     }
-                    b' ' | b'\t' => {
-                        let start = pos;
+                }
+                CLS_SPACE => {
+                    let start = pos;
+                    pos += 1;
+                    if pos < len && BYTE_CLASS[usize::from(bytes[pos])] == CLS_SPACE {
                         pos += 1;
-                        while pos < len && matches!(bytes[pos], b' ' | b'\t') {
+                        while pos < len && BYTE_CLASS[usize::from(bytes[pos])] == CLS_SPACE {
                             pos += 1;
                         }
-                        let n = (pos - start) as u32;
-                        self.out.push(Tok::new(
-                            Kind::Space,
-                            TextSpan {
-                                start: base_start + start as u32,
-                                len: n,
-                            },
-                        ));
                     }
-                    b'\\' => {
-                        self.pos = pos;
-                        self.control_sequence();
-                        pos = self.pos;
-                    }
-                    b'\n' => {
-                        self.pos = pos;
-                        self.newline();
-                        pos = self.pos;
-                    }
-                    b'{' => {
-                        self.open_groups += 1;
-                        self.out.push(Tok::new(
-                            Kind::Open,
-                            TextSpan {
-                                start: base_start + pos as u32,
-                                len: 1,
-                            },
-                        ));
-                        pos += 1;
-                    }
-                    b'}' => {
-                        self.open_groups = self.open_groups.saturating_sub(1);
-                        self.out.push(Tok::new(
-                            Kind::Close,
-                            TextSpan {
-                                start: base_start + pos as u32,
-                                len: 1,
-                            },
-                        ));
-                        pos += 1;
-                    }
-                    b'$' => {
-                        self.out.push(Tok::new(
-                            Kind::Dollar,
-                            TextSpan {
-                                start: base_start + pos as u32,
-                                len: 1,
-                            },
-                        ));
-                        pos += 1;
-                    }
-                    b'&' => {
-                        self.out.push(Tok::new(
-                            Kind::Tab,
-                            TextSpan {
-                                start: base_start + pos as u32,
-                                len: 1,
-                            },
-                        ));
-                        pos += 1;
-                    }
-                    b'^' => {
-                        self.out.push(Tok::new(
-                            Kind::Sup,
-                            TextSpan {
-                                start: base_start + pos as u32,
-                                len: 1,
-                            },
-                        ));
-                        pos += 1;
-                    }
-                    b'_' => {
-                        self.out.push(Tok::new(
-                            Kind::Sub,
-                            TextSpan {
-                                start: base_start + pos as u32,
-                                len: 1,
-                            },
-                        ));
-                        pos += 1;
-                    }
-                    b'~' => {
-                        self.out.push(Tok::new(
-                            Kind::Tilde,
-                            TextSpan {
-                                start: base_start + pos as u32,
-                                len: 1,
-                            },
-                        ));
-                        pos += 1;
-                    }
-                    b'#' => {
-                        let (kind, n) = match bytes.get(pos + 1).copied() {
-                            Some(d @ b'0'..=b'9') => (Kind::Param(d - b'0'), 2u32),
-                            _ => (Kind::Param(0), 1u32),
-                        };
-                        self.out.push(Tok::new(
-                            kind,
-                            TextSpan {
-                                start: base_start + pos as u32,
-                                len: n,
-                            },
-                        ));
-                        pos += n as usize;
-                    }
-                    b'%' => {
+                    out.push(Tok::from_raw(
+                        KindTag::Space,
+                        0,
+                        TextSpan {
+                            start: base_start + start as u32,
+                            len: (pos - start) as u32,
+                        },
+                    ));
+                }
+                CLS_BACKSLASH => {
+                    // Fast inline path for common ASCII control words and symbols when
+                    // no special catcode or `\endinput` stop mode is active.
+                    if !self.at_letter && !self.expl_syntax && !self.stop_at_endinput {
                         let start = pos;
-                        let mut end = pos + 1;
-                        while end < len && bytes[end] != b'\n' {
+                        let mut end = start + 1;
+                        while end < len && IS_ASCII_ALPHA[usize::from(bytes[end])] {
                             end += 1;
                         }
-                        self.out.push(Tok::new(
-                            Kind::Comment,
+                        let word_len = end - (start + 1);
+                        if word_len == 0 {
+                            if end < len {
+                                let next_b = bytes[end];
+                                if next_b < 0x80 && next_b != b'\n' {
+                                    prev_escaped_nl = false;
+                                    out.push(Tok::from_raw(
+                                        KindTag::Symbol,
+                                        u32::from(next_b),
+                                        TextSpan {
+                                            start: base_start + start as u32,
+                                            len: 2,
+                                        },
+                                    ));
+                                    pos = start + 2;
+                                    continue;
+                                }
+                            }
+                        } else if word_len < 3
+                            || !is_tokenizer_special_word(bytes[start + 1], bytes[start + 2])
+                        {
+                            prev_escaped_nl = false;
+                            out.push(Tok::from_raw(
+                                KindTag::Word,
+                                0,
+                                TextSpan {
+                                    start: base_start + start as u32,
+                                    len: (end - start) as u32,
+                                },
+                            ));
+                            pos = end;
+                            continue;
+                        }
+                    }
+                    self.out = out;
+                    self.pos = pos;
+                    self.control_sequence();
+                    pos = self.pos;
+                    out = std::mem::take(&mut self.out);
+                    prev_escaped_nl = out
+                        .last()
+                        .is_some_and(|t| t.tag == KindTag::Symbol && t.payload == u32::from(b'\n'));
+                }
+                CLS_NEWLINE => {
+                    let start = pos;
+                    let mut end = start + 1;
+                    if !prev_escaped_nl && end < len && !matches!(bytes[end], b' ' | b'\t' | b'\n')
+                    {
+                        out.push(Tok::from_raw(
+                            KindTag::Newline,
+                            0,
                             TextSpan {
                                 start: base_start + start as u32,
-                                len: (end - start) as u32,
+                                len: 1,
                             },
                         ));
                         pos = end;
+                        continue;
                     }
-                    _ => {
-                        self.out.push(Tok::new(
-                            Kind::Other(b as char),
-                            TextSpan {
-                                start: base_start + pos as u32,
-                                len: 1,
-                            },
-                        ));
-                        pos += 1;
+                    let mut breaks = 0u32;
+                    let mut after_spaces;
+                    loop {
+                        after_spaces = end;
+                        while after_spaces < len && matches!(bytes[after_spaces], b' ' | b'\t') {
+                            after_spaces += 1;
+                        }
+                        if after_spaces < len && bytes[after_spaces] == b'\n' {
+                            end = after_spaces + 1;
+                            breaks += 1;
+                        } else {
+                            break;
+                        }
                     }
-                }
-            } else {
-                let Some(ch) = self.input[pos..].chars().next() else {
-                    break;
-                };
-                if ch.is_alphanumeric() {
-                    self.pos = pos;
-                    self.letters_unicode(pos + ch.len_utf8());
-                    pos = self.pos;
-                } else {
-                    let start = pos;
-                    let n = ch.len_utf8();
-                    self.out.push(Tok::new(
-                        Kind::Other(ch),
+                    let at_end = after_spaces >= len;
+                    let tag = if breaks == 0 && !at_end && !prev_escaped_nl {
+                        KindTag::Newline
+                    } else {
+                        KindTag::Par
+                    };
+                    prev_escaped_nl = false;
+                    out.push(Tok::from_raw(
+                        tag,
+                        0,
                         TextSpan {
                             start: base_start + start as u32,
-                            len: n as u32,
+                            len: (end - start) as u32,
                         },
                     ));
-                    pos += n;
+                    pos = end;
+                }
+                CLS_OPEN => {
+                    prev_escaped_nl = false;
+                    self.open_groups += 1;
+                    out.push(Tok::from_raw(
+                        KindTag::Open,
+                        0,
+                        TextSpan {
+                            start: base_start + pos as u32,
+                            len: 1,
+                        },
+                    ));
+                    pos += 1;
+                }
+                CLS_CLOSE => {
+                    prev_escaped_nl = false;
+                    self.open_groups = self.open_groups.saturating_sub(1);
+                    out.push(Tok::from_raw(
+                        KindTag::Close,
+                        0,
+                        TextSpan {
+                            start: base_start + pos as u32,
+                            len: 1,
+                        },
+                    ));
+                    pos += 1;
+                }
+                CLS_OTHER => {
+                    prev_escaped_nl = false;
+                    out.push(Tok::from_raw(
+                        KindTag::Other,
+                        u32::from(b),
+                        TextSpan {
+                            start: base_start + pos as u32,
+                            len: 1,
+                        },
+                    ));
+                    pos += 1;
+                }
+                CLS_DOLLAR => {
+                    prev_escaped_nl = false;
+                    out.push(Tok::from_raw(
+                        KindTag::Dollar,
+                        0,
+                        TextSpan {
+                            start: base_start + pos as u32,
+                            len: 1,
+                        },
+                    ));
+                    pos += 1;
+                }
+                CLS_TAB => {
+                    prev_escaped_nl = false;
+                    out.push(Tok::from_raw(
+                        KindTag::Tab,
+                        0,
+                        TextSpan {
+                            start: base_start + pos as u32,
+                            len: 1,
+                        },
+                    ));
+                    pos += 1;
+                }
+                CLS_SUP => {
+                    prev_escaped_nl = false;
+                    out.push(Tok::from_raw(
+                        KindTag::Sup,
+                        0,
+                        TextSpan {
+                            start: base_start + pos as u32,
+                            len: 1,
+                        },
+                    ));
+                    pos += 1;
+                }
+                CLS_SUB => {
+                    prev_escaped_nl = false;
+                    out.push(Tok::from_raw(
+                        KindTag::Sub,
+                        0,
+                        TextSpan {
+                            start: base_start + pos as u32,
+                            len: 1,
+                        },
+                    ));
+                    pos += 1;
+                }
+                CLS_TILDE => {
+                    prev_escaped_nl = false;
+                    out.push(Tok::from_raw(
+                        KindTag::Tilde,
+                        0,
+                        TextSpan {
+                            start: base_start + pos as u32,
+                            len: 1,
+                        },
+                    ));
+                    pos += 1;
+                }
+                CLS_HASH => {
+                    prev_escaped_nl = false;
+                    let (param, n) = match bytes.get(pos + 1).copied() {
+                        Some(d @ b'0'..=b'9') => (u32::from(d - b'0'), 2u32),
+                        _ => (0u32, 1u32),
+                    };
+                    out.push(Tok::from_raw(
+                        KindTag::Param,
+                        param,
+                        TextSpan {
+                            start: base_start + pos as u32,
+                            len: n,
+                        },
+                    ));
+                    pos += n as usize;
+                }
+                CLS_PERCENT => {
+                    prev_escaped_nl = false;
+                    let start = pos;
+                    let mut end = pos + 1;
+                    while end < len && bytes[end] != b'\n' {
+                        end += 1;
+                    }
+                    out.push(Tok::from_raw(
+                        KindTag::Comment,
+                        0,
+                        TextSpan {
+                            start: base_start + start as u32,
+                            len: (end - start) as u32,
+                        },
+                    ));
+                    pos = end;
+                }
+                _ => {
+                    prev_escaped_nl = false;
+                    let Some(ch) = self.input[pos..].chars().next() else {
+                        break;
+                    };
+                    if ch.is_alphanumeric() {
+                        self.out = out;
+                        self.pos = pos;
+                        self.letters_unicode(pos + ch.len_utf8());
+                        pos = self.pos;
+                        out = std::mem::take(&mut self.out);
+                    } else {
+                        let start = pos;
+                        let n = ch.len_utf8();
+                        out.push(Tok::from_raw(
+                            KindTag::Other,
+                            ch as u32,
+                            TextSpan {
+                                start: base_start + start as u32,
+                                len: n as u32,
+                            },
+                        ));
+                        pos += n;
+                    }
                 }
             }
         }
+        self.out = out;
         self.pos = pos;
         if let Some(err) = self.error {
             return Err(err);
@@ -934,39 +1193,6 @@ impl<'a> Tokenizer<'a, '_> {
             }
         }
         self.take_to(Kind::Letters, end);
-    }
-
-    /// A newline, or a paragraph break when blank lines follow it.
-    fn newline(&mut self) {
-        let bytes = self.bytes;
-        let len = bytes.len();
-        let start = self.pos;
-        let mut end = start + 1;
-        let mut breaks = 0u32;
-        loop {
-            let after_spaces = self.skip_spaces_from(end);
-            if bytes.get(after_spaces) == Some(&b'\n') {
-                end = after_spaces + 1;
-                breaks += 1;
-            } else {
-                break;
-            }
-        }
-        let at_end = self.skip_spaces_from(end) >= len;
-        let prev = match self.out.last() {
-            Some(tok) if tok.kind() == Kind::Space => {
-                self.out.len().checked_sub(2).map(|i| &self.out[i])
-            }
-            other => other,
-        };
-        let after_escaped_newline = prev.is_some_and(|tok| tok.kind() == Kind::Symbol('\n'));
-        let kind = if breaks == 0 && !at_end && !after_escaped_newline {
-            Kind::Newline
-        } else {
-            Kind::Par
-        };
-        self.pos = end;
-        self.out.push(Tok::new(kind, self.make_span(start, end)));
     }
 
     fn control_sequence(&mut self) {

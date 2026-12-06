@@ -117,6 +117,8 @@ pub(crate) struct Scoped<V> {
     /// Conservative bitmask of the first ASCII byte of every key ever defined
     /// in this table (bit 127 covers any non-ASCII leading byte).
     first_bytes: u128,
+    /// Fast boolean flag indicating whether at least one entry is currently active.
+    has_entries: bool,
 }
 
 /// The value that a local definition replaced.
@@ -135,33 +137,41 @@ impl<V> Default for Scoped<V> {
             values: Store::default(),
             saved: Vec::new(),
             first_bytes: 0,
+            has_entries: false,
         }
     }
 }
 
 impl<V> Scoped<V> {
     #[inline(always)]
-    pub(crate) fn first_byte_mask(&self) -> u128 {
-        self.first_bytes
+    pub(crate) fn active_first_byte_mask(&self) -> u128 {
+        if self.has_entries {
+            self.first_bytes
+        } else {
+            0
+        }
     }
 
     #[inline(always)]
     pub(crate) fn may_contain_byte(&self, b: u8) -> bool {
-        !self.values.is_empty() && (self.first_bytes & (1u128 << b.min(127))) != 0
+        self.has_entries && (self.first_bytes & (1u128 << b.min(127))) != 0
     }
     #[inline]
     pub(crate) fn get(&self, name: &str) -> Option<&V> {
+        if !self.has_entries {
+            return None;
+        }
         self.values.get(name).map(|(value, _)| value)
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn is_empty(&self) -> bool {
-        self.values.is_empty()
+        !self.has_entries
     }
 
     #[inline]
     pub(crate) fn contains_key(&self, name: &str) -> bool {
-        self.values.contains_key(name)
+        self.has_entries && self.values.contains_key(name)
     }
 
     pub(crate) fn for_each_mut(&mut self, mut f: impl FnMut(&mut V)) {
@@ -178,6 +188,7 @@ impl<V> Scoped<V> {
         if let Some(&b) = name.as_bytes().first() {
             self.first_bytes |= 1u128 << b.min(127);
         }
+        self.has_entries = true;
         let level = if global { 0 } else { level };
         if level == 0 {
             self.values.insert(name, (value, 0));
@@ -194,10 +205,15 @@ impl<V> Scoped<V> {
     /// set stays.
     #[inline]
     pub(crate) fn end_groups(&mut self, level: u32) {
+        if self.saved.is_empty() {
+            return;
+        }
+        let mut popped = false;
         while self.saved.last().is_some_and(|saved| saved.level > level) {
             let Some(Saved { name, old, .. }) = self.saved.pop() else {
                 break;
             };
+            popped = true;
             if self.values.get(&name).is_some_and(|(_, at)| *at == 0) {
                 continue;
             }
@@ -209,6 +225,9 @@ impl<V> Scoped<V> {
                     self.values.remove(&name);
                 }
             }
+        }
+        if popped {
+            self.has_entries = !self.values.is_empty();
         }
     }
 }

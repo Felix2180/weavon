@@ -1,7 +1,7 @@
 //! The inline list with the join rules of the `Inlines` monoid of
 //! `pandoc-types` 1.23.1 (`Text.Pandoc.Builder`, BSD-3-Clause; see `NOTICE.md`).
 
-use weavon_ast::{Block, Inline};
+use weavon_ast::Inline;
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct Inlines(pub(crate) Vec<Inline>);
@@ -67,26 +67,51 @@ impl Inlines {
         }
     }
 
-    /// Removes the spaces and soft breaks at both ends.
-    pub(crate) fn trimmed(mut self) -> Vec<Inline> {
+    /// Appends a list, draining `other` in place so its buffer can be reused.
+    #[inline]
+    pub(crate) fn append_from(&mut self, other: &mut Inlines) {
+        let mut rest = other.0.drain(..);
+        if let Some(first) = rest.next() {
+            self.push(first);
+            self.0.extend(rest);
+        }
+    }
+
+    /// Drains all items into an exact-capacity vector, leaving `self.0` empty
+    /// with its capacity intact for scratch reuse.
+    #[inline]
+    pub(crate) fn drain_exact(&mut self) -> Vec<Inline> {
+        if self.0.is_empty() {
+            return Vec::new();
+        }
+        let mut exact = Vec::with_capacity(self.0.len());
+        exact.append(&mut self.0);
+        exact
+    }
+
+    /// Trims leading and trailing spaces/soft breaks and drains remaining items
+    /// into an exact-capacity vector, leaving `self.0` empty with its capacity intact.
+    #[inline]
+    pub(crate) fn drain_trimmed_exact(&mut self) -> Vec<Inline> {
         while matches!(self.0.last(), Some(Inline::Space | Inline::SoftBreak)) {
             self.0.pop();
+        }
+        if self.0.is_empty() {
+            return Vec::new();
         }
         let lead = self
             .0
             .iter()
             .take_while(|inline| matches!(inline, Inline::Space | Inline::SoftBreak))
             .count();
-        self.0.drain(..lead);
-        self.0
-    }
-
-    /// Moves the paragraph to `blocks` when it has content.
-    pub(crate) fn flush_into(&mut self, blocks: &mut Vec<Block>) {
-        let inlines = std::mem::take(self).trimmed();
-        if !inlines.is_empty() {
-            blocks.push(Block::Para(inlines));
+        let mut exact = Vec::with_capacity(self.0.len() - lead);
+        if lead == 0 {
+            exact.append(&mut self.0);
+        } else {
+            exact.extend(self.0.drain(lead..));
+            self.0.clear();
         }
+        exact
     }
 }
 

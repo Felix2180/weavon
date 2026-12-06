@@ -86,8 +86,42 @@ impl<'a, 'c> Parser<'a, 'c> {
 
     /// Computes the 1-based `(line, column)` of a byte offset in `self.input`.
     pub(super) fn offset_line_column(&self, offset: usize) -> (u32, u32) {
-        let offsets = self.logical_line_offsets();
         let clamped = offset.min(self.input.len());
+        if self.skipped_line_starts.is_empty() {
+            let (cur_off, mut line, mut line_start) = self.line_cursor.get();
+            if clamped >= cur_off && clamped - cur_off <= 16_384 {
+                const NL: u64 = u64::from_le_bytes([b'\n'; 8]);
+                let slice = &self.input.as_bytes()[cur_off..clamped];
+                let (chunks, tail) = slice.as_chunks::<8>();
+                let mut off = cur_off;
+                for chunk in chunks {
+                    let x = u64::from_le_bytes(*chunk) ^ NL;
+                    let mask = x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080;
+                    if mask != 0 {
+                        line = line.saturating_add(mask.count_ones());
+                        let last_idx = 7 - ((mask.leading_zeros() as usize) >> 3);
+                        line_start = off + last_idx + 1;
+                    }
+                    off += 8;
+                }
+                for (idx, &b) in tail.iter().enumerate() {
+                    if b == b'\n' {
+                        line = line.saturating_add(1);
+                        line_start = off + idx + 1;
+                    }
+                }
+                self.line_cursor.set((clamped, line, line_start));
+                let col = if self.input_is_ascii {
+                    clamped - line_start
+                } else {
+                    self.input
+                        .get(line_start..clamped)
+                        .map_or(0, |s| s.chars().count())
+                };
+                return (line, u32::try_from(col + 1).unwrap_or(u32::MAX));
+            }
+        }
+        let offsets = self.logical_line_offsets();
         let cached = self.last_line_idx.get();
         let line_idx = if let Some(&start) = offsets.get(cached)
             && clamped >= start
@@ -108,6 +142,10 @@ impl<'a, 'c> Parser<'a, 'c> {
         };
         self.last_line_idx.set(line_idx);
         let line_start = offsets.get(line_idx).copied().unwrap_or(0);
+        let line = u32::try_from(line_idx + 1).unwrap_or(u32::MAX);
+        if self.skipped_line_starts.is_empty() {
+            self.line_cursor.set((clamped, line, line_start));
+        }
         let col = if self.input_is_ascii {
             clamped.saturating_sub(line_start)
         } else {
@@ -115,10 +153,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 .get(line_start..clamped)
                 .map_or(0, |s| s.chars().count())
         };
-        (
-            u32::try_from(line_idx + 1).unwrap_or(u32::MAX),
-            u32::try_from(col + 1).unwrap_or(u32::MAX),
-        )
+        (line, u32::try_from(col + 1).unwrap_or(u32::MAX))
     }
 
     /// Resolves a deferred `Origin` to a 1-based `(line, column)`.
@@ -388,7 +423,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 (line, col + width)
             }),
         };
-        SourcePos::new(self.source_name.as_str(), line, column)
+        SourcePos::new(self.source_name.clone(), line, column)
     }
 }
 

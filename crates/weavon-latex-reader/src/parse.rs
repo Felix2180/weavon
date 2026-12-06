@@ -22,6 +22,7 @@ pub(crate) use definitions::is_definition;
 use definitions::{dimension, is_def_word, iso_date, key_value_options};
 use document_commands::{sectioning_level, trim_number};
 #[cfg(test)]
+#[cfg(test)]
 pub(crate) use environments::ENVIRONMENTS;
 pub(crate) use environments::{EnvironmentKind, environment_class, is_inline_environment};
 pub(crate) use expansion::{
@@ -34,8 +35,8 @@ use inline_commands::{
     babel_language, is_latex_block_only, is_latex_unknown_command, is_stream_noop, language_attr,
 };
 pub(crate) use inline_commands::{is_block_only, is_unknown_command};
-use inline_content::{letter_symbol, push_extracting_spaces};
-use raw_content::{code_attributes, code_inlines, listing_extension};
+use inline_content::{letter_symbol, push_extracting_spaces_from};
+use raw_content::{code_attributes, code_inlines_into, listing_extension};
 use references::{
     Star, citation_mode, citation_star, key_group, multi_citation_mode, section_reference,
 };
@@ -58,7 +59,7 @@ use crate::FieldOptions;
 use crate::inlines::Inlines;
 use crate::scope::Scoped;
 use crate::tokens::{
-    Kind, MAX_SPAN_BYTES, SpanLimit, TextPool, Tok, listings_language, tokenize,
+    Kind, KindTag, MAX_SPAN_BYTES, SpanLimit, TextPool, Tok, listings_language, tokenize,
     tokenize_for_include, tokenize_into_arena,
 };
 
@@ -225,6 +226,11 @@ pub(crate) struct Parser<'a, 'c> {
     logical_line_offsets: std::cell::OnceCell<Vec<usize>>,
     input_is_ascii: bool,
     last_line_idx: std::cell::Cell<usize>,
+    /// Incremental monotonic `(byte_offset, 1_based_line, line_start_byte)` cursor
+    /// for O(delta) line/column lookups without scanning the whole file upfront.
+    line_cursor: std::cell::Cell<(usize, u32, usize)>,
+    /// Reusable stack of scratch `Vec<Inline>` buffers for paragraphs and inline arguments.
+    inline_bufs: Vec<Vec<Inline>>,
     /// The number of tokens consumed, a measure of the work.
     bumps: usize,
     /// The number of consumed tokens that a rule put back into the input.
@@ -356,8 +362,10 @@ impl<'a, 'c> Parser<'a, 'c> {
             line_offsets: std::cell::OnceCell::new(),
             skipped_line_starts: tokenized.skipped_line_starts,
             logical_line_offsets: std::cell::OnceCell::new(),
-            input_is_ascii: input.is_ascii(),
+            input_is_ascii: tokenized.input_is_ascii,
             last_line_idx: std::cell::Cell::new(0),
+            line_cursor: std::cell::Cell::new((0, 1, 0)),
+            inline_bufs: Vec::new(),
             bumps: 0,
             unread: 0,
             rounds: 0,
@@ -391,6 +399,37 @@ impl<'a, 'c> Parser<'a, 'c> {
     #[cfg(test)]
     pub(crate) fn pool_arena_len(&self) -> usize {
         self.pool.arena_len()
+    }
+
+    #[inline]
+    pub(super) fn take_inlines(&mut self) -> Inlines {
+        Inlines(
+            self.inline_bufs
+                .pop()
+                .unwrap_or_else(|| Vec::with_capacity(32)),
+        )
+    }
+
+    #[inline]
+    pub(super) fn recycle_inlines(&mut self, mut inlines: Inlines) {
+        inlines.0.clear();
+        if inlines.0.capacity() >= 16 && self.inline_bufs.len() < 32 {
+            self.inline_bufs.push(inlines.0);
+        }
+    }
+
+    #[inline]
+    pub(super) fn finish_inlines(&mut self, mut inlines: Inlines) -> Vec<Inline> {
+        let exact = inlines.drain_exact();
+        self.recycle_inlines(inlines);
+        exact
+    }
+
+    #[inline]
+    pub(super) fn finish_inlines_trimmed(&mut self, mut inlines: Inlines) -> Vec<Inline> {
+        let exact = inlines.drain_trimmed_exact();
+        self.recycle_inlines(inlines);
+        exact
     }
 
     /// Returns the input offset of the next token, when it is a token of

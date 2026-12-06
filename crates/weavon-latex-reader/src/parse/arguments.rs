@@ -14,21 +14,36 @@ impl<'a, 'c> Parser<'a, 'c> {
         if self.pending.is_empty() && self.skips.is_empty() && !plain_scans() {
             let base = self.raw_position();
             let mut at = base + skip;
-            while self
-                .tokens
-                .get(at)
-                .is_some_and(|tok| matches!(tok.kind(), Kind::Space | Kind::Newline))
-            {
-                at += 1;
+            let Some(&first) = self.tokens.get(at) else {
+                self.scanned.set(self.scanned.get() + skip);
+                return false;
+            };
+            match first.tag() {
+                KindTag::Open => {}
+                KindTag::Space | KindTag::Newline => {
+                    at += 1;
+                    while self
+                        .tokens
+                        .get(at)
+                        .is_some_and(|tok| matches!(tok.tag(), KindTag::Space | KindTag::Newline))
+                    {
+                        at += 1;
+                    }
+                    if !self
+                        .tokens
+                        .get(at)
+                        .is_some_and(|tok| tok.tag() == KindTag::Open)
+                    {
+                        self.scanned.set(self.scanned.get() + at - base);
+                        return false;
+                    }
+                }
+                _ => {
+                    self.scanned.set(self.scanned.get() + skip);
+                    return false;
+                }
             }
             self.scanned.set(self.scanned.get() + at - base);
-            if !self
-                .tokens
-                .get(at)
-                .is_some_and(|tok| tok.kind() == Kind::Open)
-            {
-                return false;
-            }
             let ends = self.group_ends.get_or_init(|| match_groups(&self.tokens));
             let Some(&end) = ends.get(&at) else {
                 return false;
@@ -36,7 +51,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             return self
                 .tokens
                 .get(end + 1)
-                .is_some_and(|tok| tok.kind() == Kind::Close);
+                .is_some_and(|tok| tok.tag() == KindTag::Close);
         }
         let mut tokens = self
             .scan()
@@ -419,7 +434,10 @@ impl<'a, 'c> Parser<'a, 'c> {
 
     pub(super) fn inlines_of(&mut self, tokens: Vec<Tok>) -> R<Vec<Inline>> {
         self.scope(|parser| {
-            parser.with_tokens(tokens, |parser| Ok(parser.inlines(Until::Close)?.trimmed()))
+            parser.with_tokens(tokens, |parser| {
+                let inlines = parser.inlines(Until::Close)?;
+                Ok(parser.finish_inlines_trimmed(inlines))
+            })
         })
     }
 
@@ -429,29 +447,39 @@ impl<'a, 'c> Parser<'a, 'c> {
 
     /// The inlines of a required argument, without the spaces at the ends.
     pub(super) fn argument_inlines(&mut self) -> R<Vec<Inline>> {
-        Ok(Inlines(self.argument_inlines_untrimmed()?).trimmed())
+        let buf = self.argument_inlines_buf()?;
+        Ok(self.finish_inlines_trimmed(buf))
     }
 
-    /// The inlines of a required argument. A group is read in place, so
-    /// that nested arguments are not copied.
-    pub(super) fn argument_inlines_untrimmed(&mut self) -> R<Vec<Inline>> {
+    /// The inlines of a required argument, returned in a pooled scratch buffer.
+    pub(super) fn argument_inlines_buf(&mut self) -> R<Inlines> {
         self.skip_spaces();
         if self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Open) {
             self.bump();
             self.skip_stream_noops();
             let inlines = if self.whole_group_after(0) {
-                self.group(Self::argument_inlines_untrimmed)?
+                self.group(Self::argument_inlines_buf)?
             } else {
-                self.group(|parser| parser.inlines(Until::Argument))?.0
+                self.group(|parser| parser.inlines(Until::Argument))?
             };
-            self.close_group()?;
+            if let Err(err) = self.close_group() {
+                self.recycle_inlines(inlines);
+                return Err(err);
+            }
             return Ok(inlines);
         }
         let tokens = self.argument_tokens().unwrap_or_default();
         if tokens.first().is_some_and(|tok| tok.kind() == Kind::Word) {
             self.skip_word_spaces();
         }
-        self.inlines_of(tokens)
+        Ok(Inlines(self.inlines_of(tokens)?))
+    }
+
+    /// The inlines of a required argument. A group is read in place, so
+    /// that nested arguments are not copied.
+    pub(super) fn argument_inlines_untrimmed(&mut self) -> R<Vec<Inline>> {
+        let buf = self.argument_inlines_buf()?;
+        Ok(self.finish_inlines(buf))
     }
 
     /// The inlines of an optional `[...]` argument, read in place.
@@ -482,7 +510,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         {
             self.bump();
         }
-        Ok(Some(inlines.trimmed()))
+        Ok(Some(self.finish_inlines_trimmed(inlines)))
     }
 
     /// The blocks of a required argument, read in place.
@@ -656,6 +684,37 @@ impl<'a, 'c> Parser<'a, 'c> {
     /// An argument that a macro or a conditional can give is not checked.
     /// The end of the input, or a paragraph break, is `unexpected ()`.
     pub(super) fn check_argument(&self, name: &str, skip: usize) -> R<()> {
+        if !self.finished
+            && self.pending.is_empty()
+            && self.skips.is_empty()
+            && !plain_scans()
+            && let Some(&next) = self.tokens.get(self.position + skip)
+        {
+            match next.tag() {
+                KindTag::Open
+                    if !matches!(
+                        name,
+                        "def"
+                            | "gdef"
+                            | "edef"
+                            | "xdef"
+                            | "let"
+                            | "newcommand"
+                            | "renewcommand"
+                            | "providecommand"
+                            | "DeclareMathOperator"
+                    ) =>
+                {
+                    return Ok(());
+                }
+                KindTag::Word | KindTag::Symbol
+                    if matches!(name, "def" | "gdef" | "edef" | "xdef" | "let") =>
+                {
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
         if name == "label" && self.raw_tex() {
             return Ok(());
         }
@@ -816,9 +875,19 @@ impl<'a, 'c> Parser<'a, 'c> {
             return false;
         };
         let macros = self.extensions.contains(Extension::LatexMacros);
-        word == "expandafter"
-            || self.condition_value(word, macros).is_some()
-            || (macros && (self.macros.contains_key(word) || word == "newif"))
+        if macros && !self.macros.is_empty() && self.macros.contains_key(word) {
+            return true;
+        }
+        let bytes = word.as_bytes();
+        if bytes.len() < 5 {
+            return false;
+        }
+        match (bytes[0], bytes[1]) {
+            (b'e', b'x') => word == "expandafter",
+            (b'n', b'e') => macros && word == "newif",
+            (b'i', b'f') => self.condition_value(word, macros).is_some(),
+            _ => false,
+        }
     }
 
     pub(super) fn expands_raw_token(&self, tok: &Tok) -> bool {
@@ -953,6 +1022,7 @@ struct ArgumentGrammar {
     pub(super) options: ArgumentOptions,
 }
 
+#[inline]
 fn argument_grammar(name: &str) -> Option<ArgumentGrammar> {
     use ArgumentOptions as Options;
     let group = ArgumentGrammar {

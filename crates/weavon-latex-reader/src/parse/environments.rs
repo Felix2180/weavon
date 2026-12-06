@@ -24,6 +24,49 @@ impl<'a, 'c> Parser<'a, 'c> {
     /// break or a block at any depth. Pandoc reads such a group as blocks.
     /// The scan stops at the first block, so a run of such groups is linear.
     pub(super) fn group_holds_block(&self) -> bool {
+        if !self.finished && self.pending.is_empty() && self.skips.is_empty() && !plain_scans() {
+            let base = self.position;
+            let mut at = base;
+            let mut nesting = 0usize;
+            while let Some(&tok) = self.tokens.get(at) {
+                at += 1;
+                match tok.tag() {
+                    KindTag::Open => nesting += 1,
+                    KindTag::Close => {
+                        nesting = nesting.saturating_sub(1);
+                        if nesting == 0 {
+                            self.scanned.set(self.scanned.get() + (at - base));
+                            return false;
+                        }
+                    }
+                    KindTag::Par => {
+                        self.scanned.set(self.scanned.get() + (at - base));
+                        return true;
+                    }
+                    KindTag::Word => {
+                        if let Some(name) = self.tok_word(&tok) {
+                            if name == "begin" {
+                                let slice = self.tokens.get(at..).unwrap_or_default();
+                                let environment =
+                                    name_in(slice.iter().take(64), self.input, &self.pool);
+                                if environment.is_some_and(|name| !is_inline_environment(&name)) {
+                                    self.scanned.set(self.scanned.get() + (at - base));
+                                    return true;
+                                }
+                            } else if sectioning_level(name).is_some()
+                                || matches!(name, "title" | "author" | "date" | "rule")
+                            {
+                                self.scanned.set(self.scanned.get() + (at - base));
+                                return true;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            self.scanned.set(self.scanned.get() + (at - base));
+            return false;
+        }
         self.tokens_hold_block(self.scan())
     }
 
@@ -827,6 +870,7 @@ impl Environment {
     }
 }
 
+#[cfg(test)]
 pub(crate) const ENVIRONMENTS: &[(&str, Environment)] = {
     use EnvironmentKind::*;
     use EnvironmentPolicy::*;
@@ -884,19 +928,42 @@ pub(crate) const ENVIRONMENTS: &[(&str, Environment)] = {
 };
 
 pub(crate) fn environment_class(name: &str, literate_haskell: bool) -> Environment {
+    use EnvironmentKind::*;
+    use EnvironmentPolicy::*;
     if name == "code" && literate_haskell {
-        return Environment::new(EnvironmentKind::Verbatim, EnvironmentPolicy::Semantic);
+        return Environment::new(Verbatim, Semantic);
     }
-    if let Ok(index) = ENVIRONMENTS.binary_search_by_key(&name, |&(name, _)| name) {
-        return ENVIRONMENTS[index].1;
+    match name {
+        "Verbatim" | "comment" | "lstlisting" | "minted" | "verbatim" => {
+            return Environment::new(Verbatim, Semantic);
+        }
+        "abstract" => return Environment::new(Abstract, Semantic),
+        "align" | "align*" | "alignat" | "alignat*" | "displaymath" | "eqnarray" | "eqnarray*"
+        | "equation" | "equation*" | "flalign" | "flalign*" | "gather" | "gather*" | "math"
+        | "multline" | "multline*" | "subequations" => return Environment::new(Math, Retry),
+        "alltt" => return Environment::new(Alltt, Semantic),
+        "center" | "minipage" => return Environment::new(Div, Semantic),
+        "description" | "enumerate" | "itemize" => return Environment::new(List, Retry),
+        "document" => return Environment::new(Document, Semantic),
+        "figure" | "figure*" | "subfigure" => return Environment::new(Figure, Semantic),
+        "filecontents" | "filecontents*" => return Environment::new(FileContents, RawRetry),
+        "letter" => return Environment::new(Div, Raw),
+        "longtable" | "tabular" | "tabular*" | "tabularx" => {
+            return Environment::new(Tabular, Retry);
+        }
+        "obeylines" => return Environment::new(ObeyLines, Semantic),
+        "otherlanguage" => return Environment::new(OtherLanguage, Semantic),
+        "proof" => return Environment::new(Proof, Semantic),
+        "quotation" | "quote" | "verse" => return Environment::new(Quote, Semantic),
+        "sloppypar" => return Environment::new(Sloppy, Semantic),
+        "table" => return Environment::new(Table, Semantic),
+        "tikzpicture" => return Environment::new(Tikz, RawRetry),
+        _ => {}
     }
     if let Some(language) = babel_language(name) {
-        return Environment::new(
-            EnvironmentKind::Language(language),
-            EnvironmentPolicy::Retry,
-        );
+        return Environment::new(Language(language), Retry);
     }
-    Environment::new(EnvironmentKind::Div, EnvironmentPolicy::RawRetry)
+    Environment::new(Div, RawRetry)
 }
 
 pub(crate) fn is_inline_environment(name: &str) -> bool {

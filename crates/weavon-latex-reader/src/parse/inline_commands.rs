@@ -150,11 +150,13 @@ impl<'a, 'c> Parser<'a, 'c> {
         out: &mut Inlines,
     ) -> R<()> {
         self.require_text_argument()?;
-        let content = self.argument_inlines_untrimmed()?;
+        let mut content = self.argument_inlines_buf()?;
         if extract_spaces {
-            push_extracting_spaces(out, content, wrap);
+            push_extracting_spaces_from(out, &mut content, wrap);
+            self.recycle_inlines(content);
         } else {
-            out.push(wrap(content));
+            let exact = self.finish_inlines(content);
+            out.push(wrap(exact));
         }
         Ok(())
     }
@@ -207,13 +209,14 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
             "tt" | "ttfamily" => {
                 self.skip_word_spaces();
-                let rest = self.inlines(until)?;
-                let content = if name == "ttfamily" {
-                    rest.trimmed()
+                let mut rest = self.inlines(until)?;
+                if name == "ttfamily" {
+                    let mut trimmed = self.finish_inlines_trimmed(rest);
+                    code_inlines_into(&mut trimmed, out);
                 } else {
-                    rest.0
-                };
-                out.append(code_inlines(content));
+                    code_inlines_into(&mut rest.0, out);
+                    self.recycle_inlines(rest);
+                }
             }
             "textup" | "textmd" | "textnormal" => {
                 let class = match name {
@@ -231,23 +234,31 @@ impl<'a, 'c> Parser<'a, 'c> {
             "vbox" => {
                 self.skip_word_spaces();
                 if self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Open) {
-                    out.append(Inlines(self.argument_inlines_untrimmed()?));
+                    let mut content = self.argument_inlines_buf()?;
+                    out.append_from(&mut content);
+                    self.recycle_inlines(content);
                 }
             }
             "texttt" => {
                 self.require_text_argument()?;
                 self.code_text += 1;
-                let content = self.argument_inlines_untrimmed();
+                let content = self.argument_inlines_buf();
                 self.code_text -= 1;
-                out.append(code_inlines(content?));
+                let mut content = content?;
+                code_inlines_into(&mut content.0, out);
+                self.recycle_inlines(content);
             }
             "textnhtt" | "nhttfamily" => {
                 self.require_text_argument()?;
-                out.append(code_inlines(self.argument_inlines_untrimmed()?));
+                let mut content = self.argument_inlines_buf()?;
+                code_inlines_into(&mut content.0, out);
+                self.recycle_inlines(content);
             }
             "nohyphens" => {
                 self.require_text_argument()?;
-                out.append(Inlines(self.argument_inlines_untrimmed()?));
+                let mut content = self.argument_inlines_buf()?;
+                out.append_from(&mut content);
+                self.recycle_inlines(content);
             }
             "mbox" | "hbox" if self.raw_tex() => self.unknown_inline(source, out)?,
             "mbox" | "hbox" => {
@@ -587,7 +598,36 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 }
 
+#[inline]
 pub(super) fn is_latex_block_only(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let Some(&b0) = bytes.first() else {
+        return false;
+    };
+    if !matches!(
+        b0,
+        b'a' | b'b'
+            | b'c'
+            | b'd'
+            | b'e'
+            | b'f'
+            | b'g'
+            | b'i'
+            | b'l'
+            | b'm'
+            | b'n'
+            | b'p'
+            | b'r'
+            | b's'
+            | b't'
+            | b'u'
+            | b'D'
+            | b'E'
+    ) || bytes.last() == Some(&b'k')
+        || (b0 == b't' && bytes.get(1) == Some(&b'e'))
+    {
+        return false;
+    }
     is_block_only(name) || matches!(name, "minisec" | "endinput" | "subfile" | "epigraph")
 }
 

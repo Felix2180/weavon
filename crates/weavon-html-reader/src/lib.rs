@@ -15,7 +15,6 @@ mod span_tests;
 mod table;
 mod text;
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 use weavon_ast::SortCold as _;
@@ -32,7 +31,7 @@ use crate::parse::{NOTE_REF_FORMAT, Parser, Stop};
 pub use crate::readability::{
     MainContentOptions, extract_main_html, read_html_main_content, read_html_main_content_with,
 };
-use weavon_tagsoup::{BorrowedTokenKind, BorrowedTokens};
+use weavon_tagsoup::{BorrowedTokenKind, BorrowedTokens, CompactKind, CompactTokens};
 
 /// Returns the reader when the format name is `html`.
 pub fn reader(format: &str) -> Option<Reader> {
@@ -93,10 +92,10 @@ fn read_document(
     iframes: &mut iframe::Iframes<'_>,
     track: bool,
 ) -> Result<(Pandoc, Vec<LogMessage>, Option<weavon_core::SpanRecorder>)> {
-    // Declared first, so dropped last: the free list buffers go after the parse.
-    let _release = text::ReleaseBuffers;
-    let mut tokens = weavon_tagsoup::tokenize_borrowed(input);
-    canonicalize(&mut tokens);
+    let (mut tokens, all_canonical) = weavon_tagsoup::tokenize_compact(input);
+    if !all_canonical {
+        canonicalize_compact(input, &mut tokens);
+    }
     let extensions = options.extensions;
     let mut read_iframe = |src: &str, depth| iframes.read(src, options, depth);
     let mut parser = Parser::new(
@@ -122,16 +121,13 @@ fn read_document(
                 msg
             }
             Stop::Fail | Stop::Budget => Text::new("the document needs too much backtracking"),
-            Stop::Fatal(index) => tokens
-                .tokens
-                .get(index)
-                .map(|token| {
-                    Text::new(weavon_tagsoup::show_borrowed_token(
-                        &token.kind,
-                        &tokens.attrs,
-                    ))
-                })
-                .unwrap_or_default(),
+            Stop::Fatal(index) => {
+                if index < tokens.tokens.len() {
+                    Text::new(weavon_tagsoup::show_compact_token(input, &tokens, index))
+                } else {
+                    Text::default()
+                }
+            }
         })
     })?;
     let line_index = std::cell::OnceCell::new();
@@ -253,9 +249,70 @@ fn take_mains(blocks: &mut [Block], mains: &mut Vec<Block>) {
     }
 }
 
+/// Makes the names of tags and attributes canonical on `BorrowedTokens`
+/// (used by readability extraction).
+pub(crate) fn canonicalize(tokens: &mut BorrowedTokens<'_>) {
+    let lower = |text: &str| -> String {
+        text.chars()
+            .map(|c| {
+                let mut lowered = c.to_lowercase();
+                match (lowered.next(), lowered.next()) {
+                    (Some(single), None) => single,
+                    _ if c == '\u{130}' => 'i',
+                    _ => c,
+                }
+            })
+            .collect()
+    };
+    let canonical = |text: &str| text.bytes().all(|b| b < 128 && !b.is_ascii_uppercase());
+    let canonical_tag = |name: &str| {
+        name.bytes()
+            .all(|b| b < 128 && !b.is_ascii_uppercase() && b != b':')
+    };
+    for token in &mut tokens.tokens {
+        match &mut token.kind {
+            BorrowedTokenKind::Open(name, attr_range) => {
+                if let Some(declaration) = name.strip_prefix('!') {
+                    if !declaration
+                        .bytes()
+                        .all(|b| b.is_ascii() && !b.is_ascii_lowercase())
+                    {
+                        *name = std::borrow::Cow::Owned(format!("!{}", declaration.to_uppercase()));
+                    }
+                } else {
+                    if !canonical_tag(name) {
+                        let lowered = lower(name);
+                        *name = std::borrow::Cow::Owned(match lowered.rsplit_once(':') {
+                            Some((_, local)) => local.to_owned(),
+                            None => lowered,
+                        });
+                    }
+                    if let Some(attrs) = tokens.attrs.get_mut(attr_range.as_range()) {
+                        for (key, _) in attrs {
+                            if !canonical(key) {
+                                *key = std::borrow::Cow::Owned(lower(key));
+                            }
+                        }
+                    }
+                }
+            }
+            BorrowedTokenKind::Close(name) => {
+                if !canonical_tag(name) {
+                    let lowered = lower(name);
+                    *name = std::borrow::Cow::Owned(match lowered.rsplit_once(':') {
+                        Some((_, local)) => local.to_owned(),
+                        None => lowered,
+                    });
+                }
+            }
+            BorrowedTokenKind::Text(_) | BorrowedTokenKind::Comment(_) => {}
+        }
+    }
+}
+
 /// Makes the names of tags and attributes canonical, as Pandoc does: lower
 /// case, a declaration name in upper case, and no namespace prefix on a tag.
-fn canonicalize(tokens: &mut BorrowedTokens<'_>) {
+fn canonicalize_compact(input: &str, tokens: &mut CompactTokens) {
     // The simple lower case of Unicode, as `toLower` of Haskell. U+0130 is
     // the one letter whose full lower case has two characters.
     let lower = |text: &str| -> String {
@@ -270,52 +327,58 @@ fn canonicalize(tokens: &mut BorrowedTokens<'_>) {
             })
             .collect()
     };
-    // Most names are already ASCII lower case without a prefix: they stay.
     let canonical = |text: &str| text.bytes().all(|b| b < 128 && !b.is_ascii_uppercase());
     let canonical_tag = |name: &str| {
         name.bytes()
             .all(|b| b < 128 && !b.is_ascii_uppercase() && b != b':')
     };
-    let canonicalize_tag = |name: &mut Cow<'_, str>| {
-        if canonical_tag(name) {
-            return;
-        }
-        if let Cow::Borrowed(raw) = *name
-            && let Some((_, local)) = raw.rsplit_once(':')
-            && canonical(local)
-        {
-            *name = Cow::Borrowed(local);
-            return;
-        }
-        let lowered = lower(name);
-        *name = Cow::Owned(match lowered.rsplit_once(':') {
-            Some((_, local)) => local.to_owned(),
-            None => lowered,
-        });
-    };
-    for token in &mut tokens.tokens {
-        match &mut token.kind {
-            BorrowedTokenKind::Open(name, attr_range) => {
+    let tok_len = tokens.tokens.len();
+    for i in 0..tok_len {
+        let tok = tokens.tokens[i];
+        match tok.kind() {
+            CompactKind::Open => {
+                let name = tok.text.resolve(input, &tokens.arena);
                 if let Some(declaration) = name.strip_prefix('!') {
                     if !declaration
                         .bytes()
                         .all(|b| b.is_ascii() && !b.is_ascii_lowercase())
                     {
-                        *name = Cow::Owned(format!("!{}", declaration.to_uppercase()));
+                        let upper = format!("!{}", declaration.to_uppercase());
+                        tokens.tokens[i].text = tokens.push_arena(&upper);
                     }
                 } else {
-                    canonicalize_tag(name);
-                    if let Some(slice) = tokens.attrs.get_mut(attr_range.as_range()) {
-                        for (key, _) in slice {
+                    if !canonical_tag(name) {
+                        let lowered = lower(name);
+                        let target = match lowered.rsplit_once(':') {
+                            Some((_, local)) => local,
+                            None => lowered.as_str(),
+                        };
+                        tokens.tokens[i].text = tokens.push_arena(target);
+                    }
+                    let range = tok.attr_range().as_range();
+                    for j in range {
+                        if let Some(attr) = tokens.attrs.get(j).copied() {
+                            let key = attr.key.resolve(input, &tokens.arena);
                             if !canonical(key) {
-                                *key = Cow::Owned(lower(key));
+                                let lowered = lower(key);
+                                tokens.attrs[j].key = tokens.push_arena(&lowered);
                             }
                         }
                     }
                 }
             }
-            BorrowedTokenKind::Close(name) => canonicalize_tag(name),
-            BorrowedTokenKind::Text(_) | BorrowedTokenKind::Comment(_) => {}
+            CompactKind::Close => {
+                let name = tok.text.resolve(input, &tokens.arena);
+                if !canonical_tag(name) {
+                    let lowered = lower(name);
+                    let target = match lowered.rsplit_once(':') {
+                        Some((_, local)) => local,
+                        None => lowered.as_str(),
+                    };
+                    tokens.tokens[i].text = tokens.push_arena(target);
+                }
+            }
+            CompactKind::Text | CompactKind::Comment => {}
         }
     }
 }
@@ -487,12 +550,49 @@ fn identify_headings(
     if ends.is_empty() {
         return;
     }
+    let automatic = options.extensions.contains(Extension::AutoIdentifiers);
+    // Fast single-pass path when there are no notes: headings are already in
+    // source order and children are visited before enclosing divs.
+    if notes.is_empty() {
+        let mut ids = IdentifierSet::new();
+        let mut heading_idx = 0usize;
+        walk_blocks_only(blocks, &mut |block: &mut Block| match block {
+            Block::Header(b) => {
+                let Some(&end) = ends.get(heading_idx) else {
+                    return;
+                };
+                heading_idx += 1;
+                let (_, attr, inlines) = &mut **b;
+                if !attr.id.is_empty() {
+                    if !ids.register(&attr.id) {
+                        logs.push((
+                            end,
+                            LogMessage::DuplicateIdentifier(attr.id.clone(), position(end)),
+                        ));
+                    }
+                } else if automatic {
+                    let base = auto_identifier(inlines, options.extensions);
+                    attr.id = ids.unique(&base);
+                }
+            }
+            Block::Div(b) if !b.0.id.is_empty() => {
+                let (attr, content) = &mut **b;
+                if let Some(Block::Header(b)) = content.first_mut()
+                    && b.1.id == attr.id
+                {
+                    let (_, heading, _) = &mut **b;
+                    heading.id.clear();
+                }
+            }
+            _ => {}
+        });
+        return;
+    }
     enum HeadingId {
         Explicit(Text),
         Auto(Text),
         None,
     }
-    let automatic = options.extensions.contains(Extension::AutoIdentifiers);
     let owner = heading_owners(
         ends.len(),
         notes.iter().map(|(_, _, headings)| headings.clone()),
@@ -1196,8 +1296,10 @@ mod tests {
     /// Returns the parser steps for an input that repeats `unit` `count` times.
     fn steps(unit: &str, count: usize) -> u64 {
         let input = unit.repeat(count);
-        let mut tokens = weavon_tagsoup::tokenize_borrowed(&input);
-        canonicalize(&mut tokens);
+        let (mut tokens, all_canonical) = weavon_tagsoup::tokenize_compact(&input);
+        if !all_canonical {
+            canonicalize_compact(&input, &mut tokens);
+        }
         let extensions = Extensions::from_list(&[Extension::NativeDivs, Extension::NativeSpans]);
         let mut parser = Parser::new(
             &input,
@@ -1243,8 +1345,10 @@ mod tests {
     /// code element and a formatting element.
     fn code_visits(count: usize) -> u64 {
         let input = format!("{}x{}", "<tt><b>".repeat(count), "</b></tt>".repeat(count));
-        let mut tokens = weavon_tagsoup::tokenize_borrowed(&input);
-        canonicalize(&mut tokens);
+        let (mut tokens, all_canonical) = weavon_tagsoup::tokenize_compact(&input);
+        if !all_canonical {
+            canonicalize_compact(&input, &mut tokens);
+        }
         let limits = weavon_core::Limits {
             max_nesting_depth: 4 * count,
             ..Default::default()

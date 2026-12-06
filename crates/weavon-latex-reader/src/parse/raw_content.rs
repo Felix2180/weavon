@@ -159,7 +159,8 @@ impl<'a, 'c> Parser<'a, 'c> {
             source,
             "\\linebreak" | "\\nolinebreak" | "\\pagebreak" | "\\nopagebreak"
         );
-        if self.recorders.is_empty()
+        if !self.finished
+            && self.recorders.is_empty()
             && self.pending.is_empty()
             && self.skips.is_empty()
             && self.copies == 0
@@ -167,14 +168,14 @@ impl<'a, 'c> Parser<'a, 'c> {
             let raw_tex = self.raw_tex();
             let start_pos = self.position;
             let start_bumps = self.bumps;
-            if skip_spaces {
-                self.skip_word_spaces();
-            }
-            self.star();
             let zero_copy_ok = if raw_tex {
+                if skip_spaces {
+                    self.skip_word_spaces();
+                }
+                self.star();
                 self.try_raw_inline_suffix_zero_copy(spaces_after_option)?
             } else {
-                self.raw_inline_suffix(spaces_after_option)?;
+                self.skip_raw_inline_suffix_fast(skip_spaces, spaces_after_option)?;
                 true
             };
             if zero_copy_ok {
@@ -182,7 +183,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                 if raw_tex || self.field.is_none() {
                     let raw = if end_pos == start_pos {
                         Text::new(source)
-                    } else {
+                    } else if self.tokens[start_pos].span.is_source()
+                        && self.tokens[end_pos - 1].span.is_source()
+                    {
                         let first = self.tokens[start_pos];
                         let last = self.tokens[end_pos - 1];
                         let rest_start = first.span.byte_start();
@@ -206,12 +209,25 @@ impl<'a, 'c> Parser<'a, 'c> {
                             s.push_str(rest);
                             s
                         }
+                    } else {
+                        let rest = self.tokens_text(&self.tokens[start_pos..end_pos]);
+                        let mut s = Text::with_capacity(source.len() + rest.len());
+                        s.push_str(source);
+                        s.push_str(&rest);
+                        s
                     };
                     if raw_tex {
                         out.push(Inline::raw_inline(Format::new("latex"), raw));
                     } else {
-                        self.context
-                            .report(LogMessage::SkippedContent(raw, self.position_of_next()));
+                        let pos = if let Some(&next) = self.tokens.get(end_pos)
+                            && next.span.is_source()
+                        {
+                            let (line, column) = self.offset_line_column(next.span.byte_start());
+                            SourcePos::new(self.source_name.clone(), line, column)
+                        } else {
+                            self.position_of_next()
+                        };
+                        self.context.report(LogMessage::SkippedContent(raw, pos));
                     }
                 }
                 return Ok(());
@@ -232,6 +248,110 @@ impl<'a, 'c> Parser<'a, 'c> {
         } else if self.field.is_none() {
             self.context
                 .report(LogMessage::SkippedContent(raw, self.position_of_next()));
+        }
+        Ok(())
+    }
+
+    /// Direct slice scan of optional word spaces, optional `*`, and `[...]` /
+    /// `{...}` suffix groups for `unknown_inline` when `!raw_tex` and reading
+    /// directly from `self.tokens`.
+    fn skip_raw_inline_suffix_fast(
+        &mut self,
+        skip_spaces: bool,
+        spaces_after_option: bool,
+    ) -> R<()> {
+        let start_pos = self.position;
+        let mut pos = start_pos;
+        if skip_spaces {
+            while self
+                .tokens
+                .get(pos)
+                .is_some_and(|tok| tok.tag() == KindTag::Space)
+            {
+                pos += 1;
+            }
+        }
+        if self
+            .tokens
+            .get(pos)
+            .is_some_and(|tok| tok.tag() == KindTag::Other && tok.raw_payload() == u32::from(b'*'))
+        {
+            pos += 1;
+        }
+        while let Some(&tok) = self.tokens.get(pos) {
+            match tok.tag() {
+                KindTag::Open => {
+                    pos += 1;
+                    let mut nesting = 0usize;
+                    let mut closed = false;
+                    while let Some(&t) = self.tokens.get(pos) {
+                        pos += 1;
+                        match t.tag() {
+                            KindTag::Open => nesting += 1,
+                            KindTag::Close if nesting == 0 => {
+                                closed = true;
+                                break;
+                            }
+                            KindTag::Close => nesting -= 1,
+                            _ => {}
+                        }
+                    }
+                    if !closed {
+                        if pos > start_pos {
+                            if self.spans.is_some() {
+                                let last = self.tokens[pos - 1];
+                                if last.depth == 0 && last.span.is_source() {
+                                    self.source_end = last.span.byte_start() + last.span.len();
+                                }
+                            }
+                            self.bumps += pos - start_pos;
+                            self.position = pos;
+                            self.expansion_call = None;
+                        }
+                        self.ends_inside("unexpected end of input")?;
+                        return Ok(());
+                    }
+                }
+                KindTag::Other if tok.raw_payload() == u32::from(b'[') => {
+                    pos += 1;
+                    let mut nesting = 0usize;
+                    while let Some(&t) = self.tokens.get(pos) {
+                        pos += 1;
+                        match t.tag() {
+                            KindTag::Open => nesting += 1,
+                            KindTag::Close => nesting = nesting.saturating_sub(1),
+                            KindTag::Other
+                                if t.raw_payload() == u32::from(b']') && nesting == 0 =>
+                            {
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if spaces_after_option {
+                        while self.tokens.get(pos).is_some_and(|t| {
+                            matches!(
+                                t.tag(),
+                                KindTag::Space | KindTag::Newline | KindTag::Comment
+                            )
+                        }) {
+                            pos += 1;
+                        }
+                    }
+                }
+                _ => break,
+            }
+        }
+        if pos > start_pos {
+            if self.spans.is_some() {
+                let last = self.tokens[pos - 1];
+                if last.depth == 0 && last.span.is_source() {
+                    self.source_end = last.span.byte_start() + last.span.len();
+                }
+            }
+            self.bumps += pos - start_pos;
+            self.position = pos;
+            self.expansion_call = None;
         }
         Ok(())
     }
@@ -370,11 +490,26 @@ impl<'a, 'c> Parser<'a, 'c> {
 }
 
 /// `\texttt`: text becomes code, also inside each container; a quotation
-/// becomes its quotation marks in the code text.
-pub(super) fn code_inlines(content: Vec<Inline>) -> Inlines {
+/// becomes its quotation marks in the code text. Drains `content` directly
+/// into `out` so the caller can recycle the scratch vector.
+pub(super) fn code_inlines_into(content: &mut Vec<Inline>, out: &mut Inlines) {
+    if content.len() == 1 && matches!(content.first(), Some(Inline::Str(_))) {
+        if let Some(Inline::Str(text)) = content.pop()
+            && !text.is_empty()
+        {
+            out.push(Inline::code(Attr::default(), text));
+        }
+        return;
+    }
+    let mut code = Text::default();
+    code_into(content.drain(..), &mut code, out);
+    flush_code(&mut code, out);
+}
+
+fn code_inlines(content: Vec<Inline>) -> Inlines {
     let mut out = Inlines::default();
     let mut code = Text::default();
-    code_into(content, &mut code, &mut out);
+    code_into(content.into_iter(), &mut code, &mut out);
     flush_code(&mut code, &mut out);
     out
 }
@@ -385,7 +520,7 @@ fn flush_code(code: &mut Text, out: &mut Inlines) {
     }
 }
 
-fn code_into(content: Vec<Inline>, code: &mut Text, out: &mut Inlines) {
+fn code_into(content: impl Iterator<Item = Inline>, code: &mut Text, out: &mut Inlines) {
     let container = |code: &mut Text, out: &mut Inlines, inline: Inline| {
         flush_code(code, out);
         out.push(inline);
@@ -400,7 +535,7 @@ fn code_into(content: Vec<Inline>, code: &mut Text, out: &mut Inlines) {
                     QuoteType::SingleQuote => ('\u{2018}', '\u{2019}'),
                 };
                 code.push(open);
-                code_into(inner, code, out);
+                code_into(inner.into_iter(), code, out);
                 code.push(close);
             }
             Inline::Emph(inner) => container(code, out, Inline::Emph(code_inlines(inner).0)),

@@ -216,6 +216,215 @@ fn to_byte_span(start: usize, end: usize) -> (u32, u32) {
     )
 }
 
+/// High bit of [`TextSpan::start`]: `0` = slice of source input, `1` = slice of `CompactTokens::arena`.
+const ARENA_BIT: u32 = 1 << 31;
+
+/// Compact `Copy` byte span into either the source input or [`CompactTokens::arena`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TextSpan {
+    start: u32,
+    len: u32,
+}
+
+impl TextSpan {
+    /// An empty span resolving to `""`.
+    pub const EMPTY: Self = Self { start: 0, len: 0 };
+
+    #[inline]
+    pub(crate) fn source(start: usize, len: usize) -> Self {
+        Self {
+            start: (start as u32) & !ARENA_BIT,
+            len: len as u32,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn arena(start: usize, len: usize) -> Self {
+        Self {
+            start: (start as u32) | ARENA_BIT,
+            len: len as u32,
+        }
+    }
+
+    /// Returns `true` when this span borrows directly from the source input.
+    #[inline]
+    pub fn is_source(self) -> bool {
+        (self.start & ARENA_BIT) == 0
+    }
+
+    /// Returns the byte length of the text.
+    #[inline]
+    pub fn len(self) -> usize {
+        self.len as usize
+    }
+
+    /// Returns `true` when the span is empty.
+    #[inline]
+    pub fn is_empty(self) -> bool {
+        self.len == 0
+    }
+
+    /// Resolves this span against `input` and `arena`.
+    #[inline]
+    pub fn resolve<'a>(self, input: &'a str, arena: &'a str) -> &'a str {
+        if self.len == 0 {
+            return "";
+        }
+        let start = (self.start & !ARENA_BIT) as usize;
+        let end = start + self.len as usize;
+        if (self.start & ARENA_BIT) == 0 {
+            input.get(start..end).unwrap_or("")
+        } else {
+            arena.get(start..end).unwrap_or("")
+        }
+    }
+}
+
+/// Token discriminant for [`CompactToken`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CompactKind {
+    /// An open tag.
+    Open = 0,
+    /// A close tag.
+    Close = 1,
+    /// Plain or entity-decoded text.
+    Text = 2,
+    /// A comment.
+    Comment = 3,
+}
+
+/// Borrowed view of a [`CompactToken`]'s kind and resolved `&str` content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompactTokenView<'a> {
+    /// An open tag with its attribute range.
+    Open(&'a str, AttrRange),
+    /// A close tag.
+    Close(&'a str),
+    /// Text.
+    Text(&'a str),
+    /// A comment.
+    Comment(&'a str),
+}
+
+/// A `Copy` attribute pair inside [`CompactTokens::attrs`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CompactAttr {
+    /// Attribute key span.
+    pub key: TextSpan,
+    /// Attribute value span.
+    pub value: TextSpan,
+}
+
+/// A `Copy`, zero-drop token stored in [`CompactTokens::tokens`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompactToken {
+    /// Tag name, text content, or comment content.
+    pub text: TextSpan,
+    /// Start and end byte offsets `(start, end)` of the token in the input.
+    pub bytes: (u32, u32),
+    attr_start: u32,
+    /// Low 30 bits = attribute count; top 2 bits = [`CompactKind`].
+    attr_len_and_kind: u32,
+}
+
+const KIND_SHIFT: u32 = 30;
+const ATTR_LEN_MASK: u32 = (1 << KIND_SHIFT) - 1;
+
+impl CompactToken {
+    #[inline]
+    fn new(kind: CompactKind, text: TextSpan, bytes: (u32, u32), attrs: AttrRange) -> Self {
+        Self {
+            text,
+            bytes,
+            attr_start: attrs.start,
+            attr_len_and_kind: (u32::from(kind as u8) << KIND_SHIFT) | (attrs.len & ATTR_LEN_MASK),
+        }
+    }
+
+    /// Returns the token kind discriminant.
+    #[inline]
+    pub fn kind(self) -> CompactKind {
+        match self.attr_len_and_kind >> KIND_SHIFT {
+            0 => CompactKind::Open,
+            1 => CompactKind::Close,
+            2 => CompactKind::Text,
+            _ => CompactKind::Comment,
+        }
+    }
+
+    /// Returns the attribute range for an `Open` token.
+    #[inline]
+    pub fn attr_range(self) -> AttrRange {
+        AttrRange {
+            start: self.attr_start,
+            len: self.attr_len_and_kind & ATTR_LEN_MASK,
+        }
+    }
+
+    /// Returns the start byte offset of this token in the input.
+    #[inline]
+    pub fn start_byte(self) -> usize {
+        self.bytes.0 as usize
+    }
+
+    /// Returns the end byte offset of this token in the input.
+    #[inline]
+    pub fn end_byte(self) -> usize {
+        self.bytes.1 as usize
+    }
+}
+
+/// Compact `Copy`-element token stream with a single arena for decoded entities
+/// and canonicalized names. Dropping `CompactTokens` is O(1) (no per-token drop loop).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CompactTokens {
+    /// Tokens in source order.
+    pub tokens: Vec<CompactToken>,
+    /// All open-tag attributes stored contiguously.
+    pub attrs: Vec<CompactAttr>,
+    /// Arena storing entity-decoded or canonicalized strings.
+    pub arena: String,
+}
+
+impl CompactTokens {
+    /// Resolves a [`TextSpan`] against `input` and `self.arena`.
+    #[inline]
+    pub fn resolve<'a>(&'a self, input: &'a str, span: TextSpan) -> &'a str {
+        span.resolve(input, &self.arena)
+    }
+
+    /// Pushes an owned string into `self.arena` and returns its [`TextSpan`].
+    #[inline]
+    pub fn push_arena(&mut self, text: &str) -> TextSpan {
+        if text.is_empty() {
+            return TextSpan::EMPTY;
+        }
+        let start = self.arena.len();
+        self.arena.push_str(text);
+        TextSpan::arena(start, text.len())
+    }
+
+    /// Returns a resolved view of the token at `index`.
+    #[inline]
+    pub fn view<'a>(&'a self, input: &'a str, index: usize) -> Option<CompactTokenView<'a>> {
+        let tok = *self.tokens.get(index)?;
+        let text = tok.text.resolve(input, &self.arena);
+        Some(match tok.kind() {
+            CompactKind::Open => CompactTokenView::Open(text, tok.attr_range()),
+            CompactKind::Close => CompactTokenView::Close(text),
+            CompactKind::Text => CompactTokenView::Text(text),
+            CompactKind::Comment => CompactTokenView::Comment(text),
+        })
+    }
+
+    /// Returns the raw attribute slice for `range`.
+    #[inline]
+    pub fn raw_attrs(&self, range: AttrRange) -> &[CompactAttr] {
+        self.attrs.get(range.as_range()).unwrap_or_default()
+    }
+}
+
 /// The borrowed token stream and flat attribute table returned by [`tokenize_borrowed`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BorrowedTokens<'a> {
@@ -345,11 +554,19 @@ impl TextBuf {
     }
 
     #[inline]
-    fn take<'a>(&mut self, input: &'a str) -> Cow<'a, str> {
+    fn take_span(&mut self, arena: &mut String) -> TextSpan {
         match std::mem::replace(self, Self::Empty) {
-            Self::Empty => Cow::Borrowed(""),
-            Self::Slice(start, end) => Cow::Borrowed(input.get(start..end).unwrap_or("")),
-            Self::Owned(owned) => Cow::Owned(owned),
+            Self::Empty => TextSpan::EMPTY,
+            Self::Slice(start, end) => TextSpan::source(start, end - start),
+            Self::Owned(owned) => {
+                if owned.is_empty() {
+                    return TextSpan::EMPTY;
+                }
+                let start = arena.len();
+                let len = owned.len();
+                arena.push_str(&owned);
+                TextSpan::arena(start, len)
+            }
         }
     }
 }
@@ -359,12 +576,6 @@ enum CharRef {
     Verbatim(usize, usize),
     Static(&'static str),
     Char(char),
-}
-
-/// A piece of the attribute list of one tag, in the order of the state machine.
-enum BorrowedPiece<'a> {
-    Name(&'a str),
-    Value(TextBuf),
 }
 
 /// How a tag ends.
@@ -379,12 +590,104 @@ enum TagEnd {
 
 /// ASCII byte classification flags for fast table-driven scanning.
 const FLAG_WHITE: u8 = 1 << 0;
-const FLAG_TEXT_STOP: u8 = 1 << 1;
 const FLAG_NAME_END: u8 = 1 << 2;
 const FLAG_ATT_NAME_END: u8 = 1 << 3;
 const FLAG_UNQUOTED_END: u8 = 1 << 4;
 const FLAG_XML_Q: u8 = 1 << 5;
 const FLAG_ENTITY_CHAR: u8 = 1 << 6;
+/// Byte that may require HTML canonicalization (`A..=Z`, `:`, or non-ASCII).
+const FLAG_NON_CANONICAL: u8 = 1 << 7;
+
+const SWAR_ONES: u64 = u64::from_ne_bytes([0x01; 8]);
+const SWAR_HIGHS: u64 = u64::from_ne_bytes([0x80; 8]);
+
+#[inline]
+fn swar_eq(word: u64, byte: u8) -> u64 {
+    let x = word ^ (SWAR_ONES * u64::from(byte));
+    x.wrapping_sub(SWAR_ONES) & !x & SWAR_HIGHS
+}
+
+/// Counts occurrences of `<` and `=` in `bytes` using 8-byte SWAR chunks.
+#[inline]
+fn count_lt_and_eq(bytes: &[u8]) -> (usize, usize) {
+    let mut tags = 0usize;
+    let mut eqs = 0usize;
+    let (chunks, remainder) = bytes.as_chunks::<8>();
+    for chunk in chunks {
+        let w = u64::from_ne_bytes(*chunk);
+        tags += swar_eq(w, b'<').count_ones() as usize;
+        eqs += swar_eq(w, b'=').count_ones() as usize;
+    }
+    for &b in remainder {
+        if b == b'<' {
+            tags += 1;
+        } else if b == b'=' {
+            eqs += 1;
+        }
+    }
+    (tags, eqs)
+}
+
+/// Returns the first index at or after `from` where `bytes[i] == needle`, or `bytes.len()`.
+#[inline]
+fn find_byte(bytes: &[u8], from: usize, needle: u8) -> usize {
+    let Some(rest) = bytes.get(from..) else {
+        return bytes.len();
+    };
+    let (chunks, remainder) = rest.as_chunks::<8>();
+    let mut offset = from;
+    for chunk in chunks {
+        let mask = swar_eq(u64::from_ne_bytes(*chunk), needle);
+        if mask != 0 {
+            #[cfg(target_endian = "little")]
+            {
+                return offset + ((mask.trailing_zeros() as usize) >> 3);
+            }
+            #[cfg(not(target_endian = "little"))]
+            if let Some(index) = chunk.iter().position(|&b| b == needle) {
+                return offset + index;
+            }
+        }
+        offset += 8;
+    }
+    for (i, &b) in remainder.iter().enumerate() {
+        if b == needle {
+            return offset + i;
+        }
+    }
+    bytes.len()
+}
+
+/// Returns the first index at or after `from` where `bytes[i]` is `n1` or `n2`, or `bytes.len()`.
+#[inline]
+fn find_two_bytes(bytes: &[u8], from: usize, n1: u8, n2: u8) -> usize {
+    let Some(rest) = bytes.get(from..) else {
+        return bytes.len();
+    };
+    let (chunks, remainder) = rest.as_chunks::<8>();
+    let mut offset = from;
+    for chunk in chunks {
+        let w = u64::from_ne_bytes(*chunk);
+        let mask = swar_eq(w, n1) | swar_eq(w, n2);
+        if mask != 0 {
+            #[cfg(target_endian = "little")]
+            {
+                return offset + ((mask.trailing_zeros() as usize) >> 3);
+            }
+            #[cfg(not(target_endian = "little"))]
+            if let Some(index) = chunk.iter().position(|&b| b == n1 || b == n2) {
+                return offset + index;
+            }
+        }
+        offset += 8;
+    }
+    for (i, &b) in remainder.iter().enumerate() {
+        if b == n1 || b == n2 {
+            return offset + i;
+        }
+    }
+    bytes.len()
+}
 
 /// 256-byte ASCII classification table. Non-ASCII bytes (`>= 0x80`) have all
 /// stop flags clear so byte loops always stop on UTF-8 character boundaries.
@@ -398,8 +701,7 @@ const BYTE_FLAGS: [u8; 256] = {
             FLAG_WHITE | FLAG_NAME_END | FLAG_ATT_NAME_END | FLAG_UNQUOTED_END;
         i += 1;
     }
-    table[b'&' as usize] |= FLAG_TEXT_STOP | FLAG_UNQUOTED_END;
-    table[b'<' as usize] |= FLAG_TEXT_STOP;
+    table[b'&' as usize] |= FLAG_UNQUOTED_END;
     table[b'/' as usize] |= FLAG_NAME_END | FLAG_ATT_NAME_END;
     table[b'>' as usize] |= FLAG_NAME_END | FLAG_ATT_NAME_END | FLAG_UNQUOTED_END;
     table[b'=' as usize] |= FLAG_ATT_NAME_END;
@@ -411,7 +713,7 @@ const BYTE_FLAGS: [u8; 256] = {
     }
     let mut b = b'A';
     while b <= b'Z' {
-        table[b as usize] |= FLAG_ENTITY_CHAR;
+        table[b as usize] |= FLAG_ENTITY_CHAR | FLAG_NON_CANONICAL;
         b += 1;
     }
     let mut b = b'a';
@@ -419,22 +721,55 @@ const BYTE_FLAGS: [u8; 256] = {
         table[b as usize] |= FLAG_ENTITY_CHAR;
         b += 1;
     }
-    table[b':' as usize] |= FLAG_ENTITY_CHAR;
+    table[b':' as usize] |= FLAG_ENTITY_CHAR | FLAG_NON_CANONICAL;
     table[b'-' as usize] |= FLAG_ENTITY_CHAR;
     table[b'_' as usize] |= FLAG_ENTITY_CHAR;
+    let mut b = 0x80usize;
+    while b < 256 {
+        table[b] |= FLAG_NON_CANONICAL;
+        b += 1;
+    }
     table
 };
 
-struct BorrowedLexer<'a> {
+struct CompactLexer<'a> {
     input: &'a str,
     /// The byte offset of the current character.
     byte: usize,
-    tokens: Vec<BorrowedToken<'a>>,
-    attrs: Vec<BorrowedAttr<'a>>,
+    tokens: Vec<CompactToken>,
+    attrs: Vec<CompactAttr>,
+    arena: String,
     text: TextBuf,
     text_start: usize,
-    /// The attribute pieces of the current tag. The vector stays for the next tag.
-    pieces: Vec<BorrowedPiece<'a>>,
+    /// Conservative hint: `true` when every emitted tag and attribute name is
+    /// already in Pandoc's canonical form (ASCII lowercase without namespace
+    /// prefix, or uppercase `<!...>` declaration).
+    all_canonical: bool,
+}
+
+/// Splits `input` into a `Copy`, zero-drop [`CompactTokens`] stream along with
+/// a conservative `all_canonical` hint.
+pub fn tokenize_compact(input: &str) -> (CompactTokens, bool) {
+    let (tags, eqs) = count_lt_and_eq(input.as_bytes());
+    let mut lexer = CompactLexer {
+        input,
+        byte: 0,
+        tokens: Vec::with_capacity(2 * tags + 1),
+        attrs: Vec::with_capacity(eqs),
+        arena: String::new(),
+        text: TextBuf::Empty,
+        text_start: 0,
+        all_canonical: true,
+    };
+    lexer.data();
+    (
+        CompactTokens {
+            tokens: lexer.tokens,
+            attrs: lexer.attrs,
+            arena: lexer.arena,
+        },
+        lexer.all_canonical,
+    )
 }
 
 /// Splits `input` into zero-copy borrowed tokens with a flat attribute table.
@@ -443,31 +778,45 @@ struct BorrowedLexer<'a> {
 /// values without decoded entities borrow directly from `input` as
 /// [`Cow::Borrowed`].
 pub fn tokenize_borrowed(input: &str) -> BorrowedTokens<'_> {
-    // Each `<` starts at most a text token before it and a tag; a tag with
-    // `/>` gives two tokens. Counting `=` approximates attribute count.
-    let mut tags = 0usize;
-    let mut eqs = 0usize;
-    for &b in input.as_bytes() {
-        if b == b'<' {
-            tags += 1;
-        } else if b == b'=' {
-            eqs += 1;
+    tokenize_borrowed_with_canonical_hint(input).0
+}
+
+/// Like [`tokenize_borrowed`], also returning a conservative `all_canonical`
+/// flag that is `true` when every tag and attribute name is already canonical
+/// for HTML parsing.
+pub fn tokenize_borrowed_with_canonical_hint(input: &str) -> (BorrowedTokens<'_>, bool) {
+    let (compact, all_canonical) = tokenize_compact(input);
+    let arena = &compact.arena;
+    let span_to_cow = |span: TextSpan| -> Cow<'_, str> {
+        if span.is_empty() {
+            Cow::Borrowed("")
+        } else if span.is_source() {
+            let start = (span.start & !ARENA_BIT) as usize;
+            let end = start + span.len as usize;
+            Cow::Borrowed(input.get(start..end).unwrap_or(""))
+        } else {
+            Cow::Owned(span.resolve(input, arena).to_owned())
         }
-    }
-    let mut lexer = BorrowedLexer {
-        input,
-        byte: 0,
-        tokens: Vec::with_capacity(2 * tags + 1),
-        attrs: Vec::with_capacity(eqs),
-        text: TextBuf::Empty,
-        text_start: 0,
-        pieces: Vec::new(),
     };
-    lexer.data();
-    BorrowedTokens {
-        tokens: lexer.tokens,
-        attrs: lexer.attrs,
+    let mut tokens = Vec::with_capacity(compact.tokens.len());
+    for tok in compact.tokens {
+        let text = span_to_cow(tok.text);
+        let kind = match tok.kind() {
+            CompactKind::Open => BorrowedTokenKind::Open(text, tok.attr_range()),
+            CompactKind::Close => BorrowedTokenKind::Close(text),
+            CompactKind::Text => BorrowedTokenKind::Text(text),
+            CompactKind::Comment => BorrowedTokenKind::Comment(text),
+        };
+        tokens.push(BorrowedToken {
+            kind,
+            bytes: tok.bytes,
+        });
     }
+    let mut attrs = Vec::with_capacity(compact.attrs.len());
+    for attr in compact.attrs {
+        attrs.push((span_to_cow(attr.key), span_to_cow(attr.value)));
+    }
+    (BorrowedTokens { tokens, attrs }, all_canonical)
 }
 
 /// Splits `input` into tokens.
@@ -532,7 +881,7 @@ fn is_unquoted_end_byte(b: u8, xml: bool) -> bool {
     (BYTE_FLAGS[usize::from(b)] & mask) != 0
 }
 
-impl<'a> BorrowedLexer<'a> {
+impl<'a> CompactLexer<'a> {
     #[inline]
     fn eof(&self) -> bool {
         self.byte >= self.input.len()
@@ -606,30 +955,34 @@ impl<'a> BorrowedLexer<'a> {
         self.byte = i;
     }
 
-    /// Advances until `stop` or EOF. `stop` must be ASCII.
+    /// Advances until a byte has any flag in `mask` set, or EOF, returning the
+    /// bitwise OR of `BYTE_FLAGS` across all consumed bytes (combined with `init_or`).
     #[inline]
-    fn scan_until_byte(&mut self, stop: u8) {
+    fn scan_until_mask_or(&mut self, mask: u8, mut or_flags: u8) -> u8 {
         let bytes = self.input.as_bytes();
         let mut i = self.byte;
-        while i < bytes.len() && bytes[i] != stop {
+        while i < bytes.len() {
+            let f = BYTE_FLAGS[usize::from(bytes[i])];
+            if (f & mask) != 0 {
+                break;
+            }
+            or_flags |= f;
             i += 1;
         }
         self.byte = i;
+        or_flags
+    }
+
+    /// Advances until `stop` or EOF. `stop` must be ASCII.
+    #[inline]
+    fn scan_until_byte(&mut self, stop: u8) {
+        self.byte = find_byte(self.input.as_bytes(), self.byte, stop);
     }
 
     /// Advances until `stop1`, `stop2`, or EOF. Both bytes must be ASCII.
     #[inline]
     fn scan_until_two(&mut self, stop1: u8, stop2: u8) {
-        let bytes = self.input.as_bytes();
-        let mut i = self.byte;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if b == stop1 || b == stop2 {
-                break;
-            }
-            i += 1;
-        }
-        self.byte = i;
+        self.byte = find_two_bytes(self.input.as_bytes(), self.byte, stop1, stop2);
     }
 
     #[inline]
@@ -657,20 +1010,24 @@ impl<'a> BorrowedLexer<'a> {
             return;
         }
         let start = self.text_start;
-        let text = self.text.take(self.input);
-        self.tokens.push(BorrowedToken {
-            kind: BorrowedTokenKind::Text(text),
-            bytes: to_byte_span(start, self.byte),
-        });
+        let text = self.text.take_span(&mut self.arena);
+        self.tokens.push(CompactToken::new(
+            CompactKind::Text,
+            text,
+            to_byte_span(start, self.byte),
+            AttrRange::default(),
+        ));
     }
 
     #[inline]
-    fn push_token(&mut self, kind: BorrowedTokenKind<'a>, start: usize) {
+    fn push_token(&mut self, kind: CompactKind, text: TextSpan, attrs: AttrRange, start: usize) {
         self.flush_text();
-        self.tokens.push(BorrowedToken {
+        self.tokens.push(CompactToken::new(
             kind,
-            bytes: to_byte_span(start, self.byte),
-        });
+            text,
+            to_byte_span(start, self.byte),
+            attrs,
+        ));
     }
 
     /// The data state: text, character references and the start of markup.
@@ -698,8 +1055,31 @@ impl<'a> BorrowedLexer<'a> {
     /// Moves over text up to the next `&` or `<` and appends it.
     #[inline]
     fn text_run(&mut self, mark: usize) {
-        self.scan_until_mask(FLAG_TEXT_STOP);
-        self.push_text_range(mark..self.byte, mark);
+        let bytes = self.input.as_bytes();
+        let end = find_two_bytes(bytes, mark + 1, b'<', b'&');
+        self.byte = end;
+        if self.text.is_empty() {
+            let followed_by_tag = end == bytes.len()
+                || (bytes[end] == b'<'
+                    && match bytes.get(end + 1).copied() {
+                        Some(b) if b.is_ascii_alphabetic() => true,
+                        Some(b'/') => bytes.get(end + 2).is_some_and(u8::is_ascii_alphabetic),
+                        _ => false,
+                    });
+            if followed_by_tag {
+                self.tokens.push(CompactToken::new(
+                    CompactKind::Text,
+                    TextSpan::source(mark, end - mark),
+                    to_byte_span(mark, end),
+                    AttrRange::default(),
+                ));
+                return;
+            }
+            self.text_start = mark;
+            self.text = TextBuf::Slice(mark, end);
+            return;
+        }
+        self.text.push_range(self.input, mark..end);
     }
 
     /// The input after `<`.
@@ -801,8 +1181,12 @@ impl<'a> BorrowedLexer<'a> {
         if !self.eof() && self.head_byte() == b'>' {
             self.byte += 1;
         }
-        let text = self.input.get(start..end).unwrap_or("");
-        self.push_token(BorrowedTokenKind::Comment(Cow::Borrowed(text)), mark);
+        self.push_token(
+            CompactKind::Comment,
+            TextSpan::source(start, end - start),
+            AttrRange::default(),
+            mark,
+        );
     }
 
     fn cdata(&mut self) {
@@ -899,13 +1283,13 @@ impl<'a> BorrowedLexer<'a> {
                 }
             };
         }
-        let content = text.take(self.input);
-        self.push_token(BorrowedTokenKind::Comment(content), mark);
+        let content = text.take_span(&mut self.arena);
+        self.push_token(CompactKind::Comment, content, AttrRange::default(), mark);
     }
 
     /// Reads the rest of a tag after the first character of its name.
     fn tag(&mut self, mark: usize, name_start: usize, tag_type: TagType, is_close: bool) {
-        let mut pieces = std::mem::take(&mut self.pieces);
+        let bytes = self.input.as_bytes();
         let xml = tag_type == TagType::Xml;
         let normal = tag_type == TagType::Normal;
         let name_mask = if xml {
@@ -913,6 +1297,50 @@ impl<'a> BorrowedLexer<'a> {
         } else {
             FLAG_NAME_END
         };
+        let first_or = BYTE_FLAGS[usize::from(bytes[name_start])];
+        let name_or = self.scan_until_mask_or(name_mask, first_or);
+        let name_len = self.byte - name_start;
+        let name_span = TextSpan::source(name_start, name_len);
+        if self.all_canonical {
+            match tag_type {
+                TagType::Decl => {
+                    let name = self.input.get(name_start..self.byte).unwrap_or("");
+                    if name.as_bytes()[1..]
+                        .iter()
+                        .any(|&b| b >= 0x80 || b.is_ascii_lowercase())
+                    {
+                        self.all_canonical = false;
+                    }
+                }
+                TagType::Xml => {
+                    let name = self.input.get(name_start..self.byte).unwrap_or("");
+                    if name
+                        .bytes()
+                        .any(|b| (BYTE_FLAGS[usize::from(b)] & FLAG_NON_CANONICAL) != 0)
+                    {
+                        self.all_canonical = false;
+                    }
+                }
+                TagType::Normal | TagType::Script => {
+                    if (name_or & FLAG_NON_CANONICAL) != 0 {
+                        self.all_canonical = false;
+                    }
+                }
+            }
+        }
+        // Fast path for attribute-less open and close tags ending immediately with `>`.
+        if self.byte < bytes.len() && bytes[self.byte] == b'>' {
+            self.byte += 1;
+            if is_close {
+                self.push_token(CompactKind::Close, name_span, AttrRange::default(), mark);
+            } else {
+                self.push_token(CompactKind::Open, name_span, AttrRange::default(), mark);
+                if tag_type == TagType::Script {
+                    self.script_body();
+                }
+            }
+            return;
+        }
         let att_name_mask = if xml {
             FLAG_ATT_NAME_END | FLAG_XML_Q
         } else {
@@ -923,8 +1351,33 @@ impl<'a> BorrowedLexer<'a> {
         } else {
             FLAG_UNQUOTED_END
         };
-        self.scan_until_mask(name_mask);
-        let name = self.input.get(name_start..self.byte).unwrap_or("");
+        let attr_start = self.attrs.len();
+        let mut open_name = false;
+        let mut cur_val = TextBuf::Empty;
+        let mut has_val = false;
+        let flush_val = |cur_val: &mut TextBuf,
+                         has_val: &mut bool,
+                         open_name: &mut bool,
+                         attrs: &mut Vec<CompactAttr>,
+                         arena: &mut String| {
+            if *has_val {
+                let val_span = cur_val.take_span(arena);
+                if !is_close {
+                    if *open_name {
+                        if let Some(last) = attrs.last_mut() {
+                            last.value = val_span;
+                        }
+                    } else {
+                        attrs.push(CompactAttr {
+                            key: TextSpan::EMPTY,
+                            value: val_span,
+                        });
+                    }
+                }
+                *open_name = false;
+                *has_val = false;
+            }
+        };
         let mut state = TagState::Name;
         let end = loop {
             if self.eof() {
@@ -968,10 +1421,40 @@ impl<'a> BorrowedLexer<'a> {
                     b'\'' | b'"' if !normal => state = TagState::BeforeAttValue,
                     _ => {
                         let start = self.byte;
+                        let start_or = BYTE_FLAGS[usize::from(b)];
                         self.advance();
-                        self.scan_until_mask(att_name_mask);
-                        let att_name = self.input.get(start..self.byte).unwrap_or("");
-                        pieces.push(BorrowedPiece::Name(att_name));
+                        let att_or = self.scan_until_mask_or(att_name_mask, start_or);
+                        if (att_or & FLAG_NON_CANONICAL) != 0 {
+                            self.all_canonical = false;
+                        }
+                        let key_span = TextSpan::source(start, self.byte - start);
+                        // Fast path: `key="plain"` or `key='plain'` with no `&` entity.
+                        if self.byte + 1 < bytes.len() && bytes[self.byte] == b'=' {
+                            let q = bytes[self.byte + 1];
+                            if q == b'"' || q == b'\'' {
+                                let val_start = self.byte + 2;
+                                let val_end = find_two_bytes(bytes, val_start, q, b'&');
+                                if val_end < bytes.len() && bytes[val_end] == q {
+                                    if !is_close {
+                                        self.attrs.push(CompactAttr {
+                                            key: key_span,
+                                            value: TextSpan::source(val_start, val_end - val_start),
+                                        });
+                                    }
+                                    open_name = false;
+                                    self.byte = val_end + 1;
+                                    state = TagState::AfterAttValueQuoted;
+                                    continue;
+                                }
+                            }
+                        }
+                        if !is_close {
+                            self.attrs.push(CompactAttr {
+                                key: key_span,
+                                value: TextSpan::EMPTY,
+                            });
+                            open_name = true;
+                        }
                         state = TagState::AttName;
                     }
                 },
@@ -1007,15 +1490,53 @@ impl<'a> BorrowedLexer<'a> {
                         state = TagState::XmlClose;
                     }
                     b'\'' | b'"' if !normal => {
-                        pieces.push(BorrowedPiece::Value(TextBuf::Empty));
+                        if !is_close {
+                            if open_name {
+                                open_name = false;
+                            } else {
+                                self.attrs.push(CompactAttr {
+                                    key: TextSpan::EMPTY,
+                                    value: TextSpan::EMPTY,
+                                });
+                            }
+                        }
                         state = TagState::BeforeAttValue;
                     }
                     _ => {
                         let start = self.byte;
+                        let start_or = BYTE_FLAGS[usize::from(b)];
                         self.advance();
-                        self.scan_until_mask(att_name_mask);
-                        let att_name = self.input.get(start..self.byte).unwrap_or("");
-                        pieces.push(BorrowedPiece::Name(att_name));
+                        let att_or = self.scan_until_mask_or(att_name_mask, start_or);
+                        if (att_or & FLAG_NON_CANONICAL) != 0 {
+                            self.all_canonical = false;
+                        }
+                        let key_span = TextSpan::source(start, self.byte - start);
+                        if self.byte + 1 < bytes.len() && bytes[self.byte] == b'=' {
+                            let q = bytes[self.byte + 1];
+                            if q == b'"' || q == b'\'' {
+                                let val_start = self.byte + 2;
+                                let val_end = find_two_bytes(bytes, val_start, q, b'&');
+                                if val_end < bytes.len() && bytes[val_end] == q {
+                                    if !is_close {
+                                        self.attrs.push(CompactAttr {
+                                            key: key_span,
+                                            value: TextSpan::source(val_start, val_end - val_start),
+                                        });
+                                    }
+                                    open_name = false;
+                                    self.byte = val_end + 1;
+                                    state = TagState::AfterAttValueQuoted;
+                                    continue;
+                                }
+                            }
+                        }
+                        if !is_close {
+                            self.attrs.push(CompactAttr {
+                                key: key_span,
+                                value: TextSpan::EMPTY,
+                            });
+                            open_name = true;
+                        }
                         state = TagState::AttName;
                     }
                 },
@@ -1023,11 +1544,13 @@ impl<'a> BorrowedLexer<'a> {
                     _ if (BYTE_FLAGS[usize::from(b)] & FLAG_WHITE) != 0 => self.skip_white(),
                     b'"' | b'\'' => {
                         self.byte += 1;
-                        pieces.push(BorrowedPiece::Value(TextBuf::Empty));
+                        cur_val = TextBuf::Empty;
+                        has_val = true;
                         state = TagState::AttValueQuoted(char::from(b));
                     }
                     b'&' => {
-                        pieces.push(BorrowedPiece::Value(TextBuf::Empty));
+                        cur_val = TextBuf::Empty;
+                        has_val = true;
                         state = TagState::AttValueUnquoted;
                     }
                     b'>' => {
@@ -1041,57 +1564,80 @@ impl<'a> BorrowedLexer<'a> {
                     _ => {
                         let start = self.byte;
                         self.advance();
-                        pieces.push(BorrowedPiece::Value(TextBuf::Slice(start, self.byte)));
+                        cur_val = TextBuf::Slice(start, self.byte);
+                        has_val = true;
                         state = TagState::AttValueUnquoted;
                     }
                 },
                 TagState::AttValueQuoted(quote) if b != quote as u8 && b != b'&' => {
                     let start = self.byte;
                     self.scan_until_two(quote as u8, b'&');
-                    if let Some(BorrowedPiece::Value(value)) = pieces.last_mut() {
-                        value.push_range(self.input, start..self.byte);
-                    }
+                    cur_val.push_range(self.input, start..self.byte);
                 }
                 TagState::AttValueQuoted(quote) => {
                     let amp_start = self.byte;
                     self.advance();
                     if b == quote as u8 {
+                        flush_val(
+                            &mut cur_val,
+                            &mut has_val,
+                            &mut open_name,
+                            &mut self.attrs,
+                            &mut self.arena,
+                        );
                         state = TagState::AfterAttValueQuoted;
                     } else if b == b'&' {
                         let decoded = self.char_ref(Some(quote), amp_start);
-                        if let Some(BorrowedPiece::Value(value)) = pieces.last_mut() {
-                            value.push_char_ref(self.input, decoded);
-                        }
-                    } else if let Some(BorrowedPiece::Value(value)) = pieces.last_mut() {
-                        value.push_range(self.input, amp_start..self.byte);
+                        cur_val.push_char_ref(self.input, decoded);
+                    } else {
+                        cur_val.push_range(self.input, amp_start..self.byte);
                     }
                 }
                 TagState::AttValueUnquoted if !is_unquoted_end_byte(b, xml) => {
                     let start = self.byte;
                     self.scan_until_mask(unquoted_mask);
-                    if let Some(BorrowedPiece::Value(value)) = pieces.last_mut() {
-                        value.push_range(self.input, start..self.byte);
-                    }
+                    cur_val.push_range(self.input, start..self.byte);
                 }
                 TagState::AttValueUnquoted => {
                     let amp_start = self.byte;
                     self.advance();
                     match b {
                         _ if (BYTE_FLAGS[usize::from(b)] & FLAG_WHITE) != 0 => {
+                            flush_val(
+                                &mut cur_val,
+                                &mut has_val,
+                                &mut open_name,
+                                &mut self.attrs,
+                                &mut self.arena,
+                            );
                             state = TagState::BeforeAttName;
                         }
-                        b'>' => break TagEnd::Plain,
-                        b'?' if xml => state = TagState::XmlClose,
+                        b'>' => {
+                            flush_val(
+                                &mut cur_val,
+                                &mut has_val,
+                                &mut open_name,
+                                &mut self.attrs,
+                                &mut self.arena,
+                            );
+                            break TagEnd::Plain;
+                        }
+                        b'?' if xml => {
+                            flush_val(
+                                &mut cur_val,
+                                &mut has_val,
+                                &mut open_name,
+                                &mut self.attrs,
+                                &mut self.arena,
+                            );
+                            state = TagState::XmlClose;
+                        }
                         b'&' => {
                             let decoded = self.char_ref(None, amp_start);
-                            if let Some(BorrowedPiece::Value(value)) = pieces.last_mut() {
-                                value.push_char_ref(self.input, decoded);
-                            }
+                            cur_val.push_char_ref(self.input, decoded);
                         }
                         _ => {
-                            if let Some(BorrowedPiece::Value(value)) = pieces.last_mut() {
-                                value.push_range(self.input, amp_start..self.byte);
-                            }
+                            cur_val.push_range(self.input, amp_start..self.byte);
                         }
                     }
                 }
@@ -1123,35 +1669,36 @@ impl<'a> BorrowedLexer<'a> {
                 }
             }
         };
+        flush_val(
+            &mut cur_val,
+            &mut has_val,
+            &mut open_name,
+            &mut self.attrs,
+            &mut self.arena,
+        );
         if is_close {
-            pieces.clear();
-            self.pieces = pieces;
-            self.push_token(BorrowedTokenKind::Close(Cow::Borrowed(name)), mark);
+            self.push_token(CompactKind::Close, name_span, AttrRange::default(), mark);
             return;
         }
-        let attributes = group_borrowed_attributes(self.input, &mut pieces, &mut self.attrs);
-        self.pieces = pieces;
+        let len = self.attrs.len() - attr_start;
+        let attributes = AttrRange {
+            start: u32::try_from(attr_start).unwrap_or(u32::MAX),
+            len: u32::try_from(len).unwrap_or(u32::MAX),
+        };
         match end {
             TagEnd::SelfClose => {
-                self.push_token(
-                    BorrowedTokenKind::Open(Cow::Borrowed(name), attributes),
-                    mark,
-                );
-                self.push_token(BorrowedTokenKind::Close(Cow::Borrowed(name)), mark);
+                self.push_token(CompactKind::Open, name_span, attributes, mark);
+                self.push_token(CompactKind::Close, name_span, AttrRange::default(), mark);
             }
             TagEnd::Plain => {
-                self.push_token(
-                    BorrowedTokenKind::Open(Cow::Borrowed(name), attributes),
-                    mark,
-                );
+                self.push_token(CompactKind::Open, name_span, attributes, mark);
                 if tag_type == TagType::Script {
                     self.script_body();
                 }
             }
-            TagEnd::Eof => self.push_token(
-                BorrowedTokenKind::Open(Cow::Borrowed(name), attributes),
-                mark,
-            ),
+            TagEnd::Eof => {
+                self.push_token(CompactKind::Open, name_span, attributes, mark);
+            }
         }
     }
 
@@ -1255,38 +1802,6 @@ impl<'a> BorrowedLexer<'a> {
     }
 }
 
-/// Appends the grouped attributes of one tag into the flat `attrs` vector,
-/// as the upstream function `atts` does, and leaves `pieces` empty.
-fn group_borrowed_attributes<'a>(
-    input: &'a str,
-    pieces: &mut Vec<BorrowedPiece<'a>>,
-    attrs: &mut Vec<BorrowedAttr<'a>>,
-) -> AttrRange {
-    let start = attrs.len();
-    let mut open_name = false;
-    for piece in pieces.drain(..) {
-        match piece {
-            BorrowedPiece::Name(name) => {
-                attrs.push((Cow::Borrowed(name), Cow::Borrowed("")));
-                open_name = true;
-            }
-            BorrowedPiece::Value(mut value) => {
-                let value = value.take(input);
-                match attrs.last_mut() {
-                    Some(last) if open_name => last.1 = value,
-                    _ => attrs.push((Cow::Borrowed(""), value)),
-                }
-                open_name = false;
-            }
-        }
-    }
-    let len = attrs.len() - start;
-    AttrRange {
-        start: u32::try_from(start).unwrap_or(u32::MAX),
-        len: u32::try_from(len).unwrap_or(u32::MAX),
-    }
-}
-
 /// Appends an open tag and its attributes to the output.
 pub fn render_open(name: &str, attributes: &[(Text, Text)], out: &mut String) {
     render_open_with_end(
@@ -1302,6 +1817,25 @@ pub fn render_open_borrowed(name: &str, attributes: &[BorrowedAttr<'_>], out: &m
     render_open_with_end(
         name,
         attributes.iter().map(|(k, v)| (k.as_ref(), v.as_ref())),
+        "",
+        out,
+    );
+}
+
+/// Appends an open tag and its compact attributes to the output.
+pub fn render_open_compact(
+    name: &str,
+    input: &str,
+    tokens: &CompactTokens,
+    range: AttrRange,
+    out: &mut String,
+) {
+    render_open_with_end(
+        name,
+        tokens
+            .raw_attrs(range)
+            .iter()
+            .map(|a| (tokens.resolve(input, a.key), tokens.resolve(input, a.value))),
         "",
         out,
     );
@@ -1445,6 +1979,23 @@ pub fn show_borrowed_token(kind: &BorrowedTokenKind<'_>, attrs: &[BorrowedAttr<'
         BorrowedTokenKind::Close(name) => format!("TagClose {}", show_string(name)),
         BorrowedTokenKind::Text(text) => format!("TagText {}", show_string(text)),
         BorrowedTokenKind::Comment(text) => format!("TagComment {}", show_string(text)),
+    }
+}
+
+/// Shows a compact token as the Haskell function `show` does for a `tagsoup` tag.
+pub fn show_compact_token(input: &str, tokens: &CompactTokens, index: usize) -> String {
+    match tokens.view(input, index) {
+        Some(CompactTokenView::Open(name, range)) => show_open(
+            name,
+            tokens
+                .raw_attrs(range)
+                .iter()
+                .map(|a| (tokens.resolve(input, a.key), tokens.resolve(input, a.value))),
+        ),
+        Some(CompactTokenView::Close(name)) => format!("TagClose {}", show_string(name)),
+        Some(CompactTokenView::Text(text)) => format!("TagText {}", show_string(text)),
+        Some(CompactTokenView::Comment(text)) => format!("TagComment {}", show_string(text)),
+        None => String::new(),
     }
 }
 

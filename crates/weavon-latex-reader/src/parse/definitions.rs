@@ -392,7 +392,19 @@ pub(super) fn iso_date(seconds: i64) -> Text {
     out
 }
 
+#[inline]
 pub(crate) fn is_definition(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let Some(&b0) = bytes.first() else {
+        return false;
+    };
+    if !matches!(
+        b0,
+        b'n' | b'r' | b'p' | b'd' | b'g' | b'e' | b'x' | b'l' | b'D' | b'N' | b'R' | b'P'
+    ) || !matches!(bytes.last(), Some(b'd' | b'f' | b'l' | b'r' | b't' | b'y'))
+    {
+        return false;
+    }
     matches!(
         name,
         "newcommand"

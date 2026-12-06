@@ -1,7 +1,6 @@
 //! Helpers below the tree rules: the inline list with the join rules of
 //! `pandoc-types`, the conversion of a text token to inlines, attributes and URLs.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use weavon_ast::{Attr, Format, Inline, MathType, QuoteType, Text};
@@ -10,68 +9,25 @@ use weavon_tagsoup::BorrowedAttr;
 
 /// A list of inlines that joins neighbours as the `Inlines` monoid of
 /// `pandoc-types` 1.23.1 does (`Text.Pandoc.Builder`, BSD-3-Clause).
-///
-/// A new list takes a free buffer of the parse, and a dropped list gives
-/// its buffer back, so that lists do not grow from no capacity again and
-/// again. The items leave a list only through `into_exact`, a copy without
-/// free capacity: `Drop` does not let other code move the buffer out.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct Inlines(pub(crate) Vec<Inline>);
 
-thread_local! {
-    /// The free buffers of the lists of the parse on this thread.
-    static BUFFERS: RefCell<Vec<Vec<Inline>>> = const { RefCell::new(Vec::new()) };
-}
-
-/// The largest number of free buffers that the parse keeps.
-const MAX_BUFFERS: usize = 32;
-
-/// Frees the buffers of the lists when the parse of a document ends.
-pub(crate) struct ReleaseBuffers;
-
-impl Drop for ReleaseBuffers {
-    fn drop(&mut self) {
-        let buffers = BUFFERS
-            .try_with(|buffers| {
-                buffers
-                    .try_borrow_mut()
-                    .map(|mut b| std::mem::take(&mut *b))
-            })
-            .ok()
-            .and_then(Result::ok);
-        drop(buffers);
-    }
-}
-
-impl Drop for Inlines {
-    fn drop(&mut self) {
-        if self.0.capacity() < 16 {
-            return;
-        }
-        let mut buffer = std::mem::take(&mut self.0);
-        buffer.clear();
-        let _ = BUFFERS.try_with(|buffers| {
-            if let Ok(mut buffers) = buffers.try_borrow_mut()
-                && buffers.len() < MAX_BUFFERS
-            {
-                buffers.push(buffer);
-            }
-        });
-    }
-}
-
 impl Inlines {
+    #[inline]
     pub(crate) fn new() -> Self {
-        let buffer = BUFFERS
-            .try_with(|buffers| buffers.try_borrow_mut().ok().and_then(|mut b| b.pop()))
-            .ok()
-            .flatten();
-        Inlines(buffer.unwrap_or_default())
+        Inlines(Vec::new())
     }
 
-    /// Returns the items in a vector without free capacity, for the
-    /// document. The buffer stays free for the next list.
-    pub(crate) fn into_exact(mut self) -> Vec<Inline> {
+    /// Moves the items out directly without copying.
+    #[inline]
+    pub(crate) fn into_exact(self) -> Vec<Inline> {
+        self.0
+    }
+
+    /// Drains the items into an exact-capacity vector, leaving `self.0` empty
+    /// with its capacity intact for reuse in a scratch pool.
+    #[inline]
+    pub(crate) fn drain_exact(&mut self) -> Vec<Inline> {
         if self.0.is_empty() {
             return Vec::new();
         }
@@ -80,6 +36,33 @@ impl Inlines {
         exact
     }
 
+    /// Trims leading and trailing spaces/soft breaks and drains the remaining
+    /// items into an exact-capacity vector, leaving `self.0` empty with its
+    /// capacity intact for reuse in a scratch pool.
+    #[inline]
+    pub(crate) fn drain_trimmed_exact(&mut self) -> Vec<Inline> {
+        while matches!(self.0.last(), Some(Inline::Space | Inline::SoftBreak)) {
+            self.0.pop();
+        }
+        if self.0.is_empty() {
+            return Vec::new();
+        }
+        let lead = self
+            .0
+            .iter()
+            .take_while(|inline| matches!(inline, Inline::Space | Inline::SoftBreak))
+            .count();
+        let mut exact = Vec::with_capacity(self.0.len() - lead);
+        if lead == 0 {
+            exact.append(&mut self.0);
+        } else {
+            exact.extend(self.0.drain(lead..));
+            self.0.clear();
+        }
+        exact
+    }
+
+    #[inline]
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -109,8 +92,10 @@ impl Inlines {
         }
     }
 
-    /// Appends a list. Only the two inlines at the border can join.
-    pub(crate) fn append(&mut self, mut other: Inlines) {
+    /// Appends a list, draining `other` in place so its buffer can be reused.
+    /// Only the two inlines at the border can join.
+    #[inline]
+    pub(crate) fn append_from(&mut self, other: &mut Inlines) {
         let mut rest = other.0.drain(..);
         if let Some(first) = rest.next() {
             self.push(first);
@@ -118,24 +103,15 @@ impl Inlines {
         }
     }
 
-    /// Removes the spaces and soft breaks at both ends.
-    pub(crate) fn trimmed(mut self) -> Self {
-        while matches!(self.0.last(), Some(Inline::Space | Inline::SoftBreak)) {
-            self.0.pop();
-        }
-        let lead = self
-            .0
-            .iter()
-            .take_while(|inline| matches!(inline, Inline::Space | Inline::SoftBreak))
-            .count();
-        self.0.drain(..lead);
-        self
-    }
-
     /// Moves the space at each end out of an element and appends directly to
     /// `out`, as Pandoc does for emphasis and links: `<b> x </b>` is a space,
-    /// `Strong [x]` and a space.
-    pub(crate) fn push_wrapped(self, out: &mut Inlines, wrap: impl FnOnce(Vec<Inline>) -> Inline) {
+    /// `Strong [x]` and a space. Leaves `self.0` empty with capacity intact.
+    #[inline]
+    pub(crate) fn push_wrapped_from(
+        &mut self,
+        out: &mut Inlines,
+        wrap: impl FnOnce(Vec<Inline>) -> Inline,
+    ) {
         let edge = |inline: Option<&Inline>| match inline {
             Some(Inline::Space) => Some(Inline::Space),
             Some(Inline::SoftBreak) => Some(Inline::SoftBreak),
@@ -146,7 +122,7 @@ impl Inlines {
         if let Some(left) = left {
             out.push(left);
         }
-        out.push(wrap(self.trimmed().into_exact()));
+        out.push(wrap(self.drain_trimmed_exact()));
         if let Some(right) = right {
             out.push(right);
         }
@@ -155,9 +131,12 @@ impl Inlines {
     /// Moves the space at each end out of an element, as Pandoc does for
     /// emphasis and links: `<b> x </b>` is a space, `Strong [x]` and a space.
     #[cfg(test)]
-    pub(crate) fn wrap_extracting_spaces(self, wrap: impl FnOnce(Vec<Inline>) -> Inline) -> Self {
+    pub(crate) fn wrap_extracting_spaces(
+        mut self,
+        wrap: impl FnOnce(Vec<Inline>) -> Inline,
+    ) -> Self {
         let mut out = Inlines::new();
-        self.push_wrapped(&mut out, wrap);
+        self.push_wrapped_from(&mut out, wrap);
         out
     }
 }
@@ -221,79 +200,178 @@ const MAYBE_SPECIAL: [bool; 256] = {
     table
 };
 
+#[inline(always)]
+fn is_space_byte(b: u8) -> bool {
+    const MASK: u64 = (1u64 << b' ') | (1u64 << b'\t') | (1u64 << b'\n') | (1u64 << b'\r');
+    b <= b' ' && ((1u64 << b) & MASK) != 0
+}
+
+/// Byte classes for the single-pass `plain_words` scanner:
+/// `0` = ordinary word byte, `1` = horizontal space (`' '` / `'\t'`),
+/// `2` = line break (`'\n'` / `'\r'`), `3` = UTF-8 lead `0xC2` (potential legacy CP1252).
+const WORD_CLASS: [u8; 256] = {
+    let mut table = [0u8; 256];
+    table[b' ' as usize] = 1;
+    table[b'\t' as usize] = 1;
+    table[b'\n' as usize] = 2;
+    table[b'\r' as usize] = 2;
+    table[0xC2] = 3;
+    table
+};
+
 /// Converts a text with no special character and no character that
 /// `legacy_character` changes, as `convert` does, without a character list.
 /// Returns false and appends nothing for another text.
 fn plain_words(text: &str, mode: TextMode, extensions: Extensions, out: &mut Inlines) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.is_empty() {
+        return true;
+    }
     let dollars = extensions.contains(Extension::TexMathDollars);
     let backslash = extensions.contains(Extension::TexMathSingleBackslash)
         || extensions.contains(Extension::TexMathDoubleBackslash)
         || extensions.contains(Extension::RawTex);
     let smart = extensions.contains(Extension::Smart);
     let legacy = mode != TextMode::Attribute;
-    let bytes = text.as_bytes();
     if !dollars && !backslash && !smart {
-        if legacy {
-            let mut i = 0;
-            while i < bytes.len() {
-                if bytes[i] == 0xC2
-                    && bytes
-                        .get(i + 1)
-                        .is_some_and(|next| (0x80..=0x9F).contains(next))
-                {
-                    return false;
-                }
-                i += 1;
-            }
-        }
-    } else {
-        // A table finds the few bytes that can be special; exact lookahead decides.
+        // Single-pass plain-word splitter: only falls back if a legacy CP1252
+        // control codepoint (U+0080..=U+009F, encoded as 0xC2 0x80..=0x9F) appears
+        // on the very first word; otherwise handles CP1252 inline.
+        let len = bytes.len();
         let mut i = 0;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if MAYBE_SPECIAL[usize::from(b)] {
-                let is_special = match b {
-                    b'$' => dollars,
-                    b'\\' => backslash,
-                    b'-' => smart && bytes.get(i + 1) == Some(&b'-'),
-                    b'.' => {
-                        smart && bytes.get(i + 1) == Some(&b'.') && bytes.get(i + 2) == Some(&b'.')
+        if !out.0.is_empty() {
+            let cls = WORD_CLASS[bytes[0] as usize];
+            let first = if cls == 1 || cls == 2 {
+                let mut has_nl = cls == 2;
+                i = 1;
+                while i < len {
+                    let c = WORD_CLASS[bytes[i] as usize];
+                    if c != 1 && c != 2 {
+                        break;
                     }
-                    b'\'' | b'"' => smart,
-                    0xC2 => {
-                        legacy
-                            && bytes
-                                .get(i + 1)
-                                .is_some_and(|next| (0x80..=0x9F).contains(next))
+                    has_nl |= c == 2;
+                    i += 1;
+                }
+                if has_nl {
+                    Inline::SoftBreak
+                } else {
+                    Inline::Space
+                }
+            } else {
+                loop {
+                    while i < len && WORD_CLASS[bytes[i] as usize] == 0 {
+                        i += 1;
                     }
-                    _ => false,
-                };
-                if is_special {
-                    return false;
+                    if i < len && WORD_CLASS[bytes[i] as usize] == 3 {
+                        if legacy && bytes.get(i + 1).is_some_and(|n| (0x80..=0x9F).contains(n)) {
+                            return false;
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                Inline::Str(weavon_ast::Text::new(&text[..i]))
+            };
+            out.push(first);
+        }
+        while i < len {
+            let cls = WORD_CLASS[bytes[i] as usize];
+            if cls == 1 || cls == 2 {
+                let mut has_nl = cls == 2;
+                i += 1;
+                if i < len {
+                    let next_cls = WORD_CLASS[bytes[i] as usize];
+                    if next_cls == 1 || next_cls == 2 {
+                        has_nl |= next_cls == 2;
+                        i += 1;
+                        while i < len {
+                            let c = WORD_CLASS[bytes[i] as usize];
+                            if c != 1 && c != 2 {
+                                break;
+                            }
+                            has_nl |= c == 2;
+                            i += 1;
+                        }
+                    }
+                }
+                out.0.push(if has_nl {
+                    Inline::SoftBreak
+                } else {
+                    Inline::Space
+                });
+            } else {
+                let start = i;
+                let mut has_legacy = false;
+                loop {
+                    while i < len && WORD_CLASS[bytes[i] as usize] == 0 {
+                        i += 1;
+                    }
+                    if i < len && WORD_CLASS[bytes[i] as usize] == 3 {
+                        if legacy && bytes.get(i + 1).is_some_and(|n| (0x80..=0x9F).contains(n)) {
+                            has_legacy = true;
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                if has_legacy {
+                    let mut mapped = Text::with_capacity(i - start);
+                    for ch in text[start..i].chars() {
+                        mapped.push(legacy_character(ch));
+                    }
+                    out.0.push(Inline::Str(mapped));
+                } else {
+                    out.0
+                        .push(Inline::Str(weavon_ast::Text::new(&text[start..i])));
                 }
             }
-            i += 1;
         }
+        return true;
+    }
+    // A table finds the few bytes that can be special; exact lookahead decides.
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if MAYBE_SPECIAL[usize::from(b)] {
+            let is_special = match b {
+                b'$' => dollars,
+                b'\\' => backslash,
+                b'-' => smart && bytes.get(i + 1) == Some(&b'-'),
+                b'.' => smart && bytes.get(i + 1) == Some(&b'.') && bytes.get(i + 2) == Some(&b'.'),
+                b'\'' | b'"' => smart,
+                0xC2 => {
+                    legacy
+                        && bytes
+                            .get(i + 1)
+                            .is_some_and(|next| (0x80..=0x9F).contains(next))
+                }
+                _ => false,
+            };
+            if is_special {
+                return false;
+            }
+        }
+        i += 1;
     }
     // The white space characters are ASCII, so each run ends at a character boundary.
     // Only the first piece can join the previous inline in `out`; all following
     // pieces alternate between words and whitespace runs and never merge.
+    let len = bytes.len();
     let mut i = 0;
-    let mut first_piece = true;
-    while i < bytes.len() {
-        let b = bytes[i];
-        let inline = if matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
+    if !out.0.is_empty() {
+        let b = bytes[0];
+        let first = if is_space_byte(b) {
             let mut has_nl = matches!(b, b'\n' | b'\r');
-            i += 1;
-            while i < bytes.len() {
-                match bytes[i] {
-                    b' ' | b'\t' => i += 1,
-                    b'\n' | b'\r' => {
-                        has_nl = true;
-                        i += 1;
-                    }
-                    _ => break,
+            i = 1;
+            while i < len {
+                let c = bytes[i];
+                if !is_space_byte(c) {
+                    break;
                 }
+                has_nl |= matches!(c, b'\n' | b'\r');
+                i += 1;
             }
             if has_nl {
                 Inline::SoftBreak
@@ -301,18 +379,40 @@ fn plain_words(text: &str, mode: TextMode, extensions: Extensions, out: &mut Inl
                 Inline::Space
             }
         } else {
-            let start = i;
-            i += 1;
-            while i < bytes.len() && !matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r') {
+            i = 1;
+            while i < len && !is_space_byte(bytes[i]) {
                 i += 1;
             }
-            Inline::Str(weavon_ast::Text::new(&text[start..i]))
+            Inline::Str(weavon_ast::Text::new(&text[..i]))
         };
-        if first_piece {
-            out.push(inline);
-            first_piece = false;
+        out.push(first);
+    }
+    while i < len {
+        let b = bytes[i];
+        if is_space_byte(b) {
+            let mut has_nl = matches!(b, b'\n' | b'\r');
+            i += 1;
+            while i < len {
+                let c = bytes[i];
+                if !is_space_byte(c) {
+                    break;
+                }
+                has_nl |= matches!(c, b'\n' | b'\r');
+                i += 1;
+            }
+            out.0.push(if has_nl {
+                Inline::SoftBreak
+            } else {
+                Inline::Space
+            });
         } else {
-            out.0.push(inline);
+            let start = i;
+            i += 1;
+            while i < len && !is_space_byte(bytes[i]) {
+                i += 1;
+            }
+            out.0
+                .push(Inline::Str(weavon_ast::Text::new(&text[start..i])));
         }
     }
     true
@@ -1336,7 +1436,7 @@ pub(crate) enum CleanAttrs<'a> {
 
 impl<'a> CleanAttrs<'a> {
     #[inline]
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::Inline {
             items: [("", ""); 4],
             len: 0,
@@ -1379,9 +1479,60 @@ impl<'a> std::ops::Deref for CleanAttrs<'a> {
     }
 }
 
+#[inline]
+fn clean_attr_key(key: &str) -> &str {
+    match key.strip_prefix("data-") {
+        Some(rest) if HTML_ATTRIBUTES.binary_search(&rest).is_err() => rest,
+        _ if key == "xml:lang" => "lang",
+        _ => key,
+    }
+}
+
 /// Maps the attribute names as Pandoc does and keeps the first of each name.
+#[inline]
+#[cfg(test)]
 pub(crate) fn clean_attributes<'a>(raw: &'a [BorrowedAttr<'a>]) -> CleanAttrs<'a> {
-    clean_attributes_iter(raw.iter().map(|(k, v)| (k.as_ref(), v.as_ref())))
+    match raw {
+        [] => CleanAttrs::new(),
+        [(k, v)] => CleanAttrs::Inline {
+            items: [
+                (clean_attr_key(k.as_ref()), v.as_ref()),
+                ("", ""),
+                ("", ""),
+                ("", ""),
+            ],
+            len: 1,
+        },
+        _ => clean_attributes_iter(raw.iter().map(|(k, v)| (k.as_ref(), v.as_ref()))),
+    }
+}
+
+/// Maps compact attribute names as Pandoc does and keeps the first of each name.
+#[inline]
+pub(crate) fn clean_compact_attributes<'a>(
+    input: &'a str,
+    tokens: &'a weavon_tagsoup::CompactTokens,
+    raw: &[weavon_tagsoup::CompactAttr],
+) -> CleanAttrs<'a> {
+    match raw {
+        [] => CleanAttrs::new(),
+        [a] => CleanAttrs::Inline {
+            items: [
+                (
+                    clean_attr_key(tokens.resolve(input, a.key)),
+                    tokens.resolve(input, a.value),
+                ),
+                ("", ""),
+                ("", ""),
+                ("", ""),
+            ],
+            len: 1,
+        },
+        _ => clean_attributes_iter(
+            raw.iter()
+                .map(|a| (tokens.resolve(input, a.key), tokens.resolve(input, a.value))),
+        ),
+    }
 }
 
 /// Maps attribute names from an iterator as Pandoc does and keeps the first of each name.
@@ -1391,11 +1542,7 @@ pub(crate) fn clean_attributes_iter<'a>(
     let mut out = CleanAttrs::new();
     let mut seen: Option<std::collections::HashSet<&'a str>> = None;
     for (key, value) in raw {
-        let name: &'a str = match key.strip_prefix("data-") {
-            Some(rest) if HTML_ATTRIBUTES.binary_search(&rest).is_err() => rest,
-            _ if key == "xml:lang" => "lang",
-            _ => key,
-        };
+        let name = clean_attr_key(key);
         let is_new = match &mut seen {
             Some(set) => set.insert(name),
             None => {
@@ -1471,19 +1618,37 @@ pub(crate) fn to_attr_excluding(attributes: &[(&str, &str)], exclude: &[&str]) -
     if attributes.is_empty() {
         return Attr::default();
     }
-    let id = Text::new(attribute(attributes, "id").unwrap_or_default());
-    let mut classes: Vec<Text> = match attribute(attributes, "class") {
-        Some(class) if !class.is_empty() => class.split_whitespace().map(Text::new).collect(),
-        _ => Vec::new(),
-    };
-    if let Some(types) = attribute(attributes, "epub:type") {
-        classes.extend(types.split_whitespace().map(Text::new));
-    }
+    let mut id = Text::default();
+    let mut classes: Vec<Text> = Vec::new();
+    let mut epub_types: Option<&str> = None;
     let mut rest = Vec::new();
     for &(key, value) in attributes {
-        if key != "id" && key != "class" && !exclude.contains(&key) {
-            rest.push((Text::new(key), Text::new(value)));
+        match key {
+            "id" => id = Text::new(value),
+            "class" => {
+                if !value.is_empty() {
+                    if !value.bytes().any(|b| b <= b' ' || b >= 0x80) {
+                        classes.push(Text::new(value));
+                    } else {
+                        classes.extend(value.split_whitespace().map(Text::new));
+                    }
+                }
+            }
+            "epub:type" => {
+                epub_types = Some(value);
+                if !exclude.contains(&key) {
+                    rest.push((Text::new(key), Text::new(value)));
+                }
+            }
+            _ => {
+                if !exclude.contains(&key) {
+                    rest.push((Text::new(key), Text::new(value)));
+                }
+            }
         }
+    }
+    if let Some(types) = epub_types {
+        classes.extend(types.split_whitespace().map(Text::new));
     }
     Attr::new(id, classes, rest)
 }
@@ -1491,6 +1656,17 @@ pub(crate) fn to_attr_excluding(attributes: &[(&str, &str)], exclude: &[&str]) -
 /// Escapes the characters that Pandoc escapes in a URL.
 pub(crate) fn escape_uri(url: &str) -> Text {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let needs_escape = |b: u8| {
+        b <= 0x20
+            || b >= 0x80
+            || matches!(
+                b,
+                b'<' | b'>' | b'|' | b'"' | b'{' | b'}' | b'[' | b']' | b'^' | b'`'
+            )
+    };
+    if !url.bytes().any(needs_escape) {
+        return Text::new(url);
+    }
     let mut out = Text::with_capacity(url.len());
     for c in url.chars() {
         if is_haskell_space(c)

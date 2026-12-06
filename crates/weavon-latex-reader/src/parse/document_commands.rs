@@ -204,9 +204,12 @@ impl<'a, 'c> Parser<'a, 'c> {
     /// that calls it ends.
     fn paragraph(&mut self, blocks: &mut Vec<Block>) -> R<()> {
         let before = self.bumps;
-        let mut inlines = Inlines::default();
-        let read = self.inlines_into(&mut inlines, Until::Paragraph);
-        inlines.flush_into(blocks);
+        let mut inlines = self.take_inlines();
+        let read = self.inlines_into_trimmed(&mut inlines, Until::Paragraph);
+        let trimmed = self.finish_inlines_trimmed(inlines);
+        if !trimmed.is_empty() {
+            blocks.push(Block::Para(trimmed));
+        }
         read?;
         if self.bumps == before {
             self.bump();
@@ -381,8 +384,11 @@ impl<'a, 'c> Parser<'a, 'c> {
                     .bump()
                     .map(|token| self.tok_text_cow(&token))
                     .unwrap_or_default();
-                let mut content = Inlines::default();
-                self.skip_dimension(name, &source, &mut content)?;
+                let mut content = self.take_inlines();
+                if let Err(err) = self.skip_dimension(name, &source, &mut content) {
+                    self.recycle_inlines(content);
+                    return Err(err);
+                }
                 if matches!(
                     self.scan()
                         .find(|tok| tok.kind() != Kind::Space)
@@ -392,9 +398,14 @@ impl<'a, 'c> Parser<'a, 'c> {
                 {
                     let (_, text) = &mut **b;
                     blocks.push(Block::raw_block(Format::new("latex"), std::mem::take(text)));
+                    self.recycle_inlines(content);
                 } else {
-                    self.inlines_into(&mut content, Until::Paragraph)?;
-                    content.flush_into(blocks);
+                    let read = self.inlines_into_trimmed(&mut content, Until::Paragraph);
+                    let trimmed = self.finish_inlines_trimmed(content);
+                    if !trimmed.is_empty() {
+                        blocks.push(Block::Para(trimmed));
+                    }
+                    read?;
                 }
                 Ok(true)
             }
@@ -798,8 +809,9 @@ impl<'a, 'c> Parser<'a, 'c> {
         wrap: impl FnOnce(Vec<Inline>) -> Inline,
     ) -> R<()> {
         self.skip_word_spaces();
-        let rest = self.inlines(until)?;
-        push_extracting_spaces(out, rest.0, wrap);
+        let mut rest = self.inlines(until)?;
+        push_extracting_spaces_from(out, &mut rest, wrap);
+        self.recycle_inlines(rest);
         Ok(())
     }
 }
@@ -824,7 +836,11 @@ fn split_on_word(tokens: Vec<Tok>, word: &str, input: &str, pool: &TextPool) -> 
 
 /// The heading level of a sectioning command before the shift of `\part`
 /// and `\chapter`.
+#[inline]
 pub(super) fn sectioning_level(name: &str) -> Option<i64> {
+    if !matches!(name.as_bytes().first(), Some(b'p' | b'c' | b's')) {
+        return None;
+    }
     Some(match name {
         "part" => -1,
         "chapter" => 0,

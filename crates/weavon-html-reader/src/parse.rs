@@ -33,12 +33,13 @@ use uri::{BaseUri, resolve_against, uri_parts};
 use crate::iframe::Outcome;
 use crate::table::CellBudget;
 use crate::text::{
-    Inlines, TextMode, attribute, clean_attributes, clean_attributes_iter, escape_uri, is_blank,
-    quoted_text_inlines, read_integer, style_property, text_inlines, to_attr, to_attr_excluding,
+    CleanAttrs, Inlines, TextMode, attribute, clean_attributes_iter, clean_compact_attributes,
+    escape_uri, is_blank, quoted_text_inlines, read_integer, style_property, text_inlines, to_attr,
+    to_attr_excluding,
 };
 use weavon_tagsoup::{
-    AttrRange, BorrowedAttr, BorrowedToken, BorrowedTokenKind, BorrowedTokens, escape_into,
-    render_close, render_comment, render_open_borrowed,
+    AttrRange, CompactKind, CompactTokenView, CompactTokens, escape_into, render_close,
+    render_comment, render_open_compact,
 };
 
 /// Why a rule stops.
@@ -74,86 +75,194 @@ const FAILED_BLOCK: u8 = 4;
 const FAILED_DEFINITION_PART: u8 = 8;
 
 /// The tags of HTML that are block-level for Pandoc. The close tag of one of
-/// them ends an open `p` element. The list is sorted. Found with the oracle
-/// from a list of candidates.
-#[rustfmt::skip]
-const HTML_BLOCK_TAGS: &[&str] = &[
-    "!DOCTYPE", "?xml", "address", "article", "aside", "blockquote", "body", "canvas", "caption",
-    "center", "col", "colgroup", "dd", "details", "dir", "div", "dl", "dt", "fieldset",
-    "figcaption", "figure", "footer", "form", "frameset", "h1", "h2", "h3", "h4", "h5", "h6",
-    "head", "header", "hgroup", "hr", "html", "isindex", "li", "main", "menu", "meta", "nav",
-    "noframes", "ol", "output", "p", "pre", "script", "section", "style", "summary", "table",
-    "tbody", "td", "textarea", "tfoot", "th", "thead", "tr", "ul",
-];
+/// them ends an open `p` element.
+#[inline]
+fn is_html_block_tag(name: &str) -> bool {
+    matches!(
+        name,
+        "!DOCTYPE"
+            | "?xml"
+            | "address"
+            | "article"
+            | "aside"
+            | "blockquote"
+            | "body"
+            | "canvas"
+            | "caption"
+            | "center"
+            | "col"
+            | "colgroup"
+            | "dd"
+            | "details"
+            | "dir"
+            | "div"
+            | "dl"
+            | "dt"
+            | "fieldset"
+            | "figcaption"
+            | "figure"
+            | "footer"
+            | "form"
+            | "frameset"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "head"
+            | "header"
+            | "hgroup"
+            | "hr"
+            | "html"
+            | "isindex"
+            | "li"
+            | "main"
+            | "menu"
+            | "meta"
+            | "nav"
+            | "noframes"
+            | "ol"
+            | "output"
+            | "p"
+            | "pre"
+            | "script"
+            | "section"
+            | "style"
+            | "summary"
+            | "table"
+            | "tbody"
+            | "td"
+            | "textarea"
+            | "tfoot"
+            | "th"
+            | "thead"
+            | "tr"
+            | "ul"
+    )
+}
 
 /// The other tags that are block-level for Pandoc: tags of DocBook, of EPUB,
 /// and `title`. Their close tag inside a `p` element makes the element fail.
-/// The list is sorted.
-#[rustfmt::skip]
-const OTHER_BLOCK_TAGS: &[&str] = &[
-    "bibliolist", "calloutlist", "case", "caution", "classsynopsis", "cmdsynopsis", "default",
-    "epigraph", "equation", "example", "formalpara", "funcsynopsis", "glosslist", "important",
-    "informalequation", "informalexample", "informalfigure", "informaltable", "itemizedlist",
-    "literallayout", "mediaobject", "msgset", "note", "orderedlist", "para", "procedure",
-    "programlisting", "programlistingco", "qandaset", "screen", "screenco", "screenshot",
-    "segmentedlist", "sidebar", "simpara", "simplelist", "switch", "synopsis", "task", "tip",
-    "title", "variablelist", "warning",
-];
+#[inline]
+fn is_other_block_tag(name: &str) -> bool {
+    matches!(
+        name,
+        "bibliolist"
+            | "calloutlist"
+            | "case"
+            | "caution"
+            | "classsynopsis"
+            | "cmdsynopsis"
+            | "default"
+            | "epigraph"
+            | "equation"
+            | "example"
+            | "formalpara"
+            | "funcsynopsis"
+            | "glosslist"
+            | "important"
+            | "informalequation"
+            | "informalexample"
+            | "informalfigure"
+            | "informaltable"
+            | "itemizedlist"
+            | "literallayout"
+            | "mediaobject"
+            | "msgset"
+            | "note"
+            | "orderedlist"
+            | "para"
+            | "procedure"
+            | "programlisting"
+            | "programlistingco"
+            | "qandaset"
+            | "screen"
+            | "screenco"
+            | "screenshot"
+            | "segmentedlist"
+            | "sidebar"
+            | "simpara"
+            | "simplelist"
+            | "switch"
+            | "synopsis"
+            | "task"
+            | "tip"
+            | "title"
+            | "variablelist"
+            | "warning"
+    )
+}
 
-/// The tags that are block-level or inline. The list is sorted.
-#[rustfmt::skip]
-const EITHER_TAGS: &[&str] = &[
-    "applet", "area", "audio", "button", "del", "embed", "iframe", "ins", "map", "noscript",
-    "object", "progress", "source", "svg", "track", "video",
-];
+/// The tags that are block-level or inline.
+#[inline]
+fn is_either_name(name: &str) -> bool {
+    name.starts_with(['?', '!'])
+        || matches!(
+            name,
+            "applet"
+                | "area"
+                | "audio"
+                | "button"
+                | "del"
+                | "embed"
+                | "iframe"
+                | "ins"
+                | "map"
+                | "noscript"
+                | "object"
+                | "progress"
+                | "source"
+                | "svg"
+                | "track"
+                | "video"
+        )
+}
 
-/// The open tags that end an open `p` element. The list is sorted.
-const CLOSES_P: &[&str] = &[
-    "address",
-    "article",
-    "aside",
-    "blockquote",
-    "dir",
-    "div",
-    "dl",
-    "fieldset",
-    "footer",
-    "form",
-    "h1",
-    "h2",
-    "h3",
-    "h4",
-    "h5",
-    "h6",
-    "header",
-    "hr",
-    "main",
-    "menu",
-    "nav",
-    "ol",
-    "p",
-    "pre",
-    "section",
-    "table",
-    "ul",
-];
+/// The open tags that end an open `p` element.
+#[inline]
+fn closes_p(name: &str) -> bool {
+    matches!(
+        name,
+        "address"
+            | "article"
+            | "aside"
+            | "blockquote"
+            | "dir"
+            | "div"
+            | "dl"
+            | "fieldset"
+            | "footer"
+            | "form"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "header"
+            | "hr"
+            | "main"
+            | "menu"
+            | "nav"
+            | "ol"
+            | "p"
+            | "pre"
+            | "section"
+            | "table"
+            | "ul"
+    )
+}
 
 /// A rule that reads one block element of the parser `P`.
 type BlockRule<P> = fn(&mut P, &mut Vec<Block>) -> Parse<()>;
 
-fn in_list(list: &[&str], name: &str) -> bool {
-    list.binary_search(&name).is_ok()
-}
-
+#[inline]
 fn is_block_name(name: &str) -> bool {
-    in_list(HTML_BLOCK_TAGS, name) || in_list(OTHER_BLOCK_TAGS, name)
+    is_html_block_tag(name) || is_other_block_tag(name)
 }
 
-/// A processing instruction and a declaration are block-level or inline too.
-fn is_either_name(name: &str) -> bool {
-    in_list(EITHER_TAGS, name) || name.starts_with(['?', '!'])
-}
-
+#[inline]
 fn is_heading(name: &str) -> bool {
     matches!(name, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
 }
@@ -162,13 +271,28 @@ fn is_heading(name: &str) -> bool {
 fn closes(opening: &str, open: &str) -> bool {
     match (opening, open) {
         (_, "body" | "html") => false,
-        ("body", "head") | ("a", "a") | ("li", "li") => true,
+        // Fast path for the most common inline tags: they never close
+        // normal containers except raw-text/metadata elements.
+        (
+            "em" | "strong" | "code" | "span" | "i" | "b" | "br" | "img" | "small" | "sub" | "sup"
+            | "u" | "s" | "q",
+            _,
+        ) => matches!(
+            open,
+            "meta" | "option" | "style" | "script" | "textarea" | "title" | "select"
+        ),
+        ("a", "a") => true,
+        ("a", _) => matches!(
+            open,
+            "meta" | "option" | "style" | "script" | "textarea" | "title" | "select"
+        ),
+        ("body", "head") | ("li", "li") => true,
         ("th" | "td", "th" | "td") => true,
         ("tr", "th" | "td" | "tr" | "colgroup") => true,
         ("dd" | "dt", "dd" | "dt") => true,
         ("rt", "rb") => true,
         ("optgroup", "optgroup" | "option") | ("option", "option") => true,
-        (_, "p") if in_list(CLOSES_P, opening) => true,
+        (_, "p") if closes_p(opening) => true,
         (_, "meta") => true,
         ("form", "form") | ("label", "label") | ("map", "map") | ("object", "object") => true,
         (_, "option" | "style" | "script" | "textarea" | "title") => true,
@@ -188,13 +312,15 @@ fn closes(opening: &str, open: &str) -> bool {
 
 /// Returns, for each token, the index of the next `dt` or `dd` open tag or
 /// `dl` close tag at or after it, or the length of the list.
-fn next_definition_parts(toks: &[BorrowedToken<'_>]) -> Vec<usize> {
-    let mut next = vec![toks.len(); toks.len()];
-    let mut part = toks.len();
-    for (index, token) in toks.iter().enumerate().rev() {
-        let is_part = match &token.kind {
-            BorrowedTokenKind::Open(name, _) => matches!(name.as_ref(), "dt" | "dd"),
-            BorrowedTokenKind::Close(name) => name == "dl",
+fn next_definition_parts(input: &str, tokens: &CompactTokens) -> Vec<usize> {
+    let len = tokens.tokens.len();
+    let mut next = vec![len; len];
+    let mut part = len;
+    for index in (0..len).rev() {
+        let tok = tokens.tokens[index];
+        let is_part = match tok.kind() {
+            CompactKind::Open => matches!(tokens.resolve(input, tok.text), "dt" | "dd"),
+            CompactKind::Close => tokens.resolve(input, tok.text) == "dl",
             _ => false,
         };
         if is_part {
@@ -225,8 +351,7 @@ type ReadIframe<'a> = dyn FnMut(&str, usize) -> Outcome + 'a;
 pub(crate) struct Parser<'a> {
     input: &'a str,
     line_index: std::cell::OnceCell<weavon_tagsoup::LineIndex>,
-    toks: &'a [BorrowedToken<'a>],
-    attrs: &'a [BorrowedAttr<'a>],
+    tokens: &'a CompactTokens,
     xml_limits: XmlLimits,
     pos: usize,
     extensions: Extensions,
@@ -273,14 +398,16 @@ pub(crate) struct Parser<'a> {
     iframes: std::collections::HashMap<usize, Outcome>,
     /// The source spans, for `Context::track_source_spans`.
     pub(crate) spans: Option<weavon_core::SpanRecorder>,
+    /// Reusable scratch `Vec<Inline>` buffers shared across blocks and inline elements.
+    inline_bufs: Vec<Vec<Inline>>,
 }
 
 impl<'a> Parser<'a> {
     /// Returns the input span of the tokens from `start` up to the current
     /// token.
     fn token_span(&self, start: usize) -> Option<weavon_core::SourceSpan> {
-        let first = self.toks.get(start)?;
-        let last = self.toks.get(self.pos.checked_sub(1)?)?;
+        let first = self.tokens.tokens.get(start)?;
+        let last = self.tokens.tokens.get(self.pos.checked_sub(1)?)?;
         (self.pos > start).then(|| weavon_core::SourceSpan::new(first.bytes.0, last.bytes.1))
     }
 
@@ -297,19 +424,17 @@ impl<'a> Parser<'a> {
 
     pub(crate) fn new(
         input: &'a str,
-        borrowed: &'a BorrowedTokens<'a>,
+        tokens: &'a CompactTokens,
         extensions: Extensions,
         source: Text,
         limits: &Limits,
     ) -> Self {
-        let toks = borrowed.tokens.as_slice();
-        let attrs = borrowed.attrs.as_slice();
-        let tokens = u64::try_from(toks.len()).unwrap_or(u64::MAX);
+        let tok_len = tokens.tokens.len();
+        let token_count = u64::try_from(tok_len).unwrap_or(u64::MAX);
         Parser {
             input,
             line_index: std::cell::OnceCell::new(),
-            toks,
-            attrs,
+            tokens,
             xml_limits: XmlLimits::from_limits(limits),
             pos: 0,
             extensions,
@@ -317,8 +442,10 @@ impl<'a> Parser<'a> {
             depth: 0,
             max_depth: limits.max_nesting_depth,
             steps: 0,
-            max_steps: tokens.saturating_add(16).saturating_mul(STEPS_PER_TOKEN),
-            failed: vec![0; toks.len()],
+            max_steps: token_count
+                .saturating_add(16)
+                .saturating_mul(STEPS_PER_TOKEN),
+            failed: vec![0; tok_len],
             in_plain: false,
             mode: TextMode::Normal,
             quote_context: None,
@@ -342,7 +469,50 @@ impl<'a> Parser<'a> {
             read_iframe: None,
             iframes: std::collections::HashMap::new(),
             spans: None,
+            inline_bufs: Vec::new(),
         }
+    }
+
+    #[inline]
+    pub(crate) fn take_inlines(&mut self) -> Inlines {
+        Inlines(
+            self.inline_bufs
+                .pop()
+                .unwrap_or_else(|| Vec::with_capacity(32)),
+        )
+    }
+
+    #[inline]
+    pub(crate) fn recycle_inlines(&mut self, mut inlines: Inlines) {
+        inlines.0.clear();
+        if inlines.0.capacity() >= 16 && self.inline_bufs.len() < 32 {
+            self.inline_bufs.push(inlines.0);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn finish_inlines(&mut self, mut inlines: Inlines) -> Vec<Inline> {
+        let exact = inlines.drain_exact();
+        self.recycle_inlines(inlines);
+        exact
+    }
+
+    #[inline]
+    pub(crate) fn finish_inlines_trimmed(&mut self, mut inlines: Inlines) -> Vec<Inline> {
+        let exact = inlines.drain_trimmed_exact();
+        self.recycle_inlines(inlines);
+        exact
+    }
+
+    #[inline]
+    pub(crate) fn push_wrapped(
+        &mut self,
+        mut content: Inlines,
+        out: &mut Inlines,
+        wrap: impl FnOnce(Vec<Inline>) -> Inline,
+    ) {
+        content.push_wrapped_from(out, wrap);
+        self.recycle_inlines(content);
     }
 
     fn has(&self, extension: Extension) -> bool {
@@ -350,17 +520,46 @@ impl<'a> Parser<'a> {
     }
 
     #[inline]
-    pub(crate) fn peek(&self) -> Option<&'a BorrowedTokenKind<'a>> {
-        self.toks.get(self.pos).map(|token| &token.kind)
+    pub(crate) fn peek(&self) -> Option<CompactTokenView<'a>> {
+        self.tokens.view(self.input, self.pos)
     }
 
     #[inline]
-    pub(crate) fn attrs(&self, range: AttrRange) -> &'a [BorrowedAttr<'a>] {
-        self.attrs.get(range.as_range()).unwrap_or_default()
+    pub(crate) fn view_at(&self, index: usize) -> Option<CompactTokenView<'a>> {
+        self.tokens.view(self.input, index)
     }
 
+    #[inline]
+    pub(crate) fn clean_attrs(&self, range: AttrRange) -> CleanAttrs<'a> {
+        clean_compact_attributes(self.input, self.tokens, self.tokens.raw_attrs(range))
+    }
+
+    #[inline]
+    pub(crate) fn raw_attr(&self, range: AttrRange, name: &str) -> Option<&'a str> {
+        for a in self.tokens.raw_attrs(range) {
+            if self.tokens.resolve(self.input, a.key) == name {
+                return Some(self.tokens.resolve(self.input, a.value));
+            }
+        }
+        None
+    }
+
+    #[inline]
+    pub(crate) fn raw_attrs_iter(
+        &self,
+        range: AttrRange,
+    ) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
+        let input = self.input;
+        let tokens = self.tokens;
+        tokens
+            .raw_attrs(range)
+            .iter()
+            .map(move |a| (tokens.resolve(input, a.key), tokens.resolve(input, a.value)))
+    }
+
+    #[inline]
     fn at_end(&self) -> bool {
-        self.pos >= self.toks.len()
+        self.pos >= self.tokens.tokens.len()
     }
 
     pub(crate) fn step(&mut self) -> Parse<()> {
@@ -404,7 +603,7 @@ impl<'a> Parser<'a> {
     }
 
     fn position(&self, index: usize) -> SourcePos {
-        let (line, column) = self.toks.get(index).map_or((1, 1), |token| {
+        let (line, column) = self.tokens.tokens.get(index).map_or((1, 1), |token| {
             let idx = self
                 .line_index
                 .get_or_init(|| weavon_tagsoup::LineIndex::new(self.input));
@@ -415,13 +614,13 @@ impl<'a> Parser<'a> {
 
     /// Renders the token at `index` as HTML text.
     fn render(&self, index: usize, out: &mut String) {
-        match self.toks.get(index).map(|token| &token.kind) {
-            Some(BorrowedTokenKind::Open(name, attributes)) => {
-                render_open_borrowed(name, self.attrs(*attributes), out);
+        match self.view_at(index) {
+            Some(CompactTokenView::Open(name, attributes)) => {
+                render_open_compact(name, self.input, self.tokens, attributes, out);
             }
-            Some(BorrowedTokenKind::Close(name)) => render_close(name, out),
-            Some(BorrowedTokenKind::Comment(text)) => render_comment(text, out),
-            Some(BorrowedTokenKind::Text(text)) => out.push_str(text),
+            Some(CompactTokenView::Close(name)) => render_close(name, out),
+            Some(CompactTokenView::Comment(text)) => render_comment(text, out),
+            Some(CompactTokenView::Text(text)) => out.push_str(text),
             None => {}
         }
     }
@@ -434,10 +633,14 @@ impl<'a> Parser<'a> {
         let table = match self.close_tables.iter().position(|(key, _)| *key == name) {
             Some(index) => index,
             None => {
-                let mut table = vec![u32::MAX; self.toks.len() + 1];
+                let len = self.tokens.tokens.len();
+                let mut table = vec![u32::MAX; len + 1];
                 let mut next = u32::MAX;
-                for (index, token) in self.toks.iter().enumerate().rev() {
-                    if matches!(&token.kind, BorrowedTokenKind::Close(close) if close == name) {
+                for index in (0..len).rev() {
+                    let tok = self.tokens.tokens[index];
+                    if tok.kind() == CompactKind::Close
+                        && self.tokens.resolve(self.input, tok.text) == name
+                    {
                         next = u32::try_from(index).unwrap_or(u32::MAX);
                     }
                     if let Some(slot) = table.get_mut(index) {
@@ -463,7 +666,7 @@ impl<'a> Parser<'a> {
     /// token, or the end of the input.
     fn element_end(&mut self, name: &'static str) -> usize {
         self.next_close(name)
-            .map_or(self.toks.len(), |close| close + 1)
+            .map_or(self.tokens.tokens.len(), |close| close + 1)
     }
 
     /// Consumes the tokens up to `end` as markup that Pandoc does not read.
@@ -479,17 +682,17 @@ impl<'a> Parser<'a> {
         let mut raw = String::new();
         let mut raw_text: Option<&str> = None;
         for index in start..end {
-            match self.toks.get(index).map(|token| &token.kind) {
-                Some(BorrowedTokenKind::Text(text)) if escape && raw_text.is_none() => {
+            match self.view_at(index) {
+                Some(CompactTokenView::Text(text)) if escape && raw_text.is_none() => {
                     escape_into(text, &mut raw);
                     continue;
                 }
-                Some(BorrowedTokenKind::Open(name, _))
-                    if raw_text.is_none() && matches!(name.as_ref(), "script" | "style") =>
+                Some(CompactTokenView::Open(name, _))
+                    if raw_text.is_none() && matches!(name, "script" | "style") =>
                 {
-                    raw_text = Some(name.as_ref());
+                    raw_text = Some(name);
                 }
-                Some(BorrowedTokenKind::Close(name)) if raw_text == Some(name.as_ref()) => {
+                Some(CompactTokenView::Close(name)) if raw_text == Some(name) => {
                     raw_text = None;
                 }
                 _ => {}
@@ -513,33 +716,32 @@ impl<'a> Parser<'a> {
     pub(crate) fn ends(&mut self, tag: &str) -> bool {
         self.ended_at_eof = self.at_end();
         match self.peek() {
+            Some(CompactTokenView::Text(_) | CompactTokenView::Comment(_)) => false,
             None => true,
-            Some(BorrowedTokenKind::Close(name))
-                if name == tag
-                    || matches!(name.as_ref(), "td" | "th") && matches!(tag, "td" | "th") =>
+            Some(CompactTokenView::Close(name))
+                if name == tag || matches!(name, "td" | "th") && matches!(tag, "td" | "th") =>
             {
                 self.pos += 1;
                 true
             }
-            Some(BorrowedTokenKind::Open(name, _)) => closes(name, tag),
+            Some(CompactTokenView::Open(name, _)) => closes(name, tag),
             // The close tag of a table cell ends each open block element.
-            Some(BorrowedTokenKind::Close(name))
-                if matches!(name.as_ref(), "td" | "th") && is_block_name(tag) =>
+            Some(CompactTokenView::Close(name))
+                if matches!(name, "td" | "th") && is_block_name(tag) =>
             {
                 true
             }
-            Some(BorrowedTokenKind::Close(name)) => match tag {
-                "li" => matches!(name.as_ref(), "ul" | "ol"),
+            Some(CompactTokenView::Close(name)) => match tag {
+                "li" => matches!(name, "ul" | "ol"),
                 "dd" | "dt" => name == "dl",
                 "td" | "th" => {
-                    matches!(name.as_ref(), "tr" | "tbody" | "thead" | "tfoot" | "table")
+                    matches!(name, "tr" | "tbody" | "thead" | "tfoot" | "table")
                 }
-                "tr" => matches!(name.as_ref(), "tbody" | "thead" | "tfoot" | "table"),
+                "tr" => matches!(name, "tbody" | "thead" | "tfoot" | "table"),
                 "thead" | "tbody" | "tfoot" | "caption" | "colgroup" => name == "table",
-                "p" => in_list(HTML_BLOCK_TAGS, name),
+                "p" => is_html_block_tag(name),
                 _ => false,
             },
-            Some(_) => false,
         }
     }
 
@@ -568,8 +770,8 @@ impl<'a> Parser<'a> {
 impl<'a> Parser<'a> {
     pub(crate) fn previous_is_close(&self, tag: &str) -> bool {
         matches!(
-            self.pos.checked_sub(1).and_then(|index| self.toks.get(index)),
-            Some(BorrowedToken { kind: BorrowedTokenKind::Close(name), .. }) if name == tag
+            self.pos.checked_sub(1).and_then(|index| self.view_at(index)),
+            Some(CompactTokenView::Close(name)) if name == tag
         )
     }
 
@@ -581,13 +783,6 @@ impl<'a> Parser<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_tag_lists_are_sorted_for_the_binary_search() {
-        for list in [HTML_BLOCK_TAGS, OTHER_BLOCK_TAGS, EITHER_TAGS, CLOSES_P] {
-            assert!(list.windows(2).all(|pair| pair[0] < pair[1]), "{list:?}");
-        }
-    }
 
     #[test]
     fn a_block_tag_ends_an_inline_element() {

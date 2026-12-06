@@ -10,10 +10,10 @@ use weavon_ast::{
 
 use crate::parse::{Parse, Parser, Stop};
 use crate::text::{
-    attribute, clean_attributes, is_blank, is_haskell_space, read_decimal, read_integer, to_attr,
+    CleanAttrs, attribute, is_blank, is_haskell_space, read_decimal, read_integer, to_attr,
     to_attr_excluding,
 };
-use weavon_tagsoup::{BorrowedAttr, BorrowedTokenKind};
+use weavon_tagsoup::CompactTokenView;
 
 /// The cost of a table for the budget of the document: one for each column
 /// specification, and one for each grid slot that no cell of the input
@@ -61,14 +61,12 @@ struct ReadCell {
 type ReadRow = (Attr, Vec<ReadCell>);
 
 fn at_open(parser: &Parser<'_>, tag: &str) -> bool {
-    matches!(parser.peek(), Some(BorrowedTokenKind::Open(name, _)) if name == tag)
+    matches!(parser.peek(), Some(CompactTokenView::Open(name, _)) if name == tag)
 }
 
 fn open_attr(parser: &Parser<'_>) -> Attr {
     match parser.peek() {
-        Some(BorrowedTokenKind::Open(_, attr_range)) => {
-            to_attr(&clean_attributes(parser.attrs(*attr_range)))
-        }
+        Some(CompactTokenView::Open(_, attr_range)) => to_attr(&parser.clean_attrs(attr_range)),
         _ => Attr::default(),
     }
 }
@@ -77,8 +75,8 @@ fn open_attr(parser: &Parser<'_>) -> Attr {
 fn skip_blank(parser: &mut Parser<'_>) {
     while let Some(kind) = parser.peek() {
         match kind {
-            BorrowedTokenKind::Text(text) if is_blank(text) => parser.advance(),
-            BorrowedTokenKind::Comment(_) => parser.advance(),
+            CompactTokenView::Text(text) if is_blank(text) => parser.advance(),
+            CompactTokenView::Comment(_) => parser.advance(),
             _ => return,
         }
     }
@@ -137,8 +135,7 @@ pub(crate) fn table(parser: &mut Parser<'_>, out: &mut Vec<Block>) -> Parse<()> 
                 }
                 bodies.push((Attr::default(), rows));
                 // Rows without an open `tbody` tag can end with its close tag.
-                if matches!(parser.peek(), Some(BorrowedTokenKind::Close(name)) if name == "tbody")
-                {
+                if matches!(parser.peek(), Some(CompactTokenView::Close("tbody"))) {
                     parser.advance();
                 }
             } else {
@@ -152,7 +149,7 @@ pub(crate) fn table(parser: &mut Parser<'_>, out: &mut Vec<Block>) -> Parse<()> 
         }
         // A table needs its close tag.
         match parser.peek() {
-            Some(BorrowedTokenKind::Close(name)) if name == "table" => parser.advance(),
+            Some(CompactTokenView::Close("table")) => parser.advance(),
             _ => return Err(Stop::Fail),
         }
         build(
@@ -206,13 +203,12 @@ fn columns(parser: &mut Parser<'_>) -> Parse<Vec<Width>> {
 }
 
 fn column(parser: &mut Parser<'_>, widths: &mut Vec<Width>) {
-    let raw_attrs = match parser.peek() {
-        Some(BorrowedTokenKind::Open(_, attr_range)) => parser.attrs(*attr_range),
-        _ => &[],
+    let clean = match parser.peek() {
+        Some(CompactTokenView::Open(_, attr_range)) => parser.clean_attrs(attr_range),
+        _ => CleanAttrs::new(),
     };
-    let clean = clean_attributes(raw_attrs);
     parser.advance();
-    if matches!(parser.peek(), Some(BorrowedTokenKind::Close(name)) if name == "col") {
+    if matches!(parser.peek(), Some(CompactTokenView::Close("col"))) {
         parser.advance();
     }
     // A relative width (`2*`) is only a `width` attribute. Its factor is an
@@ -265,12 +261,10 @@ fn section(parser: &mut Parser<'_>, tag: &str) -> Parse<(Attr, Vec<ReadRow>)> {
             parser.step()?;
             skip_blank(parser);
             match parser.peek() {
-                Some(BorrowedTokenKind::Open(name, _))
-                    if matches!(name.as_ref(), "tbody" | "tfoot") =>
-                {
+                Some(CompactTokenView::Open(name @ ("tbody" | "tfoot"), _)) => {
                     rows.extend(section_rows(parser, name)?);
                 }
-                Some(BorrowedTokenKind::Open(name, _)) if name == "tr" => rows.push(row(parser)?),
+                Some(CompactTokenView::Open("tr", _)) => rows.push(row(parser)?),
                 _ => break,
             }
         }
@@ -309,14 +303,14 @@ fn row(parser: &mut Parser<'_>) -> Parse<ReadRow> {
                 break;
             }
             match parser.peek() {
-                Some(BorrowedTokenKind::Open(name, attr_range)) if name == "td" || name == "th" => {
-                    let attributes = parser.attrs(*attr_range);
+                Some(CompactTokenView::Open(name @ ("td" | "th"), attr_range)) => {
+                    let clean = parser.clean_attrs(attr_range);
                     let content = parser.blocks_in(name)?;
                     cells.push(ReadCell {
                         is_header: name == "th",
                         explicitly_closed: parser.previous_is_close("td")
                             || parser.previous_is_close("th"),
-                        cell: cell(attributes, content),
+                        cell: cell(&clean, content),
                     });
                 }
                 _ => return Err(Stop::Fail),
@@ -327,9 +321,8 @@ fn row(parser: &mut Parser<'_>) -> Parse<ReadRow> {
     Ok((attr, cells))
 }
 
-fn cell(attributes: &[BorrowedAttr<'_>], content: Vec<Block>) -> Cell {
-    let clean = clean_attributes(attributes);
-    let span = |name: &str| attribute(&clean, name).and_then(read_integer).unwrap_or(1);
+fn cell(clean: &CleanAttrs<'_>, content: Vec<Block>) -> Cell {
+    let span = |name: &str| attribute(clean, name).and_then(read_integer).unwrap_or(1);
     let (row_span, col_span) = (span("rowspan"), span("colspan"));
     let alignment = |name: &str| match name {
         "left" => Some(Alignment::AlignLeft),
@@ -337,9 +330,9 @@ fn cell(attributes: &[BorrowedAttr<'_>], content: Vec<Block>) -> Cell {
         "center" => Some(Alignment::AlignCenter),
         _ => None,
     };
-    let mut align = attribute(&clean, "align").and_then(alignment);
+    let mut align = attribute(clean, "align").and_then(alignment);
     let mut style_out: Option<Text> = None;
-    if let Some(style) = attribute(&clean, "style") {
+    if let Some(style) = attribute(clean, "style") {
         let mut kept = Text::default();
         for declaration in style.split(';') {
             let Some((name, value)) = declaration.split_once(':') else {
@@ -361,7 +354,7 @@ fn cell(attributes: &[BorrowedAttr<'_>], content: Vec<Block>) -> Cell {
         }
         style_out = Some(kept);
     }
-    let mut attr = to_attr_excluding(&clean, &["align", "rowspan", "colspan"]);
+    let mut attr = to_attr_excluding(clean, &["align", "rowspan", "colspan"]);
     match style_out {
         Some(style) if style.is_empty() => attr.attributes.retain(|(key, _)| key != "style"),
         Some(style) => {

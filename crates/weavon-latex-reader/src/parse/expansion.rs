@@ -210,17 +210,30 @@ impl EnvironmentMacro {
     }
 }
 
-/// First-byte mask of built-in expandable control words when `flags` is empty
-/// and `math_mode` is `None`: `bgroup`/`begin`, `egroup`/`expandafter`/`end`,
-/// `xspace`, `if*`, `newif`, `If*`, `ShowCommand`, plus bit 127 for non-ASCII.
-const EXPAND_BUILTIN_FIRST_MASK: u128 = (1u128 << b'b')
-    | (1u128 << b'e')
-    | (1u128 << b'x')
-    | (1u128 << b'i')
-    | (1u128 << b'n')
-    | (1u128 << b'I')
-    | (1u128 << b'S')
-    | (1u128 << 127);
+/// Returns `true` if a control word starting with `(b0, b1)` (with length >= 5)
+/// can match any built-in expandable command in `expand_slow` when `flags` is
+/// empty and no user macros or user environments match.
+#[inline(always)]
+fn is_builtin_expandable_prefix(b0: u8, b1: u8) -> bool {
+    matches!(
+        (b0, b1),
+        (b'b', b'g')
+            | (b'e', b'g' | b'x')
+            | (b'x', b's')
+            | (b'i', b'f' | b'n')
+            | (b'n', b'e')
+            | (b't', b'o')
+            | (b'd', b'i')
+            | (b'f', b'p')
+            | (b's', b'k')
+            | (b'B', b'o')
+            | (b'E', b'x')
+            | (b'I', b'f')
+            | (b'P', b'r')
+            | (b'S', b'h')
+            | (b'U', b's')
+    )
+}
 
 impl<'a, 'c> Parser<'a, 'c> {
     /// Gives the parser the macros of `state`.
@@ -350,11 +363,34 @@ impl<'a, 'c> Parser<'a, 'c> {
             self.consume_field_definition(&name)?;
             self.skip_spaces();
         }
-        let result = self.inlines(Until::Close)?.trimmed();
+        let inlines = self.inlines(Until::Close)?;
+        let result = self.finish_inlines_trimmed(inlines);
         if self.peek_raw().is_some() {
             return Err(self.unexpected());
         }
         Ok(result)
+    }
+
+    /// Fast soundness-preserving check that a `Kind::Word` token cannot trigger
+    /// any branch of `expand_slow`, bypassing the slow macro lookup path.
+    #[inline]
+    fn word_cannot_expand(&self, tok: &Tok) -> bool {
+        if !self.flags.is_empty() {
+            return false;
+        }
+        let bytes = tok.text(self.input, &self.pool).as_bytes();
+        if bytes.len() < 2 || bytes[0] != b'\\' {
+            return false;
+        }
+        let w = &bytes[1..];
+        let b0 = w[0];
+        if !self.macros.is_empty() && self.macros.may_contain_byte(b0) {
+            return false;
+        }
+        if !self.environments.is_empty() && matches!(b0, b'b' | b'e') {
+            return false;
+        }
+        w.len() < 5 || !is_builtin_expandable_prefix(b0, w[1])
     }
 
     /// Expands macros until the next token is not a macro.
@@ -366,28 +402,23 @@ impl<'a, 'c> Parser<'a, 'c> {
         if tok.frozen {
             return Ok(());
         }
-        match tok.kind() {
-            Kind::Word => {
-                if tok.span.is_source()
-                    && self.flags.is_empty()
-                    && self.math_mode.is_none()
-                    && tok.span.len() >= 2
-                {
-                    let b = self.input.as_bytes()[tok.span.byte_start() + 1];
-                    let mask = EXPAND_BUILTIN_FIRST_MASK | self.macros.first_byte_mask();
-                    if (mask & (1u128 << b.min(127))) == 0 {
-                        return Ok(());
-                    }
+        match tok.tag() {
+            KindTag::Word => {
+                if self.word_cannot_expand(tok) {
+                    return Ok(());
                 }
                 self.expand_slow()
             }
-            Kind::Symbol(c)
-                if self.extensions.contains(Extension::LatexMacros)
-                    && self
-                        .macros
-                        .may_contain_byte(if c.is_ascii() { c as u8 } else { 127 }) =>
+            KindTag::Symbol
+                if !self.macros.is_empty() && self.extensions.contains(Extension::LatexMacros) =>
             {
-                self.expand_slow()
+                let p = tok.raw_payload();
+                let b = if p < 128 { p as u8 } else { 127 };
+                if self.macros.may_contain_byte(b) {
+                    self.expand_slow()
+                } else {
+                    Ok(())
+                }
             }
             _ => Ok(()),
         }

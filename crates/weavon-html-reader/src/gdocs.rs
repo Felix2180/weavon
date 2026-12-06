@@ -77,31 +77,110 @@ impl InlineStyle {
 /// Ordinary HTML pages that merely contain a `google.com/url?q=` redirect link
 /// are NOT classified as Google Docs HTML so their styles and markup stay intact.
 pub fn is_google_docs_html(input: &str) -> bool {
-    if input.contains("docs-internal-guid-") || input.contains("lst-kix_") {
-        return true;
+    #[inline(always)]
+    fn has_zero_byte_raw(x: u64) -> u64 {
+        x.wrapping_sub(0x0101_0101_0101_0101) & !x
     }
-    let has_style = contains_ascii_ci(input, "<style");
-    if input.contains("doc-content") && has_style {
+
+    const DASH: u64 = u64::from_le_bytes([b'-'; 8]);
+    const UNDERSCORE: u64 = u64::from_le_bytes([b'_'; 8]);
+    const LT: u64 = u64::from_le_bytes([b'<'; 8]);
+    const SEMI: u64 = u64::from_le_bytes([b';'; 8]);
+
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut has_style = false;
+    let mut has_utf8_meta = false;
+
+    let check_at = |i: usize, has_style: &mut bool, has_utf8_meta: &mut bool| -> bool {
+        match bytes[i] {
+            b'-' => {
+                if i >= 13
+                    && i + 6 <= len
+                    && bytes[i + 1] == b'g'
+                    && &bytes[i + 1..i + 6] == b"guid-"
+                    && &bytes[i - 13..i] == b"docs-internal"
+                {
+                    return true;
+                }
+            }
+            b'_' => {
+                if i >= 7 && bytes[i - 1] == b'x' && &bytes[i - 7..i] == b"lst-kix" {
+                    return true;
+                }
+            }
+            b'<' if !*has_style => {
+                if i + 6 <= len
+                    && (bytes[i + 1] | 0x20) == b's'
+                    && bytes[i + 1..i + 6].eq_ignore_ascii_case(b"style")
+                {
+                    *has_style = true;
+                }
+            }
+            b';' if !*has_utf8_meta
+                && i >= 18
+                && i + 16 <= len
+                && bytes[i + 1] == b' '
+                && matches!(bytes[i - 10], b'"' | b'\'')
+                && bytes[i + 15] == bytes[i - 10]
+                && bytes[i + 1..i + 15].eq_ignore_ascii_case(b" charset=utf-8")
+                && bytes[i - 9..i].eq_ignore_ascii_case(b"text/html")
+                && bytes[i - 18..i - 10].eq_ignore_ascii_case(b"content=") =>
+            {
+                *has_utf8_meta = true;
+            }
+            _ => {}
+        }
+        false
+    };
+
+    let (chunks, tail) = bytes.as_chunks::<8>();
+    let mut base = 0usize;
+    for chunk in chunks {
+        let w = u64::from_le_bytes(*chunk);
+        let mut mask = (has_zero_byte_raw(w ^ DASH)
+            | has_zero_byte_raw(w ^ UNDERSCORE)
+            | has_zero_byte_raw(w ^ LT)
+            | has_zero_byte_raw(w ^ SEMI))
+            & 0x8080_8080_8080_8080;
+        while mask != 0 {
+            let offset = (mask.trailing_zeros() >> 3) as usize;
+            if check_at(base + offset, &mut has_style, &mut has_utf8_meta) {
+                return true;
+            }
+            mask &= mask - 1;
+        }
+        base += 8;
+    }
+    for offset in 0..tail.len() {
+        if check_at(base + offset, &mut has_style, &mut has_utf8_meta) {
+            return true;
+        }
+    }
+
+    if !has_style && !has_utf8_meta {
+        return false;
+    }
+    if has_style && input.contains("doc-content") {
         return true;
     }
     let has_gdocs_css =
         has_style && (input.contains(".c0{") || input.contains(".c1{") || input.contains(".c0 {"));
+    if !has_gdocs_css && !has_utf8_meta {
+        return false;
+    }
     let has_gdocs_struct = input.contains("id=\"h.")
         || input.contains("id='h.")
         || input.contains("id=\"cmnt_ref")
         || input.contains("href=\"#cmnt");
-    if has_gdocs_css
-        && (has_gdocs_struct
-            || input.contains("class=\"c0\"")
+    if has_gdocs_struct {
+        return true;
+    }
+    has_gdocs_css
+        && (input.contains("class=\"c0\"")
             || input.contains("class=\"c1\"")
             || input.contains("class=\"c2\"")
             || input.contains("google.com/url?q="))
-    {
-        return true;
-    }
-    let has_utf8_meta = contains_ascii_ci(input, "content=\"text/html; charset=utf-8\"")
-        || contains_ascii_ci(input, "content='text/html; charset=utf-8'");
-    has_utf8_meta && has_gdocs_struct
 }
 
 /// Rewrites Google Docs HTML into clean semantic HTML before standard parsing.
@@ -338,15 +417,6 @@ fn is_unsafe_scheme(url: &str) -> bool {
     compact.starts_with("javascript:")
         || compact.starts_with("vbscript:")
         || compact.starts_with("data:")
-}
-
-fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
-    let h = haystack.as_bytes();
-    let n = needle_lower.as_bytes();
-    if n.is_empty() || n.len() > h.len() {
-        return false;
-    }
-    h.windows(n.len()).any(|win| win.eq_ignore_ascii_case(n))
 }
 
 fn is_void_or_decl(lower: &str) -> bool {
