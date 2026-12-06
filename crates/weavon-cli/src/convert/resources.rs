@@ -781,17 +781,22 @@ fn read_regular_file_nofollow(path: &str, max_bytes: Option<usize>) -> std::io::
                 .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC).bits())
                 .open(path)
         };
-        let mut opened = open_nb();
         #[cfg(target_os = "macos")]
-        if matches!(&opened, Err(err) if err.raw_os_error() == Some(93)) {
-            // Keep O_NONBLOCK on retry so a FIFO swapped in before open can never block.
-            for _ in 0..2 {
-                opened = open_nb();
-                if !matches!(&opened, Err(err) if err.raw_os_error() == Some(93)) {
-                    break;
+        let opened = {
+            let mut opened = open_nb();
+            if matches!(&opened, Err(err) if err.raw_os_error() == Some(93)) {
+                // Keep O_NONBLOCK on retry so a FIFO swapped in before open can never block.
+                for _ in 0..2 {
+                    opened = open_nb();
+                    if !matches!(&opened, Err(err) if err.raw_os_error() == Some(93)) {
+                        break;
+                    }
                 }
             }
-        }
+            opened
+        };
+        #[cfg(not(target_os = "macos"))]
+        let opened = open_nb();
         match opened {
             Ok(file) => file,
             Err(err) if err.raw_os_error() == Some(nix::errno::Errno::ELOOP as i32) => {

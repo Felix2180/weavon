@@ -189,19 +189,25 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let scrubs_metadata =
         rule.scrub_metadata || matches!(rule.profile, RedactProfile::Metadata | RedactProfile::All);
     let bytes = if spec.name == "pdf" {
-        let mut options = WriterOptions::default();
         if scrubs_metadata {
             // PDF/UA-1 and PDF/A-2u fallback title synthesis can copy the first
             // heading into Info /Title and XMP dc:title. Claim only PDF/A-2u
             // and suppress fallback title synthesis so scrubbed metadata stays empty.
+            let mut options = WriterOptions::default();
             options
                 .variables
                 .insert("pdf-standard", weavon_templates::Val::text("a-2u"));
             options
                 .variables
                 .insert("weavon-suppress-title", weavon_templates::Val::text("true"));
+            weavon_pdf::write_embedded_pdf_from_writer_options(&doc, &options, &mut context)?
+        } else {
+            weavon_pdf::write_embedded_pdf(
+                &doc,
+                &weavon_pdf::EmbeddedPdfOptions::default(),
+                &mut context,
+            )?
         }
-        weavon_pdf::write_embedded_pdf_from_writer_options(&doc, &options, &mut context)?
     } else {
         if matches!(
             spec.name.as_str(),

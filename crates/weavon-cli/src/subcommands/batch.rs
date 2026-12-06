@@ -3536,9 +3536,17 @@ fn load_generated_manifest(output_root: &Path) -> Option<GeneratedManifest> {
     let manifest_path = output_root.join(GENERATED_MANIFEST);
     let meta = std::fs::symlink_metadata(&manifest_path).ok()?;
     if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > (1 << 20) {
-        return None;
+        // Fail closed when a manifest path exists but cannot be trusted or read,
+        // so builds do not fall back to overwriting files by HTML generator tag.
+        return Some(GeneratedManifest {
+            entries: BTreeMap::new(),
+        });
     }
-    let text = std::fs::read_to_string(&manifest_path).ok()?;
+    let Ok(text) = std::fs::read_to_string(&manifest_path) else {
+        return Some(GeneratedManifest {
+            entries: BTreeMap::new(),
+        });
+    };
     let mut entries = BTreeMap::new();
     for line in text.lines() {
         if let Some((hash, raw_path)) = line.split_once('\t')
@@ -3599,7 +3607,9 @@ fn record_generated_outputs(
     for entry in entries.values() {
         let _ = writeln!(body, "{}\t{}", entry.hash, entry.path);
     }
-    let _ = write_bytes_atomic(&manifest_path, body.as_bytes());
+    if body.len() <= (1 << 20) {
+        let _ = write_bytes_atomic(&manifest_path, body.as_bytes());
+    }
 }
 
 fn is_generated_weavon_output(
