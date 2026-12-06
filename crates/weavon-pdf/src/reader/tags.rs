@@ -1064,52 +1064,62 @@ impl<'r> Builder<'r> {
                 }
             }
             AnnotTarget::Explicit { page, y } => {
-                if let Some((name, _, _)) = self
-                    .named_dests
-                    .iter()
-                    .filter(|(_, p, ny)| {
-                        *p == *page
-                            && match (y, ny) {
-                                (Some(ty), Some(ny)) => (ty - ny).abs() <= 24.0,
-                                _ => true,
+                // Compare exact Y-distance across named destinations, footnote
+                // anchors, and headings so an exact footnote anchor is preferred
+                // over a nearby heading on the same page.
+                let mut best: Option<(f64, u8, &str)> = None;
+                fn consider<'a>(
+                    best: &mut Option<(f64, u8, &'a str)>,
+                    dist: f64,
+                    priority: u8,
+                    id: &'a str,
+                ) {
+                    let better = match *best {
+                        None => true,
+                        Some((best_dist, best_prio, _)) => match dist.total_cmp(&best_dist) {
+                            std::cmp::Ordering::Less => true,
+                            std::cmp::Ordering::Equal => priority < best_prio,
+                            std::cmp::Ordering::Greater => false,
+                        },
+                    };
+                    if better {
+                        *best = Some((dist, priority, id));
+                    }
+                }
+                for (name, p, ny) in self.named_dests {
+                    if *p != *page {
+                        continue;
+                    }
+                    match (y, ny) {
+                        (Some(ty), Some(ny)) => {
+                            let d = (ty - ny).abs();
+                            if d <= 24.0 {
+                                consider(&mut best, d, 0, name);
                             }
-                    })
-                    .min_by(|(_, _, a), (_, _, b)| {
-                        let da = match (y, a) {
-                            (Some(ty), Some(ny)) => (ty - ny).abs(),
-                            _ => 12.0,
-                        };
-                        let db = match (y, b) {
-                            (Some(ty), Some(ny)) => (ty - ny).abs(),
-                            _ => 12.0,
-                        };
-                        da.total_cmp(&db)
-                    })
-                {
-                    return format!("#{name}");
+                        }
+                        (None, _) => consider(&mut best, 0.0, 0, name),
+                        (Some(_), None) => consider(&mut best, 12.0, 2, name),
+                    }
                 }
-                if let Some((_, _, id)) = self
-                    .heading_targets
-                    .iter()
-                    .filter(|(p, hy, _)| *p == *page && y.is_none_or(|ty| (ty - hy).abs() <= 30.0))
-                    .min_by(|(_, a, _), (_, b, _)| {
-                        let da = y.map_or(0.0, |ty| (ty - a).abs());
-                        let db = y.map_or(0.0, |ty| (ty - b).abs());
-                        da.total_cmp(&db)
-                    })
-                {
-                    return format!("#{id}");
+                for (p, ny, id) in &self.note_targets {
+                    if *p != *page {
+                        continue;
+                    }
+                    let d = y.map_or(0.0, |ty| (ty - ny).abs());
+                    if d <= 36.0 {
+                        consider(&mut best, d, 1, id);
+                    }
                 }
-                if let Some((_, _, id)) = self
-                    .note_targets
-                    .iter()
-                    .filter(|(p, ny, _)| *p == *page && y.is_none_or(|ty| (ty - ny).abs() <= 36.0))
-                    .min_by(|(_, a, _), (_, b, _)| {
-                        let da = y.map_or(0.0, |ty| (ty - a).abs());
-                        let db = y.map_or(0.0, |ty| (ty - b).abs());
-                        da.total_cmp(&db)
-                    })
-                {
+                for (p, hy, id) in &self.heading_targets {
+                    if *p != *page {
+                        continue;
+                    }
+                    let d = y.map_or(0.0, |ty| (ty - hy).abs());
+                    if d <= 30.0 {
+                        consider(&mut best, d, 2, id);
+                    }
+                }
+                if let Some((_, _, id)) = best {
                     return format!("#{id}");
                 }
                 format!("#page-{}", page + 1)

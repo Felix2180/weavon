@@ -9453,54 +9453,70 @@ fn assembled_pdf_with_bates_avoids_duplicate_page_one_and_offsets_body_without_b
 }
 
 #[test]
-fn fragment_fallback_detects_tectonic_and_suppresses_contradictory_help() {
-    let host = FragmentHost::new(fragment_pdf(), &["tectonic"]);
-    let log = std::sync::Arc::clone(&host.log);
-    let mut context = Context::new(Box::new(host));
-    let pdf = write_embedded_pdf(
-        &tikz_document(None),
-        &EmbeddedPdfOptions {
-            fallback: Some(PdfFallbackMode::Fragment),
-            ..EmbeddedPdfOptions::default()
-        },
-        &mut context,
-    )
-    .unwrap();
-    check_structure(&pdf);
-    assert!(
-        context.diagnostics().is_empty(),
-        "{:?}",
-        context.diagnostics()
-    );
-    let entries = log.lock().unwrap();
-    for engine in ["lualatex", "xelatex", "pdflatex", "tectonic"] {
-        assert!(
-            entries
-                .iter()
-                .any(|entry| entry.contains(&format!("run {engine} "))),
-            "expected engine {engine} in log: {:?}",
-            *entries
-        );
-    }
-
-    // When no engine is installed, help text must not contradictorily suggest --pdf-fallback=fragment.
-    let mut fail_ctx = Context::new(Box::new(FragmentHost::new(Vec::new(), &[])));
+fn fragment_fallback_excludes_tectonic_and_suppresses_contradictory_help() {
+    // 1. Even if tectonic is installed, --pdf-fallback=fragment must NEVER invoke it
+    // because tectonic ignores openin_any=p file isolation.
+    let tectonic_host = FragmentHost::new(fragment_pdf(), &["tectonic"]);
+    let tectonic_log = std::sync::Arc::clone(&tectonic_host.log);
+    let mut tectonic_ctx = Context::new(Box::new(tectonic_host));
     let _pdf = write_embedded_pdf(
         &tikz_document(None),
         &EmbeddedPdfOptions {
             fallback: Some(PdfFallbackMode::Fragment),
             ..EmbeddedPdfOptions::default()
         },
-        &mut fail_ctx,
+        &mut tectonic_ctx,
     )
     .unwrap();
-    for diag in fail_ctx.diagnostics() {
-        let help = diag.help.as_deref().unwrap_or("");
+    let entries = tectonic_log.lock().unwrap();
+    assert!(
+        !entries.iter().any(|entry| entry.contains("tectonic")),
+        "fragment fallback must never invoke tectonic: {:?}",
+        *entries
+    );
+    for engine in ["lualatex", "xelatex", "pdflatex"] {
         assert!(
-            !help.contains("--pdf-fallback=fragment"),
-            "contradictory help when fragment fallback is active: {diag:?}"
+            entries
+                .iter()
+                .any(|entry| entry.contains(&format!("run {engine} "))),
+            "expected isolated TeX engine {engine} in log: {:?}",
+            *entries
         );
     }
+    assert!(
+        tectonic_ctx
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == "W_PDF_FRAGMENT_FAILED"),
+        "expected W_PDF_FRAGMENT_FAILED when only tectonic is installed: {:?}",
+        tectonic_ctx.diagnostics()
+    );
+    for diag in tectonic_ctx.diagnostics() {
+        let help = diag.help.as_deref().unwrap_or("");
+        assert!(
+            !help.contains("tectonic") && !help.contains("--pdf-fallback=fragment"),
+            "help must not recommend tectonic or contradictorily suggest --pdf-fallback=fragment: {diag:?}"
+        );
+    }
+
+    // 2. Isolated engines (e.g. pdflatex) still compile fragments cleanly.
+    let pdf_host = FragmentHost::new(fragment_pdf(), &["pdflatex"]);
+    let mut pdf_ctx = Context::new(Box::new(pdf_host));
+    let pdf = write_embedded_pdf(
+        &tikz_document(None),
+        &EmbeddedPdfOptions {
+            fallback: Some(PdfFallbackMode::Fragment),
+            ..EmbeddedPdfOptions::default()
+        },
+        &mut pdf_ctx,
+    )
+    .unwrap();
+    check_structure(&pdf);
+    assert!(
+        pdf_ctx.diagnostics().is_empty(),
+        "{:?}",
+        pdf_ctx.diagnostics()
+    );
 }
 
 #[test]
@@ -9530,5 +9546,226 @@ fn display_equations_have_visible_vertical_spacing_and_upright_mathbf_in_pdf() {
     assert!(
         (before_y - after_y) > normal_two_lines + 8.0,
         "display equation should add visible vertical spacing: before_y={before_y}, after_y={after_y}"
+    );
+}
+
+#[test]
+fn jpeg_deadline_error_propagates_instead_of_swallowing_into_warning() {
+    // A cancelled/expired context hitting CMYK JPEG decode must return Err,
+    // never swallow the deadline error into a W_PDF_IMAGE_FALLBACK warning.
+    let cmyk_jpg = minimal_valid_cmyk_jpeg();
+    let mut ctx = media_context(&[("print.jpg", &cmyk_jpg)]);
+    let cancel = weavon_core::CancelToken::new();
+    cancel.cancel();
+    ctx.set_cancel_token(Some(cancel));
+    let document = doc(
+        &[],
+        vec![Block::Para(vec![image("print.jpg", "CMYK photo", &[])])],
+    );
+    let result = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut ctx);
+    assert!(
+        result.is_err(),
+        "deadline/cancel during JPEG decode must propagate Err, not swallow into warning"
+    );
+}
+
+#[test]
+fn sandbox_bundled_arimo_emits_no_warning_and_system_font_discovery_uses_host() {
+    struct SandboxHost;
+    impl Host for SandboxHost {
+        fn is_sandboxed(&self) -> bool {
+            true
+        }
+    }
+
+    // 1. Explicitly requesting bundled Arimo / Cousine under --sandbox emits zero warnings.
+    let mut sandbox_ctx = Context::new(Box::new(SandboxHost));
+    let doc_bundled = doc(
+        &[
+            ("mainfont", meta_text("Arimo")),
+            ("monofont", meta_text("Cousine")),
+        ],
+        vec![para("Bundled fonts under sandbox.")],
+    );
+    let pdf = write_embedded_pdf(
+        &doc_bundled,
+        &EmbeddedPdfOptions::default(),
+        &mut sandbox_ctx,
+    )
+    .unwrap();
+    check_structure(&pdf);
+    assert!(
+        sandbox_ctx.diagnostics().is_empty(),
+        "bundled Arimo/Cousine under --sandbox must not emit W_PDF_FONT_UNAVAILABLE: {:?}",
+        sandbox_ctx.diagnostics()
+    );
+
+    // 2. Non-sandboxed system font discovery routes env + directory queries through context.host().
+    struct VirtualFontHost {
+        font_dir: String,
+        font_file: String,
+        font_bytes: Vec<u8>,
+        listed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl Host for VirtualFontHost {
+        fn environment_variable(&mut self, name: &str) -> Option<weavon_ast::Text> {
+            match name {
+                "HOME" | "WINDIR" => Some(weavon_core::shared::text_from("/virtual-home")),
+                _ => None,
+            }
+        }
+        fn list_directory(&mut self, path: &str) -> std::io::Result<Vec<weavon_ast::Text>> {
+            if path == self.font_dir {
+                self.listed.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(vec![weavon_core::shared::text_from(&self.font_file)])
+            } else {
+                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+            }
+        }
+        fn path_kind(
+            &mut self,
+            path: &str,
+            _follow_links: bool,
+        ) -> std::io::Result<weavon_core::PathKind> {
+            let full = format!("{}/{}", self.font_dir, self.font_file);
+            if path == full {
+                Ok(weavon_core::PathKind::File)
+            } else if path == self.font_dir {
+                Ok(weavon_core::PathKind::Directory)
+            } else {
+                Ok(weavon_core::PathKind::Missing)
+            }
+        }
+        fn read_file(&mut self, path: &str) -> std::io::Result<Vec<u8>> {
+            let full = format!("{}/{}", self.font_dir, self.font_file);
+            if path == full {
+                Ok(self.font_bytes.clone())
+            } else {
+                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    let expected_dir = "/virtual-home/Library/Fonts".to_owned();
+    #[cfg(target_os = "linux")]
+    let expected_dir = "/virtual-home/.local/share/fonts".to_owned();
+    #[cfg(target_os = "windows")]
+    let expected_dir = "/virtual-home/Fonts".to_owned();
+
+    let listed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut host_ctx = Context::new(Box::new(VirtualFontHost {
+        font_dir: expected_dir,
+        font_file: "VirtualCousine.ttf".to_owned(),
+        font_bytes: weavon_data::fonts::cousine_regular().to_vec(),
+        listed: std::sync::Arc::clone(&listed),
+    }));
+    host_ctx.set_compat_mode(weavon_core::CompatMode::Native);
+    let doc_virtual = doc(
+        &[("mainfont", meta_text("VirtualCousine"))],
+        vec![para("Resolved via Host.")],
+    );
+    let pdf2 =
+        write_embedded_pdf(&doc_virtual, &EmbeddedPdfOptions::default(), &mut host_ctx).unwrap();
+    check_structure(&pdf2);
+    assert!(
+        listed.load(std::sync::atomic::Ordering::SeqCst),
+        "system font discovery must call Host::list_directory"
+    );
+    assert!(
+        host_ctx.diagnostics().is_empty(),
+        "Host-discovered font must load cleanly without warnings: {:?}",
+        host_ctx.diagnostics()
+    );
+    assert!(
+        text(&pdf2).contains("+Cousine-Regular"),
+        "expected virtual host font Cousine-Regular embedded in PDF"
+    );
+}
+
+#[test]
+fn bates_suppresses_css_page_counters_and_preserves_graphics_in_numeric_footers() {
+    // 1. CSS @page margin box with counter(page) must not collide with Bates stamps on body pages.
+    let css = "@page { @bottom-right { content: counter(page); } @bottom-center { content: \"Page \" counter(page) \" of \" counter(pages); } @top-left { content: \"KEEP_HEADER\"; } }";
+    let body = doc(
+        &[],
+        vec![
+            Block::raw_block(
+                Format("html".into()),
+                format!("<style>{css}</style>").into(),
+            ),
+            para("Body content with Bates."),
+        ],
+    );
+    let pdf = write_embedded_pdf(
+        &body,
+        &EmbeddedPdfOptions {
+            bates: Some("CASE-000001".into()),
+            ..EmbeddedPdfOptions::default()
+        },
+        &mut Context::pure(),
+    )
+    .unwrap();
+    check_structure(&pdf);
+    let surface = weavon_pdf::extract_pdf_audit_surface(&pdf).unwrap();
+    let page_txt = &surface.page_texts[0].1;
+    assert!(
+        page_txt.contains("CASE-000001"),
+        "missing Bates stamp CASE-000001: {page_txt:?}"
+    );
+    assert!(
+        page_txt.contains("KEEP_HEADER"),
+        "non-counter CSS header should stay: {page_txt:?}"
+    );
+    assert!(
+        !page_txt.contains("Page 1 of 1"),
+        "CSS counter(page) box must be suppressed when Bates is active: {page_txt:?}"
+    );
+
+    // 2. Imported PDF whose footer block shares vector graphics (border rule `m ... l S`)
+    // with a numeric page number `1` must NOT have its footer graphics deleted under Bates!
+    let cover_css =
+        "@page { @bottom-center { content: counter(page); border-top: 1pt solid #000000; } }";
+    let cover_doc = doc(
+        &[],
+        vec![
+            Block::raw_block(
+                Format("html".into()),
+                format!("<style>{cover_css}</style>").into(),
+            ),
+            para("COVER_WITH_FOOTER_RULE"),
+        ],
+    );
+    let cover_pdf = write_embedded_pdf(
+        &cover_doc,
+        &EmbeddedPdfOptions::default(),
+        &mut Context::pure(),
+    )
+    .unwrap();
+    let cover_streams = content_streams(&cover_pdf);
+    assert!(
+        cover_streams[0].contains(" m ") && cover_streams[0].contains(" l S"),
+        "cover page should draw a footer border line before assembly: {}",
+        cover_streams[0]
+    );
+
+    let assembled = write_embedded_pdf(
+        &doc(&[], vec![para("MAIN_BODY")]),
+        &EmbeddedPdfOptions {
+            prepend_pdfs: vec![cover_pdf],
+            bates: Some("CASE-000001".into()),
+            ..EmbeddedPdfOptions::default()
+        },
+        &mut Context::pure(),
+    )
+    .unwrap();
+    check_structure(&assembled);
+    // Page 1 is the imported cover wrapped in a Form XObject; its footer graphics (`m ... l S`)
+    // must NOT have been deleted by strip_bare_pagination_footers!
+    let inflated_bytes = inflate_streams(&assembled);
+    let inflated = String::from_utf8_lossy(&inflated_bytes);
+    assert!(
+        inflated.contains(" m ") && inflated.contains(" l S"),
+        "footer block containing vector rule graphics must not be deleted during Bates assembly"
     );
 }

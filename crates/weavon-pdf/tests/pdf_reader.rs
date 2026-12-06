@@ -2634,7 +2634,12 @@ fn dehyphenation_preserves_compound_hyphens_and_dehyphenates_split_words() {
         BT /F1 11 Tf 72 668 Td (contained docu-) Tj ET\n\
         BT /F1 11 Tf 72 652 Td (mentation and twenty-) Tj ET\n\
         BT /F1 11 Tf 72 636 Td (four up-to-) Tj ET\n\
-        BT /F1 11 Tf 72 620 Td (date items.) Tj ET\n";
+        BT /F1 11 Tf 72 620 Td (date multi-) Tj ET\n\
+        BT /F1 11 Tf 72 604 Td (ple real-) Tj ET\n\
+        BT /F1 11 Tf 72 588 Td (ized second-) Tj ET\n\
+        BT /F1 11 Tf 72 572 Td (ary multi-) Tj ET\n\
+        BT /F1 11 Tf 72 556 Td (column real-) Tj ET\n\
+        BT /F1 11 Tf 72 540 Td (time items.) Tj ET\n";
     let (parsed, ctx) = read(&layout_pages_pdf(&[content.to_owned()]));
     assert!(ctx.diagnostics().is_empty(), "{:?}", ctx.diagnostics());
     let flat = weavon_core::shared::stringify_blocks(&parsed.blocks);
@@ -2643,4 +2648,134 @@ fn dehyphenation_preserves_compound_hyphens_and_dehyphenates_split_words() {
     assert!(flat.contains("documentation"), "got: {flat:?}");
     assert!(flat.contains("twenty-four"), "got: {flat:?}");
     assert!(flat.contains("up-to-date"), "got: {flat:?}");
+    assert!(
+        flat.contains("multiple"),
+        "multi- + ple must rejoin cleanly, got: {flat:?}"
+    );
+    assert!(
+        flat.contains("realized"),
+        "real- + ized must rejoin cleanly, got: {flat:?}"
+    );
+    assert!(
+        flat.contains("secondary"),
+        "second- + ary must rejoin cleanly, got: {flat:?}"
+    );
+    assert!(flat.contains("multi-column"), "got: {flat:?}");
+    assert!(flat.contains("real-time"), "got: {flat:?}");
+}
+
+#[test]
+fn round_trip_preserves_vector_math_actual_text_symbols() {
+    let input = Pandoc {
+        meta: Meta::default(),
+        blocks: vec![Block::Para(vec![
+            Inline::Str("Check".into()),
+            Inline::Space,
+            Inline::Math(
+                weavon_ast::MathType::InlineMath,
+                r"x \in S, \nabla f = \emptyset".into(),
+            ),
+            Inline::Space,
+            Inline::Str("done.".into()),
+        ])],
+    };
+    let mut write_ctx = Context::pure();
+    let pdf = write_embedded_pdf(&input, &EmbeddedPdfOptions::default(), &mut write_ctx).unwrap();
+    let (parsed, read_ctx) = read(&pdf);
+    assert!(
+        read_ctx.diagnostics().is_empty(),
+        "{:?}",
+        read_ctx.diagnostics()
+    );
+    let flat = weavon_core::shared::stringify_blocks(&parsed.blocks);
+    for sym in ['\u{2208}', '\u{2207}', '\u{2205}'] {
+        assert!(
+            flat.contains(sym),
+            "vector math symbol U+{:04X} ({sym}) must survive PDF round-trip via /ActualText; got: {flat:?}",
+            sym as u32
+        );
+    }
+}
+
+#[test]
+fn footnote_link_prefers_exact_note_anchor_over_nearby_heading() {
+    // Build a tagged PDF where an H2 heading sits at y=120 and a footnote Note sits at y=100
+    // (only 20pt apart — inside the 30pt heading window), with a link annotation explicitly
+    // targeting y=100. The link must resolve to the exact footnote anchor, not the heading.
+    let stream = "\
+        /P << /MCID 0 >> BDC BT /F1 11 Tf 72 700 Td (Ref) Tj ET EMC\n\
+        /Link << /MCID 1 >> BDC BT /F1 8 Tf 92 704 Td (1) Tj ET EMC\n\
+        /H2 << /MCID 2 >> BDC BT /F1 14 Tf 72 120 Td (Nearby Heading) Tj ET EMC\n\
+        /Note << /MCID 3 >> BDC BT /F1 9 Tf 72 100 Td (1 Footnote body.) Tj ET EMC\n";
+    let stream_obj = format!(
+        "<< /Length {} >>\nstream\n{stream}\nendstream",
+        stream.len()
+    );
+    let objs: Vec<Vec<u8>> = [
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << /Marked true >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R /Annots [12 0 R] >>",
+        &stream_obj,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        "<< /Type /StructTreeRoot /ParentTree << /Nums [] >> /K [7 0 R] >>",
+        "<< /Type /StructElem /S /Document /P 6 0 R /K [8 0 R 10 0 R 11 0 R] >>",
+        "<< /Type /StructElem /S /P /P 7 0 R /Pg 3 0 R /K [0 9 0 R] >>",
+        "<< /Type /StructElem /S /Link /P 8 0 R /Pg 3 0 R /K [1 << /Type /OBJR /Obj 12 0 R /Pg 3 0 R >>] >>",
+        "<< /Type /StructElem /S /H2 /P 7 0 R /Pg 3 0 R /K [2] >>",
+        "<< /Type /StructElem /S /Note /P 7 0 R /Pg 3 0 R /K [3] >>",
+        "<< /Type /Annot /Subtype /Link /Rect [90 700 100 714] /Dest [3 0 R /XYZ 72 100 null] >>",
+    ]
+    .into_iter()
+    .map(|s| s.as_bytes().to_vec())
+    .collect();
+    let pdf = classic_pdf(&objs, "/Root 1 0 R");
+    let (parsed, ctx) = read(&pdf);
+    assert!(ctx.diagnostics().is_empty(), "{:?}", ctx.diagnostics());
+    let mut targets = Vec::new();
+    for block in &parsed.blocks {
+        if let Block::Para(inlines) = block {
+            for inline in inlines {
+                if let Inline::Link(link) = inline {
+                    targets.push(link.2.url.as_str().to_owned());
+                }
+            }
+        }
+    }
+    assert!(
+        targets.iter().any(|t| t == "#fn1"),
+        "explicit link to footnote y=100 must prefer exact #fn1 over nearby heading at y=120; got: {targets:?}"
+    );
+}
+
+#[test]
+fn tagged_margin_page_number_on_image_only_page_still_triggers_ocr_warning() {
+    // A tagged image-only scanned page whose only tagged text is a margin page number `1`
+    // at y=36 must still emit W_PDF_SCANNED_PAGE_NEEDS_OCR.
+    let stream = "q 400 0 0 500 100 150 cm /Im1 Do Q\n/P << /MCID 0 >> BDC BT /F1 9 Tf 300 36 Td (1) Tj ET EMC\n";
+    let stream_obj = format!(
+        "<< /Length {} >>\nstream\n{stream}\nendstream",
+        stream.len()
+    );
+    let objs: Vec<Vec<u8>> = [
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 7 0 R /MarkInfo << /Marked true >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R >> >> /Contents 4 0 R >>",
+        &stream_obj,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 1 >>\nstream\n\x00\nendstream",
+        "<< /Type /StructTreeRoot /ParentTree << /Nums [] >> /K [8 0 R] >>",
+        "<< /Type /StructElem /S /P /P 7 0 R /Pg 3 0 R /K [0] >>",
+    ]
+    .into_iter()
+    .map(|s| s.as_bytes().to_vec())
+    .collect();
+    let pdf = classic_pdf(&objs, "/Root 1 0 R");
+    let (_parsed, ctx) = read(&pdf);
+    assert!(
+        ctx.diagnostics()
+            .iter()
+            .any(|d| d.code == weavon_pdf::SCANNED_PAGE_DIAGNOSTIC_CODE),
+        "tagged image-only page with only a margin page number must fire W_PDF_SCANNED_PAGE_NEEDS_OCR: {:?}",
+        ctx.diagnostics()
+    );
 }

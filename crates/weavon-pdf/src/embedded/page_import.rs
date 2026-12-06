@@ -313,25 +313,37 @@ fn is_bare_page_number_block(block: &[u8], resources: &Obj, objects: &[Copied]) 
     let mut i = 0usize;
     let mut saw_digits = false;
     let mut active_font: Option<Vec<u8>> = None;
+    let mut last_name: Option<Vec<u8>> = None;
+    let mut dict_depth = 0usize;
     while i < block.len() {
         match block[i] {
+            b'%' => {
+                while i < block.len() && !matches!(block[i], b'\n' | b'\r') {
+                    i += 1;
+                }
+            }
+            b'<' if block.get(i + 1) == Some(&b'<') => {
+                dict_depth += 1;
+                i += 2;
+            }
+            b'>' if block.get(i + 1) == Some(&b'>') => {
+                dict_depth = dict_depth.saturating_sub(1);
+                i += 2;
+            }
             b'/' => {
                 let start = i + 1;
                 i = start;
                 while i < block.len()
                     && !block[i].is_ascii_whitespace()
-                    && !matches!(block[i], b'/' | b'(' | b')' | b'<' | b'>' | b'[' | b']')
+                    && !matches!(
+                        block[i],
+                        b'/' | b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'%'
+                    )
                 {
                     i += 1;
                 }
-                let name = &block[start..i];
-                // Track font name when followed by `<size> Tf`.
-                let rest = &block[i..];
-                if let Some(tf_pos) = find(rest, b" Tf", 0)
-                    && tf_pos < 24
-                    && !rest[..tf_pos].contains(&b'/')
-                {
-                    active_font = Some(name.to_vec());
+                if dict_depth == 0 {
+                    last_name = Some(block[start..i].to_vec());
                 }
             }
             b'(' => {
@@ -362,41 +374,91 @@ fn is_bare_page_number_block(block: &[u8], resources: &Obj, objects: &[Copied]) 
                         }
                     }
                 }
-                let trimmed: Vec<u8> = text
-                    .into_iter()
-                    .filter(|b| !b.is_ascii_whitespace())
-                    .collect();
-                if trimmed.is_empty() || !trimmed.iter().all(u8::is_ascii_digit) {
-                    return false;
+                if dict_depth == 0 {
+                    let trimmed: Vec<u8> = text
+                        .into_iter()
+                        .filter(|b| !b.is_ascii_whitespace())
+                        .collect();
+                    if trimmed.is_empty() || !trimmed.iter().all(u8::is_ascii_digit) {
+                        return false;
+                    }
+                    saw_digits = true;
                 }
-                saw_digits = true;
             }
-            b'<' if block.get(i + 1) != Some(&b'<') => {
+            b'<' => {
                 let start = i + 1;
                 let Some(end_rel) = block[start..].iter().position(|&b| b == b'>') else {
                     return false;
                 };
                 let hex = &block[start..start + end_rel];
                 i = start + end_rel + 1;
-                let Some(raw_bytes) = decode_hex_bytes(hex) else {
-                    return false;
-                };
-                let Some(font_name) = active_font.as_deref() else {
-                    return false;
-                };
-                let Some(cmap) = decode_imported_font_cmap(font_name, resources, objects) else {
-                    return false;
-                };
-                let Some(decoded) = cmap.decode_bytes(&raw_bytes) else {
-                    return false;
-                };
-                let trimmed = decoded.trim();
-                if trimmed.is_empty() || !trimmed.chars().all(|c| c.is_ascii_digit()) {
-                    return false;
+                if dict_depth == 0 {
+                    let Some(raw_bytes) = decode_hex_bytes(hex) else {
+                        return false;
+                    };
+                    let Some(font_name) = active_font.as_deref() else {
+                        return false;
+                    };
+                    let Some(cmap) = decode_imported_font_cmap(font_name, resources, objects)
+                    else {
+                        return false;
+                    };
+                    let Some(decoded) = cmap.decode_bytes(&raw_bytes) else {
+                        return false;
+                    };
+                    let trimmed = decoded.trim();
+                    if trimmed.is_empty() || !trimmed.chars().all(|c| c.is_ascii_digit()) {
+                        return false;
+                    }
+                    saw_digits = true;
                 }
-                saw_digits = true;
             }
-            _ => i += 1,
+            b if b.is_ascii_whitespace() || matches!(b, b'[' | b']') => {
+                i += 1;
+            }
+            _ => {
+                let start = i;
+                while i < block.len()
+                    && !block[i].is_ascii_whitespace()
+                    && !matches!(
+                        block[i],
+                        b'/' | b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'%'
+                    )
+                {
+                    i += 1;
+                }
+                if dict_depth == 0 {
+                    let tok = &block[start..i];
+                    if tok == b"Tf" {
+                        if let Some(name) = last_name.take() {
+                            active_font = Some(name);
+                        }
+                    } else if matches!(
+                        tok,
+                        b"m" | b"l"
+                            | b"c"
+                            | b"v"
+                            | b"y"
+                            | b"h"
+                            | b"re"
+                            | b"S"
+                            | b"s"
+                            | b"f"
+                            | b"F"
+                            | b"f*"
+                            | b"B"
+                            | b"B*"
+                            | b"b"
+                            | b"b*"
+                            | b"Do"
+                            | b"BI"
+                            | b"sh"
+                    ) {
+                        // Preserve footer blocks that also draw rules, borders, images, or forms.
+                        return false;
+                    }
+                }
+            }
         }
     }
     saw_digits

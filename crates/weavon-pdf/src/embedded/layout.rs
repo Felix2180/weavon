@@ -152,6 +152,8 @@ pub(super) struct Settings {
     pub(super) prepend_pages: usize,
     /// Number of external pages appended after the generated body pages.
     pub(super) append_pages: usize,
+    /// `true` when Bates numbering stamps are overlaid on every page.
+    pub(super) has_bates: bool,
 }
 
 /// Resolved dimensions and four-sided margins of one page.
@@ -4607,7 +4609,7 @@ impl<'d> Layout<'d, '_> {
                         ),
                     )
                     .with_help(
-                        "Install lualatex, xelatex, pdflatex or tectonic, or fix the LaTeX of the fragment.",
+                        "Install lualatex, xelatex, or pdflatex, or fix the LaTeX of the fragment.",
                     ),
                 ),
             }
@@ -7630,31 +7632,39 @@ impl<'d> Layout<'d, '_> {
             |layout: &Self, mbox: &MarginBoxRule, slot_align: Align| -> Option<BoxEntry> {
                 let content = mbox.content.as_ref()?;
                 let items = content.as_ref()?;
-                let mut text = String::new();
-                for item in items {
-                    if text.len() >= MAX_GENERATED_TEXT_BYTES {
-                        break;
-                    }
-                    match item {
-                        ContentItem::Text(s) => {
-                            push_bounded(&mut text, s, MAX_GENERATED_TEXT_BYTES);
-                        }
-                        ContentItem::CounterPage => {
-                            push_bounded(&mut text, &page_str, MAX_GENERATED_TEXT_BYTES);
-                        }
-                        ContentItem::CounterPages => {
-                            push_bounded(&mut text, &pages_str, MAX_GENERATED_TEXT_BYTES);
-                        }
-                        ContentItem::StringRef(name, policy) => {
-                            let resolved = layout.resolve_string(name, *policy, index);
-                            push_bounded(&mut text, &resolved, MAX_GENERATED_TEXT_BYTES);
-                        }
-                        ContentItem::TargetCounterPage => {}
-                    }
-                }
-                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                let has_page_counter = items.iter().any(|item| {
+                    matches!(item, ContentItem::CounterPage | ContentItem::CounterPages)
+                });
                 let border_top = mbox.border_top.flatten();
                 let border_bottom = mbox.border_bottom.flatten();
+                // Avoid colliding CSS page counters with Bates stamps on body pages.
+                let text = if layout.s.has_bates && has_page_counter {
+                    String::new()
+                } else {
+                    let mut text = String::new();
+                    for item in items {
+                        if text.len() >= MAX_GENERATED_TEXT_BYTES {
+                            break;
+                        }
+                        match item {
+                            ContentItem::Text(s) => {
+                                push_bounded(&mut text, s, MAX_GENERATED_TEXT_BYTES);
+                            }
+                            ContentItem::CounterPage => {
+                                push_bounded(&mut text, &page_str, MAX_GENERATED_TEXT_BYTES);
+                            }
+                            ContentItem::CounterPages => {
+                                push_bounded(&mut text, &pages_str, MAX_GENERATED_TEXT_BYTES);
+                            }
+                            ContentItem::StringRef(name, policy) => {
+                                let resolved = layout.resolve_string(name, *policy, index);
+                                push_bounded(&mut text, &resolved, MAX_GENERATED_TEXT_BYTES);
+                            }
+                            ContentItem::TargetCounterPage => {}
+                        }
+                    }
+                    text.split_whitespace().collect::<Vec<_>>().join(" ")
+                };
                 if text.is_empty() && border_top.is_none() && border_bottom.is_none() {
                     return None;
                 }

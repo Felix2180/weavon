@@ -204,15 +204,24 @@ pub fn read_pdf_with_fallback(
     let running_margins = layout::running_header_footer_runs(&contents, &page_boxes, body);
 
     // The blocks of each page that the structure tree does not cover (or covers
-    // with no extractable text blocks, such as an untagged/alt-less scanned figure).
+    // with no extractable body text, such as an untagged/alt-less scanned figure
+    // or a lone tagged margin page number).
     let tagged_block_pages: std::collections::HashSet<usize> =
         tagged_blocks.iter().filter_map(|(page, _)| *page).collect();
+    let tagged_non_page_num_pages: std::collections::HashSet<usize> = tagged_blocks
+        .iter()
+        .filter_map(|(page, block)| {
+            let page = (*page)?;
+            let plain = weavon_core::shared::stringify_blocks(std::slice::from_ref(block));
+            let trimmed = plain.trim();
+            (!trimmed.is_empty() && !is_bare_page_number_text(trimmed)).then_some(page)
+        })
+        .collect();
     let mut page_blocks: Vec<(usize, Vec<Block>)> = Vec::new();
     for (index, (page, content)) in pages.iter().zip(&contents).enumerate() {
-        if used_pages.contains(&index) && tagged_block_pages.contains(&index) {
-            continue;
-        }
-        if let Some(info) = scanned_page(index, page, content) {
+        if !tagged_non_page_num_pages.contains(&index)
+            && let Some(info) = scanned_page(index, page, content)
+        {
             let blocks = fallback
                 .as_deref_mut()
                 .and_then(|hook| hook.extract_page(&info));
@@ -220,6 +229,9 @@ pub fn read_pdf_with_fallback(
                 Some(blocks) => page_blocks.push((index, blocks)),
                 None => diagnostics.push(scanned_warning(&info)),
             }
+            continue;
+        }
+        if used_pages.contains(&index) && tagged_block_pages.contains(&index) {
             continue;
         }
         if used_pages.contains(&index) {
@@ -248,17 +260,9 @@ pub fn read_pdf_with_fallback(
     Ok(Pandoc { meta, blocks })
 }
 
-/// Returns `true` when a non-artifact run is solely a bare margin page number
-/// (for example `1`, `- 1 -`, or `Page 1`) in the top or bottom margin band.
-fn is_margin_page_number(run: &content::TextRun, media_box: [f64; 4]) -> bool {
-    let min_y = media_box[1].min(media_box[3]);
-    let max_y = media_box[1].max(media_box[3]);
-    let height = (max_y - min_y).max(1.0);
-    let in_margin = run.y <= min_y + 0.12 * height || run.y >= max_y - 0.12 * height;
-    if !in_margin {
-        return false;
-    }
-    let trimmed = run.text.trim();
+/// Returns `true` when `trimmed` is solely a bare page number string
+/// (for example `1`, `- 1 -`, or `Page 1`).
+fn is_bare_page_number_text(trimmed: &str) -> bool {
     if trimmed.is_empty() || trimmed.len() > 24 {
         return false;
     }
@@ -277,6 +281,19 @@ fn is_margin_page_number(run: &content::TextRun, media_box: [f64; 4]) -> bool {
         }
     }
     saw_digit
+}
+
+/// Returns `true` when a non-artifact run is solely a bare margin page number
+/// (for example `1`, `- 1 -`, or `Page 1`) in the top or bottom margin band.
+fn is_margin_page_number(run: &content::TextRun, media_box: [f64; 4]) -> bool {
+    let min_y = media_box[1].min(media_box[3]);
+    let max_y = media_box[1].max(media_box[3]);
+    let height = (max_y - min_y).max(1.0);
+    let in_margin = run.y <= min_y + 0.12 * height || run.y >= max_y - 0.12 * height;
+    if !in_margin {
+        return false;
+    }
+    is_bare_page_number_text(run.text.trim())
 }
 
 /// Returns the page facts when a page has images and no extractable body text.

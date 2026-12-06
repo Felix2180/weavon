@@ -164,6 +164,7 @@ struct Marked {
     mcid: Option<i64>,
     actual_text: Option<String>,
     actual_emitted: bool,
+    actual_bbox: Option<[f64; 4]>,
 }
 
 /// The fonts and the decoded form XObjects of a document, by object
@@ -486,8 +487,8 @@ impl Interpreter<'_, '_> {
             b"EMC" => {
                 if self.marked_overflow > 0 {
                     self.marked_overflow -= 1;
-                } else {
-                    self.marked.pop();
+                } else if let Some(frame) = self.marked.pop() {
+                    self.finish_marked(frame);
                 }
             }
             b"Do" => {
@@ -607,7 +608,72 @@ impl Interpreter<'_, '_> {
             mcid,
             actual_text,
             actual_emitted: false,
+            actual_bbox: None,
         });
+    }
+
+    fn record_actual_path_bbox(&mut self, bbox: [f64; 4]) {
+        for frame in self.marked.iter_mut().rev() {
+            if frame.actual_text.is_some() {
+                if !frame.actual_emitted {
+                    extend_bbox(&mut frame.actual_bbox, bbox[0], bbox[1]);
+                    extend_bbox(&mut frame.actual_bbox, bbox[2], bbox[3]);
+                }
+                break;
+            }
+        }
+    }
+
+    fn finish_marked(&mut self, frame: Marked) {
+        if self.stopped || frame.actual_emitted {
+            return;
+        }
+        let (Some(replacement), Some([x0, y0, x1, y1])) = (frame.actual_text, frame.actual_bbox)
+        else {
+            return;
+        };
+        let left = self
+            .budget
+            .text_left(self.document.source_bytes())
+            .saturating_sub(1);
+        let mut text = String::new();
+        let mut full_budget = false;
+        for c in replacement
+            .chars()
+            .filter(|c| !c.is_control() || *c == '\t')
+        {
+            if text.len() + c.len_utf8() > left {
+                full_budget = true;
+                break;
+            }
+            text.push(c);
+        }
+        if full_budget {
+            self.budget.exhausted = true;
+            self.stop();
+        }
+        if text.is_empty() {
+            return;
+        }
+        let ctm_scale = self.state.ctm[2].hypot(self.state.ctm[3]);
+        let font_size = if self.state.font_size > 0.0 && ctm_scale > 0.0 {
+            (self.state.font_size * ctm_scale).abs()
+        } else {
+            (y1 - y0).max(1.0)
+        };
+        let run = TextRun {
+            text,
+            x: x0.min(x1),
+            y: y0.min(y1),
+            end_x: x0.max(x1),
+            font_size,
+            bold: false,
+            italic: false,
+            monospace: false,
+            mcid: frame.mcid.or_else(|| self.mcid()),
+            is_artifact: frame.artifact || self.is_artifact(),
+        };
+        self.push_run(run);
     }
 
     fn take_active_actual_text(&mut self) -> Option<Option<String>> {
@@ -726,14 +792,20 @@ impl Interpreter<'_, '_> {
             self.stop();
         }
         if let Some(actual) = self.take_active_actual_text() {
-            text = match actual {
-                Some(replacement) => replacement
+            text.clear();
+            if let Some(replacement) = actual {
+                for c in replacement
                     .chars()
                     .filter(|c| !c.is_control() || *c == '\t')
-                    .take(left)
-                    .collect(),
-                None => String::new(),
-            };
+                {
+                    if text.len() + c.len_utf8() > left {
+                        self.budget.exhausted = true;
+                        self.stop();
+                        break;
+                    }
+                    text.push(c);
+                }
+            }
         }
         if text.is_empty() {
             return;
@@ -823,6 +895,9 @@ impl Interpreter<'_, '_> {
     }
 
     fn paint_path(&mut self, close: bool, stroke: bool) {
+        if let Some(path_bbox) = self.path.bbox {
+            self.record_actual_path_bbox(path_bbox);
+        }
         if !self.is_artifact() {
             if close
                 && let (Some(cur), Some(start)) = (self.path.cur, self.path.start)

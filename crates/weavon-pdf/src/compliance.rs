@@ -315,6 +315,7 @@ pub fn check_pdf_compliance(bytes: &[u8], standard: ComplianceStandard) -> Compl
     };
 
     let xmp_xml = extract_xmp(&mut doc, &catalog);
+    let font_check = (run_pdfa || run_ua1).then(|| check_fonts(&mut doc, &pages));
 
     if run_pdfa {
         let (xmp_ok, xmp_msg) = check_pdfa_xmp(xmp_xml.as_deref(), pdfa_level);
@@ -335,22 +336,23 @@ pub fn check_pdf_compliance(bytes: &[u8], standard: ComplianceStandard) -> Compl
             oi_msg,
         );
 
-        let (embed_ok, embed_msg, tounicode_ok, tounicode_msg) = check_fonts(&mut doc, &pages);
-        push_check(
-            &mut checks,
-            "pdfa.fonts_embedded",
-            pdfa_label,
-            embed_ok,
-            embed_msg,
-        );
-        if pdfa_level == 'U' {
+        if let Some((embed_ok, ref embed_msg, tounicode_ok, ref tounicode_msg)) = font_check {
             push_check(
                 &mut checks,
-                "pdfa.fonts_to_unicode",
+                "pdfa.fonts_embedded",
                 pdfa_label,
-                tounicode_ok,
-                tounicode_msg,
+                embed_ok,
+                embed_msg.clone(),
             );
+            if pdfa_level == 'U' {
+                push_check(
+                    &mut checks,
+                    "pdfa.fonts_to_unicode",
+                    pdfa_label,
+                    tounicode_ok,
+                    tounicode_msg.clone(),
+                );
+            }
         }
 
         let (act_ok, act_msg) = check_no_forbidden_actions(&mut doc, &catalog, &pages);
@@ -396,6 +398,23 @@ pub fn check_pdf_compliance(bytes: &[u8], standard: ComplianceStandard) -> Compl
             title_ok,
             title_msg,
         );
+
+        if let Some((embed_ok, embed_msg, tounicode_ok, tounicode_msg)) = font_check {
+            push_check(
+                &mut checks,
+                "pdfua.fonts_embedded",
+                "pdfua-1",
+                embed_ok,
+                embed_msg,
+            );
+            push_check(
+                &mut checks,
+                "pdfua.fonts_to_unicode",
+                "pdfua-1",
+                tounicode_ok,
+                tounicode_msg,
+            );
+        }
 
         let (tree_ok, tree_msg) = check_struct_tree_root(&mut doc, &catalog);
         push_check(
@@ -546,18 +565,46 @@ fn extract_xmp(doc: &mut Document<'_>, catalog: &Dict) -> Option<String> {
     String::from_utf8(decoded).ok()
 }
 
+fn strip_xml_comments_and_cdata(xml: &str) -> String {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("<!--") {
+            match after.find("-->") {
+                Some(end) => rest = &after[end + 3..],
+                None => break,
+            }
+        } else if let Some(after) = rest.strip_prefix("<![CDATA[") {
+            match after.find("]]>") {
+                Some(end) => rest = &after[end + 3..],
+                None => break,
+            }
+        } else if let Some(after) = rest.strip_prefix("<?") {
+            match after.find("?>") {
+                Some(end) => rest = &after[end + 2..],
+                None => break,
+            }
+        } else if let Some(next_lt) = rest[1..].find('<') {
+            out.push_str(&rest[..next_lt + 1]);
+            rest = &rest[next_lt + 1..];
+        } else {
+            out.push_str(rest);
+            break;
+        }
+    }
+    out
+}
+
 fn xmp_property_equals(xml: &str, prop: &str, expected: &str) -> bool {
-    let open = format!("<{prop}>");
-    let close = format!("</{prop}>");
-    if let Some((_, rest)) = xml.split_once(&open)
-        && let Some((inner, _)) = rest.split_once(&close)
+    if let Some(inner) = extract_xmp_element_text(xml, prop)
         && inner.trim().eq_ignore_ascii_case(expected)
     {
         return true;
     }
+    let cleaned = strip_xml_comments_and_cdata(xml);
     let attr_dq = format!("{prop}=\"{expected}\"");
     let attr_sq = format!("{prop}='{expected}'");
-    xml.contains(&attr_dq) || xml.contains(&attr_sq)
+    cleaned.contains(&attr_dq) || cleaned.contains(&attr_sq)
 }
 
 fn check_pdfa_xmp(xmp: Option<&str>, level: char) -> (bool, String) {
@@ -1379,41 +1426,154 @@ fn check_xmp_title(xmp: Option<&str>) -> (bool, String) {
             "XMP metadata stream is missing; cannot verify dc:title.".to_owned(),
         );
     };
-    let Some(start) = xml.find("<dc:title") else {
+    let Some(title) = extract_xmp_element_text(xml, "dc:title") else {
         return (false, "XMP metadata is missing <dc:title>.".to_owned());
     };
-    let Some(rest) = xml.get(start..) else {
-        return (false, "XMP metadata is missing <dc:title>.".to_owned());
-    };
-    let Some(end) = rest.find("</dc:title>") else {
-        return (false, "XMP <dc:title> element is unterminated.".to_owned());
-    };
-    let stripped = strip_xml_tags(rest.get(..end).unwrap_or_default());
-    if stripped.trim().is_empty() {
+    if title.trim().is_empty() {
         (false, "XMP <dc:title> is empty.".to_owned())
     } else {
         (
             true,
             format!(
                 "XMP metadata contains non-empty dc:title ({}).",
-                stripped.trim()
+                title.trim()
             ),
         )
     }
 }
 
-fn strip_xml_tags(xml: &str) -> String {
-    let mut out = String::with_capacity(xml.len());
-    let mut in_tag = false;
-    for ch in xml.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(ch),
-            _ => {}
+fn decode_xml_entities(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        rest = &rest[amp + 1..];
+        let Some(semi) = rest.find(';') else {
+            out.push('&');
+            break;
+        };
+        let entity = &rest[..semi];
+        rest = &rest[semi + 1..];
+        match entity {
+            "amp" => out.push('&'),
+            "lt" => out.push('<'),
+            "gt" => out.push('>'),
+            "quot" => out.push('"'),
+            "apos" => out.push('\''),
+            _ if entity.starts_with('#') => {
+                let code = if let Some(hex) = entity
+                    .strip_prefix("#x")
+                    .or_else(|| entity.strip_prefix("#X"))
+                {
+                    u32::from_str_radix(hex, 16).ok()
+                } else {
+                    entity[1..].parse::<u32>().ok()
+                };
+                if let Some(ch) = code.and_then(char::from_u32) {
+                    out.push(ch);
+                }
+            }
+            _ => {
+                out.push('&');
+                out.push_str(entity);
+                out.push(';');
+            }
         }
     }
+    out.push_str(rest);
     out
+}
+
+/// Scans an XML tag starting at `<` (returns bytes consumed past `>`),
+/// respecting single- and double-quoted attribute values.
+fn scan_xml_tag(s: &str) -> Option<&str> {
+    let bytes = s.as_bytes();
+    let mut i = 1usize;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return Some(&s[..=i]),
+            None => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Extracts decoded text inside the first well-formed `<target>...</target>`
+/// element in `xml`, ignoring XML comments (`<!-- ... -->`), processing
+/// instructions (`<?...?>`), and CDATA outside the element.
+fn extract_xmp_element_text(xml: &str, target: &str) -> Option<String> {
+    let mut rest = xml;
+    let mut target_depth = 0usize;
+    let mut collected = String::new();
+    let mut first_empty = false;
+
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("<!--") {
+            let end = after.find("-->")?;
+            rest = &after[end + 3..];
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("<?") {
+            let end = after.find("?>")?;
+            rest = &after[end + 2..];
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("<![CDATA[") {
+            let end = after.find("]]>")?;
+            if target_depth > 0 {
+                collected.push_str(&after[..end]);
+            }
+            rest = &after[end + 3..];
+            continue;
+        }
+        if rest.starts_with('<') {
+            let tag = scan_xml_tag(rest)?;
+            rest = &rest[tag.len()..];
+            let inner = tag[1..tag.len() - 1].trim();
+            if let Some(close_name) = inner.strip_prefix('/') {
+                let name = close_name.trim();
+                if target_depth > 0 && name == target {
+                    target_depth -= 1;
+                    if target_depth == 0 {
+                        let decoded = decode_xml_entities(&collected);
+                        if !decoded.trim().is_empty() {
+                            return Some(decoded);
+                        }
+                        first_empty = true;
+                        collected.clear();
+                    }
+                }
+            } else {
+                let self_closing = inner.ends_with('/');
+                let name = inner
+                    .trim_end_matches('/')
+                    .split(|c: char| c.is_ascii_whitespace())
+                    .next()
+                    .unwrap_or("");
+                if name == target {
+                    if self_closing {
+                        first_empty = true;
+                    } else {
+                        target_depth += 1;
+                    }
+                }
+            }
+            continue;
+        }
+        let next_lt = rest.find('<').unwrap_or(rest.len());
+        if target_depth > 0 {
+            collected.push_str(&rest[..next_lt]);
+        }
+        rest = &rest[next_lt..];
+    }
+
+    first_empty.then(String::new)
 }
 
 fn check_struct_tree_root(doc: &mut Document<'_>, catalog: &Dict) -> (bool, String) {
@@ -1529,10 +1689,12 @@ fn check_heading_hierarchy(doc: &mut Document<'_>, catalog: &Dict) -> (bool, Str
                     let mapped = resolve_role(&role_map, tag);
                     if let Some(level) = numbered_heading_level(mapped) {
                         heading_count += 1;
-                        if let Some(prev) = prev_level
-                            && level > prev + 1
-                        {
-                            skips.push(format!("H{prev} -> H{level}"));
+                        if let Some(prev) = prev_level {
+                            if level > prev + 1 {
+                                skips.push(format!("H{prev} -> H{level}"));
+                            }
+                        } else if level > 1 {
+                            skips.push(format!("first heading is H{level} (expected H1)"));
                         }
                         prev_level = Some(level);
                     }
@@ -1563,7 +1725,7 @@ fn check_heading_hierarchy(doc: &mut Document<'_>, catalog: &Dict) -> (bool, Str
         (
             false,
             format!(
-                "Skipped heading level(s) (PDF/UA-1 checkpoint 14-003): {}.",
+                "Invalid heading hierarchy (PDF/UA-1 checkpoints 14-002/14-003): {}.",
                 skips.into_iter().take(6).collect::<Vec<_>>().join(", ")
             ),
         )
@@ -1578,7 +1740,7 @@ struct McFrame {
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "content stream image audit needs document, page id, role map, figure mcids, recursion state, and results"
+    reason = "content stream image audit needs document, page id, figure mcids, recursion state, and results"
 )]
 fn scan_stream_untagged_images(
     doc: &mut Document<'_>,
@@ -1586,12 +1748,12 @@ fn scan_stream_untagged_images(
     resources: &Dict,
     page_idx: usize,
     page_obj_id: Option<u32>,
-    role_map: &[(String, String)],
     figure_mcids: &HashSet<(Option<u32>, i64)>,
     initial_artifact: bool,
     initial_figure: bool,
     depth: usize,
-    visited_forms: &mut HashSet<u32>,
+    active_forms: &mut Vec<u32>,
+    visited_forms: &mut HashSet<(u32, Option<u32>, bool, bool)>,
     untagged: &mut Vec<String>,
 ) {
     if depth > MAX_XOBJECT_DEPTH {
@@ -1650,9 +1812,10 @@ fn scan_stream_untagged_images(
         match op {
             b"BMC" => {
                 let tag = operands.first().and_then(Object::as_name).unwrap_or("");
+                // BMC carries no property dictionary and cannot reference a /StructTreeRoot /MCID.
                 mc_stack.push(McFrame {
                     is_artifact: tag == "Artifact",
-                    is_figure: resolve_role(role_map, tag) == "Figure",
+                    is_figure: false,
                 });
             }
             b"BDC" => {
@@ -1663,7 +1826,7 @@ fn scan_stream_untagged_images(
                 });
                 mc_stack.push(McFrame {
                     is_artifact: tag == "Artifact",
-                    is_figure: resolve_role(role_map, tag) == "Figure" || mcid_in_fig,
+                    is_figure: mcid_in_fig,
                 });
             }
             b"EMC" => {
@@ -1696,27 +1859,43 @@ fn scan_stream_untagged_images(
                                 }
                             }
                             Some("Form") => {
-                                let fresh = ref_id.is_none_or(|id| visited_forms.insert(id));
+                                let cyclic = ref_id.is_some_and(|id| active_forms.contains(&id));
+                                let fresh = !cyclic
+                                    && visited_forms.len() < MAX_RESOURCE_NODES
+                                    && ref_id.is_none_or(|id| {
+                                        visited_forms.insert((
+                                            id,
+                                            page_obj_id,
+                                            in_artifact,
+                                            in_figure,
+                                        ))
+                                    });
                                 if fresh && let Ok(Ok(form_bytes)) = doc.decode_stream(&xstream) {
                                     let sub_res = doc
                                         .lookup(&xstream.dict, "Resources")
                                         .ok()
                                         .and_then(|o| o.as_dict().cloned())
                                         .unwrap_or_else(|| resources.clone());
+                                    if let Some(id) = ref_id {
+                                        active_forms.push(id);
+                                    }
                                     scan_stream_untagged_images(
                                         doc,
                                         &form_bytes,
                                         &sub_res,
                                         page_idx,
                                         page_obj_id,
-                                        role_map,
                                         figure_mcids,
                                         in_artifact,
                                         in_figure,
                                         depth + 1,
+                                        active_forms,
                                         visited_forms,
                                         untagged,
                                     );
+                                    if ref_id.is_some() {
+                                        active_forms.pop();
+                                    }
                                 }
                             }
                             _ => {}
@@ -1821,7 +2000,8 @@ fn check_figure_alt(doc: &mut Document<'_>, catalog: &Dict, pages: &[Page]) -> (
     }
 
     let mut untagged_images: Vec<String> = Vec::new();
-    let mut visited_forms: HashSet<u32> = HashSet::new();
+    let mut active_forms: Vec<u32> = Vec::new();
+    let mut visited_forms: HashSet<(u32, Option<u32>, bool, bool)> = HashSet::new();
     for (page_idx, page) in pages.iter().enumerate() {
         let Ok(stream) = page_content_bytes(doc, page) else {
             continue;
@@ -1832,11 +2012,11 @@ fn check_figure_alt(doc: &mut Document<'_>, catalog: &Dict, pages: &[Page]) -> (
             &page.resources,
             page_idx,
             page.id,
-            &role_map,
             &figure_mcids,
             false,
             false,
             0,
+            &mut active_forms,
             &mut visited_forms,
             &mut untagged_images,
         );
@@ -3390,5 +3570,245 @@ mod tests {
         assert!(rep_2b.passed, "{}", rep_2b.format_human());
         let rep_2u = check_pdf_compliance(&a2b_pdf, ComplianceStandard::PdfA2u);
         assert!(!rep_2u.passed, "a-2b PDF must fail PdfA2u check");
+    }
+
+    #[test]
+    fn pdfua1_hardening_rejects_unembedded_fonts_h2_first_form_reuse_unreferenced_figure_and_commented_xmp()
+     {
+        // 1. PDF/UA-1 must check embedded fonts and /ToUnicode even without PdfA2u.
+        let unembedded_font_pdf = build_minimal_pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /ViewerPreferences << /DisplayDocTitle true >> /Lang (en) /Metadata 5 0 R /StructTreeRoot 6 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Tabs /S /Resources << /Font << /F1 7 0 R >> >> /Contents 4 0 R >>",
+                "<< /Length 34 >>\nstream\n/P <</MCID 0>> BDC BT /F1 11 Tf (Hi) Tj ET EMC\nendstream",
+                "<< /Type /Metadata /Subtype /XML /Length 137 >>\nstream\n<x:xmpmeta><rdf:RDF><rdf:Description><pdfuaid:part>1</pdfuaid:part><dc:title><rdf:Alt><rdf:li>T</rdf:li></rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>\nendstream",
+                "<< /Type /StructTreeRoot /ParentTree << /Nums [] >> /K [8 0 R] >>",
+                "<< /Type /Font /Subtype /Type1 /BaseFont /CustomUnembedded >>",
+                "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K [0] >>",
+            ],
+            "",
+            true,
+        );
+        let ua_font_rep = check_pdf_compliance(&unembedded_font_pdf, ComplianceStandard::PdfUa1);
+        assert!(!ua_font_rep.passed, "{}", ua_font_rep.format_human());
+        assert!(
+            ua_font_rep
+                .checks
+                .iter()
+                .any(|c| c.id == "pdfua.fonts_embedded" && !c.passed),
+            "unembedded font must fail pdfua.fonts_embedded:\n{}",
+            ua_font_rep.format_human()
+        );
+        assert!(
+            ua_font_rep
+                .checks
+                .iter()
+                .any(|c| c.id == "pdfua.fonts_to_unicode" && !c.passed),
+            "missing /ToUnicode must fail pdfua.fonts_to_unicode:\n{}",
+            ua_font_rep.format_human()
+        );
+
+        // Paired positive: default Weavon PDF passes both pdfua.fonts_embedded & pdfua.fonts_to_unicode.
+        let mut ok_ctx = Context::pure();
+        let ok_pdf =
+            write_embedded_pdf(&sample_doc(), &EmbeddedPdfOptions::default(), &mut ok_ctx).unwrap();
+        let ok_ua = check_pdf_compliance(&ok_pdf, ComplianceStandard::PdfUa1);
+        assert!(
+            ok_ua
+                .checks
+                .iter()
+                .any(|c| c.id == "pdfua.fonts_embedded" && c.passed)
+                && ok_ua
+                    .checks
+                    .iter()
+                    .any(|c| c.id == "pdfua.fonts_to_unicode" && c.passed),
+            "{}",
+            ok_ua.format_human()
+        );
+
+        // 2. First heading H2 (or deeper, Matterhorn 14-002) must fail pdfua.heading_hierarchy.
+        let h2_first_doc = Pandoc {
+            meta: sample_doc().meta,
+            blocks: vec![
+                Block::header(2, Attr::default(), vec![Inline::Str("Starts at H2".into())]),
+                Block::Para(vec![Inline::Str("Body.".into())]),
+            ],
+        };
+        let mut h2_ctx = Context::pure();
+        let h2_pdf =
+            write_embedded_pdf(&h2_first_doc, &EmbeddedPdfOptions::default(), &mut h2_ctx).unwrap();
+        let h2_rep = check_pdf_compliance(&h2_pdf, ComplianceStandard::PdfUa1);
+        assert!(
+            h2_rep
+                .checks
+                .iter()
+                .any(|c| c.id == "pdfua.heading_hierarchy" && !c.passed),
+            "first heading H2 must fail pdfua.heading_hierarchy:\n{}",
+            h2_rep.format_human()
+        );
+
+        // Paired positive: H1 -> H2 passes.
+        let h1_h2_doc = Pandoc {
+            meta: sample_doc().meta,
+            blocks: vec![
+                Block::header(1, Attr::default(), vec![Inline::Str("Starts at H1".into())]),
+                Block::header(2, Attr::default(), vec![Inline::Str("Subheading".into())]),
+            ],
+        };
+        let mut h1_ctx = Context::pure();
+        let h1_pdf =
+            write_embedded_pdf(&h1_h2_doc, &EmbeddedPdfOptions::default(), &mut h1_ctx).unwrap();
+        let h1_rep = check_pdf_compliance(&h1_pdf, ComplianceStandard::PdfUa1);
+        assert!(
+            h1_rep
+                .checks
+                .iter()
+                .any(|c| c.id == "pdfua.heading_hierarchy" && c.passed),
+            "{}",
+            h1_rep.format_human()
+        );
+
+        // 3. Form XObject reuse: tagged/artifact first, untagged second must still fail pdfua.figure_alt!
+        let form_reuse_stream = "/Artifact BMC /Fm1 Do EMC /Fm1 Do";
+        let form_reuse_obj = format!(
+            "<< /Length {} >>\nstream\n{form_reuse_stream}\nendstream",
+            form_reuse_stream.len()
+        );
+        let form_reuse_pdf = build_minimal_pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 7 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm1 5 0 R >> >> /Contents 4 0 R >>",
+                &form_reuse_obj,
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /Im1 6 0 R >> >> /Length 7 >>\nstream\n/Im1 Do\nendstream",
+                "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 1 >>\nstream\n\x00\nendstream",
+                "<< /Type /StructTreeRoot /ParentTree << /Nums [] >> /K [] >>",
+            ],
+            "",
+            true,
+        );
+        let reuse_rep = check_pdf_compliance(&form_reuse_pdf, ComplianceStandard::PdfUa1);
+        assert!(
+            reuse_rep
+                .checks
+                .iter()
+                .any(|c| c.id == "pdfua.figure_alt" && !c.passed),
+            "untagged reuse of Form XObject after artifact use must fail pdfua.figure_alt:\n{}",
+            reuse_rep.format_human()
+        );
+
+        // Paired positive: both uses inside /Artifact pass pdfua.figure_alt.
+        let both_art_stream = "/Artifact BMC /Fm1 Do EMC /Artifact BMC /Fm1 Do EMC";
+        let both_art_obj = format!(
+            "<< /Length {} >>\nstream\n{both_art_stream}\nendstream",
+            both_art_stream.len()
+        );
+        let both_art_pdf = build_minimal_pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 7 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm1 5 0 R >> >> /Contents 4 0 R >>",
+                &both_art_obj,
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /Im1 6 0 R >> >> /Length 7 >>\nstream\n/Im1 Do\nendstream",
+                "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 1 >>\nstream\n\x00\nendstream",
+                "<< /Type /StructTreeRoot /ParentTree << /Nums [] >> /K [] >>",
+            ],
+            "",
+            true,
+        );
+        let both_art_rep = check_pdf_compliance(&both_art_pdf, ComplianceStandard::PdfUa1);
+        assert!(
+            both_art_rep
+                .checks
+                .iter()
+                .any(|c| c.id == "pdfua.figure_alt" && c.passed),
+            "{}",
+            both_art_rep.format_human()
+        );
+
+        // 4. Unreferenced /Figure BMC and /Figure <</MCID 99>> BDC must fail pdfua.figure_alt.
+        for fake_stream in [
+            "/Figure BMC /Im1 Do EMC",
+            "/Figure << /MCID 99 >> BDC /Im1 Do EMC",
+        ] {
+            let obj = format!(
+                "<< /Length {} >>\nstream\n{fake_stream}\nendstream",
+                fake_stream.len()
+            );
+            let pdf = build_minimal_pdf(
+                &[
+                    "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>",
+                    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>",
+                    &obj,
+                    "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 1 >>\nstream\n\x00\nendstream",
+                    "<< /Type /StructTreeRoot /ParentTree << /Nums [] >> /K [7 0 R] >>",
+                    "<< /Type /StructElem /S /Figure /Alt (Real) /P 6 0 R /Pg 3 0 R /K [0] >>",
+                ],
+                "",
+                true,
+            );
+            let rep = check_pdf_compliance(&pdf, ComplianceStandard::PdfUa1);
+            assert!(
+                rep.checks
+                    .iter()
+                    .any(|c| c.id == "pdfua.figure_alt" && !c.passed),
+                "fake figure stream `{fake_stream}` must fail pdfua.figure_alt:\n{}",
+                rep.format_human()
+            );
+        }
+
+        // Paired positive: /Figure << /MCID 0 >> BDC referenced from /StructTreeRoot with /Alt passes.
+        let good_fig_stream = "/Figure << /MCID 0 >> BDC /Im1 Do EMC";
+        let good_fig_obj = format!(
+            "<< /Length {} >>\nstream\n{good_fig_stream}\nendstream",
+            good_fig_stream.len()
+        );
+        let good_fig_pdf = build_minimal_pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>",
+                &good_fig_obj,
+                "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 1 >>\nstream\n\x00\nendstream",
+                "<< /Type /StructTreeRoot /ParentTree << /Nums [] >> /K [7 0 R] >>",
+                "<< /Type /StructElem /S /Figure /Alt (Real) /P 6 0 R /Pg 3 0 R /K [0] >>",
+            ],
+            "",
+            true,
+        );
+        let good_fig_rep = check_pdf_compliance(&good_fig_pdf, ComplianceStandard::PdfUa1);
+        assert!(
+            good_fig_rep
+                .checks
+                .iter()
+                .any(|c| c.id == "pdfua.figure_alt" && c.passed),
+            "{}",
+            good_fig_rep.format_human()
+        );
+
+        // 5. XML comments in XMP must not spoof <dc:title> or <pdfuaid:part>.
+        for bogus_xmp in [
+            "<x:xmpmeta><!-- <dc:title>Fake</dc:title> --><pdfuaid:part>1</pdfuaid:part></x:xmpmeta>",
+            "<x:xmpmeta><dc:title><!-- Fake --></dc:title><pdfuaid:part>1</pdfuaid:part></x:xmpmeta>",
+            "<x:xmpmeta><dc:title/><pdfuaid:part>1</pdfuaid:part></x:xmpmeta>",
+        ] {
+            let (ok, msg) = check_xmp_title(Some(bogus_xmp));
+            assert!(
+                !ok,
+                "commented/empty XMP title must fail: {bogus_xmp} -> {msg}"
+            );
+        }
+        let (comment_ua_ok, _) = check_pdfua_xmp(Some(
+            "<x:xmpmeta><!-- <pdfuaid:part>1</pdfuaid:part> --></x:xmpmeta>",
+        ));
+        assert!(!comment_ua_ok, "commented pdfuaid:part must fail");
+
+        // Paired positive: XML comment before real <dc:title> still passes.
+        let (real_ok, _) = check_xmp_title(Some(
+            "<x:xmpmeta><!-- <dc:title>Fake</dc:title> --><dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">Real &amp; Valid</rdf:li></rdf:Alt></dc:title></x:xmpmeta>",
+        ));
+        assert!(real_ok, "real dc:title after XML comment must pass");
     }
 }

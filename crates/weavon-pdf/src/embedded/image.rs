@@ -549,6 +549,9 @@ fn decode(
                     return Ok((packed, cost));
                 }
                 Err(err) => {
+                    if matches!(*err.0, FailureKind::Stop(_)) {
+                        return Err(err);
+                    }
                     if convert_cmyk {
                         return Err(Failure(Box::new(FailureKind::PdfaCmyk)));
                     }
@@ -852,8 +855,8 @@ impl PngLayout {
         };
         let has_alpha = matches!(header.color_type, 4 | 6) || transparency;
         let downscale_cap = if header.interlace == 1 {
-            // Interlaced downscaling uses u32 accumulators (4x bytes per channel + count).
-            budget.document.min(MAX_IMAGE_BYTES / 5)
+            // Interlaced downscaling uses u64 accumulators (8x bytes per channel + count).
+            budget.document.min(MAX_IMAGE_BYTES / 10)
         } else {
             budget.document.min(MAX_IMAGE_BYTES)
         };
@@ -1094,11 +1097,16 @@ fn decode_png(
                     for (sx, rgb) in row_color.chunks_exact(out_channels).enumerate().take(width) {
                         let dx = sx * dw / width;
                         let di = dx * out_channels;
-                        for (c, &v) in rgb.iter().enumerate() {
-                            acc_c[di + c] += u64::from(v);
-                        }
                         if has_alpha {
-                            acc_a[dx] += u64::from(row_alpha[sx]);
+                            let av = u64::from(row_alpha[sx]);
+                            acc_a[dx] += av;
+                            for (c, &v) in rgb.iter().enumerate() {
+                                acc_c[di + c] += u64::from(v) * av;
+                            }
+                        } else {
+                            for (c, &v) in rgb.iter().enumerate() {
+                                acc_c[di + c] += u64::from(v);
+                            }
                         }
                         acc_n[dx] += 1;
                     }
@@ -1107,11 +1115,18 @@ fn decode_png(
                 for dx in 0..dw {
                     let n = acc_n[dx].max(1);
                     let di = dx * out_channels;
-                    for c in 0..out_channels {
-                        color.push(((acc_c[di + c] + n / 2) / n) as u8);
-                    }
                     if has_alpha {
-                        alpha.push(((acc_a[dx] + n / 2) / n) as u8);
+                        let sum_a = acc_a[dx];
+                        for c in 0..out_channels {
+                            color
+                                .push((acc_c[di + c] + sum_a / 2).checked_div(sum_a).unwrap_or(0)
+                                    as u8);
+                        }
+                        alpha.push(((sum_a + n / 2) / n) as u8);
+                    } else {
+                        for c in 0..out_channels {
+                            color.push(((acc_c[di + c] + n / 2) / n) as u8);
+                        }
                     }
                 }
             }
@@ -1170,9 +1185,9 @@ fn decode_png(
         }
         (color, alpha)
     } else {
-        let mut acc_c = vec![0u32; dw * dh * out_channels];
-        let mut acc_a = vec![0u32; if has_alpha { dw * dh } else { 0 }];
-        let mut acc_n = vec![0u32; dw * dh];
+        let mut acc_c = vec![0u64; dw * dh * out_channels];
+        let mut acc_a = vec![0u64; if has_alpha { dw * dh } else { 0 }];
+        let mut acc_n = vec![0u64; dw * dh];
         let mut row_color = Vec::new();
         let mut row_alpha = Vec::new();
         for &(x0, y0, xs, ys) in &ADAM7_PASSES {
@@ -1215,11 +1230,16 @@ fn decode_png(
                     let fx = x0 + px * xs;
                     let dx = fx * dw / width;
                     let d = dy * dw + dx;
-                    for (c, &v) in rgb.iter().enumerate() {
-                        acc_c[d * out_channels + c] += u32::from(v);
-                    }
                     if has_alpha {
-                        acc_a[d] += u32::from(row_alpha[px]);
+                        let av = u64::from(row_alpha[px]);
+                        acc_a[d] += av;
+                        for (c, &v) in rgb.iter().enumerate() {
+                            acc_c[d * out_channels + c] += u64::from(v) * av;
+                        }
+                    } else {
+                        for (c, &v) in rgb.iter().enumerate() {
+                            acc_c[d * out_channels + c] += u64::from(v);
+                        }
                     }
                     acc_n[d] += 1;
                 }
@@ -1229,11 +1249,20 @@ fn decode_png(
         let mut alpha = Vec::with_capacity(alpha_len);
         for d in 0..dw * dh {
             let n = acc_n[d].max(1);
-            for c in 0..out_channels {
-                color.push(((acc_c[d * out_channels + c] + n / 2) / n) as u8);
-            }
             if has_alpha {
-                alpha.push(((acc_a[d] + n / 2) / n) as u8);
+                let sum_a = acc_a[d];
+                for c in 0..out_channels {
+                    color.push(
+                        (acc_c[d * out_channels + c] + sum_a / 2)
+                            .checked_div(sum_a)
+                            .unwrap_or(0) as u8,
+                    );
+                }
+                alpha.push(((sum_a + n / 2) / n) as u8);
+            } else {
+                for c in 0..out_channels {
+                    color.push(((acc_c[d * out_channels + c] + n / 2) / n) as u8);
+                }
             }
         }
         (color, alpha)
@@ -1663,5 +1692,35 @@ mod tests {
         assert_eq!(inflate_reserve(2, 33_521_664), 8);
         assert_eq!(inflate_reserve(1 << 20, 33_521_664), INFLATE_RESERVE);
         assert_eq!(inflate_reserve(1 << 20, 100), 100);
+    }
+
+    #[test]
+    fn jpeg_decode_propagates_deadline_stop_instead_of_pdfa_cmyk_or_skip() {
+        // Build a valid 4-component CMYK JPEG (with SOF0 + SOS) so `parse_jpeg` succeeds
+        // and `decode()` enters `image_decode::decode_jpeg`.
+        let mut cmyk = vec![0xFF, 0xD8];
+        cmyk.extend_from_slice(&[
+            0xFF, 0xC0, 0x00, 0x14, 0x08, 0x00, 0x08, 0x00, 0x08, 0x04, 0x01, 0x11, 0x00, 0x02,
+            0x11, 0x00, 0x03, 0x11, 0x00, 0x04, 0x11, 0x00,
+        ]);
+        cmyk.extend_from_slice(&[
+            0xFF, 0xDA, 0x00, 0x0E, 0x04, 0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x04, 0x00, 0x00,
+            0x3F, 0x00, 0x00, 0xFF, 0xD9,
+        ]);
+        let mut ctx = Context::pure();
+        let cancel = weavon_core::CancelToken::new();
+        cancel.cancel();
+        ctx.set_cancel_token(Some(cancel));
+        let budget = Budget {
+            document: MAX_DOCUMENT_BYTES,
+            work: MAX_DECODE_WORK,
+        };
+        let mut work = 0usize;
+        let err = decode(cmyk, true, &ctx, budget, &mut work)
+            .expect_err("cancelled context must fail decode");
+        assert!(
+            matches!(*err.0, FailureKind::Stop(_)),
+            "deadline/cancel error from decode_jpeg must propagate FailureKind::Stop"
+        );
     }
 }

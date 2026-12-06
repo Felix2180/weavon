@@ -698,7 +698,11 @@ pub(super) fn needs_engine(doc: &Pandoc, preamble: &Preamble) -> bool {
 }
 
 /// The programs that compile a fragment, in order.
-const ENGINES: [&str; 4] = ["lualatex", "xelatex", "pdflatex", "tectonic"];
+///
+/// Restricted to TeX engines that enforce `openin_any=p` / `openout_any=p`
+/// file isolation so untrusted document fragments cannot read outside the
+/// temporary working directory.
+const ENGINES: [&str; 3] = ["lualatex", "xelatex", "pdflatex"];
 
 /// Compiles raw LaTeX as a standalone document with the first engine that
 /// runs, and returns the PDF bytes or the reason of the failure.
@@ -741,7 +745,6 @@ pub(super) fn compile_fragment(
             .map_err(|error| format!("cannot write the fragment: {error}"))?;
         let tex_arguments =
             text_words("-no-shell-escape -interaction=nonstopmode -halt-on-error fragment.tex");
-        let tectonic_arguments = text_words("--outdir . fragment.tex");
         let environment: [(Text, Option<Text>); 3] = [
             (text_from("openin_any"), Some(text_from("p"))),
             (text_from("openout_any"), Some(text_from("p"))),
@@ -749,14 +752,9 @@ pub(super) fn compile_fragment(
         ];
         let mut reasons = Vec::new();
         for program in ENGINES {
-            let arguments = if program == "tectonic" {
-                &tectonic_arguments
-            } else {
-                &tex_arguments
-            };
             let request = ProcessRequest {
                 program,
-                arguments,
+                arguments: &tex_arguments,
                 input: &[],
                 working_directory: Some(&dir),
                 environment: &environment,

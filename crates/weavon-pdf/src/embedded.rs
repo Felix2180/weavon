@@ -1172,6 +1172,8 @@ fn render(
                         index: None,
                     },
                 ));
+            } else if font::is_bundled_core_family(role, &value) {
+                // Already bundled as the engine's core font for this role (works under --sandbox).
             } else if let Some(resolved) = font::resolve_system_font_family(context, &value) {
                 explicit.push((role, resolved));
             } else if native {
@@ -1267,6 +1269,7 @@ fn render(
     let append_pages: usize = attachments.append.iter().map(|d| d.pages.len()).sum();
     settings.prepend_pages = prepend_pages;
     settings.append_pages = append_pages;
+    settings.has_bates = bates.is_some();
     if has_attachments && bates.is_some() {
         settings.page_numbers = false;
         for doc_in in &mut attachments.prepend {
@@ -1692,6 +1695,7 @@ fn settings(
         list_of_tables: options.list_of_tables,
         prepend_pages: 0,
         append_pages: 0,
+        has_bates: false,
     })
 }
 
