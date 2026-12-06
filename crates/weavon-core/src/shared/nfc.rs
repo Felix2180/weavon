@@ -158,7 +158,9 @@ fn is_unsafe(c: char) -> bool {
     let code = u32::from(c);
     code >= 0x300
         && UNSAFE
-            .binary_search_by(|&(low, high)| {
+            .binary_search_by(|&entry| {
+                let low = entry >> 10;
+                let high = low + (entry & 0x3FF);
                 if high < code {
                     Ordering::Less
                 } else if low > code {
@@ -325,7 +327,11 @@ mod tests {
                 .windows(2)
                 .all(|pair| (pair[0].0, pair[0].1) < (pair[1].0, pair[1].1))
         );
-        assert!(UNSAFE.windows(2).all(|pair| pair[0].1 < pair[1].0));
+        assert!(UNSAFE.windows(2).all(|pair| {
+            let high0 = (pair[0] >> 10) + (pair[0] & 0x3FF);
+            let low1 = pair[1] >> 10;
+            high0 < low1
+        }));
     }
 
     // The fingerprint of the `[(char, &str)]` table before it was packed.

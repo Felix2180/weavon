@@ -22,9 +22,8 @@ use crate::runtime;
 /// One item of a definition list: the term and its definitions.
 pub(crate) type DefinitionItem = (Vec<Inline>, Vec<Vec<Block>>);
 
-/// Why a Lua value did not convert.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum PeekError {
+enum PeekErrorKind {
     /// The value has the wrong form. A caller can try a different form, and
     /// each caller adds its context to the message.
     Failure {
@@ -37,10 +36,21 @@ pub(crate) enum PeekError {
     Thrown(String),
 }
 
+/// Why a Lua value did not convert (boxed so `Peek<T>` stays compact on stack).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PeekError(Box<PeekErrorKind>);
+
 /// The result of a conversion.
 pub(crate) type Peek<T> = Result<T, PeekError>;
 
 impl PeekError {
+    /// Makes a final Lua error.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn throw(message: String) -> Self {
+        PeekError(Box::new(PeekErrorKind::Thrown(message)))
+    }
+
     /// Makes a failure with no context.
     pub(crate) fn failure(message: impl Into<String>) -> Self {
         Self::failure_string(message.into())
@@ -49,19 +59,41 @@ impl PeekError {
     #[cold]
     #[inline(never)]
     fn failure_string(message: String) -> Self {
-        PeekError::Failure {
+        PeekError(Box::new(PeekErrorKind::Failure {
             message,
             context: Vec::new(),
+        }))
+    }
+
+    /// Makes a failure with explicit context frames.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn failure_with_context(message: String, context: Vec<String>) -> Self {
+        PeekError(Box::new(PeekErrorKind::Failure { message, context }))
+    }
+
+    /// Returns `true` when this error is a recoverable `Failure`.
+    pub(crate) fn is_failure(&self) -> bool {
+        matches!(self.0.as_ref(), PeekErrorKind::Failure { .. })
+    }
+
+    /// Pops the outermost context frame if this error is a `Failure`.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn pop_context(mut self) -> Self {
+        if let PeekErrorKind::Failure { context, .. } = self.0.as_mut() {
+            context.pop();
         }
+        self
     }
 
     /// Returns the text that Lua code sees.
     #[cold]
     #[inline(never)]
     pub(crate) fn text(&self) -> String {
-        match self {
-            PeekError::Thrown(message) => message.clone(),
-            PeekError::Failure { message, context } => {
+        match self.0.as_ref() {
+            PeekErrorKind::Thrown(message) => message.clone(),
+            PeekErrorKind::Failure { message, context } => {
                 let mut text = message.clone();
                 for item in context {
                     text.push_str("\n\twhile ");
@@ -76,101 +108,53 @@ impl PeekError {
     #[cold]
     #[inline(never)]
     pub(crate) fn thrown(self) -> Self {
-        PeekError::Thrown(self.text())
+        Self::throw(self.text())
     }
 
     /// Appends one context line to a failure.
     #[cold]
     #[inline(never)]
-    pub(crate) fn with_context(self, line: String) -> Self {
-        match self {
-            PeekError::Failure {
-                message,
-                mut context,
-            } => {
-                context.push(line);
-                PeekError::Failure { message, context }
-            }
-            thrown => thrown,
+    pub(crate) fn with_context(mut self, line: String) -> Self {
+        if let PeekErrorKind::Failure { context, .. } = self.0.as_mut() {
+            context.push(line);
         }
+        self
     }
 
     /// Appends `retrieving WHAT` to a failure.
     #[cold]
     #[inline(never)]
     pub(crate) fn with_retrieving(self, what: &str) -> Self {
-        match self {
-            PeekError::Failure {
-                message,
-                mut context,
-            } => {
-                context.push(format!("retrieving {what}"));
-                PeekError::Failure { message, context }
-            }
-            thrown => thrown,
-        }
+        self.with_context(format!("retrieving {what}"))
     }
 
     /// Appends function argument and function contexts to a failure.
     #[cold]
     #[inline(never)]
-    pub(crate) fn with_argument(self, parameter: &str, function: &str) -> Self {
-        match self {
-            PeekError::Failure {
-                message,
-                mut context,
-            } => {
-                context.push(format!("retrieving function argument {parameter}"));
-                context.push(format!("retrieving arguments for function {function}"));
-                PeekError::Failure { message, context }
-            }
-            thrown => thrown,
+    pub(crate) fn with_argument(mut self, parameter: &str, function: &str) -> Self {
+        if let PeekErrorKind::Failure { context, .. } = self.0.as_mut() {
+            context.push(format!("retrieving function argument {parameter}"));
+            context.push(format!("retrieving arguments for function {function}"));
         }
+        self
     }
 
     #[cold]
     #[inline(never)]
     fn with_index(self, index: usize) -> Self {
-        match self {
-            PeekError::Failure {
-                message,
-                mut context,
-            } => {
-                context.push(format!("retrieving index {index}"));
-                PeekError::Failure { message, context }
-            }
-            thrown => thrown,
-        }
+        self.with_context(format!("retrieving index {index}"))
     }
 
     #[cold]
     #[inline(never)]
     fn with_raw_field(self, name: &str) -> Self {
-        match self {
-            PeekError::Failure {
-                message,
-                mut context,
-            } => {
-                context.push(format!("retrieving raw field '{name}'"));
-                PeekError::Failure { message, context }
-            }
-            thrown => thrown,
-        }
+        self.with_context(format!("retrieving raw field '{name}'"))
     }
 
     #[cold]
     #[inline(never)]
     fn with_raw_index(self, index: usize) -> Self {
-        match self {
-            PeekError::Failure {
-                message,
-                mut context,
-            } => {
-                context.push(format!("retrieving raw index '{index}'"));
-                PeekError::Failure { message, context }
-            }
-            thrown => thrown,
-        }
+        self.with_context(format!("retrieving raw index '{index}'"))
     }
 }
 
@@ -178,7 +162,7 @@ impl From<mlua::Error> for PeekError {
     #[cold]
     #[inline(never)]
     fn from(error: mlua::Error) -> Self {
-        PeekError::Thrown(runtime::message(&error))
+        Self::throw(runtime::message(&error))
     }
 }
 
@@ -186,7 +170,7 @@ impl From<mlua::Error> for PeekError {
 pub(crate) fn within<T>(context: impl FnOnce() -> String, result: Peek<T>) -> Peek<T> {
     match result {
         Ok(value) => Ok(value),
-        Err(error @ PeekError::Failure { .. }) => Err(error.with_context(context())),
+        Err(error) if error.is_failure() => Err(error.with_context(context())),
         Err(thrown) => Err(thrown),
     }
 }
@@ -203,7 +187,7 @@ pub(crate) fn retrieving<T>(what: &str, result: Peek<T>) -> Peek<T> {
 /// fails. A Lua error ends the search.
 fn or_else<T>(first: Peek<T>, second: impl FnOnce() -> Peek<T>) -> Peek<T> {
     match first {
-        Err(PeekError::Failure { .. }) => second(),
+        Err(error) if error.is_failure() => second(),
         other => other,
     }
 }
@@ -211,9 +195,10 @@ fn or_else<T>(first: Peek<T>, second: impl FnOnce() -> Peek<T>) -> Peek<T> {
 #[cold]
 #[inline(never)]
 fn all_choices_error(error: PeekError) -> PeekError {
-    match error {
-        PeekError::Failure { .. } => PeekError::failure("all choices failed"),
-        thrown => thrown,
+    if error.is_failure() {
+        PeekError::failure("all choices failed")
+    } else {
+        error
     }
 }
 
@@ -230,7 +215,7 @@ pub(crate) fn all_choices<T>(result: Peek<T>) -> Peek<T> {
 fn optional<T>(result: Peek<T>) -> Peek<Option<T>> {
     match result {
         Ok(value) => Ok(Some(value)),
-        Err(PeekError::Failure { .. }) => Ok(None),
+        Err(error) if error.is_failure() => Ok(None),
         Err(thrown) => Err(thrown),
     }
 }
@@ -343,10 +328,11 @@ pub(crate) fn text_from_bytes(bytes: &[u8]) -> Text {
         match std::str::from_utf8(rest) {
             Ok(valid) => {
                 text.push_str(valid);
-                return text.into();
+                return weavon_core::shared::text_owned(text);
             }
             Err(error) => {
-                let (valid, invalid) = rest.split_at(error.valid_up_to());
+                let valid = rest.get(..error.valid_up_to()).unwrap_or_default();
+                let invalid = rest.get(error.valid_up_to()..).unwrap_or_default();
                 text.push_str(std::str::from_utf8(valid).unwrap_or_default());
                 let count = error.error_len().unwrap_or(invalid.len());
                 text.extend(std::iter::repeat_n('\u{FFFD}', count));
@@ -386,7 +372,7 @@ impl Cx<'_> {
         let bytes = text.as_bytes();
         self.charge(1, bytes.len())?;
         if let Ok(valid) = std::str::from_utf8(&bytes) {
-            return Ok(valid.into());
+            return Ok(weavon_core::shared::text_from(valid));
         }
         self.charge(0, bytes.len().saturating_mul(2))?;
         Ok(text_from_bytes(&bytes))
@@ -530,7 +516,13 @@ impl Cx<'_> {
 
     fn map<V>(&self, value: &Value, item: impl Fn(&Value) -> Peek<V>) -> Peek<BTreeMap<Text, V>> {
         let pairs = self.key_value_pairs(value, |key| self.text(key), item);
-        retrieving("Map", pairs).map(|pairs| pairs.into_iter().collect())
+        retrieving("Map", pairs).map(|pairs| {
+            let mut out = BTreeMap::new();
+            for (k, v) in pairs {
+                out.insert(k, v);
+            }
+            out
+        })
     }
 
     /// Reads an `Inline` object.
@@ -731,8 +723,8 @@ fn read_double(text: &str) -> Option<f64> {
         }
         _ => {}
     }
-    let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
-        Some(position) => (&unsigned[..position], Some(&unsigned[position + 1..])),
+    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
+        Some((m, e)) => (m, Some(e)),
         None => (unsigned, None),
     };
     let all_digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
@@ -769,7 +761,7 @@ impl Cx<'_> {
             self.charge(1, 0)?;
             inlines.push(if !in_space {
                 self.charge(1, run.len())?;
-                Inline::Str(run.into())
+                Inline::Str(weavon_core::shared::text_from(run))
             } else if run.contains(['\r', '\n']) {
                 Inline::SoftBreak
             } else {

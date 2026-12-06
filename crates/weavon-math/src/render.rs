@@ -90,8 +90,7 @@ fn push_escaped(text: &str, out: &mut String) {
     let bytes = text.as_bytes();
     let mut start = 0;
     let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
+    while let Some(&b) = bytes.get(i) {
         if b < 0x80 {
             let esc = match b {
                 b'&' => "&amp;",
@@ -100,7 +99,7 @@ fn push_escaped(text: &str, out: &mut String) {
                 b'\'' => "&#39;",
                 b'"' => "&quot;",
                 0x00..=0x09 | 0x0B..=0x1F | 0x7F => {
-                    out.push_str(&text[start..i]);
+                    out.push_str(text.get(start..i).unwrap_or(""));
                     let _ = write!(out, "&#{b};");
                     i += 1;
                     start = i;
@@ -111,15 +110,15 @@ fn push_escaped(text: &str, out: &mut String) {
                     continue;
                 }
             };
-            out.push_str(&text[start..i]);
+            out.push_str(text.get(start..i).unwrap_or(""));
             out.push_str(esc);
             i += 1;
             start = i;
         } else {
-            let ch = text[i..].chars().next().unwrap_or('\0');
+            let ch = text.get(i..).and_then(|s| s.chars().next()).unwrap_or('\0');
             let ch_len = ch.len_utf8();
             if not_printable(ch) {
-                out.push_str(&text[start..i]);
+                out.push_str(text.get(start..i).unwrap_or(""));
                 let _ = write!(out, "&#{};", u32::from(ch));
                 i += ch_len;
                 start = i;
@@ -128,7 +127,7 @@ fn push_escaped(text: &str, out: &mut String) {
             }
         }
     }
-    out.push_str(&text[start..]);
+    out.push_str(text.get(start..).unwrap_or(""));
 }
 
 /// Reports whether the oracle writes `c` as a character reference: a control

@@ -5,8 +5,6 @@
 //! the rest of the text by the body in braces. It reports a parse error at
 //! its place in the expanded text.
 
-use std::collections::HashMap;
-
 /// The largest number of passes over the text. One pass expands each use
 /// that the text holds at its start; a body that uses a macro needs one more.
 const MAX_PASSES: usize = 32;
@@ -241,7 +239,7 @@ pub(crate) fn expand(tex: &str) -> Vec<char> {
     if !tex.contains('\\') || (!tex.contains("command") && !tex.contains("\\DeclareMathOperator")) {
         return chars;
     }
-    let mut macros: HashMap<Vec<char>, Macro> = HashMap::new();
+    let mut macros: Vec<(Vec<char>, Macro)> = Vec::new();
     let mut reader = Reader::new(&chars);
     let mut rest = 0;
     loop {
@@ -249,7 +247,11 @@ pub(crate) fn expand(tex: &str) -> Vec<char> {
         let Some((name, definition)) = reader.definition() else {
             break;
         };
-        macros.insert(name, definition);
+        if let Some(slot) = macros.iter_mut().find(|(k, _)| k == &name) {
+            slot.1 = definition;
+        } else {
+            macros.push((name, definition));
+        }
         reader.skip_space();
         rest = reader.pos;
     }
@@ -273,11 +275,7 @@ pub(crate) fn expand(tex: &str) -> Vec<char> {
 
 /// Expands each macro use of `text` one time. `None`: the result, or the
 /// text that the pass read after the ends of the uses, is larger than `limit`.
-fn pass(
-    text: &[char],
-    macros: &HashMap<Vec<char>, Macro>,
-    limit: usize,
-) -> Option<(Vec<char>, bool)> {
+fn pass(text: &[char], macros: &[(Vec<char>, Macro)], limit: usize) -> Option<(Vec<char>, bool)> {
     let mut out = Vec::with_capacity(text.len());
     let mut changed = false;
     let mut reader = Reader::new(text);
@@ -295,7 +293,9 @@ fn pass(
             continue;
         }
         let start = reader.pos;
-        let found = reader.control().and_then(|name| macros.get(&name));
+        let found = reader
+            .control()
+            .and_then(|name| macros.iter().find(|(k, _)| k == &name).map(|(_, v)| v));
         let after_name = reader.pos.max(start + 1);
         reader.reach = after_name;
         if let Some(found) = found

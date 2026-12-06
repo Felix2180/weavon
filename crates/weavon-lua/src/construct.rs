@@ -126,62 +126,7 @@ impl Call<'_> {
 }
 
 /// The names of the constructors that [`construct`] implements.
-pub(crate) const CONSTRUCTORS: [&str; 54] = [
-    "Cite",
-    "Code",
-    "Emph",
-    "Image",
-    "LineBreak",
-    "Link",
-    "Math",
-    "Note",
-    "Quoted",
-    "RawInline",
-    "SmallCaps",
-    "SoftBreak",
-    "Space",
-    "Span",
-    "Str",
-    "Strikeout",
-    "Strong",
-    "Subscript",
-    "Superscript",
-    "Underline",
-    "Inlines",
-    "BlockQuote",
-    "BulletList",
-    "CodeBlock",
-    "DefinitionList",
-    "Div",
-    "Figure",
-    "Header",
-    "HorizontalRule",
-    "LineBlock",
-    "OrderedList",
-    "Para",
-    "Plain",
-    "RawBlock",
-    "Table",
-    "Blocks",
-    "Attr",
-    "AttributeList",
-    "Caption",
-    "Cell",
-    "Citation",
-    "ListAttributes",
-    "Meta",
-    "MetaBlocks",
-    "MetaBool",
-    "MetaInlines",
-    "MetaList",
-    "MetaMap",
-    "MetaString",
-    "Pandoc",
-    "Row",
-    "TableBody",
-    "TableFoot",
-    "TableHead",
-];
+pub(crate) const CONSTRUCTORS: &str = "Cite Code Emph Image LineBreak Link Math Note Quoted RawInline SmallCaps SoftBreak Space Span Str Strikeout Strong Subscript Superscript Underline Inlines BlockQuote BulletList CodeBlock DefinitionList Div Figure Header HorizontalRule LineBlock OrderedList Para Plain RawBlock Table Blocks Attr AttributeList Caption Cell Citation ListAttributes Meta MetaBlocks MetaBool MetaInlines MetaList MetaMap MetaString Pandoc Row TableBody TableFoot TableHead";
 
 fn inline(call: &Call, inline: Inline) -> Peek<Value> {
     Ok(new_object(call.cx.lua, Node::Inline(inline))?)
@@ -277,7 +222,7 @@ pub(crate) fn construct(call: &Call) -> Peek<Value> {
         "DefinitionList" => {
             let items = call.required(0, "content", |v| {
                 all_choices(match cx.list(v, |item| cx.definition_item(item)) {
-                    Err(PeekError::Failure { .. }) => cx.definition_item(v).map(|item| vec![item]),
+                    Err(err) if err.is_failure() => cx.definition_item(v).map(|item| vec![item]),
                     other => other,
                 })
             })?;
@@ -433,18 +378,9 @@ pub(crate) fn construct(call: &Call) -> Peek<Value> {
         }
         "MetaMap" => {
             let map = call.required(0, "key_value_map", |v| {
-                cx.meta(v).map_err(|error| match error {
-                    // `cx.meta` adds the context of the type `Meta`, which
-                    // the constructor `MetaMap` does not have.
-                    PeekError::Failure {
-                        message,
-                        mut context,
-                    } => {
-                        context.pop();
-                        PeekError::Failure { message, context }
-                    }
-                    thrown => thrown,
-                })
+                // `cx.meta` adds the context of the type `Meta`, which
+                // the constructor `MetaMap` does not have.
+                cx.meta(v).map_err(PeekError::pop_context)
             })?;
             Ok(push::meta_value(lua, &MetaValue::MetaMap(map.0))?)
         }
@@ -508,7 +444,7 @@ pub(crate) fn construct(call: &Call) -> Peek<Value> {
                 }),
             )
         }
-        other => Err(PeekError::Thrown(format!(
+        other => Err(PeekError::throw(format!(
             "pandoc.{other} is not a constructor of Weavon"
         ))),
     }

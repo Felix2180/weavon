@@ -16,11 +16,11 @@ use weavon_archive::media::{
     decode_percent_bytes, image_size_and_mime, is_safe_media_path, mime_from_extension,
 };
 use weavon_archive::zip::{Archive, ArchiveLimits};
-#[cfg(feature = "format-markdown")]
-use weavon_ast::Block;
+#[cfg(feature = "format-html")]
+use weavon_ast::Attr;
 #[cfg(feature = "format-markdown")]
 use weavon_ast::callout::{Callout, CalloutCollapse, CalloutKind};
-use weavon_ast::{Inline, MetaValue, Pandoc, Text};
+use weavon_ast::{Block, Inline, MetaValue, Pandoc, Text};
 use weavon_core::shared::sha256_hex;
 use weavon_core::{
     Context, Diagnostic, Error, Extension, MediaItem, Reader, ReaderOptions, Result, Sources,
@@ -141,9 +141,9 @@ pub(crate) fn unpack_zip_entries(
         .map(str::to_owned)
         .collect();
     if names.len() > budget.remaining_entries {
-        return Err(Error::Parse(
-            "archive entry count exceeds configured limit".into(),
-        ));
+        return Err(Error::Parse(weavon_core::shared::text_from(
+            "archive entry count exceeds configured limit",
+        )));
     }
     budget.remaining_entries = budget.remaining_entries.saturating_sub(names.len());
 
@@ -162,9 +162,9 @@ pub(crate) fn unpack_zip_entries(
             .unwrap_or_default();
         let data_len = data.len() as u64;
         if data_len > budget.remaining_bytes {
-            return Err(Error::Parse(
-                "decompressed archive size exceeds configured limit".into(),
-            ));
+            return Err(Error::Parse(weavon_core::shared::text_from(
+                "decompressed archive size exceeds configured limit",
+            )));
         }
         budget.remaining_bytes = budget.remaining_bytes.saturating_sub(data_len);
 
@@ -176,9 +176,9 @@ pub(crate) fn unpack_zip_entries(
 
         if name.to_ascii_lowercase().ends_with(".zip") && is_zip_bytes(&data) {
             if depth >= MAX_ZIP_DEPTH {
-                return Err(Error::Parse(
-                    "nested archive exceeds maximum nesting depth".into(),
-                ));
+                return Err(Error::Parse(weavon_core::shared::text_from(
+                    "nested archive exceeds maximum nesting depth",
+                )));
             }
             let inner_prefix = match full_path.rsplit_once('/') {
                 Some((dir, _)) => dir.to_owned(),
@@ -336,23 +336,24 @@ pub(crate) fn store_dedup_media(
     };
     let mut candidate = make_path(&slug);
     if is_taken(&candidate, used_keys, context) {
-        let short_hash = &digest[..12.min(digest.len())];
+        let short_hash = digest.get(..12.min(digest.len())).unwrap_or(&digest);
         candidate = make_path(&format!("{slug}-{short_hash}"));
         if is_taken(&candidate, used_keys, context) {
-            candidate = make_path(&digest[..16.min(digest.len())]);
+            let h16 = digest.get(..16.min(digest.len())).unwrap_or(&digest);
+            candidate = make_path(h16);
             let mut suffix = 1usize;
             while is_taken(&candidate, used_keys, context) {
-                candidate = make_path(&format!("{}-{suffix}", &digest[..16.min(digest.len())]));
+                candidate = make_path(&format!("{h16}-{suffix}"));
                 suffix += 1;
             }
         }
     }
     used_keys.insert(candidate.clone());
-    let key = Text::from(candidate);
+    let key = weavon_core::shared::text_owned(candidate);
     context.media.insert(
         key.clone(),
         MediaItem {
-            mime_type: Text::from(mime),
+            mime_type: weavon_core::shared::text_from(mime),
             contents: bytes,
         },
     );
@@ -375,48 +376,113 @@ pub(crate) fn read_html_fragment(
     opts.extensions.enable(Extension::TaskLists);
     opts.native_features = true;
     let Some(Reader::Text(reader)) = weavon_html_reader::reader("html") else {
-        return Err(Error::UnknownReader("html".into()));
+        return Err(Error::UnknownReader(weavon_core::shared::text_from("html")));
     };
     reader.read(&Sources::from_text(html), &opts, context)
 }
 
-/// Converts a plain string into inline `Str`/`Space` nodes for metadata values.
-pub(crate) fn meta_inlines(text: &str) -> MetaValue {
+/// Converts a plain string into inline `Str`/`Space` nodes.
+pub(crate) fn words_to_inlines(text: &str) -> Vec<Inline> {
     let mut inlines = Vec::new();
     for word in text.split_whitespace() {
         if !inlines.is_empty() {
             inlines.push(Inline::Space);
         }
-        inlines.push(Inline::Str(Text::from(word)));
+        inlines.push(Inline::Str(weavon_core::shared::text_from(word)));
     }
-    MetaValue::MetaInlines(inlines)
+    inlines
+}
+
+/// Converts a plain string into inline `Str`/`Space` nodes for metadata values.
+pub(crate) fn meta_inlines(text: &str) -> MetaValue {
+    MetaValue::MetaInlines(words_to_inlines(text))
+}
+
+/// Sets or inserts a level-1 heading carrying `slug` at the start of `doc`.
+#[cfg(feature = "format-html")]
+pub(crate) fn ensure_page_anchor(doc: &mut Pandoc, title: &str, slug: &str) {
+    if let Some(Block::Header(h)) = doc.blocks.first_mut() {
+        h.1.id = weavon_core::shared::text_from(slug);
+        return;
+    }
+    if !title.is_empty() {
+        doc.blocks.insert(
+            0,
+            Block::header(
+                1,
+                Attr::new(slug, Vec::new(), Vec::new()),
+                words_to_inlines(title),
+            ),
+        );
+    }
+}
+
+/// Allocates a unique slug against `used`, appending `-1`, `-2`, ... on collisions.
+#[cfg(feature = "format-html")]
+pub(crate) fn unique_slug(base: &str, used: &mut HashSet<String>) -> String {
+    let mut candidate = base.to_owned();
+    let mut n = 1usize;
+    while !used.insert(candidate.clone()) {
+        candidate = format!("{base}-{n}");
+        n += 1;
+    }
+    candidate
+}
+
+/// Merges `part`'s metadata (first page wins) and blocks into `combined`.
+#[cfg(feature = "format-html")]
+pub(crate) fn merge_page_into(combined: &mut Pandoc, part: Pandoc, is_first: bool) {
+    if is_first {
+        combined.meta = part.meta;
+    } else {
+        for (k, v) in part.meta.0 {
+            combined.meta.0.entry(k).or_insert(v);
+        }
+    }
+    combined.blocks.extend(part.blocks);
+}
+
+/// Returns `true` for HTML/XHTML void element names (already lowercase).
+#[cfg(feature = "format-html")]
+pub(crate) fn is_html_void(lower: &str) -> bool {
+    matches!(
+        lower,
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "source"
+            | "track"
+            | "wbr"
+    )
+}
+
+fn escape_html(text: &str, quote: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' if quote => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 /// Escapes HTML text content.
 pub(crate) fn escape_html_text(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            _ => out.push(ch),
-        }
-    }
-    out
+    escape_html(text, false)
 }
 
 /// Escapes an HTML double-quoted attribute value.
 pub(crate) fn escape_html_attr(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(ch),
-        }
-    }
-    out
+    escape_html(text, true)
 }

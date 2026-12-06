@@ -16,7 +16,7 @@ pub use nordic::Nordic;
 use weavon_ast::SortCold as _;
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::OnceLock;
 
 use crate::lang::Lang;
@@ -57,10 +57,19 @@ struct Node {
 #[derive(Debug, Default)]
 struct Table {
     nodes: Vec<Node>,
-    children: HashMap<(u32, u32), u32>,
+    /// Sorted by `child_key(node, cp) = ((node as u64) << 32) | cp as u64`.
+    children: Vec<(u64, u32)>,
     elements: Vec<Element>,
-    decompositions: HashMap<u32, Vec<u32>>,
-    classes: HashMap<u32, u8>,
+    /// Sorted by `cp`: `(cp, start, len)` indexing into `decomp_values`.
+    decompositions: Vec<(u32, u32, u8)>,
+    decomp_values: Vec<u32>,
+    /// Sorted by `cp`.
+    classes: Vec<(u32, u8)>,
+}
+
+#[inline]
+fn child_key(node: u32, cp: u32) -> u64 {
+    (u64::from(node) << 32) | u64::from(cp)
 }
 
 /// The packed collation columns compressed by the build script.
@@ -77,21 +86,13 @@ fn inflate() -> Vec<u8> {
 }
 
 impl Table {
-    /// The node of a code point sequence, made when missing.
-    fn insert(&mut self, cps: &[u32]) -> usize {
-        let mut node = 0u32;
-        for &cp in cps {
-            node = match self.children.get(&(node, cp)) {
-                Some(child) => *child,
-                None => {
-                    let child = u32::try_from(self.nodes.len()).unwrap_or(u32::MAX);
-                    self.nodes.push(Node::default());
-                    self.children.insert((node, cp), child);
-                    child
-                }
-            };
-        }
-        node as usize
+    #[inline]
+    fn get_child(&self, node: u32, cp: u32) -> Option<u32> {
+        let key = child_key(node, cp);
+        self.children
+            .binary_search_by_key(&key, |&(k, _)| k)
+            .ok()
+            .map(|i| self.children[i].1)
     }
 
     fn value(&self, node: u32) -> Option<&[Element]> {
@@ -104,7 +105,10 @@ impl Table {
         if cp < 0x300 {
             return 0;
         }
-        self.classes.get(&cp).copied().unwrap_or(0)
+        self.classes
+            .binary_search_by_key(&cp, |&(k, _)| k)
+            .ok()
+            .map_or(0, |i| self.classes[i].1)
     }
 
     /// `matchLongestPrefix`: the elements of the longest prefix with a
@@ -116,7 +120,7 @@ impl Table {
         let mut best = None;
         let mut node = 0;
         for (consumed, &cp) in (1..).zip(cps) {
-            let Some(&child) = self.children.get(&(node, cp)) else {
+            let Some(child) = self.get_child(node, cp) else {
                 break;
             };
             node = child;
@@ -171,13 +175,18 @@ impl Table {
             }
             while let Some((index, child, found)) =
                 unblocked.iter().enumerate().find_map(|(index, &x)| {
-                    let child = *self.children.get(&(node, x))?;
+                    let child = self.get_child(node, x)?;
                     Some((index, child, self.value(child)?))
                 })
             {
                 elements = found;
                 node = child;
-                unblocked.remove(index);
+                let mut cur = 0;
+                unblocked.retain(|_| {
+                    let keep = cur != index;
+                    cur += 1;
+                    keep
+                });
             }
             for &x in unblocked.iter().rev() {
                 queue.push_front(x);
@@ -195,16 +204,18 @@ impl Table {
             self.decompose(u32::from(c), &mut out);
         }
         let mut start = 0;
-        while start < out.len() {
-            if self.combining_class(out[start]) == 0 {
+        while let Some(&cp) = out.get(start) {
+            if self.combining_class(cp) == 0 {
                 start += 1;
                 continue;
             }
-            let end = out[start..]
-                .iter()
-                .position(|&cp| self.combining_class(cp) == 0)
+            let end = out
+                .get(start..)
+                .and_then(|s| s.iter().position(|&c| self.combining_class(c) == 0))
                 .map_or(out.len(), |n| start + n);
-            out[start..end].sort_cold_by_key(|&cp| self.combining_class(cp));
+            if let Some(run) = out.get_mut(start..end) {
+                run.sort_cold_by_key(|&c| self.combining_class(c));
+            }
             start = end;
         }
         out
@@ -221,16 +232,21 @@ impl Table {
             if !index.is_multiple_of(28) {
                 out.push(0x11A7 + index % 28);
             }
-        } else {
-            match self.decompositions.get(&cp) {
-                // The decompositions of the data are at most 4 levels deep.
-                Some(parts) => {
-                    for &part in parts {
-                        self.decompose(part, out);
-                    }
+        } else if let Ok(i) = self
+            .decompositions
+            .binary_search_by_key(&cp, |&(k, _, _)| k)
+            && let Some(&(_, start, len)) = self.decompositions.get(i)
+        {
+            // The decompositions of the data are at most 4 levels deep.
+            let start = start as usize;
+            let end = start + usize::from(len);
+            if let Some(vals) = self.decomp_values.get(start..end) {
+                for &val in vals {
+                    self.decompose(val, out);
                 }
-                None => out.push(cp),
             }
+        } else {
+            out.push(cp);
         }
     }
 }
@@ -462,11 +478,20 @@ mod tests {
                 .collect();
             assert_eq!(elements, weights, "{:?}", entry.code_points);
         }
-        assert_eq!(
-            table.decompositions,
-            source.decompositions.into_iter().collect()
-        );
-        assert_eq!(table.classes, source.classes.into_iter().collect());
+        let mut expected_decomps = source.decompositions;
+        expected_decomps.sort_unstable_by_key(|&(cp, _)| cp);
+        let actual_decomps: Vec<(u32, Vec<u32>)> = table
+            .decompositions
+            .iter()
+            .map(|&(cp, start, len)| {
+                let s = start as usize;
+                (cp, table.decomp_values[s..s + usize::from(len)].to_vec())
+            })
+            .collect();
+        assert_eq!(actual_decomps, expected_decomps);
+        let mut expected_classes = source.classes;
+        expected_classes.sort_unstable_by_key(|&(cp, _)| cp);
+        assert_eq!(table.classes, expected_classes);
     }
 
     #[test]

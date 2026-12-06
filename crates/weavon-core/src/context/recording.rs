@@ -1,7 +1,7 @@
 //! A host that records the paths that a conversion reads, for watch mode
 //! and for build caches.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -34,7 +34,7 @@ pub enum ReadDigest {
 
 #[derive(Debug, Default)]
 struct LogState {
-    paths: BTreeSet<String>,
+    paths: Vec<String>,
     read_digests: BTreeMap<String, ReadDigest>,
 }
 
@@ -50,15 +50,15 @@ impl DependencyLog {
 
     fn record(&self, path: &str) {
         let mut state = self.lock();
-        if !state.paths.contains(path) {
-            state.paths.insert(path.to_owned());
+        if let Err(idx) = state.paths.binary_search_by(|p| p.as_str().cmp(path)) {
+            state.paths.insert(idx, path.to_owned());
         }
     }
 
     fn record_read(&self, path: &str, result: &io::Result<Vec<u8>>) {
         let mut state = self.lock();
-        if !state.paths.contains(path) {
-            state.paths.insert(path.to_owned());
+        if let Err(idx) = state.paths.binary_search_by(|p| p.as_str().cmp(path)) {
+            state.paths.insert(idx, path.to_owned());
         }
         match result {
             Ok(bytes) => {
@@ -94,7 +94,7 @@ impl DependencyLog {
 
     /// Returns each recorded path once, in sorted order.
     pub fn paths(&self) -> Vec<String> {
-        self.lock().paths.iter().cloned().collect()
+        self.lock().paths.clone()
     }
 
     /// Returns the content digests computed directly from the bytes returned

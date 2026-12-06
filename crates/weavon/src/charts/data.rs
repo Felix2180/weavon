@@ -25,12 +25,13 @@ pub(crate) fn load_external_source(
     kind: ChartKind,
     options: &ChartOptions,
     context: &mut Context,
-) -> std::result::Result<(Vec<String>, Vec<Series>), String> {
+) -> crate::StrResult<(Vec<String>, Vec<Series>)> {
     if context.host().is_sandboxed() {
         return Err(format!(
             "external chart data source '{}' is blocked in sandbox mode",
             spec.path
-        ));
+        )
+        .into());
     }
 
     let base_dir = options.base_dir.clone().unwrap_or_else(|| {
@@ -71,10 +72,7 @@ pub(crate) fn load_external_source(
     };
 
     if rows.is_empty() {
-        return Err(format!(
-            "chart data source '{}' has no data rows",
-            spec.path
-        ));
+        return Err(format!("chart data source '{}' has no data rows", spec.path).into());
     }
     build_series_from_table(&headers, &rows, spec, kind, options)
 }
@@ -110,7 +108,7 @@ fn check_within_root(
     base_dir: &str,
     options: &ChartOptions,
     context: &mut Context,
-) -> std::result::Result<(), String> {
+) -> crate::StrResult<()> {
     let root = options.root.clone().unwrap_or_else(|| base_dir.to_owned());
     let cwd = context
         .host()
@@ -126,7 +124,8 @@ fn check_within_root(
     if is_absolute_path(raw_file) {
         return Err(format!(
             "chart data source '{raw_file}' is outside the allowed root '{abs_root}'"
-        ));
+        )
+        .into());
     }
     match context.host().canonical_path(&abs_root) {
         Ok(canon_root) => match context.host().canonical_path(&abs_target) {
@@ -136,12 +135,12 @@ fn check_within_root(
                 } else {
                     Err(format!(
                         "chart data source '{raw_file}' is outside the allowed root '{abs_root}'"
-                    ))
+                    ).into())
                 }
             }
             Err(err) => Err(format!(
                 "cannot resolve chart data source '{raw_file}' within allowed root '{abs_root}': {err}"
-            )),
+            ).into()),
         },
         Err(err) if err.kind() == std::io::ErrorKind::Unsupported => {
             if is_within(&abs_target, &abs_root) {
@@ -149,12 +148,12 @@ fn check_within_root(
             } else {
                 Err(format!(
                     "chart data source '{raw_file}' is outside the allowed root '{abs_root}'"
-                ))
+                ).into())
             }
         }
         Err(err) => Err(format!(
             "cannot resolve allowed root '{abs_root}' for chart data source '{raw_file}': {err}"
-        )),
+        ).into()),
     }
 }
 
@@ -162,36 +161,31 @@ fn ensure_regular_file(
     raw_file: &str,
     resolved: &str,
     context: &mut Context,
-) -> std::result::Result<(), String> {
+) -> crate::StrResult<()> {
     match context.host().path_kind(resolved, true) {
         Ok(PathKind::File) => {}
         Ok(PathKind::Directory) => {
             return Err(format!(
                 "chart data source '{raw_file}' is a directory, not a regular file"
-            ));
+            )
+            .into());
         }
         Ok(PathKind::Missing) => {
-            return Err(format!("chart data source '{raw_file}' was not found"));
+            return Err(format!("chart data source '{raw_file}' was not found").into());
         }
         Ok(PathKind::SymbolicLink) => {
-            return Err(format!(
-                "chart data source '{raw_file}' is not a regular file"
-            ));
+            return Err(format!("chart data source '{raw_file}' is not a regular file").into());
         }
         Err(err) if err.kind() == std::io::ErrorKind::Unsupported => return Ok(()),
         Err(err) => {
-            return Err(format!(
-                "cannot inspect chart data source '{raw_file}': {err}"
-            ));
+            return Err(format!("cannot inspect chart data source '{raw_file}': {err}").into());
         }
     }
     let check_target = match context.host().path_kind(resolved, false) {
         Ok(PathKind::SymbolicLink) => match context.host().canonical_path(resolved) {
             Ok(target) => target.into_string(),
             Err(err) => {
-                return Err(format!(
-                    "cannot resolve chart data source '{raw_file}': {err}"
-                ));
+                return Err(format!("cannot resolve chart data source '{raw_file}': {err}").into());
             }
         },
         _ => resolved.to_owned(),
@@ -200,11 +194,11 @@ fn ensure_regular_file(
         Ok(true) => Ok(()),
         Ok(false) => Err(format!(
             "chart data source '{raw_file}' is not a regular file (special files such as FIFOs, sockets, and devices are not allowed)"
-        )),
+        ).into()),
         Err(err) if err.kind() == std::io::ErrorKind::Unsupported => Ok(()),
         Err(err) => Err(format!(
             "cannot inspect chart data source '{raw_file}': {err}"
-        )),
+        ).into()),
     }
 }
 
@@ -215,7 +209,7 @@ fn parse_delimited_rows(
     spec: &SourceSpec,
     max_rows: usize,
     context: &mut Context,
-) -> std::result::Result<(Vec<String>, Vec<Vec<String>>), String> {
+) -> crate::StrResult<(Vec<String>, Vec<Vec<String>>)> {
     #[cfg(feature = "format-office")]
     {
         use std::ops::ControlFlow;
@@ -258,7 +252,7 @@ fn parse_xlsx_rows(
     spec: &SourceSpec,
     max_rows: usize,
     context: &mut Context,
-) -> std::result::Result<(Vec<String>, Vec<Vec<String>>), String> {
+) -> crate::StrResult<(Vec<String>, Vec<Vec<String>>)> {
     #[cfg(feature = "format-office")]
     {
         let range = match spec.range.as_deref() {
@@ -308,13 +302,13 @@ fn parse_json_rows(
     spec: &SourceSpec,
     max_rows: usize,
     options: &ChartOptions,
-) -> std::result::Result<(Vec<String>, Vec<Vec<String>>), String> {
+) -> crate::StrResult<(Vec<String>, Vec<Vec<String>>)> {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     let tape = JsonTape::parse_with_max_values(bytes, 500_000)
         .map_err(|e| format!("invalid JSON in '{}': {e}", spec.path))?;
     let root = tape.root();
     let Some(items) = root.as_array() else {
-        return Err(format!("'{}': expected a JSON array", spec.path));
+        return Err(format!("'{}': expected a JSON array", spec.path).into());
     };
     if max_rows == 0 {
         return Ok((Vec::new(), Vec::new()));
@@ -335,10 +329,9 @@ fn parse_json_rows(
             let mut header_idx: HashMap<&str, usize> = HashMap::new();
             for item in slice.iter().take(max_rows) {
                 if item.kind() != JsonKind::Object {
-                    return Err(format!(
-                        "'{}': JSON array items must all be objects",
-                        spec.path
-                    ));
+                    return Err(
+                        format!("'{}': JSON array items must all be objects", spec.path).into(),
+                    );
                 }
                 for (k, _) in item.entries() {
                     if !header_idx.contains_key(k) {
@@ -346,7 +339,7 @@ fn parse_json_rows(
                             return Err(format!(
                                 "chart data source '{}' has more than {max_cols} columns (the column limit)",
                                 spec.path
-                            ));
+                            ).into());
                         }
                         let idx = headers.len();
                         header_idx.insert(k, idx);
@@ -370,10 +363,9 @@ fn parse_json_rows(
             let mut text_rows: Vec<Vec<String>> = Vec::with_capacity(slice.len());
             for item in &slice {
                 if item.kind() != JsonKind::Array {
-                    return Err(format!(
-                        "'{}': JSON array items must all be arrays",
-                        spec.path
-                    ));
+                    return Err(
+                        format!("'{}': JSON array items must all be arrays", spec.path).into(),
+                    );
                 }
                 let mut row = Vec::new();
                 for cell in item.items() {
@@ -381,7 +373,7 @@ fn parse_json_rows(
                         return Err(format!(
                             "chart data source '{}' has more than {max_cols} columns (the column limit)",
                             spec.path
-                        ));
+                        ).into());
                     }
                     row.push(format_json_cell(cell));
                 }
@@ -392,14 +384,15 @@ fn parse_json_rows(
         _ => Err(format!(
             "'{}': JSON array items must be objects or arrays",
             spec.path
-        )),
+        )
+        .into()),
     }
 }
 
 fn split_header(
     mut rows: Vec<Vec<String>>,
     has_header: bool,
-) -> std::result::Result<(Vec<String>, Vec<Vec<String>>), String> {
+) -> crate::StrResult<(Vec<String>, Vec<Vec<String>>)> {
     if rows.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
@@ -433,12 +426,9 @@ fn build_series_from_table(
     spec: &SourceSpec,
     kind: ChartKind,
     options: &ChartOptions,
-) -> std::result::Result<(Vec<String>, Vec<Series>), String> {
+) -> crate::StrResult<(Vec<String>, Vec<Series>)> {
     if headers.len() < 2 {
-        return Err(format!(
-            "chart data source '{}' needs at least 2 columns",
-            spec.path
-        ));
+        return Err(format!("chart data source '{}' needs at least 2 columns", spec.path).into());
     }
     let x_idx = match spec.x_col.as_deref() {
         Some(col) => resolve_col_index(headers, col)
@@ -460,7 +450,8 @@ fn build_series_from_table(
         return Err(format!(
             "chart data source '{}' selects more than {} series (the series limit)",
             spec.path, options.max_series
-        ));
+        )
+        .into());
     }
 
     let mut labels = Vec::new();
@@ -499,7 +490,8 @@ fn build_series_from_table(
                 return Err(format!(
                     "a label in '{}' exceeds {MAX_TEXT_CHARS} characters",
                     spec.path
-                ));
+                )
+                .into());
             }
             labels.push(x_cell.to_owned());
             row_idx as f64
@@ -527,7 +519,8 @@ fn build_series_from_table(
         return Err(format!(
             "chart data source '{}' produced no numeric data points",
             spec.path
-        ));
+        )
+        .into());
     }
     Ok((labels, series))
 }

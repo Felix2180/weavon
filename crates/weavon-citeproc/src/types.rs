@@ -2,10 +2,8 @@
 //! of `Citeproc.Types` (citeproc 0.14.1.1, BSD-2-Clause, see `NOTICE.md`).
 //! The field names and the defaults follow the upstream types.
 
-use std::cmp::Ordering;
-use std::collections::BTreeMap;
-
 use crate::lang::Lang;
+use std::cmp::Ordering;
 
 /// A CSL variable name. Names compare without regard to case, as the
 /// upstream `CI Text` does.
@@ -619,8 +617,20 @@ pub struct Style {
     pub bibliography: Option<Layout>,
     /// The `locale` elements of the style, in style order.
     pub locales: Vec<Locale>,
-    /// The macros by name. Of two macros with one name, the last one wins, as upstream.
-    pub macros: BTreeMap<String, Vec<Element>>,
+    /// The macros by name (sorted by name). Of two macros with one name, the last one wins, as upstream.
+    pub macros: Vec<(String, Vec<Element>)>,
+}
+
+impl Style {
+    /// Looks up a macro by name.
+    #[must_use]
+    pub fn macro_elements(&self, name: &str) -> Option<&[Element]> {
+        let idx = self
+            .macros
+            .binary_search_by(|(k, _)| k.as_str().cmp(name))
+            .ok()?;
+        Some(self.macros[idx].1.as_slice())
+    }
 }
 
 /// `form` of a term.
@@ -709,12 +719,31 @@ pub struct Locale {
     /// `limit-day-ordinals-to-day-1` of `style-options`.
     pub limit_day_ordinals_to_day_1: Option<bool>,
     /// The `date` elements by form. The first date of a form wins.
-    pub dates: BTreeMap<DateType, Element>,
-    /// The terms by name. The term that comes last in the file is first in its list.
-    pub terms: BTreeMap<String, Vec<(Term, String)>>,
+    pub dates: Vec<(DateType, Element)>,
+    /// The terms by name (sorted by name). The term that comes last in the file is first in its list.
+    pub terms: Vec<(String, Vec<(Term, String)>)>,
 }
 
 impl Locale {
+    /// Looks up a localized date format.
+    #[must_use]
+    pub fn date(&self, date_type: DateType) -> Option<&Element> {
+        self.dates
+            .iter()
+            .find(|(dt, _)| *dt == date_type)
+            .map(|(_, el)| el)
+    }
+
+    /// Looks up the term list for `name`.
+    #[must_use]
+    pub fn term_list(&self, name: &str) -> Option<&[(Term, String)]> {
+        let idx = self
+            .terms
+            .binary_search_by(|(k, _)| k.as_str().cmp(name))
+            .ok()?;
+        Some(self.terms[idx].1.as_slice())
+    }
+
     /// Merges two locales: a value of `self` wins, and the term lists are
     /// joined with the terms of `self` first.
     pub fn merge(mut self, other: &Locale) -> Locale {
@@ -726,15 +755,18 @@ impl Locale {
             .limit_day_ordinals_to_day_1
             .or(other.limit_day_ordinals_to_day_1);
         for (date_type, element) in &other.dates {
-            self.dates
-                .entry(*date_type)
-                .or_insert_with(|| element.clone());
+            if !self.dates.iter().any(|(dt, _)| dt == date_type) {
+                self.dates.push((*date_type, element.clone()));
+            }
         }
         for (name, terms) in &other.terms {
-            self.terms
-                .entry(name.clone())
-                .or_default()
-                .extend(terms.iter().cloned());
+            match self
+                .terms
+                .binary_search_by(|(k, _)| k.as_str().cmp(name.as_str()))
+            {
+                Ok(idx) => self.terms[idx].1.extend(terms.iter().cloned()),
+                Err(idx) => self.terms.insert(idx, (name.clone(), terms.clone())),
+            }
         }
         self
     }

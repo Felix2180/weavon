@@ -648,7 +648,7 @@ impl Walker<'_> {
 /// folders. A host without file access gives no event.
 fn missing_media(images: &[ImageRef], dirs: &[String], context: &mut Context) -> Vec<LossEvent> {
     let mut events = Vec::new();
-    let mut checked = std::collections::BTreeSet::new();
+    let mut checked = std::collections::HashSet::new();
     for image in images {
         let url = image.url.as_str();
         if url.is_empty() || url.starts_with(['#', '/']) || has_scheme(url) {

@@ -2,7 +2,6 @@
 
 use weavon_ast::sort::SortCold;
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::error::FontError;
@@ -15,7 +14,165 @@ use crate::reader::{u16_at, u32_at};
 ///
 /// The text of a ligature glyph has more than one character. A glyph that
 /// is only a component of a composite glyph does not need an entry.
-pub type GlyphSet = BTreeMap<GlyphId, Vec<char>>;
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GlyphSet(Vec<(GlyphId, Vec<char>)>);
+
+impl GlyphSet {
+    /// Creates an empty glyph set.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    /// Returns the number of glyphs in the set.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Returns whether the glyph set is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Returns the characters recorded for `glyph`, if any.
+    #[must_use]
+    pub fn get(&self, glyph: &GlyphId) -> Option<&Vec<char>> {
+        let idx = self.0.binary_search_by_key(glyph, |&(g, _)| g).ok()?;
+        Some(&self.0[idx].1)
+    }
+
+    /// Inserts or replaces the characters for `glyph`.
+    pub fn insert(&mut self, glyph: GlyphId, chars: Vec<char>) -> Option<Vec<char>> {
+        match self.0.binary_search_by_key(&glyph, |&(g, _)| g) {
+            Ok(idx) => Some(std::mem::replace(&mut self.0[idx].1, chars)),
+            Err(idx) => {
+                self.0.insert(idx, (glyph, chars));
+                None
+            }
+        }
+    }
+
+    /// Returns a mutable reference to the character list for `glyph`, inserting
+    /// an empty list if absent.
+    pub fn entry_or_default(&mut self, glyph: GlyphId) -> &mut Vec<char> {
+        let idx = match self.0.binary_search_by_key(&glyph, |&(g, _)| g) {
+            Ok(idx) => idx,
+            Err(idx) => {
+                self.0.insert(idx, (glyph, Vec::new()));
+                idx
+            }
+        };
+        &mut self.0[idx].1
+    }
+
+    /// Iterates over the glyph IDs in ascending order.
+    pub fn keys(&self) -> impl Iterator<Item = &GlyphId> {
+        self.0.iter().map(|(g, _)| g)
+    }
+
+    /// Iterates over `(glyph, chars)` pairs in ascending glyph order.
+    pub fn iter(&self) -> impl Iterator<Item = (&GlyphId, &Vec<char>)> {
+        self.0.iter().map(|(g, chars)| (g, chars))
+    }
+}
+
+impl FromIterator<(GlyphId, Vec<char>)> for GlyphSet {
+    fn from_iter<I: IntoIterator<Item = (GlyphId, Vec<char>)>>(iter: I) -> Self {
+        let mut out = Self::new();
+        for (g, chars) in iter {
+            out.insert(g, chars);
+        }
+        out
+    }
+}
+
+impl<const N: usize> From<[(GlyphId, Vec<char>); N]> for GlyphSet {
+    fn from(entries: [(GlyphId, Vec<char>); N]) -> Self {
+        entries.into_iter().collect()
+    }
+}
+
+impl<'a> IntoIterator for &'a GlyphSet {
+    type Item = (&'a GlyphId, &'a Vec<char>);
+    type IntoIter = std::iter::Map<
+        std::slice::Iter<'a, (GlyphId, Vec<char>)>,
+        fn(&'a (GlyphId, Vec<char>)) -> (&'a GlyphId, &'a Vec<char>),
+    >;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter().map(|(g, chars)| (g, chars))
+    }
+}
+
+/// A sorted mapping from old glyph IDs to compact subset glyph IDs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GidMap(Vec<(GlyphId, u16)>);
+
+impl GidMap {
+    /// Creates a map from pairs already sorted in strictly ascending glyph order.
+    #[must_use]
+    pub fn from_sorted(entries: Vec<(GlyphId, u16)>) -> Self {
+        Self(entries)
+    }
+
+    /// Returns the number of mapped glyphs.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Returns whether the map is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Looks up the subset glyph ID for `glyph`.
+    #[must_use]
+    pub fn get(&self, glyph: &GlyphId) -> Option<&u16> {
+        let idx = self.0.binary_search_by_key(glyph, |&(g, _)| g).ok()?;
+        Some(&self.0[idx].1)
+    }
+
+    /// Iterates over the old glyph IDs in ascending order.
+    pub fn keys(&self) -> impl Iterator<Item = &GlyphId> {
+        self.0.iter().map(|(g, _)| g)
+    }
+
+    /// Iterates over `(old, new)` pairs in ascending glyph order.
+    pub fn iter(&self) -> impl Iterator<Item = (&GlyphId, &u16)> {
+        self.0.iter().map(|(g, new)| (g, new))
+    }
+}
+
+impl FromIterator<(GlyphId, u16)> for GidMap {
+    fn from_iter<I: IntoIterator<Item = (GlyphId, u16)>>(iter: I) -> Self {
+        let mut entries: Vec<(GlyphId, u16)> = iter.into_iter().collect();
+        entries.sort_cold_by_key(|&(g, _)| g);
+        entries.dedup_by_key(|e| e.0);
+        Self(entries)
+    }
+}
+
+impl<const N: usize> From<[(GlyphId, u16); N]> for GidMap {
+    fn from(entries: [(GlyphId, u16); N]) -> Self {
+        entries.into_iter().collect()
+    }
+}
+
+impl<'a> IntoIterator for &'a GidMap {
+    type Item = (&'a GlyphId, &'a u16);
+    type IntoIter = std::iter::Map<
+        std::slice::Iter<'a, (GlyphId, u16)>,
+        fn(&'a (GlyphId, u16)) -> (&'a GlyphId, &'a u16),
+    >;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter().map(|(g, new)| (g, new))
+    }
+}
 
 /// A TrueType subset font and the PDF data that goes with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,7 +181,7 @@ pub struct SubsetFont {
     pub bytes: Vec<u8>,
     /// The new glyph ID of each kept glyph, keyed by the old glyph ID. The
     /// new IDs are compact: 0 (`.notdef`), 1, 2 and so on.
-    pub gid_map: BTreeMap<GlyphId, u16>,
+    pub gid_map: GidMap,
     /// The advance width in font units of each new glyph ID, in order.
     pub widths: Vec<(u16, u16)>,
     /// A PDF `/ToUnicode` CMap stream for the new glyph IDs (used as CIDs
@@ -114,7 +271,7 @@ enum Visit {
 /// A composite cycle, or a path of more than `max_depth` composite levels
 /// from any kept glyph, gives [`FontError::CompositeTooDeep`]. A component
 /// that several composites share is checked on each path that reaches it.
-fn closure(face: &Face<'_>, used: &GlyphSet) -> Result<BTreeSet<u16>, FontError> {
+fn closure(face: &Face<'_>, used: &GlyphSet) -> Result<Vec<u16>, FontError> {
     let n = face.num_glyphs();
     let max_depth = face.idx.max_depth;
     let mut state = vec![Visit::New; usize::from(n)];
@@ -178,11 +335,7 @@ fn visit(
 }
 
 /// Builds the `glyf` and `loca` tables without hinting instructions.
-fn build_glyf(
-    face: &Face<'_>,
-    keep: &BTreeSet<u16>,
-    map: &BTreeMap<u16, u16>,
-) -> Result<(Vec<u8>, Vec<u8>, bool), FontError> {
+fn build_glyf(face: &Face<'_>, keep: &[u16]) -> Result<(Vec<u8>, Vec<u8>, bool), FontError> {
     let mut glyf = Vec::new();
     let mut offsets = vec![0usize];
     for &old in keep {
@@ -208,9 +361,10 @@ fn build_glyf(
                     .ok_or(FontError::Truncated(tag::GLYF))?
                     .to_vec();
                 for component in &c.components {
-                    let new = map
-                        .get(&component.glyph)
-                        .copied()
+                    let new = keep
+                        .binary_search(&component.glyph)
+                        .ok()
+                        .and_then(|i| u16::try_from(i).ok())
                         .ok_or(FontError::GlyphOutOfRange(component.glyph))?;
                     set_u16(&mut buf, component.glyph_pos, new);
                     let flags = component.flags & !comp::WE_HAVE_INSTRUCTIONS;
@@ -499,12 +653,8 @@ pub fn subset_truetype(face: &Face<'_>, used: &GlyphSet) -> Result<SubsetFont, F
         return Err(FontError::UnsupportedOutline);
     }
     let keep = closure(face, used)?;
-    let mut map = BTreeMap::new();
-    for (new, &old) in keep.iter().enumerate() {
-        map.insert(old, to_u16(new, tag::MAXP)?);
-    }
     let num = to_u16(keep.len(), tag::MAXP)?;
-    let (glyf, loca, long) = build_glyf(face, &keep, &map)?;
+    let (glyf, loca, long) = build_glyf(face, &keep)?;
 
     // Horizontal metrics. Trailing glyphs with the same advance share the
     // last long metric.
@@ -529,7 +679,10 @@ pub fn subset_truetype(face: &Face<'_>, used: &GlyphSet) -> Result<SubsetFont, F
     let mut entries: Vec<(u32, u16)> = Vec::new();
     let mut texts: Vec<(u16, String)> = Vec::new();
     for (g, chars) in used {
-        let Some(&new) = map.get(&g.0) else { continue };
+        let Ok(new_idx) = keep.binary_search(&g.0) else {
+            continue;
+        };
+        let new = new_idx as u16;
         let mut all_mapped = !chars.is_empty();
         for &c in chars {
             if face.glyph(c) == Some(*g) {
@@ -608,7 +761,12 @@ pub fn subset_truetype(face: &Face<'_>, used: &GlyphSet) -> Result<SubsetFont, F
     tables.push((tag::POST, post));
 
     let bytes = build_sfnt(tables)?;
-    let gid_map = map.iter().map(|(&old, &new)| (GlyphId(old), new)).collect();
+    let gid_map = GidMap::from_sorted(
+        keep.iter()
+            .enumerate()
+            .map(|(new, &old)| (GlyphId(old), new as u16))
+            .collect(),
+    );
     let widths = metrics
         .iter()
         .zip(0u16..)

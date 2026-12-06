@@ -4,7 +4,7 @@
 //! list becomes a Lua table with the metatable `List`, `Inlines` or
 //! `Blocks`. Metadata becomes plain Lua values, as in `pandoc-lua-marshal`.
 
-use mlua::{IntoLua, Lua, Table, Value};
+use mlua::{Function, IntoLua, Lua, MultiValue, Table, Value};
 use weavon_ast::{
     Alignment, Attr, Block, Caption, Cell, Citation, CitationMode, ColSpec, ColWidth, Inline,
     ListAttributes, ListNumberDelim, ListNumberStyle, MathType, Meta, MetaValue, Pandoc, QuoteType,
@@ -25,22 +25,28 @@ pub(crate) fn metatable(lua: &Lua, name: &str) -> mlua::Result<Table> {
     Ok(metatable)
 }
 
+/// Makes a plain Lua sequence table from Lua values using one monomorphization.
+#[inline(never)]
+pub(crate) fn seq(lua: &Lua, items: Vec<Value>) -> mlua::Result<Table> {
+    lua.create_sequence_from(items)
+}
+
 /// Makes a list table with the metatable `name` from Lua values.
 #[inline(never)]
 pub(crate) fn list_of(lua: &Lua, name: &str, items: Vec<Value>) -> mlua::Result<Value> {
-    let table = lua.create_sequence_from(items)?;
+    let table = seq(lua, items)?;
     table.set_metatable(Some(metatable(lua, name)?))?;
     Ok(Value::Table(table))
 }
 
-/// Makes a plain Lua sequence table from static string slices.
+/// Makes a plain Lua sequence table from space-separated words.
 #[inline(never)]
-pub(crate) fn str_list(lua: &Lua, items: &[&str]) -> mlua::Result<Table> {
-    let mut values = Vec::with_capacity(items.len());
-    for item in items {
-        values.push(text(lua, item)?);
+pub(crate) fn str_list_words(lua: &Lua, words: &str) -> mlua::Result<Table> {
+    let mut values = Vec::new();
+    for word in words.split(' ').filter(|w| !w.is_empty()) {
+        values.push(text(lua, word)?);
     }
-    lua.create_sequence_from(values)
+    seq(lua, values)
 }
 
 /// Sets a string key on `table` using a single `Table::set<&str, Value>` monomorphization.
@@ -73,6 +79,64 @@ pub(crate) fn raw_set_index(table: &Table, index: usize, value: Value) -> mlua::
     table.raw_set(index, value)
 }
 
+/// Gets a string key from `table` as a `Value` using one `Table::get<&str, Value>` monomorphization.
+#[inline(never)]
+pub(crate) fn get_value(table: &Table, key: &str) -> mlua::Result<Value> {
+    table.get(key)
+}
+
+/// Gets a string key from `table` as a `Table`, reusing `get_value`.
+#[inline(never)]
+pub(crate) fn get_table(table: &Table, key: &str) -> mlua::Result<Table> {
+    match get_value(table, key)? {
+        Value::Table(t) => Ok(t),
+        other => Err(mlua::Error::FromLuaConversionError {
+            from: other.type_name(),
+            to: "Table".to_string(),
+            message: None,
+        }),
+    }
+}
+
+/// Raw-gets a string key from `table` as a `Value` using one `Table::raw_get<&str, Value>` monomorphization.
+#[inline(never)]
+pub(crate) fn raw_get_value(table: &Table, key: &str) -> mlua::Result<Value> {
+    table.raw_get(key)
+}
+
+/// Raw-gets a string key from `table` as a `Table`, reusing `raw_get_value`.
+#[inline(never)]
+pub(crate) fn raw_get_table(table: &Table, key: &str) -> mlua::Result<Table> {
+    match raw_get_value(table, key)? {
+        Value::Table(t) => Ok(t),
+        other => Err(mlua::Error::FromLuaConversionError {
+            from: other.type_name(),
+            to: "Table".to_string(),
+            message: None,
+        }),
+    }
+}
+
+/// Calls a void Lua function stored at `table[key]` with `args` using one `Function::call` monomorphization.
+#[inline(never)]
+pub(crate) fn call_void(table: &Table, key: &str, args: Vec<Value>) -> mlua::Result<()> {
+    match get_value(table, key)? {
+        Value::Function(f) => f.call::<()>(MultiValue::from_vec(args)),
+        other => Err(mlua::Error::FromLuaConversionError {
+            from: other.type_name(),
+            to: "Function".to_string(),
+            message: None,
+        }),
+    }
+}
+
+/// Returns a Lua closure `function() return value end` without a Rust `create_function` monomorphization.
+#[inline(never)]
+pub(crate) fn const_fn(lua: &Lua, value: Value) -> mlua::Result<Function> {
+    lua.load("local v=... return function() return v end")
+        .call::<Function>(value)
+}
+
 /// Makes a `List` from the items of a slice.
 pub(crate) fn list<T>(
     lua: &Lua,
@@ -95,8 +159,7 @@ pub(crate) fn text(lua: &Lua, text: &str) -> mlua::Result<Value> {
 /// Makes a plain table of two items.
 #[inline(never)]
 fn pair(lua: &Lua, first: Value, second: Value) -> mlua::Result<Value> {
-    lua.create_sequence_from(vec![first, second])
-        .map(Value::Table)
+    seq(lua, vec![first, second]).map(Value::Table)
 }
 
 /// Makes an `Inline` object.

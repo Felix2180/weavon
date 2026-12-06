@@ -343,10 +343,15 @@ const MARK: &str = "\u{1}weavon-fetch\t";
 const MAX_STDERR_BYTES: u64 = 64 << 10;
 
 /// Returns an HTTP error for `url` with `message`.
-pub(crate) fn http_error(url: &str, message: impl Into<Text>) -> Error {
+pub(crate) fn http_error(url: &str, message: impl AsRef<str>) -> Error {
+    http_error_str(url, message.as_ref())
+}
+
+#[inline(never)]
+fn http_error_str(url: &str, message: &str) -> Error {
     Error::Http {
-        url: Text::from(url),
-        message: message.into(),
+        url: crate::shared::text_from(url),
+        message: crate::shared::text_from(message),
     }
 }
 
@@ -440,7 +445,7 @@ pub fn follow_redirects(
             timeout,
             ..request.no_redirects()
         })?;
-        response.final_url = Text::from(url.as_str());
+        response.final_url = crate::shared::text_from(url.as_str());
         if !response.is_redirect() {
             response.location = None;
             return Ok(response);
@@ -596,48 +601,42 @@ fn header_lines(url: &str, headers: &[(Text, Text)]) -> Result<Vec<u8>> {
 /// The arguments of `curl` for one request without redirects. With `pin`,
 /// `curl` connects to the checked address only and uses no proxy.
 fn curl_arguments(request: &FetchRequest<'_>, has_headers: bool, pin: Option<&Pin>) -> Vec<Text> {
-    let mut arguments: Vec<Text> = vec![
-        // `-q` must be first: it stops `curl` from reading `.curlrc`.
-        "-q".into(),
-        "--silent".into(),
-        "--show-error".into(),
-        "--globoff".into(),
-        "--proto".into(),
-        "=http,https".into(),
-        "--proto-redir".into(),
-        "=http,https".into(),
-        "--max-redirs".into(),
-        "0".into(),
-        "--max-filesize".into(),
-        Text::from(request.max_bytes.to_string()),
-        "--user-agent".into(),
-        USER_AGENT.into(),
-    ];
+    use crate::shared::{text_from, text_owned, text_words};
+    // `-q` must be first: it stops `curl` from reading `.curlrc`.
+    let mut arguments = text_words(
+        "-q --silent --show-error --globoff --proto =http,https --proto-redir =http,https --max-redirs 0 --max-filesize",
+    );
+    arguments.push(text_owned(request.max_bytes.to_string()));
+    arguments.push(text_from("--user-agent"));
+    arguments.push(text_from(USER_AGENT));
+    let mut push_pair = |flag: &str, val: Text| {
+        arguments.push(text_from(flag));
+        arguments.push(val);
+    };
     if let Some(timeout) = request.timeout {
         let seconds = timeout.as_secs_f64().max(0.001);
-        arguments.push("--max-time".into());
-        arguments.push(Text::from(format!("{seconds:.3}")));
-        arguments.push("--connect-timeout".into());
-        arguments.push(Text::from(format!("{:.3}", seconds.min(30.0))));
+        push_pair("--max-time", text_owned(format!("{seconds:.3}")));
+        push_pair(
+            "--connect-timeout",
+            text_owned(format!("{:.3}", seconds.min(30.0))),
+        );
     }
     if has_headers {
-        arguments.push("--header".into());
-        arguments.push("@-".into());
+        push_pair("--header", text_from("@-"));
     }
     if request.addresses != AddressPolicy::Any {
-        arguments.push("--noproxy".into());
-        arguments.push("*".into());
+        push_pair("--noproxy", text_from("*"));
     }
     if let Some(pin) = pin {
-        arguments.push("--resolve".into());
-        arguments.push(Text::from(pin.resolve_argument()));
+        push_pair("--resolve", text_owned(pin.resolve_argument()));
     }
-    arguments.push("--write-out".into());
-    arguments.push(Text::from(format!(
-        "%{{stderr}}\n{MARK}%{{http_code}}\t%{{content_type}}\t%{{redirect_url}}\t%{{remote_ip}}\n"
-    )));
-    arguments.push("--url".into());
-    arguments.push(Text::from(request.url));
+    push_pair(
+        "--write-out",
+        text_owned(format!(
+            "%{{stderr}}\n{MARK}%{{http_code}}\t%{{content_type}}\t%{{redirect_url}}\t%{{remote_ip}}\n"
+        )),
+    );
+    push_pair("--url", text_from(request.url));
     arguments
 }
 
@@ -808,7 +807,7 @@ pub(crate) fn curl_fetch_once_with<H: Host + ?Sized>(
         status: metadata.status,
         body: output.stdout,
         content_type: metadata.content_type,
-        final_url: Text::from(url),
+        final_url: crate::shared::text_from(url),
         location,
     })
 }

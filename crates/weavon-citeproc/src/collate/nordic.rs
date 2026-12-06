@@ -88,7 +88,10 @@ impl Nordic {
             weights?
         } else {
             // An unnormalized key can start with a precomposed letter.
-            table.decompositions.get(&u32::from(c))?;
+            table
+                .decompositions
+                .binary_search_by_key(&u32::from(c), |&(k, _, _)| k)
+                .ok()?;
             let mut decomposed = Vec::new();
             table.decompose(u32::from(c), &mut decomposed);
             let (&base, marks) = decomposed.split_first()?;

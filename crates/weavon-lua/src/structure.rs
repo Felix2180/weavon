@@ -59,7 +59,7 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
 }
 
 fn core_error(error: weavon_core::Error) -> PeekError {
-    PeekError::Thrown(error.to_string())
+    PeekError::throw(error.to_string())
 }
 
 fn sections(call: &Call) -> Peek<Value> {
@@ -73,7 +73,7 @@ fn sections(call: &Call) -> Peek<Value> {
             value if is_none(value) || matches!(value, Value::Nil | Value::String(_)) => {
                 Ok(Value::Nil)
             }
-            other => Err(PeekError::Thrown(format!(
+            other => Err(PeekError::throw(format!(
                 "attempt to index a {} value",
                 crate::peek::lua_type_name(other)
             ))),
@@ -153,7 +153,7 @@ fn split(call: &Call) -> Peek<Value> {
         };
         if !title.is_empty() {
             let id = weavon_core::shared::auto_identifier(&title, Extensions::empty());
-            intro.chunk.id = format!("{id}-1").into();
+            intro.chunk.id = weavon_core::shared::text_owned(format!("{id}-1"));
             let heading = weavon_core::shared::stringify(&title);
             let mut parts = options.path_template.split('%');
             let mut path = parts.next().unwrap_or_default().to_owned();
@@ -169,9 +169,9 @@ fn split(call: &Call) -> Peek<Value> {
                         continue;
                     }
                 }
-                path.push_str(&part[1..]);
+                path.push_str(part.get(1..).unwrap_or_default());
             }
-            intro.chunk.path = path.into();
+            intro.chunk.path = weavon_core::shared::text_owned(path);
             intro.chunk.title = title;
         }
     }
@@ -192,9 +192,12 @@ fn table_of_contents(call: &Call) -> Peek<Value> {
     };
     let blocks = if chunked.is_none() {
         call.required(0, "toc_source", |value| {
-            document_blocks(cx, value).map_err(|error| match error {
-                PeekError::Failure { .. } => mismatch("ChunkedDoc", value),
-                thrown => thrown,
+            document_blocks(cx, value).map_err(|error| {
+                if error.is_failure() {
+                    mismatch("ChunkedDoc", value)
+                } else {
+                    error
+                }
             })
         })?
     } else {
@@ -220,8 +223,12 @@ fn table_of_contents(call: &Call) -> Peek<Value> {
     } else {
         let sections = make_sections(blocks, options.number_sections, None, cx.max_depth)
             .map_err(core_error)?;
-        let entries = toc_entries(&sections, &|id| format!("#{id}").into(), cx.max_depth)
-            .map_err(core_error)?;
+        let entries = toc_entries(
+            &sections,
+            &|id| weavon_core::shared::text_owned(format!("#{id}")),
+            cx.max_depth,
+        )
+        .map_err(core_error)?;
         toc_list(&entries, filter)
     };
     check_blocks(cx, std::slice::from_ref(&list))?;
@@ -243,20 +250,28 @@ fn toc_tree(lua: &Lua, entry: Option<&TocEntry>, children: &[TocEntry]) -> mlua:
     let tree = lua.create_table_with_capacity(children.len(), 1)?;
     let fields = lua.create_table()?;
     if let Some(entry) = entry {
-        fields.raw_set("id", entry.id.as_str())?;
-        fields.raw_set("level", entry.level)?;
-        fields.raw_set("number", entry.number.as_deref())?;
-        fields.raw_set("path", entry.target.as_str())?;
-        fields.raw_set("title", push::inlines(lua, &entry.title)?)?;
+        push::raw_set_text(lua, &fields, "id", entry.id.as_str())?;
+        push::raw_set_value(&fields, "level", Value::Integer(entry.level))?;
+        let number = match entry.number.as_deref() {
+            Some(s) => push::text(lua, s)?,
+            None => Value::Nil,
+        };
+        push::raw_set_value(&fields, "number", number)?;
+        push::raw_set_text(lua, &fields, "path", entry.target.as_str())?;
+        push::raw_set_value(&fields, "title", push::inlines(lua, &entry.title)?)?;
     } else {
-        fields.raw_set("id", "")?;
-        fields.raw_set("level", 0)?;
-        fields.raw_set("path", "#")?;
-        fields.raw_set("title", push::inlines(lua, &[])?)?;
+        push::raw_set_text(lua, &fields, "id", "")?;
+        push::raw_set_value(&fields, "level", Value::Integer(0))?;
+        push::raw_set_text(lua, &fields, "path", "#")?;
+        push::raw_set_value(&fields, "title", push::inlines(lua, &[])?)?;
     }
-    tree.raw_set(0, fields)?;
+    push::raw_set_index(&tree, 0, Value::Table(fields))?;
     for (i, child) in children.iter().enumerate() {
-        tree.raw_set(i + 1, toc_tree(lua, Some(child), &child.children)?)?;
+        push::raw_set_index(
+            &tree,
+            i + 1,
+            Value::Table(toc_tree(lua, Some(child), &child.children)?),
+        )?;
     }
     Ok(tree)
 }
@@ -312,12 +327,12 @@ fn property(call: &Call) -> Peek<Value> {
         return if call.name == "get" {
             Ok(Value::Nil)
         } else {
-            Err(PeekError::Thrown("Cannot set unknown property.".into()))
+            Err(PeekError::throw("Cannot set unknown property.".into()))
         };
     };
     if call.name == "set" {
         if data.is::<LuaChunkedDoc>() {
-            return Err(PeekError::Thrown(format!(
+            return Err(PeekError::throw(format!(
                 "'{name}' is a read-only property."
             )));
         }
@@ -347,7 +362,7 @@ fn doc_field(lua: &Lua, value: &LuaChunkedDoc, name: &str) -> mlua::Result<Value
         "chunks" => {
             let chunks = lua.create_table_with_capacity(value.doc.chunks.len(), 0)?;
             for i in 0..value.doc.chunks.len() {
-                chunks.raw_set(i + 1, chunk(lua, &value.doc, Some(i), View::Full)?)?;
+                push::raw_set_index(&chunks, i + 1, chunk(lua, &value.doc, Some(i), View::Full)?)?;
             }
             Ok(Value::Table(chunks))
         }

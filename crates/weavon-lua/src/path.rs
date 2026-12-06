@@ -21,7 +21,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
         for item in &items {
             values.push(push::text(lua, item)?);
         }
-        Ok(vec![Value::Table(lua.create_sequence_from(values)?)])
+        Ok(vec![Value::Table(push::seq(lua, values)?)])
     };
     match name {
         "directory" => text(&take_directory(&path(0, "filepath")?)),
@@ -70,7 +70,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
             let second = path(1, "filepath")?;
             text(&combine(&first, &second))
         }
-        other => Err(PeekError::Thrown(format!(
+        other => Err(PeekError::throw(format!(
             "internal error: unknown function {other}"
         ))),
     }

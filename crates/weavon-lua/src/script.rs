@@ -9,7 +9,7 @@
 //! writer object of `weavon-core`.
 
 use mlua::{Function, MultiValue, Table, Value};
-use std::collections::BTreeSet;
+use weavon_ast::SortCold as _;
 use weavon_ast::{Pandoc, Text};
 
 use weavon_core::{
@@ -36,7 +36,7 @@ pub fn read_script(path: &str, max_bytes: usize) -> Result<Vec<u8>, Error> {
         } else {
             open_error(path, &error)
         };
-        Error::Lua(message.into())
+        Error::Lua(weavon_core::shared::text_owned(message))
     })
 }
 
@@ -73,16 +73,21 @@ impl CustomScript {
             options: false,
         };
         let runtime = new_state(&environment, globals, &context.limits)
-            .map_err(|error| Error::Lua(error.text().into()))?;
+            .map_err(|error| Error::Lua(weavon_core::shared::text_owned(error.text())))?;
         in_scope(&runtime, &environment, context, |cx| {
             let chunk = load_chunk(cx, script.path, script.source, environment.mode)?;
             traced(cx, &chunk, MultiValue::new())?;
             Ok(())
         })
-        .map_err(|error| stopped_or(context, Error::Lua(error.text().into())))?;
+        .map_err(|error| {
+            stopped_or(
+                context,
+                Error::Lua(weavon_core::shared::text_owned(error.text())),
+            )
+        })?;
         Ok(CustomScript {
             runtime,
-            path: script.path.into(),
+            path: weavon_core::shared::text_from(script.path),
             environment,
         })
     }
@@ -97,7 +102,7 @@ impl CustomScript {
             .lua()
             .globals()
             .raw_get(name)
-            .map_err(|error| Error::Lua(error.to_string().into()))
+            .map_err(|error| Error::Lua(weavon_core::shared::text_owned(error.to_string())))
     }
 
     fn kind(&self, names: [&str; 2]) -> Result<Option<ScriptKind>, Error> {
@@ -117,7 +122,10 @@ impl CustomScript {
     /// of Pandoc (exit code 4).
     pub fn reader_kind(&self) -> Result<ScriptKind, Error> {
         self.kind(["Reader", "ByteStringReader"])?.ok_or_else(|| {
-            Error::App(format!("{} does not contain a custom reader", self.path).into())
+            Error::App(weavon_core::shared::text_owned(format!(
+                "{} does not contain a custom reader",
+                self.path
+            )))
         })
     }
 
@@ -127,7 +135,10 @@ impl CustomScript {
     /// [`CustomScript::reader_kind`].
     pub fn writer_kind(&self) -> Result<ScriptKind, Error> {
         self.kind(["Writer", "ByteStringWriter"])?.ok_or_else(|| {
-            Error::App(format!("{} does not contain a custom writer", self.path).into())
+            Error::App(weavon_core::shared::text_owned(format!(
+                "{} does not contain a custom writer",
+                self.path
+            )))
         })
     }
 
@@ -143,35 +154,34 @@ impl CustomScript {
         changes: &[(bool, Text)],
         format: &str,
     ) -> Result<(Vec<Text>, Extensions), Error> {
-        let mut supported = BTreeSet::new();
-        let mut enabled = BTreeSet::new();
+        let mut supported: Vec<Text> = Vec::new();
+        let mut enabled: Vec<Text> = Vec::new();
         let cx = Cx {
             lua: self.runtime.lua(),
             max_depth: 0,
         };
+        let tf = weavon_core::shared::text_from;
+        let to = weavon_core::shared::text_owned;
         let table = match self.global("Extensions")? {
             Value::Nil => None,
             Value::Table(table) => Some(table),
             other => {
-                return Err(Error::Lua(weavon_ast::Text::from(
-                    crate::peek::mismatch("table", &other).text(),
-                )));
+                return Err(Error::Lua(
+                    to(crate::peek::mismatch("table", &other).text()),
+                ));
             }
         };
         if let Some(table) = table {
             for pair in table.pairs::<Value, Value>() {
-                let (name, on) = pair.map_err(|error| Error::Lua(error.to_string().into()))?;
+                let (name, on) = pair.map_err(|error| Error::Lua(to(error.to_string())))?;
                 let name = cx.text(&name).map_err(|error| {
-                    Error::Lua(
-                        format!(
-                            "{}\n\twhile retrieving key\n\twhile retrieving key-value pair",
-                            error.text()
-                        )
-                        .into(),
-                    )
+                    Error::Lua(to(format!(
+                        "{}\n\twhile retrieving key\n\twhile retrieving key-value pair",
+                        error.text()
+                    )))
                 })?;
                 let name = if name == "lhs" {
-                    Text::from("literate_haskell")
+                    tf("literate_haskell")
                 } else {
                     name
                 };
@@ -181,51 +191,52 @@ impl CustomScript {
                         "enable" => true,
                         "disable" => false,
                         _ => {
-                            return Err(Error::Lua(weavon_ast::Text::new(
-                                "expected 'disable' or 'enable'\n\
+                            return Err(Error::Lua(tf("expected 'disable' or 'enable'\n\
                                      \twhile retrieving value\n\
-                                     \twhile retrieving key-value pair",
-                            )));
+                                     \twhile retrieving key-value pair")));
                         }
                     },
                     _ => {
-                        return Err(Error::Lua(weavon_ast::Text::new(
-                            "expected boolean or string\n\
+                        return Err(Error::Lua(tf("expected boolean or string\n\
                                  \twhile retrieving value\n\
-                                 \twhile retrieving key-value pair",
-                        )));
+                                 \twhile retrieving key-value pair")));
                     }
                 };
-                if default_on {
-                    enabled.insert(name.clone());
+                if default_on && !enabled.contains(&name) {
+                    enabled.push(name.clone());
                 }
-                supported.insert(name);
+                if !supported.contains(&name) {
+                    supported.push(name);
+                }
             }
         }
         // Pandoc collects disables and enables into sets and applies disables
         // before enables, so repeated toggles like `+other-other` or `-a+a-a`
         // leave the extension enabled.
-        let mut to_enable = BTreeSet::new();
-        let mut to_disable = BTreeSet::new();
+        let mut to_enable: Vec<Text> = Vec::new();
+        let mut to_disable: Vec<Text> = Vec::new();
         for (on, name) in changes {
             if !supported.contains(name) {
                 return Err(Error::UnsupportedExtension {
                     extension: name.clone(),
-                    format: format.into(),
+                    format: tf(format),
                 });
             }
             if *on {
-                to_enable.insert(name.clone());
-            } else {
-                to_disable.insert(name.clone());
+                if !to_enable.contains(name) {
+                    to_enable.push(name.clone());
+                }
+            } else if !to_disable.contains(name) {
+                to_disable.push(name.clone());
             }
         }
-        for name in to_disable {
-            enabled.remove(&name);
-        }
+        enabled.retain(|name| !to_disable.contains(name));
         for name in to_enable {
-            enabled.insert(name);
+            if !enabled.contains(&name) {
+                enabled.push(name);
+            }
         }
+        enabled.sort_cold();
         let mut known = Extensions::empty();
         let mut custom = Vec::new();
         for name in enabled {
@@ -333,8 +344,12 @@ impl CustomScript {
     }
 
     fn run<T>(&self, context: &mut Context, body: impl FnOnce(&Cx) -> Peek<T>) -> Result<T, Error> {
-        in_scope(&self.runtime, &self.environment, context, body)
-            .map_err(|error| stopped_or(context, Error::Lua(error.text().into())))
+        in_scope(&self.runtime, &self.environment, context, body).map_err(|error| {
+            stopped_or(
+                context,
+                Error::Lua(weavon_core::shared::text_owned(error.text())),
+            )
+        })
     }
 }
 
@@ -360,7 +375,7 @@ fn traced_value(cx: &Cx, function: Value, arguments: MultiValue) -> Peek<MultiVa
     if results.next() == Some(Value::Boolean(true)) {
         return Ok(results.collect());
     }
-    Err(PeekError::Thrown(match results.next() {
+    Err(PeekError::throw(match results.next() {
         Some(Value::String(message)) => (message.text()).into_string(),
         Some(other) => (cx.text(&other).unwrap_or_default()).into_string(),
         None => String::new(),
@@ -374,8 +389,8 @@ fn push_sources(cx: &Cx, sources: &Sources) -> Peek<Value> {
     let list = lua.create_table()?;
     for source in &sources.0 {
         let item = lua.create_table()?;
-        item.set("name", push::text(lua, &source.name)?)?;
-        item.set("text", push::text(lua, &source.text)?)?;
+        push::set_text(lua, &item, "name", &source.name)?;
+        push::set_text(lua, &item, "text", &source.text)?;
         list.push(item)?;
     }
     let all: String = sources
@@ -385,11 +400,12 @@ fn push_sources(cx: &Cx, sources: &Sources) -> Peek<Value> {
         .collect();
     let all = lua.create_string(all)?;
     let metatable: Table = lua.create_table()?;
-    metatable.set(
+    push::set_value(
+        &metatable,
         "__tostring",
-        lua.create_function(move |_, _: Value| Ok(all.clone()))?,
+        Value::Function(push::const_fn(lua, Value::String(all))?),
     )?;
-    metatable.set("__name", "Sources")?;
+    push::set_text(lua, &metatable, "__name", "Sources")?;
     list.set_metatable(Some(metatable))?;
     Ok(Value::Table(list))
 }
@@ -448,16 +464,21 @@ pub fn run_script(
         for (index, text) in all.into_iter().enumerate() {
             let key =
                 i64::try_from(index).unwrap_or(i64::MAX) - i64::try_from(script_index).unwrap_or(0);
-            arg.raw_set(key, text)?;
+            arg.raw_set(Value::Integer(key), push::text(lua, text)?)?;
         }
-        lua.globals().raw_set("arg", arg)?;
+        push::raw_set_value(&lua.globals(), "arg", Value::Table(arg))?;
         let chunk = load_chunk(cx, script.path, script.source, environment.mode)?;
-        let values = arguments
-            .iter()
-            .map(|argument| push::text(lua, argument))
-            .collect::<mlua::Result<Vec<_>>>()?;
-        traced(cx, &chunk, MultiValue::from_iter(values))?;
+        let mut values = Vec::with_capacity(arguments.len());
+        for argument in arguments {
+            values.push(push::text(lua, argument)?);
+        }
+        traced(cx, &chunk, MultiValue::from_vec(values))?;
         Ok(())
     })
-    .map_err(|error| stopped_or(context, Error::Lua(error.text().into())))
+    .map_err(|error| {
+        stopped_or(
+            context,
+            Error::Lua(weavon_core::shared::text_owned(error.text())),
+        )
+    })
 }

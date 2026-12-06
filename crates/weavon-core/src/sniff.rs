@@ -154,7 +154,9 @@ fn read_local_headers<'a>(bytes: &'a [u8], entries: &mut ZipEntries<'a>) {
 fn read_central_directory<'a>(bytes: &'a [u8], entries: &mut ZipEntries<'a>) {
     // The end record is 22 bytes plus a comment of at most 65535 bytes.
     let search_from = bytes.len().saturating_sub(22 + 0xFFFF);
-    let Some(end) = bytes[search_from..]
+    let Some(end) = bytes
+        .get(search_from..)
+        .unwrap_or_default()
         .windows(4)
         .rposition(|window| window == b"PK\x05\x06")
         .map(|position| search_from + position)
@@ -288,7 +290,7 @@ fn is_html_element(name: &str) -> bool {
 
 /// Returns the text after a construct that ends with `end`.
 fn skip_past<'a>(text: &'a str, end: &str) -> &'a str {
-    text.find(end).map_or("", |at| &text[at + end.len()..])
+    text.split_once(end).map_or("", |(_, after)| after)
 }
 
 /// Returns the name of the first element, after the XML declaration,
@@ -311,8 +313,8 @@ fn root_element(mut text: &str) -> (Option<&str>, Option<&str>) {
                 return (None, Some(text));
             }
             let end = scanner.position();
-            doctype = Some(&text[..end]);
-            text = &text[end..];
+            doctype = text.get(..end);
+            text = text.get(end..).unwrap_or("");
         } else {
             break;
         }
@@ -321,7 +323,7 @@ fn root_element(mut text: &str) -> (Option<&str>, Option<&str>) {
         let end = rest
             .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
             .unwrap_or(rest.len());
-        &rest[..end]
+        rest.get(..end).unwrap_or(rest)
     });
     (name.filter(|name| !name.is_empty()), doctype)
 }
@@ -335,7 +337,7 @@ fn doctype_header(doctype: &str) -> &str {
             Some(q) if b == q => quote = None,
             Some(_) => {}
             None if matches!(b, b'"' | b'\'') => quote = Some(b),
-            None if b == b'[' => return &doctype[..i],
+            None if b == b'[' => return doctype.get(..i).unwrap_or(doctype),
             None => {}
         }
     }
@@ -465,11 +467,9 @@ fn is_rst_directive(line: &str) -> bool {
     rest.starts_with('_')
         || rest.starts_with('[')
         || rest.starts_with('|')
-        || rest.find("::").is_some_and(|at| {
-            rest[..at]
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-')
-        })
+        || rest
+            .split_once("::")
+            .is_some_and(|(head, _)| head.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
 }
 
 /// Returns `true` for a MediaWiki heading such as `== Title ==`.
@@ -479,7 +479,7 @@ fn is_wiki_heading(line: &str) -> bool {
     (2..=6).contains(&level)
         && line.len() > 2 * level
         && line.ends_with(&"=".repeat(level))
-        && line[level..].starts_with(' ')
+        && line.get(level..).is_some_and(|s| s.starts_with(' '))
 }
 
 fn sniff_lines(text: &str) -> Option<SniffedFormat> {

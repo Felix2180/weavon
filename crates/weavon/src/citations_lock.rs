@@ -18,9 +18,11 @@
 //! file and network access goes through the [`Host`](weavon_core::Host) of
 //! the context: a sandboxed host or a host with no network makes no request.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::io::ErrorKind;
+
+use weavon_ast::SortCold as _;
 
 use weavon_ast::json::{JsonKind, JsonValue, parse_value};
 use weavon_ast::walk::{Visitor, query};
@@ -338,17 +340,17 @@ fn json_string(out: &mut String, text: &str) {
 impl LockEntry {
     /// The CSL JSON fields of the entry, in sorted key order. Each value is
     /// JSON text.
-    fn fields(&self) -> BTreeMap<&'static str, String> {
-        let mut fields = BTreeMap::new();
+    fn fields(&self) -> Vec<(&'static str, String)> {
+        let mut fields = Vec::new();
         let text = |value: &str| {
             let mut out = String::new();
             json_string(&mut out, value);
             out
         };
-        fields.insert("id", text(&self.id));
-        fields.insert("type", text(&self.entry_type));
+        fields.push(("id", text(&self.id)));
+        fields.push(("type", text(&self.entry_type)));
         if !self.title.is_empty() {
-            fields.insert("title", text(&self.title));
+            fields.push(("title", text(&self.title)));
         }
         if !self.authors.is_empty() {
             let names: Vec<String> = self
@@ -365,10 +367,10 @@ impl LockEntry {
                     out
                 })
                 .collect();
-            fields.insert("author", format!("[{}]", names.join(", ")));
+            fields.push(("author", format!("[{}]", names.join(", "))));
         }
         if let Some(year) = self.year {
-            fields.insert("issued", format!("{{\"date-parts\": [[{year}]]}}"));
+            fields.push(("issued", format!("{{\"date-parts\": [[{year}]]}}")));
         }
         for (key, value) in [
             ("container-title", &self.container_title),
@@ -382,9 +384,10 @@ impl LockEntry {
             ("ISBN", &self.isbn),
         ] {
             if let Some(value) = value.as_deref().filter(|value| !value.is_empty()) {
-                fields.insert(key, text(value));
+                fields.push((key, text(value)));
             }
         }
+        fields.sort_cold_by_key(|&(k, _)| k);
         fields
     }
 
@@ -431,12 +434,13 @@ impl LockEntry {
     /// Returns the CSL reference as document metadata. `cite_id` is the
     /// key as the document writes it.
     fn to_meta(&self, cite_id: &str) -> MetaValue {
+        let tf = weavon_core::shared::text_from;
         let mut map = BTreeMap::new();
-        let string = |text: &str| MetaValue::MetaString(text.into());
-        map.insert("id".into(), string(cite_id));
-        map.insert("type".into(), string(&self.entry_type));
+        let string = |text: &str| MetaValue::MetaString(tf(text));
+        map.insert(tf("id"), string(cite_id));
+        map.insert(tf("type"), string(&self.entry_type));
         if !self.title.is_empty() {
-            map.insert("title".into(), string(&self.title));
+            map.insert(tf("title"), string(&self.title));
         }
         if !self.authors.is_empty() {
             let names = self
@@ -444,22 +448,22 @@ impl LockEntry {
                 .iter()
                 .map(|(family, given)| {
                     let mut name = BTreeMap::new();
-                    name.insert("family".into(), string(family));
+                    name.insert(tf("family"), string(family));
                     if !given.is_empty() {
-                        name.insert("given".into(), string(given));
+                        name.insert(tf("given"), string(given));
                     }
                     MetaValue::MetaMap(name)
                 })
                 .collect();
-            map.insert("author".into(), MetaValue::MetaList(names));
+            map.insert(tf("author"), MetaValue::MetaList(names));
         }
         if let Some(year) = self.year {
             let mut issued = BTreeMap::new();
             issued.insert(
-                "date-parts".into(),
+                tf("date-parts"),
                 MetaValue::MetaList(vec![MetaValue::MetaList(vec![string(&year.to_string())])]),
             );
-            map.insert("issued".into(), MetaValue::MetaMap(issued));
+            map.insert(tf("issued"), MetaValue::MetaMap(issued));
         }
         let url = self
             .url
@@ -482,7 +486,7 @@ impl LockEntry {
             ("ISBN", &self.isbn),
         ] {
             if let Some(value) = value.as_deref().filter(|value| !value.is_empty()) {
-                map.insert(key.into(), string(value));
+                map.insert(tf(key), string(value));
             }
         }
         MetaValue::MetaMap(map)
@@ -575,13 +579,15 @@ impl CitationLockfile {
     /// version and an entry that is not an object give [`Error::Parse`].
     pub fn from_json(text: &str) -> Result<Self> {
         let tape = parse_value(text, MAX_JSON_DEPTH).map_err(|error| {
-            Error::Parse(format!("the citation lockfile is not JSON: {error}").into())
+            Error::Parse(weavon_core::shared::text_owned(format!(
+                "the citation lockfile is not JSON: {error}"
+            )))
         })?;
         let root = tape.root();
         if root.kind() != JsonKind::Object {
-            return Err(Error::Parse(
-                "the citation lockfile is not a JSON object".into(),
-            ));
+            return Err(Error::Parse(weavon_core::shared::text_from(
+                "the citation lockfile is not a JSON object",
+            )));
         }
         let version = match root.lookup("version").map(|v| v.kind()) {
             Some(JsonKind::Number(number)) => number.parse::<u32>().ok(),
@@ -591,22 +597,22 @@ impl CitationLockfile {
         let version = version
             .filter(|version| *version == LOCKFILE_VERSION)
             .ok_or_else(|| {
-                Error::Parse(
-                    format!("the citation lockfile version is not {LOCKFILE_VERSION}").into(),
-                )
+                Error::Parse(weavon_core::shared::text_owned(format!(
+                    "the citation lockfile version is not {LOCKFILE_VERSION}"
+                )))
             })?;
         let mut entries = BTreeMap::new();
         if let Some(list) = root.lookup("entries") {
             if list.kind() != JsonKind::Object {
-                return Err(Error::Parse(
-                    "the lockfile `entries` is not an object".into(),
-                ));
+                return Err(Error::Parse(weavon_core::shared::text_from(
+                    "the lockfile `entries` is not an object",
+                )));
             }
             for (key, value) in list.entries() {
                 if value.kind() != JsonKind::Object {
-                    return Err(Error::Parse(
-                        format!("the lockfile entry {key} is not an object").into(),
-                    ));
+                    return Err(Error::Parse(weavon_core::shared::text_owned(format!(
+                        "the lockfile entry {key} is not an object"
+                    ))));
                 }
                 let key = lock_key(key).unwrap_or_else(|| key.to_owned());
                 entries.insert(key.clone(), LockEntry::from_csl(&key, value));
@@ -671,7 +677,8 @@ const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 /// The request goes through [`weavon_core::Host::fetch`], so a host that
 /// checks URLs, for example [`weavon_core::PolicyHost`], checks each redirect.
 fn fetch_body(url: &str, accept: &str, context: &mut Context) -> Result<Vec<u8>> {
-    let headers = [("Accept".into(), accept.into())];
+    let tf = weavon_core::shared::text_from;
+    let headers = [(tf("Accept"), tf(accept))];
     let limit = fetch_limit(context);
     let request = FetchRequest {
         max_bytes: u64::try_from(limit).unwrap_or(u64::MAX),
@@ -681,14 +688,17 @@ fn fetch_body(url: &str, accept: &str, context: &mut Context) -> Result<Vec<u8>>
     let response = context.host().fetch(&request)?;
     if !response.is_success() {
         return Err(Error::Http {
-            url: url.into(),
-            message: format!("the server gives the HTTP status {}", response.status).into(),
+            url: tf(url),
+            message: weavon_core::shared::text_owned(format!(
+                "the server gives the HTTP status {}",
+                response.status
+            )),
         });
     }
     if response.body.len() > limit {
-        return Err(Error::Parse(
-            format!("{url}: the reply has more than {limit} bytes").into(),
-        ));
+        return Err(Error::Parse(weavon_core::shared::text_owned(format!(
+            "{url}: the reply has more than {limit} bytes"
+        ))));
     }
     Ok(response.body)
 }
@@ -784,18 +794,17 @@ fn parse_arxiv(key: &str, xml: &str) -> Option<LockEntry> {
     let mut authors = Vec::new();
     let mut rest = entry;
     while authors.len() < MAX_AUTHORS
-        && let Some(start) = rest.find("<author")
+        && let Some((_, block)) = rest.split_once("<author")
     {
-        let block = &rest[start + "<author".len()..];
         // `<author>` must not match `<author-info>`.
         if !block.starts_with(|c: char| c == '>' || c.is_ascii_whitespace()) {
             rest = block;
             continue;
         }
-        let Some(end) = block.find("</author>") else {
+        let Some((inner, tail)) = block.split_once("</author>") else {
             break;
         };
-        if let Some(name) = element(&block[..end], "name") {
+        if let Some(name) = element(inner, "name") {
             let name = collapse_space(&xml_text(name));
             let (given, family) = match name.rsplit_once(' ') {
                 Some((given, family)) => (given.to_owned(), family.to_owned()),
@@ -805,7 +814,7 @@ fn parse_arxiv(key: &str, xml: &str) -> Option<LockEntry> {
                 authors.push((family, given));
             }
         }
-        rest = &block[end + "</author>".len()..];
+        rest = tail;
     }
     Some(LockEntry {
         id: key.to_owned(),
@@ -823,22 +832,20 @@ fn parse_arxiv(key: &str, xml: &str) -> Option<LockEntry> {
 /// Returns the content of the first element with the name, or `None`.
 fn element<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
     let open = format!("<{name}");
-    let mut from = 0;
+    let mut rest = xml;
     loop {
-        let start = from + xml[from..].find(&open)?;
-        let after = &xml[start + open.len()..];
+        let (_, after) = rest.split_once(&open)?;
         // `<entry>` must not match `<entry-x>`.
         if after.starts_with(['>', ' ', '\n', '\t', '\r', '/']) {
-            let tag_end = after.find('>')?;
-            if after[..tag_end].ends_with('/') {
+            let (tag_attrs, content) = after.split_once('>')?;
+            if tag_attrs.ends_with('/') {
                 return Some("");
             }
-            let content = &after[tag_end + 1..];
             let close = format!("</{name}>");
-            let end = content.find(&close)?;
-            return Some(&content[..end]);
+            let (inner, _) = content.split_once(&close)?;
+            return Some(inner);
         }
-        from = start + open.len();
+        rest = after;
     }
 }
 
@@ -847,18 +854,20 @@ fn xml_text(text: &str) -> String {
     let text = text.replace("<![CDATA[", "").replace("]]>", "");
     let mut out = String::with_capacity(text.len());
     let mut rest = text.as_str();
-    while let Some(start) = rest.find('&') {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 1..];
+    while let Some((before, after)) = rest.split_once('&') {
+        out.push_str(before);
         // An entity is at most 10 bytes, so the scan for `;` stops there
         // and a long run of `&` takes linear time.
-        let window = &after.as_bytes()[..after.len().min(12)];
+        let window = after
+            .as_bytes()
+            .get(..after.len().min(12))
+            .unwrap_or_default();
         let decoded = window
             .iter()
             .position(|&b| b == b';')
             .filter(|end| *end <= 10)
             .and_then(|end| {
-                let name = &after[..end];
+                let name = after.get(..end)?;
                 let c = match name {
                     "amp" => Some('&'),
                     "lt" => Some('<'),
@@ -876,7 +885,7 @@ fn xml_text(text: &str) -> String {
         match decoded {
             Some((c, end)) => {
                 out.push(c);
-                rest = &after[end + 1..];
+                rest = after.get(end + 1..).unwrap_or("");
             }
             None => {
                 out.push('&');
@@ -950,7 +959,7 @@ fn parse_open_library(
 
 /// Collects the citation keys of a document in document order, once each.
 fn citation_keys(doc: &Pandoc) -> Vec<String> {
-    struct Keys(Vec<String>, BTreeSet<String>);
+    struct Keys(Vec<String>, HashSet<String>);
     impl Visitor for Keys {
         fn inline(&mut self, inline: &Inline) {
             if let Inline::Cite(b) = inline {
@@ -963,7 +972,7 @@ fn citation_keys(doc: &Pandoc) -> Vec<String> {
             }
         }
     }
-    let mut keys = Keys(Vec::new(), BTreeSet::new());
+    let mut keys = Keys(Vec::new(), HashSet::new());
     query(doc, &mut keys);
     keys.0
 }
@@ -976,7 +985,8 @@ fn read_lockfile(path: &str, context: &mut Context) -> Result<Option<CitationLoc
     match context.host().read_file_limited(path, limit) {
         Ok(bytes) => {
             let text = String::from_utf8(bytes).map_err(|_| {
-                let error = Error::Parse("the lockfile is not UTF-8".into());
+                let error =
+                    Error::Parse(weavon_core::shared::text_from("the lockfile is not UTF-8"));
                 lockfile_error(context, path, &error)
             })?;
             CitationLockfile::from_json(&text)
@@ -1034,7 +1044,9 @@ pub fn resolve_document_citations(
         .into_iter()
         .filter_map(|cite| lock_key(&cite).map(|key| (cite, key)))
         .collect();
-    let distinct: BTreeSet<&str> = cited.iter().map(|(_, key)| key.as_str()).collect();
+    let mut distinct: Vec<&str> = cited.iter().map(|(_, key)| key.as_str()).collect();
+    distinct.sort_cold();
+    distinct.dedup();
     stats.keys = distinct.len();
     if cited.is_empty() {
         return Ok(stats);
@@ -1144,7 +1156,7 @@ fn inject_references(
         Some(other) => vec![other],
         None => Vec::new(),
     };
-    let mut present: BTreeSet<String> = list
+    let mut present: HashSet<String> = list
         .iter()
         .filter_map(|item| match item {
             MetaValue::MetaMap(map) => map

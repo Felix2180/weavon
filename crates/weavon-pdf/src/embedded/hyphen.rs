@@ -5,7 +5,6 @@
 //! all-permissive notice), front-coded and zlib-compressed independently so
 //! each language decompresses lazily on first use.
 
-use std::collections::HashMap;
 use std::io::Read as _;
 use std::sync::OnceLock;
 
@@ -143,7 +142,7 @@ pub(super) struct HyphenTable {
     nodes: Vec<TrieNode>,
     edges: Vec<(char, u32)>,
     values: Vec<(u8, u8)>,
-    exceptions: HashMap<String, Vec<u8>>,
+    exceptions: Vec<(String, Vec<u8>)>,
     left_min: usize,
     right_min: usize,
 }
@@ -239,15 +238,14 @@ impl HyphenTable {
         let Some(last_alpha_offset) = token.rfind(char::is_alphabetic) else {
             return Vec::new();
         };
-        let last_ch_len = token[last_alpha_offset..]
-            .chars()
-            .next()
+        let last_ch_len = token
+            .get(last_alpha_offset..)
+            .and_then(|s| s.chars().next())
             .map_or(0, char::len_utf8);
         let core_end = last_alpha_offset + last_ch_len;
-        if core_start >= core_end {
+        let Some(core) = token.get(core_start..core_end) else {
             return Vec::new();
-        }
-        let core = &token[core_start..core_end];
+        };
 
         // Core must be strictly alphabetic (no internal hyphens, apostrophes,
         // dots, or symbols; compound hyphenated words already break at `-`).
@@ -285,8 +283,16 @@ impl HyphenTable {
         lowered.push('.');
 
         // Check explicit hyphenation exception dictionary first.
-        let lower_word: String = lowered[1..=word_len].iter().collect();
-        if let Some(positions) = self.exceptions.get(&lower_word) {
+        let lower_word: String = lowered
+            .get(1..=word_len)
+            .unwrap_or_default()
+            .iter()
+            .collect();
+        if let Ok(idx) = self
+            .exceptions
+            .binary_search_by(|(k, _)| k.as_str().cmp(lower_word.as_str()))
+            && let Some((_, positions)) = self.exceptions.get(idx)
+        {
             return positions
                 .iter()
                 .filter_map(|&pos| {
@@ -302,19 +308,25 @@ impl HyphenTable {
         let mut levels = vec![0u8; lowered.len() + 1];
         for start in 0..lowered.len() {
             let mut node_idx = 0usize;
-            for &ch in &lowered[start..] {
-                let node = &self.nodes[node_idx];
+            for &ch in lowered.get(start..).unwrap_or_default() {
+                let Some(node) = self.nodes.get(node_idx) else {
+                    break;
+                };
                 let e_start = node.edges_start as usize;
                 let e_end = e_start + usize::from(node.edges_len);
-                let slice = &self.edges[e_start..e_end];
+                let Some(slice) = self.edges.get(e_start..e_end) else {
+                    break;
+                };
                 let Ok(found) = slice.binary_search_by_key(&ch, |&(edge_ch, _)| edge_ch) else {
                     break;
                 };
-                node_idx = slice[found].1 as usize;
-                let next_node = &self.nodes[node_idx];
+                node_idx = slice.get(found).map_or(0, |e| e.1 as usize);
+                let Some(next_node) = self.nodes.get(node_idx) else {
+                    break;
+                };
                 let v_start = next_node.values_start as usize;
                 let v_end = v_start + usize::from(next_node.values_len);
-                for &(rel_pos, level) in &self.values[v_start..v_end] {
+                for &(rel_pos, level) in self.values.get(v_start..v_end).unwrap_or_default() {
                     let target = start + usize::from(rel_pos);
                     if let Some(slot) = levels.get_mut(target)
                         && level > *slot
@@ -346,11 +358,15 @@ struct BuildNode {
     values: Vec<(u8, u8)>,
 }
 
+/// Shared decompressed solid buffer for version-2 pattern archives.
+static SOLID_RAW: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+
 /// Decodes one language entry from [`PATTERNS`] and compiles its trie.
 fn load_table(code: &str) -> Option<HyphenTable> {
-    if PATTERNS.len() < 8 || &PATTERNS[..4] != MAGIC || PATTERNS[4] != 1 {
+    if PATTERNS.len() < 8 || &PATTERNS[..4] != MAGIC || !matches!(PATTERNS[4], 1..=3) {
         return None;
     }
+    let version = PATTERNS[4];
     let count = usize::from(PATTERNS[5]);
     let header_end = 8usize.checked_add(count.checked_mul(20)?)?;
     if PATTERNS.len() < header_end {
@@ -384,19 +400,39 @@ fn load_table(code: &str) -> Option<HyphenTable> {
     }
     let (left_min, right_min, offset, len) = entry?;
     let end = offset.checked_add(len)?;
-    let compressed = PATTERNS.get(offset..end)?;
-
-    let mut decoder = ZlibDecoder::new(compressed);
-    let mut raw = Vec::new();
-    decoder.read_to_end(&mut raw).ok()?;
+    let owned_raw;
+    let raw: &[u8] = if version == 3 {
+        let solid = SOLID_RAW
+            .get_or_init(|| {
+                weavon_core::decompress_bwt(PATTERNS.get(header_end..).unwrap_or_default())
+            })
+            .as_ref()?;
+        solid.get(offset..end)?
+    } else if version == 2 {
+        let solid = SOLID_RAW
+            .get_or_init(|| {
+                let mut decoder = ZlibDecoder::new(PATTERNS.get(header_end..).unwrap_or_default());
+                let mut buf = Vec::new();
+                decoder.read_to_end(&mut buf).ok()?;
+                Some(buf)
+            })
+            .as_ref()?;
+        solid.get(offset..end)?
+    } else {
+        let compressed = PATTERNS.get(offset..end)?;
+        let mut decoder = ZlibDecoder::new(compressed);
+        let mut buf = Vec::new();
+        decoder.read_to_end(&mut buf).ok()?;
+        owned_raw = buf;
+        &owned_raw
+    };
 
     let mut builder: Vec<BuildNode> = vec![BuildNode::default()];
     let mut prev: Vec<u8> = Vec::new();
     let mut pos = 0usize;
 
     // Decode front-coded patterns until 255 sentinel.
-    while pos < raw.len() {
-        let lcp = raw[pos];
+    while let Some(&lcp) = raw.get(pos) {
         pos += 1;
         if lcp == 255 {
             break;
@@ -405,19 +441,20 @@ fn load_table(code: &str) -> Option<HyphenTable> {
         if lcp > prev.len() {
             return None;
         }
-        let nul = raw[pos..].iter().position(|&b| b == 0)?;
+        let rest = raw.get(pos..)?;
+        let nul = rest.iter().position(|&b| b == 0)?;
         prev.truncate(lcp);
-        prev.extend_from_slice(&raw[pos..pos + nul]);
+        prev.extend_from_slice(rest.get(..nul)?);
         pos += nul + 1;
         let pat = std::str::from_utf8(&prev).ok()?;
         insert_pattern(&mut builder, pat);
     }
 
     // Decode null-terminated hyphenation exceptions.
-    let mut exceptions = HashMap::new();
-    while pos < raw.len() {
-        let nul = raw[pos..].iter().position(|&b| b == 0)?;
-        let exc = std::str::from_utf8(&raw[pos..pos + nul]).ok()?;
+    let mut exceptions: Vec<(String, Vec<u8>)> = Vec::new();
+    while let Some(rest) = raw.get(pos..).filter(|r| !r.is_empty()) {
+        let nul = rest.iter().position(|&b| b == 0)?;
+        let exc = std::str::from_utf8(rest.get(..nul)?).ok()?;
         pos += nul + 1;
         let mut word = String::with_capacity(exc.len());
         let mut breaks = Vec::new();
@@ -435,9 +472,18 @@ fn load_table(code: &str) -> Option<HyphenTable> {
             }
         }
         if !word.is_empty() {
-            exceptions.insert(word, breaks);
+            exceptions.push((word, breaks));
         }
     }
+    weavon_ast::sort::SortCold::sort_cold_by(exceptions.as_mut_slice(), |a, b| a.0.cmp(&b.0));
+    exceptions.dedup_by(|later, earlier| {
+        if later.0 == earlier.0 {
+            earlier.1 = std::mem::take(&mut later.1);
+            true
+        } else {
+            false
+        }
+    });
 
     // Flatten the builder trie into contiguous sorted arrays.
     let mut nodes = Vec::with_capacity(builder.len());
@@ -486,24 +532,27 @@ fn insert_pattern(nodes: &mut Vec<BuildNode>, pat: &str) {
             }
             continue;
         }
-        let next = if let Some(&(_, child)) = nodes[node_idx]
-            .children
-            .iter()
-            .find(|&&(edge_ch, _)| edge_ch == ch)
+        let next = if let Some(&(_, child)) = nodes
+            .get(node_idx)
+            .and_then(|n| n.children.iter().find(|&&(edge_ch, _)| edge_ch == ch))
         {
             child
         } else {
             let child = nodes.len();
             nodes.push(BuildNode::default());
-            nodes[node_idx].children.push((ch, child));
+            if let Some(node) = nodes.get_mut(node_idx) {
+                node.children.push((ch, child));
+            }
             child
         };
         node_idx = next;
         char_pos += 1;
     }
 
-    if !pending.is_empty() {
-        nodes[node_idx].values.extend(pending);
+    if !pending.is_empty()
+        && let Some(node) = nodes.get_mut(node_idx)
+    {
+        node.values.extend(pending);
     }
 }
 

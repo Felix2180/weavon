@@ -25,10 +25,10 @@ pub use persistent::{
 };
 
 use std::any::{Any, TypeId};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::SystemTime;
 
@@ -151,22 +151,29 @@ struct TemplateDigestKey {
     max_depth: usize,
 }
 
-/// Key for single-flight template compilation deduplication.
+/// Unified cache key sharing one `HashMap` monomorphization across `BatchCache`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum TemplateFlightKey {
-    File(ParsedKey),
-    Digest(TemplateDigestKey),
+enum CacheKey {
+    Bytes(FileKey),
+    Seen(FileKey),
+    Parsed(ParsedKey),
+    Template(TemplateDigestKey),
+}
+
+enum CacheVal {
+    Bytes(Arc<[u8]>),
+    Seen,
+    Parsed(Parsed),
 }
 
 /// Immutable parsed files, shared by the worker threads of a batch.
 pub struct BatchCache {
-    bytes: RwLock<HashMap<FileKey, Arc<[u8]>>>,
-    parsed: RwLock<HashMap<ParsedKey, Parsed>>,
-    templates: RwLock<HashMap<TemplateDigestKey, Arc<Template>>>,
+    entries: RwLock<HashMap<CacheKey, CacheVal>>,
     /// Per-key gates preventing duplicate concurrent template compilations.
-    template_gates: Mutex<HashMap<TemplateFlightKey, Arc<Mutex<()>>>>,
-    /// The file versions that [`BatchCache::read_shared`] read one time.
-    seen: RwLock<HashSet<FileKey>>,
+    template_gates: Mutex<Vec<(CacheKey, Arc<Mutex<()>>)>>,
+    seen_count: AtomicUsize,
+    parsed_count: AtomicUsize,
+    template_count: AtomicUsize,
     hits: AtomicU64,
     misses: AtomicU64,
     /// The bytes that the entries of `bytes` hold together.
@@ -178,11 +185,11 @@ pub struct BatchCache {
 impl Default for BatchCache {
     fn default() -> Self {
         BatchCache {
-            bytes: RwLock::default(),
-            parsed: RwLock::default(),
-            templates: RwLock::default(),
+            entries: RwLock::default(),
             template_gates: Mutex::default(),
-            seen: RwLock::default(),
+            seen_count: AtomicUsize::default(),
+            parsed_count: AtomicUsize::default(),
+            template_count: AtomicUsize::default(),
             hits: AtomicU64::default(),
             misses: AtomicU64::default(),
             cached_bytes: AtomicU64::default(),
@@ -239,50 +246,69 @@ impl BatchCache {
     /// cache saw the version before. When the table is full, each version
     /// counts as a first read.
     fn first_read(&self, key: FileKey) -> bool {
-        let mut seen = write(&self.seen);
-        if seen.contains(&key) {
+        let slot = CacheKey::Seen(key);
+        let mut map = write(&self.entries);
+        if map.contains_key(&slot) {
             return false;
         }
-        if seen.len() < MAX_SEEN_ENTRIES {
-            seen.insert(key);
+        if self.seen_count.load(Ordering::Relaxed) < MAX_SEEN_ENTRIES {
+            map.insert(slot, CacheVal::Seen);
+            self.seen_count.fetch_add(1, Ordering::Relaxed);
         }
         true
     }
 
     /// Keeps a parsed value while the table has space.
+    #[allow(clippy::map_entry)]
     fn keep_parsed(&self, slot: ParsedKey, value: Parsed) {
-        let mut parsed = write(&self.parsed);
-        if parsed.len() < MAX_PARSED_ENTRIES {
-            parsed.insert(slot, value);
+        let key = CacheKey::Parsed(slot);
+        let mut map = write(&self.entries);
+        if map.contains_key(&key) {
+            map.insert(key, CacheVal::Parsed(value));
+        } else if self.parsed_count.load(Ordering::Relaxed) < MAX_PARSED_ENTRIES {
+            map.insert(key, CacheVal::Parsed(value));
+            self.parsed_count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn get_parsed_arc<T: Any + Send + Sync>(&self, key: &CacheKey) -> Option<Arc<T>> {
+        if let Some(CacheVal::Parsed(value)) = read(&self.entries).get(key) {
+            value.clone().downcast::<T>().ok()
+        } else {
+            None
         }
     }
 
     /// Runs `f` under a per-key single-flight lock so concurrent cache misses
     /// for the same template key compile at most once, while distinct keys
     /// compile in parallel.
-    fn with_template_gate<R>(&self, key: TemplateFlightKey, f: impl FnOnce() -> R) -> R {
+    fn with_template_gate<R>(&self, key: CacheKey, f: impl FnOnce() -> R) -> R {
+        type GateList = Vec<(CacheKey, Arc<Mutex<()>>)>;
         struct Cleanup<'a> {
-            gates: &'a Mutex<HashMap<TemplateFlightKey, Arc<Mutex<()>>>>,
-            key: TemplateFlightKey,
+            gates: &'a Mutex<GateList>,
+            key: CacheKey,
             gate: Arc<Mutex<()>>,
         }
         impl Drop for Cleanup<'_> {
             fn drop(&mut self) {
-                let mut map = lock(self.gates);
-                if let Some(current) = map.get(&self.key)
-                    && Arc::ptr_eq(current, &self.gate)
-                    && Arc::strong_count(current) == 2
+                let mut list = lock(self.gates);
+                if let Some(pos) = list.iter().position(|(k, _)| k == &self.key)
+                    && Arc::ptr_eq(&list[pos].1, &self.gate)
+                    && Arc::strong_count(&list[pos].1) == 2
                 {
-                    map.remove(&self.key);
+                    list.swap_remove(pos);
                 }
             }
         }
         let gate = {
-            let mut map = lock(&self.template_gates);
-            Arc::clone(
-                map.entry(key.clone())
-                    .or_insert_with(|| Arc::new(Mutex::new(()))),
-            )
+            let mut list = lock(&self.template_gates);
+            if let Some((_, existing)) = list.iter().find(|(k, _)| k == &key) {
+                Arc::clone(existing)
+            } else {
+                let g = Arc::new(Mutex::new(()));
+                list.push((key.clone(), Arc::clone(&g)));
+                g
+            }
         };
         let cleanup = Cleanup {
             gates: &self.template_gates,
@@ -305,16 +331,17 @@ impl BatchCache {
     pub fn get_or_load_bytes(&self, path: impl AsRef<Path>) -> io::Result<Arc<[u8]>> {
         let path = path.as_ref();
         let key = FileKey::of(path)?;
-        if let Some(bytes) = read(&self.bytes).get(&key) {
+        let slot = CacheKey::Bytes(key.clone());
+        if let Some(CacheVal::Bytes(bytes)) = read(&self.entries).get(&slot) {
             self.hits.fetch_add(1, Ordering::Relaxed);
             return Ok(bytes.clone());
         }
         self.misses.fetch_add(1, Ordering::Relaxed);
         let bytes: Arc<[u8]> = std::fs::read(path)?.into();
         if key.len <= MAX_CACHED_FILE_BYTES && bytes.len() as u64 == key.len {
-            let mut cached = write(&self.bytes);
-            if !cached.contains_key(&key) && self.reserve(key.len) {
-                cached.insert(key, bytes.clone());
+            let mut cached = write(&self.entries);
+            if !cached.contains_key(&slot) && self.reserve(key.len) {
+                cached.insert(slot, CacheVal::Bytes(bytes.clone()));
             }
         }
         Ok(bytes)
@@ -331,7 +358,8 @@ impl BatchCache {
     pub fn read_shared(&self, path: impl AsRef<Path>) -> io::Result<Arc<[u8]>> {
         let path = path.as_ref();
         let key = FileKey::of(path)?;
-        if !read(&self.bytes).contains_key(&key) && self.first_read(key) {
+        let slot = CacheKey::Bytes(key.clone());
+        if !read(&self.entries).contains_key(&slot) && self.first_read(key) {
             self.misses.fetch_add(1, Ordering::Relaxed);
             return Ok(std::fs::read(path)?.into());
         }
@@ -379,9 +407,7 @@ impl BatchCache {
             ty: TypeId::of::<T>(),
             settings: settings.to_owned(),
         };
-        if let Some(value) = read(&self.parsed).get(&slot).cloned()
-            && let Ok(value) = value.downcast::<T>()
-        {
+        if let Some(value) = self.get_parsed_arc::<T>(&CacheKey::Parsed(slot.clone())) {
             self.hits.fetch_add(1, Ordering::Relaxed);
             return Ok(value);
         }
@@ -496,16 +522,13 @@ impl BatchCache {
             ty: TypeId::of::<Template>(),
             settings: format!("tpl:depth={max_depth}"),
         };
-        if let Some(value) = read(&self.parsed).get(&slot).cloned()
-            && let Ok(template) = value.downcast::<Template>()
-        {
+        let cache_key = CacheKey::Parsed(slot.clone());
+        if let Some(template) = self.get_parsed_arc::<Template>(&cache_key) {
             self.hits.fetch_add(1, Ordering::Relaxed);
             return Ok(template);
         }
-        self.with_template_gate(TemplateFlightKey::File(slot.clone()), || {
-            if let Some(value) = read(&self.parsed).get(&slot).cloned()
-                && let Ok(template) = value.downcast::<Template>()
-            {
+        self.with_template_gate(cache_key.clone(), || {
+            if let Some(template) = self.get_parsed_arc::<Template>(&cache_key) {
                 self.hits.fetch_add(1, Ordering::Relaxed);
                 return Ok(template);
             }
@@ -551,14 +574,15 @@ impl BatchCache {
             digest: digest.to_owned(),
             max_depth,
         };
-        if let Some(template) = read(&self.templates).get(&key) {
+        let cache_key = CacheKey::Template(key.clone());
+        if let Some(template) = self.get_parsed_arc::<Template>(&cache_key) {
             self.hits.fetch_add(1, Ordering::Relaxed);
-            return Ok(Arc::clone(template));
+            return Ok(template);
         }
-        self.with_template_gate(TemplateFlightKey::Digest(key.clone()), || {
-            if let Some(template) = read(&self.templates).get(&key) {
+        self.with_template_gate(cache_key.clone(), || {
+            if let Some(template) = self.get_parsed_arc::<Template>(&cache_key) {
                 self.hits.fetch_add(1, Ordering::Relaxed);
-                return Ok(Arc::clone(template));
+                return Ok(template);
             }
             self.misses.fetch_add(1, Ordering::Relaxed);
             let cleaned = clean_template_text(source);
@@ -590,14 +614,15 @@ impl BatchCache {
             digest,
             max_depth,
         };
-        if let Some(template) = read(&self.templates).get(&key) {
+        let cache_key = CacheKey::Template(key.clone());
+        if let Some(template) = self.get_parsed_arc::<Template>(&cache_key) {
             self.hits.fetch_add(1, Ordering::Relaxed);
-            return Ok(Arc::clone(template));
+            return Ok(template);
         }
-        self.with_template_gate(TemplateFlightKey::Digest(key.clone()), || {
-            if let Some(template) = read(&self.templates).get(&key) {
+        self.with_template_gate(cache_key.clone(), || {
+            if let Some(template) = self.get_parsed_arc::<Template>(&cache_key) {
                 self.hits.fetch_add(1, Ordering::Relaxed);
-                return Ok(Arc::clone(template));
+                return Ok(template);
             }
             self.misses.fetch_add(1, Ordering::Relaxed);
             let cleaned = clean_template_text(source);
@@ -614,10 +639,15 @@ impl BatchCache {
         })
     }
 
+    #[allow(clippy::map_entry)]
     fn keep_template(&self, key: TemplateDigestKey, template: Arc<Template>) {
-        let mut templates = write(&self.templates);
-        if templates.len() < MAX_PARSED_ENTRIES {
-            templates.insert(key, template);
+        let slot = CacheKey::Template(key);
+        let mut map = write(&self.entries);
+        if map.contains_key(&slot) {
+            map.insert(slot, CacheVal::Parsed(template));
+        } else if self.template_count.load(Ordering::Relaxed) < MAX_PARSED_ENTRIES {
+            map.insert(slot, CacheVal::Parsed(template));
+            self.template_count.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -731,9 +761,10 @@ impl BatchCache {
         BatchCacheStats {
             hits: self.hits.load(Ordering::Relaxed),
             misses: self.misses.load(Ordering::Relaxed),
-            entries: (read(&self.bytes).len()
-                + read(&self.parsed).len()
-                + read(&self.templates).len()) as u64,
+            entries: read(&self.entries)
+                .len()
+                .saturating_sub(self.seen_count.load(Ordering::Relaxed))
+                as u64,
         }
     }
 }

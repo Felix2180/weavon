@@ -1,10 +1,8 @@
 //! The style parser: a port of `Citeproc.Style` (citeproc 0.14.1.1,
 //! BSD-2-Clause, see `NOTICE.md`).
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use crate::element::{date, formatting, locale, term_form};
-use crate::error::CiteprocError;
+use crate::error::{BoxCiteErr, CiteResult, CiteprocError};
 use crate::lang::parse_lang;
 use crate::types::{
     ChooseBranch, Collapsing, Condition, DelimiterPrecedes, DemoteNonDroppingParticle,
@@ -26,7 +24,7 @@ pub(crate) fn parse_style<E>(
 ) -> Result<Result<Style, CiteprocError>, E> {
     let root = match parse_document(text, max_depth) {
         Ok(root) => root,
-        Err(error) => return Ok(Err(CiteprocError::Xml(error.0))),
+        Err(error) => return Ok(Err(CiteprocError::Xml(*error.0))),
     };
     let default_locale = root
         .attr("default-locale")
@@ -36,7 +34,9 @@ pub(crate) fn parse_style<E>(
         .flat_map(|info| info.children_named("link"))
         .find(|link| link.attr("rel") == Some("independent-parent"));
     let Some(link) = link else {
-        return Ok(StyleParser { max_depth }.style(default_locale, &root));
+        return Ok(StyleParser { max_depth }
+            .style(default_locale, &root)
+            .map_err(CiteprocError::from));
     };
     let Some(href) = link.attr("href") else {
         return Ok(Err(CiteprocError::Xml(
@@ -45,8 +45,10 @@ pub(crate) fn parse_style<E>(
     };
     let parent_text = parent(href)?;
     Ok(match parse_document(&parent_text, max_depth) {
-        Ok(parent_root) => StyleParser { max_depth }.style(default_locale, &parent_root),
-        Err(error) => Err(CiteprocError::Xml(error.0)),
+        Ok(parent_root) => StyleParser { max_depth }
+            .style(default_locale, &parent_root)
+            .map_err(CiteprocError::from),
+        Err(error) => Err(CiteprocError::Xml(*error.0)),
     })
 }
 
@@ -54,8 +56,14 @@ struct StyleParser {
     max_depth: usize,
 }
 
-fn fail<T>(message: impl Into<String>) -> Result<T, CiteprocError> {
-    Err(CiteprocError::Parse(message.into()))
+#[cold]
+#[inline(never)]
+fn fail_err(message: String) -> BoxCiteErr {
+    BoxCiteErr(Box::new(CiteprocError::Parse(message)))
+}
+
+fn fail<T>(message: impl Into<String>) -> CiteResult<T> {
+    Err(fail_err(message.into()))
 }
 
 impl StyleParser {
@@ -63,14 +71,17 @@ impl StyleParser {
         &self,
         default_locale: Option<crate::lang::Lang>,
         node: &XmlElement,
-    ) -> Result<Style, CiteprocError> {
-        let mut macros = BTreeMap::new();
+    ) -> CiteResult<Style> {
+        let mut macros: Vec<(String, Vec<Element>)> = Vec::new();
         for macro_node in node.children_named("macro") {
             let Some(name) = macro_node.attr("name") else {
                 return fail("macro element missing name attribute");
             };
             let elements = self.elements(macro_node)?;
-            macros.insert(name.to_owned(), elements);
+            match macros.binary_search_by(|(k, _)| k.as_str().cmp(name)) {
+                Ok(idx) => macros[idx].1 = elements,
+                Err(idx) => macros.insert(idx, (name.to_owned(), elements)),
+            }
         }
         let citation_nodes: Vec<&XmlElement> = node.children_named("citation").collect();
         let (citation_node, citation) = match citation_nodes.as_slice() {
@@ -102,7 +113,7 @@ impl StyleParser {
         };
         let mut search = YearSuffixSearch {
             macros: &macros,
-            visited: BTreeSet::new(),
+            visited: Vec::new(),
             max_depth: self.max_depth,
         };
         let mut uses_year_suffix_variable = false;
@@ -160,10 +171,10 @@ impl StyleParser {
             uses_year_suffix_variable,
             name_format: inheritable_name_format(&|name: &str| node.attr(name)),
         };
-        let locales = node
-            .children_named("locale")
-            .map(locale)
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut locales = Vec::new();
+        for child in node.children_named("locale") {
+            locales.push(locale(child)?);
+        }
         let numbers: Vec<Option<i64>> =
             attr("version").map_or_else(Vec::new, |v| v.split('.').map(read_as_int).collect());
         let csl_version = match numbers.as_slice() {
@@ -182,11 +193,15 @@ impl StyleParser {
         })
     }
 
-    fn elements(&self, node: &XmlElement) -> Result<Vec<Element>, CiteprocError> {
-        node.elements().map(|child| self.element(child)).collect()
+    fn elements(&self, node: &XmlElement) -> CiteResult<Vec<Element>> {
+        let mut out = Vec::new();
+        for child in node.elements() {
+            out.push(self.element(child)?);
+        }
+        Ok(out)
     }
 
-    fn element(&self, node: &XmlElement) -> Result<Element, CiteprocError> {
+    fn element(&self, node: &XmlElement) -> CiteResult<Element> {
         match node.name.local.as_str() {
             "date" => Ok(date(node)),
             "text" => text(node),
@@ -202,7 +217,7 @@ impl StyleParser {
         }
     }
 
-    fn choose(&self, node: &XmlElement) -> Result<Element, CiteprocError> {
+    fn choose(&self, node: &XmlElement) -> CiteResult<Element> {
         let mut branches = Vec::new();
         for name in ["if", "else-if", "else"] {
             for branch in node.children_named(name) {
@@ -223,7 +238,7 @@ impl StyleParser {
         })
     }
 
-    fn names(&self, node: &XmlElement) -> Result<Element, CiteprocError> {
+    fn names(&self, node: &XmlElement) -> CiteResult<Element> {
         let mut names = NamesFormat::default();
         let mut substitute = Vec::new();
         for child in node.elements() {
@@ -259,7 +274,7 @@ impl StyleParser {
         })
     }
 
-    fn layout(&self, node: &XmlElement) -> Result<Layout, CiteprocError> {
+    fn layout(&self, node: &XmlElement) -> CiteResult<Layout> {
         let layouts: Vec<&XmlElement> = node.children_named("layout").collect();
         let layout = match layouts.as_slice() {
             [one] => *one,
@@ -313,15 +328,15 @@ use crate::types::Formatting;
 /// Searches the layouts for the variable `year-suffix`, also through macros.
 /// Each macro is searched once, so a macro that calls itself ends the search.
 struct YearSuffixSearch<'a> {
-    macros: &'a BTreeMap<String, Vec<Element>>,
-    visited: BTreeSet<&'a str>,
+    macros: &'a [(String, Vec<Element>)],
+    visited: Vec<&'a str>,
     max_depth: usize,
 }
 
 impl<'a> YearSuffixSearch<'a> {
-    fn element(&mut self, element: &'a Element, depth: usize) -> Result<bool, CiteprocError> {
+    fn element(&mut self, element: &'a Element, depth: usize) -> CiteResult<bool> {
         if depth > self.max_depth {
-            return Err(CiteprocError::Parse(format!(
+            return Err(fail_err(format!(
                 "macros are nested deeper than {} levels (a Weavon limit)",
                 self.max_depth
             )));
@@ -331,11 +346,19 @@ impl<'a> YearSuffixSearch<'a> {
                 Ok(*variable == Variable::new("year-suffix"))
             }
             ElementType::Text(TextType::Macro(name)) => {
-                match self.macros.get_key_value(name.as_str()) {
-                    Some((key, elements)) if self.visited.insert(key.as_str()) => {
-                        self.any(elements, depth + 1)
+                match self
+                    .macros
+                    .binary_search_by(|(k, _)| k.as_str().cmp(name.as_str()))
+                {
+                    Ok(idx) => {
+                        let (key, elements) = &self.macros[idx];
+                        if !self.visited.contains(&key.as_str()) {
+                            self.visited.push(key.as_str());
+                            return self.any(elements, depth + 1);
+                        }
+                        Ok(false)
                     }
-                    _ => Ok(false),
+                    Err(_) => Ok(false),
                 }
             }
             ElementType::Group(_, elements) => self.any(elements, depth + 1),
@@ -351,7 +374,7 @@ impl<'a> YearSuffixSearch<'a> {
         }
     }
 
-    fn any(&mut self, elements: &'a [Element], depth: usize) -> Result<bool, CiteprocError> {
+    fn any(&mut self, elements: &'a [Element], depth: usize) -> CiteResult<bool> {
         for element in elements {
             if self.element(element, depth)? {
                 return Ok(true);
@@ -417,7 +440,7 @@ fn conditions(node: &XmlElement) -> Vec<Condition> {
     out
 }
 
-fn number(node: &XmlElement) -> Result<Element, CiteprocError> {
+fn number(node: &XmlElement) -> CiteResult<Element> {
     let form = match node.attr("form") {
         Some("ordinal") => NumberForm::Ordinal,
         Some("long-ordinal") => NumberForm::LongOrdinal,
@@ -452,7 +475,7 @@ fn label(node: &XmlElement) -> Element {
     }
 }
 
-fn text(node: &XmlElement) -> Result<Element, CiteprocError> {
+fn text(node: &XmlElement) -> CiteResult<Element> {
     let attr = |name| node.attr(name);
     let kind = if let Some(variable) = attr("variable") {
         let form = if attr("form") == Some("short") {
@@ -1315,7 +1338,7 @@ mod tests {
              <citation><layout><text macro=\"m\"/></layout></citation>",
             "",
         );
-        assert_eq!(s.macros.get("m").map(Vec::len), Some(2));
+        assert_eq!(s.macro_elements("m").map(<[Element]>::len), Some(2));
     }
 
     #[test]

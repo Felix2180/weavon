@@ -111,7 +111,7 @@ pub fn format_markdown(
                     "report the input; use `--wrap=preserve` or leave the file as it is",
                 ),
             );
-            return Err(Error::App(message.into()));
+            return Err(Error::App(weavon_core::shared::text_from(message)));
         }
     }
     Ok(FmtResult {
@@ -135,7 +135,14 @@ fn fence_raw_blocks(
     context: &Context,
 ) -> Result<()> {
     let mut failure = None;
-    walk_blocks_mut(doc, |block| {
+    #[inline(never)]
+    fn visit(
+        block: &mut Block,
+        reader_options: &ReaderOptions,
+        writer_options: &WriterOptions,
+        context: &Context,
+        failure: &mut Option<weavon_core::Error>,
+    ) {
         let Block::RawBlock(raw) = &*block else {
             return;
         };
@@ -168,8 +175,11 @@ fn fence_raw_blocks(
                 let fenced = format!("{fence}{{={format}}}\n{text}\n{fence}");
                 *block = Block::raw_block(Format::new("markdown"), fenced.into());
             }
-            Err(error) => failure = Some(error),
+            Err(error) => *failure = Some(error),
         }
+    }
+    walk_blocks_mut(doc, |block| {
+        visit(block, reader_options, writer_options, context, &mut failure);
     });
     failure.map_or(Ok(()), Err)
 }
@@ -216,11 +226,11 @@ impl MetadataParts {
                 }
                 end += line.len();
             }
-            parts.title_block = rest[..end].to_owned();
+            parts.title_block = rest.get(..end).unwrap_or("").to_owned();
             if !parts.title_block.ends_with('\n') {
                 parts.title_block.push('\n');
             }
-            rest = &rest[end..];
+            rest = rest.get(end..).unwrap_or("");
         }
         let mut stem = String::from("weavonfmtmeta");
         while source.contains(&stem) {
@@ -228,15 +238,19 @@ impl MetadataParts {
         }
         let mut position = 0;
         for (start, end) in yaml_blocks(rest) {
-            parts.body.push_str(&rest[position..start]);
+            parts.body.push_str(rest.get(position..start).unwrap_or(""));
             let marker = format!("{stem}{}", parts.blocks.len());
             parts.body.push_str(&marker);
             parts.body.push_str("\n\n");
-            let block = rest[start..end].trim_end_matches('\n').to_owned();
+            let block = rest
+                .get(start..end)
+                .unwrap_or("")
+                .trim_end_matches('\n')
+                .to_owned();
             parts.blocks.push((marker, block));
             position = end;
         }
-        parts.body.push_str(&rest[position..]);
+        parts.body.push_str(rest.get(position..).unwrap_or(""));
         parts
     }
 
@@ -275,8 +289,7 @@ fn yaml_blocks(source: &str) -> Vec<(usize, usize)> {
     let mut blocks = Vec::new();
     let mut fence: Option<&str> = None;
     let mut index = 0;
-    while index < lines.len() {
-        let (start, line) = lines[index];
+    while let Some(&(start, line)) = lines.get(index) {
         let text = line.trim_end();
         let trimmed = text.trim_start();
         if let Some(open) = fence {
@@ -291,18 +304,25 @@ fn yaml_blocks(source: &str) -> Vec<(usize, usize)> {
         } else if trimmed.starts_with("~~~") {
             fence = Some("~~~");
         }
-        let after_blank = index == 0 || lines[index - 1].1.trim().is_empty();
+        let after_blank = index
+            .checked_sub(1)
+            .and_then(|i| lines.get(i))
+            .is_none_or(|(_, prev)| prev.trim().is_empty());
         let next_has_text = lines
             .get(index + 1)
             .is_some_and(|(_, next)| !next.trim().is_empty());
         if fence.is_none() && text == "---" && after_blank && next_has_text {
-            let close = lines[index + 1..]
+            let close = lines
+                .get(index + 1..)
+                .unwrap_or_default()
                 .iter()
                 .position(|(_, line)| matches!(line.trim_end(), "---" | "..."))
                 .map(|offset| index + 1 + offset);
-            if let Some(close) = close {
-                let (close_start, close_line) = lines[close];
-                let inner = &source[lines[index + 1].0..close_start];
+            if let Some(close) = close
+                && let Some(&(close_start, close_line)) = lines.get(close)
+                && let Some(&(next_start, _)) = lines.get(index + 1)
+            {
+                let inner = source.get(next_start..close_start).unwrap_or("");
                 let is_mapping = weavon_yaml::parse_single(inner, weavon_yaml::Limits::default())
                     .is_ok_and(|node| matches!(node.kind, weavon_yaml::Kind::Mapping(_)));
                 if is_mapping {

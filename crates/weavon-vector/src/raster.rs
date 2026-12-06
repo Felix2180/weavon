@@ -108,10 +108,13 @@ impl RasterScratch {
             return Err(VectorError::LimitExceeded("max_clip_mask_bytes"));
         }
 
+        let Some((first_clip, rest_clips)) = clips.split_first() else {
+            return Ok(false);
+        };
         self.clip_mask.resize(mask_len, 0);
         self.clip_mask.fill(0);
         rasterize_single_clip(
-            &clips[0],
+            first_clip,
             root_xform,
             width as usize,
             height as usize,
@@ -120,7 +123,7 @@ impl RasterScratch {
             budget,
         )?;
 
-        for clip in &clips[1..] {
+        for clip in rest_clips {
             self.clip_layer.resize(mask_len, 0);
             self.clip_layer.fill(0);
             rasterize_single_clip(
@@ -715,8 +718,8 @@ fn flatten_to_edges(
         if sp.pts.len() < 2 {
             continue;
         }
-        for pair in sp.pts.windows(2) {
-            push_edge(&mut edges, pair[0], pair[1]);
+        for &[a, b] in sp.pts.array_windows::<2>() {
+            push_edge(&mut edges, a, b);
         }
         if (sp.closed || close_open)
             && let (Some(&first), Some(&last)) = (sp.pts.first(), sp.pts.last())
@@ -730,12 +733,15 @@ fn flatten_to_edges(
 fn polygons_to_edges(polys: &[Vec<(f64, f64)>], xform: Transform) -> Vec<Edge> {
     let mut edges = Vec::new();
     for poly in polys {
-        if poly.len() < 3 {
+        let Some((&(x0, y0), rest)) = poly.split_first() else {
+            continue;
+        };
+        if rest.len() < 2 {
             continue;
         }
-        let first = xform.apply(poly[0].0, poly[0].1);
+        let first = xform.apply(x0, y0);
         let mut prev = first;
-        for &pt in &poly[1..] {
+        for &pt in rest {
             let cur = xform.apply(pt.0, pt.1);
             push_edge(&mut edges, prev, cur);
             prev = cur;
@@ -849,6 +855,10 @@ fn clip_segment_liang_barsky(
     (t0 <= t1 && t0.is_finite() && t1.is_finite()).then_some((t0, t1))
 }
 
+fn pat_val(pattern: &[f64], i: usize) -> f64 {
+    pattern.get(i).copied().unwrap_or(0.0)
+}
+
 /// Advances dash phase `(idx, rem, drawing)` forward by `dist` in O(`pattern.len()`).
 fn advance_dash_phase(
     pattern: &[f64],
@@ -858,13 +868,13 @@ fn advance_dash_phase(
     drawing: &mut bool,
     dist: f64,
 ) {
-    if !dist.is_finite() || dist <= 0.0 {
+    if !dist.is_finite() || dist <= 0.0 || pattern.is_empty() {
         return;
     }
     let mut skip = dist.rem_euclid(cycle);
     if !skip.is_finite() {
         *idx = 0;
-        *rem = pattern[0];
+        *rem = pat_val(pattern, 0);
         *drawing = true;
         return;
     }
@@ -873,16 +883,18 @@ fn advance_dash_phase(
         return;
     }
     skip -= *rem;
-    for _ in 0..=pattern.len() {
-        *idx = (*idx + 1) % pattern.len();
-        if skip <= pattern[*idx] {
-            *rem = (pattern[*idx] - skip).max(0.0);
+    let len = pattern.len();
+    for _ in 0..=len {
+        *idx = if *idx + 1 >= len { 0 } else { *idx + 1 };
+        let val = pat_val(pattern, *idx);
+        if skip <= val {
+            *rem = (val - skip).max(0.0);
             *drawing = idx.is_multiple_of(2);
             return;
         }
-        skip -= pattern[*idx];
+        skip -= val;
     }
-    *rem = pattern[*idx];
+    *rem = pat_val(pattern, *idx);
     *drawing = idx.is_multiple_of(2);
 }
 
@@ -964,20 +976,20 @@ fn apply_dash_pattern(
         // Advance pattern to initial normalized offset (bounded to `pattern.len()` steps).
         let mut offset = safe_offset.rem_euclid(cycle);
         let mut idx = 0usize;
-        for _ in 0..pattern.len() {
-            if offset <= pattern[idx] {
+        let plen = pattern.len();
+        for _ in 0..plen {
+            let val = pat_val(&pattern, idx);
+            if offset <= val {
                 break;
             }
-            offset -= pattern[idx];
-            idx = (idx + 1) % pattern.len();
+            offset -= val;
+            idx = if idx + 1 >= plen { 0 } else { idx + 1 };
         }
-        let mut rem = (pattern[idx] - offset).max(0.0);
+        let mut rem = (pat_val(&pattern, idx) - offset).max(0.0);
         let mut drawing = idx.is_multiple_of(2);
         let mut cur_dash: Vec<(f64, f64)> = Vec::new();
 
-        for pair in pts.windows(2) {
-            let p0 = pair[0];
-            let p1 = pair[1];
+        for &[p0, p1] in pts.array_windows::<2>() {
             if !(p0.0.is_finite() && p0.1.is_finite() && p1.0.is_finite() && p1.1.is_finite()) {
                 continue;
             }
@@ -1067,9 +1079,9 @@ fn apply_dash_pattern(
                         } else {
                             cur_dash.clear();
                         }
-                        idx = (idx + 1) % pattern.len();
+                        idx = if idx + 1 >= plen { 0 } else { idx + 1 };
                         drawing = idx.is_multiple_of(2);
-                        rem = pattern[idx];
+                        rem = pat_val(&pattern, idx);
                         if drawing {
                             cur_dash.push((ax, ay));
                         }
@@ -1103,9 +1115,9 @@ fn apply_dash_pattern(
                             break;
                         }
                         seg_len = next_len;
-                        idx = (idx + 1) % pattern.len();
+                        idx = if idx + 1 >= plen { 0 } else { idx + 1 };
                         drawing = idx.is_multiple_of(2);
-                        rem = pattern[idx];
+                        rem = pat_val(&pattern, idx);
                         if drawing {
                             cur_dash.push((ax, ay));
                         }
@@ -1168,12 +1180,12 @@ fn stroke_subpath(
     {
         pts.pop();
     }
-    if pts.is_empty() {
+    let Some(&p0) = pts.first() else {
         return Ok(());
-    }
+    };
     if pts.len() == 1 {
         // Zero-length subpath: draw cap only for Round/Square.
-        let p = pts[0];
+        let p = p0;
         match cap {
             LineCap::Butt => {}
             LineCap::Square => {
@@ -1203,9 +1215,11 @@ fn stroke_subpath(
     let seg_count = if sp.closed { pts.len() } else { pts.len() - 1 };
     let mut normals = Vec::with_capacity(seg_count);
     let mut tangents = Vec::with_capacity(seg_count);
+    let pt_at = |s: &[(f64, f64)], i: usize| s.get(i).copied().unwrap_or((0.0, 0.0));
     for i in 0..seg_count {
-        let a = pts[i];
-        let b = pts[(i + 1) % pts.len()];
+        let a = pt_at(&pts, i);
+        let next_i = if i + 1 >= pts.len() { 0 } else { i + 1 };
+        let b = pt_at(&pts, next_i);
         let dx = b.0 - a.0;
         let dy = b.1 - a.1;
         let len = dx.hypot(dy).max(1e-12);
@@ -1220,11 +1234,13 @@ fn stroke_subpath(
 
     if sp.closed {
         for i in 0..seg_count {
-            let prev = (i + seg_count - 1) % seg_count;
-            let p = pts[i];
-            let n1 = normals[prev];
-            let n2 = normals[i];
-            let cross = tangents[prev].0 * tangents[i].1 - tangents[prev].1 * tangents[i].0;
+            let prev = if i == 0 { seg_count - 1 } else { i - 1 };
+            let p = pt_at(&pts, i);
+            let n1 = pt_at(&normals, prev);
+            let n2 = pt_at(&normals, i);
+            let t1 = pt_at(&tangents, prev);
+            let t2 = pt_at(&tangents, i);
+            let cross = t1.0 * t2.1 - t1.1 * t2.0;
             add_join(&mut left, p, n1, n2, hw, join, miter_limit, cross < 0.0);
             add_join(
                 &mut right,
@@ -1242,16 +1258,18 @@ fn stroke_subpath(
         out.push(right);
     } else {
         // Open subpath: build one combined closed contour (left forward -> end cap -> right backward -> start cap).
-        let p_start = pts[0];
-        let n_start = normals[0];
+        let p_start = p0;
+        let n_start = pt_at(&normals, 0);
         left.push((p_start.0 + n_start.0 * hw, p_start.1 + n_start.1 * hw));
         right.push((p_start.0 - n_start.0 * hw, p_start.1 - n_start.1 * hw));
 
         for i in 1..seg_count {
-            let p = pts[i];
-            let n1 = normals[i - 1];
-            let n2 = normals[i];
-            let cross = tangents[i - 1].0 * tangents[i].1 - tangents[i - 1].1 * tangents[i].0;
+            let p = pt_at(&pts, i);
+            let n1 = pt_at(&normals, i - 1);
+            let n2 = pt_at(&normals, i);
+            let t1 = pt_at(&tangents, i - 1);
+            let t2 = pt_at(&tangents, i);
+            let cross = t1.0 * t2.1 - t1.1 * t2.0;
             add_join(&mut left, p, n1, n2, hw, join, miter_limit, cross < 0.0);
             add_join(
                 &mut right,
@@ -1265,9 +1283,9 @@ fn stroke_subpath(
             );
         }
 
-        let p_end = pts[pts.len() - 1];
-        let n_end = normals[seg_count - 1];
-        let t_end = tangents[seg_count - 1];
+        let p_end = pts.last().copied().unwrap_or(p0);
+        let n_end = normals.last().copied().unwrap_or(n_start);
+        let t_end = tangents.last().copied().unwrap_or((1.0, 0.0));
         left.push((p_end.0 + n_end.0 * hw, p_end.1 + n_end.1 * hw));
         right.push((p_end.0 - n_end.0 * hw, p_end.1 - n_end.1 * hw));
 
@@ -1275,7 +1293,7 @@ fn stroke_subpath(
         for &pt in right.iter().rev() {
             left.push(pt);
         }
-        let t_start = tangents[0];
+        let t_start = pt_at(&tangents, 0);
         add_cap(
             &mut left,
             p_start,
@@ -1550,13 +1568,17 @@ fn rasterize_fill(
     while sy0 < y_max {
         let sy1 = (sy0 + STRIP_HEIGHT).min(y_max);
         let rows = sy1 - sy0;
-        deltas[..stride * rows].fill(0.0);
+        if let Some(used) = deltas.get_mut(..stride * rows) {
+            used.fill(0.0);
+        }
 
         accumulate_strip(edges, sy0, sy1, w, deltas);
 
         for local_y in 0..rows {
             let py = sy0 + local_y;
-            let row_d = &deltas[local_y * stride..(local_y + 1) * stride];
+            let Some(row_d) = deltas.get(local_y * stride..(local_y + 1) * stride) else {
+                continue;
+            };
             let mut acc = 0.0_f64;
             let row_px = py * w;
             for (px, &d) in row_d.iter().take(w).enumerate() {
@@ -1567,7 +1589,7 @@ fn rasterize_fill(
                 }
                 let mut alpha = cov as f32 * opacity;
                 if let Some(mask) = clip_mask {
-                    let m = mask[row_px + px];
+                    let m = mask.get(row_px + px).copied().unwrap_or(0);
                     if m == 0 {
                         continue;
                     }
@@ -1579,7 +1601,13 @@ fn rasterize_fill(
                     continue;
                 }
                 let dst_idx = (row_px + px) * 4;
-                blend_source_over(&mut image.data[dst_idx..dst_idx + 4], color, sa);
+                if let Some(dst) = image
+                    .data
+                    .get_mut(dst_idx..dst_idx + 4)
+                    .and_then(|s| <&mut [u8; 4]>::try_from(s).ok())
+                {
+                    blend_source_over(dst, color, sa);
+                }
             }
         }
         sy0 = sy1;
@@ -1607,13 +1635,17 @@ fn accumulate_mask(
     while sy0 < y_max {
         let sy1 = (sy0 + STRIP_HEIGHT).min(y_max);
         let rows = sy1 - sy0;
-        deltas[..stride * rows].fill(0.0);
+        if let Some(used) = deltas.get_mut(..stride * rows) {
+            used.fill(0.0);
+        }
 
         accumulate_strip(edges, sy0, sy1, w, deltas);
 
         for local_y in 0..rows {
             let py = sy0 + local_y;
-            let row_d = &deltas[local_y * stride..(local_y + 1) * stride];
+            let Some(row_d) = deltas.get(local_y * stride..(local_y + 1) * stride) else {
+                continue;
+            };
             let mut acc = 0.0_f64;
             let row_px = py * w;
             for (px, &d) in row_d.iter().take(w).enumerate() {
@@ -1621,8 +1653,9 @@ fn accumulate_mask(
                 let cov = coverage_from_winding(acc, rule);
                 if cov > 0.0 {
                     let val = (cov * 255.0).round().clamp(0.0, 255.0) as u8;
-                    let slot = &mut mask[row_px + px];
-                    *slot = (*slot).max(val);
+                    if let Some(slot) = mask.get_mut(row_px + px) {
+                        *slot = (*slot).max(val);
+                    }
                 }
             }
         }
@@ -1647,6 +1680,11 @@ fn accumulate_strip(edges: &[Edge], sy0: usize, sy1: usize, w: usize, deltas: &m
     let wf = w as f64;
     let sy0_f = sy0 as f64;
     let sy1_f = sy1 as f64;
+    let add_delta = |row_d: &mut [f64], i: usize, v: f64| {
+        if let Some(slot) = row_d.get_mut(i) {
+            *slot += v;
+        }
+    };
 
     for e in edges {
         if e.y1 <= sy0_f || e.y0 >= sy1_f {
@@ -1670,11 +1708,13 @@ fn accumulate_strip(edges: &[Edge], sy0: usize, sy1: usize, w: usize, deltas: &m
             let h = seg_h * e.dir;
             let ax = e.x0 + (ry0 - e.y0) * dx_dy;
             let bx = e.x0 + (ry1 - e.y0) * dx_dy;
-            let row_d = &mut deltas[(row - sy0) * stride..(row - sy0 + 1) * stride];
+            let Some(row_d) = deltas.get_mut((row - sy0) * stride..(row - sy0 + 1) * stride) else {
+                continue;
+            };
 
             let (lx, rx) = if ax <= bx { (ax, bx) } else { (bx, ax) };
             if rx <= 0.0 {
-                row_d[0] += h;
+                add_delta(row_d, 0, h);
                 continue;
             }
             if lx >= wf {
@@ -1684,17 +1724,17 @@ fn accumulate_strip(edges: &[Edge], sy0: usize, sy1: usize, w: usize, deltas: &m
             if dx <= 1e-12 {
                 let ix = lx.floor() as isize;
                 if ix < 0 {
-                    row_d[0] += h;
+                    add_delta(row_d, 0, h);
                 } else if (ix as usize) < w {
                     let idx = ix as usize;
                     let frac = lx - (idx as f64);
-                    row_d[idx] += h * (1.0 - frac);
-                    row_d[idx + 1] += h * frac;
+                    add_delta(row_d, idx, h * (1.0 - frac));
+                    add_delta(row_d, idx + 1, h * frac);
                 }
                 continue;
             }
             if lx < 0.0 {
-                row_d[0] += h * (-lx / dx);
+                add_delta(row_d, 0, h * (-lx / dx));
             }
             let cx0 = lx.max(0.0);
             let cx1 = rx.min(wf);
@@ -1704,8 +1744,8 @@ fn accumulate_strip(edges: &[Edge], sy0: usize, sy1: usize, w: usize, deltas: &m
                 let x1 = cx1.min((ix + 1) as f64);
                 let part_h = h * ((x1 - x0) / dx);
                 let xm = 0.5 * (x0 + x1) - (ix as f64);
-                row_d[ix] += part_h * (1.0 - xm);
-                row_d[ix + 1] += part_h * xm;
+                add_delta(row_d, ix, part_h * (1.0 - xm));
+                add_delta(row_d, ix + 1, part_h * xm);
                 ix += 1;
             }
         }
@@ -1724,13 +1764,10 @@ fn coverage_from_winding(winding: f64, rule: FillRule) -> f64 {
 }
 
 #[inline]
-fn blend_source_over(dst: &mut [u8], src: Color, sa: f32) {
+fn blend_source_over(dst: &mut [u8; 4], src: Color, sa: f32) {
     let sa = sa.clamp(0.0, 1.0);
     if sa >= 0.9999 {
-        dst[0] = src.r;
-        dst[1] = src.g;
-        dst[2] = src.b;
-        dst[3] = 255;
+        *dst = [src.r, src.g, src.b, 255];
         return;
     }
     let da = f32::from(dst[3]) / 255.0;
@@ -1815,11 +1852,20 @@ fn blit_image(
             let sx = ((u * f64::from(src_w)).floor() as u32).min(src_w - 1);
             let sy = ((v * f64::from(src_h)).floor() as u32).min(src_h - 1);
             let sidx = ((sy as usize) * (src_w as usize) + (sx as usize)) * 4;
-            let color = Color::rgba(rgba[sidx], rgba[sidx + 1], rgba[sidx + 2], rgba[sidx + 3]);
+            let Some(&[sr, sg, sb, salpha]) = rgba.get(sidx..sidx + 4) else {
+                continue;
+            };
+            let color = Color::rgba(sr, sg, sb, salpha);
             let sa = (f32::from(color.a) / 255.0) * opacity;
             if sa > 1e-4 {
                 let didx = ((py as usize) * w + (px as usize)) * 4;
-                blend_source_over(&mut image.data[didx..didx + 4], color, sa);
+                if let Some(dst) = image
+                    .data
+                    .get_mut(didx..didx + 4)
+                    .and_then(|s| <&mut [u8; 4]>::try_from(s).ok())
+                {
+                    blend_source_over(dst, color, sa);
+                }
             }
         }
     }

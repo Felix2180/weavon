@@ -37,13 +37,13 @@
 
 pub(crate) mod data;
 
-use std::collections::HashMap;
-
 use weavon_ast::{Attr, Block, Inline, Meta, Pandoc};
 use weavon_core::{
-    CompatMode, Context, Diagnostic, Error, ProgressEvent, ReaderOptions, Result, Source, Sources,
-    Stage, default_extensions,
+    CompatMode, Context, Diagnostic, Error, ProgressEvent, ReaderOptions, Source, Sources, Stage,
+    default_extensions,
 };
+
+use crate::{BoxError, WeavonResult as Result};
 
 use self::data::{DataFormat, JsonOutcome, TableSpec};
 use crate::formats;
@@ -115,7 +115,7 @@ pub fn expand_includes(
     doc: &mut Pandoc,
     options: &IncludeOptions,
     context: &mut Context,
-) -> Result<Vec<String>> {
+) -> weavon_core::Result<Vec<String>> {
     context.report_progress(&ProgressEvent::new(Stage::Include));
     let mut reader_options = options.reader_options.clone();
     if reader_options.extensions.is_empty() {
@@ -158,7 +158,7 @@ pub fn expand_includes(
         total_bytes: 0,
         deepest: 0,
         visits: Vec::new(),
-        cache: HashMap::new(),
+        cache: Vec::new(),
         stack: options
             .source_file
             .iter()
@@ -392,14 +392,14 @@ struct State<'a> {
     /// The path of each expansion, in order, with repeats.
     visits: Vec<String>,
     /// The expanded content of each file selection.
-    cache: HashMap<CacheKey, Expanded>,
+    cache: Vec<(CacheKey, Expanded)>,
     /// The chain of open files, the root first.
     stack: Vec<String>,
     included: Vec<String>,
 }
 
 /// A file and the directive attributes that select and parse its text.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct CacheKey {
     id: String,
     path: String,
@@ -512,8 +512,8 @@ impl State<'_> {
             range: directive.range.clone(),
             pointer: directive.pointer.clone(),
         };
-        let expanded = match self.cache.get(&key) {
-            Some(hit) => {
+        let expanded = match self.cache.iter().find(|(k, _)| k == &key) {
+            Some((_, hit)) => {
                 let hit = hit.clone();
                 self.check_depth(hit.depth, &path, context)?;
                 self.spend(hit.expansions, hit.bytes, &path, context)?;
@@ -528,7 +528,7 @@ impl State<'_> {
             }
             None => {
                 let expanded = self.expand_file(directive, path.clone(), context)?;
-                self.cache.insert(key, expanded.clone());
+                self.cache.push((key, expanded.clone()));
                 expanded
             }
         };
@@ -681,13 +681,13 @@ impl State<'_> {
                 let classes = if language.is_empty() {
                     Vec::new()
                 } else {
-                    vec![language.as_str().into()]
+                    vec![weavon_core::shared::text_from(language)]
                 };
                 let code = selected.trim_end_matches('\n');
                 (
                     vec![Block::code_block(
                         Attr::new("", classes, vec![]),
-                        code.into(),
+                        weavon_core::shared::text_from(code),
                     )],
                     Meta::default(),
                 )
@@ -704,7 +704,7 @@ impl State<'_> {
             meta,
             expansions: self.expansions - expansions,
             bytes: self.total_bytes - bytes,
-            visits: self.visits[visits..].to_vec(),
+            visits: self.visits.get(visits..).unwrap_or_default().to_vec(),
             depth: self.deepest.saturating_sub(stack_len).max(1),
         })
     }
@@ -717,14 +717,14 @@ impl State<'_> {
         context: &mut Context,
     ) -> Result<(Vec<Block>, Meta)> {
         let reader = formats::text_reader_with_mode(format, CompatMode::Native)
-            .ok_or_else(|| Error::UnknownReader(format.into()))?;
+            .ok_or_else(|| Error::UnknownReader(weavon_core::shared::text_from(format)))?;
         let mut options = self.reader_options.clone();
         if format != "markdown" {
             options.extensions = default_extensions(format);
         }
         let sources = Sources(vec![Source {
-            name: path.into(),
-            text: selected.into(),
+            name: weavon_core::shared::text_from(path),
+            text: weavon_core::shared::text_owned(selected),
         }]);
         // The span table holds the spans of the parent file. An included
         // file has other offsets, so its read records no spans.
@@ -842,9 +842,11 @@ pub(crate) fn is_within(path: &str, root: &str) -> bool {
 }
 
 /// Records an error diagnostic and returns the matching error.
-fn fail(context: &mut Context, code: &str, message: String, help: &str) -> Error {
+#[cold]
+#[inline(never)]
+fn fail(context: &mut Context, code: &str, message: String, help: &str) -> BoxError {
     context.emit_diagnostic(Diagnostic::error(code, message.clone()).with_help(help));
-    Error::App(message.into())
+    BoxError(Box::new(Error::App(message.into())))
 }
 
 /// Returns the reader name for a file extension. Markdown is the default.

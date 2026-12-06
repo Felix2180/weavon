@@ -13,7 +13,10 @@
 
 use weavon_ast::SortCold as _;
 use weavon_ast::{Attr, Block, Inline, ListAttributes, ListNumberDelim, ListNumberStyle};
-use weavon_core::{Context, Result};
+use weavon_core::Context;
+use weavon_core::shared::str_from;
+
+use crate::PdfResult as Result;
 
 use super::content::{PageContent, PageGraphic, PageRule, TextRun};
 use super::footnotes::{
@@ -83,18 +86,16 @@ pub(crate) fn running_header_footer_runs(
     contents: &[PageContent],
     page_boxes: &[[f64; 4]],
     body: f64,
-) -> Vec<std::collections::HashSet<usize>> {
-    use std::collections::{HashMap, HashSet};
-
+) -> Vec<Vec<usize>> {
     let page_count = contents.len();
-    let mut ignored: Vec<HashSet<usize>> = (0..page_count).map(|_| HashSet::new()).collect();
+    let mut ignored: Vec<Vec<usize>> = (0..page_count).map(|_| Vec::new()).collect();
     if page_count < 3 {
         return ignored;
     }
 
     // Group lines near top 12% or bottom 12% of each page by (band, y_bucket, normalized_text).
     type Key = (u8, i32, String);
-    let mut occurrences: HashMap<Key, Vec<(usize, Vec<usize>)>> = HashMap::new();
+    let mut occurrences: Vec<(Key, (usize, Vec<usize>))> = Vec::new();
     let bucket_size = (body * 0.9).max(6.0);
 
     for (page_idx, content) in contents.iter().enumerate() {
@@ -182,18 +183,25 @@ pub(crate) fn running_header_footer_runs(
             let rel_y = y - y_min;
             let y_bucket = (rel_y / bucket_size).round() as i32;
             let run_indices: Vec<usize> = group.into_iter().map(|(idx, _)| idx).collect();
-            occurrences
-                .entry((band, y_bucket, norm))
-                .or_default()
-                .push((page_idx, run_indices));
+            occurrences.push(((band, y_bucket, norm), (page_idx, run_indices)));
         }
     }
 
+    occurrences.sort_cold_by(|a, b| a.0.cmp(&b.0));
     let min_pages = 3usize.max((page_count * 6).div_ceil(10));
-    for entries in occurrences.values() {
-        let mut distinct_pages = HashSet::new();
-        for (page_idx, _) in entries {
-            distinct_pages.insert(*page_idx);
+    let mut start = 0;
+    while let Some(first_occ) = occurrences.get(start) {
+        let mut end = start + 1;
+        while occurrences.get(end).is_some_and(|o| o.0 == first_occ.0) {
+            end += 1;
+        }
+        let entries = occurrences.get(start..end).unwrap_or(&[]);
+        start = end;
+        let mut distinct_pages: Vec<usize> = Vec::new();
+        for (_, (page_idx, _)) in entries {
+            if !distinct_pages.contains(page_idx) {
+                distinct_pages.push(*page_idx);
+            }
         }
         let standard_match = distinct_pages.len() >= min_pages;
         // On a 3-page paper whose title page (page 0) omits the running header,
@@ -207,8 +215,14 @@ pub(crate) fn running_header_footer_runs(
             && (distinct_pages.iter().all(|p| p % 2 == 0)
                 || distinct_pages.iter().all(|p| p % 2 == 1));
         if standard_match || title_page_omit || alternating {
-            for (page_idx, run_indices) in entries {
-                ignored[*page_idx].extend(run_indices.iter().copied());
+            for (_, (page_idx, run_indices)) in entries {
+                if let Some(page_ign) = ignored.get_mut(*page_idx) {
+                    for &r in run_indices {
+                        if !page_ign.contains(&r) {
+                            page_ign.push(r);
+                        }
+                    }
+                }
             }
         }
     }
@@ -230,8 +244,9 @@ fn is_roman_numeral(token: &str) -> bool {
     }
     let mut i = 0usize;
     let mut consume = |patterns: &[&[u8]]| -> bool {
+        let rest = bytes.get(i..).unwrap_or(&[]);
         for pat in patterns {
-            if bytes[i..].starts_with(pat) {
+            if rest.starts_with(pat) {
                 i += pat.len();
                 return true;
             }
@@ -318,8 +333,9 @@ fn normalize_running_text(text: &str) -> String {
             .iter()
             .enumerate()
             .all(|(j, t)| j == idx || is_sep_token(t));
-        let prev_is_page_prefix = idx > 0 && matches!(tokens[idx - 1], "page" | "p." | "pp.");
-        let prev_is_sep = idx > 0 && is_sep_token(tokens[idx - 1]);
+        let prev = idx.checked_sub(1).and_then(|p| tokens.get(p)).copied();
+        let prev_is_page_prefix = matches!(prev, Some("page" | "p." | "pp."));
+        let prev_is_sep = prev.is_some_and(is_sep_token);
         if !stripped.is_empty()
             && is_roman_numeral(stripped)
             && (standalone_roman_line || prev_is_page_prefix || prev_is_sep)
@@ -418,10 +434,8 @@ pub(crate) fn lines_of_refs<'r>(runs: &[&'r TextRun]) -> Vec<Line<'r>> {
     // them (for example when a superscript footnote marker rises > 0.4 * size).
     let mut merged: Vec<Line<'r>> = Vec::with_capacity(lines.len());
     let mut i = 0usize;
-    while i < lines.len() {
-        if i + 1 < lines.len() {
-            let upper = &lines[i];
-            let lower = &lines[i + 1];
+    while let Some(upper) = lines.get(i) {
+        if let Some(lower) = lines.get(i + 1) {
             let upper_chars: usize = upper
                 .runs
                 .iter()
@@ -443,7 +457,7 @@ pub(crate) fn lines_of_refs<'r>(runs: &[&'r TextRun]) -> Vec<Line<'r>> {
                 .iter()
                 .all(|r| r.x >= lower_x0 - lower.size && r.end_x <= lower_x1 + 2.0 * lower.size);
             if all_small && dy > 0.08 * lower.size && dy <= 0.90 * lower.size && within_x {
-                let mut combined = lines[i + 1].runs.clone();
+                let mut combined = lower.runs.clone();
                 combined.extend(upper.runs.iter().copied());
                 merged.push(Line {
                     runs: combined,
@@ -456,12 +470,11 @@ pub(crate) fn lines_of_refs<'r>(runs: &[&'r TextRun]) -> Vec<Line<'r>> {
                 continue;
             }
         }
-        let cur = &lines[i];
         merged.push(Line {
-            runs: cur.runs.clone(),
-            y: cur.y,
-            x0: cur.x0,
-            size: cur.size,
+            runs: upper.runs.clone(),
+            y: upper.y,
+            x0: upper.x0,
+            size: upper.size,
             spans: Vec::new(),
         });
         i += 1;
@@ -484,10 +497,11 @@ pub(crate) fn lines_of_refs<'r>(runs: &[&'r TextRun]) -> Vec<Line<'r>> {
                 }
             }
         }
-        line.x0 = line.runs[0].x;
+        line.x0 = line.runs.first().map_or(0.0, |r| r.x);
         let mut start = 0;
-        for index in 1..line.runs.len() {
-            let gap = line.runs[index].x - line.runs[index - 1].end_x;
+        for (offset, &[prev, cur]) in line.runs.array_windows::<2>().enumerate() {
+            let index = offset + 1;
+            let gap = cur.x - prev.end_x;
             if gap >= COLUMN_GAP * line.size {
                 line.spans.push(start..index);
                 start = index;
@@ -501,15 +515,15 @@ pub(crate) fn lines_of_refs<'r>(runs: &[&'r TextRun]) -> Vec<Line<'r>> {
 /// Computes the median vertical pitch between consecutive lines.
 pub(crate) fn median_line_pitch(lines: &[Line<'_>], body: f64) -> f64 {
     let mut deltas: Vec<f64> = lines
-        .windows(2)
-        .map(|pair| pair[0].y - pair[1].y)
+        .array_windows::<2>()
+        .map(|[a, b]| a.y - b.y)
         .filter(|delta| *delta > 0.2 * body && *delta < 3.0 * body)
         .collect();
     if deltas.is_empty() {
         return 1.2 * body;
     }
     deltas.sort_cold_by(f64::total_cmp);
-    deltas[deltas.len() / 2]
+    deltas.get(deltas.len() / 2).copied().unwrap_or(1.2 * body)
 }
 
 /// Returns the number of words in `text` for the prose test. Chinese,
@@ -650,7 +664,7 @@ fn find_vertical_cut(runs: &[&TextRun], table_boxes: &[[f64; 4]], body: f64) -> 
         runs.iter().map(|r| (r.x, r.end_x.max(r.x + 0.1))).collect();
     intervals.sort_cold_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
 
-    let mut cur_end = intervals[0].1;
+    let &(_, mut cur_end) = intervals.first()?;
     let mut candidates: Vec<(f64, f64)> = Vec::new(); // (gap_width, cut_x)
     for (x0, x1) in intervals.into_iter().skip(1) {
         let gap = x0 - cur_end;
@@ -729,18 +743,20 @@ fn find_spanning_band_split<'r>(
                 let mid = (left_end + right_start) * 0.5;
                 if mid > bbox[0] + page_w * 0.15 && mid < bbox[2] - page_w * 0.15 {
                     let norm = ((mid - bbox[0]) / page_w).clamp(0.0, 0.999_999);
-                    let bucket = (norm * BUCKETS as f64) as usize;
-                    votes[bucket] += 1;
-                    sum_x[bucket] += mid;
+                    let bucket = ((norm * BUCKETS as f64) as usize).min(BUCKETS - 1);
+                    if let (Some(v), Some(s)) = (votes.get_mut(bucket), sum_x.get_mut(bucket)) {
+                        *v += 1;
+                        *s += mid;
+                    }
                 }
             }
         }
     }
     let mut ranked: Vec<(usize, f64)> = votes
         .iter()
-        .enumerate()
-        .filter(|(_, count)| **count >= 2)
-        .map(|(idx, count)| (*count, sum_x[idx] / (*count as f64)))
+        .zip(&sum_x)
+        .filter(|(count, _)| **count >= 2)
+        .map(|(count, sx)| (*count, sx / (*count as f64)))
         .collect();
     if ranked.is_empty() {
         return None;
@@ -877,9 +893,9 @@ fn find_horizontal_cut(
     // Precompute suffix maximum font size in O(L) to test footnote zones in O(1).
     let mut suffix_max_size = vec![0.0f64; lines.len()];
     let mut cur_max = 0.0f64;
-    for idx in (0..lines.len()).rev() {
-        cur_max = cur_max.max(lines[idx].size);
-        suffix_max_size[idx] = cur_max;
+    for (line, slot) in lines.iter().zip(&mut suffix_max_size).rev() {
+        cur_max = cur_max.max(line.size);
+        *slot = cur_max;
     }
 
     // When the whole region already has a clean prose gutter, the columns
@@ -907,8 +923,9 @@ fn find_horizontal_cut(
         }
         if let Some(idx) = lines.iter().position(|l| l.y < rule.y0)
             && idx >= 1
-            && suffix_max_size[idx] <= body * 0.90
-            && suffix_max_size[idx] > 0.0
+            && let Some(&smax) = suffix_max_size.get(idx)
+            && smax <= body * 0.90
+            && smax > 0.0
             && !*whole_has_columns
                 .get_or_insert_with(|| find_vertical_cut(runs, table_boxes, body).is_some())
         {
@@ -919,26 +936,29 @@ fn find_horizontal_cut(
     // Collect gaps >= min_gap and inspect the top 3 largest gaps, plus any
     // horizontal boundaries directly above/below an active ruled table.
     let mut gaps: Vec<(f64, usize)> = Vec::new();
-    for idx in 1..lines.len() {
-        let gap = lines[idx - 1].y - lines[idx].y;
+    for (offset, [prev, cur]) in lines.array_windows::<2>().enumerate() {
+        let gap = prev.y - cur.y;
         if gap >= min_gap {
-            gaps.push((gap, idx));
+            gaps.push((gap, offset + 1));
         }
     }
     gaps.sort_cold_by(|a, b| b.0.total_cmp(&a.0));
     gaps.truncate(3);
     for tb in active_ruled_tables(runs, table_boxes) {
         if let Some(first_in) = lines.iter().position(|l| line_in_ruled_table(l, tb))
-            && first_in >= 1
+            && let (Some(prev), Some(cur)) = (
+                first_in.checked_sub(1).and_then(|i| lines.get(i)),
+                lines.get(first_in),
+            )
             && !gaps.iter().any(|&(_, idx)| idx == first_in)
         {
-            gaps.push((lines[first_in - 1].y - lines[first_in].y, first_in));
+            gaps.push((prev.y - cur.y, first_in));
         }
         if let Some(last_in) = lines.iter().rposition(|l| line_in_ruled_table(l, tb))
-            && last_in + 1 < lines.len()
+            && let (Some(cur), Some(next)) = (lines.get(last_in), lines.get(last_in + 1))
             && !gaps.iter().any(|&(_, idx)| idx == last_in + 1)
         {
-            gaps.push((lines[last_in].y - lines[last_in + 1].y, last_in + 1));
+            gaps.push((cur.y - next.y, last_in + 1));
         }
     }
     if gaps.is_empty() {
@@ -946,8 +966,15 @@ fn find_horizontal_cut(
     }
 
     for (_, idx) in gaps {
-        let cut_y = (lines[idx - 1].y + lines[idx].y) * 0.5;
-        let bottom_is_footnote = suffix_max_size[idx] <= body * 0.88 && suffix_max_size[idx] > 0.0;
+        let (Some(prev), Some(cur), Some(&smax)) = (
+            idx.checked_sub(1).and_then(|i| lines.get(i)),
+            lines.get(idx),
+            suffix_max_size.get(idx),
+        ) else {
+            continue;
+        };
+        let cut_y = (prev.y + cur.y) * 0.5;
+        let bottom_is_footnote = smax <= body * 0.88 && smax > 0.0;
         if bottom_is_footnote
             && !*whole_has_columns
                 .get_or_insert_with(|| find_vertical_cut(runs, table_boxes, body).is_some())
@@ -969,7 +996,9 @@ fn find_horizontal_cut(
             let top_is_banner_title = !top_cols
                 && bot_cols
                 && idx <= 4
-                && lines[..idx].iter().any(|l| l.size >= body * 1.25);
+                && lines
+                    .get(..idx)
+                    .is_some_and(|s| s.iter().any(|l| l.size >= body * 1.25));
             if !whole || top_is_banner_title {
                 return Some(cut_y);
             }
@@ -1243,11 +1272,18 @@ impl<'r> Line<'r> {
     }
 
     pub(crate) fn span_start(&self, index: usize) -> f64 {
-        self.runs[self.spans[index].start].x
+        self.spans
+            .get(index)
+            .and_then(|s| self.runs.get(s.start))
+            .map_or(0.0, |r| r.x)
     }
 
     pub(crate) fn span_end(&self, index: usize) -> f64 {
-        self.runs[self.spans[index].end - 1].end_x
+        self.spans
+            .get(index)
+            .and_then(|s| s.end.checked_sub(1))
+            .and_then(|i| self.runs.get(i))
+            .map_or(0.0, |r| r.end_x)
     }
 
     /// Returns `true` when `run` is a raised superscript relative to this line's
@@ -1270,7 +1306,10 @@ impl<'r> Line<'r> {
     /// Returns the runs of column span `span_idx` paired with their superscript
     /// flags.
     pub(crate) fn tagged_span_runs(&self, span_idx: usize) -> Vec<(&'r TextRun, bool)> {
-        self.runs[self.spans[span_idx].clone()]
+        self.spans
+            .get(span_idx)
+            .and_then(|s| self.runs.get(s.clone()))
+            .unwrap_or(&[])
             .iter()
             .copied()
             .map(|run| (run, self.is_superscript(run)))
@@ -1325,7 +1364,7 @@ fn marker(text: &str) -> Option<Marker> {
     if digits.is_empty() || digits.len() > 3 {
         return None;
     }
-    let mut rest = text[digits.len()..].chars();
+    let mut rest = str_from(text, digits.len()).chars();
     let delim = match rest.next()? {
         '.' => ListNumberDelim::Period,
         ')' => ListNumberDelim::OneParen,
@@ -1348,16 +1387,16 @@ fn strip_marker(inlines: &mut Vec<Inline>) {
         first.chars().next().map_or(0, char::len_utf8)
     } else {
         let digits = first.chars().take_while(char::is_ascii_digit).count();
-        match first[digits..].chars().next() {
+        match str_from(first, digits).chars().next() {
             Some('.' | ')') => digits + 1,
             _ => 0,
         }
     };
     first.drain(..cut);
     if first.is_empty() {
-        inlines.remove(0);
+        inlines.drain(..1);
         if matches!(inlines.first(), Some(Inline::Space)) {
-            inlines.remove(0);
+            inlines.drain(..1);
         }
     }
 }
@@ -1406,7 +1445,7 @@ pub(crate) fn page_blocks(
 pub(crate) fn page_blocks_content(
     content: &PageContent,
     media_box: [f64; 4],
-    ignored: Option<&std::collections::HashSet<usize>>,
+    ignored: Option<&[usize]>,
     body: f64,
     cells_left: &mut usize,
     context: &Context,
@@ -1465,8 +1504,8 @@ pub(crate) fn page_blocks_content(
         let mut region_blocks: Vec<PositionedBlock> = Vec::new();
         if !body_lines.is_empty() {
             let mut deltas: Vec<f64> = body_lines
-                .windows(2)
-                .map(|pair| pair[0].y - pair[1].y)
+                .array_windows::<2>()
+                .map(|[a, b]| a.y - b.y)
                 .filter(|delta| *delta > 0.0 && *delta < 3.0 * body)
                 .collect();
             deltas.sort_cold_by(f64::total_cmp);
@@ -1553,7 +1592,7 @@ impl Reader<'_, '_> {
                     self.cells_left,
                 ) {
                     TableScan::Table(block, count) => {
-                        let bbox = lines_bbox(&self.lines[index..index + count]);
+                        let bbox = lines_bbox(self.lines.get(index..index + count).unwrap_or(&[]));
                         out.push(PositionedBlock { block, bbox });
                         index += count;
                         continue;
@@ -1562,7 +1601,9 @@ impl Reader<'_, '_> {
                     TableScan::None => {}
                 }
             }
-            let line = &self.lines[index];
+            let Some(line) = self.lines.get(index) else {
+                break;
+            };
             let count = if line.monospace() {
                 self.code(index, &mut out)
             } else if let Some(level) = self.heading_level(line) {
@@ -1578,14 +1619,18 @@ impl Reader<'_, '_> {
     }
 
     fn tagged_runs(&self, lines: std::ops::Range<usize>) -> Vec<(&TextRun, bool)> {
-        self.lines[lines]
+        self.lines
+            .get(lines)
+            .unwrap_or(&[])
             .iter()
             .flat_map(Line::tagged_runs)
             .collect()
     }
 
     fn runs(&self, lines: std::ops::Range<usize>) -> Vec<&TextRun> {
-        self.lines[lines]
+        self.lines
+            .get(lines)
+            .unwrap_or(&[])
             .iter()
             .flat_map(|line| line.runs.iter().copied())
             .collect()
@@ -1593,22 +1638,25 @@ impl Reader<'_, '_> {
 
     fn code(&self, start: usize, out: &mut Vec<PositionedBlock>) -> usize {
         let mut end = start + 1;
-        while end < self.lines.len()
-            && self.lines[end].monospace()
-            && self.lines[end - 1].y - self.lines[end].y < 3.0 * self.lines[end].size
+        while let (Some(prev), Some(cur)) = (self.lines.get(end - 1), self.lines.get(end))
+            && cur.monospace()
+            && prev.y - cur.y < 3.0 * cur.size
         {
             end += 1;
         }
-        let x0 = self.lines[start..end]
+        let slice = self.lines.get(start..end).unwrap_or(&[]);
+        let x0 = slice
             .iter()
             .map(|line| line.x0)
             .fold(f64::INFINITY, f64::min);
         let mut text = String::new();
-        for (offset, line) in self.lines[start..end].iter().enumerate() {
+        for (offset, line) in slice.iter().enumerate() {
             if offset > 0 {
                 text.push('\n');
             }
-            let first = line.runs[0];
+            let Some(&first) = line.runs.first() else {
+                continue;
+            };
             let chars = first.text.chars().count().max(1) as f64;
             let advance = ((first.end_x - first.x) / chars).max(0.1);
             let indent = ((line.x0 - x0) / advance).round().clamp(0.0, 200.0) as usize;
@@ -1627,18 +1675,19 @@ impl Reader<'_, '_> {
         }
         out.push(PositionedBlock {
             block: Block::code_block(Attr::default(), text.into()),
-            bbox: lines_bbox(&self.lines[start..end]),
+            bbox: lines_bbox(slice),
         });
         end - start
     }
 
     fn heading(&self, start: usize, level: i64, out: &mut Vec<PositionedBlock>) -> usize {
+        let start_size = self.lines.get(start).map_or(0.0, |l| l.size);
         let mut end = start + 1;
-        while end < self.lines.len()
-            && end - start < 3
-            && self.heading_level(&self.lines[end]) == Some(level)
-            && (self.lines[end].size - self.lines[start].size).abs() < 0.05 * self.lines[start].size
-            && self.close(&self.lines[end - 1], &self.lines[end])
+        while end - start < 3
+            && let (Some(prev), Some(cur)) = (self.lines.get(end - 1), self.lines.get(end))
+            && self.heading_level(cur) == Some(level)
+            && (cur.size - start_size).abs() < 0.05 * start_size
+            && self.close(prev, cur)
         {
             end += 1;
         }
@@ -1648,7 +1697,7 @@ impl Reader<'_, '_> {
         if !inlines.is_empty() {
             out.push(PositionedBlock {
                 block: Block::header(level, Attr::default(), inlines),
-                bbox: lines_bbox(&self.lines[start..end]),
+                bbox: lines_bbox(self.lines.get(start..end).unwrap_or(&[])),
             });
         }
         end - start
@@ -1658,23 +1707,24 @@ impl Reader<'_, '_> {
         let ordered = matches!(first, Marker::Number(..));
         let mut items: Vec<std::ops::Range<usize>> = Vec::new();
         let mut index = start;
-        while index < self.lines.len() {
-            let line = &self.lines[index];
+        while let Some(line) = self.lines.get(index) {
             let Some(kind) = marker(&line.text()) else {
                 break;
             };
             if matches!(kind, Marker::Number(..)) != ordered {
                 break;
             }
-            if index > start && !self.close_item(&self.lines[index - 1], line) {
+            if index > start
+                && let Some(prev) = self.lines.get(index - 1)
+                && !self.close_item(prev, line)
+            {
                 break;
             }
             let mut end = index + 1;
-            while end < self.lines.len() {
-                let next = &self.lines[end];
+            while let (Some(prev), Some(next)) = (self.lines.get(end - 1), self.lines.get(end)) {
                 if marker(&next.text()).is_some()
                     || next.x0 <= line.x0 + 0.3 * line.size
-                    || !self.close(&self.lines[end - 1], next)
+                    || !self.close(prev, next)
                     || self.heading_level(next).is_some()
                 {
                     break;
@@ -1707,7 +1757,7 @@ impl Reader<'_, '_> {
         };
         out.push(PositionedBlock {
             block,
-            bbox: lines_bbox(&self.lines[start..index]),
+            bbox: lines_bbox(self.lines.get(start..index).unwrap_or(&[])),
         });
         index - start
     }
@@ -1721,9 +1771,7 @@ impl Reader<'_, '_> {
 
     fn paragraph(&self, start: usize, out: &mut Vec<PositionedBlock>) -> usize {
         let mut end = start + 1;
-        while end < self.lines.len() {
-            let next = &self.lines[end];
-            let previous = &self.lines[end - 1];
+        while let (Some(previous), Some(next)) = (self.lines.get(end - 1), self.lines.get(end)) {
             let ratio = next.size / previous.size.max(0.1);
             if !self.close(previous, next)
                 || !(0.85..=1.15).contains(&ratio)
@@ -1741,7 +1789,7 @@ impl Reader<'_, '_> {
         if !inlines.is_empty() {
             out.push(PositionedBlock {
                 block: Block::Para(inlines),
-                bbox: lines_bbox(&self.lines[start..end]),
+                bbox: lines_bbox(self.lines.get(start..end).unwrap_or(&[])),
             });
         }
         end - start

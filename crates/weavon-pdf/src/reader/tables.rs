@@ -8,7 +8,9 @@ use weavon_ast::SortCold as _;
 use weavon_ast::{
     Attr, Block, Caption, Cell, ColSpec, Row, Table, TableBody, TableFoot, TableHead,
 };
-use weavon_core::{Context, Result};
+use weavon_core::Context;
+
+use crate::PdfResult as Result;
 
 use super::content::{PageRule, TextRun};
 use super::footnotes::is_caption_text;
@@ -39,6 +41,43 @@ pub(crate) enum TableScan {
     Refused(usize),
 }
 
+/// Compact flat 2D boolean grid without nested `Vec` allocations or panicking indexing.
+struct BoolGrid {
+    cols: usize,
+    data: Vec<bool>,
+}
+
+impl BoolGrid {
+    fn new(rows: usize, cols: usize) -> Self {
+        Self {
+            cols,
+            data: vec![false; rows.saturating_mul(cols)],
+        }
+    }
+
+    #[inline(never)]
+    fn get(&self, r: usize, c: usize) -> bool {
+        self.data.get(r * self.cols + c).copied().unwrap_or(false)
+    }
+
+    #[inline(never)]
+    fn set(&mut self, r: usize, c: usize, val: bool) {
+        if let Some(slot) = self.data.get_mut(r * self.cols + c) {
+            *slot = val;
+        }
+    }
+
+    #[inline(never)]
+    fn fill_rect(&mut self, r0: usize, c0: usize, rs: usize, cs: usize) {
+        for r in r0..r0 + rs {
+            let start = r * self.cols + c0;
+            if let Some(slice) = self.data.get_mut(start..start + cs) {
+                slice.fill(true);
+            }
+        }
+    }
+}
+
 /// Disjoint-set union for small rule graphs.
 struct UnionFind {
     parent: Vec<usize>,
@@ -52,9 +91,13 @@ impl UnionFind {
     }
 
     fn find(&mut self, mut x: usize) -> usize {
-        while self.parent[x] != x {
-            let p = self.parent[x];
-            self.parent[x] = self.parent[p];
+        while let Some(&p) = self.parent.get(x)
+            && p != x
+        {
+            let gp = self.parent.get(p).copied().unwrap_or(p);
+            if let Some(slot) = self.parent.get_mut(x) {
+                *slot = gp;
+            }
             x = p;
         }
         x
@@ -63,8 +106,10 @@ impl UnionFind {
     fn union(&mut self, a: usize, b: usize) {
         let ra = self.find(a);
         let rb = self.find(b);
-        if ra != rb {
-            self.parent[rb] = ra;
+        if ra != rb
+            && let Some(slot) = self.parent.get_mut(rb)
+        {
+            *slot = ra;
         }
     }
 }
@@ -76,87 +121,82 @@ fn merge_rules(mut rules: Vec<PageRule>, horizontal: bool) -> Vec<PageRule> {
     if rules.is_empty() {
         return rules;
     }
-    if horizontal {
-        rules.sort_cold_by(|a, b| a.y0.total_cmp(&b.y0).then(a.x0.total_cmp(&b.x0)));
-    } else {
-        rules.sort_cold_by(|a, b| a.x0.total_cmp(&b.x0).then(a.y0.total_cmp(&b.y0)));
-    }
+    let axis = |r: &PageRule| {
+        if horizontal {
+            (r.y0, r.y1)
+        } else {
+            (r.x0, r.x1)
+        }
+    };
+    let span = |r: &PageRule| {
+        if horizontal {
+            (r.x0, r.x1)
+        } else {
+            (r.y0, r.y1)
+        }
+    };
+    let make = |a: f64, s0: f64, s1: f64| {
+        if horizontal {
+            PageRule {
+                x0: s0,
+                y0: a,
+                x1: s1,
+                y1: a,
+                horizontal: true,
+            }
+        } else {
+            PageRule {
+                x0: a,
+                y0: s0,
+                x1: a,
+                y1: s1,
+                horizontal: false,
+            }
+        }
+    };
+    rules.sort_cold_by(|a, b| {
+        axis(a)
+            .0
+            .total_cmp(&axis(b).0)
+            .then(span(a).0.total_cmp(&span(b).0))
+    });
     let mut clusters: Vec<Vec<PageRule>> = Vec::new();
     for rule in rules {
-        let key = if horizontal { rule.y0 } else { rule.x0 };
+        let key = axis(&rule).0;
         if let Some(last) = clusters.last_mut()
             && let Some(first) = last.first()
+            && (key - axis(first).0).abs() <= AXIS_TOL
         {
-            let first_key = if horizontal { first.y0 } else { first.x0 };
-            if (key - first_key).abs() <= AXIS_TOL {
-                last.push(rule);
-                continue;
-            }
+            last.push(rule);
+            continue;
         }
         clusters.push(vec![rule]);
     }
     let mut merged = Vec::new();
     for mut cluster in clusters {
-        if horizontal {
-            cluster.sort_cold_by(|a, b| a.x0.total_cmp(&b.x0));
-            let y_avg =
-                cluster.iter().map(|r| (r.y0 + r.y1) * 0.5).sum::<f64>() / (cluster.len() as f64);
-            let mut cur: Option<(f64, f64)> = None;
-            for r in cluster {
-                match cur {
-                    Some((x0, x1)) if r.x0 <= x1 + GAP_TOL => cur = Some((x0, x1.max(r.x1))),
-                    Some((x0, x1)) => {
-                        merged.push(PageRule {
-                            x0,
-                            y0: y_avg,
-                            x1,
-                            y1: y_avg,
-                            horizontal: true,
-                        });
-                        cur = Some((r.x0, r.x1));
-                    }
-                    None => cur = Some((r.x0, r.x1)),
+        cluster.sort_cold_by(|a, b| span(a).0.total_cmp(&span(b).0));
+        let avg = cluster
+            .iter()
+            .map(|r| {
+                let (a0, a1) = axis(r);
+                (a0 + a1) * 0.5
+            })
+            .sum::<f64>()
+            / (cluster.len() as f64);
+        let mut cur: Option<(f64, f64)> = None;
+        for r in cluster {
+            let (s0, s1) = span(&r);
+            match cur {
+                Some((c0, c1)) if s0 <= c1 + GAP_TOL => cur = Some((c0, c1.max(s1))),
+                Some((c0, c1)) => {
+                    merged.push(make(avg, c0, c1));
+                    cur = Some((s0, s1));
                 }
+                None => cur = Some((s0, s1)),
             }
-            if let Some((x0, x1)) = cur {
-                merged.push(PageRule {
-                    x0,
-                    y0: y_avg,
-                    x1,
-                    y1: y_avg,
-                    horizontal: true,
-                });
-            }
-        } else {
-            cluster.sort_cold_by(|a, b| a.y0.total_cmp(&b.y0));
-            let x_avg =
-                cluster.iter().map(|r| (r.x0 + r.x1) * 0.5).sum::<f64>() / (cluster.len() as f64);
-            let mut cur: Option<(f64, f64)> = None;
-            for r in cluster {
-                match cur {
-                    Some((y0, y1)) if r.y0 <= y1 + GAP_TOL => cur = Some((y0, y1.max(r.y1))),
-                    Some((y0, y1)) => {
-                        merged.push(PageRule {
-                            x0: x_avg,
-                            y0,
-                            x1: x_avg,
-                            y1,
-                            horizontal: false,
-                        });
-                        cur = Some((r.y0, r.y1));
-                    }
-                    None => cur = Some((r.y0, r.y1)),
-                }
-            }
-            if let Some((y0, y1)) = cur {
-                merged.push(PageRule {
-                    x0: x_avg,
-                    y0,
-                    x1: x_avg,
-                    y1,
-                    horizontal: false,
-                });
-            }
+        }
+        if let Some((c0, c1)) = cur {
+            merged.push(make(avg, c0, c1));
         }
     }
     merged
@@ -164,14 +204,14 @@ fn merge_rules(mut rules: Vec<PageRule>, horizontal: bool) -> Vec<PageRule> {
 
 /// Clusters sorted coordinates within `tol` and returns cluster averages.
 fn cluster_coords(mut coords: Vec<f64>, tol: f64, descending: bool) -> Vec<f64> {
-    if coords.is_empty() {
-        return coords;
-    }
     coords.sort_cold_by(f64::total_cmp);
+    let Some(&first) = coords.first() else {
+        return coords;
+    };
     let mut out = Vec::new();
-    let mut sum = coords[0];
+    let mut sum = first;
     let mut count = 1usize;
-    let mut anchor = coords[0];
+    let mut anchor = first;
     for &c in coords.iter().skip(1) {
         if (c - anchor).abs() <= tol {
             sum += c;
@@ -266,22 +306,21 @@ fn detect_ruled_grids(
         }
     }
 
-    let mut comp_h: std::collections::BTreeMap<usize, Vec<PageRule>> =
-        std::collections::BTreeMap::new();
-    let mut comp_v: std::collections::BTreeMap<usize, Vec<PageRule>> =
-        std::collections::BTreeMap::new();
+    let mut comp_h: Vec<Vec<PageRule>> = vec![Vec::new(); total];
+    let mut comp_v: Vec<Vec<PageRule>> = vec![Vec::new(); total];
     for (hi, &h) in h_rules.iter().enumerate() {
-        comp_h.entry(uf.find(hi)).or_default().push(h);
+        if let Some(slot) = comp_h.get_mut(uf.find(hi)) {
+            slot.push(h);
+        }
     }
     for (vi, &v) in v_rules.iter().enumerate() {
-        comp_v.entry(uf.find(h_len + vi)).or_default().push(v);
+        if let Some(slot) = comp_v.get_mut(uf.find(h_len + vi)) {
+            slot.push(v);
+        }
     }
 
     let mut grids = Vec::new();
-    for (root, ch) in comp_h {
-        let Some(cv) = comp_v.remove(&root) else {
-            continue;
-        };
+    for (ch, cv) in comp_h.into_iter().zip(comp_v) {
         if ch.len() < 2 || cv.is_empty() {
             continue;
         }
@@ -426,8 +465,8 @@ pub(crate) fn extract_ruled_tables(
         }
 
         let mut inside_runs: Vec<(usize, &TextRun)> = Vec::new();
-        for (idx, &run) in runs.iter().enumerate() {
-            if consumed[idx] {
+        for (idx, (&run, &used)) in runs.iter().zip(&consumed).enumerate() {
+            if used {
                 continue;
             }
             let cx = (run.x + run.end_x) * 0.5;
@@ -444,63 +483,63 @@ pub(crate) fn extract_ruled_tables(
             continue;
         }
 
+        let coord = |v: &[f64], i: usize| v.get(i).copied().unwrap_or(0.0);
         // Compute internal wall matrices.
-        let mut v_wall = vec![vec![false; num_cols]; num_rows];
+        let mut v_wall = BoolGrid::new(num_rows, num_cols);
         for r in 0..num_rows {
+            let (y_top, y_bot) = (coord(&ys, r), coord(&ys, r + 1));
             for c in 1..num_cols {
-                let x = xs[c];
-                v_wall[r][c] = cv.iter().any(|v| {
-                    (v.x0 - x).abs() <= 3.0
-                        && overlap_fraction(v.y0, v.y1, ys[r + 1], ys[r]) >= 0.45
+                let x = coord(&xs, c);
+                let has = cv.iter().any(|v| {
+                    (v.x0 - x).abs() <= 3.0 && overlap_fraction(v.y0, v.y1, y_bot, y_top) >= 0.45
                 });
+                v_wall.set(r, c, has);
             }
         }
-        let mut h_wall = vec![vec![false; num_cols]; num_rows];
+        let mut h_wall = BoolGrid::new(num_rows, num_cols);
         for r in 1..num_rows {
-            let y = ys[r];
+            let y = coord(&ys, r);
             for c in 0..num_cols {
-                h_wall[r][c] = ch.iter().any(|h| {
-                    (h.y0 - y).abs() <= 3.0
-                        && overlap_fraction(h.x0, h.x1, xs[c], xs[c + 1]) >= 0.45
+                let (x_l, x_r) = (coord(&xs, c), coord(&xs, c + 1));
+                let has = ch.iter().any(|h| {
+                    (h.y0 - y).abs() <= 3.0 && overlap_fraction(h.x0, h.x1, x_l, x_r) >= 0.45
                 });
+                h_wall.set(r, c, has);
             }
         }
 
         // Partition the grid into rectangular merged cells.
-        let mut visited = vec![vec![false; num_cols]; num_rows];
+        let mut visited = BoolGrid::new(num_rows, num_cols);
         let mut cell_specs: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new(); num_rows];
-        for r in 0..num_rows {
+        for (r, row_specs) in cell_specs.iter_mut().enumerate() {
             for c in 0..num_cols {
-                if visited[r][c] {
+                if visited.get(r, c) {
                     continue;
                 }
                 let mut col_span = 1usize;
                 while c + col_span < num_cols
-                    && !v_wall[r][c + col_span]
-                    && !visited[r][c + col_span]
+                    && !v_wall.get(r, c + col_span)
+                    && !visited.get(r, c + col_span)
                 {
                     col_span += 1;
                 }
                 let mut row_span = 1usize;
                 while r + row_span < num_rows {
                     let next_r = r + row_span;
-                    let open_top =
-                        (0..col_span).all(|dc| !h_wall[next_r][c + dc] && !visited[next_r][c + dc]);
-                    let no_inner_v = (1..col_span).all(|dc| !v_wall[next_r][c + dc]);
-                    let left_aligned = c == 0 || v_wall[next_r][c];
-                    let right_aligned = c + col_span == num_cols || v_wall[next_r][c + col_span];
+                    let open_top = (0..col_span)
+                        .all(|dc| !h_wall.get(next_r, c + dc) && !visited.get(next_r, c + dc));
+                    let no_inner_v = (1..col_span).all(|dc| !v_wall.get(next_r, c + dc));
+                    let left_aligned = c == 0 || v_wall.get(next_r, c);
+                    let right_aligned =
+                        c + col_span == num_cols || v_wall.get(next_r, c + col_span);
                     if open_top && no_inner_v && left_aligned && right_aligned {
                         row_span += 1;
                     } else {
                         break;
                     }
                 }
-                for row_vis in &mut visited[r..r + row_span] {
-                    for slot in &mut row_vis[c..c + col_span] {
-                        *slot = true;
-                    }
-                }
-                cell_specs[r].push((c, row_span, col_span));
+                visited.fill_rect(r, c, row_span, col_span);
+                row_specs.push((c, row_span, col_span));
             }
         }
 
@@ -513,23 +552,19 @@ pub(crate) fn extract_ruled_tables(
         for &(run_idx, run) in &inside_runs {
             let cx = (run.x + run.end_x) * 0.5;
             let cy = run.y + 0.35 * run.font_size;
-            let mut placed = false;
-            'search: for (r, specs) in cell_specs.iter().enumerate() {
-                for (si, &(c, rs, cs)) in specs.iter().enumerate() {
-                    if cx >= xs[c] - 3.0
-                        && cx <= xs[c + cs] + 3.0
-                        && cy >= ys[r + rs] - 3.0
-                        && cy <= ys[r] + 3.0
+            'search: for (r, (specs, runs_row)) in cell_specs.iter().zip(&mut cell_runs).enumerate()
+            {
+                for (&(c, rs, cs), cell_slot) in specs.iter().zip(runs_row.iter_mut()) {
+                    if cx >= coord(&xs, c) - 3.0
+                        && cx <= coord(&xs, c + cs) + 3.0
+                        && cy >= coord(&ys, r + rs) - 3.0
+                        && cy <= coord(&ys, r) + 3.0
                     {
-                        cell_runs[r][si].push(run);
+                        cell_slot.push(run);
                         matched_indices.push(run_idx);
-                        placed = true;
                         break 'search;
                     }
                 }
-            }
-            if !placed {
-                // Keep unmatched runs near border out of consumed set.
             }
         }
 
@@ -544,7 +579,7 @@ pub(crate) fn extract_ruled_tables(
         // Determine header row count without splitting any row_span across head/body.
         let row_is_bold = |r: usize| -> bool {
             let mut has_text = false;
-            for runs in &cell_runs[r] {
+            for runs in cell_runs.get(r).map(Vec::as_slice).unwrap_or(&[]) {
                 for run in runs {
                     if !run.text.trim().is_empty() {
                         has_text = true;
@@ -582,9 +617,11 @@ pub(crate) fn extract_ruled_tables(
         }
 
         let build_row = |r: usize, is_header: bool| -> Row {
-            let cells = cell_specs[r]
+            let specs = cell_specs.get(r).map(Vec::as_slice).unwrap_or(&[]);
+            let runs_row = cell_runs.get(r).map(Vec::as_slice).unwrap_or(&[]);
+            let cells = specs
                 .iter()
-                .zip(&cell_runs[r])
+                .zip(runs_row)
                 .map(|(&(_, rs, cs), runs)| {
                     let content = assemble_cell_runs(runs, is_header);
                     Cell {
@@ -613,7 +650,9 @@ pub(crate) fn extract_ruled_tables(
         }
         *cells_left -= total_cells;
         for idx in matched_indices {
-            consumed[idx] = true;
+            if let Some(slot) = consumed.get_mut(idx) {
+                *slot = true;
+            }
         }
         let table = Table {
             attr: Attr::default(),
@@ -673,12 +712,12 @@ fn map_span_to_tracks(
     bounds: &[f64],
     size: f64,
 ) -> Option<(usize, usize)> {
-    let k = tracks.len();
-    if k == 0 {
+    let (Some(&(t_first, _)), Some(&(_, t_last))) = (tracks.first(), tracks.last()) else {
         return None;
-    }
+    };
+    let k = tracks.len();
     let tol = 0.6 * size.max(1.0);
-    if sx1 < tracks[0].0 - 2.5 * size || sx0 > tracks[k - 1].1 + 2.5 * size {
+    if sx1 < t_first - 2.5 * size || sx0 > t_last + 2.5 * size {
         return None;
     }
     let mut c_start: Option<usize> = None;
@@ -829,16 +868,13 @@ pub(crate) fn scan_whitespace_table(
         }
     }
     // Verify tracks are strictly ordered and non-overlapping.
-    for pair in tracks.windows(2) {
-        if pair[0].1 >= pair[1].0 {
-            // Fall back to seed spans if merged tracks overlapped.
-            tracks = (0..target_cols)
-                .map(|c| (seed.span_start(c), seed.span_end(c)))
-                .collect();
-            break;
-        }
+    if tracks.array_windows::<2>().any(|&[a, b]| a.1 >= b.0) {
+        // Fall back to seed spans if merged tracks overlapped.
+        tracks = (0..target_cols)
+            .map(|c| (seed.span_start(c), seed.span_end(c)))
+            .collect();
     }
-    if tracks.windows(2).any(|p| p[0].1 >= p[1].0) {
+    if tracks.array_windows::<2>().any(|&[a, b]| a.1 >= b.0) {
         return TableScan::None;
     }
 
@@ -883,8 +919,12 @@ pub(crate) fn scan_whitespace_table(
             // For lines with `k` spans, enforce the strict per-column alignment
             // test so non-table prose lines with coincidental gaps don't merge.
             if line.spans.len() == k {
-                let start_near = (sx0 - tracks[span_idx].0).abs() <= 2.0 * line.size;
-                let overlaps = sx0 < tracks[span_idx].1 && sx1 > tracks[span_idx].0;
+                let Some(&(t0, t1)) = tracks.get(span_idx) else {
+                    valid = false;
+                    break;
+                };
+                let start_near = (sx0 - t0).abs() <= 2.0 * line.size;
+                let overlaps = sx0 < t1 && sx1 > t0;
                 if !(start_near || overlaps) || c0 != span_idx || c1 != span_idx {
                     valid = false;
                     break;
@@ -903,11 +943,13 @@ pub(crate) fn scan_whitespace_table(
         // A 1-span line after `anchor` is only allowed if it stays strictly
         // inside a single track (potential centered rowspan label) or is a
         // bold interior subheader.
-        if line.spans.len() == 1 && line_index > anchor {
-            let (_, c0, c1) = placements[0];
-            if c0 != c1 && !line.bold() {
-                break;
-            }
+        if line.spans.len() == 1
+            && line_index > anchor
+            && let Some(&(_, c0, c1)) = placements.first()
+            && c0 != c1
+            && !line.bold()
+        {
+            break;
         }
         mapped_rows.push((line_index, placements));
     }
@@ -915,7 +957,7 @@ pub(crate) fn scan_whitespace_table(
     // Trim trailing 1-span lines so we never absorb body paragraphs after a table.
     while mapped_rows
         .last()
-        .is_some_and(|&(line_idx, _)| lines[line_idx].spans.len() == 1)
+        .is_some_and(|&(line_idx, _)| lines.get(line_idx).is_some_and(|l| l.spans.len() == 1))
     {
         mapped_rows.pop();
     }
@@ -925,7 +967,7 @@ pub(crate) fn scan_whitespace_table(
     let count = last_line_idx + 1 - start;
     let multi_span_rows = mapped_rows
         .iter()
-        .filter(|&&(line_idx, _)| lines[line_idx].spans.len() >= 2)
+        .filter(|&&(line_idx, _)| lines.get(line_idx).is_some_and(|l| l.spans.len() >= 2))
         .count();
     if count < 2 || multi_span_rows < 2 {
         return TableScan::None;
@@ -953,7 +995,9 @@ pub(crate) fn scan_whitespace_table(
 
     let mut grid_rows: Vec<GridRow<'_>> = Vec::with_capacity(mapped_rows.len());
     for &(line_idx, ref placements) in &mapped_rows {
-        let line = &lines[line_idx];
+        let Some(line) = lines.get(line_idx) else {
+            continue;
+        };
         let mut cells: Vec<Option<GridCell<'_>>> = vec![None; k];
         for &(span_idx, c0, mut c1) in placements {
             // Check cmidrule directly under this line that groups tracks starting at c0.
@@ -973,11 +1017,13 @@ pub(crate) fn scan_whitespace_table(
                 }
             }
             let tagged = line.tagged_span_runs(span_idx);
-            cells[c0] = Some(GridCell {
-                runs: tagged,
-                col_span: c1 - c0 + 1,
-                row_span: 1,
-            });
+            if let Some(slot) = cells.get_mut(c0) {
+                *slot = Some(GridCell {
+                    runs: tagged,
+                    col_span: c1 - c0 + 1,
+                    row_span: 1,
+                });
+            }
         }
         grid_rows.push(GridRow {
             y: line.y,
@@ -998,16 +1044,25 @@ pub(crate) fn scan_whitespace_table(
     let mut collapsed: Vec<GridRow<'_>> = Vec::with_capacity(grid_rows.len());
     let mut idx = 0usize;
     while idx < grid_rows.len() {
-        let is_centered_rowspan = if idx > 0 && idx + 1 < grid_rows.len() {
-            let populated: Vec<usize> = grid_rows[idx]
-                .cells
-                .iter()
-                .enumerate()
-                .filter_map(|(c, cell)| cell.as_ref().map(|_| c))
-                .collect();
-            if populated.len() == 1 {
-                let c = populated[0];
-                let prev_idx = collapsed.len() - 1;
+        let single_col_pos = if idx > 0
+            && let Some(cur) = grid_rows.get(idx)
+            && let Some(next_row) = grid_rows.get(idx + 1)
+        {
+            let mut found = None;
+            let mut many = false;
+            for (c, cell) in cur.cells.iter().enumerate() {
+                if cell.is_some() {
+                    if found.is_some() {
+                        many = true;
+                        break;
+                    }
+                    found = Some(c);
+                }
+            }
+            if !many
+                && let Some(c) = found
+                && let Some(prev_idx) = collapsed.len().checked_sub(1)
+            {
                 let prev_occupied = collapsed.iter().enumerate().any(|(ri, row)| {
                     row.cells.iter().enumerate().any(|(cc, cell)| {
                         cell.as_ref().is_some_and(|cell| {
@@ -1015,34 +1070,38 @@ pub(crate) fn scan_whitespace_table(
                         })
                     })
                 });
-                let next_occupied = row_slot_occupied(&grid_rows[idx + 1], c);
-                let single_col = grid_rows[idx].cells[c]
-                    .as_ref()
+                let next_occupied = row_slot_occupied(next_row, c);
+                let single_col = cur
+                    .cells
+                    .get(c)
+                    .and_then(Option::as_ref)
                     .is_some_and(|cell| cell.col_span == 1);
-                !prev_occupied && !next_occupied && single_col
+                (!prev_occupied && !next_occupied && single_col).then_some(c)
             } else {
-                false
+                None
             }
         } else {
-            false
+            None
         };
-        if is_centered_rowspan
-            && let Some(c) = grid_rows[idx].cells.iter().position(Option::is_some)
-            && let Some(mut cell) = grid_rows[idx].cells[c].take()
+        if let Some(c) = single_col_pos
+            && let Some(cur) = grid_rows.get_mut(idx)
+            && let Some(mut cell) = cur.cells.get_mut(c).and_then(Option::take)
             && let Some(prev_row) = collapsed.last_mut()
+            && let Some(slot) = prev_row.cells.get_mut(c)
         {
             cell.row_span = 2;
-            prev_row.cells[c] = Some(cell);
+            *slot = Some(cell);
             idx += 1;
             continue;
         }
         // Take row into collapsed.
-        let row = GridRow {
-            y: grid_rows[idx].y,
-            bold: grid_rows[idx].bold,
-            cells: std::mem::take(&mut grid_rows[idx].cells),
-        };
-        collapsed.push(row);
+        if let Some(cur) = grid_rows.get_mut(idx) {
+            collapsed.push(GridRow {
+                y: cur.y,
+                bold: cur.bold,
+                cells: std::mem::take(&mut cur.cells),
+            });
+        }
         idx += 1;
     }
 
@@ -1054,18 +1113,24 @@ pub(crate) fn scan_whitespace_table(
     // Determine header rows.
     let all_bold = collapsed.iter().all(|r| r.bold);
     let mut head_rows = 0usize;
-    if !all_bold && collapsed[0].bold {
+    if !all_bold && collapsed.first().is_some_and(|r| r.bold) {
         head_rows = 1;
-        while head_rows < num_rows && collapsed[head_rows].bold {
+        while collapsed.get(head_rows).is_some_and(|r| r.bold) {
             head_rows += 1;
         }
     }
     // If row 0 has a spanning cell (col_span > 1) and row 1 has blank column 0
     // with sub-headers in remaining columns, include row 1 in header.
-    if head_rows <= 1 && num_rows >= 3 {
-        let row0_has_span = collapsed[0].cells.iter().flatten().any(|c| c.col_span > 1);
-        let row1_blank_first = !row_slot_occupied(&collapsed[1], 0)
-            && collapsed[1].cells[1..].iter().any(Option::is_some);
+    if head_rows <= 1
+        && num_rows >= 3
+        && let (Some(r0), Some(r1)) = (collapsed.first(), collapsed.get(1))
+    {
+        let row0_has_span = r0.cells.iter().flatten().any(|c| c.col_span > 1);
+        let row1_blank_first = !row_slot_occupied(r1, 0)
+            && r1
+                .cells
+                .get(1..)
+                .is_some_and(|s| s.iter().any(Option::is_some));
         if row0_has_span && row1_blank_first {
             head_rows = 2;
         }
@@ -1076,45 +1141,48 @@ pub(crate) fn scan_whitespace_table(
 
     // Clamp any pre-existing row_spans so they never cross the header/body
     // boundary or exceed the table, and build an exact occupancy matrix
-    // `occupied[row][col]` covering every cell's full `(row..row+row_span, col..col+col_span)`.
-    let mut occupied = vec![vec![false; k]; num_rows];
+    // `occupied` covering every cell's full `(row..row+row_span, col..col+col_span)`.
+    let mut occupied = BoolGrid::new(num_rows, k);
     for (r, row) in collapsed.iter_mut().enumerate() {
         let section_end = if r < head_rows { head_rows } else { num_rows };
         for (c, slot) in row.cells.iter_mut().enumerate() {
             if let Some(cell) = slot {
                 cell.col_span = cell.col_span.clamp(1, k - c);
                 cell.row_span = cell.row_span.clamp(1, section_end - r);
-                for occ_row in occupied.iter_mut().skip(r).take(cell.row_span) {
-                    if let Some(slots) = occ_row.get_mut(c..c + cell.col_span) {
-                        slots.fill(true);
-                    }
-                }
+                occupied.fill_rect(r, c, cell.row_span, cell.col_span);
             }
         }
     }
 
+    let row_y = |rows: &[GridRow<'_>], r: usize| rows.get(r).map_or(0.0, |row| row.y);
+    let cell_spans = |rows: &[GridRow<'_>], r: usize, c: usize| {
+        rows.get(r)
+            .and_then(|row| row.cells.get(c))
+            .and_then(Option::as_ref)
+            .map(|cell| (cell.col_span, cell.row_span))
+    };
     // Expand multi-row header col_span / row_span while strictly honoring `occupied`.
     if head_rows >= 2 {
         for r in 0..head_rows {
             // Left-aligned header cell above sub-headers in c..=c1.
             let mut c = 0usize;
             while c < k {
-                if let Some(cell) = &collapsed[r].cells[c] {
-                    let mut cs = cell.col_span;
-                    let rs = cell.row_span;
+                if let Some((mut cs, rs)) = cell_spans(&collapsed, r, c) {
                     if r + 1 < head_rows {
                         while c + cs < k
-                            && (r..r + rs).all(|rr| !occupied[rr][c + cs])
-                            && collapsed[r + 1].cells[c].is_some()
-                            && collapsed[r + 1].cells[c + cs].is_some()
+                            && (r..r + rs).all(|rr| !occupied.get(rr, c + cs))
+                            && cell_spans(&collapsed, r + 1, c).is_some()
+                            && cell_spans(&collapsed, r + 1, c + cs).is_some()
                         {
-                            for occ_row in &mut occupied[r..r + rs] {
-                                occ_row[c + cs] = true;
-                            }
+                            occupied.fill_rect(r, c + cs, rs, 1);
                             cs += 1;
                         }
                     }
-                    if let Some(cell_mut) = &mut collapsed[r].cells[c] {
+                    if let Some(cell_mut) = collapsed
+                        .get_mut(r)
+                        .and_then(|row| row.cells.get_mut(c))
+                        .and_then(Option::as_mut)
+                    {
                         cell_mut.col_span = cs;
                     }
                     c += cs;
@@ -1124,24 +1192,27 @@ pub(crate) fn scan_whitespace_table(
             }
             // Header cells whose column is genuinely unoccupied in the sub-header row(s) below.
             for (c, &(tx0, tx1)) in tracks.iter().enumerate().take(k) {
-                let mut rs = match &collapsed[r].cells[c] {
-                    Some(cell) if cell.col_span == 1 => cell.row_span,
-                    _ => continue,
+                let Some((1, mut rs)) = cell_spans(&collapsed, r, c) else {
+                    continue;
                 };
                 while r + rs < head_rows
-                    && !occupied[r + rs][c]
+                    && !occupied.get(r + rs, c)
                     && !has_h_rule_between(
                         rules,
-                        collapsed[r + rs - 1].y,
-                        collapsed[r + rs].y,
+                        row_y(&collapsed, r + rs - 1),
+                        row_y(&collapsed, r + rs),
                         tx0,
                         tx1,
                     )
                 {
-                    occupied[r + rs][c] = true;
+                    occupied.set(r + rs, c, true);
                     rs += 1;
                 }
-                if let Some(cell_mut) = &mut collapsed[r].cells[c] {
+                if let Some(cell_mut) = collapsed
+                    .get_mut(r)
+                    .and_then(|row| row.cells.get_mut(c))
+                    .and_then(Option::as_mut)
+                {
                     cell_mut.row_span = rs;
                 }
             }
@@ -1151,30 +1222,35 @@ pub(crate) fn scan_whitespace_table(
     // Expand grouped first-column row_span in body rows (when column 0 is
     // unoccupied below a populated cell and other columns are populated
     // without an intervening horizontal rule).
+    let (t0x0, t0x1) = tracks.first().copied().unwrap_or((0.0, 0.0));
     let mut r = head_rows;
     while r < num_rows {
-        let mut rs = match &collapsed[r].cells[0] {
-            Some(cell) if cell.col_span == 1 => cell.row_span,
-            _ => {
-                r += 1;
-                continue;
-            }
+        let Some((1, mut rs)) = cell_spans(&collapsed, r, 0) else {
+            r += 1;
+            continue;
         };
         while r + rs < num_rows
-            && !occupied[r + rs][0]
-            && collapsed[r + rs].cells[1..].iter().any(Option::is_some)
+            && !occupied.get(r + rs, 0)
+            && collapsed
+                .get(r + rs)
+                .and_then(|row| row.cells.get(1..))
+                .is_some_and(|s| s.iter().any(Option::is_some))
             && !has_h_rule_between(
                 rules,
-                collapsed[r + rs - 1].y,
-                collapsed[r + rs].y,
-                tracks[0].0,
-                tracks[0].1,
+                row_y(&collapsed, r + rs - 1),
+                row_y(&collapsed, r + rs),
+                t0x0,
+                t0x1,
             )
         {
-            occupied[r + rs][0] = true;
+            occupied.set(r + rs, 0, true);
             rs += 1;
         }
-        if let Some(cell_mut) = &mut collapsed[r].cells[0] {
+        if let Some(cell_mut) = collapsed
+            .get_mut(r)
+            .and_then(|row| row.cells.get_mut(0))
+            .and_then(Option::as_mut)
+        {
             cell_mut.row_span = rs;
         }
         r += rs.max(1);
@@ -1183,36 +1259,33 @@ pub(crate) fn scan_whitespace_table(
     // Build Pandoc rows while strictly respecting covered slots for row_span / col_span
     // so every row satisfies `sum(col_span) + carried_row_spans == k`.
     let build_section = |rows: &[GridRow<'_>], is_header: bool| -> Vec<Row> {
-        let mut covered = vec![vec![false; k]; rows.len()];
+        let mut covered = BoolGrid::new(rows.len(), k);
         let mut out = Vec::with_capacity(rows.len());
         for (ri, row) in rows.iter().enumerate() {
             let mut pandoc_cells = Vec::new();
             let mut c = 0usize;
             while c < k {
-                if covered[ri][c] {
+                if covered.get(ri, c) {
                     c += 1;
                     continue;
                 }
-                if let Some(cell) = &row.cells[c] {
+                if let Some(cell) = row.cells.get(c).and_then(Option::as_ref) {
                     let max_cs = cell.col_span.min(k - c).max(1);
                     let mut cs = 1usize;
-                    while cs < max_cs && !covered[ri][c + cs] {
+                    while cs < max_cs && !covered.get(ri, c + cs) {
                         cs += 1;
                     }
                     let max_rs = cell.row_span.min(rows.len() - ri).max(1);
                     let mut rs = 1usize;
                     while rs < max_rs
-                        && (c..c + cs).all(|cc| {
-                            !covered[ri + rs][cc] && !row_slot_occupied(&rows[ri + rs], cc)
+                        && rows.get(ri + rs).is_some_and(|nr| {
+                            (c..c + cs)
+                                .all(|cc| !covered.get(ri + rs, cc) && !row_slot_occupied(nr, cc))
                         })
                     {
                         rs += 1;
                     }
-                    for cov_row in covered.iter_mut().skip(ri).take(rs) {
-                        if let Some(slots) = cov_row.get_mut(c..c + cs) {
-                            slots.fill(true);
-                        }
-                    }
+                    covered.fill_rect(ri, c, rs, cs);
                     let plain_refs: Vec<&TextRun> = cell.runs.iter().map(|&(run, _)| run).collect();
                     let ignore = if is_header {
                         Ignore::uniform(&plain_refs)
@@ -1232,7 +1305,7 @@ pub(crate) fn scan_whitespace_table(
                     });
                     c += cs;
                 } else {
-                    covered[ri][c] = true;
+                    covered.set(ri, c, true);
                     pandoc_cells.push(Cell::default());
                     c += 1;
                 }

@@ -16,6 +16,43 @@ use std::io::{self, Write};
 use weavon_ast::Pandoc;
 use weavon_core::{Context, Error, Output, Reader, Result, Text, Writer, WriterOptions};
 
+/// Compact boxed error for internal PDF functions so `PdfResult<()>` is 8 bytes
+/// (niche-optimized) instead of 56 bytes (`weavon_core::Error`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BoxError(pub(crate) Box<Error>);
+
+impl std::fmt::Display for BoxError {
+    #[cold]
+    #[inline(never)]
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+pub(crate) type PdfResult<T> = std::result::Result<T, BoxError>;
+
+impl From<Error> for BoxError {
+    #[cold]
+    #[inline(never)]
+    fn from(err: Error) -> Self {
+        Self(Box::new(err))
+    }
+}
+
+impl From<BoxError> for Error {
+    #[cold]
+    #[inline(never)]
+    fn from(err: BoxError) -> Self {
+        *err.0
+    }
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn pdf_err(message: impl Into<Text>) -> BoxError {
+    BoxError(Box::new(Error::Pdf(message.into())))
+}
+
 pub use compliance::{
     ComplianceCheck, ComplianceReport, ComplianceStandard, PdfAuditSurface, check_pdf_compliance,
     extract_pdf_audit_surface,
@@ -106,6 +143,66 @@ fn file_error(path: &str, error: io::Error) -> Error {
 /// Returns a reader for the requested format, if available.
 pub fn reader(_format: &str) -> Option<Reader> {
     None
+}
+
+/// O(1) `u32`-keyed map sharing one `HashMap<u32, usize>` monomorphization across `weavon-pdf`.
+pub(crate) struct U32Map<V> {
+    idx: std::collections::HashMap<u32, usize>,
+    vals: Vec<(u32, V)>,
+}
+
+impl<V> Default for U32Map<V> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<V> U32Map<V> {
+    pub(crate) fn new() -> Self {
+        Self {
+            idx: std::collections::HashMap::new(),
+            vals: Vec::new(),
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.vals.len()
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.idx.clear();
+        self.vals.clear();
+    }
+
+    pub(crate) fn contains_key(&self, key: &u32) -> bool {
+        self.idx.contains_key(key)
+    }
+
+    pub(crate) fn get(&self, key: &u32) -> Option<&V> {
+        self.idx.get(key).map(|&i| &self.vals[i].1)
+    }
+
+    pub(crate) fn insert(&mut self, key: u32, value: V) {
+        if let Some(&i) = self.idx.get(&key) {
+            self.vals[i].1 = value;
+        } else {
+            let i = self.vals.len();
+            self.vals.push((key, value));
+            self.idx.insert(key, i);
+        }
+    }
+
+    pub(crate) fn insert_if_absent(&mut self, key: u32, value: V) {
+        if !self.idx.contains_key(&key) {
+            let i = self.vals.len();
+            self.vals.push((key, value));
+            self.idx.insert(key, i);
+        }
+    }
+
+    pub(crate) fn keys(&self) -> impl Iterator<Item = u32> + '_ {
+        self.vals.iter().map(|(k, _)| *k)
+    }
 }
 
 /// Returns a writer for the requested format, if available.

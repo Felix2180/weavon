@@ -112,7 +112,9 @@ impl Tagger {
             alt: None,
             attributes: None,
         });
-        self.elems[parent].kids.push(Kid::Elem(id));
+        if let Some(p) = self.elems.get_mut(parent) {
+            p.kids.push(Kid::Elem(id));
+        }
         id
     }
 
@@ -136,11 +138,15 @@ impl Tagger {
     }
 
     pub(super) fn set_alt(&mut self, id: usize, alt: &str) {
-        self.elems[id].alt = Some(alt.to_owned());
+        if let Some(elem) = self.elems.get_mut(id) {
+            elem.alt = Some(alt.to_owned());
+        }
     }
 
     pub(super) fn set_attributes(&mut self, id: usize, attributes: String) {
-        self.elems[id].attributes = Some(attributes);
+        if let Some(elem) = self.elems.get_mut(id) {
+            elem.attributes = Some(attributes);
+        }
     }
 
     /// Makes the content that follows artifact content until the matching
@@ -177,10 +183,13 @@ impl Tagger {
                 if self.parents.len() <= page {
                     self.parents.resize_with(page + 1, Vec::new);
                 }
-                let mcid = self.parents[page].len();
-                self.parents[page].push(id);
-                self.elems[id].kids.push(Kid::Mcid { page, mcid });
-                let _ = writeln!(out, "/{} <</MCID {mcid}>> BDC", self.elems[id].tag);
+                if let (Some(p), Some(elem)) = (self.parents.get_mut(page), self.elems.get_mut(id))
+                {
+                    let mcid = p.len();
+                    p.push(id);
+                    elem.kids.push(Kid::Mcid { page, mcid });
+                    let _ = writeln!(out, "/{} <</MCID {mcid}>> BDC", elem.tag);
+                }
             }
         }
         if self.offset != 0.0 {
@@ -212,12 +221,16 @@ impl Tagger {
     /// Changes the structure type of an element, for example a `/Link`
     /// element whose target is not in the document.
     pub(super) fn retag(&mut self, id: usize, tag: &'static str) {
-        self.elems[id].tag = tag;
+        if let Some(elem) = self.elems.get_mut(id) {
+            elem.tag = tag;
+        }
     }
 
     /// Adds a link annotation to an element.
     pub(super) fn add_annot(&mut self, id: usize, annot: usize) {
-        self.elems[id].kids.push(Kid::Annot(annot));
+        if let Some(elem) = self.elems.get_mut(id) {
+            elem.kids.push(Kid::Annot(annot));
+        }
     }
 
     /// Returns the finished tree.
@@ -280,30 +293,36 @@ impl StructTree {
         // Children come after their parents, so one reverse pass marks each
         // element that has content.
         let mut kept = vec![false; count];
-        kept[DOCUMENT] = true;
+        if let Some(doc) = kept.get_mut(DOCUMENT) {
+            *doc = true;
+        }
         for id in (1..count).rev() {
-            let elem = &self.elems[id];
+            let Some(elem) = self.elems.get(id) else {
+                continue;
+            };
             let content = elem.kids.iter().any(|kid| match kid {
-                Kid::Elem(child) => kept[*child],
+                Kid::Elem(child) => kept.get(*child).copied().unwrap_or(false),
                 Kid::Mcid { .. } => true,
                 Kid::Annot(index) => annots.get(*index).is_some_and(Option::is_some),
             });
-            if content {
-                kept[id] = true;
+            if content && let Some(slot) = kept.get_mut(id) {
+                *slot = true;
             }
         }
         let root = alloc();
         let parent_tree = alloc();
         let mut ids = vec![0u32; count];
-        for id in 0..count {
-            if kept[id] {
-                ids[id] = alloc();
+        for (&is_kept, slot) in kept.iter().zip(&mut ids) {
+            if is_kept {
+                *slot = alloc();
             }
         }
+        let id_at = |slice: &[u32], i: usize| slice.get(i).copied().unwrap_or(0);
 
         let mut objects = Vec::new();
-        for (id, elem) in self.elems.iter().enumerate() {
-            if !kept[id] {
+        for (id, ((elem, &is_kept), &elem_id)) in self.elems.iter().zip(&kept).zip(&ids).enumerate()
+        {
+            if !is_kept {
                 continue;
             }
             let first_page = elem.kids.iter().find_map(|kid| match kid {
@@ -313,29 +332,32 @@ impl StructTree {
             let parent = if id == DOCUMENT {
                 root
             } else {
-                ids[elem.parent]
+                id_at(&ids, elem.parent)
             };
             let mut body = format!("<< /Type /StructElem /S /{} /P {parent} 0 R", elem.tag);
             if let Some(page) = first_page {
-                let _ = write!(body, " /Pg {} 0 R", page_ids[page]);
+                let _ = write!(body, " /Pg {} 0 R", id_at(page_ids, page));
             }
             let mut kids = Vec::new();
             for kid in &elem.kids {
                 match *kid {
-                    Kid::Elem(child) if kept[child] => kids.push(format!("{} 0 R", ids[child])),
+                    Kid::Elem(child) if kept.get(child).copied().unwrap_or(false) => {
+                        kids.push(format!("{} 0 R", id_at(&ids, child)));
+                    }
                     Kid::Elem(_) => {}
                     Kid::Mcid { page, mcid } if Some(page) == first_page => {
                         kids.push(mcid.to_string());
                     }
                     Kid::Mcid { page, mcid } => kids.push(format!(
                         "<< /Type /MCR /Pg {} 0 R /MCID {mcid} >>",
-                        page_ids[page]
+                        id_at(page_ids, page)
                     )),
                     Kid::Annot(index) => {
                         if let Some(Some(annot)) = annots.get(index) {
                             kids.push(format!(
                                 "<< /Type /OBJR /Pg {} 0 R /Obj {} 0 R >>",
-                                page_ids[annot.page], annot.obj
+                                id_at(page_ids, annot.page),
+                                annot.obj
                             ));
                         }
                     }
@@ -349,18 +371,21 @@ impl StructTree {
                 let _ = write!(body, " /A << {attributes} >>");
             }
             body.push_str(" >>");
-            objects.push((ids[id], body));
+            objects.push((elem_id, body));
         }
 
         let mut nums = String::new();
         for (page, mcids) in self.parents.iter().enumerate() {
-            let refs: Vec<String> = mcids.iter().map(|id| format!("{} 0 R", ids[*id])).collect();
+            let refs: Vec<String> = mcids
+                .iter()
+                .map(|id| format!("{} 0 R", id_at(&ids, *id)))
+                .collect();
             let _ = write!(nums, " {page} [{}]", refs.join(" "));
         }
         let mut next_key = self.parents.len();
         for (annot, owner) in annots.iter().zip(&owners) {
             if let (Some(annot), Some(owner)) = (annot, owner) {
-                let _ = write!(nums, " {} {} 0 R", annot.key, ids[*owner]);
+                let _ = write!(nums, " {} {} 0 R", annot.key, id_at(&ids, *owner));
                 next_key = next_key.max(annot.key + 1);
             }
         }
@@ -369,7 +394,7 @@ impl StructTree {
             root,
             format!(
                 "<< /Type /StructTreeRoot /K {} 0 R /ParentTree {parent_tree} 0 R /ParentTreeNextKey {next_key} >>",
-                ids[DOCUMENT]
+                id_at(&ids, DOCUMENT)
             ),
         ));
         TreeObjects { root, objects }

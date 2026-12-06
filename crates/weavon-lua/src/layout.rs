@@ -52,7 +52,7 @@ impl UserData for LuaDoc {
 }
 
 fn size_error() -> PeekError {
-    PeekError::Thrown("layout document exceeded size limit".into())
+    PeekError::throw("layout document exceeded size limit".into())
 }
 
 pub(crate) fn userdata(lua: &Lua, doc: Doc) -> Peek<Value> {
@@ -94,7 +94,7 @@ pub(crate) fn install_constants(lua: &Lua, table: &Table) -> mlua::Result<()> {
         ("blankline", layout::blankline()),
     ] {
         let value = userdata(lua, doc).map_err(|error| mlua::Error::RuntimeError(error.text()))?;
-        table.raw_set(name, value)?;
+        crate::push::raw_set_value(table, name, value)?;
     }
     Ok(())
 }
@@ -226,7 +226,7 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
     let text = |index, name| call.text(index, name);
     let doc = match call.name {
         "get" => return Ok(Value::Nil),
-        "set" => return Err(PeekError::Thrown("Cannot set unknown property.".into())),
+        "set" => return Err(PeekError::throw("Cannot set unknown property.".into())),
         "__eq" => return Ok(Value::Boolean(equal(&call.argument(0), &call.argument(1)))),
         "literal" => layout::literal(text(0, "text")?),
         "after_break" => layout::after_break(&text(0, "text")?),
@@ -322,9 +322,7 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
                     ));
                 }
                 _ => {
-                    return Err(PeekError::Thrown(format!(
-                        "unknown layout function: {name}"
-                    )));
+                    return Err(PeekError::throw(format!("unknown layout function: {name}")));
                 }
             }
         }

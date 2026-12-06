@@ -3,6 +3,7 @@
 
 use weavon_ast::SortCold as _;
 use weavon_ast::{Attr, Block, Caption, Inline, Target};
+use weavon_core::shared::{str_from, str_to, text_from};
 
 use super::content::{PageGraphic, PageRule, TextRun};
 use super::layout::{Line, PositionedBlock, median_line_pitch};
@@ -106,7 +107,7 @@ fn footnote_line_marker(line: &Line<'_>) -> Option<LineMarker> {
                 .chars()
                 .take_while(|c| ascii_digit_from_sup(*c).is_some())
                 .collect();
-            let rest = trimmed[sup_prefix.len()..].trim_start();
+            let rest = str_from(trimmed, sup_prefix.len()).trim_start();
             if !rest.is_empty()
                 && let Some(marker) = normalize_marker(&sup_prefix)
             {
@@ -118,9 +119,9 @@ fn footnote_line_marker(line: &Line<'_>) -> Option<LineMarker> {
         }
         if matches!(first_ch, '*' | '†' | '‡' | '§' | '¶' | '∗') {
             let sym_len = first_ch.len_utf8();
-            let rest = &trimmed[sym_len..];
+            let rest = str_from(trimmed, sym_len);
             if !rest.trim().is_empty() {
-                let raw = &trimmed[..sym_len];
+                let raw = str_to(trimmed, sym_len);
                 if let Some(marker) = normalize_marker(raw) {
                     return Some(LineMarker {
                         marker,
@@ -152,11 +153,11 @@ pub(crate) fn split_footnote_lines<'r>(
     body: f64,
     is_footnote_region: bool,
 ) -> (Vec<Line<'r>>, Vec<Line<'r>>) {
-    if lines.is_empty() {
+    let Some(first_line) = lines.first() else {
         return (lines, Vec::new());
-    }
+    };
     if is_footnote_region {
-        if footnote_line_marker(&lines[0]).is_some() {
+        if footnote_line_marker(first_line).is_some() {
             return (Vec::new(), lines);
         }
         return (lines, Vec::new());
@@ -170,7 +171,7 @@ pub(crate) fn split_footnote_lines<'r>(
         .iter()
         .filter_map(|l| l.runs.last().map(|r| r.end_x.max(r.x)))
         .fold(f64::NEG_INFINITY, f64::max);
-    let region_y_top = lines[0].y;
+    let region_y_top = first_line.y;
     let region_y_bot = lines.last().map_or(region_y_top, |l| l.y);
     let region_h = (region_y_top - region_y_bot).max(1.0);
 
@@ -190,8 +191,10 @@ pub(crate) fn split_footnote_lines<'r>(
         // Find the first line strictly below this rule.
         if let Some(k) = lines.iter().position(|l| l.y < rule.y0)
             && k >= 1
-            && footnote_line_marker(&lines[k]).is_some()
-            && lines[k..].iter().all(|l| l.size <= body * 0.98)
+            && lines.get(k).is_some_and(footnote_line_marker_some)
+            && lines
+                .get(k..)
+                .is_some_and(|s| s.iter().all(|l| l.size <= body * 0.98))
         {
             split_at = Some(split_at.map_or(k, |prev| prev.min(k)));
         }
@@ -201,25 +204,34 @@ pub(crate) fn split_footnote_lines<'r>(
     if split_at.is_none() {
         let pitch = median_line_pitch(&lines, body);
         let mut suffix_start = lines.len();
-        while suffix_start > 1 && lines[suffix_start - 1].size <= body * 0.88 {
+        while suffix_start > 1
+            && lines
+                .get(suffix_start - 1)
+                .is_some_and(|l| l.size <= body * 0.88)
+        {
             suffix_start -= 1;
         }
-        if suffix_start < lines.len()
-            && suffix_start >= 1
-            && lines[suffix_start - 1].y - lines[suffix_start].y >= 1.25 * pitch
-            && footnote_line_marker(&lines[suffix_start]).is_some()
+        if let (Some(prev), Some(cur)) = (
+            suffix_start.checked_sub(1).and_then(|i| lines.get(i)),
+            lines.get(suffix_start),
+        ) && prev.y - cur.y >= 1.25 * pitch
+            && footnote_line_marker(cur).is_some()
         {
             split_at = Some(suffix_start);
         }
     }
 
-    if let Some(k) = split_at {
+    if let Some(k) = split_at.filter(|&k| k <= lines.len()) {
         let mut body_lines = lines;
-        let footnote_lines = body_lines.split_off(k);
+        let footnote_lines = body_lines.drain(k..).collect();
         (body_lines, footnote_lines)
     } else {
         (lines, Vec::new())
     }
+}
+
+fn footnote_line_marker_some(line: &Line<'_>) -> bool {
+    footnote_line_marker(line).is_some()
 }
 
 /// Parses footnote lines into structured [`FootnoteEntry`] values.
@@ -270,12 +282,18 @@ pub(crate) fn parse_footnotes(lines: &[Line<'_>]) -> Vec<FootnoteEntry> {
     out
 }
 
+fn pop_front_inline(inlines: &mut Vec<Inline>) {
+    if !inlines.is_empty() {
+        inlines.drain(..1);
+    }
+}
+
 /// Removes a leading footnote marker token from the first inline.
 fn strip_leading_footnote_marker(inlines: &mut Vec<Inline>) {
     if matches!(inlines.first(), Some(Inline::Superscript(_))) {
-        inlines.remove(0);
+        pop_front_inline(inlines);
         if matches!(inlines.first(), Some(Inline::Space)) {
-            inlines.remove(0);
+            pop_front_inline(inlines);
         }
         return;
     }
@@ -300,9 +318,9 @@ fn strip_leading_footnote_marker(inlines: &mut Vec<Inline>) {
     if cut > 0 {
         first.drain(..cut);
         if first.is_empty() {
-            inlines.remove(0);
+            pop_front_inline(inlines);
             if matches!(inlines.first(), Some(Inline::Space)) {
-                inlines.remove(0);
+                pop_front_inline(inlines);
             }
         }
     }
@@ -324,7 +342,7 @@ pub(crate) fn attach_footnotes(blocks: &mut Vec<Block>, footnotes: Vec<FootnoteE
         .collect();
     if !unmatched.is_empty() {
         blocks.push(Block::div(
-            Attr::new("", vec!["footnotes".into()], vec![]),
+            Attr::new("", vec![text_from("footnotes")], vec![]),
             unmatched,
         ));
     }
@@ -333,8 +351,8 @@ pub(crate) fn attach_footnotes(blocks: &mut Vec<Block>, footnotes: Vec<FootnoteE
 fn find_unused_footnote(marker: &str, footnotes: &[FootnoteEntry], used: &[bool]) -> Option<usize> {
     footnotes
         .iter()
-        .enumerate()
-        .position(|(i, f)| !used[i] && f.marker == marker)
+        .zip(used)
+        .position(|(f, &is_used)| !is_used && f.marker == marker)
 }
 
 fn rewrite_blocks(blocks: &mut [Block], footnotes: &[FootnoteEntry], used: &mut [bool]) {
@@ -461,9 +479,9 @@ fn split_trailing_inline_marker<'a>(
         .sum();
     if sup_len > 0 && sup_len < word.len() {
         let split = word.len() - sup_len;
-        let prefix = &word[..split];
+        let prefix = str_to(word, split);
         if !is_math_exponent_base(prefix)
-            && let Some(marker) = normalize_marker(&word[split..])
+            && let Some(marker) = normalize_marker(str_from(word, split))
             && let Some(idx) = find_unused_footnote(&marker, footnotes, used)
         {
             return Some((prefix, idx));
@@ -475,20 +493,20 @@ fn split_trailing_inline_marker<'a>(
         && word.len() > last.len_utf8()
     {
         let split = word.len() - last.len_utf8();
-        if let Some(marker) = normalize_marker(&word[split..])
+        if let Some(marker) = normalize_marker(str_from(word, split))
             && let Some(idx) = find_unused_footnote(&marker, footnotes, used)
         {
-            return Some((&word[..split], idx));
+            return Some((str_to(word, split), idx));
         }
     }
     // 3. Trailing bracketed `[N]` (e.g. `claim.[1]`).
     if word.ends_with(']')
         && let Some(open) = word.rfind('[')
         && open > 0
-        && let Some(marker) = normalize_marker(&word[open..])
+        && let Some(marker) = normalize_marker(str_from(word, open))
         && let Some(idx) = find_unused_footnote(&marker, footnotes, used)
     {
-        return Some((&word[..open], idx));
+        return Some((str_to(word, open), idx));
     }
     None
 }
@@ -531,8 +549,12 @@ fn rewrite_inlines(inlines: &mut Vec<Inline>, footnotes: &[FootnoteEntry], used:
                         .is_some_and(is_math_exponent_base);
                 if !matched.is_empty() && !math_exponent {
                     for idx in matched {
-                        used[idx] = true;
-                        out.push(Inline::Note(footnotes[idx].note_blocks.clone()));
+                        if let Some(u) = used.get_mut(idx) {
+                            *u = true;
+                        }
+                        if let Some(f) = footnotes.get(idx) {
+                            out.push(Inline::Note(f.note_blocks.clone()));
+                        }
                     }
                 } else {
                     out.push(Inline::Superscript(inner));
@@ -540,11 +562,15 @@ fn rewrite_inlines(inlines: &mut Vec<Inline>, footnotes: &[FootnoteEntry], used:
             }
             Inline::Str(text) => {
                 if let Some((prefix, idx)) = split_trailing_inline_marker(&text, footnotes, used) {
-                    used[idx] = true;
-                    if !prefix.is_empty() {
-                        out.push(Inline::Str(prefix.into()));
+                    if let Some(u) = used.get_mut(idx) {
+                        *u = true;
                     }
-                    out.push(Inline::Note(footnotes[idx].note_blocks.clone()));
+                    if !prefix.is_empty() {
+                        out.push(Inline::Str(text_from(prefix)));
+                    }
+                    if let Some(f) = footnotes.get(idx) {
+                        out.push(Inline::Note(f.note_blocks.clone()));
+                    }
                 } else {
                     out.push(Inline::Str(text));
                 }
@@ -637,8 +663,8 @@ fn parse_caption_text(raw: &str, starts_styled: bool) -> Option<CaptionKind> {
     if id_len == 0 || id_len > 14 {
         return None;
     }
-    let raw_id = &rest[..id_len];
-    let after = &rest[id_len..];
+    let raw_id = str_to(rest, id_len);
+    let after = str_from(rest, id_len);
     // Notice `Fig. 2.` leaves a trailing `.` inside `raw_id`.
     let has_trailing_dot = raw_id.ends_with('.');
     let id = raw_id.trim_end_matches('.');
@@ -730,6 +756,13 @@ fn cluster_graphics(
     images
 }
 
+fn merge_bbox(dst: &mut [f64; 4], src: [f64; 4]) {
+    dst[0] = dst[0].min(src[0]);
+    dst[1] = dst[1].min(src[1]);
+    dst[2] = dst[2].max(src[2]);
+    dst[3] = dst[3].max(src[3]);
+}
+
 /// Pairs nearby `Table N:` captions into `Block::Table.caption` and nearby
 /// `Figure N:` / `Fig. N.` captions with extracted image/graphic bounding boxes
 /// into `Block::Figure`.
@@ -751,35 +784,36 @@ pub(crate) fn pair_captions(
     let max_table_gap = (6.0 * body).max(48.0);
     // Candidate tuple: (vertical_dist, prefer_above_rank, table_idx, cap_idx).
     let mut pairs: Vec<(f64, u8, usize, usize)> = Vec::new();
-    for cap_idx in 0..blocks.len() {
-        let is_table_cap = match &blocks[cap_idx].block {
+    for (cap_idx, cap_block) in blocks.iter().enumerate() {
+        let is_table_cap = match &cap_block.block {
             Block::Para(inlines) => parse_caption_inlines(inlines) == Some(CaptionKind::Table),
             _ => false,
         };
         if !is_table_cap {
             continue;
         }
-        let cap_bbox = blocks[cap_idx].bbox;
+        let cap_bbox = cap_block.bbox;
         // Table immediately below this caption (`cap_idx + 1`): caption sits above table.
-        if cap_idx + 1 < blocks.len()
-            && let Block::Table(ref table) = blocks[cap_idx + 1].block
+        if let Some(next_block) = blocks.get(cap_idx + 1)
+            && let Block::Table(ref table) = next_block.block
             && table.caption.long.is_empty()
-            && h_overlaps(cap_bbox, blocks[cap_idx + 1].bbox, 28.0)
+            && h_overlaps(cap_bbox, next_block.bbox, 28.0)
         {
-            let gap = cap_bbox[1] - blocks[cap_idx + 1].bbox[3];
+            let gap = cap_bbox[1] - next_block.bbox[3];
             if (-10.0..=max_table_gap).contains(&gap) {
                 pairs.push((gap.max(0.0), 0, cap_idx + 1, cap_idx));
             }
         }
         // Table immediately above this caption (`cap_idx - 1`): caption sits below table.
-        if cap_idx > 0
-            && let Block::Table(ref table) = blocks[cap_idx - 1].block
+        if let Some(prev_idx) = cap_idx.checked_sub(1)
+            && let Some(prev_block) = blocks.get(prev_idx)
+            && let Block::Table(ref table) = prev_block.block
             && table.caption.long.is_empty()
-            && h_overlaps(cap_bbox, blocks[cap_idx - 1].bbox, 28.0)
+            && h_overlaps(cap_bbox, prev_block.bbox, 28.0)
         {
-            let gap = blocks[cap_idx - 1].bbox[1] - cap_bbox[3];
+            let gap = prev_block.bbox[1] - cap_bbox[3];
             if (-10.0..=max_table_gap).contains(&gap) {
-                pairs.push((gap.max(0.0), 1, cap_idx - 1, cap_idx));
+                pairs.push((gap.max(0.0), 1, prev_idx, cap_idx));
             }
         }
     }
@@ -790,15 +824,21 @@ pub(crate) fn pair_captions(
             .then(a.3.cmp(&b.3))
     });
     for (_, _, table_idx, cap_idx) in pairs {
-        if table_has_caption[table_idx] || remove[cap_idx] {
+        if table_has_caption.get(table_idx).copied().unwrap_or(true)
+            || remove.get(cap_idx).copied().unwrap_or(true)
+        {
             continue;
         }
-        let cap_bbox = blocks[cap_idx].bbox;
-        let cap_inlines = match &mut blocks[cap_idx].block {
+        let Some(cap_block) = blocks.get_mut(cap_idx) else {
+            continue;
+        };
+        let cap_bbox = cap_block.bbox;
+        let cap_inlines = match &mut cap_block.block {
             Block::Para(inlines) => std::mem::take(inlines),
             _ => Vec::new(),
         };
-        if let Block::Table(ref mut table) = blocks[table_idx].block
+        if let Some(tbl_block) = blocks.get_mut(table_idx)
+            && let Block::Table(ref mut table) = tbl_block.block
             && table.caption.long.is_empty()
             && !cap_inlines.is_empty()
         {
@@ -806,18 +846,19 @@ pub(crate) fn pair_captions(
                 short: None,
                 long: vec![Block::Plain(cap_inlines)],
             };
-            blocks[table_idx].bbox[0] = blocks[table_idx].bbox[0].min(cap_bbox[0]);
-            blocks[table_idx].bbox[1] = blocks[table_idx].bbox[1].min(cap_bbox[1]);
-            blocks[table_idx].bbox[2] = blocks[table_idx].bbox[2].max(cap_bbox[2]);
-            blocks[table_idx].bbox[3] = blocks[table_idx].bbox[3].max(cap_bbox[3]);
-            table_has_caption[table_idx] = true;
-            remove[cap_idx] = true;
+            merge_bbox(&mut tbl_block.bbox, cap_bbox);
+            if let Some(slot) = table_has_caption.get_mut(table_idx) {
+                *slot = true;
+            }
+            if let Some(slot) = remove.get_mut(cap_idx) {
+                *slot = true;
+            }
         }
     }
     if remove.iter().any(|&r| r) {
         let mut idx = 0usize;
         blocks.retain(|_| {
-            let keep = !remove[idx];
+            let keep = !remove.get(idx).copied().unwrap_or(false);
             idx += 1;
             keep
         });
@@ -837,17 +878,17 @@ pub(crate) fn pair_captions(
     let mut used_graphic = vec![false; candidates.len()];
     let max_fig_gap = (12.0 * body).max(140.0);
     for i in 0..blocks.len() {
-        let is_fig_caption = match &blocks[i].block {
-            Block::Para(inlines) => parse_caption_inlines(inlines) == Some(CaptionKind::Figure),
-            _ => false,
-        };
-        if !is_fig_caption {
+        let Some(cap_bbox) = blocks.get(i).and_then(|b| match &b.block {
+            Block::Para(inlines) if parse_caption_inlines(inlines) == Some(CaptionKind::Figure) => {
+                Some(b.bbox)
+            }
+            _ => None,
+        }) else {
             continue;
-        }
-        let cap_bbox = blocks[i].bbox;
+        };
         let mut best: Option<(usize, bool, f64)> = None; // (cand_idx, is_image, gap)
-        for (gi, g) in candidates.iter().enumerate() {
-            if used_graphic[gi] || !h_overlaps(g.bbox, cap_bbox, 36.0) {
+        for (gi, (g, &is_used)) in candidates.iter().zip(&used_graphic).enumerate() {
+            if is_used || !h_overlaps(g.bbox, cap_bbox, 36.0) {
                 continue;
             }
             // Graphic above caption (`g_y0 - cap_y1`) or below caption (`cap_y0 - g_y1`).
@@ -881,15 +922,20 @@ pub(crate) fn pair_captions(
                 best = Some((gi, g.is_image, gap));
             }
         }
-        if let Some((gi, _, _)) = best {
-            used_graphic[gi] = true;
-            let g_bbox = candidates[gi].bbox;
-            let cap_inlines = match &mut blocks[i].block {
+        if let Some((gi, _, _)) = best
+            && let Some(cand) = candidates.get(gi)
+            && let Some(blk) = blocks.get_mut(i)
+        {
+            if let Some(u) = used_graphic.get_mut(gi) {
+                *u = true;
+            }
+            let g_bbox = cand.bbox;
+            let cap_inlines = match &mut blk.block {
                 Block::Para(inlines) => std::mem::take(inlines),
                 _ => Vec::new(),
             };
             if !cap_inlines.is_empty() {
-                blocks[i].block = Block::figure(
+                blk.block = Block::figure(
                     Attr::default(),
                     Caption {
                         short: None,
@@ -901,10 +947,7 @@ pub(crate) fn pair_captions(
                         Target::new("", ""),
                     )])],
                 );
-                blocks[i].bbox[0] = blocks[i].bbox[0].min(g_bbox[0]);
-                blocks[i].bbox[1] = blocks[i].bbox[1].min(g_bbox[1]);
-                blocks[i].bbox[2] = blocks[i].bbox[2].max(g_bbox[2]);
-                blocks[i].bbox[3] = blocks[i].bbox[3].max(g_bbox[3]);
+                merge_bbox(&mut blk.bbox, g_bbox);
             }
         }
     }

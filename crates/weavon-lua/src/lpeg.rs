@@ -54,20 +54,24 @@ pub(crate) fn install(lua: &Lua, mode: Mode) -> mlua::Result<()> {
     crate::push::set_value(&globals, "lpeg", Value::Table(lpeg.clone()))?;
     let re = match mode {
         Mode::Full => {
-            let package: Table = globals.get("package")?;
-            let loaded: Table = package.get("loaded")?;
+            let package = crate::push::get_table(&globals, "package")?;
+            let loaded = crate::push::get_table(&package, "loaded")?;
             crate::push::set_value(&loaded, "lpeg", Value::Table(lpeg.clone()))?;
             let re: Table = re_loader(lua)?.call("re")?;
             crate::push::set_value(&loaded, "re", Value::Table(re.clone()))?;
-            let searchers: Table = package.get("searchers")?;
-            searchers.push(searcher(lua, open_lpeg)?)?;
+            let searchers = crate::push::get_table(&package, "searchers")?;
+            let re_src = crate::push::text(lua, crate::chunks::re())?;
+            let search = lua
+                .load("local l,s,ld=... return function(n) if n=='lpeg' then return l elseif n=='re' then return assert(ld(s,s)) end return nil end")
+                .call::<Function>((open_lpeg, re_src, crate::push::get_value(&globals, "load")?))?;
+            searchers.push(search)?;
             re
         }
         Mode::Restricted => restricted_re(lua, lpeg)?,
         Mode::Sandboxed => {
             let re = restricted_re(lua, lpeg.clone())?;
-            let package: Table = globals.get("package")?;
-            let loaded: Table = package.get("loaded")?;
+            let package = crate::push::get_table(&globals, "package")?;
+            let loaded = crate::push::get_table(&package, "loaded")?;
             crate::push::set_value(&loaded, "lpeg", Value::Table(lpeg.clone()))?;
             crate::push::set_value(&loaded, "re", Value::Table(re.clone()))?;
             re
@@ -92,7 +96,7 @@ fn restricted_re(lua: &Lua, lpeg: Table) -> mlua::Result<Table> {
     crate::push::set_value(
         &environment,
         "require",
-        Value::Function(lua.create_function(move |_, _: mlua::MultiValue| Ok(lpeg.clone()))?),
+        Value::Function(crate::push::const_fn(lua, Value::Table(lpeg))?),
     )?;
     let meta = lua.create_table()?;
     crate::push::set_value(&meta, "__index", Value::Table(lua.globals()))?;
@@ -102,19 +106,4 @@ fn restricted_re(lua: &Lua, lpeg: Table) -> mlua::Result<Table> {
         .set_name(source)
         .set_environment(environment)
         .call("re")
-}
-
-/// The fifth searcher of Pandoc: a loader for `lpeg` and `re`, nil for any
-/// other name.
-fn searcher(lua: &Lua, open_lpeg: Function) -> mlua::Result<Function> {
-    lua.create_function(move |lua, name: Value| {
-        let Value::String(name) = name else {
-            return Ok(Value::Nil);
-        };
-        match &*name.as_bytes() {
-            b"lpeg" => Ok(Value::Function(open_lpeg.clone())),
-            b"re" => re_loader(lua).map(Value::Function),
-            _ => Ok(Value::Nil),
-        }
-    })
 }

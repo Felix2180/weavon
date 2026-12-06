@@ -12,7 +12,7 @@ pub(crate) struct Space {
 }
 
 /// An accent command.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Mark {
     /// The text of the MathML `<mo accent="true">`.
     pub(crate) mathml: &'static str,
@@ -108,7 +108,7 @@ pub(crate) enum Exp {
     /// `\middle` with its delimiter.
     Middle(Text),
     /// An accent above or below the body.
-    Accent { body: Box<Exp>, mark: &'static Mark },
+    Accent { body: Box<Exp>, mark: Mark },
     /// An expression above or below a base, for example `\overset`.
     Stack {
         base: Box<Exp>,

@@ -41,7 +41,7 @@ impl Budget {
 
     fn check(&self) -> Peek<()> {
         match self.error.get() {
-            Some(message) => Err(PeekError::Thrown(message.into())),
+            Some(message) => Err(PeekError::throw(message.into())),
             None => Ok(()),
         }
     }

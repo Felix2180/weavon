@@ -95,8 +95,7 @@ impl Tables {
 fn tables() -> &'static Tables {
     static TABLES: OnceLock<Tables> = OnceLock::new();
     TABLES.get_or_init(|| {
-        weavon_data::inflate_zlib(include_bytes!(concat!(env!("OUT_DIR"), "/emoji.zlib")))
-            .ok()
+        crate::decompress_bwt(include_bytes!(concat!(env!("OUT_DIR"), "/emoji.bwt")))
             .and_then(|raw| String::from_utf8(raw).ok())
             .and_then(Tables::parse)
             .unwrap_or_default()

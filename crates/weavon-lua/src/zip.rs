@@ -37,7 +37,7 @@ impl UserData for LuaEntry {
 }
 
 fn thrown(error: impl std::fmt::Display) -> PeekError {
-    PeekError::Thrown(error.to_string())
+    PeekError::throw(error.to_string())
 }
 
 fn typed<T: UserData + 'static>(value: &Value, name: &str) -> Peek<AnyUserData> {
@@ -81,7 +81,7 @@ fn archive_entries(lua: &Lua, data: &AnyUserData) -> Peek<Value> {
         })
         .collect::<Peek<Vec<_>>>()?;
     let value = push::list_of(lua, ENTRIES, values)?;
-    fields.raw_set("entries", value.clone())?;
+    crate::push::raw_set_value(&fields, "entries", value.clone())?;
     Ok(value)
 }
 

@@ -14,14 +14,15 @@
 //! `/CIDToGIDMap` is `/Identity`. A PDF/A file has the sRGB output intent
 //! and the `pdfaid` XMP properties.
 
-use std::collections::{BTreeMap, HashMap};
 use std::fmt::{self, Write as _};
 use weavon_ast::SortCold as _;
 
 use weavon_core::shared::{civil_date, sha256_parts};
-use weavon_core::{Context, Diagnostic, Error, Result};
+use weavon_core::{Context, Diagnostic};
+
+use crate::{PdfResult as Result, pdf_err};
 use weavon_data::fonts::srgb_v2_icc;
-use weavon_font::{CidSystemInfo, GlyphId, subset_truetype, to_unicode_cmap};
+use weavon_font::{CidSystemInfo, GidMap, GlyphId, subset_truetype, to_unicode_cmap};
 
 use super::DocInfo;
 use super::font::{Face, Fonts};
@@ -187,69 +188,109 @@ impl PdfFile {
         self.offsets.len() as u32
     }
 
+    #[inline(never)]
     fn begin(&mut self, id: u32) {
-        self.offsets[id as usize - 1] = Some(self.buf.len());
-        self.buf.extend(format!("{id} 0 obj\n").bytes());
+        if let Some(slot) = self.offsets.get_mut((id as usize).saturating_sub(1)) {
+            *slot = Some(self.buf.len());
+        }
+        let _ = std::io::Write::write_fmt(&mut self.buf, format_args!("{id} 0 obj\n"));
     }
 
+    #[inline(never)]
     fn end(&mut self) -> Result<()> {
-        self.buf.extend(b"\nendobj\n");
+        self.buf.extend_from_slice(b"\nendobj\n");
         self.check()
     }
 
+    #[inline(never)]
     fn check(&self) -> Result<()> {
         if self.buf.len() as u64 > self.limit {
-            return Err(Error::Pdf(
-                format!("The PDF output exceeds {} bytes.", self.limit).into(),
-            ));
+            return Err(pdf_err(format!(
+                "The PDF output exceeds {} bytes.",
+                self.limit
+            )));
         }
         Ok(())
     }
 
+    #[inline(never)]
     fn object(&mut self, id: u32, body: &str) -> Result<()> {
         self.begin(id);
-        self.buf.extend(body.bytes());
+        self.buf.extend_from_slice(body.as_bytes());
+        self.end()
+    }
+
+    #[inline(never)]
+    fn object_fmt(&mut self, id: u32, args: fmt::Arguments<'_>) -> Result<()> {
+        self.begin(id);
+        let _ = std::io::Write::write_fmt(&mut self.buf, args);
         self.end()
     }
 
     /// Writes a stream object. `entries` are more dictionary entries, each
     /// with a leading space.
+    #[inline(never)]
     fn stream(&mut self, id: u32, entries: &str, data: &[u8]) -> Result<()> {
+        self.stream_fmt(id, format_args!("{entries}"), data)
+    }
+
+    #[inline(never)]
+    fn stream_fmt(&mut self, id: u32, entries: fmt::Arguments<'_>, data: &[u8]) -> Result<()> {
         self.begin(id);
-        self.buf
-            .extend(format!("<< /Length {}{entries} >>\nstream\n", data.len()).bytes());
-        self.buf.extend(data);
-        self.buf.extend(b"\nendstream");
+        let _ = std::io::Write::write_fmt(
+            &mut self.buf,
+            format_args!("<< /Length {}{entries} >>\nstream\n", data.len()),
+        );
+        self.buf.extend_from_slice(data);
+        self.buf.extend_from_slice(b"\nendstream");
         self.end()
     }
 
     /// Writes a stream object with the data compressed by zlib.
+    #[inline(never)]
     fn flate_stream(&mut self, id: u32, entries: &str, data: &[u8]) -> Result<()> {
-        let compressed = deflate(data).map_err(|error| {
-            Error::Pdf(format!("The stream compression failed: {error}").into())
-        })?;
-        self.stream(id, &format!(" /Filter /FlateDecode{entries}"), &compressed)
+        self.flate_stream_fmt(id, format_args!("{entries}"), data)
+    }
+
+    #[inline(never)]
+    fn flate_stream_fmt(
+        &mut self,
+        id: u32,
+        entries: fmt::Arguments<'_>,
+        data: &[u8],
+    ) -> Result<()> {
+        let compressed = deflate(data)
+            .map_err(|error| pdf_err(format!("The stream compression failed: {error}")))?;
+        self.stream_fmt(
+            id,
+            format_args!(" /Filter /FlateDecode{entries}"),
+            &compressed,
+        )
     }
 
     fn finish(mut self, root: u32, info: u32, salt: &[u8]) -> Result<Vec<u8>> {
-        let id: String = sha256_parts(&[&self.buf, salt])[..16]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let mut id = String::with_capacity(32);
+        for &byte in &sha256_parts(&[&self.buf, salt])[..16] {
+            let _ = write!(id, "{byte:02x}");
+        }
         let start = self.buf.len();
         let size = self.offsets.len() + 1;
-        let mut table = format!("xref\n0 {size}\n0000000000 65535 f \n");
-        for offset in &self.offsets {
-            let offset = offset.ok_or_else(|| {
-                Error::Pdf("The embedded PDF engine left an object unwritten.".into())
-            })?;
-            let _ = writeln!(table, "{offset:010} 00000 n ");
-        }
-        let _ = write!(
-            table,
-            "trailer\n<< /Size {size} /Root {root} 0 R /Info {info} 0 R /ID [<{id}> <{id}>] >>\nstartxref\n{start}\n%%EOF\n"
+        let _ = std::io::Write::write_fmt(
+            &mut self.buf,
+            format_args!("xref\n0 {size}\n0000000000 65535 f \n"),
         );
-        self.buf.extend(table.bytes());
+        for offset in &self.offsets {
+            let offset = offset
+                .ok_or_else(|| pdf_err("The embedded PDF engine left an object unwritten."))?;
+            let _ =
+                std::io::Write::write_fmt(&mut self.buf, format_args!("{offset:010} 00000 n \n"));
+        }
+        let _ = std::io::Write::write_fmt(
+            &mut self.buf,
+            format_args!(
+                "trailer\n<< /Size {size} /Root {root} 0 R /Info {info} 0 R /ID [<{id}> <{id}>] >>\nstartxref\n{start}\n%%EOF\n"
+            ),
+        );
         self.check()?;
         Ok(self.buf)
     }
@@ -268,9 +309,8 @@ pub(super) fn assemble(
 ) -> Result<Vec<u8>> {
     let has_attachments = !attachments.prepend.is_empty() || !attachments.append.is_empty();
     if profile.ua && has_attachments {
-        return Err(Error::Pdf(
-            "PDF/UA-1 cannot be combined with prepended or appended PDFs because imported pages cannot preserve full /StructTreeRoot and /ParentTree remapping."
-                .into(),
+        return Err(pdf_err(
+            "PDF/UA-1 cannot be combined with prepended or appended PDFs because imported pages cannot preserve full /StructTreeRoot and /ParentTree remapping.",
         ));
     }
     if profile.archive.is_some() {
@@ -288,7 +328,7 @@ pub(super) fn assemble(
                         "E_PDF_PDFA_CMYK_ATTACHMENT",
                         message.clone(),
                     ));
-                    return Err(Error::Pdf(message.into()));
+                    return Err(pdf_err(message));
                 }
             }
         }
@@ -370,7 +410,8 @@ pub(super) fn assemble(
     }
 
     let dest = |page: usize, x: f64, y: f64| {
-        format!("[{} 0 R /XYZ {} {} null]", page_ids[page].0, Num(x), Num(y))
+        let page_id = page_ids.get(page).map_or(0, |p| p.0);
+        format!("[{page_id} 0 R /XYZ {} {} null]", Num(x), Num(y))
     };
 
     // Each tagged annotation gets a parent tree key after the page keys.
@@ -403,9 +444,9 @@ pub(super) fn assemble(
         let parent = tagged.as_ref().map_or(String::new(), |tagged| {
             format!(" /StructParent {}", tagged.key)
         });
-        file.object(
+        file.object_fmt(
             id,
-            &format!(
+            format_args!(
                 "<< /Type /Annot /Subtype /Link /Rect [{} {} {} {}] /Border [0 0 0] {target} /F 4{contents}{parent} >>",
                 Num(x1),
                 Num(y1),
@@ -473,9 +514,9 @@ pub(super) fn assemble(
         } else {
             format!(" /Annots [{} ]", annots)
         };
-        file.object(
+        file.object_fmt(
             page_id,
-            &format!(
+            format_args!(
                 "<< /Type /Page /Parent {pages} 0 R /MediaBox {media_box} /Resources {resources} 0 R /Contents {content_id} 0 R{annots} /StructParents {index} /Tabs /S >>"
             ),
         )?;
@@ -498,12 +539,17 @@ pub(super) fn assemble(
         all_page_ids.extend(doc_page_ids.iter().map(|(id, _)| *id));
     }
 
-    let kids: Vec<String> = all_page_ids.iter().map(|id| format!("{id} 0 R")).collect();
-    file.object(
+    let mut kids = String::new();
+    for (idx, id) in all_page_ids.iter().enumerate() {
+        if idx > 0 {
+            kids.push(' ');
+        }
+        let _ = write!(kids, "{id} 0 R");
+    }
+    file.object_fmt(
         pages,
-        &format!(
-            "<< /Type /Pages /Kids [{}] /Count {} >>",
-            kids.join(" "),
+        format_args!(
+            "<< /Type /Pages /Kids [{kids}] /Count {} >>",
             all_page_ids.len()
         ),
     )?;
@@ -559,9 +605,7 @@ pub(super) fn assemble(
         Some(_) => {
             let icc = srgb_v2_icc();
             if icc.is_empty() {
-                return Err(Error::Pdf(
-                    "The sRGB color profile for PDF/A is missing.".into(),
-                ));
+                return Err(pdf_err("The sRGB color profile for PDF/A is missing."));
             }
             let id = file.alloc();
             file.flate_stream(id, " /N 3", icc)?;
@@ -598,9 +642,9 @@ pub(super) fn assemble(
     } else {
         " /MarkInfo << /Marked true >>"
     };
-    file.object(
+    file.object_fmt(
         catalog,
-        &format!(
+        format_args!(
             "<< /Type /Catalog /Pages {pages} 0 R{outlines}{names} /Lang {lang} /ViewerPreferences << /DisplayDocTitle true >>{mark_info} /StructTreeRoot {} 0 R /Metadata {metadata} 0 R{intents} >>",
             tree.root
         ),
@@ -630,9 +674,9 @@ fn write_image(file: &mut PdfFile, image: &Image, id: u32, alpha_id: Option<u32>
     }
     file.stream(id, &entries, &image.data)?;
     if let (Some(alpha_id), Some(alpha)) = (alpha_id, &image.alpha) {
-        file.stream(
+        file.stream_fmt(
             alpha_id,
-            &format!("{size} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode"),
+            format_args!("{size} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode"),
             alpha,
         )?;
     }
@@ -758,7 +802,7 @@ xmlns:pdfaProperty=\"http://www.aiim.org/pdfa/ns/property#\">\n\
 </rdf:Description>\n";
 
 /// The subset glyph ID of each glyph, for each font resource name.
-type GlyphMaps = HashMap<String, BTreeMap<GlyphId, u16>>;
+type GlyphMaps = Vec<(String, GidMap)>;
 
 /// The PDF objects of one embedded font program.
 struct FaceObjects {
@@ -775,7 +819,7 @@ struct FaceObjects {
     cap_height: i64,
     italic_angle: f64,
     /// The subset glyph ID of each glyph, or `None` when the IDs stay.
-    map: Option<BTreeMap<GlyphId, u16>>,
+    map: Option<GidMap>,
     /// The `/CIDSystemInfo` dictionary: the character collection of a
     /// CID-keyed CFF face, else `Adobe-Identity-0`.
     system_info: String,
@@ -805,14 +849,16 @@ struct WrittenFonts {
 /// entries and the glyph map of each resource name.
 fn write_fonts(file: &mut PdfFile, fonts: &Fonts, context: &mut Context) -> Result<WrittenFonts> {
     let mut entries = String::new();
-    let mut maps = HashMap::new();
+    let mut maps: GlyphMaps = Vec::new();
     let mut embedded: Vec<Option<FaceObjects>> = fonts.faces.iter().map(|_| None).collect();
     for variant in &fonts.variants {
         context.check_deadline()?;
         let Some(face) = fonts.faces.get(variant.face) else {
             continue;
         };
-        let slot = &mut embedded[variant.face];
+        let Some(slot) = embedded.get_mut(variant.face) else {
+            continue;
+        };
         if slot.is_none() {
             *slot = Some(embed_face(file, face, context)?);
         }
@@ -820,7 +866,11 @@ fn write_fonts(file: &mut PdfFile, fonts: &Fonts, context: &mut Context) -> Resu
             continue;
         };
         if let Some(map) = &objects.map {
-            maps.insert(variant.name.clone(), map.clone());
+            if let Some(slot) = maps.iter_mut().find(|(k, _)| k == &variant.name) {
+                slot.1 = map.clone();
+            } else {
+                maps.push((variant.name.clone(), map.clone()));
+            }
         }
         let mono = face.mono;
         let bold = variant.bold || face.bold;
@@ -842,9 +892,9 @@ fn write_fonts(file: &mut PdfFile, fonts: &Fonts, context: &mut Context) -> Resu
         };
         let [x1, y1, x2, y2] = objects.bbox;
         let (descriptor, cid, type0) = (file.alloc(), file.alloc(), file.alloc());
-        file.object(
+        file.object_fmt(
             descriptor,
-            &format!(
+            format_args!(
                 "<< /Type /FontDescriptor /FontName /{name} /Flags {flags} /FontBBox [{x1} {y1} {x2} {y2}] /ItalicAngle {} /Ascent {} /Descent {} /CapHeight {} /StemV {} /FontWeight {} /{} {} 0 R >>",
                 Num(angle),
                 objects.ascent,
@@ -861,16 +911,16 @@ fn write_fonts(file: &mut PdfFile, fonts: &Fonts, context: &mut Context) -> Resu
         } else {
             ("CIDFontType2", " /CIDToGIDMap /Identity")
         };
-        file.object(
+        file.object_fmt(
             cid,
-            &format!(
+            format_args!(
                 "<< /Type /Font /Subtype /{subtype} /BaseFont /{name} /CIDSystemInfo {} /FontDescriptor {descriptor} 0 R /W {}{map} >>",
                 objects.system_info, objects.widths
             ),
         )?;
-        file.object(
+        file.object_fmt(
             type0,
-            &format!(
+            format_args!(
                 "<< /Type /Font /Subtype /Type0 /BaseFont /{name} /Encoding /Identity-H /DescendantFonts [{cid} 0 R] /ToUnicode {} 0 R >>",
                 objects.to_unicode
             ),
@@ -891,13 +941,13 @@ fn embed_face(file: &mut PdfFile, face: &Face, context: &mut Context) -> Result<
         data.standalone_sfnt()
             .map(std::borrow::Cow::into_owned)
             .map_err(|error| {
-                Error::Pdf(
-                    format!("The embedded PDF engine cannot extract a font face: {error}.").into(),
-                )
+                pdf_err(format!(
+                    "The embedded PDF engine cannot extract a font face: {error}."
+                ))
             })
     };
     let upem = i64::from(data.units_per_em().max(1));
-    let scale = |value: i64| value * 1000 / upem;
+    let scale = |value: i64| value.wrapping_mul(1000).checked_div(upem).unwrap_or(0);
     // The widths and the `/ToUnicode` CMap of the used glyphs, by the code
     // that the content stream gives for each glyph.
     let coded = |code: &dyn Fn(GlyphId) -> u16| -> (Vec<(u16, u16)>, Vec<u8>) {
@@ -932,11 +982,12 @@ fn embed_face(file: &mut PdfFile, face: &Face, context: &mut Context) -> Result<
             // The content stream selects the glyphs of a CID-keyed face by CID.
             Some(cids) => {
                 let cid = |glyph: GlyphId| cids.get(usize::from(glyph.0)).copied().unwrap_or(0);
-                let map = face
-                    .used
-                    .keys()
-                    .map(|glyph| (*glyph, cid(*glyph)))
-                    .collect();
+                let map = GidMap::from_sorted(
+                    face.used
+                        .keys()
+                        .map(|glyph| (*glyph, cid(*glyph)))
+                        .collect(),
+                );
                 let (widths, cmap) = coded(&cid);
                 (standalone()?, Some(map), widths, cmap)
             }
@@ -1057,7 +1108,7 @@ pub(super) fn remap_glyphs(content: &str, maps: &GlyphMaps) -> String {
     }
     let bytes = content.as_bytes();
     let mut out = String::with_capacity(content.len());
-    let mut map: Option<&BTreeMap<GlyphId, u16>> = None;
+    let mut map: Option<&GidMap> = None;
     let mut name: &str = "";
     let mut copied = 0;
     let mut index = 0;
@@ -1074,18 +1125,23 @@ pub(super) fn remap_glyphs(content: &str, maps: &GlyphMaps) -> String {
                 index += 2;
             }
             b'<' => {
-                let end = content[index..]
-                    .find('>')
+                let end = content
+                    .get(index..)
+                    .and_then(|s| s.find('>'))
                     .map_or(bytes.len(), |end| index + end);
                 if let Some(map) = map.filter(|_| depth == 0) {
-                    out.push_str(&content[copied..=index]);
-                    for chunk in bytes[index + 1..end].chunks(4) {
-                        let glyph = std::str::from_utf8(chunk)
-                            .ok()
-                            .and_then(|hex| u16::from_str_radix(hex, 16).ok())
-                            .unwrap_or(0);
-                        let mapped = map.get(&GlyphId(glyph)).copied().unwrap_or(0);
-                        let _ = write!(out, "{mapped:04X}");
+                    if let Some(prefix) = content.get(copied..=index) {
+                        out.push_str(prefix);
+                    }
+                    if let Some(hex_bytes) = bytes.get(index + 1..end) {
+                        for chunk in hex_bytes.chunks(4) {
+                            let glyph = std::str::from_utf8(chunk)
+                                .ok()
+                                .and_then(|hex| u16::from_str_radix(hex, 16).ok())
+                                .unwrap_or(0);
+                            let mapped = map.get(&GlyphId(glyph)).copied().unwrap_or(0);
+                            let _ = write!(out, "{mapped:04X}");
+                        }
                     }
                     copied = end;
                 }
@@ -1094,28 +1150,30 @@ pub(super) fn remap_glyphs(content: &str, maps: &GlyphMaps) -> String {
             b'/' => {
                 let start = index + 1;
                 let mut end = start;
-                while end < bytes.len()
-                    && !matches!(bytes[end], b' ' | b'\n' | b'/' | b'<' | b'>' | b'[' | b'(')
+                while bytes
+                    .get(end)
+                    .is_some_and(|b| !matches!(b, b' ' | b'\n' | b'/' | b'<' | b'>' | b'[' | b'('))
                 {
                     end += 1;
                 }
-                name = &content[start..end];
+                name = content.get(start..end).unwrap_or("");
                 index = end;
             }
             b'T' if bytes.get(index + 1) == Some(&b'f')
-                && index > 0
-                && bytes[index - 1] == b' '
+                && index.checked_sub(1).and_then(|i| bytes.get(i)) == Some(&b' ')
                 && bytes
                     .get(index + 2)
                     .is_none_or(|next| matches!(next, b' ' | b'\n')) =>
             {
-                map = maps.get(name);
+                map = maps.iter().find(|(k, _)| k == name).map(|(_, v)| v);
                 index += 2;
             }
             _ => index += 1,
         }
     }
-    out.push_str(&content[copied.min(content.len())..]);
+    if let Some(tail) = content.get(copied.min(content.len())..) {
+        out.push_str(tail);
+    }
     out
 }
 
@@ -1154,9 +1212,9 @@ fn write_form(
                     "<< /Font <<{font_entries} >> /ExtGState <<{gs_dict} >> /ProcSet [/PDF /Text] >>"
                 )
             };
-            file.flate_stream(
+            file.flate_stream_fmt(
                 id,
-                &format!(
+                format_args!(
                     " /Type /XObject /Subtype /Form /BBox [0 0 {} {}] /Matrix [{} 0 0 {} 0 0] /Resources {res_ref}",
                     Num(w),
                     Num(h),
@@ -1167,9 +1225,11 @@ fn write_form(
             )
         }
         Form::Page(page) => write_page_form(file, page, id),
-        Form::Svg { .. } => file.flate_stream(
+        Form::Svg { .. } => file.flate_stream_fmt(
             id,
-            &format!(" /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources {resources} 0 R"),
+            format_args!(
+                " /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources {resources} 0 R"
+            ),
             b"",
         ),
     }
@@ -1300,9 +1360,9 @@ fn write_imported_document(
         let user_unit = page
             .user_unit
             .map_or(String::new(), |u| format!(" /UserUnit {}", Real(u)));
-        file.object(
+        file.object_fmt(
             page_id,
-            &format!(
+            format_args!(
                 "<< /Type /Page /Parent {pages_parent} 0 R /MediaBox {media_box}{crop_box}{rotate}{user_unit}{group}{annots} /Resources {resources_str} /Contents {content_id} 0 R >>"
             ),
         )?;
@@ -1384,17 +1444,22 @@ fn write_outlines(
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); count];
     let mut top: Vec<usize> = Vec::new();
     let mut stack: Vec<usize> = Vec::new();
+    let id_of = |idx: usize| ids.get(idx).copied().unwrap_or(0);
     for (index, outline) in outlines.iter().enumerate() {
         while stack
             .last()
-            .is_some_and(|&open| outlines[open].level >= outline.level)
+            .is_some_and(|&open| outlines.get(open).is_some_and(|o| o.level >= outline.level))
         {
             stack.pop();
         }
         match stack.last() {
             Some(&open) => {
-                parent[index] = Some(open);
-                children[open].push(index);
+                if let Some(slot) = parent.get_mut(index) {
+                    *slot = Some(open);
+                }
+                if let Some(list) = children.get_mut(open) {
+                    list.push(index);
+                }
             }
             None => top.push(index),
         }
@@ -1404,16 +1469,23 @@ fn write_outlines(
     // pass gives the descendant counts.
     let mut descendants = vec![0usize; count];
     for index in (0..count).rev() {
-        if let Some(open) = parent[index] {
-            descendants[open] += descendants[index] + 1;
+        if let Some(open) = parent.get(index).copied().flatten() {
+            let add = descendants.get(index).copied().unwrap_or(0) + 1;
+            if let Some(slot) = descendants.get_mut(open) {
+                *slot += add;
+            }
         }
     }
     let mut prev: Vec<Option<usize>> = vec![None; count];
     let mut next: Vec<Option<usize>> = vec![None; count];
     for list in children.iter().chain(std::iter::once(&top)) {
-        for pair in list.windows(2) {
-            next[pair[0]] = Some(pair[1]);
-            prev[pair[1]] = Some(pair[0]);
+        for &[a, b] in list.array_windows::<2>() {
+            if let Some(slot) = next.get_mut(a) {
+                *slot = Some(b);
+            }
+            if let Some(slot) = prev.get_mut(b) {
+                *slot = Some(a);
+            }
         }
     }
     for (index, outline) in outlines.iter().enumerate() {
@@ -1423,19 +1495,23 @@ fn write_outlines(
         let mut body = format!(
             "<< /Title {} /Parent {} 0 R",
             text_string(&outline.title),
-            parent[index].map_or(root, |open| ids[open])
+            parent.get(index).copied().flatten().map_or(root, id_of)
         );
-        if let Some(before) = prev[index] {
-            let _ = write!(body, " /Prev {} 0 R", ids[before]);
+        if let Some(before) = prev.get(index).copied().flatten() {
+            let _ = write!(body, " /Prev {} 0 R", id_of(before));
         }
-        if let Some(after) = next[index] {
-            let _ = write!(body, " /Next {} 0 R", ids[after]);
+        if let Some(after) = next.get(index).copied().flatten() {
+            let _ = write!(body, " /Next {} 0 R", id_of(after));
         }
-        if let (Some(&first), Some(&last)) = (children[index].first(), children[index].last()) {
+        if let Some(ch) = children.get(index)
+            && let (Some(&first), Some(&last)) = (ch.first(), ch.last())
+        {
             let _ = write!(
                 body,
                 " /First {} 0 R /Last {} 0 R /Count {}",
-                ids[first], ids[last], descendants[index]
+                id_of(first),
+                id_of(last),
+                descendants.get(index).copied().unwrap_or(0)
             );
         }
         let _ = write!(
@@ -1443,13 +1519,13 @@ fn write_outlines(
             " /Dest {} >>",
             dest(outline.page, outline.x, outline.y)
         );
-        file.object(ids[index], &body)?;
+        file.object(id_of(index), &body)?;
     }
-    let first = top.first().map_or(0, |&index| ids[index]);
-    let last = top.last().map_or(0, |&index| ids[index]);
-    file.object(
+    let first = top.first().map_or(0, |&index| id_of(index));
+    let last = top.last().map_or(0, |&index| id_of(index));
+    file.object_fmt(
         root,
-        &format!("<< /Type /Outlines /First {first} 0 R /Last {last} 0 R /Count {count} >>"),
+        format_args!("<< /Type /Outlines /First {first} 0 R /Last {last} 0 R /Count {count} >>"),
     )
 }
 
@@ -1491,10 +1567,10 @@ mod tests {
 
     #[test]
     fn remapping_keeps_the_hex_strings_of_dictionaries() {
-        let maps: GlyphMaps = HashMap::from([(
+        let maps: GlyphMaps = vec![(
             "F1".to_owned(),
-            BTreeMap::from([(GlyphId(9), 3), (GlyphId(5), 4)]),
-        )]);
+            GidMap::from([(GlyphId(9), 3), (GlyphId(5), 4)]),
+        )];
         let content = "/Artifact <</Type /Pagination /Subtype /Footer>> BDC EMC /P <</MCID 0>> BDC BT /F1 11 Tf <0005> Tj /Span << /ActualText <FEFF2215> >> BDC /F1 11 Tf <0009> Tj EMC ET EMC";
         assert_eq!(
             remap_glyphs(content, &maps),

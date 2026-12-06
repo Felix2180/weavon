@@ -109,7 +109,7 @@ impl<'a> Scanner<'a> {
     /// Reads one event. Offsets are valid string boundaries for UTF-8 input.
     pub fn read(&mut self) -> Result<Token, Error> {
         let start = self.at;
-        let bytes = &self.bytes[start..];
+        let bytes = self.bytes.get(start..).unwrap_or_default();
         let (kind, head, tail, length) = match bytes.first() {
             None => (Kind::Eof, 0, 0, 0),
             Some(b'<') => match markup(bytes) {
@@ -120,7 +120,9 @@ impl<'a> Scanner<'a> {
                 }
             },
             Some(b'&') => {
-                let end = bytes[1..]
+                let end = bytes
+                    .get(1..)
+                    .unwrap_or_default()
                     .iter()
                     .position(|b| matches!(b, b';' | b'<' | b'&'))
                     .map_or(bytes.len(), |at| at + 1);
@@ -140,7 +142,12 @@ impl<'a> Scanner<'a> {
         };
         self.at += length;
         let body = (start + head)..(self.at - tail);
-        if kind == Kind::Doctype && self.bytes[body.clone()].iter().all(|&b| is_space(b)) {
+        if kind == Kind::Doctype
+            && self
+                .bytes
+                .get(body.clone())
+                .is_some_and(|s| s.iter().all(|&b| is_space(b)))
+        {
             return Err(Error::DoctypeName);
         }
         Ok(Token { kind, body })
@@ -150,7 +157,7 @@ impl<'a> Scanner<'a> {
 fn markup(bytes: &[u8]) -> Result<(Kind, usize, usize, usize), Error> {
     let (kind, head, delimiter, error) = match bytes.get(1) {
         Some(b'?') => {
-            let body = &bytes[2..];
+            let body = bytes.get(2..).unwrap_or_default();
             let rest = body.strip_prefix(b"xml");
             let length = terminated(body, b"?>").ok_or_else(|| {
                 if rest.is_some_and(|r| r.first().is_none_or(|&b| b == b'?' || is_space(b))) {
@@ -159,11 +166,12 @@ fn markup(bytes: &[u8]) -> Result<(Kind, usize, usize, usize), Error> {
                     Error::Pi
                 }
             })?;
-            let kind = if rest.is_some_and(|r| length == 5 || is_space(r[0])) {
-                Kind::Declaration
-            } else {
-                Kind::Pi
-            };
+            let kind =
+                if rest.is_some_and(|r| length == 5 || r.first().is_some_and(|&b| is_space(b))) {
+                    Kind::Declaration
+                } else {
+                    Kind::Pi
+                };
             return Ok((kind, 2, 2, 2 + length));
         }
         Some(b'!') if bytes.starts_with(b"<!--") => {
@@ -179,24 +187,25 @@ fn markup(bytes: &[u8]) -> Result<(Kind, usize, usize, usize), Error> {
             {
                 return Err(Error::Bang);
             }
-            let body = &bytes[9..];
+            let body = bytes.get(9..).unwrap_or_default();
             let end = doctype_end(body).ok_or(Error::Doctype)?;
             return Ok((Kind::Doctype, 9, 1, 9 + end + 1));
         }
         Some(b'/') => {
-            let end = find_byte(&bytes[2..], b'>').ok_or(Error::Tag)?;
+            let end = find_byte(bytes.get(2..).unwrap_or_default(), b'>').ok_or(Error::Tag)?;
             return Ok((Kind::End, 2, 1, 2 + end + 1));
         }
         _ => {
-            let end = 1 + unquoted_end(&bytes[1..], false)?;
-            return if bytes[end - 1] == b'/' {
+            let end = 1 + unquoted_end(bytes.get(1..).unwrap_or_default(), false)?;
+            return if bytes.get(end - 1) == Some(&b'/') {
                 Ok((Kind::Empty, 1, 2, end + 1))
             } else {
                 Ok((Kind::Start, 1, 1, end + 1))
             };
         }
     };
-    let length = head + terminated(&bytes[head..], delimiter).ok_or(error)?;
+    let length =
+        head + terminated(bytes.get(head..).unwrap_or_default(), delimiter).ok_or(error)?;
     Ok((kind, head, delimiter.len(), length))
 }
 
@@ -213,33 +222,40 @@ fn terminated(bytes: &[u8], delimiter: &[u8]) -> Option<usize> {
 
 fn unquoted_end(bytes: &[u8], doctype_head: bool) -> Result<usize, Error> {
     let mut at = 0;
-    while let Some(index) = bytes[at..]
+    while let Some(index) = bytes
+        .get(at..)
+        .unwrap_or_default()
         .iter()
         .position(|&b| matches!(b, b'>' | b'\'' | b'"') || (doctype_head && b == b'['))
     {
         at += index;
-        let byte = bytes[at];
+        let Some(&byte) = bytes.get(at) else {
+            break;
+        };
         if matches!(byte, b'>' | b'[') {
             return Ok(at);
         }
         at += 1;
-        at += find_byte(&bytes[at..], byte).ok_or(Error::Quote(byte))? + 1;
+        at += find_byte(bytes.get(at..).unwrap_or_default(), byte).ok_or(Error::Quote(byte))? + 1;
     }
     Err(Error::Tag)
 }
 
 fn doctype_end(bytes: &[u8]) -> Option<usize> {
     let mut at = unquoted_end(bytes, true).ok()?;
-    if bytes[at] == b'>' {
+    if bytes.get(at) == Some(&b'>') {
         return Some(at);
     }
     at += 1;
     loop {
-        at += bytes[at..].iter().position(|b| matches!(b, b'<' | b']'))?;
-        if bytes[at] == b']' {
-            return Some(at + 1 + find_byte(&bytes[at + 1..], b'>')?);
+        at += bytes
+            .get(at..)?
+            .iter()
+            .position(|b| matches!(b, b'<' | b']'))?;
+        if bytes.get(at) == Some(&b']') {
+            return Some(at + 1 + find_byte(bytes.get(at + 1..)?, b'>')?);
         }
-        at += dtd_markup_len(&bytes[at..])?;
+        at += dtd_markup_len(bytes.get(at..)?)?;
     }
 }
 
@@ -361,11 +377,12 @@ impl<'a> Attributes<'a> {
     /// Reads the next attribute.
     pub fn read(&mut self) -> Result<Option<Attribute<'a>>, AttributeError> {
         let bytes = self.raw.as_bytes();
-        let skip_space = |at| {
-            at + bytes[at..]
+        let skip_space = |at: usize| {
+            let slice = bytes.get(at..).unwrap_or_default();
+            at + slice
                 .iter()
                 .position(|&b| !is_space(b))
-                .unwrap_or(bytes.len() - at)
+                .unwrap_or(slice.len())
         };
         let at = skip_space(self.at);
         let error = |incomplete| AttributeError { at, incomplete };
@@ -378,8 +395,9 @@ impl<'a> Attributes<'a> {
         if at == self.at {
             return Err(error(false));
         }
+        let name_slice = bytes.get(at..).unwrap_or_default();
         let name_end = at
-            + bytes[at..]
+            + name_slice
                 .iter()
                 .position(|&b| {
                     is_space(b)
@@ -388,7 +406,7 @@ impl<'a> Attributes<'a> {
                             b'/' | b'>' | b'<' | b'=' | b'"' | b'\'' | b'?' | b'!' | b'&' | b';'
                         )
                 })
-                .unwrap_or(bytes.len() - at);
+                .unwrap_or(name_slice.len());
         let equals = skip_space(name_end);
         if at == name_end || bytes.get(equals) != Some(&b'=') {
             return Err(error(
@@ -402,8 +420,9 @@ impl<'a> Attributes<'a> {
             Some(_) => return Err(error(false)),
         };
         let value_start = quote_at + 1;
-        let value_end =
-            value_start + find_byte(&bytes[value_start..], quote).ok_or_else(|| error(false))?;
+        let value_end = value_start
+            + find_byte(bytes.get(value_start..).unwrap_or_default(), quote)
+                .ok_or_else(|| error(false))?;
         self.at = value_end + 1;
         if let Some(&next) = bytes.get(self.at)
             && !(is_space(next) || (!self.bounded && matches!(next, b'>' | b'/')))
@@ -412,8 +431,8 @@ impl<'a> Attributes<'a> {
         }
         Ok(Some(Attribute {
             at,
-            name: &self.raw[at..name_end],
-            value: &self.raw[value_start..value_end],
+            name: self.raw.get(at..name_end).unwrap_or(""),
+            value: self.raw.get(value_start..value_end).unwrap_or(""),
         }))
     }
 }
@@ -442,8 +461,8 @@ impl<'a> AttributeNames<'a> {
         if let Some(large) = &mut self.large {
             return large.insert(attr.name, attr.at);
         }
-        for &(start, end) in &self.small[..self.count] {
-            if self.raw[start..end] == *attr.name {
+        for &(start, end) in self.small.get(..self.count).unwrap_or_default() {
+            if self.raw.get(start..end) == Some(attr.name) {
                 return Some(start);
             }
         }
@@ -453,7 +472,9 @@ impl<'a> AttributeNames<'a> {
         } else {
             let mut large = HashMap::with_capacity(self.small.len() * 2);
             for (start, end) in self.small {
-                large.insert(&self.raw[start..end], start);
+                if let Some(k) = self.raw.get(start..end) {
+                    large.insert(k, start);
+                }
             }
             large.insert(attr.name, attr.at);
             self.large = Some(large);

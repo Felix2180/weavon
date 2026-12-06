@@ -9,15 +9,38 @@
 //! child process. The coordinator decides whether these parts move into
 //! the `Host` contract (report of session 5).
 
-use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
 
+use weavon_ast::SortCold as _;
 use weavon_core::ProcessOutput;
 
-/// Names and values of environment variables.
-pub(crate) type Variables = BTreeMap<String, String>;
+/// Names and values of environment variables, kept sorted by name.
+pub(crate) type Variables = Vec<(String, String)>;
+
+/// Inserts or replaces an environment variable in sorted order.
+pub(crate) fn set_variable(vars: &mut Variables, name: String, value: String) {
+    match vars.binary_search_by(|(k, _)| k.cmp(&name)) {
+        Ok(idx) => vars[idx].1 = value,
+        Err(idx) => vars.insert(idx, (name, value)),
+    }
+}
+
+/// Converts a list of `(name, value)` pairs into a sorted [`Variables`] list,
+/// keeping the last value for duplicate names.
+pub(crate) fn variables_from_pairs(mut pairs: Vec<(String, String)>) -> Variables {
+    pairs.sort_cold_by(|a, b| a.0.cmp(&b.0));
+    pairs.dedup_by(|later, earlier| {
+        if later.0 == earlier.0 {
+            earlier.1 = std::mem::take(&mut later.1);
+            true
+        } else {
+            false
+        }
+    });
+    pairs
+}
 
 /// The environment that the system functions of one Lua state see.
 #[derive(Debug, Default)]
@@ -77,7 +100,10 @@ impl Os {
     /// The bytes of one variable.
     pub(crate) fn variable(&self, name: &str) -> Option<Vec<u8>> {
         match &self.replaced {
-            Some(variables) => variables.get(name).map(|value| value.as_bytes().to_vec()),
+            Some(variables) => variables
+                .binary_search_by(|(k, _)| k.as_str().cmp(name))
+                .ok()
+                .map(|idx| variables[idx].1.as_bytes().to_vec()),
             None => std::env::var_os(name).map(|value| os_bytes(&value)),
         }
     }
@@ -131,7 +157,9 @@ impl Os {
     ) -> io::Result<ProcessOutput> {
         let mut process = shell_process(command);
         if let Some(variables) = &self.replaced {
-            process.env_clear().envs(variables);
+            process
+                .env_clear()
+                .envs(variables.iter().map(|(k, v)| (k.as_str(), v.as_str())));
         }
         process
             .stdin(if input.is_some() {
@@ -171,7 +199,9 @@ impl Os {
             command.current_dir(directory);
         }
         if let Some(variables) = options.environment.as_ref().or(self.replaced.as_ref()) {
-            command.env_clear().envs(variables);
+            command
+                .env_clear()
+                .envs(variables.iter().map(|(k, v)| (k.as_str(), v.as_str())));
         }
         finish(command, input)
     }

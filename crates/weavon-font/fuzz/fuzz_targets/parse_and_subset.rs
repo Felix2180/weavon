@@ -53,7 +53,7 @@ fuzz_target!(|data: &[u8]| {
     let mut used = GlyphSet::new();
     for c in TEXT.chars() {
         if let Some(g) = face.glyph(c) {
-            used.entry(g).or_default().push(c);
+            used.entry_or_default(g).push(c);
         }
     }
     for g in 0..face.num_glyphs().min(256) {

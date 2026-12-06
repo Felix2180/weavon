@@ -20,21 +20,177 @@ const LUA_SOURCES: [&str; 5] = [
     "src/sandbox.lua",
 ];
 
+/// Strips single-line comments and leading indentation from Lua source while
+/// preserving strings (`'...'`, `"..."`, `[=[...]=]`), long comments, and exact
+/// line numbers (`\n` count) so tracebacks stay identical.
+fn minify_lua(source: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(source.len());
+    let mut i = 0;
+    let n = source.len();
+    let mut line_start = true;
+    while i < n {
+        if line_start {
+            while i < n && matches!(source[i], b' ' | b'\t') {
+                i += 1;
+            }
+            line_start = false;
+            if i >= n {
+                break;
+            }
+        }
+        let b = source[i];
+        // Short string literal: `'...'` or `"..."`
+        if b == b'"' || b == b'\'' {
+            let quote = b;
+            out.push(b);
+            i += 1;
+            while i < n {
+                let c = source[i];
+                out.push(c);
+                i += 1;
+                if c == b'\\' && i < n {
+                    out.push(source[i]);
+                    i += 1;
+                } else if c == quote {
+                    break;
+                }
+            }
+            continue;
+        }
+        // Long bracket string `[=[...]=]`
+        if b == b'['
+            && let Some((eqs, after_open)) = long_bracket_open(source, i)
+        {
+            let start = i;
+            i = after_open;
+            let end = find_long_bracket_close(source, i, eqs).unwrap_or(n);
+            out.extend_from_slice(&source[start..end]);
+            i = end;
+            continue;
+        }
+        // Comment `--...` or `--[=[...]=]`
+        if b == b'-' && i + 1 < n && source[i + 1] == b'-' {
+            if let Some((eqs, after_open)) = long_bracket_open(source, i + 2) {
+                let end = find_long_bracket_close(source, after_open, eqs).unwrap_or(n);
+                for &c in &source[i..end] {
+                    if c == b'\n' {
+                        out.push(b'\n');
+                    }
+                }
+                i = end;
+            } else {
+                // Single-line comment: drop up to (but not including) `\n`.
+                while i < n && source[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if b == b'\n' {
+            while out.last().is_some_and(|&c| matches!(c, b' ' | b'\t')) {
+                out.pop();
+            }
+            out.push(b'\n');
+            line_start = true;
+            i += 1;
+            continue;
+        }
+        // Collapse horizontal whitespace outside strings/comments: drop it completely
+        // unless both neighbors are word/digit/dot/minus characters where merging could
+        // fuse identifiers, numbers, `..`, or `--` comments.
+        if b == b' ' || b == b'\t' {
+            while i < n && matches!(source[i], b' ' | b'\t') {
+                i += 1;
+            }
+            let prev = out.last().copied();
+            let next = source.get(i).copied();
+            let need_space = match (prev, next) {
+                (Some(p), Some(q)) if q != b'\n' => {
+                    let is_word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+                    (is_word(p) && is_word(q))
+                        || (p == b'-' && q == b'-')
+                        || (p == b'.' && (q == b'.' || q.is_ascii_digit()))
+                        || (p.is_ascii_digit() && q == b'.')
+                        || (p == b'[' && (q == b'[' || q == b'='))
+                        || (p == b']' && (q == b']' || q == b'='))
+                }
+                _ => false,
+            };
+            if need_space {
+                out.push(b' ');
+            }
+            continue;
+        }
+        out.push(b);
+        i += 1;
+    }
+    out
+}
+
+fn long_bracket_open(src: &[u8], pos: usize) -> Option<(usize, usize)> {
+    if src.get(pos) != Some(&b'[') {
+        return None;
+    }
+    let mut j = pos + 1;
+    while src.get(j) == Some(&b'=') {
+        j += 1;
+    }
+    if src.get(j) == Some(&b'[') {
+        Some((j - (pos + 1), j + 1))
+    } else {
+        None
+    }
+}
+
+fn find_long_bracket_close(src: &[u8], mut pos: usize, eqs: usize) -> Option<usize> {
+    let n = src.len();
+    while pos < n {
+        if src[pos] == b']' {
+            let mut j = pos + 1;
+            let mut count = 0;
+            while j < n && src[j] == b'=' && count < eqs {
+                j += 1;
+                count += 1;
+            }
+            if count == eqs && j < n && src[j] == b']' {
+                return Some(j + 1);
+            }
+        }
+        pos += 1;
+    }
+    None
+}
+
 /// Writes `$OUT_DIR/chunks.zlib` with all Lua sources concatenated after u32 lengths.
 fn compress_lua_sources() -> std::io::Result<()> {
-    let out = PathBuf::from(
-        std::env::var_os("OUT_DIR").ok_or_else(|| std::io::Error::other("OUT_DIR is missing"))?,
-    );
+    let out =
+        PathBuf::from(std::env::var_os("OUT_DIR").ok_or_else(|| io_other("OUT_DIR is missing"))?);
     let mut bundle = Vec::new();
     for path in LUA_SOURCES {
         println!("cargo:rerun-if-changed={path}");
-        let source = std::fs::read(path)?;
+        let raw = std::fs::read(path)?;
+        // `re.lua` is loaded without a chunk name, so Lua's error prefix quotes its
+        // first line (`[string "--..."]`); keep line 1 intact when a file starts with `--`.
+        let mut source = minify_lua(&raw);
+        if raw.starts_with(b"--") && source.starts_with(b"\n") {
+            let mut patched = Vec::with_capacity(source.len() + 2);
+            patched.extend_from_slice(b"--");
+            patched.extend_from_slice(&source);
+            source = patched;
+        }
         let len = u32::try_from(source.len()).map_err(std::io::Error::other)?;
         bundle.extend_from_slice(&len.to_le_bytes());
         bundle.extend_from_slice(&source);
     }
-    std::fs::write(out.join("chunks.zlib"), weavon_buildutil::zlib(&bundle)?)?;
+    std::fs::write(
+        out.join("chunks.bwt"),
+        weavon_buildutil::bwt_compress(&bundle)?,
+    )?;
     Ok(())
+}
+
+fn io_other(msg: &str) -> std::io::Error {
+    std::io::Error::other(msg)
 }
 
 /// The C files of the Lua library: each `.c` file of the folder `src` of
@@ -109,11 +265,21 @@ fn optimize_for_size(build: &mut cc::Build) {
     // A later `-O` flag replaces the `-O` flag of `cc`.
     if compiler.is_like_clang() {
         build.flag_if_supported("-Oz");
+        if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64") {
+            build.flag("-mllvm").flag("-machine-outliner-reruns=3");
+            build.flag("-mllvm").flag("-homogeneous-prolog-epilog");
+        }
     } else {
         build.flag_if_supported("-Os");
     }
+    build.flag_if_supported("-ffunction-sections");
+    build.flag_if_supported("-fdata-sections");
+    build.flag_if_supported("-fmerge-all-constants");
+    build.flag_if_supported("-fvisibility=hidden");
+    build.flag_if_supported("-fno-math-errno");
     build.flag_if_supported("-fno-asynchronous-unwind-tables");
     build.flag_if_supported("-fno-unwind-tables");
+    build.define("LUA_USE_JUMPTABLE", Some("0"));
 }
 
 fn main() -> std::io::Result<()> {
@@ -150,13 +316,91 @@ fn main() -> std::io::Result<()> {
         }
         _ => {}
     }
-    for name in SOURCES {
-        build.file(folder.join(name));
-    }
+    // Unity build of Lua 5.4.8 (following Lua's official `one.c` amalgamation)
+    // enables cross-file inlining, constant merging, dead-code elimination, and
+    // cross-file machine outlining across all 32 Lua C files.
+    let out =
+        PathBuf::from(std::env::var_os("OUT_DIR").ok_or_else(|| io_other("OUT_DIR is missing"))?);
+    let lua_one = out.join("lua_one.c");
+    let lua_one_src = concat!(
+        "#define MAKE_LIB\n",
+        "#define LUA_CORE\n",
+        "#define LUA_LIB\n",
+        "#include \"lprefix.h\"\n",
+        "#include <assert.h>\n",
+        "#include <ctype.h>\n",
+        "#include <errno.h>\n",
+        "#include <float.h>\n",
+        "#include <limits.h>\n",
+        "#include <locale.h>\n",
+        "#include <math.h>\n",
+        "#include <setjmp.h>\n",
+        "#include <signal.h>\n",
+        "#include <stdarg.h>\n",
+        "#include <stddef.h>\n",
+        "#include <stdio.h>\n",
+        "#include <stdlib.h>\n",
+        "#include <string.h>\n",
+        "#include <time.h>\n",
+        "#include \"luaconf.h\"\n",
+        "#undef LUAI_FUNC\n",
+        "#undef LUAI_DDEC\n",
+        "#undef LUAI_DDEF\n",
+        "#define LUAI_FUNC static\n",
+        "#define LUAI_DDEC(dec) static dec\n",
+        "#define LUAI_DDEF static\n",
+        "#include \"lzio.c\"\n",
+        "#include \"lctype.c\"\n",
+        "#include \"lopcodes.c\"\n",
+        "#include \"lmem.c\"\n",
+        "#include \"lundump.c\"\n",
+        "#include \"ldump.c\"\n",
+        "#include \"lstate.c\"\n",
+        "#include \"lgc.c\"\n",
+        "#include \"llex.c\"\n",
+        "#include \"lcode.c\"\n",
+        "#include \"lparser.c\"\n",
+        "#include \"ldebug.c\"\n",
+        "#include \"lfunc.c\"\n",
+        "#include \"lobject.c\"\n",
+        "#include \"ltm.c\"\n",
+        "#include \"lstring.c\"\n",
+        "#include \"ltable.c\"\n",
+        "#include \"ldo.c\"\n",
+        "#include \"lvm.c\"\n",
+        "#include \"lapi.c\"\n",
+        "#include \"lauxlib.c\"\n",
+        "#include \"lbaselib.c\"\n",
+        "#include \"lcorolib.c\"\n",
+        "#include \"ldblib.c\"\n",
+        "#include \"liolib.c\"\n",
+        "#include \"lmathlib.c\"\n",
+        "#include \"loadlib.c\"\n",
+        "#include \"loslib.c\"\n",
+        "#include \"lstrlib.c\"\n",
+        "#include \"ltablib.c\"\n",
+        "#include \"lutf8lib.c\"\n",
+        "#include \"linit.c\"\n",
+    );
+    std::fs::write(&lua_one, lua_one_src)?;
+    let _ = SOURCES;
+    build.file(&lua_one);
     let lpeg = Path::new("lpeg-1.1.0");
-    for name in LPEG_SOURCES {
-        build.file(lpeg.join(name));
-    }
+    let lpeg_one = out.join("lpeg_one.c");
+    let lpeg_one_src = concat!(
+        "#include \"lpcap.c\"\n",
+        "#include \"lpcode.c\"\n",
+        "#include \"lpcset.c\"\n",
+        "#include \"lpprint.c\"\n",
+        "#include \"lptree.c\"\n",
+        "#define findopen lpvm_findopen\n",
+        "#include \"lpvm.c\"\n",
+        "#undef findopen\n",
+    );
+    std::fs::write(&lpeg_one, lpeg_one_src)?;
+    let _ = LPEG_SOURCES;
+    build.include(lpeg);
+    build.file(&lpeg_one);
     optimize_for_size(&mut build);
     // rustc puts the archive directly after the rlib of this crate, before
     // the rlib of `mlua-sys`. A single-pass linker such as GNU `ld` then

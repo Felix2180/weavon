@@ -103,6 +103,28 @@ impl fmt::Display for VectorError {
 
 impl std::error::Error for VectorError {}
 
+/// Compact 8-byte boxed error for internal vector parser/rasterizer functions.
+#[derive(Debug)]
+pub(crate) struct BoxVecErr(pub(crate) Box<VectorError>);
+
+pub(crate) type VecResult<T> = Result<T, BoxVecErr>;
+
+impl From<VectorError> for BoxVecErr {
+    #[cold]
+    #[inline(never)]
+    fn from(err: VectorError) -> Self {
+        Self(Box::new(err))
+    }
+}
+
+impl From<BoxVecErr> for VectorError {
+    #[cold]
+    #[inline(never)]
+    fn from(err: BoxVecErr) -> Self {
+        *err.0
+    }
+}
+
 /// Parses an SVG byte slice, rasterizes it at `scale` using the built-in
 /// fallback stroke font for text, and encodes the result as PNG bytes.
 ///

@@ -14,7 +14,7 @@
 //! artifact content.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::slice;
@@ -26,8 +26,13 @@ use weavon_ast::{
     Alignment, Attr, Block, ColWidth, Inline, ListAttributes, ListNumberDelim, ListNumberStyle,
     MathType, MetaValue, QuoteType, Row, Table, Target,
 };
-use weavon_core::shared::{sha256_hex, stringify, stringify_blocks, stringify_meta};
-use weavon_core::{CaptionPosition, Context, Diagnostic, Error, Result};
+use weavon_core::shared::{
+    sha256_hex, str_from, str_range, str_to, stringify, stringify_blocks, stringify_meta,
+    text_owned,
+};
+use weavon_core::{CaptionPosition, Context, Diagnostic};
+
+use crate::{PdfResult as Result, pdf_err};
 use weavon_font::{Direction, line_break_opportunities, reorder_bidi};
 use weavon_math::layout::DisplayList;
 use weavon_vector::{
@@ -334,7 +339,7 @@ pub(super) struct StyleId(u16);
 pub(super) struct Typeset {
     fonts: Fonts,
     styles: Vec<RunStyle>,
-    index: HashMap<[u64; 11], StyleId>,
+    index: Vec<([u64; 11], StyleId)>,
 }
 
 impl Typeset {
@@ -343,29 +348,35 @@ impl Typeset {
         Self {
             fonts,
             styles: Vec::new(),
-            index: HashMap::new(),
+            index: Vec::new(),
         }
     }
 
     pub(super) fn intern(&mut self, style: &RunStyle) -> Result<StyleId> {
         let key = style.key();
-        if let Some(&id) = self.index.get(&key) {
-            return Ok(id);
+        match self.index.binary_search_by_key(&key, |&(k, _)| k) {
+            Ok(i) => Ok(self.index[i].1),
+            Err(i) => {
+                let id = u16::try_from(self.styles.len())
+                    .map(StyleId)
+                    .map_err(|_| pdf_err("The document has too many different text styles."))?;
+                self.styles.push(style.clone());
+                self.index.insert(i, (key, id));
+                Ok(id)
+            }
         }
-        let id = u16::try_from(self.styles.len())
-            .map(StyleId)
-            .map_err(|_| Error::Pdf("The document has too many different text styles.".into()))?;
-        self.styles.push(style.clone());
-        self.index.insert(key, id);
-        Ok(id)
     }
 
+    #[inline(never)]
     pub(super) fn style(&self, id: StyleId) -> &RunStyle {
         &self.styles[usize::from(id.0)]
     }
 
+    #[inline(never)]
     pub(super) fn measure(&mut self, text: &str, id: StyleId) -> f64 {
-        let style = &self.styles[usize::from(id.0)];
+        let Some(style) = self.styles.get(usize::from(id.0)) else {
+            return 0.0;
+        };
         let (font, size) = (style.font(), style.font_size());
         self.fonts.measure(text, font) * size
     }
@@ -971,14 +982,14 @@ struct Layout<'d, 'c> {
     mods: Vec<Mod>,
     marker: Option<Marker>,
     list_depth: usize,
-    anchors: HashMap<String, (usize, f64, f64)>,
+    anchors: Vec<(String, (usize, f64, f64))>,
     note_anchors: Vec<Option<(usize, f64, f64)>>,
     outlines: Vec<Outline>,
     links: Vec<LinkInfo>,
     /// Each link area: page, rectangle, link and structure element.
     link_areas: Vec<(usize, [f64; 4], usize, Option<usize>)>,
     /// The `/Link` structure element of each link, by link index.
-    link_elems: HashMap<usize, usize>,
+    link_elems: Vec<Option<usize>>,
     notes: Vec<&'d [Block]>,
     max_depth: usize,
     /// The combined byte length of every page other than `self.page`.
@@ -998,7 +1009,7 @@ struct Layout<'d, 'c> {
     col_top: f64,
     columns_on: bool,
     /// The raw HTML tags that the PDF does not show.
-    html_ignored: BTreeSet<String>,
+    html_ignored: Vec<String>,
     /// Reference left margin of the page where the current top-level block started.
     x_ref_left: f64,
     /// Reference content-box width of the page where the current top-level block started.
@@ -1007,7 +1018,7 @@ struct Layout<'d, 'c> {
     ancestor_classes: Vec<String>,
     ancestor_ids: Vec<String>,
     /// Named running strings captured by CSS `string-set`, per string name.
-    page_strings: HashMap<String, Vec<(usize, String)>>,
+    page_strings: Vec<(String, Vec<(usize, String)>)>,
     /// Resolved 0-based page indices for anchors from an earlier pass (`target-counter`).
     anchor_pages: HashMap<String, usize>,
     /// Resolved total page count from an earlier pass (`counter(pages)` in inline content).
@@ -1063,12 +1074,12 @@ impl<'d, 'c> Layout<'d, 'c> {
             mods: Vec::new(),
             marker: None,
             list_depth: 0,
-            anchors: HashMap::new(),
+            anchors: Vec::new(),
             note_anchors: Vec::new(),
             outlines: Vec::new(),
             links: Vec::new(),
             link_areas: Vec::new(),
-            link_elems: HashMap::new(),
+            link_elems: Vec::new(),
             notes: Vec::new(),
             max_depth,
             content_bytes: 0,
@@ -1079,7 +1090,7 @@ impl<'d, 'c> Layout<'d, 'c> {
             ts: Typeset {
                 fonts,
                 styles: Vec::new(),
-                index: HashMap::new(),
+                index: Vec::new(),
             },
             formulas: Vec::new(),
             math_alphabet_fallback: None,
@@ -1087,12 +1098,12 @@ impl<'d, 'c> Layout<'d, 'c> {
             col_dx: 0.0,
             col_top: top0,
             columns_on: false,
-            html_ignored: BTreeSet::new(),
+            html_ignored: Vec::new(),
             x_ref_left: geom0.left,
             w_ref: width0,
             ancestor_classes: Vec::new(),
             ancestor_ids: Vec::new(),
-            page_strings: HashMap::new(),
+            page_strings: Vec::new(),
             anchor_pages,
             known_page_count,
             used_target_anchors: HashSet::new(),
@@ -1447,13 +1458,19 @@ impl<'d> Layout<'d, '_> {
         self.page
     }
 
+    #[inline(never)]
+    fn page_mut(&mut self, index: usize) -> &mut PageBuf {
+        &mut self.pages[index]
+    }
+
     fn page(&mut self) -> &mut PageBuf {
         let index = self.page;
-        &mut self.pages[index]
+        self.page_mut(index)
     }
 
     /// Returns the foreground of the current page, with the marked-content
     /// sequence of `mark` open.
+    #[inline(never)]
     fn fg(&mut self, mark: Mark) -> &mut String {
         let index = self.page;
         let page = &mut self.pages[index];
@@ -1481,6 +1498,7 @@ impl<'d> Layout<'d, '_> {
         self.col == 0 && self.at_top()
     }
 
+    #[inline(never)]
     fn bg(&mut self, z: usize) -> &mut String {
         let dx = self.col_dx;
         let page = self.page();
@@ -1508,7 +1526,9 @@ impl<'d> Layout<'d, '_> {
         dir: Direction,
     ) {
         let index = self.page;
-        let page = &mut self.pages[index];
+        let Some(page) = self.pages.get_mut(index) else {
+            return;
+        };
         self.tags.mark(&mut page.fg, index, mark);
         self.ts
             .fonts
@@ -1535,7 +1555,9 @@ impl<'d> Layout<'d, '_> {
     ) {
         let artifact = self.tags.is_artifact() || mark == Mark::Artifact;
         let index = self.page;
-        let page = &mut self.pages[index];
+        let Some(page) = self.pages.get_mut(index) else {
+            return;
+        };
         self.tags.mark(&mut page.fg, index, mark);
         if artifact {
             self.ts
@@ -1575,7 +1597,9 @@ impl<'d> Layout<'d, '_> {
         tz: f64,
     ) {
         let index = self.page;
-        let page = &mut self.pages[index];
+        let Some(page) = self.pages.get_mut(index) else {
+            return;
+        };
         self.tags.mark(&mut page.fg, index, mark);
 
         let mut rendered: Vec<String> = Vec::with_capacity(pieces.len());
@@ -1661,7 +1685,9 @@ impl<'d> Layout<'d, '_> {
     ) {
         let artifact = self.tags.is_artifact() || mark == Mark::Artifact;
         let index = self.page;
-        let page = &mut self.pages[index];
+        let Some(page) = self.pages.get_mut(index) else {
+            return;
+        };
         self.tags.mark(&mut page.fg, index, mark);
         write_checkbox_ops(
             &mut page.fg,
@@ -1698,18 +1724,26 @@ impl<'d> Layout<'d, '_> {
     fn switch_page(&mut self, target: usize) {
         let old = self.page;
         if old != target {
-            self.tags.close(&mut self.pages[old].fg);
+            let old_len = if let Some(p) = self.pages.get_mut(old) {
+                self.tags.close(&mut p.fg);
+                p.len()
+            } else {
+                0
+            };
+            let target_len = self.pages.get(target).map_or(0, PageBuf::len);
             self.content_bytes = self
                 .content_bytes
-                .saturating_add(self.pages[old].len())
-                .saturating_sub(self.pages[target].len());
+                .saturating_add(old_len)
+                .saturating_sub(target_len);
             self.page = target;
         }
     }
 
     fn switch_pos(&mut self, pos: FlowPos) {
         let old = self.page;
-        self.tags.set_offset(&mut self.pages[old].fg, pos.col_dx);
+        if let Some(p) = self.pages.get_mut(old) {
+            self.tags.set_offset(&mut p.fg, pos.col_dx);
+        }
         self.switch_page(pos.page);
         self.col = pos.col;
         self.col_dx = pos.col_dx;
@@ -1779,10 +1813,10 @@ impl<'d> Layout<'d, '_> {
         }
         let mut bottoms = vec![0.0; self.frames.len()];
         let mut bottom = self.y;
-        for (idx, frame) in self.frames.iter().enumerate().rev() {
-            let floor = (self.bottom() + prefix_pads[idx]).min(self.y);
+        for ((frame, &pad), slot) in self.frames.iter().zip(&prefix_pads).zip(&mut bottoms).rev() {
+            let floor = (self.bottom() + pad).min(self.y);
             bottom = (bottom - frame.kind.padding()).max(floor);
-            bottoms[idx] = bottom;
+            *slot = bottom;
         }
         let frames = self.frames.clone();
         for (frame, bottom) in frames.into_iter().zip(bottoms) {
@@ -1804,18 +1838,17 @@ impl<'d> Layout<'d, '_> {
         self.ctx.check_deadline()?;
         let next = self.page + 1;
         if next >= self.pages.len() && self.pages.len() >= self.s.max_pages {
-            return Err(Error::Pdf(
-                format!(
-                    "The document needs more than {} pages. Increase the limit with -V pdf-max-pages=N (up to {MAX_EMBEDDED_MAX_PAGES}) or shorten the document.",
-                    self.s.max_pages
-                )
-                .into(),
-            ));
+            return Err(pdf_err(format!(
+                "The document needs more than {} pages. Increase the limit with -V pdf-max-pages=N (up to {MAX_EMBEDDED_MAX_PAGES}) or shorten the document.",
+                self.s.max_pages
+            )));
         }
         self.draw_outgoing_frames();
         let old = self.page;
         let (old_box_x, old_box_w) = self.content_box();
-        self.tags.set_offset(&mut self.pages[old].fg, 0.0);
+        if let Some(p) = self.pages.get_mut(old) {
+            self.tags.set_offset(&mut p.fg, 0.0);
+        }
         if next >= self.pages.len() {
             self.pages.push(PageBuf::default());
         }
@@ -1840,7 +1873,9 @@ impl<'d> Layout<'d, '_> {
         self.col += 1;
         let (box_x, w) = self.content_box();
         self.col_dx = self.col as f64 * (w + self.current_column_gap());
-        self.tags.set_offset(&mut self.pages[index].fg, self.col_dx);
+        if let Some(p) = self.pages.get_mut(index) {
+            self.tags.set_offset(&mut p.fg, self.col_dx);
+        }
         self.y = self.col_top - self.outer_frame_pad.min(self.max_frame_pad());
         self.reopen_frames(box_x, w, box_x, w);
         Ok(())
@@ -1878,9 +1913,10 @@ impl<'d> Layout<'d, '_> {
     fn check_size(&mut self) -> Result<()> {
         let current = self.page().len();
         if self.content_bytes.saturating_add(current) > self.output_limit {
-            return Err(Error::Pdf(
-                format!("The PDF output exceeds {} bytes.", self.output_limit).into(),
-            ));
+            return Err(pdf_err(format!(
+                "The PDF output exceeds {} bytes.",
+                self.output_limit
+            )));
         }
         Ok(())
     }
@@ -2061,9 +2097,10 @@ impl<'d> Layout<'d, '_> {
                         Event::Close(name) => {
                             if let Some(position) =
                                 open.iter().rposition(|(tag, _, _)| *tag == name)
+                                && let Some((_, saved_style, saved_hidden)) = open.get(position)
                             {
-                                current = open[position].1.clone();
-                                hidden = open[position].2;
+                                current = saved_style.clone();
+                                hidden = *saved_hidden;
                                 open.truncate(position);
                             }
                         }
@@ -2078,7 +2115,7 @@ impl<'d> Layout<'d, '_> {
                             }
                         }
                         Event::Ignored(name) if !measure => {
-                            self.html_ignored.insert(name);
+                            self.html_ignored.push(name);
                         }
                         Event::Ignored(_) => {}
                     }
@@ -2178,7 +2215,7 @@ impl<'d> Layout<'d, '_> {
                 let (format, text) = &**b;
                 if !measure && inline_html::is_html(&format.0) {
                     for name in inline_html::tag_names(text) {
-                        self.html_ignored.insert(name);
+                        self.html_ignored.push(name);
                     }
                 } else if latex_boundary::is_latex(&format.0) {
                     self.raw_latex_inline(text, style, out, measure)?;
@@ -2226,20 +2263,21 @@ impl<'d> Layout<'d, '_> {
                     !measure,
                 )?;
                 if let Some(idx) = link_idx
-                    && self.links[idx].text.is_empty()
+                    && let Some(link_info) = self.links.get_mut(idx)
+                    && link_info.text.is_empty()
                 {
                     let generated = format!("{before_text} {after_text}");
                     let generated = generated.split_whitespace().collect::<Vec<_>>().join(" ");
                     if !generated.is_empty() {
-                        self.links[idx].text = generated;
+                        link_info.text = generated;
                     } else if !target.title.trim().is_empty() {
-                        self.links[idx].text = target
+                        link_info.text = target
                             .title
                             .split_whitespace()
                             .collect::<Vec<_>>()
                             .join(" ");
                     } else if !target.url.trim().is_empty() {
-                        self.links[idx].text = target.url.trim().to_owned();
+                        link_info.text = target.url.trim().to_owned();
                     }
                 }
             }
@@ -2324,10 +2362,12 @@ impl<'d> Layout<'d, '_> {
                 matched = Some(idx);
             }
         }
-        let Some(idx) = matched else {
+        let Some(rule) = matched
+            .and_then(|idx| self.s.sheet.link_pseudo.get(idx))
+            .cloned()
+        else {
             return Ok(String::new());
         };
-        let rule = self.s.sheet.link_pseudo[idx].clone();
         let mut text = String::new();
         for item in &rule.content {
             if text.len() >= MAX_GENERATED_TEXT_BYTES {
@@ -2592,7 +2632,7 @@ impl<'d> Layout<'d, '_> {
                         if leading_spaces > 0 {
                             out.push(Piece::Text("\u{00A0}".repeat(leading_spaces), style_id));
                         }
-                        let rest = &expanded[leading_spaces..];
+                        let rest = str_from(&expanded, leading_spaces);
                         if !rest.is_empty() {
                             self.words(out, rest, &code_style)?;
                         }
@@ -2616,9 +2656,11 @@ impl<'d> Layout<'d, '_> {
                                 self.words(out, rest_str, style)?;
                             }
                             self.inline_pieces(rest_inlines, style, depth + 1, out, measure)?;
-                            if item.len() > 1 {
+                            if let Some(tail) = item.get(1..)
+                                && !tail.is_empty()
+                            {
                                 out.push(Piece::Break);
-                                self.flow_into(&item[1..], style, depth + 1, out, measure)?;
+                                self.flow_into(tail, style, depth + 1, out, measure)?;
                             }
                         } else {
                             self.words(out, bullet, style)?;
@@ -2744,9 +2786,12 @@ impl<'d> Layout<'d, '_> {
         let mut active_tz = 100.0f64;
         let ordered = visual_order(line);
         let mut pos = 0usize;
-        while pos < ordered.len() {
-            let (index, ref range, dir) = ordered[pos];
-            let seg = &line.segs[index];
+        while let Some((index, range, dir)) = ordered.get(pos) {
+            let dir = *dir;
+            let Some(seg) = line.segs.get(*index) else {
+                pos += 1;
+                continue;
+            };
             let style = self.ts.style(seg.style).clone();
             let size = style.font_size();
             let y = baseline + style.rise * style.size;
@@ -2768,9 +2813,10 @@ impl<'d> Layout<'d, '_> {
                 && pos + 1 < ordered.len()
             {
                 let mut end_pos = pos + 1;
-                while end_pos < ordered.len() {
-                    let (n_idx, _, n_dir) = ordered[end_pos];
-                    let n_seg = &line.segs[n_idx];
+                while let Some(&(n_idx, _, n_dir)) = ordered.get(end_pos) {
+                    let Some(n_seg) = line.segs.get(n_idx) else {
+                        break;
+                    };
                     if n_seg.boxed.is_some()
                         || n_seg.discretionary_hyphen
                         || n_dir != Direction::Ltr
@@ -2791,9 +2837,11 @@ impl<'d> Layout<'d, '_> {
                     let mut group_total = 0.0;
                     let mut pieces_to_show: Vec<(String, f64, f64)> =
                         Vec::with_capacity(end_pos - pos);
-                    for &(g_idx, ref g_range, _) in &ordered[pos..end_pos] {
-                        let g_seg = &line.segs[g_idx];
-                        let g_part = &g_seg.text[g_range.clone()];
+                    for &(g_idx, ref g_range, _) in ordered.get(pos..end_pos).unwrap_or(&[]) {
+                        let Some(g_seg) = line.segs.get(g_idx) else {
+                            continue;
+                        };
+                        let g_part = str_range(&g_seg.text, g_range.start, g_range.end);
                         let g_width = if g_range.len() == g_seg.text.len() {
                             g_seg.width
                         } else {
@@ -2873,7 +2921,7 @@ impl<'d> Layout<'d, '_> {
                 }
             }
 
-            let part = &seg.text[range.clone()];
+            let part = str_range(&seg.text, range.start, range.end);
             let width = if range.len() == seg.text.len() {
                 seg.width
             } else {
@@ -3011,8 +3059,10 @@ impl<'d> Layout<'d, '_> {
             cursor += advance;
             pos += 1;
         }
-        if (active_tz - 100.0).abs() >= 0.005 {
-            self.pages[page].fg.push_str("100 Tz\n");
+        if (active_tz - 100.0).abs() >= 0.005
+            && let Some(p) = self.pages.get_mut(page)
+        {
+            p.fg.push_str("100 Tz\n");
         }
         if !self.tags.is_artifact() {
             let dx = self.col_dx;
@@ -3028,9 +3078,13 @@ impl<'d> Layout<'d, '_> {
                 }
             }
             for anchor in &line.anchors {
-                self.anchors
-                    .entry(anchor.clone())
-                    .or_insert((page, x + self.col_dx, top));
+                if let Err(i) = self
+                    .anchors
+                    .binary_search_by(|(k, _)| k.as_str().cmp(anchor.as_str()))
+                {
+                    self.anchors
+                        .insert(i, (anchor.clone(), (page, x + self.col_dx, top)));
+                }
             }
         }
         baseline
@@ -3075,7 +3129,9 @@ impl<'d> Layout<'d, '_> {
         };
         let artifact = self.tags.is_artifact();
         let index = self.page;
-        let page = &mut self.pages[index];
+        let Some(page) = self.pages.get_mut(index) else {
+            return;
+        };
         self.tags.mark(&mut page.fg, index, mark);
         let fallback = math::draw(
             &formula.list,
@@ -3095,11 +3151,16 @@ impl<'d> Layout<'d, '_> {
         if self.tags.is_artifact() {
             return None;
         }
-        if let Some(&elem) = self.link_elems.get(&link) {
+        if let Some(elem) = self.link_elems.get(link).copied().flatten() {
             return Some(elem);
         }
         let elem = self.tags.create("Link", self.tags.top());
-        self.link_elems.insert(link, elem);
+        if link >= self.link_elems.len() {
+            self.link_elems.resize(link + 1, None);
+        }
+        if let Some(slot) = self.link_elems.get_mut(link) {
+            *slot = Some(elem);
+        }
         Some(elem)
     }
 
@@ -3303,12 +3364,19 @@ impl<'d> Layout<'d, '_> {
             if let Piece::Image(image) = piece
                 && image.height > image.inline_cap()
             {
-                self.text_lines(&pieces[start..index], x, w, base, lh, align)?;
+                self.text_lines(
+                    pieces.get(start..index).unwrap_or(&[]),
+                    x,
+                    w,
+                    base,
+                    lh,
+                    align,
+                )?;
                 self.block_image(image, x, w)?;
                 start = index + 1;
             }
         }
-        self.text_lines(&pieces[start..], x, w, base, lh, align)?;
+        self.text_lines(pieces.get(start..).unwrap_or(&[]), x, w, base, lh, align)?;
         self.gap(gap);
         Ok(())
     }
@@ -3453,15 +3521,15 @@ impl<'d> Layout<'d, '_> {
             }
         }
         let mut idx = 0;
-        while idx < lines.len() {
-            let (above, below) = lines[idx].math_extra(base);
+        while let Some(cur_line) = lines.get(idx) {
+            let (above, below) = cur_line.math_extra(base);
             let (above, below) = (above.max(0.0), below.max(0.0));
             let page_before = self.page;
             self.ensure(lh + above + below)?;
             if self.page != page_before {
                 let next_w = self.effective_width(x, w);
                 if (next_w - cur_w).abs() >= 0.5 {
-                    let remaining = self.lines_to_pieces(&lines[idx..]);
+                    let remaining = self.lines_to_pieces(lines.get(idx..).unwrap_or(&[]));
                     cur_w = next_w;
                     lines = self.wrap_prose_at(&remaining, x, cur_w, base, align);
                     idx = 0;
@@ -3469,7 +3537,7 @@ impl<'d> Layout<'d, '_> {
                 }
             }
             let top = self.y - above;
-            let baseline = self.draw_line(&lines[idx], x, cur_w, top, lh, base, align);
+            let baseline = self.draw_line(cur_line, x, cur_w, top, lh, base, align);
             if let Some(marker) = self.marker.take() {
                 self.draw_marker(&marker, baseline);
             }
@@ -3485,9 +3553,11 @@ impl<'d> Layout<'d, '_> {
     }
 
     fn anchor_at(&mut self, id: &str, x: f64, y: f64) {
-        if !id.is_empty() {
+        if !id.is_empty()
+            && let Err(i) = self.anchors.binary_search_by(|(k, _)| k.as_str().cmp(id))
+        {
             let place = (self.page_index(), x + self.col_dx, y);
-            self.anchors.entry(id.to_owned()).or_insert(place);
+            self.anchors.insert(i, (id.to_owned(), place));
         }
     }
 
@@ -4112,7 +4182,7 @@ impl<'d> Layout<'d, '_> {
                                 rest_str,
                                 rest_inlines,
                                 is_plain,
-                                tail: &item[1..],
+                                tail: item.get(1..).unwrap_or(&[]),
                             },
                             MarkerKind::Checkbox(checkbox),
                         ),
@@ -4349,15 +4419,15 @@ impl<'d> Layout<'d, '_> {
         let heading_align = heading.align;
         self.tagged(TAGS[index], |layout| {
             let mut idx = 0;
-            while idx < lines.len() {
+            while let Some(cur_line) = lines.get(idx) {
                 let page_before = layout.page;
-                let (above, below) = lines[idx].math_extra(size);
+                let (above, below) = cur_line.math_extra(size);
                 let (above, below) = (above.max(0.0), below.max(0.0));
                 layout.ensure(lh + above + below)?;
                 if layout.page != page_before {
                     let nw = layout.effective_width(x, w);
                     if (nw - cur_w).abs() >= 0.5 {
-                        let remaining = layout.lines_to_pieces(&lines[idx..]);
+                        let remaining = layout.lines_to_pieces(lines.get(idx..).unwrap_or(&[]));
                         cur_w = nw;
                         lines = wrap_with_soft_hyphens(
                             &remaining,
@@ -4371,7 +4441,7 @@ impl<'d> Layout<'d, '_> {
                 }
                 let line_top = layout.y - above;
                 let baseline =
-                    layout.draw_line(&lines[idx], x, cur_w, line_top, lh, size, heading_align);
+                    layout.draw_line(cur_line, x, cur_w, line_top, lh, size, heading_align);
                 if let Some(marker) = layout.marker.take() {
                     layout.draw_marker(&marker, baseline);
                 }
@@ -4477,7 +4547,7 @@ impl<'d> Layout<'d, '_> {
             if !trimmed.starts_with("<!--") && !trimmed.to_ascii_lowercase().starts_with("<style") {
                 let names = inline_html::tag_names(text);
                 if names.is_empty() {
-                    self.html_ignored.insert("html".into());
+                    self.html_ignored.push("html".into());
                 }
                 self.html_ignored.extend(names);
             }
@@ -4842,8 +4912,10 @@ impl<'d> Layout<'d, '_> {
     }
 
     fn record_string_set(&mut self, name: &str, page: usize, value: &str) {
-        if !self.page_strings.contains_key(name) && self.page_strings.len() >= MAX_PAGE_STRING_NAMES
-        {
+        let pos = self
+            .page_strings
+            .binary_search_by(|(k, _)| k.as_str().cmp(name));
+        if pos.is_err() && self.page_strings.len() >= MAX_PAGE_STRING_NAMES {
             return;
         }
         let mut clean = String::new();
@@ -4856,16 +4928,22 @@ impl<'d> Layout<'d, '_> {
                 break;
             }
         }
-        self.page_strings
-            .entry(name.to_owned())
-            .or_default()
-            .push((page, clean));
+        match pos {
+            Ok(i) => self.page_strings[i].1.push((page, clean)),
+            Err(i) => self
+                .page_strings
+                .insert(i, (name.to_owned(), vec![(page, clean)])),
+        }
     }
 
     fn resolve_string(&self, name: &str, policy: StringPolicy, page_index: usize) -> String {
-        let Some(entries) = self.page_strings.get(name) else {
+        let Ok(i) = self
+            .page_strings
+            .binary_search_by(|(k, _)| k.as_str().cmp(name))
+        else {
             return String::new();
         };
+        let entries = &self.page_strings[i].1;
         match policy {
             StringPolicy::First => {
                 if let Some((_, text)) = entries.iter().find(|(p, _)| *p == page_index) {
@@ -5052,49 +5130,37 @@ impl<'d> Layout<'d, '_> {
         res.map(|_| ())
     }
 
-    /// Renders a styled div, optionally returning its outer box `Frame`
-    /// undrawn (when `defer_box_frame` is true and the div stayed on its
-    /// starting page/column) so a stretched flex row can equalize heights.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "styled div needs style, geometry, depth and optional deferred frame flag"
-    )]
-    fn styled_div_with(
-        &mut self,
-        attr: &Attr,
-        style: &DivStyle,
-        children: &'d [Block],
-        x: f64,
-        w: f64,
-        depth: usize,
-        defer_box_frame: bool,
-    ) -> Result<Option<Frame>> {
-        if let Some(mt) = style.margin_top {
-            self.gap(mt);
-        }
-        self.flush_gap();
-        let change = if attr.classes.iter().any(|class| class == INSERTION_CLASS) {
-            Some(Mod::Inserted)
-        } else if attr.classes.iter().any(|class| class == DELETION_CLASS) {
-            Some(Mod::Deleted)
-        } else {
-            None
-        };
+    fn push_div_mods(&mut self, attr: &Attr, style: &DivStyle, track_changes: bool) -> usize {
         let mut pushed = 0usize;
-        if let Some(change) = change {
-            self.mods.push(change);
-            pushed += 1;
+        if track_changes {
+            if attr.classes.iter().any(|c| c == INSERTION_CLASS) {
+                self.mods.push(Mod::Inserted);
+                pushed += 1;
+            } else if attr.classes.iter().any(|c| c == DELETION_CLASS) {
+                self.mods.push(Mod::Deleted);
+                pushed += 1;
+            }
         }
         if style.text.has_any() {
             self.mods.push(Mod::Style(style.text));
             pushed += 1;
         }
-        let start_page = self.page;
-        let start_col = self.col;
+        pushed
+    }
+
+    fn open_div_box(
+        &mut self,
+        attr: &Attr,
+        style: &DivStyle,
+        x: f64,
+        w: f64,
+        min_height_override: Option<f64>,
+        pushed: usize,
+    ) -> Result<(f64, f64, bool)> {
         let (cx, cw, framed) = if style.has_box() {
             let (pad_y, pad_x) = style.resolved_padding();
             let hpad = pad_x.min((w - MIN_COLUMN_WIDTH.min(w * 0.5)).max(0.0) / 2.0);
-            let min_height = 2.0 * pad_y + self.body_lh();
+            let min_height = min_height_override.unwrap_or_else(|| 2.0 * pad_y + self.body_lh());
             if let Err(err) = self.begin_frame(
                 FrameKind::Box {
                     fill: style.fill,
@@ -5120,6 +5186,61 @@ impl<'d> Layout<'d, '_> {
         };
         let sx = self.shift_x(x);
         self.anchor_at(&attr.id, sx, anchor_y);
+        Ok((cx, cw, framed))
+    }
+
+    fn detach_outer_frames(&mut self) -> (FlowPos, Vec<Frame>, usize, f64) {
+        let start_pos = self.flow_pos();
+        let outer_frames = std::mem::take(&mut self.frames);
+        let prev_frame_z = self.frame_z;
+        let prev_outer_pad = self.outer_frame_pad;
+        let detached_pad: f64 = outer_frames.iter().map(|f| f.kind.padding()).sum();
+        self.frame_z += outer_frames.len();
+        self.outer_frame_pad = prev_outer_pad + detached_pad;
+        (start_pos, outer_frames, prev_frame_z, prev_outer_pad)
+    }
+
+    fn restore_outer_frames(
+        &mut self,
+        outer_frames: Vec<Frame>,
+        prev_frame_z: usize,
+        prev_outer_pad: f64,
+        start_pos: FlowPos,
+        furthest: FlowPos,
+    ) {
+        self.frame_z = prev_frame_z;
+        self.outer_frame_pad = prev_outer_pad;
+        let restored =
+            self.draw_outer_frames_across(outer_frames, prev_outer_pad, start_pos, furthest);
+        self.switch_pos(furthest);
+        self.frames = restored;
+    }
+
+    /// Renders a styled div, optionally returning its outer box `Frame`
+    /// undrawn (when `defer_box_frame` is true and the div stayed on its
+    /// starting page/column) so a stretched flex row can equalize heights.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "styled div needs style, geometry, depth and optional deferred frame flag"
+    )]
+    fn styled_div_with(
+        &mut self,
+        attr: &Attr,
+        style: &DivStyle,
+        children: &'d [Block],
+        x: f64,
+        w: f64,
+        depth: usize,
+        defer_box_frame: bool,
+    ) -> Result<Option<Frame>> {
+        if let Some(mt) = style.margin_top {
+            self.gap(mt);
+        }
+        self.flush_gap();
+        let pushed = self.push_div_mods(attr, style, true);
+        let start_page = self.page;
+        let start_col = self.col;
+        let (cx, cw, framed) = self.open_div_box(attr, style, x, w, None, pushed)?;
         if let Some(name) = &style.string_set {
             let text = stringify_blocks(children);
             self.record_string_set(name, self.page_index(), &text);
@@ -5162,40 +5283,8 @@ impl<'d> Layout<'d, '_> {
             self.gap(mt);
         }
         self.flush_gap();
-        let mut pushed = 0usize;
-        if style.text.has_any() {
-            self.mods.push(Mod::Style(style.text));
-            pushed += 1;
-        }
-        let (cx, cw, framed) = if style.has_box() {
-            let (pad_y, pad_x) = style.resolved_padding();
-            let hpad = pad_x.min((w - MIN_COLUMN_WIDTH.min(w * 0.5)).max(0.0) / 2.0);
-            let min_height = 2.0 * pad_y + self.body_lh();
-            if let Err(err) = self.begin_frame(
-                FrameKind::Box {
-                    fill: style.fill,
-                    border: style.border,
-                    pad_y,
-                    radius: style.border_radius,
-                },
-                x,
-                w,
-                min_height,
-            ) {
-                self.mods.truncate(self.mods.len().saturating_sub(pushed));
-                return Err(err);
-            }
-            (x + hpad, (w - 2.0 * hpad).max(1.0), true)
-        } else {
-            (x, w, false)
-        };
-        let anchor_y = if framed {
-            self.frames.last().map_or(self.y, |frame| frame.top)
-        } else {
-            self.y
-        };
-        let sx = self.shift_x(x);
-        self.anchor_at(&attr.id, sx, anchor_y);
+        let pushed = self.push_div_mods(attr, style, false);
+        let (cx, cw, framed) = self.open_div_box(attr, style, x, w, None, pushed)?;
 
         let col_gap = style.column_gap.unwrap_or(0.0).clamp(0.0, cw * 0.5);
         let row_gap = style.row_gap.unwrap_or(0.0).clamp(0.0, 144.0);
@@ -5406,7 +5495,9 @@ impl<'d> Layout<'d, '_> {
         let mut min_ws = Vec::with_capacity(k);
 
         for &idx in row_indices {
-            let child = &children[idx];
+            let Some(child) = children.get(idx) else {
+                continue;
+            };
             let style = self.flex_item_style(child);
             let explicit = style
                 .flex_basis
@@ -5535,19 +5626,15 @@ impl<'d> Layout<'d, '_> {
         let mut row_h = self.body_lh();
         for (&idx, &(_, item_w)) in row_indices.iter().zip(&boxes) {
             self.ctx.check_deadline()?;
-            let h = self.measure_block_height(&children[idx], item_w, depth)?;
-            row_h = row_h.max(h);
+            if let Some(child) = children.get(idx) {
+                let h = self.measure_block_height(child, item_w, depth)?;
+                row_h = row_h.max(h);
+            }
         }
         self.ensure_keep_together(row_h)?;
 
-        let start_pos = self.flow_pos();
+        let (start_pos, outer_frames, prev_frame_z, prev_outer_pad) = self.detach_outer_frames();
         let mut furthest = start_pos;
-        let outer_frames = std::mem::take(&mut self.frames);
-        let prev_frame_z = self.frame_z;
-        let prev_outer_pad = self.outer_frame_pad;
-        let detached_pad: f64 = outer_frames.iter().map(|f| f.kind.padding()).sum();
-        self.frame_z += outer_frames.len();
-        self.outer_frame_pad = prev_outer_pad + detached_pad;
 
         let stretch = align == AlignItems::Stretch;
         let mut deferred_frames: Vec<(Frame, f64)> = Vec::new();
@@ -5557,7 +5644,9 @@ impl<'d> Layout<'d, '_> {
             if slot > 0 {
                 self.switch_pos(start_pos);
             }
-            let child = &children[idx];
+            let Some(child) = children.get(idx) else {
+                continue;
+            };
             match child {
                 Block::Div(b)
                     if stretch
@@ -5621,12 +5710,13 @@ impl<'d> Layout<'d, '_> {
             self.col_dx = saved_dx;
         }
 
-        self.frame_z = prev_frame_z;
-        self.outer_frame_pad = prev_outer_pad;
-        let restored =
-            self.draw_outer_frames_across(outer_frames, prev_outer_pad, start_pos, furthest);
-        self.switch_pos(furthest);
-        self.frames = restored;
+        self.restore_outer_frames(
+            outer_frames,
+            prev_frame_z,
+            prev_outer_pad,
+            start_pos,
+            furthest,
+        );
         Ok(())
     }
 
@@ -5695,24 +5785,12 @@ impl<'d> Layout<'d, '_> {
             Block::LineBlock(lines) => Ok((lines.len() as f64 * lh, para_gap)),
             Block::Header(b) => {
                 let (level, _, inlines) = &**b;
-                let idx = usize::try_from((*level).clamp(1, 6)).unwrap_or(1) - 1;
-                let heading = self.s.headings[idx].clone();
-                let h_lh = heading.size * heading.line_height;
-                let mut style = self.style(heading.size);
-                style.bold = true;
-                style.color = heading.color;
-                style.mono = heading.mono;
-                let mut pieces = Vec::new();
-                self.measure_inlines_into(inlines, &style, 0, &mut pieces)?;
-                let lines = wrap_with_soft_hyphens(
-                    &pieces,
-                    w,
-                    self.s.hyphens != Hyphens::None,
-                    &mut self.ts,
-                )
-                .len()
-                .max(1);
-                Ok((lines as f64 * h_lh, heading.after))
+                let (idx, heading_lh, line_count) =
+                    self.measure_heading_lines(*level, inlines, w)?;
+                Ok((
+                    line_count as f64 * heading_lh,
+                    self.s.headings.get(idx).map_or(0.0, |h| h.after),
+                ))
             }
             Block::CodeBlock(b) => {
                 let (_, text) = &**b;
@@ -5740,26 +5818,12 @@ impl<'d> Layout<'d, '_> {
                 Ok((2.0 * pad + inner_h, para_gap))
             }
             Block::BulletList(items) => {
-                let cw = (w - 22.0).max(MIN_LIST_BODY_WIDTH.min(w));
-                let mut h = 0.0f64;
-                for (i, item) in items.iter().enumerate() {
-                    if i > 0 {
-                        h += self.s.font_size * 0.25;
-                    }
-                    h += self.measure_blocks_height(item, cw, depth + 1)?;
-                }
+                let h = self.measure_list_height(items, w, 22.0, depth)?;
                 Ok((h, para_gap))
             }
             Block::OrderedList(b) => {
                 let (_, items) = &**b;
-                let cw = (w - 26.0).max(MIN_LIST_BODY_WIDTH.min(w));
-                let mut h = 0.0f64;
-                for (i, item) in items.iter().enumerate() {
-                    if i > 0 {
-                        h += self.s.font_size * 0.25;
-                    }
-                    h += self.measure_blocks_height(item, cw, depth + 1)?;
-                }
+                let h = self.measure_list_height(items, w, 26.0, depth)?;
                 Ok((h, para_gap))
             }
             Block::DefinitionList(items) => {
@@ -5866,11 +5930,13 @@ impl<'d> Layout<'d, '_> {
                                     )?;
                                     let mut rh = 0.0f64;
                                     for (&ci, &(_, iw)) in row_indices.iter().zip(&boxes) {
-                                        rh = rh.max(self.measure_block_height(
-                                            &children[ci],
-                                            iw,
-                                            depth + 1,
-                                        )?);
+                                        if let Some(child) = children.get(ci) {
+                                            rh = rh.max(self.measure_block_height(
+                                                child,
+                                                iw,
+                                                depth + 1,
+                                            )?);
+                                        }
                                     }
                                     ch += rh;
                                 }
@@ -5895,14 +5961,57 @@ impl<'d> Layout<'d, '_> {
         }
     }
 
-    fn measure_table_total_height(
+    fn measure_heading_lines(
+        &mut self,
+        level: i64,
+        inlines: &'d [Inline],
+        w: f64,
+    ) -> Result<(usize, f64, usize)> {
+        let idx = usize::try_from(level.clamp(1, 6)).unwrap_or(1) - 1;
+        let heading = self.s.headings[idx].clone();
+        let heading_lh = heading.size * heading.line_height;
+        let mut style = self.style(heading.size);
+        style.bold = true;
+        style.color = heading.color;
+        style.mono = heading.mono;
+        let mut pieces = Vec::new();
+        self.measure_inlines_into(inlines, &style, 0, &mut pieces)?;
+        let line_count =
+            wrap_with_soft_hyphens(&pieces, w, self.s.hyphens != Hyphens::None, &mut self.ts)
+                .len()
+                .max(1);
+        Ok((idx, heading_lh, line_count))
+    }
+
+    fn measure_list_height(
+        &mut self,
+        items: &'d [Vec<Block>],
+        w: f64,
+        gutter: f64,
+        depth: usize,
+    ) -> Result<f64> {
+        let cw = (w - gutter).max(MIN_LIST_BODY_WIDTH.min(w));
+        let mut h = 0.0f64;
+        for (i, item) in items.iter().enumerate() {
+            if i > 0 {
+                h += self.s.font_size * 0.25;
+            }
+            h += self.measure_blocks_height(item, cw, depth + 1)?;
+        }
+        Ok(h)
+    }
+
+    /// Measures a table's total height (`first_row_extra_pad == None`) or
+    /// first unbreakable row height (`first_row_extra_pad == Some(extra_pad)`).
+    fn measure_table_height(
         &mut self,
         table: &'d Table,
         w: f64,
+        first_row_extra_pad: Option<f64>,
         depth: usize,
     ) -> Result<f64> {
         let size = self.s.font_size * 0.9;
-        let lh = size * 1.35;
+        let table_lh = size * 1.35;
         let pad = 4.0;
         let mut rows: Vec<(&'d Row, bool)> = Vec::new();
         rows.extend(table.head.rows.iter().map(|row| (row, true)));
@@ -5923,13 +6032,14 @@ impl<'d> Layout<'d, '_> {
             .max()
             .unwrap_or(0)
             .min(64);
-        if columns == 0 {
+        if columns == 0 || rows.is_empty() {
             return Ok(0.0);
         }
         let mut flows: Vec<Vec<(usize, usize, Vec<Piece>)>> = Vec::new();
         let mut natural = vec![0.0f64; columns];
         let mut minimum = vec![0.0f64; columns];
-        for &(row, header) in &rows {
+        for (row_idx, &(row, header)) in rows.iter().enumerate() {
+            self.ctx.check_deadline()?;
             let mut style = self.style(size);
             style.bold = header;
             let mut col = 0;
@@ -5945,26 +6055,68 @@ impl<'d> Layout<'d, '_> {
                 if span == 1 {
                     let lines = wrap(&pieces, f64::INFINITY, &mut self.ts);
                     let wide = lines.iter().map(|line| line.width).fold(0.0, f64::max);
-                    natural[col] = natural[col].max(wide);
-                    minimum[col] = minimum[col].max(widest_word(&pieces, &mut self.ts));
+                    if let Some(slot) = natural.get_mut(col) {
+                        *slot = slot.max(wide);
+                    }
+                    if let Some(slot) = minimum.get_mut(col) {
+                        *slot = slot.max(widest_word(&pieces, &mut self.ts));
+                    }
                 }
-                cells.push((col, span, pieces));
+                if first_row_extra_pad.is_none() || row_idx == 0 {
+                    cells.push((col, span, pieces));
+                }
                 col += span;
             }
-            flows.push(cells);
+            if first_row_extra_pad.is_none() || row_idx == 0 {
+                flows.push(cells);
+            }
         }
         let widths = column_widths(table, &natural, &minimum, w, 2.0 * pad);
+        if let Some(extra_pad) = first_row_extra_pad {
+            let total = flows
+                .into_iter()
+                .next()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(col, span, pieces)| {
+                    let width: f64 = widths.get(col..col + span).unwrap_or(&[]).iter().sum();
+                    wrap(&pieces, (width - 2.0 * pad).max(1.0), &mut self.ts).len()
+                })
+                .max()
+                .unwrap_or(0)
+                .max(1);
+            let page_lines = ((self.top()
+                - self.bottom()
+                - 2.0 * (self.reserved_bottom_pad() + extra_pad)
+                - 2.0 * pad)
+                / table_lh)
+                .floor();
+            return Ok(if (total as f64) <= page_lines {
+                total as f64 * table_lh + 2.0 * pad
+            } else {
+                table_lh + 2.0 * pad
+            });
+        }
         let mut total = 0.0f64;
         for cells in flows {
             let mut max_lines = 1usize;
             for (col, span, pieces) in cells {
-                let cw: f64 = widths[col..col + span].iter().sum();
+                let cw: f64 = widths.get(col..col + span).unwrap_or(&[]).iter().sum();
                 let lines = wrap(&pieces, (cw - 2.0 * pad).max(1.0), &mut self.ts).len();
                 max_lines = max_lines.max(lines);
             }
-            total += max_lines as f64 * lh + 2.0 * pad;
+            total += max_lines as f64 * table_lh + 2.0 * pad;
         }
         Ok(total)
+    }
+
+    fn measure_table_total_height(
+        &mut self,
+        table: &'d Table,
+        w: f64,
+        depth: usize,
+    ) -> Result<f64> {
+        self.measure_table_height(table, w, None, depth)
     }
 
     /// Lays out a Pandoc `.columns` fenced div. Contiguous runs of two or
@@ -5982,32 +6134,17 @@ impl<'d> Layout<'d, '_> {
     ) -> Result<()> {
         self.flush_gap();
         let gap = column_gap(attr);
-        let change = if attr.classes.iter().any(|class| class == INSERTION_CLASS) {
-            Some(Mod::Inserted)
-        } else if attr.classes.iter().any(|class| class == DELETION_CLASS) {
-            Some(Mod::Deleted)
-        } else {
-            None
-        };
         let style = self.resolve_div_style(attr);
-        let mut pushed = 0usize;
-        if let Some(change) = change {
-            self.mods.push(change);
-            pushed += 1;
-        }
-        if style.text.has_any() {
-            self.mods.push(Mod::Style(style.text));
-            pushed += 1;
-        }
-        let (pad_y, hpad, cw, has_box) = if style.has_box() {
+        let pushed = self.push_div_mods(attr, &style, true);
+        let (pad_y, cw_est, has_box) = if style.has_box() {
             let (pad_y, pad_x) = style.resolved_padding();
             let hpad = pad_x.min((w - MIN_COLUMN_WIDTH.min(w * 0.5)).max(0.0) / 2.0);
-            (pad_y, hpad, (w - 2.0 * hpad).max(1.0), true)
+            (pad_y, (w - 2.0 * hpad).max(1.0), true)
         } else {
-            (0.0, 0.0, w, false)
+            (0.0, w, false)
         };
         let (initial_h, force_break) =
-            match self.columns_first_unit_fit_height(children, gap, cw, pad_y, depth + 1) {
+            match self.columns_first_unit_fit_height(children, gap, cw_est, pad_y, depth + 1) {
                 Ok(fit) => fit,
                 Err(err) => {
                     self.mods.truncate(self.mods.len().saturating_sub(pushed));
@@ -6021,23 +6158,8 @@ impl<'d> Layout<'d, '_> {
             }
             self.pending_gap = 0.0;
         }
-        let (cx, cw, framed) = if has_box {
-            let min_height = (2.0 * pad_y + initial_h).max(2.0 * pad_y + self.body_lh()) + 0.05;
-            if let Err(err) = self.begin_frame(
-                FrameKind::Box {
-                    fill: style.fill,
-                    border: style.border,
-                    pad_y,
-                    radius: style.border_radius,
-                },
-                x,
-                w,
-                min_height,
-            ) {
-                self.mods.truncate(self.mods.len().saturating_sub(pushed));
-                return Err(err);
-            }
-            (x + hpad, cw, true)
+        let min_override = if has_box {
+            Some((2.0 * pad_y + initial_h).max(2.0 * pad_y + self.body_lh()) + 0.05)
         } else {
             if initial_h > 0.0
                 && let Err(err) = self.ensure(initial_h + 0.05)
@@ -6045,28 +6167,24 @@ impl<'d> Layout<'d, '_> {
                 self.mods.truncate(self.mods.len().saturating_sub(pushed));
                 return Err(err);
             }
-            (x, cw, false)
+            None
         };
-        let anchor_y = if framed {
-            self.frames.last().map_or(self.y, |frame| frame.top)
-        } else {
-            self.y
-        };
-        let sx = self.shift_x(x);
-        self.anchor_at(&attr.id, sx, anchor_y);
+        let (cx, cw, framed) = self.open_div_box(attr, &style, x, w, min_override, pushed)?;
         let result = self.tagged("Div", |layout| {
             let mut index = 0;
             while index < children.len() {
                 layout.ctx.check_deadline()?;
                 let mut end = index;
-                while end < children.len() && is_column_div(&children[end]) {
+                while children.get(end).is_some_and(is_column_div) {
                     if (end - index).is_multiple_of(256) {
                         layout.ctx.check_deadline()?;
                     }
                     end += 1;
                 }
                 if end - index >= 2 {
-                    let cols: Vec<(&Attr, &'d [Block])> = children[index..end]
+                    let cols: Vec<(&Attr, &'d [Block])> = children
+                        .get(index..end)
+                        .unwrap_or(&[])
                         .iter()
                         .filter_map(|block| match block {
                             Block::Div(b) => Some((&b.0, b.1.as_slice())),
@@ -6076,7 +6194,9 @@ impl<'d> Layout<'d, '_> {
                     layout.columns_row(&cols, gap, cx, cw, depth + 1)?;
                     index = end;
                 } else {
-                    layout.block(&children[index], cx, cw, depth + 1)?;
+                    if let Some(child) = children.get(index) {
+                        layout.block(child, cx, cw, depth + 1)?;
+                    }
                     index += 1;
                 }
             }
@@ -6135,14 +6255,8 @@ impl<'d> Layout<'d, '_> {
             self.ensure(min_height + 0.05)?;
         }
 
-        let start_pos = self.flow_pos();
+        let (start_pos, outer_frames, prev_frame_z, prev_outer_pad) = self.detach_outer_frames();
         let mut furthest = start_pos;
-        let outer_frames = std::mem::take(&mut self.frames);
-        let prev_frame_z = self.frame_z;
-        let prev_outer_pad = self.outer_frame_pad;
-        let detached_pad: f64 = outer_frames.iter().map(|f| f.kind.padding()).sum();
-        self.frame_z += outer_frames.len();
-        self.outer_frame_pad = prev_outer_pad + detached_pad;
 
         let mut col_x = x;
         for (idx, (&(col_attr, col_children), &col_w)) in cols.iter().zip(&widths).enumerate() {
@@ -6160,12 +6274,13 @@ impl<'d> Layout<'d, '_> {
             col_x += col_w + gap;
         }
 
-        self.frame_z = prev_frame_z;
-        self.outer_frame_pad = prev_outer_pad;
-        let restored =
-            self.draw_outer_frames_across(outer_frames, prev_outer_pad, start_pos, furthest);
-        self.switch_pos(furthest);
-        self.frames = restored;
+        self.restore_outer_frames(
+            outer_frames,
+            prev_frame_z,
+            prev_outer_pad,
+            start_pos,
+            furthest,
+        );
         if furthest.is_after(start_pos) {
             let after_gap = self.para_gap();
             self.gap(after_gap);
@@ -6185,10 +6300,10 @@ impl<'d> Layout<'d, '_> {
         depth: usize,
     ) -> Result<(f64, bool)> {
         let mut index = 0;
-        while index < children.len() {
-            if is_column_div(&children[index]) {
+        while let Some(cur) = children.get(index) {
+            if is_column_div(cur) {
                 let mut end = index;
-                while end < children.len() && is_column_div(&children[end]) {
+                while children.get(end).is_some_and(is_column_div) {
                     end += 1;
                 }
                 if end - index >= 2 && cw >= (end - index) as f64 * MIN_COLUMN_WIDTH {
@@ -6197,7 +6312,9 @@ impl<'d> Layout<'d, '_> {
                         ((cw - count as f64 * MIN_COLUMN_WIDTH) / (count - 1) as f64).max(0.0);
                     let gap = gap.min(max_gap);
                     let available = cw - gap * (count - 1) as f64;
-                    let cols: Vec<(&Attr, &'d [Block])> = children[index..end]
+                    let cols: Vec<(&Attr, &'d [Block])> = children
+                        .get(index..end)
+                        .unwrap_or(&[])
                         .iter()
                         .filter_map(|blk| match blk {
                             Block::Div(d) => Some((&d.0, d.1.as_slice())),
@@ -6220,7 +6337,7 @@ impl<'d> Layout<'d, '_> {
                     return Ok((max_h, fb));
                 }
             }
-            let (h, fb) = self.block_initial_fit_height(&children[index], cw, extra_pad, depth)?;
+            let (h, fb) = self.block_initial_fit_height(cur, cw, extra_pad, depth)?;
             if h > 0.0 || fb {
                 return Ok((h, fb));
             }
@@ -6281,81 +6398,7 @@ impl<'d> Layout<'d, '_> {
         extra_pad: f64,
         depth: usize,
     ) -> Result<f64> {
-        let size = self.s.font_size * 0.9;
-        let table_lh = size * 1.35;
-        let pad = 4.0;
-        let mut rows: Vec<(&Row, bool)> = Vec::new();
-        rows.extend(table.head.rows.iter().map(|row| (row, true)));
-        for body in &table.bodies {
-            rows.extend(body.head.iter().map(|row| (row, true)));
-            rows.extend(body.body.iter().map(|row| (row, false)));
-        }
-        rows.extend(table.foot.rows.iter().map(|row| (row, false)));
-        let row_width = |row: &Row| -> usize {
-            row.cells
-                .iter()
-                .map(|cell| usize::try_from(cell.col_span.max(1)).unwrap_or(1))
-                .sum()
-        };
-        let columns = rows
-            .iter()
-            .map(|(row, _)| row_width(row))
-            .chain([table.col_specs.len()])
-            .max()
-            .unwrap_or(0)
-            .min(64);
-        if columns == 0 || rows.is_empty() {
-            return Ok(0.0);
-        }
-        let mut natural = vec![0.0f64; columns];
-        let mut minimum = vec![0.0f64; columns];
-        let mut first_cells: Vec<(usize, usize, Vec<Piece>)> = Vec::new();
-        for (row_idx, (row, header)) in rows.iter().enumerate() {
-            self.ctx.check_deadline()?;
-            let mut style = self.style(size);
-            style.bold = *header;
-            let mut col = 0;
-            for cell in &row.cells {
-                if col >= columns {
-                    break;
-                }
-                let span = usize::try_from(cell.col_span.max(1))
-                    .unwrap_or(1)
-                    .min(columns - col);
-                let pieces = self.measure_flow(&cell.content, &style, depth)?;
-                if span == 1 {
-                    let lines = wrap(&pieces, f64::INFINITY, &mut self.ts);
-                    let wide = lines.iter().map(|line| line.width).fold(0.0, f64::max);
-                    natural[col] = natural[col].max(wide);
-                    minimum[col] = minimum[col].max(widest_word(&pieces, &mut self.ts));
-                }
-                if row_idx == 0 {
-                    first_cells.push((col, span, pieces));
-                }
-                col += span;
-            }
-        }
-        let widths = column_widths(table, &natural, &minimum, w, 2.0 * pad);
-        let total = first_cells
-            .into_iter()
-            .map(|(col, span, pieces)| {
-                let width: f64 = widths[col..col + span].iter().sum();
-                wrap(&pieces, (width - 2.0 * pad).max(1.0), &mut self.ts).len()
-            })
-            .max()
-            .unwrap_or(0)
-            .max(1);
-        let page_lines = ((self.top()
-            - self.bottom()
-            - 2.0 * (self.reserved_bottom_pad() + extra_pad)
-            - 2.0 * pad)
-            / table_lh)
-            .floor();
-        if (total as f64) <= page_lines {
-            Ok(total as f64 * table_lh + 2.0 * pad)
-        } else {
-            Ok(table_lh + 2.0 * pad)
-        }
+        self.measure_table_height(table, w, Some(extra_pad), depth)
     }
 
     /// Computes the minimum initial vertical height required by a `.column`
@@ -6427,29 +6470,14 @@ impl<'d> Layout<'d, '_> {
         match block {
             Block::Header(b) => {
                 let (level, _, inlines) = &**b;
-                let idx = usize::try_from((*level).clamp(1, 6)).unwrap_or(1) - 1;
-                let heading = self.s.headings[idx].clone();
+                let (idx, heading_lh, line_count) =
+                    self.measure_heading_lines(*level, inlines, w)?;
                 let force_break = idx < self.s.heading_break;
-                let heading_lh = heading.size * heading.line_height;
-                let mut style = self.style(heading.size);
-                style.bold = true;
-                style.color = heading.color;
-                style.mono = heading.mono;
-                let mut pieces = Vec::new();
-                self.measure_inlines_into(inlines, &style, 0, &mut pieces)?;
-                let line_count = wrap_with_soft_hyphens(
-                    &pieces,
-                    w,
-                    self.s.hyphens != Hyphens::None,
-                    &mut self.ts,
-                )
-                .len()
-                .max(1);
                 let keep = line_count as f64 * heading_lh + 2.5 * lh;
                 let before = if self.at_top() && extra_pad == 0.0 {
                     0.0
                 } else {
-                    heading.before
+                    self.s.headings.get(idx).map_or(0.0, |h| h.before)
                 };
                 Ok((before + keep, force_break))
             }
@@ -6900,7 +6928,7 @@ impl<'d> Layout<'d, '_> {
         let title = callout
             .title
             .clone()
-            .unwrap_or_else(|| callout.kind.title().into());
+            .unwrap_or_else(|| text_owned(callout.kind.title()));
         let mut style = self.style(size);
         style.bold = true;
         style.color = accent;
@@ -6972,8 +7000,8 @@ impl<'d> Layout<'d, '_> {
                 let mut occupied_col = vec![false; max_occ];
                 let mut spanned_gaps = Vec::with_capacity(active_spans.len());
                 for &(c, cs, rem) in &active_spans {
-                    for slot in &mut occupied_col[c..c + cs] {
-                        *slot = true;
+                    if let Some(slots) = occupied_col.get_mut(c..c + cs) {
+                        slots.fill(true);
                     }
                     spanned_gaps.push(SpannedGap {
                         col: c,
@@ -6988,7 +7016,7 @@ impl<'d> Layout<'d, '_> {
                 let mut cells = Vec::new();
                 let mut new_spans: Vec<(usize, usize, usize)> = Vec::new();
                 for cell in &row.cells {
-                    while col < occupied_col.len() && occupied_col[col] {
+                    while occupied_col.get(col).copied().unwrap_or(false) {
                         col += 1;
                     }
                     if col >= MAX_TABLE_COLUMNS {
@@ -7002,7 +7030,7 @@ impl<'d> Layout<'d, '_> {
                     let mut col_span = requested_span.min(MAX_TABLE_COLUMNS - col);
                     // Avoid overlapping an already occupied `rowspan` column to the right.
                     for offset in 1..col_span {
-                        if col + offset < occupied_col.len() && occupied_col[col + offset] {
+                        if occupied_col.get(col + offset).copied().unwrap_or(false) {
                             col_span = offset;
                             break;
                         }
@@ -7027,8 +7055,12 @@ impl<'d> Layout<'d, '_> {
                     if col_span == 1 {
                         let lines = wrap(&pieces, f64::INFINITY, &mut self.ts);
                         let wide = lines.iter().map(|line| line.width).fold(0.0, f64::max);
-                        natural[col] = natural[col].max(wide);
-                        minimum[col] = minimum[col].max(widest_word(&pieces, &mut self.ts));
+                        if let Some(slot) = natural.get_mut(col) {
+                            *slot = slot.max(wide);
+                        }
+                        if let Some(slot) = minimum.get_mut(col) {
+                            *slot = slot.max(widest_word(&pieces, &mut self.ts));
+                        }
                     }
                     if row_span > 1 {
                         new_spans.push((col, col_span, row_span - 1));
@@ -7086,8 +7118,8 @@ impl<'d> Layout<'d, '_> {
             while start < columns {
                 let mut end = start;
                 let mut used = 0.0f64;
-                while end < columns {
-                    let col_need = (minimum[end] + 2.0 * base_pad).max(size * 3.0);
+                while let Some(&min_w) = minimum.get(end) {
+                    let col_need = (min_w + 2.0 * base_pad).max(size * 3.0);
                     if end > start && used + col_need > w {
                         break;
                     }
@@ -7121,7 +7153,12 @@ impl<'d> Layout<'d, '_> {
             let widths = if bands.len() == 1 {
                 column_widths(table, &natural, &minimum, w, 2.0 * pad)
             } else {
-                shared_widths_slice(&natural[band.clone()], &minimum[band.clone()], w, 2.0 * pad)
+                shared_widths_slice(
+                    natural.get(band.clone()).unwrap_or(&[]),
+                    minimum.get(band.clone()).unwrap_or(&[]),
+                    w,
+                    2.0 * pad,
+                )
             };
             let mut lefts = Vec::with_capacity(band_cols);
             let mut left = x;
@@ -7140,7 +7177,11 @@ impl<'d> Layout<'d, '_> {
                     }
                     let local_col = cell.col - band.start;
                     let local_span = cell.col_span.min(band_cols - local_col);
-                    let width: f64 = widths[local_col..local_col + local_span].iter().sum();
+                    let width: f64 = widths
+                        .get(local_col..local_col + local_span)
+                        .unwrap_or(&[])
+                        .iter()
+                        .sum();
                     let elem = self
                         .tags
                         .create(if *header { "TH" } else { "TD" }, row_elem);
@@ -7182,7 +7223,9 @@ impl<'d> Layout<'d, '_> {
                 });
             }
 
-            let head_height: f64 = layouts[..head_count]
+            let head_height: f64 = layouts
+                .get(..head_count)
+                .unwrap_or(&[])
                 .iter()
                 .map(|row| {
                     let lines = row.cells.iter().map(|cell| cell.lines.len()).max();
@@ -7204,7 +7247,7 @@ impl<'d> Layout<'d, '_> {
             for (index, row) in layouts.iter().enumerate() {
                 self.ctx.check_deadline()?;
                 let repeat = if index >= head_count {
-                    &layouts[..repeat_count]
+                    layouts.get(..repeat_count).unwrap_or(&[])
                 } else {
                     &[]
                 };
@@ -7300,17 +7343,27 @@ impl<'d> Layout<'d, '_> {
         let total_width: f64 = widths.iter().sum();
         if row.header {
             let z = self.frame_z + self.frames.len() + 1;
-            let fill_x = self.shift_x(lefts[0]);
+            let fill_x = self.shift_x(lefts.first().copied().unwrap_or(0.0));
             let out = self.bg(z);
             fill(out, TABLE_HEAD, fill_x, top - height, total_width, height);
         }
         let mut grid = String::new();
         for cell in &row.cells {
-            let cell_x = lefts[cell.col];
-            let cell_w: f64 = widths[cell.col..cell.col + cell.span].iter().sum();
+            let cell_x = lefts.get(cell.col).copied().unwrap_or(0.0);
+            let cell_w: f64 = widths
+                .get(cell.col..cell.col + cell.span)
+                .unwrap_or(&[])
+                .iter()
+                .sum();
             let end = to.min(cell.lines.len());
             self.tags.push(cell.elem);
-            for (offset, line) in cell.lines[from.min(end)..end].iter().enumerate() {
+            for (offset, line) in cell
+                .lines
+                .get(from.min(end)..end)
+                .unwrap_or(&[])
+                .iter()
+                .enumerate()
+            {
                 let line_top = top - pad - offset as f64 * lh;
                 self.draw_line(
                     line,
@@ -7346,8 +7399,12 @@ impl<'d> Layout<'d, '_> {
             }
         }
         for gap in &row.spanned_gaps {
-            let cell_x = lefts[gap.col];
-            let cell_w: f64 = widths[gap.col..gap.col + gap.col_span].iter().sum();
+            let cell_x = lefts.get(gap.col).copied().unwrap_or(0.0);
+            let cell_w: f64 = widths
+                .get(gap.col..gap.col + gap.col_span)
+                .unwrap_or(&[])
+                .iter()
+                .sum();
             stroke_cell_edges(
                 &mut grid,
                 GRID,
@@ -7406,7 +7463,10 @@ impl<'d> Layout<'d, '_> {
             if self.note_anchors.len() <= index {
                 self.note_anchors.resize(index + 1, None);
             }
-            self.note_anchors[index] = Some((self.page_index(), x + self.col_dx, self.y));
+            let pos = (self.page_index(), x + self.col_dx, self.y);
+            if let Some(slot) = self.note_anchors.get_mut(index) {
+                *slot = Some(pos);
+            }
             let note = self.tags.begin("Note");
             let style = self.style(size);
             let lbl_elem = self.tags.create("Lbl", note);
@@ -7464,6 +7524,8 @@ impl<'d> Layout<'d, '_> {
             );
         }
         if !self.html_ignored.is_empty() {
+            self.html_ignored.sort_cold();
+            self.html_ignored.dedup();
             let shown: Vec<String> = self
                 .html_ignored
                 .iter()
@@ -7598,77 +7660,60 @@ impl<'d> Layout<'d, '_> {
             })
         };
 
-        let mut header: Vec<BoxEntry> = Vec::new();
-        let mut footer: Vec<BoxEntry> = Vec::new();
-
-        // Top row: @top-left, @top-center, @top-right.
-        for (pos, slot_align, fallback) in [
+        let default_page_num =
+            (self.s.page_numbers && !css_places_page_counter).then_some(&page_str);
+        let rows = [
             (
-                MarginBoxPos::TopLeft,
-                Align::Left,
-                self.s.header[0].as_ref(),
-            ),
-            (MarginBoxPos::TopCenter, Align::Center, None),
-            (
-                MarginBoxPos::TopRight,
-                Align::Right,
-                self.s.header[1].as_ref(),
-            ),
-        ] {
-            if let Some(mbox) = &page_rule.boxes[pos.index()] {
-                if mbox.content.is_some() {
-                    if let Some(entry) = eval_css_box(self, mbox, slot_align) {
-                        header.push(entry);
-                    }
-                } else if let Some(entry) = make_fallback(fallback, slot_align) {
-                    header.push(entry);
-                }
-            } else if let Some(entry) = make_fallback(fallback, slot_align) {
-                header.push(entry);
-            }
-        }
-
-        // Bottom row: @bottom-left, @bottom-center, @bottom-right.
-        let default_page_num = if self.s.page_numbers && !css_places_page_counter {
-            Some(page_str.clone())
-        } else {
-            None
-        };
-        for (pos, slot_align, fallback) in [
-            (
-                MarginBoxPos::BottomLeft,
-                Align::Left,
-                self.s.footer[0].as_ref(),
+                "Header",
+                true,
+                [
+                    (
+                        MarginBoxPos::TopLeft,
+                        Align::Left,
+                        self.s.header[0].as_ref(),
+                    ),
+                    (MarginBoxPos::TopCenter, Align::Center, None),
+                    (
+                        MarginBoxPos::TopRight,
+                        Align::Right,
+                        self.s.header[1].as_ref(),
+                    ),
+                ],
             ),
             (
-                MarginBoxPos::BottomCenter,
-                Align::Center,
-                default_page_num.as_ref(),
+                "Footer",
+                false,
+                [
+                    (
+                        MarginBoxPos::BottomLeft,
+                        Align::Left,
+                        self.s.footer[0].as_ref(),
+                    ),
+                    (MarginBoxPos::BottomCenter, Align::Center, default_page_num),
+                    (
+                        MarginBoxPos::BottomRight,
+                        Align::Right,
+                        self.s.footer[1].as_ref(),
+                    ),
+                ],
             ),
-            (
-                MarginBoxPos::BottomRight,
-                Align::Right,
-                self.s.footer[1].as_ref(),
-            ),
-        ] {
-            if let Some(mbox) = &page_rule.boxes[pos.index()] {
-                if mbox.content.is_some() {
-                    if let Some(entry) = eval_css_box(self, mbox, slot_align) {
-                        footer.push(entry);
-                    }
-                } else if let Some(entry) = make_fallback(fallback, slot_align) {
-                    footer.push(entry);
-                }
-            } else if let Some(entry) = make_fallback(fallback, slot_align) {
-                footer.push(entry);
-            }
-        }
+        ];
 
         let left_x = geom.left;
         let right_x = geom.width - geom.right;
         let content_w = (right_x - left_x).max(1.0);
 
-        for (items, kind, is_header) in [(header, "Header", true), (footer, "Footer", false)] {
+        for (kind, is_header, slots) in rows {
+            let mut items: Vec<BoxEntry> = Vec::new();
+            for (pos, slot_align, fallback) in slots {
+                let entry = match &page_rule.boxes[pos.index()] {
+                    Some(mbox) if mbox.content.is_some() => eval_css_box(self, mbox, slot_align),
+                    _ => make_fallback(fallback, slot_align),
+                };
+                if let Some(entry) = entry {
+                    items.push(entry);
+                }
+            }
             if items.is_empty() {
                 continue;
             }
@@ -7765,7 +7810,9 @@ impl<'d> Layout<'d, '_> {
 
     fn finish(mut self) -> Result<Rendered> {
         let last = self.page_index();
-        self.tags.set_offset(&mut self.pages[last].fg, 0.0);
+        if let Some(p) = self.pages.get_mut(last) {
+            self.tags.set_offset(&mut p.fg, 0.0);
+        }
         self.check_size()?;
         let count = self.pages.len();
         let mut pages = Vec::with_capacity(count);
@@ -7794,9 +7841,10 @@ impl<'d> Layout<'d, '_> {
             content.push_str(&self.decorations(index, count));
             total_bytes = total_bytes.saturating_add(content.len());
             if total_bytes > self.output_limit {
-                return Err(Error::Pdf(
-                    format!("The PDF output exceeds {} bytes.", self.output_limit).into(),
-                ));
+                return Err(pdf_err(format!(
+                    "The PDF output exceeds {} bytes.",
+                    self.output_limit
+                )));
             }
             pages.push(content);
         }
@@ -7837,10 +7885,18 @@ impl<'d> Layout<'d, '_> {
         }
         let mut annots = Vec::new();
         for (page, rect, link, elem) in self.link_areas {
+            let Some(link_info) = self.links.get(link) else {
+                continue;
+            };
             let dest = |(page, x, y): (usize, f64, f64)| Action::Dest { page, x, y };
-            let action = match &self.links[link].target {
+            let action = match &link_info.target {
                 LinkTarget::Uri(uri) => Some(Action::Uri(uri.clone())),
-                LinkTarget::Anchor(id) => self.anchors.get(id).copied().map(dest),
+                LinkTarget::Anchor(id) => self
+                    .anchors
+                    .binary_search_by(|(k, _)| k.as_str().cmp(id.as_str()))
+                    .ok()
+                    .and_then(|i| self.anchors.get(i))
+                    .map(|a| dest(a.1)),
                 LinkTarget::Note(index) => {
                     self.note_anchors.get(*index).copied().flatten().map(dest)
                 }
@@ -7861,7 +7917,7 @@ impl<'d> Layout<'d, '_> {
                 page,
                 rect,
                 action,
-                contents: self.links[link].text.clone(),
+                contents: link_info.text.clone(),
                 elem,
             });
         }
@@ -7920,7 +7976,7 @@ fn push_bounded(dst: &mut String, src: &str, max_bytes: usize) {
     while cut > 0 && !src.is_char_boundary(cut) {
         cut -= 1;
     }
-    dst.push_str(&src[..cut]);
+    dst.push_str(str_to(src, cut));
 }
 
 /// Returns the alt text of an image, or its title when the alt text is
@@ -7975,15 +8031,15 @@ pub(super) fn push_words(out: &mut Vec<Piece>, text: &str, id: StyleId, caps: bo
             for opportunity in line_break_opportunities(&word) {
                 if opportunity.offset > start
                     && opportunity.offset < word.len()
-                    && !word[..opportunity.offset].ends_with('\u{00AD}')
+                    && !str_to(&word, opportunity.offset).ends_with('\u{00AD}')
                 {
-                    push_chunk(out, &word[start..opportunity.offset], id);
+                    push_chunk(out, str_range(&word, start, opportunity.offset), id);
                     out.push(Piece::Soft);
                     start = opportunity.offset;
                 }
             }
         }
-        push_chunk(out, &word[start..], id);
+        push_chunk(out, str_from(&word, start), id);
     }
 }
 
@@ -7994,14 +8050,17 @@ fn push_chunk(out: &mut Vec<Piece>, chunk: &str, id: StyleId) {
     for (offset, c) in chunk.char_indices() {
         if let Some(kind) = Checkbox::from_char(c) {
             if offset > text_start {
-                out.push(Piece::Text(chunk[text_start..offset].to_owned(), id));
+                out.push(Piece::Text(
+                    str_range(chunk, text_start, offset).to_owned(),
+                    id,
+                ));
             }
             out.push(Piece::Checkbox(kind, id));
             text_start = offset + c.len_utf8();
         }
     }
     if text_start < chunk.len() {
-        out.push(Piece::Text(chunk[text_start..].to_owned(), id));
+        out.push(Piece::Text(str_from(chunk, text_start).to_owned(), id));
     }
 }
 
@@ -8194,7 +8253,7 @@ pub(super) fn wrap_with_soft_hyphens(
                             }
                             push_to_cur(
                                 &mut word,
-                                Seg::text(clean[prev..offset].to_owned(), *style, ts),
+                                Seg::text(str_range(&clean, prev, offset).to_owned(), *style, ts),
                             );
                             if let Some(last) = word.last_mut() {
                                 last.soft_hyphen_style = Some(*style);
@@ -8203,7 +8262,10 @@ pub(super) fn wrap_with_soft_hyphens(
                             prev = offset;
                         }
                         if prev < clean.len() {
-                            push_to_cur(&mut word, Seg::text(clean[prev..].to_owned(), *style, ts));
+                            push_to_cur(
+                                &mut word,
+                                Seg::text(str_from(&clean, prev).to_owned(), *style, ts),
+                            );
                         }
                     }
                 }
@@ -8362,8 +8424,10 @@ fn place_word(
     // on the current line: greedily pack syllables + discretionary hyphen.
     let mut pending = std::mem::take(word);
     let mut suffix_w = vec![0.0f64; pending.len() + 1];
-    for i in (0..pending.len()).rev() {
-        suffix_w[i] = suffix_w[i + 1] + pending[i].width;
+    let mut acc_suffix = 0.0f64;
+    for (syl, slot) in pending.iter().zip(&mut suffix_w).rev() {
+        acc_suffix += syl.width;
+        *slot = acc_suffix;
     }
     let mut idx = 0usize;
     while idx < pending.len() {
@@ -8372,7 +8436,7 @@ fn place_word(
         } else {
             space.as_ref().map_or(0.0, |seg| seg.width)
         };
-        let rem_w = suffix_w[idx];
+        let rem_w = suffix_w.get(idx).copied().unwrap_or(0.0);
         if line.width + lead_space_w + rem_w <= width + 0.01 {
             if let Some(seg) = space.take()
                 && !line.segs.is_empty()
@@ -8410,9 +8474,11 @@ fn place_word(
             {
                 line.push(seg);
             }
-            for syl in &mut pending[idx..=k] {
-                for seg in syl.segs.drain(..) {
-                    line.push(seg);
+            if let Some(slice) = pending.get_mut(idx..=k) {
+                for syl in slice {
+                    for seg in syl.segs.drain(..) {
+                        line.push(seg);
+                    }
                 }
             }
             line.push(Seg::discretionary_hyphen(hyph_style, ts));
@@ -8431,17 +8497,20 @@ fn place_word(
         }
 
         // Single syllable (plus any hyphen) exceeds `width` on an empty line.
-        let hyph_style = pending[idx].soft_hyphen_style;
-        let segs = std::mem::take(&mut pending[idx].segs);
+        let Some(cur_syl) = pending.get_mut(idx) else {
+            break;
+        };
+        let hyph_style = cur_syl.soft_hyphen_style;
+        let segs = std::mem::take(&mut cur_syl.segs);
         push_char_broken_segs(segs, line, lines, width, ts);
         idx += 1;
-        if idx < pending.len()
+        if let Some(next_syl) = pending.get(idx)
             && let Some(hs) = hyph_style
         {
-            let next_rem_w = suffix_w[idx];
+            let next_rem_w = suffix_w.get(idx).copied().unwrap_or(0.0);
             let next_fits = line.width + next_rem_w <= width + 0.01
-                || pending[idx].soft_hyphen_style.is_some_and(|nhs| {
-                    line.width + pending[idx].width + ts.measure("-", nhs) <= width + 0.01
+                || next_syl.soft_hyphen_style.is_some_and(|nhs| {
+                    line.width + next_syl.width + ts.measure("-", nhs) <= width + 0.01
                 });
             if !next_fits {
                 let hyph_w = ts.measure("-", hs);
@@ -8744,13 +8813,18 @@ fn split_task_item(item: &[Block]) -> Option<(Checkbox, &str, &[Inline], bool)> 
     let rest_str = chars.as_str();
     if rest_str.is_empty() {
         let rest_inlines = match inlines.get(1) {
-            None => &inlines[1..],
-            Some(Inline::Space | Inline::SoftBreak) => &inlines[2..],
+            None => inlines.get(1..).unwrap_or(&[]),
+            Some(Inline::Space | Inline::SoftBreak) => inlines.get(2..).unwrap_or(&[]),
             Some(_) => return None,
         };
         Some((checkbox, "", rest_inlines, is_plain))
     } else if let Some(after_space) = rest_str.strip_prefix(' ') {
-        Some((checkbox, after_space, &inlines[1..], is_plain))
+        Some((
+            checkbox,
+            after_space,
+            inlines.get(1..).unwrap_or(&[]),
+            is_plain,
+        ))
     } else {
         None
     }
@@ -8761,42 +8835,8 @@ fn is_column_div(block: &Block) -> bool {
     matches!(block, Block::Div(b) if b.0.classes.iter().any(|class| class == "column"))
 }
 
-/// Splits CSS tokens on whitespace while keeping parenthesized functions such
-/// as `rgb(10, 20, 30)` together.
 fn split_css_tokens(value: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut depth = 0usize;
-    let mut start: Option<usize> = None;
-    for (idx, c) in value.char_indices() {
-        match c {
-            '(' => {
-                if start.is_none() {
-                    start = Some(idx);
-                }
-                depth += 1;
-            }
-            ')' => {
-                if start.is_none() {
-                    start = Some(idx);
-                }
-                depth = depth.saturating_sub(1);
-            }
-            c if c.is_ascii_whitespace() && depth == 0 => {
-                if let Some(from) = start.take() {
-                    out.push(&value[from..idx]);
-                }
-            }
-            _ => {
-                if start.is_none() {
-                    start = Some(idx);
-                }
-            }
-        }
-    }
-    if let Some(from) = start {
-        out.push(&value[from..]);
-    }
-    out
+    css::split_tokens(value)
 }
 
 fn parse_non_negative_points(value: &str) -> Option<f64> {
@@ -8986,35 +9026,70 @@ fn div_style_with_base(base: &BoxRule, attr: &Attr, body_size: f64) -> DivStyle 
     let mut border_width: Option<f64> = None;
     let mut border_none = false;
 
-    for (key, value) in &attr.attributes {
-        match key.to_ascii_lowercase().as_str() {
+    let apply_common_prop = |name: &str,
+                             val: &str,
+                             out: &mut DivStyle,
+                             border_color: &mut Option<Rgb>,
+                             border_width: &mut Option<f64>,
+                             border_none: &mut bool|
+     -> bool {
+        match name {
+            "color" => {
+                if let Some(color) = parse_color(val) {
+                    out.text.color = Some(color);
+                }
+            }
             "background" | "background-color" => {
-                if let Some(color) = split_css_tokens(value).into_iter().find_map(parse_color) {
+                if let Some(color) = split_css_tokens(val).into_iter().find_map(parse_color) {
                     out.fill = Some(color);
                 }
             }
             "border" => {
-                if let Some(parsed) = parse_border_shorthand(value) {
+                if let Some(parsed) = parse_border_shorthand(val) {
                     out.border = parsed;
-                    border_none = parsed.is_none();
+                    *border_none = parsed.is_none();
                 }
             }
             "border-color" => {
-                if let Some(color) = parse_color(value) {
-                    border_color = Some(color);
+                if let Some(color) = parse_color(val) {
+                    *border_color = Some(color);
                 }
             }
             "border-width" => {
-                if let Some(pts) = parse_non_negative_points(value) {
+                if let Some(pts) = parse_non_negative_points(val) {
                     if pts == 0.0 {
-                        border_none = true;
+                        *border_none = true;
                         out.border = None;
                     } else {
-                        border_width = Some(pts.clamp(0.25, 6.0));
-                        border_none = false;
+                        *border_width = Some(pts.clamp(0.25, 6.0));
+                        *border_none = false;
                     }
                 }
             }
+            "padding" => {
+                if let Some((py, px)) = parse_padding_shorthand(val) {
+                    out.pad_y = Some(py);
+                    out.pad_x = Some(px);
+                }
+            }
+            _ => return false,
+        }
+        true
+    };
+
+    for (key, value) in &attr.attributes {
+        let lower = key.to_ascii_lowercase();
+        if apply_common_prop(
+            &lower,
+            value,
+            &mut out,
+            &mut border_color,
+            &mut border_width,
+            &mut border_none,
+        ) {
+            continue;
+        }
+        match lower.as_str() {
             "border-radius" => {
                 if let Some(pts) = value
                     .split_whitespace()
@@ -9022,12 +9097,6 @@ fn div_style_with_base(base: &BoxRule, attr: &Attr, body_size: f64) -> DivStyle 
                     .and_then(parse_non_negative_points)
                 {
                     out.border_radius = pts.clamp(0.0, 36.0);
-                }
-            }
-            "padding" => {
-                if let Some((py, px)) = parse_padding_shorthand(value) {
-                    out.pad_y = Some(py);
-                    out.pad_x = Some(px);
                 }
             }
             "width" => {
@@ -9049,11 +9118,6 @@ fn div_style_with_base(base: &BoxRule, attr: &Attr, body_size: f64) -> DivStyle 
             "row-gap" => {
                 if let Some(pts) = parse_non_negative_points(value) {
                     out.row_gap = Some(pts);
-                }
-            }
-            "color" => {
-                if let Some(color) = parse_color(value) {
-                    out.text.color = Some(color);
                 }
             }
             "style" => {
@@ -9136,41 +9200,18 @@ fn div_style_with_base(base: &BoxRule, attr: &Attr, body_size: f64) -> DivStyle 
                         continue;
                     };
                     let val = val.trim().trim_end_matches("!important").trim();
-                    match name.trim().to_ascii_lowercase().as_str() {
-                        "color" => {
-                            if let Some(color) = parse_color(val) {
-                                out.text.color = Some(color);
-                            }
-                        }
-                        "background" | "background-color" => {
-                            if let Some(color) =
-                                split_css_tokens(val).into_iter().find_map(parse_color)
-                            {
-                                out.fill = Some(color);
-                            }
-                        }
-                        "border" => {
-                            if let Some(parsed) = parse_border_shorthand(val) {
-                                out.border = parsed;
-                                border_none = parsed.is_none();
-                            }
-                        }
-                        "border-color" => {
-                            if let Some(color) = parse_color(val) {
-                                border_color = Some(color);
-                            }
-                        }
-                        "border-width" => {
-                            if let Some(pts) = parse_non_negative_points(val) {
-                                if pts == 0.0 {
-                                    border_none = true;
-                                    out.border = None;
-                                } else {
-                                    border_width = Some(pts.clamp(0.25, 6.0));
-                                    border_none = false;
-                                }
-                            }
-                        }
+                    let prop = name.trim().to_ascii_lowercase();
+                    if apply_common_prop(
+                        &prop,
+                        val,
+                        &mut out,
+                        &mut border_color,
+                        &mut border_width,
+                        &mut border_none,
+                    ) {
+                        continue;
+                    }
+                    match prop.as_str() {
                         "border-style" => {
                             let lower = val.to_ascii_lowercase();
                             if matches!(lower.as_str(), "none" | "hidden") {
@@ -9179,12 +9220,6 @@ fn div_style_with_base(base: &BoxRule, attr: &Attr, body_size: f64) -> DivStyle 
                             } else if !lower.is_empty() && out.border.is_none() {
                                 border_none = false;
                                 out.border = Some((CODE_BORDER, 0.75));
-                            }
-                        }
-                        "padding" => {
-                            if let Some((py, px)) = parse_padding_shorthand(val) {
-                                out.pad_y = Some(py);
-                                out.pad_x = Some(px);
                             }
                         }
                         "padding-top" | "padding-bottom" => {
@@ -9342,10 +9377,10 @@ fn resolve_column_widths(specs: &[Option<f64>], available: f64, min_w: f64) -> V
     let mut widths: Vec<f64> = norm.iter().map(|&frac| available * frac).collect();
     for _ in 0..n {
         let mut changed = false;
-        for (idx, width) in widths.iter_mut().enumerate() {
-            if !locked[idx] && (!width.is_finite() || *width < floor) {
+        for (width, is_locked) in widths.iter_mut().zip(&mut locked) {
+            if !*is_locked && (!width.is_finite() || *width < floor) {
                 *width = floor;
-                locked[idx] = true;
+                *is_locked = true;
                 changed = true;
             }
         }
@@ -9366,15 +9401,22 @@ fn resolve_column_widths(specs: &[Option<f64>], available: f64, min_w: f64) -> V
         if unlocked_indices.is_empty() {
             break;
         }
-        let free_weights: Vec<f64> = unlocked_indices.iter().map(|&idx| weights[idx]).collect();
+        let free_weights: Vec<f64> = unlocked_indices
+            .iter()
+            .filter_map(|&idx| weights.get(idx).copied())
+            .collect();
         if let Some(free_norm) = normalize_weights(&free_weights) {
             for (idx, frac) in unlocked_indices.into_iter().zip(free_norm) {
-                widths[idx] = remaining * frac;
+                if let Some(slot) = widths.get_mut(idx) {
+                    *slot = remaining * frac;
+                }
             }
         } else {
             let share = remaining / unlocked_indices.len() as f64;
             for idx in unlocked_indices {
-                widths[idx] = share;
+                if let Some(slot) = widths.get_mut(idx) {
+                    *slot = share;
+                }
             }
         }
     }
@@ -9434,7 +9476,10 @@ fn write_checkbox_ops(
         };
         active.first().and_then(|run| {
             run.glyphs.first().map(|&(gid, _)| {
-                let name = fonts.variants[run.variant].name.clone();
+                let name = fonts
+                    .variants
+                    .get(run.variant)
+                    .map_or_else(String::new, |v| v.name.clone());
                 let glyph_em = if !runs.is_empty() {
                     fonts.measure(" ", Font::Regular)
                 } else {

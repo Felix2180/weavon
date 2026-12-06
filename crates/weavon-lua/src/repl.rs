@@ -10,7 +10,7 @@
 
 use std::io::{IsTerminal, Write};
 
-use mlua::{Lua, Table};
+use mlua::Lua;
 
 /// The banner of the standard Lua interpreter (`LUA_COPYRIGHT` of the
 /// Lua 5.4.8 sources), which Pandoc 3.13 writes at the start of a REPL.
@@ -32,24 +32,14 @@ impl Drop for DeferredStdout {
     }
 }
 
-/// Adds the Rust functions of the REPL to the table of the prelude.
-pub(crate) fn install(lua: &Lua, native: &Table) -> mlua::Result<()> {
-    crate::push::set_value(
-        native,
-        "repl_terminal",
-        mlua::Value::Function(lua.create_function(|_, ()| {
-            Ok(std::io::stdin().is_terminal() && std::io::stdout().is_terminal())
-        })?),
-    )?;
-    crate::push::set_value(
-        native,
-        "repl_banner",
-        mlua::Value::Function(lua.create_function(|lua, ()| {
-            banner(lua, std::io::stdout().is_terminal());
-            Ok(())
-        })?),
-    )?;
-    Ok(())
+/// Returns whether standard input and output are both terminals.
+pub(crate) fn is_terminal() -> bool {
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+/// Writes the REPL banner using standard output's terminal state.
+pub(crate) fn banner_stdout(lua: &Lua) {
+    banner(lua, std::io::stdout().is_terminal());
 }
 
 /// Writes the banner now on a terminal, or keeps it until the state closes.

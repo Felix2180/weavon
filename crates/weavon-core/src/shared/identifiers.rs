@@ -16,7 +16,7 @@ use weavon_ast::ucd::{self, GeneralCategory};
 use weavon_ast::{Attr, Inline, Text};
 
 use super::emoji::replace_emoji_with_aliases;
-use super::tables::{COMMONMARK_ASCII, PANDOC_ASCII};
+use super::tables::PANDOC_ASCII;
 use super::text::{Purpose, identifier_text};
 use crate::{Extension, Extensions};
 
@@ -100,12 +100,26 @@ fn is_letter(c: char) -> bool {
     }
 }
 
-fn ascii_form(table: &[(char, char)], c: char) -> Option<char> {
-    if c.is_ascii() {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AsciiFold {
+    None,
+    Pandoc,
+    Commonmark,
+}
+
+fn ascii_form(mode: AsciiFold, c: char) -> Option<char> {
+    if mode == AsciiFold::None || c.is_ascii() {
         return Some(c);
     }
-    let index = table.binary_search_by_key(&c, |&(from, _)| from).ok()?;
-    table.get(index).map(|&(_, to)| to)
+    let cp = u16::try_from(u32::from(c)).ok()?;
+    let index = PANDOC_ASCII
+        .binary_search_by_key(&cp, |&[lo, hi, _]| u16::from_le_bytes([lo, hi]))
+        .ok()?;
+    let byte = PANDOC_ASCII.get(index)?[2];
+    if mode == AsciiFold::Commonmark && (byte & 0x80) == 0 {
+        return None;
+    }
+    Some(char::from(byte & 0x7F))
 }
 
 /// Maximum recursion depth before falling back to an explicit heap stack.
@@ -190,14 +204,14 @@ trait IdSink {
 
 struct PandocSink {
     out: Text,
-    fold: Option<&'static [(char, char)]>,
+    fold: AsciiFold,
     in_word: bool,
     pending_dash: bool,
     seen_letter: bool,
 }
 
 impl PandocSink {
-    fn new(capacity: usize, fold: Option<&'static [(char, char)]>) -> Self {
+    fn new(capacity: usize, fold: AsciiFold) -> Self {
         Self {
             out: Text::with_capacity(capacity),
             fold,
@@ -253,11 +267,7 @@ impl PandocSink {
             return;
         }
         self.start_word();
-        let folded = match self.fold {
-            Some(table) => ascii_form(table, c),
-            None => Some(c),
-        };
-        if let Some(fc) = folded {
+        if let Some(fc) = ascii_form(self.fold, c) {
             if self.seen_letter {
                 self.out.push(fc);
             } else if is_letter(fc) {
@@ -306,11 +316,11 @@ impl IdSink for PandocSink {
 
 struct GfmSink {
     out: Text,
-    fold: Option<&'static [(char, char)]>,
+    fold: AsciiFold,
 }
 
 impl GfmSink {
-    fn new(capacity: usize, fold: Option<&'static [(char, char)]>) -> Self {
+    fn new(capacity: usize, fold: AsciiFold) -> Self {
         Self {
             out: Text::with_capacity(capacity),
             fold,
@@ -333,7 +343,7 @@ impl GfmSink {
         } else if is_space(c) {
             self.out.push('-');
         } else if class(c).is_some_and(|class| class != Class::Space)
-            && let Some(fc) = self.fold.map_or(Some(c), |table| ascii_form(table, c))
+            && let Some(fc) = ascii_form(self.fold, c)
         {
             self.out.push(fc);
         }
@@ -373,7 +383,7 @@ impl IdSink for GfmSink {
     }
 }
 
-fn feed_inlines<S: IdSink>(inlines: &[Inline], purpose: Purpose, sink: &mut S, depth: usize) {
+fn feed_inlines(inlines: &[Inline], purpose: Purpose, sink: &mut dyn IdSink, depth: usize) {
     if depth >= MAX_STACK_DEPTH {
         feed_inlines_iterative(inlines, purpose, sink);
         return;
@@ -422,7 +432,7 @@ fn feed_inlines<S: IdSink>(inlines: &[Inline], purpose: Purpose, sink: &mut S, d
     }
 }
 
-fn feed_inlines_iterative<S: IdSink>(inlines: &[Inline], purpose: Purpose, sink: &mut S) {
+fn feed_inlines_iterative(inlines: &[Inline], purpose: Purpose, sink: &mut dyn IdSink) {
     let mut stack: Vec<&Inline> = inlines.iter().rev().collect();
     while let Some(inline) = stack.pop() {
         match inline {
@@ -573,7 +583,11 @@ pub fn auto_identifier(inlines: &[Inline], extensions: Extensions) -> Text {
     } else {
         Purpose::Text
     };
-    let fold = ascii.then_some(&PANDOC_ASCII[..]);
+    let fold = if ascii {
+        AsciiFold::Pandoc
+    } else {
+        AsciiFold::None
+    };
     let capacity = estimate_capacity(inlines, 0);
     if gfm {
         let mut sink = GfmSink::new(capacity, fold);
@@ -610,7 +624,11 @@ pub fn auto_identifier(inlines: &[Inline], extensions: Extensions) -> Text {
 /// ```
 pub fn commonmark_auto_identifier(inlines: &[Inline], extensions: Extensions) -> Text {
     let ascii = extensions.contains(Extension::AsciiIdentifiers);
-    let fold = ascii.then_some(&COMMONMARK_ASCII[..]);
+    let fold = if ascii {
+        AsciiFold::Commonmark
+    } else {
+        AsciiFold::None
+    };
     if is_shallow_ascii_inlines(inlines, 0) {
         let capacity = estimate_capacity(inlines, 0);
         let mut sink = GfmSink::new(capacity, fold);
@@ -629,13 +647,15 @@ fn push_usize(out: &mut String, mut n: usize) {
     let mut i = buf.len();
     loop {
         i -= 1;
-        buf[i] = b'0' + (n % 10) as u8;
+        if let Some(slot) = buf.get_mut(i) {
+            *slot = b'0' + (n % 10) as u8;
+        }
         n /= 10;
         if n == 0 {
             break;
         }
     }
-    for &b in &buf[i..] {
+    for &b in buf.get(i..).unwrap_or_default() {
         out.push(char::from(b));
     }
 }
@@ -685,7 +705,7 @@ impl IdentifierSet {
         if self.used.contains(id) {
             return false;
         }
-        self.used.insert(weavon_ast::Text::new(id))
+        self.used.insert(super::text_from(id))
     }
 
     /// Returns a unique identifier for `base` and records it.
@@ -702,16 +722,13 @@ impl IdentifierSet {
     pub fn unique(&mut self, base: &str) -> Text {
         let base = if base.is_empty() { "section" } else { base };
         if !self.used.contains(base) {
-            let owned = base.to_owned();
-            self.used.insert(owned.clone().into());
-            return owned.into();
+            let text = super::text_from(base);
+            self.used.insert(text.clone());
+            return text;
         }
         let next = match self.next_suffix.get_mut(base) {
             Some(next) => next,
-            None => self
-                .next_suffix
-                .entry(weavon_ast::Text::new(base))
-                .or_insert(1),
+            None => self.next_suffix.entry(super::text_from(base)).or_insert(1),
         };
         let mut candidate = String::with_capacity(base.len() + 12);
         candidate.push_str(base);
@@ -726,7 +743,7 @@ impl IdentifierSet {
             push_usize(&mut candidate, *next);
             *next += 1;
             if !self.used.contains(candidate.as_str()) {
-                let text = Text::new(&candidate);
+                let text = super::text_from(&candidate);
                 self.used.insert(text.clone());
                 return text;
             }
@@ -776,7 +793,10 @@ impl CommonmarkIdentifierSet {
     /// ```
     pub fn with_explicit<'a>(ids: impl IntoIterator<Item = &'a str>) -> Self {
         Self {
-            counts: ids.into_iter().map(|id| (Text::new(id), 0)).collect(),
+            counts: ids
+                .into_iter()
+                .map(|id| (super::text_from(id), 0))
+                .collect(),
         }
     }
 
@@ -791,11 +811,12 @@ impl CommonmarkIdentifierSet {
         match self.counts.get_mut(base) {
             Some(count) => {
                 *count += 1;
-                format!("{base}-{count}").into()
+                super::text_owned(format!("{base}-{count}"))
             }
             None => {
-                self.counts.insert(weavon_ast::Text::new(base), 0);
-                weavon_ast::Text::new(base)
+                let text = super::text_from(base);
+                self.counts.insert(text.clone(), 0);
+                text
             }
         }
     }
@@ -839,11 +860,12 @@ mod tests {
     fn class_table_is_sorted_for_binary_search() {
         assert!(CLASSES.iter().all(|&(low, high, _)| low <= high));
         assert!(CLASSES.windows(2).all(|pair| pair[0].1 < pair[1].0));
-        assert!(PANDOC_ASCII.windows(2).all(|pair| pair[0].0 < pair[1].0));
-        assert!(
-            COMMONMARK_ASCII
-                .windows(2)
-                .all(|pair| pair[0].0 < pair[1].0)
+        assert!(PANDOC_ASCII.windows(2).all(
+            |p| u16::from_le_bytes([p[0][0], p[0][1]]) < u16::from_le_bytes([p[1][0], p[1][1]])
+        ));
+        assert_eq!(
+            PANDOC_ASCII.iter().filter(|e| (e[2] & 0x80) != 0).count(),
+            381
         );
     }
 

@@ -219,7 +219,7 @@ pub fn read_pdf_with_fallback(
             }
             continue;
         }
-        let ignored = running_margins.get(index);
+        let ignored = running_margins.get(index).map(Vec::as_slice);
         let blocks = layout::page_blocks_content(
             content,
             page.media_box,
@@ -384,8 +384,10 @@ fn metadata(document: &mut Document<'_>) -> Result<Meta> {
         return Ok(meta);
     };
     if let Some(title) = field(document, &info, "Title")? {
-        meta.0
-            .insert("title".into(), MetaValue::MetaInlines(text::words(&title)));
+        meta.0.insert(
+            weavon_core::shared::text_from("title"),
+            MetaValue::MetaInlines(text::words(&title)),
+        );
     }
     if let Some(author) = field(document, &info, "Author")? {
         let authors: Vec<MetaValue> = author
@@ -394,11 +396,14 @@ fn metadata(document: &mut Document<'_>) -> Result<Meta> {
             .filter(|name| !name.is_empty())
             .map(|name| MetaValue::MetaInlines(text::words(name)))
             .collect();
-        meta.0.insert("author".into(), MetaValue::MetaList(authors));
+        meta.0.insert(
+            weavon_core::shared::text_from("author"),
+            MetaValue::MetaList(authors),
+        );
     }
     if let Some(subject) = field(document, &info, "Subject")? {
         meta.0.insert(
-            "subject".into(),
+            weavon_core::shared::text_from("subject"),
             MetaValue::MetaInlines(text::words(&subject)),
         );
     }
@@ -409,8 +414,10 @@ fn metadata(document: &mut Document<'_>) -> Result<Meta> {
             .filter(|keyword| !keyword.is_empty())
             .map(|keyword| MetaValue::MetaInlines(text::words(keyword)))
             .collect();
-        meta.0
-            .insert("keywords".into(), MetaValue::MetaList(keywords));
+        meta.0.insert(
+            weavon_core::shared::text_from("keywords"),
+            MetaValue::MetaList(keywords),
+        );
     }
     Ok(meta)
 }

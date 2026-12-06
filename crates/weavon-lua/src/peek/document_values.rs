@@ -71,7 +71,7 @@ impl Cx<'_> {
                 _ => Err(mismatch("Attr", value)),
             },
             Value::Table(table) => self.attr_table(value, table),
-            other => Err(PeekError::Thrown(format!(
+            other => Err(PeekError::throw(format!(
                 "Cannot get Attr from {}",
                 haskell_type_name(other)
             ))),
@@ -101,7 +101,7 @@ impl Cx<'_> {
                 .map_err(PeekError::thrown)
             }
             other if is_none_or_nil(other) => Ok(Attr::default()),
-            other => Err(PeekError::Thrown(format!(
+            other => Err(PeekError::throw(format!(
                 "Cannot create Attr from {}",
                 haskell_type_name(other)
             ))),
@@ -324,7 +324,7 @@ impl Cx<'_> {
 
     pub(crate) fn meta_value(&self, value: &Value, depth: usize) -> Peek<MetaValue> {
         if depth > self.max_depth {
-            return Err(PeekError::Thrown(depth_message(self.max_depth)));
+            return Err(PeekError::throw(depth_message(self.max_depth)));
         }
         self.charge(1, 0)?;
         let read = || match value {

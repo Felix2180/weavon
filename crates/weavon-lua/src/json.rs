@@ -5,9 +5,8 @@
 //! `Double`, the keys of an object are in order, and the document types use
 //! the JSON form of `pandoc-types`.
 
-use std::collections::BTreeMap;
-
 use mlua::{Lua, Table, Value};
+use weavon_ast::SortCold as _;
 use weavon_ast::json::{value_from_json, value_to_json};
 use weavon_ast::{Block, Inline, Pandoc};
 
@@ -26,7 +25,7 @@ enum Json {
     Number(f64),
     String(String),
     Array(Vec<Json>),
-    Object(BTreeMap<String, Json>),
+    Object(Vec<(String, Json)>),
     /// The text that a `__tojson` metamethod gave.
     Raw(String),
 }
@@ -79,7 +78,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
             };
             Ok(vec![push::text(lua, &text)?])
         }
-        other => Err(PeekError::Thrown(format!(
+        other => Err(PeekError::throw(format!(
             "internal error: unknown function {other}"
         ))),
     }
@@ -111,23 +110,19 @@ fn argument_error(call: &Call, message: &str, inner: &[&str]) -> PeekError {
     let mut context: Vec<String> = inner.iter().map(|item| item.to_string()).collect();
     context.push("retrieving function argument object".into());
     context.push(format!("retrieving arguments for function {}", call.name));
-    PeekError::Failure {
-        message: message.into(),
-        context,
-    }
-    .thrown()
+    PeekError::failure_with_context(message.into(), context).thrown()
 }
 
 /// Reads the JSON text of a document value into a [`Json`] value.
 fn document_json(text: &str, max_depth: usize) -> Result<Json, Fail> {
     Parser::new(text, max_depth.saturating_mul(4))
         .document()
-        .map_err(|()| Fail::Error(PeekError::Thrown("internal error: bad JSON".into())))
+        .map_err(|()| Fail::Error(PeekError::throw("internal error: bad JSON".into())))
 }
 
 fn to_json(cx: &Cx, value: &Value, depth: usize) -> Result<Json, Fail> {
     if depth > cx.max_depth {
-        return Err(Fail::Error(PeekError::Thrown(depth_message(cx.max_depth))));
+        return Err(Fail::Error(PeekError::throw(depth_message(cx.max_depth))));
     }
     Ok(match value {
         Value::Nil => Json::Null,
@@ -173,7 +168,7 @@ fn custom_json(value: &Value, tojson: &mlua::Function) -> Result<Json, Fail> {
             Some((head, _)) => head.to_string(),
             None => message,
         };
-        Fail::Error(PeekError::Thrown(message))
+        Fail::Error(PeekError::throw(message))
     })?;
     Ok(Json::Raw(match result {
         Value::String(text) => (text.text()).into_string(),
@@ -220,7 +215,7 @@ fn table_json(cx: &Cx, table: &Table, depth: usize) -> Result<Json, Fail> {
         }
         return Ok(Json::Array(items));
     }
-    let mut entries = BTreeMap::new();
+    let mut entries: Vec<(String, Json)> = Vec::new();
     for pair in table.pairs::<Value, Value>() {
         let (key, item) = pair?;
         let key = match &key {
@@ -228,8 +223,17 @@ fn table_json(cx: &Cx, table: &Table, depth: usize) -> Result<Json, Fail> {
             Value::Integer(_) | Value::Number(_) => key.to_string()?,
             other => return Err(Fail::Key(described_type(other))),
         };
-        entries.insert(key, to_json(cx, &item, depth + 1)?);
+        entries.push((key, to_json(cx, &item, depth + 1)?));
     }
+    entries.sort_cold_by(|a, b| a.0.cmp(&b.0));
+    entries.dedup_by(|later, earlier| {
+        if later.0 == earlier.0 {
+            earlier.1 = std::mem::replace(&mut later.1, Json::Null);
+            true
+        } else {
+            false
+        }
+    });
     Ok(Json::Object(entries))
 }
 
@@ -373,16 +377,16 @@ fn to_lua(lua: &Lua, json: &Json) -> mlua::Result<Value> {
         Json::Number(number) => Value::Number(*number),
         Json::String(text) | Json::Raw(text) => Value::String(lua.create_string(text)?),
         Json::Array(items) => {
-            let values = items
-                .iter()
-                .map(|item| to_lua(lua, item))
-                .collect::<mlua::Result<Vec<_>>>()?;
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                values.push(to_lua(lua, item)?);
+            }
             push::list_of(lua, "List", values)?
         }
         Json::Object(entries) => {
             let table = lua.create_table()?;
             for (key, item) in entries {
-                table.raw_set(key.as_str(), to_lua(lua, item)?)?;
+                crate::push::raw_set_value(&table, key.as_str(), to_lua(lua, item)?)?;
             }
             Value::Table(table)
         }
@@ -470,7 +474,7 @@ impl<'a> Parser<'a> {
             }
             b'{' => {
                 self.at += 1;
-                let mut entries = BTreeMap::new();
+                let mut entries: Vec<(String, Json)> = Vec::new();
                 self.space();
                 if self.peek() == Some(b'}') {
                     self.at += 1;
@@ -488,12 +492,14 @@ impl<'a> Parser<'a> {
                     }
                     self.at += 1;
                     let item = self.value(depth + 1)?;
-                    entries.entry(key).or_insert(item);
+                    entries.push((key, item));
                     self.space();
                     match self.peek() {
                         Some(b',') => self.at += 1,
                         Some(b'}') => {
                             self.at += 1;
+                            entries.sort_cold_by(|a, b| a.0.cmp(&b.0));
+                            entries.dedup_by(|later, earlier| later.0 == earlier.0);
                             return Ok(Json::Object(entries));
                         }
                         _ => return Err(()),

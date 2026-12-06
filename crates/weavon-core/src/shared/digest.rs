@@ -37,9 +37,11 @@ pub fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
         let mut rest: &[u8] = part;
         if filled > 0 {
             let take = rest.len().min(64 - filled);
-            pending[filled..filled + take].copy_from_slice(&rest[..take]);
+            for (d, &s) in pending.iter_mut().skip(filled).zip(rest.iter().take(take)) {
+                *d = s;
+            }
             filled += take;
-            rest = &rest[take..];
+            rest = rest.get(take..).unwrap_or_default();
             if filled < 64 {
                 continue;
             }
@@ -49,7 +51,9 @@ pub fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
         for block in blocks {
             compress(&mut state, block);
         }
-        pending[..tail.len()].copy_from_slice(tail);
+        for (d, &s) in pending.iter_mut().zip(tail) {
+            *d = s;
+        }
         filled = tail.len();
     }
     let bit_length = length.wrapping_mul(8);

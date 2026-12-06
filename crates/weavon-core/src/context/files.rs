@@ -461,9 +461,9 @@ impl PureHost {
     /// paths, and `.` or the empty path is the root of the relative paths.
     fn directory_entries<'a>(&'a self, path: &str) -> impl Iterator<Item = &'a str> {
         let prefix = match path.trim_end_matches('/') {
-            "" if path.starts_with('/') => Text::from("/"),
+            "" if path.starts_with('/') => crate::shared::text_from("/"),
             "" | "." => Text::default(),
-            directory => format!("{directory}/").into(),
+            directory => crate::shared::text_owned(format!("{directory}/")),
         };
         self.files
             .range::<str, _>((
@@ -515,7 +515,8 @@ impl Host for PureHost {
     }
 
     fn write_file(&mut self, path: &str, contents: &[u8]) -> io::Result<()> {
-        self.files.insert(Text::from(path), contents.to_vec());
+        self.files
+            .insert(crate::shared::text_from(path), contents.to_vec());
         Ok(())
     }
 
@@ -530,7 +531,10 @@ impl Host for PureHost {
     /// Lists the files of the map under `path` and the first part of each
     /// longer path. A map without such a file has no directory `path`.
     fn list_directory(&mut self, path: &str) -> io::Result<Vec<Text>> {
-        let mut names: Vec<Text> = self.directory_entries(path).map(Text::from).collect();
+        let mut names: Vec<Text> = self
+            .directory_entries(path)
+            .map(crate::shared::text_from)
+            .collect();
         names.sort_cold();
         names.dedup();
         if names.is_empty() {
@@ -549,7 +553,7 @@ impl Host for PureHost {
     /// Renames a file of the map.
     fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
         let contents = self.files.remove(from).ok_or_else(|| not_found(from))?;
-        self.files.insert(Text::from(to), contents);
+        self.files.insert(crate::shared::text_from(to), contents);
         Ok(())
     }
 
@@ -559,7 +563,7 @@ impl Host for PureHost {
             .get(from)
             .cloned()
             .ok_or_else(|| not_found(from))?;
-        self.files.insert(Text::from(to), contents);
+        self.files.insert(crate::shared::text_from(to), contents);
         Ok(())
     }
 
@@ -585,7 +589,10 @@ impl Host for PureHost {
 
     fn set_environment_variable(&mut self, name: &str, value: Option<&str>) -> io::Result<()> {
         match value {
-            Some(value) => self.environment.insert(Text::from(name), Text::from(value)),
+            Some(value) => self.environment.insert(
+                crate::shared::text_from(name),
+                crate::shared::text_from(value),
+            ),
             None => self.environment.remove(name),
         };
         Ok(())

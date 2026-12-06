@@ -15,7 +15,7 @@ impl<'a> Eval<'a, '_> {
     ) -> Result<Output, EvalError> {
         if name.is_empty() {
             self.warnings
-                .insert("skipping date element with no variable attribute set".into());
+                .push("skipping date element with no variable attribute set".into());
             return Ok(Output::Null);
         }
         let value = self.ask_variable(name);
@@ -31,39 +31,38 @@ impl<'a> Eval<'a, '_> {
         for part in parts {
             first_part[date_part_index(part.name)].get_or_insert(part);
         }
-        let (parts, formatting): (Vec<DatePart>, Formatting) =
-            match self.locale.dates.get(&date_type) {
-                Some(Element {
-                    kind:
-                        ElementType::Date {
-                            parts: locale_parts,
-                            ..
+        let (parts, formatting): (Vec<DatePart>, Formatting) = match self.locale.date(date_type) {
+            Some(Element {
+                kind:
+                    ElementType::Date {
+                        parts: locale_parts,
+                        ..
+                    },
+                formatting: locale_formatting,
+            }) => (
+                locale_parts
+                    .iter()
+                    .map(|old| match first_part[date_part_index(old.name)] {
+                        Some(new) => DatePart {
+                            formatting: old.formatting.combine(&new.formatting),
+                            ..new.clone()
                         },
-                    formatting: locale_formatting,
-                }) => (
-                    locale_parts
-                        .iter()
-                        .map(|old| match first_part[date_part_index(old.name)] {
-                            Some(new) => DatePart {
-                                formatting: old.formatting.combine(&new.formatting),
-                                ..new.clone()
-                            },
-                            None => old.clone(),
-                        })
-                        .filter(shown)
-                        .collect(),
-                    formatting.combine(locale_formatting),
-                ),
-                _ => (
-                    parts.iter().filter(|p| shown(p)).cloned().collect(),
-                    formatting.clone(),
-                ),
-            };
+                        None => old.clone(),
+                    })
+                    .filter(shown)
+                    .collect(),
+                formatting.combine(locale_formatting),
+            ),
+            _ => (
+                parts.iter().filter(|p| shown(p)).cloned().collect(),
+                formatting.clone(),
+            ),
+        };
         let date = match value {
             None => return Ok(Output::Null),
             Some(Val::Date(date)) => date,
             Some(_) => {
-                self.warnings.insert(format!(
+                self.warnings.push(format!(
                     "date element for variable with non-date value {name}"
                 ));
                 return Ok(Output::Null);

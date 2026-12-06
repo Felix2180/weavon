@@ -7,10 +7,9 @@
 //! sequence has `is_artifact`. A run in a sequence with `/MCID` has that
 //! marked-content identifier.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
-use weavon_core::Result;
+use crate::PdfResult as Result;
 
 use super::budget::{Budget, MAX_PAGE_TOKENS};
 use super::cmap::Font;
@@ -168,8 +167,8 @@ struct Marked {
 /// uses the decode budget once.
 #[derive(Default)]
 pub(crate) struct ResourceCache {
-    fonts: HashMap<u32, Rc<Font>>,
-    forms: HashMap<u32, Rc<Vec<u8>>>,
+    fonts: Vec<(u32, Rc<Font>)>,
+    forms: Vec<(u32, Rc<Vec<u8>>)>,
 }
 
 #[derive(Default)]
@@ -453,7 +452,7 @@ impl Interpreter<'_, '_> {
                     Some(Object::Dict(dict)) => dict.get("MCID").and_then(Object::as_i64),
                     Some(Object::Name(name)) => {
                         let properties = self.document.lookup_dict(resources, "Properties")?;
-                        match properties.get(&**name) {
+                        match properties.get(name) {
                             Some(value) => self
                                 .document
                                 .resolve(value)?
@@ -598,16 +597,18 @@ impl Interpreter<'_, '_> {
         };
         let id = entry.ref_id();
         if let Some(id) = id
-            && let Some(font) = self.cache.fonts.get(&id)
+            && let Ok(i) = self.cache.fonts.binary_search_by_key(&id, |&(k, _)| k)
         {
-            return Ok(Rc::clone(font));
+            return Ok(Rc::clone(&self.cache.fonts[i].1));
         }
         let font = match self.document.resolve(entry)?.as_dict() {
             Some(dict) => Rc::new(Font::load(self.document, dict)?),
             None => Rc::new(Font::fallback()),
         };
-        if let Some(id) = id {
-            self.cache.fonts.insert(id, Rc::clone(&font));
+        if let Some(id) = id
+            && let Err(i) = self.cache.fonts.binary_search_by_key(&id, |&(k, _)| k)
+        {
+            self.cache.fonts.insert(i, (id, Rc::clone(&font)));
         }
         Ok(font)
     }
@@ -917,14 +918,23 @@ impl Interpreter<'_, '_> {
                     self.stop();
                     return Ok(());
                 }
-                let cached = id.and_then(|id| self.cache.forms.get(&id)).map(Rc::clone);
+                let cached = id.and_then(|id| {
+                    self.cache
+                        .forms
+                        .binary_search_by_key(&id, |&(k, _)| k)
+                        .ok()
+                        .map(|i| Rc::clone(&self.cache.forms[i].1))
+                });
                 let data = match cached {
                     Some(data) => data,
                     None => match self.document.decode_stream(&stream)? {
                         Ok(data) => {
                             let data = Rc::new(data);
-                            if let Some(id) = id {
-                                self.cache.forms.insert(id, Rc::clone(&data));
+                            if let Some(id) = id
+                                && let Err(i) =
+                                    self.cache.forms.binary_search_by_key(&id, |&(k, _)| k)
+                            {
+                                self.cache.forms.insert(i, (id, Rc::clone(&data)));
                             }
                             data
                         }
@@ -983,8 +993,8 @@ impl Interpreter<'_, '_> {
         let data = parser.lexer.data;
         let mut position = parser.lexer.pos + 1;
         while position + 2 <= data.len() {
-            if is_white(data[position - 1])
-                && data[position..].starts_with(b"EI")
+            if data.get(position - 1).is_some_and(|&b| is_white(b))
+                && data.get(position..).is_some_and(|s| s.starts_with(b"EI"))
                 && data
                     .get(position + 2)
                     .is_none_or(|&b| is_white(b) || is_delimiter(b))
@@ -1110,7 +1120,9 @@ fn visual_rtl_to_logical(text: &str) -> String {
         } else {
             BidiClass::Neutral
         };
-        clusters.push((&text[start..end], class));
+        if let Some(slice) = text.get(start..end) {
+            clusters.push((slice, class));
+        }
     }
 
     // Group adjacent clusters of the same BidiClass into tokens.
@@ -1133,39 +1145,48 @@ fn visual_rtl_to_logical(text: &str) -> String {
         // and reverse the full interior span (including outer punctuation like `.`).
         if !has_ltr && i == 0 {
             let leading_ws = text.bytes().take_while(|b| b.is_ascii_whitespace()).count();
-            let trailing_ws = text[leading_ws..]
+            let trailing_ws = text
+                .get(leading_ws..)
+                .unwrap_or("")
                 .bytes()
                 .rev()
                 .take_while(|b| b.is_ascii_whitespace())
                 .count();
-            let core_end = text.len() - trailing_ws;
+            let core_end = text.len().saturating_sub(trailing_ws);
             if leading_ws > 0 || trailing_ws > 0 {
-                out.push_str(&text[..leading_ws]);
+                out.push_str(text.get(..leading_ws).unwrap_or(""));
                 if leading_ws < core_end {
-                    out.push_str(&visual_rtl_to_logical(&text[leading_ws..core_end]));
+                    out.push_str(&visual_rtl_to_logical(
+                        text.get(leading_ws..core_end).unwrap_or(""),
+                    ));
                 }
-                out.push_str(&text[core_end..]);
+                out.push_str(text.get(core_end..).unwrap_or(""));
                 return out;
             }
             emit_reversed_rtl_span(&tokens, &mut out);
             return out;
         }
-        if tokens[i].0 == BidiClass::Rtl {
+        if tokens.get(i).is_some_and(|t| t.0 == BidiClass::Rtl) {
             // Extend through neutral/digit tokens as long as another Rtl token follows
             // without any intervening Ltr token.
             let mut end = i + 1;
             let mut scan = i + 1;
-            while scan < tokens.len() && tokens[scan].0 != BidiClass::Ltr {
-                if tokens[scan].0 == BidiClass::Rtl {
+            while let Some(tok) = tokens.get(scan) {
+                if tok.0 == BidiClass::Ltr {
+                    break;
+                }
+                if tok.0 == BidiClass::Rtl {
                     end = scan + 1;
                 }
                 scan += 1;
             }
-            emit_reversed_rtl_span(&tokens[i..end], &mut out);
+            emit_reversed_rtl_span(tokens.get(i..end).unwrap_or_default(), &mut out);
             i = end;
         } else {
-            for cluster in &tokens[i].1 {
-                out.push_str(cluster);
+            if let Some(tok) = tokens.get(i) {
+                for cluster in &tok.1 {
+                    out.push_str(cluster);
+                }
             }
             i += 1;
         }
@@ -1220,10 +1241,15 @@ fn normalize_rtl_runs(runs: &mut [TextRun]) {
                 break;
             }
         }
-        let line = &mut runs[line_start..line_end];
+        let Some(line) = runs.get_mut(line_start..line_end) else {
+            break;
+        };
         let mut idx = 0usize;
         while idx < line.len() {
-            if !line[idx].text.chars().any(is_strong_rtl) {
+            if !line
+                .get(idx)
+                .is_some_and(|r| r.text.chars().any(is_strong_rtl))
+            {
                 idx += 1;
                 continue;
             }
@@ -1231,10 +1257,13 @@ fn normalize_rtl_runs(runs: &mut [TextRun]) {
             // separator runs between them) in non-decreasing visual x order.
             let mut end = idx + 1;
             let mut scan = idx + 1;
-            while scan < line.len() && line[scan].x + 0.5 >= line[scan - 1].x {
-                let has_rtl = line[scan].text.chars().any(is_strong_rtl);
-                let has_ltr = line[scan].text.chars().any(is_strong_ltr);
-                let is_ws = line[scan].text.trim().is_empty();
+            while let (Some(prev), Some(curr)) = (line.get(scan - 1), line.get(scan)) {
+                if curr.x + 0.5 < prev.x {
+                    break;
+                }
+                let has_rtl = curr.text.chars().any(is_strong_rtl);
+                let has_ltr = curr.text.chars().any(is_strong_ltr);
+                let is_ws = curr.text.trim().is_empty();
                 if has_rtl && !has_ltr {
                     end = scan + 1;
                     scan += 1;
@@ -1244,47 +1273,59 @@ fn normalize_rtl_runs(runs: &mut [TextRun]) {
                     break;
                 }
             }
-            if end - idx >= 2 && !line[idx].text.chars().any(is_strong_ltr) {
+            if end - idx >= 2
+                && !line
+                    .get(idx)
+                    .is_some_and(|r| r.text.chars().any(is_strong_ltr))
+            {
                 // Capture original visual widths and inter-run gaps so logical
                 // ordering preserves the bounding box and exact run spacing.
-                let slice = &mut line[idx..end];
-                let start_x = slice[0].x;
-                let widths: Vec<f64> = slice.iter().map(|r| (r.end_x - r.x).max(0.0)).collect();
-                let gaps: Vec<f64> = slice
-                    .windows(2)
-                    .map(|pair| (pair[1].x - pair[0].end_x).max(0.0))
-                    .collect();
-                for run in slice.iter_mut() {
-                    let lead = run.text.starts_with(char::is_whitespace);
-                    let trail = run.text.ends_with(char::is_whitespace);
-                    let core = visual_rtl_to_logical(run.text.trim());
-                    let mut rebuilt = String::with_capacity(run.text.len());
-                    if trail && !core.is_empty() {
-                        rebuilt.push(' ');
+                if let Some(slice) = line.get_mut(idx..end) {
+                    let start_x = slice.first().map_or(0.0, |r| r.x);
+                    let widths: Vec<f64> = slice.iter().map(|r| (r.end_x - r.x).max(0.0)).collect();
+                    let gaps: Vec<f64> = slice
+                        .array_windows::<2>()
+                        .map(|[a, b]| (b.x - a.end_x).max(0.0))
+                        .collect();
+                    for run in slice.iter_mut() {
+                        let lead = run.text.starts_with(char::is_whitespace);
+                        let trail = run.text.ends_with(char::is_whitespace);
+                        let core = visual_rtl_to_logical(run.text.trim());
+                        let mut rebuilt = String::with_capacity(run.text.len());
+                        if trail && !core.is_empty() {
+                            rebuilt.push(' ');
+                        }
+                        rebuilt.push_str(&core);
+                        if lead && !core.is_empty() {
+                            rebuilt.push(' ');
+                        }
+                        if core.is_empty() && (lead || trail) {
+                            rebuilt.push(' ');
+                        }
+                        run.text = rebuilt;
                     }
-                    rebuilt.push_str(&core);
-                    if lead && !core.is_empty() {
-                        rebuilt.push(' ');
+                    slice.reverse();
+                    let mut cursor = start_x;
+                    for (k, run) in slice.iter_mut().enumerate() {
+                        let w = widths
+                            .len()
+                            .checked_sub(1 + k)
+                            .and_then(|j| widths.get(j).copied())
+                            .unwrap_or(0.0);
+                        run.x = cursor;
+                        run.end_x = cursor + w;
+                        cursor = run.end_x;
+                        if let Some(g) = gaps
+                            .len()
+                            .checked_sub(1 + k)
+                            .and_then(|j| gaps.get(j).copied())
+                        {
+                            cursor += g;
+                        }
                     }
-                    if core.is_empty() && (lead || trail) {
-                        rebuilt.push(' ');
-                    }
-                    run.text = rebuilt;
                 }
-                slice.reverse();
-                let mut cursor = start_x;
-                for (k, run) in slice.iter_mut().enumerate() {
-                    let orig_idx = widths.len() - 1 - k;
-                    let w = widths[orig_idx];
-                    run.x = cursor;
-                    run.end_x = cursor + w;
-                    cursor = run.end_x;
-                    if k < gaps.len() {
-                        cursor += gaps[gaps.len() - 1 - k];
-                    }
-                }
-            } else {
-                for run in &mut line[idx..end] {
+            } else if let Some(slice) = line.get_mut(idx..end) {
+                for run in slice {
                     run.text = visual_rtl_to_logical(&run.text);
                 }
             }

@@ -326,8 +326,8 @@ function cli.repl(...)
   else
     env = globals
   end
-  local terminal = native.repl_terminal()
-  native.repl_banner()
+  local _, terminal = native.call('repl_terminal')
+  native.call('repl_banner')
   local function read(prompt)
     if terminal then
       io_lib.stdout:write(prompt)

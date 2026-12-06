@@ -12,8 +12,6 @@
 //! one pass from the root: the function of a list or an element runs before
 //! the walk enters it, and `false` as the second result stops the descent.
 
-use std::collections::HashMap;
-
 use mlua::{Function, MultiValue, ObjectLike, Value};
 use weavon_ast::{Block, Caption, Cell, Inline, Meta, MetaValue, Pandoc, Row};
 
@@ -24,46 +22,6 @@ use crate::push;
 /// The registry name of the Lua function that calls a function with a
 /// traceback handler (`call_traced` of the prelude).
 pub(crate) const CALL_TRACED: &str = "weavon.call_traced";
-
-const INLINE_NAMES: [&str; 20] = [
-    "Cite",
-    "Code",
-    "Emph",
-    "Image",
-    "LineBreak",
-    "Link",
-    "Math",
-    "Note",
-    "Quoted",
-    "RawInline",
-    "SmallCaps",
-    "SoftBreak",
-    "Space",
-    "Span",
-    "Str",
-    "Strikeout",
-    "Strong",
-    "Subscript",
-    "Superscript",
-    "Underline",
-];
-
-const BLOCK_NAMES: [&str; 14] = [
-    "BlockQuote",
-    "BulletList",
-    "CodeBlock",
-    "DefinitionList",
-    "Div",
-    "Figure",
-    "Header",
-    "HorizontalRule",
-    "LineBlock",
-    "OrderedList",
-    "Para",
-    "Plain",
-    "RawBlock",
-    "Table",
-];
 
 /// How a filter walks the tree: the field `traverse` of the filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,54 +50,16 @@ const PASSES: [Pass; 4] = [
 /// function and whose name is a filter function name.
 pub(crate) struct Filter {
     order: Order,
-    functions: HashMap<&'static str, Function>,
+    functions: Vec<(&'static str, Function)>,
+    has_blocks: bool,
+    has_inlines: bool,
 }
 
 /// The names of the filter functions in the order in which Pandoc reads
 /// them from a filter table, after `traverse`. A table with an `__index`
 /// function can see the order.
-const LOOKUP_ORDER: [&str; 40] = [
-    "Div",
-    "Figure",
-    "Table",
-    "HorizontalRule",
-    "Header",
-    "DefinitionList",
-    "BulletList",
-    "OrderedList",
-    "BlockQuote",
-    "RawBlock",
-    "CodeBlock",
-    "LineBlock",
-    "Para",
-    "Plain",
-    "Span",
-    "Note",
-    "Image",
-    "Link",
-    "RawInline",
-    "Math",
-    "LineBreak",
-    "SoftBreak",
-    "Space",
-    "Code",
-    "Cite",
-    "Quoted",
-    "SmallCaps",
-    "Subscript",
-    "Superscript",
-    "Strikeout",
-    "Strong",
-    "Underline",
-    "Emph",
-    "Str",
-    "Inlines",
-    "Blocks",
-    "Inline",
-    "Block",
-    "Meta",
-    "Pandoc",
-];
+/// Indices `0..14` are block elements, `14..34` are inline elements.
+const LOOKUP_ORDER: &str = "Div Figure Table HorizontalRule Header DefinitionList BulletList OrderedList BlockQuote RawBlock CodeBlock LineBlock Para Plain Span Note Image Link RawInline Math LineBreak SoftBreak Space Code Cite Quoted SmallCaps Subscript Superscript Strikeout Strong Underline Emph Str Inlines Blocks Inline Block Meta Pandoc";
 
 impl Filter {
     /// Reads a filter. Lua indexes the value, as `lua_getfield` does: a
@@ -151,7 +71,7 @@ impl Filter {
                 Value::Table(table) => Ok(table.get::<Value>(key)?),
                 Value::UserData(userdata) => Ok(userdata.get::<Value>(key)?),
                 Value::String(_) => Ok(Value::Nil),
-                other => Err(PeekError::Thrown(format!(
+                other => Err(PeekError::throw(format!(
                     "attempt to index a {} value",
                     lua_type_name(other)
                 ))),
@@ -161,17 +81,32 @@ impl Filter {
             Value::String(text) if text.as_bytes() == b"topdown" => Order::Topdown,
             _ => Order::Typewise,
         };
-        let mut functions = HashMap::new();
-        for name in LOOKUP_ORDER {
+        let mut functions = Vec::new();
+        let mut has_blocks = false;
+        let mut has_inlines = false;
+        for (idx, name) in LOOKUP_ORDER.split(' ').enumerate() {
             if let Value::Function(function) = get(name)? {
-                functions.insert(name, function);
+                if idx < 14 || name == "Block" {
+                    has_blocks = true;
+                } else if idx < 34 || name == "Inline" {
+                    has_inlines = true;
+                }
+                functions.push((name, function));
             }
         }
-        Ok(Filter { order, functions })
+        Ok(Filter {
+            order,
+            functions,
+            has_blocks,
+            has_inlines,
+        })
     }
 
     fn function(&self, name: &str) -> Option<&Function> {
-        self.functions.get(name)
+        self.functions
+            .iter()
+            .find(|(k, _)| *k == name)
+            .map(|(_, f)| f)
     }
 
     fn for_inline(&self, inline: &Inline) -> Option<&Function> {
@@ -184,19 +119,11 @@ impl Filter {
             .or_else(|| self.function("Block"))
     }
 
-    fn has_inline_elements(&self) -> bool {
-        self.function("Inline").is_some() || INLINE_NAMES.iter().any(|n| self.function(n).is_some())
-    }
-
-    fn has_block_elements(&self) -> bool {
-        self.function("Block").is_some() || BLOCK_NAMES.iter().any(|n| self.function(n).is_some())
-    }
-
     fn runs(&self, pass: Pass) -> bool {
         match pass {
-            Pass::InlineElements => self.has_inline_elements(),
+            Pass::InlineElements => self.has_inlines,
             Pass::InlineLists => self.function("Inlines").is_some(),
-            Pass::BlockElements => self.has_block_elements(),
+            Pass::BlockElements => self.has_blocks,
             Pass::BlockLists => self.function("Blocks").is_some(),
         }
     }
@@ -347,7 +274,7 @@ child_lists!(
 child_lists!(ListRef, inline_lists, block_lists, caption_lists, row_lists,);
 
 fn depth_error(cx: &Cx) -> PeekError {
-    PeekError::Thrown(depth_message(cx.max_depth))
+    PeekError::throw(depth_message(cx.max_depth))
 }
 
 /// Checks that each element of `list` is at most at the depth limit when
@@ -449,7 +376,7 @@ fn call(cx: &Cx, function: &Function, argument: Value) -> Peek<(Value, bool)> {
             let descend = !matches!(results.next(), Some(Value::Boolean(false)));
             Ok((first, descend))
         }
-        _ => Err(PeekError::Thrown(match results.next() {
+        _ => Err(PeekError::throw(match results.next() {
             Some(Value::String(message)) => (message.text()).into_string(),
             _ => "the filter failed with an error that is not a string".to_string(),
         })),

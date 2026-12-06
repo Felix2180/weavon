@@ -160,12 +160,12 @@ fn char_class(text: &str) -> Vec<(char, char)> {
     let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
-    while i < chars.len() {
-        if i + 2 < chars.len() && chars[i + 1] == '-' {
-            out.push((chars[i], chars[i + 2]));
+    while let Some(&c) = chars.get(i) {
+        if let Some(&[_, '-', end]) = chars.get(i..i + 3) {
+            out.push((c, end));
             i += 3;
         } else {
-            out.push((chars[i], chars[i]));
+            out.push((c, c));
             i += 1;
         }
     }
@@ -223,33 +223,55 @@ impl Parser {
             openers,
             quote_class,
         };
+        let get_u32 = |v: &[u32], i: usize| v.get(i).copied().unwrap_or(NONE);
+        let set_u32 = |v: &mut [u32], i: usize, val: u32| {
+            if let Some(slot) = v.get_mut(i) {
+                *slot = val;
+            }
+        };
         for p in (0..n).rev() {
-            let c = parser.chars[p];
+            let Some(&c) = parser.chars.get(p) else {
+                continue;
+            };
             let alnum = is_alpha_num(c);
             let special = parser.is_special(c);
-            parser.word_end[p] = if alnum && !special {
-                parser.word_end[p + 1]
+            let we = if alnum && !special {
+                get_u32(&parser.word_end, p + 1)
             } else {
                 to_u32(p)
             };
-            parser.other_end[p] = if !alnum && !special {
-                parser.other_end[p + 1]
+            set_u32(&mut parser.word_end, p, we);
+            let oe = if !alnum && !special {
+                get_u32(&parser.other_end, p + 1)
             } else {
                 to_u32(p)
             };
-            parser.alnum_end[p] = if alnum {
-                parser.alnum_end[p + 1]
+            set_u32(&mut parser.other_end, p, oe);
+            let ae = if alnum {
+                get_u32(&parser.alnum_end, p + 1)
             } else {
                 to_u32(p)
             };
+            set_u32(&mut parser.alnum_end, p, ae);
             let item_end = parser.item(p).end();
-            parser.item_end[p] = to_u32(item_end);
+            set_u32(&mut parser.item_end, p, to_u32(item_end));
             for closer in 0..parser.closers.len() {
-                parser.till[closer][p] = if parser.starts_with_chars(p, &parser.closers[closer]) {
-                    to_u32(p + parser.closers[closer].len())
-                } else {
-                    parser.till[closer][item_end]
+                let Some(closer_chars) = parser.closers.get(closer) else {
+                    continue;
                 };
+                let val = if parser.starts_with_chars(p, closer_chars) {
+                    to_u32(p + closer_chars.len())
+                } else {
+                    parser
+                        .till
+                        .get(closer)
+                        .and_then(|t| t.get(item_end))
+                        .copied()
+                        .unwrap_or(NONE)
+                };
+                if let Some(slot) = parser.till.get_mut(closer).and_then(|t| t.get_mut(p)) {
+                    *slot = val;
+                }
             }
         }
         parser
@@ -288,11 +310,12 @@ impl Parser {
 
     /// The content between an opening string that ends at `start` and a closer.
     fn group(&self, style: Style, start: usize, closer: usize) -> Option<Item> {
-        let end = from_u32(self.till[closer][start])?;
+        let end = from_u32(*self.till.get(closer)?.get(start)?)?;
+        let closer_len = self.closers.get(closer)?.len();
         Some(Item::Group {
             style,
             start,
-            content_end: end - self.closers[closer].len(),
+            content_end: end - closer_len,
             end,
         })
     }
@@ -312,7 +335,7 @@ impl Parser {
     }
 
     fn text(&self, p: usize) -> Option<Item> {
-        let word_end = self.word_end[p] as usize;
+        let word_end = self.word_end.get(p).copied().unwrap_or(0) as usize;
         if word_end > p {
             let apostrophe = self
                 .chars
@@ -320,10 +343,10 @@ impl Parser {
                 .copied()
                 .filter(|c| is_apostrophe(*c))
                 .map(|_| word_end)
-                .filter(|q| self.alnum_end[q + 1] as usize > q + 1);
+                .filter(|q| self.alnum_end.get(q + 1).copied().unwrap_or(0) as usize > q + 1);
             return Some(match apostrophe {
                 Some(q) => Item::Text {
-                    end: self.alnum_end[q + 1] as usize,
+                    end: self.alnum_end.get(q + 1).copied().unwrap_or(0) as usize,
                     apostrophe: Some(q),
                 },
                 None => Item::Text {
@@ -332,7 +355,7 @@ impl Parser {
                 },
             });
         }
-        let other_end = self.other_end[p] as usize;
+        let other_end = self.other_end.get(p).copied().unwrap_or(0) as usize;
         (other_end > p).then_some(Item::Text {
             end: other_end,
             apostrophe: None,
@@ -347,7 +370,7 @@ impl Parser {
             .find(|(open, _)| self.starts_with_chars(p, open))?;
         let start = p + open.len();
         let next = *self.chars.get(start)?;
-        if is_space_char(next) || self.closers[*closer] == [next] {
+        if is_space_char(next) || self.closers.get(*closer).is_some_and(|c| c == &[next]) {
             return None;
         }
         self.group(Style::Quoted, start, *closer)
@@ -362,7 +385,7 @@ impl Parser {
             ("<sub>", Style::Subscript, 5),
             ("<sc>", Style::SmallCaps, 6),
         ];
-        if self.chars[p] != '<' {
+        if self.chars.get(p) != Some(&'<') {
             return None;
         }
         for (open, style, closer) in SIMPLE {
@@ -405,7 +428,10 @@ impl Parser {
             let item = self.item(p);
             match item {
                 Item::Text { end, apostrophe } => {
-                    let mut text: String = self.chars[p..end]
+                    let mut text: String = self
+                        .chars
+                        .get(p..end)
+                        .unwrap_or(&[])
                         .iter()
                         .enumerate()
                         .map(|(i, c)| {
@@ -420,9 +446,10 @@ impl Parser {
                     out.push(Markup::Text(text));
                 }
                 Item::Symbol { .. } => {
-                    let c = self.chars[p];
-                    let c = if is_apostrophe(c) { '\u{2019}' } else { c };
-                    out.push(Markup::Text(c.to_string()));
+                    if let Some(&c) = self.chars.get(p) {
+                        let c = if is_apostrophe(c) { '\u{2019}' } else { c };
+                        out.push(Markup::Text(c.to_string()));
+                    }
                 }
                 Item::Group {
                     style,

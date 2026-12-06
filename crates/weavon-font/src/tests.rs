@@ -1,6 +1,5 @@
 //! Unit tests with small fonts that the tests build byte by byte.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::subset::{build_cmap, build_sfnt};
@@ -417,7 +416,7 @@ fn cmap_formats_6_and_13() {
 fn subset_closes_composites_and_strips_instructions() {
     let data = main_font();
     let face = Face::parse(&data, &FontLimits::default()).expect("parse");
-    let used: GlyphSet = BTreeMap::from([(GlyphId(3), vec!['c'])]);
+    let used = GlyphSet::from([(GlyphId(3), vec!['c'])]);
     let subset = subset_truetype(&face, &used).expect("subset");
     let keys: Vec<u16> = subset.gid_map.keys().map(|g| g.0).collect();
     assert_eq!(keys, [0, 1, 2, 3]);
@@ -438,13 +437,13 @@ fn subset_closes_composites_and_strips_instructions() {
 fn subset_of_a_composite_cycle_does_not_hang() {
     let data = main_font();
     let face = Face::parse(&data, &FontLimits::default()).expect("parse");
-    let used: GlyphSet = BTreeMap::from([(GlyphId(4), vec![])]);
+    let used = GlyphSet::from([(GlyphId(4), vec![])]);
     assert_eq!(
         subset_truetype(&face, &used),
         Err(FontError::CompositeTooDeep)
     );
     assert_eq!(
-        subset_truetype(&face, &BTreeMap::from([(GlyphId(50), vec![])])),
+        subset_truetype(&face, &GlyphSet::from([(GlyphId(50), vec![])])),
         Err(FontError::GlyphOutOfRange(50))
     );
 }

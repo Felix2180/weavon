@@ -20,14 +20,13 @@ enum Token {
     EdgeOp,
 }
 
-fn tokenize(source: &str) -> Result<Vec<Token>, String> {
+fn tokenize(source: &str) -> crate::StrResult<Vec<Token>> {
     let mut tokens = Vec::new();
     let chars: Vec<char> = source.chars().collect();
     let mut at = 0;
     let mut line_start = true;
     let mut join = false;
-    while at < chars.len() {
-        let c = chars[at];
+    while let Some(&c) = chars.get(at) {
         if c == '\n' {
             line_start = true;
             at += 1;
@@ -39,21 +38,24 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
         }
         // `#` at the start of a line is a preprocessor line.
         if c == '#' && line_start {
-            while at < chars.len() && chars[at] != '\n' {
+            while chars.get(at).is_some_and(|&ch| ch != '\n') {
                 at += 1;
             }
             continue;
         }
         line_start = false;
         if c == '/' && chars.get(at + 1) == Some(&'/') {
-            while at < chars.len() && chars[at] != '\n' {
+            while chars.get(at).is_some_and(|&ch| ch != '\n') {
                 at += 1;
             }
             continue;
         }
         if c == '/' && chars.get(at + 1) == Some(&'*') {
             at += 2;
-            while at < chars.len() && !(chars[at] == '*' && chars.get(at + 1) == Some(&'/')) {
+            while chars
+                .get(at)
+                .is_some_and(|&ch| !(ch == '*' && chars.get(at + 1) == Some(&'/')))
+            {
                 at += 1;
             }
             at += 2;
@@ -71,7 +73,7 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
             at += 1;
             loop {
                 match chars.get(at) {
-                    None => return Err("a quoted string has no end".to_owned()),
+                    None => return Err("a quoted string has no end".to_owned().into()),
                     Some('"') => {
                         at += 1;
                         break;
@@ -108,8 +110,7 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
             let mut depth = 0usize;
             let mut text = String::new();
             let mut in_tag = false;
-            while at < chars.len() {
-                let d = chars[at];
+            while let Some(&d) = chars.get(at) {
                 at += 1;
                 match d {
                     '<' => {
@@ -143,15 +144,15 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
         {
             let start = at;
             at += 1;
-            while at < chars.len()
-                && (chars[at].is_alphanumeric()
-                    || chars[at] == '_'
-                    || chars[at] == '.'
-                    || !chars[at].is_ascii())
+            while chars
+                .get(at)
+                .is_some_and(|&ch| ch.is_alphanumeric() || ch == '_' || ch == '.' || !ch.is_ascii())
             {
                 at += 1;
             }
-            tokens.push(Token::Id(chars[start..at].iter().collect()));
+            tokens.push(Token::Id(
+                chars.get(start..at).unwrap_or_default().iter().collect(),
+            ));
             continue;
         }
         if "{}[];,=:+".contains(c) {
@@ -164,7 +165,7 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
             at += 1;
             continue;
         }
-        return Err(format!("unexpected character '{c}'"));
+        return Err(format!("unexpected character '{c}'").into());
     }
     Ok(tokens)
 }
@@ -183,7 +184,7 @@ struct Defaults {
     edge_style: Option<Stroke>,
 }
 
-pub(crate) fn parse_dot(source: &str, limits: Limits) -> Result<Graph, String> {
+pub(crate) fn parse_dot(source: &str, limits: Limits) -> crate::StrResult<Graph> {
     let tokens = tokenize(source)?;
     let mut parser = Parser {
         tokens,
@@ -198,7 +199,9 @@ pub(crate) fn parse_dot(source: &str, limits: Limits) -> Result<Graph, String> {
     if parser.peek_word("digraph") {
         parser.directed = true;
     } else if !parser.peek_word("graph") {
-        return Err("a DOT graph starts with 'graph' or 'digraph'".to_owned());
+        return Err("a DOT graph starts with 'graph' or 'digraph'"
+            .to_owned()
+            .into());
     }
     parser.at += 1;
     if matches!(parser.peek(), Some(Token::Id(_))) {
@@ -219,12 +222,12 @@ impl Parser {
         matches!(self.peek(), Some(Token::Id(id)) if id.eq_ignore_ascii_case(word))
     }
 
-    fn expect(&mut self, c: char) -> Result<(), String> {
+    fn expect(&mut self, c: char) -> crate::StrResult<()> {
         if self.peek() == Some(&Token::Punct(c)) {
             self.at += 1;
             Ok(())
         } else {
-            Err(format!("expected '{c}'"))
+            Err(format!("expected '{c}'").into())
         }
     }
 
@@ -237,14 +240,14 @@ impl Parser {
         }
     }
 
-    fn id(&mut self) -> Result<String, String> {
+    fn id(&mut self) -> crate::StrResult<String> {
         match self.tokens.get(self.at) {
             Some(Token::Id(id)) => {
                 let id = id.clone();
                 self.at += 1;
                 Ok(id)
             }
-            _ => Err("expected a name".to_owned()),
+            _ => Err("expected a name".to_owned().into()),
         }
     }
 
@@ -254,10 +257,10 @@ impl Parser {
         defaults: &mut Defaults,
         groups: &[usize],
         depth: usize,
-    ) -> Result<(), String> {
+    ) -> crate::StrResult<()> {
         loop {
             match self.peek() {
-                None => return Err("a '{' has no closing '}'".to_owned()),
+                None => return Err("a '{' has no closing '}'".to_owned().into()),
                 Some(Token::Punct('}')) => {
                     self.at += 1;
                     return Ok(());
@@ -268,7 +271,7 @@ impl Parser {
         }
     }
 
-    fn attributes(&mut self) -> Result<Vec<(String, String)>, String> {
+    fn attributes(&mut self) -> crate::StrResult<Vec<(String, String)>> {
         let mut list = Vec::new();
         while self.eat('[') {
             loop {
@@ -295,7 +298,7 @@ impl Parser {
         defaults: &mut Defaults,
         groups: &[usize],
         depth: usize,
-    ) -> Result<(), String> {
+    ) -> crate::StrResult<()> {
         if self.peek_word("graph") || self.peek_word("node") || self.peek_word("edge") {
             let kind = self.id()?.to_ascii_lowercase();
             if self.peek() == Some(&Token::Punct('[')) {
@@ -403,11 +406,11 @@ impl Parser {
         defaults: &Defaults,
         groups: &[usize],
         depth: usize,
-    ) -> Result<Operand, String> {
+    ) -> crate::StrResult<Operand> {
         let subgraph = self.peek_word("subgraph");
         if subgraph || self.peek() == Some(&Token::Punct('{')) {
             if depth >= MAX_DEPTH {
-                return Err("the subgraphs are nested too deeply".to_owned());
+                return Err("the subgraphs are nested too deeply".to_owned().into());
             }
             let mut name = None;
             if subgraph {

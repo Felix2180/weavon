@@ -58,7 +58,7 @@ fn read_rows(cx: &Cx, value: &Value, budget: &CellBudget<usize>) -> Peek<Vec<Cel
 }
 
 fn cell_limit() -> PeekError {
-    PeekError::Thrown("table exceeds the cell limit".into())
+    PeekError::throw("table exceeds the cell limit".into())
 }
 
 fn data(value: &Value) -> Peek<&AnyUserData> {
@@ -143,7 +143,7 @@ fn add_rows<'a>(
         let mut expanded = vec![Vec::new(); columns];
         let mut start = 0;
         for cell in &row.cells {
-            while start < columns && spans[start] > 0 {
+            while spans.get(start).is_some_and(|&s| s > 0) {
                 start += 1;
             }
             if start == columns {
@@ -151,8 +151,12 @@ fn add_rows<'a>(
             }
             let width = usize::try_from(cell.col_span.max(1)).unwrap_or(usize::MAX);
             let end = start.saturating_add(width).min(columns);
-            spans[start..end].fill(cell.row_span.max(1));
-            expanded[start] = cell.content.clone();
+            if let Some(slice) = spans.get_mut(start..end) {
+                slice.fill(cell.row_span.max(1));
+            }
+            if let Some(slot) = expanded.get_mut(start) {
+                *slot = cell.content.clone();
+            }
             start = end;
         }
         for span in &mut spans {
@@ -257,7 +261,7 @@ fn property(call: &Call) -> Peek<Value> {
     if let Value::String(name) = &key {
         match (&*name.as_bytes(), call.name) {
             (b"t", "get") => return Ok(push::text(call.cx.lua, "SimpleTable")?),
-            (b"t", _) => return Err(PeekError::Thrown("'t' is a read-only property.".into())),
+            (b"t", _) => return Err(PeekError::throw("'t' is a read-only property.".into())),
             (b"caption" | b"aligns" | b"widths" | b"headers" | b"rows", "set") => {
                 ensure_cache(call.cx.lua, data)?.raw_set(key, call.argument(2))?;
                 return Ok(Value::Nil);
@@ -268,7 +272,7 @@ fn property(call: &Call) -> Peek<Value> {
     if call.name == "get" {
         get_field(call.cx.lua, data, &key)
     } else {
-        Err(PeekError::Thrown("Cannot set unknown property.".into()))
+        Err(PeekError::throw("Cannot set unknown property.".into()))
     }
 }
 

@@ -141,12 +141,13 @@ fn expression(exp: &Exp) -> String {
         Exp::Sized(size, body) => format!("#scale(x: {size}, y: {size})[${}$]", expression(body)),
         Exp::Enclose(notation, body) => {
             let body = expression(body);
-            match *notation {
-                "box" => format!("#box(stroke: black, inset: 3pt, [$ {body} $])"),
-                "updiagonalstrike" => format!("cancel({body})"),
-                "downdiagonalstrike" => format!("cancel({body}, inverted: #true)"),
-                _ => format!("cancel({body}, cross: #true)"),
-            }
+            let (open, close) = match *notation {
+                "box" => ("#box(stroke: black, inset: 3pt, [$ ", " $])"),
+                "updiagonalstrike" => ("cancel(", ")"),
+                "downdiagonalstrike" => ("cancel(", ", inverted: #true)"),
+                _ => ("cancel(", ", cross: #true)"),
+            };
+            format!("{open}{body}{close}")
         }
         Exp::Phantom(body) => format!("#hide[${}$]", expression(body)),
         Exp::Table { rows, .. } => table_rows(rows, " & ", "\\\n"),
@@ -228,9 +229,14 @@ fn accent(body: &Exp, mark: &str) -> String {
         "⏞" => "overbrace",
         "⏟" => "underbrace",
         "⎴" => "overbracket",
-        "⎵" => return format!("{}_bracket.b", expression(body)),
-        "⏜" => return format!("{}^paren.t", expression(body)),
-        "⏝" => return format!("{}_paren.b", expression(body)),
+        "⎵" | "⏜" | "⏝" => {
+            let suffix = match mark {
+                "⎵" => "_bracket.b",
+                "⏜" => "^paren.t",
+                _ => "_paren.b",
+            };
+            return format!("{}{suffix}", expression(body));
+        }
         _ => "",
     };
     let value = expression(body);
@@ -292,23 +298,26 @@ fn fenced(open: Option<&str>, body: &[Exp], close: Option<&str>) -> String {
         return format!("binom({}, {})", expression(num), expression(den));
     }
     let value = list(body);
-    match pair {
+    let (open, close): (std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>) = match pair {
         ("(", ")")
         | ("[", "]")
         | ("{", "}")
         | ("⟨", "⟩")
         | ("⌊", "⌋")
         | ("⌈", "⌉")
-        | ("∥", "∥") => format!("{}{value}{}", pair.0, pair.1),
-        ("|", "|") | ("∣", "∣") => format!("lr(|{value}|)"),
-        ("‖", "‖") => format!("lr(bar.v.double {value} bar.v.double)"),
-        ("(", "]") | ("[", ")") => format!("lr({}{value}{})", pair.0, pair.1),
-        (open, close) => format!(
-            "{}{value}{}",
-            unpaired_delimiter(open),
-            unpaired_delimiter(close)
+        | ("∥", "∥") => (pair.0.into(), pair.1.into()),
+        ("|", "|") | ("∣", "∣") => ("lr(|".into(), "|)".into()),
+        ("‖", "‖") => ("lr(bar.v.double ".into(), " bar.v.double)".into()),
+        ("(", "]") | ("[", ")") => (
+            format!("lr({}", pair.0).into(),
+            format!("{})", pair.1).into(),
         ),
-    }
+        (open, close) => (
+            unpaired_delimiter(open).into(),
+            unpaired_delimiter(close).into(),
+        ),
+    };
+    format!("{open}{value}{close}")
 }
 
 fn unpaired_delimiter(text: &str) -> String {
@@ -319,21 +328,22 @@ fn unpaired_delimiter(text: &str) -> String {
 }
 
 fn styled(style: &str, body: &str) -> String {
-    match style {
-        "normal" => format!("upright({body})"),
-        "bold" => format!("bold({body})"),
-        "italic" => format!("italic({body})"),
-        "bold-italic" => format!("bold(italic({body}))"),
-        "double-struck" => format!("bb({body})"),
-        "script" => format!("cal({body})"),
-        "bold-script" => format!("bold(cal({body}))"),
-        "fraktur" => format!("frak({body})"),
-        "bold-fraktur" => format!("bold(frak({body}))"),
-        "sans-serif" => format!("sans({body})"),
-        "sans-serif-italic" => format!("italic(sans({body}))"),
-        "monospace" => format!("mono({body})"),
-        _ => body.into(),
-    }
+    let (open, close) = match style {
+        "normal" => ("upright(", ")"),
+        "bold" => ("bold(", ")"),
+        "italic" => ("italic(", ")"),
+        "bold-italic" => ("bold(italic(", "))"),
+        "double-struck" => ("bb(", ")"),
+        "script" => ("cal(", ")"),
+        "bold-script" => ("bold(cal(", "))"),
+        "fraktur" => ("frak(", ")"),
+        "bold-fraktur" => ("bold(frak(", "))"),
+        "sans-serif" => ("sans(", ")"),
+        "sans-serif-italic" => ("italic(sans(", "))"),
+        "monospace" => ("mono(", ")"),
+        _ => return body.into(),
+    };
+    format!("{open}{body}{close}")
 }
 
 fn quote(text: &str) -> String {

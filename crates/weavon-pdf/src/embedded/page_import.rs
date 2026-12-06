@@ -9,6 +9,37 @@
 //! All work is bounded: the object count, the stream bytes and the nesting.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+
+/// Compact 8-byte boxed string error for internal page-import functions.
+#[derive(Debug)]
+#[allow(clippy::box_collection)]
+struct StrErr(Box<String>);
+
+type IResult<T> = std::result::Result<T, StrErr>;
+
+impl From<&str> for StrErr {
+    #[cold]
+    #[inline(never)]
+    fn from(s: &str) -> Self {
+        Self(Box::new(s.to_owned()))
+    }
+}
+
+impl From<String> for StrErr {
+    #[cold]
+    #[inline(never)]
+    fn from(s: String) -> Self {
+        Self(Box::new(s))
+    }
+}
+
+impl From<StrErr> for String {
+    #[cold]
+    #[inline(never)]
+    fn from(e: StrErr) -> Self {
+        *e.0
+    }
+}
 use std::fmt::Write as _;
 use std::io::Read as _;
 use std::rc::Rc;
@@ -294,7 +325,7 @@ fn content_stream_uses_device_cmyk(data: &[u8]) -> bool {
             while pos < data.len() && !is_white(data[pos]) && !is_delimiter(data[pos]) {
                 pos += 1;
             }
-            let name = unescape_name(&data[start..pos]);
+            let name = unescape_name(data.get(start..pos).unwrap_or_default());
             if name == b"DeviceCMYK"
                 || (in_inline_dict
                     && prev_name.as_deref() == Some(b"CS")
@@ -315,7 +346,7 @@ fn content_stream_uses_device_cmyk(data: &[u8]) -> bool {
             prev_name = None;
             continue;
         }
-        let word = &data[start..pos];
+        let word = data.get(start..pos).unwrap_or_default();
         if !in_inline_dict && matches!(word, b"k" | b"K") {
             return true;
         }
@@ -327,8 +358,8 @@ fn content_stream_uses_device_cmyk(data: &[u8]) -> bool {
             let mut scan = pos + 1;
             let mut found_ei = false;
             while scan + 2 <= data.len() {
-                if is_white(data[scan - 1])
-                    && data[scan..].starts_with(b"EI")
+                if data.get(scan - 1).is_some_and(|&b| is_white(b))
+                    && data.get(scan..).is_some_and(|s| s.starts_with(b"EI"))
                     && data
                         .get(scan + 2)
                         .is_none_or(|&ch| is_white(ch) || is_delimiter(ch))
@@ -493,7 +524,7 @@ impl<'a> Parser<'a> {
         {
             self.pos += 1;
         }
-        &self.data[start..self.pos]
+        self.data.get(start..self.pos).unwrap_or_default()
     }
 
     /// Reads an unsigned integer at the current position without moving
@@ -507,7 +538,7 @@ impl<'a> Parser<'a> {
         Some((text.parse().ok()?, end))
     }
 
-    fn object(&mut self, depth: usize) -> Result<Obj, String> {
+    fn object(&mut self, depth: usize) -> IResult<Obj> {
         if depth > MAX_DEPTH {
             return Err("the objects nest too deeply".into());
         }
@@ -558,7 +589,12 @@ impl<'a> Parser<'a> {
                     digits.push(0);
                 }
                 Ok(Obj::Str(
-                    digits.chunks(2).map(|p| p[0] << 4 | p[1]).collect(),
+                    digits
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|&[a, b]| a << 4 | b)
+                        .collect(),
                 ))
             }
             b'[' => {
@@ -581,7 +617,7 @@ impl<'a> Parser<'a> {
                 let word = self.word();
                 let text = std::str::from_utf8(word).map_err(|_| "a bad number")?;
                 if text.parse::<f64>().is_err() {
-                    return Err(format!("a bad number at byte {start}"));
+                    return Err(format!("a bad number at byte {start}").into());
                 }
                 // An integer pair before `R` is a reference.
                 if let Ok(number) = text.parse::<u32>() {
@@ -607,12 +643,12 @@ impl<'a> Parser<'a> {
                 b"true" => Ok(Obj::Bool(true)),
                 b"false" => Ok(Obj::Bool(false)),
                 b"null" => Ok(Obj::Null),
-                _ => Err(format!("an unexpected token at byte {}", self.pos)),
+                _ => Err(format!("an unexpected token at byte {}", self.pos).into()),
             },
         }
     }
 
-    fn literal(&mut self) -> Result<Vec<u8>, String> {
+    fn literal(&mut self) -> IResult<Vec<u8>> {
         self.pos += 1;
         let mut out = Vec::new();
         let mut depth = 1usize;
@@ -712,9 +748,9 @@ const MAX_XREF_SECTIONS: usize = 64;
 struct Source<'a> {
     data: &'a [u8],
     /// The location of each object that is in use.
-    index: HashMap<u32, Location>,
+    index: crate::U32Map<Location>,
     /// The decoded object streams, by object number.
-    streams: HashMap<u32, ObjectStream>,
+    streams: crate::U32Map<ObjectStream>,
     /// Object stream numbers currently being decoded, to break cyclic `/Length` references.
     loading_streams: HashSet<u32>,
     /// The `/Root` entry of the newest trailer.
@@ -728,11 +764,13 @@ impl<'a> Source<'a> {
     /// `/Prev` chain, and the trailer. A damaged cross-reference section or
     /// trailer is an error: the importer never scans the bytes for object
     /// headers, which a stream can contain.
-    fn open(data: &'a [u8], budget: usize) -> Result<Self, String> {
+    fn open(data: &'a [u8], budget: usize) -> IResult<Self> {
         let base = find(&data[..data.len().min(1024)], b"%PDF-", 0)
             .ok_or("the output is not a PDF file")?;
         let tail_start = data.len().saturating_sub(1024);
-        let startxref = data[tail_start..]
+        let startxref = data
+            .get(tail_start..)
+            .unwrap_or_default()
             .windows(9)
             .rposition(|window| window == b"startxref")
             .map(|at| tail_start + at + 9)
@@ -744,8 +782,8 @@ impl<'a> Source<'a> {
             .ok_or("the startxref offset is not a number")?;
         let mut source = Source {
             data,
-            index: HashMap::new(),
-            streams: HashMap::new(),
+            index: crate::U32Map::new(),
+            streams: crate::U32Map::new(),
             loading_streams: HashSet::new(),
             root: Obj::Null,
             budget,
@@ -790,12 +828,7 @@ impl<'a> Source<'a> {
     /// Reads one cross-reference table or stream at `at` and returns its
     /// trailer dictionary. An entry of an object that a newer section
     /// already has does not count.
-    fn read_section(
-        &mut self,
-        at: usize,
-        base: usize,
-        decided: &mut HashSet<u32>,
-    ) -> Result<Obj, String> {
+    fn read_section(&mut self, at: usize, base: usize, decided: &mut HashSet<u32>) -> IResult<Obj> {
         let data = self.data;
         let mut parser = Parser::new(data, at);
         parser.skip_white();
@@ -830,7 +863,7 @@ impl<'a> Source<'a> {
             parser.pos = end;
             // Each entry has at least 18 bytes.
             if count as usize > (data.len() - parser.pos) / 18 {
-                return Err(damaged());
+                return Err(damaged().into());
             }
             for k in 0..count {
                 parser.skip_white();
@@ -849,7 +882,7 @@ impl<'a> Source<'a> {
                         Some(Location::File(base.saturating_add(offset as usize))),
                     )),
                     b'f' => entries.push((number, None)),
-                    _ => return Err(damaged()),
+                    _ => return Err(damaged().into()),
                 }
             }
         }
@@ -885,18 +918,20 @@ impl<'a> Source<'a> {
         raw: &[u8],
         base: usize,
         decided: &mut HashSet<u32>,
-    ) -> Result<(), String> {
-        let damaged = || "the cross-reference stream is damaged".to_owned();
+    ) -> IResult<()> {
+        let damaged = || StrErr::from("the cross-reference stream is damaged");
         let widths: Vec<usize> = match dict.get("W") {
-            Some(Obj::Array(items)) if items.len() == 3 => items
-                .iter()
-                .map(|item| {
-                    item.number()
+            Some(Obj::Array(items)) if items.len() == 3 => {
+                let mut out = Vec::with_capacity(3);
+                for item in items {
+                    let w = item
+                        .number()
                         .filter(|w| (0.0..=8.0).contains(w) && w.fract() == 0.0)
-                        .map(|w| w as usize)
-                })
-                .collect::<Option<_>>()
-                .ok_or_else(damaged)?,
+                        .ok_or_else(damaged)?;
+                    out.push(w as usize);
+                }
+                out
+            }
             _ => return Err(damaged()),
         };
         let row: usize = widths.iter().sum();
@@ -905,11 +940,13 @@ impl<'a> Source<'a> {
         }
         let size = dict.get("Size").and_then(Obj::number).ok_or_else(damaged)?;
         let ranges: Vec<f64> = match dict.get("Index") {
-            Some(Obj::Array(items)) => items
-                .iter()
-                .map(Obj::number)
-                .collect::<Option<_>>()
-                .ok_or_else(damaged)?,
+            Some(Obj::Array(items)) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    out.push(item.number().ok_or_else(damaged)?);
+                }
+                out
+            }
             None => vec![0.0, size],
             Some(_) => return Err(damaged()),
         };
@@ -919,8 +956,10 @@ impl<'a> Source<'a> {
         let decoded = self.decode_with_predictor(dict, raw, row)?;
         let mut rows = decoded.chunks_exact(row);
         let field = |bytes: &[u8]| bytes.iter().fold(0u64, |acc, b| (acc << 8) | u64::from(*b));
-        for pair in ranges.chunks(2) {
-            let (first_f, count_f) = (pair[0], pair[1]);
+        let &[w0, w1, _] = widths.as_slice() else {
+            return Err(damaged());
+        };
+        for &[first_f, count_f] in ranges.as_chunks::<2>().0 {
             if !first_f.is_finite()
                 || !count_f.is_finite()
                 || first_f < 0.0
@@ -936,9 +975,9 @@ impl<'a> Source<'a> {
             let count = count_f as u32;
             for k in 0..count {
                 let entry = rows.next().ok_or_else(damaged)?;
-                let (a, rest) = entry.split_at(widths[0]);
-                let (b, c) = rest.split_at(widths[1]);
-                let kind = if widths[0] == 0 { 1 } else { field(a) };
+                let (a, rest) = entry.split_at_checked(w0).ok_or_else(damaged)?;
+                let (b, c) = rest.split_at_checked(w1).ok_or_else(damaged)?;
+                let kind = if w0 == 0 { 1 } else { field(a) };
                 let number = first.checked_add(k).ok_or_else(damaged)?;
                 let location = match kind {
                     1 => Some(Location::File(base.saturating_add(
@@ -957,7 +996,7 @@ impl<'a> Source<'a> {
     }
 
     /// Takes `bytes` from the budget.
-    fn charge(&mut self, bytes: usize) -> Result<(), String> {
+    fn charge(&mut self, bytes: usize) -> IResult<()> {
         if bytes > self.budget {
             return Err("the streams of the page need too many bytes".into());
         }
@@ -966,25 +1005,25 @@ impl<'a> Source<'a> {
     }
 
     /// Decodes and indexes the object stream `number`, if it is not done.
-    fn load_object_stream(&mut self, number: u32) -> Result<(), String> {
+    fn load_object_stream(&mut self, number: u32) -> IResult<()> {
         if self.streams.contains_key(&number) {
             return Ok(());
         }
         if !self.loading_streams.insert(number) {
-            return Err(format!("cyclic object stream dependency on {number}"));
+            return Err(format!("cyclic object stream dependency on {number}").into());
         }
         let result = self.load_object_stream_inner(number);
         self.loading_streams.remove(&number);
         result
     }
 
-    fn load_object_stream_inner(&mut self, number: u32) -> Result<(), String> {
+    fn load_object_stream_inner(&mut self, number: u32) -> IResult<()> {
         let Some(&Location::File(at)) = self.index.get(&number) else {
-            return Err(format!("the object stream {number} is missing"));
+            return Err(format!("the object stream {number} is missing").into());
         };
         let (dict, raw) = self.parse_at(Location::File(at), Some(number), true)?;
         if !dict.get("Type").is_some_and(|kind| kind.is_name("ObjStm")) {
-            return Err(format!("the object {number} is not an object stream"));
+            return Err(format!("the object {number} is not an object stream").into());
         }
         let raw = raw.ok_or("an object stream has no data")?;
         let decoded = self.decode(&dict, raw)?;
@@ -1024,7 +1063,7 @@ impl<'a> Source<'a> {
         location: Location,
         number: Option<u32>,
         with_stream: bool,
-    ) -> Result<(Obj, Option<&'a [u8]>), String> {
+    ) -> IResult<(Obj, Option<&'a [u8]>)> {
         self.parse_at_inner(location, number, with_stream, 0)
     }
 
@@ -1034,19 +1073,22 @@ impl<'a> Source<'a> {
         number: Option<u32>,
         with_stream: bool,
         length_depth: usize,
-    ) -> Result<(Obj, Option<&'a [u8]>), String> {
+    ) -> IResult<(Obj, Option<&'a [u8]>)> {
         let offset = match location {
             Location::File(offset) => offset,
             Location::Compressed { stream, index } => {
                 self.load_object_stream(stream)?;
-                let ObjectStream { bytes, objects } = &self.streams[&stream];
+                let ObjectStream { bytes, objects } = self
+                    .streams
+                    .get(&stream)
+                    .ok_or_else(|| format!("the object stream {stream} is missing"))?;
                 let &(object, offset) = objects
                     .get(index)
                     .ok_or_else(|| format!("the object stream {stream} has no object {index}"))?;
                 if number.is_some_and(|number| number != object) {
-                    return Err(format!(
-                        "the object stream {stream} does not have the object"
-                    ));
+                    return Err(
+                        format!("the object stream {stream} does not have the object").into(),
+                    );
                 }
                 let value = Parser::new(bytes, offset).object(0)?;
                 return Ok((value, None));
@@ -1058,7 +1100,7 @@ impl<'a> Source<'a> {
         let bad_header = || format!("the cross-reference offset {offset} has no object header");
         let (found, end) = parser.integer_ahead(parser.pos).ok_or_else(bad_header)?;
         if number.is_some_and(|number| number != found) {
-            return Err(bad_header());
+            return Err(bad_header().into());
         }
         parser.pos = end;
         parser.skip_white();
@@ -1069,7 +1111,7 @@ impl<'a> Source<'a> {
             .get(parser.pos..)
             .is_some_and(|rest| rest.starts_with(b"obj"))
         {
-            return Err(bad_header());
+            return Err(bad_header().into());
         }
         parser.pos += 3;
         let value = parser.object(0)?;
@@ -1110,17 +1152,22 @@ impl<'a> Source<'a> {
             .checked_add(length)
             .filter(|end| *end <= data.len())
             .ok_or("a stream runs past the end of the file")?;
-        let ends = data[end..]
+        let ends = data
+            .get(end..)
+            .unwrap_or_default()
             .iter()
             .position(|b| !is_white(*b))
-            .is_some_and(|skip| data[end + skip..].starts_with(b"endstream"));
+            .is_some_and(|skip| {
+                data.get(end + skip..)
+                    .is_some_and(|s| s.starts_with(b"endstream"))
+            });
         if !ends {
             return Err("a stream /Length does not end at endstream".into());
         }
-        Ok((value, Some(&data[start..end])))
+        Ok((value, data.get(start..end)))
     }
 
-    fn get(&mut self, number: u32) -> Result<(Obj, Option<&'a [u8]>), String> {
+    fn get(&mut self, number: u32) -> IResult<(Obj, Option<&'a [u8]>)> {
         let location = self
             .index
             .get(&number)
@@ -1129,7 +1176,7 @@ impl<'a> Source<'a> {
         self.parse_at(location, Some(number), true)
     }
 
-    fn resolve(&mut self, obj: &Obj) -> Result<Obj, String> {
+    fn resolve(&mut self, obj: &Obj) -> IResult<Obj> {
         match obj {
             Obj::Ref(number) => self.get(*number).map(|(value, _)| value),
             other => Ok(other.clone()),
@@ -1139,7 +1186,7 @@ impl<'a> Source<'a> {
     /// Decodes stream data with no filter or `/FlateDecode`. The budget
     /// pays for each output byte before the copy, also for a stream
     /// without a filter.
-    fn decode(&mut self, dict: &Obj, raw: &[u8]) -> Result<Vec<u8>, String> {
+    fn decode(&mut self, dict: &Obj, raw: &[u8]) -> IResult<Vec<u8>> {
         if dict
             .get("DecodeParms")
             .is_some_and(|parms| !matches!(parms, Obj::Null))
@@ -1150,7 +1197,7 @@ impl<'a> Source<'a> {
         self.inflate(dict, raw)
     }
 
-    fn inflate(&mut self, dict: &Obj, raw: &[u8]) -> Result<Vec<u8>, String> {
+    fn inflate(&mut self, dict: &Obj, raw: &[u8]) -> IResult<Vec<u8>> {
         let filters: Vec<Obj> = match dict.get("Filter") {
             None | Some(Obj::Null) => Vec::new(),
             Some(Obj::Array(items)) => items.clone(),
@@ -1179,12 +1226,7 @@ impl<'a> Source<'a> {
 
     /// Decodes a cross-reference stream, with the PNG predictors that
     /// `/DecodeParms` can give for rows of `row` bytes.
-    fn decode_with_predictor(
-        &mut self,
-        dict: &Obj,
-        raw: &[u8],
-        row: usize,
-    ) -> Result<Vec<u8>, String> {
+    fn decode_with_predictor(&mut self, dict: &Obj, raw: &[u8], row: usize) -> IResult<Vec<u8>> {
         let data = self.inflate(dict, raw)?;
         let parms = match dict.get("DecodeParms") {
             Some(Obj::Array(items)) => items.first().cloned().unwrap_or(Obj::Null),
@@ -1210,16 +1252,22 @@ impl<'a> Source<'a> {
         }
         let mut out = Vec::with_capacity(data.len());
         let mut previous = vec![0u8; row];
-        for line in data.chunks(row + 1) {
+        for line in data.chunks(row.saturating_add(1).max(1)) {
             let (&kind, bytes) = line.split_first().ok_or("an empty predictor row")?;
             if bytes.len() != row {
                 return Err("the cross-reference stream is damaged".into());
             }
             let mut current = vec![0u8; row];
-            for i in 0..row {
-                let left = if i > 0 { current[i - 1] } else { 0 };
-                let up = previous[i];
-                let up_left = if i > 0 { previous[i - 1] } else { 0 };
+            for (i, &src) in bytes.iter().enumerate() {
+                let left = i
+                    .checked_sub(1)
+                    .and_then(|j| current.get(j).copied())
+                    .unwrap_or(0);
+                let up = previous.get(i).copied().unwrap_or(0);
+                let up_left = i
+                    .checked_sub(1)
+                    .and_then(|j| previous.get(j).copied())
+                    .unwrap_or(0);
                 let guess = match kind {
                     0 => 0,
                     1 => left,
@@ -1242,7 +1290,9 @@ impl<'a> Source<'a> {
                     }
                     _ => return Err("the cross-reference stream is damaged".into()),
                 };
-                current[i] = bytes[i].wrapping_add(guess);
+                if let Some(slot) = current.get_mut(i) {
+                    *slot = src.wrapping_add(guess);
+                }
             }
             out.extend_from_slice(&current);
             previous = current;
@@ -1283,7 +1333,7 @@ const RESOURCE_SUBDICTS: [&[u8]; 7] = [
     b"Properties",
 ];
 
-fn parse_box(source: &mut Source<'_>, obj: Option<&Obj>) -> Result<Option<[f64; 4]>, String> {
+fn parse_box(source: &mut Source<'_>, obj: Option<&Obj>) -> IResult<Option<[f64; 4]>> {
     let Some(Obj::Array(items)) = obj else {
         return Ok(None);
     };
@@ -1303,7 +1353,7 @@ fn parse_box(source: &mut Source<'_>, obj: Option<&Obj>) -> Result<Option<[f64; 
     Ok((rect[2] - rect[0] > 0.0 && rect[3] - rect[1] > 0.0).then_some(rect))
 }
 
-fn decode_page_contents(source: &mut Source<'_>, node: &Obj) -> Result<Vec<u8>, String> {
+fn decode_page_contents(source: &mut Source<'_>, node: &Obj) -> IResult<Vec<u8>> {
     let mut content = Vec::new();
     let parts: Vec<Obj> = match node.get("Contents") {
         Some(Obj::Array(items)) => items.clone(),
@@ -1592,7 +1642,7 @@ enum CopyMode {
 /// Copies an object graph with local reference numbers.
 struct Copier<'s, 'a> {
     source: &'s mut Source<'a>,
-    locals: HashMap<u32, u32>,
+    locals: HashMap<u32, usize>,
     queue: VecDeque<u32>,
     objects: Vec<Copied>,
     max_objects: usize,
@@ -1621,14 +1671,14 @@ impl<'s, 'a> Copier<'s, 'a> {
         }
     }
 
-    fn copy_resources(&mut self, obj: &Obj) -> Result<Obj, String> {
+    fn copy_resources(&mut self, obj: &Obj) -> IResult<Obj> {
         if let Obj::Ref(number) = obj {
             self.resources_dict_refs.insert(*number);
         }
         self.copy_inner(obj, 0, CopyMode::ResourcesDict)
     }
 
-    fn copy_annots(&mut self, obj: &Obj) -> Result<Obj, String> {
+    fn copy_annots(&mut self, obj: &Obj) -> IResult<Obj> {
         match obj {
             Obj::Array(items) => {
                 let mut out = Vec::with_capacity(items.len());
@@ -1663,7 +1713,7 @@ impl<'s, 'a> Copier<'s, 'a> {
         has_subtype && has_rect
     }
 
-    fn copy_inner(&mut self, obj: &Obj, depth: usize, mode: CopyMode) -> Result<Obj, String> {
+    fn copy_inner(&mut self, obj: &Obj, depth: usize, mode: CopyMode) -> IResult<Obj> {
         if depth > MAX_DEPTH {
             return Err("the objects nest too deeply".into());
         }
@@ -1673,22 +1723,23 @@ impl<'s, 'a> Copier<'s, 'a> {
                     return Ok(Obj::PageRef(page_idx));
                 }
                 if let Some(&local) = self.locals.get(number) {
-                    return Ok(Obj::Ref(local));
+                    return Ok(Obj::Ref(local as u32));
                 }
                 if self.locals.len() >= self.max_objects {
                     return Err("the page uses too many objects".into());
                 }
-                let local = self.locals.len() as u32;
+                let local = self.locals.len();
                 self.locals.insert(*number, local);
                 self.queue.push_back(*number);
-                Obj::Ref(local)
+                Obj::Ref(local as u32)
             }
-            Obj::Array(items) => Obj::Array(
-                items
-                    .iter()
-                    .map(|item| self.copy_inner(item, depth + 1, CopyMode::Normal))
-                    .collect::<Result<_, _>>()?,
-            ),
+            Obj::Array(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    out.push(self.copy_inner(item, depth + 1, CopyMode::Normal)?);
+                }
+                Obj::Array(out)
+            }
             Obj::Dict(entries) => {
                 let mut out = Vec::with_capacity(entries.len());
                 if mode == CopyMode::ResourceMap {
@@ -1733,7 +1784,7 @@ impl<'s, 'a> Copier<'s, 'a> {
         })
     }
 
-    fn drain(&mut self) -> Result<(), String> {
+    fn drain(&mut self) -> IResult<()> {
         while let Some(number) = self.queue.pop_front() {
             if !self.source.index.contains_key(&number) {
                 // Per ISO 32000-1 §7.3.10, a reference to an absent/free object evaluates to null.

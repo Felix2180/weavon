@@ -25,7 +25,7 @@ pub(crate) fn parse_flowchart(
     header: &str,
     body: &[(usize, &str)],
     limits: Limits,
-) -> Result<Graph, String> {
+) -> crate::StrResult<Graph> {
     let mut graph = Graph::new(limits);
     let mut words = header.split_whitespace();
     words.next();
@@ -43,12 +43,12 @@ pub(crate) fn parse_flowchart(
             let first = statement.split_whitespace().next().unwrap_or_default();
             if first == "end" && statement == "end" {
                 if open_groups.pop().is_none() {
-                    return Err(format!("line {line_number}: 'end' without 'subgraph'"));
+                    return Err(format!("line {line_number}: 'end' without 'subgraph'").into());
                 }
                 continue;
             }
             if first == "subgraph" {
-                let rest = statement["subgraph".len()..].trim();
+                let rest = statement.strip_prefix("subgraph").unwrap_or("").trim();
                 let (id, title) = subgraph_title(rest);
                 let depth = open_groups.len();
                 let group = graph
@@ -65,7 +65,7 @@ pub(crate) fn parse_flowchart(
         }
     }
     if !open_groups.is_empty() {
-        return Err("a 'subgraph' has no 'end'".to_owned());
+        return Err("a 'subgraph' has no 'end'".to_owned().into());
     }
     Ok(graph)
 }
@@ -84,13 +84,15 @@ fn split_statements(line: &str) -> Vec<&str> {
             '[' | '(' | '{' if !quoted && !piped => depth += 1,
             ']' | ')' | '}' if !quoted && !piped => depth -= 1,
             ';' if !quoted && !piped && depth <= 0 => {
-                parts.push(&line[start..index]);
+                if let Some(part) = line.get(start..index) {
+                    parts.push(part);
+                }
                 start = index + 1;
             }
             _ => {}
         }
     }
-    parts.push(&line[start..]);
+    parts.push(line.get(start..).unwrap_or(""));
     parts
 }
 
@@ -100,10 +102,10 @@ fn subgraph_title(rest: &str) -> (String, Option<String>) {
         let title = stripped.strip_suffix('"').unwrap_or(stripped).to_owned();
         return (title.clone(), Some(title));
     }
-    match rest.find('[') {
-        Some(open) => {
-            let inner = rest[open + 1..].trim_end();
-            let id = rest[..open].trim().to_owned();
+    match rest.split_once('[') {
+        Some((id_raw, after)) => {
+            let inner = after.trim_end();
+            let id = id_raw.trim().to_owned();
             let inner = inner.strip_suffix(']').unwrap_or(inner).trim();
             let inner = inner
                 .strip_prefix('"')
@@ -123,7 +125,7 @@ struct Cursor<'a> {
 
 impl<'a> Cursor<'a> {
     fn rest(&self) -> &'a str {
-        &self.text[self.at..]
+        self.text.get(self.at..).unwrap_or("")
     }
 
     fn skip_space(&mut self) {
@@ -161,7 +163,7 @@ const SHAPES: &[(&str, &str, Shape)] = &[
 ];
 
 /// Reads one node reference and returns its index.
-fn parse_node(graph: &mut Graph, cursor: &mut Cursor, groups: &[usize]) -> Result<usize, String> {
+fn parse_node(graph: &mut Graph, cursor: &mut Cursor, groups: &[usize]) -> crate::StrResult<usize> {
     cursor.skip_space();
     let rest = cursor.rest();
     let mut end = 0;
@@ -187,9 +189,9 @@ fn parse_node(graph: &mut Graph, cursor: &mut Cursor, groups: &[usize]) -> Resul
     }
     if end == 0 {
         let shown: String = rest.chars().take(12).collect();
-        return Err(format!("expected a node at '{shown}'"));
+        return Err(format!("expected a node at '{shown}'").into());
     }
-    let id = &rest[..end];
+    let id = rest.get(..end).unwrap_or("");
     cursor.at += end;
     let index = graph.node(id)?;
     graph.place_in_groups(groups, index);
@@ -216,27 +218,25 @@ fn parse_node(graph: &mut Graph, cursor: &mut Cursor, groups: &[usize]) -> Resul
 
 /// Reads a label up to `close`. A label in double quotes can hold the
 /// delimiters.
-fn read_label(cursor: &mut Cursor, close: &str) -> Result<String, String> {
+fn read_label(cursor: &mut Cursor, close: &str) -> crate::StrResult<String> {
     let rest = cursor.rest();
     let trimmed = rest.trim_start();
     if let Some(quoted) = trimmed.strip_prefix('"')
-        && let Some(end) = quoted.find('"')
+        && let Some((label, after)) = quoted.split_once('"')
     {
-        let label = quoted[..end].to_owned();
-        let after = &quoted[end + 1..];
         let after_trim = after.trim_start();
         if let Some(remaining) = after_trim.strip_prefix(close) {
             cursor.at = cursor.text.len() - remaining.len();
-            return Ok(unescape_entities(&label));
+            return Ok(unescape_entities(label));
         }
     }
-    match rest.find(close) {
-        Some(end) => {
-            let label = rest[..end].trim().to_owned();
-            cursor.at += end + close.len();
+    match rest.split_once(close) {
+        Some((before, _)) => {
+            let label = before.trim().to_owned();
+            cursor.at += before.len() + close.len();
             Ok(unescape_entities(&label))
         }
-        None => Err(format!("a node label has no closing '{close}'")),
+        None => Err(format!("a node label has no closing '{close}'").into()),
     }
 }
 
@@ -247,14 +247,16 @@ fn unescape_entities(text: &str) -> String {
     }
     let mut out = String::new();
     let mut rest = text;
-    while let Some(start) = rest.find('#') {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 1..];
+    while let Some((before, after)) = rest.split_once('#') {
+        out.push_str(before);
         // A code is at most 10 bytes, so the scan for `;` stops there and
         // a long run of `#` takes linear time.
-        let window = &after.as_bytes()[..after.len().min(12)];
+        let window = after
+            .as_bytes()
+            .get(..after.len().min(12))
+            .unwrap_or_default();
         let decoded = window.iter().position(|&b| b == b';').and_then(|end| {
-            let name = &after[..end];
+            let name = after.get(..end)?;
             let c = match name {
                 "quot" => Some('"'),
                 "amp" => Some('&'),
@@ -267,7 +269,7 @@ fn unescape_entities(text: &str) -> String {
         match decoded {
             Some((c, end)) => {
                 out.push(c);
-                rest = &after[end + 1..];
+                rest = after.get(end + 1..).unwrap_or("");
             }
             None => {
                 out.push('#');
@@ -289,7 +291,7 @@ struct Link {
 
 /// Reads a link such as `-->`, `-.->`, `==>`, `---`, `<-->`, `-- text -->`
 /// or `-->|text|`. Returns `None` when no link starts at the cursor.
-fn parse_link(cursor: &mut Cursor) -> Result<Option<Link>, String> {
+fn parse_link(cursor: &mut Cursor) -> crate::StrResult<Option<Link>> {
     cursor.skip_space();
     let start = cursor.at;
     let tail = cursor.eat("<");
@@ -297,11 +299,11 @@ fn parse_link(cursor: &mut Cursor) -> Result<Option<Link>, String> {
     let run = rest
         .find(|c: char| !matches!(c, '-' | '.' | '='))
         .unwrap_or(rest.len());
-    if run < 2 && !(run == 1 && rest[1..].starts_with('>')) {
+    if run < 2 && !(run == 1 && rest.get(1..).is_some_and(|s| s.starts_with('>'))) {
         cursor.at = start;
         return Ok(None);
     }
-    let first = &rest[..run];
+    let first = rest.get(..run).unwrap_or("");
     cursor.at += run;
     let mut text_label = None;
     let mut body = first.to_owned();
@@ -320,7 +322,7 @@ fn parse_link(cursor: &mut Cursor) -> Result<Option<Link>, String> {
             .filter_map(|closer| rest.find(closer).map(|index| (index, *closer)))
             .min_by_key(|(index, _)| *index);
         if let Some((index, _)) = found {
-            let text = rest[..index].trim();
+            let text = rest.get(..index).unwrap_or("").trim();
             let text = text
                 .strip_prefix('"')
                 .and_then(|t| t.strip_suffix('"'))
@@ -331,13 +333,15 @@ fn parse_link(cursor: &mut Cursor) -> Result<Option<Link>, String> {
             let len = rest
                 .find(|c: char| !matches!(c, '-' | '.' | '='))
                 .unwrap_or(rest.len());
-            body.push_str(&rest[..len]);
+            body.push_str(rest.get(..len).unwrap_or(""));
             cursor.at += len;
         }
     }
     let rest = cursor.rest();
     let cross_or_circle = (rest.starts_with('x') || rest.starts_with('o'))
-        && rest[1..].starts_with(|c: char| c.is_whitespace() || c == '|');
+        && rest
+            .get(1..)
+            .is_some_and(|s| s.starts_with(|c: char| c.is_whitespace() || c == '|'));
     if rest.starts_with('>') || cross_or_circle {
         head = true;
         cursor.at += 1;
@@ -353,16 +357,16 @@ fn parse_link(cursor: &mut Cursor) -> Result<Option<Link>, String> {
     let mut label = text_label;
     if cursor.eat("|") {
         let rest = cursor.rest();
-        let end = rest
-            .find('|')
+        let (before, _) = rest
+            .split_once('|')
             .ok_or_else(|| "an edge label has no closing '|'".to_owned())?;
-        let text = rest[..end].trim();
+        let text = before.trim();
         let text = text
             .strip_prefix('"')
             .and_then(|t| t.strip_suffix('"'))
             .unwrap_or(text);
         label = Some(unescape_entities(text));
-        cursor.at += end + 1;
+        cursor.at += before.len() + 1;
     }
     Ok(Some(Link {
         stroke,
@@ -373,7 +377,7 @@ fn parse_link(cursor: &mut Cursor) -> Result<Option<Link>, String> {
 }
 
 /// Reads `A & B --> C --> D` and the like.
-fn parse_chain(graph: &mut Graph, statement: &str, groups: &[usize]) -> Result<(), String> {
+fn parse_chain(graph: &mut Graph, statement: &str, groups: &[usize]) -> crate::StrResult<()> {
     let mut cursor = Cursor {
         text: statement,
         at: 0,
@@ -386,7 +390,7 @@ fn parse_chain(graph: &mut Graph, statement: &str, groups: &[usize]) -> Result<(
         }
         let Some(link) = parse_link(&mut cursor)? else {
             let shown: String = cursor.rest().chars().take(16).collect();
-            return Err(format!("unexpected text '{shown}'"));
+            return Err(format!("unexpected text '{shown}'").into());
         };
         let next = parse_list(graph, &mut cursor, groups)?;
         for &from in &previous {
@@ -409,7 +413,7 @@ fn parse_list(
     graph: &mut Graph,
     cursor: &mut Cursor,
     groups: &[usize],
-) -> Result<Vec<usize>, String> {
+) -> crate::StrResult<Vec<usize>> {
     let mut nodes = vec![parse_node(graph, cursor, groups)?];
     loop {
         cursor.skip_space();

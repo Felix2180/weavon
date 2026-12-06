@@ -8,7 +8,8 @@ pub use crate::extensions_data::Extension;
 #[cfg(test)]
 use crate::extensions_data::{ALL_EXTENSIONS, FORMAT_EXTENSIONS};
 use crate::extensions_data::{
-    EXTENSION_NAME_SPANS, EXTENSION_NAMES_TEXT, FORMAT_EXTENSION_MASKS, FORMAT_NAMES_TEXT,
+    EXTENSION_NAME_SPANS, EXTENSION_NAMES_TEXT, FORMAT_EXTENSION_INDEX, FORMAT_NAMES_TEXT,
+    UNIQUE_EXTENSION_MASKS,
 };
 
 fn span_text(text: &'static str, (start, end): (u16, u16)) -> &'static str {
@@ -193,11 +194,14 @@ impl FromIterator<Extension> for Extensions {
 /// Returns the default and supported Pandoc extension sets of `format`, or
 /// `None` for a format that Pandoc does not know.
 pub fn format_extensions(format: &str) -> Option<(Extensions, Extensions)> {
-    let index = FORMAT_EXTENSION_MASKS
+    let index = FORMAT_EXTENSION_INDEX
         .binary_search_by(|&(span, _, _)| span_text(FORMAT_NAMES_TEXT, span).cmp(format))
         .ok()?;
-    let (_, default, supported) = FORMAT_EXTENSION_MASKS[index];
-    Some((Extensions(default), Extensions(supported)))
+    let (_, default_idx, supported_idx) = FORMAT_EXTENSION_INDEX[index];
+    Some((
+        Extensions(UNIQUE_EXTENSION_MASKS[usize::from(default_idx)]),
+        Extensions(UNIQUE_EXTENSION_MASKS[usize::from(supported_idx)]),
+    ))
 }
 
 /// Returns the extensions that Pandoc enables by default for `format`.
@@ -273,21 +277,22 @@ impl FormatSpec {
         }
         let spec = spec.to_lowercase();
         let name_end = spec.find(['+', '-']).unwrap_or(spec.len());
-        let (name, rest) = spec.split_at(name_end);
+        let (name, rest) = spec.split_at_checked(name_end).unwrap_or((&spec, ""));
         FormatSpec {
-            name: Text::from(name),
+            name: crate::shared::text_from(name),
             changes: parse_changes(rest),
         }
     }
 
     fn parse_file_name(spec: &str) -> Option<FormatSpec> {
         let extension = spec.rfind('.')? + 1;
-        let name_end = spec[extension..]
+        let name_end = spec
+            .get(extension..)?
             .find(['+', '-'])
             .map_or(spec.len(), |end| extension + end);
-        let (name, rest) = spec.split_at(name_end);
+        let (name, rest) = spec.split_at_checked(name_end)?;
         Some(FormatSpec {
-            name: Text::from(name),
+            name: crate::shared::text_from(name),
             changes: parse_changes(rest),
         })
     }
@@ -342,14 +347,15 @@ impl FormatSpec {
 fn parse_changes(mut rest: &str) -> Vec<(bool, Text)> {
     let mut changes = Vec::new();
     while let Some(sign) = rest.chars().next() {
-        let body = &rest[sign.len_utf8()..];
+        let body = rest.get(sign.len_utf8()..).unwrap_or("");
         let end = body.find(['+', '-']).unwrap_or(body.len());
-        let name = match &body[..end] {
+        let (raw, tail) = body.split_at_checked(end).unwrap_or((body, ""));
+        let name = match raw {
             "lhs" => "literate_haskell",
             other => other,
         };
-        changes.push((sign == '+', Text::from(name)));
-        rest = &body[end..];
+        changes.push((sign == '+', crate::shared::text_from(name)));
+        rest = tail;
     }
     changes
 }

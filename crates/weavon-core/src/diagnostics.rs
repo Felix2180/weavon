@@ -688,26 +688,39 @@ fn osa_distance(a: &[char], b: &[char]) -> usize {
     let width = b.len() + 1;
     // Three rows: two rows back, one row back, and the current row.
     let mut rows = vec![0usize; width * 3];
-    for (j, cell) in rows[..width].iter_mut().enumerate() {
-        *cell = j;
+    if let Some(first_row) = rows.get_mut(..width) {
+        for (j, cell) in first_row.iter_mut().enumerate() {
+            *cell = j;
+        }
     }
-    for i in 1..=a.len() {
+    let at = |r: &[usize], idx: usize| r.get(idx).copied().unwrap_or(0);
+    for (idx_a, &ca) in a.iter().enumerate() {
+        let i = idx_a + 1;
         let current = (i % 3) * width;
         let previous = ((i - 1) % 3) * width;
         let before = ((i + 1) % 3) * width;
-        rows[current] = i;
-        for j in 1..=b.len() {
-            let cost = usize::from(a[i - 1] != b[j - 1]);
-            let mut best = (rows[previous + j] + 1)
-                .min(rows[current + j - 1] + 1)
-                .min(rows[previous + j - 1] + cost);
-            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                best = best.min(rows[before + j - 2] + 1);
+        if let Some(slot) = rows.get_mut(current) {
+            *slot = i;
+        }
+        for (idx_b, &cb) in b.iter().enumerate() {
+            let j = idx_b + 1;
+            let cost = usize::from(ca != cb);
+            let mut best = (at(&rows, previous + j) + 1)
+                .min(at(&rows, current + j - 1) + 1)
+                .min(at(&rows, previous + j - 1) + cost);
+            if idx_a > 0
+                && idx_b > 0
+                && Some(&ca) == b.get(idx_b - 1)
+                && a.get(idx_a - 1) == Some(&cb)
+            {
+                best = best.min(at(&rows, before + j - 2) + 1);
             }
-            rows[current + j] = best;
+            if let Some(slot) = rows.get_mut(current + j) {
+                *slot = best;
+            }
         }
     }
-    rows[(a.len() % 3) * width + b.len()]
+    at(&rows, (a.len() % 3) * width + b.len())
 }
 
 /// Returns the known name that is nearest to `input`, for a "did you mean?"

@@ -9,8 +9,7 @@
 -- (MIT). The index functions of the objects are a port of `cbits/hslobj.c`
 -- of `hslua-objectorientation` 2.5.0 (MIT).
 local native = ...
-local call, typename, cache = native.call, native.typename, native.cache
-local userdata_name = native.userdata_name
+local call = native.call
 local error, type, rawget, rawset, rawequal, select, tostring, setmetatable, getmetatable =
   error, type, rawget, rawset, rawequal, select, tostring, setmetatable, getmetatable
 local xpcall, next, pairs, ipairs = xpcall, next, pairs, ipairs
@@ -25,6 +24,11 @@ end
 local function operation(op)
   return function(...) return check(call(op, ...)) end
 end
+
+local typename = operation('typename')
+local cache = operation('cache')
+local userdata_name = operation('userdata_name')
+local traceback = operation('traceback')
 
 local protected_names = {}
 
@@ -422,7 +426,7 @@ native.metamethods = metamethods
 
 -- Calls `fn` and adds a traceback to the message of its error.
 function native.call_traced(fn, ...)
-  return xpcall(fn, native.traceback, ...)
+  return xpcall(fn, traceback, ...)
 end
 
 --

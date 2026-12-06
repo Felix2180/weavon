@@ -171,9 +171,10 @@ fn fetch_one(
         &host.environment.request_headers,
         context.limits.max_resource_size,
     )
-    .map_err(|error| PeekError::Thrown(error.to_string()))
+    .map_err(|error| PeekError::throw(error.to_string()))
 }
 
+#[inline(never)]
 fn fill_image(host: &Host, context: &mut Context, inline: &mut Inline) {
     let Inline::Image(b) = inline else {
         return;
@@ -194,17 +195,17 @@ fn fill_image(host: &Host, context: &mut Context, inline: &mut Inline) {
             );
         }
         Err(_) => {
+            let tf = weavon_core::shared::text_from;
             context.report(LogMessage::CouldNotFetchResource(
                 source.clone(),
-                "replacing image with description".into(),
+                tf("replacing image with description"),
             ));
-            attr.classes
-                .splice(..0, ["image".into(), "placeholder".into()]);
+            attr.classes.splice(..0, [tf("image"), tf("placeholder")]);
             attr.attributes.splice(
                 ..0,
                 [
-                    ("original-image-src".into(), source.clone()),
-                    ("original-image-title".into(), title.clone()),
+                    (tf("original-image-src"), source.clone()),
+                    (tf("original-image-title"), title.clone()),
                 ],
             );
             let attr = std::mem::take(attr);
@@ -216,11 +217,11 @@ fn fill_image(host: &Host, context: &mut Context, inline: &mut Inline) {
 fn write_items(context: &mut Context, dir: &str, selected: Option<&str>) -> Peek<()> {
     let paths = if let Some(path) = selected {
         if context.media.get(path).is_none() {
-            return Err(PeekError::Thrown(format!(
+            return Err(PeekError::throw(format!(
                 "Resource not in mediabag: {path}"
             )));
         }
-        vec![weavon_ast::Text::new(path)]
+        vec![weavon_core::shared::text_from(path)]
     } else {
         context.media.iter().map(|(path, _)| path.clone()).collect()
     };
@@ -230,12 +231,14 @@ fn write_items(context: &mut Context, dir: &str, selected: Option<&str>) -> Peek
         };
         let safe = media::sanitize_media_path(&path, &item.contents);
         let target = Path::new(dir).join(&safe).to_string_lossy().into_owned();
-        context.report(LogMessage::Extracting(target.clone().into()));
+        context.report(LogMessage::Extracting(weavon_core::shared::text_from(
+            &target,
+        )));
         context
             .host()
             .write_media_file(dir, &safe, &item.contents)
             .map_err(|error| {
-                PeekError::Thrown(io_error(&target, "withBinaryFile", &error).to_string())
+                PeekError::throw(io_error(&target, "withBinaryFile", &error).to_string())
             })?;
     }
     Ok(())

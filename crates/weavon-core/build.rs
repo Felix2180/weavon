@@ -183,12 +183,12 @@ fn main() -> io::Result<()> {
         weavon_buildutil::zlib(&pack_nfc()?)?,
     )?;
     fs::write(
-        out_dir.join("emoji.zlib"),
-        weavon_buildutil::zlib(&pack_emoji()?)?,
+        out_dir.join("emoji.bwt"),
+        weavon_buildutil::bwt_compress(&pack_emoji()?)?,
     )?;
     fs::write(
-        out_dir.join("entities.zlib"),
-        weavon_buildutil::zlib(&pack_entities()?)?,
+        out_dir.join("entities.bwt"),
+        weavon_buildutil::bwt_compress(&pack_entities()?)?,
     )?;
     Ok(())
 }

@@ -10,7 +10,6 @@
 //! `Cousine-Regular.ttf`. The subsets keep WGL4, Greek, Hebrew and common
 //! math symbols, without hinting.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -145,10 +144,10 @@ fn run() -> Result<(), String> {
         let data = std::fs::read(src.join(input)).map_err(|e| format!("{input}: {e}"))?;
         let face =
             Face::parse(&data, &FontLimits::default()).map_err(|e| format!("{input}: {e}"))?;
-        let mut used: GlyphSet = BTreeMap::new();
+        let mut used = GlyphSet::new();
         for &c in &chars {
             if let Some(g) = face.glyph(c) {
-                used.entry(g).or_default().push(c);
+                used.entry_or_default(g).push(c);
             }
         }
         let subset = subset_truetype(&face, &used).map_err(|e| format!("{input}: {e}"))?;

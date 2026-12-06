@@ -55,7 +55,7 @@ pub(crate) fn call(
         }
         "list_directory" => {
             let directory = call.optional(0, "directory", |v| cx.text(v))?;
-            let directory = directory.unwrap_or_else(|| ".".into());
+            let directory = directory.unwrap_or_else(|| weavon_core::shared::text_from("."));
             let names = host.list_directory(&directory).map_err(|e| {
                 ghc_error(
                     Some(&directory),
@@ -64,11 +64,11 @@ pub(crate) fn call(
                     false,
                 )
             })?;
-            let names = names
-                .iter()
-                .map(|name| push::text(lua, name))
-                .collect::<mlua::Result<Vec<_>>>()?;
-            Ok(vec![Value::Table(lua.create_sequence_from(names)?)])
+            let mut values = Vec::with_capacity(names.len());
+            for name in &names {
+                values.push(push::text(lua, name)?);
+            }
+            Ok(vec![Value::Table(push::seq(lua, values)?)])
         }
         "make_directory" => {
             let directory = path(0, "dirname")?;
@@ -157,7 +157,7 @@ pub(crate) fn call(
         "environment" => {
             let table = lua.create_table()?;
             for (variable, value) in os.variables() {
-                table.set(variable, value)?;
+                push::set_text(lua, &table, &variable, &value)?;
             }
             Ok(vec![Value::Table(table)])
         }
@@ -179,7 +179,7 @@ pub(crate) fn call(
             let input = call.optional(1, "input", |v| bytes(cx, v))?;
             let output = os
                 .run_shell(&command, input.as_deref(), truthy(2))
-                .map_err(|e| PeekError::Thrown(e.to_string()))?;
+                .map_err(|e| PeekError::throw(e.to_string()))?;
             let (ok, kind, code) = match output.exit_code {
                 0 => (Value::Boolean(true), "exit", 0i64),
                 #[cfg(unix)]
@@ -223,7 +223,7 @@ pub(crate) fn call(
             };
             callback(&call, function)?;
             let parent = parent.unwrap_or_else(|| {
-                weavon_ast::Text::from(
+                weavon_core::shared::text_owned(
                     os.variable_text("TMPDIR")
                         .unwrap_or_else(|| "/tmp".to_string()),
                 )
@@ -250,7 +250,7 @@ pub(crate) fn call(
                 Some("file") => found(true) == PathKind::File,
                 Some("symlink") => found(false) == PathKind::SymbolicLink,
                 Some(other) => {
-                    return Err(PeekError::Thrown(format!(
+                    return Err(PeekError::throw(format!(
                         "Unsupported filesystem object type: {other}"
                     )));
                 }
@@ -303,11 +303,11 @@ pub(crate) fn call(
         }
         "cputime" => {
             let picoseconds =
-                crate::clock::picoseconds(host).map_err(|e| PeekError::Thrown(e.to_string()))?;
+                crate::clock::picoseconds(host).map_err(|e| PeekError::throw(e.to_string()))?;
             Ok(vec![Value::Integer(picoseconds)])
         }
         "xdg" => xdg(cx, os, &call),
-        other => Err(PeekError::Thrown(format!(
+        other => Err(PeekError::throw(format!(
             "internal error: unknown function {other}"
         ))),
     }
@@ -373,13 +373,13 @@ fn set_env_semantics(pairs: Vec<(String, String)>) -> Peek<Variables> {
     let mut variables = Variables::new();
     for (name, value) in pairs {
         if name.is_empty() || name.contains('=') {
-            return Err(PeekError::Thrown("setEnv: invalid argument".into()));
+            return Err(PeekError::throw("setEnv: invalid argument".into()));
         }
         if value.is_empty() {
             continue;
         }
         let before_nul = |text: &str| text.split('\0').next().unwrap_or_default().to_string();
-        variables.insert(before_nul(&name), before_nul(&value));
+        os::set_variable(&mut variables, before_nul(&name), before_nul(&value));
     }
     Ok(variables)
 }
@@ -400,7 +400,7 @@ fn process_options(cx: &Cx, value: &Value) -> Peek<ProcessOptions> {
     };
     Ok(ProcessOptions {
         cwd,
-        environment: environment.map(|pairs| pairs.into_iter().collect()),
+        environment: environment.map(os::variables_from_pairs),
     })
 }
 
@@ -439,7 +439,7 @@ fn ghc_error(
         }
     };
     let prefix = path.map(|path| format!("{path}: ")).unwrap_or_default();
-    PeekError::Thrown(format!("{prefix}{operation}: {kind} ({reason})"))
+    PeekError::throw(format!("{prefix}{operation}: {kind} ({reason})"))
 }
 
 /// A time in the ISO 8601 form of Pandoc, in UTC, with the fraction of a
@@ -513,9 +513,9 @@ fn xdg(cx: &Cx, os: &Os, call: &Call) -> Peek<Vec<Value>> {
         match &file {
             Some(file) if file.starts_with('/') => file.clone(),
             Some(file) if !file.is_empty() => {
-                format!("{}/{file}", base.trim_end_matches('/')).into()
+                weavon_core::shared::text_owned(format!("{}/{file}", base.trim_end_matches('/')))
             }
-            _ => base.into(),
+            _ => weavon_core::shared::text_owned(base),
         }
     };
     let list = |name: &str, defaults: &[&str], variable: &mut dyn FnMut(&str) -> Option<String>| {

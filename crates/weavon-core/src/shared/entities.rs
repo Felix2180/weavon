@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 
 type Span = (u32, u32);
 
-static BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/entities.zlib"));
+static BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/entities.bwt"));
 
 #[derive(Default)]
 struct EntityTable {
@@ -18,7 +18,7 @@ struct EntityTable {
 
 impl EntityTable {
     fn load() -> Option<Self> {
-        let bytes = weavon_data::inflate_zlib(BLOB).ok()?;
+        let bytes = crate::decompress_bwt(BLOB)?;
         let text = String::from_utf8(bytes).ok()?;
         let mut rows = Vec::new();
         let mut iter = text.split('\0');
@@ -117,8 +117,10 @@ pub fn entity_name(c: char) -> Option<&'static str> {
 /// The preferred name of each non-ASCII character with a name, sorted by
 /// character. Each span includes the final `;`.
 fn preferred_names() -> Vec<(char, Span)> {
+    use weavon_ast::SortCold as _;
+
     let table = table();
-    let mut best: std::collections::BTreeMap<char, Span> = std::collections::BTreeMap::new();
+    let mut rows: Vec<(char, Span)> = Vec::new();
     for &(name, value) in &table.rows {
         let name_text = table.text(name);
         let mut chars = table.text(value).chars();
@@ -128,27 +130,23 @@ fn preferred_names() -> Vec<(char, Span)> {
         if c.is_ascii() || !name_text.ends_with(';') {
             continue;
         }
-        let order = |name: &'static str| {
-            (
-                name.len(),
-                name.bytes().map(|b| b.to_ascii_lowercase()),
-                name,
-            )
-        };
-        let better = best.get(&c).is_none_or(|&current| {
-            let (length, folded, exact) = order(name_text);
-            let (current_length, current_folded, current_exact) = order(table.text(current));
-            length
-                .cmp(&current_length)
-                .then_with(|| folded.cmp(current_folded))
-                .then_with(|| exact.cmp(current_exact))
-                .is_lt()
-        });
-        if better {
-            best.insert(c, name);
-        }
+        rows.push((c, name));
     }
-    best.into_iter().collect()
+    let cmp_name = |a: Span, b: Span| {
+        let a = table.text(a);
+        let b = table.text(b);
+        a.len()
+            .cmp(&b.len())
+            .then_with(|| {
+                a.bytes()
+                    .map(|x| x.to_ascii_lowercase())
+                    .cmp(b.bytes().map(|x| x.to_ascii_lowercase()))
+            })
+            .then_with(|| a.cmp(b))
+    };
+    rows.sort_cold_by(|&(ca, sa), &(cb, sb)| ca.cmp(&cb).then_with(|| cmp_name(sa, sb)));
+    rows.dedup_by_key(|&mut (c, _)| c);
+    rows
 }
 
 /// Returns the character of a numeric character reference.

@@ -2,48 +2,74 @@
 //! `doctemplates` uses. Pandoc prints these texts for a template error.
 
 use std::fmt;
-use std::rc::Rc;
 use weavon_ast::SortCold as _;
 
-/// A source position. Equality compares the name too, as Parsec's
-/// `SourcePos` does. The error merge compares only the line and the column.
-/// The numbers are 32 bits wide to keep the parser frames small; they stop
-/// at the largest value.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Pos {
-    pub(crate) name: Rc<str>,
-    pub(crate) line: u32,
-    pub(crate) column: u32,
-}
+const COORD_MASK: u32 = 0x00FF_FFFF;
+
+/// A source position packed into 8 bytes (`Copy`):
+/// `bits 48..64`: index into the parser's template name table,
+/// `bits 24..48`: 1-based line number (saturating at 16,777,215),
+/// `bits 0..24`: 1-based column number (saturating at 16,777,215).
+/// Equality compares the name index too, as Parsec's `SourcePos` does.
+/// The error merge compares only the line and the column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Pos(u64);
 
 impl Pos {
-    pub(crate) fn initial(name: Rc<str>) -> Pos {
-        Pos {
-            name,
-            line: 1,
-            column: 1,
-        }
+    pub(crate) fn pack(name_idx: u16, line: u32, column: u32) -> Pos {
+        let line = line.min(COORD_MASK) as u64;
+        let column = column.min(COORD_MASK) as u64;
+        Pos(((name_idx as u64) << 48) | (line << 24) | column)
+    }
+
+    pub(crate) fn initial(name_idx: u16) -> Pos {
+        Pos::pack(name_idx, 1, 1)
+    }
+
+    pub(crate) fn name_idx(self) -> usize {
+        (self.0 >> 48) as usize
+    }
+
+    pub(crate) fn line(self) -> u32 {
+        ((self.0 >> 24) as u32) & COORD_MASK
+    }
+
+    pub(crate) fn column(self) -> u32 {
+        (self.0 as u32) & COORD_MASK
+    }
+
+    pub(crate) fn retreat_column(&mut self) {
+        let col = self.column().saturating_sub(1);
+        *self = Pos::pack(self.name_idx() as u16, self.line(), col);
     }
 
     /// Parsec `updatePosChar`.
+    #[inline(never)]
     pub(crate) fn advance(&mut self, c: char) {
+        let name_idx = self.name_idx() as u16;
+        let mut line = self.line();
+        let mut col = self.column();
         match c {
             '\n' => {
-                self.line = self.line.saturating_add(1);
-                self.column = 1;
+                line = line.saturating_add(1).min(COORD_MASK);
+                col = 1;
             }
-            '\t' => self.column = self.column.saturating_add(8 - ((self.column - 1) % 8)),
-            _ => self.column = self.column.saturating_add(1),
+            '\t' => {
+                col = col
+                    .saturating_add(8 - ((col.saturating_sub(1)) % 8))
+                    .min(COORD_MASK);
+            }
+            _ => col = col.saturating_add(1).min(COORD_MASK),
         }
+        *self = Pos::pack(name_idx, line, col);
     }
-}
 
-impl fmt::Display for Pos {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if !self.name.is_empty() {
-            write!(f, "\"{}\" ", self.name)?;
+    fn fmt_with(&self, names: &[String], f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = names.get(self.name_idx()).map_or("", String::as_str);
+        if !name.is_empty() {
+            write!(f, "\"{name}\" ")?;
         }
-        write!(f, "(line {}, column {})", self.line, self.column)
+        write!(f, "(line {}, column {})", self.line(), self.column())
     }
 }
 
@@ -90,6 +116,8 @@ impl PErr {
         PErr { pos, msgs: None }
     }
 
+    #[cold]
+    #[inline(never)]
     pub(crate) fn new(pos: Pos, msg: Msg) -> PErr {
         PErr {
             pos,
@@ -112,6 +140,8 @@ impl PErr {
 
     /// Parsec `setErrorMessage (Expect label)`: all expect messages are
     /// replaced by the label.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn set_expect(mut self, label: &str) -> PErr {
         let msgs = self.msgs.get_or_insert_with(Box::default);
         msgs.retain(|m| m.rank() != 2);
@@ -122,6 +152,7 @@ impl PErr {
     /// Parsec 3.1.17 `mergeError`. Positions compare by line and column
     /// only (`compareErrorPos`); for equal positions the first error keeps
     /// its position and its name.
+    #[inline(never)]
     pub(crate) fn merge(self, other: PErr) -> PErr {
         if other.is_unknown() && !self.is_unknown() {
             return self;
@@ -129,8 +160,8 @@ impl PErr {
         if self.is_unknown() && !other.is_unknown() {
             return other;
         }
-        let first = (self.pos.line, self.pos.column);
-        let second = (other.pos.line, other.pos.column);
+        let first = self.pos.0 & 0xFFFF_FFFF_FFFF;
+        let second = other.pos.0 & 0xFFFF_FFFF_FFFF;
         match first.cmp(&second) {
             std::cmp::Ordering::Equal => {
                 let mut msgs = self.msgs;
@@ -149,6 +180,7 @@ impl PErr {
 
     /// The error merge of Parsec's bind, when the second parser consumed
     /// no input.
+    #[inline(never)]
     pub(crate) fn merge_bind(self, other: PErr) -> PErr {
         if self.is_unknown() {
             other
@@ -156,11 +188,22 @@ impl PErr {
             self.merge(other)
         }
     }
-}
 
-impl fmt::Display for PErr {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:", self.pos)?;
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn format(&self, names: &[String]) -> String {
+        struct Show<'a>(&'a PErr, &'a [String]);
+        impl fmt::Display for Show<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.fmt_with(self.1, f)
+            }
+        }
+        Show(self, names).to_string()
+    }
+
+    fn fmt_with(&self, names: &[String], f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.pos.fmt_with(names, f)?;
+        f.write_str(":")?;
         let mut msgs = self.msgs().to_vec();
         msgs.sort_cold_by_key(Msg::rank);
         if msgs.is_empty() {
@@ -237,20 +280,16 @@ mod tests {
 
     #[test]
     fn tab_column() {
-        let mut pos = Pos::initial(Rc::from(""));
+        let mut pos = Pos::initial(0);
         pos.advance('a');
         pos.advance('\t');
-        assert_eq!(pos.column, 9);
+        assert_eq!(pos.column(), 9);
         pos.advance('\t');
-        assert_eq!(pos.column, 17);
+        assert_eq!(pos.column(), 17);
     }
 
     fn at(column: u32) -> Pos {
-        Pos {
-            name: Rc::from("t"),
-            line: 1,
-            column,
-        }
+        Pos::pack(0, 1, column)
     }
 
     #[test]
@@ -265,21 +304,26 @@ mod tests {
 
     #[test]
     fn unexpect_hides_system_unexpect() {
+        let names = vec!["t".to_owned()];
         let mut err = PErr::new(at(3), Msg::SysUnExpect("\"a\"".to_owned()));
         err.push(Msg::UnExpect("'b'".to_owned()));
-        assert_eq!(err.to_string(), "\"t\" (line 1, column 3):\nunexpected 'b'");
+        assert_eq!(
+            err.format(&names),
+            "\"t\" (line 1, column 3):\nunexpected 'b'"
+        );
         let sys = PErr::new(at(3), Msg::SysUnExpect("\"a\"".to_owned()));
         assert_eq!(
-            sys.to_string(),
+            sys.format(&names),
             "\"t\" (line 1, column 3):\nunexpected \"a\""
         );
     }
 
     #[test]
     fn unknown_error_text() {
-        let err = PErr::unknown(Pos::initial(Rc::from("x")));
+        let names = vec!["x".to_owned()];
+        let err = PErr::unknown(Pos::initial(0));
         assert_eq!(
-            err.to_string(),
+            err.format(&names),
             "\"x\" (line 1, column 1):unknown parse error"
         );
     }

@@ -1,11 +1,9 @@
 use weavon_ast::SortCold as _;
 use weavon_ast::Text;
 
-use super::commands::{SIZES, delimiter_command, lookup, sym};
+use super::commands::{delimiter_command, lookup_size, sym};
 use super::{
-    EXPECTING_CELL, EXPECTING_COLUMNS, EXPECTING_DELIMITER, EXPECTING_ENVIRONMENT,
-    EXPECTING_LATER_CELL, EXPECTING_SPACE, ParseFailure, Parsed, Parser, Stop, char_text,
-    is_tex_space, quoted, single,
+    Expect, ParseFailure, Parsed, Parser, Stop, char_text, expecting, is_tex_space, quoted, single,
 };
 use crate::symbols::{is_delimiter, is_sized_delimiter};
 use crate::tree::{Aligns, Exp, Row};
@@ -107,9 +105,9 @@ impl Parser {
     pub(super) fn size(&self, name: &str) -> Option<&'static str> {
         let base = name
             .strip_suffix(['l', 'r'])
-            .filter(|base| lookup(SIZES, base).is_some())
+            .filter(|base| lookup_size(base).is_some())
             .unwrap_or(name);
-        lookup(SIZES, base).copied()
+        lookup_size(base)
     }
 
     pub(super) fn sized(&mut self, percent: &'static str) -> Parsed<Option<Exp>> {
@@ -137,7 +135,7 @@ impl Parser {
             None => "unexpected eof".to_string(),
             Some(c) => format!("unexpected {}", quoted(c)),
         };
-        self.fail(format!("{found}\n  {EXPECTING_SPACE}"))
+        self.fail_expect(&found, Expect::Space)
     }
 
     pub(super) fn delimiter(&mut self, strict: bool) -> Parsed<Delimiter> {
@@ -186,7 +184,7 @@ impl Parser {
                 } else {
                     "unexpected control sequence \\right"
                 };
-                return self.fail(format!("{found}\n  {EXPECTING_DELIMITER}"));
+                return self.fail_expect(found, Expect::Delimiter);
             }
             close.into_visible()
         } else {
@@ -233,7 +231,7 @@ impl Parser {
                 self.pos += 1;
                 self.skip_plain_space();
                 let first = self.peek().unwrap_or(' ');
-                return self.fail(format!("unexpected \"{first}\"\n  {EXPECTING_ENVIRONMENT}"));
+                return self.fail_expect(&format!("unexpected \"{first}\""), Expect::Environment);
             }
         };
         if !array && matches!(base, "alignat" | "alignedat") {
@@ -265,7 +263,7 @@ impl Parser {
             None => "unexpected eof".to_string(),
             Some(c) => format!("unexpected {}", quoted(c)),
         };
-        self.fail(format!("{found}\n  {EXPECTING_COLUMNS}"))
+        self.fail_expect(&found, Expect::Columns)
     }
 
     fn array_columns(&mut self) -> Parsed<Aligns> {
@@ -322,11 +320,13 @@ impl Parser {
                 let later = !row.is_empty();
                 match self.list(Stop::Cell) {
                     // In a cell after `&`, Pandoc 3.13 expects only the end of the cell.
-                    Err(failure) if later && failure.message.ends_with(EXPECTING_CELL) => {
-                        return Err(ParseFailure {
-                            column: failure.column,
-                            message: format!("unexpected eof\n  {EXPECTING_LATER_CELL}"),
-                        });
+                    Err(failure)
+                        if later && failure.message().ends_with(&expecting(Expect::Cell)) =>
+                    {
+                        return Err(ParseFailure::new(
+                            failure.column(),
+                            format!("unexpected eof\n  {}", expecting(Expect::LaterCell)),
+                        ));
                     }
                     cell => cell?,
                 }

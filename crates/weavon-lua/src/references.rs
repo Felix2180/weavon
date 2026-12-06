@@ -24,9 +24,9 @@ pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
     let hook = host
         .environment
         .references
-        .ok_or_else(|| PeekError::Thrown("pandoc.utils.references is not available".into()))?;
+        .ok_or_else(|| PeekError::throw("pandoc.utils.references is not available".into()))?;
     let references = host.system(|context| {
-        hook(context, &doc, host.environment).map_err(|error| PeekError::Thrown(error.to_string()))
+        hook(context, &doc, host.environment).map_err(|error| PeekError::throw(error.to_string()))
     })?;
     let (cited, all) = cited_ids(&mut doc);
     let mut result = Vec::new();
@@ -72,7 +72,7 @@ fn push_reference(cx: &Cx, reference: &Reference<Vec<Markup>>) -> Peek<Value> {
             Val::Text(text) => push::text(lua, text)?,
             Val::Fancy(parts) => {
                 let inlines = markup_to_inlines(&Locale::default(), parts, cx.max_depth)
-                    .map_err(|_| PeekError::Thrown(depth_message(cx.max_depth)))?;
+                    .map_err(|_| PeekError::throw(depth_message(cx.max_depth)))?;
                 push::inlines(lua, &inlines)?
             }
             Val::Num(number) => Value::Integer(*number),

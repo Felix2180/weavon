@@ -17,7 +17,9 @@ use weavon_archive::fetch::fetch_resource;
 use weavon_archive::image::image_size;
 use weavon_ast::Attr;
 use weavon_core::shared::sha256_hex;
-use weavon_core::{Context, Diagnostic, Error, Result};
+use weavon_core::{Context, Diagnostic, Error};
+
+use crate::{BoxError, PdfResult as Result};
 use weavon_vector::{PdfExtGState, Scene, SvgLimits, parse_svg};
 
 use super::page_import::ImportedPage;
@@ -143,9 +145,11 @@ fn is_svg(bytes: &[u8], url: &str, mime: &str) -> bool {
 }
 
 /// Why an image did not load.
-enum Failure {
+struct Failure(Box<FailureKind>);
+
+enum FailureKind {
     /// The conversion must stop, for example at the deadline.
-    Stop(Error),
+    Stop(BoxError),
     /// The PDF shows the alt text in place of the image.
     Skip(String),
     /// A CMYK image under the sRGB output intent of PDF/A: the PDF shows
@@ -154,13 +158,29 @@ enum Failure {
 }
 
 impl From<Error> for Failure {
+    #[cold]
+    #[inline(never)]
     fn from(error: Error) -> Self {
-        Failure::Stop(error)
+        Failure(Box::new(FailureKind::Stop(error.into())))
     }
 }
 
+impl From<BoxError> for Failure {
+    #[cold]
+    #[inline(never)]
+    fn from(error: BoxError) -> Self {
+        Failure(Box::new(FailureKind::Stop(error)))
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn skip_str(reason: String) -> Failure {
+    Failure(Box::new(FailureKind::Skip(reason)))
+}
+
 fn skip<T>(reason: impl Into<String>) -> std::result::Result<T, Failure> {
-    Err(Failure::Skip(reason.into()))
+    Err(skip_str(reason.into()))
 }
 
 /// The decoded bytes that one more image can use.
@@ -198,10 +218,10 @@ pub(super) type FragmentCacheEntry = std::result::Result<(usize, (f64, f64)), St
 pub(super) struct ImageStore {
     images: Vec<Image>,
     by_digest: HashMap<String, usize>,
-    by_url: HashMap<String, Option<usize>>,
+    by_url: Vec<(String, Option<usize>)>,
     /// Cached LaTeX fragment imports keyed by `(preamble, source)` digest so
     /// multi-pass layout reuses imported pages without double-counting slots.
-    by_fragment: HashMap<String, FragmentCacheEntry>,
+    by_fragment: Vec<(String, FragmentCacheEntry)>,
     /// The decoded bytes of the images in `images`.
     decoded: usize,
     /// The decoded bytes of all PNG images that passed the header check,
@@ -236,8 +256,11 @@ impl ImageStore {
         } else {
             url.to_owned()
         };
-        if let Some(&known) = self.by_url.get(&key) {
-            return Ok(known);
+        if let Ok(i) = self
+            .by_url
+            .binary_search_by(|(k, _)| k.as_str().cmp(key.as_str()))
+        {
+            return Ok(self.by_url[i].1);
         }
         context.check_deadline()?;
         if self.attempts >= MAX_ATTEMPTS {
@@ -255,35 +278,43 @@ impl ImageStore {
         self.attempts += 1;
         let loaded = match self.fetch_and_decode(context, url) {
             Ok(index) => Some(index),
-            Err(Failure::Stop(error)) => return Err(error),
-            Err(Failure::PdfaCmyk) => {
-                context.emit_diagnostic(
-                    Diagnostic::warning(
-                        "W_PDF_PDFA_CMYK_IMAGE",
-                        format!(
-                            "The image {} is a CMYK JPEG, and PDF/A with an sRGB output intent cannot show CMYK colors. The PDF shows the alt text.",
-                            short_url(url)
-                        ),
-                    )
-                    .with_help("Convert the image to RGB, or use --pdf-standard=none or ua-1 for a PDF without PDF/A."),
-                );
-                None
-            }
-            Err(Failure::Skip(reason)) => {
-                context.emit_diagnostic(
-                    Diagnostic::warning(
-                        "W_PDF_IMAGE_FALLBACK",
-                        format!(
-                            "The embedded PDF engine cannot show the image {}: {reason}. The PDF shows the alt text.",
-                            short_url(url)
-                        ),
-                    )
-                    .with_help("Use a JPEG, a non-interlaced PNG or an SVG image within the size limits."),
-                );
-                None
-            }
+            Err(Failure(kind)) => match *kind {
+                FailureKind::Stop(error) => return Err(error),
+                FailureKind::PdfaCmyk => {
+                    context.emit_diagnostic(
+                        Diagnostic::warning(
+                            "W_PDF_PDFA_CMYK_IMAGE",
+                            format!(
+                                "The image {} is a CMYK JPEG, and PDF/A with an sRGB output intent cannot show CMYK colors. The PDF shows the alt text.",
+                                short_url(url)
+                            ),
+                        )
+                        .with_help("Convert the image to RGB, or use --pdf-standard=none or ua-1 for a PDF without PDF/A."),
+                    );
+                    None
+                }
+                FailureKind::Skip(reason) => {
+                    context.emit_diagnostic(
+                        Diagnostic::warning(
+                            "W_PDF_IMAGE_FALLBACK",
+                            format!(
+                                "The embedded PDF engine cannot show the image {}: {reason}. The PDF shows the alt text.",
+                                short_url(url)
+                            ),
+                        )
+                        .with_help("Use a JPEG, a non-interlaced PNG or an SVG image within the size limits."),
+                    );
+                    None
+                }
+            },
         };
-        self.by_url.insert(key, loaded);
+        match self
+            .by_url
+            .binary_search_by(|(k, _)| k.as_str().cmp(key.as_str()))
+        {
+            Ok(i) => self.by_url[i].1 = loaded,
+            Err(i) => self.by_url.insert(i, (key, loaded)),
+        }
         Ok(loaded)
     }
 
@@ -377,7 +408,7 @@ impl ImageStore {
         };
         let (image, cost) = decode(bytes, context, budget, &mut self.work)?;
         if self.pdfa && image.color == ColorSpace::Cmyk {
-            return Err(Failure::PdfaCmyk);
+            return Err(Failure(Box::new(FailureKind::PdfaCmyk)));
         }
         self.decoded = self.decoded.saturating_add(cost);
         self.images.push(image);
@@ -406,12 +437,21 @@ impl ImageStore {
 
     /// Looks up a previously compiled/imported LaTeX fragment by content key.
     pub(super) fn fragment_cached(&self, key: &str) -> Option<&FragmentCacheEntry> {
-        self.by_fragment.get(key)
+        self.by_fragment
+            .binary_search_by(|(k, _)| k.as_str().cmp(key))
+            .ok()
+            .map(|i| &self.by_fragment[i].1)
     }
 
     /// Stores a compiled/imported LaTeX fragment result under its content key.
     pub(super) fn cache_fragment(&mut self, key: String, result: FragmentCacheEntry) {
-        self.by_fragment.insert(key, result);
+        match self
+            .by_fragment
+            .binary_search_by(|(k, _)| k.as_str().cmp(key.as_str()))
+        {
+            Ok(i) => self.by_fragment[i].1 = result,
+            Err(i) => self.by_fragment.insert(i, (key, result)),
+        }
     }
 
     pub(super) fn into_images(self) -> Vec<Image> {
@@ -652,7 +692,7 @@ impl PngLayout {
         let width = header.width as usize;
         let height = header.height as usize;
         let too_large = || {
-            Failure::Skip(format!(
+            skip_str(format!(
                 "the decoded image needs more than {MAX_IMAGE_BYTES} bytes"
             ))
         };
@@ -776,7 +816,7 @@ fn decode_png(
                 compressed.extend_from_slice(data);
             }
             b"IEND" => break,
-            _ if kind[0] & 0x20 == 0 => {
+            _ if kind.first().is_some_and(|b| b & 0x20 == 0) => {
                 return skip(format!(
                     "the PNG file has the unknown critical chunk {}",
                     String::from_utf8_lossy(kind)
@@ -812,11 +852,16 @@ fn decode_png(
             context.check_deadline()?;
         }
         let start = row * (stride + 1);
-        let (before, rest) = raw.split_at_mut(start);
-        let Some((filter, current)) = rest[..=stride].split_first_mut() else {
+        let Some((before, rest)) = raw.split_at_mut_checked(start) else {
             return skip("the PNG image data is truncated");
         };
-        let previous = (row > 0).then(|| &before[start - stride..start]);
+        let Some((filter, current)) = rest.get_mut(..=stride).and_then(|s| s.split_first_mut())
+        else {
+            return skip("the PNG image data is truncated");
+        };
+        let previous = (row > 0)
+            .then(|| start.checked_sub(stride).and_then(|s| before.get(s..start)))
+            .flatten();
         unfilter(*filter, current, previous, filter_step)?;
     }
 
@@ -827,7 +872,9 @@ fn decode_png(
             context.check_deadline()?;
         }
         let start = row * (stride + 1) + 1;
-        let line = &raw[start..start + stride];
+        let Some(line) = raw.get(start..start + stride) else {
+            return skip("the PNG image data is truncated");
+        };
         convert_row(
             line,
             &header,
@@ -923,7 +970,9 @@ fn inflate_exact(
         if out.len() + count > expected {
             return skip("the PNG image data is longer than the header allows");
         }
-        out.extend_from_slice(&chunk[..count]);
+        if let Some(slice) = chunk.get(..count) {
+            out.extend_from_slice(slice);
+        }
     }
     if out.len() != expected {
         return skip("the PNG image data is truncated");
@@ -947,7 +996,11 @@ fn unfilter(
     previous: Option<&[u8]>,
     step: usize,
 ) -> std::result::Result<(), Failure> {
-    let above = |index: usize| previous.map_or(0, |row| row[index]);
+    let above = |index: usize| {
+        previous
+            .and_then(|row| row.get(index).copied())
+            .unwrap_or(0)
+    };
     match filter {
         0 => {}
         1 => {
@@ -1005,13 +1058,16 @@ fn paeth(left: u8, above: u8, corner: u8) -> u8 {
 /// Returns sample `index` of a row at the bit depth of the file.
 fn sample(row: &[u8], index: usize, depth: u8) -> u16 {
     match depth {
-        16 => u16::from_be_bytes([row[2 * index], row[2 * index + 1]]),
-        8 => u16::from(row[index]),
+        16 => u16::from_be_bytes([
+            row.get(2 * index).copied().unwrap_or(0),
+            row.get(2 * index + 1).copied().unwrap_or(0),
+        ]),
+        8 => u16::from(row.get(index).copied().unwrap_or(0)),
         _ => {
             let depth = usize::from(depth);
             let bit = index * depth;
-            let shift = 8 - depth - bit % 8;
-            u16::from((row[bit / 8] >> shift) & ((1u8 << depth) - 1))
+            let shift = 8usize.saturating_sub(depth + bit % 8);
+            u16::from((row.get(bit / 8).copied().unwrap_or(0) >> shift) & ((1u8 << depth) - 1))
         }
     }
 }
@@ -1021,7 +1077,9 @@ fn to_8_bits(value: u16, depth: u8) -> u8 {
     match depth {
         16 => (value >> 8) as u8,
         8 => value as u8,
-        _ => (u32::from(value) * 255 / ((1u32 << depth) - 1)) as u8,
+        _ => (u32::from(value) * 255)
+            .checked_div((1u32 << depth.min(16)).saturating_sub(1))
+            .unwrap_or(0) as u8,
     }
 }
 

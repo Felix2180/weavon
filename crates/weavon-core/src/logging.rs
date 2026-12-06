@@ -64,7 +64,7 @@ impl fmt::Display for SourcePos {
 /// `DuplicateLinkReference` is verified against Pandoc 3.13. Verify each other
 /// text against the oracle when a workstream first reports it, and send a
 /// difference to the coordinator.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 #[allow(missing_docs)]
 pub enum LogMessage {
     SkippedContent(Text, SourcePos),
@@ -124,6 +124,68 @@ pub enum LogMessage {
     YamlWarning(SourcePos, Text),
 }
 
+impl Clone for LogMessage {
+    #[inline(never)]
+    fn clone(&self) -> Self {
+        use LogMessage::*;
+        match self {
+            SkippedContent(a, b) => SkippedContent(a.clone(), b.clone()),
+            IgnoredElement(a) => IgnoredElement(a.clone()),
+            DuplicateLinkReference(a, b) => DuplicateLinkReference(a.clone(), b.clone()),
+            DuplicateNoteReference(a, b) => DuplicateNoteReference(a.clone(), b.clone()),
+            NoteDefinedButNotUsed(a, b) => NoteDefinedButNotUsed(a.clone(), b.clone()),
+            DuplicateIdentifier(a, b) => DuplicateIdentifier(a.clone(), b.clone()),
+            ReferenceNotFound(a, b) => ReferenceNotFound(a.clone(), b.clone()),
+            CircularReference(a, b) => CircularReference(a.clone(), b.clone()),
+            UndefinedToggle(a, b) => UndefinedToggle(a.clone(), b.clone()),
+            ParsingUnescaped(a, b) => ParsingUnescaped(a.clone(), b.clone()),
+            CouldNotLoadIncludeFile(a, b) => CouldNotLoadIncludeFile(a.clone(), b.clone()),
+            CouldNotParseIncludeFile(a, b) => CouldNotParseIncludeFile(a.clone(), b.clone()),
+            MacroAlreadyDefined(a, b) => MacroAlreadyDefined(a.clone(), b.clone()),
+            InlineNotRendered(a) => InlineNotRendered(a.clone()),
+            BlockNotRendered(a) => BlockNotRendered(a.clone()),
+            DocxParserWarning(a) => DocxParserWarning(a.clone()),
+            PowerpointTemplateWarning(a) => PowerpointTemplateWarning(a.clone()),
+            IgnoredIoError(a) => IgnoredIoError(a.clone()),
+            CouldNotFetchResource(a, b) => CouldNotFetchResource(a.clone(), b.clone()),
+            CouldNotDetermineImageSize(a, b) => CouldNotDetermineImageSize(a.clone(), b.clone()),
+            CouldNotConvertImage(a, b) => CouldNotConvertImage(a.clone(), b.clone()),
+            CouldNotDetermineMimeType(a) => CouldNotDetermineMimeType(a.clone()),
+            CouldNotConvertTexMath(a, b) => CouldNotConvertTexMath(a.clone(), b.clone()),
+            CouldNotParseCss(a) => CouldNotParseCss(a.clone()),
+            Fetching(a) => Fetching(a.clone()),
+            Extracting(a) => Extracting(a.clone()),
+            LoadedResource(a, b) => LoadedResource(a.clone(), b.clone()),
+            ScriptingInfo(a, b) => ScriptingInfo(a.clone(), b.clone()),
+            ScriptingWarning(a, b) => ScriptingWarning(a.clone(), b.clone()),
+            NoTitleElement(a) => NoTitleElement(a.clone()),
+            NoLangSpecified => NoLangSpecified,
+            InvalidLang(a) => InvalidLang(a.clone()),
+            CouldNotHighlight(a) => CouldNotHighlight(a.clone()),
+            MissingCharacter(a) => MissingCharacter(a.clone()),
+            Deprecated(a, b) => Deprecated(a.clone(), b.clone()),
+            NoTranslation(a) => NoTranslation(a.clone()),
+            CouldNotLoadTranslations(a, b) => CouldNotLoadTranslations(a.clone(), b.clone()),
+            UnusualConversion(a) => UnusualConversion(a.clone()),
+            UnexpectedXmlElement(a, b) => UnexpectedXmlElement(a.clone(), b.clone()),
+            UnknownOrgExportOption(a) => UnknownOrgExportOption(a.clone()),
+            CouldNotDeduceFormat(a, b) => CouldNotDeduceFormat(a.clone(), b.clone()),
+            RunningFilter(a) => RunningFilter(a.clone()),
+            FilterCompleted(a, b) => FilterCompleted(a.clone(), *b),
+            CiteprocWarning(a) => CiteprocWarning(a.clone()),
+            AtxHeadingInLhs(a, b) => AtxHeadingInLhs(*a, b.clone()),
+            EnvironmentVariableUndefined(a) => EnvironmentVariableUndefined(a.clone()),
+            DuplicateAttribute(a, b) => DuplicateAttribute(a.clone(), b.clone()),
+            NotUtf8Encoded(a) => NotUtf8Encoded(a.clone()),
+            MakePdfInfo(a, b) => MakePdfInfo(a.clone(), b.clone()),
+            MakePdfWarning(a) => MakePdfWarning(a.clone()),
+            UnclosedDiv(a, b) => UnclosedDiv(a.clone(), b.clone()),
+            UnsupportedCodePage(a) => UnsupportedCodePage(*a),
+            YamlWarning(a, b) => YamlWarning(a.clone(), b.clone()),
+        }
+    }
+}
+
 impl LogMessage {
     /// Returns the level of the message.
     pub fn level(&self) -> Verbosity {
@@ -152,76 +214,90 @@ impl LogMessage {
     /// Returns the message text without the level label.
     pub fn text(&self) -> Text {
         use LogMessage::*;
-        let with_detail = |head: String, detail: &Text| {
-            if detail.is_empty() {
-                head
-            } else {
-                format!("{head}: {detail}")
+        #[inline(never)]
+        fn cat(parts: &[&str]) -> Text {
+            let mut out = String::with_capacity(parts.iter().map(|s| s.len()).sum());
+            for p in parts {
+                out.push_str(p);
             }
-        };
+            crate::shared::text_owned(out)
+        }
+        #[inline(never)]
+        fn at_pos(prefix: &str, mid: &str, suffix: &str, pos: &SourcePos) -> Text {
+            let pos_s = pos.to_string();
+            cat(&[prefix, mid, suffix, &pos_s])
+        }
+        #[inline(never)]
+        fn opt_detail(prefix: &str, item: &str, sep: &str, detail: &str) -> Text {
+            if detail.is_empty() {
+                cat(&[prefix, item])
+            } else {
+                cat(&[prefix, item, sep, detail])
+            }
+        }
         match self {
-            SkippedContent(content, pos) => format!("Skipped '{content}' at {pos}").into(),
-            IgnoredElement(element) => format!("Ignored element {element}").into(),
+            SkippedContent(content, pos) => at_pos("Skipped '", content, "' at ", pos),
+            IgnoredElement(element) => cat(&["Ignored element ", element]),
             DuplicateLinkReference(key, pos) => {
-                format!("Duplicate link reference '{key}' at {pos}").into()
+                at_pos("Duplicate link reference '", key, "' at ", pos)
             }
             DuplicateNoteReference(key, pos) => {
-                format!("Duplicate note reference '{key}' at {pos}").into()
+                at_pos("Duplicate note reference '", key, "' at ", pos)
             }
             NoteDefinedButNotUsed(key, pos) => {
-                format!("Note with key '{key}' defined at {pos} but not used.").into()
+                let pos_s = pos.to_string();
+                cat(&[
+                    "Note with key '",
+                    key,
+                    "' defined at ",
+                    &pos_s,
+                    " but not used.",
+                ])
             }
-            DuplicateIdentifier(id, pos) => format!("Duplicate identifier '{id}' at {pos}").into(),
-            ReferenceNotFound(key, pos) => {
-                format!("Reference not found for '{key}' at {pos}").into()
-            }
-            CircularReference(key, pos) => format!("Circular reference '{key}' at {pos}").into(),
-            UndefinedToggle(name, pos) => format!("Undefined toggle '{name}' at {pos}").into(),
-            ParsingUnescaped(text, pos) => format!("Parsing unescaped '{text}' at {pos}").into(),
+            DuplicateIdentifier(id, pos) => at_pos("Duplicate identifier '", id, "' at ", pos),
+            ReferenceNotFound(key, pos) => at_pos("Reference not found for '", key, "' at ", pos),
+            CircularReference(key, pos) => at_pos("Circular reference '", key, "' at ", pos),
+            UndefinedToggle(name, pos) => at_pos("Undefined toggle '", name, "' at ", pos),
+            ParsingUnescaped(text, pos) => at_pos("Parsing unescaped '", text, "' at ", pos),
             CouldNotLoadIncludeFile(file, pos) => {
-                format!("Could not load include file {file} at {pos}").into()
+                at_pos("Could not load include file ", file, " at ", pos)
             }
             CouldNotParseIncludeFile(file, pos) => {
-                format!("Parsing error in include file {file} at {pos}").into()
+                at_pos("Parsing error in include file ", file, " at ", pos)
             }
             MacroAlreadyDefined(name, pos) => {
-                format!("Macro '{name}' already defined, ignoring at {pos}").into()
+                at_pos("Macro '", name, "' already defined, ignoring at ", pos)
             }
-            InlineNotRendered(shown) | BlockNotRendered(shown) => {
-                format!("Not rendering {shown}").into()
+            InlineNotRendered(shown) | BlockNotRendered(shown) => cat(&["Not rendering ", shown]),
+            DocxParserWarning(detail) => cat(&["Docx parser warning: ", detail]),
+            PowerpointTemplateWarning(detail) => cat(&["Powerpoint template warning: ", detail]),
+            IgnoredIoError(detail) => cat(&["IO Error (ignored): ", detail]),
+            CouldNotFetchResource(resource, detail) => {
+                opt_detail("Could not fetch resource ", resource, ": ", detail)
             }
-            DocxParserWarning(detail) => format!("Docx parser warning: {detail}").into(),
-            PowerpointTemplateWarning(detail) => {
-                format!("Powerpoint template warning: {detail}").into()
+            CouldNotDetermineImageSize(image, detail) => {
+                opt_detail("Could not determine image size for ", image, ": ", detail)
             }
-            IgnoredIoError(detail) => format!("IO Error (ignored): {detail}").into(),
-            CouldNotFetchResource(resource, detail) => weavon_ast::Text::from(with_detail(
-                format!("Could not fetch resource {resource}"),
-                detail,
-            )),
-            CouldNotDetermineImageSize(image, detail) => weavon_ast::Text::from(with_detail(
-                format!("Could not determine image size for {image}"),
-                detail,
-            )),
-            CouldNotConvertImage(image, detail) => weavon_ast::Text::from(with_detail(
-                format!("Could not convert image {image}"),
-                detail,
-            )),
-            CouldNotDetermineMimeType(file) => {
-                format!("Could not determine mime type for {file}").into()
+            CouldNotConvertImage(image, detail) => {
+                opt_detail("Could not convert image ", image, ": ", detail)
             }
+            CouldNotDetermineMimeType(file) => cat(&["Could not determine mime type for ", file]),
             CouldNotConvertTexMath(math, detail) => {
-                let head = format!("Could not convert TeX math {math}, rendering as TeX");
                 if detail.is_empty() {
-                    head.into()
+                    cat(&["Could not convert TeX math ", math, ", rendering as TeX"])
                 } else {
-                    format!("{head}:\n{detail}").into()
+                    cat(&[
+                        "Could not convert TeX math ",
+                        math,
+                        ", rendering as TeX:\n",
+                        detail,
+                    ])
                 }
             }
-            CouldNotParseCss(detail) => format!("Could not parse CSS:\n{detail}").into(),
-            Fetching(resource) => format!("Fetching {resource}...").into(),
-            Extracting(file) => format!("Extracting {file}...").into(),
-            LoadedResource(original, found) => format!("Loaded {original} from {found}").into(),
+            CouldNotParseCss(detail) => cat(&["Could not parse CSS:\n", detail]),
+            Fetching(resource) => cat(&["Fetching ", resource, "..."]),
+            Extracting(file) => cat(&["Extracting ", file, "..."]),
+            LoadedResource(original, found) => cat(&["Loaded ", original, " from ", found]),
             ScriptingInfo(detail, pos) | ScriptingWarning(detail, pos) => {
                 let label = if matches!(self, ScriptingInfo(..)) {
                     "Scripting info"
@@ -229,90 +305,102 @@ impl LogMessage {
                     "Scripting warning"
                 };
                 match pos {
-                    Some(pos) => format!("{label} at {pos}: {detail}").into(),
-                    None => format!("{label}: {detail}").into(),
+                    Some(pos) => {
+                        let pos_s = pos.to_string();
+                        cat(&[label, " at ", &pos_s, ": ", detail])
+                    }
+                    None => cat(&[label, ": ", detail]),
                 }
             }
-            NoTitleElement(fallback) => format!(
-                "This document format requires a nonempty <title> element.\n\
-                 Defaulting to '{fallback}' as the title.\n\
-                 To specify a title, use --variable pagetitle=\"...\"."
-            )
-            .into(),
-            NoLangSpecified => "No value for 'lang' was specified in the metadata.\n\
-                 It is recommended that lang be specified for this format."
-                .into(),
-            InvalidLang(lang) => {
-                format!("Invalid 'lang' value '{lang}'.\nUse an IETF language tag like 'en-US'.")
-                    .into()
-            }
-            CouldNotHighlight(detail) => {
-                format!("Could not highlight code block:\n{detail}").into()
-            }
-            MissingCharacter(detail) => format!("Missing character: {detail}").into(),
-            Deprecated(thing, detail) if detail.is_empty() => format!("Deprecated: {thing}").into(),
-            Deprecated(thing, detail) => format!("Deprecated: {thing}. {detail}").into(),
-            NoTranslation(term) => format!("The term {term} has no translation defined.").into(),
+            NoTitleElement(fallback) => cat(&[
+                "This document format requires a nonempty <title> element.\nDefaulting to '",
+                fallback,
+                "' as the title.\nTo specify a title, use --variable pagetitle=\"...\".",
+            ]),
+            NoLangSpecified => crate::shared::text_from(
+                "No value for 'lang' was specified in the metadata.\n\
+                 It is recommended that lang be specified for this format.",
+            ),
+            InvalidLang(lang) => cat(&[
+                "Invalid 'lang' value '",
+                lang,
+                "'.\nUse an IETF language tag like 'en-US'.",
+            ]),
+            CouldNotHighlight(detail) => cat(&["Could not highlight code block:\n", detail]),
+            MissingCharacter(detail) => cat(&["Missing character: ", detail]),
+            Deprecated(thing, detail) => opt_detail("Deprecated: ", thing, ". ", detail),
+            NoTranslation(term) => cat(&["The term ", term, " has no translation defined."]),
             CouldNotLoadTranslations(lang, detail) => {
-                let head = format!("Could not load translations for {lang}");
-                if detail.is_empty() {
-                    head.into()
-                } else {
-                    format!("{head}\n{detail}").into()
-                }
+                opt_detail("Could not load translations for ", lang, "\n", detail)
             }
-            UnusualConversion(detail) => format!("Unusual conversion: {detail}").into(),
+            UnusualConversion(detail) => cat(&["Unusual conversion: ", detail]),
             UnexpectedXmlElement(element, parent) => {
-                format!("Unexpected XML element {element} in {parent}").into()
+                cat(&["Unexpected XML element ", element, " in ", parent])
             }
             UnknownOrgExportOption(option) => {
-                format!("Ignoring unknown Org export option: {option}").into()
+                cat(&["Ignoring unknown Org export option: ", option])
             }
-            CouldNotDeduceFormat(extensions, format) => format!(
-                "Could not deduce format from file extension {}\nDefaulting to {format}",
-                extensions.join(" or ")
-            )
-            .into(),
-            RunningFilter(filter) => format!("Running filter {filter}").into(),
+            CouldNotDeduceFormat(extensions, format) => {
+                let joined = extensions.join(" or ");
+                cat(&[
+                    "Could not deduce format from file extension ",
+                    &joined,
+                    "\nDefaulting to ",
+                    format,
+                ])
+            }
+            RunningFilter(filter) => cat(&["Running filter ", filter]),
             FilterCompleted(filter, milliseconds) => {
-                format!("Completed filter {filter} in {milliseconds} ms").into()
+                let ms = milliseconds.to_string();
+                cat(&["Completed filter ", filter, " in ", &ms, " ms"])
             }
-            CiteprocWarning(detail) => format!("Citeproc: {detail}").into(),
-            AtxHeadingInLhs(level, contents) => format!(
-                "Rendering heading '{contents}' as a paragraph.\n\
-                 ATX headings cannot be used in literate Haskell, because '#' is not\n\
-                 allowed in column 1.{}",
+            CiteprocWarning(detail) => cat(&["Citeproc: ", detail]),
+            AtxHeadingInLhs(level, contents) => cat(&[
+                "Rendering heading '",
+                contents,
+                "' as a paragraph.\nATX headings cannot be used in literate Haskell, because '#' is not\nallowed in column 1.",
                 if *level < 3 {
                     " Consider using --markdown-headings=setext."
                 } else {
                     ""
-                }
-            )
-            .into(),
-            EnvironmentVariableUndefined(name) => {
-                format!("Undefined environment variable {name} in defaults file.").into()
-            }
+                },
+            ]),
+            EnvironmentVariableUndefined(name) => cat(&[
+                "Undefined environment variable ",
+                name,
+                " in defaults file.",
+            ]),
             DuplicateAttribute(name, value) => {
-                format!("Ignoring duplicate attribute {name}={value:?}.").into()
+                crate::shared::text_owned(format!("Ignoring duplicate attribute {name}={value:?}."))
             }
             NotUtf8Encoded(source) => {
-                format!("{source} is not UTF-8 encoded: falling back to latin1.").into()
+                cat(&[source, " is not UTF-8 encoded: falling back to latin1."])
             }
             MakePdfInfo(head, detail) => {
                 if detail.is_empty() {
                     head.clone()
                 } else {
-                    format!("{head}\n{detail}").into()
+                    cat(&[head, "\n", detail])
                 }
             }
             MakePdfWarning(detail) => detail.clone(),
             UnclosedDiv(open, close) => {
-                format!("Div at {open} unclosed at {close}, closing implicitly.").into()
+                let o = open.to_string();
+                let c = close.to_string();
+                cat(&["Div at ", &o, " unclosed at ", &c, ", closing implicitly."])
             }
             UnsupportedCodePage(page) => {
-                format!("Unsupported code page {page}. Text will likely be garbled.").into()
+                let p = page.to_string();
+                cat(&[
+                    "Unsupported code page ",
+                    &p,
+                    ". Text will likely be garbled.",
+                ])
             }
-            YamlWarning(pos, detail) => format!("YAML warning ({pos}): {detail}").into(),
+            YamlWarning(pos, detail) => {
+                let pos_s = pos.to_string();
+                cat(&["YAML warning (", &pos_s, "): ", detail])
+            }
         }
     }
 
@@ -330,7 +418,7 @@ impl LogMessage {
             out.push_str(line);
         }
         out.push('\n');
-        out.into()
+        crate::shared::text_owned(out)
     }
 }
 

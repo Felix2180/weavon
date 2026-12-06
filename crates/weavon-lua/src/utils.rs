@@ -36,7 +36,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
             })?;
             let blocks = call.required(2, "blocks", |v| cx.list(v, |b| cx.block(b)))?;
             let sections = make_sections(blocks, number, base, cx.max_depth)
-                .map_err(|error| PeekError::Thrown(error.to_string()))?;
+                .map_err(|error| PeekError::throw(error.to_string()))?;
             check_blocks(cx, &sections)?;
             Ok(push::blocks(lua, &sections)?)
         }
@@ -63,14 +63,14 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
             let inlines = call.required(0, "inlines", |v| cx.inlines_fuzzy(v))?;
             let used = call.argument(1);
             if !is_none_or_nil(&used) && !matches!(used, Value::Table(_)) {
-                return Err(PeekError::Failure {
-                    message: format!("table expected, got {}", crate::peek::described_type(&used)),
-                    context: vec![
+                return Err(PeekError::failure_with_context(
+                    format!("table expected, got {}", crate::peek::described_type(&used)),
+                    vec![
                         "retrieving Set".into(),
                         "retrieving function argument used".into(),
                         "retrieving arguments for function unique_identifier".into(),
                     ],
-                }
+                )
                 .thrown());
             }
             let extensions = call.optional(2, "exts", |v| cx.list(v, |item| cx.text(item)))?;
@@ -102,7 +102,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
             }
             Ok(push::text(lua, &id)?)
         }
-        other => Err(PeekError::Thrown(format!(
+        other => Err(PeekError::throw(format!(
             "internal error: unknown function {other}"
         ))),
     }

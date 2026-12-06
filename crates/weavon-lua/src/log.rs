@@ -1,6 +1,6 @@
 //! Log operations and the Lua representation of a log message.
 
-use mlua::{Lua, MetaMethod, UserData, UserDataFields, UserDataMethods, Value};
+use mlua::{Lua, UserData, UserDataFields, Value};
 use weavon_core::LogMessage;
 
 use crate::construct::Call;
@@ -18,15 +18,17 @@ impl UserData for LuaLogMessage {
     }
 }
 
-struct LuaError(mlua::LuaString);
+pub(crate) struct LuaError(pub(crate) mlua::LuaString);
 
 impl UserData for LuaError {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
         fields.add_meta_field("__name", "PandocError");
-    }
-
-    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_meta_method(MetaMethod::ToString, |_, this, ()| Ok(this.0.clone()));
+        fields.add_meta_field_with("__tostring", |lua| {
+            let native: mlua::Table = lua.named_registry_value(crate::module::NATIVE)?;
+            let call = crate::push::get_value(&native, "call")?;
+            lua.load("local c=... return function(s) local _,v=c('error_tostring',s) return v end")
+                .call::<Value>(call)
+        });
     }
 }
 
@@ -64,16 +66,15 @@ pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
                     context.log().to_vec()
                 })
             })?;
-            let values = messages
-                .into_iter()
-                .map(|message| {
-                    lua.create_userdata(LuaLogMessage(message))
-                        .map(Value::UserData)
-                })
-                .collect::<mlua::Result<Vec<_>>>()?;
+            let mut values = Vec::with_capacity(messages.len());
+            for message in messages {
+                values.push(Value::UserData(
+                    lua.create_userdata(LuaLogMessage(message))?,
+                ));
+            }
             Ok(vec![push::list_of(lua, "List", values)?])
         }
-        "set" => Err(PeekError::Thrown("Cannot set unknown property.".into())),
+        "set" => Err(PeekError::throw("Cannot set unknown property.".into())),
         operation => {
             let value = call.argument(0);
             let Value::UserData(data) = &value else {

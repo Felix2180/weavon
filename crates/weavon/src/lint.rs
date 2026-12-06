@@ -18,7 +18,7 @@
 //!
 //! [`weavon_core::render_sarif`] writes the result as SARIF 2.1.0.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashSet};
 
 use weavon_ast::source::{NodeKind, NodeRef, SourceSpan, for_each_node};
 use weavon_ast::{Attr, Block, Inline, Pandoc};
@@ -250,8 +250,8 @@ impl Linter<'_> {
         let delimiter =
             |set: &str, c: char| set.contains(c) || set.contains(' ') && c.is_whitespace();
         let (at, _) = text.match_indices(needle).find(|(at, _)| {
-            let before = text[..*at].chars().next_back();
-            let after = text[at + needle.len()..].chars().next();
+            let before = text.get(..*at).and_then(|s| s.chars().next_back());
+            let after = text.get(at + needle.len()..).and_then(|s| s.chars().next());
             before.is_none_or(|c| delimiter(open, c)) && after.is_none_or(|c| delimiter(close, c))
         })?;
         self.span(start + at, start + at + needle.len())
@@ -342,21 +342,23 @@ impl Linter<'_> {
         if !self.enabled("W004") {
             return;
         }
-        let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut seen: Vec<(&str, &str)> = Vec::new();
         for (id, kind, exact) in &facts.ids {
             if *kind == "link" || *kind == "image" || *kind == "code" {
                 continue;
             }
-            if let Some(first) = seen.get(id.as_str()) {
-                let diagnostic = Diagnostic::warning(
-                    "W004",
-                    format!("the identifier \"{id}\" of a {kind} is already used by a {first}"),
-                )
-                .with_help("give each element a unique identifier");
-                let span = exact.or_else(|| self.find(&format!("#{id}")));
-                self.emit(diagnostic, span);
-            } else {
-                seen.insert(id, kind);
+            match seen.binary_search_by(|(k, _)| (*k).cmp(id.as_str())) {
+                Ok(i) => {
+                    let first = seen[i].1;
+                    let diagnostic = Diagnostic::warning(
+                        "W004",
+                        format!("the identifier \"{id}\" of a {kind} is already used by a {first}"),
+                    )
+                    .with_help("give each element a unique identifier");
+                    let span = exact.or_else(|| self.find(&format!("#{id}")));
+                    self.emit(diagnostic, span);
+                }
+                Err(i) => seen.insert(i, (id, kind)),
             }
         }
     }
@@ -365,7 +367,7 @@ impl Linter<'_> {
         if !self.enabled("W005") {
             return;
         }
-        let ids: BTreeSet<&str> = facts.ids.iter().map(|(id, _, _)| id.as_str()).collect();
+        let ids: HashSet<&str> = facts.ids.iter().map(|(id, _, _)| id.as_str()).collect();
         for (_, _, url, exact) in &facts.links {
             let Some(fragment) = url.strip_prefix('#') else {
                 continue;
@@ -424,7 +426,7 @@ impl Linter<'_> {
                     .map(|(_, url, exact)| ("image", url, exact)),
             );
         let base = self.options.base_dir.clone().unwrap_or_default();
-        let mut checked = BTreeSet::new();
+        let mut checked = HashSet::new();
         for (kind, url, exact) in urls {
             // A site-root link such as `/img/logo.png` belongs to the site,
             // not to the file system.
@@ -466,8 +468,8 @@ impl Linter<'_> {
         if !self.enabled("W008") {
             return;
         }
-        let ids: BTreeSet<&str> = facts.ids.iter().map(|(id, _, _)| id.as_str()).collect();
-        let mut reported = BTreeSet::new();
+        let ids: HashSet<&str> = facts.ids.iter().map(|(id, _, _)| id.as_str()).collect();
+        let mut reported = HashSet::new();
         for (id, exact) in &facts.citations {
             let Some((_, target)) = crossref_target(id) else {
                 continue;
@@ -490,7 +492,7 @@ impl Linter<'_> {
         let Some(known) = &self.options.known_citations else {
             return;
         };
-        let mut reported = BTreeSet::new();
+        let mut reported = HashSet::new();
         for (id, exact) in &facts.citations {
             if crossref_target(id).is_some() || known.contains(id) || !reported.insert(id.clone()) {
                 continue;
@@ -581,9 +583,9 @@ fn scalar_value(line: &str) -> Option<(usize, &str)> {
         let colon = line.find(": ")?;
         colon + 2
     };
-    let value = &line[value_start..];
-    let value = match value.find(" #") {
-        Some(comment) => &value[..comment],
+    let value = line.get(value_start..)?;
+    let value = match value.split_once(" #") {
+        Some((before, _)) => before,
         None => value,
     };
     let lead = value.len() - value.trim_start().len();

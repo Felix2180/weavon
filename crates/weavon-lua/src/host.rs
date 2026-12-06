@@ -35,8 +35,14 @@ impl<'a, 'context> Host<'a, 'context> {
         let mut context = self
             .context
             .try_borrow_mut()
-            .map_err(|_| PeekError::Thrown(BUSY.into()))?;
+            .map_err(|_| PeekError::throw(BUSY.into()))?;
         step(&mut context)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn step_missing() -> PeekError {
+        PeekError::throw("internal error: host step did not run".into())
     }
 
     /// Borrows the context for a step that does not call Lua code.
@@ -49,7 +55,7 @@ impl<'a, 'context> Host<'a, 'context> {
             }
             Ok(())
         })?;
-        out.ok_or_else(|| PeekError::Thrown("internal error: host step did not run".into()))
+        out.ok_or_else(Self::step_missing)
     }
 
     #[inline(never)]
@@ -76,7 +82,7 @@ impl<'a, 'context> Host<'a, 'context> {
             }
             Ok(())
         })?;
-        out.ok_or_else(|| PeekError::Thrown("internal error: host step did not run".into()))
+        out.ok_or_else(Self::step_missing)
     }
 
     /// Returns an error if an operation requires full mode.
@@ -85,7 +91,7 @@ impl<'a, 'context> Host<'a, 'context> {
         if self.environment.mode == Mode::Full {
             Ok(())
         } else {
-            Err(PeekError::Thrown(format!(
+            Err(PeekError::throw(format!(
                 "{name} needs the system functions of full mode"
             )))
         }
@@ -103,7 +109,7 @@ pub(crate) fn call(host: &Host, module: &str, call: &Call) -> Peek<Vec<Value>> {
             .system(|context| crate::template::file(call, context))
             .map(|value| vec![value]),
         "references" => crate::references::call(host, call),
-        other => Err(PeekError::Thrown(format!(
+        other => Err(PeekError::throw(format!(
             "internal error: unknown host module {other}"
         ))),
     }
@@ -112,5 +118,5 @@ pub(crate) fn call(host: &Host, module: &str, call: &Call) -> Peek<Vec<Value>> {
 #[cold]
 #[inline(never)]
 pub(crate) fn missing(module: &str, name: &str) -> PeekError {
-    PeekError::Thrown(format!("{module}.{name} is not implemented in Weavon"))
+    PeekError::throw(format!("{module}.{name} is not implemented in Weavon"))
 }

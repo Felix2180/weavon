@@ -82,7 +82,7 @@ impl<'a> Eval<'a, '_> {
                         } else {
                             "citation-label of unknown type for "
                         };
-                        self.warnings.insert(format!("{what}{}", self.reference.id));
+                        self.warnings.push(format!("{what}{}", self.reference.id));
                         Output::Null
                     }
                 }
@@ -228,7 +228,7 @@ impl<'a> Eval<'a, '_> {
                     return with_suffix(self, suffix);
                 }
                 self.warnings
-                    .insert(format!("no ordinal suffix found for {decimal}"));
+                    .push(format!("no ordinal suffix found for {decimal}"));
                 Ok(Output::Literal(output::from_text(&decimal)))
             }
         }
@@ -554,7 +554,9 @@ fn group_ranges(text: &str) -> Vec<&str> {
         if let Some(f) = first {
             let together = !(f == ',' || f == '&' || c == ',' || c == '&');
             if !together {
-                out.push(&text[start..at]);
+                if let Some(slice) = text.get(start..at) {
+                    out.push(slice);
+                }
                 start = at;
                 first = Some(c);
             }
@@ -562,8 +564,10 @@ fn group_ranges(text: &str) -> Vec<&str> {
             first = Some(c);
         }
     }
-    if start < text.len() {
-        out.push(&text[start..]);
+    if start < text.len()
+        && let Some(slice) = text.get(start..)
+    {
+        out.push(slice);
     }
     out
 }
@@ -597,10 +601,11 @@ pub fn format_page_range(format: Option<PageRangeFormat>, delimiter: &str, text:
                 return in_range("", &[w, v]);
             }
             let prefix = w_prefix;
-            let x: Vec<char> = w[w_prefix.len()..].chars().collect();
-            let y: Vec<char> = v[v_prefix.len()..].chars().collect();
+            let x: Vec<char> = w.get(w_prefix.len()..).unwrap_or("").chars().collect();
+            let y: Vec<char> = v.get(v_prefix.len()..).unwrap_or("").chars().collect();
             let y2: Vec<char> = if y.len() < x.len() {
-                x[..x.len() - y.len()]
+                x.get(..x.len() - y.len())
+                    .unwrap_or_default()
                     .iter()
                     .chain(y.iter())
                     .copied()
@@ -610,7 +615,8 @@ pub fn format_page_range(format: Option<PageRangeFormat>, delimiter: &str, text:
             };
             let xs: String = x.iter().collect();
             let ys: String = y2.iter().collect();
-            let second_last_zero = |s: &[char]| s.len() >= 2 && s[s.len() - 2] == '0';
+            let second_last_zero =
+                |s: &[char]| s.len().checked_sub(2).and_then(|i| s.get(i)) == Some(&'0');
             let minimal = |threshold: usize| -> String {
                 let common = xs
                     .chars()
@@ -621,10 +627,14 @@ pub fn format_page_range(format: Option<PageRangeFormat>, delimiter: &str, text:
                     return in_range(prefix, &[&xs, &ys]);
                 }
                 let rest_x = x.len() - common;
-                let rest_y: String = y2[common..].iter().collect();
+                let rest_y: String = y2.get(common..).unwrap_or_default().iter().collect();
                 if rest_x == y2.len() - common {
                     if rest_y.chars().count() < threshold && y2.len() >= threshold {
-                        let tail: String = y2[y2.len() - threshold..].iter().collect();
+                        let tail: String = y2
+                            .get(y2.len() - threshold..)
+                            .unwrap_or_default()
+                            .iter()
+                            .collect();
                         in_range(prefix, &[&xs, &tail])
                     } else {
                         in_range(prefix, &[&xs, &rest_y])

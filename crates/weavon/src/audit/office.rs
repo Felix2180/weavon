@@ -46,7 +46,8 @@ pub(super) fn scan(_: &[u8], _: &str, _: &ReaderOptions, _: &Context) -> Result<
 /// and a check of the conversion deadline.
 #[cfg_attr(not(feature = "format-office"), allow(dead_code))]
 pub(super) mod rules {
-    use std::collections::{BTreeSet, HashMap};
+    use std::collections::{HashMap, HashSet};
+    use weavon_ast::SortCold as _;
 
     use weavon_core::{Extension, ReaderOptions, Result, TrackChanges};
 
@@ -120,7 +121,7 @@ pub(super) mod rules {
                 check()?;
             }
             let start = at + offset;
-            let rest = &xml[start..];
+            let rest = xml.get(start..).unwrap_or("");
             if rest.starts_with("<!--") {
                 at = find_from(xml, start + 4, "-->") + 3;
                 continue;
@@ -135,7 +136,7 @@ pub(super) mod rules {
             }
             let end = tag_end(bytes, start + 1);
             at = end + 1;
-            let inner = &xml[start + 1..end.min(xml.len())];
+            let inner = xml.get(start + 1..end.min(xml.len())).unwrap_or("");
             if inner.starts_with('!') {
                 continue;
             }
@@ -148,7 +149,7 @@ pub(super) mod rules {
             let name_end = inner
                 .find(|c: char| c.is_ascii_whitespace() || c == '/')
                 .unwrap_or(inner.len());
-            let name = &inner[..name_end];
+            let (name, attrs_tail) = inner.split_at_checked(name_end).unwrap_or((inner, ""));
             if name == "mc:Fallback" {
                 if !inner.ends_with('/') {
                     fallback_depth += 1;
@@ -156,7 +157,7 @@ pub(super) mod rules {
                 continue;
             }
             if fallback_depth == 0 && !name.is_empty() {
-                visit(name, &inner[name_end..]);
+                visit(name, attrs_tail);
             }
         }
         check()?;
@@ -170,16 +171,14 @@ pub(super) mod rules {
         loop {
             rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '/');
             let name_end = rest.find(|c: char| c == '=' || c.is_ascii_whitespace())?;
-            let name = &rest[..name_end];
-            rest = rest[name_end..].trim_start();
-            rest = rest.strip_prefix('=')?.trim_start();
+            let (name, after_name) = rest.split_at_checked(name_end)?;
+            rest = after_name.trim_start().strip_prefix('=')?.trim_start();
             let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-            rest = &rest[1..];
-            let value_end = rest.find(quote)?;
+            let (value, tail) = rest.get(1..)?.split_once(quote)?;
             if name == key {
-                return Some(&rest[..value_end]);
+                return Some(value);
             }
-            rest = &rest[value_end + 1..];
+            rest = tail;
         }
     }
 
@@ -209,8 +208,8 @@ pub(super) mod rules {
     }
 
     /// Returns the identifiers of the styles with `w:customStyle="1"`.
-    fn custom_styles(styles: &str, check: Check<'_>) -> Result<BTreeSet<String>> {
-        let mut ids = BTreeSet::new();
+    fn custom_styles(styles: &str, check: Check<'_>) -> Result<HashSet<String>> {
+        let mut ids = HashSet::new();
         for_each_start_tag(styles, check, |name, attributes| {
             if name != "w:style"
                 || !matches!(
@@ -294,13 +293,14 @@ pub(super) mod rules {
             return Ok(events);
         };
         let mut counts = Counts::default();
-        let mut used_styles = BTreeSet::new();
+        let mut used_styles: Vec<&str> = Vec::new();
         for_each_start_tag(&document, check, |name, attributes| {
             counts.add(name);
             if matches!(name, "w:pStyle" | "w:rStyle")
                 && let Some(id) = attribute(attributes, "w:val")
+                && !used_styles.contains(&id)
             {
-                used_styles.insert(id);
+                used_styles.push(id);
             }
         })?;
         drawings(&counts, document_part, &mut events);
@@ -345,10 +345,11 @@ pub(super) mod rules {
             && let Some(styles) = part("word/styles.xml")
         {
             let custom = custom_styles(&styles, check)?;
-            let used: Vec<&str> = used_styles
+            let mut used: Vec<&str> = used_styles
                 .into_iter()
                 .filter(|id| custom.contains(*id))
                 .collect();
+            used.sort_cold();
             if !used.is_empty() {
                 events.push(event(
                     "office-custom-style-flattened",

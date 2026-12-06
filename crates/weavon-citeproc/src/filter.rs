@@ -28,6 +28,7 @@ use weavon_core::shared::{stringify, stringify_meta};
 use weavon_core::{Context, Error, LogMessage, Result};
 
 use crate::citeproc::{Citation, CitationItem, Input, citeproc_until};
+use crate::error::CoreResult;
 use crate::eval::EvalError;
 use crate::lang::{Lang, parse_lang};
 use crate::output::RenderOptions;
@@ -71,7 +72,7 @@ fn evaluation_error(error: EvalError) -> Error {
         EvalError::WorkLimit => "The citations exceed the evaluation limit.",
         EvalError::Deadline => return Error::Timeout,
     };
-    Error::App(message.into())
+    Error::App(weavon_core::shared::text_from(message))
 }
 
 fn meta_text(doc: &Pandoc, key: &str) -> Option<String> {
@@ -90,10 +91,21 @@ fn meta_flag(doc: &Pandoc, key: &str) -> Option<bool> {
 }
 
 /// Runs the citation filter on a document.
-pub fn process_citations(context: &mut Context, doc: &mut Pandoc, mut hooks: Hooks) -> Result<()> {
+pub fn process_citations(context: &mut Context, doc: &mut Pandoc, hooks: Hooks) -> Result<()> {
+    process_citations_inner(context, doc, hooks).map_err(Error::from)
+}
+
+#[inline(never)]
+fn process_citations_inner(
+    context: &mut Context,
+    doc: &mut Pandoc,
+    mut hooks: Hooks,
+) -> CoreResult<()> {
+    let tf = weavon_core::shared::text_from;
+    let to = weavon_core::shared::text_owned;
     let max_depth = context.limits.max_nesting_depth;
     crate::deep::check_document(doc, max_depth)
-        .map_err(|_| Error::App("the document is nested too deeply for the citations".into()))?;
+        .map_err(|_| Error::App(tf("the document is nested too deeply for the citations")))?;
     let style_name = meta_text(doc, "csl").or_else(|| meta_text(doc, "citation-style"));
     let bibliography = bibliography_files(doc);
     let has_references = matches!(doc.meta.get("references"),
@@ -125,19 +137,19 @@ pub fn process_citations(context: &mut Context, doc: &mut Pandoc, mut hooks: Hoo
                 // bibliography files come first.
                 for file in &bibliography {
                     if !file.starts_with('/') && (hooks.find_resource)(context, file).is_none() {
-                        return Err(Error::ResourceNotFound(file.clone().into()));
+                        return Err(Error::ResourceNotFound(tf(file)).into());
                     }
                     if format_of(file).is_none() {
-                        return Err(unknown_format(file));
+                        return Err(unknown_format(file).into());
                     }
                 }
                 if let Some(file) = meta_text(doc, "citation-abbreviations")
                     && !file.starts_with('/')
                     && (hooks.find_resource)(context, &file).is_none()
                 {
-                    return Err(Error::ResourceNotFound(file.into()));
+                    return Err(Error::ResourceNotFound(to(file)).into());
                 }
-                return Err(error);
+                return Err(error.into());
             }
         },
     };
@@ -145,7 +157,7 @@ pub fn process_citations(context: &mut Context, doc: &mut Pandoc, mut hooks: Hoo
         Some(text) => match parse_lang(&text) {
             Ok(lang) => Some(lang),
             Err(_) => {
-                context.report(LogMessage::InvalidLang(text.into()));
+                context.report(LogMessage::InvalidLang(to(text)));
                 None
             }
         },
@@ -154,15 +166,12 @@ pub fn process_citations(context: &mut Context, doc: &mut Pandoc, mut hooks: Hoo
     let locale = crate::loader::style_locale(context, &style, lang.as_ref())?;
 
     let mut ris_ids = Vec::new();
-    let references = load_references(context, doc, &mut hooks, |entries| {
-        ris_ids.extend(entries.iter().map(|entry| entry.id.clone()));
-    })?
-    .into_iter()
-    .map(|reference| {
+    let loaded_refs = load_references(context, doc, &mut hooks, Some(&mut ris_ids))?;
+    let mut references = Vec::with_capacity(loaded_refs.len());
+    for reference in loaded_refs {
         Context::check_deadline_at(deadline)?;
-        to_inlines(reference, &locale, max_depth)
-    })
-    .collect::<Result<Vec<_>>>()?;
+        references.push(to_inlines(reference, &locale, max_depth)?);
+    }
     let abbreviations = match meta_text(doc, "citation-abbreviations") {
         Some(file) => Some(read_abbreviations(context, &file, &mut hooks)?),
         None => None,
@@ -221,13 +230,14 @@ pub fn process_citations(context: &mut Context, doc: &mut Pandoc, mut hooks: Hoo
     };
     let result = citeproc_until(options, input, deadline).map_err(evaluation_error)?;
     for warning in &result.warnings {
-        context.report(LogMessage::CiteprocWarning(warning.clone().into()));
+        context.report(LogMessage::CiteprocWarning(tf(warning)));
     }
 
     if result.citations.len() != citations.len() {
-        return Err(Error::App(
-            "The citation processor returned an incorrect number of results.".into(),
-        ));
+        return Err(Error::App(tf(
+            "The citation processor returned an incorrect number of results.",
+        ))
+        .into());
     }
     let is_note = style.options.is_note_style;
     let mut contents = Vec::with_capacity(collected.len());
@@ -274,7 +284,7 @@ pub fn process_citations(context: &mut Context, doc: &mut Pandoc, mut hooks: Hoo
                     left.1.push(Inline::Space);
                 }
                 Block::div(
-                    Attr::new(format!("ref-{id}"), vec!["csl-entry".into()], Vec::new()),
+                    Attr::new(format!("ref-{id}"), vec![tf("csl-entry")], Vec::new()),
                     vec![Block::Para(inlines)],
                 )
             })
@@ -289,16 +299,18 @@ pub fn process_citations(context: &mut Context, doc: &mut Pandoc, mut hooks: Hoo
 /// Puts the bibliography into the div `refs`, or at the end of the
 /// document after the `reference-section-title` heading.
 fn insert_bibliography(doc: &mut Pandoc, style: &Style, entries: Vec<Block>) {
-    let mut classes: Vec<weavon_ast::Text> = vec!["references".into(), "csl-bib-body".into()];
+    let tf = weavon_core::shared::text_from;
+    let to = weavon_core::shared::text_owned;
+    let mut classes: Vec<weavon_ast::Text> = vec![tf("references"), tf("csl-bib-body")];
     if style.options.hanging_indent {
-        classes.push("hanging-indent".into());
+        classes.push(tf("hanging-indent"));
     }
     let mut attributes: Vec<(weavon_ast::Text, weavon_ast::Text)> = Vec::new();
     if let Some(n) = style.options.entry_spacing {
-        attributes.push(("entry-spacing".into(), n.to_string().into()));
+        attributes.push((tf("entry-spacing"), to(n.to_string())));
     }
     if let Some(n) = style.options.line_spacing {
-        attributes.push(("line-spacing".into(), n.to_string().into()));
+        attributes.push((tf("line-spacing"), to(n.to_string())));
     }
     // Each div `refs` gets the entries (oracle).
     let mut found = false;
@@ -320,7 +332,7 @@ fn insert_bibliography(doc: &mut Pandoc, style: &Style, entries: Vec<Block>) {
             && let Some(Block::Header(b)) = doc.blocks.last_mut()
             && !b.1.classes.iter().any(|c| c == "unnumbered")
         {
-            b.1.classes.insert(0, "unnumbered".into());
+            b.1.classes.insert(0, tf("unnumbered"));
         }
         if let Some(title) = &title {
             let title = match title {
@@ -330,7 +342,7 @@ fn insert_bibliography(doc: &mut Pandoc, style: &Style, entries: Vec<Block>) {
             };
             doc.blocks.push(Block::header(
                 1,
-                Attr::new("bibliography", vec!["unnumbered".into()], Vec::new()),
+                Attr::new("bibliography", vec![tf("unnumbered")], Vec::new()),
                 title,
             ));
         }

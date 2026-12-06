@@ -54,7 +54,7 @@ pub(crate) fn feature_lookups(table: &[u8], feature: [u8; 4]) -> Vec<u16> {
             }
         }
     }
-    out.sort_unstable();
+    weavon_ast::sort::SortCold::sort_cold(out.as_mut_slice());
     out
 }
 

@@ -100,7 +100,7 @@ fn own_size(raw: &Raw) -> usize {
 }
 
 /// The identity of a key at the YAML level: its type and its value.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Identity {
     Null,
     Bool(bool),
@@ -348,24 +348,61 @@ impl Composer<'_, '_> {
     /// Checks the keys of a mapping: first for equal YAML values, then for
     /// equal texts after the conversion to strings.
     fn check_keys(&self, pairs: &[(Use, Use)]) -> Result<()> {
-        let mut seen: HashMap<&Identity, usize> = HashMap::new();
-        for (j, (key, _)) in pairs.iter().enumerate() {
-            let Some(identity) = self.entry(*key).and_then(|e| e.identity.as_ref()) else {
-                continue;
-            };
-            if let Some(&i) = seen.get(identity) {
-                let first = pairs.get(i).map(|(k, _)| *k);
-                let raw = self.text_of(*key);
-                let message = match identity {
-                    Identity::String(text) => format!("duplicate key {}", quote_key(text)),
-                    _ if first.map(|f| self.text_of(f)) == Some(raw) => {
-                        format!("duplicate key {raw}")
+        let mut keyed: Vec<(&Identity, usize)> = pairs
+            .iter()
+            .enumerate()
+            .filter_map(|(j, (key, _))| {
+                self.entry(*key)
+                    .and_then(|e| e.identity.as_ref())
+                    .map(|id| (id, j))
+            })
+            .collect();
+        // Shell sort avoids `core::slice::sort` monomorphization bloat.
+        let mut gap = keyed.len() / 2;
+        while gap > 0 {
+            for i in gap..keyed.len() {
+                let mut j = i;
+                while j >= gap {
+                    let Some((lo, hi)) = keyed.split_at_mut_checked(j) else {
+                        break;
+                    };
+                    let (Some(prev), Some(curr)) = (lo.get_mut(j - gap), hi.first_mut()) else {
+                        break;
+                    };
+                    if (curr.0, curr.1) >= (prev.0, prev.1) {
+                        break;
                     }
-                    _ => format!("duplicate key {raw}, the same value as the first key"),
-                };
-                return Err(self.duplicate(*key, first, &message));
+                    std::mem::swap(prev, curr);
+                    j -= gap;
+                }
             }
-            seen.insert(identity, j);
+            gap /= 2;
+        }
+        let mut earliest: Option<(usize, usize, &Identity)> = None;
+        for w in keyed.windows(2) {
+            if let [a, b] = w
+                && a.0 == b.0
+            {
+                let first_i = a.1;
+                let dup_j = b.1;
+                if earliest.is_none_or(|(best_j, _, _)| dup_j < best_j) {
+                    earliest = Some((dup_j, first_i, b.0));
+                }
+            }
+        }
+        if let Some((j, i, identity)) = earliest
+            && let Some(&(key, _)) = pairs.get(j)
+        {
+            let first = pairs.get(i).map(|(k, _)| *k);
+            let raw = self.text_of(key);
+            let message = match identity {
+                Identity::String(text) => format!("duplicate key {}", quote_key(text)),
+                _ if first.map(|f| self.text_of(f)) == Some(raw) => {
+                    format!("duplicate key {raw}")
+                }
+                _ => format!("duplicate key {raw}, the same value as the first key"),
+            };
+            return Err(self.duplicate(key, first, &message));
         }
         let mut texts: HashMap<&str, usize> = HashMap::new();
         for (j, (key, _)) in pairs.iter().enumerate() {

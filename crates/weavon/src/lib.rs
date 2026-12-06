@@ -44,6 +44,88 @@
 #![forbid(unsafe_code)]
 
 pub mod audit;
+
+/// Compact boxed error for internal functions so `WeavonResult<()>` is 8 bytes
+/// (niche-optimized) instead of 56 bytes (`weavon_core::Error`).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BoxError(pub(crate) Box<weavon_core::Error>);
+
+impl std::fmt::Display for BoxError {
+    #[cold]
+    #[inline(never)]
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+pub(crate) type WeavonResult<T> = std::result::Result<T, BoxError>;
+
+impl From<weavon_core::Error> for BoxError {
+    #[cold]
+    #[inline(never)]
+    fn from(err: weavon_core::Error) -> Self {
+        Self(Box::new(err))
+    }
+}
+
+impl From<BoxError> for weavon_core::Error {
+    #[cold]
+    #[inline(never)]
+    fn from(err: BoxError) -> Self {
+        *err.0
+    }
+}
+
+/// Compact 8-byte boxed string error for internal diagram/chart parsers.
+#[derive(Debug)]
+#[allow(clippy::box_collection)]
+pub(crate) struct StrErr(pub(crate) Box<String>);
+
+pub(crate) type StrResult<T> = std::result::Result<T, StrErr>;
+
+impl From<&str> for StrErr {
+    #[cold]
+    #[inline(never)]
+    fn from(s: &str) -> Self {
+        Self(Box::new(s.to_owned()))
+    }
+}
+
+impl From<String> for StrErr {
+    #[cold]
+    #[inline(never)]
+    fn from(s: String) -> Self {
+        Self(Box::new(s))
+    }
+}
+
+impl std::fmt::Display for StrErr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl StrErr {
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn at_line(self, line: usize) -> Self {
+        Self::at_line_str(line, &self.0)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn at_line_str(line: usize, msg: &str) -> Self {
+        Self(Box::new(format!("line {line}: {msg}")))
+    }
+}
+
+impl From<StrErr> for String {
+    #[cold]
+    #[inline(never)]
+    fn from(e: StrErr) -> Self {
+        *e.0
+    }
+}
 pub mod cache;
 pub mod charts;
 pub mod citations_lock;

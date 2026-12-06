@@ -36,7 +36,9 @@ pub(crate) fn read_limited(
 
 /// The error of a file larger than the limit `max_resource_size`.
 pub(crate) fn too_large(path: &str, limit: u64) -> Error {
-    Error::App(format!("{path}: the file is larger than {limit} bytes (a Weavon limit)").into())
+    Error::App(weavon_core::shared::text_owned(format!(
+        "{path}: the file is larger than {limit} bytes (a Weavon limit)"
+    )))
 }
 
 /// Reads a file through the context, with the limit `max_resource_size`.
@@ -47,7 +49,9 @@ fn read_text(context: &mut Context, path: &str) -> Result<String, Error> {
         Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
             Err(too_large(path, limit))
         }
-        Err(error) => Err(Error::Io(format!("{path}: {error}").into())),
+        Err(error) => Err(Error::Io(weavon_core::shared::text_owned(format!(
+            "{path}: {error}"
+        )))),
     }
 }
 
@@ -68,7 +72,7 @@ fn decode(context: &Context, path: &str, bytes: Vec<u8>) -> Result<String, Error
             _ => valid,
         };
         Error::Utf8Decoding {
-            source: format!("'{path}'").into(),
+            source: weavon_core::shared::text_owned(format!("'{path}'")),
             offset: u64::try_from(offset).unwrap_or(u64::MAX),
             byte: bytes.get(offset).copied().unwrap_or(0),
         }
@@ -87,9 +91,9 @@ fn read_style_file(context: &mut Context, path: &str) -> Result<String, Error> {
         Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
             Err(too_large(path, limit))
         }
-        Err(_) if !path.starts_with('/') => {
-            Err(Error::ResourceNotFound(weavon_ast::Text::new(path)))
-        }
+        Err(_) if !path.starts_with('/') => Err(Error::ResourceNotFound(
+            weavon_core::shared::text_from(path),
+        )),
         Err(error) => Err(weavon_core::error::io_error(path, "withBinaryFile", &error)),
     }
 }
@@ -127,9 +131,11 @@ fn file_url_path(url: &str) -> Option<String> {
     // The query and the fragment go before the search for the path
     // (Codex citeproc-R3b-09).
     let end = escaped.find(['?', '#']).unwrap_or(escaped.len());
-    let reference = &escaped[..end];
+    let reference = escaped.get(..end).unwrap_or(&escaped);
     let path = match reference.strip_prefix("//") {
-        Some(after) => &after[after.find('/').unwrap_or(after.len())..],
+        Some(after) => after
+            .get(after.find('/').unwrap_or(after.len())..)
+            .unwrap_or(""),
         None => reference,
     };
     Some(path.to_owned())
@@ -329,6 +335,7 @@ pub(crate) mod bibliography {
     use weavon_core::{Context, Error, LogMessage, Result};
 
     use crate::abbreviations::Abbreviations;
+    use crate::error::CoreResult;
     use crate::filter::{BibFormat, Hooks};
     use crate::markup::Markup;
     use crate::output;
@@ -341,22 +348,24 @@ pub(crate) mod bibliography {
         doc: &Pandoc,
         hooks: &mut Hooks<'_>,
     ) -> Result<Vec<Reference<Vec<Markup>>>> {
-        load_references(context, doc, hooks, |_| {})
+        load_references(context, doc, hooks, None).map_err(Error::from)
     }
 
     pub(crate) fn load_references(
         context: &mut Context,
         doc: &Pandoc,
         hooks: &mut Hooks<'_>,
-        mut include_ris: impl FnMut(&[Reference<Vec<Markup>>]),
-    ) -> Result<Vec<Reference<Vec<Markup>>>> {
+        mut ris_ids: Option<&mut Vec<String>>,
+    ) -> CoreResult<Vec<Reference<Vec<Markup>>>> {
         let max_depth = context.limits.max_nesting_depth;
         let mut references = Vec::new();
         let mut budget = context.limits.max_resource_size;
         for file in bibliography_files(doc) {
             let entries = read_bibliography(context, &file, hooks, &mut budget)?;
-            if matches!(format_of(&file), Some(Format::Bib(BibFormat::Ris))) {
-                include_ris(&entries);
+            if matches!(format_of(&file), Some(Format::Bib(BibFormat::Ris)))
+                && let Some(ids) = ris_ids.as_deref_mut()
+            {
+                ids.extend(entries.iter().map(|entry| entry.id.clone()));
             }
             references.extend(entries);
         }
@@ -378,7 +387,7 @@ pub(crate) mod bibliography {
         context: &mut Context,
         name: &str,
         find: &mut dyn FnMut(&mut Context, &str) -> Option<String>,
-    ) -> Result<String> {
+    ) -> CoreResult<String> {
         if name.starts_with("http://") || name.starts_with("https://") || name.starts_with('/') {
             return Ok(name.to_owned());
         }
@@ -405,7 +414,7 @@ pub(crate) mod bibliography {
                 }
             }
         }
-        Err(Error::ResourceNotFound(weavon_ast::Text::new(name)))
+        Err(Error::ResourceNotFound(weavon_core::shared::text_from(name)).into())
     }
 
     pub(crate) fn bibliography_files(doc: &Pandoc) -> Vec<String> {
@@ -427,43 +436,46 @@ pub(crate) mod bibliography {
         path: &str,
         hooks: &mut Hooks,
         budget: &mut u64,
-    ) -> Result<String> {
+    ) -> CoreResult<String> {
         let absolute = path.starts_with('/');
         let found = if absolute {
             path.to_owned()
         } else {
             (hooks.find_resource)(context, path)
-                .ok_or_else(|| Error::ResourceNotFound(weavon_ast::Text::new(path)))?
+                .ok_or_else(|| Error::ResourceNotFound(weavon_core::shared::text_from(path)))?
         };
         let bytes = match crate::loader::read_limited(context, &found, *budget) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
                 let limit = context.limits.max_resource_size;
                 return Err(if *budget < limit {
-                    Error::App(format!(
+                    Error::App(weavon_core::shared::text_owned(format!(
                         "{path}: the bibliography files are larger than {limit} bytes in all (a Weavon limit)"
-                    ).into())
+                    )))
                 } else {
                     crate::loader::too_large(path, limit)
-                });
+                }.into());
             }
             Err(error) if absolute => {
-                return Err(weavon_core::error::io_error(path, "withBinaryFile", &error));
+                return Err(weavon_core::error::io_error(path, "withBinaryFile", &error).into());
             }
-            Err(_) => return Err(Error::ResourceNotFound(weavon_ast::Text::new(path))),
+            Err(_) => {
+                return Err(Error::ResourceNotFound(weavon_core::shared::text_from(path)).into());
+            }
         };
         *budget = budget.saturating_sub(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
         context.report(LogMessage::LoadedResource(
-            weavon_ast::Text::new(path),
-            weavon_ast::Text::new(&found),
+            weavon_core::shared::text_from(path),
+            weavon_core::shared::text_from(&found),
         ));
         String::from_utf8(bytes).map_err(|error| {
             let at = error.utf8_error().valid_up_to();
             Error::Utf8Decoding {
-                source: format!("'{path}'").into(),
+                source: weavon_core::shared::text_owned(format!("'{path}'")),
                 offset: u64::try_from(at).unwrap_or(u64::MAX),
                 byte: error.as_bytes().get(at).copied().unwrap_or(0),
             }
+            .into()
         })
     }
 
@@ -472,7 +484,7 @@ pub(crate) mod bibliography {
         file: &str,
         hooks: &mut Hooks,
         budget: &mut u64,
-    ) -> Result<Vec<Reference<Vec<Markup>>>> {
+    ) -> CoreResult<Vec<Reference<Vec<Markup>>>> {
         let max_depth = context.limits.max_nesting_depth;
         let text = read_resource(context, file, hooks, budget)?;
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
@@ -482,7 +494,7 @@ pub(crate) mod bibliography {
                 let references = crate::csljson::read_bibliography(text, max_depth).map_err(
                     |error| match error {
                         Error::Parse(message) => Error::Bibliography {
-                            file: format!("'{file}'").into(),
+                            file: weavon_core::shared::text_owned(format!("'{file}'")),
                             message,
                         },
                         other => other,
@@ -500,7 +512,7 @@ pub(crate) mod bibliography {
                             .ok_or_else(|| unsupported_bibliography(file))?;
                         read(context, text, file, kind)?
                     }
-                    _ => return Err(unknown_format(file)),
+                    _ => return Err(unknown_format(file).into()),
                 };
                 for item in items {
                     if let MetaValue::MetaMap(map) = item
@@ -516,9 +528,9 @@ pub(crate) mod bibliography {
 
     /// Returns the error for a bibliography format that has no reader.
     pub fn unsupported_bibliography(file: &str) -> Error {
-        Error::App(format!(
+        Error::App(weavon_core::shared::text_owned(format!(
             "Weavon does not support the bibliography format of {file} yet (BibTeX, BibLaTeX and RIS)."
-        ).into())
+        )))
     }
 
     /// The bibliography formats by file extension.
@@ -547,21 +559,22 @@ pub(crate) mod bibliography {
     }
 
     pub(crate) fn unknown_format(file: &str) -> Error {
-        Error::App(format!("Could not determine bibliography format for {file}").into())
+        Error::App(weavon_core::shared::text_owned(format!(
+            "Could not determine bibliography format for {file}"
+        )))
     }
 
     pub(crate) fn read_abbreviations(
         context: &mut Context,
         file: &str,
         hooks: &mut Hooks,
-    ) -> Result<Abbreviations> {
+    ) -> CoreResult<Abbreviations> {
         let mut budget = context.limits.max_resource_size;
         let text = read_resource(context, file, hooks, &mut budget)?;
         let error = |message: String| {
-            Error::Citeproc(
-                format!("CiteprocParseError: Could not parse abbreviations file {file}\n{message}")
-                    .into(),
-            )
+            crate::error::BoxCoreErr::from(Error::Citeproc(weavon_core::shared::text_owned(
+                format!("CiteprocParseError: Could not parse abbreviations file {file}\n{message}"),
+            )))
         };
         let tape = weavon_ast::json::parse_value(&text, context.limits.max_nesting_depth)
             .map_err(|e| error(e.to_string()))?;
@@ -574,13 +587,16 @@ pub(crate) mod bibliography {
         reference: Reference<Vec<Markup>>,
         locale: &Locale,
         depth: usize,
-    ) -> Result<Reference<Vec<Inline>>> {
+    ) -> CoreResult<Reference<Vec<Inline>>> {
         let mut variables = std::collections::BTreeMap::new();
         for (key, value) in reference.variables {
             let value = match value {
                 Val::Fancy(markup) => Val::Fancy(
-                    output::markup_to_inlines(locale, &markup, depth)
-                        .map_err(|_| Error::App("the references are nested too deeply".into()))?,
+                    output::markup_to_inlines(locale, &markup, depth).map_err(|_| {
+                        Error::App(weavon_core::shared::text_from(
+                            "the references are nested too deeply",
+                        ))
+                    })?,
                 ),
                 Val::Text(t) => Val::Text(t),
                 Val::Num(n) => Val::Num(n),
@@ -640,7 +656,7 @@ mod tests {
             ("dd/csl/locales/locales-de-DE.xml", &de),
         ]);
         let style = parse_style(&mut ctx, &plain_style()).unwrap();
-        let text = |locale: Locale| locale.terms["t"][0].1.clone();
+        let text = |locale: Locale| locale.term_list("t").unwrap()[0].1.clone();
         let tag = |t: &str| crate::lang::parse_lang(t).unwrap();
         assert_eq!(
             text(style_locale(&mut ctx, &style, Some(&tag("de-1996"))).unwrap()),
@@ -663,7 +679,11 @@ mod tests {
         let style = parse_style(&mut ctx, &plain_style()).unwrap();
         let fr = crate::lang::parse_lang("fr").unwrap();
         assert_eq!(
-            style_locale(&mut ctx, &style, Some(&fr)).unwrap().terms["t"][0].1,
+            style_locale(&mut ctx, &style, Some(&fr))
+                .unwrap()
+                .term_list("t")
+                .unwrap()[0]
+                .1,
             "en-US"
         );
         assert!(matches!(read_locale(&mut ctx, "fr-FR"), Ok(Some(Err(_)))));
@@ -674,14 +694,20 @@ mod tests {
         let mut ctx = Context::pure();
         for &tag in weavon_data::csl::locale_tags() {
             let locale = read_locale(&mut ctx, tag).unwrap().unwrap().unwrap();
-            assert!(locale.terms.contains_key("page"), "{tag}");
+            assert!(locale.term_list("page").is_some(), "{tag}");
         }
         assert_eq!(read_locale(&mut ctx, "xx").unwrap(), None);
         let style = parse_style(&mut ctx, &plain_style()).unwrap();
         let sv = crate::lang::parse_lang("sv").unwrap();
         let locale = style_locale(&mut ctx, &style, Some(&sv)).unwrap();
-        assert!(locale.terms["page"].iter().any(|(_, text)| text == "s."));
-        assert_eq!(locale.terms["et-al"][0].1, "et al.");
+        assert!(
+            locale
+                .term_list("page")
+                .unwrap()
+                .iter()
+                .any(|(_, text)| text == "s.")
+        );
+        assert_eq!(locale.term_list("et-al").unwrap()[0].1, "et al.");
     }
 
     #[test]
@@ -692,11 +718,11 @@ mod tests {
         </terms></locale>"#;
         let mut ctx = context(&[("dd/csl/locales/locales-de-DE.xml", file)]);
         let locale = read_locale(&mut ctx, "de-DE").unwrap().unwrap().unwrap();
-        assert_eq!(locale.terms["page"][0].1, "file page");
-        assert_eq!(locale.terms["and"][0].1, "file and");
+        assert_eq!(locale.term_list("page").unwrap()[0].1, "file page");
+        assert_eq!(locale.term_list("and").unwrap()[0].1, "file and");
         assert_eq!(
-            locale.terms["month-01"],
-            builtin_locale("de-DE").unwrap().terms["month-01"]
+            locale.term_list("month-01"),
+            builtin_locale("de-DE").unwrap().term_list("month-01")
         );
 
         let style = parse_style(
@@ -710,10 +736,10 @@ mod tests {
         .unwrap();
         let de_at = crate::lang::parse_lang("de-AT").unwrap();
         let locale = style_locale(&mut ctx, &style, Some(&de_at)).unwrap();
-        assert_eq!(locale.terms["page"][0].1, "style page");
-        assert_eq!(locale.terms["page"][1].1, "file page");
-        assert_eq!(locale.terms["and"][0].1, "file and");
-        assert!(locale.terms.contains_key("month-01"));
+        assert_eq!(locale.term_list("page").unwrap()[0].1, "style page");
+        assert_eq!(locale.term_list("page").unwrap()[1].1, "file page");
+        assert_eq!(locale.term_list("and").unwrap()[0].1, "file and");
+        assert!(locale.term_list("month-01").is_some());
     }
 
     #[test]

@@ -156,18 +156,16 @@ fn png(data: &[u8], pixel_bytes: usize, row_len: usize) -> Vec<u8> {
             break;
         };
         let count = source.len();
-        for index in 0..count {
-            let left = if index >= pixel_bytes {
-                row[index - pixel_bytes]
-            } else {
-                0
-            };
-            let up = previous[index];
-            let corner = if index >= pixel_bytes {
-                previous[index - pixel_bytes]
-            } else {
-                0
-            };
+        for (index, &src_byte) in source.iter().enumerate() {
+            let left = index
+                .checked_sub(pixel_bytes)
+                .and_then(|j| row.get(j).copied())
+                .unwrap_or(0);
+            let up = previous.get(index).copied().unwrap_or(0);
+            let corner = index
+                .checked_sub(pixel_bytes)
+                .and_then(|j| previous.get(j).copied())
+                .unwrap_or(0);
             let predicted = match filter {
                 1 => left,
                 2 => up,
@@ -175,10 +173,16 @@ fn png(data: &[u8], pixel_bytes: usize, row_len: usize) -> Vec<u8> {
                 4 => paeth(left, up, corner),
                 _ => 0,
             };
-            row[index] = source[index].wrapping_add(predicted);
+            if let Some(slot) = row.get_mut(index) {
+                *slot = src_byte.wrapping_add(predicted);
+            }
         }
-        out.extend_from_slice(&row[..count]);
-        previous[..count].copy_from_slice(&row[..count]);
+        if let Some(r) = row.get(..count) {
+            out.extend_from_slice(r);
+            if let Some(p) = previous.get_mut(..count) {
+                p.copy_from_slice(r);
+            }
+        }
     }
     out
 }
@@ -214,11 +218,18 @@ fn tiff(mut data: Vec<u8>, colors: usize, bits: usize, row_len: usize) -> Filter
             for row in data.chunks_mut(row_len) {
                 let mut index = step;
                 while index + 1 < row.len() {
-                    let left = u16::from_be_bytes([row[index - step], row[index - step + 1]]);
-                    let value = u16::from_be_bytes([row[index], row[index + 1]]);
+                    let left = u16::from_be_bytes([
+                        row.get(index - step).copied().unwrap_or(0),
+                        row.get(index - step + 1).copied().unwrap_or(0),
+                    ]);
+                    let value = u16::from_be_bytes([
+                        row.get(index).copied().unwrap_or(0),
+                        row.get(index + 1).copied().unwrap_or(0),
+                    ]);
                     let sum = value.wrapping_add(left).to_be_bytes();
-                    row[index] = sum[0];
-                    row[index + 1] = sum[1];
+                    if let Some(dst) = row.get_mut(index..index + 2) {
+                        dst.copy_from_slice(&sum);
+                    }
                     index += 2;
                 }
             }
@@ -272,7 +283,9 @@ fn ascii85(data: &[u8], limit: usize, out: &mut Vec<u8>) -> StageResult {
             b'~' => break,
             b'z' if count == 0 => push_checked(out, &[0; 4], limit)?,
             b'!'..=b'u' => {
-                group[count] = byte - b'!';
+                if let Some(slot) = group.get_mut(count) {
+                    *slot = byte - b'!';
+                }
                 count += 1;
                 if count == 5 {
                     push_checked(out, &base85_word(&group)?, limit)?;
@@ -291,7 +304,7 @@ fn ascii85(data: &[u8], limit: usize, out: &mut Vec<u8>) -> StageResult {
             *slot = 84;
         }
         let word = base85_word(&group)?;
-        push_checked(out, &word[..count - 1], limit)?;
+        push_checked(out, word.get(..count - 1).unwrap_or_default(), limit)?;
     }
     Ok(())
 }
@@ -312,7 +325,7 @@ fn run_length(data: &[u8], limit: usize, out: &mut Vec<u8>) -> StageResult {
             128 => break,
             0..=127 => {
                 let end = (index + usize::from(length) + 1).min(data.len());
-                push_checked(out, &data[index..end], limit)?;
+                push_checked(out, data.get(index..end).unwrap_or_default(), limit)?;
                 index = end;
             }
             _ => {
@@ -407,7 +420,9 @@ fn expand(table: &[(u16, u8)], code: usize, out: &mut Vec<u8>) {
         }
         current = usize::from(prefix);
     }
-    out[start..].reverse();
+    if let Some(tail) = out.get_mut(start..) {
+        tail.reverse();
+    }
 }
 
 #[cfg(test)]

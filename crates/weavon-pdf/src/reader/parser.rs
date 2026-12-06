@@ -4,14 +4,104 @@
 //! [`Object`] values. The parser limits the nesting depth of arrays and
 //! dictionaries, so hostile input cannot overflow the stack.
 
-use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 
-use weavon_core::{Error, Result};
+use weavon_core::Error;
 
-/// A PDF dictionary. The keys are names without the leading slash.
-pub(crate) type Dict = BTreeMap<String, Object>;
+use crate::{BoxError, PdfResult as Result};
+
+/// A PDF dictionary. The keys are names without the leading slash, kept sorted.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Dict(Vec<(String, Object)>);
+
+impl Dict {
+    pub(crate) fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    pub(crate) fn get(&self, key: &str) -> Option<&Object> {
+        let idx = self.0.binary_search_by(|(k, _)| k.as_str().cmp(key)).ok()?;
+        self.0.get(idx).map(|(_, v)| v)
+    }
+
+    pub(crate) fn contains_key(&self, key: &str) -> bool {
+        self.0
+            .binary_search_by(|(k, _)| k.as_str().cmp(key))
+            .is_ok()
+    }
+
+    pub(crate) fn insert(&mut self, key: String, value: Object) -> Option<Object> {
+        match self.0.binary_search_by(|(k, _)| k.as_str().cmp(&key)) {
+            Ok(idx) => Some(std::mem::replace(&mut self.0[idx].1, value)),
+            Err(idx) => {
+                self.0.insert(idx, (key, value));
+                None
+            }
+        }
+    }
+
+    pub(crate) fn insert_if_absent(&mut self, key: String, value: Object) {
+        if !self.contains_key(&key) {
+            self.insert(key, value);
+        }
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&String, &Object)> {
+        self.0.iter().map(|(k, v)| (k, v))
+    }
+
+    pub(crate) fn values(&self) -> impl Iterator<Item = &Object> {
+        self.0.iter().map(|(_, v)| v)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl IntoIterator for Dict {
+    type Item = (String, Object);
+    type IntoIter = std::vec::IntoIter<(String, Object)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+impl Extend<(String, Object)> for Dict {
+    fn extend<T: IntoIterator<Item = (String, Object)>>(&mut self, iter: T) {
+        for (k, v) in iter {
+            self.insert(k, v);
+        }
+    }
+}
+
+#[cfg(test)]
+impl std::ops::Index<&str> for Dict {
+    type Output = Object;
+
+    #[allow(clippy::panic)]
+    fn index(&self, key: &str) -> &Self::Output {
+        let idx = self
+            .0
+            .binary_search_by(|(k, _)| k.as_str().cmp(key))
+            .unwrap_or_else(|_| panic!("missing key {key}"));
+        &self.0[idx].1
+    }
+}
+
+impl<'a> IntoIterator for &'a Dict {
+    type Item = (&'a String, &'a Object);
+    type IntoIter = std::iter::Map<
+        std::slice::Iter<'a, (String, Object)>,
+        fn(&'a (String, Object)) -> (&'a String, &'a Object),
+    >;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter().map(|(k, v)| (k, v))
+    }
+}
 
 /// A stream: its dictionary and the byte range of its raw data in the file.
 #[derive(Debug, Clone, PartialEq)]
@@ -107,8 +197,14 @@ impl Object {
 }
 
 /// Returns a parse error with a message.
-pub(crate) fn parse_error(message: impl Into<String>) -> Error {
-    Error::Parse(format!("PDF: {}", message.into()).into())
+pub(crate) fn parse_error(message: impl Into<String>) -> BoxError {
+    parse_error_str(&message.into())
+}
+
+#[cold]
+#[inline(never)]
+fn parse_error_str(message: &str) -> BoxError {
+    BoxError(Box::new(Error::Parse(format!("PDF: {message}").into())))
 }
 
 /// One token of PDF syntax.
@@ -232,12 +328,12 @@ impl<'a> Lexer<'a> {
                 while self.data.get(self.pos).is_some_and(|&b| is_regular(b)) {
                     self.pos += 1;
                 }
-                Token::Keyword(&self.data[start..self.pos])
+                Token::Keyword(self.data.get(start..self.pos).unwrap_or_default())
             }
             _ => {
                 // A stray delimiter such as `)`, `>`, `{` or `}`.
                 self.pos += 1;
-                Token::Keyword(&self.data[self.pos - 1..self.pos])
+                Token::Keyword(self.data.get(self.pos - 1..self.pos).unwrap_or_default())
             }
         };
         self.tokens += 1;
@@ -260,7 +356,11 @@ impl<'a> Lexer<'a> {
                 _ => break,
             }
         }
-        let text = std::str::from_utf8(&self.data[start..self.pos]).unwrap_or("0");
+        let text = self
+            .data
+            .get(start..self.pos)
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .unwrap_or("0");
         if !real && let Ok(value) = text.parse::<i64>() {
             return Token::Int(value);
         }
@@ -506,7 +606,8 @@ pub(crate) fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize>
     if needle.is_empty() || from >= haystack.len() {
         return None;
     }
-    haystack[from..]
+    haystack
+        .get(from..)?
         .windows(needle.len())
         .position(|window| window == needle)
         .map(|index| index + from)

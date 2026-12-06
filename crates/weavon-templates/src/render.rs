@@ -6,7 +6,6 @@ use weavon_layout::{
 };
 
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::{Context, Val};
@@ -94,7 +93,7 @@ pub(crate) enum Node {
 
 impl Node {
     pub(crate) fn estimated_size(&self) -> usize {
-        let mut partials = HashSet::new();
+        let mut partials = Vec::new();
         let mut pending = vec![self];
         let mut total = 0usize;
         while let Some(node) = pending.pop() {
@@ -110,7 +109,9 @@ impl Node {
                     0
                 }
                 Node::Partial(pipes, inner) => {
-                    if partials.insert(Arc::as_ptr(inner)) {
+                    let ptr = Arc::as_ptr(inner);
+                    if !partials.contains(&ptr) {
+                        partials.push(ptr);
                         pending.push(inner);
                     }
                     pipe_bytes(pipes)

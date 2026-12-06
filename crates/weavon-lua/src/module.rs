@@ -8,7 +8,7 @@ use weavon_core::shared::{stringify, stringify_blocks, stringify_meta};
 
 use crate::construct::{CONSTRUCTORS, Call, construct, version};
 use crate::object::{
-    METAMETHODS, Node, TYPE_SPECS, attribute_list_pairs, cache_of, ensure_cache, new_object,
+    METAMETHODS, Node, TYPE_SPECS_PACKED, attribute_list_pairs, cache_of, ensure_cache, new_object,
     node_type_name, set_attribute_list, with_node,
 };
 use crate::peek::{Cx, LuaText, Peek, PeekError, is_none_or_nil, mismatch, none, retrieving};
@@ -28,30 +28,7 @@ const PRELUDE_NAME: &str = "[weavon]";
 pub(crate) const NATIVE: &str = "weavon.native";
 
 /// The string constants of the module, for example `pandoc.AlignLeft`.
-const CONSTANTS: [&str; 22] = [
-    "AlignCenter",
-    "AlignDefault",
-    "AlignLeft",
-    "AlignRight",
-    "AuthorInText",
-    "Decimal",
-    "DefaultDelim",
-    "DefaultStyle",
-    "DisplayMath",
-    "DoubleQuote",
-    "Example",
-    "InlineMath",
-    "LowerAlpha",
-    "LowerRoman",
-    "NormalCitation",
-    "OneParen",
-    "Period",
-    "SingleQuote",
-    "SuppressAuthor",
-    "TwoParens",
-    "UpperAlpha",
-    "UpperRoman",
-];
+const CONSTANTS: &str = "AlignCenter AlignDefault AlignLeft AlignRight AuthorInText Decimal DefaultDelim DefaultStyle DisplayMath DoubleQuote Example InlineMath LowerAlpha LowerRoman NormalCitation OneParen Period SingleQuote SuppressAuthor TwoParens UpperAlpha UpperRoman";
 
 /// The largest number of calls of `walk` that are active at one time. Each
 /// active call uses the stack of the program, and Lua stops only at 200
@@ -86,42 +63,14 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
     push::set_value(
         &native,
         "constructors",
-        Value::Table(push::str_list(lua, &CONSTRUCTORS)?),
+        Value::Table(push::str_list_words(lua, CONSTRUCTORS)?),
     )?;
     push::set_value(
         &native,
         "constants",
-        Value::Table(push::str_list(lua, &CONSTANTS)?),
+        Value::Table(push::str_list_words(lua, CONSTANTS)?),
     )?;
     push::set_value(&native, "types", Value::Table(type_tables(lua)?))?;
-    push::set_value(
-        &native,
-        "typename",
-        Value::Function(lua.create_function(|_, value: Value| Ok(node_type_name(&value)))?),
-    )?;
-    push::set_value(
-        &native,
-        "userdata_name",
-        Value::Function(lua.create_function(|_, value: Value| {
-            let name = match value {
-                Value::UserData(userdata) => userdata.type_name().ok(),
-                _ => None,
-            };
-            Ok(name)
-        })?),
-    )?;
-    push::set_value(
-        &native,
-        "cache",
-        Value::Function(
-            lua.create_function(|lua, object: mlua::AnyUserData| ensure_cache(lua, &object))?,
-        ),
-    )?;
-    push::set_value(
-        &native,
-        "traceback",
-        Value::Function(lua.create_function(traceback)?),
-    )?;
     push::set_value(&native, "json_null", json::null())?;
     push::set_value(&native, "os", push::text(lua, system_os())?)?;
     push::set_value(&native, "arch", push::text(lua, system_arch())?)?;
@@ -134,7 +83,6 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
                 .eval::<Table>()?,
         ),
     )?;
-    crate::repl::install(lua, &native)?;
     lua.set_named_registry_value(NATIVE, native.clone())?;
     push::set_value(
         &native,
@@ -158,35 +106,40 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
     lua.load(crate::chunks::prelude())
         .set_name(format!("={PRELUDE_NAME}"))
         .call::<()>(native.clone())?;
-    let metatables: Table = native.get("metatables")?;
-    for pair in metatables.pairs::<String, Table>() {
-        let (name, metatable) = pair?;
-        lua.set_named_registry_value(&format!("{METATABLE_PREFIX}{name}"), metatable)?;
+    let metatables = push::get_table(&native, "metatables")?;
+    for pair in metatables.pairs::<Value, Value>() {
+        if let (Value::String(name), Value::Table(metatable)) = pair? {
+            lua.set_named_registry_value(&format!("{METATABLE_PREFIX}{}", name.text()), metatable)?;
+        }
     }
-    let typed: Table = native.get("typed")?;
-    for pair in typed.pairs::<String, Table>() {
-        let (name, metatable) = pair?;
-        lua.set_named_registry_value(&format!("weavon.typed.{name}"), metatable)?;
+    let typed = push::get_table(&native, "typed")?;
+    for pair in typed.pairs::<Value, Value>() {
+        if let (Value::String(name), Value::Table(metatable)) = pair? {
+            lua.set_named_registry_value(&format!("weavon.typed.{}", name.text()), metatable)?;
+        }
     }
-    let pandoc: Table = lua.globals().raw_get("pandoc")?;
-    crate::layout::install_constants(lua, &pandoc.raw_get("layout")?)?;
+    let pandoc = push::raw_get_table(&lua.globals(), "pandoc")?;
+    crate::layout::install_constants(lua, &push::raw_get_table(&pandoc, "layout")?)?;
     let cli: Table = lua
         .load(crate::chunks::cli())
         .set_name(format!("={PRELUDE_NAME}"))
         .call(native.clone())?;
-    pandoc.raw_set("cli", cli.clone())?;
+    push::raw_set_value(&pandoc, "cli", Value::Table(cli.clone()))?;
     if let Value::Table(package) = lua.globals().raw_get::<Value>("package")?
         && let Value::Table(loaded) = package.raw_get::<Value>("loaded")?
     {
-        loaded.raw_set("pandoc.cli", cli)?;
+        push::raw_set_value(&loaded, "pandoc.cli", Value::Table(cli))?;
     }
     lua.set_named_registry_value(METAMETHODS, native.get::<Table>("metamethods")?)?;
     lua.set_named_registry_value(CALL_TRACED, native.get::<Function>("call_traced")?)?;
-    lua.globals().set(
+    let globals = lua.globals();
+    push::set_value(
+        &globals,
         "PANDOC_VERSION",
         new_object(lua, Node::Version(vec![3, 14]))?,
     )?;
-    lua.globals().set(
+    push::set_value(
+        &globals,
         "PANDOC_API_VERSION",
         new_object(lua, Node::Version(weavon_ast::API_VERSION.to_vec()))?,
     )?;
@@ -197,22 +150,43 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
 #[inline(never)]
 fn type_tables(lua: &Lua) -> mlua::Result<Table> {
     let types = lua.create_table()?;
-    for spec in &TYPE_SPECS {
+    for line in TYPE_SPECS_PACKED.lines() {
+        let mut parts = line.split('|');
+        let name = parts.next().unwrap_or("");
+        let properties = parts.next().unwrap_or("");
+        let readonly_list = parts.next().unwrap_or("");
+        let alias_list = parts.next().unwrap_or("");
+        let methods = parts.next().unwrap_or("");
+
         let table = lua.create_table()?;
         let getters = lua.create_table()?;
         let setters = lua.create_table()?;
         let readonly = lua.create_table()?;
-        for name in spec.properties {
-            push::set_value(&getters, name, Value::Boolean(true))?;
-            push::set_value(&setters, name, Value::Boolean(true))?;
+        for prop in properties.split(' ').filter(|s| !s.is_empty()) {
+            push::set_value(&getters, prop, Value::Boolean(true))?;
+            push::set_value(&setters, prop, Value::Boolean(true))?;
         }
-        for name in spec.readonly {
-            push::set_value(&getters, name, Value::Boolean(true))?;
-            push::set_value(&readonly, name, Value::Boolean(true))?;
+        for prop in readonly_list.split(' ').filter(|s| !s.is_empty()) {
+            push::set_value(&getters, prop, Value::Boolean(true))?;
+            push::set_value(&readonly, prop, Value::Boolean(true))?;
         }
         let aliases = lua.create_table()?;
-        for (name, path) in spec.aliases {
-            push::set_value(&aliases, name, Value::Table(push::str_list(lua, path)?))?;
+        for entry in alias_list.split(' ').filter(|s| !s.is_empty()) {
+            if entry == "@A" {
+                for (k, path) in [
+                    ("identifier", "attr identifier"),
+                    ("classes", "attr classes"),
+                    ("attributes", "attr attributes"),
+                ] {
+                    push::set_value(&aliases, k, Value::Table(push::str_list_words(lua, path)?))?;
+                }
+            } else if let Some((k, path)) = entry.split_once('=') {
+                let mut segs = Vec::new();
+                for seg in path.split('.') {
+                    segs.push(push::text(lua, seg)?);
+                }
+                push::set_value(&aliases, k, Value::Table(push::seq(lua, segs)?))?;
+            }
         }
         push::set_value(&table, "getters", Value::Table(getters))?;
         push::set_value(&table, "setters", Value::Table(setters))?;
@@ -221,9 +195,9 @@ fn type_tables(lua: &Lua) -> mlua::Result<Table> {
         push::set_value(
             &table,
             "method_names",
-            Value::Table(push::str_list(lua, spec.methods)?),
+            Value::Table(push::str_list_words(lua, methods)?),
         )?;
-        push::set_value(&types, spec.name, Value::Table(table))?;
+        push::set_value(&types, name, Value::Table(table))?;
     }
     Ok(types)
 }
@@ -237,7 +211,7 @@ fn traceback(lua: &Lua, error: Value) -> mlua::Result<String> {
         Value::Error(error) => weavon_ast::Text::from(runtime::message(error)),
         other => weavon_ast::Text::from(other.to_string()?),
     };
-    let full = lua.traceback(Some(&message), 2)?.text();
+    let full = lua.traceback(Some(&message), 3)?.text();
     let Some(frames) = full.strip_prefix(message.as_str()) else {
         return Ok(full.into_string());
     };
@@ -266,7 +240,7 @@ fn argument(arguments: &[Value], index: usize) -> Value {
 pub(crate) fn name_argument(arguments: &[Value], index: usize) -> Peek<String> {
     match arguments.get(index) {
         Some(Value::String(name)) => Ok((name.text()).into_string()),
-        _ => Err(PeekError::Thrown("internal error: no name".to_string())),
+        _ => Err(PeekError::throw("internal error: no name".to_string())),
     }
 }
 
@@ -277,6 +251,45 @@ fn dispatch(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
     let lua = cx.lua;
     let one = |value: Value| Ok(vec![value]);
     match operation.as_str() {
+        "typename" => {
+            let value = argument(rest, 0);
+            match node_type_name(&value) {
+                Some(name) => one(push::text(lua, name)?),
+                None => one(Value::Nil),
+            }
+        }
+        "userdata_name" => {
+            let name = match argument(rest, 0) {
+                Value::UserData(userdata) => userdata.type_name().ok(),
+                _ => None,
+            };
+            match name {
+                Some(name) => one(Value::String(name)),
+                None => one(Value::Nil),
+            }
+        }
+        "cache" => match argument(rest, 0) {
+            Value::UserData(object) => one(Value::Table(ensure_cache(lua, &object)?)),
+            other => Err(mismatch("userdata", &other)),
+        },
+        "traceback" => {
+            let text = traceback(lua, argument(rest, 0))?;
+            one(push::text(lua, &text)?)
+        }
+        "repl_terminal" => one(Value::Boolean(crate::repl::is_terminal())),
+        "repl_banner" => {
+            crate::repl::banner_stdout(lua);
+            Ok(Vec::new())
+        }
+        "error_tostring" => match argument(rest, 0) {
+            Value::UserData(ud) => {
+                let err = ud
+                    .borrow::<crate::log::LuaError>()
+                    .map_err(|_| mismatch("PandocError", &Value::UserData(ud.clone())))?;
+                one(Value::String(err.0.clone()))
+            }
+            other => Err(mismatch("PandocError", &other)),
+        },
         "construct" => {
             let name = name_argument(rest, 0)?;
             let call = Call {
@@ -326,7 +339,7 @@ fn dispatch(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
                 .unwrap_or("");
             let read = |value: &Value| match cx.object(type_name, value) {
                 Ok(node) => Ok(Some(node)),
-                Err(PeekError::Failure { .. }) => Ok(None),
+                Err(err) if err.is_failure() => Ok(None),
                 Err(thrown) => Err(thrown),
             };
             let (first, second) = (read(&first)?, read(&second)?);
@@ -444,7 +457,7 @@ fn dispatch(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
                 _ => json::call(&call, &name),
             }
         }
-        other => Err(PeekError::Thrown(format!(
+        other => Err(PeekError::throw(format!(
             "internal error: unknown operation {other}"
         ))),
     }
@@ -466,7 +479,7 @@ fn walking(cx: &Cx, walk: impl FnOnce() -> Peek<()>) -> Peek<()> {
     };
     if active(|count| count + 1).is_some_and(|count| count > MAX_ACTIVE_WALKS) {
         active(|count| count.saturating_sub(1));
-        return Err(PeekError::Thrown(format!(
+        return Err(PeekError::throw(format!(
             "more than {MAX_ACTIVE_WALKS} calls of walk are active"
         )));
     }
@@ -532,7 +545,7 @@ fn method(cx: &Cx, type_name: &str, name: &str, arguments: &[Value]) -> Peek<Val
             })?;
         }
         other => {
-            return Err(PeekError::Thrown(format!(
+            return Err(PeekError::throw(format!(
                 "internal error: unknown method {other}"
             )));
         }
@@ -551,7 +564,7 @@ fn attributes(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
     let key = argument(arguments, 2);
     let pair_value = |pair: &(Text, Text)| -> Peek<Value> {
         let items = vec![push::text(lua, &pair.0)?, push::text(lua, &pair.1)?];
-        Ok(Value::Table(lua.create_sequence_from(items)?))
+        Ok(Value::Table(push::seq(lua, items)?))
     };
     match operation.as_str() {
         "len" => Ok(vec![Value::Integer(pairs.len() as i64)]),
@@ -560,7 +573,7 @@ fn attributes(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
             for pair in &pairs {
                 items.push(pair_value(pair)?);
             }
-            Ok(vec![Value::Table(lua.create_sequence_from(items)?)])
+            Ok(vec![Value::Table(push::seq(lua, items)?)])
         }
         "index" => match &key {
             Value::String(name) => {
@@ -588,7 +601,7 @@ fn attributes(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
             set_attribute_list(&object, updated);
             Ok(Vec::new())
         }
-        other => Err(PeekError::Thrown(format!(
+        other => Err(PeekError::throw(format!(
             "internal error: unknown operation {other}"
         ))),
     }
@@ -615,7 +628,7 @@ fn set_attribute(
     };
     let new = call.optional(0, "value", |v| match cx.text(v) {
         Ok(text) => Ok(Attribute::Value(text)),
-        Err(PeekError::Failure { .. }) => {
+        Err(err) if err.is_failure() => {
             let table = match v {
                 Value::Table(table) => table,
                 other => return Err(mismatch("table", other).thrown()),
@@ -626,7 +639,7 @@ fn set_attribute(
         }
         Err(thrown) => Err(thrown),
     })?;
-    let fail = |message: &str| Err(PeekError::Thrown(message.to_string()));
+    let fail = |message: &str| Err(PeekError::throw(message.to_string()));
     match key {
         Value::String(name) => {
             let name = name.text();
@@ -718,7 +731,10 @@ fn versions(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
             let parts = version(cx, &first).map_err(PeekError::thrown)?;
             match operation.as_str() {
                 "len" => Ok(vec![Value::Integer(parts.len() as i64)]),
-                "list" => Ok(vec![Value::Table(lua.create_sequence_from(parts)?)]),
+                "list" => {
+                    let values = parts.into_iter().map(Value::Integer).collect();
+                    Ok(vec![Value::Table(push::seq(lua, values)?)])
+                }
                 _ => {
                     let index = match argument(arguments, 2) {
                         Value::Integer(index) => usize::try_from(index.wrapping_sub(1)).ok(),
@@ -729,7 +745,7 @@ fn versions(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
                 }
             }
         }
-        other => Err(PeekError::Thrown(format!(
+        other => Err(PeekError::throw(format!(
             "internal error: unknown operation {other}"
         ))),
     }
@@ -747,7 +763,7 @@ fn stringify_value(cx: &Cx, value: &Value) -> Peek<String> {
         Some(Node::Pandoc(doc)) => Ok(stringify_document(&doc)),
         Some(Node::Cell(cell)) => Ok((stringify_blocks(&cell.content)).into_string()),
         Some(Node::Citation(_) | Node::Attr(_)) => Ok(String::new()),
-        Some(_) => Err(PeekError::Thrown(
+        Some(_) => Err(PeekError::throw(
             "Cannot get Attr from TypeUserdata".to_string(),
         )),
         None if is_none_or_nil(value) || matches!(value, Value::Function(_) | Value::Thread(_)) => {

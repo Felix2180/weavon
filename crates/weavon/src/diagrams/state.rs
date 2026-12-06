@@ -5,7 +5,7 @@
 //! (`A --> B : event`), self-transitions, `direction TB|BT|LR|RL`, and nested
 //! composite states (`state Composite { ... }`).
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use super::graph::{
     BoxLayout, Direction, Limits, MAX_GROUP_DEPTH, MAX_GROUPS, check_label, compute_layout,
@@ -49,7 +49,7 @@ struct StateEdge {
 struct StateScope {
     direction: Direction,
     nodes: Vec<NodeKind>,
-    ids: BTreeMap<String, usize>,
+    ids: HashMap<String, usize>,
     edges: Vec<StateEdge>,
     start_node: Option<usize>,
     end_node: Option<usize>,
@@ -60,7 +60,7 @@ impl StateScope {
         Self {
             direction,
             nodes: Vec::new(),
-            ids: BTreeMap::new(),
+            ids: HashMap::new(),
             edges: Vec::new(),
             start_node: None,
             end_node: None,
@@ -85,15 +85,18 @@ impl StateDiagram {
         }
     }
 
-    fn alloc_node(&mut self, scope_idx: usize, kind: NodeKind) -> Result<usize, String> {
+    fn alloc_node(&mut self, scope_idx: usize, kind: NodeKind) -> crate::StrResult<usize> {
         if self.total_nodes >= self.limits.max_nodes {
             return Err(format!(
                 "the diagram has more than {} states (the node limit)",
                 self.limits.max_nodes
-            ));
+            )
+            .into());
         }
         self.total_nodes += 1;
-        let scope = &mut self.scopes[scope_idx];
+        let Some(scope) = self.scopes.get_mut(scope_idx) else {
+            return Ok(0);
+        };
         let idx = scope.nodes.len();
         scope.nodes.push(kind);
         Ok(idx)
@@ -104,16 +107,20 @@ impl StateDiagram {
         scope_idx: usize,
         id: &str,
         label: Option<&str>,
-    ) -> Result<usize, String> {
+    ) -> crate::StrResult<usize> {
         let key = id.trim();
         if key.is_empty() {
-            return Err("a state has no name".to_owned());
+            return Err("a state has no name".into());
         }
-        if let Some(&idx) = self.scopes[scope_idx].ids.get(key) {
+        if let Some(scope) = self.scopes.get_mut(scope_idx)
+            && let Some(&idx) = scope.ids.get(key)
+        {
             if let Some(lbl) = label {
                 let clean = unquote(lbl);
-                if !clean.is_empty() {
-                    match &mut self.scopes[scope_idx].nodes[idx] {
+                if !clean.is_empty()
+                    && let Some(node) = scope.nodes.get_mut(idx)
+                {
+                    match node {
                         NodeKind::Simple { label: cur, .. }
                         | NodeKind::Composite { label: cur, .. } => *cur = clean,
                         NodeKind::Start | NodeKind::End => {}
@@ -133,25 +140,31 @@ impl StateDiagram {
                 descriptions: Vec::new(),
             },
         )?;
-        self.scopes[scope_idx].ids.insert(key.to_owned(), idx);
+        if let Some(scope) = self.scopes.get_mut(scope_idx) {
+            scope.ids.insert(key.to_owned(), idx);
+        }
         Ok(idx)
     }
 
-    fn ensure_start(&mut self, scope_idx: usize) -> Result<usize, String> {
-        if let Some(idx) = self.scopes[scope_idx].start_node {
+    fn ensure_start(&mut self, scope_idx: usize) -> crate::StrResult<usize> {
+        if let Some(idx) = self.scopes.get(scope_idx).and_then(|s| s.start_node) {
             return Ok(idx);
         }
         let idx = self.alloc_node(scope_idx, NodeKind::Start)?;
-        self.scopes[scope_idx].start_node = Some(idx);
+        if let Some(scope) = self.scopes.get_mut(scope_idx) {
+            scope.start_node = Some(idx);
+        }
         Ok(idx)
     }
 
-    fn ensure_end(&mut self, scope_idx: usize) -> Result<usize, String> {
-        if let Some(idx) = self.scopes[scope_idx].end_node {
+    fn ensure_end(&mut self, scope_idx: usize) -> crate::StrResult<usize> {
+        if let Some(idx) = self.scopes.get(scope_idx).and_then(|s| s.end_node) {
             return Ok(idx);
         }
         let idx = self.alloc_node(scope_idx, NodeKind::End)?;
-        self.scopes[scope_idx].end_node = Some(idx);
+        if let Some(scope) = self.scopes.get_mut(scope_idx) {
+            scope.end_node = Some(idx);
+        }
         Ok(idx)
     }
 
@@ -160,19 +173,22 @@ impl StateDiagram {
         parent_scope: usize,
         id: &str,
         label: Option<&str>,
-    ) -> Result<usize, String> {
+    ) -> crate::StrResult<usize> {
         if self.scopes.len() > MAX_GROUPS {
             return Err(format!(
                 "the diagram has more than {MAX_GROUPS} composite states (the group limit)"
-            ));
+            )
+            .into());
         }
         let key = id.trim();
         if key.is_empty() {
-            return Err("a composite state has no name".to_owned());
+            return Err("a composite state has no name".into());
         }
-        if let Some(&existing) = self.scopes[parent_scope].ids.get(key) {
-            if let NodeKind::Composite { scope, label: cur } =
-                &mut self.scopes[parent_scope].nodes[existing]
+        if let Some(&existing) = self.scopes.get(parent_scope).and_then(|s| s.ids.get(key)) {
+            if let Some(NodeKind::Composite { scope, label: cur }) = self
+                .scopes
+                .get_mut(parent_scope)
+                .and_then(|s| s.nodes.get_mut(existing))
             {
                 if let Some(lbl) = label {
                     let clean = unquote(lbl);
@@ -184,24 +200,40 @@ impl StateDiagram {
             }
             // Upgrade an existing simple state to composite.
             let new_scope_idx = self.scopes.len();
-            let dir = self.scopes[parent_scope].direction;
+            let dir = self
+                .scopes
+                .get(parent_scope)
+                .map_or(Direction::default(), |s| s.direction);
             self.scopes.push(StateScope::new(dir));
-            let prev_label = match &self.scopes[parent_scope].nodes[existing] {
-                NodeKind::Simple { label: cur, .. } => cur.clone(),
+            let prev_label = match self
+                .scopes
+                .get(parent_scope)
+                .and_then(|s| s.nodes.get(existing))
+            {
+                Some(NodeKind::Simple { label: cur, .. }) => cur.clone(),
                 _ => key.to_owned(),
             };
             let display = label
                 .map(unquote)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(prev_label);
-            self.scopes[parent_scope].nodes[existing] = NodeKind::Composite {
-                label: display,
-                scope: new_scope_idx,
-            };
+            if let Some(slot) = self
+                .scopes
+                .get_mut(parent_scope)
+                .and_then(|s| s.nodes.get_mut(existing))
+            {
+                *slot = NodeKind::Composite {
+                    label: display,
+                    scope: new_scope_idx,
+                };
+            }
             return Ok(new_scope_idx);
         }
         let new_scope_idx = self.scopes.len();
-        let dir = self.scopes[parent_scope].direction;
+        let dir = self
+            .scopes
+            .get(parent_scope)
+            .map_or(Direction::default(), |s| s.direction);
         self.scopes.push(StateScope::new(dir));
         let display = label
             .map(unquote)
@@ -214,21 +246,24 @@ impl StateDiagram {
                 scope: new_scope_idx,
             },
         )?;
-        self.scopes[parent_scope]
-            .ids
-            .insert(key.to_owned(), node_idx);
+        if let Some(scope) = self.scopes.get_mut(parent_scope) {
+            scope.ids.insert(key.to_owned(), node_idx);
+        }
         Ok(new_scope_idx)
     }
 
-    fn push_edge(&mut self, scope_idx: usize, edge: StateEdge) -> Result<(), String> {
+    fn push_edge(&mut self, scope_idx: usize, edge: StateEdge) -> crate::StrResult<()> {
         if self.total_edges >= self.limits.max_edges {
             return Err(format!(
                 "the diagram has more than {} transitions (the edge limit)",
                 self.limits.max_edges
-            ));
+            )
+            .into());
         }
         self.total_edges += 1;
-        self.scopes[scope_idx].edges.push(edge);
+        if let Some(scope) = self.scopes.get_mut(scope_idx) {
+            scope.edges.push(edge);
+        }
         Ok(())
     }
 }
@@ -238,7 +273,7 @@ pub(crate) fn render_state(
     body: &[(usize, &str)],
     limits: Limits,
     ids: &str,
-) -> Result<String, String> {
+) -> crate::StrResult<String> {
     let mut diagram = StateDiagram::new(limits);
     let mut stack: Vec<usize> = vec![0];
     let mut in_note = false;
@@ -248,7 +283,7 @@ pub(crate) fn render_state(
         if line.is_empty() {
             continue;
         }
-        let fail = |msg: String| format!("line {line_number}: {msg}");
+        let fail = |msg: crate::StrErr| msg.at_line(line_number);
 
         if in_note {
             if is_end_note(line) {
@@ -259,7 +294,7 @@ pub(crate) fn render_state(
 
         if line == "}" {
             if stack.len() <= 1 {
-                return Err(fail("unexpected '}'".to_owned()));
+                return Err(fail("unexpected '}'".into()));
             }
             stack.pop();
             continue;
@@ -277,9 +312,12 @@ pub(crate) fn render_state(
                 let token = line
                     .split_whitespace()
                     .nth(1)
-                    .ok_or_else(|| fail("missing direction after 'direction'".to_owned()))?;
-                diagram.scopes[current_scope].direction = Direction::parse(token)
-                    .ok_or_else(|| fail(format!("unknown direction '{token}'")))?;
+                    .ok_or_else(|| fail("missing direction after 'direction'".into()))?;
+                let dir = Direction::parse(token)
+                    .ok_or_else(|| fail(format!("unknown direction '{token}'").into()))?;
+                if let Some(scope) = diagram.scopes.get_mut(current_scope) {
+                    scope.direction = dir;
+                }
                 continue;
             }
             "title" | "accTitle" | "accDescr" | "classDef" | "class" | "style" => continue,
@@ -290,12 +328,12 @@ pub(crate) fn render_state(
                 continue;
             }
             "state" => {
-                let rest = line["state".len()..].trim();
+                let rest = line.strip_prefix("state").unwrap_or("").trim();
                 if let Some(before_brace) = rest.strip_suffix('{') {
                     if stack.len() >= MAX_GROUP_DEPTH {
                         return Err(fail(format!(
                             "composite states are nested more than {MAX_GROUP_DEPTH} deep (the group limit)"
-                        )));
+                        ).into()));
                     }
                     let (id, label) = parse_state_header(before_brace.trim());
                     let child_scope = diagram
@@ -346,13 +384,18 @@ pub(crate) fn render_state(
                     .ensure_state(current_scope, id, None)
                     .map_err(fail)?;
                 if !desc.is_empty()
-                    && let NodeKind::Simple { descriptions, .. } =
-                        &mut diagram.scopes[current_scope].nodes[idx]
+                    && let Some(NodeKind::Simple { descriptions, .. }) = diagram
+                        .scopes
+                        .get_mut(current_scope)
+                        .and_then(|s| s.nodes.get_mut(idx))
                 {
                     if descriptions.len() >= MAX_DESCS_PER_STATE {
-                        return Err(fail(format!(
-                            "state '{id}' has more than {MAX_DESCS_PER_STATE} descriptions"
-                        )));
+                        return Err(fail(
+                            format!(
+                                "state '{id}' has more than {MAX_DESCS_PER_STATE} descriptions"
+                            )
+                            .into(),
+                        ));
                     }
                     descriptions.push(desc.to_owned());
                 }
@@ -369,17 +412,19 @@ pub(crate) fn render_state(
         }
 
         let shown: String = line.chars().take(28).collect();
-        return Err(fail(format!("cannot read state statement '{shown}'")));
+        return Err(fail(
+            format!("cannot read state statement '{shown}'").into(),
+        ));
     }
 
     if in_note {
-        return Err("a note block has no closing 'end note'".to_owned());
+        return Err("a note block has no closing 'end note'".into());
     }
     if stack.len() > 1 {
-        return Err("a composite state has no closing '}'".to_owned());
+        return Err("a composite state has no closing '}'".into());
     }
     if diagram.total_nodes == 0 {
-        return Err("the state diagram has no states".to_owned());
+        return Err("the state diagram has no states".into());
     }
 
     // Validate all labels against label limits.
@@ -411,7 +456,9 @@ pub(crate) fn render_state(
     // Compute bottom-up: higher scope indices are always children of lower indices.
     for scope_idx in (0..diagram.scopes.len()).rev() {
         let computed = compute_scope_layout(&diagram, scope_idx, &scope_layouts)?;
-        scope_layouts[scope_idx] = Some(computed);
+        if let Some(slot) = scope_layouts.get_mut(scope_idx) {
+            *slot = Some(computed);
+        }
     }
 
     let mut svg = Svg::new(ids);
@@ -441,8 +488,10 @@ fn compute_scope_layout(
     diagram: &StateDiagram,
     scope_idx: usize,
     children: &[Option<ScopeLayout>],
-) -> Result<ScopeLayout, String> {
-    let scope = &diagram.scopes[scope_idx];
+) -> crate::StrResult<ScopeLayout> {
+    let Some(scope) = diagram.scopes.get(scope_idx) else {
+        return Err("missing state scope".into());
+    };
     let sizes: Vec<(f64, f64)> = scope
         .nodes
         .iter()
@@ -513,16 +562,22 @@ fn draw_scope(
     svg: &mut Svg,
     edge_labels: &mut Vec<((f64, f64), String)>,
 ) {
-    let Some(sl) = layouts.get(scope_idx).and_then(Option::as_ref) else {
+    let (Some(sl), Some(scope)) = (
+        layouts.get(scope_idx).and_then(Option::as_ref),
+        diagram.scopes.get(scope_idx),
+    ) else {
         return;
     };
-    let scope = &diagram.scopes[scope_idx];
     let shift = |(x, y): (f64, f64)| (x + offset.0, y + offset.1);
 
     // Draw nodes (composite boxes drawn first, then their children inside).
-    for (idx, node) in scope.nodes.iter().enumerate() {
-        let (cx, cy) = shift(sl.layout.node_center[idx]);
-        let (w, h) = sl.sizes[idx];
+    for ((node, &center), &(w, h)) in scope
+        .nodes
+        .iter()
+        .zip(&sl.layout.node_center)
+        .zip(&sl.sizes)
+    {
+        let (cx, cy) = shift(center);
         let left = cx - w / 2.0;
         let top = cy - h / 2.0;
         match node {
@@ -601,30 +656,27 @@ fn draw_scope(
     }
 
     // Draw transitions in this scope.
-    for (idx, edge) in scope.edges.iter().enumerate() {
-        let from_center = shift(sl.layout.node_center[edge.from]);
-        let to_center = shift(sl.layout.node_center[edge.to]);
+    for (edge, edge_mid) in scope.edges.iter().zip(&sl.layout.edge_middle) {
+        let (Some(&fc), Some(&tc), Some(&fs), Some(&ts), Some(fn_node), Some(tn_node)) = (
+            sl.layout.node_center.get(edge.from),
+            sl.layout.node_center.get(edge.to),
+            sl.sizes.get(edge.from),
+            sl.sizes.get(edge.to),
+            scope.nodes.get(edge.from),
+            scope.nodes.get(edge.to),
+        ) else {
+            continue;
+        };
+        let from_center = shift(fc);
+        let to_center = shift(tc);
         let mut points = if edge.from == edge.to {
-            self_loop_points(from_center, sl.sizes[edge.from])
+            self_loop_points(from_center, fs)
         } else {
-            let middle: Vec<(f64, f64)> = sl.layout.edge_middle[idx]
-                .iter()
-                .map(|&p| shift(p))
-                .collect();
+            let middle: Vec<(f64, f64)> = edge_mid.iter().map(|&p| shift(p)).collect();
             let first_toward = middle.first().copied().unwrap_or(to_center);
             let last_from = middle.last().copied().unwrap_or(from_center);
-            let start = state_boundary(
-                &scope.nodes[edge.from],
-                sl.sizes[edge.from],
-                from_center,
-                first_toward,
-            );
-            let end = state_boundary(
-                &scope.nodes[edge.to],
-                sl.sizes[edge.to],
-                to_center,
-                last_from,
-            );
+            let start = state_boundary(fn_node, fs, from_center, first_toward);
+            let end = state_boundary(tn_node, ts, to_center, last_from);
             let mut pts = vec![start];
             pts.extend(middle);
             pts.push(end);
@@ -669,22 +721,21 @@ fn is_end_note(line: &str) -> bool {
 }
 
 fn strip_comment(line: &str) -> &str {
-    match line.find("%%") {
-        Some(pos) => &line[..pos],
-        None => line,
-    }
+    line.split_once("%%").map_or(line, |(head, _)| head)
 }
 
 fn unquote(text: &str) -> String {
     let trimmed = text.trim();
-    if trimmed.len() >= 2
-        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
-            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
-    {
-        trimmed[1..trimmed.len() - 1].to_owned()
-    } else {
-        trimmed.to_owned()
-    }
+    trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| {
+            trimmed
+                .strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+        })
+        .unwrap_or(trimmed)
+        .to_owned()
 }
 
 /// Parses `"Long label" as s1` or `s1`.

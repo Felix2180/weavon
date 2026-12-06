@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use super::flow::is_flow_indicator;
 use super::{
     LineIndex, Marker, Parsed, Parser, Props, Raw, RawKind, Result, YamlError, marker, shown,
@@ -99,14 +97,12 @@ pub(super) fn directives(
                         let at = pos + content.rfind(extra).unwrap_or(0);
                         return Err(lines.error(at, "unexpected text after the directive"));
                     }
-                    if handles
-                        .insert(handle.to_string(), prefix.to_string())
-                        .is_some()
-                    {
+                    if handles.iter().any(|(h, _)| h == handle) {
                         return Err(
                             lines.error(pos, format!("duplicate %TAG directive for {handle}"))
                         );
                     }
+                    handles.push((handle.to_string(), prefix.to_string()));
                 }
                 _ => {}
             }
@@ -151,7 +147,7 @@ pub(super) fn first_content(text: &str, mut pos: usize) -> &str {
 }
 
 /// The tag handles of a document, from its `%TAG` directives.
-pub(super) type Handles = HashMap<String, String>;
+pub(super) type Handles = Vec<(String, String)>;
 
 const CORE_PREFIX: &str = "tag:yaml.org,2002:";
 
@@ -339,7 +335,7 @@ impl<'a, 'b> Parser<'a, 'b> {
                     format!("expected the rest of the tag after {handle}"),
                 ));
             }
-            if word_end > 0 && !self.handles.contains_key(handle) {
+            if word_end > 0 && !self.handles.iter().any(|(h, _)| h == handle) {
                 return Err(self.error(start, format!("undefined tag handle {handle}")));
             }
             handle
@@ -366,8 +362,14 @@ impl<'a, 'b> Parser<'a, 'b> {
         if handle == "!" && suffix.is_empty() {
             return Ok("!".to_string());
         }
-        let prefix = match (self.handles.get(handle), handle) {
-            (Some(prefix), _) => prefix.as_str(),
+        let prefix = match (
+            self.handles
+                .iter()
+                .find(|(h, _)| h == handle)
+                .map(|(_, p)| p.as_str()),
+            handle,
+        ) {
+            (Some(prefix), _) => prefix,
             (None, "!!") => CORE_PREFIX,
             (None, _) => "!",
         };

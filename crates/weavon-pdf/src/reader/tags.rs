@@ -14,11 +14,11 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use crate::{BoxError, PdfResult as Result};
 use weavon_ast::{
     Attr, Block, Caption, Cell, ColSpec, Inline, ListAttributes, ListNumberDelim, ListNumberStyle,
     Row, Table, TableBody, TableFoot, TableHead, Target,
 };
-use weavon_core::{Error, Result};
 
 use super::budget::Budget;
 use super::content::{PageContent, TextRun};
@@ -30,100 +30,15 @@ use super::text::{self, Ignore, Separator, assemble, clean, separator, words};
 const MAX_NODES: usize = 500_000;
 
 /// The standard structure types of PDF 1.7 and PDF 2.0.
-const STANDARD: &[&str] = &[
-    "Annot",
-    "Art",
-    "Artifact",
-    "Aside",
-    "BibEntry",
-    "BlockQuote",
-    "Caption",
-    "Code",
-    "Div",
-    "Document",
-    "DocumentFragment",
-    "Em",
-    "FENote",
-    "Figure",
-    "Form",
-    "Formula",
-    "H",
-    "H1",
-    "H2",
-    "H3",
-    "H4",
-    "H5",
-    "H6",
-    "Index",
-    "L",
-    "LBody",
-    "LI",
-    "Lbl",
-    "Link",
-    "NonStruct",
-    "Note",
-    "P",
-    "Part",
-    "Private",
-    "Quote",
-    "RB",
-    "RP",
-    "RT",
-    "Reference",
-    "Ruby",
-    "Sect",
-    "Span",
-    "Strong",
-    "Sub",
-    "TBody",
-    "TD",
-    "TFoot",
-    "TH",
-    "THead",
-    "TOC",
-    "TOCI",
-    "TR",
-    "Table",
-    "Title",
-    "WP",
-    "WT",
-    "Warichu",
-];
+const STANDARD: &str = "Annot Art Artifact Aside BibEntry BlockQuote Caption Code Div Document DocumentFragment Em FENote Figure Form Formula H H1 H2 H3 H4 H5 H6 Index L LBody LI Lbl Link NonStruct Note P Part Private Quote RB RP RT Reference Ruby Sect Span Strong Sub TBody TD TFoot TH THead TOC TOCI TR Table Title WP WT Warichu";
 
 /// Structure types whose content is inline content.
-const INLINE: &[&str] = &[
-    "Annot",
-    "Em",
-    "Figure",
-    "Formula",
-    "Link",
-    "Quote",
-    "RB",
-    "RP",
-    "RT",
-    "Reference",
-    "Ruby",
-    "Span",
-    "Strong",
-    "Sub",
-    "WP",
-    "WT",
-    "Warichu",
-];
+const INLINE: &str =
+    "Annot Em Figure Formula Link Quote RB RP RT Reference Ruby Span Strong Sub WP WT Warichu";
 
 /// Structure types that only group other elements.
-const CONTAINERS: &[&str] = &[
-    "Art",
-    "Aside",
-    "Document",
-    "DocumentFragment",
-    "Index",
-    "NonStruct",
-    "Part",
-    "Private",
-    "Sect",
-    "TOC",
-];
+const CONTAINERS: &str =
+    "Art Aside Document DocumentFragment Index NonStruct Part Private Sect TOC";
 
 /// One structure element.
 #[derive(Debug)]
@@ -161,14 +76,26 @@ pub(crate) enum Node {
     Annot(Option<AnnotTarget>),
 }
 
-enum WalkError {
-    Hard(Error),
+struct WalkError(Box<WalkErrorKind>);
+
+enum WalkErrorKind {
+    Hard(BoxError),
     Invalid(String),
 }
 
-impl From<Error> for WalkError {
-    fn from(error: Error) -> Self {
-        WalkError::Hard(error)
+impl WalkError {
+    #[cold]
+    #[inline(never)]
+    fn invalid(message: String) -> Self {
+        Self(Box::new(WalkErrorKind::Invalid(message)))
+    }
+}
+
+impl From<BoxError> for WalkError {
+    #[cold]
+    #[inline(never)]
+    fn from(error: BoxError) -> Self {
+        Self(Box::new(WalkErrorKind::Hard(error)))
     }
 }
 
@@ -232,8 +159,10 @@ pub(crate) fn read_tree(
             named_dests,
             dropped_text,
         }))),
-        Err(WalkError::Invalid(message)) => Ok(Some(Err(message))),
-        Err(WalkError::Hard(error)) => Err(error),
+        Err(WalkError(err)) => match *err {
+            WalkErrorKind::Invalid(message) => Ok(Some(Err(message))),
+            WalkErrorKind::Hard(error) => Err(error),
+        },
     }
 }
 
@@ -261,7 +190,7 @@ impl Walker<'_, '_> {
         if let Some(id) = object.ref_id()
             && !self.visited.insert(id)
         {
-            return Err(WalkError::Invalid("the structure tree has a cycle".into()));
+            return Err(WalkError::invalid("the structure tree has a cycle".into()));
         }
         Ok(self.document.resolve(object)?)
     }
@@ -296,7 +225,7 @@ impl Walker<'_, '_> {
     fn node(&mut self, object: &Object, page: Option<usize>, depth: usize) -> Walk<Option<Node>> {
         self.nodes += 1;
         if self.nodes > MAX_NODES {
-            return Err(WalkError::Invalid(format!(
+            return Err(WalkError::invalid(format!(
                 "the structure tree has more than {MAX_NODES} nodes"
             )));
         }
@@ -304,7 +233,7 @@ impl Walker<'_, '_> {
             self.document.check_deadline()?;
         }
         if depth > self.max_depth {
-            return Err(WalkError::Invalid(format!(
+            return Err(WalkError::invalid(format!(
                 "the structure tree is deeper than {} levels",
                 self.max_depth
             )));
@@ -383,7 +312,7 @@ impl Walker<'_, '_> {
     fn standard(&self, tag: &str) -> &'static str {
         let mut current = tag;
         for _ in 0..16 {
-            if let Some(standard) = STANDARD.iter().find(|&&name| name == current) {
+            if let Some(standard) = STANDARD.split(' ').find(|&name| name == current) {
                 return standard;
             }
             match self.role_map.get(current).and_then(Object::as_name) {
@@ -522,7 +451,7 @@ impl Walker<'_, '_> {
 /// pages whose text the tree uses.
 pub(crate) struct Built {
     pub(crate) blocks: Vec<(Option<usize>, Block)>,
-    pub(crate) used_pages: HashSet<usize>,
+    pub(crate) used_pages: Vec<usize>,
 }
 
 enum Wrap {
@@ -541,28 +470,39 @@ enum Piece<'r> {
 }
 
 struct Builder<'r> {
-    runs: HashMap<(usize, i64), Vec<&'r TextRun>>,
-    used_pages: HashSet<usize>,
+    runs: Vec<((usize, i64), Vec<&'r TextRun>)>,
+    used_pages: Vec<usize>,
     cells_left: usize,
     named_dests: &'r [(String, usize, Option<f64>)],
-    heading_ids: HashMap<usize, String>,
+    heading_ids: Vec<(usize, String)>,
     heading_targets: Vec<(usize, f64, String)>,
 }
 
 /// Converts a structure tree to blocks.
 pub(crate) fn build(tree: &Tree, contents: &[PageContent], max_cells: usize) -> Built {
-    let mut runs: HashMap<(usize, i64), Vec<&TextRun>> = HashMap::new();
+    let mut flat_runs: Vec<((usize, i64), &TextRun)> = Vec::new();
     for (page, content) in contents.iter().enumerate() {
         for run in &content.runs {
             if let (Some(mcid), false) = (run.mcid, run.is_artifact) {
-                runs.entry((page, mcid)).or_default().push(run);
+                flat_runs.push(((page, mcid), run));
             }
+        }
+    }
+    weavon_ast::SortCold::sort_cold_by_key(flat_runs.as_mut_slice(), |&(k, _)| k);
+    let mut runs: Vec<((usize, i64), Vec<&TextRun>)> = Vec::new();
+    for (k, run) in flat_runs {
+        if let Some(last) = runs.last_mut()
+            && last.0 == k
+        {
+            last.1.push(run);
+        } else {
+            runs.push((k, vec![run]));
         }
     }
     let mut explicit_dests: Vec<(usize, Option<f64>)> = Vec::new();
     let mut named_links: HashSet<String> = HashSet::new();
     collect_internal_targets(&tree.nodes, &mut explicit_dests, &mut named_links);
-    let mut heading_ids: HashMap<usize, String> = HashMap::new();
+    let mut heading_ids: Vec<(usize, String)> = Vec::new();
     let mut heading_targets: Vec<(usize, f64, String)> = Vec::new();
     let mut used_slugs: HashSet<String> = tree
         .named_dests
@@ -579,9 +519,10 @@ pub(crate) fn build(tree: &Tree, contents: &[PageContent], max_cells: usize) -> 
         &mut heading_ids,
         &mut heading_targets,
     );
+    weavon_ast::SortCold::sort_cold_by_key(heading_ids.as_mut_slice(), |&(k, _)| k);
     let mut builder = Builder {
         runs,
-        used_pages: HashSet::new(),
+        used_pages: Vec::new(),
         cells_left: max_cells,
         named_dests: &tree.named_dests,
         heading_ids,
@@ -615,14 +556,14 @@ fn collect_internal_targets(
 
 fn peek_node_runs<'r>(
     nodes: &[Node],
-    runs: &HashMap<(usize, i64), Vec<&'r TextRun>>,
+    runs: &[((usize, i64), Vec<&'r TextRun>)],
     out: &mut Vec<(usize, &'r TextRun)>,
 ) {
     for node in nodes {
         match node {
             Node::Content { page, mcid } => {
-                if let Some(list) = runs.get(&(*page, *mcid)) {
-                    for run in list {
+                if let Ok(i) = runs.binary_search_by_key(&(*page, *mcid), |&(k, _)| k) {
+                    for run in &runs[i].1 {
                         out.push((*page, *run));
                     }
                 }
@@ -672,12 +613,12 @@ fn slugify_heading(text: &str, used: &mut HashSet<String>) -> String {
 )]
 fn collect_heading_anchors(
     nodes: &[Node],
-    runs: &HashMap<(usize, i64), Vec<&TextRun>>,
+    runs: &[((usize, i64), Vec<&TextRun>)],
     named_dests: &[(String, usize, Option<f64>)],
     explicit_dests: &[(usize, Option<f64>)],
     named_links: &HashSet<String>,
     used_slugs: &mut HashSet<String>,
-    heading_ids: &mut HashMap<usize, String>,
+    heading_ids: &mut Vec<(usize, String)>,
     heading_targets: &mut Vec<(usize, f64, String)>,
 ) {
     for node in nodes {
@@ -714,7 +655,7 @@ fn collect_heading_anchors(
                     _ => None,
                 };
                 if let Some(id) = assigned {
-                    heading_ids.insert(std::ptr::from_ref(elem) as usize, id.clone());
+                    heading_ids.push((std::ptr::from_ref(elem) as usize, id.clone()));
                     heading_targets.push((page, y, id));
                 }
             }
@@ -736,7 +677,7 @@ fn collect_heading_anchors(
 fn is_inline(node: &Node) -> bool {
     match node {
         Node::Content { .. } | Node::Annot(_) => true,
-        Node::Elem(elem) => INLINE.contains(&elem.tag),
+        Node::Elem(elem) => INLINE.split(' ').any(|name| name == elem.tag),
     }
 }
 
@@ -779,12 +720,15 @@ impl<'r> Builder<'r> {
     /// its runs once, so a tree that names one sequence many times does
     /// no extra work.
     fn runs_of(&mut self, page: usize, mcid: i64) -> Vec<&'r TextRun> {
-        match self.runs.remove(&(page, mcid)) {
-            Some(runs) if !runs.is_empty() => {
-                self.used_pages.insert(page);
+        match self.runs.binary_search_by_key(&(page, mcid), |&(k, _)| k) {
+            Ok(i) => {
+                let runs = std::mem::take(&mut self.runs[i].1);
+                if !runs.is_empty() && !self.used_pages.contains(&page) {
+                    self.used_pages.push(page);
+                }
                 runs
             }
-            _ => Vec::new(),
+            Err(_) => Vec::new(),
         }
     }
 
@@ -795,7 +739,7 @@ impl<'r> Builder<'r> {
         while index < nodes.len() {
             let node = nodes[index];
             if let Node::Elem(elem) = node
-                && CONTAINERS.contains(&elem.tag)
+                && CONTAINERS.split(' ').any(|name| name == elem.tag)
             {
                 self.top(&elem_kids(elem), out);
                 index += 1;
@@ -810,8 +754,9 @@ impl<'r> Builder<'r> {
             } else {
                 index + 1
             };
-            let page = nodes[index..end].iter().find_map(|node| first_page(node));
-            for block in self.blocks(&nodes[index..end]) {
+            let slice = nodes.get(index..end).unwrap_or_default();
+            let page = slice.iter().find_map(|node| first_page(node));
+            for block in self.blocks(slice) {
                 out.push((page, block));
             }
             index = end;
@@ -829,7 +774,8 @@ impl<'r> Builder<'r> {
                 while end < nodes.len() && is_inline(nodes[end]) {
                     end += 1;
                 }
-                let inlines = self.inlines(&nodes[index..end], Ignore::default());
+                let inlines =
+                    self.inlines(nodes.get(index..end).unwrap_or_default(), Ignore::default());
                 if !inlines.is_empty() {
                     out.push(Block::Para(inlines));
                 }
@@ -851,9 +797,12 @@ impl<'r> Builder<'r> {
             return if inlines.is_empty() {
                 Vec::new()
             } else {
-                let attr = match self.heading_ids.get(&(std::ptr::from_ref(elem) as usize)) {
-                    Some(id) => Attr::new(id.as_str(), Vec::new(), Vec::new()),
-                    None => Attr::default(),
+                let attr = match self
+                    .heading_ids
+                    .binary_search_by_key(&(std::ptr::from_ref(elem) as usize), |&(k, _)| k)
+                {
+                    Ok(i) => Attr::new(self.heading_ids[i].1.as_str(), Vec::new(), Vec::new()),
+                    Err(_) => Attr::default(),
                 };
                 vec![Block::header(level, attr, inlines)]
             };
@@ -1450,16 +1399,18 @@ fn code_text(runs: &[&TextRun]) -> String {
         }
         previous = Some(run);
     }
+    let first_size = lines.first().map_or(0.1, |l| l.1.max(0.1));
     let step = lines
-        .windows(2)
-        .map(|pair| pair[0].0 - pair[1].0)
-        .filter(|delta| *delta > 0.5 * lines[0].1.max(0.1))
+        .array_windows::<2>()
+        .map(|[a, b]| a.0 - b.0)
+        .filter(|delta| *delta > 0.5 * first_size)
         .fold(f64::INFINITY, f64::min);
     let mut out = String::new();
-    for (index, (y, _, line)) in lines.iter().enumerate() {
-        if index > 0 {
+    let mut prev_y: Option<f64> = None;
+    for &(y, _, ref line) in &lines {
+        if let Some(py) = prev_y {
             out.push('\n');
-            let delta = lines[index - 1].0 - y;
+            let delta = py - y;
             if step.is_finite() && delta > step * 1.5 {
                 let blank = ((delta / step).round() as usize).saturating_sub(1).min(10);
                 for _ in 0..blank {
@@ -1467,6 +1418,7 @@ fn code_text(runs: &[&TextRun]) -> String {
                 }
             }
         }
+        prev_y = Some(y);
         out.push_str(line.trim_end());
     }
     out
@@ -1488,10 +1440,17 @@ fn strip_marker(body: &mut [Block]) {
     }
     first.drain(..c.len_utf8());
     if first.is_empty() {
-        inlines.remove(0);
-        if matches!(inlines.first(), Some(Inline::Space)) {
-            inlines.remove(0);
-        }
+        let drop = if matches!(inlines.get(1), Some(Inline::Space)) {
+            2
+        } else {
+            1
+        };
+        let mut i = 0;
+        inlines.retain(|_| {
+            let keep = i >= drop;
+            i += 1;
+            keep
+        });
     }
 }
 
@@ -1563,7 +1522,7 @@ pub(crate) fn ordered_attributes(labels: &[&str]) -> Option<ListAttributes> {
     {
         (
             ListNumberStyle::LowerAlpha,
-            i64::from(first_core.as_bytes()[0] - b'a') + 1,
+            i64::from(first_core.as_bytes().first().copied().unwrap_or(b'a') - b'a') + 1,
         )
     } else if cores
         .iter()
@@ -1571,7 +1530,7 @@ pub(crate) fn ordered_attributes(labels: &[&str]) -> Option<ListAttributes> {
     {
         (
             ListNumberStyle::UpperAlpha,
-            i64::from(first_core.as_bytes()[0] - b'A') + 1,
+            i64::from(first_core.as_bytes().first().copied().unwrap_or(b'A') - b'A') + 1,
         )
     } else {
         return None;

@@ -159,7 +159,7 @@ impl<H: Host> PolicyHost<H> {
     /// Makes a host that applies `policy` to `inner`. The inner host
     /// resolves the roots of the policy one time, here.
     pub fn new(mut inner: H, policy: CapabilityPolicy) -> Self {
-        let resolve_all = |inner: &mut H, paths: &mut dyn Iterator<Item = &String>| {
+        let resolve_all = |inner: &mut dyn Host, paths: &mut dyn Iterator<Item = &String>| {
             paths
                 .filter_map(|path| resolve(inner, path))
                 .collect::<Vec<_>>()
@@ -198,12 +198,7 @@ impl<H: Host> PolicyHost<H> {
             Access::Read => (&self.read_roots, &self.read_files),
             Access::Write => (&self.write_roots, &[]),
         };
-        resolve(&mut self.inner, path)
-            .filter(|resolved| {
-                files.contains(resolved) || roots.iter().any(|root| resolved.starts_with(root))
-            })
-            .and_then(|resolved| resolved.to_str().map(str::to_owned))
-            .ok_or_else(|| denied(path, access.name()))
+        permitted_dyn(&mut self.inner, roots, files, path, access)
     }
 
     fn check(&mut self, path: &str, access: Access) -> io::Result<()> {
@@ -213,24 +208,7 @@ impl<H: Host> PolicyHost<H> {
     /// Refuses a path that is not a regular file. A host without file kinds
     /// passes.
     fn ensure_regular(&mut self, canonical: &str) -> io::Result<()> {
-        let kind = match self.inner.is_regular_file(canonical) {
-            Ok(true) => return Ok(()),
-            Ok(false) => self.inner.path_kind(canonical, false),
-            Err(error) => Err(error),
-        };
-        match kind {
-            Ok(PathKind::Missing) => Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("{canonical}: does not exist"),
-            )),
-            Ok(PathKind::Directory) => Err(io::Error::from(io::ErrorKind::IsADirectory)),
-            Ok(_) => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{canonical}: not a regular file"),
-            )),
-            Err(error) if error.kind() == io::ErrorKind::Unsupported => Ok(()),
-            Err(error) => Err(error),
-        }
+        ensure_regular_dyn(&mut self.inner, canonical)
     }
 
     /// Reads a permitted regular file through its canonical path. The
@@ -252,35 +230,7 @@ impl<H: Host> PolicyHost<H> {
     /// Checks a write that removes or moves `path`. The path must be below
     /// a write root, so a write root cannot remove or rename itself.
     fn check_below_write_root(&mut self, path: &str) -> io::Result<()> {
-        let below = resolve(&mut self.inner, path).is_some_and(|resolved| {
-            self.write_roots
-                .iter()
-                .any(|root| resolved != *root && resolved.starts_with(root))
-        });
-        if below {
-            Ok(())
-        } else {
-            Err(denied(path, "removal or rename"))
-        }
-    }
-
-    /// Checks the scheme and the host of one URL of a fetch.
-    fn check_url(policy: &CapabilityPolicy, url: &str) -> Result<()> {
-        let permitted = url_host(url).is_some_and(|host| {
-            let host = canonical_host(&host);
-            policy
-                .allow_network_hosts
-                .iter()
-                .any(|allowed| canonical_host(allowed) == host)
-        });
-        if permitted {
-            Ok(())
-        } else {
-            Err(Error::Http {
-                url: Text::from(url),
-                message: Text::from("the capability policy does not permit this fetch"),
-            })
-        }
+        check_below_write_root_dyn(&mut self.inner, &self.write_roots, path)
     }
 
     fn check_process(&self, program: &str) -> io::Result<()> {
@@ -296,26 +246,125 @@ impl<H: Host> PolicyHost<H> {
     /// checks on the outer policy host are denied). Missing paths and hosts
     /// that do not support metadata probes proceed normally.
     fn ensure_writable_regular(&mut self, path: &str) -> io::Result<()> {
-        match self.inner.path_kind(path, false) {
-            Ok(PathKind::Missing) => Ok(()),
-            Ok(PathKind::Directory) => Err(io::Error::from(io::ErrorKind::IsADirectory)),
-            Ok(PathKind::File) => match self.inner.is_regular_file(path) {
-                Ok(true) => Ok(()),
-                Ok(false) => Err(io::Error::from(io::ErrorKind::InvalidInput)),
-                Err(error) if matches!(error.kind(), io::ErrorKind::Unsupported) => Ok(()),
-                Err(error) => Err(error),
-            },
-            Ok(PathKind::SymbolicLink) => Err(io::Error::from(io::ErrorKind::InvalidInput)),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::Unsupported
-                ) =>
-            {
-                Ok(())
-            }
+        ensure_writable_regular_dyn(&mut self.inner, path)
+    }
+}
+
+#[inline(never)]
+fn permitted_dyn(
+    inner: &mut dyn Host,
+    roots: &[PathBuf],
+    files: &[PathBuf],
+    path: &str,
+    access: Access,
+) -> io::Result<String> {
+    resolve(inner, path)
+        .filter(|resolved| {
+            files.contains(resolved) || roots.iter().any(|root| resolved.starts_with(root))
+        })
+        .and_then(|resolved| resolved.to_str().map(str::to_owned))
+        .ok_or_else(|| denied(path, access.name()))
+}
+
+#[inline(never)]
+fn ensure_regular_dyn(inner: &mut dyn Host, canonical: &str) -> io::Result<()> {
+    let kind = match inner.is_regular_file(canonical) {
+        Ok(true) => return Ok(()),
+        Ok(false) => inner.path_kind(canonical, false),
+        Err(error) => Err(error),
+    };
+    match kind {
+        Ok(PathKind::Missing) => Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{canonical}: does not exist"),
+        )),
+        Ok(PathKind::Directory) => Err(io::Error::from(io::ErrorKind::IsADirectory)),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{canonical}: not a regular file"),
+        )),
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+#[inline(never)]
+fn check_below_write_root_dyn(
+    inner: &mut dyn Host,
+    write_roots: &[PathBuf],
+    path: &str,
+) -> io::Result<()> {
+    let below = resolve(inner, path).is_some_and(|resolved| {
+        write_roots
+            .iter()
+            .any(|root| resolved != *root && resolved.starts_with(root))
+    });
+    if below {
+        Ok(())
+    } else {
+        Err(denied(path, "removal or rename"))
+    }
+}
+
+#[inline(never)]
+fn check_url(policy: &CapabilityPolicy, url: &str) -> Result<()> {
+    let permitted = url_host(url).is_some_and(|host| {
+        let host = canonical_host(&host);
+        policy
+            .allow_network_hosts
+            .iter()
+            .any(|allowed| canonical_host(allowed) == host)
+    });
+    if permitted {
+        Ok(())
+    } else {
+        Err(Error::Http {
+            url: Text::from(url),
+            message: Text::from("the capability policy does not permit this fetch"),
+        })
+    }
+}
+
+#[inline(never)]
+fn fetch_dyn(
+    inner: &mut dyn Host,
+    policy: &CapabilityPolicy,
+    request: &FetchRequest<'_>,
+) -> Result<FetchResponse> {
+    if !inner.supports_single_hop_fetch() {
+        return Err(Error::Http {
+            url: Text::from(request.url),
+            message: Text::from("the capability policy cannot check the redirects of this host"),
+        });
+    }
+    super::net::follow_redirects(
+        request,
+        |hop| inner.fetch(hop),
+        |url| check_url(policy, url),
+    )
+}
+
+#[inline(never)]
+fn ensure_writable_regular_dyn(inner: &mut dyn Host, path: &str) -> io::Result<()> {
+    match inner.path_kind(path, false) {
+        Ok(PathKind::Missing) => Ok(()),
+        Ok(PathKind::Directory) => Err(io::Error::from(io::ErrorKind::IsADirectory)),
+        Ok(PathKind::File) => match inner.is_regular_file(path) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(io::Error::from(io::ErrorKind::InvalidInput)),
+            Err(error) if matches!(error.kind(), io::ErrorKind::Unsupported) => Ok(()),
             Err(error) => Err(error),
+        },
+        Ok(PathKind::SymbolicLink) => Err(io::Error::from(io::ErrorKind::InvalidInput)),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(())
         }
+        Err(error) => Err(error),
     }
 }
 
@@ -333,7 +382,8 @@ fn denied(subject: &str, what: &str) -> io::Error {
 /// gives `None`. A path with a dangling symbolic link or a link loop
 /// gives `None`. A host without real files gives the form without `.` and
 /// `..`, or `None` for a relative path that leaves its start with `..`.
-fn resolve<H: Host + ?Sized>(host: &mut H, path: &str) -> Option<PathBuf> {
+#[inline(never)]
+fn resolve(host: &mut dyn Host, path: &str) -> Option<PathBuf> {
     let given = Path::new(path);
     let absolute = if given.is_absolute() {
         given.to_path_buf()
@@ -515,21 +565,7 @@ impl<H: Host> Host for PolicyHost<H> {
     /// host that cannot give a redirect response without following it
     /// ([`Host::supports_single_hop_fetch`]) gets no request.
     fn fetch(&mut self, request: &FetchRequest<'_>) -> Result<FetchResponse> {
-        if !self.inner.supports_single_hop_fetch() {
-            return Err(Error::Http {
-                url: Text::from(request.url),
-                message: Text::from(
-                    "the capability policy cannot check the redirects of this host",
-                ),
-            });
-        }
-        let policy = &self.policy;
-        let inner = &mut self.inner;
-        super::net::follow_redirects(
-            request,
-            |hop| inner.fetch(hop),
-            |url| Self::check_url(policy, url),
-        )
+        fetch_dyn(&mut self.inner, &self.policy, request)
     }
 
     fn current_time(&mut self) -> Timestamp {

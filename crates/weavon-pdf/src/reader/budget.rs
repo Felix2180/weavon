@@ -7,7 +7,9 @@
 //! used up stops the work cleanly. The reader keeps the text before the
 //! limit and records the warning `W_PDF_PAGE_TRUNCATED`.
 
-use weavon_core::{Context, Result};
+use weavon_core::Context;
+
+use crate::PdfResult as Result;
 
 /// The largest number of content tokens on one page, the operands and
 /// the form content included.
@@ -177,7 +179,7 @@ impl<'c> Steps<'c> {
     /// Checks the deadline, for loops that take no steps.
     pub(crate) fn check_deadline(&self) -> Result<()> {
         match self.context {
-            Some(context) => context.check_deadline(),
+            Some(context) => Ok(context.check_deadline()?),
             None => Ok(()),
         }
     }

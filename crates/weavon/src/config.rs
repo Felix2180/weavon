@@ -24,7 +24,9 @@
 
 use std::collections::BTreeMap;
 
-use weavon_core::{Error, Host, PathKind, Result, did_you_mean};
+use weavon_core::{Error, Host, PathKind, did_you_mean};
+
+use crate::{BoxError, WeavonResult as Result};
 use weavon_yaml::{Kind, Node, Value};
 
 use crate::util::{is_absolute_path, join_path, parent_dir};
@@ -70,110 +72,7 @@ pub const EMBEDDED_PDF_ENGINE: &str = "embedded";
 
 /// The top-level keys of a project file for the "did you mean?" warning.
 /// The list has the native keys and the keys of a Pandoc defaults file.
-const KNOWN_KEYS: &[&str] = &[
-    "from",
-    "reader",
-    "to",
-    "writer",
-    "standalone",
-    "output-file",
-    "output-dir",
-    "title",
-    "author",
-    "chapters",
-    "targets",
-    "search",
-    "pdf-preset",
-    "pdf-standard",
-    "pdf-fallback",
-    "docx-live-fields",
-    "columns",
-    "wrap",
-    "clean",
-    "main-content",
-    "base-url",
-    "diagnostics",
-    "jobs",
-    "keep-going",
-    "emit-llms-txt",
-    "optimize-assets",
-    "optimize_assets",
-    "max-image-width",
-    "max_image_width",
-    "csl",
-    "reference-doc",
-    "bibliography",
-    "filters",
-    "lua-filters",
-    "metadata",
-    "variables",
-    "profiles",
-    "input-file",
-    "input-files",
-    "template",
-    "toc",
-    "table-of-contents",
-    "toc-depth",
-    "number-sections",
-    "number-offset",
-    "citeproc",
-    "cite-method",
-    "data-dir",
-    "metadata-file",
-    "metadata-files",
-    "file-scope",
-    "sandbox",
-    "shift-heading-level-by",
-    "indented-code-classes",
-    "default-image-extension",
-    "preserve-tabs",
-    "tab-stop",
-    "track-changes",
-    "extract-media",
-    "resource-path",
-    "abbreviations",
-    "include-in-header",
-    "include-before-body",
-    "include-after-body",
-    "highlight-style",
-    "syntax-highlighting",
-    "syntax-definitions",
-    "html-math-method",
-    "top-level-division",
-    "eol",
-    "dpi",
-    "ascii",
-    "self-contained",
-    "embed-resources",
-    "pdf-engine",
-    "pdf-engine-opts",
-    "verbosity",
-    "log-file",
-    "fail-if-warnings",
-    "reference-links",
-    "reference-location",
-    "markdown-headings",
-    "list-tables",
-    "epub-cover-image",
-    "epub-metadata",
-    "epub-fonts",
-    "epub-chapter-level",
-    "epub-subdirectory",
-    "ipynb-output",
-    "request-headers",
-    "no-check-certificate",
-    "strip-comments",
-    "split-level",
-    "chunk-template",
-    "email-obfuscation",
-    "identifier-prefix",
-    "title-prefix",
-    "section-divs",
-    "html-q-tags",
-    "css",
-    "incremental",
-    "slide-level",
-];
+const KNOWN_KEYS: &str = "from reader to writer standalone output-file output-dir title author chapters targets search pdf-preset pdf-standard pdf-fallback docx-live-fields columns wrap clean main-content base-url diagnostics jobs keep-going emit-llms-txt optimize-assets optimize_assets max-image-width max_image_width csl reference-doc bibliography filters lua-filters metadata variables profiles input-file input-files template toc table-of-contents toc-depth number-sections number-offset citeproc cite-method data-dir metadata-file metadata-files file-scope sandbox shift-heading-level-by indented-code-classes default-image-extension preserve-tabs tab-stop track-changes extract-media resource-path abbreviations include-in-header include-before-body include-after-body highlight-style syntax-highlighting syntax-definitions html-math-method top-level-division eol dpi ascii self-contained embed-resources pdf-engine pdf-engine-opts verbosity log-file fail-if-warnings reference-links reference-location markdown-headings list-tables epub-cover-image epub-metadata epub-fonts epub-chapter-level epub-subdirectory ipynb-output request-headers no-check-certificate strip-comments split-level chunk-template email-obfuscation identifier-prefix title-prefix section-divs html-q-tags css incremental slide-level";
 
 /// The source of one setting.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -419,18 +318,22 @@ pub fn enables_include(spec: &str) -> bool {
         .is_some_and(|(enable, _)| enable)
 }
 
-/// Removes each `+x_include` change from a format specification, for
-/// example `markdown+x_include+smart` gives `markdown+smart`.
-pub fn strip_include(spec: &str) -> String {
+fn strip_ext(spec: &str, target: &str) -> String {
     let start = spec.find(['+', '-']).unwrap_or(spec.len());
-    let mut out = spec[..start].to_owned();
+    let mut out = spec.get(..start).unwrap_or(spec).to_owned();
     for (enable, name) in extension_changes(spec) {
-        if !(enable && name.eq_ignore_ascii_case("x_include")) {
+        if !(enable && name.eq_ignore_ascii_case(target)) {
             out.push(if enable { '+' } else { '-' });
             out.push_str(name);
         }
     }
     out
+}
+
+/// Removes each `+x_include` change from a format specification, for
+/// example `markdown+x_include+smart` gives `markdown+smart`.
+pub fn strip_include(spec: &str) -> String {
+    strip_ext(spec, "x_include")
 }
 
 /// Returns `true` when a format specification turns on `x_charts`, for
@@ -445,28 +348,21 @@ pub fn enables_charts(spec: &str) -> bool {
 /// Removes each `+x_charts` change from a format specification, for
 /// example `markdown+x_charts+smart` gives `markdown+smart`.
 pub fn strip_charts(spec: &str) -> String {
-    let start = spec.find(['+', '-']).unwrap_or(spec.len());
-    let mut out = spec[..start].to_owned();
-    for (enable, name) in extension_changes(spec) {
-        if !(enable && name.eq_ignore_ascii_case("x_charts")) {
-            out.push(if enable { '+' } else { '-' });
-            out.push_str(name);
-        }
-    }
-    out
+    strip_ext(spec, "x_charts")
 }
 
 /// Returns the extension changes of a format specification in order, with
 /// `true` for `+NAME` and `false` for `-NAME`.
 fn extension_changes(spec: &str) -> impl Iterator<Item = (bool, &str)> {
     let start = spec.find(['+', '-']).unwrap_or(spec.len());
-    let mut rest = &spec[start..];
+    let mut rest = spec.get(start..).unwrap_or("");
     std::iter::from_fn(move || {
         let sign = rest.chars().next()?;
-        let tail = &rest[1..];
+        let tail = rest.get(1..)?;
         let end = tail.find(['+', '-']).unwrap_or(tail.len());
-        rest = &tail[end..];
-        Some((sign == '+', &tail[..end]))
+        let (name, next) = tail.split_at_checked(end)?;
+        rest = next;
+        Some((sign == '+', name))
     })
 }
 
@@ -545,7 +441,7 @@ pub fn load_project_config(
     path: &str,
     profile: Option<&str>,
     host: &mut dyn Host,
-) -> Result<ResolvedConfig> {
+) -> weavon_core::Result<ResolvedConfig> {
     let bytes = host
         .read_file_limited(path, MAX_CONFIG_BYTES)
         .map_err(|error| Error::Option(format!("{path}: {error}").into()))?;
@@ -567,25 +463,33 @@ pub fn load_project_config(
         }
     };
     let origin = ConfigOrigin::ProjectFile(path.to_owned());
-    let mut profiles: BTreeMap<String, &Node> = BTreeMap::new();
+    let mut profiles: Vec<(String, &Node)> = Vec::new();
     for (key, value) in entries {
         let key = key.scalar_text().unwrap_or_default();
         if key == "profiles" {
             let Kind::Mapping(items) = &value.kind else {
-                return Err(type_error(path, "profiles", value, "a mapping"));
+                return Err(type_error(path, "profiles", value, "a mapping").into());
             };
             for (name, body) in items {
-                profiles.insert(name.scalar_text().unwrap_or_default().to_owned(), body);
+                let name = name.scalar_text().unwrap_or_default().to_owned();
+                match profiles.binary_search_by(|(k, _)| k.cmp(&name)) {
+                    Ok(idx) => profiles[idx].1 = body,
+                    Err(idx) => profiles.insert(idx, (name, body)),
+                }
             }
             continue;
         }
         apply(&mut config, key, value, &origin, path)?;
     }
-    config.available_profiles = profiles.keys().cloned().collect();
+    config.available_profiles = profiles.iter().map(|(k, _)| k.clone()).collect();
     if let Some(name) = profile {
-        let Some(body) = profiles.get(name) else {
+        let Some((_, body)) = profiles
+            .binary_search_by(|(k, _)| k.as_str().cmp(name))
+            .ok()
+            .map(|idx| &profiles[idx])
+        else {
             let mut message = format!("{path}: unknown profile '{name}'");
-            if let Some(near) = did_you_mean(name, profiles.keys().map(String::as_str)) {
+            if let Some(near) = did_you_mean(name, profiles.iter().map(|(k, _)| k.as_str())) {
                 message.push_str(&format!(". Did you mean '{near}'?"));
             } else if !profiles.is_empty() {
                 message.push_str(&format!(
@@ -613,12 +517,9 @@ pub fn load_project_config(
             }
             Kind::Scalar { text, .. } if text.trim().is_empty() => {}
             _ => {
-                return Err(type_error(
-                    path,
-                    &format!("profiles.{name}"),
-                    body,
-                    "a mapping",
-                ));
+                return Err(
+                    type_error(path, &format!("profiles.{name}"), body, "a mapping").into(),
+                );
             }
         }
     }
@@ -684,14 +585,16 @@ fn is_url(value: &str) -> bool {
     })
 }
 
-fn type_error(path: &str, key: &str, node: &Node, expected: &str) -> Error {
-    Error::Option(
+#[cold]
+#[inline(never)]
+fn type_error(path: &str, key: &str, node: &Node, expected: &str) -> BoxError {
+    BoxError(Box::new(Error::Option(
         format!(
             "{path}: line {}: `{key}` must be {expected}",
             node.mark.line
         )
         .into(),
-    )
+    )))
 }
 
 fn text(path: &str, key: &str, node: &Node) -> Result<String> {
@@ -719,7 +622,13 @@ fn count(path: &str, key: &str, node: &Node) -> Result<usize> {
 /// Returns a text value or the items of a list of text values.
 fn texts(path: &str, key: &str, node: &Node) -> Result<Vec<String>> {
     match &node.kind {
-        Kind::Sequence(items) => items.iter().map(|item| text(path, key, item)).collect(),
+        Kind::Sequence(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(text(path, key, item)?);
+            }
+            Ok(out)
+        }
         Kind::Scalar { text: value, .. } if value.is_empty() => Ok(Vec::new()),
         _ => Ok(vec![text(path, key, node)?]),
     }
@@ -1011,7 +920,7 @@ fn apply(
             return Err(Error::Option(format!(
                 "{path}: line {}: `compat` is not permitted in a project file. The program selects the mode before it reads the file, so use --compat or WEAVON_COMPAT.",
                 node.mark.line
-            ).into()));
+            ).into()).into());
         }
         "jobs" => {
             config.jobs = Some(count(path, key, node)?);
@@ -1076,9 +985,9 @@ fn apply(
             return Ok(());
         }
         _ => {
-            if !KNOWN_KEYS.contains(&key) {
+            if !KNOWN_KEYS.split(' ').any(|k| k == key) {
                 let mut warning = format!("{path}: line {}: unknown key `{key}`", node.mark.line);
-                if let Some(near) = did_you_mean(key, KNOWN_KEYS.iter().copied()) {
+                if let Some(near) = did_you_mean(key, KNOWN_KEYS.split(' ')) {
                     warning.push_str(&format!(". Did you mean `{near}`?"));
                 }
                 config.unknown_key_warnings.push(warning);

@@ -6,7 +6,7 @@
 //! of disambiguation. [`crate::citeproc`] evaluates a whole document;
 //! [`eval_citation`] evaluates one citation alone.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
 use weavon_ast::Inline;
 
@@ -207,13 +207,31 @@ type Ymd = [Option<i64>; 3];
 pub struct DisambiguationData {
     /// The year suffix, 1 for `a`.
     pub year_suffix: Option<i64>,
-    /// The hints for names. The references share one map of a global
+    /// The hints for names (sorted by name). The references share one table of a global
     /// given-name rule; a reference gets its own copy at its first change.
-    pub name_map: std::sync::Arc<std::collections::BTreeMap<Name, NameHint>>,
+    pub name_map: std::sync::Arc<Vec<(Name, NameHint)>>,
     /// The number of names to show before `et-al`.
     pub et_al_names: Option<i64>,
     /// The value of the `disambiguate` condition.
     pub condition: bool,
+}
+
+impl DisambiguationData {
+    /// Looks up the disambiguation hint for `name`.
+    #[must_use]
+    pub fn name_hint(&self, name: &Name) -> Option<NameHint> {
+        let idx = self.name_map.binary_search_by(|(k, _)| k.cmp(name)).ok()?;
+        Some(self.name_map[idx].1)
+    }
+
+    /// Inserts or replaces the disambiguation hint for `name`.
+    pub fn insert_name_hint(&mut self, name: Name, hint: NameHint) {
+        let map = std::sync::Arc::make_mut(&mut self.name_map);
+        match map.binary_search_by(|(k, _)| k.cmp(&name)) {
+            Ok(idx) => map[idx].1 = hint,
+            Err(idx) => map.insert(idx, (name, hint)),
+        }
+    }
 }
 
 /// `NameHints`: how a name shows more of its given name.
@@ -253,7 +271,7 @@ pub(crate) struct Used {
 pub(crate) fn eval_elements(
     context: ItemContext,
     elements: &[Element],
-    warnings: &mut BTreeSet<String>,
+    warnings: &mut Vec<String>,
     depth: usize,
     budget: &mut EvalBudget,
 ) -> Result<(Vec<Output>, Used), EvalError> {
@@ -269,7 +287,7 @@ pub(crate) fn eval_elements(
         var_count: VarCount::default(),
         substitute_names_form: None,
         name_format: context.name_format,
-        substituted: BTreeSet::new(),
+        substituted: Vec::new(),
         warnings,
         in_sort_key: context.in_sort_key,
         in_bibliography: context.in_bibliography,
@@ -302,8 +320,8 @@ struct Eval<'a, 'w> {
     substitute_names_form: Option<NamesFormat>,
     name_format: NameFormat,
     /// The variables that a `substitute` element has used.
-    substituted: BTreeSet<reference::Variable>,
-    warnings: &'w mut BTreeSet<String>,
+    substituted: Vec<reference::Variable>,
+    warnings: &'w mut Vec<String>,
     in_sort_key: bool,
     in_bibliography: bool,
     disamb: Option<&'a DisambiguationData>,
@@ -331,9 +349,9 @@ impl<'a> Eval<'a, '_> {
         let depth = depth.checked_sub(1).ok_or(EvalError::TooDeep)?;
         let formatting = &element.formatting;
         Ok(match &element.kind {
-            ElementType::Text(TextType::Macro(name)) => match self.style.macros.get(name) {
+            ElementType::Text(TextType::Macro(name)) => match self.style.macro_elements(name) {
                 None => {
-                    self.warnings.insert(format!("undefined macro {name}"));
+                    self.warnings.push(format!("undefined macro {name}"));
                     Vec::new()
                 }
                 Some(elements) => vec![self.group(true, formatting, elements, depth)?],
@@ -458,7 +476,10 @@ impl<'a> Eval<'a, '_> {
     /// gave output is not used again.
     fn delete_substituted(&mut self, name: &str) {
         if self.substitute_names_form.is_some() {
-            self.substituted.insert(reference::Variable::new(name));
+            let var = reference::Variable::new(name);
+            if !self.substituted.contains(&var) {
+                self.substituted.push(var);
+            }
         }
     }
 
@@ -498,7 +519,7 @@ impl<'a> Eval<'a, '_> {
                 Output::Tagged(Tag::Term(Box::new(term.clone())), Box::new(output))
             }
             TextType::Macro(name) => {
-                self.warnings.insert(format!("unexpanded macro {name}"));
+                self.warnings.push(format!("unexpanded macro {name}"));
                 Output::Null
             }
             TextType::Variable(form, variable) => self.variable(*form, variable, depth)?,
@@ -606,8 +627,7 @@ fn lookup_term_entries<'l>(
         ..term.clone()
     };
     locale
-        .terms
-        .get(name)
+        .term_list(name)
         .into_iter()
         .flatten()
         .filter(move |(found, _)| {

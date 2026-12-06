@@ -131,20 +131,24 @@ pub(crate) fn wrap_item(
     x
 }
 
+fn take_first(xs: Vec<Output>) -> Option<(Output, Vec<Output>)> {
+    let mut iter = xs.into_iter();
+    let first = iter.next()?;
+    Some((first, iter.collect()))
+}
+
 /// `secondFieldAlign`: the first part goes in the left margin, the rest
 /// inline on the right. A link around all parts gives its first part up.
 fn align_second_field(mut xs: Vec<Output>) -> Vec<Output> {
     if let [Output::Linked(url, parts)] = xs.as_mut_slice()
-        && !parts.is_empty()
+        && let Some((first, tail)) = take_first(std::mem::take(parts))
     {
-        let first = parts.remove(0);
-        let rest = Output::Linked(std::mem::take(url), std::mem::take(parts));
+        let rest = Output::Linked(std::mem::take(url), tail);
         return align_second_field(vec![first, rest]);
     }
-    if xs.is_empty() {
-        return xs;
-    }
-    let first = xs.remove(0);
+    let Some((first, xs)) = take_first(xs) else {
+        return Vec::new();
+    };
     let display = |display, parts| {
         output::formatted(
             Formatting {
@@ -260,23 +264,20 @@ pub(crate) fn handle_author_only(cite: Output, is_note: bool) -> Output {
     let mut cite = cite;
     if let Output::Formatted(f, xs) = &mut cite
         && xs.first().is_some_and(is_author_only)
+        && let Some((x, xs)) = take_first(std::mem::take(xs))
     {
         let f = std::mem::take(&mut **f);
-        let mut xs = std::mem::take(xs);
-        let x = xs.remove(0);
         let others = (!xs.is_empty()).then(|| output::formatted(f, xs));
         return apart(x, others, formatted);
     }
     if let Output::Formatted(f, ys) = &mut cite
         && let Some(Output::Formatted(f2, xs)) = ys.first_mut()
         && xs.first().is_some_and(is_author_only)
+        && let Some((x, xs)) = take_first(std::mem::take(xs))
     {
         let f2 = std::mem::take(&mut **f2);
-        let mut xs = std::mem::take(xs);
         let f = std::mem::take(&mut **f);
-        let mut ys = std::mem::take(ys);
-        ys.remove(0);
-        let x = xs.remove(0);
+        let ys = take_first(std::mem::take(ys)).map_or_else(Vec::new, |(_, tail)| tail);
         let others = (!xs.is_empty() || !ys.is_empty()).then(|| {
             let mut parts = vec![output::formatted(f2, xs)];
             parts.extend(ys);

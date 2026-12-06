@@ -9,48 +9,17 @@
 //! `--pdf-fallback=fragment` compiles with an external engine as a
 //! standalone fragment that the PDF imports as a form XObject.
 
-use std::collections::HashMap;
 use std::io::ErrorKind;
 
 use weavon_ast::{Block, Inline, MetaValue, Pandoc};
+use weavon_core::shared::{str_from, str_range, str_to, text_from, text_owned, text_words};
 use weavon_core::{Context, ProcessRequest, Text};
 
 use super::{PageSize, parse_points};
 
 /// The packages that need no warning: the engine has their features or
 /// does not need them.
-const SUPPORTED_PACKAGES: &[&str] = &[
-    "amsmath",
-    "amssymb",
-    "amsfonts",
-    "amsthm",
-    "mathtools",
-    "hyperref",
-    "graphicx",
-    "xcolor",
-    "color",
-    "booktabs",
-    "fontenc",
-    "inputenc",
-    "geometry",
-    "lmodern",
-    "iftex",
-    "unicode-math",
-    "fontspec",
-    "bookmark",
-    "xurl",
-    "url",
-    "upquote",
-    "microtype",
-    "parskip",
-    "longtable",
-    "array",
-    "calc",
-    "babel",
-    "polyglossia",
-    "csquotes",
-    "textcomp",
-];
+const SUPPORTED_PACKAGES: &str = "amsmath amssymb amsfonts amsthm mathtools hyperref graphicx xcolor color booktabs fontenc inputenc geometry lmodern iftex unicode-math fontspec bookmark xurl url upquote microtype parskip longtable array calc babel polyglossia csquotes textcomp";
 
 /// The most expansion passes of the macros in one formula.
 const MAX_PASSES: usize = 32;
@@ -126,7 +95,7 @@ pub(super) fn parse(src: &str, font_size: f64) -> Vec<Tex> {
 
 impl Scanner<'_> {
     fn peek(&self) -> Option<char> {
-        self.src[self.pos..].chars().next()
+        str_from(self.src, self.pos).chars().next()
     }
 
     fn skip_spaces(&mut self) {
@@ -151,7 +120,7 @@ impl Scanner<'_> {
     }
 
     fn command_name(&mut self) -> String {
-        let rest = &self.src[self.pos..];
+        let rest = str_from(self.src, self.pos);
         let letters = rest
             .find(|c: char| !c.is_ascii_alphabetic())
             .unwrap_or(rest.len());
@@ -161,7 +130,7 @@ impl Scanner<'_> {
             rest.chars().next().map_or(0, char::len_utf8)
         };
         self.pos += take;
-        rest[..take].to_owned()
+        str_to(rest, take).to_owned()
     }
 
     /// Reads a balanced group that starts at the current `{`, or one token.
@@ -190,7 +159,7 @@ impl Scanner<'_> {
         let start = self.pos + open.len_utf8();
         let mut depth = 0usize;
         let mut escaped = false;
-        for (offset, c) in self.src[self.pos..].char_indices() {
+        for (offset, c) in str_from(self.src, self.pos).char_indices() {
             match c {
                 _ if escaped => escaped = false,
                 '\\' => escaped = true,
@@ -200,14 +169,14 @@ impl Scanner<'_> {
                     if depth == 0 {
                         let end = self.pos + offset;
                         self.pos = end + close.len_utf8();
-                        return self.src[start..end].to_owned();
+                        return str_range(self.src, start, end).to_owned();
                     }
                 }
                 _ => {}
             }
         }
         self.pos = self.src.len();
-        self.src.get(start..).unwrap_or("").to_owned()
+        str_from(self.src, start).to_owned()
     }
 
     fn nested(&mut self, src: &str, flags: Flags, depth: usize) {
@@ -224,7 +193,7 @@ impl Scanner<'_> {
     /// Scans until the end of the source or the `}` of the group.
     fn group(&mut self, mut flags: Flags, depth: usize) {
         if depth > MAX_DEPTH {
-            let rest = self.src[self.pos..].to_owned();
+            let rest = str_from(self.src, self.pos).to_owned();
             self.pos = self.src.len();
             self.text(&rest.replace(['{', '}', '\\'], ""), flags);
             return;
@@ -232,7 +201,7 @@ impl Scanner<'_> {
         while let Some(c) = self.peek() {
             match c {
                 '%' => {
-                    self.pos = self.src[self.pos..]
+                    self.pos = str_from(self.src, self.pos)
                         .find('\n')
                         .map_or(self.src.len(), |end| self.pos + end + 1);
                 }
@@ -247,10 +216,10 @@ impl Scanner<'_> {
                 }
                 '$' => {
                     self.pos += 1;
-                    let end = self.src[self.pos..]
+                    let end = str_from(self.src, self.pos)
                         .find('$')
                         .map_or(self.src.len(), |end| self.pos + end);
-                    let math = super::math::tex_to_text(&self.src[self.pos..end]);
+                    let math = super::math::tex_to_text(str_range(self.src, self.pos, end));
                     self.pos = (end + 1).min(self.src.len());
                     self.text(
                         &math,
@@ -262,7 +231,7 @@ impl Scanner<'_> {
                 }
                 '\n' => {
                     self.pos += 1;
-                    let rest = &self.src[self.pos..];
+                    let rest = str_from(self.src, self.pos);
                     let blank = rest.trim_start_matches([' ', '\t']).starts_with('\n');
                     if blank {
                         self.out.push(Tex::Break);
@@ -279,12 +248,12 @@ impl Scanner<'_> {
                     self.command(&name, &mut flags, depth);
                 }
                 c => {
-                    let rest = &self.src[self.pos..];
+                    let rest = str_from(self.src, self.pos);
                     let end = rest
                         .find(['%', '{', '}', '~', '$', '\n', '\\'])
                         .unwrap_or(rest.len());
                     let end = if end == 0 { c.len_utf8() } else { end };
-                    let text = rest[..end].to_owned();
+                    let text = str_to(rest, end).to_owned();
                     self.pos += end;
                     self.text(&text, flags);
                 }
@@ -396,7 +365,7 @@ impl Scanner<'_> {
                 let mut depth = 1usize;
                 let mut cursor = self.pos;
                 let end = loop {
-                    let rest = &self.src[cursor..];
+                    let rest = str_from(self.src, cursor);
                     let next_close = rest.find(&close);
                     let next_open = rest.find(&open);
                     match (next_open, next_close) {
@@ -417,7 +386,7 @@ impl Scanner<'_> {
                 self.pos = end;
                 self.out.push(Tex::Env {
                     name: env,
-                    source: self.src[start..end].to_owned(),
+                    source: str_range(self.src, start, end).to_owned(),
                 });
             }
             "%" | "&" | "$" | "#" | "_" | "{" | "}" => self.text(name, *flags),
@@ -448,12 +417,17 @@ impl Scanner<'_> {
 /// The `\newcommand` macros of a document.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Macros {
-    defs: HashMap<String, (usize, String)>,
+    defs: Vec<(String, usize, String)>,
 }
 
 impl Macros {
     pub(super) fn define(&mut self, name: &str, args: usize, body: &str) {
-        self.defs.insert(name.to_owned(), (args, body.to_owned()));
+        if let Some(slot) = self.defs.iter_mut().find(|(k, _, _)| k == name) {
+            slot.1 = args;
+            slot.2 = body.to_owned();
+        } else {
+            self.defs.push((name.to_owned(), args, body.to_owned()));
+        }
     }
 
     /// Expands the macros in TeX math. The expansion stops after
@@ -486,12 +460,12 @@ impl Macros {
             out: Vec::new(),
         };
         let mut changed = false;
-        while let Some(start) = tex[scanner.pos..].find('\\') {
-            out.push_str(&tex[scanner.pos..scanner.pos + start]);
+        while let Some(start) = str_from(tex, scanner.pos).find('\\') {
+            out.push_str(str_range(tex, scanner.pos, scanner.pos + start));
             scanner.pos += start + 1;
             let name = scanner.command_name();
-            match self.defs.get(&name) {
-                Some((count, body)) => {
+            match self.defs.iter().find(|(k, _, _)| k == &name) {
+                Some((_, count, body)) => {
                     let args: Vec<String> = (0..*count).map(|_| scanner.argument()).collect();
                     let mut expanded = String::with_capacity(body.len());
                     let mut chars = body.chars().peekable();
@@ -523,7 +497,7 @@ impl Macros {
                 return (out, changed);
             }
         }
-        out.push_str(&tex[scanner.pos..]);
+        out.push_str(str_from(tex, scanner.pos));
         (out, changed)
     }
 }
@@ -543,7 +517,7 @@ pub(super) struct Preamble {
 
 /// Returns `true` for a package that needs no warning.
 pub(super) fn is_supported_package(name: &str) -> bool {
-    SUPPORTED_PACKAGES.contains(&name)
+    SUPPORTED_PACKAGES.split(' ').any(|p| p == name)
 }
 
 /// Reads the header includes and the macros of the raw LaTeX in the body.
@@ -743,7 +717,7 @@ pub(super) fn compile_fragment(
             host.environment_variable(name)
                 .filter(|path| !path.is_empty())
         })
-        .unwrap_or_else(|| "/tmp".into());
+        .unwrap_or_else(|| text_from("/tmp"));
     let dir = host
         .create_temporary_directory(&parent, "weavon-fragment")
         .map_err(|error| format!("no temporary directory: {error}"))?;
@@ -758,25 +732,21 @@ pub(super) fn compile_fragment(
     let document = format!(
         "\\ifdefined\\pdfobjcompresslevel\\pdfobjcompresslevel=0\\fi\n\\ifdefined\\pdfvariable\\pdfvariable objcompresslevel=0\\fi\n\\documentclass[preview,border=1pt]{{standalone}}\n{packages}{preamble}\n\\begin{{document}}\n{source}\n\\end{{document}}\n"
     );
-    let tex_path: Text = format!("{dir}/fragment.tex").into();
-    let pdf_path: Text = format!("{dir}/fragment.pdf").into();
+    let tex_path: Text = text_owned(format!("{dir}/fragment.tex"));
+    let pdf_path: Text = text_owned(format!("{dir}/fragment.pdf"));
     let limit = context.limits.max_resource_size;
     let host = context.host();
     let result = (|| {
         host.write_file(&tex_path, document.as_bytes())
             .map_err(|error| format!("cannot write the fragment: {error}"))?;
-        let arguments: [Text; 4] = [
-            "-no-shell-escape".into(),
-            "-interaction=nonstopmode".into(),
-            "-halt-on-error".into(),
-            "fragment.tex".into(),
-        ];
+        let arguments =
+            text_words("-no-shell-escape -interaction=nonstopmode -halt-on-error fragment.tex");
         // Paranoid TeX file access: no reads or writes outside the
         // fragment directory, and no shell escape from texmf.cnf.
         let environment: [(Text, Option<Text>); 3] = [
-            ("openin_any".into(), Some("p".into())),
-            ("openout_any".into(), Some("p".into())),
-            ("shell_escape".into(), Some("f".into())),
+            (text_from("openin_any"), Some(text_from("p"))),
+            (text_from("openout_any"), Some(text_from("p"))),
+            (text_from("shell_escape"), Some(text_from("f"))),
         ];
         let mut reasons = Vec::new();
         for program in ENGINES {

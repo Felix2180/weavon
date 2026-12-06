@@ -165,7 +165,7 @@ impl<'a> Eval<'a, '_> {
             Some(Val::Names(names)) => names,
             Some(_) => {
                 self.warnings
-                    .insert(format!("ignoring non-name value for variable {variable}"));
+                    .push(format!("ignoring non-name value for variable {variable}"));
                 return Ok((Output::Null, 0));
             }
         };
@@ -393,7 +393,7 @@ impl<'a> Eval<'a, '_> {
         name: &Name,
     ) -> Output {
         let hinted;
-        let hint = self.disamb.and_then(|d| d.name_map.get(name));
+        let hint = self.disamb.and_then(|d| d.name_hint(name));
         let name_format = match hint {
             None => name_format,
             Some(hint) => {

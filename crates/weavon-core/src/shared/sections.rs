@@ -1,7 +1,5 @@
 //! Groups document blocks into sections.
 
-use std::collections::HashSet;
-
 use weavon_ast::{Attr, Block, Inline, Text};
 
 use crate::{Error, Result};
@@ -52,11 +50,17 @@ pub fn slide_level<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> i64 {
 /// A heading with a single NUL character marks an untitled slide.
 pub fn prepare_slides(mut blocks: Vec<Block>, level: i64, depth: usize) -> Result<Vec<Block>> {
     if depth == 0 {
-        return Err(Error::App(
-            "the value is nested deeper than the limit of 0 levels".into(),
-        ));
+        return Err(Error::App(super::text_from(
+            "the value is nested deeper than the limit of 0 levels",
+        )));
     }
-    let untitled = || Block::header(level, Attr::default(), vec![Inline::Str("\0".into())]);
+    let untitled = || {
+        Block::header(
+            level,
+            Attr::default(),
+            vec![Inline::Str(super::text_from("\0"))],
+        )
+    };
     let starts_with_heading = |block: &Block| matches!(block, Block::Header(b) if b.0 <= level);
     let starts_slide = match blocks.first() {
         Some(Block::HorizontalRule) => true,
@@ -277,13 +281,10 @@ impl Sections {
             // The level of the list in a `Div` at this position.
             let inner = level + open.len() + 1;
             if inner > self.max_depth && matches!(block, Block::Header(..) | Block::Div(..)) {
-                return Err(Error::App(
-                    format!(
-                        "the value is nested deeper than the limit of {} levels",
-                        self.max_depth
-                    )
-                    .into(),
-                ));
+                return Err(Error::App(super::text_owned(format!(
+                    "the value is nested deeper than the limit of {} levels",
+                    self.max_depth
+                ))));
             }
             let block = match (starts, block) {
                 (Some(_), Block::Header(b)) => {
@@ -329,7 +330,7 @@ impl Sections {
         if self.number && !unnumbered {
             let number = self.count(level)?;
             if !attributes.iter().any(|(key, _)| key == "number") {
-                attributes.insert(0, ("number".into(), number));
+                attributes.insert(0, (super::text_from("number"), number));
             }
         }
         let header = Block::header(
@@ -341,7 +342,7 @@ impl Sections {
             },
             inlines,
         );
-        let mut section_classes = vec![Text::from("section")];
+        let mut section_classes = vec![super::text_from("section")];
         section_classes.extend(classes);
         let section = Attr {
             id,
@@ -357,14 +358,11 @@ impl Sections {
     fn count(&mut self, level: i64) -> Result<Text> {
         let index = usize::try_from(level.saturating_sub(self.top_level)).unwrap_or(usize::MAX);
         if index >= MAX_LEVEL_DISTANCE {
-            return Err(Error::App(
-                format!(
-                    "a heading of level {level} is more than {MAX_LEVEL_DISTANCE} levels below the \
+            return Err(Error::App(super::text_owned(format!(
+                "a heading of level {level} is more than {MAX_LEVEL_DISTANCE} levels below the \
                  lowest heading level {}",
-                    self.top_level
-                )
-                .into(),
-            ));
+                self.top_level
+            ))));
         }
         self.counters.truncate(index + 1);
         self.counters.resize(index + 1, 0);
@@ -372,7 +370,7 @@ impl Sections {
             *counter += 1;
         }
         let parts: Vec<String> = self.counters.iter().map(u64::to_string).collect();
-        Ok(parts.join(".").into())
+        Ok(super::text_owned(parts.join(".")))
     }
 
     /// Makes the section of a `Div` that starts with a heading.
@@ -392,18 +390,15 @@ impl Sections {
                 header_attr.id = heading_id;
             }
         }
-        let known: HashSet<Text> = section.classes.iter().cloned().collect();
-        section.classes.extend(
-            outer
-                .classes
-                .into_iter()
-                .filter(|class| !known.contains(class)),
-        );
-        let keys: HashSet<&Text> = section.attributes.iter().map(|(key, _)| key).collect();
+        for class in outer.classes {
+            if !section.classes.contains(&class) {
+                section.classes.push(class);
+            }
+        }
         let mut attributes: Vec<(Text, Text)> = outer
             .attributes
             .into_iter()
-            .filter(|(key, _)| !keys.contains(key))
+            .filter(|(key, _)| !section.attributes.iter().any(|(k, _)| k == key))
             .collect();
         attributes.append(&mut section.attributes);
         section.attributes = attributes;

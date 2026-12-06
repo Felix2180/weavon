@@ -47,7 +47,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
             let paths = call.required(0, "path", |v| {
                 all_choices(match cx.text(v) {
                     Ok(path) => Ok(vec![path]),
-                    Err(PeekError::Failure { .. }) => cx.list(v, |item| cx.text(item)),
+                    Err(err) if err.is_failure() => cx.list(v, |item| cx.text(item)),
                     Err(thrown) => Err(thrown),
                 })
             })?;
@@ -56,7 +56,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
                 None => Ok(vec![Value::Nil]),
             }
         }
-        other => Err(PeekError::Thrown(format!(
+        other => Err(PeekError::throw(format!(
             "internal error: unknown function {other}"
         ))),
     }

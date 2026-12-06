@@ -71,12 +71,13 @@ impl Converter<'_> {
                 }
                 Val::Map(context)
             }
-            MetaValue::MetaList(items) => Val::List(
-                items
-                    .iter()
-                    .map(|item| self.value(item, depth + 1))
-                    .collect::<Result<_>>()?,
-            ),
+            MetaValue::MetaList(items) => {
+                let mut list = Vec::with_capacity(items.len());
+                for item in items {
+                    list.push(self.value(item, depth + 1)?);
+                }
+                Val::List(list)
+            }
             MetaValue::MetaBool(b) => Val::Bool(*b),
             MetaValue::MetaString(_) | MetaValue::MetaInlines(_) | MetaValue::MetaBlocks(_) => {
                 // `Val::from_meta_value` splits a string into words as Pandoc
@@ -238,42 +239,47 @@ fn parse_date(format: &[Part], chars: &[char], date: &mut DateParts) -> bool {
     let digits = chars.iter().take_while(|c| c.is_ascii_digit()).count();
     let number =
         |n: usize| -> Option<i64> { chars.get(..n)?.iter().collect::<String>().parse().ok() };
+    fn skip(s: &[char], n: usize) -> &[char] {
+        s.get(n..).unwrap_or_default()
+    }
     match *part {
         Part::Space => {
             let n = chars.iter().take_while(|c| c.is_whitespace()).count();
-            n > 0 && parse_date(rest, &chars[n..], date)
+            n > 0 && parse_date(rest, skip(chars, n), date)
         }
-        Part::Char(c) => chars.first() == Some(&c) && parse_date(rest, &chars[1..], date),
+        Part::Char(c) => chars.first() == Some(&c) && parse_date(rest, skip(chars, 1), date),
         Part::Year => (1..=digits.min(9)).rev().any(|n| {
             date.0 = number(n);
-            parse_date(rest, &chars[n..], date)
+            parse_date(rest, skip(chars, n), date)
         }),
         Part::ShortYear => {
             digits >= 2 && {
                 let y = number(2).unwrap_or(0);
                 date.0 = Some(if y >= 69 { 1900 + y } else { 2000 + y });
-                parse_date(rest, &chars[2..], date)
+                parse_date(rest, skip(chars, 2), date)
             }
         }
         Part::Month => {
             digits >= 2 && {
                 date.1 = number(2).and_then(|m| u32::try_from(m).ok());
-                parse_date(rest, &chars[2..], date)
+                parse_date(rest, skip(chars, 2), date)
             }
         }
         Part::Day => {
             digits >= 2 && {
                 date.2 = number(2).and_then(|d| u32::try_from(d).ok());
-                parse_date(rest, &chars[2..], date)
+                parse_date(rest, skip(chars, 2), date)
             }
         }
         Part::PaddedDay => {
             let spaces = chars.iter().take_while(|c| **c == ' ').count();
-            let tail = &chars[spaces..];
+            let tail = skip(chars, spaces);
             let digits = tail.iter().take_while(|c| c.is_ascii_digit()).count();
             (1..=digits.min(2)).rev().any(|n| {
-                date.2 = tail[..n].iter().collect::<String>().parse().ok();
-                parse_date(rest, &tail[n..], date)
+                date.2 = tail
+                    .get(..n)
+                    .and_then(|s| s.iter().collect::<String>().parse().ok());
+                parse_date(rest, skip(tail, n), date)
             })
         }
         Part::MonthName { full } => MONTHS_TEXT.lines().zip(1..).any(|(name, month)| {
@@ -289,7 +295,7 @@ fn parse_date(format: &[Part], chars: &[char], date: &mut DateParts) -> bool {
                     .all(|(a, b)| a.to_lowercase().eq(b.to_lowercase()))
                 && {
                     date.1 = Some(month);
-                    parse_date(rest, &chars[name.len()..], date)
+                    parse_date(rest, skip(chars, name.len()), date)
                 }
         }),
     }

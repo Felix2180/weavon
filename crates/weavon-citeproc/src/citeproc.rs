@@ -7,7 +7,7 @@
 //! [`evaluate`] gives the output trees before rendering.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::HashMap;
 use weavon_ast::SortCold as _;
 
 use weavon_ast::Inline;
@@ -140,18 +140,20 @@ pub(crate) fn citeproc_until(
     for (id, x) in &evaluated.bibliography {
         bibliography.push((id.clone(), render(bib_options, x)?));
     }
-    let mut no_form = BTreeSet::new();
+    let mut no_form = Vec::new();
     for (citation, inlines) in citations_in.iter().zip(&citations) {
         if inlines.is_empty() {
             let ids: Vec<&str> = citation.items.iter().map(|i| i.id.as_str()).collect();
-            no_form.insert(format!("Citation with no printed form: {}", ids.join(",")));
+            no_form.push(format!("Citation with no printed form: {}", ids.join(",")));
         }
     }
     for (id, inlines) in &bibliography {
         if inlines.is_empty() {
-            no_form.insert(format!("Bibliography entry with no printed form: {id}"));
+            no_form.push(format!("Bibliography entry with no printed form: {id}"));
         }
     }
+    no_form.sort_cold();
+    no_form.dedup();
     let mut warnings = evaluated.warnings;
     warnings.extend(no_form);
     Ok(CiteprocResult {
@@ -192,10 +194,11 @@ pub(crate) struct Engine<'a> {
     /// The references, after the rule that the last one with an identifier wins.
     pub refs: Vec<Reference<Vec<Inline>>>,
     pub index: HashMap<String, usize>,
-    pub disamb: HashMap<String, DisambiguationData>,
-    last_cited: HashMap<String, Cited>,
-    notes: HashMap<i64, HashSet<String>>,
-    pub warnings: BTreeSet<String>,
+    pub disamb: Vec<DisambiguationData>,
+    last_cited: Vec<(String, Cited)>,
+    /// Sorted by note number: `Some(id)` = 1 distinct item seen in this note, `None` = 2+ distinct items.
+    notes: Vec<(i64, Option<String>)>,
+    pub warnings: Vec<String>,
     pub max_depth: usize,
     budget: eval::EvalBudget,
 }
@@ -209,6 +212,7 @@ fn evaluate_with_budget(input: Input, budget: eval::EvalBudget) -> Result<Evalua
     budget.check_deadline()?;
     let style = input.style;
     let (refs, index) = reference_map(input.references);
+    let ref_count = refs.len();
     let mut engine = Engine {
         budget,
         style,
@@ -217,34 +221,49 @@ fn evaluate_with_budget(input: Input, budget: eval::EvalBudget) -> Result<Evalua
         abbreviations: input.abbreviations,
         refs,
         index,
-        disamb: HashMap::new(),
-        last_cited: HashMap::new(),
-        notes: HashMap::new(),
-        warnings: BTreeSet::new(),
+        disamb: vec![DisambiguationData::default(); ref_count],
+        last_cited: Vec::new(),
+        notes: Vec::new(),
+        warnings: Vec::new(),
         max_depth: input.max_depth,
     };
     let citations = input.citations;
-    let mut order: HashMap<&str, usize> = HashMap::new();
+    let mut order: Vec<usize> = vec![usize::MAX; ref_count];
+    let mut has_missing_cite = false;
     for (n, item) in citations.iter().flat_map(|c| &c.items).enumerate() {
-        order.entry(item.id.as_str()).or_insert(n);
+        if let Some(&idx) = engine.index.get(&item.id) {
+            if let Some(slot) = order.get_mut(idx)
+                && *slot == usize::MAX
+            {
+                *slot = n;
+            }
+        } else {
+            has_missing_cite = true;
+        }
     }
     let mut sorted_cite_ids: Vec<String> = engine.refs.iter().map(|r| r.id.clone()).collect();
-    sorted_cite_ids.sort_cold_by_key(|id| order.get(id.as_str()).copied().unwrap_or(usize::MAX));
+    sorted_cite_ids.sort_cold_by_key(|id| {
+        engine
+            .index
+            .get(id)
+            .and_then(|&idx| order.get(idx).copied())
+            .unwrap_or(usize::MAX)
+    });
     engine.assign_citation_numbers(&sorted_cite_ids);
 
     let mut bib_citations = Vec::new();
-    let mut bib_sort_keys: HashMap<String, Vec<SortKeyValue>> = HashMap::new();
+    let mut bib_sort_keys: Vec<Vec<SortKeyValue>> = Vec::new();
     if let Some(layout) = &style.bibliography {
         let ids: Vec<String> = engine.refs.iter().map(|r| r.id.clone()).collect();
+        bib_sort_keys.reserve(ids.len());
         for id in &ids {
-            let keys = engine.sort_keys(layout, id)?;
-            bib_sort_keys.insert(id.clone(), keys);
+            bib_sort_keys.push(engine.sort_keys(layout, id)?);
         }
         let sorted_ids = if layout.sort_keys.is_empty() {
             sorted_cite_ids.clone()
         } else {
             let mut ids = ids;
-            ids.sort_cold_by(|x, y| compare_keys(&bib_sort_keys, x, y));
+            ids.sort_cold_by(|x, y| compare_keys(&engine.index, &bib_sort_keys, &[], x, y));
             ids
         };
         let reversed = match layout.sort_keys.first() {
@@ -271,14 +290,27 @@ fn evaluate_with_budget(input: Input, budget: eval::EvalBudget) -> Result<Evalua
             .collect();
     }
 
-    let mut cite_sort_keys: HashMap<String, Vec<SortKeyValue>> = HashMap::new();
-    for id in order.keys() {
-        let keys = engine.sort_keys(&style.citation, id)?;
-        cite_sort_keys.insert((*id).to_owned(), keys);
+    let mut cite_sort_keys: Vec<Vec<SortKeyValue>> = vec![Vec::new(); ref_count];
+    let mut missing_cite_keys: Vec<SortKeyValue> = Vec::new();
+    for (idx, &pos) in order.iter().enumerate() {
+        if pos != usize::MAX
+            && let Some(r) = engine.refs.get(idx)
+        {
+            let id = r.id.clone();
+            let keys = engine.sort_keys(&style.citation, &id)?;
+            if let Some(slot) = cite_sort_keys.get_mut(idx) {
+                *slot = keys;
+            }
+        }
+    }
+    if has_missing_cite {
+        missing_cite_keys = engine.sort_keys(&style.citation, "")?;
     }
     let sorted: Vec<Citation> = citations
         .iter()
-        .map(|citation| sort_citation_items(citation, &cite_sort_keys))
+        .map(|citation| {
+            sort_citation_items(citation, &engine.index, &cite_sort_keys, &missing_cite_keys)
+        })
         .collect();
 
     let outputs =
@@ -328,10 +360,12 @@ fn evaluate_with_budget(input: Input, budget: eval::EvalBudget) -> Result<Evalua
         .map(|c| c.id.clone().unwrap_or_default())
         .zip(bibliography)
         .collect();
+    engine.warnings.sort_cold();
+    engine.warnings.dedup();
     Ok(Evaluated {
         citations: out,
         bibliography,
-        warnings: engine.warnings.into_iter().collect(),
+        warnings: engine.warnings,
     })
 }
 
@@ -340,10 +374,12 @@ fn evaluate_with_budget(input: Input, budget: eval::EvalBudget) -> Result<Evalua
 fn reference_map(
     references: Vec<Reference<Vec<Inline>>>,
 ) -> (Vec<Reference<Vec<Inline>>>, HashMap<String, usize>) {
-    let mut seen = HashSet::new();
+    let mut index: HashMap<String, usize> = HashMap::with_capacity(references.len());
     let mut kept: Vec<Reference<Vec<Inline>>> = Vec::with_capacity(references.len());
     for mut reference in references.into_iter().rev() {
-        if seen.insert(reference.id.clone()) {
+        if !index.contains_key(&reference.id) {
+            let pos = kept.len();
+            index.insert(reference.id.clone(), pos);
             for value in reference.variables.values_mut() {
                 if let crate::reference::Val::Date(date) = value
                     && date.parts.is_empty()
@@ -358,23 +394,38 @@ fn reference_map(
         }
     }
     kept.reverse();
-    let index = kept
-        .iter()
-        .enumerate()
-        .map(|(n, r)| (r.id.clone(), n))
-        .collect();
+    let len = kept.len();
+    for pos in index.values_mut() {
+        *pos = len - 1 - *pos;
+    }
     (kept, index)
 }
 
-fn compare_keys(keys: &HashMap<String, Vec<SortKeyValue>>, x: &str, y: &str) -> Ordering {
-    let empty = Vec::new();
-    sort::compare_values(keys.get(x).unwrap_or(&empty), keys.get(y).unwrap_or(&empty))
+fn compare_keys(
+    index: &HashMap<String, usize>,
+    keys: &[Vec<SortKeyValue>],
+    missing: &[SortKeyValue],
+    x: &str,
+    y: &str,
+) -> Ordering {
+    let get = |id: &str| {
+        index
+            .get(id)
+            .and_then(|&i| keys.get(i))
+            .map_or(missing, Vec::as_slice)
+    };
+    sort::compare_values(get(x), get(y))
 }
 
 /// The items of a citation sorted inside each run of items with no
 /// affixes. The runs are Haskell `groupBy` runs: each item is compared with
 /// the first item of its run.
-fn sort_citation_items(citation: &Citation, keys: &HashMap<String, Vec<SortKeyValue>>) -> Citation {
+fn sort_citation_items(
+    citation: &Citation,
+    index: &HashMap<String, usize>,
+    keys: &[Vec<SortKeyValue>],
+    missing: &[SortKeyValue],
+) -> Citation {
     let can_group = |a: &CitationItem, b: &CitationItem| {
         a.suffix.is_none() && b.prefix.is_none() && b.suffix.is_none() && a.prefix.is_none()
     };
@@ -384,12 +435,12 @@ fn sort_citation_items(citation: &Citation, keys: &HashMap<String, Vec<SortKeyVa
         if let Some(first) = run.first()
             && !can_group(first, item)
         {
-            run.sort_cold_by(|a, b| compare_keys(keys, &a.id, &b.id));
+            run.sort_cold_by(|a, b| compare_keys(index, keys, missing, &a.id, &b.id));
             items.append(&mut run);
         }
         run.push(item.clone());
     }
-    run.sort_cold_by(|a, b| compare_keys(keys, &a.id, &b.id));
+    run.sort_cold_by(|a, b| compare_keys(index, keys, missing, &a.id, &b.id));
     items.append(&mut run);
     Citation {
         items,
@@ -447,21 +498,24 @@ impl Engine<'_> {
         let collator = self.collator;
         match key {
             SortKey::Macro(direction, name_format, name) => {
-                let elements = match self.style.macros.get(name) {
-                    Some(elements) => elements.as_slice(),
+                let elements = match self.style.macro_elements(name) {
+                    Some(elements) => elements,
                     None => {
-                        self.warnings.insert(format!("undefined macro {name}"));
+                        self.warnings.push(format!("undefined macro {name}"));
                         &[]
                     }
                 };
-                let Some(reference) = self.index.get(id).and_then(|n| self.refs.get(*n)) else {
+                let Some(&n) = self.index.get(id) else {
+                    return Ok(SortKeyValue::new(&collator, *direction, None));
+                };
+                let Some(reference) = self.refs.get(n) else {
                     return Ok(SortKeyValue::new(&collator, *direction, None));
                 };
                 let context = ItemContext {
                     style: self.style,
                     locale: self.locale,
                     reference,
-                    disamb: self.disamb.get(id),
+                    disamb: self.disamb.get(n),
                     abbreviations: self.abbreviations,
                     name_format: name_format.combine(&layout.options.name_format),
                     locator: None,
@@ -519,16 +573,22 @@ impl Engine<'_> {
         position_in_group: i64,
     ) -> Vec<Position> {
         let options = &self.style.options;
-        let Some(previous) = self.last_cited.get(&item.id) else {
+        let Ok(prev_idx) = self
+            .last_cited
+            .binary_search_by(|(k, _)| k.as_str().cmp(item.id.as_str()))
+        else {
             return vec![Position::First];
         };
+        let previous = &self.last_cited[prev_idx].1;
         let near_note_distance = options.near_note_distance.unwrap_or(5);
         let note_number = note.unwrap_or(group);
         let previous_note_number = previous.note.unwrap_or(previous.group);
         let alone_in_note = self
             .notes
-            .get(&previous_note_number)
-            .is_none_or(|ids| ids.len() <= 1);
+            .binary_search_by_key(&previous_note_number, |&(n, _)| n)
+            .ok()
+            .and_then(|i| self.notes.get(i))
+            .is_none_or(|(_, v)| v.is_some());
         let alone = previous.alone_in_group && alone_in_note;
         let mut positions = Vec::with_capacity(4);
         // Haskell `Int` arithmetic wraps, also for extreme note numbers.
@@ -574,10 +634,23 @@ impl Engine<'_> {
         position_in_group: i64,
     ) {
         if let Some(note) = citation.note_number {
-            self.notes.entry(note).or_default().insert(item.id.clone());
+            match self.notes.binary_search_by_key(&note, |&(n, _)| n) {
+                Ok(i) => {
+                    if let Some(slot) = self.notes.get_mut(i)
+                        && let Some(first) = &slot.1
+                        && first != &item.id
+                    {
+                        slot.1 = None;
+                    }
+                }
+                Err(i) => self.notes.insert(i, (note, Some(item.id.clone()))),
+            }
         }
+        let prev_pos = self
+            .last_cited
+            .binary_search_by(|(k, _)| k.as_str().cmp(item.id.as_str()));
         if self.style.options.is_note_style
-            && !self.last_cited.contains_key(&item.id)
+            && prev_pos.is_err()
             && let Some(&n) = self.index.get(&item.id)
             && let Some(reference) = self.refs.get_mut(n)
         {
@@ -596,17 +669,22 @@ impl Engine<'_> {
             }
             _ => false,
         };
-        self.last_cited.insert(
-            item.id.clone(),
-            Cited {
-                group,
-                note: citation.note_number,
-                position_in_group,
-                alone_in_group,
-                label: item.label.clone(),
-                locator: item.locator.clone(),
-            },
-        );
+        let cited = Cited {
+            group,
+            note: citation.note_number,
+            position_in_group,
+            alone_in_group,
+            label: item.label.clone(),
+            locator: item.locator.clone(),
+        };
+        match prev_pos {
+            Ok(i) => {
+                if let Some(slot) = self.last_cited.get_mut(i) {
+                    slot.1 = cited;
+                }
+            }
+            Err(i) => self.last_cited.insert(i, (item.id.clone(), cited)),
+        }
     }
 
     /// Clears the cite history (`renderAll`, `citationResetPosition`).
@@ -693,7 +771,7 @@ impl Engine<'_> {
     ) -> Result<Vec<Output>, EvalError> {
         let Some(&n) = self.index.get(&item.id) else {
             self.warnings
-                .insert(format!("citation {} not found", item.id));
+                .push(format!("citation {} not found", item.id));
             return Ok(vec![Output::Literal(output::add_font_weight(
                 crate::types::FontWeight::Bold,
                 output::from_text(&format!("{}?", item.id)),
@@ -706,7 +784,7 @@ impl Engine<'_> {
             style: self.style,
             locale: self.locale,
             reference,
-            disamb: self.disamb.get(&item.id),
+            disamb: self.disamb.get(n),
             abbreviations: self.abbreviations,
             name_format: name_format.clone(),
             locator: item.locator.as_deref(),

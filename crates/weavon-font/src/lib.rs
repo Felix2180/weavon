@@ -31,7 +31,7 @@ pub use error::{FontError, FontLimits};
 pub use face::{CidSystemInfo, Face, GlyphId, OutlineFormat, PathSink, Rect, VMetrics};
 pub use facedata::FaceData;
 pub use shape::{FontStack, ShapedGlyph, ShapedRun, shape};
-pub use subset::{GlyphSet, SubsetFont, subset_truetype, to_unicode_cmap};
+pub use subset::{GidMap, GlyphSet, SubsetFont, subset_truetype, to_unicode_cmap};
 pub use text::{
     BidiRun, BreakOpportunity, Direction, line_break_opportunities, needs_complex_shaper,
     reorder_bidi,

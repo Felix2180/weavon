@@ -1,6 +1,8 @@
 //! Reads the collation columns that the build script packs.
 
-use super::{Element, Node, Table};
+use weavon_ast::SortCold as _;
+
+use super::{Element, Node, Table, child_key};
 
 struct Column<'a>(&'a [u8]);
 
@@ -69,6 +71,8 @@ pub(super) fn parse(data: &[u8]) -> Option<Table> {
     };
 
     let (mut prev_start, mut prev_primary) = (0, 0);
+    let mut singles_sorted = false;
+    let mut extra_children: Vec<(u64, u32)> = Vec::new();
     for &length in lengths.0 {
         let count = length >> 5;
         let mut code_points = [0; 7];
@@ -84,24 +88,58 @@ pub(super) fn parse(data: &[u8]) -> Option<Table> {
             let l3 = tertiary.byte()?;
             table.elements.push(Element::from_weights(l1, l2, l3));
         }
-        let node = table.insert(code_points.get(..usize::from(count))?);
+        let cps = code_points.get(..usize::from(count))?;
+        let node = if cps.len() == 1 && !singles_sorted {
+            let child = u32::try_from(table.nodes.len()).ok()?;
+            table.nodes.push(Node::default());
+            table.children.push((child_key(0, cps[0]), child));
+            child as usize
+        } else {
+            if !singles_sorted {
+                table.children.sort_cold_by_key(|&(k, _)| k);
+                singles_sorted = true;
+            }
+            let mut cur = 0u32;
+            for &cp in cps {
+                let key = child_key(cur, cp);
+                cur = if let Ok(i) = table.children.binary_search_by_key(&key, |&(k, _)| k) {
+                    table.children[i].1
+                } else if let Ok(i) = extra_children.binary_search_by_key(&key, |&(k, _)| k) {
+                    extra_children[i].1
+                } else {
+                    let child = u32::try_from(table.nodes.len()).ok()?;
+                    table.nodes.push(Node::default());
+                    let idx = extra_children.partition_point(|&(k, _)| k < key);
+                    extra_children.insert(idx, (key, child));
+                    child
+                };
+            }
+            cur as usize
+        };
         table.nodes.get_mut(node)?.value = Some((start, weights));
     }
+    table.children.extend(extra_children);
+    table.children.sort_cold_by_key(|&(k, _)| k);
 
     let (mut cp, mut prev_value) = (0u32, 0);
     for &length in decomp_lengths.0 {
         cp = cp.checked_add(decomp_starts.varint()?)?;
-        let values = (0..length)
-            .map(|_| decomp_values.signed_delta(&mut prev_value, 0))
-            .collect::<Option<_>>()?;
-        table.decompositions.insert(cp, values);
+        let start = u32::try_from(table.decomp_values.len()).ok()?;
+        for _ in 0..length {
+            table
+                .decomp_values
+                .push(decomp_values.signed_delta(&mut prev_value, 0)?);
+        }
+        table.decompositions.push((cp, start, length));
     }
+    table.decompositions.sort_cold_by_key(|&(k, _, _)| k);
 
     let mut cp = 0u32;
     for &class in class_values.0 {
         cp = cp.checked_add(class_starts.varint()?)?;
-        table.classes.insert(cp, class);
+        table.classes.push((cp, class));
     }
+    table.classes.sort_cold_by_key(|&(k, _)| k);
     let columns = [
         starts,
         tails,

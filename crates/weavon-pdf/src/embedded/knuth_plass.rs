@@ -205,10 +205,12 @@ impl Prefix {
         let mut next_box = vec![n; n + 1];
         let mut next = n;
         for idx in (0..n).rev() {
-            if matches!(items[idx], KpItem::Box { .. }) {
+            if matches!(items.get(idx), Some(KpItem::Box { .. })) {
                 next = idx;
             }
-            next_box[idx] = next;
+            if let Some(slot) = next_box.get_mut(idx) {
+                *slot = next;
+            }
         }
         Self {
             w,
@@ -283,7 +285,7 @@ pub(super) fn break_paragraph(
     let mut start = 0usize;
     for (idx, piece) in pieces.iter().enumerate() {
         if matches!(piece, Piece::Break) {
-            let sub = &pieces[start..idx];
+            let sub = pieces.get(start..idx).unwrap_or_default();
             let mut sub_lines = break_subparagraph(sub, config, &mut work_budget, ts);
             if sub_lines.is_empty() {
                 sub_lines.push(Line::default());
@@ -295,7 +297,7 @@ pub(super) fn break_paragraph(
             start = idx + 1;
         }
     }
-    let tail = &pieces[start..];
+    let tail = pieces.get(start..).unwrap_or_default();
     if !tail.is_empty() {
         out.extend(break_subparagraph(tail, config, &mut work_budget, ts));
     }
@@ -562,7 +564,13 @@ fn build_items(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> Optio
                     if offset <= prev || offset >= clean.len() || !clean.is_char_boundary(offset) {
                         continue;
                     }
-                    push_text_box(&mut items, &clean[prev..offset], *style_id, expandable, ts);
+                    push_text_box(
+                        &mut items,
+                        clean.get(prev..offset).unwrap_or(""),
+                        *style_id,
+                        expandable,
+                        ts,
+                    );
                     items.push(KpItem::Penalty {
                         width: hyphen_w,
                         penalty: HYPHEN_PENALTY,
@@ -576,7 +584,13 @@ fn build_items(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> Optio
                     }
                     prev = offset;
                 }
-                push_text_box(&mut items, &clean[prev..], *style_id, expandable, ts);
+                push_text_box(
+                    &mut items,
+                    clean.get(prev..).unwrap_or(""),
+                    *style_id,
+                    expandable,
+                    ts,
+                );
                 has_box = true;
             }
             Piece::Image(image) => {
@@ -763,11 +777,16 @@ fn line_right_protrusion(
     {
         return hyphen_right_prot.min(max_right);
     }
-    if let Some(idx) = prefix.prev_box[b.min(items.len())].filter(|&idx| idx >= start)
-        && let KpItem::Box {
+    if let Some(idx) = prefix
+        .prev_box
+        .get(b.min(items.len()))
+        .copied()
+        .flatten()
+        .filter(|&idx| idx >= start)
+        && let Some(KpItem::Box {
             payload: BoxPayload::Text { right_prot, .. },
             ..
-        } = &items[idx]
+        }) = items.get(idx)
     {
         return right_prot.min(max_right);
     }
@@ -802,7 +821,7 @@ fn solve_dp(
     emergency_stretch: f64,
     work_budget: &mut usize,
 ) -> Option<Vec<usize>> {
-    let first_start = prefix.next_box[0];
+    let first_start = prefix.next_box.first().copied().unwrap_or(items.len());
     if first_start >= items.len() {
         return None;
     }
@@ -862,16 +881,23 @@ fn solve_dp(
             }
             *work_budget -= 1;
 
-            let a = nodes[a_idx];
+            let Some(&a) = nodes.get(a_idx) else {
+                continue;
+            };
             let start = a.next_start;
             if start >= items.len() || b < start {
                 continue;
             }
 
-            let actual_w = (prefix.w[b] - prefix.w[start]) + pen_w;
-            let y = prefix.y[b] - prefix.y[start];
-            let z = prefix.z[b] - prefix.z[start];
-            let exp_w = prefix.exp[b] - prefix.exp[start];
+            let actual_w = (prefix.w.get(b).copied().unwrap_or(0.0)
+                - prefix.w.get(start).copied().unwrap_or(0.0))
+                + pen_w;
+            let y = prefix.y.get(b).copied().unwrap_or(0.0)
+                - prefix.y.get(start).copied().unwrap_or(0.0);
+            let z = prefix.z.get(b).copied().unwrap_or(0.0)
+                - prefix.z.get(start).copied().unwrap_or(0.0);
+            let exp_w = prefix.exp.get(b).copied().unwrap_or(0.0)
+                - prefix.exp.get(start).copied().unwrap_or(0.0);
             let right_prot = line_right_protrusion(items, prefix, start, b, is_final, config);
             let target_w = config.width + a.next_left_prot + right_prot;
 
@@ -959,11 +985,16 @@ fn solve_dp(
         }
 
         // Insert up to 4 best nodes (one per fitness class) at break `b`.
-        let next_start = prefix.next_box[(b + 1).min(items.len())];
+        let next_start = prefix
+            .next_box
+            .get((b + 1).min(items.len()))
+            .copied()
+            .unwrap_or(items.len());
         let next_left_prot = line_left_protrusion(items, next_start, config);
         for (class, candidate) in best.into_iter().enumerate() {
             if let Some((prev_idx, total_demerits)) = candidate {
                 let new_idx = nodes.len();
+                let prev_line_no = nodes.get(prev_idx).map_or(0, |n| n.line_no);
                 nodes.push(Node {
                     pos: b,
                     next_start,
@@ -972,7 +1003,7 @@ fn solve_dp(
                     flagged,
                     demerits: total_demerits,
                     prev: Some(prev_idx),
-                    line_no: nodes[prev_idx].line_no + 1,
+                    line_no: prev_line_no + 1,
                 });
                 next_active.push(new_idx);
             }
@@ -985,17 +1016,23 @@ fn solve_dp(
     }
 
     // Pick minimum-demerit path ending at the final forced break.
-    let final_pos = items.len() - 1;
+    let final_pos = items.len().saturating_sub(1);
     let best_end = active
         .iter()
         .copied()
-        .filter(|&idx| nodes[idx].pos == final_pos)
-        .min_by(|&a, &b| nodes[a].demerits.total_cmp(&nodes[b].demerits))?;
+        .filter(|&idx| nodes.get(idx).is_some_and(|n| n.pos == final_pos))
+        .min_by(|&a, &b| {
+            let da = nodes.get(a).map_or(f64::INFINITY, |n| n.demerits);
+            let db = nodes.get(b).map_or(f64::INFINITY, |n| n.demerits);
+            da.total_cmp(&db)
+        })?;
 
     let mut breaks = Vec::new();
     let mut cur = Some(best_end);
     while let Some(idx) = cur {
-        let node = nodes[idx];
+        let Some(&node) = nodes.get(idx) else {
+            break;
+        };
         if node.line_no > 0 {
             breaks.push(node.pos);
         }
@@ -1022,13 +1059,20 @@ fn build_lines(
 
     for (line_idx, &brk) in breaks.iter().enumerate() {
         let is_final = line_idx + 1 == breaks.len();
-        let start = prefix.next_box[line_start_search.min(items.len())];
+        let start = prefix
+            .next_box
+            .get(line_start_search.min(items.len()))
+            .copied()
+            .unwrap_or(items.len());
         line_start_search = brk + 1;
 
         let mut line = Line::default();
         // Attach any anchors whose item index falls before this break.
-        while anchor_cursor < anchors.len() && (anchors[anchor_cursor].0 <= brk || is_final) {
-            line.anchors.push(anchors[anchor_cursor].1.clone());
+        while let Some((idx, name)) = anchors.get(anchor_cursor) {
+            if *idx > brk && !is_final {
+                break;
+            }
+            line.anchors.push(name.clone());
             anchor_cursor += 1;
         }
         if start >= items.len() || brk < start {
@@ -1040,7 +1084,11 @@ fn build_lines(
 
         // Trim trailing glue/penalties before `brk`.
         let mut end = brk;
-        while end > start && matches!(items[end - 1], KpItem::Glue { .. } | KpItem::Penalty { .. })
+        while end > start
+            && matches!(
+                items.get(end - 1),
+                Some(KpItem::Glue { .. } | KpItem::Penalty { .. })
+            )
         {
             end -= 1;
         }
@@ -1058,11 +1106,12 @@ fn build_lines(
         let left_prot = line_left_protrusion(items, start, config);
         let right_prot = line_right_protrusion(items, prefix, start, brk, is_final, config);
         let justify = config.align == Align::Justify && !is_final;
+        let line_items = items.get(start..end).unwrap_or_default();
 
         if !justify {
             // Non-justified line (or flush-left final line): merge consecutive
             // same-style text runs cleanly via `Line::push`.
-            for item in &items[start..end] {
+            for item in line_items {
                 match item {
                     KpItem::Box { payload, width, .. } => {
                         push_payload(&mut line, payload, *width, ts);
@@ -1095,7 +1144,7 @@ fn build_lines(
         // 1. Collect runs, merging adjacent same-style non-space text fragments
         //    (e.g. unsplit hyphenation syllables) into whole words.
         let mut raw_segs: Vec<(Seg, bool)> = Vec::new(); // (seg, is_space)
-        for item in &items[start..end] {
+        for item in line_items {
             match item {
                 KpItem::Box { payload, width, .. } => {
                     push_justified_payload(&mut raw_segs, payload, *width);

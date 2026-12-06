@@ -5,8 +5,6 @@
 //! `after <id>` dependencies, durations (`5d`, `2w`, `12h`, etc.), timeline
 //! header ticks, gridlines, and horizontal task bars / milestone diamonds.
 
-use std::collections::BTreeMap;
-
 use super::graph::{Limits, MAX_GROUPS, check_label};
 use super::svg::{Anchor, FONT_SIZE, STROKE, Svg, text_width};
 
@@ -54,14 +52,14 @@ pub(crate) fn render_gantt(
     body: &[(usize, &str)],
     limits: Limits,
     ids: &str,
-) -> Result<String, String> {
+) -> crate::StrResult<String> {
     let mut title: Option<String> = None;
     let mut date_order = DateOrder::Ymd;
     let mut axis_format: Option<String> = None;
     let mut sections: Vec<String> = Vec::new();
     let mut current_section: Option<usize> = None;
     let mut tasks: Vec<Task> = Vec::new();
-    let mut task_ends: BTreeMap<String, f64> = BTreeMap::new();
+    let mut task_ends: Vec<(String, f64)> = Vec::new();
     let mut last_end: Option<f64> = None;
     let mut has_calendar_dates = false;
 
@@ -70,7 +68,7 @@ pub(crate) fn render_gantt(
         if line.is_empty() {
             continue;
         }
-        let fail = |msg: String| format!("line {line_number}: {msg}");
+        let fail = |msg: crate::StrErr| msg.at_line(line_number);
         let (first, rest) = match line.split_once(char::is_whitespace) {
             Some((f, r)) => (f, r.trim()),
             None => (line, ""),
@@ -96,9 +94,12 @@ pub(crate) fn render_gantt(
             }
             "section" => {
                 if sections.len() >= MAX_GROUPS {
-                    return Err(fail(format!(
-                        "the Gantt chart has more than {MAX_GROUPS} sections (the group limit)"
-                    )));
+                    return Err(fail(
+                        format!(
+                            "the Gantt chart has more than {MAX_GROUPS} sections (the group limit)"
+                        )
+                        .into(),
+                    ));
                 }
                 check_label(rest).map_err(fail)?;
                 sections.push(rest.to_owned());
@@ -113,17 +114,20 @@ pub(crate) fn render_gantt(
         // Task line: `Task Name : meta...`
         let Some((name, meta)) = line.split_once(':') else {
             let shown: String = line.chars().take(28).collect();
-            return Err(fail(format!("cannot read Gantt statement '{shown}'")));
+            return Err(fail(
+                format!("cannot read Gantt statement '{shown}'").into(),
+            ));
         };
         if tasks.len() >= limits.max_nodes {
             return Err(format!(
                 "the Gantt chart has more than {} tasks (the node limit)",
                 limits.max_nodes
-            ));
+            )
+            .into());
         }
         let label = name.trim();
         if label.is_empty() {
-            return Err(fail("a Gantt task has no name".to_owned()));
+            return Err(fail("a Gantt task has no name".into()));
         }
         check_label(label).map_err(fail)?;
 
@@ -139,14 +143,17 @@ pub(crate) fn render_gantt(
         .map_err(fail)?;
 
         if let Some(id) = task.0 {
-            task_ends.insert(id, task.1.end_day);
+            match task_ends.binary_search_by(|(k, _)| k.as_str().cmp(id.as_str())) {
+                Ok(i) => task_ends[i].1 = task.1.end_day,
+                Err(i) => task_ends.insert(i, (id, task.1.end_day)),
+            }
         }
         last_end = Some(task.1.end_day);
         tasks.push(task.1);
     }
 
     if tasks.is_empty() {
-        return Err("the Gantt chart has no tasks".to_owned());
+        return Err("the Gantt chart has no tasks".into());
     }
 
     draw_gantt(
@@ -183,10 +190,10 @@ fn parse_task(
     meta: &str,
     section: Option<usize>,
     date_order: DateOrder,
-    task_ends: &BTreeMap<String, f64>,
+    task_ends: &[(String, f64)],
     last_end: Option<f64>,
     has_calendar_dates: &mut bool,
-) -> Result<(Option<String>, Task), String> {
+) -> crate::StrResult<(Option<String>, Task)> {
     let mut flags = TaskFlags::default();
     let mut tokens: Vec<&str> = Vec::new();
     for raw in meta.split(',') {
@@ -214,8 +221,9 @@ fn parse_task(
             let mut max_end: Option<f64> = None;
             for dep in after_rest.split_whitespace() {
                 let dep_end = task_ends
-                    .get(dep)
-                    .copied()
+                    .binary_search_by(|(k, _)| k.as_str().cmp(dep))
+                    .ok()
+                    .map(|i| task_ends[i].1)
                     .ok_or_else(|| format!("unknown task dependency '{dep}'"))?;
                 max_end = Some(max_end.map_or(dep_end, |cur| cur.max(dep_end)));
             }
@@ -255,7 +263,7 @@ fn parse_task(
         || !(end_day - start_day).is_finite()
         || (end_day - start_day) > MAX_TIMELINE_SPAN_DAYS
     {
-        return Err("Gantt task dates exceed the supported timeline range".to_owned());
+        return Err("Gantt task dates exceed the supported timeline range".into());
     }
 
     Ok((
@@ -274,7 +282,7 @@ fn parse_task(
 ///
 /// Uses character-safe suffix stripping so multibyte Unicode task IDs never
 /// slice inside a UTF-8 code point, and rejects out-of-range durations.
-fn parse_duration(tok: &str) -> Result<Option<f64>, String> {
+fn parse_duration(tok: &str) -> crate::StrResult<Option<f64>> {
     let tok = tok.trim();
     let Some(unit) = tok.chars().next_back() else {
         return Ok(None);
@@ -303,13 +311,11 @@ fn parse_duration(tok: &str) -> Result<Option<f64>, String> {
         return Ok(None);
     };
     if !val.is_finite() || val < 0.0 {
-        return Err(format!("Gantt task duration '{tok}' is out of range"));
+        return Err(format!("Gantt task duration '{tok}' is out of range").into());
     }
     let days = val * multiplier;
     if !days.is_finite() || days > MAX_DURATION_DAYS {
-        return Err(format!(
-            "Gantt task duration '{tok}' exceeds the supported limit"
-        ));
+        return Err(format!("Gantt task duration '{tok}' exceeds the supported limit").into());
     }
     Ok(Some(days))
 }
@@ -438,7 +444,7 @@ fn draw_gantt(
     is_calendar: bool,
     axis_format: Option<&str>,
     ids: &str,
-) -> Result<String, String> {
+) -> crate::StrResult<String> {
     let mut min_day = f64::INFINITY;
     let mut max_day = f64::NEG_INFINITY;
     for t in tasks {
@@ -446,11 +452,11 @@ fn draw_gantt(
         max_day = max_day.max(t.end_day);
     }
     if !min_day.is_finite() || !max_day.is_finite() {
-        return Err("the Gantt chart has non-finite task dates".to_owned());
+        return Err("the Gantt chart has non-finite task dates".into());
     }
     let raw_span = max_day - min_day;
     if !raw_span.is_finite() || raw_span > MAX_TIMELINE_SPAN_DAYS {
-        return Err("the Gantt chart timeline span exceeds the supported range".to_owned());
+        return Err("the Gantt chart timeline span exceeds the supported range".into());
     }
     let mut span = raw_span.max(1.0);
     // Add slight right breathing room for milestones / labels at the end.
@@ -458,7 +464,7 @@ fn draw_gantt(
     max_day += pad_days;
     span = max_day - min_day;
     if !max_day.is_finite() || !span.is_finite() || span <= 0.0 {
-        return Err("the Gantt chart timeline span exceeds the supported range".to_owned());
+        return Err("the Gantt chart timeline span exceeds the supported range".into());
     }
 
     // Build visual rows (section headers interleaved with tasks).

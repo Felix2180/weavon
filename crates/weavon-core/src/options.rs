@@ -112,7 +112,7 @@ impl FromIterator<Text> for Abbreviations {
 ///
 /// Make a value with `ReaderOptions::default()` and set fields, so that a new
 /// field does not break the code.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ReaderOptions {
     /// The enabled syntax extensions.
@@ -148,6 +148,28 @@ pub struct ReaderOptions {
     /// so `version: 3.10` stays `3.10` and does not become `3.1`. The
     /// default is `false`, the behaviour of Pandoc 3.13.
     pub preserve_yaml_types: bool,
+}
+
+impl Clone for ReaderOptions {
+    #[inline(never)]
+    fn clone(&self) -> Self {
+        Self {
+            extensions: self.extensions,
+            standalone: self.standalone,
+            columns: self.columns,
+            tab_stop: self.tab_stop,
+            indented_code_classes: self.indented_code_classes.clone(),
+            abbreviations: self.abbreviations.clone(),
+            default_image_extension: self.default_image_extension.clone(),
+            track_changes: self.track_changes,
+            strip_comments: self.strip_comments,
+            typst_inputs: self.typst_inputs.clone(),
+            ipynb_output: self.ipynb_output,
+            output_format: self.output_format.clone(),
+            native_features: self.native_features,
+            preserve_yaml_types: self.preserve_yaml_types,
+        }
+    }
 }
 
 impl Default for ReaderOptions {
@@ -313,7 +335,7 @@ pub enum HighlightMethod {
 /// The coordinator adds a field when a writer needs one. Make a value with
 /// `WriterOptions::default()` and set fields, so that a new field does not
 /// break the code.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 #[non_exhaustive]
 pub struct WriterOptions {
     /// The template for standalone output. `None` gives a fragment.
@@ -407,6 +429,57 @@ pub struct WriterOptions {
     /// The caller sets it from the conversion mode, so a writer never reads
     /// the mode. The default is `false`, the behaviour of Pandoc 3.13.
     pub native_features: bool,
+}
+
+impl Clone for WriterOptions {
+    #[inline(never)]
+    fn clone(&self) -> Self {
+        WriterOptions {
+            template: self.template.clone(),
+            variables: self.variables.clone(),
+            tab_stop: self.tab_stop,
+            table_of_contents: self.table_of_contents,
+            list_of_figures: self.list_of_figures,
+            list_of_tables: self.list_of_tables,
+            incremental: self.incremental,
+            html_math_method: self.html_math_method.clone(),
+            number_sections: self.number_sections,
+            number_offset: self.number_offset.clone(),
+            section_divs: self.section_divs,
+            extensions: self.extensions,
+            reference_links: self.reference_links,
+            dpi: self.dpi,
+            wrap_text: self.wrap_text,
+            columns: self.columns,
+            email_obfuscation: self.email_obfuscation,
+            identifier_prefix: self.identifier_prefix.clone(),
+            cite_method: self.cite_method,
+            html_q_tags: self.html_q_tags,
+            slide_level: self.slide_level,
+            top_level_division: self.top_level_division,
+            listings: self.listings,
+            highlight_method: self.highlight_method.clone(),
+            highlight_style: self.highlight_style.clone(),
+            highlight_theme: self.highlight_theme.clone(),
+            setext_headers: self.setext_headers,
+            list_tables: self.list_tables,
+            epub_subdirectory: self.epub_subdirectory.clone(),
+            epub_metadata: self.epub_metadata.clone(),
+            epub_fonts: self.epub_fonts.clone(),
+            epub_title_page: self.epub_title_page,
+            split_level: self.split_level,
+            chunk_template: self.chunk_template.clone(),
+            toc_depth: self.toc_depth,
+            reference_doc: self.reference_doc.clone(),
+            reference_location: self.reference_location,
+            figure_caption_position: self.figure_caption_position,
+            table_caption_position: self.table_caption_position,
+            syntax_definitions: self.syntax_definitions.clone(),
+            prefer_ascii: self.prefer_ascii,
+            link_images: self.link_images,
+            native_features: self.native_features,
+        }
+    }
 }
 
 impl Default for WriterOptions {

@@ -10,6 +10,8 @@ use std::{
 
 #[path = "src/class.rs"]
 mod class;
+#[path = "data/format_symbols.rs"]
+mod format_symbols;
 #[path = "data/symbols.rs"]
 mod table;
 #[path = "data/unprintable.rs"]
@@ -24,6 +26,7 @@ fn write_varint(out: &mut impl Write, mut value: u32) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
+    println!("cargo:rerun-if-changed=data/format_symbols.rs");
     println!("cargo:rerun-if-changed=data/symbols.rs");
     println!("cargo:rerun-if-changed=data/unprintable.rs");
     println!("cargo:rerun-if-changed=src/class.rs");
@@ -75,6 +78,41 @@ fn main() -> io::Result<()> {
         write_varint(&mut raw, gap)?;
         write_varint(&mut raw, span)?;
         prev = end;
+    }
+    let mut extra_text = String::new();
+    let mut intern = |s: &str| -> io::Result<(u16, u16)> {
+        if let Some(pos) = extra_text.find(s) {
+            let start = u16::try_from(pos).map_err(io::Error::other)?;
+            let end = u16::try_from(pos + s.len()).map_err(io::Error::other)?;
+            return Ok((start, end));
+        }
+        let start = u16::try_from(extra_text.len()).map_err(io::Error::other)?;
+        extra_text.push_str(s);
+        let end = u16::try_from(extra_text.len()).map_err(io::Error::other)?;
+        Ok((start, end))
+    };
+    type SpanPair = ((u16, u16), (u16, u16));
+    let mut format_tables: [Vec<SpanPair>; 3] = Default::default();
+    for (slot, rows) in format_tables.iter_mut().zip([
+        format_symbols::TYPST,
+        format_symbols::EQN,
+        format_symbols::STARMATH,
+    ]) {
+        let mut sorted: Vec<(&str, &str)> = rows.to_vec();
+        sorted.sort_by(|a, b| a.0.cmp(b.0));
+        for (k, v) in sorted {
+            let ks = intern(k)?;
+            let vs = intern(v)?;
+            slot.push((ks, vs));
+        }
+    }
+    write_len(&mut raw, extra_text.len())?;
+    raw.write_all(extra_text.as_bytes())?;
+    for rows in &format_tables {
+        write_rows(&mut raw, rows, |out, (first, second)| {
+            write_span(out, first)?;
+            write_span(out, second)
+        })?;
     }
     std::fs::write(out.join("symbols.zlib"), weavon_buildutil::zlib(&raw)?)?;
     Ok(())

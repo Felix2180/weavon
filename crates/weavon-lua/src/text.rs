@@ -70,7 +70,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
             };
             Ok(vec![Value::String(lua.create_string(bytes)?)])
         }
-        other => Err(PeekError::Thrown(format!(
+        other => Err(PeekError::throw(format!(
             "internal error: unknown function {other}"
         ))),
     }
@@ -210,13 +210,13 @@ fn encode_error(c: char) -> PeekError {
     } else {
         format!("\\{}", u32::from(c))
     };
-    PeekError::Thrown(format!(
+    PeekError::throw(format!(
         "recoverEncode: invalid argument (cannot encode character '{shown}')"
     ))
 }
 
 fn decode_error(byte: u8) -> PeekError {
-    PeekError::Thrown(format!(
+    PeekError::throw(format!(
         "recoverDecode: invalid argument (cannot decode byte sequence starting from {byte})"
     ))
 }
@@ -244,7 +244,7 @@ impl Encoding {
             "LATIN1" | "ISO88591" | "L1" => Kind::Latin1,
             "ASCII" | "USASCII" => Kind::Ascii,
             _ => {
-                return Err(PeekError::Thrown(format!(
+                return Err(PeekError::throw(format!(
                     "mkTextEncoding: does not exist (unknown encoding:{name})"
                 )));
             }

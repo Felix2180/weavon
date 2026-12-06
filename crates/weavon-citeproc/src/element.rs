@@ -1,9 +1,7 @@
 //! Formatting attributes, the locale element, terms and dates: a port of
 //! `Citeproc.Element` (citeproc 0.14.1.1, BSD-2-Clause, see `NOTICE.md`).
 
-use std::collections::BTreeMap;
-
-use crate::error::CiteprocError;
+use crate::error::{CiteResult, CiteprocError};
 use crate::lang::parse_lang;
 use crate::types::{
     DatePart, DatePartForm, DatePartName, DateType, DisplayStyle, Element, ElementType, FontStyle,
@@ -82,26 +80,37 @@ pub(crate) fn term_form(value: Option<&str>) -> TermForm {
 }
 
 /// A `locale` element (`pLocale`).
-pub(crate) fn locale(node: &XmlElement) -> Result<Locale, CiteprocError> {
+pub(crate) fn locale(node: &XmlElement) -> CiteResult<Locale> {
     let language = match node.attr("lang") {
         None => None,
         Some(tag) => Some(parse_lang(tag).map_err(CiteprocError::Parse)?),
     };
     // `mconcat` of attribute maps keeps the first value of each key.
-    let mut style_options: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut punctuation_in_quote: Option<bool> = None;
+    let mut limit_day_ordinals_to_day_1: Option<bool> = None;
     for options in node.children_named("style-options") {
         for (key, value) in &options.attributes {
-            style_options.entry(key.as_str()).or_insert(value.as_str());
+            match key.as_str() {
+                "punctuation-in-quote" if punctuation_in_quote.is_none() => {
+                    punctuation_in_quote = Some(value == "true");
+                }
+                "limit-day-ordinals-to-day-1" if limit_day_ordinals_to_day_1.is_none() => {
+                    limit_day_ordinals_to_day_1 = Some(value == "true");
+                }
+                _ => {}
+            }
         }
     }
-    let mut dates = BTreeMap::new();
+    let mut dates: Vec<(DateType, Element)> = Vec::new();
     for date_node in node.children_named("date") {
         let element = date(date_node);
-        if let ElementType::Date { date_type, .. } = element.kind {
-            dates.entry(date_type).or_insert(element);
+        if let ElementType::Date { date_type, .. } = element.kind
+            && !dates.iter().any(|(dt, _)| *dt == date_type)
+        {
+            dates.push((date_type, element));
         }
     }
-    let mut terms: BTreeMap<String, Vec<(Term, String)>> = BTreeMap::new();
+    let mut terms: Vec<(String, Vec<(Term, String)>)> = Vec::new();
     for term_node in node
         .children_named("terms")
         .flat_map(|t| t.children_named("term"))
@@ -109,17 +118,13 @@ pub(crate) fn locale(node: &XmlElement) -> Result<Locale, CiteprocError> {
         parse_term(&mut terms, term_node)?;
     }
     // The upstream code prepends each term, so the last term of the file comes first.
-    for list in terms.values_mut() {
+    for (_, list) in &mut terms {
         list.reverse();
     }
     Ok(Locale {
         language,
-        punctuation_in_quote: style_options
-            .get("punctuation-in-quote")
-            .map(|v| *v == "true"),
-        limit_day_ordinals_to_day_1: style_options
-            .get("limit-day-ordinals-to-day-1")
-            .map(|v| *v == "true"),
+        punctuation_in_quote,
+        limit_day_ordinals_to_day_1,
         dates,
         terms,
     })
@@ -133,14 +138,9 @@ fn gender(value: Option<&str>) -> Option<TermGender> {
     }
 }
 
-fn parse_term(
-    terms: &mut BTreeMap<String, Vec<(Term, String)>>,
-    node: &XmlElement,
-) -> Result<(), CiteprocError> {
+fn parse_term(terms: &mut Vec<(String, Vec<(Term, String)>)>, node: &XmlElement) -> CiteResult<()> {
     let Some(name) = node.attr("name") else {
-        return Err(CiteprocError::Parse(
-            "Text node has no name attribute".to_owned(),
-        ));
+        return Err(CiteprocError::Parse("Text node has no name attribute".to_owned()).into());
     };
     // Whitespace alone defines an empty term; other whitespace is kept.
     let unless_blank = |text: String| {
@@ -168,7 +168,14 @@ fn parse_term(
             _ => None,
         },
     };
-    let list = terms.entry(term.name.clone()).or_default();
+    let idx = match terms.binary_search_by(|(k, _)| k.as_str().cmp(term.name.as_str())) {
+        Ok(idx) => idx,
+        Err(idx) => {
+            terms.insert(idx, (term.name.clone(), Vec::new()));
+            idx
+        }
+    };
+    let list = &mut terms[idx].1;
     if single.is_empty() {
         list.push((term, text));
     } else {
@@ -256,24 +263,31 @@ mod tests {
             <term name=\"o\" match=\"x\" gender=\"x\">c</term></terms><terms><term name=\"and\">und</term></terms></locale>";
         let locale = parse_locale(text, 128).unwrap();
         assert_eq!(
-            locale.language.map(|l| (l.language, l.region)),
+            locale
+                .language
+                .as_ref()
+                .map(|l| (l.language.clone(), l.region.clone())),
             Some(("xx".into(), Some("YY".into())))
         );
         assert_eq!(locale.punctuation_in_quote, Some(true));
         assert_eq!(locale.limit_day_ordinals_to_day_1, Some(false));
         assert_eq!(locale.dates.len(), 2);
         assert_eq!(
-            locale.dates[&DateType::LocalizedText]
+            locale
+                .date(DateType::LocalizedText)
+                .unwrap()
                 .formatting
                 .prefix
                 .as_deref(),
             Some("1")
         );
         assert!(matches!(
-            locale.dates[&DateType::LocalizedNumeric].kind,
+            locale.date(DateType::LocalizedNumeric).unwrap().kind,
             ElementType::Date { .. }
         ));
-        let and: Vec<(TermForm, &str)> = locale.terms["and"]
+        let and: Vec<(TermForm, &str)> = locale
+            .term_list("and")
+            .unwrap()
             .iter()
             .map(|(t, s)| (t.form, s.as_str()))
             .collect();
@@ -285,7 +299,9 @@ mod tests {
                 (TermForm::Long, "and")
             ]
         );
-        let page: Vec<(Option<TermNumber>, &str)> = locale.terms["page"]
+        let page: Vec<(Option<TermNumber>, &str)> = locale
+            .term_list("page")
+            .unwrap()
             .iter()
             .map(|(t, s)| (t.number, s.as_str()))
             .collect();
@@ -296,19 +312,24 @@ mod tests {
                 (Some(TermNumber::Plural), "pp.")
             ]
         );
-        assert_eq!(locale.terms["page"][0].0.form, TermForm::Short);
-        assert_eq!(locale.terms["blank"][0].1, "");
-        assert_eq!(locale.terms["ad"][0].1, " AD");
-        let ordinal = &locale.terms["ordinal-01"][0].0;
+        assert_eq!(locale.term_list("page").unwrap()[0].0.form, TermForm::Short);
+        assert_eq!(locale.term_list("blank").unwrap()[0].1, "");
+        assert_eq!(locale.term_list("ad").unwrap()[0].1, " AD");
+        let ordinal = &locale.term_list("ordinal-01").unwrap()[0].0;
         assert_eq!(
             (ordinal.gender_form, ordinal.matching),
             (Some(TermGender::Feminine), Some(TermMatch::LastTwoDigits))
         );
         assert_eq!(
-            locale.terms["month-01"][0].0.gender,
+            locale.term_list("month-01").unwrap()[0].0.gender,
             Some(TermGender::Masculine)
         );
-        let o: Vec<&Term> = locale.terms["o"].iter().map(|(t, _)| t).collect();
+        let o: Vec<&Term> = locale
+            .term_list("o")
+            .unwrap()
+            .iter()
+            .map(|(t, _)| t)
+            .collect();
         assert_eq!(
             (o[0].matching, o[0].gender, o[0].form),
             (None, None, TermForm::Long)
@@ -329,7 +350,7 @@ mod tests {
         assert_eq!(locale, crate::types::Locale::default());
         let single_blank = parse_locale("<locale><terms><term name=\"t\"><single> </single><multiple>x</multiple>y</term></terms></locale>", 128).unwrap();
         assert_eq!(
-            single_blank.terms["t"],
+            single_blank.term_list("t").unwrap(),
             [(Term::named("t"), "y".to_owned())]
         );
     }

@@ -319,9 +319,10 @@ fn clean(source: &str, depth: usize, out: &mut String) {
     }
     let mut rest = source;
     while let Some(c) = rest.chars().next() {
+        let after = rest.get(c.len_utf8()..).unwrap_or("");
         match c {
             '\\' => {
-                let (name, tail) = command(&rest[1..]);
+                let (name, tail) = command(after);
                 rest = tail;
                 apply(name, &mut rest, depth, out);
             }
@@ -330,9 +331,9 @@ fn clean(source: &str, depth: usize, out: &mut String) {
                 clean(inner, depth + 1, out);
                 rest = tail;
             }
-            '}' => rest = &rest[1..],
+            '}' => rest = after,
             '^' | '_' => {
-                let (argument, tail) = argument(&rest[1..]);
+                let (argument, tail) = argument(after);
                 rest = tail;
                 let mut text = String::new();
                 clean(argument, depth + 1, &mut text);
@@ -340,11 +341,11 @@ fn clean(source: &str, depth: usize, out: &mut String) {
             }
             '~' | '&' => {
                 out.push(' ');
-                rest = &rest[1..];
+                rest = after;
             }
             _ => {
                 out.push(c);
-                rest = &rest[c.len_utf8()..];
+                rest = after;
             }
         }
     }
@@ -377,13 +378,16 @@ fn group(text: &str) -> (&str, &str) {
             '}' => {
                 depth -= 1;
                 if depth == 0 {
-                    return (&text[1..index], &text[index + 1..]);
+                    return (
+                        text.get(1..index).unwrap_or(""),
+                        text.get(index + 1..).unwrap_or(""),
+                    );
                 }
             }
             _ => {}
         }
     }
-    (&text[1..], "")
+    (text.get(1..).unwrap_or(""), "")
 }
 
 /// Splits one argument: a group, a command, or one character.
@@ -392,10 +396,10 @@ fn argument(text: &str) -> (&str, &str) {
     match text.chars().next() {
         Some('{') => group(text),
         Some('\\') => {
-            let (name, _) = command(&text[1..]);
-            text.split_at(1 + name.len())
+            let (name, _) = command(text.get(1..).unwrap_or(""));
+            text.split_at_checked(1 + name.len()).unwrap_or((text, ""))
         }
-        Some(c) => text.split_at(c.len_utf8()),
+        Some(c) => text.split_at_checked(c.len_utf8()).unwrap_or((text, "")),
         None => ("", ""),
     }
 }
@@ -438,7 +442,7 @@ fn apply(name: &str, rest: &mut &str, depth: usize, out: &mut String) {
         }
         "sqrt" => {
             if let Some(tail) = rest.trim_start().strip_prefix('[') {
-                *rest = tail.find(']').map_or("", |end| &tail[end + 1..]);
+                *rest = tail.split_once(']').map_or("", |(_, after)| after);
             }
             let radicand = take(rest);
             out.push_str("sqrt(");

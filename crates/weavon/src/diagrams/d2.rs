@@ -6,7 +6,7 @@
 //! { ... }`) and dotted paths (`c.a -> c.b`). Style keys have no effect on
 //! the layout, so the parser skips them.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use weavon_ast::SortCold as _;
 
 use super::graph::{Direction, Edge, Graph, Limits, Shape};
@@ -33,20 +33,20 @@ struct Block {
 struct Parser {
     graph: Graph,
     /// The groups by container path.
-    groups: BTreeMap<String, usize>,
+    groups: HashMap<String, usize>,
     /// Labels of containers that a statement set.
-    labels: BTreeMap<String, String>,
+    labels: HashMap<String, String>,
     /// Shapes and labels of nodes that are not made yet: a block owner
     /// becomes a node only when it has no children.
-    pending: BTreeMap<String, (Option<String>, Option<Shape>)>,
+    pending: Vec<(String, Option<String>, Option<Shape>)>,
 }
 
-pub(crate) fn parse_d2(source: &str, limits: Limits) -> Result<Graph, String> {
+pub(crate) fn parse_d2(source: &str, limits: Limits) -> crate::StrResult<Graph> {
     let mut parser = Parser {
         graph: Graph::new(limits),
-        groups: BTreeMap::new(),
-        labels: BTreeMap::new(),
-        pending: BTreeMap::new(),
+        groups: HashMap::new(),
+        labels: HashMap::new(),
+        pending: Vec::new(),
     };
     let mut stack: Vec<Block> = Vec::new();
     // The owner paths of the blocks with children.
@@ -57,11 +57,9 @@ pub(crate) fn parse_d2(source: &str, limits: Limits) -> Result<Graph, String> {
         if line.is_empty() {
             continue;
         }
-        let fail = |message: String| format!("line {line_number}: {message}");
+        let fail = |message: crate::StrErr| message.at_line(line_number);
         if line == "}" {
-            let block = stack
-                .pop()
-                .ok_or_else(|| fail("a '}' has no '{'".to_owned()))?;
+            let block = stack.pop().ok_or_else(|| fail("a '}' has no '{'".into()))?;
             if !block.edge && !containers.contains(&block.path) {
                 parser.make_pending(&block.path)?;
             }
@@ -86,7 +84,7 @@ pub(crate) fn parse_d2(source: &str, limits: Limits) -> Result<Graph, String> {
             None => (line, false),
         };
         if opens && stack.len() >= MAX_DEPTH {
-            return Err(fail("the blocks are nested too deeply".to_owned()));
+            return Err(fail("the blocks are nested too deeply".into()));
         }
         let (keys, value) = split_value(statement);
         if let Some(arrows) = find_arrows(keys) {
@@ -167,7 +165,7 @@ pub(crate) fn parse_d2(source: &str, limits: Limits) -> Result<Graph, String> {
         }
     }
     if !stack.is_empty() {
-        return Err("a '{' has no closing '}'".to_owned());
+        return Err("a '{' has no closing '}'".into());
     }
     // Containers become groups; their members are the nodes under the path.
     // A dotted path (`cloud.a`) also names a container.
@@ -202,7 +200,13 @@ impl Parser {
                     node.label = label;
                 }
             }
-            None => self.pending.entry(path.to_owned()).or_default().0 = Some(label),
+            None => {
+                if let Some(entry) = self.pending.iter_mut().find(|(k, _, _)| k == path) {
+                    entry.1 = Some(label);
+                } else {
+                    self.pending.push((path.to_owned(), Some(label), None));
+                }
+            }
         }
     }
 
@@ -214,16 +218,30 @@ impl Parser {
                     node.shape = shape;
                 }
             }
-            None => self.pending.entry(path.to_owned()).or_default().1 = Some(shape),
+            None => {
+                if let Some(entry) = self.pending.iter_mut().find(|(k, _, _)| k == path) {
+                    entry.2 = Some(shape);
+                } else {
+                    self.pending.push((path.to_owned(), None, Some(shape)));
+                }
+            }
         }
     }
 
     /// Makes the node for a path, with its pending label and shape.
-    fn make_pending(&mut self, path: &str) -> Result<usize, String> {
+    fn make_pending(&mut self, path: &str) -> crate::StrResult<usize> {
         let is_new = self.graph.find(path).is_none();
         let node = self.graph.node(path)?;
         if is_new {
-            let (label, shape) = self.pending.remove(path).unwrap_or_default();
+            let (label, shape) = self
+                .pending
+                .iter()
+                .position(|(k, _, _)| k == path)
+                .map(|idx| {
+                    let (_, l, s) = self.pending.swap_remove(idx);
+                    (l, s)
+                })
+                .unwrap_or_default();
             if let Some(target) = self.graph.nodes.get_mut(node) {
                 target.label = label
                     .or_else(|| self.labels.get(path).cloned())
@@ -236,7 +254,7 @@ impl Parser {
         Ok(node)
     }
 
-    fn container(&mut self, path: &str) -> Result<(), String> {
+    fn container(&mut self, path: &str) -> crate::StrResult<()> {
         let depth = path.matches('.').count();
         let group = match self.groups.get(path) {
             Some(&group) => group,
@@ -269,19 +287,19 @@ impl Parser {
         keys: &str,
         arrows: &[(usize, usize, bool, bool)],
         value: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> crate::StrResult<()> {
         let mut ends = Vec::new();
         let mut start = 0;
         for &(at, len, _, _) in arrows {
-            ends.push(&keys[start..at]);
+            ends.push(keys.get(start..at).unwrap_or(""));
             start = at + len;
         }
-        ends.push(&keys[start..]);
+        ends.push(keys.get(start..).unwrap_or(""));
         let mut nodes = Vec::with_capacity(ends.len());
         for end in ends {
             let key = unquote(end.trim());
             if key.is_empty() {
-                return Err("a connection has an empty end".to_owned());
+                return Err("a connection has an empty end".into());
             }
             let path = join(prefix, &key);
             let node = self.make_pending(&path)?;
@@ -298,10 +316,10 @@ impl Parser {
             }
         }
         let label = value.map(unquote).filter(|text| !text.is_empty());
-        for (pair, &(_, _, head, tail)) in nodes.windows(2).zip(arrows) {
+        for (&[from, to], &(_, _, head, tail)) in nodes.array_windows::<2>().zip(arrows) {
             self.graph.edge(Edge {
-                from: pair[0],
-                to: pair[1],
+                from,
+                to,
                 label: label.clone(),
                 stroke: Stroke::Solid,
                 head,
@@ -318,8 +336,9 @@ fn find_arrows(keys: &str) -> Option<Vec<(usize, usize, bool, bool)>> {
     let mut found = Vec::new();
     let mut quoted = false;
     let mut at = 0;
-    while let Some(c) = keys[at..].chars().next() {
-        let rest = &keys[at..];
+    while let Some(rest) = keys.get(at..)
+        && let Some(c) = rest.chars().next()
+    {
         if c == '"' {
             quoted = !quoted;
         } else if !quoted
@@ -343,7 +362,10 @@ fn split_value(statement: &str) -> (&str, Option<&str>) {
         match c {
             '"' => quoted = !quoted,
             ':' if !quoted => {
-                return (&statement[..index], Some(statement[index + 1..].trim()));
+                return (
+                    statement.get(..index).unwrap_or(""),
+                    Some(statement.get(index + 1..).unwrap_or("").trim()),
+                );
             }
             _ => {}
         }
@@ -356,7 +378,7 @@ fn strip_comment(line: &str) -> &str {
     for (index, c) in line.char_indices() {
         match c {
             '"' => quoted = !quoted,
-            '#' if !quoted => return &line[..index],
+            '#' if !quoted => return line.get(..index).unwrap_or(""),
             _ => {}
         }
     }

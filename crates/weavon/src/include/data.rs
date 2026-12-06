@@ -7,7 +7,9 @@ use weavon_ast::json::{JsonKind, JsonTape, JsonValue};
 use weavon_ast::{
     Attr, Block, Caption, Cell, ColSpec, Inline, Row, Table, TableBody, TableFoot, TableHead,
 };
-use weavon_core::{Context, Error, Result};
+use weavon_core::{Context, Error};
+
+use crate::WeavonResult as Result;
 
 use super::fail;
 #[cfg(feature = "format-office")]
@@ -88,8 +90,7 @@ pub(crate) fn decode_delimited_bytes<'a>(
     path: &str,
     context: &mut Context,
 ) -> Result<Cow<'a, str>> {
-    if bytes.starts_with(b"\xEF\xBB\xBF") {
-        let rest = &bytes[3..];
+    if let Some(rest) = bytes.strip_prefix(b"\xEF\xBB\xBF") {
         if rest.contains(&0) {
             return Err(fail(
                 context,
@@ -227,7 +228,7 @@ pub(super) fn parse_delimited(
         let (delimiter, quote) = match format {
             DataFormat::Csv => (b',', Some(b'"')),
             DataFormat::Tsv => (b'\t', None),
-            _ => return Err(Error::UnknownReader("tabular".into())),
+            _ => return Err(Error::UnknownReader("tabular".into()).into()),
         };
         let has_header = parse_bool_attr(spec.header, true, path, "header", context)?;
         let limit = parse_usize_attr(spec.limit, path, "limit", context)?;
@@ -585,18 +586,27 @@ pub(super) fn parse_json(
             check_cell_limit(total_rows, selected.len(), max_cells, path, context)?;
 
             // Map only selected key names to their projected slot positions.
-            let mut selected_slots: HashMap<&str, Vec<usize>> =
-                HashMap::with_capacity(selected.len());
+            let mut selected_slots: Vec<(&str, Vec<usize>)> = Vec::with_capacity(selected.len());
             for (slot, &key_idx) in selected.iter().enumerate() {
-                selected_slots
-                    .entry(keys[key_idx].as_str())
-                    .or_default()
-                    .push(slot);
+                let Some(key) = keys.get(key_idx).map(String::as_str) else {
+                    continue;
+                };
+                match selected_slots.binary_search_by(|(k, _)| (*k).cmp(key)) {
+                    Ok(i) => {
+                        if let Some((_, slots)) = selected_slots.get_mut(i) {
+                            slots.push(slot);
+                        }
+                    }
+                    Err(i) => selected_slots.insert(i, (key, vec![slot])),
+                }
             }
 
             let mut rows = Vec::with_capacity(total_rows);
             if has_header {
-                let cells = selected.iter().map(|&idx| text_cell(&keys[idx])).collect();
+                let cells = selected
+                    .iter()
+                    .map(|&idx| text_cell(keys.get(idx).map_or("", String::as_str)))
+                    .collect();
                 rows.push(Row {
                     cells,
                     ..Row::default()
@@ -605,10 +615,14 @@ pub(super) fn parse_json(
             for item in &slice {
                 let mut cells = vec![Cell::default(); selected.len()];
                 for (k, v) in item.entries() {
-                    if let Some(slots) = selected_slots.get(k) {
+                    if let Ok(i) = selected_slots.binary_search_by(|(key, _)| (*key).cmp(k))
+                        && let Some((_, slots)) = selected_slots.get(i)
+                    {
                         let rendered = text_cell(&format_json_cell(v));
                         for &slot in slots {
-                            cells[slot] = rendered.clone();
+                            if let Some(cell) = cells.get_mut(slot) {
+                                *cell = rendered.clone();
+                            }
                         }
                     }
                 }
@@ -653,8 +667,8 @@ pub(super) fn parse_json(
                 return Ok(JsonOutcome::Blocks(Vec::new()));
             }
             // Resolve selected columns BEFORE allocating any row slots.
-            let mut header_names = if has_header {
-                slice[0]
+            let mut header_names = if has_header && let Some(first_row) = slice.first() {
+                first_row
                     .items()
                     .map(|val| format_json_cell(val).trim().to_owned())
                     .collect::<Vec<_>>()
@@ -666,19 +680,25 @@ pub(super) fn parse_json(
                 select_column_indices(&header_names, has_header, spec.columns, path, context)?;
             check_cell_limit(slice.len(), selected.len(), max_cells, path, context)?;
 
-            let mut col_slots: HashMap<usize, Vec<usize>> = HashMap::with_capacity(selected.len());
+            let mut col_slots: Vec<Vec<usize>> = vec![Vec::new(); width];
             for (slot, &col_idx) in selected.iter().enumerate() {
-                col_slots.entry(col_idx).or_default().push(slot);
+                if let Some(slots) = col_slots.get_mut(col_idx) {
+                    slots.push(slot);
+                }
             }
 
             let mut rows = Vec::with_capacity(slice.len());
             for item in &slice {
                 let mut cells = vec![Cell::default(); selected.len()];
                 for (col_idx, val) in item.items().enumerate() {
-                    if let Some(slots) = col_slots.get(&col_idx) {
+                    if let Some(slots) = col_slots.get(col_idx)
+                        && !slots.is_empty()
+                    {
                         let rendered = text_cell(&format_json_cell(val));
                         for &slot in slots {
-                            cells[slot] = rendered.clone();
+                            if let Some(cell) = cells.get_mut(slot) {
+                                *cell = rendered.clone();
+                            }
                         }
                     }
                 }
@@ -942,12 +962,14 @@ fn check_cell_limit(
     })
 }
 
-fn build_table(mut rows: Vec<Row>, width: usize, has_header: bool, spec: &TableSpec<'_>) -> Block {
-    let head_rows = if has_header && !rows.is_empty() {
-        vec![rows.remove(0)]
+fn build_table(rows: Vec<Row>, width: usize, has_header: bool, spec: &TableSpec<'_>) -> Block {
+    let mut rows_iter = rows.into_iter();
+    let head_rows = if has_header {
+        rows_iter.next().into_iter().collect()
     } else {
         Vec::new()
     };
+    let rows: Vec<Row> = rows_iter.collect();
     let caption = match spec.caption.map(str::trim).filter(|c| !c.is_empty()) {
         Some(text) => Caption {
             short: None,
@@ -1035,8 +1057,10 @@ fn text_inlines(text: &str) -> Vec<Inline> {
             if space != in_space {
                 if in_space {
                     parts.push(Inline::Space);
-                } else if pos > start {
-                    parts.push(Inline::Str(line[start..pos].into()));
+                } else if pos > start
+                    && let Some(seg) = line.get(start..pos)
+                {
+                    parts.push(Inline::Str(weavon_core::shared::text_from(seg)));
                 }
                 start = pos;
                 in_space = space;
@@ -1044,8 +1068,10 @@ fn text_inlines(text: &str) -> Vec<Inline> {
         }
         if in_space {
             parts.push(Inline::Space);
-        } else if start < line.len() {
-            parts.push(Inline::Str(line[start..].into()));
+        } else if start < line.len()
+            && let Some(seg) = line.get(start..)
+        {
+            parts.push(Inline::Str(weavon_core::shared::text_from(seg)));
         }
         if lines.peek().is_some() {
             parts.push(Inline::LineBreak);

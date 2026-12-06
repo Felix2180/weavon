@@ -5,7 +5,6 @@
 //! Upstream uses the raw `Formatted` constructor in some places and the
 //! filtering `formatted` in others; this port keeps each choice.
 
-use std::collections::HashMap;
 use weavon_ast::SortCold as _;
 
 use crate::disambiguate::{transform, universe};
@@ -45,7 +44,7 @@ fn keys_of(tagged: Option<&Output>, lead: &str) -> [Option<u64>; 2] {
             ws,
         )) => [
             (!names.is_empty()).then(|| hash_of(&(variable, names))),
-            Some(hash_of(&(variable, format!("{ws:?}")))),
+            Some(hash_of(&(variable, output::output_to_text(ws)))),
         ],
         Some(Output::Tagged(Tag::Date(_), _)) => [None, Some(hash_of(&("date", lead)))],
         _ => [None, None],
@@ -172,7 +171,7 @@ impl Collapse<'_> {
         let items: Vec<Item> = xs.into_iter().map(annotate).collect();
         let affixed = |item: &Item| item.has_prefix || item.has_suffix;
         let mut taken = vec![false; items.len()];
-        let mut index: [HashMap<u64, Vec<usize>>; 2] = Default::default();
+        let mut index: [Vec<(u64, Vec<usize>)>; 2] = Default::default();
         let mut groups: Vec<Vec<usize>> = Vec::new();
         for (i, z) in items.iter().enumerate() {
             // The run that the items from `i` on can take from.
@@ -183,36 +182,55 @@ impl Collapse<'_> {
                     if affixed(w) {
                         break;
                     }
-                    for (k, key) in w.keys.iter().enumerate() {
-                        if let Some(key) = key {
-                            index[k].entry(*key).or_default().push(j);
+                    for (bucket, key) in index.iter_mut().zip(&w.keys) {
+                        if let Some(&key) = key.as_ref() {
+                            match bucket.binary_search_by_key(&key, |&(kk, _)| kk) {
+                                Ok(pos) => {
+                                    if let Some(slot) = bucket.get_mut(pos) {
+                                        slot.1.push(j);
+                                    }
+                                }
+                                Err(pos) => bucket.insert(pos, (key, vec![j])),
+                            }
                         }
                     }
                 }
             }
-            if taken[i] {
+            if taken.get(i).copied().unwrap_or(false) {
                 continue;
             }
-            taken[i] = true;
+            if let Some(slot) = taken.get_mut(i) {
+                *slot = true;
+            }
             let mut group = vec![i];
             if !z.has_suffix {
                 let mut candidates: Vec<usize> = Vec::new();
-                for (k, key) in z.keys.iter().enumerate() {
-                    if let Some(list) = key.and_then(|key| index[k].get(&key)) {
+                for (bucket, key) in index.iter().zip(&z.keys) {
+                    if let Some(pos) =
+                        key.and_then(|key| bucket.binary_search_by_key(&key, |&(kk, _)| kk).ok())
+                        && let Some((_, list)) = bucket.get(pos)
+                    {
                         candidates.extend(list.iter().copied().filter(|j| *j > i));
                     }
                 }
                 candidates.sort_cold();
                 candidates.dedup();
                 for j in candidates {
-                    if !taken[j] && same_names(z, &items[j]) {
-                        taken[j] = true;
+                    if !taken.get(j).copied().unwrap_or(true)
+                        && items.get(j).is_some_and(|w| same_names(z, w))
+                    {
+                        if let Some(slot) = taken.get_mut(j) {
+                            *slot = true;
+                        }
                         group.push(j);
                     }
                 }
-                for (k, key) in z.keys.iter().enumerate() {
-                    if let Some(list) = key.and_then(|key| index[k].get_mut(&key)) {
-                        list.retain(|j| !taken[*j]);
+                for (bucket, key) in index.iter_mut().zip(&z.keys) {
+                    if let Some(pos) =
+                        key.and_then(|key| bucket.binary_search_by_key(&key, |&(kk, _)| kk).ok())
+                        && let Some((_, list)) = bucket.get_mut(pos)
+                    {
+                        list.retain(|j| !taken.get(*j).copied().unwrap_or(false));
                     }
                 }
             }

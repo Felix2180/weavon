@@ -145,7 +145,7 @@ pub fn render_chart_svg(
         labels,
         series,
     };
-    render::render_chart(&resolved)
+    Ok(render::render_chart(&resolved)?)
 }
 
 /// Returns the media bag path for a rendered chart SVG.
@@ -172,7 +172,15 @@ pub fn expand_charts(
     let mut stats = ChartStats::default();
     let mut failure = None;
 
-    walk_blocks_mut(&mut doc.blocks, |block| {
+    #[inline(never)]
+    fn visit(
+        block: &mut Block,
+        options: &ChartOptions,
+        source: Option<&str>,
+        stats: &mut ChartStats,
+        failure: &mut Option<weavon_core::Error>,
+        context: &mut Context,
+    ) {
         if failure.is_some() {
             return;
         }
@@ -189,7 +197,7 @@ pub fn expand_charts(
             return;
         };
         if let Err(error) = context.check_deadline() {
-            failure = Some(error);
+            *failure = Some(error);
             return;
         }
         match render_chart_svg(text, options, context) {
@@ -205,12 +213,23 @@ pub fn expand_charts(
                     format!("the {kind} block is not drawn: {message}"),
                 )
                 .with_help("the code block stays as it is");
-                if let Some(span) = source.as_deref().and_then(|src| find_span(src, text)) {
+                if let Some(span) = source.and_then(|src| find_span(src, text)) {
                     diagnostic = diagnostic.with_span(span);
                 }
                 context.emit_diagnostic(diagnostic);
             }
         }
+    }
+
+    walk_blocks_mut(&mut doc.blocks, |block| {
+        visit(
+            block,
+            options,
+            source.as_deref(),
+            &mut stats,
+            &mut failure,
+            context,
+        );
     });
 
     match failure {

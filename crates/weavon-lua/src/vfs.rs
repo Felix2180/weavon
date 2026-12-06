@@ -411,17 +411,40 @@ fn iso_week(tm: &Tm) -> (i64, i64) {
     (tm.year, week)
 }
 
+/// Appends `value` as decimal digits, left-padded with `pad` to at least `width` characters.
+#[inline(never)]
+fn push_int(out: &mut String, value: i64, width: usize, pad: char) {
+    let neg = value < 0;
+    let mut n = value.unsigned_abs();
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    let digits = &buf[i..];
+    let total = digits.len() + usize::from(neg);
+    if neg && pad == '0' {
+        out.push('-');
+    }
+    for _ in total..width {
+        out.push(pad);
+    }
+    if neg && pad != '0' {
+        out.push('-');
+    }
+    for &b in digits {
+        out.push(char::from(b));
+    }
+}
+
 /// Appends the C-locale `strftime` text of `format` for `tm`. Returns the
 /// bad conversion specifier when `format` has one.
 fn strftime(format: &str, tm: &Tm, offset: i64, out: &mut String) -> Result<(), String> {
-    use std::fmt::Write as _;
-    let name = |names: &[&str], index: i64| -> String {
-        names
-            .get(usize::try_from(index).unwrap_or(0))
-            .copied()
-            .unwrap_or_default()
-            .to_owned()
-    };
     let mut chars = format.chars();
     while let Some(c) = chars.next() {
         if c != '%' {
@@ -443,65 +466,68 @@ fn strftime(format: &str, tm: &Tm, offset: i64, out: &mut String) -> Result<(), 
                 return Err(format!("%{modifier}{spec}"));
             }
         }
-        if spec == 'c' {
-            strftime("%a %b %e %H:%M:%S %Y", tm, offset, out)?;
+        let compound = match spec {
+            'c' => Some("%a %b %e %H:%M:%S %Y"),
+            'D' | 'x' => Some("%m/%d/%y"),
+            'F' => Some("%Y-%m-%d"),
+            'r' => Some("%I:%M:%S %p"),
+            'R' => Some("%H:%M"),
+            'T' | 'X' => Some("%H:%M:%S"),
+            _ => None,
+        };
+        if let Some(sub) = compound {
+            strftime(sub, tm, offset, out)?;
             continue;
         }
         let hour12 = if tm.hour % 12 == 0 { 12 } else { tm.hour % 12 };
-        let weekday = name(&WEEKDAYS, tm.weekday);
-        let month = name(&MONTHS, i64::from(tm.month) - 1);
-        let _ = match spec {
-            'a' => write!(out, "{}", weekday.get(..3).unwrap_or_default()),
-            'A' => write!(out, "{weekday}"),
-            'b' | 'h' => write!(out, "{}", month.get(..3).unwrap_or_default()),
-            'B' => write!(out, "{month}"),
-            'C' => write!(out, "{:02}", tm.year.div_euclid(100)),
-            'd' => write!(out, "{:02}", tm.day),
-            'D' | 'x' => write!(
-                out,
-                "{:02}/{:02}/{:02}",
-                tm.month,
-                tm.day,
-                tm.year.rem_euclid(100)
-            ),
-            'e' => write!(out, "{:2}", tm.day),
-            'F' => write!(out, "{}-{:02}-{:02}", tm.year, tm.month, tm.day),
-            'g' => write!(out, "{:02}", iso_week(tm).0.rem_euclid(100)),
-            'G' => write!(out, "{}", iso_week(tm).0),
-            'H' => write!(out, "{:02}", tm.hour),
-            'I' => write!(out, "{hour12:02}"),
-            'j' => write!(out, "{:03}", tm.yearday + 1),
-            'm' => write!(out, "{:02}", tm.month),
-            'M' => write!(out, "{:02}", tm.minute),
-            'n' => writeln!(out),
-            'p' => write!(out, "{}", if tm.hour < 12 { "AM" } else { "PM" }),
-            'r' => write!(
-                out,
-                "{hour12:02}:{:02}:{:02} {}",
-                tm.minute,
-                tm.second,
-                if tm.hour < 12 { "AM" } else { "PM" }
-            ),
-            'R' => write!(out, "{:02}:{:02}", tm.hour, tm.minute),
-            'S' => write!(out, "{:02}", tm.second),
-            't' => write!(out, "\t"),
-            'T' | 'X' => write!(out, "{:02}:{:02}:{:02}", tm.hour, tm.minute, tm.second),
-            'u' => write!(out, "{}", if tm.weekday == 0 { 7 } else { tm.weekday }),
-            'U' => write!(out, "{:02}", (tm.yearday + 7 - tm.weekday) / 7),
-            'V' => write!(out, "{:02}", iso_week(tm).1),
-            'w' => write!(out, "{}", tm.weekday),
-            'W' => write!(out, "{:02}", (tm.yearday + 7 - (tm.weekday + 6) % 7) / 7),
-            'y' => write!(out, "{:02}", tm.year.rem_euclid(100)),
-            'Y' => write!(out, "{}", tm.year),
+        let weekday = WEEKDAYS
+            .get(usize::try_from(tm.weekday).unwrap_or(0))
+            .copied()
+            .unwrap_or_default();
+        let month = MONTHS
+            .get(usize::from(tm.month).saturating_sub(1))
+            .copied()
+            .unwrap_or_default();
+        match spec {
+            'a' => out.push_str(weekday.get(..3).unwrap_or_default()),
+            'A' => out.push_str(weekday),
+            'b' | 'h' => out.push_str(month.get(..3).unwrap_or_default()),
+            'B' => out.push_str(month),
+            'C' => push_int(out, tm.year.div_euclid(100), 2, '0'),
+            'd' => push_int(out, i64::from(tm.day), 2, '0'),
+            'e' => push_int(out, i64::from(tm.day), 2, ' '),
+            'g' => push_int(out, iso_week(tm).0.rem_euclid(100), 2, '0'),
+            'G' => push_int(out, iso_week(tm).0, 0, '0'),
+            'H' => push_int(out, tm.hour, 2, '0'),
+            'I' => push_int(out, hour12, 2, '0'),
+            'j' => push_int(out, tm.yearday + 1, 3, '0'),
+            'm' => push_int(out, i64::from(tm.month), 2, '0'),
+            'M' => push_int(out, tm.minute, 2, '0'),
+            'n' => out.push('\n'),
+            'p' => out.push_str(if tm.hour < 12 { "AM" } else { "PM" }),
+            'S' => push_int(out, tm.second, 2, '0'),
+            't' => out.push('\t'),
+            'u' => push_int(out, if tm.weekday == 0 { 7 } else { tm.weekday }, 0, '0'),
+            'U' => push_int(out, (tm.yearday + 7 - tm.weekday) / 7, 2, '0'),
+            'V' => push_int(out, iso_week(tm).1, 2, '0'),
+            'w' => push_int(out, tm.weekday, 0, '0'),
+            'W' => push_int(out, (tm.yearday + 7 - (tm.weekday + 6) % 7) / 7, 2, '0'),
+            'y' => push_int(out, tm.year.rem_euclid(100), 2, '0'),
+            'Y' => push_int(out, tm.year, 0, '0'),
             'z' => {
-                let sign = if offset < 0 { '-' } else { '+' };
+                out.push(if offset < 0 { '-' } else { '+' });
                 let minutes = offset.abs() / 60;
-                write!(out, "{sign}{:02}{:02}", minutes / 60, minutes % 60)
+                push_int(out, minutes / 60, 2, '0');
+                push_int(out, minutes % 60, 2, '0');
             }
-            'Z' => write!(out, "{}", if offset == 0 { "GMT" } else { "" }),
-            '%' => write!(out, "%"),
+            'Z' => {
+                if offset == 0 {
+                    out.push_str("GMT");
+                }
+            }
+            '%' => out.push('%'),
             other => return Err(format!("%{other}")),
-        };
+        }
     }
     Ok(())
 }
@@ -518,15 +544,19 @@ fn date(lua: &Lua, host: &mut dyn Host, arguments: &[Value]) -> mlua::Result<Mul
     let tm = broken_down(seconds.saturating_add(offset));
     if format.starts_with("*t") {
         let table = lua.create_table()?;
-        table.set("year", tm.year)?;
-        table.set("month", tm.month)?;
-        table.set("day", tm.day)?;
-        table.set("hour", tm.hour)?;
-        table.set("min", tm.minute)?;
-        table.set("sec", tm.second)?;
-        table.set("wday", tm.weekday + 1)?;
-        table.set("yday", tm.yearday + 1)?;
-        table.set("isdst", false)?;
+        for (key, value) in [
+            ("year", Value::Integer(tm.year)),
+            ("month", Value::Integer(i64::from(tm.month))),
+            ("day", Value::Integer(i64::from(tm.day))),
+            ("hour", Value::Integer(tm.hour)),
+            ("min", Value::Integer(tm.minute)),
+            ("sec", Value::Integer(tm.second)),
+            ("wday", Value::Integer(tm.weekday + 1)),
+            ("yday", Value::Integer(tm.yearday + 1)),
+            ("isdst", Value::Boolean(false)),
+        ] {
+            crate::push::set_value(&table, key, value)?;
+        }
         return success([Value::Table(table)]);
     }
     let mut out = String::new();

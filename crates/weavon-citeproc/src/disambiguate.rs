@@ -5,7 +5,6 @@
 //! The searches that upstream makes over all pairs of items use maps here,
 //! with the same result.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use weavon_ast::SortCold as _;
 
@@ -36,13 +35,13 @@ struct Rendered {
     data: Vec<DisambData>,
 }
 
-type States = HashMap<String, DisambiguationData>;
+type States = Vec<DisambiguationData>;
 
 /// `disambiguateCitations`: the outputs of the citations after
 /// disambiguation.
 pub(crate) fn disambiguate_citations(
     engine: &mut Engine,
-    bib_sort_keys: &HashMap<String, Vec<SortKeyValue>>,
+    bib_sort_keys: &[Vec<SortKeyValue>],
     citations: &[Citation],
 ) -> Result<Vec<Output>, EvalError> {
     let mut ids: Vec<String> = engine.refs.iter().map(|r| r.id.clone()).collect();
@@ -86,8 +85,8 @@ pub(crate) fn disambiguate_citations(
         && rule != GivenNameDisambiguationRule::ByCite
     {
         let names_map = Arc::new(global_names_map(&rendered, rule, lang.as_ref()));
-        for id in &ids {
-            engine.disamb.entry(id.clone()).or_default().name_map = Arc::clone(&names_map);
+        for d in &mut engine.disamb {
+            d.name_map = Arc::clone(&names_map);
         }
         rendered = render_all(engine, &all)?;
     }
@@ -203,22 +202,23 @@ fn group_ambiguities(data: impl Iterator<Item = DisambData>) -> Vec<Vec<DisambDa
     data.sort_cold_by(|a, b| a.rendered.cmp(&b.rendered));
     let mut out = Vec::new();
     let mut start = 0;
-    while start < data.len() {
-        let end = data[start..]
+    while let Some(first) = data.get(start) {
+        let rest = data.get(start..).unwrap_or_default();
+        let end = rest
             .iter()
-            .position(|d| d.rendered != data[start].rendered)
+            .position(|d| d.rendered != first.rendered)
             .map_or(data.len(), |n| start + n);
-        let run = &data[start..end];
+        let run = data.get(start..end).unwrap_or_default();
         start = end;
-        if run.len() < 2 || run[0].rendered.is_empty() {
+        if run.len() < 2 || run.first().is_none_or(|d| d.rendered.is_empty()) {
             continue;
         }
-        let mut seen = HashSet::new();
-        let unique: Vec<DisambData> = run
-            .iter()
-            .filter(|d| seen.insert(d.item.clone()))
-            .cloned()
-            .collect();
+        let mut unique: Vec<DisambData> = Vec::new();
+        for d in run {
+            if !unique.iter().any(|u| u.item == d.item) {
+                unique.push(d.clone());
+            }
+        }
         if unique.len() >= 2 {
             out.push(unique);
         }
@@ -232,7 +232,7 @@ fn global_names_map(
     rendered: &[Rendered],
     rule: GivenNameDisambiguationRule,
     lang: Option<&crate::lang::Lang>,
-) -> BTreeMap<Name, NameHint> {
+) -> Vec<(Name, NameHint)> {
     let mut groups: Vec<&Vec<Name>> = Vec::new();
     for r in rendered {
         for y in universe(&r.output) {
@@ -241,50 +241,56 @@ fn global_names_map(
             }
         }
     }
-    let mut seen = HashSet::new();
-    let relevant: Vec<&Name> = match rule {
+    let mut relevant: Vec<&Name> = Vec::new();
+    match rule {
         GivenNameDisambiguationRule::PrimaryName
-        | GivenNameDisambiguationRule::PrimaryNameWithInitials => groups
-            .iter()
-            .filter_map(|names| names.first())
-            .filter(|n| seen.insert(*n))
-            .collect(),
-        _ => groups
-            .iter()
-            .flat_map(|names| names.iter())
-            .filter(|n| seen.insert(*n))
-            .collect(),
-    };
-    let mut by_short: Vec<(&Option<String>, &Option<String>)> = Vec::new();
-    let mut members: HashMap<(&Option<String>, &Option<String>), Vec<&Name>> = HashMap::new();
-    for name in &relevant {
-        let short = (&name.non_dropping_particle, &name.family);
-        if name.family.is_some() && !members.contains_key(&short) {
-            by_short.push(short);
+        | GivenNameDisambiguationRule::PrimaryNameWithInitials => {
+            for names in &groups {
+                if let Some(n) = names.first()
+                    && !relevant.contains(&n)
+                {
+                    relevant.push(n);
+                }
+            }
         }
-        if name.family.is_some() {
-            members.entry(short).or_default().push(name);
+        _ => {
+            for names in &groups {
+                for n in *names {
+                    if !relevant.contains(&n) {
+                        relevant.push(n);
+                    }
+                }
+            }
         }
     }
-    let mut map = BTreeMap::new();
-    for short in by_short {
-        let Some(names) = members.get(&short) else {
-            continue;
-        };
+    type MemberGroup<'a> = ((&'a Option<String>, &'a Option<String>), Vec<&'a Name>);
+    let mut members: Vec<MemberGroup<'_>> = Vec::new();
+    for name in &relevant {
+        if name.family.is_some() {
+            let short = (&name.non_dropping_particle, &name.family);
+            if let Some((_, list)) = members.iter_mut().find(|(k, _)| *k == short) {
+                list.push(name);
+            } else {
+                members.push((short, vec![name]));
+            }
+        }
+    }
+    let mut map: Vec<(Name, NameHint)> = Vec::new();
+    for (_, names) in members {
         if names.len() <= 1 {
             continue;
         }
         // The names of a group are distinct, so another name with the same
         // initials exists when two names of the group have them.
         let initials: Vec<Option<String>> = names.iter().map(|n| initials(lang, n)).collect();
-        let mut by_initials: HashMap<&str, usize> = HashMap::new();
-        for text in initials.iter().flatten() {
-            *by_initials.entry(text).or_default() += 1;
-        }
-        for (name, initials) in names.iter().zip(&initials) {
-            let initials_match = initials
-                .as_deref()
-                .is_some_and(|text| by_initials.get(text).copied().unwrap_or(0) > 1);
+        for (name, init) in names.iter().zip(&initials) {
+            let initials_match = init.as_deref().is_some_and(|text| {
+                initials
+                    .iter()
+                    .filter(|other| other.as_deref() == Some(text))
+                    .count()
+                    > 1
+            });
             let hint = if initials_match {
                 match rule {
                     GivenNameDisambiguationRule::AllNamesWithInitials
@@ -304,7 +310,14 @@ fn global_names_map(
                 }
             };
             if let Some(hint) = hint {
-                map.insert((*name).clone(), hint);
+                match map.binary_search_by(|(k, _)| k.cmp(name)) {
+                    Ok(idx) => {
+                        if let Some(slot) = map.get_mut(idx) {
+                            slot.1 = hint;
+                        }
+                    }
+                    Err(idx) => map.insert(idx, ((*name).clone(), hint)),
+                }
             }
         }
     }
@@ -321,7 +334,7 @@ fn initials(lang: Option<&crate::lang::Lang>, name: &Name) -> Option<String> {
 struct Disambiguation<'e, 'a, 'k> {
     engine: &'e mut Engine<'a>,
     lang: Option<&'k crate::lang::Lang>,
-    bib_sort_keys: &'k HashMap<String, Vec<SortKeyValue>>,
+    bib_sort_keys: &'k [Vec<SortKeyValue>],
     citations: &'k [Citation],
     rendered: Vec<Rendered>,
     states: States,
@@ -352,11 +365,11 @@ impl Disambiguation<'_, '_, '_> {
         }
         for group in &ambiguities {
             for d in group {
-                self.engine
-                    .disamb
-                    .entry(d.item.clone())
-                    .or_default()
-                    .condition = true;
+                if let Some(&idx) = self.engine.index.get(&d.item)
+                    && let Some(slot) = self.engine.disamb.get_mut(idx)
+                {
+                    slot.condition = true;
+                }
             }
         }
         Ok(())
@@ -365,17 +378,24 @@ impl Disambiguation<'_, '_, '_> {
     /// `refreshAmbiguities` with `refreshCitations`: the citations with a
     /// changed item render again with their earlier positions.
     fn refresh(&mut self) -> Result<Vec<Vec<DisambData>>, EvalError> {
-        let new = &self.engine.disamb;
-        let changed: HashSet<String> = new
-            .keys()
-            .chain(self.states.keys())
-            .filter(|id| new.get(*id) != self.states.get(*id))
-            .cloned()
+        let changed: Vec<bool> = self
+            .engine
+            .disamb
+            .iter()
+            .zip(&self.states)
+            .map(|(a, b)| a != b)
             .collect();
         let style = self.engine.style;
         for (group, (citation, cached)) in (1..).zip(self.citations.iter().zip(&mut self.rendered))
         {
-            if citation.items.iter().any(|i| changed.contains(&i.id)) {
+            if citation.items.iter().any(|i| {
+                self.engine
+                    .index
+                    .get(&i.id)
+                    .and_then(|&idx| changed.get(idx))
+                    .copied()
+                    .unwrap_or(false)
+            }) {
                 let (output, _) = self.engine.eval_layout(
                     &style.citation,
                     group,
@@ -393,8 +413,10 @@ impl Disambiguation<'_, '_, '_> {
     }
 
     fn set(&mut self, id: &str, f: impl FnOnce(&mut DisambiguationData)) {
-        if self.engine.index.contains_key(id) {
-            f(self.engine.disamb.entry(id.to_owned()).or_default());
+        if let Some(&idx) = self.engine.index.get(id)
+            && let Some(slot) = self.engine.disamb.get_mut(idx)
+        {
+            f(slot);
         }
     }
 
@@ -407,7 +429,7 @@ impl Disambiguation<'_, '_, '_> {
         }
         // Key 0 is the empty list of names.
         let mut remaining: Vec<(&DisambData, usize)> = group.iter().map(|d| (d, 0)).collect();
-        let mut keys: HashMap<(usize, Name), usize> = HashMap::new();
+        let mut keys: Vec<(usize, Name)> = Vec::new();
         let mut n = 1usize;
         loop {
             let max_names = remaining
@@ -421,8 +443,13 @@ impl Disambiguation<'_, '_, '_> {
             for (d, key) in &mut remaining {
                 if let Some(name) = d.names.get(n - 1) {
                     let name = name_in_form(self.lang, rule, n - 1, name);
-                    let next = keys.len() + 1;
-                    *key = *keys.entry((*key, name)).or_insert(next);
+                    let target = (*key, name);
+                    if let Some(idx) = keys.iter().position(|k| k == &target) {
+                        *key = idx + 1;
+                    } else {
+                        keys.push(target);
+                        *key = keys.len();
+                    }
                 }
             }
             let done = disambiguated(&remaining);
@@ -461,33 +488,40 @@ impl Disambiguation<'_, '_, '_> {
                 .zip(column.iter().copied())
                 .collect();
             let hinted = self.add_name_hints(&column, &pairs);
-            remaining.retain(|id| !hinted.contains(*id));
+            remaining.retain(|id| !hinted.contains(id));
         }
     }
 
     /// `addNameHint` for each pair of a column.
-    fn add_name_hints(&mut self, column: &[&Name], pairs: &[(&str, &Name)]) -> HashSet<String> {
-        type Family<'n> = (&'n Option<String>, &'n Option<String>);
-        let mut count: HashMap<Family, usize> = HashMap::new();
-        let mut equal: HashMap<&Name, usize> = HashMap::new();
-        let mut by_initials: HashMap<(Family, String), usize> = HashMap::new();
-        for name in column {
-            let family = (&name.family, &name.non_dropping_particle);
-            *count.entry(family).or_default() += 1;
-            *equal.entry(name).or_default() += 1;
-            if let Some(initials) = initials(self.lang, name) {
-                *by_initials.entry((family, initials)).or_default() += 1;
-            }
-        }
-        let mut hinted = HashSet::new();
+    fn add_name_hints<'s>(&mut self, column: &[&Name], pairs: &[(&'s str, &Name)]) -> Vec<&'s str> {
+        let col_initials: Vec<Option<String>> =
+            column.iter().map(|n| initials(self.lang, n)).collect();
+        let mut hinted: Vec<&'s str> = Vec::new();
         for (item, name) in pairs {
             let family = (&name.family, &name.non_dropping_particle);
-            let same = equal.get(name).copied().unwrap_or(0);
-            if count.get(&family).copied().unwrap_or(0) <= same {
+            let mut same = 0usize;
+            let mut fam_count = 0usize;
+            for other in column {
+                if (&other.family, &other.non_dropping_particle) == family {
+                    fam_count += 1;
+                }
+                if *other == *name {
+                    same += 1;
+                }
+            }
+            if fam_count <= same {
                 continue;
             }
-            let initials_match = initials(self.lang, name).is_some_and(|initials| {
-                by_initials.get(&(family, initials)).copied().unwrap_or(0) > same
+            let initials_match = initials(self.lang, name).is_some_and(|init| {
+                column
+                    .iter()
+                    .zip(&col_initials)
+                    .filter(|(other, other_init)| {
+                        (&other.family, &other.non_dropping_particle) == family
+                            && other_init.as_deref() == Some(init.as_str())
+                    })
+                    .count()
+                    > same
             });
             let hint = if initials_match {
                 NameHint::AddGivenName
@@ -496,9 +530,11 @@ impl Disambiguation<'_, '_, '_> {
             };
             let name = (*name).clone();
             self.set(item, |data| {
-                Arc::make_mut(&mut data.name_map).insert(name, hint);
+                data.insert_name_hint(name, hint);
             });
-            hinted.insert((*item).to_owned());
+            if !hinted.contains(item) {
+                hinted.push(*item);
+            }
         }
         hinted
     }
@@ -506,37 +542,45 @@ impl Disambiguation<'_, '_, '_> {
     /// `addYearSuffixes`: the items of each set of companion groups in the
     /// order of the bibliography, the groups in the order of upstream's set.
     fn add_year_suffixes(&mut self, groups: &[Vec<DisambData>]) {
-        let mut membership: HashMap<&DisambData, Vec<usize>> = HashMap::new();
+        let mut membership: Vec<(&DisambData, Vec<usize>)> = Vec::new();
         for (n, group) in groups.iter().enumerate() {
             for d in group {
-                let entry = membership.entry(d).or_default();
-                if entry.last() != Some(&n) {
-                    entry.push(n);
+                if let Some((_, entry)) = membership.iter_mut().find(|(k, _)| *k == d) {
+                    if entry.last() != Some(&n) {
+                        entry.push(n);
+                    }
+                } else {
+                    membership.push((d, vec![n]));
                 }
             }
         }
         let keys = self.bib_sort_keys;
-        let empty = Vec::new();
-        let mut companions: BTreeSet<Vec<DisambData>> = BTreeSet::new();
-        let mut done: HashSet<&Vec<usize>> = HashSet::new();
-        for indices in membership.values() {
-            if !done.insert(indices) {
+        let index = &self.engine.index;
+        let key_of = |id: &str| {
+            index
+                .get(id)
+                .and_then(|&i| keys.get(i))
+                .map_or(&[][..], Vec::as_slice)
+        };
+        let mut companions: Vec<Vec<DisambData>> = Vec::new();
+        let mut done: Vec<&[usize]> = Vec::new();
+        for (_, indices) in &membership {
+            let slice = indices.as_slice();
+            if done.contains(&slice) {
                 continue;
             }
+            done.push(slice);
             let mut list: Vec<DisambData> = indices
                 .iter()
                 .filter_map(|n| groups.get(*n))
                 .flatten()
                 .cloned()
                 .collect();
-            list.sort_cold_by(|a, b| {
-                sort::compare_values(
-                    keys.get(&a.item).unwrap_or(&empty),
-                    keys.get(&b.item).unwrap_or(&empty),
-                )
-            });
-            companions.insert(list);
+            list.sort_cold_by(|a, b| sort::compare_values(key_of(&a.item), key_of(&b.item)));
+            companions.push(list);
         }
+        companions.sort_cold();
+        companions.dedup();
         for list in companions {
             for (suffix, d) in (1..).zip(&list) {
                 self.set(&d.item, |data| data.year_suffix = Some(suffix));
@@ -586,24 +630,23 @@ fn name_in_form(
 /// other item with the same key (the same first names in the form of the
 /// rule) is equal to it.
 fn disambiguated(items: &[(&DisambData, usize)]) -> Vec<bool> {
-    let mut first: HashMap<usize, usize> = HashMap::new();
-    let mut uniform: HashMap<usize, bool> = HashMap::new();
-    for (n, (d, key)) in items.iter().enumerate() {
-        match first.get(key) {
-            None => {
-                first.insert(*key, n);
-                uniform.insert(*key, true);
-            }
-            Some(&m) => {
-                if items[m].0 != *d {
-                    uniform.insert(*key, false);
+    let max_key = items.iter().map(|&(_, k)| k).max().unwrap_or(0);
+    let mut state: Vec<Option<(usize, bool)>> = vec![None; max_key + 1];
+    for (n, &(d, key)) in items.iter().enumerate() {
+        if let Some(slot) = state.get_mut(key) {
+            match slot {
+                None => *slot = Some((n, true)),
+                Some((m, uniform)) => {
+                    if items.get(*m).is_some_and(|&(first, _)| first != d) {
+                        *uniform = false;
+                    }
                 }
             }
         }
     }
     items
         .iter()
-        .map(|(_, key)| uniform.get(key).copied().unwrap_or(true))
+        .map(|&(_, key)| state.get(key).copied().flatten().is_none_or(|(_, u)| u))
         .collect()
 }
 

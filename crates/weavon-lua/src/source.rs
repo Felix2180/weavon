@@ -68,7 +68,7 @@ fn charge(remaining: &Cell<usize>, source: &Source) -> Peek<()> {
     let left = remaining
         .get()
         .checked_sub(length)
-        .ok_or_else(|| PeekError::Thrown("sources exceed the size limit".into()))?;
+        .ok_or_else(|| PeekError::throw("sources exceed the size limit".into()))?;
     remaining.set(left);
     Ok(())
 }
@@ -89,14 +89,18 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
                 })?
             } else {
                 let source = source(cx, &value).map_err(|_| {
-                    PeekError::Thrown(format!("table expected, got {}", described_type(&value)))
+                    PeekError::throw(format!("table expected, got {}", described_type(&value)))
                 })?;
                 charge(&remaining, &source)?;
                 vec![source]
             };
             let table = cx.lua.create_table_with_capacity(sources.len(), 0)?;
             for (index, source) in sources.into_iter().enumerate() {
-                table.raw_set(index + 1, cx.lua.create_userdata(LuaSource(source))?)?;
+                push::raw_set_index(
+                    &table,
+                    index + 1,
+                    Value::UserData(cx.lua.create_userdata(LuaSource(source))?),
+                )?;
             }
             return Ok(Value::Table(table));
         }
@@ -125,10 +129,10 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
         "name" => source.name,
         "text" => source.text,
         _ if call.name == "get" => return Ok(Value::Nil),
-        _ => return Err(PeekError::Thrown("Cannot set unknown property.".into())),
+        _ => return Err(PeekError::throw("Cannot set unknown property.".into())),
     };
     if call.name == "set" {
-        return Err(PeekError::Thrown(format!(
+        return Err(PeekError::throw(format!(
             "'{name}' is a read-only property."
         )));
     }

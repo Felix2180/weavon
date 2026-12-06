@@ -3,7 +3,6 @@
 mod tree;
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
 use std::ops::Deref;
 
 use weavon_ast::walk::{query_inlines, walk_blocks_mut, walk_inlines_mut};
@@ -97,7 +96,7 @@ pub fn split_into_chunks(
 ) -> Result<Vec<Chunk>> {
     let sections = section_document(doc, number_sections, None, depth)?;
     let mut chunks = split_sections(sections, Some(split_level), path_template);
-    rewrite_chunk_links(chunk_blocks(&mut chunks), |s| Text::new(s));
+    rewrite_chunk_links(chunk_blocks(&mut chunks), super::text_from);
     Ok(chunks.into_iter().map(|chunk| chunk.chunk).collect())
 }
 
@@ -114,17 +113,19 @@ pub fn split_into_chunked_doc(
         options.base_heading_level,
         depth,
     )?;
-    let mut toc = toc::toc_entries(&sections, &|id| format!("#{id}").into(), depth)?;
+    let mut toc = toc::toc_entries(&sections, &|id| super::text_owned(format!("#{id}")), depth)?;
     let level = (options.level > 0).then_some(options.level);
     let mut chunks = split_sections(sections, level, options.path_template);
-    let paths = rewrite_links(chunk_blocks(&mut chunks), |s| Text::new(s));
+    let paths = rewrite_links(chunk_blocks(&mut chunks), super::text_from);
     attach_toc_paths(&mut toc, &paths);
     Ok(ChunkedDoc { chunks, toc })
 }
 
-fn attach_toc_paths(entries: &mut [toc::TocEntry], paths: &HashMap<Text, &str>) {
+fn attach_toc_paths(entries: &mut [toc::TocEntry], paths: &[(Text, &str)]) {
     for entry in entries {
-        if let Some(path) = paths.get(&entry.id) {
+        if let Ok(idx) = paths.binary_search_by(|(k, _)| k.as_str().cmp(entry.id.as_str()))
+            && let Some(&(_, path)) = paths.get(idx)
+        {
             entry.target.insert_str(0, path);
         }
         attach_toc_paths(&mut entry.children, paths);
@@ -177,7 +178,7 @@ fn split_sections(
                 chunks.push(RichChunk {
                     chunk: Chunk {
                         path: chunk_path(path_template, 1, "0", "-1", ""),
-                        id: "-1".into(),
+                        id: super::text_from("-1"),
                         level: 0,
                         number: None,
                         title: Vec::new(),
@@ -190,7 +191,7 @@ fn split_sections(
             continue;
         };
         let id = attr.id.clone();
-        let number = attr.get("number").map(Text::new);
+        let number = attr.get("number").map(super::text_from);
         let unlisted = attr.classes.iter().any(|class| class == "unlisted");
         let title = title.to_vec();
         let up = chunks
@@ -263,9 +264,9 @@ fn chunk_path(template: &str, index: usize, number: &str, id: &str, title: &str)
             }
         };
         path.push_str(value);
-        path.push_str(&part[1..]);
+        path.push_str(part.get(1..).unwrap_or(""));
     }
-    path.into()
+    super::text_owned(path)
 }
 
 /// Rewrites fragment links to the path of the chunk that contains the target.
@@ -282,13 +283,15 @@ pub fn rewrite_chunk_links<'a>(
 fn rewrite_links<'a>(
     chunks: impl IntoIterator<Item = (&'a str, &'a mut Vec<Block>)>,
     fragment: impl Fn(&str) -> Text,
-) -> HashMap<Text, &'a str> {
+) -> Vec<(Text, &'a str)> {
     let mut chunks: Vec<_> = chunks.into_iter().collect();
-    let mut paths = HashMap::new();
+    let mut paths: Vec<(Text, &'a str)> = Vec::new();
     for (path, blocks) in &mut chunks {
         let mut record = |attr: &weavon_ast::Attr| {
-            if !attr.id.is_empty() {
-                paths.entry(attr.id.clone()).or_insert(*path);
+            if !attr.id.is_empty()
+                && let Err(idx) = paths.binary_search_by(|(k, _)| k.as_str().cmp(attr.id.as_str()))
+            {
+                paths.insert(idx, (attr.id.clone(), *path));
             }
         };
         walk_blocks_mut(*blocks, |block| block_attrs(block, |attr| record(attr)));
@@ -312,9 +315,10 @@ fn rewrite_links<'a>(
         walk_inlines_mut(blocks, |inline| {
             if let Inline::Link(b) = inline
                 && let Some(id) = b.2.url.strip_prefix('#')
-                && let Some(path) = paths.get(id)
+                && let Ok(idx) = paths.binary_search_by(|(k, _)| k.as_str().cmp(id))
+                && let Some(&(_, path)) = paths.get(idx)
             {
-                b.2.url = format!("{path}#{}", fragment(id)).into();
+                b.2.url = super::text_owned(format!("{path}#{}", fragment(id)));
             }
         });
     }

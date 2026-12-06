@@ -4,7 +4,6 @@
 //! operators inside an isolated `q ... Q` block spanning `[0..scene.width,
 //! 0..scene.height]` in standard Y-up PDF user space.
 
-use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 
 use crate::VectorError;
@@ -32,7 +31,7 @@ pub struct PdfExtGState {
 #[derive(Default)]
 struct GStateTable {
     entries: Vec<PdfExtGState>,
-    index: HashMap<(u16, u16), usize>,
+    index: Vec<((u16, u16), usize)>,
 }
 
 impl GStateTable {
@@ -55,15 +54,18 @@ impl GStateTable {
     }
 
     fn emit_alpha(&mut self, out: &mut Content<'_>, fq: u16, sq: u16) {
-        let idx = *self.index.entry((fq, sq)).or_insert_with(|| {
+        let idx = if let Some(&(_, id)) = self.index.iter().find(|&&(k, _)| k == (fq, sq)) {
+            id
+        } else {
             let id = self.entries.len();
             self.entries.push(PdfExtGState {
                 name: format!("GS{}", id + 1),
                 fill_alpha: f32::from(fq) / 10_000.0,
                 stroke_alpha: f32::from(sq) / 10_000.0,
             });
+            self.index.push(((fq, sq), id));
             id
-        });
+        };
         let name = &self.entries[idx].name;
         let _ = writeln!(out, "/{name} gs");
     }

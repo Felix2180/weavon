@@ -8,7 +8,7 @@
 use std::fmt::Write as _;
 
 use super::{ChartKind, ResolvedChart};
-use crate::diagrams::svg::{FONT_SIZE, escape, num, text_width};
+use crate::diagrams::svg::{Esc, FONT_SIZE, Num, text_width};
 
 /// Colorblind-friendly Okabe-Ito-inspired palette.
 const PALETTE: &[&str] = &[
@@ -33,9 +33,9 @@ fn compute_nice_scale(
     raw_max: f64,
     target_ticks: usize,
     anchor_zero: bool,
-) -> std::result::Result<AxisScale, String> {
+) -> crate::StrResult<AxisScale> {
     if !raw_min.is_finite() || !raw_max.is_finite() {
-        return Err("the chart has non-finite numeric values".to_owned());
+        return Err("the chart has non-finite numeric values".to_owned().into());
     }
     let mut lo = raw_min;
     let mut hi = raw_max;
@@ -45,7 +45,9 @@ fn compute_nice_scale(
     }
     let initial_span = hi - lo;
     if !initial_span.is_finite() {
-        return Err("the chart data range exceeds finite numeric bounds".to_owned());
+        return Err("the chart data range exceeds finite numeric bounds"
+            .to_owned()
+            .into());
     }
     let equal_tol = 1e-12 * lo.abs().max(hi.abs());
     if initial_span <= equal_tol {
@@ -76,18 +78,24 @@ fn compute_nice_scale(
 
     let range = hi - lo;
     if !lo.is_finite() || !hi.is_finite() || !range.is_finite() || range <= 0.0 {
-        return Err("the chart data range exceeds finite numeric bounds".to_owned());
+        return Err("the chart data range exceeds finite numeric bounds"
+            .to_owned()
+            .into());
     }
     let step = nice_step(range / target_ticks.max(2) as f64);
     if !step.is_finite() || step <= 0.0 {
-        return Err("the chart data range exceeds finite numeric bounds".to_owned());
+        return Err("the chart data range exceeds finite numeric bounds"
+            .to_owned()
+            .into());
     }
     let tick_min = (lo / step).floor() * step;
     let tick_max = (hi / step).ceil() * step;
     let tick_span = tick_max - tick_min;
     if !tick_min.is_finite() || !tick_max.is_finite() || !tick_span.is_finite() || tick_span <= 0.0
     {
-        return Err("the chart data range exceeds finite numeric bounds".to_owned());
+        return Err("the chart data range exceeds finite numeric bounds"
+            .to_owned()
+            .into());
     }
 
     let mut ticks = Vec::new();
@@ -204,7 +212,7 @@ fn series_color(idx: usize, custom: Option<&str>) -> &str {
 }
 
 /// Renders a [`ResolvedChart`] into a standalone, deterministic SVG string.
-pub(crate) fn render_chart(chart: &ResolvedChart) -> std::result::Result<String, String> {
+pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
     let mut y_min = f64::INFINITY;
     let mut y_max = f64::NEG_INFINITY;
     let mut x_min = f64::INFINITY;
@@ -220,7 +228,7 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> std::result::Result<String,
         }
     }
     if !y_min.is_finite() || !y_max.is_finite() {
-        return Err("the chart has no finite numeric values".to_owned());
+        return Err("the chart has no finite numeric values".to_owned().into());
     }
 
     let anchor_zero = matches!(chart.kind, ChartKind::Bar | ChartKind::Area);
@@ -289,30 +297,67 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> std::result::Result<String,
     let _ = writeln!(
         out,
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" width=\"{}\" height=\"{}\" role=\"img\" aria-label=\"{}\" font-family=\"sans-serif\" font-size=\"{}\">",
-        num(width),
-        num(height),
-        num(width),
-        num(height),
-        escape(aria),
-        num(FONT_SIZE),
+        Num(width),
+        Num(height),
+        Num(width),
+        Num(height),
+        Esc(aria),
+        Num(FONT_SIZE),
     );
     // Clean white backdrop.
     let _ = writeln!(
         out,
         "<rect x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" fill=\"#ffffff\"/>",
-        num(width),
-        num(height),
+        Num(width),
+        Num(height),
     );
+
+    #[inline(never)]
+    fn svg_line(out: &mut String, x1: f64, y1: f64, x2: f64, y2: f64, stroke: &str, sw: &str) {
+        let _ = writeln!(
+            out,
+            "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{stroke}\" stroke-width=\"{sw}\"/>",
+            Num(x1),
+            Num(y1),
+            Num(x2),
+            Num(y2),
+        );
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn svg_text(
+        out: &mut String,
+        x: f64,
+        y: f64,
+        anchor: &str,
+        size: f64,
+        bold: bool,
+        fill: &str,
+        text: &str,
+    ) {
+        let weight = if bold { " font-weight=\"bold\"" } else { "" };
+        let _ = writeln!(
+            out,
+            "<text x=\"{}\" y=\"{}\" text-anchor=\"{anchor}\" dominant-baseline=\"central\" font-size=\"{}\"{weight} fill=\"{fill}\">{}</text>",
+            Num(x),
+            Num(y),
+            Num(size),
+            Esc(text),
+        );
+    }
 
     // Title.
     if let Some(title) = &chart.title {
-        let _ = writeln!(
-            out,
-            "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-size=\"{}\" font-weight=\"bold\" fill=\"#0f172a\">{}</text>",
-            num(width / 2.0),
-            num(18.0 + 11.0),
-            num(TITLE_FONT),
-            escape(title),
+        svg_text(
+            &mut out,
+            width / 2.0,
+            18.0 + 11.0,
+            "middle",
+            TITLE_FONT,
+            true,
+            "#0f172a",
+            title,
         );
     }
 
@@ -325,51 +370,46 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> std::result::Result<String,
             let mut cur_x = (width - row_w) / 2.0;
             let cy = legend_top + row_idx as f64 * 22.0 + 9.0;
             for item in row {
-                let color = series_color(
-                    item.series_idx,
-                    chart.series[item.series_idx].color.as_deref(),
-                );
+                let Some(series) = chart.series.get(item.series_idx) else {
+                    continue;
+                };
+                let color = series_color(item.series_idx, series.color.as_deref());
                 match chart.kind {
                     ChartKind::Line => {
-                        let _ = writeln!(
-                            out,
-                            "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{color}\" stroke-width=\"2.4\"/>",
-                            num(cur_x),
-                            num(cy),
-                            num(cur_x + 14.0),
-                            num(cy),
-                        );
+                        svg_line(&mut out, cur_x, cy, cur_x + 14.0, cy, color, "2.4");
                         let _ = writeln!(
                             out,
                             "<circle cx=\"{}\" cy=\"{}\" r=\"3\" fill=\"{color}\"/>",
-                            num(cur_x + 7.0),
-                            num(cy),
+                            Num(cur_x + 7.0),
+                            Num(cy),
                         );
                     }
                     ChartKind::Scatter => {
                         let _ = writeln!(
                             out,
                             "<circle cx=\"{}\" cy=\"{}\" r=\"4\" fill=\"{color}\" fill-opacity=\"0.8\" stroke=\"{color}\" stroke-width=\"1\"/>",
-                            num(cur_x + 6.0),
-                            num(cy),
+                            Num(cur_x + 6.0),
+                            Num(cy),
                         );
                     }
                     ChartKind::Bar | ChartKind::Area => {
                         let _ = writeln!(
                             out,
                             "<rect x=\"{}\" y=\"{}\" width=\"12\" height=\"12\" rx=\"2\" fill=\"{color}\"/>",
-                            num(cur_x),
-                            num(cy - 6.0),
+                            Num(cur_x),
+                            Num(cy - 6.0),
                         );
                     }
                 }
-                let _ = writeln!(
-                    out,
-                    "<text x=\"{}\" y=\"{}\" text-anchor=\"start\" dominant-baseline=\"central\" font-size=\"{}\" fill=\"#334155\">{}</text>",
-                    num(cur_x + 18.0),
-                    num(cy),
-                    num(LEGEND_FONT),
-                    escape(&chart.series[item.series_idx].name),
+                svg_text(
+                    &mut out,
+                    cur_x + 18.0,
+                    cy,
+                    "start",
+                    LEGEND_FONT,
+                    false,
+                    "#334155",
+                    &series.name,
                 );
                 cur_x += item.width + 16.0;
             }
@@ -381,40 +421,27 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> std::result::Result<String,
         let py = map_y(tick_val);
         if chart.show_grid {
             let is_zero = tick_val.abs() < y_scale.step * 1e-6;
-            let stroke = if is_zero && y_scale.min < 0.0 && y_scale.max > 0.0 {
-                "#64748b"
-            } else {
-                "#e2e8f0"
-            };
-            let sw = if is_zero && y_scale.min < 0.0 && y_scale.max > 0.0 {
-                "1.2"
-            } else {
-                "1"
-            };
-            let _ = writeln!(
-                out,
-                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{stroke}\" stroke-width=\"{sw}\"/>",
-                num(plot_x),
-                num(py),
-                num(plot_x + plot_w),
-                num(py),
+            let zero_axis = is_zero && y_scale.min < 0.0 && y_scale.max > 0.0;
+            svg_line(
+                &mut out,
+                plot_x,
+                py,
+                plot_x + plot_w,
+                py,
+                if zero_axis { "#64748b" } else { "#e2e8f0" },
+                if zero_axis { "1.2" } else { "1" },
             );
         }
-        let _ = writeln!(
-            out,
-            "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#64748b\" stroke-width=\"1\"/>",
-            num(plot_x - 4.0),
-            num(py),
-            num(plot_x),
-            num(py),
-        );
-        let _ = writeln!(
-            out,
-            "<text x=\"{}\" y=\"{}\" text-anchor=\"end\" dominant-baseline=\"central\" font-size=\"{}\" fill=\"#475569\">{}</text>",
-            num(plot_x - 8.0),
-            num(py),
-            num(TICK_FONT),
-            escape(&y_tick_labels[idx]),
+        svg_line(&mut out, plot_x - 4.0, py, plot_x, py, "#64748b", "1");
+        svg_text(
+            &mut out,
+            plot_x - 8.0,
+            py,
+            "end",
+            TICK_FONT,
+            false,
+            "#475569",
+            y_tick_labels.get(idx).map_or("", String::as_str),
         );
     }
 
@@ -425,31 +452,27 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> std::result::Result<String,
         for &tick_val in &xs.ticks {
             let px = map_x(tick_val);
             if chart.show_grid {
-                let _ = writeln!(
-                    out,
-                    "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#e2e8f0\" stroke-width=\"1\"/>",
-                    num(px),
-                    num(plot_y),
-                    num(px),
-                    num(plot_y + plot_h),
-                );
+                svg_line(&mut out, px, plot_y, px, plot_y + plot_h, "#e2e8f0", "1");
             }
-            let _ = writeln!(
-                out,
-                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#64748b\" stroke-width=\"1\"/>",
-                num(px),
-                num(plot_y + plot_h),
-                num(px),
-                num(plot_y + plot_h + 4.0),
+            svg_line(
+                &mut out,
+                px,
+                plot_y + plot_h,
+                px,
+                plot_y + plot_h + 4.0,
+                "#64748b",
+                "1",
             );
             let lbl = format_tick(tick_val, xs.step);
-            let _ = writeln!(
-                out,
-                "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-size=\"{}\" fill=\"#475569\">{}</text>",
-                num(px),
-                num(plot_y + plot_h + 14.0),
-                num(TICK_FONT),
-                escape(&lbl),
+            svg_text(
+                &mut out,
+                px,
+                plot_y + plot_h + 14.0,
+                "middle",
+                TICK_FONT,
+                false,
+                "#475569",
+                &lbl,
             );
         }
     } else {
@@ -470,26 +493,29 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> std::result::Result<String,
         let stride = cat_count.div_ceil(max_fit).max(1);
         for i in (0..cat_count).step_by(stride) {
             let px = cat_x(chart.kind, i, cat_count, plot_x, plot_w);
-            let _ = writeln!(
-                out,
-                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#64748b\" stroke-width=\"1\"/>",
-                num(px),
-                num(plot_y + plot_h),
-                num(px),
-                num(plot_y + plot_h + 4.0),
+            svg_line(
+                &mut out,
+                px,
+                plot_y + plot_h,
+                px,
+                plot_y + plot_h + 4.0,
+                "#64748b",
+                "1",
             );
             let lbl = chart
                 .labels
                 .get(i)
                 .cloned()
                 .unwrap_or_else(|| (i + 1).to_string());
-            let _ = writeln!(
-                out,
-                "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-size=\"{}\" fill=\"#475569\">{}</text>",
-                num(px),
-                num(plot_y + plot_h + 14.0),
-                num(TICK_FONT),
-                escape(&lbl),
+            svg_text(
+                &mut out,
+                px,
+                plot_y + plot_h + 14.0,
+                "middle",
+                TICK_FONT,
+                false,
+                "#475569",
+                &lbl,
             );
         }
     }
@@ -551,10 +577,10 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> std::result::Result<String,
                     let _ = writeln!(
                         out,
                         "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"{rx} fill=\"{color}\"/>",
-                        num(bx),
-                        num(by),
-                        num(bar_w),
-                        num(bh),
+                        Num(bx),
+                        Num(by),
+                        Num(bar_w),
+                        Num(bh),
                     );
                 }
             }
@@ -605,15 +631,16 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> std::result::Result<String,
                 if pts.is_empty() {
                     continue;
                 }
-                if chart.kind == ChartKind::Area && pts.len() >= 2 {
+                if chart.kind == ChartKind::Area
+                    && pts.len() >= 2
+                    && let (Some(&first), Some(&last)) = (pts.first(), pts.last())
+                {
                     let mut area_d = String::new();
-                    let first = pts[0];
-                    let last = pts[pts.len() - 1];
-                    let _ = write!(area_d, "M{} {}", num(first.0), num(zero_y));
+                    let _ = write!(area_d, "M{} {}", Num(first.0), Num(zero_y));
                     for &(px, py) in &pts {
-                        let _ = write!(area_d, " L{} {}", num(px), num(py));
+                        let _ = write!(area_d, " L{} {}", Num(px), Num(py));
                     }
-                    let _ = write!(area_d, " L{} {} Z", num(last.0), num(zero_y));
+                    let _ = write!(area_d, " L{} {} Z", Num(last.0), Num(zero_y));
                     let _ = writeln!(
                         out,
                         "<path d=\"{area_d}\" fill=\"{color}\" fill-opacity=\"0.22\" stroke=\"none\"/>"
@@ -626,7 +653,7 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> std::result::Result<String,
                         if i > 0 {
                             d.push(' ');
                         }
-                        let _ = write!(d, "{cmd}{} {}", num(px), num(py));
+                        let _ = write!(d, "{cmd}{} {}", Num(px), Num(py));
                     }
                     let _ = writeln!(
                         out,
@@ -643,8 +670,8 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> std::result::Result<String,
                         let _ = writeln!(
                             out,
                             "<circle cx=\"{}\" cy=\"{}\" r=\"3.5\" fill=\"{color}\" stroke=\"#ffffff\" stroke-width=\"1.2\"/>",
-                            num(px),
-                            num(py),
+                            Num(px),
+                            Num(py),
                         );
                     }
                 }
@@ -652,7 +679,7 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> std::result::Result<String,
         }
         ChartKind::Scatter => {
             let Some(xs) = &x_scale else {
-                return Err("scatter chart requires numeric x axis".to_owned());
+                return Err("scatter chart requires numeric x axis".to_owned().into());
             };
             let x_span = xs.max - xs.min;
             for (s_idx, s) in chart.series.iter().enumerate() {
@@ -666,8 +693,8 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> std::result::Result<String,
                     let _ = writeln!(
                         out,
                         "<circle cx=\"{}\" cy=\"{}\" r=\"4.5\" fill=\"{color}\" fill-opacity=\"0.78\" stroke=\"{color}\" stroke-width=\"1.2\"/>",
-                        num(px),
-                        num(py),
+                        Num(px),
+                        Num(py),
                     );
                 }
             }
@@ -675,32 +702,36 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> std::result::Result<String,
     }
 
     // Axes lines on top of gridlines and bars.
-    let _ = writeln!(
-        out,
-        "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#334155\" stroke-width=\"1.2\"/>",
-        num(plot_x),
-        num(plot_y),
-        num(plot_x),
-        num(plot_y + plot_h),
+    svg_line(
+        &mut out,
+        plot_x,
+        plot_y,
+        plot_x,
+        plot_y + plot_h,
+        "#334155",
+        "1.2",
     );
-    let _ = writeln!(
-        out,
-        "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#334155\" stroke-width=\"1.2\"/>",
-        num(plot_x),
-        num(plot_y + plot_h),
-        num(plot_x + plot_w),
-        num(plot_y + plot_h),
+    svg_line(
+        &mut out,
+        plot_x,
+        plot_y + plot_h,
+        plot_x + plot_w,
+        plot_y + plot_h,
+        "#334155",
+        "1.2",
     );
 
     // Axis titles.
     if let Some(xl) = &chart.x_label {
-        let _ = writeln!(
-            out,
-            "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-size=\"{}\" font-weight=\"bold\" fill=\"#334155\">{}</text>",
-            num(plot_x + plot_w / 2.0),
-            num(height - 14.0),
-            num(AXIS_TITLE_FONT),
-            escape(xl),
+        svg_text(
+            &mut out,
+            plot_x + plot_w / 2.0,
+            height - 14.0,
+            "middle",
+            AXIS_TITLE_FONT,
+            true,
+            "#334155",
+            xl,
         );
     }
     if let Some(yl) = &chart.y_label {
@@ -709,12 +740,12 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> std::result::Result<String,
         let _ = writeln!(
             out,
             "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-size=\"{}\" font-weight=\"bold\" fill=\"#334155\" transform=\"rotate(-90 {} {})\">{}</text>",
-            num(cx),
-            num(cy),
-            num(AXIS_TITLE_FONT),
-            num(cx),
-            num(cy),
-            escape(yl),
+            Num(cx),
+            Num(cy),
+            Num(AXIS_TITLE_FONT),
+            Num(cx),
+            Num(cy),
+            Esc(yl),
         );
     }
 

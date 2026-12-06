@@ -2,7 +2,6 @@
 //! rules for consumed input, backtracking and error merging, so that an
 //! error has the same text as in Pandoc.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -71,14 +70,22 @@ impl Acc {
     fn new(pos: &Pos) -> Acc {
         Acc {
             consumed: false,
-            err: PErr::unknown(pos.clone()),
+            err: PErr::unknown(*pos),
         }
     }
 
+    #[inline(never)]
     fn absorb(&mut self, consumed: bool, err: PErr) {
-        let old = std::mem::replace(&mut self.err, PErr::unknown(err.pos.clone()));
+        let old = std::mem::replace(&mut self.err, PErr::unknown(err.pos));
         self.err = if consumed { err } else { old.merge_bind(err) };
         self.consumed |= consumed;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn fail(&mut self, consumed: bool, err: PErr) -> (bool, PErr) {
+        self.absorb(consumed, err);
+        (self.consumed, self.err.clone())
     }
 
     fn step<T>(&mut self, reply: R<T>) -> Result<T, (bool, PErr)> {
@@ -87,10 +94,7 @@ impl Acc {
                 self.absorb(consumed, err);
                 Ok(value)
             }
-            Err((consumed, err)) => {
-                self.absorb(consumed, err);
-                Err((self.consumed, self.err.clone()))
-            }
+            Err((consumed, err)) => Err(self.fail(consumed, err)),
         }
     }
 
@@ -192,12 +196,15 @@ struct Parser<'a> {
     depth: usize,
     max_depth: usize,
     /// Parsed partials that did not load another partial.
-    partials: HashMap<PartialKey, (Arc<Node>, bool, PErr)>,
+    partials: Vec<PartialEntry>,
     partial_loads: usize,
+    names: Vec<String>,
 }
 
+type PartialEntry = (PartialKey, (Arc<Node>, bool, PErr));
+
 /// The path, text and parser state that determine a partial parse.
-#[derive(PartialEq, Eq, Hash)]
+#[derive(PartialEq, Eq)]
 struct PartialKey {
     path: String,
     text: String,
@@ -220,11 +227,11 @@ pub(crate) fn compile(
     load: &mut dyn FnMut(&str) -> Option<String>,
 ) -> Result<Node, Error> {
     let name: Rc<str> = Rc::from(path);
-    let pos = Pos::initial(name.clone());
+    let pos = Pos::initial(0);
     let mut parser = Parser {
         input: source.chars().collect(),
         idx: 0,
-        pos: pos.clone(),
+        pos,
         st: UserState {
             template_path: name,
             partial_nesting: 1,
@@ -237,30 +244,45 @@ pub(crate) fn compile(
         fatal: None,
         depth: 0,
         max_depth,
-        partials: HashMap::new(),
+        partials: Vec::new(),
         partial_loads: 0,
+        names: vec![path.to_owned()],
     };
     let reply = parser.template_then_eof();
     match (reply, parser.fatal.take()) {
         (_, Some(Fatal::Load)) => Err(Error::Load),
         (_, Some(Fatal::TooDeep)) => Err(Error::TooDeep),
         (Ok((node, _, _)), None) => Ok(node),
-        (Err((_, err)), None) => Err(Error::Syntax(err.to_string())),
+        (Err((_, err)), None) => Err(Error::Syntax(err.format(&parser.names))),
     }
 }
 
 impl Parser<'_> {
+    #[inline(never)]
+    fn intern_name(&mut self, name: &str) -> u16 {
+        if let Some(i) = self.names.iter().position(|n| n == name) {
+            return i as u16;
+        }
+        let idx = self.names.len().min(u16::MAX as usize) as u16;
+        if (idx as usize) == self.names.len() {
+            self.names.push(name.to_owned());
+        }
+        idx
+    }
+
+    #[inline(never)]
     fn save(&self) -> Snapshot {
         #[cfg(test)]
         crate::steps::step();
         Snapshot {
             input: self.input.clone(),
             idx: self.idx,
-            pos: self.pos.clone(),
+            pos: self.pos,
             st: self.st.clone(),
         }
     }
 
+    #[inline(never)]
     fn restore(&mut self, snap: Snapshot) {
         self.input = snap.input;
         self.idx = snap.idx;
@@ -273,24 +295,24 @@ impl Parser<'_> {
     }
 
     fn ret<T>(&self, value: T) -> R<T> {
-        Ok((value, false, PErr::unknown(self.pos.clone())))
+        Ok((value, false, PErr::unknown(self.pos)))
     }
 
     fn guard(&self, ok: bool) -> R<()> {
         if ok {
             self.ret(())
         } else {
-            Err((false, PErr::unknown(self.pos.clone())))
+            Err((false, PErr::unknown(self.pos)))
         }
     }
 
     fn fail<T>(&self, msg: String) -> R<T> {
-        Err((false, PErr::new(self.pos.clone(), Msg::Message(msg))))
+        Err((false, PErr::new(self.pos, Msg::Message(msg))))
     }
 
     fn fatal_error<T>(&mut self, fatal: Fatal) -> R<T> {
         self.fatal = Some(fatal);
-        Err((true, PErr::unknown(self.pos.clone())))
+        Err((true, PErr::unknown(self.pos)))
     }
 
     fn catchable(&self, reply: &(bool, PErr)) -> bool {
@@ -304,19 +326,13 @@ impl Parser<'_> {
             Some(c) if f(c) => {
                 self.idx += 1;
                 self.pos.advance(c);
-                Ok((c, true, PErr::unknown(self.pos.clone())))
+                Ok((c, true, PErr::unknown(self.pos)))
             }
             Some(c) => Err((
                 false,
-                PErr::new(
-                    self.pos.clone(),
-                    Msg::SysUnExpect(show_string(&c.to_string())),
-                ),
+                PErr::new(self.pos, Msg::SysUnExpect(show_string(&c.to_string()))),
             )),
-            None => Err((
-                false,
-                PErr::new(self.pos.clone(), Msg::SysUnExpect(String::new())),
-            )),
+            None => Err((false, PErr::new(self.pos, Msg::SysUnExpect(String::new())))),
         }
     }
 
@@ -343,10 +359,10 @@ impl Parser<'_> {
     fn string(&mut self, s: &str) -> R<String> {
         #[cfg(test)]
         crate::steps::step();
-        let start = self.pos.clone();
+        let start = self.pos;
         let error = |found: Option<char>| {
             let unexpected = found.map_or(String::new(), |c| show_string(&c.to_string()));
-            PErr::new(start.clone(), Msg::SysUnExpect(unexpected)).set_expect(&show_string(s))
+            PErr::new(start, Msg::SysUnExpect(unexpected)).set_expect(&show_string(s))
         };
         for (i, expected) in s.chars().enumerate() {
             match self.peek() {
@@ -357,7 +373,7 @@ impl Parser<'_> {
                 found => return Err((i > 0, error(found))),
             }
         }
-        Ok((s.to_owned(), true, PErr::unknown(self.pos.clone())))
+        Ok((s.to_owned(), true, PErr::unknown(self.pos)))
     }
 
     fn attempt<T>(&mut self, p: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
@@ -372,11 +388,7 @@ impl Parser<'_> {
         match parse(self) {
             Err(fail) if self.catchable(&fail) => {
                 self.restore(start);
-                Ok((
-                    default,
-                    false,
-                    fail.1.merge(PErr::unknown(self.pos.clone())),
-                ))
+                Ok((default, false, fail.1.merge(PErr::unknown(self.pos))))
             }
             other => other,
         }
@@ -439,16 +451,13 @@ impl Parser<'_> {
                 other => return other,
             }
         }
-        Err((
-            false,
-            err.unwrap_or_else(|| PErr::unknown(self.pos.clone())),
-        ))
+        Err((false, err.unwrap_or_else(|| PErr::unknown(self.pos))))
     }
 
     fn look_ahead<T>(&mut self, p: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         let snap = self.save();
         let value = p(self)?.0;
-        let pos = snap.pos.clone();
+        let pos = snap.pos;
         self.restore(snap);
         Ok((value, false, PErr::unknown(pos)))
     }
@@ -461,12 +470,12 @@ impl Parser<'_> {
         let snap = self.save();
         match p(self) {
             Ok((v, _, _)) => {
-                let err = PErr::new(self.pos.clone(), Msg::UnExpect(show(&v)));
+                let err = PErr::new(self.pos, Msg::UnExpect(show(&v)));
                 self.restore(snap);
                 Err((false, err))
             }
             Err(fail) if self.fatal.is_none() => {
-                let pos = snap.pos.clone();
+                let pos = snap.pos;
                 self.restore(snap);
                 Ok(((), false, fail.1.merge(PErr::unknown(pos))))
             }
@@ -475,7 +484,7 @@ impl Parser<'_> {
     }
 
     fn eof(&mut self) -> R<()> {
-        let pos = self.pos.clone();
+        let pos = self.pos;
         match self.peek() {
             Some(c) => Err((
                 false,
@@ -534,7 +543,7 @@ impl Parser<'_> {
                     break;
                 }
                 Err(fail) if self.catchable(&fail) => {
-                    let pos = start.pos.clone();
+                    let pos = start.pos;
                     self.restore(start);
                     let err = match last {
                         Some(last) => last.merge_bind(fail.1.merge(PErr::unknown(pos))),
@@ -587,7 +596,7 @@ impl Parser<'_> {
     }
 
     fn p_comment(&mut self) -> R<()> {
-        let column = self.pos.column;
+        let column = self.pos.column();
         let mut a = Acc::new(&self.pos);
         a.step(self.attempt(|s| s.string("$--")))?;
         a.step(self.skip_chars(|s| s.satisfy(|c| c != '\n')))?;
@@ -614,7 +623,7 @@ impl Parser<'_> {
             let nls = a.step(s.p_line_ending())?;
             if let Some(col) = s.st.nested_col {
                 a.step(s.skip_chars(Self::p_indent_char))?;
-                let ok = s.st.inside_directive || s.pos.column >= col;
+                let ok = s.st.inside_directive || s.pos.column() >= col;
                 a.step(s.guard(ok))?;
             }
             a.ok(nls)
@@ -623,7 +632,13 @@ impl Parser<'_> {
 
     fn p_indent_char(&mut self) -> R<char> {
         let mut a = Acc::new(&self.pos);
-        a.step(self.guard(self.st.nested_col.is_some_and(|col| self.pos.column < col)))?;
+        a.step(
+            self.guard(
+                self.st
+                    .nested_col
+                    .is_some_and(|col| self.pos.column() < col),
+            ),
+        )?;
         let ch = a.step(self.space_or_tab_char())?;
         a.ok(ch)
     }
@@ -642,7 +657,7 @@ impl Parser<'_> {
             let mut a = Acc::new(&s.pos);
             let nls = a.step(s.p_endline())?;
             let sps = a.step(s.read_chars(Self::space_or_tab_char, false))?;
-            s.st.first_nonspace = s.pos.clone();
+            s.st.first_nonspace = s.pos;
             let doc = if s.st.breaking_spaces {
                 space()
             } else {
@@ -656,8 +671,8 @@ impl Parser<'_> {
         let mut a = Acc::new(&self.pos);
         let cs =
             a.step(self.read_chars(|s| s.satisfy(|c| c != '$' && c != '\n' && c != '\r'), true))?;
-        if cs.iter().all(|&c| c == ' ' || c == '\t') && self.pos.line == 1 {
-            self.st.first_nonspace = self.pos.clone();
+        if cs.iter().all(|&c| c == ' ' || c == '\t') && self.pos.line() == 1 {
+            self.st.first_nonspace = self.pos;
         }
         let node = if self.st.breaking_spaces {
             to_breakable(&cs)
@@ -671,7 +686,7 @@ impl Parser<'_> {
         self.attempt(|s| {
             let mut a = Acc::new(&s.pos);
             a.step(s.string("$$"))?;
-            s.pos.column = s.pos.column.saturating_sub(1);
+            s.pos.retreat_column();
             a.ok(Node::Literal(literal("$")))
         })
     }
@@ -815,11 +830,9 @@ impl Parser<'_> {
     /// `p <|> return mempty`, after `p` failed and the state is restored.
     fn or_empty(&self, reply: R<Node>) -> R<Node> {
         match reply {
-            Err(fail) if self.catchable(&fail) => Ok((
-                Node::Empty,
-                false,
-                fail.1.merge(PErr::unknown(self.pos.clone())),
-            )),
+            Err(fail) if self.catchable(&fail) => {
+                Ok((Node::Empty, false, fail.1.merge(PErr::unknown(self.pos))))
+            }
             other => other,
         }
     }
@@ -857,7 +870,7 @@ impl Parser<'_> {
         let pos = a.step(self.look_ahead(|s| {
             let mut b = Acc::new(&s.pos);
             b.step(s.skip_chars(Self::space_or_tab_char))?;
-            b.ok(s.pos.clone())
+            b.ok(s.pos)
         }))?;
         self.st.first_nonspace = pos;
         a.ok(())
@@ -871,7 +884,7 @@ impl Parser<'_> {
     }
 
     fn p_nested(&mut self) -> R<Node> {
-        let col = self.pos.column;
+        let col = self.pos.column();
         let mut a = Acc::new(&self.pos);
         a.step(self.p_enclosed(|s| s.char_('^')))?;
         let old = self.st.nested_col;
@@ -944,7 +957,7 @@ impl Parser<'_> {
     }
 
     fn p_interpolate(&mut self) -> R<Node> {
-        let pos = self.pos.clone();
+        let pos = self.pos;
         let mut a = Acc::new(&self.pos);
         let (closer, var) = a.step(self.attempt(|s| {
             let mut b = Acc::new(&s.pos);
@@ -1004,7 +1017,7 @@ impl Parser<'_> {
         let node = if begin_line && end_of_line {
             match node {
                 Node::Nested(_) => node,
-                _ if pos.column == 1 || Some(pos.column) == nested_col => node,
+                _ if pos.column() == 1 || Some(pos.column()) == nested_col => node,
                 _ => Node::Nested(Box::new(node)),
             }
         } else {
@@ -1014,7 +1027,7 @@ impl Parser<'_> {
     }
 
     fn p_bare_partial(&mut self) -> R<Node> {
-        let pos = self.pos.clone();
+        let pos = self.pos;
         let mut a = Acc::new(&self.pos);
         let (closer, name) = a.step(self.attempt(|s| {
             let mut b = Acc::new(&s.pos);
@@ -1070,7 +1083,7 @@ impl Parser<'_> {
             breaking_spaces: self.st.breaking_spaces,
             inside_directive: self.st.inside_directive,
         };
-        let body = if let Some(parsed) = self.partials.get(&key) {
+        let body = if let Some((_, parsed)) = self.partials.iter().find(|(k, _)| k == &key) {
             a.step(Ok(parsed.clone()))?
         } else {
             a.step(self.p_partial_body(key))?
@@ -1093,8 +1106,8 @@ impl Parser<'_> {
             let text = key.text.strip_suffix('\n').unwrap_or(&key.text);
             let old_input = std::mem::replace(&mut self.input, text.chars().collect());
             let old_idx = std::mem::replace(&mut self.idx, 0);
-            let old_pos =
-                std::mem::replace(&mut self.pos, Pos::initial(Rc::from(key.path.as_str())));
+            let name_idx = self.intern_name(&key.path);
+            let old_pos = std::mem::replace(&mut self.pos, Pos::initial(name_idx));
             self.st.partial_nesting = key.nesting + 1;
             self.st.nested_col = None;
             let reply = self.template_then_eof();
@@ -1111,7 +1124,11 @@ impl Parser<'_> {
         if self.partial_loads == loads
             && let Ok(parsed) = &reply
         {
-            self.partials.insert(key, parsed.clone());
+            if let Some(slot) = self.partials.iter_mut().find(|(k, _)| k == &key) {
+                slot.1 = parsed.clone();
+            } else {
+                self.partials.push((key, parsed.clone()));
+            }
         }
         reply
     }
@@ -1166,7 +1183,7 @@ impl Parser<'_> {
                     return Ok((pipes, consumed, err));
                 }
                 Err(fail) if self.catchable(&fail) => {
-                    let pos = start.pos.clone();
+                    let pos = start.pos;
                     self.restore(start);
                     let err = match last {
                         Some(last) if merge_last => {

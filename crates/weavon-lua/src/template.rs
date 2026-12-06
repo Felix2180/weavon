@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use mlua::{Lua, MetaMethod, Table, UserData, UserDataMethods, Value};
+use mlua::{Lua, Table, UserData, UserDataFields, Value};
 use weavon_ast::{Inline, MetaValue};
 use weavon_core::{Context, Error};
 use weavon_templates::{Context as TemplateContext, Template, Val};
@@ -82,9 +82,10 @@ pub(crate) fn userdata(lua: &Lua, template: Template) -> mlua::Result<Value> {
 }
 
 impl UserData for LuaTemplate {
-    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_meta_method(MetaMethod::ToString, |_, this, ()| {
-            Ok(format!("Template: {:p}", &this.template))
+    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        fields.add_meta_field_with("__tostring", |lua| {
+            lua.load("local f=string.format return function(s) return f('Template: %p', s) end")
+                .eval::<Value>()
         });
     }
 }
@@ -103,7 +104,7 @@ impl ContextBudget {
         self.nodes = self.nodes.saturating_add(nodes);
         self.bytes = self.bytes.saturating_add(bytes);
         if self.nodes > MAX_CONTEXT_NODES || self.bytes > MAX_CONTEXT_BYTES {
-            return Err(PeekError::Thrown(
+            return Err(PeekError::throw(
                 "template context exceeded size limit".to_owned(),
             ));
         }
@@ -127,7 +128,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
             let context = call.required(1, "context", |v| context(cx, v))?;
             let text = template
                 .render_limited(&context, MAX_RENDER_WORK_BYTES, MAX_OUTPUT_BYTES)
-                .ok_or_else(|| PeekError::Thrown("template render exceeded size limit".into()))?;
+                .ok_or_else(|| PeekError::throw("template render exceeded size limit".into()))?;
             doc_userdata(cx.lua, weavon_layout::literal(text))
         }
         "meta_to_context" => {
@@ -143,7 +144,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
             }
             Ok(Value::Table(table))
         }
-        other => Err(PeekError::Thrown(format!(
+        other => Err(PeekError::throw(format!(
             "internal error: unknown function pandoc.template.{other}"
         ))),
     }
@@ -212,9 +213,9 @@ fn read_text(host: &mut Context, path: &str, limit: usize) -> Peek<Option<String
     match host.host().read_file_limited(path, limit) {
         Ok(bytes) => String::from_utf8(bytes)
             .map(|text| Some(text.trim_start_matches('\u{feff}').replace('\r', "")))
-            .map_err(|error| PeekError::Thrown(error.to_string())),
+            .map_err(|error| PeekError::throw(error.to_string())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(PeekError::Thrown(format!(
+        Err(error) => Err(PeekError::throw(format!(
             "Could not read template {path}: {error}"
         ))),
     }
@@ -230,9 +231,9 @@ fn data_template(host: &mut Context, name: &str, limit: usize) -> Peek<String> {
         }
     }
     let text = builtin_template(name)
-        .ok_or_else(|| PeekError::Thrown(Error::CouldNotFindDataFile(path.into()).to_string()))?;
+        .ok_or_else(|| PeekError::throw(Error::CouldNotFindDataFile(path.into()).to_string()))?;
     if text.len() > limit {
-        return Err(PeekError::Thrown(
+        return Err(PeekError::throw(
             "template source exceeded size limit".into(),
         ));
     }
@@ -255,7 +256,7 @@ pub(crate) fn compile_userdata(call: &Call, host: &mut Context) -> Peek<Value> {
     let path = call.optional(1, "path", |v| call.cx.text(v))?;
     let template = compile(call.cx, &source, path.as_deref(), Some(host))?;
     userdata(call.cx.lua, template).map_err(|error| match error {
-        mlua::Error::RuntimeError(text) => PeekError::Thrown(text),
+        mlua::Error::RuntimeError(text) => PeekError::throw(text),
         other => other.into(),
     })
 }
@@ -274,7 +275,7 @@ fn compile(
     let limit_error = "template source exceeded size limit";
     let mut remaining = limit
         .checked_sub(source.len())
-        .ok_or_else(|| PeekError::Thrown(limit_error.into()))?;
+        .ok_or_else(|| PeekError::throw(limit_error.into()))?;
     Template::compile(
         path.unwrap_or("template"),
         source,
@@ -297,7 +298,7 @@ fn compile(
             Ok(text)
         },
     )
-    .map_err(|error| PeekError::Thrown(error.to_string()))
+    .map_err(|error| PeekError::throw(error.to_string()))
 }
 
 /// The template context of a table: each string key with its value.
@@ -323,7 +324,7 @@ pub(crate) fn context(cx: &Cx, value: &Value) -> Peek<TemplateContext> {
 /// its text. `level` counts the tables around the value.
 fn template_value(cx: &Cx, value: &Value, level: usize, budget: &mut ContextBudget) -> Peek<Val> {
     if level > cx.max_depth {
-        return Err(PeekError::Thrown(depth_message(cx.max_depth)));
+        return Err(PeekError::throw(depth_message(cx.max_depth)));
     }
     budget.charge(1, 0)?;
     Ok(match value {
@@ -367,7 +368,7 @@ fn template_value(cx: &Cx, value: &Value, level: usize, budget: &mut ContextBudg
 pub(crate) fn context_table(lua: &Lua) -> mlua::Result<Table> {
     let table = lua.create_table()?;
     let metatable = lua.create_table()?;
-    metatable.raw_set("__name", "pandoc Context")?;
+    push::raw_set_text(lua, &metatable, "__name", "pandoc Context")?;
     table.set_metatable(Some(metatable))?;
     Ok(table)
 }
@@ -375,7 +376,7 @@ pub(crate) fn context_table(lua: &Lua) -> mlua::Result<Table> {
 fn meta_value(cx: &Cx, value: MetaValue, blocks: &Value, inlines: &Value) -> Peek<Value> {
     let render = |callback: &Value, value: Value| -> Peek<Value> {
         let Value::Function(callback) = callback else {
-            return Err(PeekError::Thrown(format!(
+            return Err(PeekError::throw(format!(
                 "attempt to call a {} value",
                 crate::peek::lua_type_name(callback)
             )));
@@ -393,14 +394,14 @@ fn meta_value(cx: &Cx, value: MetaValue, blocks: &Value, inlines: &Value) -> Pee
         MetaValue::MetaList(items) => {
             let table = cx.lua.create_table_with_capacity(items.len(), 0)?;
             for (index, item) in items.into_iter().enumerate() {
-                table.raw_set(index + 1, meta_value(cx, item, blocks, inlines)?)?;
+                push::raw_set_index(&table, index + 1, meta_value(cx, item, blocks, inlines)?)?;
             }
             Ok(Value::Table(table))
         }
         MetaValue::MetaMap(items) => {
             let table = context_table(cx.lua)?;
             for (key, item) in items {
-                table.raw_set(key.as_str(), meta_value(cx, item, blocks, inlines)?)?;
+                push::raw_set_value(&table, key.as_str(), meta_value(cx, item, blocks, inlines)?)?;
             }
             Ok(Value::Table(table))
         }

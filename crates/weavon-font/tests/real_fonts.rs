@@ -2,7 +2,6 @@
 //! source fonts in `/tmp/weavon-fonts-src`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use weavon_font::{
@@ -84,7 +83,7 @@ fn glyph_set(face: &Face<'_>, text: &str) -> GlyphSet {
     let mut used = GlyphSet::new();
     for c in text.chars() {
         if let Some(g) = face.glyph(c) {
-            let chars = used.entry(g).or_default();
+            let chars = used.entry_or_default(g);
             if !chars.contains(&c) {
                 chars.push(c);
             }
@@ -195,9 +194,12 @@ fn subset_round_trips_latin_greek_hebrew_and_math() {
         used.len()
     );
     let cmap = String::from_utf8(subset.to_unicode_cmap.clone()).expect("ascii");
-    let a = subset.gid_map[&face.glyph('H').expect("H")];
+    let a = *subset.gid_map.get(&face.glyph('H').expect("H")).expect("H");
     assert!(cmap.contains(&format!("<{a:04X}> <0048>")), "{cmap}");
-    let shin = subset.gid_map[&face.glyph('ש').expect("shin")];
+    let shin = *subset
+        .gid_map
+        .get(&face.glyph('ש').expect("shin"))
+        .expect("shin");
     assert!(cmap.contains(&format!("<{shin:04X}> <05E9>")));
     assert!(cmap.contains("beginbfchar") && cmap.contains("endcmap"));
     assert!(subset.w_array().starts_with("[0 ["));
@@ -259,7 +261,7 @@ fn source_fonts_parse_when_present() {
             face.outline(g, &mut sink),
             Err(FontError::UnsupportedOutline)
         );
-        let used: GlyphSet = BTreeMap::from([(g, vec!['∑'])]);
+        let used = GlyphSet::from([(g, vec!['∑'])]);
         assert_eq!(
             subset_truetype(&face, &used).err(),
             Some(FontError::UnsupportedOutline)
@@ -527,7 +529,7 @@ fn system_truetype_collections_select_subset_and_extract_faces() {
     let mut used = GlyphSet::new();
     for c in "Weavon TTC".chars() {
         if let Some(g) = face.glyph(c) {
-            used.entry(g).or_default().push(c);
+            used.entry_or_default(g).push(c);
         }
     }
     assert_eq!(used.len(), 9);

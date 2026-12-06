@@ -106,17 +106,18 @@ impl Eqn {
             }
             Exp::Styled(style, items) => {
                 let body = group(&self.list(items));
-                if style.upright_bold {
-                    format!("roman {{bold {body}}}")
+                let (open, close) = if style.upright_bold {
+                    ("roman {bold ", "}")
                 } else {
                     match style.other {
-                        "bold" => format!("bold {body}"),
-                        "italic" => format!("italic {body}"),
-                        "bold-italic" => format!("bold italic {body}"),
-                        "normal" => format!("roman {body}"),
-                        _ => body,
+                        "bold" => ("bold ", ""),
+                        "italic" => ("italic ", ""),
+                        "bold-italic" => ("bold italic ", ""),
+                        "normal" => ("roman ", ""),
+                        _ => return body,
                     }
-                }
+                };
+                format!("{open}{body}{close}")
             }
             Exp::Limits(body)
             | Exp::Sized(_, body)

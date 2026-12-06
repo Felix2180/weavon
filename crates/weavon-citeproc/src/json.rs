@@ -4,9 +4,9 @@
 //! code point order, and reports a decoding error with a path such as
 //! `$[0]['date-parts'][0]`.
 
-use std::collections::BTreeMap;
 use std::fmt;
 
+use weavon_ast::SortCold as _;
 use weavon_ast::json::{JsonKind, JsonValue};
 
 /// A JSON value.
@@ -22,8 +22,8 @@ pub enum Json {
     String(String),
     /// An array.
     Array(Vec<Json>),
-    /// An object. The first of two equal keys wins.
-    Object(BTreeMap<String, Json>),
+    /// An object (sorted by key). The first of two equal keys wins.
+    Object(Vec<(String, Json)>),
 }
 
 /// A JSON number.
@@ -191,11 +191,13 @@ impl Json {
             JsonKind::String(text) => Json::String(text.to_owned()),
             JsonKind::Array => Json::Array(value.items().map(Json::from_value).collect()),
             JsonKind::Object => {
-                let mut entries = BTreeMap::new();
-                for (key, item) in value.entries() {
-                    entries
-                        .entry(key.to_owned())
-                        .or_insert_with(|| Json::from_value(item));
+                let mut entries: Vec<(String, Json)> = value
+                    .entries()
+                    .map(|(key, item)| (key.to_owned(), Json::from_value(item)))
+                    .collect();
+                if entries.len() > 1 {
+                    entries.sort_cold_by(|a, b| a.0.cmp(&b.0));
+                    entries.dedup_by(|b, a| b.0 == a.0);
                 }
                 Json::Object(entries)
             }
@@ -221,48 +223,65 @@ enum Step {
     Key(String),
 }
 
-/// A decoding error: a message and the path of the value that has the error.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DecodeError {
+struct DecodeErrorInner {
     /// The steps from the value to the root: the innermost step first.
     steps: Vec<Step>,
     message: String,
 }
 
+/// A decoding error: a message and the path of the value that has the error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodeError(Box<DecodeErrorInner>);
+
 impl DecodeError {
     /// An error at the current value.
     pub fn new(message: impl Into<String>) -> DecodeError {
-        DecodeError {
+        Self::new_string(message.into())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn new_string(message: String) -> DecodeError {
+        DecodeError(Box::new(DecodeErrorInner {
             steps: Vec::new(),
-            message: message.into(),
-        }
+            message,
+        }))
     }
 
     /// The `aeson` error of a value with the wrong type, from a parser with a name.
+    #[cold]
+    #[inline(never)]
     pub fn mismatch_in(parser: &str, expected: &str, value: &Json) -> DecodeError {
-        DecodeError::new(format!(
+        DecodeError::new_string(format!(
             "parsing {parser} failed, expected {expected}, but encountered {}",
             value.type_name()
         ))
     }
 
     /// The `aeson` error of `typeMismatch`.
+    #[cold]
+    #[inline(never)]
     pub fn mismatch(expected: &str, value: &Json) -> DecodeError {
-        DecodeError::new(format!(
+        DecodeError::new_string(format!(
             "expected {expected}, but encountered {}",
             value.type_name()
         ))
     }
 
     /// Moves the error under an array index.
+    #[cold]
+    #[inline(never)]
     pub fn at_index(mut self, index: usize) -> DecodeError {
-        self.steps.push(Step::Index(index));
+        self.0.steps.push(Step::Index(index));
         self
     }
 
     /// Moves the error under an object key.
+    #[cold]
+    #[inline(never)]
     pub fn at_key(mut self, key: &str) -> DecodeError {
-        self.steps.push(Step::Key(key.to_owned()));
+        self.0.steps.push(Step::Key(key.to_owned()));
         self
     }
 }
@@ -270,7 +289,7 @@ impl DecodeError {
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Error in $")?;
-        for step in self.steps.iter().rev() {
+        for step in self.0.steps.iter().rev() {
             match step {
                 Step::Index(index) => write!(f, "[{index}]")?,
                 Step::Key(key) if is_identifier(key) => write!(f, ".{key}")?,
@@ -286,7 +305,7 @@ impl fmt::Display for DecodeError {
                 }
             }
         }
-        write!(f, ": {}", self.message)
+        write!(f, ": {}", self.0.message)
     }
 }
 
@@ -311,9 +330,15 @@ pub fn array(value: &Json) -> Result<&[Json], DecodeError> {
     }
 }
 
+/// Looks up `key` in a sorted JSON object.
+pub fn get<'a>(object: &'a [(String, Json)], key: &str) -> Option<&'a Json> {
+    let idx = object.binary_search_by(|(k, _)| k.as_str().cmp(key)).ok()?;
+    Some(&object[idx].1)
+}
+
 /// Reads an optional field with `.:?`: a missing key and `null` give `None`.
-pub fn optional<'a>(object: &'a BTreeMap<String, Json>, key: &str) -> Option<&'a Json> {
-    object.get(key).filter(|value| **value != Json::Null)
+pub fn optional<'a>(object: &'a [(String, Json)], key: &str) -> Option<&'a Json> {
+    get(object, key).filter(|value| **value != Json::Null)
 }
 
 /// Writes a string as `aeson` does.
@@ -349,7 +374,7 @@ mod tests {
         let Json::Object(map) = parse(r#"{"id":"a","id":"b"}"#) else {
             panic!("object")
         };
-        assert_eq!(map.get("id"), Some(&Json::String("a".into())));
+        assert_eq!(get(&map, "id"), Some(&Json::String("a".into())));
     }
 
     #[test]
@@ -399,7 +424,7 @@ mod tests {
             ("100.5", Err("100.5")),
         ];
         for (text, expected) in cases {
-            let result = number(text).to_int().map_err(|error| error.message);
+            let result = number(text).to_int().map_err(|error| error.0.message);
             let expected = expected.map_err(|shown| {
                 format!(
                     "parsing Int failed, value is either floating or will cause over or underflow {shown}"

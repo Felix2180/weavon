@@ -92,7 +92,9 @@ fn the_locales_of_the_data_directory_parse_and_merge() {
     ] {
         let lang = weavon_citeproc::parse_lang(tag).unwrap();
         let locale = weavon_citeproc::style_locale(&mut context, &style, Some(&lang)).unwrap();
-        let long = locale.terms["and"]
+        let long = locale
+            .term_list("and")
+            .unwrap()
             .iter()
             .find(|(t, _)| t.form == weavon_citeproc::types::TermForm::Long);
         assert_eq!(long.map(|(_, text)| text.as_str()), Some(and), "{tag}");

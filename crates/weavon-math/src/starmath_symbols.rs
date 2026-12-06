@@ -1,65 +1,11 @@
 //! Names for symbols that StarMath writes as commands.
 
 pub(crate) fn named(text: &str) -> Option<&'static str> {
-    Some(match text {
-        "·" | "⋅" => "cdot",
-        "×" => "times",
-        "∘" => "circ",
-        "±" => "plusminus",
-        "∓" => "minusplus",
-        "≤" => "<=",
-        "≥" => ">=",
-        "≠" => "<>",
-        "≈" => "approx",
-        "≡" => "equiv",
-        "∈" => "in",
-        "∉" => "notin",
-        "∋" => "owns",
-        "⊥" => "ortho",
-        "⊂" => "subset",
-        "⊆" => "subseteq",
-        "⊃" => "supset",
-        "⊇" => "supseteq",
-        "∪" => "union",
-        "∩" => "intersection",
-        "∧" => "and",
-        "∨" => "or",
-        "→" | "⟶" => "toward",
-        "←" => "leftarrow",
-        "↦" => "mapsto",
-        "↑" => "uparrow",
-        "↓" => "downarrow",
-        "⇒" => "drarrow",
-        "⇐" => "dlarrow",
-        "⇔" => "dlrarrow",
-        "↔" => "leftrightarrow",
-        "∥" => "parallel",
-        "∝" => "prop",
-        "≪" => "ll",
-        "≫" => "gg",
-        "∞" => "infinity",
-        "∂" => "partial",
-        "∇" => "nabla",
-        "∀" => "forall",
-        "∃" => "exists",
-        "¬" => "neg",
-        "∅" => "emptyset",
-        "…" => "dotslow",
-        "⋯" => "dotsaxis",
-        "⋮" => "dotsvert",
-        "⋱" => "dotsdown",
-        "∑" => "sum",
-        "∫" => "int",
-        _ => return None,
-    })
+    crate::symbols::starmath_name(text)
 }
 
 pub(crate) fn greek(text: &str) -> Option<String> {
-    const NAMES: [&str; 24] = [
-        "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa",
-        "lambda", "mu", "nu", "xi", "omicron", "pi", "rho", "sigma", "tau", "upsilon", "phi",
-        "chi", "psi", "omega",
-    ];
+    const NAMES: &str = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega";
     let mut letters = text.chars();
     let letter = letters.next()?;
     if letters.next().is_some() {
@@ -70,11 +16,14 @@ pub(crate) fn greek(text: &str) -> Option<String> {
         'φ' => Some("%ivarphi".into()),
         'α'..='ω' if letter != 'ς' => {
             let index = (letter as usize - 'α' as usize) - usize::from(letter > 'ς');
-            Some(format!("%i{}", NAMES[index]))
+            Some(format!("%i{}", NAMES.split(' ').nth(index)?))
         }
         'Α'..='Ω' if letter != '\u{03a2}' => {
             let index = (letter as usize - 'Α' as usize) - usize::from(letter > '\u{03a2}');
-            Some(format!("%{}", NAMES[index].to_ascii_uppercase()))
+            Some(format!(
+                "%{}",
+                NAMES.split(' ').nth(index)?.to_ascii_uppercase()
+            ))
         }
         _ => Some(
             match letter {

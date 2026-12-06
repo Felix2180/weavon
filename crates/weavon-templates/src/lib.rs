@@ -160,7 +160,12 @@ impl Context {
 
     /// Sets a variable and returns the value that it replaces.
     pub fn insert(&mut self, name: impl Into<String>, value: impl Into<Val>) -> Option<Val> {
-        self.0.insert(name.into(), value.into())
+        self.insert_inner(name.into(), value.into())
+    }
+
+    #[inline(never)]
+    fn insert_inner(&mut self, name: String, value: Val) -> Option<Val> {
+        self.0.insert(name, value)
     }
 
     /// Returns the value of a variable.
@@ -175,12 +180,11 @@ impl Context {
         blocks: &mut dyn FnMut(&[Block]) -> Doc,
         inlines: &mut dyn FnMut(&[Inline]) -> Doc,
     ) -> Context {
-        Context(
-            meta.0
-                .iter()
-                .map(|(k, v)| (k.to_string(), Val::from_meta_value(v, blocks, inlines)))
-                .collect(),
-        )
+        let mut out = BTreeMap::new();
+        for (k, v) in &meta.0 {
+            out.insert(k.to_string(), Val::from_meta_value(v, blocks, inlines));
+        }
+        Context(out)
     }
 }
 

@@ -5,7 +5,7 @@
 //! `critical`, `break` and `rect`, and `autonumber`. The layout puts the
 //! participants in columns and each event in its own row.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use weavon_ast::SortCold as _;
 
 use super::graph::{Limits, MAX_GROUP_DEPTH, MAX_GROUPS, check_label, one_line};
@@ -68,16 +68,16 @@ const FRAMES: &[&str] = &["alt", "opt", "loop", "par", "critical", "break", "rec
 
 struct Diagram {
     participants: Vec<Participant>,
-    ids: BTreeMap<String, usize>,
+    ids: HashMap<String, usize>,
     events: Vec<Event>,
     max_nodes: usize,
 }
 
 impl Diagram {
-    fn participant(&mut self, id: &str) -> Result<usize, String> {
+    fn participant(&mut self, id: &str) -> crate::StrResult<usize> {
         let id = id.trim();
         if id.is_empty() {
-            return Err("a participant has no name".to_owned());
+            return Err("a participant has no name".into());
         }
         if let Some(&index) = self.ids.get(id) {
             return Ok(index);
@@ -86,7 +86,8 @@ impl Diagram {
             return Err(format!(
                 "the diagram has more than {} participants (the node limit)",
                 self.max_nodes
-            ));
+            )
+            .into());
         }
         self.participants.push(Participant {
             label: id.to_owned(),
@@ -107,11 +108,11 @@ pub(crate) fn render_sequence(
     body: &[(usize, &str)],
     limits: Limits,
     ids: &str,
-) -> Result<String, String> {
+) -> crate::StrResult<String> {
     let max_edges = limits.max_edges;
     let mut diagram = Diagram {
         participants: Vec::new(),
-        ids: BTreeMap::new(),
+        ids: HashMap::new(),
         events: Vec::new(),
         max_nodes: limits.max_nodes,
     };
@@ -122,7 +123,7 @@ pub(crate) fn render_sequence(
     let mut open: Vec<bool> = Vec::new();
     for &(line_number, line) in body {
         let line = line.trim().trim_end_matches(';').trim();
-        let fail = |message: String| format!("line {line_number}: {message}");
+        let fail = |message: crate::StrErr| message.at_line(line_number);
         let (first, rest) = match line.split_once(char::is_whitespace) {
             Some((first, rest)) => (first, rest.trim()),
             None => (line, ""),
@@ -148,18 +149,18 @@ pub(crate) fn render_sequence(
                 if open.len() >= MAX_GROUP_DEPTH {
                     return Err(fail(format!(
                         "the frames are nested more than {MAX_GROUP_DEPTH} deep (the group limit)"
-                    )));
+                    ).into()));
                 }
                 open.push(false);
             }
             "end" => match open.pop() {
                 Some(true) => diagram.events.push(Event::FrameEnd),
                 Some(false) => {}
-                None => return Err(fail("'end' without a frame".to_owned())),
+                None => return Err(fail("'end' without a frame".into())),
             },
             "else" | "and" => {
                 if !open.last().copied().unwrap_or(false) {
-                    return Err(fail(format!("'{first}' outside a frame")));
+                    return Err(fail(format!("'{first}' outside a frame").into()));
                 }
                 diagram.events.push(Event::FrameElse {
                     text: rest.to_owned(),
@@ -168,14 +169,15 @@ pub(crate) fn render_sequence(
             word if FRAMES.contains(&word) => {
                 frames += 1;
                 if frames > MAX_GROUPS {
-                    return Err(fail(format!(
-                        "the diagram has more than {MAX_GROUPS} frames (the group limit)"
-                    )));
+                    return Err(fail(
+                        format!("the diagram has more than {MAX_GROUPS} frames (the group limit)")
+                            .into(),
+                    ));
                 }
                 if open.len() >= MAX_GROUP_DEPTH {
                     return Err(fail(format!(
                         "the frames are nested more than {MAX_GROUP_DEPTH} deep (the group limit)"
-                    )));
+                    ).into()));
                 }
                 open.push(true);
                 let text = if word == "rect" { "" } else { rest };
@@ -198,16 +200,16 @@ pub(crate) fn render_sequence(
             }
         }
         if diagram.events.len() > max_edges {
-            return Err(format!(
-                "the diagram has more than {max_edges} events (the edge limit)"
-            ));
+            return Err(
+                format!("the diagram has more than {max_edges} events (the edge limit)").into(),
+            );
         }
     }
     if !open.is_empty() {
-        return Err("a frame has no 'end'".to_owned());
+        return Err("a frame has no 'end'".into());
     }
     if diagram.participants.is_empty() {
-        return Err("the sequence diagram has no participants".to_owned());
+        return Err("the sequence diagram has no participants".into());
     }
     for participant in &diagram.participants {
         check_label(&participant.label)?;
@@ -224,21 +226,22 @@ pub(crate) fn render_sequence(
     layout(&diagram, ids)
 }
 
-fn parse_note(diagram: &mut Diagram, rest: &str) -> Result<Event, String> {
+fn parse_note(diagram: &mut Diagram, rest: &str) -> crate::StrResult<Event> {
     let (place, text) = rest
         .split_once(':')
         .ok_or_else(|| "a note has no ':'".to_owned())?;
     let place = place.trim();
     let lower = place.to_ascii_lowercase();
-    let (side, names) = if let Some(names) = lower.strip_prefix("over ") {
-        (NoteSide::Over, &place[place.len() - names.len()..])
-    } else if let Some(names) = lower.strip_prefix("left of ") {
-        (NoteSide::Left, &place[place.len() - names.len()..])
-    } else if let Some(names) = lower.strip_prefix("right of ") {
-        (NoteSide::Right, &place[place.len() - names.len()..])
+    let (side, prefix_len) = if lower.starts_with("over ") {
+        (NoteSide::Over, 5)
+    } else if lower.starts_with("left of ") {
+        (NoteSide::Left, 8)
+    } else if lower.starts_with("right of ") {
+        (NoteSide::Right, 9)
     } else {
-        return Err(format!("unknown note place '{place}'"));
+        return Err(format!("unknown note place '{place}'").into());
     };
+    let names = place.get(prefix_len..).unwrap_or("");
     let mut indices = Vec::new();
     for name in names.split(',') {
         indices.push(diagram.participant(name)?);
@@ -253,7 +256,7 @@ fn parse_note(diagram: &mut Diagram, rest: &str) -> Result<Event, String> {
     })
 }
 
-fn parse_message(diagram: &mut Diagram, line: &str) -> Result<Event, String> {
+fn parse_message(diagram: &mut Diagram, line: &str) -> crate::StrResult<Event> {
     let (head, text) = match line.split_once(':') {
         Some((head, text)) => (head, text.trim()),
         None => (line, ""),
@@ -264,15 +267,17 @@ fn parse_message(diagram: &mut Diagram, line: &str) -> Result<Event, String> {
         }
         ARROWS
             .iter()
-            .find(|(arrow, _, _)| head[index..].starts_with(arrow))
+            .find(|(arrow, _, _)| head.get(index..).is_some_and(|s| s.starts_with(arrow)))
             .map(|arrow| (index, *arrow))
     });
     let Some((index, (arrow, stroke, marker))) = found else {
         let shown: String = line.chars().take(24).collect();
-        return Err(format!("cannot read the statement '{shown}'"));
+        return Err(format!("cannot read the statement '{shown}'").into());
     };
-    let from = diagram.participant(&head[..index])?;
-    let target = head[index + arrow.len()..]
+    let from = diagram.participant(head.get(..index).unwrap_or(""))?;
+    let target = head
+        .get(index + arrow.len()..)
+        .unwrap_or("")
         .trim()
         .trim_start_matches(['+', '-'])
         .trim();
@@ -304,7 +309,7 @@ const TOP: f64 = 0.0;
 const MIN_GAP: f64 = 60.0;
 const SELF_WIDTH: f64 = 36.0;
 
-fn layout(diagram: &Diagram, ids: &str) -> Result<String, String> {
+fn layout(diagram: &Diagram, ids: &str) -> crate::StrResult<String> {
     let count = diagram.participants.len();
     let widths: Vec<f64> = diagram
         .participants
@@ -312,8 +317,9 @@ fn layout(diagram: &Diagram, ids: &str) -> Result<String, String> {
         .map(|p| (label_size(&label_lines(&p.label)).0 + 24.0).max(80.0))
         .collect();
     // The space that each gap between two columns needs.
-    let mut gaps: Vec<f64> = (0..count.saturating_sub(1))
-        .map(|i| widths[i] / 2.0 + widths[i + 1] / 2.0 + MIN_GAP / 2.0)
+    let mut gaps: Vec<f64> = widths
+        .array_windows::<2>()
+        .map(|&[a, b]| a / 2.0 + b / 2.0 + MIN_GAP / 2.0)
         .collect();
     for event in &diagram.events {
         match event {
@@ -327,8 +333,8 @@ fn layout(diagram: &Diagram, ids: &str) -> Result<String, String> {
             }
             Event::Message { from, text, .. } => {
                 if let Some(gap) = gaps.get_mut(*from) {
-                    let need =
-                        widths[*from] / 2.0 + SELF_WIDTH + label_size(&label_lines(text)).0 + 24.0;
+                    let w = widths.get(*from).copied().unwrap_or(80.0);
+                    let need = w / 2.0 + SELF_WIDTH + label_size(&label_lines(text)).0 + 24.0;
                     *gap = gap.max(need);
                 }
             }
@@ -360,7 +366,8 @@ fn layout(diagram: &Diagram, ids: &str) -> Result<String, String> {
                 let text_present = !text.is_empty();
                 let label_room = if text_present { height + 4.0 } else { 4.0 };
                 y += label_room;
-                let (x0, x1) = (xs[*from], xs[*to]);
+                let x0 = xs.get(*from).copied().unwrap_or(0.0);
+                let x1 = xs.get(*to).copied().unwrap_or(0.0);
                 if from == to {
                     later.polyline(
                         &[
@@ -408,16 +415,18 @@ fn layout(diagram: &Diagram, ids: &str) -> Result<String, String> {
                 let (text_w, text_h) = label_size(&lines);
                 let width = (text_w + 20.0).max(80.0);
                 let height = text_h + 12.0;
+                let xf = xs.get(*first).copied().unwrap_or(0.0);
+                let xl = xs.get(*last).copied().unwrap_or(0.0);
                 let (left, note_width) = match side {
                     NoteSide::Over if first != last => {
-                        let left = xs[*first] - 30.0;
-                        let right = xs[*last] + 30.0;
+                        let left = xf - 30.0;
+                        let right = xl + 30.0;
                         let span = (right - left).max(width);
                         ((left + right) / 2.0 - span / 2.0, span)
                     }
-                    NoteSide::Over => (xs[*first] - width / 2.0, width),
-                    NoteSide::Left => (xs[*first] - 12.0 - width, width),
-                    NoteSide::Right => (xs[*first] + 12.0, width),
+                    NoteSide::Over => (xf - width / 2.0, width),
+                    NoteSide::Left => (xf - 12.0 - width, width),
+                    NoteSide::Right => (xf + 12.0, width),
                 };
                 later.rect(left, y, note_width, height, 0.0, NOTE_FILL, false);
                 later.text(
@@ -521,8 +530,8 @@ fn layout(diagram: &Diagram, ids: &str) -> Result<String, String> {
         }
     }
     // Lifelines. An actor has its name under the figure.
-    for (index, &x) in xs.iter().enumerate() {
-        let start = if diagram.participants[index].actor {
+    for (participant, &x) in diagram.participants.iter().zip(&xs) {
+        let start = if participant.actor {
             TOP + ACTOR_HEIGHT
         } else {
             TOP + BOX_HEIGHT
@@ -530,9 +539,9 @@ fn layout(diagram: &Diagram, ids: &str) -> Result<String, String> {
         svg.line((x, start), (x, bottom), true);
     }
     // Participant boxes at the top and the bottom.
-    for (index, participant) in diagram.participants.iter().enumerate() {
+    for ((participant, &x), &w) in diagram.participants.iter().zip(&xs).zip(&widths) {
         for top in [TOP, bottom] {
-            draw_participant(&mut svg, participant, xs[index], top, widths[index]);
+            draw_participant(&mut svg, participant, x, top, w);
         }
     }
     svg.append(later);

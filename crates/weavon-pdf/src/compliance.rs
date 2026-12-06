@@ -4,7 +4,7 @@
 //! All parsing reuses the bounded [`crate::reader`] parser and stream decoder
 //! so hostile or malformed PDFs cannot cause unbounded memory or CPU use.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use weavon_ast::json::JsonWriter;
@@ -141,19 +141,31 @@ impl ComplianceReport {
     }
 }
 
+#[inline(never)]
 fn push_check(
     checks: &mut Vec<ComplianceCheck>,
     id: &str,
     standard: &'static str,
     passed: bool,
-    message: impl Into<String>,
+    message: String,
 ) {
     checks.push(ComplianceCheck {
         id: id.to_owned(),
         standard,
         passed,
-        message: message.into(),
+        message,
     });
+}
+
+#[inline(never)]
+fn push_check_str(
+    checks: &mut Vec<ComplianceCheck>,
+    id: &str,
+    standard: &'static str,
+    passed: bool,
+    message: &str,
+) {
+    push_check(checks, id, standard, passed, message.to_owned());
 }
 
 /// Validates PDF bytes against PDF/A-2u, PDF/UA-1, or both.
@@ -198,7 +210,7 @@ pub fn check_pdf_compliance(bytes: &[u8], standard: ComplianceStandard) -> Compl
 
     let encrypted = doc.is_encrypted();
     if run_a2u {
-        push_check(
+        push_check_str(
             &mut checks,
             "pdfa.no_encryption",
             "pdfa-2u",
@@ -216,30 +228,24 @@ pub fn check_pdf_compliance(bytes: &[u8], standard: ComplianceStandard) -> Compl
     if encrypted {
         // Encrypted streams and strings cannot be reliably inspected further.
         if run_a2u {
-            for (id, msg) in [
-                ("pdfa.xmp_metadata", "Skipped because the PDF is encrypted."),
-                (
-                    "pdfa.output_intents",
-                    "Skipped because the PDF is encrypted.",
-                ),
-                (
-                    "pdfa.fonts_embedded",
-                    "Skipped because the PDF is encrypted.",
-                ),
-                (
-                    "pdfa.fonts_to_unicode",
-                    "Skipped because the PDF is encrypted.",
-                ),
-                (
-                    "pdfa.no_forbidden_actions",
-                    "Skipped because the PDF is encrypted.",
-                ),
+            for id in [
+                "pdfa.xmp_metadata",
+                "pdfa.output_intents",
+                "pdfa.fonts_embedded",
+                "pdfa.fonts_to_unicode",
+                "pdfa.no_forbidden_actions",
             ] {
-                push_check(&mut checks, id, "pdfa-2u", false, msg);
+                push_check_str(
+                    &mut checks,
+                    id,
+                    "pdfa-2u",
+                    false,
+                    "Skipped because the PDF is encrypted.",
+                );
             }
         }
         if run_ua1 {
-            push_check(
+            push_check_str(
                 &mut checks,
                 "pdfua.no_encryption",
                 "pdfua-1",
@@ -436,7 +442,9 @@ fn check_header_and_binary_comment(bytes: &[u8]) -> (bool, String) {
         .iter()
         .position(|&b| b == b'\n' || b == b'\r')
         .map_or(bytes.len().min(pos + 64), |rel| pos + rel);
-    let high_bytes = bytes[pos + 1..line_end]
+    let high_bytes = bytes
+        .get(pos + 1..line_end)
+        .unwrap_or_default()
         .iter()
         .filter(|&&b| b >= 0x80)
         .count();
@@ -502,13 +510,11 @@ fn extract_xmp(doc: &mut Document<'_>, catalog: &Dict) -> Option<String> {
 fn xmp_property_equals(xml: &str, prop: &str, expected: &str) -> bool {
     let open = format!("<{prop}>");
     let close = format!("</{prop}>");
-    if let Some(start) = xml.find(&open) {
-        let rest = &xml[start + open.len()..];
-        if let Some(end) = rest.find(&close)
-            && rest[..end].trim().eq_ignore_ascii_case(expected)
-        {
-            return true;
-        }
+    if let Some((_, rest)) = xml.split_once(&open)
+        && let Some((inner, _)) = rest.split_once(&close)
+        && inner.trim().eq_ignore_ascii_case(expected)
+    {
+        return true;
     }
     let attr_dq = format!("{prop}=\"{expected}\"");
     let attr_sq = format!("{prop}='{expected}'");
@@ -1327,11 +1333,13 @@ fn check_xmp_title(xmp: Option<&str>) -> (bool, String) {
     let Some(start) = xml.find("<dc:title") else {
         return (false, "XMP metadata is missing <dc:title>.".to_owned());
     };
-    let rest = &xml[start..];
+    let Some(rest) = xml.get(start..) else {
+        return (false, "XMP metadata is missing <dc:title>.".to_owned());
+    };
     let Some(end) = rest.find("</dc:title>") else {
         return (false, "XMP <dc:title> element is unterminated.".to_owned());
     };
-    let stripped = strip_xml_tags(&rest[..end]);
+    let stripped = strip_xml_tags(rest.get(..end).unwrap_or_default());
     if stripped.trim().is_empty() {
         (false, "XMP <dc:title> is empty.".to_owned())
     } else {
@@ -1397,13 +1405,17 @@ fn check_figure_alt(doc: &mut Document<'_>, catalog: &Dict) -> (bool, String) {
             "Missing /StructTreeRoot; cannot verify Figure /Alt text.".to_owned(),
         );
     };
-    let mut role_map: HashMap<String, String> = HashMap::new();
+    let mut role_map: Vec<(String, String)> = Vec::new();
     if let Ok(rm_obj) = doc.lookup(root, "RoleMap")
         && let Some(rm) = rm_obj.as_dict()
     {
         for (k, v) in rm {
             if let Some(target) = v.as_name() {
-                role_map.insert(k.clone(), target.to_owned());
+                if let Some(entry) = role_map.iter_mut().find(|(ek, _)| ek == k) {
+                    entry.1 = target.to_owned();
+                } else {
+                    role_map.push((k.clone(), target.to_owned()));
+                }
             }
         }
     }
@@ -1437,7 +1449,10 @@ fn check_figure_alt(doc: &mut Document<'_>, catalog: &Dict) -> (bool, String) {
             }
             Object::Dict(dict) => {
                 if let Some(tag) = dict.get("S").and_then(Object::as_name) {
-                    let mapped = role_map.get(tag).map(String::as_str).unwrap_or(tag);
+                    let mapped = role_map
+                        .iter()
+                        .find(|(k, _)| k == tag)
+                        .map_or(tag, |(_, v)| v.as_str());
                     if mapped == "Figure" {
                         figure_count += 1;
                         let has_alt = has_non_empty_pdf_string(doc, &dict, "Alt")
@@ -1598,8 +1613,8 @@ fn skip_inline_image_data(lexer: &mut Lexer<'_>) {
     let data = lexer.data;
     let mut position = lexer.pos + 1;
     while position + 2 <= data.len() {
-        if is_white(data[position - 1])
-            && data[position..].starts_with(b"EI")
+        if data.get(position - 1).is_some_and(|&b| is_white(b))
+            && data.get(position..).is_some_and(|s| s.starts_with(b"EI"))
             && data
                 .get(position + 2)
                 .is_none_or(|&b| is_white(b) || is_delimiter(b))
@@ -2353,6 +2368,8 @@ pub fn extract_pdf_audit_surface(bytes: &[u8]) -> Result<PdfAuditSurface> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
     use weavon_ast::{Attr, Block, Inline, Meta, MetaValue, Pandoc, Target};
     use weavon_core::Context;

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use weavon_ast::{
     Attr, Block, Citation, CitationMode, Inline, MathType, Meta, MetaValue, Pandoc, QuoteType, Text,
 };
-use weavon_core::shared::stringify_meta;
+use weavon_core::shared::{stringify_meta, text_from, text_owned};
 use weavon_core::{Context, Error, Reader, ReaderOptions, Result, Sources, Writer, WriterOptions};
 
 use crate::haskell;
@@ -77,7 +77,7 @@ pub fn read_bibliography(text: &str, max_depth: usize) -> Result<Vec<Reference<V
 
 fn references_of(text: &str, max_depth: usize, pad: bool) -> Result<Vec<Reference<Vec<Markup>>>> {
     if weavon_ast::json::nesting_depth(text) > max_depth.min(MAX_JSON_DEPTH) {
-        return Err(Error::Parse(TOO_DEEP.into()));
+        return Err(Error::Parse(text_from(TOO_DEEP)));
     }
     let root = if pad {
         parse_json(text)?
@@ -86,33 +86,32 @@ fn references_of(text: &str, max_depth: usize, pad: bool) -> Result<Vec<Referenc
     };
     let (items, under_items) = match &root {
         Json::Array(items) => (items.as_slice(), false),
-        Json::Object(object) => match object.get("items") {
+        Json::Object(object) => match json::get(object, "items") {
             None => {
-                return Err(Error::Parse(weavon_ast::Text::from(
+                return Err(Error::Parse(text_owned(
                     DecodeError::new("key \"items\" not found").to_string(),
                 )));
             }
             Some(items) => (
                 json::array(items)
-                    .map_err(|error| Error::Parse(error.at_key("items").to_string().into()))?,
+                    .map_err(|error| Error::Parse(text_owned(error.at_key("items").to_string())))?,
                 true,
             ),
         },
-        _ => return Err(Error::Parse("expecting Object or Array".into())),
+        _ => return Err(Error::Parse(text_from("expecting Object or Array"))),
     };
-    items
-        .iter()
-        .enumerate()
-        .map(|(index, item)| {
-            reference::read_reference(item, max_depth).map_err(|error| {
-                let error = error_at(error, index, under_items);
-                match error {
-                    ReadError::Decode(error) => Error::Parse(error.to_string().into()),
-                    ReadError::TooDeep => Error::Parse(TOO_DEEP.into()),
-                }
-            })
-        })
-        .collect()
+    let mut out = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let reference = reference::read_reference(item, max_depth).map_err(|error| {
+            let error = error_at(error, index, under_items);
+            match error {
+                ReadError::Decode(error) => Error::Parse(text_owned(error.to_string())),
+                ReadError::TooDeep => Error::Parse(text_from(TOO_DEEP)),
+            }
+        })?;
+        out.push(reference);
+    }
+    Ok(out)
 }
 
 fn error_at(error: ReadError, index: usize, under_items: bool) -> ReadError {
@@ -139,22 +138,22 @@ fn parse_json(text: &str) -> Result<Json> {
 fn parse_json_text(input: &str) -> Result<Json> {
     match weavon_ast::json::parse_value(input, MAX_JSON_DEPTH) {
         Ok(tape) => Ok(Json::from_value(tape.root())),
-        Err(error) if error.is_too_deep() => Err(Error::Parse(TOO_DEEP.into())),
-        Err(error) => Err(Error::Parse(error.to_string().into())),
+        Err(error) if error.is_too_deep() => Err(Error::Parse(text_from(TOO_DEEP))),
+        Err(error) => Err(Error::Parse(text_owned(error.to_string()))),
     }
 }
 
 fn nocite_all() -> MetaValue {
     MetaValue::MetaInlines(vec![Inline::cite(
         vec![Citation {
-            id: "*".into(),
+            id: text_from("*"),
             prefix: Vec::new(),
             suffix: Vec::new(),
             mode: CitationMode::NormalCitation,
             note_num: 0,
             hash: 0,
         }],
-        vec![Inline::Str("[@*]".into())],
+        vec![Inline::Str(text_from("[@*]"))],
     )])
 }
 
@@ -162,22 +161,22 @@ fn nocite_all() -> MetaValue {
 pub fn reference_to_meta(reference: &Reference<Vec<Markup>>) -> MetaValue {
     let mut map = BTreeMap::new();
     map.insert(
-        "id".into(),
-        MetaValue::MetaString(weavon_ast::Text::from(reference.id.clone())),
+        text_from("id"),
+        MetaValue::MetaString(text_from(&reference.id)),
     );
     map.insert(
-        "type".into(),
-        MetaValue::MetaString(weavon_ast::Text::from(reference.kind.clone())),
+        text_from("type"),
+        MetaValue::MetaString(text_from(&reference.kind)),
     );
     for (variable, value) in &reference.variables {
         let value = match value {
-            Val::Text(text) => MetaValue::MetaString(text.clone().into()),
+            Val::Text(text) => MetaValue::MetaString(text_from(text)),
             Val::Fancy(markup) => MetaValue::MetaInlines(markup_to_inlines(markup)),
-            Val::Num(number) => MetaValue::MetaString(number.to_string().into()),
+            Val::Num(number) => MetaValue::MetaString(text_owned(number.to_string())),
             Val::Names(names) => MetaValue::MetaList(names.iter().map(name_to_meta).collect()),
-            Val::Date(date) => MetaValue::MetaString(weavon_ast::Text::from(date_to_text(date))),
+            Val::Date(date) => MetaValue::MetaString(text_owned(date_to_text(date))),
         };
-        map.insert(weavon_ast::Text::new(variable.as_str()), value);
+        map.insert(text_from(variable.as_str()), value);
     }
     MetaValue::MetaMap(map)
 }
@@ -194,14 +193,14 @@ fn name_to_meta(name: &Name) -> MetaValue {
     ];
     for (key, value) in parts {
         if let Some(value) = value {
-            map.insert(key.into(), MetaValue::MetaString(value.clone().into()));
+            map.insert(text_from(key), MetaValue::MetaString(text_from(value)));
         }
     }
     if name.comma_suffix {
-        map.insert("comma-suffix".into(), MetaValue::MetaBool(true));
+        map.insert(text_from("comma-suffix"), MetaValue::MetaBool(true));
     }
     if name.static_ordering {
-        map.insert("static-ordering".into(), MetaValue::MetaBool(true));
+        map.insert(text_from("static-ordering"), MetaValue::MetaBool(true));
     }
     MetaValue::MetaMap(map)
 }
@@ -319,7 +318,7 @@ impl Inlines {
                 .unwrap_or(rest.len());
             let (piece, after) = rest.split_at(end);
             pieces.push(if !space {
-                Inline::Str(weavon_ast::Text::new(piece))
+                Inline::Str(weavon_core::shared::text_from(piece))
             } else if piece.contains(['\n', '\r']) {
                 Inline::SoftBreak
             } else {
@@ -356,7 +355,11 @@ fn markup_to_inlines(markup: &[Markup]) -> Vec<Inline> {
                 let inner = markup_to_inlines(parts);
                 let span = |class: &str, inner| {
                     Inline::span(
-                        weavon_ast::Attr::new("", vec![class.into()], Vec::new()),
+                        weavon_ast::Attr::new(
+                            "",
+                            vec![weavon_core::shared::text_from(class)],
+                            Vec::new(),
+                        ),
                         inner,
                     )
                 };
@@ -375,7 +378,11 @@ fn markup_to_inlines(markup: &[Markup]) -> Vec<Inline> {
                 }
             }
             Markup::Div(class, parts) => out.push(Inline::span(
-                weavon_ast::Attr::new("", vec![format!("csl-{class}").into()], Vec::new()),
+                weavon_ast::Attr::new(
+                    "",
+                    vec![weavon_core::shared::text_owned(format!("csl-{class}"))],
+                    Vec::new(),
+                ),
                 markup_to_inlines(parts),
             )),
             Markup::Link(url, parts) => out.push(Inline::link(
@@ -410,7 +417,7 @@ fn write(doc: &Pandoc, _: &WriterOptions, context: &mut Context) -> Result<Text>
     // (row I-CLI-52).
     let mut text = reference::write_pretty(&JsonOut::Array(out));
     text.push('\n');
-    Ok(text.into())
+    Ok(weavon_core::shared::text_owned(text))
 }
 
 /// The key of a variable in the output: lower case, except the variables
@@ -424,7 +431,9 @@ fn output_key(key: &str) -> String {
 }
 
 fn too_deep() -> Error {
-    Error::App("the references are nested too deeply".into())
+    Error::App(weavon_core::shared::text_from(
+        "the references are nested too deeply",
+    ))
 }
 
 /// A reference from its metadata map, or `None` when the map has no `id`

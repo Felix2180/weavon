@@ -539,15 +539,14 @@ pub(crate) fn parse_transform(input: &str) -> Transform {
     let mut result = Transform::identity();
     let mut rest = input.trim();
     while !rest.is_empty() {
-        let Some(open) = rest.find('(') else { break };
-        let name = rest[..open].trim();
-        let after_open = &rest[open + 1..];
-        let Some(close) = after_open.find(')') else {
+        let Some((name, after_open)) = rest.split_once('(') else {
             break;
         };
-        let args_str = &after_open[..close];
-        rest = after_open[close + 1..]
-            .trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
+        let name = name.trim();
+        let Some((args_str, tail)) = after_open.split_once(')') else {
+            break;
+        };
+        rest = tail.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
 
         let mut cur = Cursor::new(args_str);
         let mut nums = Vec::with_capacity(6);
@@ -557,30 +556,22 @@ pub(crate) fn parse_transform(input: &str) -> Transform {
                 break;
             }
         }
-        let step = match name.to_ascii_lowercase().as_str() {
-            "matrix" if nums.len() == 6 => Some(Transform([
-                nums[0], nums[1], nums[2], nums[3], nums[4], nums[5],
-            ])),
-            "translate" if !nums.is_empty() => {
-                let tx = nums[0];
+        let step = match (name.to_ascii_lowercase().as_str(), nums.as_slice()) {
+            ("matrix", &[a, b, c, d, e, f]) => Some(Transform([a, b, c, d, e, f])),
+            ("translate", &[tx, ..]) => {
                 let ty = nums.get(1).copied().unwrap_or(0.0);
                 Some(Transform::translate(tx, ty))
             }
-            "scale" if !nums.is_empty() => {
-                let sx = nums[0];
+            ("scale", &[sx, ..]) => {
                 let sy = nums.get(1).copied().unwrap_or(sx);
                 Some(Transform::scale(sx, sy))
             }
-            "rotate" if !nums.is_empty() => {
-                let angle = nums[0].to_radians();
-                if nums.len() >= 3 {
-                    Some(Transform::rotate_around(angle, nums[1], nums[2]))
-                } else {
-                    Some(Transform::rotate(angle))
-                }
+            ("rotate", &[deg, cx, cy, ..]) => {
+                Some(Transform::rotate_around(deg.to_radians(), cx, cy))
             }
-            "skewx" if !nums.is_empty() => Some(Transform::skew_x(nums[0].to_radians())),
-            "skewy" if !nums.is_empty() => Some(Transform::skew_y(nums[0].to_radians())),
+            ("rotate", &[deg, ..]) => Some(Transform::rotate(deg.to_radians())),
+            ("skewx", &[deg, ..]) => Some(Transform::skew_x(deg.to_radians())),
+            ("skewy", &[deg, ..]) => Some(Transform::skew_y(deg.to_radians())),
             _ => None,
         };
         if let Some(m) = step

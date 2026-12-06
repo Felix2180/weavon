@@ -8,11 +8,13 @@
 //! also when the caller sets no deadline. The object cache keeps each
 //! object and each failure, so a lookup does each parse one time only.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use weavon_ast::SortCold as _;
 
-use weavon_core::{Context, Error, Result};
+use weavon_core::Context;
+
+use crate::PdfResult as Result;
 
 use super::budget::{MAX_CMAP_TEXT, MAX_FONT_WORK, Steps};
 use super::filters::{self, FilterError};
@@ -80,20 +82,20 @@ pub(crate) struct Document<'a> {
     context: &'a Context,
     max_depth: usize,
     header_offset: usize,
-    entries: HashMap<u32, Entry>,
+    entries: crate::U32Map<Entry>,
     pub(crate) trailer: Dict,
     /// Each loaded object, or the error of its parse.
-    cache: HashMap<u32, std::result::Result<Object, Error>>,
-    object_streams: HashMap<u32, Rc<ObjectStream>>,
+    cache: crate::U32Map<Result<Object>>,
+    object_streams: crate::U32Map<Rc<ObjectStream>>,
     resolving: Vec<u32>,
     loaded: usize,
     /// The bytes that all streams can still decode to.
     decode_budget: usize,
     /// The bytes that the object parser lexed.
     lexed: usize,
-    /// The known `endstream` positions: the first `endstream` at or after
-    /// each key, or `None` when the file has no `endstream` there.
-    endstreams: BTreeMap<usize, Option<usize>>,
+    /// The known `endstream` positions, sorted by key: the first `endstream` at or
+    /// after each key, or `None` when the file has no `endstream` there.
+    endstreams: Vec<(usize, Option<usize>)>,
     /// The CMap and width entries that all fonts can still process.
     pub(crate) font_work: usize,
     /// The bytes of text that all `/ToUnicode` CMaps can still keep.
@@ -140,15 +142,15 @@ impl<'a> Document<'a> {
             context,
             max_depth: context.limits.max_nesting_depth.clamp(1, 64),
             header_offset,
-            entries: HashMap::new(),
+            entries: crate::U32Map::new(),
             trailer: Dict::new(),
-            cache: HashMap::new(),
-            object_streams: HashMap::new(),
+            cache: crate::U32Map::new(),
+            object_streams: crate::U32Map::new(),
             resolving: Vec::new(),
             loaded: 0,
             decode_budget: MAX_DECODED,
             lexed: 0,
-            endstreams: BTreeMap::new(),
+            endstreams: Vec::new(),
             font_work: MAX_FONT_WORK,
             cmap_text: MAX_CMAP_TEXT,
         };
@@ -178,7 +180,7 @@ impl<'a> Document<'a> {
     }
 
     pub(crate) fn check_deadline(&self) -> Result<()> {
-        self.context.check_deadline()
+        Ok(self.context.check_deadline()?)
     }
 
     /// Returns a step count for the work of one font: at most `max` steps,
@@ -226,27 +228,30 @@ impl<'a> Document<'a> {
     /// the file is searched at most one time, also for many streams with
     /// a wrong `/Length`.
     fn endstream_after(&mut self, start: usize) -> Option<usize> {
-        if let Some((_, &found)) = self.endstreams.range(..=start).next_back()
+        let pos = self.endstreams.partition_point(|&(k, _)| k <= start);
+        if let Some(&(_, found)) = pos.checked_sub(1).and_then(|i| self.endstreams.get(i))
             && found.is_none_or(|found| start <= found)
         {
             return found;
         }
         let bytes = self.bytes;
-        let later = self
-            .endstreams
-            .range(start + 1..)
-            .next()
-            .map(|(&from, &found)| (from, found));
+        let later = self.endstreams.get(pos).copied();
         let found = match later {
             // No `endstream` starts in `from..found`, so the search stops
             // before `from`.
             Some((from, found)) => {
                 let end = from.saturating_add(b"endstream".len() - 1).min(bytes.len());
-                find(&bytes[..end], b"endstream", start).or(found)
+                find(bytes.get(..end).unwrap_or(bytes), b"endstream", start).or(found)
             }
             None => find(bytes, b"endstream", start),
         };
-        self.endstreams.insert(start, found);
+        if let Some(prev) = pos.checked_sub(1).and_then(|i| self.endstreams.get_mut(i))
+            && prev.0 == start
+        {
+            prev.1 = found;
+        } else {
+            self.endstreams.insert(pos, (start, found));
+        }
         found
     }
 
@@ -257,7 +262,10 @@ impl<'a> Document<'a> {
     /// that is too long are errors.
     fn read_xref(&mut self) -> Result<bool> {
         let tail_start = self.bytes.len().saturating_sub(1024);
-        let Some(position) = rfind(&self.bytes[tail_start..], b"startxref") else {
+        let Some(position) = rfind(
+            self.bytes.get(tail_start..).unwrap_or_default(),
+            b"startxref",
+        ) else {
             return Ok(false);
         };
         let mut parser = Parser::new(self.bytes, tail_start + position + 9, 1);
@@ -292,7 +300,7 @@ impl<'a> Document<'a> {
                 let _ = self.read_section_at(stream);
             }
             for (key, value) in section.trailer {
-                self.trailer.entry(key).or_insert(value);
+                self.trailer.insert_if_absent(key, value);
             }
             match section.prev {
                 Some(prev) => offset = prev,
@@ -333,7 +341,7 @@ impl<'a> Document<'a> {
         if self.entries.len() >= MAX_ENTRIES {
             return None;
         }
-        self.entries.entry(id).or_insert(entry);
+        self.entries.insert_if_absent(id, entry);
         Some(())
     }
 
@@ -424,13 +432,16 @@ impl<'a> Document<'a> {
                 break;
             };
             for offset in 0..count {
-                if position + row > data.len() {
+                let Some(fields) = data.get(position..position + row) else {
                     return Ok(());
-                }
-                let fields = &data[position..position + row];
+                };
                 position += row;
-                let (kind, rest) = fields.split_at(widths[0]);
-                let (second, third) = rest.split_at(widths[1]);
+                let Some((kind, rest)) = fields.split_at_checked(widths[0]) else {
+                    return Ok(());
+                };
+                let Some((second, third)) = rest.split_at_checked(widths[1]) else {
+                    return Ok(());
+                };
                 let kind = if widths[0] == 0 { 1 } else { be(kind) };
                 let Some(id) = u32::try_from(offset)
                     .ok()
@@ -498,7 +509,10 @@ impl<'a> Document<'a> {
             // after white space, a comment or a dictionary that is not
             // valid. So no byte is read two times.
             position = position.max(parser.lexer.pos);
-            if !bytes[parser.lexer.pos.min(bytes.len())..].starts_with(b"<<") {
+            if !bytes
+                .get(parser.lexer.pos..)
+                .is_some_and(|s| s.starts_with(b"<<"))
+            {
                 continue;
             }
             let result = parser.object();
@@ -510,7 +524,7 @@ impl<'a> Document<'a> {
         for (id, offset) in found {
             self.entries.insert(id, Entry::Offset(offset));
         }
-        let mut ids: Vec<u32> = self.entries.keys().copied().collect();
+        let mut ids: Vec<u32> = self.entries.keys().collect();
         ids.sort_cold();
         for (count, &id) in ids.iter().enumerate() {
             if count % 256 == 255 {
@@ -525,15 +539,14 @@ impl<'a> Document<'a> {
                     if let Ok(stream) = self.object_stream(id) {
                         for (index, &(packed, _)) in stream.objects.iter().enumerate() {
                             self.entries
-                                .entry(packed)
-                                .or_insert(Entry::Packed { stream: id, index });
+                                .insert_if_absent(packed, Entry::Packed { stream: id, index });
                         }
                     }
                 }
                 Some("XRef") => {
                     for key in ["Root", "Info", "Encrypt"] {
                         if let Some(value) = dict.get(key) {
-                            trailer.entry(key.to_owned()).or_insert(value.clone());
+                            trailer.insert_if_absent(key.to_owned(), value.clone());
                         }
                     }
                 }
@@ -541,7 +554,7 @@ impl<'a> Document<'a> {
             }
         }
         if !trailer.contains_key("Root") {
-            let mut ids: Vec<u32> = self.entries.keys().copied().collect();
+            let mut ids: Vec<u32> = self.entries.keys().collect();
             ids.sort_cold();
             for (count, id) in ids.into_iter().enumerate() {
                 if count % 256 == 255 {
@@ -672,7 +685,10 @@ impl<'a> Document<'a> {
         {
             position += 1;
         }
-        if !bytes[position.min(bytes.len())..].starts_with(b"stream") {
+        if !bytes
+            .get(position..)
+            .is_some_and(|s| s.starts_with(b"stream"))
+        {
             return Ok(Object::Dict(dict));
         }
         position += 6;
@@ -703,7 +719,9 @@ impl<'a> Document<'a> {
                 {
                     after += 1;
                 }
-                bytes[after.min(bytes.len())..].starts_with(b"endstream")
+                bytes
+                    .get(after..)
+                    .is_some_and(|s| s.starts_with(b"endstream"))
             });
         let end = match declared {
             Some(end) => end,
@@ -711,10 +729,10 @@ impl<'a> Document<'a> {
                 let Some(mut end) = self.endstream_after(start) else {
                     return Err(parse_error("a stream has no endstream"));
                 };
-                if end > start && bytes[end - 1] == b'\n' {
+                if end > start && bytes.get(end - 1) == Some(&b'\n') {
                     end -= 1;
                 }
-                if end > start && bytes[end - 1] == b'\r' {
+                if end > start && bytes.get(end - 1) == Some(&b'\r') {
                     end -= 1;
                 }
                 end
@@ -746,7 +764,10 @@ impl<'a> Document<'a> {
         if first > data.len() || count > data.len() / 2 + 1 {
             return Err(parse_error("an object stream header is not valid"));
         }
-        let mut parser = Parser::new(&data[..first], 0, 1);
+        let Some(head) = data.get(..first) else {
+            return Err(parse_error("an object stream header is not valid"));
+        };
+        let mut parser = Parser::new(head, 0, 1);
         let mut objects = Vec::new();
         let mut index = HashMap::new();
         for _ in 0..count {
@@ -775,8 +796,8 @@ impl<'a> Document<'a> {
         let stream = self.object_stream(stream)?;
         let offset = match stream.objects.get(index) {
             Some(&(packed, offset)) if packed == id => offset,
-            _ => match stream.index.get(&id) {
-                Some(&found) => stream.objects[found].1,
+            _ => match stream.index.get(&id).and_then(|&f| stream.objects.get(f)) {
+                Some(&(_, offset)) => offset,
                 None => return Ok(Object::Null),
             },
         };
@@ -1042,13 +1063,19 @@ fn object_header_before(bytes: &[u8], at: usize) -> Option<(u32, usize)> {
     let is_white = super::parser::is_white;
     let mut position = at;
     let skip_white = |position: &mut usize| {
-        while *position > 0 && is_white(bytes[*position - 1]) {
+        while let Some(&b) = position.checked_sub(1).and_then(|i| bytes.get(i)) {
+            if !is_white(b) {
+                break;
+            }
             *position -= 1;
         }
     };
     let digits = |position: &mut usize| {
         let end = *position;
-        while *position > 0 && bytes[*position - 1].is_ascii_digit() && end - *position < 10 {
+        while end - *position < 10
+            && let Some(&b) = position.checked_sub(1).and_then(|i| bytes.get(i))
+            && b.is_ascii_digit()
+        {
             *position -= 1;
         }
         (*position < end).then_some((*position, end))
@@ -1061,9 +1088,16 @@ fn object_header_before(bytes: &[u8], at: usize) -> Option<(u32, usize)> {
         return None;
     }
     let (start, end) = digits(&mut position)?;
-    if position > 0 && !is_white(bytes[position - 1]) {
+    if position
+        .checked_sub(1)
+        .and_then(|i| bytes.get(i))
+        .is_some_and(|&b| !is_white(b))
+    {
         return None;
     }
-    let id = std::str::from_utf8(&bytes[start..end]).ok()?.parse().ok()?;
+    let id = std::str::from_utf8(bytes.get(start..end)?)
+        .ok()?
+        .parse()
+        .ok()?;
     Some((id, start))
 }

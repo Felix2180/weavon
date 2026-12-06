@@ -5,7 +5,7 @@ use std::io::{self, Read};
 use std::{env, fs, path::PathBuf};
 
 use flate2::read::ZlibDecoder;
-use weavon_buildutil::zlib;
+use weavon_buildutil::{bwt_compress, zlib};
 
 const PATTERNS: &str = "src/embedded/hyphen_data/patterns.bin";
 const COVERAGE: &str = "data/pack_coverage.tsv";
@@ -22,8 +22,8 @@ fn pack_patterns(input: &[u8]) -> io::Result<Vec<u8>> {
     }
 
     let mut header_out = header.to_vec();
-    let mut streams = Vec::new();
-    let mut raw = Vec::new();
+    header_out[4] = 3;
+    let mut joined_raw = Vec::new();
     let (entries, _) = header[8..].as_chunks::<20>();
     let (entries_out, _) = header_out[8..].as_chunks_mut::<20>();
     for (entry, entry_out) in entries.iter().zip(entries_out) {
@@ -32,16 +32,16 @@ fn pack_patterns(input: &[u8]) -> io::Result<Vec<u8>> {
         let len = u32::from_le_bytes(entry[16..20].try_into().map_err(io::Error::other)?) as usize;
         let end = offset.checked_add(len).ok_or_else(invalid)?;
         let stream = input.get(offset..end).ok_or_else(invalid)?;
-        raw.clear();
-        ZlibDecoder::new(stream).read_to_end(&mut raw)?;
-        let packed = zlib(&raw)?;
-        let new_offset = u32::try_from(header_len + streams.len()).map_err(io::Error::other)?;
-        let new_len = u32::try_from(packed.len()).map_err(io::Error::other)?;
+        let raw_start = joined_raw.len();
+        ZlibDecoder::new(stream).read_to_end(&mut joined_raw)?;
+        let raw_len = joined_raw.len() - raw_start;
+        let new_offset = u32::try_from(raw_start).map_err(io::Error::other)?;
+        let new_len = u32::try_from(raw_len).map_err(io::Error::other)?;
         entry_out[12..16].copy_from_slice(&new_offset.to_le_bytes());
         entry_out[16..20].copy_from_slice(&new_len.to_le_bytes());
-        streams.extend_from_slice(&packed);
     }
-    header_out.extend_from_slice(&streams);
+    let packed = bwt_compress(&joined_raw)?;
+    header_out.extend_from_slice(&packed);
     Ok(header_out)
 }
 

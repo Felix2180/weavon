@@ -405,8 +405,8 @@ impl Numbering<'_> {
 
     fn blocks(&mut self, blocks: &mut Vec<Block>) {
         let mut index = 0;
-        while index < blocks.len() {
-            let inserted = self.block(&mut blocks[index]);
+        while let Some(block) = blocks.get_mut(index) {
+            let inserted = self.block(block);
             if let Some(caption) = inserted {
                 blocks.insert(index, caption);
                 index += 1;
@@ -543,8 +543,8 @@ impl Numbering<'_> {
     /// span with an `eq:` identifier holds.
     fn equations(&mut self, inlines: &mut Vec<Inline>) {
         let mut index = 0;
-        while index < inlines.len() {
-            match &mut inlines[index] {
+        while let Some(inline) = inlines.get_mut(index) {
+            match inline {
                 Inline::Span(b) if b.0.id.starts_with("eq:") => {
                     let (attr, children) = &mut **b;
                     let id = attr.id.clone();
@@ -654,7 +654,7 @@ fn take_caption_label(caption: &mut Caption, prefix: &str, attr: &mut Attr) {
         return;
     };
     if attr.id.is_empty() {
-        attr.id = id.into();
+        attr.id = weavon_core::shared::text_from(id);
     }
     inlines.pop();
     while matches!(inlines.last(), Some(Inline::Space | Inline::SoftBreak)) {
@@ -666,18 +666,27 @@ fn take_caption_label(caption: &mut Caption, prefix: &str, attr: &mut Attr) {
 fn prepend_caption(caption: &mut Caption, label: &str) {
     match caption.long.first_mut() {
         Some(Block::Plain(inlines) | Block::Para(inlines)) => prepend_inlines(inlines, label),
-        _ => caption
-            .long
-            .insert(0, Block::Plain(vec![Inline::Str(label.into())])),
+        _ => caption.long.insert(
+            0,
+            Block::Plain(vec![Inline::Str(weavon_core::shared::text_from(label))]),
+        ),
     }
 }
 
 fn prepend_inlines(inlines: &mut Vec<Inline>, label: &str) {
     let label = label.replacen(' ', "\u{a0}", 1);
     if inlines.is_empty() {
-        inlines.push(Inline::Str(label.trim_end_matches(':').into()));
+        inlines.push(Inline::Str(weavon_core::shared::text_from(
+            label.trim_end_matches(':'),
+        )));
     } else {
-        inlines.splice(0..0, [Inline::Str(label.into()), Inline::Space]);
+        inlines.splice(
+            0..0,
+            [
+                Inline::Str(weavon_core::shared::text_owned(label)),
+                Inline::Space,
+            ],
+        );
     }
 }
 
@@ -732,7 +741,7 @@ impl Resolver<'_> {
     fn inlines(&mut self, inlines: &mut Vec<Inline>) {
         let mut index = 0;
         while index < inlines.len() {
-            if let Inline::Cite(b) = &inlines[index]
+            if let Some(Inline::Cite(b)) = inlines.get(index)
                 && b.0.iter().any(|c| crossref_target(&c.id).is_some())
             {
                 let (citations, content) = &**b;
@@ -742,26 +751,28 @@ impl Resolver<'_> {
                 index += count;
                 continue;
             }
-            match &mut inlines[index] {
-                Inline::Emph(children)
-                | Inline::Underline(children)
-                | Inline::Strong(children)
-                | Inline::Strikeout(children)
-                | Inline::Superscript(children)
-                | Inline::Subscript(children)
-                | Inline::SmallCaps(children)
-                | Inline::Quoted(_, children) => self.inlines(children),
-                Inline::Span(b) => {
-                    let (_, children) = &mut **b;
-                    self.inlines(children)
+            if let Some(inline) = inlines.get_mut(index) {
+                match inline {
+                    Inline::Emph(children)
+                    | Inline::Underline(children)
+                    | Inline::Strong(children)
+                    | Inline::Strikeout(children)
+                    | Inline::Superscript(children)
+                    | Inline::Subscript(children)
+                    | Inline::SmallCaps(children)
+                    | Inline::Quoted(_, children) => self.inlines(children),
+                    Inline::Span(b) => {
+                        let (_, children) = &mut **b;
+                        self.inlines(children)
+                    }
+                    Inline::Image(b) => {
+                        let (_, children, _) = &mut **b;
+                        self.inlines(children)
+                    }
+                    // A reference is a link, and a link cannot hold a link.
+                    Inline::Note(blocks) => self.blocks(blocks),
+                    _ => {}
                 }
-                Inline::Image(b) => {
-                    let (_, children, _) = &mut **b;
-                    self.inlines(children)
-                }
-                // A reference is a link, and a link cannot hold a link.
-                Inline::Note(blocks) => self.blocks(blocks),
-                _ => {}
             }
             index += 1;
         }
@@ -772,13 +783,14 @@ impl Resolver<'_> {
     /// their prefix, suffix and locator text. A group with no resolved
     /// reference stays as it is.
     fn cite(&mut self, citations: &[Citation], content: &[Inline]) -> Vec<Inline> {
+        let tf = weavon_core::shared::text_from;
         let mut out = Vec::new();
         let mut kept: Vec<Citation> = Vec::new();
         for citation in citations {
             match self.reference(citation) {
                 Some(link) => {
                     if !out.is_empty() {
-                        out.push(Inline::Str(",".into()));
+                        out.push(Inline::Str(tf(",")));
                         out.push(Inline::Space);
                     }
                     out.extend(link);
@@ -793,11 +805,11 @@ impl Resolver<'_> {
             let in_text = kept.iter().all(|c| c.mode == CitationMode::AuthorInText);
             let mut text = Vec::new();
             if !in_text {
-                text.push(Inline::Str("[".into()));
+                text.push(Inline::Str(tf("[")));
             }
             for (index, citation) in kept.iter().enumerate() {
                 if index > 0 {
-                    text.push(Inline::Str(";".into()));
+                    text.push(Inline::Str(tf(";")));
                     text.push(Inline::Space);
                 }
                 if !citation.prefix.is_empty() {
@@ -809,11 +821,14 @@ impl Resolver<'_> {
                 } else {
                     "@"
                 };
-                text.push(Inline::Str(format!("{mark}{}", citation.id).into()));
+                text.push(Inline::Str(weavon_core::shared::text_owned(format!(
+                    "{mark}{}",
+                    citation.id
+                ))));
                 text.extend(citation.suffix.iter().cloned());
             }
             if !in_text {
-                text.push(Inline::Str("]".into()));
+                text.push(Inline::Str(tf("]")));
             }
             out.push(Inline::Space);
             out.push(Inline::cite(kept, text));

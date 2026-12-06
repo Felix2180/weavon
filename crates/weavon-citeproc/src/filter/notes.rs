@@ -37,7 +37,7 @@ pub(super) fn note_citation(
                             out.push(Inline::span(Attr::default(), content));
                         } else {
                             if !out.is_empty() {
-                                out.push(Inline::Str(",".into()));
+                                out.push(Inline::Str(weavon_core::shared::text_from(",")));
                                 out.push(Inline::Space);
                             }
                             out.extend(content);
@@ -70,9 +70,9 @@ pub(super) fn note_citation(
                 other => content.push(other),
             }
         }
-        out.push(Inline::Str("(".into()));
+        out.push(Inline::Str(weavon_core::shared::text_from("(")));
         out.extend(remove_final_period(content));
-        out.push(Inline::Str(")".into()));
+        out.push(Inline::Str(weavon_core::shared::text_from(")")));
         return Ok(out);
     }
     for inline in inlines {
@@ -85,7 +85,11 @@ pub(super) fn note_citation(
                     content,
                     depth,
                 )
-                .map_err(|_| Error::App("the citations are nested too deeply".into()))?;
+                .map_err(|_| {
+                    Error::App(weavon_core::shared::text_from(
+                        "the citations are nested too deeply",
+                    ))
+                })?;
                 out.push(Inline::Note(vec![Block::Para(content)]));
             }
             other => out.push(other),
@@ -117,9 +121,11 @@ fn remove_final_period(mut inlines: Vec<Inline>) -> Vec<Inline> {
             } else if let Some(quote) = text.chars().last()
                 && matches!(quote, '\u{201d}' | '\u{2019}' | '"' | '\'' | '\u{bb}')
             {
-                let without = &text[..text.len() - quote.len_utf8()];
+                let without = text
+                    .get(..text.len().saturating_sub(quote.len_utf8()))
+                    .unwrap_or("");
                 if let Some(stripped) = without.strip_suffix('.') {
-                    *text = format!("{stripped}{quote}").into();
+                    *text = weavon_core::shared::text_owned(format!("{stripped}{quote}"));
                 }
             }
             // An empty text stays (oracle: `Str ""` before the closing
@@ -209,7 +215,7 @@ fn leading_punctuation(text: &str) -> &str {
     let end = text
         .find(|c| !matches!(c, '.' | ',' | ';' | ':' | '!' | '?'))
         .unwrap_or(text.len());
-    &text[..end]
+    text.get(..end).unwrap_or(text)
 }
 
 impl walk::VisitorMut for MoveNotes {
@@ -246,9 +252,11 @@ impl walk::VisitorMut for MoveNotes {
                     let punctuation_end = punctuation.len();
                     if let Some(Inline::Str(text)) = next_inline.take() {
                         next_inline = iter.next();
-                        let (punctuation, rest) = text.split_at(punctuation_end);
+                        let (punctuation, rest) = text
+                            .split_at_checked(punctuation_end)
+                            .unwrap_or(("", &text));
                         if content.len() == 1 && !follows_moved_note {
-                            let mut punctuation = weavon_ast::Text::new(punctuation);
+                            let mut punctuation = weavon_core::shared::text_from(punctuation);
                             // Two notes with no text or space between them can share
                             // the punctuation before the first note.
                             if rest.is_empty()
@@ -269,7 +277,7 @@ impl walk::VisitorMut for MoveNotes {
                         } else if let Some(note) = content.last_mut() {
                             let note = std::mem::replace(
                                 note,
-                                Inline::Str(weavon_ast::Text::new(punctuation)),
+                                Inline::Str(weavon_core::shared::text_from(punctuation)),
                             );
                             content.push(note);
                         }
@@ -282,7 +290,7 @@ impl walk::VisitorMut for MoveNotes {
                                 out.push(Inline::Space);
                             }
                         } else {
-                            out.push(Inline::Str(weavon_ast::Text::new(rest)));
+                            out.push(Inline::Str(weavon_core::shared::text_from(rest)));
                         }
                     }
                 }

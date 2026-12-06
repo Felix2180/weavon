@@ -933,8 +933,7 @@ fn localize_quotes(locale: &Locale, inlines: &mut [Inline]) {
 fn locale_quotes(locale: &Locale) -> Quotes {
     let term = |name: &str, default: String| {
         locale
-            .terms
-            .get(name)
+            .term_list(name)
             .and_then(|terms| terms.first())
             .map_or(default, |(_, text)| text.clone())
     };
@@ -960,8 +959,8 @@ fn convert_quotes(
                 let (_, parts) = &mut **b;
                 let (open, close) = if outer_level { outer } else { inner };
                 convert_quotes(parts, !outer_level, outer, inner);
-                parts.insert(0, Inline::Str(weavon_ast::Text::new(open)));
-                parts.push(Inline::Str(weavon_ast::Text::new(close)));
+                parts.insert(0, Inline::Str(weavon_core::shared::text_from(open)));
+                parts.push(Inline::Str(weavon_core::shared::text_from(close)));
             }
             Inline::Span(..)
             | Inline::Quoted(..)
@@ -1025,8 +1024,8 @@ fn move_after_quotes(inlines: Vec<Inline>) -> Vec<Inline> {
         };
         let mut chars = text.chars();
         let first_len = chars.next().map_or(0, char::len_utf8);
-        let first = weavon_ast::Text::new(&text[..first_len]);
-        let after = weavon_ast::Text::new(chars.as_str());
+        let first = weavon_core::shared::text_from(text.get(..first_len).unwrap_or(""));
+        let after = weavon_core::shared::text_from(chars.as_str());
         let add = |mut parts: Vec<Inline>| {
             if !ends_with_punctuation(&parts) {
                 parts.push(Inline::Str(first.clone()));

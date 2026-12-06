@@ -92,6 +92,24 @@ pub(crate) fn is_unprintable(code: u32) -> bool {
         .is_ok()
 }
 
+/// Returns the Typst symbol spelling for `text`, if mapped.
+pub(crate) fn typst_name(text: &str) -> Option<&'static str> {
+    let table = table();
+    table.find_extra(&table.typst, text)
+}
+
+/// Returns the eqn symbol spelling for `text`, if mapped.
+pub(crate) fn eqn_name(text: &str) -> Option<&'static str> {
+    let table = table();
+    table.find_extra(&table.eqn, text)
+}
+
+/// Returns the StarMath symbol spelling for `text`, if mapped.
+pub(crate) fn starmath_name(text: &str) -> Option<&'static str> {
+    let table = table();
+    table.find_extra(&table.starmath, text)
+}
+
 type Span = (u16, u16);
 
 static BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/symbols.zlib"));
@@ -108,6 +126,10 @@ struct Table {
     delimiters: Vec<Span>,
     sized: Vec<Span>,
     unprintable: Vec<(u32, u32)>,
+    extra_text: String,
+    typst: Vec<(Span, Span)>,
+    eqn: Vec<(Span, Span)>,
+    starmath: Vec<(Span, Span)>,
 }
 
 fn table() -> &'static Table {
@@ -158,6 +180,13 @@ impl Table {
             unprintable.push((start, end));
             prev = end;
         }
+        let extra_len = read_len(&mut input)?;
+        let (extra_bytes, rest) = input.split_at_checked(extra_len)?;
+        let extra_text = std::str::from_utf8(extra_bytes).ok()?.to_owned();
+        input = rest;
+        let typst = read_rows(&mut input, pair)?;
+        let eqn = read_rows(&mut input, pair)?;
+        let starmath = read_rows(&mut input, pair)?;
         if !input.is_empty() {
             return None;
         }
@@ -172,6 +201,10 @@ impl Table {
             delimiters,
             sized,
             unprintable,
+            extra_text,
+            typst,
+            eqn,
+            starmath,
         })
     }
 
@@ -181,11 +214,24 @@ impl Table {
             .unwrap_or_default()
     }
 
+    fn extra(&self, (start, end): Span) -> &str {
+        self.extra_text
+            .get(usize::from(start)..usize::from(end))
+            .unwrap_or_default()
+    }
+
     fn find(&self, rows: &[(Span, Span)], name: &str) -> Option<Span> {
         let index = rows
             .binary_search_by(|&(key, _)| self.text(key).cmp(name))
             .ok()?;
         rows.get(index).map(|&(_, value)| value)
+    }
+
+    fn find_extra(&self, rows: &[(Span, Span)], name: &str) -> Option<&str> {
+        let index = rows
+            .binary_search_by(|&(key, _)| self.extra(key).cmp(name))
+            .ok()?;
+        rows.get(index).map(|&(_, value)| self.extra(value))
     }
 
     fn contains(&self, rows: &[Span], name: &str) -> bool {

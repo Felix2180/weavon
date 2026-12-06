@@ -1,6 +1,6 @@
 //! Parser for native `chart` / `weavon-chart` specifications (YAML, JSON, or key-value).
 
-use std::collections::BTreeMap;
+use std::collections::HashSet;
 
 use weavon_ast::json::{JsonKind, JsonTape, JsonValue};
 
@@ -117,14 +117,16 @@ fn format_compact_num(n: f64) -> String {
 pub(crate) fn parse_spec(
     source: &str,
     options: &ChartOptions,
-) -> std::result::Result<ParsedChartSpec, String> {
+) -> crate::StrResult<ParsedChartSpec> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
-        return Err("the chart specification is empty".to_owned());
+        return Err("the chart specification is empty".to_owned().into());
     }
     let root = parse_root_val(trimmed)?;
     if root.as_map().is_none() {
-        return Err("the chart specification must be a mapping".to_owned());
+        return Err("the chart specification must be a mapping"
+            .to_owned()
+            .into());
     }
 
     let kind_raw = root
@@ -141,7 +143,8 @@ pub(crate) fn parse_spec(
         other => {
             return Err(format!(
                 "unsupported chart type '{other}' (expected bar, line, scatter, or area)"
-            ));
+            )
+            .into());
         }
     };
 
@@ -209,7 +212,7 @@ pub(crate) fn parse_spec(
     // Inline data parsing.
     let (labels, series) = parse_inline_data(&root, kind, options)?;
     if series.is_empty() || series.iter().all(|s| s.points.is_empty()) {
-        return Err("the chart has no data points".to_owned());
+        return Err("the chart has no data points".to_owned().into());
     }
 
     Ok(ParsedChartSpec {
@@ -227,7 +230,7 @@ pub(crate) fn parse_spec(
     })
 }
 
-fn opt_text(root: &Val, keys: &[&str]) -> std::result::Result<Option<String>, String> {
+fn opt_text(root: &Val, keys: &[&str]) -> crate::StrResult<Option<String>> {
     let Some(val) = root.get_any(keys) else {
         return Ok(None);
     };
@@ -242,16 +245,16 @@ fn opt_text(root: &Val, keys: &[&str]) -> std::result::Result<Option<String>, St
     Ok(Some(trimmed.to_owned()))
 }
 
-fn check_text_len(s: &str) -> std::result::Result<(), String> {
+fn check_text_len(s: &str) -> crate::StrResult<()> {
     if s.chars().count() > MAX_TEXT_CHARS {
-        return Err(format!(
-            "a chart label exceeds {MAX_TEXT_CHARS} characters (the label limit)"
-        ));
+        return Err(
+            format!("a chart label exceeds {MAX_TEXT_CHARS} characters (the label limit)").into(),
+        );
     }
     Ok(())
 }
 
-fn parse_string_list(val: Option<&Val>) -> std::result::Result<Vec<String>, String> {
+fn parse_string_list(val: Option<&Val>) -> crate::StrResult<Vec<String>> {
     let Some(val) = val else {
         return Ok(Vec::new());
     };
@@ -304,14 +307,15 @@ fn parse_inline_data(
     root: &Val,
     kind: ChartKind,
     options: &ChartOptions,
-) -> std::result::Result<(Vec<String>, Vec<Series>), String> {
+) -> crate::StrResult<(Vec<String>, Vec<Series>)> {
     let mut labels = Vec::new();
     if let Some(Val::Seq(items)) = root.get("labels") {
         if items.len() > options.max_rows {
             return Err(format!(
                 "the chart has more than {} labels (the row limit)",
                 options.max_rows
-            ));
+            )
+            .into());
         }
         for item in items {
             let s = item.as_str().unwrap_or_default();
@@ -330,7 +334,8 @@ fn parse_inline_data(
                     return Err(format!(
                         "the chart has more than {} series (the series limit)",
                         options.max_series
-                    ));
+                    )
+                    .into());
                 }
                 for (idx, item) in items.iter().enumerate() {
                     let (s, lbls) = parse_series_entry(item, idx, kind, options)?;
@@ -345,7 +350,8 @@ fn parse_inline_data(
                     return Err(format!(
                         "the chart has more than {} series (the series limit)",
                         options.max_series
-                    ));
+                    )
+                    .into());
                 }
                 for (name, vals) in entries {
                     check_text_len(name)?;
@@ -360,7 +366,7 @@ fn parse_inline_data(
                     });
                 }
             }
-            _ => return Err("`series` must be a list or mapping".to_owned()),
+            _ => return Err("`series` must be a list or mapping".to_owned().into()),
         }
         if labels.is_empty() && !derived_labels.is_empty() {
             labels = derived_labels;
@@ -376,7 +382,8 @@ fn parse_inline_data(
             return Err(format!(
                 "the chart has more than {} data points (the row limit)",
                 options.max_rows
-            ));
+            )
+            .into());
         }
         let mut numeric_xs = Vec::with_capacity(count);
         let mut all_num_x = true;
@@ -392,7 +399,7 @@ fn parse_inline_data(
             str_xs.push(s);
         }
         if kind == ChartKind::Scatter && !all_num_x {
-            return Err("scatter chart `x` values must be numeric".to_owned());
+            return Err("scatter chart `x` values must be numeric".to_owned().into());
         }
         let mut points = Vec::with_capacity(count);
         for (i, yv) in ys.iter().take(count).enumerate() {
@@ -402,7 +409,7 @@ fn parse_inline_data(
             let x = if kind == ChartKind::Scatter
                 || (kind != ChartKind::Bar && all_num_x && labels.is_empty())
             {
-                numeric_xs[i]
+                numeric_xs.get(i).copied().unwrap_or(i as f64)
             } else {
                 i as f64
             };
@@ -434,7 +441,11 @@ fn parse_inline_data(
         return parse_data_field(root, data_val, kind, labels, options);
     }
 
-    Err("the chart specification has no `series`, `data`, or `source`".to_owned())
+    Err(
+        "the chart specification has no `series`, `data`, or `source`"
+            .to_owned()
+            .into(),
+    )
 }
 
 fn parse_series_entry(
@@ -442,7 +453,7 @@ fn parse_series_entry(
     idx: usize,
     kind: ChartKind,
     options: &ChartOptions,
-) -> std::result::Result<(Series, Vec<String>), String> {
+) -> crate::StrResult<(Series, Vec<String>)> {
     if let Val::Seq(_) = entry {
         let (points, lbls) = parse_points_seq(entry, kind, options)?;
         return Ok((
@@ -455,10 +466,7 @@ fn parse_series_entry(
         ));
     }
     if entry.as_map().is_none() {
-        return Err(format!(
-            "series entry {} must be a mapping or list",
-            idx + 1
-        ));
+        return Err(format!("series entry {} must be a mapping or list", idx + 1).into());
     }
     let name = entry
         .get_any(&["name", "label"])
@@ -478,21 +486,22 @@ fn parse_series_entry(
             return Err(format!(
                 "series '{name}' has more than {} points (the row limit)",
                 options.max_rows
-            ));
+            )
+            .into());
         }
         let mut points = Vec::with_capacity(count);
         let mut derived_labels = Vec::new();
-        for i in 0..count {
-            let y = ys[i]
+        for (i, (xv, yv)) in xs.iter().zip(ys.iter()).take(count).enumerate() {
+            let y = yv
                 .as_f64()
                 .ok_or_else(|| format!("series '{name}' has non-numeric y at index {i}"))?;
             if kind == ChartKind::Bar {
-                let lbl = xs[i].as_str().unwrap_or_else(|| (i + 1).to_string());
+                let lbl = xv.as_str().unwrap_or_else(|| (i + 1).to_string());
                 check_text_len(&lbl)?;
                 derived_labels.push(lbl);
                 points.push((i as f64, y));
             } else {
-                let x = xs[i]
+                let x = xv
                     .as_f64()
                     .ok_or_else(|| format!("series '{name}' has non-numeric x at index {i}"))?;
                 points.push((x, y));
@@ -528,26 +537,27 @@ fn parse_points_seq(
     val: &Val,
     kind: ChartKind,
     options: &ChartOptions,
-) -> std::result::Result<ParsedPoints, String> {
+) -> crate::StrResult<ParsedPoints> {
     let Val::Seq(items) = val else {
-        return Err("series values must be a list".to_owned());
+        return Err("series values must be a list".to_owned().into());
     };
     if items.len() > options.max_rows {
         return Err(format!(
             "a series has more than {} points (the row limit)",
             options.max_rows
-        ));
+        )
+        .into());
     }
     let mut points = Vec::with_capacity(items.len());
     let mut derived_labels = Vec::new();
     for (idx, item) in items.iter().enumerate() {
         match item {
-            Val::Seq(pair) if pair.len() >= 2 => {
-                let y = pair[1]
+            Val::Seq(pair) if let [p0, p1, ..] = pair.as_slice() => {
+                let y = p1
                     .as_f64()
                     .ok_or_else(|| format!("non-numeric y value at point {idx}"))?;
                 if kind == ChartKind::Bar {
-                    let lbl = pair[0].as_str().unwrap_or_else(|| (idx + 1).to_string());
+                    let lbl = p0.as_str().unwrap_or_else(|| (idx + 1).to_string());
                     check_text_len(&lbl)?;
                     while derived_labels.len() < idx {
                         derived_labels.push((derived_labels.len() + 1).to_string());
@@ -555,7 +565,7 @@ fn parse_points_seq(
                     derived_labels.push(lbl);
                     points.push((idx as f64, y));
                 } else {
-                    let x = pair[0]
+                    let x = p0
                         .as_f64()
                         .ok_or_else(|| format!("non-numeric x value at point {idx}"))?;
                     points.push((x, y));
@@ -589,7 +599,8 @@ fn parse_points_seq(
                 if kind == ChartKind::Scatter {
                     return Err(format!(
                         "scatter point {idx} must be an [x, y] pair or {{x, y}} object"
-                    ));
+                    )
+                    .into());
                 }
                 let y = item
                     .as_f64()
@@ -607,7 +618,7 @@ fn parse_data_field(
     kind: ChartKind,
     mut labels: Vec<String>,
     options: &ChartOptions,
-) -> std::result::Result<(Vec<String>, Vec<Series>), String> {
+) -> crate::StrResult<(Vec<String>, Vec<Series>)> {
     match data_val {
         // `data: { Q1: 12, Q2: 19, Q3: 15 }`
         Val::Map(entries) => {
@@ -615,7 +626,8 @@ fn parse_data_field(
                 return Err(format!(
                     "the chart has more than {} entries (the row limit)",
                     options.max_rows
-                ));
+                )
+                .into());
             }
             let mut points = Vec::with_capacity(entries.len());
             labels.clear();
@@ -654,20 +666,22 @@ fn parse_data_field(
         }
         Val::Seq(items) => {
             if items.is_empty() {
-                return Err("the chart `data` list is empty".to_owned());
+                return Err("the chart `data` list is empty".to_owned().into());
             }
             if items.len() > options.max_rows {
                 return Err(format!(
                     "the chart has more than {} rows (the row limit)",
                     options.max_rows
-                ));
+                )
+                .into());
             }
             // Sequence of row objects: `[{ quarter: Q1, rev: 12, cost: 8 }, ...]`
-            if items[0].as_map().is_some()
+            if let Some(first) = items.first()
+                && first.as_map().is_some()
                 && !(kind == ChartKind::Scatter
-                    && items[0].get("x").is_some()
-                    && items[0].get("y").is_some()
-                    && items[0].as_map().is_some_and(|m| m.len() == 2))
+                    && first.get("x").is_some()
+                    && first.get("y").is_some()
+                    && first.as_map().is_some_and(|m| m.len() == 2))
             {
                 return parse_row_objects(root, items, kind, options);
             }
@@ -689,7 +703,7 @@ fn parse_data_field(
             fill_default_labels(kind, &mut labels, &series);
             Ok((labels, series))
         }
-        _ => Err("`data` must be a list or mapping".to_owned()),
+        _ => Err("`data` must be a list or mapping".to_owned().into()),
     }
 }
 
@@ -698,29 +712,33 @@ fn parse_row_objects(
     rows: &[Val],
     kind: ChartKind,
     options: &ChartOptions,
-) -> std::result::Result<(Vec<String>, Vec<Series>), String> {
+) -> crate::StrResult<(Vec<String>, Vec<Series>)> {
     let max_cols = options.max_series.saturating_mul(4).saturating_add(16);
     let mut keys: Vec<String> = Vec::new();
-    let mut seen: BTreeMap<String, ()> = BTreeMap::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for row in rows {
         let Some(entries) = row.as_map() else {
-            return Err("each entry in `data` must be an object".to_owned());
+            return Err("each entry in `data` must be an object".to_owned().into());
         };
         for (k, _) in entries {
-            if seen.insert(k.clone(), ()).is_none() {
+            if seen.insert(k.clone()) {
                 if keys.len() >= max_cols {
                     return Err(format!(
                         "the chart has more than {max_cols} columns (the column limit)"
-                    ));
+                    )
+                    .into());
                 }
                 keys.push(k.clone());
             }
         }
     }
     if keys.len() < 2 {
-        return Err("tabular `data` needs at least two columns".to_owned());
+        return Err("tabular `data` needs at least two columns"
+            .to_owned()
+            .into());
     }
-    let x_col = opt_text(root, &["x", "x_column", "x-column"])?.unwrap_or_else(|| keys[0].clone());
+    let x_col = opt_text(root, &["x", "x_column", "x-column"])?
+        .unwrap_or_else(|| keys.first().cloned().unwrap_or_default());
     let mut y_cols = parse_string_list(root.get_any(&["y", "y_columns", "y-columns"]))?;
     if y_cols.is_empty() {
         y_cols = keys.iter().filter(|k| *k != &x_col).cloned().collect();
@@ -729,7 +747,8 @@ fn parse_row_objects(
         return Err(format!(
             "the chart has more than {} series (the series limit)",
             options.max_series
-        ));
+        )
+        .into());
     }
 
     let mut labels = Vec::new();
@@ -754,9 +773,9 @@ fn parse_row_objects(
             labels.push(lbl);
             row_idx as f64
         };
-        for (s_idx, col) in y_cols.iter().enumerate() {
+        for (s, col) in series.iter_mut().zip(&y_cols) {
             if let Some(y) = row.get(col).and_then(Val::as_f64) {
-                series[s_idx].points.push((x_num, y));
+                s.points.push((x_num, y));
             }
         }
     }
@@ -772,7 +791,7 @@ fn fill_default_labels(kind: ChartKind, labels: &mut Vec<String>, series: &[Seri
     }
 }
 
-fn parse_root_val(text: &str) -> std::result::Result<Val, String> {
+fn parse_root_val(text: &str) -> crate::StrResult<Val> {
     if text.starts_with('{') {
         return parse_json_val(text);
     }
@@ -788,7 +807,7 @@ fn parse_root_val(text: &str) -> std::result::Result<Val, String> {
     }
 }
 
-fn parse_json_val(text: &str) -> std::result::Result<Val, String> {
+fn parse_json_val(text: &str) -> crate::StrResult<Val> {
     let tape = JsonTape::parse_with_max_values(text.as_bytes(), 100_000)
         .map_err(|e| format!("invalid JSON in chart spec: {e}"))?;
     Ok(from_json_val(tape.root()))
@@ -847,7 +866,7 @@ fn from_yaml_node(node: &weavon_yaml::Node) -> Val {
 }
 
 #[cfg(not(feature = "format-markdown"))]
-fn parse_simple_kv(text: &str) -> std::result::Result<Val, String> {
+fn parse_simple_kv(text: &str) -> crate::StrResult<Val> {
     let mut entries = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim();

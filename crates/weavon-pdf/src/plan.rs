@@ -178,8 +178,8 @@ pub fn resolve_pdf_plan(writer: Option<&str>, program: Option<&str>) -> Result<P
             (None, _) => family.default_program(),
         };
         return Ok(PdfPlan {
-            writer: family.writer().into(),
-            program: program.into(),
+            writer: weavon_core::shared::text_from(family.writer()),
+            program: weavon_core::shared::text_from(program),
             engine,
         });
     };
@@ -189,19 +189,23 @@ pub fn resolve_pdf_plan(writer: Option<&str>, program: Option<&str>) -> Result<P
     let (program, engine) = match (program, explicit_engine) {
         (Some(program), Some(engine)) if family == Some(engine.family()) => (program, engine),
         (Some(program), _) => {
-            return Err(Error::App(
-                format!("pdf-engine {program} is not compatible with output format {base}").into(),
-            ));
+            return Err(Error::App(weavon_core::shared::text_owned(format!(
+                "pdf-engine {program} is not compatible with output format {base}"
+            ))));
         }
-        (None, _) if base == "pdf" => return Err(Error::App("pdf writer".into())),
-        (None, _) => family
-            .map(Family::default_program)
-            .ok_or_else(|| Error::App(format!("cannot produce pdf output from {base}").into()))?,
+        (None, _) if base == "pdf" => {
+            return Err(Error::App(weavon_core::shared::text_from("pdf writer")));
+        }
+        (None, _) => family.map(Family::default_program).ok_or_else(|| {
+            Error::App(weavon_core::shared::text_owned(format!(
+                "cannot produce pdf output from {base}"
+            )))
+        })?,
     };
 
     Ok(PdfPlan {
-        writer: writer.into(),
-        program: program.into(),
+        writer: weavon_core::shared::text_from(writer),
+        program: weavon_core::shared::text_from(program),
         engine,
     })
 }

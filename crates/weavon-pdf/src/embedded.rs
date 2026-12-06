@@ -34,7 +34,7 @@ use std::fmt::Write as _;
 use weavon_ast::{Block, Meta, MetaValue, Pandoc};
 use weavon_core::shared::{stringify, stringify_meta};
 use weavon_core::templates::Val;
-use weavon_core::{CaptionPosition, Context, Diagnostic, Error, Result, WriterOptions};
+use weavon_core::{CaptionPosition, Context, Diagnostic, Result, WriterOptions};
 use weavon_font::{Direction, reorder_bidi};
 
 pub use presets::{PdfFallbackMode, PdfPreset, PdfStandard};
@@ -453,28 +453,44 @@ fn clean_texts(texts: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+use crate::{PdfResult, pdf_err};
+
+#[cold]
+#[inline(never)]
+fn warn_help(context: &mut Context, code: &str, message: String, help: &str) {
+    context.emit_diagnostic(Diagnostic::warning(code, message).with_help(help));
+}
+
+#[cold]
+#[inline(never)]
+fn warn_help_str(context: &mut Context, code: &str, message: &str, help: &str) {
+    warn_help(context, code, message.to_owned(), help);
+}
+
+#[cold]
+#[inline(never)]
+fn invalid_max_pages_err() -> crate::BoxError {
+    pdf_err(format!(
+        "Invalid pdf-max-pages value: expected an integer from 1 to {MAX_EMBEDDED_MAX_PAGES}."
+    ))
+}
+
 /// Parses and validates a `pdf-max-pages` value (`1..=MAX_EMBEDDED_MAX_PAGES`).
-fn parse_pdf_max_pages(raw: &str) -> Result<usize> {
+fn parse_pdf_max_pages(raw: &str) -> PdfResult<usize> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(Error::Pdf(
-            format!(
-                "Invalid pdf-max-pages value '{trimmed}': expected an integer from 1 to {MAX_EMBEDDED_MAX_PAGES}."
-            )
-            .into(),
-        ));
+        return Err(pdf_err(format!(
+            "Invalid pdf-max-pages value '{trimmed}': expected an integer from 1 to {MAX_EMBEDDED_MAX_PAGES}."
+        )));
     }
     trimmed
         .parse::<usize>()
         .ok()
         .filter(|pages| (1..=MAX_EMBEDDED_MAX_PAGES).contains(pages))
         .ok_or_else(|| {
-            Error::Pdf(
-                format!(
-                    "Invalid pdf-max-pages value '{trimmed}': must be from 1 to {MAX_EMBEDDED_MAX_PAGES}."
-                )
-                .into(),
-            )
+            pdf_err(format!(
+                "Invalid pdf-max-pages value '{trimmed}': must be from 1 to {MAX_EMBEDDED_MAX_PAGES}."
+            ))
         })
 }
 
@@ -482,24 +498,14 @@ fn parse_pdf_max_pages(raw: &str) -> Result<usize> {
 ///
 /// Repeated `-V pdf-max-pages=...` flags accumulate as a [`Val::List`], so the
 /// last value wins.
-fn parse_pdf_max_pages_val(value: &Val) -> Result<usize> {
+fn parse_pdf_max_pages_val(value: &Val) -> PdfResult<usize> {
     match value {
         Val::Simple(doc) => parse_pdf_max_pages(&doc.render(None)),
         Val::List(items) => match items.last() {
             Some(Val::Simple(doc)) => parse_pdf_max_pages(&doc.render(None)),
-            _ => Err(Error::Pdf(
-                format!(
-                    "Invalid pdf-max-pages value: expected an integer from 1 to {MAX_EMBEDDED_MAX_PAGES}."
-                )
-                .into(),
-            )),
+            _ => Err(invalid_max_pages_err()),
         },
-        _ => Err(Error::Pdf(
-            format!(
-                "Invalid pdf-max-pages value: expected an integer from 1 to {MAX_EMBEDDED_MAX_PAGES}."
-            )
-            .into(),
-        )),
+        _ => Err(invalid_max_pages_err()),
     }
 }
 
@@ -578,7 +584,7 @@ pub fn write_embedded_pdf(
         None => options.clone(),
     };
     let header = header_includes(doc, None);
-    render(
+    Ok(render(
         doc,
         &options,
         preset,
@@ -587,7 +593,7 @@ pub fn write_embedded_pdf(
         &flag,
         &header,
         context,
-    )
+    )?)
 }
 
 /// Writes a document as PDF with the embedded engine and settings from the
@@ -659,16 +665,13 @@ pub fn write_embedded_pdf_from_writer_options_with_assembly(
             options.page_size = size;
             explicit_papersize = true;
         } else {
-            context.emit_diagnostic(
-                Diagnostic::warning(
-                    "W_PDF_PAPERSIZE_INVALID",
-                    format!(
-                        "The embedded PDF engine does not recognize the papersize '{size_text}' and falls back to Letter."
-                    ),
-                )
-                .with_help(
-                    "Use letter, a4, a3, a5, legal, or two dimensions such as 210mm x 297mm.",
+            warn_help(
+                context,
+                "W_PDF_PAPERSIZE_INVALID",
+                format!(
+                    "The embedded PDF engine does not recognize the papersize '{size_text}' and falls back to Letter."
                 ),
+                "Use letter, a4, a3, a5, legal, or two dimensions such as 210mm x 297mm.",
             );
         }
     }
@@ -750,7 +753,9 @@ pub fn write_embedded_pdf_from_writer_options_with_assembly(
     let flag =
         |name: &str| variable_flag(writer_options, name).or_else(|| meta_flag(&doc.meta, name));
     let header = header_includes(doc, Some(writer_options));
-    render(doc, &options, preset, &info, &all, &flag, &header, context)
+    Ok(render(
+        doc, &options, preset, &info, &all, &flag, &header, context,
+    )?)
 }
 
 /// Returns the LaTeX of the `header-includes` variable or metadata field.
@@ -852,7 +857,7 @@ fn render(
     flag: &dyn Fn(&str) -> Option<String>,
     header: &[String],
     context: &mut Context,
-) -> Result<Vec<u8>> {
+) -> PdfResult<Vec<u8>> {
     let mut options = options.clone();
     let native = context.compat_mode().is_native();
     let (mut standards, explicit_standards) = match &options.standards {
@@ -870,14 +875,13 @@ fn render(
                 .filter_map(|name| {
                     let standard = PdfStandard::parse(&name);
                     if standard.is_none() {
-                        context.emit_diagnostic(
-                            Diagnostic::warning(
-                                "W_PDF_STANDARD_UNSUPPORTED",
-                                format!(
-                                    "The embedded PDF engine does not support the standard {name}."
-                                ),
-                            )
-                            .with_help("Use a-2b, a-2u or ua-1."),
+                        warn_help(
+                            context,
+                            "W_PDF_STANDARD_UNSUPPORTED",
+                            format!(
+                                "The embedded PDF engine does not support the standard {name}."
+                            ),
+                            "Use a-2b, a-2u or ua-1.",
                         );
                     }
                     standard
@@ -893,23 +897,19 @@ fn render(
     let has_attachments = !options.prepend_pdfs.is_empty() || !options.append_pdfs.is_empty();
     if has_attachments {
         if explicit_standards && standards.contains(&PdfStandard::Ua1) {
-            return Err(Error::Pdf(
-                "PDF/UA-1 (--pdf-standard=ua-1) cannot be combined with --pdf-prepend or --pdf-append because imported pages do not preserve full /StructTreeRoot and /ParentTree remapping."
-                    .into(),
+            return Err(pdf_err(
+                "PDF/UA-1 (--pdf-standard=ua-1) cannot be combined with --pdf-prepend or --pdf-append because imported pages do not preserve full /StructTreeRoot and /ParentTree remapping.",
             ));
         }
         if !explicit_standards {
             // Do not emit an invalid PDF/UA-1 claim when external pages are assembled.
             standards.retain(|std| *std != PdfStandard::Ua1);
         }
-        context.emit_diagnostic(
-            Diagnostic::warning(
-                "W_PDF_ASSEMBLY_UNTAGGED",
-                "PDF/UA-1 structure tags are omitted on assembled PDFs (--pdf-prepend/--pdf-append) because imported pages do not preserve full /StructTreeRoot remapping.",
-            )
-            .with_help(
-                "Remove --pdf-prepend/--pdf-append when a tagged PDF/UA-1 document is required.",
-            ),
+        warn_help_str(
+            context,
+            "W_PDF_ASSEMBLY_UNTAGGED",
+            "PDF/UA-1 structure tags are omitted on assembled PDFs (--pdf-prepend/--pdf-append) because imported pages do not preserve full /StructTreeRoot remapping.",
+            "Remove --pdf-prepend/--pdf-append when a tagged PDF/UA-1 document is required.",
         );
     }
     let fallback = options
@@ -921,12 +921,11 @@ fn render(
         })
         .unwrap_or_else(|| {
             if !lookup("pdf-fallback").is_empty() {
-                context.emit_diagnostic(
-                    Diagnostic::warning(
-                        "W_PDF_FALLBACK_UNTRUSTED",
-                        "Document metadata cannot enable the external LaTeX fallback, so the engine ignores pdf-fallback.",
-                    )
-                    .with_help("Use --pdf-fallback=fragment or --pdf-fallback=document, or put pdf-fallback in a project config with --trust-config."),
+                warn_help_str(
+                    context,
+                    "W_PDF_FALLBACK_UNTRUSTED",
+                    "Document metadata cannot enable the external LaTeX fallback, so the engine ignores pdf-fallback.",
+                    "Use --pdf-fallback=fragment or --pdf-fallback=document, or put pdf-fallback in a project config with --trust-config.",
                 );
             }
             PdfFallbackMode::Off
@@ -934,26 +933,25 @@ fn render(
 
     let preamble = latex_boundary::preamble(header, doc, options.font_size_pt);
     for name in &preamble.unsupported {
-        context.emit_diagnostic(
-            Diagnostic::warning(
-                "W_PDF_LATEX_PACKAGE_UNSUPPORTED",
-                format!("The embedded PDF engine does not support the LaTeX package {name} and skips it."),
-            )
-            .with_help("Use --pdf-fallback=document or an external engine, for example --pdf-engine=lualatex."),
+        warn_help(
+            context,
+            "W_PDF_LATEX_PACKAGE_UNSUPPORTED",
+            format!(
+                "The embedded PDF engine does not support the LaTeX package {name} and skips it."
+            ),
+            "Use --pdf-fallback=document or an external engine, for example --pdf-engine=lualatex.",
         );
     }
     if fallback == PdfFallbackMode::Document && latex_boundary::needs_engine(doc, &preamble) {
-        context.emit_diagnostic(
-            Diagnostic::warning(
-                "W_PDF_FALLBACK_DOCUMENT",
-                "The document has raw LaTeX that the embedded PDF engine cannot typeset, so it needs an external LaTeX engine.",
-            )
-            .with_help("Convert the document with --pdf-engine=lualatex, xelatex or pdflatex."),
+        warn_help_str(
+            context,
+            "W_PDF_FALLBACK_DOCUMENT",
+            "The document has raw LaTeX that the embedded PDF engine cannot typeset, so it needs an external LaTeX engine.",
+            "Convert the document with --pdf-engine=lualatex, xelatex or pdflatex.",
         );
-        return Err(Error::Pdf(
-            format!("{PDF_FALLBACK_DOCUMENT_CODE}: the document needs an external LaTeX engine.")
-                .into(),
-        ));
+        return Err(pdf_err(format!(
+            "{PDF_FALLBACK_DOCUMENT_CODE}: the document needs an external LaTeX engine."
+        )));
     }
     let defaults = EmbeddedPdfOptions::default();
     if options.margin_pt == defaults.margin_pt
@@ -992,12 +990,12 @@ fn render(
         if let Block::RawBlock(b) = block
             && inline_html::is_html(&b.0.0)
             && let Some(start) = b.1.find("<style")
-            && let Some(open) = b.1[start..].find('>')
+            && let Some(open) = b.1.get(start..).and_then(|s| s.find('>'))
             && let Some(end) = b.1.find("</style>")
-            && start + open < end
+            && let Some(inner) = b.1.get(start + open + 1..end)
         {
             css.push('\n');
-            css.push_str(&b.1[start + open + 1..end]);
+            css.push_str(inner);
         }
     }
     let sheet = css::parse_sheet(&css);
@@ -1160,12 +1158,9 @@ fn render(
         .filter(|text| !text.is_empty());
     let bates = match bates_raw {
         Some(raw) => Some(BatesSpec::parse(&raw).ok_or_else(|| {
-            Error::Pdf(
-                format!(
-                    "Invalid pdf-bates specification '{raw}': expected a trailing integer such as CASE-000001."
-                )
-                .into(),
-            )
+            pdf_err(format!(
+                "Invalid pdf-bates specification '{raw}': expected a trailing integer such as CASE-000001."
+            ))
         })?),
         None => None,
     };
@@ -1185,32 +1180,23 @@ fn render(
         for (index, pdf_bytes) in list.iter().enumerate() {
             context.check_deadline()?;
             if pdf_bytes.len() > remaining_raw_bytes {
-                return Err(Error::Pdf(
-                    format!(
-                        "The {kind} PDF #{} exceeds the {max_import_bytes}-byte cumulative assembly import limit.",
-                        index + 1
-                    )
-                    .into(),
-                ));
+                return Err(pdf_err(format!(
+                    "The {kind} PDF #{} exceeds the {max_import_bytes}-byte cumulative assembly import limit.",
+                    index + 1
+                )));
             }
             remaining_raw_bytes = remaining_raw_bytes.saturating_sub(pdf_bytes.len());
             let remaining_pages = options.max_pages.saturating_sub(attached_pages);
             if remaining_pages == 0 {
-                return Err(Error::Pdf(
-                    format!(
-                        "The assembled PDF exceeds the {}-page limit. Increase the limit with -V pdf-max-pages=N (up to {MAX_EMBEDDED_MAX_PAGES}) or shorten the document.",
-                        options.max_pages
-                    )
-                    .into(),
-                ));
+                return Err(pdf_err(format!(
+                    "The assembled PDF exceeds the {}-page limit. Increase the limit with -V pdf-max-pages=N (up to {MAX_EMBEDDED_MAX_PAGES}) or shorten the document.",
+                    options.max_pages
+                )));
             }
             if remaining_objects == 0 {
-                return Err(Error::Pdf(
-                    format!(
-                        "The assembled PDF exceeds the {MAX_ASSEMBLY_OBJECTS}-object import limit."
-                    )
-                    .into(),
-                ));
+                return Err(pdf_err(format!(
+                    "The assembled PDF exceeds the {MAX_ASSEMBLY_OBJECTS}-object import limit."
+                )));
             }
             let imported = page_import::import_all_pages(
                 pdf_bytes,
@@ -1219,7 +1205,10 @@ fn render(
                 remaining_import_bytes,
             )
             .map_err(|reason| {
-                Error::Pdf(format!("Cannot import {kind} PDF #{}: {reason}.", index + 1).into())
+                pdf_err(format!(
+                    "Cannot import {kind} PDF #{}: {reason}.",
+                    index + 1
+                ))
             })?;
             attached_pages = attached_pages.saturating_add(imported.pages.len());
             remaining_objects = remaining_objects.saturating_sub(imported.objects.len());
@@ -1245,13 +1234,10 @@ fn render(
     let mut rendered = layout::render(doc, &effective_info, &settings, fonts, context)?;
     let total_pages = attached_pages.saturating_add(rendered.pages.len());
     if total_pages > options.max_pages {
-        return Err(Error::Pdf(
-            format!(
-                "The assembled PDF has {total_pages} pages, exceeding the {}-page limit. Increase the limit with -V pdf-max-pages=N (up to {MAX_EMBEDDED_MAX_PAGES}) or shorten the document.",
-                options.max_pages
-            )
-            .into(),
-        ));
+        return Err(pdf_err(format!(
+            "The assembled PDF has {total_pages} pages, exceeding the {}-page limit. Increase the limit with -V pdf-max-pages=N (up to {MAX_EMBEDDED_MAX_PAGES}) or shorten the document.",
+            options.max_pages
+        )));
     }
 
     let stamps = build_page_stamps(
@@ -1313,7 +1299,7 @@ fn measure_stamp_text(fonts: &mut Fonts, text: &str, font: Font) -> f64 {
     }
     reorder_bidi(text, None)
         .into_iter()
-        .map(|run| fonts.measure_with_dir(&text[run.range], font, run.direction))
+        .map(|run| fonts.measure_with_dir(text.get(run.range).unwrap_or(""), font, run.direction))
         .sum()
 }
 
@@ -1333,7 +1319,7 @@ fn show_stamp_text(
     }
     let mut cursor = origin.0;
     for run in reorder_bidi(text, None) {
-        let slice = &text[run.range];
+        let slice = text.get(run.range).unwrap_or("");
         fonts.show(
             ops,
             slice,
@@ -1370,7 +1356,7 @@ fn build_page_stamps(
     attachments: &pdf::AssemblyDocs,
     watermark: Option<&str>,
     bates: Option<&BatesSpec>,
-) -> Result<pdf::PageStamps> {
+) -> PdfResult<pdf::PageStamps> {
     if watermark.is_none() && bates.is_none() {
         return Ok(pdf::PageStamps::default());
     }
@@ -1452,7 +1438,7 @@ fn build_page_stamps(
         if let Some(spec) = bates {
             let label = spec
                 .format_page(global_idx)
-                .ok_or_else(|| Error::Pdf("The Bates page counter overflowed u64.".into()))?;
+                .ok_or_else(|| pdf_err("The Bates page counter overflowed u64."))?;
             let unit_w = measure_stamp_text(&mut rendered.fonts, &label, Font::Mono);
             let margin_l = 18.0_f64.min(disp_w * 0.05);
             let margin_r = 36.0_f64.min(disp_w * 0.1);
@@ -1464,9 +1450,9 @@ fn build_page_stamps(
             };
             let text_w = unit_w * size;
             if text_w * 0.1 > max_w {
-                return Err(Error::Pdf(
-                    format!("The Bates label `{label}` is too wide to fit on the page.").into(),
-                ));
+                return Err(pdf_err(format!(
+                    "The Bates label `{label}` is too wide to fit on the page."
+                )));
             }
             let scale_x = if text_w > max_w && text_w > 0.01 {
                 (max_w / text_w).clamp(0.1, 1.0)
@@ -1552,8 +1538,8 @@ fn fallback_title(blocks: &[Block]) -> String {
 fn settings(
     options: &EmbeddedPdfOptions,
     default_page: &css::PageRule,
-) -> Result<layout::Settings> {
-    let invalid = |message: &str| Err(Error::Pdf(message.into()));
+) -> PdfResult<layout::Settings> {
+    let invalid = |message: &str| Err(pdf_err(message));
     let (width, height) = options.page_size.dimensions();
     let in_range =
         |value: f64, low: f64, high: f64| value.is_finite() && (low..=high).contains(&value);
@@ -1592,9 +1578,9 @@ fn settings(
         return invalid("The line height must be from 1.0 to 3.0.");
     }
     if !(1..=MAX_EMBEDDED_MAX_PAGES).contains(&options.max_pages) {
-        return Err(Error::Pdf(
-            format!("The page limit must be from 1 to {MAX_EMBEDDED_MAX_PAGES}.").into(),
-        ));
+        return Err(pdf_err(format!(
+            "The page limit must be from 1 to {MAX_EMBEDDED_MAX_PAGES}."
+        )));
     }
     if !(1..=2).contains(&options.columns) {
         return invalid("The column count must be 1 or 2.");

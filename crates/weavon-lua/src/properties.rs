@@ -76,7 +76,7 @@ impl Content {
 /// Reads a value as the content of an element. The first form that
 /// converts wins.
 fn peek_content(cx: &Cx, value: &Value) -> Peek<Content> {
-    let failed = |result: &Peek<Content>| matches!(result, Err(PeekError::Failure { .. }));
+    let failed = |result: &Peek<Content>| matches!(result, Err(err) if err.is_failure());
     let mut result = cx.inlines_fuzzy(value).map(Content::Inlines);
     if failed(&result) {
         result = cx
@@ -249,7 +249,7 @@ pub(crate) fn get_property(lua: &Lua, node: &Node, key: &str) -> mlua::Result<Va
 #[cold]
 #[inline(never)]
 fn unavailable_error(key: &str) -> PeekError {
-    PeekError::Thrown(format!("Trying to set unavailable property {key}."))
+    PeekError::throw(format!("Trying to set unavailable property {key}."))
 }
 
 /// Makes the error for a property that the constructor of the object does

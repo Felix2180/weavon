@@ -9,11 +9,15 @@
 //! metadata names extend the fallback chain. A font file can be a single
 //! TrueType or OpenType font or a collection (`.ttc`, `.otc`).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, OnceLock};
 
-use weavon_core::{Context, Diagnostic, Error, Result};
+use weavon_ast::SortCold as _;
+
+use weavon_core::{Context, Diagnostic};
+
+use crate::{PdfResult as Result, pdf_err};
 use weavon_data::fonts::{FONT_PACKS, arimo_bold, arimo_regular, cousine_regular};
 use weavon_font::{
     Collection, Direction, FaceData, FaceStyle, FontError, FontLimits, FontStack, GlyphId,
@@ -246,9 +250,9 @@ pub(super) struct Fonts {
     /// For each family: the stack and the face index of each stack entry.
     stacks: [(FontStack, Vec<usize>); 3],
     pub(super) variants: Vec<Variant>,
-    by_variant: HashMap<(usize, bool, bool), usize>,
-    widths: [HashMap<Box<str>, f64>; 6],
-    missing: BTreeSet<char>,
+    by_variant: Vec<((usize, bool, bool), usize)>,
+    widths: [HashMap<String, f64>; 6],
+    missing: Vec<char>,
     complex: Vec<&'static str>,
     /// The number of resource names after `F6`.
     extra_names: usize,
@@ -269,7 +273,7 @@ fn core_faces() -> Result<&'static [Arc<FaceData>; 3]> {
         ])
     })
     .as_ref()
-    .ok_or_else(|| Error::Pdf("The core fonts of the embedded PDF engine are damaged.".into()))
+    .ok_or_else(|| pdf_err("The core fonts of the embedded PDF engine are damaged."))
 }
 
 impl Fonts {
@@ -380,7 +384,9 @@ impl Fonts {
         let stacks = orders.map(|order| {
             let mut stack = FontStack::new();
             for &index in &order {
-                stack.push(Arc::clone(&faces[index].data));
+                if let Some(face) = faces.get(index) {
+                    stack.push(Arc::clone(&face.data));
+                }
             }
             (stack, order)
         });
@@ -388,9 +394,9 @@ impl Fonts {
             faces,
             stacks,
             variants: Vec::new(),
-            by_variant: HashMap::new(),
+            by_variant: Vec::new(),
             widths: Default::default(),
-            missing: BTreeSet::new(),
+            missing: Vec::new(),
             complex: Vec::new(),
             extra_names: 0,
         })
@@ -401,9 +407,13 @@ impl Fonts {
     /// Arimo Bold, `F3` and `F4` their oblique forms, `F5` Cousine and `F6`
     /// Cousine with synthetic bold.
     fn variant(&mut self, face: usize, font: Font) -> usize {
-        let bold = font.bold() && !self.faces[face].bold;
+        let bold = font.bold() && !self.faces.get(face).is_some_and(|f| f.bold);
         let italic = font.italic();
-        if let Some(&known) = self.by_variant.get(&(face, bold, italic)) {
+        if let Some(&(_, known)) = self
+            .by_variant
+            .iter()
+            .find(|&&(k, _)| k == (face, bold, italic))
+        {
             return known;
         }
         let name = match (face, bold, italic) {
@@ -425,7 +435,7 @@ impl Fonts {
             name,
         });
         let index = self.variants.len() - 1;
-        self.by_variant.insert((face, bold, italic), index);
+        self.by_variant.push(((face, bold, italic), index));
         index
     }
 
@@ -438,10 +448,13 @@ impl Fonts {
     ) -> (Vec<Placed>, Vec<char>, Vec<&'static str>) {
         let (stack, order) = &self.stacks[font.family()];
         let shaped = shape(text, stack, dir);
-        let primary = order[0];
+        let primary = order.first().copied().unwrap_or(0);
         let mut placed = Vec::with_capacity(shaped.glyphs.len());
         for glyph in &shaped.glyphs {
             let Some(&face) = order.get(glyph.face) else {
+                continue;
+            };
+            let Some(face_entry) = self.faces.get(face) else {
                 continue;
             };
             let mut entry = Placed {
@@ -452,7 +465,7 @@ impl Fonts {
                 cluster: glyph.cluster.clone(),
                 substitute: false,
             };
-            let data = self.faces[face].data.face();
+            let data = face_entry.data.face();
             let upem = f64::from(data.units_per_em().max(1));
             if glyph.glyph.0 == 0 {
                 // PDF/A forbids `.notdef`: a missing glyph becomes `?`, and
@@ -461,7 +474,10 @@ impl Fonts {
                     .get(glyph.cluster.clone())
                     .and_then(|s| s.chars().next())
                     .is_some_and(|c| !c.is_control() && !is_format(c));
-                let primary_face = self.faces[primary].data.face();
+                let Some(primary_entry) = self.faces.get(primary) else {
+                    continue;
+                };
+                let primary_face = primary_entry.data.face();
                 let Some(question) = primary_face.glyph('?').filter(|_| visible) else {
                     continue;
                 };
@@ -491,7 +507,10 @@ impl Fonts {
         let mut extent = Extent::default();
         for glyph in &placed {
             extent.width += glyph.advance + glyph.kern;
-            let data = self.faces[glyph.face].data.face();
+            let Some(face_entry) = self.faces.get(glyph.face) else {
+                continue;
+            };
+            let data = face_entry.data.face();
             let upem = f64::from(data.units_per_em().max(1));
             if let Some(bbox) = data.bbox(GlyphId(glyph.glyph)) {
                 extent.ascent = extent.ascent.max(f64::from(bbox.y_max) / upem);
@@ -526,8 +545,12 @@ impl Fonts {
     pub(super) fn runs(&mut self, text: &str, font: Font, dir: Direction) -> Vec<GlyphRun> {
         let (placed, missing, complex) = self.place(text, font, dir);
         for c in missing {
-            if !c.is_control() && !is_format(c) && !c.is_whitespace() {
-                self.missing.insert(c);
+            if !c.is_control()
+                && !is_format(c)
+                && !c.is_whitespace()
+                && let Err(pos) = self.missing.binary_search(&c)
+            {
+                self.missing.insert(pos, c);
             }
         }
         for script in complex {
@@ -547,7 +570,10 @@ impl Fonts {
             // `/ToUnicode` keeps the first text of a glyph. A glyph that a
             // font shares between characters, for example U+2044 and
             // U+2215 in Arimo, gets its other texts as `/ActualText`.
-            let used = &mut self.faces[glyph.face].used;
+            let Some(face_entry) = self.faces.get_mut(glyph.face) else {
+                continue;
+            };
+            let used = &mut face_entry.used;
             let actual = match used.get(&GlyphId(glyph.glyph)) {
                 Some(first) if *first != chars && !chars.is_empty() => {
                     Some(chars.iter().collect::<String>())
@@ -637,7 +663,9 @@ impl Fonts {
         if runs.is_empty() {
             return;
         }
-        let synthetic = runs.iter().any(|run| self.variants[run.variant].bold);
+        let synthetic = runs
+            .iter()
+            .any(|run| self.variants.get(run.variant).is_some_and(|v| v.bold));
         let [r, g, b] = color;
         if synthetic {
             out.push_str("q ");
@@ -675,7 +703,9 @@ impl Fonts {
         }
         let mut mode = 0;
         for run in &runs {
-            let variant = &self.variants[run.variant];
+            let Some(variant) = self.variants.get(run.variant) else {
+                continue;
+            };
             let want = if variant.bold { 2 } else { 0 };
             if want != mode {
                 let _ = write!(out, "{want} Tr ");
@@ -717,12 +747,19 @@ impl Fonts {
                 .with_help("Use an external engine, for example --pdf-engine=lualatex, for this script."),
             );
         }
-        let mut groups: BTreeMap<(Script, Option<&'static str>), Vec<char>> = BTreeMap::new();
+        type MissingGroup = ((Script, Option<&'static str>), Vec<char>);
+        let mut groups: Vec<MissingGroup> = Vec::new();
         for &c in &self.missing {
             let script = Script::of(c);
             let pack = script.pack_for(c);
-            groups.entry((script, pack)).or_default().push(c);
+            let key = (script, pack);
+            if let Some((_, chars)) = groups.iter_mut().find(|(k, _)| *k == key) {
+                chars.push(c);
+            } else {
+                groups.push((key, vec![c]));
+            }
         }
+        groups.sort_cold_by_key(|&(k, _)| k);
         for ((script, pack), chars) in groups {
             let shown: Vec<String> = chars
                 .iter()

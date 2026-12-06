@@ -6,7 +6,7 @@
 //! inheritance (`<|--`), realization (`<|..`), composition (`*--`),
 //! aggregation (`o--`), association (`-->`), dependency (`..>`), and labels.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use super::graph::{
     Direction, Group, Limits, MAX_GROUPS, check_label, compute_layout, draw_edge_label, midpoint,
@@ -46,7 +46,7 @@ struct ClassEdge {
 struct ClassDiagram {
     direction: Direction,
     classes: Vec<ClassBox>,
-    ids: BTreeMap<String, usize>,
+    ids: HashMap<String, usize>,
     edges: Vec<ClassEdge>,
     groups: Vec<Group>,
     limits: Limits,
@@ -57,23 +57,25 @@ impl ClassDiagram {
         Self {
             direction: Direction::TopBottom,
             classes: Vec::new(),
-            ids: BTreeMap::new(),
+            ids: HashMap::new(),
             edges: Vec::new(),
             groups: Vec::new(),
             limits,
         }
     }
 
-    fn class_idx(&mut self, raw_id: &str, display: Option<&str>) -> Result<usize, String> {
+    fn class_idx(&mut self, raw_id: &str, display: Option<&str>) -> crate::StrResult<usize> {
         let key = normalize_class_id(raw_id);
         if key.is_empty() {
-            return Err("a class has no name".to_owned());
+            return Err("a class has no name".into());
         }
         if let Some(&idx) = self.ids.get(&key) {
             if let Some(label) = display {
                 let clean = unquote(label);
-                if !clean.is_empty() {
-                    self.classes[idx].label = clean;
+                if !clean.is_empty()
+                    && let Some(cls) = self.classes.get_mut(idx)
+                {
+                    cls.label = clean;
                 }
             }
             return Ok(idx);
@@ -82,7 +84,8 @@ impl ClassDiagram {
             return Err(format!(
                 "the diagram has more than {} classes (the node limit)",
                 self.limits.max_nodes
-            ));
+            )
+            .into());
         }
         let label = display
             .map(unquote)
@@ -99,22 +102,25 @@ impl ClassDiagram {
         Ok(idx)
     }
 
-    fn add_member(&mut self, idx: usize, raw: &str) -> Result<(), String> {
+    fn add_member(&mut self, idx: usize, raw: &str) -> crate::StrResult<()> {
         let text = raw.trim();
         if text.is_empty() {
             return Ok(());
         }
+        let Some(cls) = self.classes.get_mut(idx) else {
+            return Ok(());
+        };
         if let Some(ann) = parse_annotation(text) {
-            self.classes[idx].annotation = Some(ann.to_owned());
+            cls.annotation = Some(ann.to_owned());
             return Ok(());
         }
-        let cls = &mut self.classes[idx];
         let total = cls.fields.len() + cls.methods.len();
         if total >= MAX_MEMBERS_PER_CLASS {
             return Err(format!(
                 "class '{}' has more than {MAX_MEMBERS_PER_CLASS} members (the member limit)",
                 cls.label
-            ));
+            )
+            .into());
         }
         let formatted = format_generics(text);
         if formatted.contains('(') {
@@ -124,6 +130,15 @@ impl ClassDiagram {
         }
         Ok(())
     }
+
+    fn add_to_ns(&mut self, ns: Option<usize>, idx: usize) {
+        if let Some(ns) = ns
+            && let Some(g) = self.groups.get_mut(ns)
+            && !g.members.contains(&idx)
+        {
+            g.members.push(idx);
+        }
+    }
 }
 
 /// Parses a Mermaid `classDiagram` and renders it to SVG.
@@ -131,7 +146,7 @@ pub(crate) fn render_class(
     body: &[(usize, &str)],
     limits: Limits,
     ids: &str,
-) -> Result<String, String> {
+) -> crate::StrResult<String> {
     let mut diagram = ClassDiagram::new(limits);
     let mut open_class: Option<usize> = None;
     let mut open_namespace: Option<usize> = None;
@@ -141,7 +156,7 @@ pub(crate) fn render_class(
         if line.is_empty() {
             continue;
         }
-        let fail = |msg: String| format!("line {line_number}: {msg}");
+        let fail = |msg: crate::StrErr| msg.at_line(line_number);
 
         if let Some(cls_idx) = open_class {
             if line == "}" {
@@ -164,7 +179,7 @@ pub(crate) fn render_class(
             if open_namespace.take().is_some() {
                 continue;
             }
-            return Err(fail("unexpected '}'".to_owned()));
+            return Err(fail("unexpected '}'".into()));
         }
 
         let first_word = line.split_whitespace().next().unwrap_or_default();
@@ -173,23 +188,26 @@ pub(crate) fn render_class(
                 let token = line
                     .split_whitespace()
                     .nth(1)
-                    .ok_or_else(|| fail("missing direction after 'direction'".to_owned()))?;
+                    .ok_or_else(|| fail("missing direction after 'direction'".into()))?;
                 diagram.direction = Direction::parse(token)
-                    .ok_or_else(|| fail(format!("unknown direction '{token}'")))?;
+                    .ok_or_else(|| fail(format!("unknown direction '{token}'").into()))?;
                 continue;
             }
             "title" | "accTitle" | "accDescr" | "classDef" | "cssClass" | "style" | "link"
             | "click" | "callback" | "note" => continue,
             "namespace" => {
                 if open_namespace.is_some() {
-                    return Err(fail("a namespace block has no closing '}'".to_owned()));
+                    return Err(fail("a namespace block has no closing '}'".into()));
                 }
                 if diagram.groups.len() >= MAX_GROUPS {
-                    return Err(fail(format!(
-                        "the diagram has more than {MAX_GROUPS} namespaces (the group limit)"
-                    )));
+                    return Err(fail(
+                        format!(
+                            "the diagram has more than {MAX_GROUPS} namespaces (the group limit)"
+                        )
+                        .into(),
+                    ));
                 }
-                let rest = line["namespace".len()..].trim();
+                let rest = line.strip_prefix("namespace").unwrap_or("").trim();
                 let name = rest.trim_end_matches('{').trim();
                 diagram.groups.push(Group {
                     title: unquote(name),
@@ -202,18 +220,14 @@ pub(crate) fn render_class(
                 continue;
             }
             "class" => {
-                let rest = line["class".len()..].trim();
+                let rest = line.strip_prefix("class").unwrap_or("").trim();
                 let (head, tail_opt) = match rest.split_once('{') {
                     Some((h, t)) => (h.trim(), Some(t.trim())),
                     None => (rest, None),
                 };
                 let (id, alias) = split_class_alias(head);
                 let idx = diagram.class_idx(id, alias).map_err(fail)?;
-                if let Some(ns) = open_namespace
-                    && !diagram.groups[ns].members.contains(&idx)
-                {
-                    diagram.groups[ns].members.push(idx);
-                }
+                diagram.add_to_ns(open_namespace, idx);
                 if let Some(tail) = tail_opt {
                     if let Some(inner) = tail.strip_suffix('}') {
                         let inner = inner.trim();
@@ -239,12 +253,10 @@ pub(crate) fn render_class(
             let target = after.trim();
             if !target.is_empty() {
                 let idx = diagram.class_idx(target, None).map_err(fail)?;
-                diagram.classes[idx].annotation = Some(ann.trim().to_owned());
-                if let Some(ns) = open_namespace
-                    && !diagram.groups[ns].members.contains(&idx)
-                {
-                    diagram.groups[ns].members.push(idx);
+                if let Some(cls) = diagram.classes.get_mut(idx) {
+                    cls.annotation = Some(ann.trim().to_owned());
                 }
+                diagram.add_to_ns(open_namespace, idx);
                 continue;
             }
         }
@@ -255,7 +267,8 @@ pub(crate) fn render_class(
                 return Err(format!(
                     "the diagram has more than {} relationships (the edge limit)",
                     limits.max_edges
-                ));
+                )
+                .into());
             }
             diagram.edges.push(edge);
             continue;
@@ -266,28 +279,26 @@ pub(crate) fn render_class(
             let lhs = lhs.trim();
             if !lhs.is_empty() && !lhs.contains(char::is_whitespace) {
                 let idx = diagram.class_idx(lhs, None).map_err(fail)?;
-                if let Some(ns) = open_namespace
-                    && !diagram.groups[ns].members.contains(&idx)
-                {
-                    diagram.groups[ns].members.push(idx);
-                }
+                diagram.add_to_ns(open_namespace, idx);
                 diagram.add_member(idx, rhs).map_err(fail)?;
                 continue;
             }
         }
 
         let shown: String = line.chars().take(28).collect();
-        return Err(fail(format!("cannot read class statement '{shown}'")));
+        return Err(fail(
+            format!("cannot read class statement '{shown}'").into(),
+        ));
     }
 
     if open_class.is_some() {
-        return Err("a class block has no closing '}'".to_owned());
+        return Err("a class block has no closing '}'".into());
     }
     if open_namespace.is_some() {
-        return Err("a namespace block has no closing '}'".to_owned());
+        return Err("a namespace block has no closing '}'".into());
     }
     if diagram.classes.is_empty() {
-        return Err("the class diagram has no classes".to_owned());
+        return Err("the class diagram has no classes".into());
     }
 
     for cls in &diagram.classes {
@@ -309,22 +320,17 @@ pub(crate) fn render_class(
 }
 
 fn strip_comment(line: &str) -> &str {
-    match line.find("%%") {
-        Some(pos) => &line[..pos],
-        None => line,
-    }
+    line.split_once("%%").map_or(line, |(head, _)| head)
 }
 
 fn unquote(text: &str) -> String {
     let trimmed = text.trim();
-    if trimmed.len() >= 2
-        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
-            || (trimmed.starts_with('`') && trimmed.ends_with('`')))
-    {
-        trimmed[1..trimmed.len() - 1].to_owned()
-    } else {
-        trimmed.to_owned()
-    }
+    trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| trimmed.strip_prefix('`').and_then(|s| s.strip_suffix('`')))
+        .unwrap_or(trimmed)
+        .to_owned()
 }
 
 fn normalize_class_id(raw: &str) -> String {
@@ -337,11 +343,10 @@ fn normalize_class_id(raw: &str) -> String {
 }
 
 fn split_class_alias(head: &str) -> (&str, Option<&str>) {
-    if let Some(open) = head.find('[')
-        && let Some(close) = head.rfind(']')
-        && close > open
+    if let Some((before, after)) = head.split_once('[')
+        && let Some((inner, _)) = after.rsplit_once(']')
     {
-        return (head[..open].trim(), Some(head[open + 1..close].trim()));
+        return (before.trim(), Some(inner.trim()));
     }
     (head.trim(), None)
 }
@@ -414,7 +419,10 @@ fn split_colon_outside_quotes(line: &str) -> (&str, Option<&str>) {
         if ch == '"' {
             in_quotes = !in_quotes;
         } else if ch == ':' && !in_quotes {
-            return (line[..idx].trim(), Some(line[idx + 1..].trim()));
+            return (
+                crate::shared::str_to(line, idx).trim(),
+                Some(crate::shared::str_from(line, idx + 1).trim()),
+            );
         }
     }
     (line.trim(), None)
@@ -438,7 +446,7 @@ fn find_rel_op(expr: &str) -> Option<RelMatch> {
         if in_quotes || idx == 0 {
             continue;
         }
-        let rest = &expr[idx..];
+        let rest = crate::shared::str_from(expr, idx);
         for &(op, stroke, start_marker, end_marker) in REL_OPS {
             if rest.starts_with(op) {
                 return Some(RelMatch {
@@ -458,27 +466,22 @@ fn parse_relationship(
     diagram: &mut ClassDiagram,
     line: &str,
     open_namespace: Option<usize>,
-) -> Result<Option<ClassEdge>, String> {
+) -> crate::StrResult<Option<ClassEdge>> {
     let (expr, label_opt) = split_colon_outside_quotes(line);
     let Some(m) = find_rel_op(expr) else {
         return Ok(None);
     };
-    let lhs_raw = expr[..m.start].trim();
-    let rhs_raw = expr[m.end..].trim();
+    let lhs_raw = crate::shared::str_to(expr, m.start).trim();
+    let rhs_raw = crate::shared::str_from(expr, m.end).trim();
     let (lhs_name, lhs_card) = strip_trailing_cardinality(lhs_raw);
     let (rhs_card, rhs_name) = strip_leading_cardinality(rhs_raw);
     if lhs_name.is_empty() || rhs_name.is_empty() {
-        return Err("relationship is missing a class name".to_owned());
+        return Err("relationship is missing a class name".into());
     }
     let from = diagram.class_idx(lhs_name, None)?;
     let to = diagram.class_idx(rhs_name, None)?;
-    if let Some(ns) = open_namespace {
-        for member in [from, to] {
-            if !diagram.groups[ns].members.contains(&member) {
-                diagram.groups[ns].members.push(member);
-            }
-        }
-    }
+    diagram.add_to_ns(open_namespace, from);
+    diagram.add_to_ns(open_namespace, to);
     let mut parts = Vec::new();
     if let Some(c) = lhs_card {
         parts.push(c);
@@ -503,10 +506,9 @@ fn parse_relationship(
 fn strip_trailing_cardinality(text: &str) -> (&str, Option<String>) {
     let trimmed = text.trim();
     if let Some(stripped) = trimmed.strip_suffix('"')
-        && let Some(open) = stripped.rfind('"')
+        && let Some((name, card)) = stripped.rsplit_once('"')
     {
-        let card = stripped[open + 1..].trim();
-        let name = stripped[..open].trim();
+        let (name, card) = (name.trim(), card.trim());
         if !name.is_empty() {
             return (name, (!card.is_empty()).then(|| card.to_owned()));
         }
@@ -517,10 +519,9 @@ fn strip_trailing_cardinality(text: &str) -> (&str, Option<String>) {
 fn strip_leading_cardinality(text: &str) -> (Option<String>, &str) {
     let trimmed = text.trim();
     if let Some(rest) = trimmed.strip_prefix('"')
-        && let Some(close) = rest.find('"')
+        && let Some((card, name)) = rest.split_once('"')
     {
-        let card = rest[..close].trim();
-        let name = rest[close + 1..].trim();
+        let (card, name) = (card.trim(), name.trim());
         if !name.is_empty() {
             return ((!card.is_empty()).then(|| card.to_owned()), name);
         }
@@ -571,7 +572,7 @@ fn measure_class(cls: &ClassBox) -> ClassMetrics {
     }
 }
 
-fn layout_and_draw(diagram: &ClassDiagram, ids: &str) -> Result<String, String> {
+fn layout_and_draw(diagram: &ClassDiagram, ids: &str) -> crate::StrResult<String> {
     let metrics: Vec<ClassMetrics> = diagram.classes.iter().map(measure_class).collect();
     let sizes: Vec<(f64, f64)> = metrics.iter().map(|m| (m.width, m.height)).collect();
     let edge_pairs: Vec<(usize, usize)> = diagram.edges.iter().map(|e| (e.from, e.to)).collect();
@@ -590,34 +591,41 @@ fn layout_and_draw(diagram: &ClassDiagram, ids: &str) -> Result<String, String> 
 
     // Namespace boxes behind classes.
     for &idx in &layout.group_order {
-        if let Some((x0, y0, x1, y1)) = layout.group_boxes[idx] {
+        if let Some((x0, y0, x1, y1)) = layout.group_boxes.get(idx).copied().flatten() {
             svg.rect(x0, y0, x1 - x0, y1 - y0, 6.0, GROUP_FILL, true);
-            let title = one_line(&diagram.groups[idx].title);
-            if !title.is_empty() {
-                svg.text(
-                    x0 + 8.0,
-                    y0 + 4.0 + LINE_HEIGHT / 2.0,
-                    &[title],
-                    Anchor::Start,
-                    true,
-                );
+            if let Some(g) = diagram.groups.get(idx) {
+                let title = one_line(&g.title);
+                if !title.is_empty() {
+                    svg.text(
+                        x0 + 8.0,
+                        y0 + 4.0 + LINE_HEIGHT / 2.0,
+                        &[title],
+                        Anchor::Start,
+                        true,
+                    );
+                }
             }
         }
     }
 
     // Relationships.
     let mut labels = Vec::new();
-    for (idx, edge) in diagram.edges.iter().enumerate() {
-        let from_center = layout.node_center[edge.from];
-        let to_center = layout.node_center[edge.to];
+    for (edge, middle) in diagram.edges.iter().zip(&layout.edge_middle) {
+        let (Some(&from_center), Some(&to_center), Some(&from_size), Some(&to_size)) = (
+            layout.node_center.get(edge.from),
+            layout.node_center.get(edge.to),
+            sizes.get(edge.from),
+            sizes.get(edge.to),
+        ) else {
+            continue;
+        };
         let mut points = if edge.from == edge.to {
-            self_loop_points(from_center, sizes[edge.from])
+            self_loop_points(from_center, from_size)
         } else {
-            let middle = &layout.edge_middle[idx];
             let first_toward = middle.first().copied().unwrap_or(to_center);
             let last_from = middle.last().copied().unwrap_or(from_center);
-            let start = rect_boundary(sizes[edge.from], from_center, first_toward);
-            let end = rect_boundary(sizes[edge.to], to_center, last_from);
+            let start = rect_boundary(from_size, from_center, first_toward);
+            let end = rect_boundary(to_size, to_center, last_from);
             let mut pts = vec![start];
             pts.extend_from_slice(middle);
             pts.push(end);
@@ -631,9 +639,12 @@ fn layout_and_draw(diagram: &ClassDiagram, ids: &str) -> Result<String, String> 
     }
 
     // Class boxes with compartments.
-    for (idx, cls) in diagram.classes.iter().enumerate() {
-        let (cx, cy) = layout.node_center[idx];
-        let m = &metrics[idx];
+    for ((cls, &(cx, cy)), m) in diagram
+        .classes
+        .iter()
+        .zip(&layout.node_center)
+        .zip(&metrics)
+    {
         let left = cx - m.width / 2.0;
         let top = cy - m.height / 2.0;
 

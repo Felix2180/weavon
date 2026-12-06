@@ -53,8 +53,48 @@ pub use identifiers::{
     CommonmarkIdentifierSet, IdentifierSet, auto_identifier, commonmark_auto_identifier,
     is_haskell_alphanum, is_haskell_space,
 };
+
 pub use lang::Bcp47Lang;
 pub use nfc::{is_nfc_quick, nfc};
 pub use schemes::is_uri_scheme;
 pub use text::{parse_roman_numeral, stringify, stringify_blocks, stringify_meta};
 pub use weavon_ast::json::{show_char, show_string};
+
+/// Converts a string slice into a [`weavon_ast::Text`] out-of-line so cold call
+/// sites do not inline `CompactString::new` or emit per-site panic locations.
+#[inline(never)]
+pub fn text_from(s: &str) -> weavon_ast::Text {
+    weavon_ast::Text::from(s)
+}
+
+/// Converts an owned `String` into a [`weavon_ast::Text`] out-of-line so cold
+/// call sites do not inline `CompactString::from(String)` panic locations.
+#[inline(never)]
+pub fn text_owned(s: String) -> weavon_ast::Text {
+    weavon_ast::Text::from(s)
+}
+
+/// Splits a space-delimited literal into a `Vec<Text>` out-of-line.
+#[inline(never)]
+pub fn text_words(s: &str) -> Vec<weavon_ast::Text> {
+    s.split(' ').map(weavon_ast::Text::from).collect()
+}
+
+/// Returns `s[start..end]`, or `""` if out of bounds or off a char boundary,
+/// without emitting a per-site panic location.
+#[inline(never)]
+pub fn str_range(s: &str, start: usize, end: usize) -> &str {
+    s.get(start..end).unwrap_or("")
+}
+
+/// Returns `s[start..]`, or `""` if out of bounds or off a char boundary.
+#[inline(never)]
+pub fn str_from(s: &str, start: usize) -> &str {
+    s.get(start..).unwrap_or("")
+}
+
+/// Returns `s[..end]`, or `""` if out of bounds or off a char boundary.
+#[inline(never)]
+pub fn str_to(s: &str, end: usize) -> &str {
+    s.get(..end).unwrap_or("")
+}

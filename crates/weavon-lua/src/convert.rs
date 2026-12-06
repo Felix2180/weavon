@@ -36,141 +36,11 @@ pub(crate) fn no_writer(_: &str) -> Option<Writer> {
     None
 }
 
-/// The keys of `pandoc.readers` in Pandoc 3.13 (probed).
-const READER_NAMES: [&str; 52] = [
-    "asciidoc",
-    "biblatex",
-    "bibtex",
-    "bits",
-    "commonmark",
-    "commonmark_x",
-    "creole",
-    "csljson",
-    "csv",
-    "djot",
-    "docbook",
-    "docx",
-    "dokuwiki",
-    "endnotexml",
-    "epub",
-    "fb2",
-    "fodt",
-    "gfm",
-    "haddock",
-    "html",
-    "ipynb",
-    "jats",
-    "jira",
-    "json",
-    "latex",
-    "man",
-    "markdown",
-    "markdown_github",
-    "markdown_mmd",
-    "markdown_phpextra",
-    "markdown_strict",
-    "mdoc",
-    "mediawiki",
-    "muse",
-    "native",
-    "odt",
-    "opml",
-    "org",
-    "pod",
-    "pptx",
-    "ris",
-    "rst",
-    "rtf",
-    "t2t",
-    "textile",
-    "tikiwiki",
-    "tsv",
-    "twiki",
-    "typst",
-    "vimwiki",
-    "xlsx",
-    "xml",
-];
+/// The keys of `pandoc.readers` in Pandoc 3.13 (probed, stored compactly).
+const READER_NAMES: &str = "xml|xlsx|vimwiki|typst|twiki|tsv|tikiwiki|textile|t2t|rtf|rst|ris|pptx|pod|org|opml|odt|native|muse|mediawiki|mdoc|markdown_strict|markdown_phpextra|markdown_mmd|markdown_github|markdown|man|latex|json|jira|jats|ipynb|html|haddock|gfm|fodt|fb2|epub|endnotexml|dokuwiki|docx|docbook|djot|csv|csljson|creole|commonmark_x|commonmark|bits|bibtex|biblatex|asciidoc";
 
-/// The keys of `pandoc.writers` in Pandoc 3.13 (probed).
-const WRITER_NAMES: [&str; 76] = [
-    "ansi",
-    "asciidoc",
-    "asciidoc_legacy",
-    "asciidoctor",
-    "bbcode",
-    "bbcode_fluxbb",
-    "bbcode_hubzilla",
-    "bbcode_phpbb",
-    "bbcode_steam",
-    "bbcode_xenforo",
-    "beamer",
-    "biblatex",
-    "bibtex",
-    "chunkedhtml",
-    "commonmark",
-    "commonmark_x",
-    "context",
-    "csljson",
-    "djot",
-    "docbook4",
-    "docbook5",
-    "docbook",
-    "docx",
-    "dokuwiki",
-    "dzslides",
-    "epub2",
-    "epub3",
-    "epub",
-    "fb2",
-    "fodt",
-    "gfm",
-    "haddock",
-    "html4",
-    "html5",
-    "html",
-    "icml",
-    "ipynb",
-    "jats",
-    "jats_archiving",
-    "jats_articleauthoring",
-    "jats_publishing",
-    "jira",
-    "json",
-    "latex",
-    "man",
-    "markdown",
-    "markdown_github",
-    "markdown_mmd",
-    "markdown_phpextra",
-    "markdown_strict",
-    "markua",
-    "mediawiki",
-    "ms",
-    "muse",
-    "native",
-    "odt",
-    "opendocument",
-    "opml",
-    "org",
-    "plain",
-    "pptx",
-    "revealjs",
-    "rst",
-    "rtf",
-    "s5",
-    "slideous",
-    "slidy",
-    "t2t",
-    "tei",
-    "texinfo",
-    "textile",
-    "typst",
-    "vimdoc",
-    "xml",
-    "xwiki",
-    "zimwiki",
-];
+/// The keys of `pandoc.writers` in Pandoc 3.13 (probed, stored compactly).
+const WRITER_NAMES: &str = "zimwiki|xwiki|xml|vimdoc|typst|textile|texinfo|tei|t2t|slidy|slideous|s5|rtf|rst|revealjs|pptx|plain|org|opml|opendocument|odt|native|muse|ms|mediawiki|markua|markdown_strict|markdown_phpextra|markdown_mmd|markdown_github|markdown|man|latex|json|jira|jats_publishing|jats_articleauthoring|jats_archiving|jats|ipynb|icml|html|html5|html4|haddock|gfm|fodt|fb2|epub|epub3|epub2|dzslides|dokuwiki|docx|docbook|docbook5|docbook4|djot|csljson|context|commonmark_x|commonmark|chunkedhtml|bibtex|biblatex|beamer|bbcode_xenforo|bbcode_steam|bbcode_phpbb|bbcode_hubzilla|bbcode_fluxbb|bbcode|asciidoctor|asciidoc_legacy|asciidoc|ansi";
 
 /// Runs `convert` with a context that has no system access, for
 /// restricted mode (ADR 11): a reader or writer that reads a file, fetches
@@ -218,7 +88,7 @@ struct Flavored {
 /// the value `text` or `bytestring`.
 pub(crate) fn readers_table(lua: &Lua, lookup: ReaderLookup) -> mlua::Result<Table> {
     let table = lua.create_table()?;
-    for name in READER_NAMES {
+    for name in READER_NAMES.split('|') {
         match lookup(name) {
             Some(Reader::Text(_)) => push::set_text(lua, &table, name, "text")?,
             Some(Reader::Binary(_)) => push::set_text(lua, &table, name, "bytestring")?,
@@ -231,7 +101,7 @@ pub(crate) fn readers_table(lua: &Lua, lookup: ReaderLookup) -> mlua::Result<Tab
 /// Returns `pandoc.writers`, as [`readers_table`] does for the readers.
 pub(crate) fn writers_table(lua: &Lua, lookup: WriterLookup) -> mlua::Result<Table> {
     let table = lua.create_table()?;
-    for name in WRITER_NAMES {
+    for name in WRITER_NAMES.split('|') {
         match lookup(name) {
             Some(Writer::Text(_)) => push::set_text(lua, &table, name, "text")?,
             Some(Writer::Binary(_)) => push::set_text(lua, &table, name, "bytestring")?,
@@ -322,7 +192,7 @@ pub(crate) fn write(call: &Call, lookup: WriterLookup, context: &mut Context) ->
 }
 
 fn thrown(error: &Error) -> PeekError {
-    PeekError::Thrown(error.to_string())
+    PeekError::throw(error.to_string())
 }
 
 /// The markup: a string, a number, or a list of them. Pandoc reads the
@@ -337,7 +207,7 @@ fn markup(call: &Call, max_bytes: u64) -> Peek<Vec<Vec<u8>>> {
             Value::String(text) => Ok(text.as_bytes().to_vec()),
             Value::Integer(_) | Value::Number(_) => Ok(cx.text(value)?.into_string().into_bytes()),
             Value::Table(_) => Err(PeekError::failure("all choices failed")),
-            other => Err(PeekError::Thrown(format!(
+            other => Err(PeekError::throw(format!(
                 "table expected, got {}",
                 described_type(other)
             ))),
@@ -349,7 +219,7 @@ fn markup(call: &Call, max_bytes: u64) -> Peek<Vec<Vec<u8>>> {
         let left = remaining
             .get()
             .checked_sub(bytes.len() as u64)
-            .ok_or_else(|| PeekError::Thrown("input exceeds the size limit".into()))?;
+            .ok_or_else(|| PeekError::throw("input exceeds the size limit".into()))?;
         remaining.set(left);
         Ok(bytes)
     };
@@ -358,7 +228,7 @@ fn markup(call: &Call, max_bytes: u64) -> Peek<Vec<Vec<u8>>> {
         value @ (Value::String(_) | Value::Integer(_) | Value::Number(_)) => {
             Ok(vec![bounded_item(&value)?])
         }
-        value => Err(PeekError::Thrown(format!(
+        value => Err(PeekError::throw(format!(
             "table expected, got {}",
             described_type(&value)
         ))),
@@ -370,7 +240,7 @@ fn utf8(bytes: Vec<u8>) -> Peek<Text> {
     String::from_utf8(bytes).map(Text::from).map_err(|error| {
         let start = error.utf8_error().valid_up_to();
         let byte = error.as_bytes().get(start).copied().unwrap_or_default();
-        PeekError::Thrown(format!(
+        PeekError::throw(format!(
             "Cannot decode byte '\\x{byte:x}': Data.Text.Encoding: Invalid UTF-8 stream"
         ))
     })
@@ -383,7 +253,7 @@ fn read_env(cx: &Cx, value: &Value) -> Peek<()> {
     if items.is_empty() {
         Ok(())
     } else {
-        Err(PeekError::Thrown(not_implemented(
+        Err(PeekError::throw(not_implemented(
             "the argument read_env of pandoc.read",
         )))
     }
@@ -413,7 +283,7 @@ fn from_spec(spec: &str) -> Peek<Flavored> {
         Some(_) => None,
     };
     if let Some(unexpected) = unexpected {
-        return Err(PeekError::Thrown(format!(
+        return Err(PeekError::throw(format!(
             "Error parsing format '{spec}': (line 1, column 1):\nunexpected {unexpected}"
         )));
     }

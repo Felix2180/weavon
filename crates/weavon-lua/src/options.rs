@@ -205,11 +205,11 @@ fn push_template_value(
             .map_err(|error| mlua::Error::runtime(error.text()))?,
         Val::List(items) => {
             let level = inner_level(level, max_depth)?;
-            let values = items
-                .iter()
-                .map(|item| push_template_value(lua, item, level, max_depth))
-                .collect::<mlua::Result<Vec<_>>>()?;
-            Value::Table(lua.create_sequence_from(values)?)
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                values.push(push_template_value(lua, item, level, max_depth)?);
+            }
+            Value::Table(push::seq(lua, values)?)
         }
         Val::Map(context) => Value::Table(push_context(
             lua,
@@ -237,7 +237,8 @@ fn push_context(
 ) -> mlua::Result<Table> {
     let table = crate::template::context_table(lua)?;
     for (name, value) in &context.0 {
-        table.set(
+        push::set_value(
+            &table,
             name.as_str(),
             push_template_value(lua, value, level, max_depth)?,
         )?;
@@ -318,7 +319,7 @@ pub(crate) fn writer_object(
         options.clone(),
         extensions.map(<[Text]>::to_vec),
     ))?;
-    ensure_cache(cx.lua, &object)?.raw_set("variables", variables)?;
+    push::raw_set_value(&ensure_cache(cx.lua, &object)?, "variables", variables)?;
     Ok(Value::UserData(object))
 }
 
@@ -329,11 +330,13 @@ pub(crate) fn set_globals(
     max_depth: usize,
 ) -> mlua::Result<()> {
     let globals = lua.globals();
-    globals.set(
+    push::set_value(
+        &globals,
         "PANDOC_READER_OPTIONS",
-        lua.create_userdata(ReadOnlyReaderOptions(reader.clone()))?,
+        Value::UserData(lua.create_userdata(ReadOnlyReaderOptions(reader.clone()))?),
     )?;
-    globals.set(
+    push::set_value(
+        &globals,
         "PANDOC_WRITER_OPTIONS",
         writer_object(&Cx { lua, max_depth }, writer, None)?,
     )
@@ -384,7 +387,7 @@ fn name_of<T: PartialEq>(names: &[(T, &'static str)], value: &T) -> &'static str
 }
 
 fn unknown_property() -> PeekError {
-    PeekError::Thrown("Cannot set unknown property.".into())
+    PeekError::throw("Cannot set unknown property.".into())
 }
 
 fn integral(cx: &Cx, value: &Value) -> Peek<i64> {
@@ -404,7 +407,7 @@ fn text_list(cx: &Cx, value: &Value) -> Peek<Vec<Text>> {
 fn json_text(value: &Value) -> Peek<String> {
     match value {
         Value::String(text) => Ok((text.text()).into_string()),
-        other => Err(PeekError::Thrown(format!(
+        other => Err(PeekError::throw(format!(
             "failed to decode: parsing Text failed, expected String, but encountered {}",
             json_kind(other)
         ))),
@@ -430,7 +433,7 @@ fn named<T: Copy>(names: &[(T, &'static str)], label: &str, value: &Value) -> Pe
         }
         let mut quoted = String::new();
         crate::json::write_string(&text, &mut quoted);
-        return Err(PeekError::Thrown(format!(
+        return Err(PeekError::throw(format!(
             "failed to decode: Unknown {label} {quoted}"
         )));
     }
@@ -440,7 +443,7 @@ fn named<T: Copy>(names: &[(T, &'static str)], label: &str, value: &Value) -> Pe
         Value::Boolean(on) => on.to_string(),
         other => json_kind(other).to_string(),
     };
-    Err(PeekError::Thrown(format!(
+    Err(PeekError::throw(format!(
         "failed to decode: Unknown {label} {shown}"
     )))
 }

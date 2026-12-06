@@ -68,24 +68,35 @@ pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
     })?;
     let fields = cx.lua.create_table()?;
     if let Some(paths) = &overrides.paths {
-        fields.raw_set("resource_path", crate::module::string_list(cx.lua, paths)?)?;
+        crate::push::raw_set_value(
+            &fields,
+            "resource_path",
+            crate::module::string_list(cx.lua, paths)?,
+        )?;
     }
     if let Some(Some(directory)) = &overrides.directory {
-        fields.raw_set("user_data_dir", directory.as_str())?;
+        crate::push::raw_set_text(cx.lua, &fields, "user_data_dir", directory.as_str())?;
     }
     if let Some(headers) = &overrides.headers {
-        let rows = headers
-            .iter()
-            .map(|(name, value)| cx.lua.create_sequence_from([name.as_str(), value.as_str()]))
-            .collect::<mlua::Result<Vec<_>>>()?;
-        fields.raw_set(
+        let mut rows = Vec::with_capacity(headers.len());
+        for (name, value) in headers {
+            rows.push(Value::Table(crate::push::seq(
+                cx.lua,
+                vec![
+                    crate::push::text(cx.lua, name.as_str())?,
+                    crate::push::text(cx.lua, value.as_str())?,
+                ],
+            )?));
+        }
+        crate::push::raw_set_value(
+            &fields,
             "request_headers",
-            crate::push::list(cx.lua, &rows, |_, row| Ok(Value::Table(row.clone())))?,
+            crate::push::list_of(cx.lua, "List", rows)?,
         )?;
     }
     if let Some(previous) = previous.as_ref() {
         let metatable = cx.lua.create_table()?;
-        metatable.raw_set("__index", previous.clone())?;
+        crate::push::raw_set_value(&metatable, "__index", Value::Table(previous.clone()))?;
         fields.set_metatable(Some(metatable))?;
     }
     let protected: Function = Function::from_lua(call.argument(1), cx.lua)?;

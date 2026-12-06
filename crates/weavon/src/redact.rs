@@ -2,14 +2,17 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::{Ipv4Addr, Ipv6Addr};
+
+use weavon_ast::SortCold as _;
 
 use weavon_ast::walk::{self, VisitorMut};
 use weavon_ast::{Attr, Block, Inline, MetaValue, Pandoc, Text};
 
 use crate::shared::{
-    IdentifierSet, auto_identifier, commonmark_auto_identifier, stringify, stringify_blocks,
+    IdentifierSet, auto_identifier, commonmark_auto_identifier, str_from, str_range, str_to,
+    stringify, stringify_blocks, text_from,
 };
 use crate::{Error, MediaBag, Result};
 
@@ -113,21 +116,21 @@ pub fn redact_document_with_tokens(
     media: &mut MediaBag,
     options: &RedactOptions,
 ) -> Result<RedactOutcome> {
+    let mut patterns = Vec::with_capacity(options.patterns.len());
+    for s in &options.patterns {
+        patterns.push(pattern(s)?);
+    }
     let mut scrub = Scrubber {
         options,
         terms: Terms::new(&options.terms, options.case_insensitive),
-        patterns: options
-            .patterns
-            .iter()
-            .map(|s| pattern(s))
-            .collect::<Result<_>>()?,
+        patterns,
         steps: 100_000_000,
         exceeded: false,
-        renamed: BTreeMap::new(),
-        removed_media: BTreeSet::new(),
-        slug_tokens: BTreeSet::new(),
-        redacted_tokens: BTreeSet::new(),
-        removed_metadata_values: BTreeSet::new(),
+        renamed: HashMap::new(),
+        removed_media: HashSet::new(),
+        slug_tokens: HashSet::new(),
+        redacted_tokens: HashSet::new(),
+        removed_metadata_values: HashSet::new(),
         counts: [0; CATEGORIES.len()],
         report: RedactReport::default(),
     };
@@ -137,7 +140,7 @@ pub fn redact_document_with_tokens(
         }
     }
     let mut ids = IdentifierSet::new();
-    let mut anchors = BTreeMap::new();
+    let mut anchors = HashMap::new();
     visit_anchors(doc, |attr, label, heading| {
         if ids.register(&attr.id) && (heading || matches_slug(&attr.id, label)) {
             anchors.insert(attr.id.clone(), stringify(label));
@@ -155,15 +158,22 @@ pub fn redact_document_with_tokens(
             "The redaction patterns exceed the work limit.".into(),
         ));
     }
-    scrub.report.counts = CATEGORIES
-        .into_iter()
-        .zip(scrub.counts)
-        .filter_map(|((name, _), count)| (count != 0).then_some((name, count)))
-        .collect();
+    let mut counts = BTreeMap::new();
+    for ((name, _), count) in CATEGORIES.into_iter().zip(scrub.counts) {
+        if count != 0 {
+            counts.insert(name, count);
+        }
+    }
+    scrub.report.counts = counts;
+    let mut redacted_tokens: Vec<String> = scrub.redacted_tokens.into_iter().collect();
+    redacted_tokens.sort_cold();
+    let mut removed_metadata_values: Vec<String> =
+        scrub.removed_metadata_values.into_iter().collect();
+    removed_metadata_values.sort_cold();
     Ok(RedactOutcome {
         report: scrub.report,
-        redacted_tokens: scrub.redacted_tokens.into_iter().collect(),
-        removed_metadata_values: scrub.removed_metadata_values.into_iter().collect(),
+        redacted_tokens,
+        removed_metadata_values,
     })
 }
 
@@ -173,32 +183,16 @@ struct Scrubber<'a> {
     patterns: Vec<Vec<Atom>>,
     steps: usize,
     exceeded: bool,
-    renamed: BTreeMap<Text, Text>,
-    removed_media: BTreeSet<Text>,
-    slug_tokens: BTreeSet<String>,
-    redacted_tokens: BTreeSet<String>,
-    removed_metadata_values: BTreeSet<String>,
+    renamed: HashMap<Text, Text>,
+    removed_media: HashSet<Text>,
+    slug_tokens: HashSet<String>,
+    redacted_tokens: HashSet<String>,
+    removed_metadata_values: HashSet<String>,
     counts: [usize; CATEGORIES.len()],
     report: RedactReport,
 }
 
-const METADATA: &[&str] = &[
-    "author",
-    "creator",
-    "date",
-    "title",
-    "keywords",
-    "subject",
-    "description",
-    "email",
-    "phone",
-    "address",
-    "contributor",
-    "publisher",
-    "lastmodifiedby",
-    "created",
-    "modified",
-];
+const METADATA: &str = "author creator date title keywords subject description email phone address contributor publisher lastmodifiedby created modified";
 
 #[derive(Clone, Copy)]
 enum Category {
@@ -245,13 +239,22 @@ impl Scrubber<'_> {
             let Some((next, next_origin)) = percent_decoded(&decoded) else {
                 break;
             };
-            origin = next_origin.into_iter().map(|at| origin[at]).collect();
+            origin = next_origin
+                .into_iter()
+                .map(|at| origin.get(at).copied().unwrap_or(0))
+                .collect();
             decoded = next;
             let found = self.plain_hits(&decoded);
             hits.extend(
                 found
                     .into_iter()
-                    .map(|(start, end, category)| (origin[start], origin[end], category))
+                    .map(|(start, end, category)| {
+                        (
+                            origin.get(start).copied().unwrap_or(0),
+                            origin.get(end).copied().unwrap_or(0),
+                            category,
+                        )
+                    })
                     .filter(|&(start, end, _)| !skip(start, end)),
             );
         }
@@ -336,11 +339,15 @@ impl Scrubber<'_> {
     }
 
     fn replacement(&mut self, category: Category) -> &str {
-        self.counts[category as usize] += 1;
+        if let Some(slot) = self.counts.get_mut(category as usize) {
+            *slot += 1;
+        }
         if let Some(replacement) = &self.options.replacement {
             replacement
         } else if self.options.typed_placeholders {
-            CATEGORIES[category as usize].1
+            CATEGORIES
+                .get(category as usize)
+                .map_or("[REDACTED]", |c| c.1)
         } else {
             "[REDACTED]"
         }
@@ -358,12 +365,12 @@ impl Scrubber<'_> {
         let mut out = String::new();
         let mut last = 0;
         for (start, end, category) in hits {
-            out.push_str(&text[last..start]);
-            self.remember_slug(&text[start..end]);
+            out.push_str(str_range(text, last, start));
+            self.remember_slug(str_range(text, start, end));
             out.push_str(self.replacement(category));
             last = end;
         }
-        out.push_str(&text[last..]);
+        out.push_str(str_from(text, last));
         *text = out.into();
     }
 
@@ -385,7 +392,7 @@ impl Scrubber<'_> {
     fn anchors(
         &mut self,
         doc: &mut Pandoc,
-        original: &BTreeMap<Text, Text>,
+        original: &HashMap<Text, Text>,
         ids: &mut IdentifierSet,
     ) {
         let slugs = Terms::new(
@@ -399,7 +406,7 @@ impl Scrubber<'_> {
             slugs.matches(&format!("-{id}-"), &mut matches);
             !matches.is_empty()
         };
-        let mut renamed = BTreeMap::new();
+        let mut renamed = HashMap::new();
         visit_anchors(doc, |attr, label, _| {
             let old = attr.id.clone();
             let changed = original
@@ -414,7 +421,7 @@ impl Scrubber<'_> {
                 }
             }
             if has_sensitive_slug(&attr.id) {
-                attr.id = "redacted".into();
+                attr.id = text_from("redacted");
             }
             if attr.id != old {
                 attr.id = ids.unique(&attr.id);
@@ -427,9 +434,9 @@ impl Scrubber<'_> {
                 return Some(id.clone());
             }
             if has_sensitive_slug(&decoded) {
-                return Some("redacted".into());
+                return Some(text_from("redacted"));
             }
-            let mut id: Text = decoded.as_str().into();
+            let mut id: Text = text_from(decoded.as_str());
             self.text(&mut id);
             (id != decoded).then_some(id)
         };
@@ -457,10 +464,7 @@ impl Scrubber<'_> {
         let all = self.scrubs_metadata();
         let mut keep = BTreeMap::new();
         for (key, mut value) in std::mem::take(map) {
-            let known = METADATA
-                .iter()
-                .copied()
-                .find(|k| key.eq_ignore_ascii_case(k));
+            let known = METADATA.split(' ').find(|k| key.eq_ignore_ascii_case(k));
             if all {
                 self.report.metadata_keys.push(known.unwrap_or("[custom]"));
                 let text = crate::shared::stringify_meta(&value);
@@ -502,7 +506,7 @@ impl Scrubber<'_> {
             if trimmed.len() >= 3 {
                 self.redacted_tokens.insert(trimmed.to_owned());
             }
-            *value = MetaValue::MetaString(self.replacement(Category::Secret).into());
+            *value = MetaValue::MetaString(text_from(self.replacement(Category::Secret)));
         }
     }
 
@@ -558,7 +562,7 @@ impl Scrubber<'_> {
                     self.report.skipped_images += 1;
                     continue;
                 };
-                image.mime_type = mime.into();
+                image.mime_type = text_from(mime);
                 if clean.len() != bytes.len() {
                     if mime == "image/jpeg" {
                         self.report.exif_images += 1;
@@ -601,8 +605,11 @@ impl Scrubber<'_> {
             self.text(class);
         }
         if self.scrubs_metadata() {
-            attr.attributes
-                .retain(|(key, _)| !METADATA.iter().any(|known| key.eq_ignore_ascii_case(known)));
+            attr.attributes.retain(|(key, _)| {
+                !METADATA
+                    .split(' ')
+                    .any(|known| key.eq_ignore_ascii_case(known))
+            });
         }
         for (key, value) in &mut attr.attributes {
             self.text(key);
@@ -695,13 +702,13 @@ impl Scrubber<'_> {
                 let mut out = String::new();
                 let mut cursor = covered.max(offset);
                 while let Some((start, stop, category)) = hits.next_if(|hit| hit.0 < end) {
-                    out.push_str(&text[cursor..start]);
-                    self.remember_slug(&text[start..stop]);
+                    out.push_str(str_range(&text, cursor, start));
+                    self.remember_slug(str_range(&text, start, stop));
                     out.push_str(self.replacement(category));
                     cursor = stop;
                 }
                 if cursor < end {
-                    out.push_str(&text[cursor..end]);
+                    out.push_str(str_range(&text, cursor, end));
                 }
                 covered = cursor;
                 **node = Inline::Str(out.into());
@@ -733,14 +740,14 @@ fn rewrite_raw_fragments(text: &mut Text, replace: &mut impl FnMut(&str) -> Opti
     let mut clean = String::new();
     let mut last = 0;
     for (start, end) in raw_fragments(text) {
-        if let Some(id) = replace(&text[start + 1..end]) {
-            clean.push_str(&text[last..start + 1]);
+        if let Some(id) = replace(str_range(text, start + 1, end)) {
+            clean.push_str(str_range(text, last, start + 1));
             clean.push_str(&id);
             last = end;
         }
     }
     if last != 0 {
-        clean.push_str(&text[last..]);
+        clean.push_str(str_from(text, last));
         *text = clean.into();
     }
 }
@@ -834,17 +841,9 @@ fn table_rows(table: &mut weavon_ast::Table) -> impl Iterator<Item = &mut weavon
 }
 
 fn collaboration(attr: &Attr) -> bool {
-    [
-        "comment-start",
-        "comment-end",
-        "comment",
-        "insertion",
-        "deletion",
-        "paragraph-insertion",
-        "paragraph-deletion",
-    ]
-    .iter()
-    .any(|class| attr.has_class(class))
+    "comment-start comment-end comment insertion deletion paragraph-insertion paragraph-deletion"
+        .split(' ')
+        .any(|class| attr.has_class(class))
 }
 
 impl VisitorMut for Scrubber<'_> {
@@ -1001,8 +1000,8 @@ fn percent_decoded(text: &str) -> Option<(String, Vec<usize>)> {
         let mut out = Vec::with_capacity(bytes.len());
         let mut origin = Vec::with_capacity(bytes.len() + 1);
         let mut at = 0;
-        while at < bytes.len() {
-            let escaped = (bytes[at] == b'%')
+        while let Some(&b) = bytes.get(at) {
+            let escaped = (b == b'%')
                 .then(|| bytes.get(at + 1..at + 3))
                 .flatten()
                 .filter(|pair| pair.iter().all(u8::is_ascii_hexdigit))
@@ -1016,7 +1015,7 @@ fn percent_decoded(text: &str) -> Option<(String, Vec<usize>)> {
                     at += 3;
                 }
                 None => {
-                    out.push(bytes[at]);
+                    out.push(b);
                     at += 1;
                 }
             }
@@ -1081,8 +1080,10 @@ fn record(longest: &mut Vec<usize>, size: usize, start: usize, end: usize, is_pa
         if longest.is_empty() {
             longest.resize(size, 0);
         }
-        if end > longest[start] >> 1 {
-            longest[start] = (end << 1) | usize::from(is_pattern);
+        if let Some(slot) = longest.get_mut(start)
+            && end > *slot >> 1
+        {
+            *slot = (end << 1) | usize::from(is_pattern);
         }
     }
 }
@@ -1092,7 +1093,7 @@ fn word(ch: char) -> bool {
 }
 
 fn word_end(s: &str, end: usize) -> bool {
-    !s[end..].starts_with(word)
+    !str_from(s, end).starts_with(word)
 }
 
 fn email_local(b: u8) -> bool {
@@ -1102,28 +1103,33 @@ fn email_local(b: u8) -> bool {
 fn email(text: &str) -> usize {
     let s = text.as_bytes();
     let local = s.iter().take(65).take_while(|&&b| email_local(b)).count();
+    let Some(local_bytes) = s.get(..local) else {
+        return 0;
+    };
     if local == 0
         || local > 64
         || s.get(local) != Some(&b'@')
-        || s[0] == b'.'
-        || s[local - 1] == b'.'
-        || s[..local].windows(2).any(|w| w == b"..")
+        || local_bytes.first() == Some(&b'.')
+        || local_bytes.last() == Some(&b'.')
+        || local_bytes.array_windows::<2>().any(|w| w == b"..")
     {
         return 0;
     }
-    let domain = &s[local + 1..];
+    let domain = s.get(local + 1..).unwrap_or(&[]);
     let count = domain
         .iter()
         .take(255)
         .take_while(|b| b.is_ascii_alphanumeric() || **b == b'-' || **b == b'.')
         .count();
-    let end = count - usize::from(count > 0 && domain[count - 1] == b'.');
+    let end = count - usize::from(count > 0 && domain.get(count.wrapping_sub(1)) == Some(&b'.'));
     if end > 253 || !word_end(text, local + 1 + count) {
         return 0;
     }
-    let mut labels = domain[..end].split(|b| *b == b'.');
+    let mut labels = domain.get(..end).unwrap_or(&[]).split(|b| *b == b'.');
     let valid_label = |label: &[u8]| {
-        (1..=63).contains(&label.len()) && label[0] != b'-' && label[label.len() - 1] != b'-'
+        (1..=63).contains(&label.len())
+            && label.first() != Some(&b'-')
+            && label.last() != Some(&b'-')
     };
     if !labels.next().is_some_and(valid_label) {
         return 0;
@@ -1149,7 +1155,9 @@ fn pii_matches(
     mut best: (usize, Category),
 ) -> (usize, Category) {
     let start = prefix.len();
-    let first = s.as_bytes()[0];
+    let Some(&first) = s.as_bytes().first() else {
+        return best;
+    };
     if first.is_ascii_alphabetic() {
         best = best_match(best, iban(s), start, Category::Iban);
     }
@@ -1170,14 +1178,13 @@ fn ssn(text: &str) -> usize {
     let [a, b, c, b'-', d, e, b'-', f, g, h, i, ..] = s else {
         return 0;
     };
-    if [a, b, c, d, e, f, g, h, i]
-        .into_iter()
+    if [*a, *b, *c, *d, *e, *f, *g, *h, *i]
+        .iter()
         .all(u8::is_ascii_digit)
         && *a != b'9'
-        && &s[..3] != b"000"
-        && &s[..3] != b"666"
-        && &s[4..6] != b"00"
-        && &s[7..11] != b"0000"
+        && !matches!([*a, *b, *c], [b'0', b'0', b'0'] | [b'6', b'6', b'6'])
+        && [*d, *e] != *b"00"
+        && [*f, *g, *h, *i] != *b"0000"
         && word_end(text, 11)
         && s.get(11) != Some(&b'-')
     {
@@ -1194,11 +1201,11 @@ fn ip(s: &str, prefix: &str, prev: char) -> usize {
         .take(47)
         .take_while(|b| b.is_ascii_hexdigit() || matches!(b, b':' | b'.'))
         .count();
-    let end = n - usize::from(n > 0 && bytes[n - 1] == b'.');
+    let end = n - usize::from(n > 0 && bytes.get(n.wrapping_sub(1)) == Some(&b'.'));
     if end == 0 || end > 45 || !word_end(s, n) {
         return 0;
     }
-    let candidate = &s[..end];
+    let candidate = str_to(s, end);
     if prev != ':'
         && (!candidate.starts_with(':') || !word(prev))
         && candidate.parse::<Ipv6Addr>().is_ok()
@@ -1236,8 +1243,8 @@ fn ip(s: &str, prefix: &str, prev: char) -> usize {
         .rsplit(|ch| !word(ch))
         .next()
         .unwrap_or_default();
-    if ["v", "version", "release"]
-        .iter()
+    if "v version release"
+        .split(' ')
         .any(|name| previous_word.eq_ignore_ascii_case(name))
     {
         return 0;
@@ -1247,27 +1254,30 @@ fn ip(s: &str, prefix: &str, prev: char) -> usize {
 
 fn phone(text: &str) -> usize {
     let s = text.as_bytes();
-    let mut pos = usize::from(s[0] == b'+');
+    let mut pos = usize::from(s.first() == Some(&b'+'));
     let international = pos == 1;
-    let mut digits = [0; 15];
+    let mut digits = [0u8; 15];
     let mut count = 0;
     let mut grouped = false;
     let mut paren = false;
-    let mut groups = [0; 8];
+    let mut groups = [0usize; 8];
     let mut group = 0;
     let mut best = 0;
-    while pos < s.len() && pos < 32 {
-        let b = s[pos];
+    while pos < 32
+        && let Some(&b) = s.get(pos)
+    {
         if b.is_ascii_digit() {
-            if count == digits.len() {
+            let Some(dslot) = digits.get_mut(count) else {
                 break;
-            }
-            digits[count] = b;
+            };
+            *dslot = b;
             count += 1;
-            groups[group] += 1;
-        } else if b == b'(' && !paren && (pos <= 1 || s[pos - 1] == b' ') {
+            if let Some(g) = groups.get_mut(group) {
+                *g += 1;
+            }
+        } else if b == b'(' && !paren && (pos <= 1 || s.get(pos.wrapping_sub(1)) == Some(&b' ')) {
             paren = true;
-        } else if b == b')' && paren && pos > 0 && s[pos - 1].is_ascii_digit() {
+        } else if b == b')' && paren && pos > 0 && s.get(pos - 1).is_some_and(u8::is_ascii_digit) {
             paren = false;
         } else if !matches!(b, b' ' | b'-' | b'.')
             || !s
@@ -1276,7 +1286,7 @@ fn phone(text: &str) -> usize {
         {
             break;
         }
-        if !b.is_ascii_digit() && groups[group] != 0 {
+        if !b.is_ascii_digit() && groups.get(group).copied().unwrap_or(0) != 0 {
             grouped = true;
             group += 1;
             if group == groups.len() {
@@ -1288,11 +1298,11 @@ fn phone(text: &str) -> usize {
             || paren
             || !word_end(text, pos)
             || s.get(pos..pos + 2)
-                .is_some_and(|pair| matches!(pair[0], b'-' | b'.') && pair[1].is_ascii_digit())
+                .is_some_and(|pair| matches!(pair, [b'-' | b'.', d] if d.is_ascii_digit()))
         {
             continue;
         }
-        let nanp = match (count, &groups[..=group]) {
+        let nanp = match (count, groups.get(..=group).unwrap_or(&[])) {
             (10, [3, 3, 4]) => digits[0] >= b'2' && digits[3] >= b'2',
             (11, [1, 3, 3, 4]) => digits[0] == b'1' && digits[1] >= b'2' && digits[4] >= b'2',
             _ => false,
@@ -1306,26 +1316,27 @@ fn phone(text: &str) -> usize {
 
 fn card(text: &str) -> usize {
     let s = text.as_bytes();
-    if !s[0].is_ascii_digit() {
+    if !s.first().is_some_and(u8::is_ascii_digit) {
         return 0;
     }
-    let mut digits = [0; 19];
+    let mut digits = [0u8; 19];
     let (mut count, mut pos, mut best) = (0, 0, 0);
     while let Some(&b) = s.get(pos) {
         if b.is_ascii_digit() {
-            if count == digits.len() {
+            let Some(dslot) = digits.get_mut(count) else {
                 break;
-            }
-            digits[count] = b - b'0';
+            };
+            *dslot = b - b'0';
             count += 1;
+            let cur = digits.get(..count).unwrap_or(&[]);
             if count >= 13
                 && word_end(text, pos + 1)
                 && !s
                     .get(pos + 1..pos + 3)
-                    .is_some_and(|p| p[0] == b'-' && p[1].is_ascii_digit())
-                && card_prefix(&digits[..count])
+                    .is_some_and(|p| matches!(p, [b'-', d] if d.is_ascii_digit()))
+                && card_prefix(cur)
             {
-                let sum: u32 = digits[..count]
+                let sum: u32 = cur
                     .iter()
                     .rev()
                     .enumerate()
@@ -1351,10 +1362,11 @@ fn card(text: &str) -> usize {
 }
 
 fn card_prefix(s: &[u8]) -> bool {
-    let head = (u16::from(s[0]) * 1000)
-        + (u16::from(s[1]) * 100)
-        + (u16::from(s[2]) * 10)
-        + u16::from(s[3]);
+    let [a, b, c, d, ..] = s else {
+        return false;
+    };
+    let head =
+        (u16::from(*a) * 1000) + (u16::from(*b) * 100) + (u16::from(*c) * 10) + u16::from(*d);
     match head {
         4000..=4999 => matches!(s.len(), 13 | 16 | 19),
         2221..=2720 | 5100..=5599 => s.len() == 16,
@@ -1367,14 +1379,14 @@ fn card_prefix(s: &[u8]) -> bool {
 }
 
 fn iban(text: &str) -> usize {
-    let s = text.as_bytes();
-    if !s
-        .get(2..4)
-        .is_some_and(|b| b.iter().all(u8::is_ascii_digit))
-    {
+    let [c0, c1, d0, d1, ..] = text.as_bytes() else {
+        return 0;
+    };
+    if !d0.is_ascii_digit() || !d1.is_ascii_digit() {
         return 0;
     }
-    let country = [s[0].to_ascii_uppercase(), s[1].to_ascii_uppercase()];
+    let s = text.as_bytes();
+    let country = [c0.to_ascii_uppercase(), c1.to_ascii_uppercase()];
     // National BBAN formats from the Swift IBAN Registry, release 101.
     // Each letter denotes a digit (n), a letter (a), or either (c).
     let shape: &[u8] = match &country {
@@ -1433,7 +1445,7 @@ fn iban(text: &str) -> usize {
         b"VG" => b"aaaannnnnnnnnnnnnnnn",
         _ => return 0,
     };
-    let check = (s[2] - b'0') * 10 + s[3] - b'0';
+    let check = (d0 - b'0') * 10 + d1 - b'0';
     if !(2..=98).contains(&check) {
         return 0;
     }
@@ -1455,7 +1467,7 @@ fn iban(text: &str) -> usize {
         rem = iban_digit(rem, b);
         end += 1;
     }
-    for &b in &s[..4] {
+    for b in [*c0, *c1, *d0, *d1] {
         rem = iban_digit(rem, b);
     }
     if rem == 1 && word_end(text, end) {
@@ -1477,35 +1489,46 @@ fn token_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')
 }
 
+const SECRET_PREFIXES: &str = "sk-proj-:8 sk-ant-:8 sk-:8 sk_live_:8 rk_live_:8 sk_test_:8 \
+rk_test_:8 pk_live_:8 pk_test_:8 whsec_:8 ghp_:20 gho_:20 ghu_:20 ghs_:20 ghr_:20 \
+github_pat_:20 glpat-:8 npm_:8 AKIA:=16 ASIA:=16 AIza:=35 xoxb-:8 xoxa-:8 xoxp-:8 xoxr-:8 \
+xoxe-:8 xoxs-:8";
+
 fn secret(s: &str) -> usize {
     if let Some((label, body)) = pem_start(s) {
         let header = s.len() - body.len();
         let next = body
             .match_indices("BEGIN ")
             .find_map(|(start, _)| {
-                ARMOR_FENCES
-                    .iter()
-                    .find_map(|fence| body[..start].ends_with(fence).then(|| start - fence.len()))
+                ARMOR_FENCES.split(' ').find_map(|fence| {
+                    str_to(body, start)
+                        .ends_with(fence)
+                        .then(|| start - fence.len())
+                })
             })
             .unwrap_or(body.len());
-        let block = &body[..next];
+        let block = str_to(body, next);
         return header + pem_end(block, label).unwrap_or(block.len());
     }
-    if let Some(token) = s.get(6..).filter(|rest| {
-        s[..6].eq_ignore_ascii_case("Bearer") && rest.starts_with(char::is_whitespace)
-    }) {
-        let exact_case = &s[..6] == "Bearer";
+    if let Some((head, token)) = s.split_at_checked(6)
+        && head.eq_ignore_ascii_case("Bearer")
+        && token.starts_with(char::is_whitespace)
+    {
+        let exact_case = head == "Bearer";
         let token = token.trim_start_matches(char::is_whitespace);
         let length = token
             .bytes()
             .take_while(|&b| token_byte(b) || b"./+~=".contains(&b))
             .count();
-        let bytes = token[..length].trim_end_matches('.').as_bytes();
+        let bytes = str_to(token, length).trim_end_matches('.').as_bytes();
         let min_len = if exact_case { 11 } else { 16 };
         let has_token_signal = bytes
             .iter()
             .any(|&b| b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'+' | b'/' | b'='));
-        if bytes.len() >= min_len && bytes[0] != b'=' && has_token_signal && word_end(token, length)
+        if bytes.len() >= min_len
+            && bytes.first() != Some(&b'=')
+            && has_token_signal
+            && word_end(token, length)
         {
             return s.len() - token.len() + bytes.len();
         }
@@ -1520,43 +1543,23 @@ fn secret(s: &str) -> usize {
             .bytes()
             .take_while(|&b| token_byte(b) || b == b'/')
             .count();
-        let mut segments = rest[..length].split('/');
+        let mut segments = str_to(rest, length).split('/');
         if (0..3).all(|_| segments.next().is_some_and(|part| !part.is_empty()))
             && word_end(rest, length)
         {
             return s.len() - rest.len() + length;
         }
     }
-    for (prefix, len, exact) in [
-        ("sk-proj-", 8, false),
-        ("sk-ant-", 8, false),
-        ("sk-", 8, false),
-        ("sk_live_", 8, false),
-        ("rk_live_", 8, false),
-        ("sk_test_", 8, false),
-        ("rk_test_", 8, false),
-        ("pk_live_", 8, false),
-        ("pk_test_", 8, false),
-        ("whsec_", 8, false),
-        ("ghp_", 20, false),
-        ("gho_", 20, false),
-        ("ghu_", 20, false),
-        ("ghs_", 20, false),
-        ("ghr_", 20, false),
-        ("github_pat_", 20, false),
-        ("glpat-", 8, false),
-        ("npm_", 8, false),
-        ("AKIA", 16, true),
-        ("ASIA", 16, true),
-        ("AIza", 35, true),
-        ("xoxb-", 8, false),
-        ("xoxa-", 8, false),
-        ("xoxp-", 8, false),
-        ("xoxr-", 8, false),
-        ("xoxe-", 8, false),
-        ("xoxs-", 8, false),
-    ] {
+    for spec in SECRET_PREFIXES.split(' ') {
+        let Some((prefix, len_spec)) = spec.split_once(':') else {
+            continue;
+        };
         if let Some(rest) = s.strip_prefix(prefix) {
+            let (exact, len_str) = match len_spec.strip_prefix('=') {
+                Some(n) => (true, n),
+                None => (false, len_spec),
+            };
+            let len: usize = len_str.parse().unwrap_or(0);
             let allowed = |b: u8| {
                 if matches!(prefix, "AKIA" | "ASIA") {
                     b.is_ascii_digit() || b.is_ascii_uppercase()
@@ -1578,9 +1581,9 @@ fn secret(s: &str) -> usize {
 
 fn jwt(s: &str) -> Option<usize> {
     let token_len = |token: &str| token.bytes().take_while(|&b| token_byte(b)).count();
-    let (header, rest) = s.split_at(token_len(s));
+    let (header, rest) = s.split_at_checked(token_len(s))?;
     let rest = rest.strip_prefix(".eyJ")?;
-    let (payload, signature) = rest.split_at(token_len(rest));
+    let (payload, signature) = rest.split_at_checked(token_len(rest))?;
     let signature = signature.strip_prefix('.')?;
     let length = token_len(signature);
     let end = s.len() - signature.len() + length;
@@ -1597,14 +1600,14 @@ fn assignment_parts(s: &str) -> Option<(usize, usize)> {
     let quote = s.chars().next().and_then(quote_pair);
     let key_start = quote.map_or(0, |(open, _)| open.len_utf8());
     let key_end = key_start
-        + s[key_start..]
+        + str_from(s, key_start)
             .bytes()
             .take_while(|b| b.is_ascii_alphabetic() || *b == b'_')
             .count();
-    if !credential_key(&s[key_start..key_end]) {
+    if !credential_key(str_range(s, key_start, key_end)) {
         return None;
     }
-    let mut rest = &s[key_end..];
+    let mut rest = str_from(s, key_end);
     if let Some((_, close)) = quote {
         rest = rest.strip_prefix(close)?;
     }
@@ -1613,7 +1616,7 @@ fn assignment_parts(s: &str) -> Option<(usize, usize)> {
         .strip_prefix(['=', ':', '\u{FF1A}'])?
         .trim_start_matches(|ch: char| ch.is_whitespace() && !matches!(ch, '\r' | '\n'));
     let end = if let Some((open, close)) = rest.chars().next().and_then(quote_pair) {
-        let value = &rest[open.len_utf8()..];
+        let value = str_from(rest, open.len_utf8());
         if value.is_empty() || value.starts_with(close) {
             return None;
         }
@@ -1646,34 +1649,24 @@ fn quote_pair(open: char) -> Option<(char, char)> {
 }
 
 fn credential_key(key: &str) -> bool {
-    [
-        "api_key",
-        "apikey",
-        "password",
-        "passwd",
-        "secret",
-        "access_token",
-        "auth_token",
-        "client_secret",
-        "aws_secret_access_key",
-    ]
-    .iter()
-    .any(|name| key.eq_ignore_ascii_case(name))
+    "api_key apikey password passwd secret access_token auth_token client_secret aws_secret_access_key"
+        .split(' ')
+        .any(|name| key.eq_ignore_ascii_case(name))
 }
 
-const ARMOR_FENCES: &[&str] = &["-----", "—–", "–—"];
+const ARMOR_FENCES: &str = "----- —– –—";
 
 fn pem_start(s: &str) -> Option<(&str, &str)> {
     let rest = ARMOR_FENCES
-        .iter()
+        .split(' ')
         .find_map(|fence| s.strip_prefix(fence))?
         .strip_prefix("BEGIN ")?;
-    let prefix = &rest[..rest.floor_char_boundary(rest.len().min(78))];
+    let prefix = str_to(rest, rest.floor_char_boundary(rest.len().min(78)));
     let (label_length, fence_length) = ARMOR_FENCES
-        .iter()
+        .split(' ')
         .filter_map(|fence| prefix.find(fence).map(|start| (start, fence.len())))
         .min()?;
-    let label = &rest[..label_length];
+    let label = str_to(rest, label_length);
     if label_length > 72
         || !label.contains("PRIVATE KEY")
         || !label
@@ -1682,14 +1675,14 @@ fn pem_start(s: &str) -> Option<(&str, &str)> {
     {
         return None;
     }
-    let body = &rest[label_length + fence_length..];
+    let body = str_from(rest, label_length + fence_length);
     Some((label, body))
 }
 
 fn pem_end(body: &str, label: &str) -> Option<usize> {
     body.match_indices("END ")
         .filter(|&(start, _)| {
-            ARMOR_FENCES.iter().any(|fence| {
+            ARMOR_FENCES.split(' ').any(|fence| {
                 body.get(..start)
                     .is_some_and(|prefix| prefix.ends_with(fence))
             })
@@ -1697,7 +1690,7 @@ fn pem_end(body: &str, label: &str) -> Option<usize> {
         .find_map(|(start, _)| {
             let tail = body.get(start + 4..)?.strip_prefix(label)?;
             let rest = ARMOR_FENCES
-                .iter()
+                .split(' ')
                 .find_map(|fence| tail.strip_prefix(fence))?;
             Some(body.len() - rest.len())
         })
@@ -1720,9 +1713,9 @@ impl VisitorMut for PrivateKeyContinuations {
             };
             if let Some(label) = open.take() {
                 if let Some(end) = pem_end(&text, &label) {
-                    let trailing = text[end..].trim_start();
+                    let trailing = str_from(&text, end).trim_start();
                     if !trailing.is_empty() {
-                        *block = Block::Para(vec![Inline::Str(trailing.into())]);
+                        *block = Block::Para(vec![Inline::Str(text_from(trailing))]);
                         return true;
                     }
                     return false;
@@ -1733,7 +1726,7 @@ impl VisitorMut for PrivateKeyContinuations {
                 }
             }
             for (start, _) in text.match_indices(['-', '—', '–']) {
-                if let Some((label, body)) = pem_start(&text[start..])
+                if let Some((label, body)) = pem_start(str_from(&text, start))
                     && pem_end(body, label).is_none()
                 {
                     open = Some(String::from(label));
@@ -1789,33 +1782,53 @@ impl Terms {
             };
             let mut node = 0;
             for byte in term.bytes().rev() {
-                node = match trie.nodes[node]
-                    .edges
-                    .binary_search_by_key(&byte, |&(b, _)| b)
-                {
-                    Ok(i) => trie.nodes[node].edges[i].1,
-                    Err(i) => {
+                let search = trie
+                    .nodes
+                    .get(node)
+                    .map(|n| n.edges.binary_search_by_key(&byte, |&(b, _)| b));
+                node = match search {
+                    Some(Ok(i)) => trie
+                        .nodes
+                        .get(node)
+                        .and_then(|n| n.edges.get(i))
+                        .map_or(0, |e| e.1),
+                    Some(Err(i)) => {
                         let next = trie.nodes.len();
                         trie.nodes.push(State::default());
-                        trie.nodes[node].edges.insert(i, (byte, next));
+                        if let Some(st) = trie.nodes.get_mut(node) {
+                            st.edges.insert(i, (byte, next));
+                        }
                         next
                     }
+                    None => 0,
                 };
             }
             let len = term.len();
-            trie.nodes[node].longest = len;
+            if let Some(st) = trie.nodes.get_mut(node) {
+                st.longest = len;
+            }
         }
-        let mut queue = trie.nodes[0]
-            .edges
-            .iter()
-            .map(|&(_, n)| n)
-            .collect::<VecDeque<_>>();
+        let mut queue = trie
+            .nodes
+            .first()
+            .map(|n| n.edges.iter().map(|&(_, id)| id).collect::<VecDeque<_>>())
+            .unwrap_or_default();
         while let Some(node) = queue.pop_front() {
-            for index in 0..trie.nodes[node].edges.len() {
-                let (ch, next) = trie.nodes[node].edges[index];
-                let fail = trie.advance(trie.nodes[node].failure, ch);
-                trie.nodes[next].failure = fail;
-                trie.nodes[next].longest = trie.nodes[next].longest.max(trie.nodes[fail].longest);
+            let (failure, edge_count) = trie
+                .nodes
+                .get(node)
+                .map_or((0, 0), |n| (n.failure, n.edges.len()));
+            for index in 0..edge_count {
+                let Some(&(ch, next)) = trie.nodes.get(node).and_then(|n| n.edges.get(index))
+                else {
+                    continue;
+                };
+                let fail = trie.advance(failure, ch);
+                let fail_longest = trie.nodes.get(fail).map_or(0, |n| n.longest);
+                if let Some(st) = trie.nodes.get_mut(next) {
+                    st.failure = fail;
+                    st.longest = st.longest.max(fail_longest);
+                }
                 queue.push_back(next);
             }
         }
@@ -1823,11 +1836,9 @@ impl Terms {
     }
 
     fn edge(&self, node: usize, ch: u8) -> Option<usize> {
-        let edges = &self.nodes[node].edges;
-        edges
-            .binary_search_by_key(&ch, |&(ch, _)| ch)
-            .ok()
-            .map(|i| edges[i].1)
+        let edges = &self.nodes.get(node)?.edges;
+        let i = edges.binary_search_by_key(&ch, |&(ch, _)| ch).ok()?;
+        edges.get(i).map(|e| e.1)
     }
 
     fn advance(&self, mut node: usize, ch: u8) -> usize {
@@ -1838,7 +1849,7 @@ impl Terms {
             if node == 0 {
                 return 0;
             }
-            node = self.nodes[node].failure;
+            node = self.nodes.get(node).map_or(0, |n| n.failure);
         }
     }
 
@@ -1850,7 +1861,7 @@ impl Terms {
         if !self.insensitive {
             for (start, byte) in text.bytes().enumerate().rev() {
                 state = self.advance(state, byte);
-                let len = self.nodes[state].longest;
+                let len = self.nodes.get(state).map_or(0, |n| n.longest);
                 record(longest, text.len(), start, start + len, false);
             }
             return;
@@ -1863,9 +1874,11 @@ impl Terms {
                 state = self.advance(state, byte);
                 ends.push(start + ch.len_utf8());
             }
-            let len = self.nodes[state].longest;
-            if len != 0 {
-                record(longest, text.len(), start, ends[ends.len() - len], false);
+            let len = self.nodes.get(state).map_or(0, |n| n.longest);
+            if len != 0
+                && let Some(&end) = ends.get(ends.len().wrapping_sub(len))
+            {
+                record(longest, text.len(), start, end, false);
             }
         }
     }
@@ -1932,17 +1945,23 @@ fn glob_matches(atoms: &[Atom], text: &str, longest: &mut Vec<usize>) {
     // position. Visit right to left so a star can also use the next entry.
     let mut ends = (0..=text.len()).map(|i| i + 1).collect::<Vec<_>>();
     for atom in atoms.iter().rev() {
-        let mut after = ends[text.len()];
+        let Some(last_slot) = ends.last_mut() else {
+            continue;
+        };
+        let mut after = *last_slot;
         if !matches!(atom, Atom::Star) {
-            ends[text.len()] = 0;
+            *last_slot = 0;
         }
-        let mut current = ends[text.len()];
+        let mut current = *last_slot;
         for (start, ch) in text.char_indices().rev() {
-            let skip = ends[start];
+            let Some(slot) = ends.get_mut(start) else {
+                continue;
+            };
+            let skip = *slot;
             let matches = match atom {
                 Atom::Star => {
                     current = current.max(skip);
-                    ends[start] = current;
+                    *slot = current;
                     continue;
                 }
                 Atom::Any => true,
@@ -1951,7 +1970,7 @@ fn glob_matches(atoms: &[Atom], text: &str, longest: &mut Vec<usize>) {
                 Atom::Literal(want) => ch == *want,
                 Atom::Class(ranges) => ranges.iter().any(|&(low, high)| (low..=high).contains(&ch)),
             };
-            ends[start] = if matches { after } else { 0 };
+            *slot = if matches { after } else { 0 };
             after = skip;
         }
     }
@@ -1960,7 +1979,7 @@ fn glob_matches(atoms: &[Atom], text: &str, longest: &mut Vec<usize>) {
             longest,
             text.len(),
             start,
-            ends[start].saturating_sub(1),
+            ends.get(start).copied().unwrap_or(0).saturating_sub(1),
             true,
         );
     }
@@ -1969,10 +1988,14 @@ fn glob_matches(atoms: &[Atom], text: &str, longest: &mut Vec<usize>) {
 type ImageScrubber = fn(&[u8]) -> Option<Vec<u8>>;
 
 // Check marker framing up to the end of the primary JPEG image.
-fn strip_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
+// When `leaks` is `Some`, collects surviving metadata segment descriptions;
+// when `None`, validates framing and returns the stripped JPEG bytes.
+#[inline(never)]
+fn scan_jpeg(bytes: &[u8], mut leaks: Option<&mut Vec<String>>) -> Option<Vec<u8>> {
     if !bytes.starts_with(b"\xff\xd8") {
         return None;
     }
+    let strict = leaks.is_none();
     let mut pos = 2;
     let mut scanned = false;
     let mut frame_components = 0;
@@ -1980,10 +2003,10 @@ fn strip_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut removed = Vec::new();
     while pos < bytes.len() {
         if entropy {
-            pos += bytes[pos..].iter().position(|&b| b == 0xff)?;
+            pos += bytes.get(pos..)?.iter().position(|&b| b == 0xff)?;
         }
         let start = pos;
-        if bytes[pos] != 0xff {
+        if bytes.get(pos) != Some(&0xff) {
             return None;
         }
         while bytes.get(pos) == Some(&0xff) {
@@ -1995,16 +2018,16 @@ fn strip_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
             continue;
         }
         if marker == 0xd9 {
-            if !scanned {
+            if !strict || !scanned {
                 return None;
             }
             let mut clean = Vec::new();
             let mut previous = 0;
             for (start, end) in removed {
-                clean.extend_from_slice(&bytes[previous..start]);
+                clean.extend_from_slice(bytes.get(previous..start)?);
                 previous = end;
             }
-            clean.extend_from_slice(&bytes[previous..pos]);
+            clean.extend_from_slice(bytes.get(previous..pos)?);
             return Some(clean);
         }
         if marker == 0x01 {
@@ -2021,25 +2044,49 @@ fn strip_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
         if size < 2 {
             return None;
         }
-        if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) {
-            frame_components = usize::from(*segment.get(7)?);
-            if frame_components == 0 || size != 8 + 3 * frame_components {
-                return None;
+        if strict {
+            if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) {
+                frame_components = usize::from(*segment.get(7)?);
+                if frame_components == 0 || size != 8 + 3 * frame_components {
+                    return None;
+                }
             }
-        }
-        entropy = marker == 0xda;
-        if entropy {
-            let components = usize::from(*segment.get(2)?);
-            if !(1..=frame_components.min(4)).contains(&components) || size != 6 + 2 * components {
-                return None;
+            entropy = marker == 0xda;
+            if entropy {
+                let components = usize::from(*segment.get(2)?);
+                if !(1..=frame_components.min(4)).contains(&components)
+                    || size != 6 + 2 * components
+                {
+                    return None;
+                }
+                scanned = true;
             }
-            scanned = true;
+        } else {
+            entropy = marker == 0xda;
         }
         pos += size;
-        if matches!(marker, 0xe1 | 0xe3..=0xef | 0xfe)
-            || (marker == 0xe2 && !segment[2..].starts_with(b"ICC_PROFILE\0"))
-        {
-            removed.push((start, pos));
+        let payload = segment.get(2..).unwrap_or(&[]);
+        let is_meta = matches!(marker, 0xe1 | 0xe3..=0xef | 0xfe)
+            || (marker == 0xe2 && !payload.starts_with(b"ICC_PROFILE\0"));
+        if is_meta {
+            if let Some(out) = leaks.as_deref_mut() {
+                if marker == 0xe1 {
+                    let kind = if payload.starts_with(b"Exif\0") {
+                        "JPEG APP1 EXIF segment"
+                    } else if payload.starts_with(b"http://ns.adobe.com/xap/") {
+                        "JPEG APP1 XMP segment"
+                    } else {
+                        "JPEG APP1 metadata segment"
+                    };
+                    out.push(kind.to_owned());
+                } else if marker == 0xfe {
+                    out.push("JPEG COM comment segment".to_owned());
+                } else {
+                    out.push(format!("JPEG APP{} metadata segment", marker - 0xe0));
+                }
+            } else {
+                removed.push((start, pos));
+            }
         }
     }
     None
@@ -2060,7 +2107,7 @@ fn strip_png(bytes: &[u8]) -> Option<Vec<u8>> {
         let end = (size as usize).checked_add(8)?;
         let kind = remaining.get(4..8)?;
         let crc = u32::from_be_bytes(remaining.get(end..end + 4)?.try_into().ok()?);
-        if crc != png_crc(&remaining[4..end]) || !kind.iter().all(u8::is_ascii_alphabetic) {
+        if crc != png_crc(remaining.get(4..end)?) || !kind.iter().all(u8::is_ascii_alphabetic) {
             return None;
         }
         if first != (kind == b"IHDR") || (first && size != 13) {
@@ -2068,7 +2115,7 @@ fn strip_png(bytes: &[u8]) -> Option<Vec<u8>> {
         }
         first = false;
         has_image |= kind == b"IDAT";
-        let (chunk, rest) = remaining.split_at(end + 4);
+        let (chunk, rest) = remaining.split_at_checked(end + 4)?;
         if !matches!(kind, b"tEXt" | b"iTXt" | b"zTXt" | b"eXIf" | b"tIME") {
             clean.extend_from_slice(chunk);
         }
@@ -2080,29 +2127,18 @@ fn strip_png(bytes: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn png_crc(bytes: &[u8]) -> u32 {
-    const TABLE: [u32; 256] = {
-        let mut table = [0; 256];
-        let mut index = 0;
-        while index < table.len() {
-            let mut crc = index as u32;
-            let mut bit = 0;
-            while bit < 8 {
-                crc = (crc >> 1) ^ (0xedb8_8320 * (crc & 1));
-                bit += 1;
-            }
-            table[index] = crc;
-            index += 1;
-        }
-        table
-    };
     let mut crc = u32::MAX;
     for &byte in bytes {
-        crc = (crc >> 8) ^ TABLE[((crc as u8) ^ byte) as usize];
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 * (crc & 1));
+        }
     }
     !crc
 }
 
-fn strip_gif(bytes: &[u8]) -> Option<Vec<u8>> {
+#[inline(never)]
+fn scan_gif(bytes: &[u8], mut leaks: Option<&mut Vec<String>>) -> Option<Vec<u8>> {
     if !matches!(bytes.get(..6)?, b"GIF87a" | b"GIF89a") {
         return None;
     }
@@ -2114,13 +2150,20 @@ fn strip_gif(bytes: &[u8]) -> Option<Vec<u8>> {
         }
     };
     let mut pos = 13 + table_size(*bytes.get(10)?);
-    let mut clean = bytes.get(..pos)?.to_vec();
+    let mut clean = if leaks.is_none() {
+        bytes.get(..pos)?.to_vec()
+    } else {
+        Vec::new()
+    };
     while let Some(&kind) = bytes.get(pos) {
         let start = pos;
         let comment = match kind {
             0x3b => {
-                clean.push(kind);
-                return Some(clean);
+                if leaks.is_none() {
+                    clean.push(kind);
+                    return Some(clean);
+                }
+                return None;
             }
             0x2c => {
                 pos += 11 + table_size(*bytes.get(pos + 9)?);
@@ -2133,6 +2176,9 @@ fn strip_gif(bytes: &[u8]) -> Option<Vec<u8>> {
             }
             _ => return None,
         };
+        if comment && let Some(out) = leaks.as_deref_mut() {
+            out.push("GIF comment extension".to_owned());
+        }
         loop {
             let size = usize::from(*bytes.get(pos)?);
             pos += 1 + size;
@@ -2140,11 +2186,19 @@ fn strip_gif(bytes: &[u8]) -> Option<Vec<u8>> {
                 break;
             }
         }
-        if !comment {
-            clean.extend_from_slice(&bytes[start..pos]);
+        if !comment && leaks.is_none() {
+            clean.extend_from_slice(bytes.get(start..pos)?);
         }
     }
     None
+}
+
+fn strip_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
+    scan_jpeg(bytes, None)
+}
+
+fn strip_gif(bytes: &[u8]) -> Option<Vec<u8>> {
+    scan_gif(bytes, None)
 }
 
 /// Strips EXIF/XMP/comment metadata chunks from JPEG, PNG, or GIF bytes.
@@ -2154,11 +2208,11 @@ fn strip_gif(bytes: &[u8]) -> Option<Vec<u8>> {
 /// malformed image bytes.
 pub fn scrub_image_metadata(bytes: &[u8]) -> Option<Vec<u8>> {
     if bytes.starts_with(b"\xff\xd8") {
-        strip_jpeg(bytes)
+        scan_jpeg(bytes, None)
     } else if bytes.starts_with(PNG_SIGNATURE) {
         strip_png(bytes)
     } else if bytes.starts_with(b"GIF") {
-        strip_gif(bytes)
+        scan_gif(bytes, None)
     } else {
         None
     }
@@ -2168,94 +2222,30 @@ pub fn scrub_image_metadata(bytes: &[u8]) -> Option<Vec<u8>> {
 /// surviving metadata segments/chunks (EXIF, XMP, APP3-APP15, COM, PNG
 /// `tEXt`/`iTXt`/`zTXt`/`eXIf`/`tIME`, GIF comments).
 pub fn image_metadata_leaks(bytes: &[u8]) -> Vec<String> {
-    if bytes.starts_with(b"\xff\xd8") {
-        jpeg_metadata_leaks(bytes)
-    } else if bytes.starts_with(PNG_SIGNATURE) {
-        png_metadata_leaks(bytes)
-    } else if bytes.starts_with(b"GIF") {
-        gif_metadata_leaks(bytes)
-    } else {
-        Vec::new()
-    }
-}
-
-fn jpeg_metadata_leaks(bytes: &[u8]) -> Vec<String> {
     let mut leaks = Vec::new();
-    let mut pos = 2;
-    let mut entropy = false;
-    while pos < bytes.len() {
-        if entropy {
-            let Some(rel) = bytes[pos..].iter().position(|&b| b == 0xff) else {
-                break;
-            };
-            pos += rel;
-        }
-        if bytes.get(pos) != Some(&0xff) {
-            break;
-        }
-        while bytes.get(pos) == Some(&0xff) {
-            pos += 1;
-        }
-        let Some(&marker) = bytes.get(pos) else {
-            break;
-        };
-        pos += 1;
-        if entropy && matches!(marker, 0x00 | 0x01 | 0xd0..=0xd7) {
-            continue;
-        }
-        if marker == 0xd9 {
-            break;
-        }
-        if marker == 0x01 {
-            entropy = false;
-            continue;
-        }
-        if !(0xc0..=0xfe).contains(&marker) || matches!(marker, 0xd0..=0xd8) {
-            break;
-        }
-        let Some(len_bytes) = bytes.get(pos..pos + 2) else {
-            break;
-        };
-        let size = usize::from(u16::from_be_bytes([len_bytes[0], len_bytes[1]]));
-        if size < 2 || pos + size > bytes.len() {
-            break;
-        }
-        let segment = &bytes[pos..pos + size];
-        entropy = marker == 0xda;
-        pos += size;
-        if marker == 0xe1 {
-            if segment[2..].starts_with(b"Exif\0") {
-                leaks.push("JPEG APP1 EXIF segment".to_owned());
-            } else if segment[2..].starts_with(b"http://ns.adobe.com/xap/") {
-                leaks.push("JPEG APP1 XMP segment".to_owned());
-            } else {
-                leaks.push("JPEG APP1 metadata segment".to_owned());
-            }
-        } else if marker == 0xfe {
-            leaks.push("JPEG COM comment segment".to_owned());
-        } else if matches!(marker, 0xe3..=0xef)
-            || (marker == 0xe2 && !segment[2..].starts_with(b"ICC_PROFILE\0"))
-        {
-            leaks.push(format!("JPEG APP{} metadata segment", marker - 0xe0));
-        }
+    if bytes.starts_with(b"\xff\xd8") {
+        let _ = scan_jpeg(bytes, Some(&mut leaks));
+    } else if bytes.starts_with(PNG_SIGNATURE) {
+        png_metadata_leaks(bytes, &mut leaks);
+    } else if bytes.starts_with(b"GIF") {
+        let _ = scan_gif(bytes, Some(&mut leaks));
     }
     leaks
 }
 
-fn png_metadata_leaks(bytes: &[u8]) -> Vec<String> {
-    let mut leaks = Vec::new();
+fn png_metadata_leaks(bytes: &[u8], leaks: &mut Vec<String>) {
     let Some(mut remaining) = bytes.strip_prefix(PNG_SIGNATURE) else {
-        return leaks;
+        return;
     };
-    while remaining.len() >= 12 {
-        let size = u32::from_be_bytes([remaining[0], remaining[1], remaining[2], remaining[3]]);
+    while let Some([a, b, c, d, k0, k1, k2, k3, ..]) = remaining.get(..12) {
+        let size = u32::from_be_bytes([*a, *b, *c, *d]);
         let Some(end) = (size as usize).checked_add(8) else {
             break;
         };
-        if end + 4 > remaining.len() {
+        let Some(rest) = remaining.get(end + 4..) else {
             break;
-        }
-        let kind = &remaining[4..8];
+        };
+        let kind = &[*k0, *k1, *k2, *k3];
         if matches!(kind, b"tEXt" | b"iTXt" | b"zTXt" | b"eXIf" | b"tIME") {
             let name = std::str::from_utf8(kind).unwrap_or("meta");
             leaks.push(format!("PNG {name} metadata chunk"));
@@ -2263,54 +2253,8 @@ fn png_metadata_leaks(bytes: &[u8]) -> Vec<String> {
         if kind == b"IEND" {
             break;
         }
-        remaining = &remaining[end + 4..];
+        remaining = rest;
     }
-    leaks
-}
-
-fn gif_metadata_leaks(bytes: &[u8]) -> Vec<String> {
-    let mut leaks = Vec::new();
-    if !matches!(bytes.get(..6), Some(b"GIF87a" | b"GIF89a")) {
-        return leaks;
-    }
-    let Some(&packed) = bytes.get(10) else {
-        return leaks;
-    };
-    let table_size = |p: u8| {
-        if p & 0x80 == 0 { 0 } else { 3 << ((p & 7) + 1) }
-    };
-    let mut pos = 13 + table_size(packed);
-    while let Some(&kind) = bytes.get(pos) {
-        match kind {
-            0x3b => break,
-            0x2c => {
-                let Some(&local) = bytes.get(pos + 9) else {
-                    break;
-                };
-                pos += 11 + table_size(local);
-            }
-            0x21 => {
-                let Some(&label) = bytes.get(pos + 1) else {
-                    break;
-                };
-                pos += 2;
-                if label == 0xfe {
-                    leaks.push("GIF comment extension".to_owned());
-                }
-            }
-            _ => break,
-        }
-        loop {
-            let Some(&size) = bytes.get(pos) else {
-                return leaks;
-            };
-            pos += 1 + usize::from(size);
-            if size == 0 {
-                break;
-            }
-        }
-    }
-    leaks
 }
 
 /// Independent post-write verifier that scans written output text and metadata
@@ -2336,11 +2280,10 @@ impl RedactionVerifier {
         redacted_tokens: &[String],
         removed_metadata_values: &[String],
     ) -> Result<Self> {
-        let patterns = options
-            .patterns
-            .iter()
-            .map(|s| pattern(s))
-            .collect::<Result<_>>()?;
+        let mut patterns = Vec::with_capacity(options.patterns.len());
+        for s in &options.patterns {
+            patterns.push(pattern(s)?);
+        }
         let filtered_tokens: Vec<String> = redacted_tokens
             .iter()
             .filter(|t| !is_placeholder(t))
@@ -2398,11 +2341,11 @@ impl RedactionVerifier {
             patterns: Vec::new(),
             steps: self.steps,
             exceeded: false,
-            renamed: BTreeMap::new(),
-            removed_media: BTreeSet::new(),
-            slug_tokens: BTreeSet::new(),
-            redacted_tokens: BTreeSet::new(),
-            removed_metadata_values: BTreeSet::new(),
+            renamed: HashMap::new(),
+            removed_media: HashSet::new(),
+            slug_tokens: HashSet::new(),
+            redacted_tokens: HashSet::new(),
+            removed_metadata_values: HashSet::new(),
             counts: [0; CATEGORIES.len()],
             report: RedactReport::default(),
         };
@@ -2418,10 +2361,10 @@ impl RedactionVerifier {
             // with markup or holds a placeholder is thus not a secret, and
             // only the value is checked again.
             let value = matches!(category, Category::Secret)
-                .then(|| assignment_parts(&text[start..end]))
+                .then(|| assignment_parts(str_range(text, start, end)))
                 .flatten()
                 .filter(|&(value, length)| {
-                    let value = &text[start + value..end];
+                    let value = str_range(text, start + value, end);
                     length == end - start
                         && (value.starts_with(['<', '[', '!']) || self.has_placeholder(value))
                 });
@@ -2430,7 +2373,7 @@ impl RedactionVerifier {
                     let inner = start + value;
                     pending.extend(
                         detector
-                            .hits(&text[inner..end])
+                            .hits(str_range(text, inner, end))
                             .into_iter()
                             .map(|(s, e, c)| (inner + s, inner + e, c)),
                     );
@@ -2455,14 +2398,15 @@ impl RedactionVerifier {
             });
         }
 
-        let mut reported_categories: BTreeSet<&'static str> = BTreeSet::new();
+        let mut reported_categories: Vec<&'static str> = Vec::new();
         for (start, end, category) in hits {
-            let matched = &text[start..end];
+            let matched = str_range(text, start, end);
             if is_placeholder(matched) {
                 continue;
             }
-            let cat_name = CATEGORIES[category as usize].0;
-            if reported_categories.insert(cat_name) {
+            let cat_name = CATEGORIES.get(category as usize).map_or("SECRET", |c| c.0);
+            if !reported_categories.contains(&cat_name) {
+                reported_categories.push(cat_name);
                 leaks.push(RedactionLeak {
                     location: location.to_owned(),
                     category: cat_name.to_owned(),
@@ -2478,7 +2422,7 @@ impl RedactionVerifier {
             self.redacted_tokens.matches(&decoded, &mut decoded_hits);
             token_hits.extend(decoded_hits);
         }
-        if token_hits.iter().any(|&end| end != 0) && !reported_categories.contains("TERM") {
+        if token_hits.iter().any(|&end| end != 0) && !reported_categories.contains(&"TERM") {
             leaks.push(RedactionLeak {
                 location: location.to_owned(),
                 category: "REDACTED_TOKEN".to_owned(),

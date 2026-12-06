@@ -261,14 +261,14 @@ pub fn resolve_url(base: &str, reference: &str) -> String {
         return url;
     }
     let (scheme, rest) = match base.find("://") {
-        Some(at) => (&base[..at + 3], &base[at + 3..]),
+        Some(at) => base.split_at_checked(at + 3).unwrap_or(("", base)),
         None => ("", base),
     };
     let (authority, path) = if scheme.is_empty() {
         ("", rest)
     } else {
         match rest.find('/') {
-            Some(at) => (&rest[..at], &rest[at..]),
+            Some(at) => rest.split_at_checked(at).unwrap_or((rest, "")),
             None => (rest, ""),
         }
     };
@@ -277,7 +277,7 @@ pub fn resolve_url(base: &str, reference: &str) -> String {
         return format!("{scheme_name}//{net}");
     }
     let (ref_path, suffix) = match reference.find(['?', '#']) {
-        Some(at) => (&reference[..at], &reference[at..]),
+        Some(at) => reference.split_at_checked(at).unwrap_or((reference, "")),
         None => (reference, ""),
     };
     let joined = if ref_path.is_empty() {
@@ -286,7 +286,7 @@ pub fn resolve_url(base: &str, reference: &str) -> String {
         ref_path.to_owned()
     } else {
         let dir = match path.rfind('/') {
-            Some(at) => &path[..=at],
+            Some(at) => path.get(..=at).unwrap_or(""),
             None if scheme.is_empty() && !path.is_empty() => "",
             None => "/",
         };
@@ -463,7 +463,9 @@ fn render(blocks: Vec<Block>, context: &mut Context) -> Result<String> {
     };
     let Some(Writer::Text(writer)) = formats::writer_with_mode("llm-markdown", CompatMode::Native)
     else {
-        return Err(Error::UnknownWriter("llm-markdown".into()));
+        return Err(Error::UnknownWriter(weavon_core::shared::text_from(
+            "llm-markdown",
+        )));
     };
     let text = writer.write(&doc, &WriterOptions::default(), context)?;
     Ok(text.trim_end().to_owned())
@@ -678,11 +680,15 @@ fn split_words(text: &str, max_tokens: usize) -> Vec<String> {
 
 /// Returns the text of the metadata fields that are not maps.
 fn plain_metadata(meta: &Meta) -> BTreeMap<String, String> {
-    meta.0
-        .iter()
-        .filter_map(|(key, value)| Some((key.to_string(), meta_text(value)?)))
-        .filter(|(_, value)| !value.is_empty())
-        .collect()
+    let mut out = BTreeMap::new();
+    for (key, value) in &meta.0 {
+        if let Some(text) = meta_text(value)
+            && !text.is_empty()
+        {
+            out.insert(key.to_string(), text);
+        }
+    }
+    out
 }
 
 struct Builder {
@@ -803,11 +809,13 @@ impl Builder {
         {
             let words: Vec<&str> = last.markdown.split_whitespace().collect();
             let mut start = words.len();
-            while start > 0 && estimate_tokens(&words[start - 1..].join(" ")) <= limit {
+            while start > 0
+                && estimate_tokens(&words.get(start - 1..).unwrap_or_default().join(" ")) <= limit
+            {
                 start -= 1;
             }
             if start < words.len() {
-                let markdown = words[start..].join(" ");
+                let markdown = words.get(start..).unwrap_or_default().join(" ");
                 taken.push(Piece {
                     top: last.top,
                     tokens: estimate_tokens(&markdown),

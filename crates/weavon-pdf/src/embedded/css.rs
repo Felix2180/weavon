@@ -3,10 +3,10 @@
 //! `counter(pages)`, `target-counter()`, `string-set`), page-break controls,
 //! and Flexbox container/item layout rules.
 
-use std::collections::HashMap;
 use weavon_ast::SortCold as _;
 
 use weavon_ast::Attr;
+use weavon_core::shared::{str_from, str_range, str_to};
 
 use super::font::Rgb;
 use super::hyphen::Hyphens;
@@ -585,10 +585,32 @@ pub(super) struct Sheet {
     pub(super) body: Rule,
     pub(super) para: Rule,
     pub(super) headings: [Rule; 6],
-    pub(super) class_rules: HashMap<String, Vec<IndexedBoxRule>>,
-    pub(super) tag_rules: HashMap<String, Vec<IndexedBoxRule>>,
-    pub(super) id_rules: HashMap<String, Vec<IndexedBoxRule>>,
+    pub(super) class_rules: Vec<(String, Vec<IndexedBoxRule>)>,
+    pub(super) tag_rules: Vec<(String, Vec<IndexedBoxRule>)>,
+    pub(super) id_rules: Vec<(String, Vec<IndexedBoxRule>)>,
     pub(super) link_pseudo: Vec<LinkPseudoRule>,
+}
+
+fn find_rules<'a>(
+    map: &'a [(String, Vec<IndexedBoxRule>)],
+    key: &str,
+) -> Option<&'a [IndexedBoxRule]> {
+    map.binary_search_by(|(k, _)| k.as_str().cmp(key))
+        .ok()
+        .map(|i| map[i].1.as_slice())
+}
+
+fn rules_bucket<'a>(
+    map: &'a mut Vec<(String, Vec<IndexedBoxRule>)>,
+    key: &str,
+) -> &'a mut Vec<IndexedBoxRule> {
+    match map.binary_search_by(|(k, _)| k.as_str().cmp(key)) {
+        Ok(i) => &mut map[i].1,
+        Err(i) => {
+            map.insert(i, (key.to_owned(), Vec::new()));
+            &mut map[i].1
+        }
+    }
 }
 
 impl Sheet {
@@ -601,7 +623,7 @@ impl Sheet {
         ancestor_classes: &[String],
     ) -> BoxRule {
         let mut matched: Vec<&IndexedBoxRule> = Vec::new();
-        if let Some(rules) = self.tag_rules.get(tag) {
+        if let Some(rules) = find_rules(&self.tag_rules, tag) {
             for entry in rules {
                 if entry.selector.matches(tag, attr, ancestor_classes) {
                     matched.push(entry);
@@ -609,7 +631,7 @@ impl Sheet {
             }
         }
         for class in &attr.classes {
-            if let Some(rules) = self.class_rules.get(class.as_str()) {
+            if let Some(rules) = find_rules(&self.class_rules, class.as_str()) {
                 for entry in rules {
                     if entry.selector.matches(tag, attr, ancestor_classes) {
                         matched.push(entry);
@@ -618,7 +640,7 @@ impl Sheet {
             }
         }
         if !attr.id.is_empty()
-            && let Some(rules) = self.id_rules.get(attr.id.as_str())
+            && let Some(rules) = find_rules(&self.id_rules, attr.id.as_str())
         {
             for entry in rules {
                 if entry.selector.matches(tag, attr, ancestor_classes) {
@@ -643,11 +665,11 @@ impl Sheet {
 
     fn insert_box_rule(&mut self, selector: BoxSelector, order: usize, rule: BoxRule) {
         let bucket = if let Some(class) = &selector.class {
-            self.class_rules.entry(class.clone()).or_default()
+            rules_bucket(&mut self.class_rules, class)
         } else if let Some(id) = &selector.id {
-            self.id_rules.entry(id.clone()).or_default()
+            rules_bucket(&mut self.id_rules, id)
         } else if let Some(tag) = &selector.tag {
-            self.tag_rules.entry(tag.clone()).or_default()
+            rules_bucket(&mut self.tag_rules, tag)
         } else {
             return;
         };
@@ -777,7 +799,7 @@ pub(super) fn parse_sheet(css: &str) -> Sheet {
     while !css.is_char_boundary(cut) {
         cut -= 1;
     }
-    let css = strip_comments(&css[..cut]);
+    let css = strip_comments(str_to(css, cut));
     let mut selector_budget = MAX_SELECTORS;
     let mut box_rule_count = 0usize;
     let mut order = 0usize;
@@ -894,17 +916,19 @@ fn strip_comments(css: &str) -> String {
     let mut i = 0;
     let mut quote: Option<u8> = None;
     while i < bytes.len() {
-        let b = bytes[i];
+        let Some(&b) = bytes.get(i) else {
+            break;
+        };
         if let Some(q) = quote {
             if b == b'\\' && i + 1 < bytes.len() {
                 out.push('\\');
                 i += 1;
-                let ch = css[i..].chars().next().unwrap_or('\0');
+                let ch = str_from(css, i).chars().next().unwrap_or('\0');
                 out.push(ch);
                 i += ch.len_utf8();
                 continue;
             }
-            let ch = css[i..].chars().next().unwrap_or('\0');
+            let ch = str_from(css, i).chars().next().unwrap_or('\0');
             out.push(ch);
             if b == q {
                 quote = None;
@@ -918,9 +942,9 @@ fn strip_comments(css: &str) -> String {
             i += 1;
             continue;
         }
-        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
             i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+            while i + 1 < bytes.len() && bytes.get(i..i + 2) != Some(b"*/") {
                 i += 1;
             }
             if i + 1 < bytes.len() {
@@ -930,7 +954,7 @@ fn strip_comments(css: &str) -> String {
             }
             continue;
         }
-        let ch = css[i..].chars().next().unwrap_or('\0');
+        let ch = str_from(css, i).chars().next().unwrap_or('\0');
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -998,10 +1022,10 @@ fn next_block(css: &str) -> Option<(&str, &str, &str)> {
         }
         i += 1;
     }
-    let prelude = &css[..open];
-    let body = &css[open + 1..close];
+    let prelude = str_to(css, open);
+    let body = str_range(css, open + 1, close);
     let after = if close < bytes.len() {
-        &css[close + 1..]
+        str_from(css, close + 1)
     } else {
         ""
     };
@@ -1010,11 +1034,10 @@ fn next_block(css: &str) -> Option<(&str, &str, &str)> {
 
 /// Strips an ASCII case-insensitive `@page` prefix without slicing mid-UTF-8.
 fn strip_at_page_prefix(s: &str) -> Option<&str> {
-    let head = s.get(..5)?;
+    let (head, rest) = s.split_at_checked(5)?;
     if !head.eq_ignore_ascii_case("@page") {
         return None;
     }
-    let rest = &s[5..];
     match rest.as_bytes().first() {
         None | Some(b' ' | b'\t' | b'\n' | b'\r' | b':' | b',') => Some(rest),
         Some(_) => None,
@@ -1081,9 +1104,9 @@ fn parse_page_block(body: &str, rule: &mut PageRule) {
             break;
         }
         count += 1;
-        if bytes[i] == b'@' {
+        if bytes.get(i) == Some(&b'@') {
             // Nested margin-box at-rule, e.g. `@top-left { ... }`.
-            let Some((at_name, box_body, after)) = next_block(&body[i..]) else {
+            let Some((at_name, box_body, after)) = next_block(str_from(body, i)) else {
                 break;
             };
             if let Some(pos) = MarginBoxPos::parse(at_name) {
@@ -1121,7 +1144,7 @@ fn parse_page_block(body: &str, rule: &mut PageRule) {
             }
             i += 1;
         }
-        let decl = &body[start..i];
+        let decl = str_range(body, start, i);
         if let Some((name, value)) = decl.split_once(':') {
             let name = name.trim().to_ascii_lowercase();
             let value = value.trim().trim_end_matches("!important").trim();
@@ -1203,9 +1226,9 @@ pub(super) fn parse_page_size(value: &str) -> Option<PageSize> {
         return Some(direct);
     }
     let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-    if tokens.len() == 2 {
-        let a = tokens[0].to_ascii_lowercase();
-        let b = tokens[1].to_ascii_lowercase();
+    if let [t0, t1] = tokens.as_slice() {
+        let a = t0.to_ascii_lowercase();
+        let b = t1.to_ascii_lowercase();
         let orient = |name: &str, mode: &str| -> Option<PageSize> {
             let base = PageSize::parse(name)?;
             let (w, h) = base.dimensions();
@@ -1225,8 +1248,8 @@ pub(super) fn parse_page_size(value: &str) -> Option<PageSize> {
             return Some(ps);
         }
         // Two whitespace-separated lengths: e.g. `210mm 297mm` or `6in 9in`.
-        let w = parse_points(tokens[0]).filter(|p| *p > 0.0)?;
-        let h = parse_points(tokens[1]).filter(|p| *p > 0.0)?;
+        let w = parse_points(t0).filter(|p| *p > 0.0)?;
+        let h = parse_points(t1).filter(|p| *p > 0.0)?;
         return Some(PageSize::Custom {
             width_pt: w,
             height_pt: h,
@@ -1240,16 +1263,20 @@ fn parse_non_neg_pts(value: &str) -> Option<f64> {
 }
 
 fn parse_four_margins(value: &str) -> Option<(f64, f64, f64, f64)> {
-    let parts: Vec<f64> = value
-        .split_whitespace()
-        .take(5)
-        .map(parse_non_neg_pts)
-        .collect::<Option<_>>()?;
-    match parts[..] {
-        [a] => Some((a, a, a, a)),
-        [v, h] => Some((v, h, v, h)),
-        [t, h, b] => Some((t, h, b, h)),
-        [t, r, b, l] => Some((t, r, b, l)),
+    let mut parts = [0.0f64; 5];
+    let mut n = 0usize;
+    for tok in value.split_whitespace() {
+        if n == 5 {
+            return None;
+        }
+        parts[n] = parse_non_neg_pts(tok)?;
+        n += 1;
+    }
+    match &parts[..n] {
+        [a] => Some((*a, *a, *a, *a)),
+        [v, h] => Some((*v, *h, *v, *h)),
+        [t, h, b] => Some((*t, *h, *b, *h)),
+        [t, r, b, l] => Some((*t, *r, *b, *l)),
         _ => None,
     }
 }
@@ -1263,7 +1290,7 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
     while cut > 0 && !text.is_char_boundary(cut) {
         cut -= 1;
     }
-    &text[..cut]
+    str_to(text, cut)
 }
 
 /// Splits `args` on top-level commas (outside nested parentheses and quotes).
@@ -1274,8 +1301,7 @@ fn split_top_level_commas(args: &str) -> Vec<&str> {
     let mut start = 0;
     let mut depth = 0usize;
     let mut quote: Option<u8> = None;
-    while i < bytes.len() {
-        let b = bytes[i];
+    while let Some(&b) = bytes.get(i) {
         if let Some(q) = quote {
             if b == b'\\' && i + 1 < bytes.len() {
                 i += 2;
@@ -1292,31 +1318,36 @@ fn split_top_level_commas(args: &str) -> Vec<&str> {
             b'(' => depth += 1,
             b')' => depth = depth.saturating_sub(1),
             b',' if depth == 0 => {
-                out.push(&args[start..i]);
+                out.push(str_range(args, start, i));
                 start = i + 1;
             }
             _ => {}
         }
         i += 1;
     }
-    out.push(&args[start..]);
+    out.push(str_from(args, start));
     out
 }
 
 /// Structurally validates `target-counter(attr(href [url]), page [, style])`.
 fn parse_target_counter_page(args: &str) -> bool {
     let parts = split_top_level_commas(args);
-    if !(2..=3).contains(&parts.len()) {
-        return false;
-    }
-    let url_arg = parts[0].trim();
-    let Some(attr_head) = url_arg.get(..5) else {
+    let (Some(&p0), Some(&p1)) = (parts.first(), parts.get(1)) else {
         return false;
     };
-    if !attr_head.eq_ignore_ascii_case("attr(") || !url_arg.ends_with(')') {
+    if parts.len() > 3 {
         return false;
     }
-    let attr_inner = &url_arg[5..url_arg.len() - 1];
+    let url_arg = p0.trim();
+    let Some((attr_head, attr_rest)) = url_arg.split_at_checked(5) else {
+        return false;
+    };
+    let Some(attr_inner) = attr_rest.strip_suffix(')') else {
+        return false;
+    };
+    if !attr_head.eq_ignore_ascii_case("attr(") {
+        return false;
+    }
     let attr_tokens: Vec<&str> = attr_inner.split_whitespace().collect();
     let valid_href = match attr_tokens.as_slice() {
         [name] => name.eq_ignore_ascii_case("href"),
@@ -1326,8 +1357,7 @@ fn parse_target_counter_page(args: &str) -> bool {
     if !valid_href {
         return false;
     }
-    let counter_name = parts[1].trim();
-    if !counter_name.eq_ignore_ascii_case("page") {
+    if !p1.trim().eq_ignore_ascii_case("page") {
         return false;
     }
     if let Some(style) = parts.get(2)
@@ -1383,8 +1413,8 @@ pub(super) fn parse_content(value: &str) -> Option<Option<Vec<ContentItem>>> {
         {
             i += 1;
         }
-        let func = &trimmed[start..i];
-        if i < bytes.len() && bytes[i] == b'(' {
+        let func = str_range(trimmed, start, i);
+        if bytes.get(i) == Some(&b'(') {
             let (args, next_i) = scan_parens(trimmed, i)?;
             i = next_i;
             match func.to_ascii_lowercase().as_str() {
@@ -1465,24 +1495,24 @@ fn parse_css_string(s: &str, start: usize) -> Option<(String, usize)> {
                     while i < bytes.len() && i - hex_start < 6 && bytes[i].is_ascii_hexdigit() {
                         i += 1;
                     }
-                    if let Ok(code) = u32::from_str_radix(&s[hex_start..i], 16)
+                    if let Ok(code) = u32::from_str_radix(str_range(s, hex_start, i), 16)
                         && let Some(ch) = char::from_u32(code)
                     {
                         out.push(if ch == '\n' || ch == '\r' { ' ' } else { ch });
                     }
-                    if i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                    if bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
                         i += 1;
                     }
                 }
                 _ => {
-                    let ch = s[i..].chars().next().unwrap_or('\0');
+                    let ch = str_from(s, i).chars().next().unwrap_or('\0');
                     out.push(ch);
                     i += ch.len_utf8();
                 }
             }
             continue;
         }
-        let ch = s[i..].chars().next().unwrap_or('\0');
+        let ch = str_from(s, i).chars().next().unwrap_or('\0');
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -1497,8 +1527,7 @@ fn scan_parens(s: &str, open: usize) -> Option<(&str, usize)> {
     let mut depth = 1usize;
     let mut i = open + 1;
     let mut quote: Option<u8> = None;
-    while i < bytes.len() {
-        let b = bytes[i];
+    while let Some(&b) = bytes.get(i) {
         if let Some(q) = quote {
             if b == b'\\' && i + 1 < bytes.len() {
                 i += 2;
@@ -1516,7 +1545,7 @@ fn scan_parens(s: &str, open: usize) -> Option<(&str, usize)> {
             b')' => {
                 depth -= 1;
                 if depth == 0 {
-                    return Some((&s[open + 1..i], i + 1));
+                    return Some((str_range(s, open + 1, i), i + 1));
                 }
             }
             _ => {}
@@ -1558,7 +1587,7 @@ pub(super) fn declarations(body: &str) -> Vec<(String, String)> {
             }
             i += 1;
         }
-        let decl = &body[start..i];
+        let decl = str_range(body, start, i);
         if let Some((name, value)) = decl.split_once(':') {
             let value = value.trim().trim_end_matches("!important").trim();
             out.push((name.trim().to_ascii_lowercase(), value.to_owned()));
@@ -1940,21 +1969,21 @@ pub(super) fn parse_flex_basis(value: &str) -> Option<FlexBasis> {
 
 fn parse_calc_basis(inner: &str) -> Option<FlexBasis> {
     let tokens: Vec<&str> = inner.split_whitespace().collect();
-    if tokens.len() != 3 {
+    let [t0, t1, t2] = tokens.as_slice() else {
         return None;
-    }
-    let sign = match tokens[1] {
+    };
+    let sign = match *t1 {
         "+" => 1.0,
         "-" => -1.0,
         _ => return None,
     };
-    let pct = tokens[0]
+    let pct = t0
         .strip_suffix('%')?
         .trim()
         .parse::<f64>()
         .ok()
         .filter(|v| v.is_finite() && *v >= 0.0)?;
-    let offset = parse_non_neg_pts(tokens[2])?;
+    let offset = parse_non_neg_pts(t2)?;
     Some(FlexBasis::Calc {
         percent: pct / 100.0,
         offset_pt: sign * offset,
@@ -2060,18 +2089,17 @@ fn parse_compound_selector(
     }
     if !rest.starts_with('.') && !rest.starts_with('#') {
         let end = rest.find(['.', '#']).unwrap_or(rest.len());
-        let t = &rest[..end];
+        let t = str_to(rest, end);
         if !is_css_ident(t) {
             return None;
         }
         tag = Some(t.to_ascii_lowercase());
-        rest = &rest[end..];
+        rest = str_from(rest, end);
     }
-    while !rest.is_empty() {
-        let kind = rest.as_bytes()[0];
-        let after = &rest[1..];
+    while let Some(&kind) = rest.as_bytes().first() {
+        let after = str_from(rest, 1);
         let end = after.find(['.', '#']).unwrap_or(after.len());
-        let name = &after[..end];
+        let name = str_to(after, end);
         if !is_css_ident(name) {
             return None;
         }
@@ -2090,7 +2118,7 @@ fn parse_compound_selector(
             }
             _ => return None,
         }
-        rest = &after[end..];
+        rest = str_from(after, end);
     }
     Some((tag, class, id))
 }
@@ -2213,7 +2241,7 @@ fn parse_link_pseudo_body(decls: &[(String, String)]) -> Option<LinkPseudoBody> 
     })
 }
 
-fn split_tokens(value: &str) -> Vec<&str> {
+pub(super) fn split_tokens(value: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut depth = 0usize;
     let mut start: Option<usize> = None;
@@ -2233,7 +2261,7 @@ fn split_tokens(value: &str) -> Vec<&str> {
             }
             c if c.is_ascii_whitespace() && depth == 0 => {
                 if let Some(from) = start.take() {
-                    out.push(&value[from..idx]);
+                    out.push(str_range(value, from, idx));
                 }
             }
             _ => {
@@ -2244,7 +2272,7 @@ fn split_tokens(value: &str) -> Vec<&str> {
         }
     }
     if let Some(from) = start {
-        out.push(&value[from..]);
+        out.push(str_from(value, from));
     }
     out
 }
@@ -2437,11 +2465,16 @@ pub(super) fn inline_style(style: &str) -> InlineStyle {
 pub(super) fn parse_color(value: &str) -> Option<Rgb> {
     let value = value.trim().to_ascii_lowercase();
     if let Some(hex) = value.strip_prefix('#') {
-        let digits: Vec<f64> = hex
-            .chars()
-            .map(|c| c.to_digit(16).map(f64::from))
-            .collect::<Option<_>>()?;
-        return match digits[..] {
+        let mut digits = [0.0f64; 8];
+        let mut n = 0usize;
+        for c in hex.chars() {
+            if n == 8 {
+                return None;
+            }
+            digits[n] = f64::from(c.to_digit(16)?);
+            n += 1;
+        }
+        return match &digits[..n] {
             [r, g, b] | [r, g, b, _] => Some([r / 15.0, g / 15.0, b / 15.0]),
             [r1, r2, g1, g2, b1, b2] | [r1, r2, g1, g2, b1, b2, _, _] => Some([
                 (r1 * 16.0 + r2) / 255.0,
@@ -2456,18 +2489,22 @@ pub(super) fn parse_color(value: &str) -> Option<Rgb> {
         .or_else(|| value.strip_prefix("rgb("))
         .and_then(|rest| rest.strip_suffix(')'))
     {
-        let parts: Vec<f64> = inner
-            .split([',', ' ', '/'])
-            .filter(|part| !part.is_empty())
-            .take(3)
-            .map(|part| match part.strip_suffix('%') {
-                Some(percent) => percent.parse::<f64>().ok().map(|p| p / 100.0),
-                None => part.parse::<f64>().ok().map(|v| v / 255.0),
-            })
-            .collect::<Option<_>>()?;
-        let [r, g, b] = parts[..] else {
+        let mut parts = [0.0f64; 3];
+        let mut n = 0usize;
+        for (slot, part) in parts
+            .iter_mut()
+            .zip(inner.split([',', ' ', '/']).filter(|part| !part.is_empty()))
+        {
+            *slot = match part.strip_suffix('%') {
+                Some(percent) => percent.parse::<f64>().ok()? / 100.0,
+                None => part.parse::<f64>().ok()? / 255.0,
+            };
+            n += 1;
+        }
+        if n != 3 {
             return None;
-        };
+        }
+        let [r, g, b] = parts;
         return Some([r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)]);
     }
     let hex = match value.as_str() {

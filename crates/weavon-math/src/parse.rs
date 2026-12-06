@@ -12,11 +12,36 @@ use crate::macros;
 use crate::tree::{Class, Exp};
 
 /// A parse failure: the character offset of the problem in the formula after
-/// macro expansion, and its description.
+/// macro expansion, and its description. Boxed to 8 bytes so `Parsed<T>` stays
+/// register-sized across the recursive parser.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ParseFailure {
-    pub(crate) column: usize,
-    pub(crate) message: String,
+pub(crate) struct ParseFailure(Box<ParseFailureInner>);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ParseFailureInner {
+    column: usize,
+    message: String,
+}
+
+impl ParseFailure {
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn new(column: usize, message: String) -> Self {
+        Self(Box::new(ParseFailureInner { column, message }))
+    }
+
+    pub(crate) fn column(&self) -> usize {
+        self.0.column
+    }
+
+    pub(crate) fn message(&self) -> &str {
+        &self.0.message
+    }
+
+    pub(crate) fn into_parts(self) -> (usize, String) {
+        let inner = *self.0;
+        (inner.column, inner.message)
+    }
 }
 
 type Parsed<T> = Result<T, ParseFailure>;
@@ -38,47 +63,150 @@ enum Stop {
     Bars,
 }
 
-/// The line that the oracle adds to the message for a control sequence that
-/// it does not know.
-const EXPECTING_SPACE: &str =
-    r#"expecting "%", "\\label", "\\tag", "\\nonumber", whitespace or "\\allowbreak""#;
+/// Shared token-list fragments for Pandoc/texmath Parsec error messages.
+const TOK_SKIP: &str = r#""%", "\\label", "\\tag", "\\nonumber", whitespace, "\\allowbreak""#;
+const TOK_OPS_BASE: &str = r#""!", "'", "''", "'''", "''''", "*", "+", ",", "-", ".", "/", ":", ":=", ";", "<", "=", ">", "?", "@", "~""#;
+const TOK_HYPER: &str = r#""\\hyperref", "``", "''", "`", "~""#;
+const TOK_ESC: &str = r#""\\ ", "\\\"", "\\#", "\\$", "\\%", "\\&", "\\'", "\\.", "\\=", "\\AA", "\\AE", "\\L", "\\O", "\\OE", "\\^", "\\_", "\\`", "\\aa", "\\ae", "\\c", "\\char", "\\l", "\\ldots", "\\o", "\\oe", "\\quad", "\\ss", "\\textasciicircum", "\\textasciitilde", "\\textbackslash", "\\u", "\\v", "\\{", "\\}", "\\~""#;
 
-/// The line that the oracle adds when `\left` has no delimiter.
-const EXPECTING_DELIMITER: &str = r#"expecting "%", "\\label", "\\tag", "\\nonumber", whitespace, "\\allowbreak", "\\", ".", "<" or ">""#;
+#[derive(Clone, Copy)]
+pub(super) enum Expect {
+    Space,
+    Delimiter,
+    Columns,
+    BraceAfter,
+    BraceStartSpaced,
+    BraceStartPlain,
+    EndAfter,
+    EndStart,
+    Modulo,
+    Cell,
+    LaterCell,
+    Dollar,
+    Bracket,
+    Argument,
+    Script,
+    Text,
+    Style,
+    Environment,
+}
 
-/// The line that the oracle adds when the column description of `array` is
-/// missing.
-const EXPECTING_COLUMNS: &str = r#"expecting "%", "\\label", "\\tag", "\\nonumber", whitespace, "\\allowbreak", white space or "{""#;
-
-/// The line that the oracle adds for eof in a group after an item.
-const EXPECTING_BRACE_AFTER: &str = r#"expecting "\\", "{", "\\operatorname", letter, digit, ".", "!", "'", "''", "'''", "''''", "*", "+", ",", "-", ".", "/", ":", ":=", ";", "<", "=", ">", "?", "@", "~", "_", "^", "'", "\\left", "\\lVert", "\\hyperref", "``", "''", "`", "~", "\\ ", "\\\"", "\\#", "\\$", "\\%", "\\&", "\\'", "\\.", "\\=", "\\AA", "\\AE", "\\L", "\\O", "\\OE", "\\^", "\\_", "\\`", "\\aa", "\\ae", "\\c", "\\char", "\\l", "\\ldots", "\\o", "\\oe", "\\quad", "\\ss", "\\textasciicircum", "\\textasciitilde", "\\textbackslash", "\\u", "\\v", "\\{", "\\}", "\\~", white space or "}""#;
-/// The line that the oracle adds for eof in a group with no item.
-const BRACE_START_TOKENS: &str = r#""%", "\\label", "\\tag", "\\nonumber", whitespace, "\\allowbreak", "\\", "{", "\\operatorname", letter, digit, ".", "!", "'", "''", "'''", "''''", "*", "+", ",", "-", ".", "/", ":", ":=", ";", "<", "=", ">", "?", "@", "~", "_", "^", "'", "\\left", "\\lVert", "\\hyperref", "``", "''", "`", "~", "\\ ", "\\\"", "\\#", "\\$", "\\%", "\\&", "\\'", "\\.", "\\=", "\\AA", "\\AE", "\\L", "\\O", "\\OE", "\\^", "\\_", "\\`", "\\aa", "\\ae", "\\c", "\\char", "\\l", "\\ldots", "\\o", "\\oe", "\\quad", "\\ss", "\\textasciicircum", "\\textasciitilde", "\\textbackslash", "\\u", "\\v", "\\{", "\\}", "\\~""#;
-/// The line that the oracle adds for an unexpected character at the top level after an item.
-const EXPECTING_END_AFTER: &str = r#"expecting "\\", "{", "\\operatorname", letter, digit, ".", "!", "'", "''", "'''", "''''", "*", "+", ",", "-", ".", "/", ":", ":=", ";", "<", "=", ">", "?", "@", "~", "_", "^", "'", "\\left", "\\lVert", "\\hyperref", "``", "''", "`", "~", "\\ ", "\\\"", "\\#", "\\$", "\\%", "\\&", "\\'", "\\.", "\\=", "\\AA", "\\AE", "\\L", "\\O", "\\OE", "\\^", "\\_", "\\`", "\\aa", "\\ae", "\\c", "\\char", "\\l", "\\ldots", "\\o", "\\oe", "\\quad", "\\ss", "\\textasciicircum", "\\textasciitilde", "\\textbackslash", "\\u", "\\v", "\\{", "\\}", "\\~" or end of input"#;
-/// The line that the oracle adds for an unexpected character at the top level with no item.
-const EXPECTING_END_START: &str = r#"expecting "%", "\\label", "\\tag", "\\nonumber", whitespace, "\\allowbreak", "\\", "{", "\\operatorname", letter, digit, ".", "!", "'", "''", "'''", "''''", "*", "+", ",", "-", ".", "/", ":", ":=", ";", "<", "=", ">", "?", "@", "~", "_", "^", "'", "\\left", "\\lVert", "\\hyperref", "``", "''", "`", "~", "\\ ", "\\\"", "\\#", "\\$", "\\%", "\\&", "\\'", "\\.", "\\=", "\\AA", "\\AE", "\\L", "\\O", "\\OE", "\\^", "\\_", "\\`", "\\aa", "\\ae", "\\c", "\\char", "\\l", "\\ldots", "\\o", "\\oe", "\\quad", "\\ss", "\\textasciicircum", "\\textasciitilde", "\\textbackslash", "\\u", "\\v", "\\{", "\\}", "\\~" or end of input"#;
-/// The line that the oracle adds for eof in a cell of an environment.
-const EXPECTING_CELL: &str = r#"expecting "\\", "\\end", "\\\\", "{", "\\operatorname", letter, digit, ".", "!", "'", "''", "'''", "''''", "*", "+", ",", "-", ".", "/", ":", ":=", ";", "<", "=", ">", "?", "@", "~", "_", "^", "'", "\\left", "\\lVert", "\\hyperref", "``", "''", "`", "~", "\\ ", "\\\"", "\\#", "\\$", "\\%", "\\&", "\\'", "\\.", "\\=", "\\AA", "\\AE", "\\L", "\\O", "\\OE", "\\^", "\\_", "\\`", "\\aa", "\\ae", "\\c", "\\char", "\\l", "\\ldots", "\\o", "\\oe", "\\quad", "\\ss", "\\textasciicircum", "\\textasciitilde", "\\textbackslash", "\\u", "\\v", "\\{", "\\}", "\\~", "&" or white space"#;
-/// The line that the oracle adds for an unexpected character in math in text.
-const EXPECTING_DOLLAR: &str = r#"expecting "\\", "{", "\\operatorname", letter, digit, ".", "!", "'", "''", "'''", "''''", "*", "+", ",", "-", ".", "/", ":", ":=", ";", "<", "=", ">", "?", "@", "~", "_", "^", "'", "\\left", "\\lVert", "\\hyperref", "``", "''", "`", "~", "\\ ", "\\\"", "\\#", "\\$", "\\%", "\\&", "\\'", "\\.", "\\=", "\\AA", "\\AE", "\\L", "\\O", "\\OE", "\\^", "\\_", "\\`", "\\aa", "\\ae", "\\c", "\\char", "\\l", "\\ldots", "\\o", "\\oe", "\\quad", "\\ss", "\\textasciicircum", "\\textasciitilde", "\\textbackslash", "\\u", "\\v", "\\{", "\\}", "\\~" or "$""#;
-/// The line that the oracle adds for eof in brackets.
-/// The expectation at the end of the formula in a cell after `&`.
-const EXPECTING_LATER_CELL: &str = r#"expecting "&", "\\\\", white space or "\\end""#;
-const EXPECTING_BRACKET: &str = r#"expecting "\\", "]", "{", "\\operatorname", letter, digit, ".", "!", "'", "''", "'''", "''''", "*", "+", ",", "-", ".", "/", ":", ":=", ";", "<", "=", ">", "?", "@", "~", "_", "^", "'", "\\left", "\\lVert", "\\hyperref", "``", "''", "`", "~", "\\ ", "\\\"", "\\#", "\\$", "\\%", "\\&", "\\'", "\\.", "\\=", "\\AA", "\\AE", "\\L", "\\O", "\\OE", "\\^", "\\_", "\\`", "\\aa", "\\ae", "\\c", "\\char", "\\l", "\\ldots", "\\o", "\\oe", "\\quad", "\\ss", "\\textasciicircum", "\\textasciitilde", "\\textbackslash", "\\u", "\\v", "\\{", "\\}", "\\~" or white space"#;
-/// The line that the oracle adds for eof where a command needs an argument.
-const EXPECTING_ARGUMENT: &str = r#"expecting "%", "\\label", "\\tag", "\\nonumber", whitespace, "\\allowbreak", "!", "'", "''", "'''", "''''", "*", "+", ",", "-", ".", "/", ":", ":=", ";", "<", "=", ">", "?", "@", "~", "\\" or "{""#;
-/// The line that the oracle adds for eof where a script needs its argument.
-const EXPECTING_SCRIPT: &str = r#"expecting "%", "\\label", "\\tag", "\\nonumber", whitespace, "\\allowbreak", "{", letter, digit, ".", "!", "'", "''", "'''", "''''", "*", "+", ",", "-", ".", "/", ":", ":=", ";", "<", "=", ">", "?", "@", "~", "_", "^", "'", "\\left", "\\lVert", "\\", "\\hyperref", "``", "''", "`", "~", "\\ ", "\\\"", "\\#", "\\$", "\\%", "\\&", "\\'", "\\.", "\\=", "\\AA", "\\AE", "\\L", "\\O", "\\OE", "\\^", "\\_", "\\`", "\\aa", "\\ae", "\\c", "\\char", "\\l", "\\ldots", "\\o", "\\oe", "\\quad", "\\ss", "\\textasciicircum", "\\textasciitilde", "\\textbackslash", "\\u", "\\v", "\\{", "\\}", "\\~", white space or "\\operatorname""#;
-/// The line that the oracle adds for eof in text.
-const EXPECTING_TEXT: &str = r#"expecting text, "}", "\\", "{", "$", "$$", "\\(" or "\\[""#;
-
-/// The line that the oracle adds for the end of a list right after a style
-/// command.
-const EXPECTING_STYLE: &str = r#"expecting letter, "%", "\\label", "\\tag", "\\nonumber", whitespace, "\\allowbreak", "{", "\\operatorname", digit, ".", "!", "'", "''", "'''", "''''", "*", "+", ",", "-", ".", "/", ":", ":=", ";", "<", "=", ">", "?", "@", "~", "_", "^", "'", "\\left", "\\lVert", "\\", "\\hyperref", "``", "''", "`", "~" or "\\ ", "\\\"", "\\#", "\\$", "\\%", "\\&", "\\'", "\\.", "\\=", "\\AA", "\\AE", "\\L", "\\O", "\\OE", "\\^", "\\_", "\\`", "\\aa", "\\ae", "\\c", "\\char", "\\l", "\\ldots", "\\o", "\\oe", "\\quad", "\\ss", "\\textasciicircum", "\\textasciitilde", "\\textbackslash", "\\u", "\\v", "\\{", "\\}", "\\~""#;
-
-/// The line that the oracle adds for an environment that it does not know.
-const EXPECTING_ENVIRONMENT: &str = r#"expecting white space or "Bmatrix", "Vmatrix", "align", "alignat", "aligned", "alignedat", "array", "bmatrix", "cases", "eqnarray", "equation", "flalign", "flaligned", "gather", "gathered", "matrix", "multline", "multlined", "pmatrix", "smallmatrix", "split", "vmatrix""#;
+#[cold]
+#[inline(never)]
+pub(super) fn expecting(kind: Expect) -> String {
+    let mut s = String::from("expecting ");
+    let push_ops = |out: &mut String| {
+        out.push_str(r#"digit, ".", "#);
+        out.push_str(TOK_OPS_BASE);
+        out.push_str(r#", "_", "^", "'", "\\left", "\\lVert""#);
+    };
+    let push_atom = |out: &mut String| {
+        out.push_str("letter, ");
+        push_ops(out);
+        out.push_str(", ");
+        out.push_str(TOK_HYPER);
+        out.push_str(", ");
+        out.push_str(TOK_ESC);
+    };
+    let push_brace_start = |out: &mut String| {
+        out.push_str(TOK_SKIP);
+        out.push_str(r#", "\\", "{", "\\operatorname", "#);
+        push_atom(out);
+    };
+    match kind {
+        Expect::Space => {
+            s.push_str(r#""%", "\\label", "\\tag", "\\nonumber", whitespace or "\\allowbreak""#);
+        }
+        Expect::Delimiter => {
+            s.push_str(TOK_SKIP);
+            s.push_str(r#", "\\", ".", "<" or ">""#);
+        }
+        Expect::Columns => {
+            s.push_str(TOK_SKIP);
+            s.push_str(r#", white space or "{""#);
+        }
+        Expect::BraceAfter => {
+            s.push_str(r#""\\", "{", "\\operatorname", "#);
+            push_atom(&mut s);
+            s.push_str(r#", white space or "}""#);
+        }
+        Expect::BraceStartSpaced => {
+            s.push_str("space, ");
+            push_brace_start(&mut s);
+            s.push_str(r#", white space or "}""#);
+        }
+        Expect::BraceStartPlain => {
+            s.push_str("white space, ");
+            push_brace_start(&mut s);
+            s.push_str(r#" or "}""#);
+        }
+        Expect::EndAfter => {
+            s.push_str(r#""\\", "{", "\\operatorname", "#);
+            push_atom(&mut s);
+            s.push_str(" or end of input");
+        }
+        Expect::EndStart => {
+            push_brace_start(&mut s);
+            s.push_str(" or end of input");
+        }
+        Expect::Modulo => {
+            s.push_str(TOK_SKIP);
+            s.push_str(r#", "\\", "{", "\\operatorname", letter, "#);
+            push_ops(&mut s);
+            s.push_str(", ");
+            s.push_str(TOK_HYPER);
+            s.push_str(" or ");
+            s.push_str(TOK_ESC);
+        }
+        Expect::Cell => {
+            s.push_str(r#""\\", "\\end", "\\\\", "{", "\\operatorname", "#);
+            push_atom(&mut s);
+            s.push_str(r#", "&" or white space"#);
+        }
+        Expect::LaterCell => s.push_str(r#""&", "\\\\", white space or "\\end""#),
+        Expect::Dollar => {
+            s.push_str(r#""\\", "{", "\\operatorname", "#);
+            push_atom(&mut s);
+            s.push_str(r#" or "$""#);
+        }
+        Expect::Bracket => {
+            s.push_str(r#""\\", "]", "{", "\\operatorname", "#);
+            push_atom(&mut s);
+            s.push_str(" or white space");
+        }
+        Expect::Argument => {
+            s.push_str(TOK_SKIP);
+            s.push_str(", ");
+            s.push_str(TOK_OPS_BASE);
+            s.push_str(r#", "\\" or "{""#);
+        }
+        Expect::Script => {
+            s.push_str(TOK_SKIP);
+            s.push_str(r#", "{", letter, "#);
+            push_ops(&mut s);
+            s.push_str(r#", "\\", "#);
+            s.push_str(TOK_HYPER);
+            s.push_str(", ");
+            s.push_str(TOK_ESC);
+            s.push_str(r#", white space or "\\operatorname""#);
+        }
+        Expect::Text => s.push_str(r#"text, "}", "\\", "{", "$", "$$", "\\(" or "\\[""#),
+        Expect::Style => {
+            s.push_str("letter, ");
+            s.push_str(TOK_SKIP);
+            s.push_str(r#", "{", "\\operatorname", "#);
+            push_ops(&mut s);
+            s.push_str(r#", "\\", "#);
+            s.push_str(TOK_HYPER);
+            s.push_str(" or ");
+            s.push_str(TOK_ESC);
+        }
+        Expect::Environment => s.push_str(
+            r#"white space or "Bmatrix", "Vmatrix", "align", "alignat", "aligned", "alignedat", "array", "bmatrix", "cases", "eqnarray", "equation", "flalign", "flaligned", "gather", "gathered", "matrix", "multline", "multlined", "pmatrix", "smallmatrix", "split", "vmatrix""#,
+        ),
+    }
+    s
+}
 
 /// An infix fraction command, for example `\\over`.
 struct Infix {
@@ -225,10 +353,16 @@ fn primes(count: usize) -> Text {
 
 impl Parser {
     fn fail<T>(&self, message: impl Into<String>) -> Parsed<T> {
-        Err(ParseFailure {
-            column: self.pos,
-            message: message.into(),
-        })
+        Err(ParseFailure::new(self.pos, message.into()))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn fail_expect<T>(&self, found: &str, expect: Expect) -> Parsed<T> {
+        Err(ParseFailure::new(
+            self.pos,
+            format!("{found}\n  {}", expecting(expect)),
+        ))
     }
 
     fn unexpected<T>(&self) -> Parsed<T> {
@@ -327,8 +461,8 @@ impl Parser {
         if self.at_list_end(stop) {
             return match self.peek() {
                 _ if self.pos != after_name => self.unexpected(),
-                None => self.fail(format!("unexpected eof\n  {EXPECTING_STYLE}")),
-                Some(c) => self.fail(format!("unexpected \"{c}\"\n  {EXPECTING_STYLE}")),
+                None => self.fail_expect("unexpected eof", Expect::Style),
+                Some(c) => self.fail_expect(&format!("unexpected \"{c}\""), Expect::Style),
             };
         }
         Ok(true)
@@ -439,29 +573,23 @@ impl Parser {
 
     /// The error at the end of the input inside a list.
     fn list_eof<T>(&self, stop: Stop, start: bool, starts_with_space: bool) -> Parsed<T> {
-        if stop == Stop::Brace && start {
-            let expected = if starts_with_space {
-                format!(r#"space, {BRACE_START_TOKENS}, white space or "}}""#)
-            } else {
-                format!(r#"white space, {BRACE_START_TOKENS} or "}}""#)
-            };
-            return self.fail(format!("unexpected eof\n  expecting {expected}"));
-        }
-        let expecting = match stop {
-            Stop::Brace => EXPECTING_BRACE_AFTER,
-            Stop::Bracket => EXPECTING_BRACKET,
-            Stop::Cell => EXPECTING_CELL,
+        let expect = match stop {
+            Stop::Brace if start && starts_with_space => Expect::BraceStartSpaced,
+            Stop::Brace if start => Expect::BraceStartPlain,
+            Stop::Brace => Expect::BraceAfter,
+            Stop::Bracket => Expect::Bracket,
+            Stop::Cell => Expect::Cell,
             _ => return self.fail("unexpected eof"),
         };
-        self.fail(format!("unexpected eof\n  {expecting}"))
+        self.fail_expect("unexpected eof", expect)
     }
 
     /// The error of a character `c` that cannot stand in a list.
     fn list_stray<T>(&self, stop: Stop, start: bool, c: char) -> Parsed<T> {
         match stop {
-            Stop::End if start => self.fail(format!("unexpected '{c}'\n  {EXPECTING_END_START}")),
-            Stop::End => self.fail(format!("unexpected '{c}'\n  {EXPECTING_END_AFTER}")),
-            Stop::Dollar => self.fail(format!("unexpected \"{c}\"\n  {EXPECTING_DOLLAR}")),
+            Stop::End if start => self.fail_expect(&format!("unexpected '{c}'"), Expect::EndStart),
+            Stop::End => self.fail_expect(&format!("unexpected '{c}'"), Expect::EndAfter),
+            Stop::Dollar => self.fail_expect(&format!("unexpected \"{c}\""), Expect::Dollar),
             _ => self.unexpected(),
         }
     }
@@ -577,7 +705,7 @@ impl Parser {
     fn script_argument(&mut self) -> Parsed<Exp> {
         self.skip_space();
         if self.peek().is_none() {
-            return self.fail(format!("unexpected eof\n  {EXPECTING_SCRIPT}"));
+            return self.fail_expect("unexpected eof", Expect::Script);
         }
         let decimal =
             self.peek() == Some('.') && self.peek_at(1).is_some_and(|c| c.is_ascii_digit());
@@ -640,7 +768,7 @@ impl Parser {
                 } else {
                     "unexpected eof".to_string()
                 };
-            return self.fail(format!("{found}\n  {EXPECTING_ARGUMENT}"));
+            return self.fail_expect(&found, Expect::Argument);
         }
         let exp = self.expression()?;
         if self.chars.get(start) == Some(&'\\') {
@@ -758,9 +886,10 @@ impl Parser {
     /// oracle reports it after the white space that follows the name.
     fn unknown<T>(&mut self, name: &str) -> Parsed<T> {
         self.skip_plain_space();
-        self.fail(format!(
-            "unexpected control sequence \\{name}\n  {EXPECTING_SPACE}"
-        ))
+        self.fail_expect(
+            &format!("unexpected control sequence \\{name}"),
+            Expect::Space,
+        )
     }
 
     /// A command after its backslash.

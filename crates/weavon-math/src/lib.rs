@@ -39,7 +39,12 @@ pub mod layout {
     };
 }
 
-use weavon_ast::{Inline, MathType};
+use weavon_ast::{Inline, MathType, Text};
+
+#[inline(never)]
+pub(crate) fn text_new(s: &str) -> Text {
+    Text::new(s)
+}
 
 /// The reason why a formula has no conversion.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,9 +114,9 @@ fn parsec_place(tex: &str, offset: usize) -> (usize, usize) {
 }
 
 fn parse(tex: &str, max_depth: usize) -> Result<Vec<tree::Exp>, MathError> {
-    parse::parse(tex, max_depth).map_err(|f| MathError::Parse {
-        column: f.column,
-        message: f.message,
+    parse::parse(tex, max_depth).map_err(|f| {
+        let (column, message) = f.into_parts();
+        MathError::Parse { column, message }
     })
 }
 

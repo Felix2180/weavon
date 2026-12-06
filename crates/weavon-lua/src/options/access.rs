@@ -1,4 +1,5 @@
 use mlua::Value;
+use weavon_ast::SortCold as _;
 use weavon_core::{Extensions, HtmlMathMethod, ReaderOptions, Text, WriterOptions};
 
 use super::{
@@ -42,7 +43,7 @@ fn set_reader(cx: &Cx, options: &mut ReaderOptions, key: &str, value: &Value) ->
     match key {
         "abbreviations" => {
             let Value::Table(set) = value else {
-                return Err(PeekError::Thrown(format!(
+                return Err(PeekError::throw(format!(
                     "{}\n\twhile retrieving Set",
                     mismatch("table", value).text()
                 )));
@@ -67,7 +68,7 @@ fn set_reader(cx: &Cx, options: &mut ReaderOptions, key: &str, value: &Value) ->
         "tab_stop" => options.tab_stop = integral(cx, value)?,
         "track_changes" => {
             options.track_changes = named(&TRACK_CHANGES, "track changes", value)
-                .map_err(|_| PeekError::Thrown("all choices failed".into()))?;
+                .map_err(|_| PeekError::throw("all choices failed".into()))?;
         }
         _ => return Err(unknown_property()),
     }
@@ -102,7 +103,7 @@ pub(super) const SPLIT_LEVEL: &str = "split_level";
 
 fn set_writer(cx: &Cx, o: &mut WriterOptions, key: &str, value: &Value) -> Peek<()> {
     match key {
-        "chunk_template" => o.chunk_template = weavon_ast::Text::from(json_text(value)?),
+        "chunk_template" => o.chunk_template = weavon_core::shared::text_owned(json_text(value)?),
         "cite_method" => o.cite_method = named(&CITE_METHODS, "citation method:", value)?,
         "columns" => o.columns = integral(cx, value)?,
         "dpi" => o.dpi = integral(cx, value)?,
@@ -112,7 +113,9 @@ fn set_writer(cx: &Cx, o: &mut WriterOptions, key: &str, value: &Value) -> Peek<
         EPUB_CHAPTER_LEVEL | SPLIT_LEVEL => o.split_level = integral(cx, value)?,
         "epub_fonts" => o.epub_fonts = text_list(cx, value)?,
         "epub_metadata" => o.epub_metadata = cx.text(value).ok(),
-        "epub_subdirectory" => o.epub_subdirectory = weavon_ast::Text::from(json_text(value)?),
+        "epub_subdirectory" => {
+            o.epub_subdirectory = weavon_core::shared::text_owned(json_text(value)?);
+        }
         "epub_title_page" => o.epub_title_page = truthy(value),
         "extensions" => o.extensions = extensions(cx, value)?.0,
         "figure_caption_position" => {
@@ -164,7 +167,7 @@ fn set_writer(cx: &Cx, o: &mut WriterOptions, key: &str, value: &Value) -> Peek<
         "highlight_method" => match value {
             Value::String(name) if name.as_bytes() == b"default" => {
                 o.listings = false;
-                o.highlight_style = Some("pygments".into());
+                o.highlight_style = Some(weavon_core::shared::text_from("pygments"));
             }
             Value::String(name) if name.as_bytes() == b"none" => {
                 o.listings = false;
@@ -172,10 +175,10 @@ fn set_writer(cx: &Cx, o: &mut WriterOptions, key: &str, value: &Value) -> Peek<
             }
             Value::String(name) if name.as_bytes() == b"idiomatic" => o.listings = true,
             value => {
-                return Err(PeekError::Thrown(format!(
+                return Err(PeekError::throw(format!(
                     "failed to decode: Unknown highlighting method {}",
                     cx.text(value)
-                        .unwrap_or_else(|_| weavon_ast::Text::new(json_kind(value)))
+                        .unwrap_or_else(|_| weavon_core::shared::text_from(json_kind(value)))
                 )));
             }
         },
@@ -186,17 +189,19 @@ fn set_writer(cx: &Cx, o: &mut WriterOptions, key: &str, value: &Value) -> Peek<
 
 fn extensions(cx: &Cx, value: &Value) -> Peek<(Extensions, Vec<Text>)> {
     let mut standard = Extensions::empty();
-    let mut custom = std::collections::BTreeSet::new();
+    let mut custom: Vec<Text> = Vec::new();
     for name in text_list(cx, value)? {
         if let Some(extension) = weavon_core::Extension::from_name(&name) {
             standard.enable(extension);
         } else {
-            custom.insert(name);
+            custom.push(name);
         }
     }
+    custom.sort_cold();
+    custom.dedup();
     let names = crate::formats::extension_names(standard)
         .into_iter()
-        .map(Text::new)
+        .map(weavon_core::shared::text_from)
         .chain(custom)
         .collect();
     Ok((standard, names))
@@ -216,11 +221,13 @@ fn math_method(cx: &Cx, value: &Value) -> Peek<HtmlMathMethod> {
         "plain" => Ok(HtmlMathMethod::PlainMath),
         "mathml" => Ok(HtmlMathMethod::MathMl),
         "gladtex" => Ok(HtmlMathMethod::GladTex),
-        "webtex" => Ok(HtmlMathMethod::WebTex(url.into())),
-        "mathjax" => Ok(HtmlMathMethod::MathJax(url.into())),
-        "katex" => Ok(HtmlMathMethod::KaTex(url.into())),
+        "webtex" => Ok(HtmlMathMethod::WebTex(weavon_core::shared::text_owned(url))),
+        "mathjax" => Ok(HtmlMathMethod::MathJax(weavon_core::shared::text_owned(
+            url,
+        ))),
+        "katex" => Ok(HtmlMathMethod::KaTex(weavon_core::shared::text_owned(url))),
         "mathsvg" if url.is_empty() && is_native(cx) => Ok(HtmlMathMethod::MathSvg),
-        _ => Err(PeekError::Thrown(format!(
+        _ => Err(PeekError::throw(format!(
             "failed to decode: Unknown HTML math method {name}"
         ))),
     }
@@ -313,7 +320,7 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
                 set_writer(cx, options, &key, &value)?;
             }
         } else {
-            return Err(PeekError::Thrown(
+            return Err(PeekError::throw(
                 "This ReaderOptions value is read-only.".into(),
             ));
         }
@@ -339,7 +346,13 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
         return Err(unknown_property());
     };
     match call.name {
-        "keys" => Ok(Value::Table(cx.lua.create_sequence_from(fields.iter().map(|(name, _)| *name))?)),
+        "keys" => {
+            let mut keys = Vec::with_capacity(fields.len());
+            for (name, _) in &fields {
+                keys.push(push::text(cx.lua, name)?);
+            }
+            Ok(Value::Table(push::seq(cx.lua, keys)?))
+        }
         "get" => {
             let cache = ensure_cache(cx.lua, &data)?;
             let cached: Value = cache.raw_get(key.as_str())?;
@@ -357,7 +370,7 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
             cache.raw_set(key.as_str(), value.clone())?;
             Ok(value)
         }
-        "tostring" if read_only.is_some() => Err(PeekError::Thrown(
+        "tostring" if read_only.is_some() => Err(PeekError::throw(
             "ReaderOptions expected, got ReaderOptions (read-only)\n\twhile retrieving function argument opts\n\twhile retrieving arguments for function ".into(),
         )),
         "tostring" => {

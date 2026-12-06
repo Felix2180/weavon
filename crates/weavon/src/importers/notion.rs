@@ -25,10 +25,10 @@ use weavon_core::{Context, Extension, ReaderOptions, Result, default_extensions}
 use weavon_tagsoup::{BorrowedTokenKind, escape_into, render_close, render_open};
 
 use super::{
-    ZipBudget, decode_text, escape_html_attr, init_media_dedup, is_external_or_special_url,
-    is_zip_bytes, make_callout_block, meta_inlines, percent_decode_str, read_html_fragment,
-    resolve_virtual_path, slugify, store_dedup_media, unpack_zip_entries,
-    warn_escaping_archive_image,
+    ZipBudget, decode_text, ensure_page_anchor, escape_html_attr, init_media_dedup,
+    is_external_or_special_url, is_html_void as is_void_tag, is_zip_bytes, make_callout_block,
+    merge_page_into, meta_inlines, percent_decode_str, read_html_fragment, resolve_virtual_path,
+    slugify, store_dedup_media, unique_slug, unpack_zip_entries, warn_escaping_archive_image,
 };
 
 /// Maximum recursion depth for nested `<aside>` / `<details>` blocks in Notion Markdown.
@@ -67,9 +67,8 @@ pub fn strip_notion_uuid(stem: &str) -> &str {
         return trimmed;
     }
     // Notion separates the UUID with a space (or occasionally `-` / `_`).
-    let last_prefix = prefix.as_bytes().last().copied();
-    if matches!(last_prefix, Some(b' ' | b'-' | b'_')) {
-        let stripped = prefix[..prefix.len() - 1].trim_end();
+    if let Some(stripped) = prefix.strip_suffix([' ', '-', '_']) {
+        let stripped = stripped.trim_end();
         if !stripped.is_empty() {
             return stripped;
         }
@@ -186,13 +185,7 @@ fn read_notion_zip(bytes: &[u8], options: &ReaderOptions, context: &mut Context)
     let mut used_slugs: HashSet<String> = HashSet::new();
     let mut page_lookup: HashMap<String, String> = HashMap::new();
     for doc in &mut docs {
-        let base = doc.slug.clone();
-        let mut candidate = base.clone();
-        let mut n = 1usize;
-        while !used_slugs.insert(candidate.clone()) {
-            candidate = format!("{base}-{n}");
-            n += 1;
-        }
+        let candidate = unique_slug(&doc.slug, &mut used_slugs);
         doc.slug = candidate.clone();
         let anchor = format!("#{candidate}");
         page_lookup.insert(doc.path.clone(), anchor.clone());
@@ -211,7 +204,7 @@ fn read_notion_zip(bytes: &[u8], options: &ReaderOptions, context: &mut Context)
     // Store all media files in context.media with content-hash deduplication.
     media_entries.sort_cold_by(|a, b| a.0.cmp(&b.0));
     let (mut hash_to_key, mut used_media_keys) = init_media_dedup(context);
-    let mut media_lookup: HashMap<String, Text> = HashMap::new();
+    let mut media_lookup: HashMap<String, String> = HashMap::new();
     for (raw_path, data) in media_entries {
         let filename = raw_path.rsplit('/').next().unwrap_or(&raw_path);
         let (stem, ext) = match filename.rsplit_once('.') {
@@ -225,7 +218,8 @@ fn read_notion_zip(bytes: &[u8], options: &ReaderOptions, context: &mut Context)
             data,
             &mut hash_to_key,
             &mut used_media_keys,
-        );
+        )
+        .into_string();
         media_lookup.insert(raw_path.clone(), key.clone());
         media_lookup.insert(raw_path.to_ascii_lowercase(), key.clone());
         media_lookup.insert(clean_notion_path(&raw_path), key.clone());
@@ -259,17 +253,10 @@ fn read_notion_zip(bytes: &[u8], options: &ReaderOptions, context: &mut Context)
         );
         ensure_page_anchor(&mut part, &entry.title, &entry.slug);
 
-        if idx == 0 {
-            if part.meta.get("title").is_none() && !entry.title.is_empty() {
-                part.meta.insert("title", meta_inlines(&entry.title));
-            }
-            combined.meta = part.meta;
-        } else {
-            for (k, v) in part.meta.0 {
-                combined.meta.0.entry(k).or_insert(v);
-            }
+        if idx == 0 && part.meta.get("title").is_none() && !entry.title.is_empty() {
+            part.meta.insert("title", meta_inlines(&entry.title));
         }
-        combined.blocks.extend(part.blocks);
+        merge_page_into(&mut combined, part, idx == 0);
     }
 
     Ok(combined)
@@ -313,26 +300,6 @@ fn page_title_from_path(path: &str) -> String {
     strip_notion_uuid(stem).to_owned()
 }
 
-fn ensure_page_anchor(doc: &mut Pandoc, title: &str, slug: &str) {
-    if let Some(Block::Header(h)) = doc.blocks.first_mut() {
-        h.1.id = Text::from(slug);
-        return;
-    }
-    if !title.is_empty() {
-        let mut inlines = Vec::new();
-        for word in title.split_whitespace() {
-            if !inlines.is_empty() {
-                inlines.push(Inline::Space);
-            }
-            inlines.push(Inline::Str(Text::from(word)));
-        }
-        doc.blocks.insert(
-            0,
-            Block::header(1, Attr::new(slug, Vec::new(), Vec::new()), inlines),
-        );
-    }
-}
-
 fn is_notion_page_path(path: &str) -> bool {
     let clean = path.split('?').next().unwrap_or(path);
     let lower = clean.to_ascii_lowercase();
@@ -346,7 +313,7 @@ fn rewrite_notion_links(
     doc: &mut Pandoc,
     base_dir: &str,
     page_lookup: &HashMap<String, String>,
-    media_lookup: &HashMap<String, Text>,
+    media_lookup: &HashMap<String, String>,
     in_zip: bool,
     context: &mut Context,
 ) {
@@ -383,7 +350,7 @@ fn rewrite_target(
     raw_url: &str,
     base_dir: &str,
     page_lookup: &HashMap<String, String>,
-    media_lookup: &HashMap<String, Text>,
+    media_lookup: &HashMap<String, String>,
     is_image: bool,
     in_zip: bool,
     context: &mut Context,
@@ -416,35 +383,27 @@ fn rewrite_target(
     }
 
     if let Some(res) = &resolved {
-        // Check bundled media first.
-        let lookup_media = |candidate: &str| -> Option<String> {
-            media_lookup
-                .get(candidate)
-                .or_else(|| media_lookup.get(&candidate.to_ascii_lowercase()))
-                .or_else(|| media_lookup.get(&clean_notion_path(candidate)))
-                .map(ToString::to_string)
+        let lookup = |map: &HashMap<String, String>, candidate: &str| -> Option<String> {
+            map.get(candidate)
+                .or_else(|| map.get(&candidate.to_ascii_lowercase()))
+                .or_else(|| map.get(&clean_notion_path(candidate)))
+                .cloned()
         };
-        if let Some(found) = lookup_media(res).or_else(|| lookup_media(&decoded)) {
+        // Check bundled media first.
+        if let Some(found) = lookup(media_lookup, res).or_else(|| lookup(media_lookup, &decoded)) {
             return found;
         }
 
         // Check bundled pages (for links), preserving `#fragment` when present.
-        if !is_image {
-            let lookup_page = |candidate: &str| -> Option<String> {
-                page_lookup
-                    .get(candidate)
-                    .or_else(|| page_lookup.get(&candidate.to_ascii_lowercase()))
-                    .or_else(|| page_lookup.get(&clean_notion_path(candidate)))
-                    .cloned()
+        if !is_image
+            && let Some(anchor) = lookup(page_lookup, res).or_else(|| lookup(page_lookup, &decoded))
+        {
+            return match frag {
+                Some(f) if !f.is_empty() => {
+                    format!("#{}", slugify(&percent_decode_str(f)))
+                }
+                _ => anchor,
             };
-            if let Some(anchor) = lookup_page(res).or_else(|| lookup_page(&decoded)) {
-                return match frag {
-                    Some(f) if !f.is_empty() => {
-                        format!("#{}", slugify(&percent_decode_str(f)))
-                    }
-                    _ => anchor,
-                };
-            }
         }
 
         if has_notion_uuid_in_path(raw_url) {
@@ -523,7 +482,7 @@ fn parse_notion_markdown(
 fn split_notion_md_properties(text: &str) -> (Option<String>, Vec<(String, String)>, String) {
     let lines: Vec<&str> = text.lines().collect();
     let mut idx = 0usize;
-    while idx < lines.len() && lines[idx].trim().is_empty() {
+    while lines.get(idx).is_some_and(|l| l.trim().is_empty()) {
         idx += 1;
     }
     let Some(first) = lines.get(idx) else {
@@ -536,13 +495,12 @@ fn split_notion_md_properties(text: &str) -> (Option<String>, Vec<(String, Strin
     let after_title = idx + 1;
     let mut scan = after_title;
     // Allow at most one blank line between `# Title` and property block.
-    if scan < lines.len() && lines[scan].trim().is_empty() {
+    if lines.get(scan).is_some_and(|l| l.trim().is_empty()) {
         scan += 1;
     }
     let mut props: Vec<(String, String)> = Vec::new();
     let mut prop_end = scan;
-    while prop_end < lines.len() {
-        let line = lines[prop_end];
+    while let Some(&line) = lines.get(prop_end) {
         if line.trim().is_empty() {
             break;
         }
@@ -554,13 +512,16 @@ fn split_notion_md_properties(text: &str) -> (Option<String>, Vec<(String, Strin
             break;
         }
     }
-    let is_property_block =
-        props.len() >= 2 || (props.len() == 1 && is_known_notion_property(&props[0].0));
+    let is_property_block = props.len() >= 2
+        || (props.len() == 1
+            && props
+                .first()
+                .is_some_and(|(k, _)| is_known_notion_property(k)));
     if is_property_block {
-        let rest = lines[prop_end..].join("\n");
+        let rest = lines.get(prop_end..).unwrap_or_default().join("\n");
         (Some(title), props, rest)
     } else {
-        let rest = lines[after_title..].join("\n");
+        let rest = lines.get(after_title..).unwrap_or_default().join("\n");
         (Some(title), Vec::new(), rest)
     }
 }
@@ -641,7 +602,9 @@ fn build_properties_table(properties: &[(String, String)]) -> Block {
         align: Alignment::AlignDefault,
         row_span: 1,
         col_span: 1,
-        content: vec![Block::Plain(vec![Inline::Str(Text::from(s))])],
+        content: vec![Block::Plain(vec![Inline::Str(
+            weavon_core::shared::text_from(s),
+        )])],
     };
     let head = TableHead {
         attr: Attr::default(),
@@ -658,7 +621,11 @@ fn build_properties_table(properties: &[(String, String)]) -> Block {
         })
         .collect();
     Block::Table(Box::new(Table {
-        attr: Attr::new("", vec![Text::from("notion-properties")], Vec::new()),
+        attr: Attr::new(
+            "",
+            vec![weavon_core::shared::text_from("notion-properties")],
+            Vec::new(),
+        ),
         caption: Caption::default(),
         col_specs: vec![
             ColSpec {
@@ -709,8 +676,7 @@ fn parse_notion_md_chunks(
         Ok(())
     };
 
-    while i < lines.len() {
-        let line = lines[i];
+    while let Some(&line) = lines.get(i) {
         let trimmed = line.trim();
 
         // Track fenced code blocks so `<aside>` / `<details>` inside code stay literal.
@@ -756,9 +722,9 @@ fn parse_notion_md_chunks(
             let body = parse_notion_md_chunks(&body_md, depth + 1, md_opts, context)?;
             blocks.push(make_callout_block(
                 CalloutKind::Note,
-                summary.map(Text::from),
+                summary.map(weavon_core::shared::text_owned),
                 CalloutCollapse::Closed,
-                vec![Text::from("toggle")],
+                vec![weavon_core::shared::text_from("toggle")],
                 body,
             ));
             i = next_i;
@@ -785,7 +751,10 @@ fn opening_fence(trimmed: &str) -> Option<(char, usize)> {
 
 fn is_closing_fence(trimmed: &str, ch: char, min_len: usize) -> bool {
     let count = trimmed.chars().take_while(|&c| c == ch).count();
-    count >= min_len && trimmed[count * ch.len_utf8()..].trim().is_empty()
+    count >= min_len
+        && trimmed
+            .get(count * ch.len_utf8()..)
+            .is_some_and(|s| s.trim().is_empty())
 }
 
 fn starts_with_tag_ci(trimmed: &str, prefix: &str) -> bool {
@@ -802,12 +771,15 @@ fn starts_with_tag_ci(trimmed: &str, prefix: &str) -> bool {
 fn collect_tag_block(lines: &[&str], start: usize, tag: &str) -> (String, usize) {
     let open_prefix = format!("<{tag}");
     let close_tag = format!("</{tag}>");
-    let first = lines[start].trim();
-    let after_open = first.find('>').map_or("", |end| &first[end + 1..]);
+    let first = lines.get(start).map_or("", |l| l.trim());
+    let after_open = first.split_once('>').map_or("", |(_, rest)| rest);
 
     // Single-line `<aside>...</aside>`.
     if let Some(close_pos) = find_ascii_ci(after_open, &close_tag) {
-        return (after_open[..close_pos].trim().to_owned(), start + 1);
+        return (
+            after_open.get(..close_pos).unwrap_or("").trim().to_owned(),
+            start + 1,
+        );
     }
 
     let mut inner = String::new();
@@ -818,8 +790,7 @@ fn collect_tag_block(lines: &[&str], start: usize, tag: &str) -> (String, usize)
 
     let mut depth = 1usize;
     let mut i = start + 1;
-    while i < lines.len() {
-        let line = lines[i];
+    while let Some(&line) = lines.get(i) {
         let trimmed = line.trim();
         if starts_with_tag_ci(trimmed, &open_prefix) {
             depth += 1;
@@ -828,7 +799,7 @@ fn collect_tag_block(lines: &[&str], start: usize, tag: &str) -> (String, usize)
         } else if let Some(close_pos) = find_ascii_ci(line, &close_tag) {
             depth -= 1;
             if depth == 0 {
-                let before = &line[..close_pos];
+                let before = line.get(..close_pos).unwrap_or("");
                 if !before.trim().is_empty() {
                     inner.push_str(before);
                     inner.push('\n');
@@ -857,20 +828,20 @@ fn find_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
 
 fn extract_details_summary(inner: &str) -> (Option<String>, String) {
     if let Some(open) = find_ascii_ci(inner, "<summary")
-        && let Some(gt_rel) = inner[open..].find('>')
+        && let Some(gt_rel) = inner.get(open..).and_then(|s| s.find('>'))
     {
         let content_start = open + gt_rel + 1;
-        if let Some(close_rel) = find_ascii_ci(&inner[content_start..], "</summary>") {
-            let summary = inner[content_start..content_start + close_rel]
-                .trim()
-                .to_owned();
-            let after_close = content_start + close_rel + "</summary>".len();
+        if let Some(after_open) = inner.get(content_start..)
+            && let Some(close_rel) = find_ascii_ci(after_open, "</summary>")
+        {
+            let summary = after_open.get(..close_rel).unwrap_or("").trim().to_owned();
+            let after_close = close_rel + "</summary>".len();
             let mut rest = String::new();
-            rest.push_str(inner[..open].trim());
+            rest.push_str(inner.get(..open).unwrap_or("").trim());
             if !rest.is_empty() {
                 rest.push('\n');
             }
-            rest.push_str(inner[after_close..].trim_start());
+            rest.push_str(after_open.get(after_close..).unwrap_or("").trim_start());
             return ((!summary.is_empty()).then_some(summary), rest);
         }
     }
@@ -881,9 +852,9 @@ fn extract_callout_icon_and_body(inner: &str) -> (CalloutKind, String) {
     let mut rest = inner.trim_start();
     // Strip leading Notion icon `<img ...>` tag if present.
     if starts_with_tag_ci(rest, "<img")
-        && let Some(gt) = rest.find('>')
+        && let Some((_, tail)) = rest.split_once('>')
     {
-        rest = rest[gt + 1..].trim_start();
+        rest = tail.trim_start();
     }
     if let Some((kind, after)) = match_callout_emoji(rest) {
         return (kind, after.trim_start().to_owned());
@@ -957,8 +928,7 @@ fn rewrite_notion_html(input: &str) -> RewrittenNotionHtml {
     let mut skip_depth = 0usize;
     let mut i = 0usize;
 
-    while i < tokens.tokens.len() {
-        let token = &tokens.tokens[i];
+    while let Some(token) = tokens.tokens.get(i) {
         match &token.kind {
             BorrowedTokenKind::Text(t) => {
                 if skip_depth == 0 {
@@ -1084,7 +1054,12 @@ fn rewrite_notion_html(input: &str) -> RewrittenNotionHtml {
                 let cleaned: Vec<(Text, Text)> = attrs
                     .iter()
                     .filter(|(k, _)| !k.eq_ignore_ascii_case("style"))
-                    .map(|(k, v)| (Text::from(k.as_ref()), Text::from(v.as_ref())))
+                    .map(|(k, v)| {
+                        (
+                            weavon_core::shared::text_from(k.as_ref()),
+                            weavon_core::shared::text_from(v.as_ref()),
+                        )
+                    })
                     .collect();
                 render_open(name, &cleaned, &mut out);
                 if !is_html_void(&lower) && stack.len() < 512 {
@@ -1134,23 +1109,7 @@ fn has_class(class_attr: &str, needle: &str) -> bool {
 }
 
 fn is_html_void(lower: &str) -> bool {
-    lower.starts_with(['!', '?'])
-        || matches!(
-            lower,
-            "area"
-                | "base"
-                | "br"
-                | "col"
-                | "embed"
-                | "hr"
-                | "img"
-                | "input"
-                | "link"
-                | "meta"
-                | "source"
-                | "track"
-                | "wbr"
-        )
+    lower.starts_with(['!', '?']) || is_void_tag(lower)
 }
 
 fn peek_element_text(
@@ -1161,8 +1120,10 @@ fn peek_element_text(
     let mut out = String::new();
     let mut depth = 1usize;
     let mut i = start + 1;
-    while i < tokens.tokens.len() && depth > 0 {
-        match &tokens.tokens[i].kind {
+    while depth > 0
+        && let Some(tok) = tokens.tokens.get(i)
+    {
+        match &tok.kind {
             BorrowedTokenKind::Open(n, _) if n.eq_ignore_ascii_case(tag_lower) => depth += 1,
             BorrowedTokenKind::Close(n) if n.eq_ignore_ascii_case(tag_lower) => depth -= 1,
             BorrowedTokenKind::Text(t) => out.push_str(t),
@@ -1189,8 +1150,10 @@ fn peek_details_summary(
 ) -> Option<String> {
     let mut depth = 1usize;
     let mut i = start + 1;
-    while i < tokens.tokens.len() && depth > 0 {
-        match &tokens.tokens[i].kind {
+    while depth > 0
+        && let Some(tok) = tokens.tokens.get(i)
+    {
+        match &tok.kind {
             BorrowedTokenKind::Open(n, _) if n.eq_ignore_ascii_case("details") => depth += 1,
             BorrowedTokenKind::Close(n) if n.eq_ignore_ascii_case("details") => depth -= 1,
             BorrowedTokenKind::Open(n, _) if depth == 1 && n.eq_ignore_ascii_case("summary") => {
@@ -1216,9 +1179,9 @@ fn extract_notion_html_table_meta(blocks: &[Block], meta: &mut Meta) {
                 .iter()
                 .chain(table.bodies.iter().flat_map(|b| b.body.iter()))
             {
-                if row.cells.len() >= 2 {
-                    let k = cell_text(&row.cells[0]);
-                    let v = cell_text(&row.cells[1]);
+                if let [c0, c1, ..] = row.cells.as_slice() {
+                    let k = cell_text(c0);
+                    let v = cell_text(c1);
                     if !k.is_empty() && !v.is_empty() {
                         props.push((k, v));
                     }

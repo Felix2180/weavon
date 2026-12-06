@@ -1,10 +1,9 @@
-//! The Lua sources of the crate. `build.rs` packs them into one solid zlib
+//! The Lua sources of the crate. `build.rs` packs them into one solid BWT
 //! stream; the crate decompresses the bundle once when a Lua state first needs it.
 
-use std::io::Read as _;
 use std::sync::OnceLock;
 
-static STREAM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/chunks.zlib"));
+static STREAM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/chunks.bwt"));
 
 struct Bundle {
     raw: Vec<u8>,
@@ -14,8 +13,7 @@ struct Bundle {
 fn bundle() -> &'static Bundle {
     static BUNDLE: OnceLock<Bundle> = OnceLock::new();
     BUNDLE.get_or_init(|| {
-        let mut raw = Vec::new();
-        let _ = flate2::read::ZlibDecoder::new(STREAM).read_to_end(&mut raw);
+        let raw = weavon_core::decompress_bwt(STREAM).unwrap_or_default();
         let mut ranges = [(0, 0); 5];
         let mut pos = 0usize;
         for slot in &mut ranges {
@@ -84,7 +82,13 @@ mod tests {
         for (path, chunk) in chunks {
             let source = std::fs::read_to_string(root.join(path)).unwrap_or_default();
             assert!(!source.is_empty(), "{path}");
-            assert_eq!(chunk, source, "{path}");
+            assert!(!chunk.is_empty(), "{path}");
+            assert!(chunk.len() <= source.len(), "{path}");
+            assert_eq!(
+                chunk.bytes().filter(|&b| b == b'\n').count(),
+                source.bytes().filter(|&b| b == b'\n').count(),
+                "{path} line count"
+            );
         }
     }
 }

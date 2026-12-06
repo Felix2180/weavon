@@ -298,36 +298,38 @@ fn parse_alpha_u8(token: &str) -> Option<u8> {
 
 fn parse_rgb_func(args: &str) -> Option<Color> {
     let parts = split_func_args(args);
-    if parts.len() != 3 && parts.len() != 4 {
-        return None;
-    }
-    let r = parse_channel_u8(parts[0])?;
-    let g = parse_channel_u8(parts[1])?;
-    let b = parse_channel_u8(parts[2])?;
-    let a = if let Some(alpha) = parts.get(3) {
-        parse_alpha_u8(alpha)?
-    } else {
-        255
+    let (p0, p1, p2, alpha) = match parts.as_slice() {
+        [a, b, c] => (a, b, c, None),
+        [a, b, c, d] => (a, b, c, Some(*d)),
+        _ => return None,
+    };
+    let r = parse_channel_u8(p0)?;
+    let g = parse_channel_u8(p1)?;
+    let b = parse_channel_u8(p2)?;
+    let a = match alpha {
+        Some(alpha) => parse_alpha_u8(alpha)?,
+        None => 255,
     };
     Some(Color::rgba(r, g, b, a))
 }
 
 fn parse_hsl_func(args: &str) -> Option<Color> {
     let parts = split_func_args(args);
-    if parts.len() != 3 && parts.len() != 4 {
-        return None;
-    }
-    let h_str = parts[0].strip_suffix("deg").unwrap_or(parts[0]);
+    let (p0, p1, p2, alpha) = match parts.as_slice() {
+        [a, b, c] => (a, b, c, None),
+        [a, b, c, d] => (a, b, c, Some(*d)),
+        _ => return None,
+    };
+    let h_str = p0.strip_suffix("deg").unwrap_or(p0);
     let h: f64 = h_str.parse().ok()?;
-    let s: f64 = parts[1].strip_suffix('%')?.parse().ok()?;
-    let l: f64 = parts[2].strip_suffix('%')?.parse().ok()?;
+    let s: f64 = p1.strip_suffix('%')?.parse().ok()?;
+    let l: f64 = p2.strip_suffix('%')?.parse().ok()?;
     if !h.is_finite() || !s.is_finite() || !l.is_finite() {
         return None;
     }
-    let a = if let Some(alpha) = parts.get(3) {
-        parse_alpha_u8(alpha)?
-    } else {
-        255
+    let a = match alpha {
+        Some(alpha) => parse_alpha_u8(alpha)?,
+        None => 255,
     };
     let h = ((h % 360.0) + 360.0) % 360.0 / 360.0;
     let s = (s / 100.0).clamp(0.0, 1.0);
@@ -364,166 +366,173 @@ fn parse_hsl_func(args: &str) -> Option<Color> {
     ))
 }
 
-fn rgb_hex(packed: u32) -> Color {
-    Color::rgb(
-        ((packed >> 16) & 0xFF) as u8,
-        ((packed >> 8) & 0xFF) as u8,
-        (packed & 0xFF) as u8,
-    )
-}
+/// Packed SVG / CSS3 named color table: repeated `[name_len, name..., r, g, b]`.
+const NAMED_CSS_COLORS: &[u8] = b"\
+    \x09aliceblue\xf0\xf8\xff\
+    \x0cantiquewhite\xfa\xeb\xd7\
+    \x04aqua\x00\xff\xff\
+    \x0aaquamarine\x7f\xff\xd4\
+    \x05azure\xf0\xff\xff\
+    \x05beige\xf5\xf5\xdc\
+    \x06bisque\xff\xe4\xc4\
+    \x05black\x00\x00\x00\
+    \x0eblanchedalmond\xff\xeb\xcd\
+    \x04blue\x00\x00\xff\
+    \x0ablueviolet\x8a\x2b\xe2\
+    \x05brown\xa5\x2a\x2a\
+    \x09burlywood\xde\xb8\x87\
+    \x09cadetblue\x5f\x9e\xa0\
+    \x0achartreuse\x7f\xff\x00\
+    \x09chocolate\xd2\x69\x1e\
+    \x05coral\xff\x7f\x50\
+    \x0ecornflowerblue\x64\x95\xed\
+    \x08cornsilk\xff\xf8\xdc\
+    \x07crimson\xdc\x14\x3c\
+    \x04cyan\x00\xff\xff\
+    \x08darkblue\x00\x00\x8b\
+    \x08darkcyan\x00\x8b\x8b\
+    \x0ddarkgoldenrod\xb8\x86\x0b\
+    \x08darkgray\xa9\xa9\xa9\
+    \x09darkgreen\x00\x64\x00\
+    \x08darkgrey\xa9\xa9\xa9\
+    \x09darkkhaki\xbd\xb7\x6b\
+    \x0bdarkmagenta\x8b\x00\x8b\
+    \x0edarkolivegreen\x55\x6b\x2f\
+    \x0adarkorange\xff\x8c\x00\
+    \x0adarkorchid\x99\x32\xcc\
+    \x07darkred\x8b\x00\x00\
+    \x0adarksalmon\xe9\x96\x7a\
+    \x0cdarkseagreen\x8f\xbc\x8f\
+    \x0ddarkslateblue\x48\x3d\x8b\
+    \x0ddarkslategray\x2f\x4f\x4f\
+    \x0ddarkslategrey\x2f\x4f\x4f\
+    \x0ddarkturquoise\x00\xce\xd1\
+    \x0adarkviolet\x94\x00\xd3\
+    \x08deeppink\xff\x14\x93\
+    \x0bdeepskyblue\x00\xbf\xff\
+    \x07dimgray\x69\x69\x69\
+    \x07dimgrey\x69\x69\x69\
+    \x0adodgerblue\x1e\x90\xff\
+    \x09firebrick\xb2\x22\x22\
+    \x0bfloralwhite\xff\xfa\xf0\
+    \x0bforestgreen\x22\x8b\x22\
+    \x07fuchsia\xff\x00\xff\
+    \x09gainsboro\xdc\xdc\xdc\
+    \x0aghostwhite\xf8\xf8\xff\
+    \x04gold\xff\xd7\x00\
+    \x09goldenrod\xda\xa5\x20\
+    \x04gray\x80\x80\x80\
+    \x05green\x00\x80\x00\
+    \x0bgreenyellow\xad\xff\x2f\
+    \x04grey\x80\x80\x80\
+    \x08honeydew\xf0\xff\xf0\
+    \x07hotpink\xff\x69\xb4\
+    \x09indianred\xcd\x5c\x5c\
+    \x06indigo\x4b\x00\x82\
+    \x05ivory\xff\xff\xf0\
+    \x05khaki\xf0\xe6\x8c\
+    \x08lavender\xe6\xe6\xfa\
+    \x0dlavenderblush\xff\xf0\xf5\
+    \x09lawngreen\x7c\xfc\x00\
+    \x0clemonchiffon\xff\xfa\xcd\
+    \x09lightblue\xad\xd8\xe6\
+    \x0alightcoral\xf0\x80\x80\
+    \x09lightcyan\xe0\xff\xff\
+    \x14lightgoldenrodyellow\xfa\xfa\xd2\
+    \x09lightgray\xd3\xd3\xd3\
+    \x0alightgreen\x90\xee\x90\
+    \x09lightgrey\xd3\xd3\xd3\
+    \x09lightpink\xff\xb6\xc1\
+    \x0blightsalmon\xff\xa0\x7a\
+    \x0dlightseagreen\x20\xb2\xaa\
+    \x0clightskyblue\x87\xce\xfa\
+    \x0elightslategray\x77\x88\x99\
+    \x0elightslategrey\x77\x88\x99\
+    \x0elightsteelblue\xb0\xc4\xde\
+    \x0blightyellow\xff\xff\xe0\
+    \x04lime\x00\xff\x00\
+    \x09limegreen\x32\xcd\x32\
+    \x05linen\xfa\xf0\xe6\
+    \x07magenta\xff\x00\xff\
+    \x06maroon\x80\x00\x00\
+    \x10mediumaquamarine\x66\xcd\xaa\
+    \x0amediumblue\x00\x00\xcd\
+    \x0cmediumorchid\xba\x55\xd3\
+    \x0cmediumpurple\x93\x70\xdb\
+    \x0emediumseagreen\x3c\xb3\x71\
+    \x0fmediumslateblue\x7b\x68\xee\
+    \x11mediumspringgreen\x00\xfa\x9a\
+    \x0fmediumturquoise\x48\xd1\xcc\
+    \x0fmediumvioletred\xc7\x15\x85\
+    \x0cmidnightblue\x19\x19\x70\
+    \x09mintcream\xf5\xff\xfa\
+    \x09mistyrose\xff\xe4\xe1\
+    \x08moccasin\xff\xe4\xb5\
+    \x0bnavajowhite\xff\xde\xad\
+    \x04navy\x00\x00\x80\
+    \x07oldlace\xfd\xf5\xe6\
+    \x05olive\x80\x80\x00\
+    \x09olivedrab\x6b\x8e\x23\
+    \x06orange\xff\xa5\x00\
+    \x09orangered\xff\x45\x00\
+    \x06orchid\xda\x70\xd6\
+    \x0dpalegoldenrod\xee\xe8\xaa\
+    \x09palegreen\x98\xfb\x98\
+    \x0dpaleturquoise\xaf\xee\xee\
+    \x0dpalevioletred\xdb\x70\x93\
+    \x0apapayawhip\xff\xef\xd5\
+    \x09peachpuff\xff\xda\xb9\
+    \x04peru\xcd\x85\x3f\
+    \x04pink\xff\xc0\xcb\
+    \x04plum\xdd\xa0\xdd\
+    \x0apowderblue\xb0\xe0\xe6\
+    \x06purple\x80\x00\x80\
+    \x0drebeccapurple\x66\x33\x99\
+    \x03red\xff\x00\x00\
+    \x09rosybrown\xbc\x8f\x8f\
+    \x09royalblue\x41\x69\xe1\
+    \x0bsaddlebrown\x8b\x45\x13\
+    \x06salmon\xfa\x80\x72\
+    \x0asandybrown\xf4\xa4\x60\
+    \x08seagreen\x2e\x8b\x57\
+    \x08seashell\xff\xf5\xee\
+    \x06sienna\xa0\x52\x2d\
+    \x06silver\xc0\xc0\xc0\
+    \x07skyblue\x87\xce\xeb\
+    \x09slateblue\x6a\x5a\xcd\
+    \x09slategray\x70\x80\x90\
+    \x09slategrey\x70\x80\x90\
+    \x04snow\xff\xfa\xfa\
+    \x0bspringgreen\x00\xff\x7f\
+    \x09steelblue\x46\x82\xb4\
+    \x03tan\xd2\xb4\x8c\
+    \x04teal\x00\x80\x80\
+    \x07thistle\xd8\xbf\xd8\
+    \x06tomato\xff\x63\x47\
+    \x09turquoise\x40\xe0\xd0\
+    \x06violet\xee\x82\xee\
+    \x05wheat\xf5\xde\xb3\
+    \x05white\xff\xff\xff\
+    \x0awhitesmoke\xf5\xf5\xf5\
+    \x06yellow\xff\xff\x00\
+    \x0byellowgreen\x9a\xcd\x32";
 
 /// Resolves standard SVG / CSS3 named colors (lowercase input).
 fn named_css_color(name: &str) -> Option<Color> {
-    let hex: u32 = match name {
-        // Neutrals and grays
-        "black" => 0x000000,
-        "white" => 0xFFFFFF,
-        "gray" | "grey" => 0x808080,
-        "silver" => 0xC0C0C0,
-        "darkgray" | "darkgrey" => 0xA9A9A9,
-        "dimgray" | "dimgrey" => 0x696969,
-        "lightgray" | "lightgrey" => 0xD3D3D3,
-        "gainsboro" => 0xDCDCDC,
-        "whitesmoke" => 0xF5F5F5,
-        "snow" => 0xFFFAFA,
-        "ghostwhite" => 0xF8F8FF,
-        "floralwhite" => 0xFFFAF0,
-        "ivory" => 0xFFFFF0,
-        "linen" => 0xFAF0E6,
-        "oldlace" => 0xFDF5E6,
-        "seashell" => 0xFFF5EE,
-        "mintcream" => 0xF5FFFA,
-        "azure" => 0xF0FFFF,
-        "aliceblue" => 0xF0F8FF,
-        "honeydew" => 0xF0FFF0,
-        "lavenderblush" => 0xFFF0F5,
-        "mistyrose" => 0xFFE4E1,
-        "slategray" | "slategrey" => 0x708090,
-        "lightslategray" | "lightslategrey" => 0x778899,
-        "darkslategray" | "darkslategrey" => 0x2F4F4F,
-        // Reds and pinks
-        "red" => 0xFF0000,
-        "darkred" => 0x8B0000,
-        "maroon" => 0x800000,
-        "firebrick" => 0xB22222,
-        "crimson" => 0xDC143C,
-        "indianred" => 0xCD5C5C,
-        "lightcoral" => 0xF08080,
-        "salmon" => 0xFA8072,
-        "darksalmon" => 0xE9967A,
-        "lightsalmon" => 0xFFA07A,
-        "coral" => 0xFF7F50,
-        "tomato" => 0xFF6347,
-        "orangered" => 0xFF4500,
-        "pink" => 0xFFC0CB,
-        "lightpink" => 0xFFB6C1,
-        "hotpink" => 0xFF69B4,
-        "deeppink" => 0xFF1493,
-        "palevioletred" => 0xDB7093,
-        "mediumvioletred" => 0xC71585,
-        // Oranges, yellows, and warm creams
-        "orange" => 0xFFA500,
-        "darkorange" => 0xFF8C00,
-        "gold" => 0xFFD700,
-        "yellow" => 0xFFFF00,
-        "lightyellow" => 0xFFFFE0,
-        "lemonchiffon" => 0xFFFACD,
-        "lightgoldenrodyellow" => 0xFAFAD2,
-        "papayawhip" => 0xFFEFD5,
-        "moccasin" => 0xFFE4B5,
-        "peachpuff" => 0xFFDAB9,
-        "palegoldenrod" => 0xEEE8AA,
-        "khaki" => 0xF0E68C,
-        "darkkhaki" => 0xBDB76B,
-        "cornsilk" => 0xFFF8DC,
-        "blanchedalmond" => 0xFFEBCD,
-        "bisque" => 0xFFE4C4,
-        "navajowhite" => 0xFFDEAD,
-        "wheat" => 0xF5DEB3,
-        "antiquewhite" => 0xFAEBD7,
-        "beige" => 0xF5F5DC,
-        // Browns and earth tones
-        "brown" => 0xA52A2A,
-        "saddlebrown" => 0x8B4513,
-        "sienna" => 0xA0522D,
-        "chocolate" => 0xD2691E,
-        "peru" => 0xCD853F,
-        "sandybrown" => 0xF4A460,
-        "burlywood" => 0xDEB887,
-        "tan" => 0xD2B48C,
-        "rosybrown" => 0xBC8F8F,
-        "goldenrod" => 0xDAA520,
-        "darkgoldenrod" => 0xB8860B,
-        // Greens
-        "green" => 0x008000,
-        "lime" => 0x00FF00,
-        "limegreen" => 0x32CD32,
-        "darkgreen" => 0x006400,
-        "forestgreen" => 0x228B22,
-        "seagreen" => 0x2E8B57,
-        "mediumseagreen" => 0x3CB371,
-        "darkseagreen" => 0x8FBC8F,
-        "lightgreen" => 0x90EE90,
-        "palegreen" => 0x98FB98,
-        "springgreen" => 0x00FF7F,
-        "mediumspringgreen" => 0x00FA9A,
-        "lawngreen" => 0x7CFC00,
-        "chartreuse" => 0x7FFF00,
-        "greenyellow" => 0xADFF2F,
-        "yellowgreen" => 0x9ACD32,
-        "olivedrab" => 0x6B8E23,
-        "olive" => 0x808000,
-        "darkolivegreen" => 0x556B2F,
-        // Cyans, teals, and blues
-        "cyan" | "aqua" => 0x00FFFF,
-        "lightcyan" => 0xE0FFFF,
-        "paleturquoise" => 0xAFEEEE,
-        "aquamarine" => 0x7FFFD4,
-        "turquoise" => 0x40E0D0,
-        "mediumturquoise" => 0x48D1CC,
-        "darkturquoise" => 0x00CED1,
-        "mediumaquamarine" => 0x66CDAA,
-        "lightseagreen" => 0x20B2AA,
-        "cadetblue" => 0x5F9EA0,
-        "darkcyan" => 0x008B8B,
-        "teal" => 0x008080,
-        "blue" => 0x0000FF,
-        "mediumblue" => 0x0000CD,
-        "darkblue" => 0x00008B,
-        "navy" => 0x000080,
-        "midnightblue" => 0x191970,
-        "royalblue" => 0x4169E1,
-        "cornflowerblue" => 0x6495ED,
-        "dodgerblue" => 0x1E90FF,
-        "deepskyblue" => 0x00BFFF,
-        "skyblue" => 0x87CEEB,
-        "lightskyblue" => 0x87CEFA,
-        "steelblue" => 0x4682B4,
-        "lightsteelblue" => 0xB0C4DE,
-        "lightblue" => 0xADD8E6,
-        "powderblue" => 0xB0E0E6,
-        // Purples and magentas
-        "purple" => 0x800080,
-        "indigo" => 0x4B0082,
-        "rebeccapurple" => 0x663399,
-        "blueviolet" => 0x8A2BE2,
-        "darkviolet" => 0x9400D3,
-        "darkorchid" => 0x9932CC,
-        "darkmagenta" => 0x8B008B,
-        "mediumorchid" => 0xBA55D3,
-        "mediumpurple" => 0x9370DB,
-        "slateblue" => 0x6A5ACD,
-        "darkslateblue" => 0x483D8B,
-        "mediumslateblue" => 0x7B68EE,
-        "magenta" | "fuchsia" => 0xFF00FF,
-        "orchid" => 0xDA70D6,
-        "violet" => 0xEE82EE,
-        "plum" => 0xDDA0DD,
-        "thistle" => 0xD8BFD8,
-        "lavender" => 0xE6E6FA,
-        _ => return None,
-    };
-    Some(rgb_hex(hex))
+    let target = name.as_bytes();
+    let mut i = 0;
+    while let Some(&len_b) = NAMED_CSS_COLORS.get(i) {
+        let len = usize::from(len_b);
+        let start = i + 1;
+        let end = start + len;
+        if NAMED_CSS_COLORS.get(start..end) == Some(target)
+            && let Some(&[r, g, b]) = NAMED_CSS_COLORS.get(end..end + 3)
+        {
+            return Some(Color::rgb(r, g, b));
+        }
+        i = end + 3;
+    }
+    None
 }
 
 /// Coordinate system for gradient geometry.

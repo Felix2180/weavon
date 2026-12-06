@@ -1,12 +1,7 @@
 use weavon_ast::Text;
 
-use super::commands::{
-    ALPHABETS, MEDIUM, NEGATIVE, NORMAL, TEXT_EDGE, THICK, THIN, lookup, symbol,
-};
-use super::{
-    EXPECTING_DOLLAR, EXPECTING_TEXT, LIMIT_FUNCS, Parsed, Parser, Stop, char_text, flatten,
-    is_tex_space, single,
-};
+use super::commands::{MEDIUM, NEGATIVE, NORMAL, TEXT_EDGE, THICK, THIN, lookup_alphabet, symbol};
+use super::{Expect, LIMIT_FUNCS, Parsed, Parser, Stop, char_text, flatten, is_tex_space, single};
 use crate::render::{variant_char, variant_chars};
 use crate::tree::{Alphabet, Class, Exp};
 
@@ -106,7 +101,7 @@ impl Parser {
                 }
                 '\\' => {
                     let name = self.control_name()?;
-                    let alphabet = lookup(ALPHABETS, &name).map(|alphabet| alphabet.other);
+                    let alphabet = lookup_alphabet(&name).map(|alphabet| alphabet.other);
                     match (name.as_str(), alphabet, symbol(&name)) {
                         (",", _, _) => out.push('\u{2006}'),
                         (" ", _, _) => out.push('\u{a0}'),
@@ -202,7 +197,7 @@ impl Parser {
         };
         loop {
             let Some(c) = self.peek() else {
-                return self.fail(format!("unexpected eof\n  {EXPECTING_TEXT}"));
+                return self.fail_expect("unexpected eof", Expect::Text);
             };
             self.pos += 1;
             match c {
@@ -215,7 +210,7 @@ impl Parser {
                     flush(&mut text, pieces);
                     // Math in text cannot start with white space or a comment.
                     if let Some(c) = self.peek().filter(|c| *c == '%' || is_tex_space(*c)) {
-                        return self.fail(format!("unexpected \"{c}\"\n  {EXPECTING_DOLLAR}"));
+                        return self.fail_expect(&format!("unexpected \"{c}\""), Expect::Dollar);
                     }
                     // Nor with a command that the oracle reads as white space.
                     if ["label", "tag", "nonumber", "allowbreak"]

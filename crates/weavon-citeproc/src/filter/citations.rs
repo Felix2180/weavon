@@ -345,7 +345,7 @@ pub(super) const LOCATOR_NAMES: [&str; 17] = [
 pub(super) fn locator_terms(locale: &Locale, names: &[&str]) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for &name in names {
-        for (_, text) in locale.terms.get(name).into_iter().flatten() {
+        for (_, text) in locale.term_list(name).into_iter().flatten() {
             let text = text.to_lowercase();
             if !text.is_empty() && !out.iter().any(|(t, _)| *t == text) {
                 out.push((text, name.to_owned()));
@@ -528,18 +528,18 @@ pub(super) fn parse_locator(
         let Some(end) = end else {
             return unchanged();
         };
-        let mut content = &us[i + 1..end];
+        let mut content = us.get(i + 1..end).unwrap_or_default();
         while is_space_unit(content.first()) {
-            content = &content[1..];
+            content = content.get(1..).unwrap_or_default();
         }
-        let rest = units_to_inlines(&us[end + 1..]);
+        let rest = units_to_inlines(us.get(end + 1..).unwrap_or_default());
         if content.is_empty() {
             return (None, rest);
         }
         let text = units_text(content);
         let located = match match_label(terms, content, 0) {
             Some((name, after)) => {
-                let locator = units_text(&content[after..]);
+                let locator = units_text(content.get(after..).unwrap_or_default());
                 (name, locator.trim_start().to_owned())
             }
             None => (String::new(), text),
@@ -584,7 +584,10 @@ pub(super) fn parse_locator(
             None => break,
         }
     }
-    (Some((label, locator)), units_to_inlines(&us[end..]))
+    (
+        Some((label, locator)),
+        units_to_inlines(us.get(end..).unwrap_or_default()),
+    )
 }
 
 /// The longest locator term at `start`, and the place after it. A term

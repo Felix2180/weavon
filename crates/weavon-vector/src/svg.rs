@@ -25,7 +25,13 @@ use crate::scene::{
 use crate::svg_path::{
     Cursor, ellipse_path, parse_path_data, parse_points, parse_transform, rect_path,
 };
-use crate::{SvgLimits, UnsupportedFeature, VectorError};
+use crate::{BoxVecErr, SvgLimits, UnsupportedFeature, VecResult, VectorError};
+
+#[cold]
+#[inline(never)]
+fn limit_err(limit: &'static str) -> BoxVecErr {
+    BoxVecErr(Box::new(VectorError::LimitExceeded(limit)))
+}
 
 /// One node in the flat SVG DOM arena.
 struct Node {
@@ -192,7 +198,7 @@ fn local_tag_name(raw: &str) -> &str {
     raw.rsplit_once(':').map_or(raw, |(_, local)| local)
 }
 
-fn build_dom(text: &str, limits: &SvgLimits) -> Result<(Vec<Node>, usize), VectorError> {
+fn build_dom(text: &str, limits: &SvgLimits) -> VecResult<(Vec<Node>, usize)> {
     let tokens = tokenize_borrowed(text);
     let mut nodes = vec![Node {
         tag: String::new(),
@@ -211,11 +217,11 @@ fn build_dom(text: &str, limits: &SvgLimits) -> Result<(Vec<Node>, usize), Vecto
                 }
                 element_count = element_count.saturating_add(1);
                 if element_count > limits.max_elements {
-                    return Err(VectorError::LimitExceeded("max_elements"));
+                    return Err(limit_err("max_elements"));
                 }
                 let depth = stack.len(); // 0 is synthetic document root
                 if depth > limits.max_depth {
-                    return Err(VectorError::LimitExceeded("max_depth"));
+                    return Err(limit_err("max_depth"));
                 }
                 let tag = local_tag_name(raw_name).to_owned();
                 let attrs = tokens
@@ -246,7 +252,11 @@ fn build_dom(text: &str, limits: &SvgLimits) -> Result<(Vec<Node>, usize), Vecto
                     .enumerate()
                     .skip(1)
                     .rev()
-                    .find(|(_, id)| nodes[**id].tag.eq_ignore_ascii_case(name))
+                    .find(|(_, id)| {
+                        nodes
+                            .get(**id)
+                            .is_some_and(|n| n.tag.eq_ignore_ascii_case(name))
+                    })
                     .map(|(idx, _)| idx)
                 {
                     stack.truncate(pos);
@@ -302,8 +312,8 @@ struct SvgParser<'a> {
     visited_elements: usize,
     use_expansions: usize,
     use_stack: Vec<usize>,
-    clip_cache: HashMap<ViewportCacheKey, CachedClip>,
-    gradient_cache: HashMap<ViewportCacheKey, Option<Paint>>,
+    clip_cache: Vec<(ViewportCacheKey, CachedClip)>,
+    gradient_cache: Vec<(ViewportCacheKey, Option<Paint>)>,
     viewport_w: f64,
     viewport_h: f64,
 }
@@ -322,14 +332,14 @@ impl<'a> SvgParser<'a> {
             visited_elements: 0,
             use_expansions: 0,
             use_stack: Vec::new(),
-            clip_cache: HashMap::new(),
-            gradient_cache: HashMap::new(),
+            clip_cache: Vec::new(),
+            gradient_cache: Vec::new(),
             viewport_w: 300.0,
             viewport_h: 150.0,
         }
     }
 
-    fn charge_visit(&mut self) -> Result<(), VectorError> {
+    fn charge_visit(&mut self) -> VecResult<()> {
         self.visited_elements = self.visited_elements.saturating_add(1);
         let limit = self
             .limits
@@ -337,24 +347,24 @@ impl<'a> SvgParser<'a> {
             .saturating_mul(4)
             .max(MAX_SCENE_ITEMS);
         if self.visited_elements > limit {
-            return Err(VectorError::LimitExceeded("max_scene_items"));
+            return Err(limit_err("max_scene_items"));
         }
         Ok(())
     }
 
-    fn charge_item(&mut self) -> Result<(), VectorError> {
+    fn charge_item(&mut self) -> VecResult<()> {
         self.total_items = self.total_items.saturating_add(1);
         if self.total_items > MAX_SCENE_ITEMS {
-            return Err(VectorError::LimitExceeded("max_scene_items"));
+            return Err(limit_err("max_scene_items"));
         }
         Ok(())
     }
 
-    fn charge_text_bytes(&mut self, bytes: usize) -> Result<(), VectorError> {
+    fn charge_text_bytes(&mut self, bytes: usize) -> VecResult<()> {
         let limit = self.limits.max_bytes.min(MAX_SCENE_TEXT_BYTES);
         self.total_text_bytes = self.total_text_bytes.saturating_add(bytes);
         if self.total_text_bytes > limit {
-            return Err(VectorError::LimitExceeded("max_text_bytes"));
+            return Err(limit_err("max_text_bytes"));
         }
         Ok(())
     }
@@ -426,14 +436,13 @@ impl<'a> SvgParser<'a> {
                 rest = skip_css_at_rule(rest);
                 continue;
             }
-            let Some(open) = rest.find('{') else { break };
-            let selectors_str = &rest[..open];
-            let after_open = &rest[open + 1..];
-            let Some(close) = after_open.find('}') else {
+            let Some((selectors_str, after_open)) = rest.split_once('{') else {
                 break;
             };
-            let body = &after_open[..close];
-            rest = &after_open[close + 1..];
+            let Some((body, tail)) = after_open.split_once('}') else {
+                break;
+            };
+            rest = tail;
 
             let decls = parse_style_decls(body);
             if decls.is_empty() {
@@ -454,12 +463,13 @@ impl<'a> SvgParser<'a> {
         }
     }
 
-    fn build_scene(&mut self, svg_id: usize) -> Result<Scene, VectorError> {
+    fn build_scene(&mut self, svg_id: usize) -> VecResult<Scene> {
         let (view_box, width, height) = {
-            let root = self
-                .nodes
-                .get(svg_id)
-                .ok_or_else(|| VectorError::InvalidSvg("invalid root node".to_owned()))?;
+            let root = self.nodes.get(svg_id).ok_or_else(|| {
+                BoxVecErr(Box::new(VectorError::InvalidSvg(
+                    "invalid root node".to_owned(),
+                )))
+            })?;
             let view_box = root.attr("viewBox").and_then(parse_view_box);
             let default_w = view_box.map_or(300.0, |vb| vb[2]);
             let default_h = view_box.map_or(150.0, |vb| vb[3]);
@@ -505,9 +515,9 @@ impl<'a> SvgParser<'a> {
         depth: usize,
         is_root_svg: bool,
         items: &mut Vec<Item>,
-    ) -> Result<(), VectorError> {
+    ) -> VecResult<()> {
         if depth > self.limits.max_depth {
-            return Err(VectorError::LimitExceeded("max_depth"));
+            return Err(limit_err("max_depth"));
         }
         self.charge_visit()?;
         let Some(node) = self.nodes.get(node_id) else {
@@ -673,11 +683,13 @@ impl<'a> SvgParser<'a> {
                     && let Some(&target_id) = self.ids.get(target_name)
                 {
                     if self.use_stack.contains(&target_id) {
-                        return Err(VectorError::UseCycle(target_name.to_owned()));
+                        return Err(BoxVecErr(Box::new(VectorError::UseCycle(
+                            target_name.to_owned(),
+                        ))));
                     }
                     self.use_expansions = self.use_expansions.saturating_add(1);
                     if self.use_expansions > self.limits.max_use_expansions {
-                        return Err(VectorError::LimitExceeded("max_use_expansions"));
+                        return Err(limit_err("max_use_expansions"));
                     }
                     let use_xform = xform.multiply(Transform::translate(ux, uy));
                     self.use_stack.push(target_id);
@@ -813,7 +825,7 @@ impl<'a> SvgParser<'a> {
         node_id: usize,
         tag: &str,
         font_size: f64,
-    ) -> Result<Vec<PathSeg>, VectorError> {
+    ) -> VecResult<Vec<PathSeg>> {
         let Some(node) = self.nodes.get(node_id) else {
             return Ok(Vec::new());
         };
@@ -895,10 +907,10 @@ impl<'a> SvgParser<'a> {
         Ok(segs)
     }
 
-    fn charge_segments(&mut self, count: usize) -> Result<(), VectorError> {
+    fn charge_segments(&mut self, count: usize) -> VecResult<()> {
         self.total_segments = self.total_segments.saturating_add(count);
         if self.total_segments > self.limits.max_path_segments {
-            return Err(VectorError::LimitExceeded("max_path_segments"));
+            return Err(limit_err("max_path_segments"));
         }
         Ok(())
     }
@@ -965,11 +977,11 @@ impl<'a> SvgParser<'a> {
     fn resolve_gradient(&mut self, id: &str) -> Option<Paint> {
         let &node_id = self.ids.get(id)?;
         let key = self.viewport_cache_key(node_id);
-        if let Some(cached) = self.gradient_cache.get(&key) {
+        if let Some((_, cached)) = self.gradient_cache.iter().find(|(k, _)| *k == key) {
             return cached.clone();
         }
         let paint = self.resolve_gradient_uncached(node_id);
-        self.gradient_cache.insert(key, paint.clone());
+        self.gradient_cache.push((key, paint.clone()));
         paint
     }
 
@@ -1119,12 +1131,12 @@ impl<'a> SvgParser<'a> {
         &mut self,
         id: &str,
         depth: usize,
-    ) -> Result<Option<(Arc<[(Vec<PathSeg>, FillRule)]>, Transform, bool)>, VectorError> {
+    ) -> VecResult<Option<(Arc<[(Vec<PathSeg>, FillRule)]>, Transform, bool)>> {
         let Some(&node_id) = self.ids.get(id) else {
             return Ok(None);
         };
         let key = self.viewport_cache_key(node_id);
-        if let Some(cached) = self.clip_cache.get(&key) {
+        if let Some((_, cached)) = self.clip_cache.iter().find(|(k, _)| *k == key) {
             return Ok(cached.clone());
         }
         let (is_clip, clip_xform, is_obb, children) = {
@@ -1143,7 +1155,7 @@ impl<'a> SvgParser<'a> {
             (is_clip, clip_xform, is_obb, children)
         };
         if !is_clip {
-            self.clip_cache.insert(key, None);
+            self.clip_cache.push((key, None));
             return Ok(None);
         }
         let mut paths = Vec::new();
@@ -1156,7 +1168,7 @@ impl<'a> SvgParser<'a> {
             let shared: Arc<[(Vec<PathSeg>, FillRule)]> = Arc::from(paths);
             Some((shared, clip_xform, is_obb))
         };
-        self.clip_cache.insert(key, resolved.clone());
+        self.clip_cache.push((key, resolved.clone()));
         Ok(resolved)
     }
 
@@ -1166,7 +1178,7 @@ impl<'a> SvgParser<'a> {
         segs: &[PathSeg],
         item_xform: Transform,
         depth: usize,
-    ) -> Result<Option<ClipPath>, VectorError> {
+    ) -> VecResult<Option<ClipPath>> {
         let Some([min_x, min_y, max_x, max_y]) = path_bounds(segs) else {
             return Ok(None);
         };
@@ -1186,9 +1198,9 @@ impl<'a> SvgParser<'a> {
         parent_xform: Transform,
         depth: usize,
         out: &mut Vec<(Vec<PathSeg>, FillRule)>,
-    ) -> Result<(), VectorError> {
+    ) -> VecResult<()> {
         if depth > self.limits.max_depth {
-            return Err(VectorError::LimitExceeded("max_depth"));
+            return Err(limit_err("max_depth"));
         }
         let (tag, local_xform, clip_rule, href) = {
             let Some(node) = self.nodes.get(node_id) else {
@@ -1227,7 +1239,7 @@ impl<'a> SvgParser<'a> {
                 {
                     self.use_expansions = self.use_expansions.saturating_add(1);
                     if self.use_expansions > self.limits.max_use_expansions {
-                        return Err(VectorError::LimitExceeded("max_use_expansions"));
+                        return Err(limit_err("max_use_expansions"));
                     }
                     self.use_stack.push(tid);
                     let res = self.collect_clip_shapes(tid, xform, depth + 1, out);
@@ -1251,7 +1263,7 @@ impl<'a> SvgParser<'a> {
         parent_xform: Transform,
         depth: usize,
         items: &mut Vec<Item>,
-    ) -> Result<(), VectorError> {
+    ) -> VecResult<()> {
         let Some(&node_id) = self.ids.get(marker_id) else {
             return Ok(());
         };
@@ -1333,7 +1345,7 @@ impl<'a> SvgParser<'a> {
         style: &StyleState,
         xform: Transform,
         items: &mut Vec<Item>,
-    ) -> Result<(), VectorError> {
+    ) -> VecResult<()> {
         let (base_x, base_y, child_count) = {
             let Some(node) = self.nodes.get(node_id) else {
                 return Ok(());
@@ -1442,7 +1454,7 @@ impl<'a> SvgParser<'a> {
         style: &StyleState,
         xform: Transform,
         items: &mut Vec<Item>,
-    ) -> Result<(), VectorError> {
+    ) -> VecResult<()> {
         self.charge_item()?;
         self.charge_text_bytes(text.len())?;
         let baseline_y = match style.dominant_baseline {
@@ -1500,9 +1512,9 @@ fn collect_nested_text(
     max_depth: usize,
     max_bytes: usize,
     out: &mut String,
-) -> Result<(), VectorError> {
+) -> VecResult<()> {
     if depth > max_depth {
-        return Err(VectorError::LimitExceeded("max_depth"));
+        return Err(limit_err("max_depth"));
     }
     let Some(node) = nodes.get(id) else {
         return Ok(());
@@ -1511,7 +1523,7 @@ fn collect_nested_text(
         match child {
             Child::Text(t) => {
                 if out.len().saturating_add(t.len()) > max_bytes.saturating_mul(2).max(4096) {
-                    return Err(VectorError::LimitExceeded("max_text_bytes"));
+                    return Err(limit_err("max_text_bytes"));
                 }
                 out.push_str(t);
             }
@@ -1523,7 +1535,7 @@ fn collect_nested_text(
     Ok(())
 }
 
-fn collapse_svg_text(raw: &str, max_bytes: usize) -> Result<String, VectorError> {
+fn collapse_svg_text(raw: &str, max_bytes: usize) -> VecResult<String> {
     let trimmed = raw.trim_matches(|c: char| c.is_ascii_whitespace());
     if trimmed.is_empty() {
         return Ok(String::new());
@@ -1534,14 +1546,14 @@ fn collapse_svg_text(raw: &str, max_bytes: usize) -> Result<String, VectorError>
         if ch.is_ascii_whitespace() {
             if !prev_ws {
                 if out.len() >= max_bytes {
-                    return Err(VectorError::LimitExceeded("max_text_bytes"));
+                    return Err(limit_err("max_text_bytes"));
                 }
                 out.push(' ');
                 prev_ws = true;
             }
         } else {
             if out.len().saturating_add(ch.len_utf8()) > max_bytes {
-                return Err(VectorError::LimitExceeded("max_text_bytes"));
+                return Err(limit_err("max_text_bytes"));
             }
             out.push(ch);
             prev_ws = false;
@@ -1712,16 +1724,12 @@ fn parse_paint_spec(raw: &str) -> Option<PaintSpec> {
 }
 
 fn extract_url_id(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    let open = trimmed.find('(')?;
-    if !trimmed[..open].trim().eq_ignore_ascii_case("url") {
+    let (prefix, after) = raw.trim().split_once('(')?;
+    if !prefix.trim().eq_ignore_ascii_case("url") {
         return None;
     }
-    let after = &trimmed[open + 1..];
-    let close = after.find(')')?;
-    let inner = after[..close]
-        .trim()
-        .trim_matches(|c| c == '\'' || c == '"');
+    let (inner, _) = after.split_once(')')?;
+    let inner = inner.trim().trim_matches(|c| c == '\'' || c == '"');
     inner.strip_prefix('#').map(str::to_owned)
 }
 
@@ -1788,11 +1796,10 @@ fn parse_fraction(raw: &str) -> Option<f64> {
 fn strip_css_comments(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
     let mut rest = css;
-    while let Some(start) = rest.find("/*") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 2..];
-        if let Some(end) = after.find("*/") {
-            rest = &after[end + 2..];
+    while let Some((before, after)) = rest.split_once("/*") {
+        out.push_str(before);
+        if let Some((_, tail)) = after.split_once("*/") {
+            rest = tail;
         } else {
             return out;
         }
@@ -1802,22 +1809,19 @@ fn strip_css_comments(css: &str) -> String {
 }
 
 fn skip_css_at_rule(rest: &str) -> &str {
-    let bytes = rest.as_bytes();
     let mut depth = 0usize;
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b';' if depth == 0 => return &rest[i + 1..],
+    for (i, &b) in rest.as_bytes().iter().enumerate() {
+        match b {
+            b';' if depth == 0 => return rest.get(i + 1..).unwrap_or(""),
             b'{' => depth += 1,
             b'}' => {
                 if depth <= 1 {
-                    return &rest[i + 1..];
+                    return rest.get(i + 1..).unwrap_or("");
                 }
                 depth -= 1;
             }
             _ => {}
         }
-        i += 1;
     }
     ""
 }

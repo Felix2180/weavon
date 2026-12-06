@@ -10,71 +10,33 @@ use crate::xml::parse_document;
 
 /// Parses a CSL locale file.
 pub fn parse_locale(text: &str, max_depth: usize) -> Result<Locale, CiteprocError> {
-    let root = parse_document(text, max_depth).map_err(|e| CiteprocError::Xml(e.0))?;
-    locale(&root)
+    let root = parse_document(text, max_depth).map_err(|e| CiteprocError::Xml(*e.0))?;
+    locale(&root).map_err(CiteprocError::from)
 }
 
-/// The primary dialect of each language that has one. `None` means the
-/// locale file has no region (for example `ar`).
-const PRIMARY_DIALECTS: [(&str, Option<&str>); 45] = [
-    ("af", Some("ZA")),
-    ("ar", None),
-    ("bg", Some("BG")),
-    ("ca", Some("AD")),
-    ("cs", Some("CZ")),
-    ("cy", Some("GB")),
-    ("da", Some("DK")),
-    ("de", Some("DE")),
-    ("el", Some("GR")),
-    ("en", Some("US")),
-    ("es", Some("ES")),
-    ("et", Some("EE")),
-    ("eu", None),
-    ("fa", Some("IR")),
-    ("fi", Some("FI")),
-    ("fr", Some("FR")),
-    ("he", Some("IL")),
-    ("hr", Some("HR")),
-    ("hu", Some("HU")),
-    ("id", Some("ID")),
-    ("is", Some("IS")),
-    ("it", Some("IT")),
-    ("ja", Some("JP")),
-    ("km", Some("KH")),
-    ("ko", Some("KR")),
-    ("la", None),
-    ("lt", Some("LT")),
-    ("lv", Some("LV")),
-    ("mn", Some("MN")),
-    ("nb", Some("NO")),
-    ("nl", Some("NL")),
-    ("nn", Some("NO")),
-    ("pl", Some("PL")),
-    ("pt", Some("PT")),
-    ("ro", Some("RO")),
-    ("ru", Some("RU")),
-    ("sk", Some("SK")),
-    ("sl", Some("SI")),
-    ("sr", Some("RS")),
-    ("sv", Some("SE")),
-    ("th", Some("TH")),
-    ("tr", Some("TR")),
-    ("uk", Some("UA")),
-    ("vi", Some("VN")),
-    ("zh", Some("CN")),
+/// The primary dialect of each language that has one, packed as 4-byte
+/// sorted ASCII records `[lang0, lang1, reg0, reg1]` (`"  "` = no region).
+const PRIMARY_DIALECTS: &[[u8; 4]; 45] = &[
+    *b"afZA", *b"ar  ", *b"bgBG", *b"caAD", *b"csCZ", *b"cyGB", *b"daDK", *b"deDE", *b"elGR",
+    *b"enUS", *b"esES", *b"etEE", *b"eu  ", *b"faIR", *b"fiFI", *b"frFR", *b"heIL", *b"hrHR",
+    *b"huHU", *b"idID", *b"isIS", *b"itIT", *b"jaJP", *b"kmKH", *b"koKR", *b"la  ", *b"ltLT",
+    *b"lvLV", *b"mnMN", *b"nbNO", *b"nlNL", *b"nnNO", *b"plPL", *b"ptPT", *b"roRO", *b"ruRU",
+    *b"skSK", *b"slSI", *b"srRS", *b"svSE", *b"thTH", *b"trTR", *b"ukUA", *b"viVN", *b"zhCN",
 ];
 
 /// The primary dialect of a language, for example `lt-LT` for `lt`. The
 /// other subtags of `lang` stay.
 pub fn primary_dialect(lang: &Lang) -> Option<Lang> {
-    PRIMARY_DIALECTS
-        .binary_search_by(|(language, _)| (*language).cmp(lang.language.as_str()))
-        .ok()
-        .and_then(|index| PRIMARY_DIALECTS.get(index))
-        .map(|(_, region)| Lang {
-            region: region.map(str::to_owned),
-            ..lang.clone()
-        })
+    let key: [u8; 2] = lang.language.as_bytes().try_into().ok()?;
+    let index = PRIMARY_DIALECTS
+        .binary_search_by_key(&key, |entry| [entry[0], entry[1]])
+        .ok()?;
+    let reg = &PRIMARY_DIALECTS[index][2..4];
+    let region = (reg != b"  ").then(|| String::from_utf8_lossy(reg).into_owned());
+    Some(Lang {
+        region,
+        ..lang.clone()
+    })
 }
 
 /// The name of the locale file of a tag: the language and the region.
@@ -153,7 +115,7 @@ mod tests {
 
     #[test]
     fn the_primary_dialect_table_is_sorted() {
-        assert!(PRIMARY_DIALECTS.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(PRIMARY_DIALECTS.windows(2).all(|w| w[0][..2] < w[1][..2]));
     }
 
     #[test]
@@ -194,8 +156,7 @@ mod merge_tests {
 
     fn term(locale: &Locale, name: &str) -> Vec<String> {
         locale
-            .terms
-            .get(name)
+            .term_list(name)
             .map(|list| list.iter().map(|(_, text)| text.clone()).collect())
             .unwrap_or_default()
     }

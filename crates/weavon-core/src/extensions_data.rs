@@ -915,20 +915,79 @@ const FORMAT_NAME_SPANS: [(u16, u16); 89] = [
     (361, 368),
 ];
 
-const fn build_format_masks() -> [((u16, u16), u128, u128); 89] {
-    let mut out = [((0u16, 0u16), 0u128, 0u128); 89];
+const fn count_unique_masks() -> usize {
+    let mut seen = [0u128; 178];
+    let mut len = 0usize;
     let mut index = 0;
     while index < FORMAT_EXTENSIONS.len() {
         let entry = &FORMAT_EXTENSIONS[index];
-        out[index] = (
-            FORMAT_NAME_SPANS[index],
-            extension_mask(entry.default),
-            extension_mask(entry.supported),
-        );
+        let pair = [extension_mask(entry.default), extension_mask(entry.supported)];
+        let mut p = 0;
+        while p < 2 {
+            let m = pair[p];
+            let mut found = false;
+            let mut j = 0;
+            while j < len {
+                if seen[j] == m {
+                    found = true;
+                    break;
+                }
+                j += 1;
+            }
+            if !found {
+                seen[len] = m;
+                len += 1;
+            }
+            p += 1;
+        }
         index += 1;
     }
-    out
+    len
 }
 
-/// Packed format extension bitmasks, sorted by format name (zero pointers in `__DATA_CONST`).
-pub(crate) static FORMAT_EXTENSION_MASKS: [((u16, u16), u128, u128); 89] = build_format_masks();
+const UNIQUE_MASK_COUNT: usize = count_unique_masks();
+
+type FormatMaskEntry = ((u16, u16), u8, u8);
+type PackedMasks = ([u128; UNIQUE_MASK_COUNT], [FormatMaskEntry; 89]);
+
+const fn build_packed_masks() -> PackedMasks {
+    let mut masks = [0u128; UNIQUE_MASK_COUNT];
+    let mut entries = [((0u16, 0u16), 0u8, 0u8); 89];
+    let mut len = 0usize;
+    let mut index = 0;
+    while index < FORMAT_EXTENSIONS.len() {
+        let entry = &FORMAT_EXTENSIONS[index];
+        let pair = [extension_mask(entry.default), extension_mask(entry.supported)];
+        let mut idxs = [0u8; 2];
+        let mut p = 0;
+        while p < 2 {
+            let m = pair[p];
+            let mut pos = len;
+            let mut j = 0;
+            while j < len {
+                if masks[j] == m {
+                    pos = j;
+                    break;
+                }
+                j += 1;
+            }
+            if pos == len {
+                masks[len] = m;
+                len += 1;
+            }
+            idxs[p] = pos as u8;
+            p += 1;
+        }
+        entries[index] = (FORMAT_NAME_SPANS[index], idxs[0], idxs[1]);
+        index += 1;
+    }
+    (masks, entries)
+}
+
+const PACKED_MASKS: PackedMasks = build_packed_masks();
+
+/// Deduplicated extension bitmasks referenced by [`FORMAT_EXTENSION_INDEX`].
+pub(crate) static UNIQUE_EXTENSION_MASKS: [u128; UNIQUE_MASK_COUNT] = PACKED_MASKS.0;
+
+/// Packed format extension table, sorted by format name (zero pointers, no padding).
+pub(crate) static FORMAT_EXTENSION_INDEX: [FormatMaskEntry; 89] = PACKED_MASKS.1;

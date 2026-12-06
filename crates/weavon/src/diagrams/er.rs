@@ -5,7 +5,7 @@
 //! `}o..o{`, etc.) with solid (`--`) or dashed (`..`) lines, relationship
 //! labels, and `direction TB|BT|LR|RL`.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use super::graph::{
     Direction, Limits, check_label, compute_layout, draw_edge_label, midpoint, rect_boundary,
@@ -67,7 +67,7 @@ struct Relation {
 struct ErDiagram {
     direction: Direction,
     entities: Vec<Entity>,
-    ids: BTreeMap<String, usize>,
+    ids: HashMap<String, usize>,
     relations: Vec<Relation>,
     limits: Limits,
 }
@@ -77,22 +77,24 @@ impl ErDiagram {
         Self {
             direction: Direction::TopBottom,
             entities: Vec::new(),
-            ids: BTreeMap::new(),
+            ids: HashMap::new(),
             relations: Vec::new(),
             limits,
         }
     }
 
-    fn entity(&mut self, id: &str, alias: Option<&str>) -> Result<usize, String> {
+    fn entity(&mut self, id: &str, alias: Option<&str>) -> crate::StrResult<usize> {
         let key = unquote(id.trim());
         if key.is_empty() {
-            return Err("an entity has no name".to_owned());
+            return Err("an entity has no name".into());
         }
         if let Some(&idx) = self.ids.get(&key) {
             if let Some(display) = alias {
                 let display = unquote(display.trim());
-                if !display.is_empty() {
-                    self.entities[idx].label = display;
+                if !display.is_empty()
+                    && let Some(entity) = self.entities.get_mut(idx)
+                {
+                    entity.label = display;
                 }
             }
             return Ok(idx);
@@ -101,7 +103,8 @@ impl ErDiagram {
             return Err(format!(
                 "the diagram has more than {} entities (the node limit)",
                 self.limits.max_nodes
-            ));
+            )
+            .into());
         }
         let label = alias
             .map(|a| unquote(a.trim()))
@@ -122,7 +125,7 @@ pub(crate) fn render_er(
     body: &[(usize, &str)],
     limits: Limits,
     ids: &str,
-) -> Result<String, String> {
+) -> crate::StrResult<String> {
     let mut diagram = ErDiagram::new(limits);
     let mut open_entity: Option<usize> = None;
 
@@ -131,7 +134,7 @@ pub(crate) fn render_er(
         if line.is_empty() {
             continue;
         }
-        let fail = |msg: String| format!("line {line_number}: {msg}");
+        let fail = |msg: crate::StrErr| msg.at_line(line_number);
 
         if let Some(entity_idx) = open_entity {
             if line == "}" {
@@ -140,13 +143,17 @@ pub(crate) fn render_er(
             }
             if let Some(before) = line.strip_suffix('}') {
                 let inner = before.trim();
-                if !inner.is_empty() {
-                    push_attribute(&mut diagram.entities[entity_idx], inner).map_err(fail)?;
+                if !inner.is_empty()
+                    && let Some(entity) = diagram.entities.get_mut(entity_idx)
+                {
+                    push_attribute(entity, inner).map_err(fail)?;
                 }
                 open_entity = None;
                 continue;
             }
-            push_attribute(&mut diagram.entities[entity_idx], line).map_err(fail)?;
+            if let Some(entity) = diagram.entities.get_mut(entity_idx) {
+                push_attribute(entity, line).map_err(fail)?;
+            }
             continue;
         }
 
@@ -156,9 +163,9 @@ pub(crate) fn render_er(
                 let dir_token = line
                     .split_whitespace()
                     .nth(1)
-                    .ok_or_else(|| fail("missing direction after 'direction'".to_owned()))?;
+                    .ok_or_else(|| fail("missing direction after 'direction'".into()))?;
                 diagram.direction = Direction::parse(dir_token)
-                    .ok_or_else(|| fail(format!("unknown direction '{dir_token}'")))?;
+                    .ok_or_else(|| fail(format!("unknown direction '{dir_token}'").into()))?;
                 continue;
             }
             "title" | "accTitle" | "accDescr" | "classDef" | "class" | "style" => continue,
@@ -172,7 +179,8 @@ pub(crate) fn render_er(
                 return Err(format!(
                     "the diagram has more than {} relationships (the edge limit)",
                     limits.max_edges
-                ));
+                )
+                .into());
             }
             diagram.relations.push(rel);
             continue;
@@ -185,12 +193,16 @@ pub(crate) fn render_er(
             let tail = tail.trim();
             if let Some(inner) = tail.strip_suffix('}') {
                 let inner = inner.trim();
-                if !inner.is_empty() {
-                    push_attribute(&mut diagram.entities[idx], inner).map_err(fail)?;
+                if !inner.is_empty()
+                    && let Some(entity) = diagram.entities.get_mut(idx)
+                {
+                    push_attribute(entity, inner).map_err(fail)?;
                 }
             } else {
-                if !tail.is_empty() {
-                    push_attribute(&mut diagram.entities[idx], tail).map_err(fail)?;
+                if !tail.is_empty()
+                    && let Some(entity) = diagram.entities.get_mut(idx)
+                {
+                    push_attribute(entity, tail).map_err(fail)?;
                 }
                 open_entity = Some(idx);
             }
@@ -203,15 +215,15 @@ pub(crate) fn render_er(
             diagram.entity(id, alias).map_err(fail)?;
         } else {
             let shown: String = line.chars().take(28).collect();
-            return Err(fail(format!("cannot read ER statement '{shown}'")));
+            return Err(fail(format!("cannot read ER statement '{shown}'").into()));
         }
     }
 
     if open_entity.is_some() {
-        return Err("an entity block has no closing '}'".to_owned());
+        return Err("an entity block has no closing '}'".into());
     }
     if diagram.entities.is_empty() {
-        return Err("the ER diagram has no entities".to_owned());
+        return Err("the ER diagram has no entities".into());
     }
 
     for entity in &diagram.entities {
@@ -232,30 +244,28 @@ pub(crate) fn render_er(
 }
 
 fn strip_inline_comment(line: &str) -> &str {
-    match line.find("%%") {
-        Some(pos) => &line[..pos],
-        None => line,
-    }
+    line.split_once("%%").map_or(line, |(before, _)| before)
 }
 
 fn unquote(text: &str) -> String {
     let trimmed = text.trim();
-    if trimmed.len() >= 2
-        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
-            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
-    {
-        trimmed[1..trimmed.len() - 1].to_owned()
-    } else {
-        trimmed.to_owned()
-    }
+    trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| {
+            trimmed
+                .strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+        })
+        .unwrap_or(trimmed)
+        .to_owned()
 }
 
 fn split_entity_alias(head: &str) -> (&str, Option<&str>) {
-    if let Some(open) = head.find('[')
-        && let Some(close) = head.rfind(']')
-        && close > open
+    if let Some((before, rest)) = head.split_once('[')
+        && let Some((alias, _)) = rest.rsplit_once(']')
     {
-        return (head[..open].trim(), Some(head[open + 1..close].trim()));
+        return (before.trim(), Some(alias.trim()));
     }
     (head.trim(), None)
 }
@@ -271,18 +281,16 @@ fn is_valid_entity_name(name: &str) -> bool {
     !trimmed.contains(char::is_whitespace)
 }
 
-fn push_attribute(entity: &mut Entity, line: &str) -> Result<(), String> {
+fn push_attribute(entity: &mut Entity, line: &str) -> crate::StrResult<()> {
     if entity.attrs.len() >= MAX_ATTRS_PER_ENTITY {
         return Err(format!(
             "entity '{}' has more than {MAX_ATTRS_PER_ENTITY} attributes (the attribute limit)",
             entity.label
-        ));
+        )
+        .into());
     }
     // Strip optional trailing quoted comment (`"..."`).
-    let without_comment = match line.find('"') {
-        Some(pos) => line[..pos].trim(),
-        None => line.trim(),
-    };
+    let without_comment = line.split_once('"').map_or(line, |(b, _)| b).trim();
     let mut parts = without_comment.split_whitespace();
     let Some(ty) = parts.next() else {
         return Ok(());
@@ -333,17 +341,17 @@ const RIGHT_CARDS: &[(&str, Cardinality)] = &[
     ("}o", Cardinality::ZeroOrMany),
 ];
 
-fn parse_relation(diagram: &mut ErDiagram, line: &str) -> Result<Option<Relation>, String> {
+fn parse_relation(diagram: &mut ErDiagram, line: &str) -> crate::StrResult<Option<Relation>> {
     // Split optional `: label` outside quotes.
     let (expr, label) = split_colon_outside_quotes(line);
     let Some((left_end, connector_end, left_card, stroke, right_card)) = find_er_connector(expr)
     else {
         return Ok(None);
     };
-    let left_raw = expr[..left_end].trim();
-    let right_raw = expr[connector_end..].trim();
+    let left_raw = expr.get(..left_end).unwrap_or("").trim();
+    let right_raw = expr.get(connector_end..).unwrap_or("").trim();
     if left_raw.is_empty() || right_raw.is_empty() {
-        return Err("relationship is missing an entity name".to_owned());
+        return Err("relationship is missing an entity name".into());
     }
     let (l_id, l_alias) = split_entity_alias(left_raw);
     let (r_id, r_alias) = split_entity_alias(right_raw);
@@ -369,7 +377,10 @@ fn split_colon_outside_quotes(line: &str) -> (&str, Option<&str>) {
         if ch == '"' {
             in_quotes = !in_quotes;
         } else if ch == ':' && !in_quotes {
-            return (line[..idx].trim(), Some(line[idx + 1..].trim()));
+            return (
+                line.get(..idx).unwrap_or("").trim(),
+                Some(line.get(idx + 1..).unwrap_or("").trim()),
+            );
         }
     }
     (line.trim(), None)
@@ -385,7 +396,9 @@ fn find_er_connector(expr: &str) -> Option<(usize, usize, Cardinality, Stroke, C
         if in_quotes || idx == 0 {
             continue;
         }
-        let rest = &expr[idx..];
+        let Some(rest) = expr.get(idx..) else {
+            continue;
+        };
         for &(ltok, lcard) in LEFT_CARDS {
             let Some(after_left) = rest.strip_prefix(ltok) else {
                 continue;
@@ -447,7 +460,7 @@ fn measure_entity(entity: &Entity) -> EntityMetrics {
     }
 }
 
-fn layout_and_draw(diagram: &ErDiagram, ids: &str) -> Result<String, String> {
+fn layout_and_draw(diagram: &ErDiagram, ids: &str) -> crate::StrResult<String> {
     let metrics: Vec<EntityMetrics> = diagram.entities.iter().map(measure_entity).collect();
     let sizes: Vec<(f64, f64)> = metrics.iter().map(|m| (m.width, m.height)).collect();
     let edge_pairs: Vec<(usize, usize)> =
@@ -468,16 +481,22 @@ fn layout_and_draw(diagram: &ErDiagram, ids: &str) -> Result<String, String> {
 
     // Draw relationship lines first (behind entity boxes).
     for (idx, rel) in diagram.relations.iter().enumerate() {
-        let from_center = layout.node_center[rel.from];
-        let to_center = layout.node_center[rel.to];
+        let from_center = layout
+            .node_center
+            .get(rel.from)
+            .copied()
+            .unwrap_or_default();
+        let to_center = layout.node_center.get(rel.to).copied().unwrap_or_default();
+        let from_size = sizes.get(rel.from).copied().unwrap_or_default();
+        let to_size = sizes.get(rel.to).copied().unwrap_or_default();
         let mut points = if rel.from == rel.to {
-            self_loop_points(from_center, sizes[rel.from])
+            self_loop_points(from_center, from_size)
         } else {
-            let middle = &layout.edge_middle[idx];
+            let middle = layout.edge_middle.get(idx).map_or(&[][..], Vec::as_slice);
             let first_toward = middle.first().copied().unwrap_or(to_center);
             let last_from = middle.last().copied().unwrap_or(from_center);
-            let start = rect_boundary(sizes[rel.from], from_center, first_toward);
-            let end = rect_boundary(sizes[rel.to], to_center, last_from);
+            let start = rect_boundary(from_size, from_center, first_toward);
+            let end = rect_boundary(to_size, to_center, last_from);
             let mut pts = vec![start];
             pts.extend_from_slice(middle);
             pts.push(end);
@@ -497,8 +516,12 @@ fn layout_and_draw(diagram: &ErDiagram, ids: &str) -> Result<String, String> {
 
     // Draw entity boxes.
     for (idx, entity) in diagram.entities.iter().enumerate() {
-        let (cx, cy) = layout.node_center[idx];
-        let m = &metrics[idx];
+        let Some(&(cx, cy)) = layout.node_center.get(idx) else {
+            continue;
+        };
+        let Some(m) = metrics.get(idx) else {
+            continue;
+        };
         let left = cx - m.width / 2.0;
         let top = cy - m.height / 2.0;
 

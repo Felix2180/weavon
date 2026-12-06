@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+mod bwt;
 pub mod compat;
 mod context;
 pub mod control;
@@ -25,6 +26,7 @@ pub mod shared;
 pub mod sniff;
 pub mod spans;
 
+pub use bwt::decompress_bwt;
 pub use compat::CompatMode;
 pub use context::{
     AddressPolicy, CapabilityPolicy, CommonState, ConfiguredNativeHost, Context, DependencyLog,

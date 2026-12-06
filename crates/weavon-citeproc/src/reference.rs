@@ -383,7 +383,7 @@ fn add_note(
             }
         }
     }
-    let rest = &text[rest..range.end];
+    let rest = text.get(rest..range.end).unwrap_or("");
     if !rest.is_empty() {
         reference
             .variables
@@ -398,7 +398,7 @@ fn find_in(text: &str, start: usize, end: usize, needle: char, absent: bool) -> 
     if absent {
         return None;
     }
-    let found = text[start..end].find(needle).map(|at| start + at);
+    let found = text.get(start..end)?.find(needle).map(|at| start + at);
     #[cfg(test)]
     NOTE_SCAN.with(|count| count.set(count.get() + found.unwrap_or(end) - start));
     found
@@ -412,7 +412,7 @@ thread_local! {
 
 /// The range of `text[start..end]` without the white space at its ends (`T.strip`).
 fn strip_range(text: &str, start: usize, end: usize) -> (usize, usize) {
-    let part = &text[start..end];
+    let part = text.get(start..end).unwrap_or("");
     let lead = part.len() - part.trim_start_matches(haskell::is_space).len();
     let stripped = haskell::strip(part);
     (start + lead, start + lead + stripped.len())
@@ -425,7 +425,7 @@ fn parse_note(text: &str, range: NoteRange) -> (Vec<(&str, NoteRange)>, usize) {
     let mut at = range.start;
     let end = range.end;
     loop {
-        let rest = &text[at..end];
+        let rest = text.get(at..end).unwrap_or("");
         if let Some(after) = rest.strip_prefix("{:")
             && let Some((name, after)) = variable_name(after)
             && let Some(after) = after.strip_prefix(':')
@@ -492,19 +492,19 @@ enum NoteField<'a> {
 /// `consolidateNameVariables`: each name variable gives one array of all its values.
 fn consolidate_names<'a>(text: &str, fields: Vec<(&'a str, NoteRange)>) -> Vec<NoteField<'a>> {
     let mut out: Vec<NoteField<'a>> = Vec::new();
-    let mut name_index: BTreeMap<Variable, usize> = BTreeMap::new();
+    let mut name_index: Vec<(Variable, usize)> = Vec::new();
     for (name, range) in fields {
         let variable = Variable::new(name);
-        let value = || Json::String(text[range.start..range.end].to_owned());
+        let value = || Json::String(text.get(range.start..range.end).unwrap_or("").to_owned());
         if variable.folded == "note" {
             out.push(NoteField::Note(range));
         } else if variable.kind() == VariableType::Name {
-            if let Some(&index) = name_index.get(&variable) {
+            if let Some(&(_, index)) = name_index.iter().find(|(v, _)| *v == variable) {
                 if let Some(NoteField::Other(_, Json::Array(items))) = out.get_mut(index) {
                     items.push(value());
                 }
             } else {
-                name_index.insert(variable, out.len());
+                name_index.push((variable, out.len()));
                 out.push(NoteField::Other(name, Json::Array(vec![value()])));
             }
         } else {
@@ -641,7 +641,7 @@ fn extract_suffix(mut name: Name) -> Name {
         name.comma_suffix = true;
     } else {
         name.given = Some(before.to_owned());
-        name.suffix = Some(haskell::strip(&after[1..]).to_owned());
+        name.suffix = Some(haskell::strip(after.get(1..).unwrap_or("")).to_owned());
     }
     name
 }
@@ -681,8 +681,8 @@ fn extract_non_dropping_particle(mut name: Name) -> Name {
             name.family = Some((*second).to_owned());
         }
     } else if particles < words.len() {
-        name.family = Some(words[particles..].join(" "));
-        name.non_dropping_particle = Some(words[..particles].join(" "));
+        name.family = Some(words.get(particles..).unwrap_or_default().join(" "));
+        name.non_dropping_particle = Some(words.get(..particles).unwrap_or_default().join(" "));
     }
     name
 }
@@ -698,11 +698,12 @@ fn extract_dropping_particle(mut name: Name) -> Name {
     let Some(first_particle) = words.iter().position(|w| is_particle(w)) else {
         return name;
     };
-    if first_particle == 0 || !words[first_particle..].iter().all(|w| is_particle(w)) {
+    let tail = words.get(first_particle..).unwrap_or_default();
+    if first_particle == 0 || !tail.iter().all(|w| is_particle(w)) {
         return name;
     }
-    name.given = Some(words[..first_particle].join(" "));
-    name.dropping_particle = Some(words[first_particle..].join(" "));
+    name.given = Some(words.get(..first_particle).unwrap_or_default().join(" "));
+    name.dropping_particle = Some(tail.join(" "));
     name
 }
 
@@ -712,7 +713,7 @@ fn read_date(value: &Json) -> Result<Date, DecodeError> {
         Json::Object(object) => object,
         other => return Err(DecodeError::mismatch_in("Date", "Object", other)),
     };
-    if let Some(Json::String(raw)) = object.get("raw") {
+    if let Some(Json::String(raw)) = json::get(object, "raw") {
         return Ok(raw_date(raw));
     }
     let parts = match json::optional(object, "date-parts") {
@@ -727,11 +728,10 @@ fn read_date(value: &Json) -> Result<Date, DecodeError> {
             })
             .map_err(|error| error.at_key("date-parts"))?,
     };
-    let circa = object
-        .get("circa")
+    let circa = json::get(object, "circa")
         .and_then(|value| as_bool(value).ok())
         .unwrap_or(false);
-    let season = object.get("season").and_then(|value| as_int(value).ok());
+    let season = json::get(object, "season").and_then(|value| as_int(value).ok());
     let literal = json::optional(object, "literal")
         .map(|value| {
             json::text(value)
@@ -748,12 +748,13 @@ fn read_date(value: &Json) -> Result<Date, DecodeError> {
 }
 
 fn read_date_parts(value: &Json) -> Result<DateParts, DecodeError> {
-    json::array(value)?
-        .iter()
-        .filter(|item| !matches!(item, Json::String(text) if text.is_empty()))
-        .map(as_int)
-        .collect::<Result<_, _>>()
-        .map(DateParts)
+    let mut out = Vec::new();
+    for item in json::array(value)? {
+        if !matches!(item, Json::String(text) if text.is_empty()) {
+            out.push(as_int(item)?);
+        }
+    }
+    Ok(DateParts(out))
 }
 
 /// `rawDate`: a date from text; text that is no date becomes a literal.
@@ -780,10 +781,10 @@ pub fn raw_date_edtf(text: &str) -> Option<Date> {
 fn raw_date_iso(raw: &str) -> Option<Date> {
     let ranges: Vec<&str> = raw.split('/').map(haskell::strip).collect();
     let circa = ranges.iter().any(|r| r.ends_with('~'));
-    let parts = ranges
-        .iter()
-        .map(|range| iso_parts(range))
-        .collect::<Option<Vec<_>>>()?;
+    let mut parts = Vec::with_capacity(ranges.len());
+    for range in &ranges {
+        parts.push(iso_parts(range)?);
+    }
     Some(Date {
         parts,
         circa,
@@ -1066,8 +1067,7 @@ mod tests {
 
     fn note_scan(note: &str) -> (usize, Reference<Vec<Markup>>) {
         NOTE_SCAN.with(|count| count.set(0));
-        let mut object = BTreeMap::new();
-        object.insert("note".to_owned(), Json::String(note.to_owned()));
+        let object = vec![("note".to_owned(), Json::String(note.to_owned()))];
         let reference = read_reference(&Json::Object(object), 1_000_000).unwrap();
         (NOTE_SCAN.with(std::cell::Cell::get), reference)
     }

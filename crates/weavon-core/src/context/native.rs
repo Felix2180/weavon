@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::io;
 
 use weavon_ast::Text;
@@ -40,10 +39,10 @@ pub(super) fn path_text(path: &std::path::Path) -> io::Result<Text> {
 /// The environment changes of [`NativeHost`]: a value, or `None` for a
 /// removed variable. The process environment itself stays unchanged,
 /// because a change of it is `unsafe` in Rust 2024 when other threads run.
-static ENVIRONMENT_CHANGES: std::sync::Mutex<BTreeMap<Text, Option<Text>>> =
-    std::sync::Mutex::new(BTreeMap::new());
+static ENVIRONMENT_CHANGES: std::sync::Mutex<Vec<(Text, Option<Text>)>> =
+    std::sync::Mutex::new(Vec::new());
 
-fn environment_changes() -> std::sync::MutexGuard<'static, BTreeMap<Text, Option<Text>>> {
+fn environment_changes() -> std::sync::MutexGuard<'static, Vec<(Text, Option<Text>)>> {
     ENVIRONMENT_CHANGES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -58,16 +57,17 @@ pub(super) fn os_text(text: &std::ffi::OsStr) -> Text {
     let lossy = text.to_string_lossy();
     #[cfg(not(unix))]
     let bytes = lossy.as_bytes();
-    let mut out = Text::with_capacity(bytes.len());
+    let mut out = String::with_capacity(bytes.len());
     let mut rest = bytes;
     loop {
         match std::str::from_utf8(rest) {
             Ok(valid) => {
                 out.push_str(valid);
-                return out;
+                return crate::shared::text_owned(out);
             }
             Err(error) => {
-                let (valid, invalid) = rest.split_at(error.valid_up_to());
+                let valid = rest.get(..error.valid_up_to()).unwrap_or_default();
+                let invalid = rest.get(error.valid_up_to()..).unwrap_or_default();
                 out.push_str(std::str::from_utf8(valid).unwrap_or_default());
                 let count = error.error_len().unwrap_or(invalid.len());
                 out.extend(std::iter::repeat_n('\u{FFFD}', count));
@@ -190,7 +190,9 @@ impl Host for NativeHost {
         // Use the standard library's randomized hash seed if the device is unavailable.
         let seed = RandomState::new();
         for (index, chunk) in bytes.chunks_mut(8).enumerate() {
-            chunk.copy_from_slice(&seed.hash_one(index).to_ne_bytes()[..chunk.len()]);
+            for (d, s) in chunk.iter_mut().zip(seed.hash_one(index).to_ne_bytes()) {
+                *d = s;
+            }
         }
         bytes
     }
@@ -250,8 +252,8 @@ impl Host for NativeHost {
     }
 
     fn environment_variable(&mut self, name: &str) -> Option<Text> {
-        match environment_changes().get(name) {
-            Some(changed) => changed.clone(),
+        match environment_changes().iter().find(|(k, _)| k == name) {
+            Some((_, changed)) => changed.clone(),
             None => std::env::var(name).ok().map(Text::from),
         }
     }
@@ -335,7 +337,7 @@ impl Host for NativeHost {
         // `vars` panics for a variable that is not UTF-8; `vars_os` does not.
         let mut variables: Vec<(Text, Text)> = std::env::vars_os()
             .map(|(name, value)| (os_text(&name), os_text(&value)))
-            .filter(|(name, _)| !changes.contains_key(name))
+            .filter(|(name, _)| !changes.iter().any(|(k, _)| k == name))
             .collect();
         variables.extend(
             changes
@@ -347,7 +349,13 @@ impl Host for NativeHost {
 
     fn set_environment_variable(&mut self, name: &str, value: Option<&str>) -> io::Result<()> {
         check_environment_change(name, value)?;
-        environment_changes().insert(Text::from(name), value.map(Text::from));
+        let mut changes = environment_changes();
+        let val = value.map(crate::shared::text_from);
+        if let Some((_, slot)) = changes.iter_mut().find(|(k, _)| k == name) {
+            *slot = val;
+        } else {
+            changes.push((crate::shared::text_from(name), val));
+        }
         Ok(())
     }
 
@@ -389,12 +397,10 @@ impl Host for NativeHost {
         if let Some(directory) = request.working_directory {
             command.current_dir(directory);
         }
-        for (name, value) in environment_changes().iter().chain(
-            request
-                .environment
-                .iter()
-                .map(|(name, value)| (name, value)),
-        ) {
+        for (name, value) in environment_changes()
+            .iter()
+            .chain(request.environment.iter())
+        {
             match value {
                 Some(value) => command.env(name, value),
                 None => command.env_remove(name),
@@ -461,7 +467,9 @@ impl Host for NativeHost {
             };
             match received {
                 Ok((index, Ok(bytes))) => {
-                    outputs[index] = bytes;
+                    if let Some(slot) = outputs.get_mut(index) {
+                        *slot = bytes;
+                    }
                     finished += 1;
                 }
                 Ok((_, Err(error))) => return stop(&mut child, error),

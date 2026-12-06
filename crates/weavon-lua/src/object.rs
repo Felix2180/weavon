@@ -10,7 +10,6 @@
 //! property; a bad value gives its error at that time.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
 
 use crate::peek::{Cx, LuaText, Peek, PeekError, depth_message, mismatch};
@@ -70,7 +69,7 @@ impl Node {
 /// the type name in `__name`, as in Pandoc: Lua shows that name in its
 /// messages, for example `attempt to call a Inline value`.
 pub(crate) struct Object<K> {
-    pub(crate) node: Node,
+    pub(crate) node: Box<Node>,
     kind: PhantomData<K>,
 }
 
@@ -136,7 +135,7 @@ macro_rules! kinds {
 
 fn create_object<K: Kind>(lua: &Lua, node: Node) -> mlua::Result<Value> {
     lua.create_userdata(Object::<K> {
-        node,
+        node: Box::new(node),
         kind: PhantomData,
     })
     .map(Value::UserData)
@@ -189,6 +188,14 @@ fn meta_field_value(
     }
 }
 
+fn make_meta_getter(
+    table_key: Option<&'static str>,
+    type_name: &'static str,
+    method: Option<&'static str>,
+) -> impl Fn(&Lua) -> mlua::Result<Value> + 'static {
+    move |lua| meta_field_value(lua, table_key, type_name, method)
+}
+
 fn register_meta_fields<T: UserData, F: UserDataFields<T>>(
     fields: &mut F,
     table_key: Option<&'static str>,
@@ -196,18 +203,10 @@ fn register_meta_fields<T: UserData, F: UserDataFields<T>>(
     common: &'static [&'static str],
     extra: &'static [&'static str],
 ) {
-    let mut add = |field_name: &'static str, method: Option<&'static str>| {
-        fields.add_meta_field_with(field_name, move |lua| {
-            meta_field_value(lua, table_key, type_name, method)
-        });
-    };
-    for &name in common {
-        add(name, Some(name));
+    for &name in common.iter().chain(extra.iter()) {
+        fields.add_meta_field_with(name, make_meta_getter(table_key, type_name, Some(name)));
     }
-    for &name in extra {
-        add(name, Some(name));
-    }
-    add("__name", None);
+    fields.add_meta_field_with("__name", make_meta_getter(table_key, type_name, None));
 }
 
 impl<K: Kind> UserData for Object<K> {
@@ -262,7 +261,7 @@ pub(crate) fn attribute_list_pairs(value: &Value) -> Option<Vec<(Text, Text)>> {
         return None;
     };
     let object = userdata.borrow::<Object<AttributeListKind>>().ok()?;
-    match &object.node {
+    match object.node.as_ref() {
         Node::AttributeList(pairs) => Some(pairs.clone()),
         _ => None,
     }
@@ -277,7 +276,7 @@ pub(crate) fn set_attribute_list(value: &Value, pairs: Vec<(Text, Text)>) -> boo
     let Ok(mut object) = userdata.borrow_mut::<Object<AttributeListKind>>() else {
         return false;
     };
-    object.node = Node::AttributeList(pairs);
+    *object.node = Node::AttributeList(pairs);
     true
 }
 
@@ -300,160 +299,25 @@ pub(crate) fn ensure_cache(lua: &Lua, userdata: &AnyUserData) -> mlua::Result<Ta
     Ok(table)
 }
 
-/// The members of one object type: which names are properties, which are
-/// aliases and which are methods.
-pub(crate) struct TypeSpec {
-    /// The type name.
-    pub(crate) name: &'static str,
-    /// The properties that a script can read and write.
-    pub(crate) properties: &'static [&'static str],
-    /// The properties that a script can only read.
-    pub(crate) readonly: &'static [&'static str],
-    /// Each alias and the property path that it stands for.
-    pub(crate) aliases: &'static [(&'static str, &'static [&'static str])],
-    /// The method names.
-    pub(crate) methods: &'static [&'static str],
-}
-
-const ATTR_ALIASES: [(&str, &[&str]); 3] = [
-    ("identifier", &["attr", "identifier"]),
-    ("classes", &["attr", "classes"]),
-    ("attributes", &["attr", "attributes"]),
-];
-
 /// The members of each object type, as `pandoc-lua-marshal` defines them.
+/// Format per line: `Name|properties|readonly|aliases|methods` where each
+/// field is space-separated, alias entries are `key=path.parts`, and `@A`
+/// expands to the three `attr.*` aliases (`identifier`, `classes`, `attributes`).
 /// `AttributeList` and `Version` have no properties: the prelude gives them
 /// their own index functions.
-pub(crate) const TYPE_SPECS: [TypeSpec; 12] = [
-    TypeSpec {
-        name: "Inline",
-        properties: &[
-            "attr",
-            "caption",
-            "citations",
-            "content",
-            "format",
-            "mathtype",
-            "quotetype",
-            "src",
-            "target",
-            "title",
-            "text",
-        ],
-        readonly: &["tag"],
-        aliases: &[
-            ("t", &["tag"]),
-            ("c", &["content"]),
-            ("identifier", &["attr", "identifier"]),
-            ("classes", &["attr", "classes"]),
-            ("attributes", &["attr", "attributes"]),
-        ],
-        methods: &["clone", "walk"],
-    },
-    TypeSpec {
-        name: "Block",
-        properties: &[
-            "attr",
-            "bodies",
-            "caption",
-            "colspecs",
-            "content",
-            "foot",
-            "format",
-            "head",
-            "level",
-            "listAttributes",
-            "text",
-        ],
-        readonly: &["tag"],
-        aliases: &[
-            ("t", &["tag"]),
-            ("c", &["content"]),
-            ("identifier", &["attr", "identifier"]),
-            ("classes", &["attr", "classes"]),
-            ("attributes", &["attr", "attributes"]),
-            ("start", &["listAttributes", "start"]),
-            ("style", &["listAttributes", "style"]),
-            ("delimiter", &["listAttributes", "delimiter"]),
-        ],
-        methods: &["clone", "show", "walk"],
-    },
-    TypeSpec {
-        name: "Pandoc",
-        properties: &["blocks", "meta"],
-        readonly: &[],
-        aliases: &[],
-        methods: &["clone", "normalize", "walk"],
-    },
-    TypeSpec {
-        name: "Attr",
-        properties: &["identifier", "classes", "attributes"],
-        readonly: &["tag"],
-        aliases: &[("t", &["tag"])],
-        methods: &["clone"],
-    },
-    TypeSpec {
-        name: "Citation",
-        properties: &["id", "mode", "prefix", "suffix", "note_num", "hash"],
-        readonly: &[],
-        aliases: &[],
-        methods: &["clone"],
-    },
-    TypeSpec {
-        name: "ListAttributes",
-        properties: &["start", "style", "delimiter"],
-        readonly: &[],
-        aliases: &[],
-        methods: &["clone"],
-    },
-    TypeSpec {
-        name: "Cell",
-        properties: &["attr", "alignment", "row_span", "col_span", "contents"],
-        readonly: &[],
-        aliases: &[
-            ("content", &["contents"]),
-            ("identifier", &["attr", "identifier"]),
-            ("classes", &["attr", "classes"]),
-            ("attributes", &["attr", "attributes"]),
-        ],
-        methods: &["walk"],
-    },
-    TypeSpec {
-        name: "Row",
-        properties: &["attr", "cells"],
-        readonly: &[],
-        aliases: &ATTR_ALIASES,
-        methods: &["clone", "walk"],
-    },
-    TypeSpec {
-        name: "TableHead",
-        properties: &["attr", "rows"],
-        readonly: &[],
-        aliases: &ATTR_ALIASES,
-        methods: &["clone"],
-    },
-    TypeSpec {
-        name: "TableFoot",
-        properties: &["attr", "rows"],
-        readonly: &[],
-        aliases: &ATTR_ALIASES,
-        methods: &["clone"],
-    },
-    TypeSpec {
-        name: "TableBody",
-        properties: &["attr", "row_head_columns", "head", "body"],
-        readonly: &[],
-        aliases: &ATTR_ALIASES,
-        methods: &["clone"],
-    },
-    TypeSpec {
-        name: "Caption",
-        properties: &["short", "long"],
-        readonly: &[],
-        aliases: &[],
-        methods: &["clone"],
-    },
-];
+pub(crate) const TYPE_SPECS_PACKED: &str = "\
+Inline|attr caption citations content format mathtype quotetype src target title text|tag|t=tag c=content @A|clone walk\n\
+Block|attr bodies caption colspecs content foot format head level listAttributes text|tag|t=tag c=content @A start=listAttributes.start style=listAttributes.style delimiter=listAttributes.delimiter|clone show walk\n\
+Pandoc|blocks meta|||clone normalize walk\n\
+Attr|identifier classes attributes|tag|t=tag|clone\n\
+Citation|id mode prefix suffix note_num hash|||clone\n\
+ListAttributes|start style delimiter|||clone\n\
+Cell|attr alignment row_span col_span contents||content=contents @A|walk\n\
+Row|attr cells||@A|clone walk\n\
+TableHead|attr rows||@A|clone\n\
+TableFoot|attr rows||@A|clone\n\
+TableBody|attr row_head_columns head body||@A|clone\n\
+Caption|short long|||clone";
 
 /// Returns the constructor name of an inline, which is its `tag`.
 pub(crate) fn inline_tag(inline: &Inline) -> &'static str {
@@ -517,8 +381,8 @@ impl Cx<'_> {
             return base();
         };
         let address = userdata.to_pointer() as usize;
-        let Some(active) = self.lua.app_data_ref::<ActiveObjects>() else {
-            return Err(PeekError::Thrown(
+        let Some(active) = active_objects(self.lua) else {
+            return Err(PeekError::throw(
                 "internal error: no list of active objects".into(),
             ));
         };
@@ -526,7 +390,11 @@ impl Cx<'_> {
             let converted = active.converted.borrow();
             let done = converted
                 .as_ref()
-                .and_then(|map| map.get(&address))
+                .and_then(|list| {
+                    list.binary_search_by_key(&address, |&(a, _)| a)
+                        .ok()
+                        .and_then(|i| list.get(i).map(|(_, n)| n))
+                })
                 .map(|node| self.clone_node(node))
                 .transpose()?;
             (done, converted.is_none())
@@ -553,11 +421,7 @@ impl Cx<'_> {
             return self.apply_cache(node, address, &cache);
         }
         let node = self.apply_cache(node, address, &cache)?;
-        if let Some(active) = self.lua.app_data_ref::<ActiveObjects>()
-            && let Some(map) = active.converted.borrow_mut().as_mut()
-        {
-            map.insert(address, node.clone());
-        }
+        store_converted(self.lua, address, node.clone());
         Ok(node)
     }
 
@@ -580,7 +444,7 @@ impl Cx<'_> {
     /// conversion runs no Lua code: `None` when a table has a converter
     /// (`__toinline` or `__toblock`).
     fn inner_objects(&self, cache: &Table) -> Peek<Option<Vec<Value>>> {
-        let mut seen = HashSet::new();
+        let mut seen: Vec<usize> = Vec::new();
         let mut order = Vec::new();
         // A value, its depth in changed objects, and whether its inner
         // values are done (the second visit of an object).
@@ -592,19 +456,23 @@ impl Cx<'_> {
                     let Some(inner) = cache_of(userdata).filter(|cache| !cache.is_empty()) else {
                         continue;
                     };
-                    if !seen.insert(userdata.to_pointer() as usize) {
+                    let ptr = userdata.to_pointer() as usize;
+                    if seen.contains(&ptr) {
                         continue;
                     }
+                    seen.push(ptr);
                     if depth >= self.max_depth {
-                        return Err(PeekError::Thrown(depth_message(self.max_depth)));
+                        return Err(PeekError::throw(depth_message(self.max_depth)));
                     }
                     work.push((value.clone(), depth, true));
                     work.push((Value::Table(inner), depth + 1, false));
                 }
                 Value::Table(table) => {
-                    if !seen.insert(table.to_pointer() as usize) {
+                    let ptr = table.to_pointer() as usize;
+                    if seen.contains(&ptr) {
                         continue;
                     }
+                    seen.push(ptr);
                     if let Some(metatable) = table.metatable()
                         && CONVERTERS.iter().any(|name| {
                             !matches!(metatable.raw_get::<Value>(*name), Ok(Value::Nil))
@@ -644,7 +512,35 @@ const CONVERTERS: [&str; 2] = ["__toinline", "__toblock"];
 #[derive(Default)]
 pub(crate) struct ActiveObjects {
     addresses: RefCell<Vec<usize>>,
-    converted: RefCell<Option<HashMap<usize, Node>>>,
+    converted: RefCell<Option<Vec<(usize, Node)>>>,
+}
+
+#[inline(never)]
+fn active_objects(lua: &Lua) -> Option<mlua::AppDataRef<'_, ActiveObjects>> {
+    lua.app_data_ref::<ActiveObjects>()
+}
+
+#[inline(never)]
+fn store_converted(lua: &Lua, address: usize, node: Node) {
+    if let Some(active) = active_objects(lua)
+        && let Some(list) = active.converted.borrow_mut().as_mut()
+    {
+        match list.binary_search_by_key(&address, |&(a, _)| a) {
+            Ok(i) => {
+                if let Some(slot) = list.get_mut(i) {
+                    slot.1 = node;
+                }
+            }
+            Err(i) => list.insert(i, (address, node)),
+        }
+    }
+}
+
+#[inline(never)]
+fn set_converted(lua: &Lua, value: Option<Vec<(usize, Node)>>) {
+    if let Some(active) = active_objects(lua) {
+        *active.converted.borrow_mut() = value;
+    }
 }
 
 struct ActiveObject<'a> {
@@ -653,8 +549,8 @@ struct ActiveObject<'a> {
 
 impl<'a> ActiveObject<'a> {
     fn enter(cx: &Cx<'a>, address: usize) -> Peek<Self> {
-        let Some(active) = cx.lua.app_data_ref::<ActiveObjects>() else {
-            return Err(PeekError::Thrown(
+        let Some(active) = active_objects(cx.lua) else {
+            return Err(PeekError::throw(
                 "internal error: no list of active objects".into(),
             ));
         };
@@ -662,12 +558,12 @@ impl<'a> ActiveObject<'a> {
         if addresses.contains(&address) {
             // The text of Pandoc, whose conversion of such a value ends
             // when its stack is full.
-            return Err(PeekError::Thrown(
+            return Err(PeekError::throw(
                 "stack overflow (retrieving a list)".into(),
             ));
         }
         if addresses.len() >= MAX_ACTIVE_OBJECTS {
-            return Err(PeekError::Thrown(format!(
+            return Err(PeekError::throw(format!(
                 "more than {MAX_ACTIVE_OBJECTS} objects with changed properties are nested \
                  in each other"
             )));
@@ -679,7 +575,7 @@ impl<'a> ActiveObject<'a> {
 
 impl Drop for ActiveObject<'_> {
     fn drop(&mut self) {
-        if let Some(active) = self.lua.app_data_ref::<ActiveObjects>() {
+        if let Some(active) = active_objects(self.lua) {
             active.addresses.borrow_mut().pop();
         }
     }
@@ -689,17 +585,13 @@ struct ConversionCache<'a>(&'a Lua);
 
 impl<'a> ConversionCache<'a> {
     fn install(lua: &'a Lua) -> Self {
-        if let Some(active) = lua.app_data_ref::<ActiveObjects>() {
-            *active.converted.borrow_mut() = Some(HashMap::new());
-        }
+        set_converted(lua, Some(Vec::new()));
         Self(lua)
     }
 }
 
 impl Drop for ConversionCache<'_> {
     fn drop(&mut self) {
-        if let Some(active) = self.0.app_data_ref::<ActiveObjects>() {
-            active.converted.borrow_mut().take();
-        }
+        set_converted(self.0, None);
     }
 }

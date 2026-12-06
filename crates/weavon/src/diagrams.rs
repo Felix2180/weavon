@@ -34,7 +34,7 @@ pub(crate) mod svg;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use weavon_ast::walk::walk_blocks_mut;
 use weavon_ast::{Attr, Block, Format, Inline, Pandoc, Target};
@@ -187,27 +187,23 @@ pub fn render_diagram_svg(
     }
     let limits = graph::Limits::new(options.max_nodes, options.max_edges);
     let key = cache_key(kind, source, options);
-    let ids = &key[..8];
+    let ids = key.get(..8).unwrap_or(&key);
     match kind {
-        "mermaid" => render_mermaid(source, limits, ids),
+        "mermaid" => Ok(render_mermaid(source, limits, ids)?),
         "dot" | "graphviz" => {
             let graph = dot::parse_dot(source, limits)?;
-            graph::render(&graph, "Graphviz diagram", ids)
+            Ok(graph::render(&graph, "Graphviz diagram", ids)?)
         }
         "d2" => {
             let graph = d2::parse_d2(source, limits)?;
-            graph::render(&graph, "D2 diagram", ids)
+            Ok(graph::render(&graph, "D2 diagram", ids)?)
         }
         other => Err(format!("the diagram language '{other}' is not supported")),
     }
 }
 
 /// Renders a Mermaid diagram: flowchart, sequence, ER, class, state, or Gantt.
-fn render_mermaid(
-    source: &str,
-    limits: graph::Limits,
-    ids: &str,
-) -> std::result::Result<String, String> {
+fn render_mermaid(source: &str, limits: graph::Limits, ids: &str) -> crate::StrResult<String> {
     let mut lines: Vec<(usize, &str)> = Vec::new();
     let mut in_front_matter = false;
     for (index, line) in source.lines().enumerate() {
@@ -226,8 +222,8 @@ fn render_mermaid(
         }
         lines.push((index + 1, trimmed));
     }
-    let Some(&(_, header)) = lines.first() else {
-        return Err("the Mermaid diagram is empty".to_owned());
+    let Some((&(_, header), body)) = lines.split_first() else {
+        return Err("the Mermaid diagram is empty".into());
     };
     let keyword = header
         .split(|c: char| c.is_whitespace() || c == ';')
@@ -235,17 +231,15 @@ fn render_mermaid(
         .unwrap_or_default();
     match keyword {
         "flowchart" | "graph" | "flowchart-elk" => {
-            let graph = mermaid::parse_flowchart(header, &lines[1..], limits)?;
+            let graph = mermaid::parse_flowchart(header, body, limits)?;
             graph::render(&graph, "Flowchart", ids)
         }
-        "sequenceDiagram" => sequence::render_sequence(&lines[1..], limits, ids),
-        "erDiagram" => er::render_er(&lines[1..], limits, ids),
-        "classDiagram" | "classDiagram-v2" => class::render_class(&lines[1..], limits, ids),
-        "stateDiagram" | "stateDiagram-v2" => state::render_state(&lines[1..], limits, ids),
-        "gantt" => gantt::render_gantt(&lines[1..], limits, ids),
-        other => Err(format!(
-            "the Mermaid diagram type '{other}' is not supported"
-        )),
+        "sequenceDiagram" => sequence::render_sequence(body, limits, ids),
+        "erDiagram" => er::render_er(body, limits, ids),
+        "classDiagram" | "classDiagram-v2" => class::render_class(body, limits, ids),
+        "stateDiagram" | "stateDiagram-v2" => state::render_state(body, limits, ids),
+        "gantt" => gantt::render_gantt(body, limits, ids),
+        other => Err(format!("the Mermaid diagram type '{other}' is not supported").into()),
     }
 }
 
@@ -274,7 +268,8 @@ fn cache_key(kind: &str, source: &str, options: &DiagramOptions) -> String {
 /// Returns the 8-hex-digit SVG marker identifier prefix for a diagram.
 #[must_use]
 pub fn diagram_ids(kind: &str, source: &str, options: &DiagramOptions) -> String {
-    cache_key(kind, source, options)[..8].to_owned()
+    let key = cache_key(kind, source, options);
+    key.get(..8).unwrap_or(&key).to_owned()
 }
 
 /// Returns the content-addressed persistent cache key for a rendered diagram,
@@ -302,7 +297,7 @@ pub(crate) fn base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
-        let value = (u32::from(chunk[0]) << 16)
+        let value = (u32::from(chunk.first().copied().unwrap_or(0)) << 16)
             | (u32::from(chunk.get(1).copied().unwrap_or(0)) << 8)
             | u32::from(chunk.get(2).copied().unwrap_or(0));
         for (index, shift) in [18u32, 12, 6, 0].into_iter().enumerate() {
@@ -318,7 +313,7 @@ pub(crate) fn base64(bytes: &[u8]) -> String {
 
 /// The cache of one run: memory first, then the cache folder.
 struct Cache<'a> {
-    memory: BTreeMap<String, String>,
+    memory: HashMap<String, String>,
     dir: Option<&'a str>,
 }
 
@@ -343,7 +338,7 @@ impl Cache<'_> {
             .min(usize::try_from(context.limits.max_input_size).unwrap_or(usize::MAX));
         let bytes = context.host().read_file_limited(&path, limit).ok()?;
         let text = String::from_utf8(bytes).ok()?;
-        if !is_safe_svg(&text, &key[..8]) {
+        if !is_safe_svg(&text, key.get(..8).unwrap_or(key)) {
             return None;
         }
         self.memory.insert(key.to_owned(), text.clone());
@@ -376,54 +371,10 @@ fn safe_cache_dir(dir: &str) -> bool {
 }
 
 /// The elements of a drawing.
-const SVG_ELEMENTS: &[&str] = &[
-    "svg", "defs", "marker", "path", "rect", "circle", "ellipse", "polygon", "line", "text",
-    "tspan",
-];
+const SVG_ELEMENTS: &str = "svg defs marker path rect circle ellipse polygon line text tspan";
 
 /// The attributes of a drawing.
-const SVG_ATTRIBUTES: &[&str] = &[
-    "xmlns",
-    "viewBox",
-    "width",
-    "height",
-    "role",
-    "aria-label",
-    "font-family",
-    "font-size",
-    "font-weight",
-    "font-style",
-    "id",
-    "refX",
-    "refY",
-    "markerWidth",
-    "markerHeight",
-    "orient",
-    "d",
-    "fill",
-    "fill-opacity",
-    "stroke",
-    "stroke-opacity",
-    "stroke-width",
-    "stroke-dasharray",
-    "x",
-    "y",
-    "rx",
-    "ry",
-    "cx",
-    "cy",
-    "r",
-    "points",
-    "x1",
-    "y1",
-    "x2",
-    "y2",
-    "dy",
-    "text-anchor",
-    "dominant-baseline",
-    "marker-start",
-    "marker-end",
-];
+const SVG_ATTRIBUTES: &str = "xmlns viewBox width height role aria-label font-family font-size font-weight font-style id refX refY markerWidth markerHeight orient d fill fill-opacity stroke stroke-opacity stroke-width stroke-dasharray x y rx ry cx cy r points x1 y1 x2 y2 dy text-anchor dominant-baseline marker-start marker-end";
 
 /// Returns `true` when `text` has the form of a drawing of the renderers:
 /// only their elements and attributes, no comment, no blank line (which
@@ -436,18 +387,17 @@ pub(crate) fn is_safe_svg(text: &str, ids: &str) -> bool {
     }
     let id_prefix = format!("rd-{ids}-");
     let mut rest = text;
-    while let Some(open) = rest.find('<') {
-        if rest[..open].contains('>') {
+    while let Some((before, after)) = rest.split_once('<') {
+        if before.contains('>') {
             return false;
         }
-        let after = &rest[open + 1..];
-        let Some(close) = after.find('>') else {
+        let Some((tag, tail)) = after.split_once('>') else {
             return false;
         };
-        if !is_safe_tag(&after[..close], &id_prefix) {
+        if !is_safe_tag(tag, &id_prefix) {
             return false;
         }
-        rest = &after[close + 1..];
+        rest = tail;
     }
     rest.is_empty()
 }
@@ -455,11 +405,11 @@ pub(crate) fn is_safe_svg(text: &str, ids: &str) -> bool {
 /// Returns `true` for the text between `<` and `>` of one safe tag.
 fn is_safe_tag(tag: &str, id_prefix: &str) -> bool {
     if let Some(name) = tag.strip_prefix('/') {
-        return SVG_ELEMENTS.contains(&name);
+        return SVG_ELEMENTS.split(' ').any(|e| e == name);
     }
     let tag = tag.strip_suffix('/').unwrap_or(tag);
     let (name, mut attributes) = tag.split_once(' ').unwrap_or((tag, ""));
-    if !SVG_ELEMENTS.contains(&name) {
+    if !SVG_ELEMENTS.split(' ').any(|e| e == name) {
         return false;
     }
     loop {
@@ -474,7 +424,7 @@ fn is_safe_tag(tag: &str, id_prefix: &str) -> bool {
             return false;
         };
         let id_ok = attribute != "id" || value.starts_with(id_prefix);
-        if !SVG_ATTRIBUTES.contains(&attribute) || !id_ok || value.contains('<') {
+        if !SVG_ATTRIBUTES.split(' ').any(|a| a == attribute) || !id_ok || value.contains('<') {
             return false;
         }
         attributes = after;
@@ -515,7 +465,7 @@ pub fn expand_diagrams_with_cache(
 ) -> Result<DiagramStats> {
     let sandboxed = context.host().is_sandboxed();
     let mut cache = Cache {
-        memory: BTreeMap::new(),
+        memory: HashMap::new(),
         dir: options
             .cache_dir
             .as_deref()
@@ -527,7 +477,18 @@ pub fn expand_diagrams_with_cache(
         .map(str::to_owned);
     let mut stats = DiagramStats::default();
     let mut failure = None;
-    walk_blocks_mut(&mut doc.blocks, |block| {
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn visit(
+        block: &mut Block,
+        options: &DiagramOptions,
+        persistent: Option<&crate::cache::PersistentCache>,
+        cache: &mut Cache<'_>,
+        source: Option<&str>,
+        stats: &mut DiagramStats,
+        failure: &mut Option<weavon_core::Error>,
+        context: &mut Context,
+    ) {
         if failure.is_some() {
             return;
         }
@@ -544,11 +505,11 @@ pub fn expand_diagrams_with_cache(
             return;
         };
         if let Err(error) = context.check_deadline() {
-            failure = Some(error);
+            *failure = Some(error);
             return;
         }
         let key = cache_key(&kind, text, options);
-        let ids = &key[..8];
+        let ids = key.get(..8).unwrap_or(&key);
         let pkey = persistent.map(|_| persistent_diagram_key(&kind, text, options));
         let cached_svg = cache.get(&key, context).or_else(|| {
             let (pc, pk) = (persistent?, pkey.as_deref()?);
@@ -577,8 +538,7 @@ pub fn expand_diagrams_with_cache(
                         format!("the {kind} diagram is not drawn: {message}"),
                     )
                     .with_help("the code block stays as it is");
-                    if let Some(span) = source.as_deref().and_then(|source| find_span(source, text))
-                    {
+                    if let Some(span) = source.and_then(|source| find_span(source, text)) {
                         diagnostic = diagnostic.with_span(span);
                     }
                     context.emit_diagnostic(diagnostic);
@@ -587,6 +547,18 @@ pub fn expand_diagrams_with_cache(
             },
         };
         *block = diagram_block(attr, &kind, &key, svg, options.output, context);
+    }
+    walk_blocks_mut(&mut doc.blocks, |block| {
+        visit(
+            block,
+            options,
+            persistent,
+            &mut cache,
+            source.as_deref(),
+            &mut stats,
+            &mut failure,
+            context,
+        );
     });
     match failure {
         Some(error) => Err(error),
@@ -612,7 +584,7 @@ pub(crate) fn words(text: &str) -> Vec<Inline> {
         if !out.is_empty() {
             out.push(Inline::Space);
         }
-        out.push(Inline::Str(word.into()));
+        out.push(Inline::Str(weavon_core::shared::text_from(word)));
     }
     out
 }
@@ -633,16 +605,17 @@ fn diagram_block(
     output: DiagramOutput,
     context: &mut Context,
 ) -> Block {
+    let tf = weavon_core::shared::text_from;
     let url = match output {
         DiagramOutput::InlineSvg => {
-            let raw = Block::raw_block(Format("html".into()), svg.into());
+            let raw = Block::raw_block(Format(tf("html")), weavon_core::shared::text_owned(svg));
             if attr.id.is_empty() {
                 return raw;
             }
             return Block::div(
                 Attr {
                     id: attr.id.clone(),
-                    classes: vec!["diagram".into()],
+                    classes: vec![tf("diagram")],
                     attributes: Vec::new(),
                 },
                 vec![raw],
@@ -656,7 +629,7 @@ fn diagram_block(
             context.media.insert(
                 path.clone(),
                 MediaItem {
-                    mime_type: "image/svg+xml".into(),
+                    mime_type: tf("image/svg+xml"),
                     contents: svg.into_bytes(),
                 },
             );

@@ -1,6 +1,7 @@
 use std::io;
 
 use weavon_ast::{MetaValue, Pandoc};
+use weavon_core::shared::{text_from, text_owned, text_words};
 use weavon_core::{
     Context, Error, Host, Limits, Output, ProcessOutput, ProcessRequest, Result, Text,
 };
@@ -69,40 +70,31 @@ pub(crate) fn run(
         }
         Engine::Tectonic => {
             let (directory, remaining) = tectonic_options(args, &staging.root);
-            invocation.arguments = vec!["--outdir".into(), directory.into()];
+            invocation.arguments = vec![text_from("--outdir"), text_from(directory)];
             invocation.arguments.extend(remaining);
-            invocation.arguments.push("-".into());
+            invocation.arguments.push(text_from("-"));
             invocation.stdin = input;
             invocation.output = Some(join(&join(&staging.cwd, directory), "texput.pdf"));
         }
         Engine::Context => {
             staging.write("input.tex", input)?;
             invocation.cwd.clone_from(&staging.root);
-            invocation.arguments.push("--batchmode".into());
+            invocation.arguments.push(text_from("--batchmode"));
             invocation.arguments.extend_from_slice(args);
-            invocation.arguments.push("input.tex".into());
+            invocation.arguments.push(text_from("input.tex"));
             invocation.output = Some(join(&staging.root, "input.pdf"));
         }
         Engine::Groff | Engine::PdfRoff => {
-            let flags: &[&str] = if plan.engine == Engine::Groff {
-                &["-ms", "-Tpdf", "-e", "-t", "-k", "-KUTF-8"]
+            let flags = if plan.engine == Engine::Groff {
+                "-ms -Tpdf -e -t -k -KUTF-8"
             } else {
-                &[
-                    "-ms",
-                    "-mpdfmark",
-                    "-mspdf",
-                    "-e",
-                    "-t",
-                    "-k",
-                    "-KUTF-8",
-                    "-i",
-                ]
+                "-ms -mpdfmark -mspdf -e -t -k -KUTF-8 -i"
             };
-            invocation
-                .arguments
-                .extend(flags.iter().map(|&flag| flag.into()));
+            invocation.arguments.extend(text_words(flags));
             if let Some(paper) = options.variables.get("papersize") {
-                invocation.arguments.push(format!("-P-p{paper}").into());
+                invocation
+                    .arguments
+                    .push(text_owned(format!("-P-p{paper}")));
             }
             invocation.arguments.extend_from_slice(args);
             invocation.stdin = input;
@@ -140,21 +132,13 @@ impl Invocation<'_> {
             })
             .unwrap_or(&staging.root);
         self.arguments = if engine == Engine::LatexMk {
-            vec![
-                "-interaction=batchmode".into(),
-                "-halt-on-error".into(),
-                "-pdf".into(),
-                "-quiet".into(),
-                format!("-outdir={directory}").into(),
-            ]
+            let mut a = text_words("-interaction=batchmode -halt-on-error -pdf -quiet");
+            a.push(text_owned(format!("-outdir={directory}")));
+            a
         } else {
-            vec![
-                "-halt-on-error".into(),
-                "-interaction".into(),
-                "nonstopmode".into(),
-                "-output-directory".into(),
-                directory.into(),
-            ]
+            let mut a = text_words("-halt-on-error -interaction nonstopmode -output-directory");
+            a.push(text_from(directory));
+            a
         };
         self.arguments.extend_from_slice(args);
         self.arguments.push(join(&staging.root, "input.tex"));
@@ -165,10 +149,13 @@ impl Invocation<'_> {
         let separator = if cfg!(windows) { ';' } else { ':' };
         self.environment = vec![
             (
-                "TEXINPUTS".into(),
-                Some(format!("{}{separator}{old_inputs}", staging.root).into()),
+                text_from("TEXINPUTS"),
+                Some(text_owned(format!(
+                    "{}{separator}{old_inputs}",
+                    staging.root
+                ))),
             ),
-            ("TEXMFOUTPUT".into(), Some(directory.into())),
+            (text_from("TEXMFOUTPUT"), Some(text_from(directory))),
         ];
         let absolute_dir = join(&staging.cwd, directory);
         self.output = Some(join(&absolute_dir, "input.pdf"));
@@ -187,21 +174,21 @@ impl Invocation<'_> {
         doc: &Pandoc,
         options: &PdfOptions<'_>,
     ) -> Result<()> {
-        let extension = engine
-            .temp_file_extension()
-            .ok_or_else(|| Error::Pdf("The engine has no intermediate file extension.".into()))?;
+        let extension = engine.temp_file_extension().ok_or_else(|| {
+            Error::Pdf(text_from("The engine has no intermediate file extension."))
+        })?;
         let source = staging.caller_file(&format!("0.{extension}"), input)?;
         let output = staging.caller_file("1.pdf", &[])?;
         match engine {
-            Engine::WeasyPrint => self.arguments.push("--presentational-hints".into()),
+            Engine::WeasyPrint => self.arguments.push(text_from("--presentational-hints")),
             Engine::Wkhtmltopdf => self.arguments = wkhtmltopdf_options(doc, options),
-            Engine::Typst => self.arguments.push("compile".into()),
+            Engine::Typst => self.arguments.push(text_from("compile")),
             _ => {}
         }
         self.arguments.extend_from_slice(options.engine_arguments);
         self.arguments.push(source);
         if matches!(engine, Engine::Prince | Engine::PagedJs) {
-            self.arguments.push("-o".into());
+            self.arguments.push(text_from("-o"));
         }
         self.output = Some(join(&staging.cwd, output.trim_start_matches("./")));
         self.arguments.push(output);
@@ -256,7 +243,7 @@ impl Invocation<'_> {
                 None => Ok(output.stdout),
             };
         }
-        Err(Error::Pdf("The PDF engine did not run.".into()))
+        Err(Error::Pdf(text_from("The PDF engine did not run.")))
     }
 }
 
@@ -270,9 +257,9 @@ pub(crate) fn run_process(
     let program = request.program;
     let output = host.run_process_with(request).map_err(|err| {
         if err.kind() == io::ErrorKind::NotFound {
-            Error::PdfProgramNotFound(format!("'{program}'").into())
+            Error::PdfProgramNotFound(text_owned(format!("'{program}'")))
         } else {
-            Error::Pdf(format!("{program}: {err}").into())
+            Error::Pdf(text_owned(format!("{program}: {err}")))
         }
     })?;
     check_process_output(&output, options, limits, pdf_on_stdout)?;
@@ -320,16 +307,16 @@ fn diagnostic(log: Option<&[u8]>, output: &ProcessOutput, stderr_forwarded: bool
         } else {
             &output.stdout
         };
-        return String::from_utf8_lossy(bytes).as_ref().into();
+        return text_from(String::from_utf8_lossy(bytes).as_ref());
     };
     let text = String::from_utf8_lossy(log);
     let mut lines = text
         .split_inclusive('\n')
         .skip_while(|line| !line.starts_with('!'));
     let Some(first) = lines.next() else {
-        return text.as_ref().into();
+        return text_from(text.as_ref());
     };
-    let mut excerpt = Text::new(first);
+    let mut excerpt = text_from(first);
     for line in lines {
         excerpt.push_str(line);
         if line.starts_with("l.") {
@@ -373,11 +360,12 @@ fn wkhtmltopdf_options(doc: &Pandoc, options: &PdfOptions<'_>) -> Vec<Text> {
                     _ => None,
                 })
             })
-            .or_else(|| fallback.map(Text::from));
+            .or_else(|| fallback.map(text_from));
         if let Some(value) = value {
-            args.extend([flag.into(), value]);
+            args.push(text_from(flag));
+            args.push(value);
         }
     }
-    args.push("--enable-local-file-access".into());
+    args.push(text_from("--enable-local-file-access"));
     args
 }

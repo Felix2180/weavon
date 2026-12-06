@@ -35,15 +35,15 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
         })?
         .unwrap_or_default();
     let mut size = image_size(&bytes.as_bytes(), u32::try_from(options.dpi).unwrap_or(0))
-        .map_err(|error| PeekError::Thrown(error.to_string()))?;
+        .map_err(|error| PeekError::throw(error.to_string()))?;
     if options.dpi <= 0 && matches!(image_type(&bytes.as_bytes()), Some(ImageType::Svg)) {
         size.dpi_x = 72;
         size.dpi_y = 72;
     }
     let result = lua.create_table()?;
-    result.raw_set("width", size.width)?;
-    result.raw_set("height", size.height)?;
-    result.raw_set("dpi_horz", size.dpi_x)?;
-    result.raw_set("dpi_vert", size.dpi_y)?;
+    push::raw_set_value(&result, "width", Value::Integer(i64::from(size.width)))?;
+    push::raw_set_value(&result, "height", Value::Integer(i64::from(size.height)))?;
+    push::raw_set_value(&result, "dpi_horz", Value::Integer(i64::from(size.dpi_x)))?;
+    push::raw_set_value(&result, "dpi_vert", Value::Integer(i64::from(size.dpi_y)))?;
     Ok(Value::Table(result))
 }

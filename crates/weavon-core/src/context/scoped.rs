@@ -1,7 +1,6 @@
 //! A real-system host whose working directory and environment changes
 //! belong to the host value, not to the process.
 
-use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -41,7 +40,7 @@ pub struct ScopedNativeHost {
     /// process.
     working_dir: Option<Text>,
     /// The environment changes: a value, or `None` for a removed variable.
-    env_overrides: BTreeMap<Text, Option<Text>>,
+    env_overrides: Vec<(Text, Option<Text>)>,
     /// The time at which a child process stops.
     deadline: Option<Instant>,
 }
@@ -84,11 +83,9 @@ impl ScopedNativeHost {
         match &self.working_dir {
             Some(directory) if !path.is_empty() && Path::new(path).is_relative() => {
                 let joined = Path::new(directory).join(path);
-                joined
-                    .to_str()
-                    .map_or_else(|| weavon_ast::Text::new(path), Text::from)
+                crate::shared::text_from(joined.to_str().unwrap_or(path))
             }
-            _ => weavon_ast::Text::new(path),
+            _ => crate::shared::text_from(path),
         }
     }
 }
@@ -133,8 +130,8 @@ impl Host for ScopedNativeHost {
     }
 
     fn environment_variable(&mut self, name: &str) -> Option<Text> {
-        match self.env_overrides.get(name) {
-            Some(changed) => changed.clone(),
+        match self.env_overrides.iter().find(|(k, _)| k == name) {
+            Some((_, changed)) => changed.clone(),
             None => std::env::var_os(name).map(|value| os_text(&value)),
         }
     }
@@ -219,7 +216,7 @@ impl Host for ScopedNativeHost {
     fn environment(&mut self) -> io::Result<Vec<(Text, Text)>> {
         let mut variables: Vec<(Text, Text)> = std::env::vars_os()
             .map(|(name, value)| (os_text(&name), os_text(&value)))
-            .filter(|(name, _)| !self.env_overrides.contains_key(name))
+            .filter(|(name, _)| !self.env_overrides.iter().any(|(k, _)| k == name))
             .collect();
         variables.extend(
             self.env_overrides
@@ -231,8 +228,13 @@ impl Host for ScopedNativeHost {
 
     fn set_environment_variable(&mut self, name: &str, value: Option<&str>) -> io::Result<()> {
         check_environment_change(name, value)?;
-        self.env_overrides
-            .insert(Text::from(name), value.map(Text::from));
+        let val = value.map(crate::shared::text_from);
+        if let Some((_, slot)) = self.env_overrides.iter_mut().find(|(k, _)| k == name) {
+            *slot = val;
+        } else {
+            self.env_overrides
+                .push((crate::shared::text_from(name), val));
+        }
         Ok(())
     }
 
@@ -259,7 +261,7 @@ impl Host for ScopedNativeHost {
         let program = if request.program.contains(['/', '\\']) {
             self.resolve(request.program)
         } else {
-            weavon_ast::Text::new(request.program)
+            crate::shared::text_from(request.program)
         };
         let mut command = Command::new(program);
         command
@@ -280,12 +282,7 @@ impl Host for ScopedNativeHost {
         if self.deadline.is_some() {
             std::os::unix::process::CommandExt::process_group(&mut command, 0);
         }
-        let changes = self.env_overrides.iter().chain(
-            request
-                .environment
-                .iter()
-                .map(|(name, value)| (name, value)),
-        );
+        let changes = self.env_overrides.iter().chain(request.environment.iter());
         for (name, value) in changes {
             match value {
                 Some(value) => command.env(name, value),
@@ -349,7 +346,11 @@ fn run_command(
             None => receiver.recv().map_err(io::Error::other),
         };
         match received.and_then(|(index, result)| Ok((index, result?))) {
-            Ok((index, bytes)) => outputs[index] = bytes,
+            Ok((index, bytes)) => {
+                if let Some(slot) = outputs.get_mut(index) {
+                    *slot = bytes;
+                }
+            }
             Err(error) => {
                 stop(&mut child, deadline.is_some());
                 return Err(error);
