@@ -13,6 +13,7 @@ import {
   backend,
   CancelToken,
   Document,
+  ResultCode,
   WeavonError,
   convert,
   convertAsync,
@@ -337,24 +338,24 @@ test("CancelToken stops sync convert, Document operations, and async convertAsyn
 
   assert.throws(
     () => Document.parse("# Hi", { from: "markdown", cancelToken: token }),
-    (err) => err instanceof WeavonError && /cancel/i.test(err.message),
+    (err) => err instanceof WeavonError && err.code === ResultCode.CANCELLED && /cancel/i.test(err.message),
   );
   const doc = Document.parse("# Hi", { from: "markdown" });
   assert.throws(
     () => doc.toFormat("html", { cancelToken: token }),
-    (err) => err instanceof WeavonError && /cancel/i.test(err.message),
+    (err) => err instanceof WeavonError && err.code === ResultCode.CANCELLED && /cancel/i.test(err.message),
   );
   assert.throws(
     () => doc.toPdf({ cancelToken: token }),
-    (err) => err instanceof WeavonError && /cancel/i.test(err.message),
+    (err) => err instanceof WeavonError && err.code === ResultCode.CANCELLED && /cancel/i.test(err.message),
   );
   assert.throws(
     () => convert("# Hi", { from: "markdown", to: "html", cancelToken: token }),
-    (err) => err instanceof WeavonError && /cancel/i.test(err.message),
+    (err) => err instanceof WeavonError && err.code === ResultCode.CANCELLED && /cancel/i.test(err.message),
   );
   await assert.rejects(
     convertAsync("# Hi", { from: "markdown", to: "html", cancelToken: token }),
-    (err) => err instanceof WeavonError && /cancel/i.test(err.message),
+    (err) => err instanceof WeavonError && err.code === ResultCode.CANCELLED && /cancel/i.test(err.message),
   );
 });
 

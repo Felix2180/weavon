@@ -227,14 +227,7 @@ pub fn write_real_media_file(root_dir: &str, rel_path: &str, contents: &[u8]) ->
 pub fn read_real_regular_file(path: &str, max_bytes: Option<usize>) -> io::Result<Vec<u8>> {
     use std::io::Read;
     #[cfg(unix)]
-    let file = {
-        use nix::fcntl::OFlag;
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(OFlag::O_NONBLOCK.bits())
-            .open(path)?
-    };
+    let file = open_nonblock_unix(path)?;
     #[cfg(not(unix))]
     let file = std::fs::File::open(path)?;
     let meta = file.metadata()?;
@@ -284,6 +277,43 @@ pub fn read_real_file_limited(path: &str, max_bytes: usize) -> io::Result<Vec<u8
     Ok(bytes)
 }
 
+/// Opens a file with `O_NONBLOCK` on Unix so a FIFO without a writer never
+/// stalls the caller.
+///
+/// On macOS APFS, opening a freshly copied `UF_COMPRESSED` (`decmpfs`) regular
+/// file with `O_NONBLOCK` can transiently return `ENOATTR` (errno 93). Retry
+/// once with `O_NONBLOCK`, and if that still returns `ENOATTR` for a confirmed
+/// non-symlink regular file, fall back to a blocking open.
+#[cfg(unix)]
+fn open_nonblock_unix(path: &str) -> io::Result<std::fs::File> {
+    use nix::fcntl::OFlag;
+    use std::os::unix::fs::OpenOptionsExt;
+    let open_nb = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(OFlag::O_NONBLOCK.bits())
+            .open(path)
+    };
+    match open_nb() {
+        Ok(file) => Ok(file),
+        #[cfg(target_os = "macos")]
+        Err(err) if err.raw_os_error() == Some(nix::errno::Errno::ENOATTR as i32) => {
+            match open_nb() {
+                Ok(file) => Ok(file),
+                Err(err2)
+                    if err2.raw_os_error() == Some(nix::errno::Errno::ENOATTR as i32)
+                        && std::fs::symlink_metadata(path)
+                            .is_ok_and(|meta| meta.file_type().is_file()) =>
+                {
+                    std::fs::File::open(path)
+                }
+                Err(err2) => Err(err2),
+            }
+        }
+        Err(err) => Err(err),
+    }
+}
+
 /// Opens a file to read. On Unix the open uses `O_NONBLOCK`, so that it
 /// does not wait for the writer of a FIFO; a file that is not regular then
 /// goes back to blocking reads.
@@ -291,11 +321,7 @@ fn open_without_waiting(path: &str) -> io::Result<std::fs::File> {
     #[cfg(unix)]
     {
         use nix::fcntl::{FcntlArg, OFlag, fcntl};
-        use std::os::unix::fs::OpenOptionsExt;
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(OFlag::O_NONBLOCK.bits())
-            .open(path)?;
+        let file = open_nonblock_unix(path)?;
         if !file.metadata()?.is_file() {
             fcntl(&file, FcntlArg::F_SETFL(OFlag::empty())).map_err(io::Error::from)?;
         }

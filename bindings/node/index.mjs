@@ -145,7 +145,7 @@ export const CancelToken = nativeAddon !== null ? nativeAddon.CancelToken : Fall
 
 function checkNotCancelled(token) {
   if (token && token.isCancelled) {
-    throw new WeavonError("The conversion was cancelled.", ResultCode.CONVERT);
+    throw new WeavonError("The conversion was cancelled.", ResultCode.CANCELLED);
   }
 }
 
