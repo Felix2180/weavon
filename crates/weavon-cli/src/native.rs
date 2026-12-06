@@ -33,6 +33,40 @@ pub fn offline_env_enabled(value: Option<&str>) -> bool {
     })
 }
 
+/// The Pandoc JSON API version written to external JSON filters in native mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FilterApiVersion {
+    /// Pandoc 3 JSON (`pandoc-api-version` 1.23.1.2, default).
+    #[default]
+    V1_23,
+    /// Legacy Pandoc 2 JSON (`pandoc-api-version` 1.22.2.1).
+    V1_22,
+}
+
+impl FilterApiVersion {
+    /// Parses `1.22` or `1.23` (ignoring surrounding ASCII whitespace).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "1.22" => Some(Self::V1_22),
+            "1.23" => Some(Self::V1_23),
+            _ => None,
+        }
+    }
+
+    /// Returns the canonical option value (`"1.22"` or `"1.23"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::V1_22 => "1.22",
+            Self::V1_23 => "1.23",
+        }
+    }
+
+    /// Returns `true` when legacy 1.22 mode is active.
+    pub const fn is_v1_22(self) -> bool {
+        matches!(self, Self::V1_22)
+    }
+}
+
 /// The native settings of one run. The default is compat mode with no
 /// native option, so a caller that does not resolve the mode gets the
 /// behaviour of Pandoc.
@@ -46,6 +80,8 @@ pub struct NativeSettings {
     pub help_all: bool,
     /// `--diagnostics=human|json|sarif`.
     pub diagnostics: Option<DiagnosticFormat>,
+    /// `--filter-api=1.22|1.23`: Pandoc JSON API version for external filters.
+    pub filter_api: Option<FilterApiVersion>,
     /// `--loss-report[=human|json|sarif]`: the form of the conversion loss
     /// report. `--loss-report-file` alone also sets it.
     pub loss_report: Option<DiagnosticFormat>,
@@ -132,6 +168,18 @@ pub struct NativeSettings {
     pub pdf_check: Option<PdfCheckTarget>,
     /// True when `--pdf-check=<STANDARD>` was passed explicitly (rather than bare `--pdf-check`).
     pub pdf_check_explicit: bool,
+}
+
+impl NativeSettings {
+    /// Returns the effective JSON filter API version for this run.
+    /// Compatibility mode always uses 1.23.
+    pub fn effective_filter_api(&self) -> FilterApiVersion {
+        if self.mode.is_native() {
+            self.filter_api.unwrap_or_default()
+        } else {
+            FilterApiVersion::V1_23
+        }
+    }
 }
 
 /// The native options of a conversion. Compat mode does not know them.
@@ -268,6 +316,13 @@ pub fn apply(native: &mut NativeSettings, action: &NativeAction) -> Result<()> {
             native.diagnostics = Some(DiagnosticFormat::parse(&value).ok_or_else(|| {
                 crate::opt_err_fmt(format_args!(
                     "Unknown --diagnostics value '{value}'. The values are human, json and sarif."
+                ))
+            })?);
+        }
+        "filter-api" => {
+            native.filter_api = Some(FilterApiVersion::parse(&value).ok_or_else(|| {
+                crate::opt_err_fmt(format_args!(
+                    "Unknown --filter-api value '{value}'. The values are 1.22 and 1.23."
                 ))
             })?);
         }
@@ -737,6 +792,7 @@ mod tests {
                 "--pdf-watermark=CONFIDENTIAL",
                 "--pdf-bates=CASE-000001",
                 "--pdf-check=pdfa-2u",
+                "--filter-api=1.22",
             ]),
             native_options(),
         );
@@ -765,6 +821,7 @@ mod tests {
                 weavon_pdf::ComplianceStandard::PdfA2u
             ))
         );
+        assert_eq!(native.filter_api, Some(FilterApiVersion::V1_22));
         assert!(parsed.unknown.is_empty() && parsed.errors.is_empty());
 
         // Bare `--pdf-check` defaults to `all` and does not consume positional args.
@@ -795,6 +852,8 @@ mod tests {
             ("pdf-bates", "NODIGITS"),
             ("pdf-watermark", "   "),
             ("pdf-check", "bogus"),
+            ("filter-api", "1.20"),
+            ("filter-api", "1.22.2.1"),
         ] {
             let bad = NativeAction {
                 name,

@@ -439,7 +439,8 @@ Weavon supports these features of Pandoc 3.14.
 
 - Lua 5.4 filters, custom readers and custom writers (`--lua-filter`,
   `-f FILE.lua`, `-t FILE.lua`, `pandoc lua`), with LPeg 1.1.0.
-- JSON filters (`--filter`).
+- JSON filters (`--filter`). Native mode also supports `--filter-api=1.22`
+  to send `pandoc-api-version` 1.22.2.1 JSON to legacy Pandoc 2 filters.
 - Citations (`--citeproc`) with CSL 1.0.2 styles. Weavon includes its own
   default style and locales, so `--citeproc` works without `--csl`.
 - PDF output through the 15 external engines of `--pdf-engine`. Native mode

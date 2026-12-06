@@ -72,7 +72,7 @@ pub const EMBEDDED_PDF_ENGINE: &str = "embedded";
 
 /// The top-level keys of a project file for the "did you mean?" warning.
 /// The list has the native keys and the keys of a Pandoc defaults file.
-const KNOWN_KEYS: &str = "from reader to writer standalone output-file output-dir title author chapters targets search pdf-preset pdf-standard pdf-fallback docx-live-fields columns wrap clean main-content base-url diagnostics jobs keep-going emit-llms-txt optimize-assets optimize_assets max-image-width max_image_width csl reference-doc bibliography filters lua-filters metadata variables profiles input-file input-files template toc table-of-contents toc-depth number-sections number-offset citeproc cite-method data-dir metadata-file metadata-files file-scope sandbox shift-heading-level-by indented-code-classes default-image-extension preserve-tabs tab-stop track-changes extract-media resource-path abbreviations include-in-header include-before-body include-after-body highlight-style syntax-highlighting syntax-definitions html-math-method top-level-division eol dpi ascii self-contained embed-resources pdf-engine pdf-engine-opts verbosity log-file fail-if-warnings reference-links reference-location markdown-headings list-tables epub-cover-image epub-metadata epub-fonts epub-chapter-level epub-subdirectory ipynb-output request-headers no-check-certificate strip-comments split-level chunk-template email-obfuscation identifier-prefix title-prefix section-divs html-q-tags css incremental slide-level";
+const KNOWN_KEYS: &str = "from reader to writer standalone output-file output-dir title author chapters targets search pdf-preset pdf-standard pdf-fallback docx-live-fields columns wrap clean main-content base-url diagnostics filter-api jobs keep-going emit-llms-txt optimize-assets optimize_assets max-image-width max_image_width csl reference-doc bibliography filters lua-filters metadata variables profiles input-file input-files template toc table-of-contents toc-depth number-sections number-offset citeproc cite-method data-dir metadata-file metadata-files file-scope sandbox shift-heading-level-by indented-code-classes default-image-extension preserve-tabs tab-stop track-changes extract-media resource-path abbreviations include-in-header include-before-body include-after-body highlight-style syntax-highlighting syntax-definitions html-math-method top-level-division eol dpi ascii self-contained embed-resources pdf-engine pdf-engine-opts verbosity log-file fail-if-warnings reference-links reference-location markdown-headings list-tables epub-cover-image epub-metadata epub-fonts epub-chapter-level epub-subdirectory ipynb-output request-headers no-check-certificate strip-comments split-level chunk-template email-obfuscation identifier-prefix title-prefix section-divs html-q-tags css incremental slide-level";
 
 /// The source of one setting.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,6 +181,8 @@ pub struct ResolvedConfig {
     pub base_url: Option<String>,
     /// The diagnostics form: `human`, `json` or `sarif` (`diagnostics`).
     pub diagnostics: Option<String>,
+    /// The JSON filter API version: `1.22` or `1.23` (`filter-api`).
+    pub filter_api: Option<String>,
     /// The conversion mode: `native` or `pandoc-3.13` (`compat`).
     pub compat: Option<String>,
     /// The number of batch workers (`jobs`).
@@ -916,6 +918,22 @@ fn apply(
             config.diagnostics = Some(text(path, key, node)?);
             key
         }
+        "filter-api" => {
+            let value = text(path, key, node)?;
+            let normalized = value.trim();
+            if !matches!(normalized, "1.22" | "1.23") {
+                return Err(Error::Option(
+                    format!(
+                        "{path}: line {}: unknown `filter-api` value '{value}'. The values are 1.22 and 1.23.",
+                        node.mark.line
+                    )
+                    .into(),
+                )
+                .into());
+            }
+            config.filter_api = Some(normalized.to_owned());
+            key
+        }
         "compat" => {
             return Err(Error::Option(format!(
                 "{path}: line {}: `compat` is not permitted in a project file. The program selects the mode before it reads the file, so use --compat or WEAVON_COMPAT.",
@@ -1044,6 +1062,7 @@ pub fn format_resolved_config(cfg: &ResolvedConfig) -> String {
     scalar(&mut out, "main-content", flag(cfg.main_content), true);
     scalar(&mut out, "base-url", cfg.base_url.clone(), false);
     scalar(&mut out, "diagnostics", cfg.diagnostics.clone(), false);
+    scalar(&mut out, "filter-api", cfg.filter_api.clone(), false);
     scalar(&mut out, "compat", cfg.compat.clone(), false);
     scalar(&mut out, "jobs", number(cfg.jobs), true);
     scalar(&mut out, "keep-going", flag(cfg.keep_going), true);

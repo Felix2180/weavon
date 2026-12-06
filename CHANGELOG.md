@@ -126,10 +126,16 @@ features. Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weav
   citation key, so the LSP quick fix replaces only that text.
 - In native mode, read the output of a JSON filter that uses
   `pandoc-api-version` 1.22 by removing `Null` blocks and converting
-  implicit figures into `Figure` blocks. Give a clear error for another
-  unsupported version, and give a filter the `PANDOC_API_VERSION` variable.
-  Explain a failed `must_be_at_least` check of a Lua filter. Compatibility
-  mode keeps the messages of Pandoc.
+  implicit figures into `Figure` blocks. Pass `--filter-api=1.22` (or set
+  `filter-api` in `weavon.yaml`) to also write `pandoc-api-version` 1.22.2.1
+  JSON to external, WebAssembly, and Lua `run_json_filter` filters,
+  downgrading every `Figure` block across the document and exposing
+  `PANDOC_API_VERSION=1.22.2.1` and `PANDOC_VERSION=2.19.2`. Give a clear
+  error for another unsupported version, hint `--filter-api=1.22` when a
+  filter fails with a version mismatch, and give a filter the
+  `PANDOC_API_VERSION` variable. Explain a failed `must_be_at_least` check
+  of a Lua filter. Compatibility mode keeps the messages and options of
+  Pandoc.
 
 ### C ABI, bindings, and distribution
 

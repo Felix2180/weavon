@@ -100,6 +100,7 @@ fn environment(
             args,
             &data_dir,
             &environment.reader_options,
+            crate::filter::current_lua_api_version(),
             context,
         );
         if let Some(host) = saved {
@@ -157,6 +158,7 @@ pub fn run(
     crate::filter::report_progress(context, LogMessage::RunningFilter(label.as_str().into()));
     let started = std::time::Instant::now();
     let environment = environment(format, settings, data_dir, options, context);
+    let _api = crate::filter::scope_lua_api_version(settings.native.effective_filter_api());
     weavon_lua::apply_filter_files(doc, &[label.as_str()], &environment, context)?;
     let milliseconds = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     crate::filter::report_progress(
@@ -198,7 +200,10 @@ fn max_script_bytes(context: &Context) -> usize {
 /// A custom reader or writer script (`-f FILE.lua`, `-t FILE.lua`) with
 /// its Lua state: the program uses one state for all calls, as Pandoc does.
 #[cfg(feature = "lua")]
-pub struct CustomScript(Box<weavon_lua::CustomScript>);
+pub struct CustomScript {
+    script: Box<weavon_lua::CustomScript>,
+    filter_api: crate::native::FilterApiVersion,
+}
 
 /// The kind of a custom reader or writer script.
 #[cfg(feature = "lua")]
@@ -221,20 +226,24 @@ pub fn load_custom(
         source: &source,
     };
     let environment = environment("", settings, data_dir, options, context);
-    weavon_lua::CustomScript::load(&script, environment, context)
-        .map(|script| CustomScript(Box::new(script)))
+    let filter_api = settings.native.effective_filter_api();
+    let _api = crate::filter::scope_lua_api_version(filter_api);
+    weavon_lua::CustomScript::load(&script, environment, context).map(|script| CustomScript {
+        script: Box::new(script),
+        filter_api,
+    })
 }
 
 #[cfg(feature = "lua")]
 impl CustomScript {
     /// The kind of the reader; an error when the script has no reader.
     pub fn reader_kind(&self) -> Result<ScriptKind> {
-        self.0.reader_kind()
+        self.script.reader_kind()
     }
 
     /// The kind of the writer; an error when the script has no writer.
     pub fn writer_kind(&self) -> Result<ScriptKind> {
-        self.0.writer_kind()
+        self.script.writer_kind()
     }
 
     /// The names that `opts.extensions` shows and the known extensions,
@@ -243,13 +252,14 @@ impl CustomScript {
         &self,
         spec: &weavon::FormatSpec,
     ) -> Result<(Vec<weavon::ast::Text>, weavon::Extensions)> {
-        self.0.extensions(&spec.changes, &spec.name)
+        self.script.extensions(&spec.changes, &spec.name)
     }
 
     /// The text of the global `Template`, or `None` without it.
     pub fn template(&mut self, context: &mut Context) -> Result<Option<String>> {
+        let _api = crate::filter::scope_lua_api_version(self.filter_api);
         Ok(self
-            .0
+            .script
             .template(context)?
             .map(weavon::ast::Text::into_string))
     }
@@ -262,7 +272,8 @@ impl CustomScript {
         extensions: &[weavon::ast::Text],
         context: &mut Context,
     ) -> Result<Pandoc> {
-        self.0.read_text(sources, options, extensions, context)
+        let _api = crate::filter::scope_lua_api_version(self.filter_api);
+        self.script.read_text(sources, options, extensions, context)
     }
 
     /// Reads the bytes of one input with `ByteStringReader`.
@@ -273,7 +284,8 @@ impl CustomScript {
         extensions: &[weavon::ast::Text],
         context: &mut Context,
     ) -> Result<Pandoc> {
-        self.0.read_binary(bytes, options, extensions, context)
+        let _api = crate::filter::scope_lua_api_version(self.filter_api);
+        self.script.read_binary(bytes, options, extensions, context)
     }
 
     /// Writes the document with `Writer` or `ByteStringWriter`.
@@ -285,7 +297,8 @@ impl CustomScript {
         extensions: &[weavon::ast::Text],
         context: &mut Context,
     ) -> Result<Output> {
-        self.0.write(kind, doc, options, extensions, context)
+        let _api = crate::filter::scope_lua_api_version(self.filter_api);
+        self.script.write(kind, doc, options, extensions, context)
     }
 }
 

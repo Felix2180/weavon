@@ -412,6 +412,10 @@ mod tests {
             flag(&model, "--diagnostics").value,
             Value::Words(vec!["human", "json", "sarif"])
         );
+        assert_eq!(
+            flag(&model, "--filter-api").value,
+            Value::Words(vec!["1.22", "1.23"])
+        );
         assert_eq!(flag(&model, "-o").value, Value::Path);
         assert_eq!(flag(&model, "--lua-filter").value, Value::Path);
         assert_eq!(flag(&model, "-M").value, Value::Text);

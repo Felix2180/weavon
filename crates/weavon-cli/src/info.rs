@@ -358,6 +358,7 @@ Native options:
   --compat=native|pandoc|pandoc-3.14   Select native or Pandoc 3.14 mode (pandoc-3.13 alias)
   --help-all                           Show all native and Pandoc options
   --diagnostics=human|json|sarif       Format diagnostics as text, JSON, or SARIF
+  --filter-api=1.22|1.23               Pandoc JSON filter API version (default 1.23)
   --loss-report[=human|json|sarif]     Report content dropped or degraded by conversion
   --loss-report-file=PATH              Write the loss report to PATH
   --clean, --clean-markup              Clean markup for LLM and retrieval output
@@ -612,6 +613,7 @@ mod tests {
             "--pdf-fallback",
             "--docx-live-fields",
             "--math-svg",
+            "--filter-api",
         ] {
             assert!(native_all.contains(word), "{word}");
             assert!(!compat.contains(word), "{word}");

@@ -354,7 +354,7 @@ weavon --print-config --profile pdf
 
 ### Supported `weavon.yaml` keys
 
-- Conversion settings (`from` or `reader`, `to` or `writer`, `standalone`, `output-file`, `output-dir`, `toc` or `table-of-contents`, `number-sections`, `citeproc`, `pdf-engine`, `columns`, `wrap`, `clean`, `main-content`, `base-url`, `diagnostics`).
+- Conversion settings (`from` or `reader`, `to` or `writer`, `standalone`, `output-file`, `output-dir`, `toc` or `table-of-contents`, `number-sections`, `citeproc`, `pdf-engine`, `columns`, `wrap`, `clean`, `main-content`, `base-url`, `diagnostics`, `filter-api`).
 - Resources and filters (`template`, `css`, `include-in-header`, `csl`, `reference-doc`, `bibliography`, `filters`, `lua-filters`, `metadata`, `variables`).
 - Batch and multi-target book builds (`title`, `author`, `chapters`, `targets`, `search`, `jobs`, `keep-going`, `emit-llms-txt`, `optimize-assets`, `max-image-width`). Each entry in `targets` accepts `output-file`, `preset` (`pdf-preset`), `standard` (`pdf-standard`), `css`, `search`, `template`, `reference-doc`, `toc`, and `number-sections`.
 - Named profiles under `profiles`.
@@ -371,6 +371,16 @@ Auto-discovered `weavon.yaml` files do not run programs or read and write extern
 - Book and PDF limits (`pdf-css` in book builds, `variables.pdf-max-pages`, and `pdf-fallback` set to `fragment`).
 
 In ordinary single-file conversions, `metadata.pdf-css` and `variables.pdf-css` are not stripped from an auto-discovered `weavon.yaml`, so pass `--sandbox` or `--no-config` when converting untrusted folders.
+
+## Legacy JSON filter compatibility with `--filter-api`
+
+In native mode, external JSON filters, WebAssembly filters, and `pandoc.utils.run_json_filter` receive `pandoc-api-version` 1.23.1.2 by default. To run legacy Pandoc 2 JSON filters that reject version 1.23 or `Figure` blocks, pass `--filter-api=1.22` on the command line or set `filter-api` to `"1.22"` in `weavon.yaml`.
+
+```sh
+weavon report.md --filter-api=1.22 --filter old-pandoc2-filter -o report.html
+```
+
+When `--filter-api=1.22` is active, Weavon writes `pandoc-api-version` 1.22.2.1 JSON, downgrades simple single-image `Figure` blocks into Pandoc 2 implicit figures and complex figures into `Div` containers with the `figure` class, sets `PANDOC_API_VERSION=1.22.2.1` and `PANDOC_VERSION=2.19.2` for the filter process, and accepts both 1.22 and 1.23 filter output without emitting `I_FILTER_API`. Compatibility mode (`--compat=pandoc-3.14` or running as `pandoc`) rejects `--filter-api` as an unknown option to preserve Pandoc 3.14 parity.
 
 ## Native workflow subcommands
 

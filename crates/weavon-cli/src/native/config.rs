@@ -422,6 +422,13 @@ pub fn apply(config: &ResolvedConfig, settings: &mut Settings) {
     {
         native.diagnostics = Some(format);
     }
+    if let Some(api) = config
+        .filter_api
+        .as_deref()
+        .and_then(super::FilterApiVersion::parse)
+    {
+        native.filter_api = Some(api);
+    }
     if let Some(flag) = config.metadata.get("docx-live-fields")
         && flag.trim().eq_ignore_ascii_case("true")
     {
@@ -487,6 +494,7 @@ pub fn print(config: Option<ResolvedConfig>, parsed: &Parsed, settings: &Setting
         "main-content",
         "base-url",
         "diagnostics",
+        "filter-api",
         "output-dir",
         "jobs",
         "keep-going",
@@ -590,6 +598,7 @@ pub fn print(config: Option<ResolvedConfig>, parsed: &Parsed, settings: &Setting
         }
         .to_owned()
     });
+    config.filter_api = native.filter_api.map(|api| api.as_str().to_owned());
     config.compat = Some(native.mode.as_str().to_owned());
     config.origins.insert(
         "compat".to_owned(),

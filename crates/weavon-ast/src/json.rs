@@ -23,7 +23,10 @@ mod parse;
 mod validate_tests;
 mod writer;
 
-pub use api::{ApiCompatibility, api_compatibility, from_json_compat, show_version};
+pub use api::{
+    ApiCompatibility, LEGACY_API_VERSION_1_22, api_compatibility, from_json_compat, show_version,
+    to_json_v1_22,
+};
 pub use parse::{
     Entries as JsonEntries, Items as JsonItems, Kind as JsonKind, Tape as JsonTape,
     Value as JsonValue,

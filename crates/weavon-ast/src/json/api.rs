@@ -6,8 +6,19 @@
 //! that uses an older library can write version 1.22. That version has no
 //! `Figure` block, and it has a `Null` block. [`from_json_compat`] reads it.
 
-use super::{JsonError, JsonValue, from_json_with_limit, parse_value, write_escaped_str};
-use crate::{API_VERSION, Attr, Block, Caption, Inline, Pandoc};
+use std::collections::BTreeMap;
+
+use super::{
+    JsonError, JsonValue, from_json_with_limit, parse_value, value_to_json, write_escaped_str,
+};
+use crate::{
+    API_VERSION, Attr, Block, Caption, Cell, Citation, Inline, MetaValue, Pandoc, Row, Table,
+    TableBody, Target, Text,
+};
+
+/// The legacy `pandoc-api-version` written for Pandoc 2 JSON filters
+/// (`--filter-api=1.22`).
+pub const LEGACY_API_VERSION_1_22: [i64; 4] = [1, 22, 2, 1];
 
 /// The relation of a `pandoc-api-version` to the version of this crate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,6 +248,765 @@ fn words(text: &str) -> Vec<Inline> {
     out
 }
 
+/// Serializes `doc` as Pandoc JSON with `pandoc-api-version` 1.22.2.1
+/// ([`LEGACY_API_VERSION_1_22`]), downgrading every `Block::Figure` across
+/// the entire document tree so `"t":"Figure"` never appears at any depth.
+///
+/// - A simple single-image `Figure` (body of one `Plain` or `Para` containing
+///   a single `Image`, no short caption, empty or single `Plain`/`Para` long
+///   caption, and figure attributes holding no classes and at most `id` and
+///   `latex-placement`) becomes an implicit figure `Para([Image(...)])` whose
+///   target title is prefixed with `fig:`. This is the inverse of the 1.22
+///   upgrade in [`from_json_compat`].
+/// - Any other `Figure` becomes a `Div` preserving the figure attributes
+///   (adding class `figure` when absent), containing the downgraded body
+///   blocks followed by any downgraded caption blocks.
+///
+/// Uses an explicit heap stack with no call-stack recursion so deeply nested
+/// trees cannot overflow the stack.
+pub fn to_json_v1_22(doc: &Pandoc) -> String {
+    if !contains_figure(doc) {
+        let meta = value_to_json(&doc.meta);
+        let blocks = value_to_json(&doc.blocks);
+        let mut out = String::with_capacity(56 + meta.len() + blocks.len());
+        out.push_str(r#"{"pandoc-api-version":[1,22,2,1],"meta":"#);
+        out.push_str(&meta);
+        out.push_str(r#","blocks":"#);
+        out.push_str(&blocks);
+        out.push('}');
+        return out;
+    }
+    encode_v1_22(doc)
+}
+
+/// Returns `true` when any `Block::Figure` appears anywhere in `doc`.
+fn contains_figure(doc: &Pandoc) -> bool {
+    enum Scan<'a> {
+        Meta(&'a MetaValue),
+        Blocks(&'a [Block]),
+        Inlines(&'a [Inline]),
+    }
+
+    let mut stack: Vec<Scan<'_>> = Vec::with_capacity(16);
+    for value in doc.meta.0.values() {
+        stack.push(Scan::Meta(value));
+    }
+    stack.push(Scan::Blocks(&doc.blocks));
+
+    while let Some(item) = stack.pop() {
+        match item {
+            Scan::Meta(mv) => match mv {
+                MetaValue::MetaMap(map) => stack.extend(map.values().map(Scan::Meta)),
+                MetaValue::MetaList(list) => stack.extend(list.iter().map(Scan::Meta)),
+                MetaValue::MetaInlines(inlines) => stack.push(Scan::Inlines(inlines)),
+                MetaValue::MetaBlocks(blocks) => stack.push(Scan::Blocks(blocks)),
+                MetaValue::MetaBool(_) | MetaValue::MetaString(_) => {}
+            },
+            Scan::Blocks(blocks) => {
+                for block in blocks {
+                    match block {
+                        Block::Figure(_) => return true,
+                        Block::Plain(inlines) | Block::Para(inlines) => {
+                            stack.push(Scan::Inlines(inlines));
+                        }
+                        Block::LineBlock(lines) => {
+                            stack.extend(lines.iter().map(|line| Scan::Inlines(line)));
+                        }
+                        Block::Header(b) => stack.push(Scan::Inlines(&b.2)),
+                        Block::BlockQuote(inner) => stack.push(Scan::Blocks(inner)),
+                        Block::OrderedList(b) => {
+                            stack.extend(b.1.iter().map(|it| Scan::Blocks(it)));
+                        }
+                        Block::BulletList(items) => {
+                            stack.extend(items.iter().map(|it| Scan::Blocks(it)));
+                        }
+                        Block::DefinitionList(items) => {
+                            for (term, defs) in items {
+                                stack.push(Scan::Inlines(term));
+                                stack.extend(defs.iter().map(|d| Scan::Blocks(d)));
+                            }
+                        }
+                        Block::Table(table) => {
+                            if let Some(short) = &table.caption.short {
+                                stack.push(Scan::Inlines(short));
+                            }
+                            stack.push(Scan::Blocks(&table.caption.long));
+                            for row in &table.head.rows {
+                                for cell in &row.cells {
+                                    stack.push(Scan::Blocks(&cell.content));
+                                }
+                            }
+                            for body in &table.bodies {
+                                for row in &body.head {
+                                    for cell in &row.cells {
+                                        stack.push(Scan::Blocks(&cell.content));
+                                    }
+                                }
+                                for row in &body.body {
+                                    for cell in &row.cells {
+                                        stack.push(Scan::Blocks(&cell.content));
+                                    }
+                                }
+                            }
+                            for row in &table.foot.rows {
+                                for cell in &row.cells {
+                                    stack.push(Scan::Blocks(&cell.content));
+                                }
+                            }
+                        }
+                        Block::Div(b) => stack.push(Scan::Blocks(&b.1)),
+                        Block::CodeBlock(..) | Block::RawBlock(..) | Block::HorizontalRule => {}
+                    }
+                }
+            }
+            Scan::Inlines(inlines) => {
+                for inline in inlines {
+                    match inline {
+                        Inline::Note(blocks) => stack.push(Scan::Blocks(blocks)),
+                        Inline::Emph(xs)
+                        | Inline::Underline(xs)
+                        | Inline::Strong(xs)
+                        | Inline::Strikeout(xs)
+                        | Inline::Superscript(xs)
+                        | Inline::Subscript(xs)
+                        | Inline::SmallCaps(xs)
+                        | Inline::Quoted(_, xs) => stack.push(Scan::Inlines(xs)),
+                        Inline::Cite(b) => {
+                            for citation in &b.0 {
+                                stack.push(Scan::Inlines(&citation.prefix));
+                                stack.push(Scan::Inlines(&citation.suffix));
+                            }
+                            stack.push(Scan::Inlines(&b.1));
+                        }
+                        Inline::Link(b) | Inline::Image(b) => stack.push(Scan::Inlines(&b.1)),
+                        Inline::Span(b) => stack.push(Scan::Inlines(&b.1)),
+                        Inline::Str(_)
+                        | Inline::Code(_)
+                        | Inline::Space
+                        | Inline::SoftBreak
+                        | Inline::LineBreak
+                        | Inline::Math(..)
+                        | Inline::RawInline(_) => {}
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Components of a simple single-image `Block::Figure` eligible for lossless
+/// Pandoc 2 implicit figure downgrade.
+struct SimpleFigure<'a> {
+    attr: &'a Attr,
+    description: &'a [Inline],
+    target: &'a Target,
+    caption: &'a [Inline],
+}
+
+/// Checks whether a `Block::Figure` qualifies for the lossless simple
+/// single-image implicit figure downgrade.
+fn simple_figure<'a>(
+    fig_attr: &'a Attr,
+    caption: &'a Caption,
+    body: &'a [Block],
+) -> Option<SimpleFigure<'a>> {
+    if !fig_attr.classes.is_empty()
+        || !fig_attr
+            .attributes
+            .iter()
+            .all(|(k, _)| k == "latex-placement")
+    {
+        return None;
+    }
+    if caption.short.is_some() {
+        return None;
+    }
+    let cap_inlines: &'a [Inline] = match caption.long.as_slice() {
+        [] => &[],
+        [Block::Plain(inlines) | Block::Para(inlines)] => inlines.as_slice(),
+        _ => return None,
+    };
+    let [Block::Plain(inlines) | Block::Para(inlines)] = body else {
+        return None;
+    };
+    let [Inline::Image(image)] = inlines.as_slice() else {
+        return None;
+    };
+    Some(SimpleFigure {
+        attr: &image.0,
+        description: &image.1,
+        target: &image.2,
+        caption: cap_inlines,
+    })
+}
+
+/// Extracts plain text from an inline list for the legacy `alt` attribute,
+/// using an explicit heap stack so deeply nested inlines stay safe.
+fn stringify_inlines(inlines: &[Inline]) -> String {
+    let mut out = String::new();
+    let mut stack: Vec<&Inline> = inlines.iter().rev().collect();
+    while let Some(inline) = stack.pop() {
+        match inline {
+            Inline::Str(text) | Inline::Math(_, text) => out.push_str(text),
+            Inline::Code(b) => out.push_str(&b.1),
+            Inline::Space | Inline::SoftBreak | Inline::LineBreak => out.push(' '),
+            Inline::Emph(xs)
+            | Inline::Underline(xs)
+            | Inline::Strong(xs)
+            | Inline::Strikeout(xs)
+            | Inline::Superscript(xs)
+            | Inline::Subscript(xs)
+            | Inline::SmallCaps(xs)
+            | Inline::Quoted(_, xs) => stack.extend(xs.iter().rev()),
+            Inline::Cite(b) => stack.extend(b.1.iter().rev()),
+            Inline::Link(b) | Inline::Image(b) => stack.extend(b.1.iter().rev()),
+            Inline::Span(b) => stack.extend(b.1.iter().rev()),
+            Inline::RawInline(_) | Inline::Note(_) => {}
+        }
+    }
+    out
+}
+
+/// Iteratively encodes `doc` as Pandoc JSON 1.22.2.1 while downgrading every
+/// `Block::Figure` across all nested block, inline, table, and metadata sites.
+fn encode_v1_22(doc: &Pandoc) -> String {
+    enum Task<'a> {
+        Lit(&'static str),
+        Owned(String),
+        MetaMap(&'a BTreeMap<Text, MetaValue>),
+        MetaMapRest(std::collections::btree_map::Iter<'a, Text, MetaValue>, bool),
+        MetaValue(&'a MetaValue),
+        MetaValues(&'a [MetaValue]),
+        MetaValuesRest(&'a [MetaValue], bool),
+        Blocks(&'a [Block]),
+        BlocksRest(&'a [Block], bool),
+        Block(&'a Block),
+        BlockLists(&'a [Vec<Block>]),
+        BlockListsRest(&'a [Vec<Block>], bool),
+        Inlines(&'a [Inline]),
+        InlinesRest(&'a [Inline], bool),
+        Inline(&'a Inline),
+        InlineLists(&'a [Vec<Inline>]),
+        InlineListsRest(&'a [Vec<Inline>], bool),
+        Definitions(&'a [(Vec<Inline>, Vec<Vec<Block>>)]),
+        DefinitionsRest(&'a [(Vec<Inline>, Vec<Vec<Block>>)], bool),
+        Citations(&'a [Citation]),
+        CitationsRest(&'a [Citation], bool),
+        Citation(&'a Citation),
+        Table(&'a Table),
+        Caption(&'a Caption),
+        Rows(&'a [Row]),
+        RowsRest(&'a [Row], bool),
+        Row(&'a Row),
+        Cells(&'a [Cell]),
+        CellsRest(&'a [Cell], bool),
+        Cell(&'a Cell),
+        TableBodies(&'a [TableBody]),
+        TableBodiesRest(&'a [TableBody], bool),
+        TableBody(&'a TableBody),
+    }
+
+    let mut out = String::with_capacity(256);
+    out.push_str(r#"{"pandoc-api-version":[1,22,2,1],"meta":"#);
+    let mut stack: Vec<Task<'_>> = vec![
+        Task::Lit("}"),
+        Task::Blocks(&doc.blocks),
+        Task::Lit(r#","blocks":"#),
+        Task::MetaMap(&doc.meta.0),
+    ];
+
+    while let Some(task) = stack.pop() {
+        match task {
+            Task::Lit(s) => out.push_str(s),
+            Task::Owned(s) => out.push_str(&s),
+            Task::MetaMap(map) => {
+                out.push('{');
+                stack.push(Task::Lit("}"));
+                stack.push(Task::MetaMapRest(map.iter(), false));
+            }
+            Task::MetaMapRest(mut iter, comma) => {
+                if let Some((key, value)) = iter.next() {
+                    if comma {
+                        out.push(',');
+                    }
+                    write_escaped_str(&mut out, key);
+                    out.push(':');
+                    stack.push(Task::MetaMapRest(iter, true));
+                    stack.push(Task::MetaValue(value));
+                }
+            }
+            Task::MetaValue(mv) => match mv {
+                MetaValue::MetaMap(map) => {
+                    out.push_str(r#"{"t":"MetaMap","c":"#);
+                    stack.push(Task::Lit("}"));
+                    stack.push(Task::MetaMap(map));
+                }
+                MetaValue::MetaList(list) => {
+                    out.push_str(r#"{"t":"MetaList","c":"#);
+                    stack.push(Task::Lit("}"));
+                    stack.push(Task::MetaValues(list));
+                }
+                MetaValue::MetaInlines(inlines) => {
+                    out.push_str(r#"{"t":"MetaInlines","c":"#);
+                    stack.push(Task::Lit("}"));
+                    stack.push(Task::Inlines(inlines));
+                }
+                MetaValue::MetaBlocks(blocks) => {
+                    out.push_str(r#"{"t":"MetaBlocks","c":"#);
+                    stack.push(Task::Lit("}"));
+                    stack.push(Task::Blocks(blocks));
+                }
+                MetaValue::MetaBool(_) | MetaValue::MetaString(_) => {
+                    out.push_str(&value_to_json(mv));
+                }
+            },
+            Task::MetaValues(items) => {
+                out.push('[');
+                stack.push(Task::Lit("]"));
+                stack.push(Task::MetaValuesRest(items, false));
+            }
+            Task::MetaValuesRest(items, comma) => {
+                if let Some((first, rest)) = items.split_first() {
+                    if comma {
+                        out.push(',');
+                    }
+                    stack.push(Task::MetaValuesRest(rest, true));
+                    stack.push(Task::MetaValue(first));
+                }
+            }
+            Task::Blocks(blocks) => {
+                out.push('[');
+                stack.push(Task::Lit("]"));
+                stack.push(Task::BlocksRest(blocks, false));
+            }
+            Task::BlocksRest(blocks, comma) => {
+                if let Some((first, rest)) = blocks.split_first() {
+                    if comma {
+                        out.push(',');
+                    }
+                    stack.push(Task::BlocksRest(rest, true));
+                    stack.push(Task::Block(first));
+                }
+            }
+            Task::Block(block) => match block {
+                Block::Plain(inlines) => {
+                    out.push_str(r#"{"t":"Plain","c":"#);
+                    stack.push(Task::Lit("}"));
+                    stack.push(Task::Inlines(inlines));
+                }
+                Block::Para(inlines) => {
+                    out.push_str(r#"{"t":"Para","c":"#);
+                    stack.push(Task::Lit("}"));
+                    stack.push(Task::Inlines(inlines));
+                }
+                Block::LineBlock(lines) => {
+                    out.push_str(r#"{"t":"LineBlock","c":"#);
+                    stack.push(Task::Lit("}"));
+                    stack.push(Task::InlineLists(lines));
+                }
+                Block::CodeBlock(..) | Block::RawBlock(..) | Block::HorizontalRule => {
+                    out.push_str(&value_to_json(block));
+                }
+                Block::BlockQuote(blocks) => {
+                    out.push_str(r#"{"t":"BlockQuote","c":"#);
+                    stack.push(Task::Lit("}"));
+                    stack.push(Task::Blocks(blocks));
+                }
+                Block::OrderedList(b) => {
+                    out.push_str(r#"{"t":"OrderedList","c":["#);
+                    out.push_str(&value_to_json(&b.0));
+                    out.push(',');
+                    stack.push(Task::Lit("]}"));
+                    stack.push(Task::BlockLists(&b.1));
+                }
+                Block::BulletList(items) => {
+                    out.push_str(r#"{"t":"BulletList","c":"#);
+                    stack.push(Task::Lit("}"));
+                    stack.push(Task::BlockLists(items));
+                }
+                Block::DefinitionList(items) => {
+                    out.push_str(r#"{"t":"DefinitionList","c":"#);
+                    stack.push(Task::Lit("}"));
+                    stack.push(Task::Definitions(items));
+                }
+                Block::Header(b) => {
+                    out.push_str(r#"{"t":"Header","c":["#);
+                    out.push_str(&value_to_json(&b.0));
+                    out.push(',');
+                    out.push_str(&value_to_json(&b.1));
+                    out.push(',');
+                    stack.push(Task::Lit("]}"));
+                    stack.push(Task::Inlines(&b.2));
+                }
+                Block::Table(table) => {
+                    out.push_str(r#"{"t":"Table","c":"#);
+                    stack.push(Task::Lit("}"));
+                    stack.push(Task::Table(table));
+                }
+                Block::Div(b) => {
+                    out.push_str(r#"{"t":"Div","c":["#);
+                    out.push_str(&value_to_json(&b.0));
+                    out.push(',');
+                    stack.push(Task::Lit("]}"));
+                    stack.push(Task::Blocks(&b.1));
+                }
+                Block::Figure(b) => {
+                    let (fig_attr, caption, body) = b.as_ref();
+                    if let Some(simple) = simple_figure(fig_attr, caption, body) {
+                        let mut img_attr = simple.attr.clone();
+                        if img_attr.id.is_empty() && !fig_attr.id.is_empty() {
+                            img_attr.id = fig_attr.id.clone();
+                        }
+                        if img_attr.get("latex-placement").is_none()
+                            && let Some(placement) = fig_attr.get("latex-placement")
+                        {
+                            img_attr
+                                .attributes
+                                .push(("latex-placement".into(), placement.into()));
+                        }
+                        if !simple.description.is_empty()
+                            && simple.description != simple.caption
+                            && img_attr.get("alt").is_none()
+                        {
+                            img_attr
+                                .attributes
+                                .push(("alt".into(), stringify_inlines(simple.description).into()));
+                        }
+                        let mut target = simple.target.clone();
+                        if !target.title.starts_with("fig:") {
+                            let mut prefixed = String::with_capacity(4 + target.title.len());
+                            prefixed.push_str("fig:");
+                            prefixed.push_str(&target.title);
+                            target.title = prefixed.into();
+                        }
+                        out.push_str(r#"{"t":"Para","c":[{"t":"Image","c":["#);
+                        out.push_str(&value_to_json(&img_attr));
+                        out.push(',');
+                        stack.push(Task::Lit("]}]}"));
+                        stack.push(Task::Owned(value_to_json(&target)));
+                        stack.push(Task::Lit(","));
+                        stack.push(Task::Inlines(simple.caption));
+                    } else {
+                        let mut div_attr = fig_attr.clone();
+                        if !div_attr.has_class("figure") {
+                            div_attr.classes.push("figure".into());
+                        }
+                        out.push_str(r#"{"t":"Div","c":["#);
+                        out.push_str(&value_to_json(&div_attr));
+                        out.push_str(",[");
+                        let has_body = !body.is_empty();
+                        let has_short = caption.short.is_some();
+                        let has_long = !caption.long.is_empty();
+                        stack.push(Task::Lit("]]}"));
+                        if has_long {
+                            stack.push(Task::BlocksRest(&caption.long, false));
+                            if has_body || has_short {
+                                stack.push(Task::Lit(","));
+                            }
+                        }
+                        if let Some(short) = caption.short.as_deref() {
+                            stack.push(Task::Lit("}"));
+                            stack.push(Task::Inlines(short));
+                            stack.push(Task::Lit(r#"{"t":"Plain","c":"#));
+                            if has_body {
+                                stack.push(Task::Lit(","));
+                            }
+                        }
+                        if has_body {
+                            stack.push(Task::BlocksRest(body, false));
+                        }
+                    }
+                }
+            },
+            Task::BlockLists(lists) => {
+                out.push('[');
+                stack.push(Task::Lit("]"));
+                stack.push(Task::BlockListsRest(lists, false));
+            }
+            Task::BlockListsRest(lists, comma) => {
+                if let Some((first, rest)) = lists.split_first() {
+                    if comma {
+                        out.push(',');
+                    }
+                    stack.push(Task::BlockListsRest(rest, true));
+                    stack.push(Task::Blocks(first));
+                }
+            }
+            Task::Inlines(inlines) => {
+                out.push('[');
+                stack.push(Task::Lit("]"));
+                stack.push(Task::InlinesRest(inlines, false));
+            }
+            Task::InlinesRest(inlines, comma) => {
+                if let Some((first, rest)) = inlines.split_first() {
+                    if comma {
+                        out.push(',');
+                    }
+                    stack.push(Task::InlinesRest(rest, true));
+                    stack.push(Task::Inline(first));
+                }
+            }
+            Task::Inline(inline) => match inline {
+                Inline::Str(_)
+                | Inline::Code(_)
+                | Inline::Space
+                | Inline::SoftBreak
+                | Inline::LineBreak
+                | Inline::Math(..)
+                | Inline::RawInline(_) => out.push_str(&value_to_json(inline)),
+                Inline::Emph(xs) => {
+                    out.push_str(r#"{"t":"Emph","c":"#);
+                    stack.push(Task::Lit("}"));
+                    stack.push(Task::Inlines(xs));
+                }
+                Inline::Underline(xs) => {
+                    out.push_str(r#"{"t":"Underline","c":"#);
+                    stack.push(Task::Lit("}"));
+                    stack.push(Task::Inlines(xs));
+                }
+                Inline::Strong(xs) => {
+                    out.push_str(r#"{"t":"Strong","c":"#);
+                    stack.push(Task::Lit("}"));
+                    stack.push(Task::Inlines(xs));
+                }
+                Inline::Strikeout(xs) => {
+                    out.push_str(r#"{"t":"Strikeout","c":"#);
+                    stack.push(Task::Lit("}"));
+                    stack.push(Task::Inlines(xs));
+                }
+                Inline::Superscript(xs) => {
+                    out.push_str(r#"{"t":"Superscript","c":"#);
+                    stack.push(Task::Lit("}"));
+                    stack.push(Task::Inlines(xs));
+                }
+                Inline::Subscript(xs) => {
+                    out.push_str(r#"{"t":"Subscript","c":"#);
+                    stack.push(Task::Lit("}"));
+                    stack.push(Task::Inlines(xs));
+                }
+                Inline::SmallCaps(xs) => {
+                    out.push_str(r#"{"t":"SmallCaps","c":"#);
+                    stack.push(Task::Lit("}"));
+                    stack.push(Task::Inlines(xs));
+                }
+                Inline::Quoted(qt, xs) => {
+                    out.push_str(r#"{"t":"Quoted","c":["#);
+                    out.push_str(&value_to_json(qt));
+                    out.push(',');
+                    stack.push(Task::Lit("]}"));
+                    stack.push(Task::Inlines(xs));
+                }
+                Inline::Cite(b) => {
+                    out.push_str(r#"{"t":"Cite","c":["#);
+                    stack.push(Task::Lit("]}"));
+                    stack.push(Task::Inlines(&b.1));
+                    stack.push(Task::Lit(","));
+                    stack.push(Task::Citations(&b.0));
+                }
+                Inline::Link(b) => {
+                    out.push_str(r#"{"t":"Link","c":["#);
+                    out.push_str(&value_to_json(&b.0));
+                    out.push(',');
+                    stack.push(Task::Lit("]}"));
+                    stack.push(Task::Owned(value_to_json(&b.2)));
+                    stack.push(Task::Lit(","));
+                    stack.push(Task::Inlines(&b.1));
+                }
+                Inline::Image(b) => {
+                    out.push_str(r#"{"t":"Image","c":["#);
+                    out.push_str(&value_to_json(&b.0));
+                    out.push(',');
+                    stack.push(Task::Lit("]}"));
+                    stack.push(Task::Owned(value_to_json(&b.2)));
+                    stack.push(Task::Lit(","));
+                    stack.push(Task::Inlines(&b.1));
+                }
+                Inline::Note(blocks) => {
+                    out.push_str(r#"{"t":"Note","c":"#);
+                    stack.push(Task::Lit("}"));
+                    stack.push(Task::Blocks(blocks));
+                }
+                Inline::Span(b) => {
+                    out.push_str(r#"{"t":"Span","c":["#);
+                    out.push_str(&value_to_json(&b.0));
+                    out.push(',');
+                    stack.push(Task::Lit("]}"));
+                    stack.push(Task::Inlines(&b.1));
+                }
+            },
+            Task::InlineLists(lists) => {
+                out.push('[');
+                stack.push(Task::Lit("]"));
+                stack.push(Task::InlineListsRest(lists, false));
+            }
+            Task::InlineListsRest(lists, comma) => {
+                if let Some((first, rest)) = lists.split_first() {
+                    if comma {
+                        out.push(',');
+                    }
+                    stack.push(Task::InlineListsRest(rest, true));
+                    stack.push(Task::Inlines(first));
+                }
+            }
+            Task::Definitions(items) => {
+                out.push('[');
+                stack.push(Task::Lit("]"));
+                stack.push(Task::DefinitionsRest(items, false));
+            }
+            Task::DefinitionsRest(items, comma) => {
+                if let Some(((term, defs), rest)) = items.split_first() {
+                    if comma {
+                        out.push(',');
+                    }
+                    out.push('[');
+                    stack.push(Task::DefinitionsRest(rest, true));
+                    stack.push(Task::Lit("]"));
+                    stack.push(Task::BlockLists(defs));
+                    stack.push(Task::Lit(","));
+                    stack.push(Task::Inlines(term));
+                }
+            }
+            Task::Citations(items) => {
+                out.push('[');
+                stack.push(Task::Lit("]"));
+                stack.push(Task::CitationsRest(items, false));
+            }
+            Task::CitationsRest(items, comma) => {
+                if let Some((first, rest)) = items.split_first() {
+                    if comma {
+                        out.push(',');
+                    }
+                    stack.push(Task::CitationsRest(rest, true));
+                    stack.push(Task::Citation(first));
+                }
+            }
+            Task::Citation(citation) => {
+                out.push_str(r#"{"citationId":"#);
+                write_escaped_str(&mut out, &citation.id);
+                out.push_str(r#","citationPrefix":"#);
+                stack.push(Task::Lit("}"));
+                stack.push(Task::Owned(value_to_json(&citation.hash)));
+                stack.push(Task::Lit(r#","citationHash":"#));
+                stack.push(Task::Owned(value_to_json(&citation.note_num)));
+                stack.push(Task::Lit(r#","citationNoteNum":"#));
+                stack.push(Task::Owned(value_to_json(&citation.mode)));
+                stack.push(Task::Lit(r#","citationMode":"#));
+                stack.push(Task::Inlines(&citation.suffix));
+                stack.push(Task::Lit(r#","citationSuffix":"#));
+                stack.push(Task::Inlines(&citation.prefix));
+            }
+            Task::Table(table) => {
+                out.push('[');
+                out.push_str(&value_to_json(&table.attr));
+                out.push(',');
+                stack.push(Task::Lit("]"));
+                stack.push(Task::Lit("]"));
+                stack.push(Task::Rows(&table.foot.rows));
+                stack.push(Task::Lit(","));
+                stack.push(Task::Owned(value_to_json(&table.foot.attr)));
+                stack.push(Task::Lit(",["));
+                stack.push(Task::TableBodies(&table.bodies));
+                stack.push(Task::Lit(","));
+                stack.push(Task::Lit("]"));
+                stack.push(Task::Rows(&table.head.rows));
+                stack.push(Task::Lit(","));
+                stack.push(Task::Owned(value_to_json(&table.head.attr)));
+                stack.push(Task::Lit(",["));
+                stack.push(Task::Owned(value_to_json(&table.col_specs)));
+                stack.push(Task::Lit(","));
+                stack.push(Task::Caption(&table.caption));
+            }
+            Task::Caption(caption) => {
+                out.push('[');
+                stack.push(Task::Lit("]"));
+                stack.push(Task::Blocks(&caption.long));
+                stack.push(Task::Lit(","));
+                if let Some(short) = &caption.short {
+                    stack.push(Task::Inlines(short));
+                } else {
+                    stack.push(Task::Lit("null"));
+                }
+            }
+            Task::Rows(rows) => {
+                out.push('[');
+                stack.push(Task::Lit("]"));
+                stack.push(Task::RowsRest(rows, false));
+            }
+            Task::RowsRest(rows, comma) => {
+                if let Some((first, rest)) = rows.split_first() {
+                    if comma {
+                        out.push(',');
+                    }
+                    stack.push(Task::RowsRest(rest, true));
+                    stack.push(Task::Row(first));
+                }
+            }
+            Task::Row(row) => {
+                out.push('[');
+                out.push_str(&value_to_json(&row.attr));
+                out.push(',');
+                stack.push(Task::Lit("]"));
+                stack.push(Task::Cells(&row.cells));
+            }
+            Task::Cells(cells) => {
+                out.push('[');
+                stack.push(Task::Lit("]"));
+                stack.push(Task::CellsRest(cells, false));
+            }
+            Task::CellsRest(cells, comma) => {
+                if let Some((first, rest)) = cells.split_first() {
+                    if comma {
+                        out.push(',');
+                    }
+                    stack.push(Task::CellsRest(rest, true));
+                    stack.push(Task::Cell(first));
+                }
+            }
+            Task::Cell(cell) => {
+                out.push('[');
+                out.push_str(&value_to_json(&cell.attr));
+                out.push(',');
+                out.push_str(&value_to_json(&cell.align));
+                out.push(',');
+                out.push_str(&value_to_json(&cell.row_span));
+                out.push(',');
+                out.push_str(&value_to_json(&cell.col_span));
+                out.push(',');
+                stack.push(Task::Lit("]"));
+                stack.push(Task::Blocks(&cell.content));
+            }
+            Task::TableBodies(bodies) => {
+                out.push('[');
+                stack.push(Task::Lit("]"));
+                stack.push(Task::TableBodiesRest(bodies, false));
+            }
+            Task::TableBodiesRest(bodies, comma) => {
+                if let Some((first, rest)) = bodies.split_first() {
+                    if comma {
+                        out.push(',');
+                    }
+                    stack.push(Task::TableBodiesRest(rest, true));
+                    stack.push(Task::TableBody(first));
+                }
+            }
+            Task::TableBody(body) => {
+                out.push('[');
+                out.push_str(&value_to_json(&body.attr));
+                out.push(',');
+                out.push_str(&value_to_json(&body.row_head_columns));
+                out.push(',');
+                stack.push(Task::Lit("]"));
+                stack.push(Task::Rows(&body.body));
+                stack.push(Task::Lit(","));
+                stack.push(Task::Rows(&body.head));
+            }
+        }
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,6 +1115,235 @@ mod tests {
         assert_eq!(
             error,
             Err("The change of implicit figures to version 1.23 makes too many copies of image captions.".to_owned())
+        );
+    }
+
+    #[test]
+    fn to_json_v1_22_writes_legacy_version_header_and_round_trips_simple_figure() {
+        let doc = Pandoc {
+            meta: Default::default(),
+            blocks: vec![Block::figure(
+                Attr::new("fig1", vec![], vec![]),
+                Caption {
+                    short: None,
+                    long: vec![Block::Plain(vec![Inline::Str("Cap".into())])],
+                },
+                vec![Block::Plain(vec![Inline::image(
+                    Attr::new(
+                        "",
+                        vec!["wide".into()],
+                        vec![("width".into(), "50%".into())],
+                    ),
+                    vec![Inline::Str("Cap".into())],
+                    Target::new("a.png", "tt"),
+                )])],
+            )],
+        };
+        let json_1_22 = to_json_v1_22(&doc);
+        assert!(json_1_22.starts_with(r#"{"pandoc-api-version":[1,22,2,1],"#));
+        assert!(!json_1_22.contains(r#""t":"Figure""#), "{json_1_22}");
+        assert!(json_1_22.contains(r#""fig:tt""#), "{json_1_22}");
+        assert_eq!(
+            api_compatibility(&json_1_22, 64),
+            ApiCompatibility::Legacy(LEGACY_API_VERSION_1_22.to_vec())
+        );
+        let round_tripped = from_json_compat(&json_1_22, 64).unwrap_or_default();
+        assert_eq!(round_tripped, doc);
+    }
+
+    #[test]
+    fn to_json_v1_22_round_trips_alt_and_latex_placement() {
+        let doc = Pandoc {
+            meta: Default::default(),
+            blocks: vec![Block::figure(
+                Attr::new(
+                    "fig-alt",
+                    vec![],
+                    vec![("latex-placement".into(), "ht".into())],
+                ),
+                Caption {
+                    short: None,
+                    long: vec![Block::Plain(vec![Inline::Str("Caption".into())])],
+                },
+                vec![Block::Plain(vec![Inline::image(
+                    Attr::new("", vec![], vec![("k".into(), "v".into())]),
+                    vec![
+                        Inline::Str("the".into()),
+                        Inline::Space,
+                        Inline::Str("alt".into()),
+                    ],
+                    Target::new("a.png", ""),
+                )])],
+            )],
+        };
+        let json_1_22 = to_json_v1_22(&doc);
+        assert!(!json_1_22.contains(r#""t":"Figure""#), "{json_1_22}");
+        assert!(
+            json_1_22.contains(r#"["latex-placement","ht"]"#),
+            "{json_1_22}"
+        );
+        assert!(json_1_22.contains(r#"["alt","the alt"]"#), "{json_1_22}");
+        assert!(json_1_22.contains(r#""fig:""#), "{json_1_22}");
+        let round_tripped = from_json_compat(&json_1_22, 64).unwrap_or_default();
+        assert_eq!(round_tripped, doc);
+    }
+
+    #[test]
+    fn to_json_v1_22_downgrades_complex_and_nested_figures_everywhere() {
+        use crate::{Cell, ListAttributes, Row, Table, TableBody, TableFoot, TableHead};
+
+        let simple = Block::figure(
+            Attr::new("inner", vec![], vec![]),
+            Caption {
+                short: None,
+                long: vec![Block::Plain(vec![Inline::Str("Inner".into())])],
+            },
+            vec![Block::Para(vec![Inline::image(
+                Attr::default(),
+                vec![Inline::Str("Inner".into())],
+                Target::new("inner.png", ""),
+            )])],
+        );
+        let complex = Block::figure(
+            Attr::new(
+                "complex",
+                vec!["custom".into()],
+                vec![("role".into(), "img".into())],
+            ),
+            Caption {
+                short: Some(vec![Inline::Str("Short".into())]),
+                long: vec![
+                    Block::Para(vec![Inline::Str("Long".into())]),
+                    simple.clone(),
+                ],
+            },
+            vec![
+                Block::Para(vec![Inline::Str("First".into())]),
+                simple.clone(),
+            ],
+        );
+        let note_with_fig = Block::Para(vec![Inline::Note(vec![simple.clone()])]);
+        let table = Block::Table(Box::new(Table {
+            attr: Attr::default(),
+            caption: Caption {
+                short: Some(vec![Inline::Note(vec![simple.clone()])]),
+                long: vec![simple.clone()],
+            },
+            col_specs: vec![],
+            head: TableHead {
+                attr: Attr::default(),
+                rows: vec![Row {
+                    attr: Attr::default(),
+                    cells: vec![Cell {
+                        content: vec![simple.clone()],
+                        ..Default::default()
+                    }],
+                }],
+            },
+            bodies: vec![TableBody {
+                head: vec![Row {
+                    attr: Attr::default(),
+                    cells: vec![Cell {
+                        content: vec![simple.clone()],
+                        ..Default::default()
+                    }],
+                }],
+                body: vec![Row {
+                    attr: Attr::default(),
+                    cells: vec![Cell {
+                        content: vec![complex.clone()],
+                        ..Default::default()
+                    }],
+                }],
+                ..Default::default()
+            }],
+            foot: TableFoot {
+                attr: Attr::default(),
+                rows: vec![Row {
+                    attr: Attr::default(),
+                    cells: vec![Cell {
+                        content: vec![simple.clone()],
+                        ..Default::default()
+                    }],
+                }],
+            },
+        }));
+        let mut meta = BTreeMap::new();
+        meta.insert("m".into(), MetaValue::MetaBlocks(vec![simple.clone()]));
+        let doc = Pandoc {
+            meta: crate::Meta(meta),
+            blocks: vec![
+                complex,
+                Block::BlockQuote(vec![simple.clone()]),
+                Block::BulletList(vec![vec![simple.clone()]]),
+                Block::ordered_list(ListAttributes::default(), vec![vec![simple.clone()]]),
+                Block::DefinitionList(vec![(
+                    vec![Inline::Note(vec![simple.clone()])],
+                    vec![vec![simple.clone()]],
+                )]),
+                Block::div(Attr::default(), vec![simple]),
+                note_with_fig,
+                table,
+            ],
+        };
+
+        let json_1_22 = to_json_v1_22(&doc);
+        assert!(json_1_22.starts_with(r#"{"pandoc-api-version":[1,22,2,1],"#));
+        assert!(
+            !json_1_22.contains(r#""t":"Figure""#),
+            "1.22 JSON must never contain a Figure tag: {json_1_22}"
+        );
+        // Complex figure became a Div with class "figure" preserved alongside "custom".
+        assert!(json_1_22.contains(r#"["complex",["custom","figure"],[["role","img"]]]"#));
+        // The downgraded 1.22 JSON parses cleanly back through `from_json_compat`.
+        let parsed = from_json_compat(&json_1_22, 128);
+        assert!(parsed.is_ok(), "failed to parse 1.22 JSON: {parsed:?}");
+    }
+
+    #[test]
+    fn to_json_v1_22_handles_deeply_nested_figures_without_stack_overflow() {
+        let mut block = Block::figure(
+            Attr::new("leaf", vec![], vec![]),
+            Caption::default(),
+            vec![Block::Plain(vec![Inline::image(
+                Attr::default(),
+                vec![],
+                Target::new("leaf.png", ""),
+            )])],
+        );
+        for _ in 0..300 {
+            block = Block::figure(Attr::default(), Caption::default(), vec![block]);
+        }
+        let doc = Pandoc {
+            meta: Default::default(),
+            blocks: vec![block],
+        };
+        let json_1_22 = to_json_v1_22(&doc);
+        assert!(!json_1_22.contains(r#""t":"Figure""#));
+        assert!(json_1_22.starts_with(r#"{"pandoc-api-version":[1,22,2,1],"#));
+    }
+
+    #[test]
+    fn to_json_v1_22_matches_to_json_on_non_figure_nodes() {
+        let doc = super::super::from_json(
+            r#"{"pandoc-api-version":[1,23,1,2],"meta":{"a":{"t":"MetaBool","c":true},"b":{"t":"MetaList","c":[{"t":"MetaString","c":"s"}]}},"blocks":[{"t":"Para","c":[{"t":"Cite","c":[[{"citationId":"k","citationPrefix":[{"t":"Str","c":"p"}],"citationSuffix":[{"t":"Str","c":"s"}],"citationMode":{"t":"NormalCitation"},"citationNoteNum":1,"citationHash":2}],[{"t":"Str","c":"[@k]"}]]},{"t":"Space"},{"t":"Link","c":[["",[],[]],[{"t":"Emph","c":[{"t":"Str","c":"a"}]}],["https://x.test","t"]]}]},{"t":"Table","c":[["",[],[]],[[{"t":"Str","c":"s"}],[]],[[{"t":"AlignLeft"},{"t":"ColWidth","c":0.25}]],[["th",[],[]],[[["",[],[]],[[["",[],[]],{"t":"AlignDefault"},1,2,[{"t":"Plain","c":[]}]]]]]],[[["tb",[],[]],1,[],[[["",[],[]],[]]]]],[["tf",[],[]],[]]]}]}"#,
+        )
+        .unwrap_or_default();
+        let expected = super::super::to_json(&doc).replacen("[1,23,1,2]", "[1,22,2,1]", 1);
+        assert_eq!(to_json_v1_22(&doc), expected);
+        assert_eq!(encode_v1_22(&doc), expected);
+    }
+
+    #[test]
+    fn from_json_compat_strips_null_blocks_in_nested_containers() {
+        let text = r#"{"pandoc-api-version":[1,22,2,1],"meta":{},"blocks":[{"t":"Null"},{"t":"BlockQuote","c":[{"t":"Null"},{"t":"Para","c":[{"t":"Str","c":"ok"}]}]},{"t":"Div","c":[["d",[],[]],[{"t":"Null"}]]}]}"#;
+        let doc = from_json_compat(text, 64).unwrap_or_default();
+        assert_eq!(
+            doc.blocks,
+            vec![
+                Block::BlockQuote(vec![Block::Para(vec![Inline::Str("ok".into())])]),
+                Block::div(Attr::new("d", vec![], vec![]), vec![]),
+            ]
         );
     }
 }

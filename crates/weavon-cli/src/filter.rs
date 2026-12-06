@@ -7,6 +7,42 @@ use weavon::ast::Pandoc;
 use weavon::{Context, Error, LogMessage, ReaderOptions, Result, Text, TrackChanges, Verbosity};
 
 use crate::convert::data_file;
+use crate::native::FilterApiVersion;
+
+/// The legacy Pandoc version exposed in `PANDOC_VERSION` when `--filter-api=1.22`
+/// is active in native mode.
+const LEGACY_PANDOC_VERSION_1_22: &str = "2.19.2";
+
+#[cfg(feature = "lua")]
+mod scoped_api {
+    use std::cell::Cell;
+
+    use crate::native::FilterApiVersion;
+
+    thread_local! {
+        static CURRENT: Cell<FilterApiVersion> = const { Cell::new(FilterApiVersion::V1_23) };
+    }
+
+    pub(crate) struct Guard(FilterApiVersion);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            CURRENT.with(|cell| cell.set(self.0));
+        }
+    }
+
+    pub(crate) fn enter(version: FilterApiVersion) -> Guard {
+        let prev = CURRENT.with(|cell| cell.replace(version));
+        Guard(prev)
+    }
+
+    pub(crate) fn current() -> FilterApiVersion {
+        CURRENT.with(Cell::get)
+    }
+}
+
+#[cfg(feature = "lua")]
+pub(crate) use scoped_api::{current as current_lua_api_version, enter as scope_lua_api_version};
 
 /// The environment variables that the filter search and the filter runner
 /// read through the host: `PATH`, and the variables that a filter gets.
@@ -136,6 +172,7 @@ pub fn run(
     args: &[Text],
     data_dir: &str,
     reader_options: &ReaderOptions,
+    filter_api: FilterApiVersion,
     context: &mut Context,
 ) -> Result<Pandoc> {
     let Some(found) = find(path, data_dir, context) else {
@@ -145,11 +182,21 @@ pub fn run(
     let label = found.label.as_str();
     report_progress(context, LogMessage::RunningFilter(label.into()));
     let started = std::time::Instant::now();
-    let input = weavon::ast::json::to_json(doc).into_bytes();
+    let use_v1_22 = context.compat_mode().is_native() && filter_api.is_v1_22();
+    let input = if use_v1_22 {
+        weavon::ast::json::to_json_v1_22(doc).into_bytes()
+    } else {
+        weavon::ast::json::to_json(doc).into_bytes()
+    };
+    let pandoc_version = if use_v1_22 {
+        LEGACY_PANDOC_VERSION_1_22
+    } else {
+        weavon::PANDOC_VERSION
+    };
     // The variables are for the filter alone: a later Lua filter sees the
     // environment of the program.
     let mut variables = vec![
-        ("PANDOC_VERSION", weavon::PANDOC_VERSION.to_owned()),
+        ("PANDOC_VERSION", pandoc_version.to_owned()),
         (
             "PANDOC_READER_OPTIONS",
             reader_options_json(reader_options, &reader_options.typst_inputs),
@@ -158,10 +205,12 @@ pub fn run(
     // Pandoc gives no API version; native mode tells a filter the version
     // of the JSON that it gets.
     if context.compat_mode().is_native() {
-        variables.push((
-            "PANDOC_API_VERSION",
-            weavon::ast::json::show_version(&weavon::ast::API_VERSION),
-        ));
+        let api_version = if use_v1_22 {
+            weavon::ast::json::show_version(&weavon::ast::json::LEGACY_API_VERSION_1_22)
+        } else {
+            weavon::ast::json::show_version(&weavon::ast::API_VERSION)
+        };
+        variables.push(("PANDOC_API_VERSION", api_version));
     }
     // Native mode runs a WebAssembly filter in the sandboxed interpreter.
     // Compat mode starts it as a program, as Pandoc 3.13 does.
@@ -173,14 +222,21 @@ pub fn run(
     // The filter shares the standard error of Pandoc.
     let _ = std::io::stderr().write_all(&output.stderr);
     if output.exit_code != 0 {
-        return Err(failure(
-            label,
-            format!("Filter returned error status {}", output.exit_code),
-        ));
+        let mut message = format!("Filter returned error status {}", output.exit_code);
+        if context.compat_mode().is_native()
+            && !use_v1_22
+            && stderr_mentions_api_version(&output.stderr)
+        {
+            message.push_str(
+                "\nThis filter may expect Pandoc 2 JSON (pandoc-api-version 1.22). \
+                 Pass --filter-api=1.22 to send version 1.22.2.1 JSON to filters.",
+            );
+        }
+        return Err(failure(label, message));
     }
     let text = String::from_utf8_lossy(&output.stdout);
     let doc = if context.compat_mode().is_native() {
-        read_output(label, &text, context)?
+        read_output(label, &text, use_v1_22, context)?
     } else {
         weavon::ast::json::from_json_with_limit(&text, context.limits.max_nesting_depth)
             .map_err(|error| failure(label, error.to_string()))?
@@ -203,20 +259,33 @@ pub fn run(
     Ok(doc)
 }
 
+/// Returns `true` when filter stderr hints at a Pandoc JSON API version mismatch.
+fn stderr_mentions_api_version(stderr: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    text.contains("pandoc-api-version") || text.contains("1.22") || text.contains("1.23")
+}
+
 /// The help of an API version error.
 const API_HELP: &str = "Update the filter, or its library (for example pandoc-types, \
-pandocfilters or panflute), to a version for Pandoc 3.";
+pandocfilters or panflute), to a version for Pandoc 3, or pass --filter-api=1.22 \
+to send pandoc-api-version 1.22.2.1 JSON to legacy filters.";
 
 /// Reads the output of a filter in native mode. A document of API version
 /// 1.22 changes to version 1.23 (see [`weavon::ast::json::from_json_compat`]).
 /// A document of another version gives an error that names the version of
 /// the filter and the versions of Weavon.
-fn read_output(label: &str, text: &str, context: &mut Context) -> Result<Pandoc> {
+fn read_output(label: &str, text: &str, use_v1_22: bool, context: &mut Context) -> Result<Pandoc> {
     use weavon::ast::json::{
-        ApiCompatibility, api_compatibility, from_json_compat, from_json_with_limit, show_version,
+        ApiCompatibility, LEGACY_API_VERSION_1_22, api_compatibility, from_json_compat,
+        from_json_with_limit, show_version,
     };
     let depth = context.limits.max_nesting_depth;
     let ours = show_version(&weavon::ast::API_VERSION);
+    let sent = if use_v1_22 {
+        show_version(&LEGACY_API_VERSION_1_22)
+    } else {
+        ours.clone()
+    };
     match api_compatibility(text, depth) {
         ApiCompatibility::Current | ApiCompatibility::Missing => {
             from_json_with_limit(text, depth).map_err(|error| failure(label, error.to_string()))
@@ -232,30 +301,32 @@ fn read_output(label: &str, text: &str, context: &mut Context) -> Result<Pandoc>
                     ),
                 )
             })?;
-            context.emit_diagnostic(
-                weavon::Diagnostic::info(
-                    "I_FILTER_API",
-                    format!(
-                        "the filter {label} wrote pandoc-api-version {version}; Weavon changed \
-                         the document to version {ours}"
-                    ),
-                )
-                .with_help(API_HELP),
-            );
+            if !use_v1_22 {
+                context.emit_diagnostic(
+                    weavon::Diagnostic::info(
+                        "I_FILTER_API",
+                        format!(
+                            "the filter {label} wrote pandoc-api-version {version}; Weavon changed \
+                             the document to version {ours}"
+                        ),
+                    )
+                    .with_help(API_HELP),
+                );
+            }
             Ok(doc)
         }
         ApiCompatibility::Malformed(found) => Err(failure(
             label,
             format!(
                 "The filter wrote pandoc-api-version {found}, which is not a list of version \
-                 numbers.\nWeavon writes pandoc-api-version {ours} to filters.\n{API_HELP}"
+                 numbers.\nWeavon writes pandoc-api-version {sent} to filters.\n{API_HELP}"
             ),
         )),
         ApiCompatibility::Unsupported(found) => Err(failure(
             label,
             format!(
                 "The filter wrote pandoc-api-version {}, which Weavon cannot read.\n\
-                 Weavon writes pandoc-api-version {ours} to filters. It reads versions 1.23.x, \
+                 Weavon writes pandoc-api-version {sent} to filters. It reads versions 1.23.x, \
                  and 1.22.x with a change to version {ours}.\n{API_HELP}",
                 show_version(&found)
             ),

@@ -277,6 +277,186 @@ mod filters {
         );
         assert_eq!(text(&out.stdout), "3.14/\n");
     }
+
+    #[test]
+    fn filter_api_1_22_supports_strict_legacy_filter_with_no_info_diagnostic() {
+        let work = Work::new("filter-api-1-22-strict");
+        let script = r#"#!/bin/sh
+set -eu
+input=$(cat)
+case "$input" in
+    *'"pandoc-api-version":[1,22,2,1]'*) ;;
+    *) echo "bad pandoc-api-version: $input" >&2; exit 2 ;;
+esac
+case "$input" in
+    *'"t":"Figure"'*) echo "unexpected Figure block in 1.22 JSON" >&2; exit 3 ;;
+esac
+if [ "$PANDOC_API_VERSION" != "1.22.2.1" ]; then
+    echo "bad PANDOC_API_VERSION=$PANDOC_API_VERSION" >&2
+    exit 4
+fi
+if [ "$PANDOC_VERSION" != "2.19.2" ]; then
+    echo "bad PANDOC_VERSION=$PANDOC_VERSION" >&2
+    exit 5
+fi
+printf '{"pandoc-api-version":[1,22,2,1],"meta":{},"blocks":[{"t":"Null"},{"t":"Para","c":[{"t":"Image","c":[["fig-out",[],[]],[{"t":"Str","c":"Returned"}],["out.png","fig:title"]]}]}]}'
+"#;
+        let filter = work.filter("strict122.sh", "");
+        std::fs::write(&filter, script).expect("write strict 1.22 filter");
+        let md = "![Caption](pic.png \"Title\"){#fig1}\n\n> ![Inner](in.png)\n";
+
+        for flag_args in [
+            vec!["--filter-api=1.22", "--filter", &filter, "-t", "json"],
+            vec!["--filter-api", "1.22", "--filter", &filter, "-t", "json"],
+        ] {
+            let out = run(&work, &flag_args, md);
+            assert!(out.status.success(), "{}", text(&out.stderr));
+            assert!(
+                !text(&out.stderr).contains("I_FILTER_API"),
+                "unexpected I_FILTER_API diagnostic: {}",
+                text(&out.stderr)
+            );
+            let doc: Value = serde_json::from_slice(&out.stdout).expect("JSON");
+            assert_eq!(doc["pandoc-api-version"], serde_json::json!([1, 23, 1, 2]));
+            let blocks = doc["blocks"].as_array().expect("blocks");
+            assert_eq!(blocks.len(), 1, "Null block should be removed");
+            assert_eq!(blocks[0]["t"], "Figure");
+            assert_eq!(blocks[0]["c"][0][0], "fig-out");
+        }
+
+        // Also check --diagnostics=json emits zero I_FILTER_API items.
+        let out = run(
+            &work,
+            &[
+                "--diagnostics=json",
+                "--filter-api=1.22",
+                "--filter",
+                &filter,
+                "-t",
+                "json",
+            ],
+            md,
+        );
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert!(
+            !text(&out.stderr).contains("I_FILTER_API"),
+            "{}",
+            text(&out.stderr)
+        );
+
+        // Lua pandoc.utils.run_json_filter also honors --filter-api=1.22.
+        let lua_path = work.write(
+            "bridge.lua",
+            &format!(
+                "function Pandoc(doc)\n  return pandoc.utils.run_json_filter(doc, {filter:?})\nend\n"
+            ),
+        );
+        let lua_str = lua_path.to_string_lossy().into_owned();
+        let out = run(
+            &work,
+            &["--filter-api=1.22", "-L", &lua_str, "-t", "json"],
+            md,
+        );
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert!(!text(&out.stderr).contains("I_FILTER_API"));
+        let doc: Value = serde_json::from_slice(&out.stdout).expect("JSON");
+        assert_eq!(doc["blocks"][0]["t"], "Figure");
+        assert_eq!(doc["blocks"][0]["c"][0][0], "fig-out");
+    }
+
+    #[test]
+    fn failing_legacy_filter_hints_filter_api_1_22_without_retrying() {
+        let work = Work::new("filter-api-hint-no-retry");
+        let count_file = work.0.join("runs.txt");
+        let script = format!(
+            "#!/bin/sh\ncat >/dev/null\necho run >> {:?}\necho 'incompatible pandoc-api-version 1.23, expected 1.22' >&2\nexit 1\n",
+            count_file.to_string_lossy()
+        );
+        let filter = work.filter("fail122.sh", "");
+        std::fs::write(&filter, script).expect("write failing filter");
+
+        let out = run(&work, &["--filter", &filter, "-t", "plain"], "x\n");
+        assert_eq!(out.status.code(), Some(83));
+        let stderr = text(&out.stderr);
+        assert!(
+            stderr.contains("--filter-api=1.22"),
+            "expected --filter-api=1.22 hint in stderr: {stderr}"
+        );
+        let runs = std::fs::read_to_string(&count_file).expect("read run count");
+        assert_eq!(
+            runs.lines().count(),
+            1,
+            "filter must not be silently auto-retried"
+        );
+
+        // Compat mode must NOT emit the native --filter-api hint.
+        std::fs::remove_file(&count_file).expect("reset counter");
+        let compat = run(
+            &work,
+            &["--compat=pandoc-3.14", "--filter", &filter, "-t", "plain"],
+            "x\n",
+        );
+        assert_eq!(compat.status.code(), Some(83));
+        let compat_stderr = text(&compat.stderr);
+        assert!(
+            !compat_stderr.contains("--filter-api=1.22"),
+            "compat mode must not mention native --filter-api: {compat_stderr}"
+        );
+        let runs = std::fs::read_to_string(&count_file).expect("read compat run count");
+        assert_eq!(runs.lines().count(), 1);
+    }
+
+    #[test]
+    fn weavon_yaml_filter_api_1_22_enables_legacy_json_filters() {
+        let work = Work::new("filter-api-yaml");
+        let script = r#"#!/bin/sh
+set -eu
+input=$(cat)
+case "$input" in
+    *'"pandoc-api-version":[1,22,2,1]'*) ;;
+    *) echo "expected 1.22.2.1 input" >&2; exit 2 ;;
+esac
+if [ "$PANDOC_API_VERSION" != "1.22.2.1" ] || [ "$PANDOC_VERSION" != "2.19.2" ]; then
+    echo "unexpected env: $PANDOC_VERSION / $PANDOC_API_VERSION" >&2
+    exit 3
+fi
+printf '{"pandoc-api-version":[1,22,2,1],"meta":{},"blocks":[{"t":"Para","c":[{"t":"Str","c":"yaml-ok"}]}]}'
+"#;
+        let filter = work.filter("yaml122.sh", "");
+        std::fs::write(&filter, script).expect("write yaml 1.22 filter");
+        work.write("weavon.yaml", "filter-api: \"1.22\"\n");
+        let input = work.write("doc.md", "![Alt](a.png)\n");
+        let input_str = input.to_string_lossy().into_owned();
+
+        let out = run(&work, &["--filter", &filter, "-t", "plain", &input_str], "");
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), "yaml-ok\n");
+        assert!(!text(&out.stderr).contains("I_FILTER_API"));
+
+        let cfg = run(&work, &["--print-config", &input_str], "");
+        assert!(cfg.status.success(), "{}", text(&cfg.stderr));
+        assert!(
+            text(&cfg.stdout).contains("filter-api: \"1.22\""),
+            "{}",
+            text(&cfg.stdout)
+        );
+    }
+}
+
+#[test]
+fn compat_mode_rejects_filter_api_as_unknown_option() {
+    let work = Work::new("filter-api-compat-reject");
+    let out = run(
+        &work,
+        &["--compat=pandoc-3.14", "--filter-api=1.22", "-t", "plain"],
+        "x\n",
+    );
+    assert_eq!(out.status.code(), Some(6));
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("Unknown option --filter-api"),
+        "expected unknown option error in compat mode: {stderr}"
+    );
 }
 
 #[test]

@@ -2158,6 +2158,7 @@ fn convert_with_cache(
                 std::slice::from_ref(&to_spec.name),
                 data_dir,
                 &reader_options,
+                settings.native.effective_filter_api(),
                 context,
             )?,
             Filter::Lua(path) => {
