@@ -356,12 +356,22 @@ fn svg_dimensions(tag: &str, name_end: usize) -> Option<(u32, u32)> {
         return Some((w, h));
     }
     let vb = view_box?;
-    let nums: Vec<f64> = vb
+    let mut parts = vb
         .split(|c: char| c.is_ascii_whitespace() || c == ',')
-        .filter(|s| !s.is_empty())
-        .filter_map(|s| s.parse::<f64>().ok())
-        .collect();
-    if nums.len() == 4 && nums[2] > 0.0 && nums[3] > 0.0 {
+        .filter(|s| !s.is_empty());
+    let mut nums = [0.0f64; 4];
+    for slot in &mut nums {
+        let parsed: f64 = parts.next()?.parse().ok()?;
+        if !parsed.is_finite() {
+            return None;
+        }
+        *slot = parsed;
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    if nums[2] > 0.0 && nums[2] < (u32::MAX as f64) && nums[3] > 0.0 && nums[3] < (u32::MAX as f64)
+    {
         Some((nums[2].round() as u32, nums[3].round() as u32))
     } else {
         None
@@ -733,6 +743,17 @@ mod tests {
         assert_eq!(
             image_size_and_mime(multibyte_header.as_bytes(), None),
             (Some((64, 32)), Some("image/svg+xml"))
+        );
+
+        let malformed_vb = br#"<svg viewBox="0 bad 0 120 80"></svg>"#;
+        assert_eq!(
+            image_size_and_mime(malformed_vb, None),
+            (None, Some("image/svg+xml"))
+        );
+        let extra_vb = br#"<svg viewBox="0 0 120 80 99"></svg>"#;
+        assert_eq!(
+            image_size_and_mime(extra_vb, None),
+            (None, Some("image/svg+xml"))
         );
     }
 }
