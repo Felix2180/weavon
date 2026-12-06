@@ -50,6 +50,18 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     if sandbox {
         config.root = None;
     }
+    let root_label = config
+        .root
+        .as_ref()
+        .map(|path| {
+            std::fs::canonicalize(path)
+                .unwrap_or_else(|_| path.clone())
+                .display()
+                .to_string()
+        })
+        .unwrap_or_else(|| "none (--sandbox)".to_owned());
+    let has_token = config.token.is_some();
+    let auth_label = if has_token { "bearer" } else { "off" };
     let fail = |error: std::io::Error| crate::app_err_fmt(format_args!("weavon mcp: {error}"));
     let server = McpServer::new(config).map_err(fail)?;
     let Some(addr) = http else {
@@ -63,9 +75,14 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     }
     let handle = bind_mcp_http(server, &addr).map_err(fail)?;
     super::document::note(&format!(
-        "weavon mcp: listening on http://{}/mcp",
+        "weavon mcp: listening on http://{}/mcp (root={root_label} auth={auth_label})",
         handle.local_addr()
     ));
+    if !has_token {
+        super::document::note(
+            "weavon mcp: warning: no auth token set; local processes can read files under root (set WEAVON_MCP_TOKEN or pass --sandbox)",
+        );
+    }
     handle.wait();
     Ok(0)
 }

@@ -568,7 +568,7 @@ fn may_start_non_ascii(rule: &Rule) -> bool {
     }
 }
 
-/// A token of the current line before [`normalize`]: the type and the
+/// A token of the current line before `normalize`: the type and the
 /// byte range of the text in the line.
 pub type Piece = (TokenType, usize, usize);
 

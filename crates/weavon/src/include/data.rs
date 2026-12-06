@@ -401,7 +401,7 @@ pub(super) fn parse_delimited(
         } else {
             "tsv"
         };
-        Err(Error::UnknownReader(name.into()))
+        Err(Error::UnknownReader(name.into()).into())
     }
 }
 
@@ -484,7 +484,7 @@ pub(super) fn parse_xlsx(
     #[cfg(not(feature = "format-office"))]
     {
         let _ = (bytes, spec, path, context);
-        Err(Error::UnknownReader("xlsx".into()))
+        Err(Error::UnknownReader("xlsx".into()).into())
     }
 }
 

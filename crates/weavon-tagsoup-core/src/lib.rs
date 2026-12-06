@@ -4,10 +4,10 @@
 
 use weavon_core::shared::named_entity;
 
-/// A contiguous range of attributes inside [`BorrowedTokens::attrs`].
+/// A contiguous range of attributes inside [`CompactTokens::attrs`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AttrRange {
-    /// Start index in [`BorrowedTokens::attrs`].
+    /// Start index in [`CompactTokens::attrs`].
     pub start: u32,
     /// Number of attributes in the range.
     pub len: u32,

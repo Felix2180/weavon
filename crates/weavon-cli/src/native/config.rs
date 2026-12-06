@@ -47,7 +47,7 @@ const MAX_CONFIG_BYTES: usize = 4 << 20;
 ///
 /// # Errors
 ///
-/// A project file that cannot be read gives [`Error::Option`]. So does
+/// A project file that cannot be read gives [`weavon::Error::Option`]. So does
 /// `--profile` with no project file.
 pub fn load(
     native: &NativeSettings,

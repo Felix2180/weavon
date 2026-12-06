@@ -1,4 +1,4 @@
-//! `weavon init`: a starter `weavon.yaml` or clean-room project template.
+//! `weavon init`: a starter `weavon.yaml` or project template.
 
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};

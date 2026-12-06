@@ -54,6 +54,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  WEAVON_ZOPFLI: "1"
   # A tag push publishes for real. A manual run follows its dry-run input.
   DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run && 'true' || 'false' }}
 

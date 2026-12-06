@@ -654,8 +654,10 @@ fn run_checked(
                 return run_help_subcommand(arguments);
             }
             if name == "convert" {
-                if arguments.is_empty() && std::io::stdin().is_terminal() {
-                    write_stdout(info::native_help().as_bytes())?;
+                if arguments.is_empty() && std::io::stdin().is_terminal()
+                    || matches!(arguments, [flag] if matches!(flag.as_str(), "-h" | "--help"))
+                {
+                    write_stdout(cold_text::get(cold_text::LIB_CONVERT_HELP).as_bytes())?;
                     return Ok(0);
                 }
                 return run_native_with_origin(program, arguments, compat_explicit, false);

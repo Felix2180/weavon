@@ -7,6 +7,8 @@ export declare const ResultCode: Readonly<{
   CONVERT: 2;
   PANIC: 3;
   UTF8: 4;
+  CANCELLED: 5;
+  TIMEOUT: 6;
 }>;
 
 /** One of the `ResultCode` values. */

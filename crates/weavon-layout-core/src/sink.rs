@@ -29,10 +29,10 @@
 //! A [`Tape`] records events in two flat buffers. A writer records a part
 //! when it must measure the part ([`Tape::height`]), render it on its own
 //! ([`Tape::render`]), keep it for later (notes), or give it to a template
-//! ([`Tape::to_doc`]). [`Sink::append`] replays a tape.
+//! (`weavon_layout::tape_to_doc`). [`Sink::append`] replays a tape.
 //!
 //! ```
-//! use weavon_layout::Sink;
+//! use weavon_layout_core::Sink;
 //!
 //! let mut sink = Sink::new(Some(8), usize::MAX);
 //! sink.open_nest(2);

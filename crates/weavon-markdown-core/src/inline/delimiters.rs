@@ -120,6 +120,8 @@ impl Inl<'_, '_> {
                 k += 1;
             }
             if k > inner_start
+                && k < limit
+                && bytes[k] == b'*'
                 && k + n <= hi
                 && (n == 1 || bytes[k + 1] == b'*')
                 && bytes.get(k + n) != Some(&b'*')

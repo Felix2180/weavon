@@ -63,6 +63,7 @@ version = "1.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
 dependencies = [
+ "crc32fast",
  "zlib-rs",
 ]
 
@@ -359,6 +360,14 @@ name = "weavon-ast"
 version = "0.2.0"
 dependencies = [
  "compact_str",
+ "weavon-ast-core",
+]
+
+[[package]]
+name = "weavon-ast-core"
+version = "0.2.0"
+dependencies = [
+ "compact_str",
 ]
 
 [[package]]
@@ -397,6 +406,15 @@ dependencies = [
 
 [[package]]
 name = "weavon-commonmark"
+version = "0.2.0"
+dependencies = [
+ "weavon-ast",
+ "weavon-commonmark-cold",
+ "weavon-core",
+]
+
+[[package]]
+name = "weavon-commonmark-cold"
 version = "0.2.0"
 dependencies = [
  "weavon-ast",
@@ -494,6 +512,14 @@ dependencies = [
  "flate2",
  "weavon-ast",
  "weavon-buildutil",
+ "weavon-highlight-core",
+]
+
+[[package]]
+name = "weavon-highlight-core"
+version = "0.2.0"
+dependencies = [
+ "weavon-ast",
 ]
 
 [[package]]
@@ -504,6 +530,7 @@ dependencies = [
  "weavon-core",
  "weavon-data",
  "weavon-highlight",
+ "weavon-html-core",
  "weavon-layout",
  "weavon-math",
  "weavon-native",
@@ -511,7 +538,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "weavon-html-core"
+version = "0.2.0"
+dependencies = [
+ "weavon-ast",
+ "weavon-highlight",
+ "weavon-layout",
+]
+
+[[package]]
 name = "weavon-html-reader"
+version = "0.2.0"
+dependencies = [
+ "weavon-archive",
+ "weavon-ast",
+ "weavon-core",
+ "weavon-html-reader-cold",
+ "weavon-tagsoup",
+]
+
+[[package]]
+name = "weavon-html-reader-cold"
 version = "0.2.0"
 dependencies = [
  "weavon-archive",
@@ -539,10 +586,20 @@ dependencies = [
  "weavon-citeproc",
  "weavon-core",
  "weavon-highlight",
+ "weavon-latex-core",
  "weavon-layout",
  "weavon-native",
  "weavon-templates",
  "weavon-vector",
+]
+
+[[package]]
+name = "weavon-latex-core"
+version = "0.2.0"
+dependencies = [
+ "weavon-ast",
+ "weavon-highlight",
+ "weavon-layout-core",
 ]
 
 [[package]]
@@ -552,10 +609,26 @@ dependencies = [
  "weavon-ast",
  "weavon-core",
  "weavon-data",
+ "weavon-latex-reader-core",
+]
+
+[[package]]
+name = "weavon-latex-reader-core"
+version = "0.2.0"
+dependencies = [
+ "weavon-ast",
+ "weavon-core",
 ]
 
 [[package]]
 name = "weavon-layout"
+version = "0.2.0"
+dependencies = [
+ "weavon-layout-core",
+]
+
+[[package]]
+name = "weavon-layout-core"
 version = "0.2.0"
 
 [[package]]
@@ -580,7 +653,17 @@ dependencies = [
  "weavon-ast",
  "weavon-core",
  "weavon-latex-reader",
+ "weavon-markdown-core",
  "weavon-yaml",
+]
+
+[[package]]
+name = "weavon-markdown-core"
+version = "0.2.0"
+dependencies = [
+ "weavon-ast",
+ "weavon-core",
+ "weavon-latex-reader",
 ]
 
 [[package]]
@@ -745,6 +828,14 @@ name = "weavon-tagsoup"
 version = "0.2.0"
 dependencies = [
  "weavon-ast",
+ "weavon-core",
+ "weavon-tagsoup-core",
+]
+
+[[package]]
+name = "weavon-tagsoup-core"
+version = "0.2.0"
+dependencies = [
  "weavon-core",
 ]
 

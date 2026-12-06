@@ -269,6 +269,7 @@ pub fn completion_script(shell: Shell) -> String {
 }
 
 const NATIVE_HELP_FOOTER: &str = "\
+Pandoc drop-in mode: invoke as 'pandoc' or pass '--compat=pandoc'.
 Run 'weavon --help-all' for all native and Pandoc conversion options,
 or 'weavon help COMMAND' (or 'weavon COMMAND --help') for command help.
 ";

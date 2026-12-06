@@ -22,6 +22,7 @@ weavon-highlight-core = { workspace = true, features = ["test-hooks"] }
 
 [build-dependencies]
 weavon-buildutil.workspace = true
+weavon-highlight-core.workspace = true
 
 [lints]
 workspace = true

@@ -169,12 +169,18 @@ pub enum ColumnUnit {
 /// [`LineIndex::line_range`] does not include it. A lookup finds the line
 /// with a binary search in `O(log lines)` time, then counts the characters
 /// of that line.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineIndex {
     /// The byte offset of the start of each line. The first entry is 0.
     starts: Vec<u32>,
     /// The length of the text in bytes.
     len: u32,
+}
+
+impl Default for LineIndex {
+    fn default() -> Self {
+        Self::new("")
+    }
 }
 
 impl LineIndex {
@@ -1148,6 +1154,19 @@ fn align(records: &[Record], nodes: &[NodeRef<'_>], path: &mut NodePath, map: &m
         map.insert(path.clone(), target.node.kind(), record.span);
         align(&record.children, &target.node.children(), path, map);
         path.0.truncate(depth);
+    }
+}
+
+#[cfg(test)]
+mod default_tests {
+    use super::{LineCol, LineIndex};
+
+    #[test]
+    fn line_index_default_matches_empty_text() {
+        let def = LineIndex::default();
+        assert_eq!(def, LineIndex::new(""));
+        assert_eq!(def.line_count(), 1);
+        assert_eq!(def.line_col("", 0), Some(LineCol { line: 1, col: 1 }));
     }
 }
 

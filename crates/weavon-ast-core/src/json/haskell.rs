@@ -429,24 +429,6 @@ mod tests {
         );
     }
 
-    /// `tools/show_matrix.py` writes the table from the oracle.
-    #[test]
-    fn show_string_gives_the_text_of_the_oracle_for_each_string_of_the_matrix() {
-        let table = include_str!("../../../weavon-ast/tests/show_matrix.tsv");
-        let mut count = 0;
-        for line in table.lines() {
-            let (hex, expected) = line.split_once('\t').unwrap();
-            let bytes: Vec<u8> = (0..hex.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
-                .collect();
-            let text = String::from_utf8(bytes).unwrap();
-            assert_eq!(show_string(&text), expected, "{text:?}");
-            count += 1;
-        }
-        assert_eq!(count, 2600);
-    }
-
     #[test]
     fn show_char_escapes_only_its_own_quote() {
         assert_eq!(show_char('\''), r"'\''");

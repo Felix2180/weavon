@@ -128,6 +128,29 @@ pub struct WeavonConvertOptions {
     pub math_method: *const c_char,
 }
 
+/// Maximum representable conversion timeout (100 years in milliseconds),
+/// chosen so deadline checks behave consistently across macOS, Linux, and Windows.
+const MAX_TIMEOUT_MS: u64 = 100 * 365 * 24 * 60 * 60 * 1_000;
+
+fn parse_timeout_deadline(timeout_ms: u64) -> Result<Option<Instant>, Failure> {
+    if timeout_ms == 0 {
+        return Ok(None);
+    }
+    if timeout_ms > MAX_TIMEOUT_MS {
+        return Err(Failure::InvalidArg(format!(
+            "timeout_ms {timeout_ms} exceeds maximum ({MAX_TIMEOUT_MS})"
+        )));
+    }
+    Instant::now()
+        .checked_add(Duration::from_millis(timeout_ms))
+        .map(Some)
+        .ok_or_else(|| {
+            Failure::InvalidArg(format!(
+                "timeout_ms {timeout_ms} exceeds representable deadline"
+            ))
+        })
+}
+
 /// Returns a [`WeavonConvertOptions`] initialized with default values.
 #[allow(unsafe_code)]
 // SAFETY: the symbol name is unique in this library, and the signature
@@ -173,18 +196,19 @@ pub unsafe extern "C" fn weavon_convert_ex(
             let opts = if options.is_null() {
                 weavon_convert_options_default()
             } else {
-                // SAFETY: caller guarantees `options` is non-null and readable.
-                let o = unsafe { *options };
-                if o.struct_size != 0
-                    && o.struct_size != std::mem::size_of::<WeavonConvertOptions>()
-                {
+                // SAFETY: caller guarantees `options` points to at least the
+                // leading `struct_size` field; validate it before reading the
+                // full struct so a shorter caller layout never over-reads.
+                let struct_size = unsafe { ptr::read_unaligned(options.cast::<usize>()) };
+                if struct_size != 0 && struct_size != std::mem::size_of::<WeavonConvertOptions>() {
                     return Err(Failure::InvalidArg(format!(
                         "invalid WeavonConvertOptions.struct_size {} (expected {})",
-                        o.struct_size,
+                        struct_size,
                         std::mem::size_of::<WeavonConvertOptions>()
                     )));
                 }
-                o
+                // SAFETY: `struct_size` is 0 or matches `WeavonConvertOptions`.
+                unsafe { *options }
             };
             let mode = compat_mode(opts.mode)?;
             // SAFETY: caller guarantees pointer contracts for all arguments and option fields.
@@ -199,9 +223,7 @@ pub unsafe extern "C" fn weavon_convert_ex(
                 )
             };
             check_input("input", input)?;
-            let deadline = (opts.timeout_ms > 0)
-                .then(|| Instant::now().checked_add(Duration::from_millis(opts.timeout_ms)))
-                .flatten();
+            let deadline = parse_timeout_deadline(opts.timeout_ms)?;
             let request = ConvertRequest {
                 from,
                 to,
@@ -459,9 +481,7 @@ pub unsafe extern "C" fn weavon_convert_cancellable(
                 )
             };
             check_input("input", input)?;
-            let deadline = (timeout_ms > 0)
-                .then(|| Instant::now().checked_add(Duration::from_millis(timeout_ms)))
-                .flatten();
+            let deadline = parse_timeout_deadline(timeout_ms)?;
             let request = ConvertRequest {
                 from,
                 to,
@@ -1043,7 +1063,15 @@ fn convert(input: &[u8], request: &ConvertRequest<'_>) -> Result<Vec<u8>, Failur
         .map_err(|error| map_convert_error(error, &context))?;
     drop_deep(document);
     check_control(&context)?;
-    Ok(output.into_bytes())
+    Ok(match output {
+        Output::Binary(bytes) => bytes,
+        Output::Text(mut text) => {
+            if !request.standalone && !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.into_string().into_bytes()
+        }
+    })
 }
 
 /// Reads the input in native mode and writes PDF with the embedded engine.
@@ -1367,5 +1395,65 @@ mod tests {
         unsafe {
             weavon_result_free(&raw mut res3)
         };
+
+        // Overflowing timeout_ms returns WEAVON_ERR_INVALID_ARG instead of no deadline.
+        let mut huge_timeout = weavon_convert_options_default();
+        huge_timeout.timeout_ms = u64::MAX;
+        #[allow(unsafe_code)]
+        let mut res4 = unsafe {
+            weavon_convert_ex(
+                src.as_ptr(),
+                src.len(),
+                from.as_ptr(),
+                to.as_ptr(),
+                &huge_timeout,
+            )
+        };
+        assert_eq!(res4.status, WEAVON_ERR_INVALID_ARG);
+        #[allow(unsafe_code)]
+        unsafe {
+            weavon_result_free(&raw mut res4)
+        };
+
+        // Short struct_size is rejected before dereferencing the full struct.
+        let short_size: usize = std::mem::size_of::<usize>();
+        #[allow(unsafe_code)]
+        let mut res5 = unsafe {
+            weavon_convert_ex(
+                src.as_ptr(),
+                src.len(),
+                from.as_ptr(),
+                to.as_ptr(),
+                (&raw const short_size).cast::<WeavonConvertOptions>(),
+            )
+        };
+        assert_eq!(res5.status, WEAVON_ERR_INVALID_ARG);
+        #[allow(unsafe_code)]
+        unsafe {
+            weavon_result_free(&raw mut res5)
+        };
+
+        // Non-standalone text fragments end with a trailing newline like CLI/WASM/PyO3.
+        let frag = b"*hi*";
+        #[allow(unsafe_code)]
+        let mut res6 = unsafe {
+            weavon_convert_ex(
+                frag.as_ptr(),
+                frag.len(),
+                from.as_ptr(),
+                to.as_ptr(),
+                ptr::null(),
+            )
+        };
+        assert_eq!(res6.status, WEAVON_OK);
+        #[allow(unsafe_code)]
+        let frag_html = unsafe {
+            let s = std::str::from_utf8(std::slice::from_raw_parts(res6.data, res6.len))
+                .unwrap()
+                .to_owned();
+            weavon_result_free(&raw mut res6);
+            s
+        };
+        assert_eq!(frag_html, "<p><em>hi</em></p>\n");
     }
 }

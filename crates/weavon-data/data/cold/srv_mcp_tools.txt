@@ -5,4 +5,4 @@ diff	Semantic diff of two documents (`old` and `new` inline strings). `to` is cr
 lint	Check a document and return diagnostics as JSON. Provide either `input` or `path` (inside the root).	input:string,path:string,from:string	
 inspect	Show the format, outline and metadata keys of a document. Provide either `input` or `path` (inside the root).	input:string,path:string,from:string	
 fmt	Format Markdown in canonical form. `input` is required; `width` wraps lines.	input:string,width:integer	input
-resolve_citations	Check the citation keys of Markdown `input` against BibTeX `bibliography` text or path (mode verify), or resolve DOI, arXiv, PMID and ISBN keys into the lockfile (mode update).	input:string,bibliography:string,mode:string	input
+resolve_citations	Check the citation keys of `input` (default from markdown) against BibTeX `bibliography` text or path (mode verify), or resolve DOI, arXiv, PMID and ISBN keys into the lockfile (mode update).	input:string,from:string,bibliography:string,mode:string	input

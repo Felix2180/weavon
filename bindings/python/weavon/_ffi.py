@@ -325,7 +325,14 @@ class WeavonClient:
         math_c = _c_string(math, "math")
         timeout_val = _size(timeout_ms, "timeout_ms")
         mode_value = int(mode)
-        if standalone or math_c is not None or timeout_val > 0:
+        default_math = math is None or (mode == CompatMode.NATIVE and math == "mathml")
+        needs_ex = bool(standalone) or not default_math or timeout_val > 0
+        if needs_ex:
+            if not hasattr(self._lib, "weavon_convert_ex"):
+                raise WeavonInvalidArgError(
+                    "standalone, custom math, and timeout_ms require libweavon_c 0.3.0 or newer (weavon_convert_ex).",
+                    _ERR_INVALID_ARG,
+                )
             opts = _ConvertOptions(
                 struct_size=ctypes.sizeof(_ConvertOptions),
                 mode=mode_value,
@@ -427,7 +434,7 @@ class WeavonClient:
             ),
             "chunk",
         )
-        return [json.loads(line) for line in text.splitlines() if line]
+        return [json.loads(line) for line in text.split("\n") if line]
 
     def lint(
         self,

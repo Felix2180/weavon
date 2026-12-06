@@ -404,7 +404,13 @@ impl McpServer {
             items.map(|item| q(item)).collect::<Vec<_>>().join(",")
         };
         let mut stats = None;
-        if a.str("mode") == Some("update") {
+        let mode = a.str("mode").unwrap_or("verify");
+        if !matches!(mode, "verify" | "update") {
+            return Err(format!(
+                "invalid `mode` `{mode}`: expected `verify` or `update`"
+            ));
+        }
+        if mode == "update" {
             let root = match (
                 &self.root,
                 self.config.allow_write,
@@ -1094,5 +1100,20 @@ mod tests {
             .handle(br#"{"jsonrpc":"2.0","id":9,"method":"tools/list"}"#)
             .unwrap();
         assert!(list.contains(r#""additionalProperties":false"#), "{list}");
+        let with_from = call(
+            &server,
+            "resolve_citations",
+            r#"{"input":"See [@a].","from":"markdown","bibliography":"@a{\n@b,x"}"#,
+        );
+        assert!(!with_from.contains("-32602"), "{with_from}");
+        let bad_mode = call(
+            &server,
+            "resolve_citations",
+            r#"{"input":"See [@a].","mode":"updte"}"#,
+        );
+        assert!(
+            bad_mode.contains(r#""isError":true"#) && bad_mode.contains("invalid `mode`"),
+            "{bad_mode}"
+        );
     }
 }

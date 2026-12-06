@@ -86,7 +86,7 @@ const latin1 = (bytes) => new TextDecoder("latin1").decode(bytes);
 test("version and sniffFormat", () => {
   const info = weavon.version();
   assert.match(info.version, /^\d+\.\d+\.\d+/);
-  assert.equal(info.pandoc_version, "3.13");
+  assert.equal(info.pandoc_version, "3.14");
   assert.ok(info.features.includes("pdf"));
   assert.equal(weavon.sniffFormat("# plain text"), null);
   assert.equal(weavon.sniffFormat("<!DOCTYPE html><html><body><p>x</p></body></html>"), "html");

@@ -10,12 +10,7 @@ use std::path::PathBuf;
 #[path = "src/xml.rs"]
 mod xml;
 
-#[expect(
-    dead_code,
-    reason = "The build script shares TokenType definitions with the library."
-)]
-#[path = "../weavon-highlight-core/src/token.rs"]
-mod token;
+use weavon_highlight_core::token;
 
 mod syntax {
     pub(crate) use super::clean_defs::CleanSyntax as Syntax;

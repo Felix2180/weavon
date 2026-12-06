@@ -107,7 +107,7 @@ impl TokenType {
     /// The name without the suffix `Tok`, as in a JSON style.
     ///
     /// ```
-    /// use weavon_highlight::TokenType;
+    /// use weavon_highlight_core::TokenType;
     /// assert_eq!(TokenType::DecVal.name(), "DecVal");
     /// ```
     pub fn name(self) -> &'static str {

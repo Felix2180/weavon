@@ -18,6 +18,8 @@ export const ResultCode = Object.freeze({
   CONVERT: 2,
   PANIC: 3,
   UTF8: 4,
+  CANCELLED: 5,
+  TIMEOUT: 6,
 });
 
 /** The largest buffer in bytes that the module accepts (32 MiB). */

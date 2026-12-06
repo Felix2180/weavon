@@ -464,6 +464,56 @@ class StatusErrorMappingTest(unittest.TestCase):
             with self.assertRaises(WeavonInvalidArgError):
                 weavon.convert("# Hi", "html", "markdown", timeout_ms=bad)  # type: ignore[arg-type]
 
+    def test_chunk_preserves_unicode_line_separators(self) -> None:
+        from weavon import _ffi
+
+        client = _ffi.WeavonClient.__new__(_ffi.WeavonClient)
+        payload = '{"index":0,"markdown":"a\u2028b\u2029c\u0085d"}\n{"index":1,"markdown":"ok"}\n'
+        client._call = lambda *args, **kwargs: payload.encode("utf-8")  # type: ignore[method-assign]
+        chunks = client.chunk("ignored")
+        self.assertEqual(len(chunks), 2)
+        self.assertEqual(chunks[0]["markdown"], "a\u2028b\u2029c\u0085d")
+
+    def test_legacy_ctypes_fallback_without_convert_ex(self) -> None:
+        from weavon import _ffi
+
+        class _LegacyLib:
+            pass
+
+        client = _ffi.WeavonClient.__new__(_ffi.WeavonClient)
+        client._lib = _LegacyLib()
+        called = []
+        client._call = lambda name, *args: (called.append(name), b"<p>hi</p>\n")[1]  # type: ignore[method-assign]
+        self.assertEqual(client.convert("hi", "html", "markdown", math="mathml"), "<p>hi</p>\n")
+        self.assertEqual(called, ["weavon_convert"])
+        with self.assertRaises(WeavonInvalidArgError):
+            client.convert("hi", "html", "markdown", standalone=True)
+
+    def test_native_backend_forwards_timeout_ms(self) -> None:
+        seen = []
+
+        class _MockNative:
+            @staticmethod
+            def convert(*args, **kwargs):
+                seen.append(("convert", kwargs.get("timeout_ms")))
+                return "<p>ok</p>\n"
+
+            @staticmethod
+            def convert_bytes(*args, **kwargs):
+                seen.append(("convert_bytes", kwargs.get("timeout_ms")))
+                return b"<p>ok</p>\n"
+
+        orig = weavon._native_mod
+        try:
+            weavon._native_mod = _MockNative()
+            self.assertEqual(weavon.convert("hi", "html", "markdown", timeout_ms=123), "<p>ok</p>\n")
+            self.assertEqual(
+                weavon.convert_bytes("hi", "html", "markdown", timeout_ms=456), b"<p>ok</p>\n"
+            )
+            self.assertEqual(seen, [("convert", 123), ("convert_bytes", 456)])
+        finally:
+            weavon._native_mod = orig
+
 
 if __name__ == "__main__":
     unittest.main()

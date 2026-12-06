@@ -105,6 +105,9 @@ function wrapNativeError(error) {
       case "StringExpected":
         return new WeavonError(error.message, ResultCode.UTF8);
       case "Cancelled":
+        return new WeavonError(error.message, ResultCode.CANCELLED);
+      case "Timeout":
+        return new WeavonError(error.message, ResultCode.TIMEOUT);
       case "GenericFailure":
         return new WeavonError(error.message, ResultCode.CONVERT);
       default:

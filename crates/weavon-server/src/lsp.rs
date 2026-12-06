@@ -180,15 +180,16 @@ pub(crate) fn bib_entries(text: &str) -> Vec<BibEntry> {
             continue;
         }
         let body = &rest[open + 1..];
-        let Some(comma) = body.find(',') else {
+        let end = body.find("\n@").unwrap_or(body.len());
+        let entry = &body[..end];
+        let Some(comma) = entry.find(',') else {
             continue;
         };
-        let key = body[..comma].trim();
+        let key = entry[..comma].trim();
         if key.is_empty() || key.contains(char::is_whitespace) {
             continue;
         }
-        let end = body.find("\n@").unwrap_or(body.len());
-        let fields = &body[comma..end];
+        let fields = &entry[comma..];
         out.push(BibEntry {
             key: key.to_owned(),
             line: line_no,
@@ -1726,5 +1727,14 @@ mod tests {
             "{inline_out}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bib_entries_unfinished_entry_does_not_panic() {
+        let entries = bib_entries("@a{\n@b,x");
+        assert!(entries.is_empty());
+        let valid = bib_entries("@a{\n@article{k,\n  title={Hi}\n}");
+        assert_eq!(valid.len(), 1);
+        assert_eq!(valid[0].key, "k");
     }
 }

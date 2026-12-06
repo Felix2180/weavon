@@ -166,7 +166,7 @@ pub fn native_options() -> &'static [NativeDef] {
 ///
 /// # Errors
 ///
-/// An unknown value or a `--compat` with no value gives [`Error::Option`].
+/// An unknown value or a `--compat` with no value gives [`weavon::Error::Option`].
 /// Resolves the conversion mode and reports whether `--compat` or
 /// `WEAVON_COMPAT` was explicitly provided.
 pub fn resolve_mode_with_origin(
@@ -251,7 +251,7 @@ pub fn machine_diagnostics(args: &[String]) -> Option<DiagnosticFormat> {
 ///
 /// # Errors
 ///
-/// A value of the wrong form gives [`Error::Option`].
+/// A value of the wrong form gives [`weavon::Error::Option`].
 pub fn apply(native: &mut NativeSettings, action: &NativeAction) -> Result<()> {
     let value = action.value.clone().unwrap_or_default();
     match action.name {

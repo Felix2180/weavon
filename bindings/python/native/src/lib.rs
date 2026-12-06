@@ -442,7 +442,8 @@ impl Document {
             let doc = detach_engine(py, move || {
                 let (mut ctx, prog_err) = build_context(ContextConfig {
                     mode,
-                    cancel_token: token,
+                    deadline: None,
+                cancel_token: token,
                     progress: progress_cb,
                     read_file: read_file_cb,
                     fetch: fetch_cb,
@@ -507,7 +508,8 @@ impl Document {
             let output = detach_engine(py, move || {
                 let (mut ctx, prog_err) = build_context(ContextConfig {
                     mode,
-                    cancel_token: token,
+                    deadline: None,
+                cancel_token: token,
                     progress: progress_cb,
                     read_file: read_file_cb,
                     fetch: fetch_cb,
@@ -565,7 +567,8 @@ impl Document {
             let bytes = detach_engine(py, move || {
                 let (mut ctx, prog_err) = build_context(ContextConfig {
                     mode: CompatMode::Native,
-                    cancel_token: token,
+                    deadline: None,
+                cancel_token: token,
                     progress: progress_cb,
                     read_file: read_file_cb,
                     fetch: fetch_cb,
@@ -672,7 +675,8 @@ impl Document {
             let chunks = detach_engine(py, move || {
                 let (mut ctx, prog_err) = build_context(ContextConfig {
                     mode: CompatMode::Native,
-                    cancel_token: token,
+                    deadline: None,
+                cancel_token: token,
                     progress: progress_cb,
                     read_file: None,
                     fetch: None,
@@ -706,7 +710,8 @@ impl Document {
             let out = detach_engine(py, move || {
                 let (mut ctx, prog_err) = build_context(ContextConfig {
                     mode: CompatMode::Native,
-                    cancel_token: token,
+                    deadline: None,
+                cancel_token: token,
                     progress: progress_cb,
                     read_file: None,
                     fetch: None,
@@ -741,6 +746,7 @@ fn version(py: Python<'_>) -> PyResult<&'static str> {
     main_content = false,
     clean = false,
     base_url = None,
+    timeout_ms = 0,
     cancel_token = None,
     progress = None,
     read_file = None,
@@ -758,6 +764,7 @@ fn convert(
     main_content: bool,
     clean: bool,
     base_url: Option<&Bound<'_, PyAny>>,
+    timeout_ms: u64,
     cancel_token: Option<&CancelToken>,
     progress: Option<&Bound<'_, PyAny>>,
     read_file: Option<&Bound<'_, PyAny>>,
@@ -771,6 +778,21 @@ fn convert(
         let math_str = extract_opt_string(py, math, "math")?;
         let math_method = parse_math(math_str.as_deref(), mode).map_err(|e| to_py_err(py, e))?;
         let base_url = extract_opt_string(py, base_url, "base_url")?;
+        let deadline = if timeout_ms > 0 {
+            let Some(instant) = std::time::Instant::now()
+                .checked_add(std::time::Duration::from_millis(timeout_ms))
+            else {
+                return Err(to_py_err(
+                    py,
+                    EngineError::InvalidArg(format!(
+                        "timeout_ms {timeout_ms} exceeds representable deadline"
+                    )),
+                ));
+            };
+            Some(instant)
+        } else {
+            None
+        };
         let progress_cb = extract_callable_opt(progress, "progress")?;
         let read_file_cb = extract_callable_opt(read_file, "read_file")?;
         let fetch_cb = extract_callable_opt(fetch, "fetch")?;
@@ -781,6 +803,7 @@ fn convert(
             let (mut ctx, prog_err) = build_context(ContextConfig {
                 mode,
                 cancel_token: token,
+                deadline,
                 progress: progress_cb,
                 read_file: read_file_cb,
                 fetch: fetch_cb,
@@ -818,6 +841,7 @@ fn convert(
     main_content = false,
     clean = false,
     base_url = None,
+    timeout_ms = 0,
     cancel_token = None,
     progress = None,
     read_file = None,
@@ -835,6 +859,7 @@ fn convert_bytes<'py>(
     main_content: bool,
     clean: bool,
     base_url: Option<&Bound<'_, PyAny>>,
+    timeout_ms: u64,
     cancel_token: Option<&CancelToken>,
     progress: Option<&Bound<'_, PyAny>>,
     read_file: Option<&Bound<'_, PyAny>>,
@@ -848,6 +873,21 @@ fn convert_bytes<'py>(
         let math_str = extract_opt_string(py, math, "math")?;
         let math_method = parse_math(math_str.as_deref(), mode).map_err(|e| to_py_err(py, e))?;
         let base_url = extract_opt_string(py, base_url, "base_url")?;
+        let deadline = if timeout_ms > 0 {
+            let Some(instant) = std::time::Instant::now()
+                .checked_add(std::time::Duration::from_millis(timeout_ms))
+            else {
+                return Err(to_py_err(
+                    py,
+                    EngineError::InvalidArg(format!(
+                        "timeout_ms {timeout_ms} exceeds representable deadline"
+                    )),
+                ));
+            };
+            Some(instant)
+        } else {
+            None
+        };
         let progress_cb = extract_callable_opt(progress, "progress")?;
         let read_file_cb = extract_callable_opt(read_file, "read_file")?;
         let fetch_cb = extract_callable_opt(fetch, "fetch")?;
@@ -858,6 +898,7 @@ fn convert_bytes<'py>(
             let (mut ctx, prog_err) = build_context(ContextConfig {
                 mode,
                 cancel_token: token,
+                deadline,
                 progress: progress_cb,
                 read_file: read_file_cb,
                 fetch: fetch_cb,
@@ -921,6 +962,7 @@ fn diff(
         let output = detach_engine(py, move || {
             let (mut ctx, prog_err) = build_context(ContextConfig {
                 mode: CompatMode::Native,
+                deadline: None,
                 cancel_token: token,
                 progress: progress_cb,
                 read_file: None,
@@ -988,6 +1030,7 @@ fn chunk<'py>(
         let chunks = detach_engine(py, move || {
             let (mut ctx, prog_err) = build_context(ContextConfig {
                 mode: CompatMode::Native,
+                deadline: None,
                 cancel_token: token,
                 progress: progress_cb,
                 read_file: None,
@@ -1039,6 +1082,7 @@ fn lint(
         let out = detach_engine(py, move || {
             let (mut ctx, prog_err) = build_context(ContextConfig {
                 mode: CompatMode::Native,
+                deadline: None,
                 cancel_token: token,
                 progress: progress_cb,
                 read_file: None,

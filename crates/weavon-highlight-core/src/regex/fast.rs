@@ -6,7 +6,7 @@
 //! depth-first search that tries the choices in path order:
 //!
 //! - each repetition has a body of one character, and the offsets of its
-//!   entry states never grow in path order (see [`check`]);
+//!   entry states never grow in path order (see `check`);
 //! - no back-reference, subroutine call, `%N` or look-behind occurs.
 //!
 //! The duplicate removal of the set search only drops a state whose state

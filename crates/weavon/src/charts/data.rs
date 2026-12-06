@@ -243,7 +243,7 @@ fn parse_delimited_rows(
     #[cfg(not(feature = "format-office"))]
     {
         let _ = (bytes, delimiter, quote, spec, max_rows, context);
-        Err("CSV/TSV chart sources require the `format-office` feature".to_owned())
+        Err("CSV/TSV chart sources require the `format-office` feature".into())
     }
 }
 
@@ -293,7 +293,7 @@ fn parse_xlsx_rows(
     #[cfg(not(feature = "format-office"))]
     {
         let _ = (bytes, spec, max_rows, context);
-        Err("XLSX chart sources require the `format-office` feature".to_owned())
+        Err("XLSX chart sources require the `format-office` feature".into())
     }
 }
 

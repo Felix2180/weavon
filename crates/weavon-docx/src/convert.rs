@@ -851,8 +851,10 @@ impl<'a, 'b> Converter<'a, 'b> {
         if self.context.limits.max_nesting_depth < 1 {
             return Ok(false);
         }
-        let style_id = (fp.style_len > 0)
-            .then(|| &source[fp.style_start as usize..(fp.style_start + fp.style_len) as usize]);
+        let style_id = (fp.style_len > 0).then(|| {
+            let start = fp.style_start as usize;
+            &source[start..start + fp.style_len as usize]
+        });
 
         enum ParaRoute {
             DirectPara,
@@ -1049,8 +1051,8 @@ impl<'a, 'b> Converter<'a, 'b> {
                         {
                             return Ok(false);
                         }
-                        let rid = &source
-                            [link.rid_start as usize..(link.rid_start + link.rid_len) as usize];
+                        let rid_start = link.rid_start as usize;
+                        let rid = &source[rid_start..rid_start + link.rid_len as usize];
                         let Some(rel) = doc_rels.get(rid) else {
                             return Ok(false);
                         };
@@ -1058,8 +1060,8 @@ impl<'a, 'b> Converter<'a, 'b> {
                             return Ok(false);
                         }
                         if link.style_len > 0 {
-                            let sid = &source[link.style_start as usize
-                                ..(link.style_start + link.style_len) as usize];
+                            let sid_start = link.style_start as usize;
+                            let sid = &source[sid_start..sid_start + link.style_len as usize];
                             if self.styles.classify_run_style_fast(sid, keep_styles, true)
                                 != FastRunStyle::Plain
                             {
@@ -1068,8 +1070,8 @@ impl<'a, 'b> Converter<'a, 'b> {
                         }
                         let mut inner = Vec::with_capacity(3);
                         push_text_tokens(text, &mut inner, 0);
-                        let tip = &source
-                            [link.tip_start as usize..(link.tip_start + link.tip_len) as usize];
+                        let tip_start = link.tip_start as usize;
+                        let tip = &source[tip_start..tip_start + link.tip_len as usize];
                         self.inline_scratch.push(Inline::link(
                             Attr::default(),
                             inner,
@@ -1127,8 +1129,8 @@ impl<'a, 'b> Converter<'a, 'b> {
             ParaRoute::Buffered(pair) => *pair,
         };
         if fp.has_num_pr {
-            let num_id =
-                &source[fp.num_id_start as usize..(fp.num_id_start + fp.num_id_len) as usize];
+            let num_start = fp.num_id_start as usize;
+            let num_id = &source[num_start..num_start + fp.num_id_len as usize];
             props.num_pr = Some(crate::styles::NumPr {
                 num_id: Text::from(num_id),
                 ilvl: fp.ilvl,

@@ -27,7 +27,7 @@ impl SpanMap {
         SpanMap {
             lines: LineIndex::new(&text),
             text,
-            tab_stop: usize::try_from(tab_stop).unwrap_or(4).max(1),
+            tab_stop: usize::try_from(tab_stop).unwrap_or(0),
         }
     }
 
@@ -44,7 +44,7 @@ impl SpanMap {
                 return Some(range.start + index);
             }
             col = match c {
-                '\t' => col + self.tab_stop - (col - 1) % self.tab_stop,
+                '\t' if self.tab_stop > 0 => col + self.tab_stop - (col - 1) % self.tab_stop,
                 _ => col + 1,
             };
         }

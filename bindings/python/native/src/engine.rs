@@ -37,6 +37,7 @@ pub enum EngineError {
     Utf8(String),
     Convert(String),
     Cancelled(String),
+    Timeout(String),
     Panic(String),
 }
 
@@ -45,6 +46,7 @@ impl From<Error> for EngineError {
         match error {
             Error::Utf8Decoding { .. } => EngineError::Utf8(error.to_string()),
             Error::Cancelled => EngineError::Cancelled(error.to_string()),
+            Error::Timeout => EngineError::Timeout(error.to_string()),
             _ => EngineError::Convert(error.to_string()),
         }
     }
@@ -55,9 +57,10 @@ pub fn to_py_err(py: Python<'_>, err: EngineError) -> PyErr {
     let (cls_name, status, message): (&str, i32, String) = match err {
         EngineError::InvalidArg(m) => ("WeavonInvalidArgError", 1, m),
         EngineError::Convert(m) => ("WeavonConvertError", 2, m),
-        EngineError::Cancelled(m) => ("WeavonConvertError", 2, m),
         EngineError::Panic(m) => ("WeavonPanicError", 3, m),
         EngineError::Utf8(m) => ("WeavonUtf8Error", 4, m),
+        EngineError::Cancelled(m) => ("WeavonCancelledError", 5, m),
+        EngineError::Timeout(m) => ("WeavonTimeoutError", 6, m),
     };
     if let Ok(errors_mod) = py.import("weavon._errors")
         && let Ok(cls) = errors_mod.getattr(cls_name)
@@ -395,6 +398,7 @@ impl Host for PyVirtualHost {
 pub struct ContextConfig {
     pub mode: CompatMode,
     pub cancel_token: Option<CancelToken>,
+    pub deadline: Option<std::time::Instant>,
     pub progress: Option<Py<PyAny>>,
     pub read_file: Option<Py<PyAny>>,
     pub fetch: Option<Py<PyAny>>,
@@ -412,6 +416,9 @@ pub fn build_context(config: ContextConfig) -> (Context, Option<Arc<Mutex<Option
     ctx.set_compat_mode(config.mode);
     if let Some(token) = config.cancel_token {
         ctx.set_cancel_token(Some(token));
+    }
+    if let Some(deadline) = config.deadline {
+        ctx.set_deadline(Some(deadline));
     }
     let progress_err = if let Some(cb) = config.progress {
         let (sink, err) = PyProgressSink::new(cb);

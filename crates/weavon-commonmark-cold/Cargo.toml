@@ -1,6 +1,6 @@
 [package]
 name = "weavon-commonmark-cold"
-description = "Cold metadata, attribute, path-rebasing, and source-position modules for Weavon CommonMark"
+description = "Cold metadata, attribute, path-rebasing, and source-position modules for Weavon CommonMark (internal crate of Weavon; no semver stability guarantee)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,6 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
-readme.workspace = true
 
 [features]
 test-hooks = []

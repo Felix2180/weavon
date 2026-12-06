@@ -281,6 +281,21 @@ mod tests {
     }
 
     #[test]
+    fn emphasis_longer_than_64_bytes_does_not_close_early() {
+        use weavon_ast::{Block, Inline};
+        let input = "*Every river turns west near, warehouses carrying salt, and two harvests before midwinter so farmers can trade grain early.*";
+        let doc = read_with(input, "markdown");
+        assert!(matches!(
+            doc.blocks.as_slice(),
+            [Block::Para(inlines)] if matches!(inlines.as_slice(), [Inline::Emph(_)])
+        ));
+        assert_eq!(
+            weavon_core::shared::stringify_blocks(&doc.blocks),
+            &input[1..input.len() - 1]
+        );
+    }
+
+    #[test]
     fn author_in_text_citations_share_a_note_number() {
         use weavon_ast::{Block, CitationMode, Inline};
 

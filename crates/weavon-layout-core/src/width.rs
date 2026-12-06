@@ -269,9 +269,9 @@ pub fn chars_length(chars: impl IntoIterator<Item = char>) -> isize {
 /// width 0. Ambiguous characters have width 1.
 ///
 /// ```
-/// assert_eq!(weavon_layout::char_width('a'), 1);
-/// assert_eq!(weavon_layout::char_width('語'), 2);
-/// assert_eq!(weavon_layout::char_width('\u{301}'), 0);
+/// assert_eq!(weavon_layout_core::char_width('a'), 1);
+/// assert_eq!(weavon_layout_core::char_width('語'), 2);
+/// assert_eq!(weavon_layout_core::char_width('\u{301}'), 0);
 /// ```
 pub fn char_width(c: char) -> usize {
     let width = MatchState::new(false).step(c).length();
@@ -285,9 +285,9 @@ pub fn char_width(c: char) -> usize {
 /// Ambiguous characters have width 1.
 ///
 /// ```
-/// assert_eq!(weavon_layout::real_length("abc"), 3);
-/// assert_eq!(weavon_layout::real_length("日本"), 4);
-/// assert_eq!(weavon_layout::real_length("\u{1F44B}\u{1F3FD}"), 2);
+/// assert_eq!(weavon_layout_core::real_length("abc"), 3);
+/// assert_eq!(weavon_layout_core::real_length("日本"), 4);
+/// assert_eq!(weavon_layout_core::real_length("\u{1F44B}\u{1F3FD}"), 2);
 /// ```
 pub fn real_length(text: &str) -> usize {
     usize::try_from(str_length(text)).unwrap_or(0)

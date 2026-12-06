@@ -86,6 +86,7 @@ jobs:
             runner: windows-latest
     env:
       TARGET: ${{ matrix.target }}
+      WEAVON_ZOPFLI: "1"
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -112,6 +113,7 @@ jobs:
         shell: bash
         run: |
           if [[ "$TARGET" == *-unknown-linux-* ]]; then
+            export WEAVON_DIST_LINK=1
             host="$(rustc -vV | sed -n 's/^host: //p')"
             gcc_ld="$(rustc --print sysroot)/lib/rustlib/$host/bin/gcc-ld"
             test -x "$gcc_ld/ld.lld" || { echo "missing bundled lld at $gcc_ld/ld.lld"; exit 1; }
