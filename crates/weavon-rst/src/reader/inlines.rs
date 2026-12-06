@@ -319,10 +319,10 @@ impl Parser<'_> {
                 cursor += len;
                 boundary = true;
             } else if c == '\\' {
-                if let Some(escaped) = first(&text[next..]) {
+                if let Some(escaped) = first(&text[next..end]) {
                     cursor = next + escaped.len_utf8();
                     if escaped.is_whitespace() {
-                        if first(&text[cursor..]).is_some_and(|c| "*:`|[_".contains(c)) {
+                        if first(&text[cursor..end]).is_some_and(|c| "*:`|[_".contains(c)) {
                             flush(&mut word, &mut out);
                             name_start = 0;
                             non_name_end = 0;
@@ -754,5 +754,18 @@ mod tests {
         let short = steps(4_096);
         let long = steps(16_384);
         assert!(short > 0 && long <= short * 5, "{short} -> {long}");
+    }
+
+    #[test]
+    fn trailing_backslash_in_paragraph_with_inline_literal_does_not_panic() {
+        for input in ["``a`` \\", "``a`` \\  \n\nnext", "``a`` \\\n\n*em*"] {
+            let doc = super::super::read(
+                &Sources::from_text(input),
+                &ReaderOptions::default(),
+                &mut Context::pure(),
+            )
+            .expect("document");
+            assert!(!doc.blocks.is_empty());
+        }
     }
 }
