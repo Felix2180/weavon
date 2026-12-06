@@ -1159,6 +1159,7 @@ pub(super) fn resolve_system_font_family(context: &mut Context, family: &str) ->
     if target.is_empty() {
         return None;
     }
+    #[allow(unused_mut)]
     let mut dirs: Vec<String> = Vec::new();
     #[cfg(target_os = "macos")]
     {
