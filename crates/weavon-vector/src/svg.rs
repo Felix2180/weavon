@@ -286,13 +286,9 @@ fn find_svg_root(nodes: &[Node], node_id: usize) -> Option<usize> {
     None
 }
 
-struct CachedGradient {
-    viewport: (f64, f64),
-    paint: Option<Paint>,
-}
-
 #[allow(clippy::type_complexity)]
 type CachedClip = Option<(Arc<[(Vec<PathSeg>, FillRule)]>, Transform, bool)>;
+type ViewportCacheKey = (usize, u64, u64);
 
 struct SvgParser<'a> {
     nodes: Vec<Node>,
@@ -306,8 +302,8 @@ struct SvgParser<'a> {
     visited_elements: usize,
     use_expansions: usize,
     use_stack: Vec<usize>,
-    clip_cache: HashMap<usize, CachedClip>,
-    gradient_cache: HashMap<usize, CachedGradient>,
+    clip_cache: HashMap<ViewportCacheKey, CachedClip>,
+    gradient_cache: HashMap<ViewportCacheKey, Option<Paint>>,
     viewport_w: f64,
     viewport_h: f64,
 }
@@ -946,22 +942,22 @@ impl<'a> SvgParser<'a> {
         })
     }
 
+    fn viewport_cache_key(&self, node_id: usize) -> ViewportCacheKey {
+        (
+            node_id,
+            self.viewport_w.to_bits(),
+            self.viewport_h.to_bits(),
+        )
+    }
+
     fn resolve_gradient(&mut self, id: &str) -> Option<Paint> {
         let &node_id = self.ids.get(id)?;
-        let viewport = (self.viewport_w, self.viewport_h);
-        if let Some(cached) = self.gradient_cache.get(&node_id)
-            && cached.viewport == viewport
-        {
-            return cached.paint.clone();
+        let key = self.viewport_cache_key(node_id);
+        if let Some(cached) = self.gradient_cache.get(&key) {
+            return cached.clone();
         }
         let paint = self.resolve_gradient_uncached(node_id);
-        self.gradient_cache.insert(
-            node_id,
-            CachedGradient {
-                viewport,
-                paint: paint.clone(),
-            },
-        );
+        self.gradient_cache.insert(key, paint.clone());
         paint
     }
 
@@ -1115,7 +1111,8 @@ impl<'a> SvgParser<'a> {
         let Some(&node_id) = self.ids.get(id) else {
             return Ok(None);
         };
-        if let Some(cached) = self.clip_cache.get(&node_id) {
+        let key = self.viewport_cache_key(node_id);
+        if let Some(cached) = self.clip_cache.get(&key) {
             return Ok(cached.clone());
         }
         let (is_clip, clip_xform, is_obb, children) = {
@@ -1134,7 +1131,7 @@ impl<'a> SvgParser<'a> {
             (is_clip, clip_xform, is_obb, children)
         };
         if !is_clip {
-            self.clip_cache.insert(node_id, None);
+            self.clip_cache.insert(key, None);
             return Ok(None);
         }
         let mut paths = Vec::new();
@@ -1147,7 +1144,7 @@ impl<'a> SvgParser<'a> {
             let shared: Arc<[(Vec<PathSeg>, FillRule)]> = Arc::from(paths);
             Some((shared, clip_xform, is_obb))
         };
-        self.clip_cache.insert(node_id, resolved.clone());
+        self.clip_cache.insert(key, resolved.clone());
         Ok(resolved)
     }
 
@@ -1736,6 +1733,11 @@ fn parse_length(raw: &str, ref_len: f64, font_size: f64) -> Option<f64> {
     if t.is_empty() {
         return None;
     }
+    if let Some(s) = t.strip_suffix('%') {
+        let val: f64 = s.trim().parse().ok()?;
+        let out = (val / 100.0) * ref_len;
+        return out.is_finite().then_some(out);
+    }
     let (num_str, factor) = if let Some(s) = t.strip_suffix("px") {
         (s, 1.0)
     } else if let Some(s) = t.strip_suffix("pt") {
@@ -1752,8 +1754,6 @@ fn parse_length(raw: &str, ref_len: f64, font_size: f64) -> Option<f64> {
         (s, font_size)
     } else if let Some(s) = t.strip_suffix("ex") {
         (s, font_size * 0.5)
-    } else if let Some(s) = t.strip_suffix('%') {
-        (s, ref_len * 0.01)
     } else {
         (t, 1.0)
     };
@@ -1765,7 +1765,7 @@ fn parse_length(raw: &str, ref_len: f64, font_size: f64) -> Option<f64> {
 fn parse_fraction(raw: &str) -> Option<f64> {
     let t = raw.trim();
     let val = if let Some(pct) = t.strip_suffix('%') {
-        pct.trim().parse::<f64>().ok()? * 0.01
+        pct.trim().parse::<f64>().ok()? / 100.0
     } else {
         t.parse::<f64>().ok()?
     };

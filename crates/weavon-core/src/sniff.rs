@@ -326,9 +326,28 @@ fn root_element(mut text: &str) -> (Option<&str>, Option<&str>) {
     (name.filter(|name| !name.is_empty()), doctype)
 }
 
+/// Returns the declaration header of a `<!DOCTYPE ...>` before any unquoted
+/// `[` that begins an internal DTD subset.
+fn doctype_header(doctype: &str) -> &str {
+    let mut quote: Option<u8> = None;
+    for (i, &b) in doctype.as_bytes().iter().enumerate() {
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if matches!(b, b'"' | b'\'') => quote = Some(b),
+            None if b == b'[' => return &doctype[..i],
+            None => {}
+        }
+    }
+    doctype
+}
+
 fn sniff_markup(text: &str) -> Option<SniffedFormat> {
     let (root, doctype) = root_element(text);
-    let doctype_lower = doctype.map(str::to_ascii_lowercase).unwrap_or_default();
+    let doctype_lower = doctype
+        .map(doctype_header)
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
     let has_declaration = text.starts_with("<?xml");
     if doctype_lower.starts_with("<!doctype html") {
         return Some(SniffedFormat::high("html", "HTML document type"));
@@ -817,6 +836,20 @@ mod tests {
             "<?xml version=\"1.0\"?>\n<unknown/>",
             "markdown",
             SniffConfidence::Fallback,
+        );
+    }
+
+    #[test]
+    fn ignores_internal_dtd_subset_when_checking_doctype_keywords() {
+        check(
+            "<?xml version=\"1.0\"?>\n<!DOCTYPE article [\n  <!ENTITY journal \"JATS\">\n]>\n<article xmlns=\"http://docbook.org/ns/docbook\"><title>T</title></article>",
+            "docbook",
+            SniffConfidence::High,
+        );
+        check(
+            "<?xml version=\"1.0\"?>\n<!DOCTYPE article PUBLIC \"-//NLM//DTD [JATS]//EN\" \"x.dtd\" [<!ENTITY note \"docbook\">]>\n<article/>",
+            "jats",
+            SniffConfidence::High,
         );
     }
 

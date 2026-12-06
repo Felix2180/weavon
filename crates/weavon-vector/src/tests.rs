@@ -1166,3 +1166,109 @@ fn pdf_emitter_union_clip_finite_nums_singular_cm_and_extgstate() {
     assert_eq!(gs_pdf.matches("/GS1 gs\n").count(), 2, "{gs_pdf}");
     assert_eq!(gs_pdf.matches("/GS2 gs\n").count(), 1, "{gs_pdf}");
 }
+
+#[test]
+fn nested_svg_does_not_poison_user_space_gradient_or_clip_cache() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40">
+  <defs>
+    <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="100%" y2="0">
+      <stop offset="0%" stop-color="red"/>
+      <stop offset="100%" stop-color="blue"/>
+    </linearGradient>
+    <clipPath id="c">
+      <rect x="0" y="0" width="50%" height="100%"/>
+    </clipPath>
+  </defs>
+  <svg x="0" y="0" width="40" height="20">
+    <rect x="0" y="0" width="40" height="20" fill="url(#g)" clip-path="url(#c)"/>
+  </svg>
+  <rect x="0" y="20" width="100" height="20" fill="url(#g)" clip-path="url(#c)"/>
+</svg>"##;
+    let (scene, _) = parse_svg(svg, &SvgLimits::default()).unwrap();
+    assert_eq!(scene.items.len(), 2);
+
+    let Item::Path {
+        fill:
+            Some(Fill {
+                paint: Paint::LinearGradient(inner_grad),
+                ..
+            }),
+        clip: Some(inner_clip),
+        ..
+    } = &scene.items[0]
+    else {
+        panic!("expected inner linear gradient and clip");
+    };
+    assert!(
+        (inner_grad.x2 - 40.0).abs() < 1e-9,
+        "inner x2={}",
+        inner_grad.x2
+    );
+    assert_eq!(
+        inner_clip[0].paths[0].0,
+        vec![
+            PathSeg::MoveTo(0.0, 0.0),
+            PathSeg::LineTo(20.0, 0.0),
+            PathSeg::LineTo(20.0, 20.0),
+            PathSeg::LineTo(0.0, 20.0),
+            PathSeg::Close,
+        ]
+    );
+
+    let Item::Path {
+        fill:
+            Some(Fill {
+                paint: Paint::LinearGradient(outer_grad),
+                ..
+            }),
+        clip: Some(outer_clip),
+        ..
+    } = &scene.items[1]
+    else {
+        panic!("expected outer linear gradient and clip");
+    };
+    assert!(
+        (outer_grad.x2 - 100.0).abs() < 1e-9,
+        "outer x2={}",
+        outer_grad.x2
+    );
+    assert_eq!(
+        outer_clip[0].paths[0].0,
+        vec![
+            PathSeg::MoveTo(0.0, 0.0),
+            PathSeg::LineTo(50.0, 0.0),
+            PathSeg::LineTo(50.0, 40.0),
+            PathSeg::LineTo(0.0, 40.0),
+            PathSeg::Close,
+        ]
+    );
+}
+
+#[test]
+fn percent_and_decimal_gradient_stop_offsets_match_exactly() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="1">
+  <defs><linearGradient id="g">
+    <stop offset=".35" stop-color="red"/>
+    <stop offset="35%" stop-color="blue"/>
+    <stop offset="100%" stop-color="green"/>
+  </linearGradient></defs>
+  <rect width="10" height="1" fill="url(#g)"/>
+</svg>"##;
+    let (scene, _) = parse_svg(svg, &SvgLimits::default()).unwrap();
+    let Item::Path {
+        fill: Some(Fill {
+            paint: Paint::LinearGradient(grad),
+            ..
+        }),
+        ..
+    } = &scene.items[0]
+    else {
+        panic!("expected linear gradient item");
+    };
+    assert_eq!(grad.stops[0].offset, 0.35);
+    assert_eq!(grad.stops[1].offset, 0.35);
+    assert_eq!(
+        crate::sample_gradient_stops(&grad.stops, 0.35, grad.spread),
+        Color::rgb(0, 0, 255)
+    );
+}
