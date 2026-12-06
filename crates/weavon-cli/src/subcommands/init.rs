@@ -491,7 +491,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
              \n\
              Try these next\n  \
              weavon notes.md --profile web -o notes.html\n  \
-             weavon build docs --output-dir site\n  \
+             weavon build .\n  \
              weavon doctor\n"
         )
         .as_bytes(),

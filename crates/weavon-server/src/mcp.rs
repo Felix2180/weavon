@@ -308,7 +308,9 @@ impl McpServer {
                 .read_file(path, cx)
                 .map(|(bytes, full)| (bytes, Some(full)));
         }
-        let input = a.need("input")?;
+        let Some(input) = a.str("input") else {
+            return Err("missing required argument: provide `input` or `path`".to_owned());
+        };
         let binary = a
             .str("from")
             .and_then(|from| formats::reader_with_mode(from, CompatMode::Native))
@@ -437,7 +439,9 @@ impl McpServer {
     }
 
     fn citations(&self, a: Args<'_>, cx: &mut Context) -> Result<Out, String> {
-        let input = a.need("input")?;
+        let Some(input) = a.str("input") else {
+            return Err("missing required argument: provide `input` or `path`".to_owned());
+        };
         let mut doc = read_bytes(
             input.as_bytes(),
             "",
@@ -682,23 +686,31 @@ fn validate_tool_args(spec: &ToolSpec, raw_args: Option<JsonValue<'_>>) -> Resul
             "tool `arguments` must be a JSON object".to_owned(),
         ));
     }
-    for &(key, expected) in *properties {
-        if let Some(value) = args.lookup(key) {
-            let valid = match expected {
-                "string" => value.as_str().is_some(),
-                "boolean" => value.as_bool().is_some(),
-                "integer" => value
-                    .as_u64()
-                    .and_then(|n| usize::try_from(n).ok())
-                    .is_some(),
-                _ => true,
-            };
-            if !valid {
-                return Err((
-                    INVALID_PARAMS,
-                    format!("argument `{key}` must be a {expected}"),
-                ));
-            }
+    for (key, value) in args.entries() {
+        let Some(&(_, expected)) = properties.iter().find(|&&(k, _)| k == key) else {
+            let suggestion = weavon::did_you_mean(key, properties.iter().map(|&(k, _)| k))
+                .map(|near| format!("; did you mean `{near}`?"))
+                .unwrap_or_default();
+            return Err((
+                INVALID_PARAMS,
+                format!("unknown argument `{key}`{suggestion}"),
+            ));
+        };
+        let valid = match expected {
+            "string" => value.as_str().is_some(),
+            "boolean" => value.as_bool().is_some(),
+            "integer" => value
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .is_some(),
+            _ => true,
+        };
+        if !valid {
+            let article = if expected == "integer" { "an" } else { "a" };
+            return Err((
+                INVALID_PARAMS,
+                format!("argument `{key}` must be {article} {expected}"),
+            ));
         }
     }
     for &key in *required {
@@ -728,7 +740,7 @@ fn tools_list() -> String {
             let props: Vec<String> = properties.iter().map(|(key, kind)| format!(r#""{key}":{{"type":"{kind}"}}"#)).collect();
             let required: Vec<String> = required.iter().map(|key| format!(r#""{key}""#)).collect();
             format!(
-                r#"{{"name":"{name}","description":{},"inputSchema":{{"type":"object","properties":{{{}}},"required":[{}]}}}}"#,
+                r#"{{"name":"{name}","description":{},"inputSchema":{{"type":"object","properties":{{{}}},"required":[{}],"additionalProperties":false}}}}"#,
                 q(description),
                 props.join(","),
                 required.join(",")
@@ -1099,7 +1111,7 @@ mod tests {
         assert!(
             bad_int.contains("-32602")
                 && bad_int.contains("max_tokens")
-                && bad_int.contains("integer"),
+                && bad_int.contains("an integer"),
             "{bad_int}"
         );
         let bad_str = call(&server, "convert", r#"{"input":123}"#);
@@ -1107,5 +1119,27 @@ mod tests {
             bad_str.contains("-32602") && bad_str.contains("input") && bad_str.contains("string"),
             "{bad_str}"
         );
+        let unknown_key = call(
+            &server,
+            "convert",
+            r##"{"input":"# Hi","form":"markdown"}"##,
+        );
+        assert!(
+            unknown_key.contains("-32602")
+                && unknown_key.contains("unknown argument")
+                && unknown_key.contains("`from`"),
+            "{unknown_key}"
+        );
+        let missing_src = call(&server, "convert", r#"{"to":"html"}"#);
+        assert!(
+            missing_src.contains(r#""isError":true"#)
+                && missing_src.contains("`input`")
+                && missing_src.contains("`path`"),
+            "{missing_src}"
+        );
+        let list = server
+            .handle(br#"{"jsonrpc":"2.0","id":9,"method":"tools/list"}"#)
+            .unwrap();
+        assert!(list.contains(r#""additionalProperties":false"#), "{list}");
     }
 }

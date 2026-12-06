@@ -364,6 +364,9 @@ pub struct Parsed {
     /// The native options of [`parse_with_native`], in the order of the
     /// command line.
     pub native: Vec<NativeAction>,
+    /// `true` when the first positional argument came after an explicit `--`
+    /// option terminator.
+    pub first_positional_after_separator: bool,
 }
 
 /// A native option (ADR 34). Only native mode knows it, so compat mode
@@ -426,6 +429,9 @@ pub fn parse_with_native(args: &[String], native: &[NativeDef]) -> Parsed {
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         if arg == "--" {
+            if parsed.positional.is_empty() {
+                parsed.first_positional_after_separator = true;
+            }
             parsed.positional.extend(rest.by_ref().cloned());
             break;
         }

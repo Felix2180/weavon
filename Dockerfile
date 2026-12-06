@@ -72,5 +72,6 @@ COPY --from=binary /out/doc/ /usr/share/doc/weavon/
 COPY --from=binary --chown=65532:65532 /out/data/ /data/
 WORKDIR /data
 USER 65532:65532
+EXPOSE 3030
 ENTRYPOINT ["weavon"]
 CMD ["--help"]

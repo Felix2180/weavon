@@ -90,7 +90,7 @@ typedef struct WeavonResult {
 typedef struct WeavonCancelToken WeavonCancelToken;
 
 /*
- * Returns the Weavon version, for example "0.1.0". The string is static.
+ * Returns the Weavon version, for example "0.3.0". The string is static.
  * Do not free it.
  */
 const char *weavon_version(void);
@@ -100,7 +100,7 @@ const char *weavon_version(void);
  * one name per line (each line ends with '\n'). Release the result with
  * weavon_result_free.
  *
- * mode  WEAVON_MODE_NATIVE or WEAVON_MODE_COMPAT_PANDOC_3_13.
+ * mode  WEAVON_MODE_NATIVE or WEAVON_COMPAT_PANDOC_3_14.
  */
 WeavonResult weavon_list_input_formats(int32_t mode);
 
@@ -113,7 +113,7 @@ WeavonResult weavon_list_input_formats(int32_t mode);
  * the native Markdown dialects. In compat mode, "pdf" is omitted because
  * the C ABI sandbox does not run an external PDF engine.
  *
- * mode  WEAVON_MODE_NATIVE or WEAVON_MODE_COMPAT_PANDOC_3_13.
+ * mode  WEAVON_MODE_NATIVE or WEAVON_COMPAT_PANDOC_3_14.
  */
 WeavonResult weavon_list_output_formats(int32_t mode);
 
@@ -145,7 +145,9 @@ int32_t weavon_cancel_token_is_cancelled(const WeavonCancelToken *token);
 void weavon_cancel_token_free(WeavonCancelToken *token);
 
 /*
- * Converts input from one format to another.
+ * Converts input from one format to another. New callers that need standalone
+ * templates, HTML math selection, cancellation, or timeouts should prefer
+ * weavon_convert_ex.
  *
  * from  The input format with extension changes, for example
  *       "markdown+smart". NULL sniffs the input in native mode and uses
@@ -153,8 +155,8 @@ void weavon_cancel_token_free(WeavonCancelToken *token);
  * to    The output format, for example "html" or "docx". Must not be NULL.
  *       In native mode, "pdf" gives PDF 1.7 from the built-in engine,
  *       with no external program. In compat mode, "pdf" is an unknown
- *       output format (WEAVON_ERR_CONVERT), as in Pandoc 3.13.
- * mode  WEAVON_MODE_NATIVE or WEAVON_MODE_COMPAT_PANDOC_3_13.
+ *       output format (WEAVON_ERR_CONVERT), as in Pandoc 3.14.
+ * mode  WEAVON_MODE_NATIVE or WEAVON_COMPAT_PANDOC_3_14.
  */
 WeavonResult weavon_convert(const uint8_t *input, size_t input_len, const char *from,
                             const char *to, int32_t mode);

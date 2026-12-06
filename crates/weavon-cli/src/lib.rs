@@ -533,6 +533,25 @@ fn apply_actions(
     Ok((settings, None))
 }
 
+const CONVERT_HELP: &str = "\
+Usage: weavon [convert] [OPTIONS] [FILES...]
+
+Converts files (or standard input) between document formats.
+
+Common options:
+  -f, --from FORMAT     Input format (default: inferred from file extension or content)
+  -t, --to FORMAT       Output format (default: inferred from -o extension, or html)
+  -o, --output FILE     Write output to FILE (.pdf uses built-in engine, no TeX needed)
+  -s, --standalone      Produce a complete document with the default template
+      --toc             Include a table of contents
+      --pdf-engine=ENG  PDF engine: embedded (default), typst, xelatex, lualatex, pdflatex
+      --clean           Clean markup for LLM and retrieval output
+      --profile=NAME    Apply a profile from weavon.yaml
+      --compat=MODE     Select native or pandoc-3.14 compatibility mode
+
+Run 'weavon --help-all' for the complete list of native and Pandoc options.
+";
+
 fn run_help_subcommand(arguments: &[String]) -> Result<i32> {
     let Some(topic) = arguments.first().map(String::as_str) else {
         write_stdout(info::native_help().as_bytes())?;
@@ -542,8 +561,13 @@ fn run_help_subcommand(arguments: &[String]) -> Result<i32> {
         write_stdout(info::native_help_all().as_bytes())?;
         return Ok(0);
     }
-    if topic == "convert" || topic == "help" {
+    if matches!(topic, "help" | "-h" | "--help") {
+        write_stdout(b"Usage: weavon help [COMMAND | --all]\n\n")?;
         write_stdout(info::native_help().as_bytes())?;
+        return Ok(0);
+    }
+    if topic == "convert" {
+        write_stdout(CONVERT_HELP.as_bytes())?;
         return Ok(0);
     }
     #[cfg(feature = "server")]
@@ -607,13 +631,13 @@ fn run_checked(
                     write_stdout(info::native_help().as_bytes())?;
                     return Ok(0);
                 }
-                return run_native_with_origin(program, arguments, compat_explicit);
+                return run_native_with_origin(program, arguments, compat_explicit, false);
             }
             if let Some(command) = subcommands::Subcommand::from_name(name) {
                 return subcommands::run(command, arguments);
             }
         }
-        return run_native_with_origin(program, rest, compat_explicit);
+        return run_native_with_origin(program, rest, compat_explicit, true);
     }
     let mut env = NativeEnvironment {
         defaults_stack: Vec::new(),
@@ -642,12 +666,21 @@ fn run_info(command: &cli::InfoCommand, program: &str, settings: &Settings) -> R
 
 /// Runs a conversion in native mode: the native options, `weavon.yaml`,
 /// `--print-config` and the batch of `--output-dir`.
-fn run_native_with_origin(program: &str, rest: &[String], compat_explicit: bool) -> Result<i32> {
-    match native_settings_with_origin(program, rest, compat_explicit, &mut weavon::NativeHost)? {
+fn run_native_with_origin(
+    program: &str,
+    rest: &[String],
+    compat_explicit: bool,
+    allow_subcommand_hint: bool,
+) -> Result<i32> {
+    let (run, after_separator) =
+        native_settings_with_origin(program, rest, compat_explicit, &mut weavon::NativeHost)?;
+    match run {
         NativeRun::Exit(code) => Ok(code),
         NativeRun::Convert(settings, positional) => {
             convert::native_steps::set_machine_format(settings.native.diagnostics);
-            check_mistyped_subcommand(&positional)?;
+            if allow_subcommand_hint && !after_separator {
+                check_mistyped_subcommand(&positional)?;
+            }
             if settings.native.output_dir.is_some() {
                 return subcommands::batch::run_conversion_batch(*settings, positional);
             }
@@ -673,7 +706,7 @@ pub(crate) fn native_settings(
     rest: &[String],
     host: &mut dyn weavon::Host,
 ) -> Result<NativeRun> {
-    native_settings_with_origin(program, rest, false, host)
+    Ok(native_settings_with_origin(program, rest, false, host)?.0)
 }
 
 fn native_settings_with_origin(
@@ -681,7 +714,7 @@ fn native_settings_with_origin(
     rest: &[String],
     compat_explicit: bool,
     host: &mut dyn weavon::Host,
-) -> Result<NativeRun> {
+) -> Result<(NativeRun, bool)> {
     let parsed = opts::parse_with_native(rest, native::NATIVE_OPTIONS);
     check_parsed(&parsed, CompatMode::Native)?;
     let mut base = Settings::default();
@@ -694,7 +727,7 @@ fn native_settings_with_origin(
     }
     if base.native.help_all {
         run_info(&cli::InfoCommand::HelpAll, program, &base)?;
-        return Ok(NativeRun::Exit(0));
+        return Ok((NativeRun::Exit(0), false));
     }
     let config = native::config::load(
         &base.native,
@@ -746,13 +779,17 @@ fn native_settings_with_origin(
     }
     if let Some(command) = command {
         run_info(&command, program, &settings)?;
-        return Ok(NativeRun::Exit(0));
+        return Ok((NativeRun::Exit(0), false));
     }
     if settings.native.print_config {
         write_stdout(native::config::print(config, &parsed, &settings).as_bytes())?;
-        return Ok(NativeRun::Exit(0));
+        return Ok((NativeRun::Exit(0), false));
     }
-    Ok(NativeRun::Convert(Box::new(settings), parsed.positional))
+    let after_separator = parsed.first_positional_after_separator;
+    Ok((
+        NativeRun::Convert(Box::new(settings), parsed.positional),
+        after_separator,
+    ))
 }
 
 /// Returns the host of a conversion without `--sandbox`: the real system,

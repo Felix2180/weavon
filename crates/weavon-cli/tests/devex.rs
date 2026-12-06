@@ -387,10 +387,7 @@ fn init_writes_a_starter_file_that_the_profiles_use() {
         "{}",
         first.stdout
     );
-    for line in [
-        "  weavon build docs --output-dir site\n",
-        "  weavon doctor\n",
-    ] {
+    for line in ["  weavon build .\n", "  weavon doctor\n"] {
         assert!(first.stdout.contains(line), "{line}");
     }
     let starter = std::fs::read_to_string(work.path("weavon.yaml")).expect("the file is written");
@@ -975,4 +972,119 @@ fn native_cli_ux_overhaul_preserves_pandoc_compat() {
         assert!(h.stdout.contains("Options:"), "{cmd}: {}", h.stdout);
         assert!(h.stdout.contains("-h, --help"), "{cmd}: {}", h.stdout);
     }
+}
+
+#[test]
+fn ux_recheck_fixes_prevent_output_nesting_and_book_cli_edge_cases() {
+    let work = Work::new("ux-recheck");
+
+    // 1. `weavon build .` must never re-convert its own output across default `dist` and custom `--output-dir`.
+    std::fs::write(work.path("notes.md"), "# Field Notes\n\nHello.\n").unwrap();
+    let r1 = run(&work, &["build", "."], |_| {});
+    assert_eq!(r1.code, 0, "{}", r1.stderr);
+    assert!(r1.stderr.contains("Converted 1/1 files"), "{}", r1.stderr);
+    assert!(work.path("dist/notes.html").is_file());
+
+    let r2 = run(&work, &["build", ".", "--output-dir", "site"], |_| {});
+    assert_eq!(r2.code, 0, "{}", r2.stderr);
+    assert!(r2.stderr.contains("Converted 1/1 files"), "{}", r2.stderr);
+    assert!(work.path("site/notes.html").is_file());
+    assert!(!work.path("site/dist").exists(), "dist/ leaked into site/");
+
+    let r3 = run(&work, &["build", "."], |_| {});
+    assert_eq!(r3.code, 0, "{}", r3.stderr);
+    assert!(r3.stderr.contains("Converted 1/1 files"), "{}", r3.stderr);
+    assert!(!work.path("dist/site").exists(), "site/ leaked into dist/");
+
+    // 2. `--` suppresses subcommand typo hint and reports missing file cleanly.
+    let dash_file = run(&work, &["--", "diffx"], |_| {});
+    assert_eq!(dash_file.code, 1, "{}", dash_file.stderr);
+    assert!(
+        dash_file.stderr.contains("cannot read diffx"),
+        "{}",
+        dash_file.stderr
+    );
+    assert!(
+        !dash_file.stderr.contains("did you mean 'weavon diff'"),
+        "{}",
+        dash_file.stderr
+    );
+
+    // 3. `weavon help --help` and `weavon help convert` work directly.
+    let help_flag = run(&work, &["help", "--help"], |_| {});
+    assert_eq!(help_flag.code, 0, "{}", help_flag.stderr);
+    assert!(
+        help_flag.stdout.contains("Usage: weavon help"),
+        "{}",
+        help_flag.stdout
+    );
+
+    let help_conv = run(&work, &["help", "convert"], |_| {});
+    assert_eq!(help_conv.code, 0, "{}", help_conv.stderr);
+    assert!(
+        help_conv.stdout.contains("--pdf-engine"),
+        "{}",
+        help_conv.stdout
+    );
+
+    // 4. Book `--toc=false`, extra positional rejection, and subdirectory `pdf-css` resolution.
+    let book_dir = work.path("book");
+    let sub_dir = book_dir.join("sub");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+    std::fs::write(
+        book_dir.join("weavon.yaml"),
+        "title: Book\nchapters:\n  - ch1.md\ntoc: true\nmetadata:\n  pdf-css: skin.css\ntargets:\n  - html\n  - pdf\n",
+    )
+    .unwrap();
+    std::fs::write(book_dir.join("ch1.md"), "# Chapter One\n\nBody.\n").unwrap();
+    std::fs::write(book_dir.join("skin.css"), "@page { size: a5; }\n").unwrap();
+
+    // Extra positional argument with chapters configured must fail instead of being silently ignored.
+    let extra_pos = Command::new(WEAVON)
+        .current_dir(&book_dir)
+        .args(["build", "--trust-config", "--target", "html", "missing.md"])
+        .output()
+        .unwrap();
+    assert!(!extra_pos.status.success());
+    let extra_err = String::from_utf8_lossy(&extra_pos.stderr);
+    assert!(
+        extra_err.contains("unexpected input 'missing.md'"),
+        "{extra_err}"
+    );
+
+    // `--toc=false` disables TOC in book mode.
+    let no_toc = Command::new(WEAVON)
+        .current_dir(&book_dir)
+        .args(["build", "--trust-config", "--target", "html", "--toc=false"])
+        .output()
+        .unwrap();
+    assert!(
+        no_toc.status.success(),
+        "{}",
+        String::from_utf8_lossy(&no_toc.stderr)
+    );
+    let html = std::fs::read_to_string(book_dir.join("dist/index.html")).unwrap();
+    assert!(
+        !html.contains("id=\"TOC\""),
+        "TOC should be disabled: {html}"
+    );
+
+    // Running from a subdirectory resolves `metadata.pdf-css: skin.css` relative to project root (A5: ~419.53 x 595.28 pt).
+    let sub_pdf = Command::new(WEAVON)
+        .current_dir(&sub_dir)
+        .args(["build", "--trust-config", "--target", "pdf"])
+        .output()
+        .unwrap();
+    assert!(
+        sub_pdf.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sub_pdf.stderr)
+    );
+    let pdf_bytes = std::fs::read(book_dir.join("dist/ch1.pdf")).unwrap();
+    let pdf_text = String::from_utf8_lossy(&pdf_bytes);
+    assert!(
+        pdf_text.contains("/MediaBox [0 0 419.") || pdf_text.contains("/MediaBox [0 0 420"),
+        "expected A5 MediaBox from skin.css when run from subdirectory, stderr: {}",
+        String::from_utf8_lossy(&sub_pdf.stderr)
+    );
 }

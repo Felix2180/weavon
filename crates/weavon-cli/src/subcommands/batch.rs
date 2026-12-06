@@ -53,7 +53,7 @@ use crate::node::NodeExt;
 use crate::settings::Settings;
 
 pub(super) const USAGE: &str = "\
-Usage: weavon build [INPUTS...] --output-dir DIR [OPTIONS]
+Usage: weavon build [INPUTS...] [--output-dir DIR] [OPTIONS]
        weavon build [--target all|pdf,epub,docx,html] [--output-dir DIR] [OPTIONS]
 
 Converts files, folders and glob patterns (*, ?, **) in parallel, or builds a
@@ -307,7 +307,7 @@ fn scan_build_args(arguments: &[String]) -> Result<BookCli> {
                 }
                 "toc" | "table-of-contents" => {
                     cli.has_legacy_flags = true;
-                    cli.toc = Some(true);
+                    cli.toc = Some(parse_inline_bool(&format!("--{name}"), inline)?);
                 }
                 "no-toc" => {
                     cli.has_legacy_flags = true;
@@ -315,7 +315,7 @@ fn scan_build_args(arguments: &[String]) -> Result<BookCli> {
                 }
                 "number-sections" => {
                     cli.has_legacy_flags = true;
-                    cli.number_sections = Some(true);
+                    cli.number_sections = Some(parse_inline_bool("--number-sections", inline)?);
                 }
                 "to" | "write" | "output" | "base-url" | "include-root" | "diagram-cache"
                 | "citations-lockfile" | "resolve-citations" | "pdf-fallback" => {
@@ -444,6 +444,40 @@ fn strip_untrusted_book_pdf_css(config: &mut ResolvedConfig) -> bool {
     }
 }
 
+fn parse_inline_bool(flag: &str, inline: Option<&str>) -> Result<bool> {
+    match inline {
+        None => Ok(true),
+        Some(v) if v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes") || v == "1" => {
+            Ok(true)
+        }
+        Some(v) if v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no") || v == "0" => {
+            Ok(false)
+        }
+        Some(v) => Err(Error::Option(
+            format!("weavon build: invalid value '{v}' for {flag} (use true or false).").into(),
+        )),
+    }
+}
+
+fn resolve_book_pdf_css_paths(config: &mut ResolvedConfig) {
+    let project_dir = config
+        .config_path
+        .as_deref()
+        .map(crate::native::config::parent_folder)
+        .unwrap_or_else(|| ".".to_owned());
+    for map in [&mut config.metadata, &mut config.variables] {
+        if let Some(value) = map.get_mut("pdf-css") {
+            let trimmed = value.trim();
+            if !trimmed.contains('{')
+                && trimmed.to_ascii_lowercase().ends_with(".css")
+                && !Path::new(trimmed).is_absolute()
+            {
+                *value = join(&project_dir, trimmed);
+            }
+        }
+    }
+}
+
 fn apply_book_trust_policy(config: ResolvedConfig, trusted: bool) -> ResolvedConfig {
     if trusted {
         return config;
@@ -454,12 +488,29 @@ fn apply_book_trust_policy(config: ResolvedConfig, trusted: bool) -> ResolvedCon
         .and_then(|path| path.rsplit(['/', '\\']).next())
         .unwrap_or("weavon.yaml")
         .to_owned();
+    let had_skipped = !config.unsafe_keys_present().is_empty()
+        || config.variables.contains_key("pdf-max-pages")
+        || config
+            .metadata
+            .get("pdf-fallback")
+            .is_some_and(|v| v.eq_ignore_ascii_case("fragment"))
+        || config
+            .targets
+            .iter()
+            .any(|t| t.template.is_some() || t.reference_doc.is_some() || !t.css.is_empty());
     let mut restricted = crate::native::config::restrict(config);
     restricted.restrict_book_targets();
-    if strip_untrusted_book_pdf_css(&mut restricted) {
+    let skipped_pdf_css = strip_untrusted_book_pdf_css(&mut restricted);
+    if skipped_pdf_css {
         let _ = writeln!(
             std::io::stderr(),
             "[WARNING] {name}: 'pdf-css' needs --trust-config and was skipped"
+        );
+    }
+    if had_skipped || skipped_pdf_css {
+        let _ = writeln!(
+            std::io::stderr(),
+            "hint: rerun with 'weavon build --trust-config' to apply skipped settings from {name}"
         );
     }
     restricted
@@ -545,7 +596,8 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         if let Some((cfg, trusted)) = load_raw_book_config(&cli, &mut host)?
             && cfg.is_multi_target()
         {
-            let cfg = apply_book_trust_policy(cfg, trusted);
+            let mut cfg = apply_book_trust_policy(cfg, trusted);
+            resolve_book_pdf_css_paths(&mut cfg);
             return run_multi_target_book(&cli, cfg, trusted);
         }
     }
@@ -581,7 +633,11 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
 fn run_project_build(cli: &BookCli) -> Result<i32> {
     let mut host = weavon::NativeHost;
     let (mut config, trusted) = match load_raw_book_config(cli, &mut host)? {
-        Some((cfg, trusted)) => (apply_book_trust_policy(cfg, trusted), trusted),
+        Some((cfg, trusted)) => {
+            let mut cfg = apply_book_trust_policy(cfg, trusted);
+            resolve_book_pdf_css_paths(&mut cfg);
+            (cfg, trusted)
+        }
         None => {
             if let Some(profile) = &cli.profile {
                 return Err(Error::Option(
@@ -606,6 +662,15 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
         .map_err(|error| weavon::error::io_error(&project_dir, "canonicalize", &error))?;
 
     let chapters: Vec<String> = if !config.chapters.is_empty() {
+        if !cli.positionals.is_empty() {
+            return Err(Error::Option(
+                format!(
+                    "weavon build: unexpected input '{}' when 'chapters' is already set in weavon.yaml.\nhint: edit 'chapters' in weavon.yaml, or pass --no-config to build explicit files.",
+                    cli.positionals[0]
+                )
+                .into(),
+            ));
+        }
         config.chapters.clone()
     } else if !cli.positionals.is_empty() {
         cli.positionals.clone()
@@ -817,6 +882,9 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
             None => {}
         }
     }
+    if built > 0 {
+        mark_weavon_output_dir(&approved_output_root, Some(&canonical_project_root));
+    }
     if let Some(summary) = asset_summary {
         note(&summary);
     }
@@ -880,9 +948,15 @@ fn build_dep_hash_for_book(
     }
     for (k, v) in &config.metadata {
         builder = builder.field_str("meta_k", k).field_str("meta_v", v);
+        if k == "pdf-css" && !v.contains('{') && v.trim().to_ascii_lowercase().ends_with(".css") {
+            builder = hash_dep_path(builder, "meta_pdf_css", v.trim());
+        }
     }
     for (k, v) in &config.variables {
         builder = builder.field_str("var_k", k).field_str("var_v", v);
+        if k == "pdf-css" && !v.contains('{') && v.trim().to_ascii_lowercase().ends_with(".css") {
+            builder = hash_dep_path(builder, "var_pdf_css", v.trim());
+        }
     }
     for bib in &config.bibliography {
         builder = hash_dep_path(builder, "bib", bib);
@@ -2146,6 +2220,9 @@ fn emit_book_target(
                     .insert("pdf-css", weavon_templates::Val::text(first_css.as_str()));
             }
             let bytes = weavon_pdf::write_embedded_pdf_from_writer_options(&doc, &opts, &mut ctx)?;
+            if !ctx.diagnostics().is_empty() {
+                note(weavon::render_human(ctx.diagnostics(), ctx.source_map(), false).trim_end());
+            }
             write_bytes_atomic(out_path, &bytes)?;
         }
         "html" | "html5" | "html4" => {
@@ -2837,7 +2914,7 @@ pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i
     let jobs = expand_inputs(&inputs, Path::new(&output_dir))?;
     if jobs.is_empty() {
         return Err(Error::Option(
-            "weavon: the batch has no input files.".into(),
+            "weavon: the batch has no input files.\nhint: pass a file, folder, or glob, for example: weavon build .".into(),
         ));
     }
     let to = settings.to.clone().unwrap_or_else(|| "html".to_owned());
@@ -2971,6 +3048,9 @@ pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i
             }
             None => {}
         }
+    }
+    if converted > 0 {
+        mark_weavon_output_dir(&approved_output_root, None);
     }
     if settings.native.emit_llms_txt {
         write_llms_txt(&output_dir, &entries)?;
@@ -3364,8 +3444,27 @@ fn split_glob(input: &str) -> (String, String) {
     (base, parts[first..].join("/"))
 }
 
+const OUTPUT_MARKER: &str = ".weavon-output";
+
+/// Marks a generated output directory so subsequent `weavon build .` walks
+/// skip it instead of re-converting generated outputs. Never marks the
+/// current working directory or project root.
+fn mark_weavon_output_dir(output_root: &Path, project_root: Option<&Path>) {
+    let cwd_real = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| resolve_real_path(&cwd).ok());
+    if cwd_real.as_deref() == Some(output_root) || project_root == Some(output_root) {
+        return;
+    }
+    if output_root.is_dir() {
+        let _ = std::fs::write(output_root.join(OUTPUT_MARKER), b"weavon-output\n");
+    }
+}
+
 /// Adds the relative path of each file below `dir`, sorted, to `found`.
-/// Hidden entries, the output folder and links to folders are skipped.
+/// Hidden entries, the output folder, common build folders (`dist`, `target`,
+/// `node_modules`), folders marked as earlier Weavon output directories, and
+/// links to folders are skipped.
 fn walk(dir: &Path, prefix: &str, skip: Option<&Path>, found: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -3385,6 +3484,7 @@ fn walk(dir: &Path, prefix: &str, skip: Option<&Path>, found: &mut Vec<String>) 
         .collect();
     entries.sort_cold_by(|a, b| a.0.cmp(&b.0));
     for (name, path, kind) in entries {
+        let is_default_build_dir = matches!(name.as_str(), "dist" | "target" | "node_modules");
         let relative = if prefix.is_empty() {
             name
         } else {
@@ -3397,8 +3497,11 @@ fn walk(dir: &Path, prefix: &str, skip: Option<&Path>, found: &mut Vec<String>) 
                 found.push(relative);
             }
         } else if kind.is_dir() {
-            let is_output = skip
-                .is_some_and(|skip| std::fs::canonicalize(&path).is_ok_and(|path| path == skip));
+            let is_output = is_default_build_dir
+                || path.join(OUTPUT_MARKER).is_file()
+                || skip.is_some_and(|skip| {
+                    std::fs::canonicalize(&path).is_ok_and(|path| path == skip)
+                });
             if !is_output {
                 walk(&path, &relative, skip, found);
             }
