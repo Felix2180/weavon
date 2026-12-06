@@ -1494,3 +1494,61 @@ fn yaml_toc_lof_lot_match_pandoc_3_14_truthiness_and_var_precedence() {
         assert!(!xml.contains("LEAK_VAR"), "{field}: leaked var in {xml}");
     }
 }
+
+#[test]
+fn equation_number_splitting_requires_parenthesized_label_for_quad_and_qquad() {
+    use super::inlines::split_equation_number;
+    use std::borrow::Cow;
+
+    assert_eq!(
+        split_equation_number(r"E = mc^2 \qquad (1)"),
+        Some((r"E = mc^2", Cow::Borrowed("(1)")))
+    );
+    assert_eq!(
+        split_equation_number(r"a^2 + b^2 = c^2 \quad (2.3)"),
+        Some((r"a^2 + b^2 = c^2", Cow::Borrowed("(2.3)")))
+    );
+    assert_eq!(
+        split_equation_number(r"x + y = z \qquad (A.1)"),
+        Some((r"x + y = z", Cow::Borrowed("(A.1)")))
+    );
+
+    // Math expressions and non-label trailing clauses must stay inside the equation.
+    for expr in [
+        r"x = 1 \qquad y^2 = 4",
+        r"x = 1 \quad (y + 1)^2 = 4",
+        r"f(x) = 0 \quad (x > 0)",
+        r"x = 1 \qquad (x)",
+        r"x = 1 \quad [1]",
+    ] {
+        assert_eq!(
+            split_equation_number(expr),
+            None,
+            "expression must not split as an equation number: {expr}"
+        );
+    }
+
+    // End-to-end check that display math with \qquad y^2 = 4 stays inside OMML.
+    let doc = weavon_ast::Pandoc {
+        blocks: vec![weavon_ast::Block::Para(vec![weavon_ast::Inline::Math(
+            weavon_ast::MathType::DisplayMath,
+            r"x = 1 \qquad y^2 = 4".into(),
+        )])],
+        ..weavon_ast::Pandoc::default()
+    };
+    let bytes = super::DocxWriter
+        .write(
+            &doc,
+            &WriterOptions::default(),
+            &mut Context::pure().with_compat(weavon_core::CompatMode::Native),
+        )
+        .unwrap();
+    let mut archive =
+        weavon_archive::zip::Archive::open(&bytes, weavon_archive::zip::ArchiveLimits::default())
+            .unwrap();
+    let xml = String::from_utf8(archive.read("word/document.xml").unwrap().unwrap()).unwrap();
+    assert!(
+        !xml.contains("<w:t>y^2 = 4</w:t>"),
+        "math clause after \\qquad must stay in OMML instead of plain text: {xml}"
+    );
+}

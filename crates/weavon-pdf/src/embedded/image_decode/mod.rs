@@ -407,4 +407,114 @@ mod tests {
         assert_eq!(alpha, vec![0, 0, 0, 255]);
         assert_eq!(&decoded.color[9..12], &[255, 0, 0]);
     }
+
+    #[test]
+    fn vp8l_subtract_green_wraps_channels_without_debug_overflow() {
+        // Every channel at 0xFF overflows unchecked u32 addition (*px + g) in debug builds.
+        assert_eq!(webp_vp8l::add_green(0xFFFF_FFFF), 0xFFFE_FFFE);
+        assert_eq!(webp_vp8l::add_green(0xFF80_8080), 0xFF00_8000);
+
+        let ctx = Context::pure();
+        struct BitWriter {
+            buf: u64,
+            bits: u32,
+            out: Vec<u8>,
+        }
+        impl BitWriter {
+            fn write(&mut self, val: u32, n: u32) {
+                self.buf |= u64::from(val) << self.bits;
+                self.bits += n;
+                while self.bits >= 8 {
+                    self.out.push((self.buf & 0xFF) as u8);
+                    self.buf >>= 8;
+                    self.bits -= 8;
+                }
+            }
+            fn finish(mut self) -> Vec<u8> {
+                if self.bits > 0 {
+                    self.out.push((self.buf & 0xFF) as u8);
+                }
+                self.out
+            }
+        }
+        let mut bw = BitWriter {
+            buf: 0,
+            bits: 0,
+            out: vec![0x2F],
+        };
+        bw.write(0, 14); // width = 1
+        bw.write(0, 14); // height = 1
+        bw.write(1, 1); // alpha_used = 1
+        bw.write(0, 3); // version = 0
+        bw.write(1, 1); // has_transform = 1
+        bw.write(2, 2); // SubtractGreen transform
+        bw.write(0, 1); // no more transforms
+        bw.write(0, 1); // no color cache
+        bw.write(0, 1); // no meta huffman
+        // Five simple 1-symbol Huffman trees with g=255, r=255, b=255, a=255, dist=0.
+        for sym in [255u32, 255, 255, 255, 0] {
+            bw.write(1, 1); // is_simple = 1
+            bw.write(0, 1); // 1 symbol
+            bw.write(1, 1); // 8-bit symbol
+            bw.write(sym, 8);
+        }
+        let webp = build_webp_container(b"VP8L", &bw.finish());
+        let decoded = decode_webp(&webp, &ctx, MAX_IMAGE_BYTES)
+            .ok()
+            .expect("VP8L subtract-green wrap-around must decode cleanly");
+        assert_eq!((decoded.width, decoded.height), (1, 1));
+        assert_eq!(decoded.color, vec![254, 255, 254]);
+    }
+
+    #[test]
+    fn gif_peak_memory_budget_accounts_for_downscale_and_lzw_payload() {
+        let ctx = Context::pure();
+
+        // 1. Canvas alone fits within the 64 MiB peak cap, and canvas + frame indices fit too,
+        // but canvas + concurrent downscale output buffer exceeds 64 MiB.
+        // A 3000 x 3000 transparent frame needs a 36 MiB canvas plus an ~32 MiB downscale buffer.
+        let mut downscale_gif = Vec::new();
+        downscale_gif.extend_from_slice(b"GIF89a");
+        downscale_gif.extend_from_slice(&3000u16.to_le_bytes());
+        downscale_gif.extend_from_slice(&3000u16.to_le_bytes());
+        downscale_gif.extend_from_slice(&[0x80, 0, 0, 0, 0, 0, 255, 0, 0]);
+        // Graphics Control Extension with transparency flag enabled.
+        downscale_gif.extend_from_slice(&[0x21, 0xF9, 0x04, 0x01, 0, 0, 0, 0x00]);
+        // Frame covering the full 3000x3000 screen.
+        downscale_gif.push(0x2C);
+        downscale_gif.extend_from_slice(&0u16.to_le_bytes());
+        downscale_gif.extend_from_slice(&0u16.to_le_bytes());
+        downscale_gif.extend_from_slice(&3000u16.to_le_bytes());
+        downscale_gif.extend_from_slice(&3000u16.to_le_bytes());
+        downscale_gif.push(0x00);
+        downscale_gif.extend_from_slice(&[2, 2, 0x4C, 0x01, 0x00, 0x3B]);
+        assert!(
+            decode_gif(&downscale_gif, &ctx, MAX_IMAGE_BYTES).is_err(),
+            "GIF exceeding 64 MiB when including concurrent downscale buffer must be rejected"
+        );
+
+        // 2. Tiny 2x2 canvas with copied LZW sub-block payload exceeding max_peak (2 * max_bytes).
+        let mut lzw_heavy_gif = Vec::new();
+        lzw_heavy_gif.extend_from_slice(b"GIF89a");
+        lzw_heavy_gif.extend_from_slice(&2u16.to_le_bytes());
+        lzw_heavy_gif.extend_from_slice(&2u16.to_le_bytes());
+        lzw_heavy_gif.extend_from_slice(&[0x80, 0, 0, 0, 0, 0, 255, 0, 0]);
+        lzw_heavy_gif.push(0x2C);
+        lzw_heavy_gif.extend_from_slice(&0u16.to_le_bytes());
+        lzw_heavy_gif.extend_from_slice(&0u16.to_le_bytes());
+        lzw_heavy_gif.extend_from_slice(&2u16.to_le_bytes());
+        lzw_heavy_gif.extend_from_slice(&2u16.to_le_bytes());
+        lzw_heavy_gif.push(0x00);
+        lzw_heavy_gif.push(2); // min_code_size
+        // Append 10 sub-blocks of 200 bytes each (2000 bytes total) against max_bytes = 512 (peak 1024).
+        for _ in 0..10 {
+            lzw_heavy_gif.push(200);
+            lzw_heavy_gif.extend_from_slice(&[0u8; 200]);
+        }
+        lzw_heavy_gif.extend_from_slice(&[0x00, 0x3B]);
+        assert!(
+            decode_gif(&lzw_heavy_gif, &ctx, 512).is_err(),
+            "GIF whose copied compressed LZW payload exceeds decode budget must be rejected"
+        );
+    }
 }

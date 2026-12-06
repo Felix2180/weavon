@@ -619,6 +619,74 @@ fn surviving_heading_with_deleted_mark_before_next_heading_keeps_both_headings()
     }
 }
 
+#[test]
+fn non_empty_body_paragraph_with_deleted_mark_does_not_absorb_following_heading() {
+    let document = br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p>
+      <w:pPr>
+        <w:rPr><w:del w:id="1" w:author="Ada"/></w:rPr>
+      </w:pPr>
+      <w:r><w:t>Body text</w:t></w:r>
+      <w:del w:id="2" w:author="Ada"><w:r><w:delText> removed</w:delText></w:r></w:del>
+    </w:p>
+    <w:p>
+      <w:pPr><w:pStyle w:val="Heading2"/></w:pPr>
+      <w:r><w:t>Next Section</w:t></w:r>
+    </w:p>
+  </w:body>
+</w:document>"#;
+    let styles = br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/></w:style>
+</w:styles>"#;
+    let rels = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"#;
+    let doc_rels = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>"#;
+    let types = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+</Types>"#;
+    let mut writer = weavon_archive::zip::ArchiveWriter::with_input_limit(1 << 20);
+    for (name, bytes) in [
+        ("[Content_Types].xml", types.as_slice()),
+        ("_rels/.rels", rels.as_slice()),
+        ("word/_rels/document.xml.rels", doc_rels.as_slice()),
+        ("word/styles.xml", styles.as_slice()),
+        ("word/document.xml", document.as_slice()),
+    ] {
+        writer.write_deflated(name, bytes).unwrap();
+    }
+    let bytes = writer.finish().unwrap();
+
+    for mode in [CompatMode::Pandoc3_14, CompatMode::Native] {
+        let mut options = ReaderOptions::default();
+        options.track_changes = TrackChanges::AcceptChanges;
+        let back =
+            crate::convert::read_docx(&bytes, &options, &mut Context::pure().with_compat(mode))
+                .unwrap();
+        assert_eq!(back.blocks.len(), 2, "{mode:?}: {:?}", back.blocks);
+        assert_eq!(back.blocks[0], para("Body text"), "{mode:?}");
+        let Block::Header(h) = &back.blocks[1] else {
+            panic!(
+                "expected second block to remain Header in {mode:?}: {:?}",
+                back.blocks
+            );
+        };
+        assert_eq!(h.0, 2);
+        assert_eq!(h.2, words("Next Section"));
+    }
+}
+
 fn keep_me() -> Pandoc {
     doc(vec![Block::Para(vec![
         Inline::Str("Text".into()),

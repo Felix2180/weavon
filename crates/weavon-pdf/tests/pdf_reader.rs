@@ -2779,3 +2779,147 @@ fn tagged_margin_page_number_on_image_only_page_still_triggers_ocr_warning() {
         ctx.diagnostics()
     );
 }
+
+#[test]
+fn note_collector_does_not_steal_heading_named_destination() {
+    // Heading at y=120 owns named destination sec-intro and a nearby Note sits at y=100.
+    // The Note must not steal sec-intro from the heading.
+    let stream = "\
+        /P << /MCID 0 >> BDC BT /F1 11 Tf 72 700 Td (See ) Tj ET EMC\n\
+        /Link << /MCID 1 >> BDC BT /F1 11 Tf 96 700 Td (Intro) Tj ET EMC\n\
+        /Link << /MCID 2 >> BDC BT /F1 8 Tf 130 704 Td (1) Tj ET EMC\n\
+        /H2 << /MCID 3 >> BDC BT /F1 14 Tf 72 120 Td (Intro) Tj ET EMC\n\
+        /Note << /MCID 4 >> BDC BT /F1 9 Tf 72 100 Td (1 Footnote body.) Tj ET EMC\n";
+    let stream_obj = format!(
+        "<< /Length {} >>\nstream\n{stream}\nendstream",
+        stream.len()
+    );
+    let objs: Vec<Vec<u8>> = [
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /Dests << /sec-intro [3 0 R /XYZ 72 120 null] >> /MarkInfo << /Marked true >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R /Annots [13 0 R 14 0 R] >>",
+        &stream_obj,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        "<< /Type /StructTreeRoot /ParentTree << /Nums [] >> /K [7 0 R] >>",
+        "<< /Type /StructElem /S /Document /P 6 0 R /K [8 0 R 11 0 R 12 0 R] >>",
+        "<< /Type /StructElem /S /P /P 7 0 R /Pg 3 0 R /K [0 9 0 R 10 0 R] >>",
+        "<< /Type /StructElem /S /Link /P 8 0 R /Pg 3 0 R /K [1 << /Type /OBJR /Obj 13 0 R /Pg 3 0 R >>] >>",
+        "<< /Type /StructElem /S /Link /P 8 0 R /Pg 3 0 R /K [2 << /Type /OBJR /Obj 14 0 R /Pg 3 0 R >>] >>",
+        "<< /Type /StructElem /S /H2 /P 7 0 R /Pg 3 0 R /K [3] >>",
+        "<< /Type /StructElem /S /Note /P 7 0 R /Pg 3 0 R /K [4] >>",
+        "<< /Type /Annot /Subtype /Link /Rect [94 698 126 712] /Dest /sec-intro >>",
+        "<< /Type /Annot /Subtype /Link /Rect [128 700 138 714] /Dest [3 0 R /XYZ 72 100 null] >>",
+    ]
+    .into_iter()
+    .map(|s| s.as_bytes().to_vec())
+    .collect();
+    let pdf = classic_pdf(&objs, "/Root 1 0 R");
+    let (parsed, ctx) = read(&pdf);
+    assert!(ctx.diagnostics().is_empty(), "{:?}", ctx.diagnostics());
+
+    let mut heading_ids = Vec::new();
+    let mut div_ids = Vec::new();
+    let mut link_urls = Vec::new();
+    for block in &parsed.blocks {
+        match block {
+            Block::Header(h) => heading_ids.push(h.1.id.as_str().to_owned()),
+            Block::Div(d) => div_ids.push(d.0.id.as_str().to_owned()),
+            Block::Para(inlines) => {
+                for inl in inlines {
+                    if let Inline::Link(l) = inl {
+                        link_urls.push(l.2.url.as_str().to_owned());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        heading_ids.iter().any(|id| id == "sec-intro"),
+        "heading must keep sec-intro id; got {heading_ids:?}"
+    );
+    assert!(
+        !div_ids.iter().any(|id| id == "sec-intro"),
+        "note div must not steal sec-intro from heading; got {div_ids:?}"
+    );
+    assert!(
+        div_ids.iter().any(|id| id == "fn1"),
+        "note div must receive its own fn1 id; got {div_ids:?}"
+    );
+    assert!(
+        link_urls.iter().any(|u| u == "#sec-intro") && link_urls.iter().any(|u| u == "#fn1"),
+        "expected both #sec-intro and #fn1 links; got {link_urls:?}"
+    );
+}
+
+#[test]
+fn multi_run_tagged_footer_on_image_only_page_triggers_ocr_warning() {
+    // A tagged image-only scanned page with a multi-run footer "Page" + "1" at y=36
+    // must still emit W_PDF_SCANNED_PAGE_NEEDS_OCR.
+    for (stream, kids) in [
+        (
+            "q 400 0 0 500 100 150 cm /Im1 Do Q\n/P << /MCID 0 >> BDC BT /F1 9 Tf 280 36 Td (Page) Tj ET BT /F1 9 Tf 308 36 Td (1) Tj ET EMC\n",
+            "<< /Type /StructElem /S /P /P 7 0 R /Pg 3 0 R /K [0] >>",
+        ),
+        (
+            "q 400 0 0 500 100 150 cm /Im1 Do Q\n/P << /MCID 0 >> BDC BT /F1 9 Tf 280 36 Td (Page) Tj ET EMC\n/P << /MCID 1 >> BDC BT /F1 9 Tf 308 36 Td (1) Tj ET EMC\n",
+            "<< /Type /StructElem /S /Div /P 7 0 R /K [<< /Type /StructElem /S /P /P 8 0 R /Pg 3 0 R /K [0] >> << /Type /StructElem /S /P /P 8 0 R /Pg 3 0 R /K [1] >>] >>",
+        ),
+    ] {
+        let stream_obj = format!(
+            "<< /Length {} >>\nstream\n{stream}\nendstream",
+            stream.len()
+        );
+        let objs: Vec<Vec<u8>> = [
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 7 0 R /MarkInfo << /Marked true >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R >> >> /Contents 4 0 R >>",
+            &stream_obj,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 1 >>\nstream\n\x00\nendstream",
+            "<< /Type /StructTreeRoot /ParentTree << /Nums [] >> /K [8 0 R] >>",
+            kids,
+        ]
+        .into_iter()
+        .map(|s| s.as_bytes().to_vec())
+        .collect();
+        let pdf = classic_pdf(&objs, "/Root 1 0 R");
+        let (_parsed, ctx) = read(&pdf);
+        assert!(
+            ctx.diagnostics()
+                .iter()
+                .any(|d| d.code == weavon_pdf::SCANNED_PAGE_DIAGNOSTIC_CODE),
+            "multi-run tagged Page + 1 footer on scanned page must fire W_PDF_SCANNED_PAGE_NEEDS_OCR: {:?}",
+            ctx.diagnostics()
+        );
+    }
+}
+
+#[test]
+fn dehyphenation_preserves_anti_inflammatory_and_user_owned_compounds() {
+    let content = "\
+        BT /F1 11 Tf 72 700 Td (Take anti-) Tj ET\n\
+        BT /F1 11 Tf 72 684 Td (inflammatory care and user-) Tj ET\n\
+        BT /F1 11 Tf 72 668 Td (owned tools with anti-) Tj ET\n\
+        BT /F1 11 Tf 72 652 Td (dote and user-) Tj ET\n\
+        BT /F1 11 Tf 72 636 Td (name entries.) Tj ET\n";
+    let (parsed, ctx) = read(&layout_pages_pdf(&[content.to_owned()]));
+    assert!(ctx.diagnostics().is_empty(), "{:?}", ctx.diagnostics());
+    let flat = weavon_core::shared::stringify_blocks(&parsed.blocks);
+    assert!(
+        flat.contains("anti-inflammatory"),
+        "anti-inflammatory must preserve its hyphen; got {flat:?}"
+    );
+    assert!(
+        flat.contains("user-owned"),
+        "user-owned must preserve its hyphen; got {flat:?}"
+    );
+    assert!(
+        flat.contains("antidote"),
+        "anti- + dote must still rejoin into antidote; got {flat:?}"
+    );
+    assert!(
+        flat.contains("username"),
+        "user- + name must still rejoin into username; got {flat:?}"
+    );
+}

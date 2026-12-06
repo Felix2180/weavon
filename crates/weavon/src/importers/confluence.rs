@@ -370,20 +370,16 @@ fn self_close_html_void_tags(input: &str) -> String {
                 name_end += 1;
             }
             let tag_name = &input[name_start..name_end];
-            // Scan to matching `>` respecting quoted attribute values.
+            // Scan to matching `>` respecting quoted attribute values and stopping at an unquoted `<`.
             let mut j = name_end;
-            let mut quote: Option<u8> = None;
-            let mut saw_gt = false;
+            let mut quote: Option<(u8, usize)> = None;
             while j < bytes.len() {
                 let b = bytes[j];
-                if b == b'>' {
-                    saw_gt = true;
-                }
                 match quote {
-                    Some(q) if b == q => quote = None,
+                    Some((q, _)) if b == q => quote = None,
                     Some(_) => {}
-                    None if b == b'"' || b == b'\'' => quote = Some(b),
-                    None if b == b'>' => break,
+                    None if b == b'"' || b == b'\'' => quote = Some((b, j)),
+                    None if b == b'>' || b == b'<' => break,
                     None => {}
                 }
                 j += 1;
@@ -401,10 +397,18 @@ fn self_close_html_void_tags(input: &str) -> String {
                 i = j + 1;
                 continue;
             }
-            if !saw_gt {
-                out.push_str(rest);
-                break;
+            if j < bytes.len() && bytes[j] == b'<' {
+                out.push_str(&input[i..j]);
+                i = j;
+                continue;
             }
+            if let Some((_, quote_pos)) = quote {
+                out.push_str(&input[i..=quote_pos]);
+                i = quote_pos + 1;
+                continue;
+            }
+            out.push_str(rest);
+            break;
         }
         if let Some(ch) = rest.chars().next() {
             out.push(ch);

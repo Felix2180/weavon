@@ -451,7 +451,8 @@ impl<'a, 'b> Converter<'a, 'b> {
                         (MergeMode::None, _) => false,
                         (MergeMode::Direct, Some(BodyItem::Para(_))) => true,
                         (MergeMode::WithSpace, Some(BodyItem::Para(prev))) => {
-                            !(prev.style_names.is_heading() && has_surviving_text(&prev.inlines))
+                            !((prev.style_names.is_heading() || p.style_names.is_heading())
+                                && has_surviving_text(&prev.inlines))
                         }
                         _ => false,
                     };

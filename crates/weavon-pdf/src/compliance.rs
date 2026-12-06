@@ -565,9 +565,62 @@ fn extract_xmp(doc: &mut Document<'_>, catalog: &Dict) -> Option<String> {
     String::from_utf8(decoded).ok()
 }
 
-fn strip_xml_comments_and_cdata(xml: &str) -> String {
-    let mut out = String::with_capacity(xml.len());
-    let mut rest = xml;
+fn tag_has_attribute(tag: &str, prop: &str, expected: &str) -> bool {
+    let inner = tag
+        .strip_prefix('<')
+        .and_then(|s| s.strip_suffix('>'))
+        .map(str::trim)
+        .unwrap_or("");
+    if inner.is_empty()
+        || inner.starts_with('/')
+        || inner.starts_with('!')
+        || inner.starts_with('?')
+    {
+        return false;
+    }
+    let inner = inner.strip_suffix('/').unwrap_or(inner).trim_end();
+    let Some(after_name_idx) = inner.find(|c: char| c.is_ascii_whitespace()) else {
+        return false;
+    };
+    let mut rest = inner[after_name_idx..].trim_start();
+    while !rest.is_empty() {
+        let name_end = rest
+            .find(|c: char| c.is_ascii_whitespace() || c == '=')
+            .unwrap_or(rest.len());
+        let name = &rest[..name_end];
+        if name.is_empty() {
+            break;
+        }
+        rest = rest[name_end..].trim_start();
+        let Some(after_eq) = rest.strip_prefix('=') else {
+            break;
+        };
+        rest = after_eq.trim_start();
+        let (quote, after_quote) = if let Some(s) = rest.strip_prefix('"') {
+            ('"', s)
+        } else if let Some(s) = rest.strip_prefix('\'') {
+            ('\'', s)
+        } else {
+            break;
+        };
+        let Some(val_end) = after_quote.find(quote) else {
+            break;
+        };
+        let val = &after_quote[..val_end];
+        if name == prop
+            && decode_xml_entities(val)
+                .trim()
+                .eq_ignore_ascii_case(expected)
+        {
+            return true;
+        }
+        rest = after_quote[val_end + quote.len_utf8()..].trim_start();
+    }
+    false
+}
+
+fn xmp_has_attribute(xml: &str, prop: &str, expected: &str) -> bool {
+    let mut rest = xml.strip_prefix('\u{feff}').unwrap_or(xml);
     while !rest.is_empty() {
         if let Some(after) = rest.strip_prefix("<!--") {
             match after.find("-->") {
@@ -584,15 +637,25 @@ fn strip_xml_comments_and_cdata(xml: &str) -> String {
                 Some(end) => rest = &after[end + 2..],
                 None => break,
             }
-        } else if let Some(next_lt) = rest[1..].find('<') {
-            out.push_str(&rest[..next_lt + 1]);
-            rest = &rest[next_lt + 1..];
+        } else if rest.starts_with('<') {
+            let Some(tag) = scan_xml_tag(rest) else {
+                let step = rest.chars().next().map_or(0, char::len_utf8);
+                rest = &rest[step..];
+                continue;
+            };
+            if tag_has_attribute(tag, prop, expected) {
+                return true;
+            }
+            rest = &rest[tag.len()..];
         } else {
-            out.push_str(rest);
-            break;
+            let step = rest.chars().next().map_or(0, char::len_utf8);
+            match rest[step..].find('<') {
+                Some(next_lt) => rest = &rest[step + next_lt..],
+                None => break,
+            }
         }
     }
-    out
+    false
 }
 
 fn xmp_property_equals(xml: &str, prop: &str, expected: &str) -> bool {
@@ -601,10 +664,7 @@ fn xmp_property_equals(xml: &str, prop: &str, expected: &str) -> bool {
     {
         return true;
     }
-    let cleaned = strip_xml_comments_and_cdata(xml);
-    let attr_dq = format!("{prop}=\"{expected}\"");
-    let attr_sq = format!("{prop}='{expected}'");
-    cleaned.contains(&attr_dq) || cleaned.contains(&attr_sq)
+    xmp_has_attribute(xml, prop, expected)
 }
 
 fn check_pdfa_xmp(xmp: Option<&str>, level: char) -> (bool, String) {
@@ -1508,7 +1568,7 @@ fn scan_xml_tag(s: &str) -> Option<&str> {
 /// element in `xml`, ignoring XML comments (`<!-- ... -->`), processing
 /// instructions (`<?...?>`), and CDATA outside the element.
 fn extract_xmp_element_text(xml: &str, target: &str) -> Option<String> {
-    let mut rest = xml;
+    let mut rest = xml.strip_prefix('\u{feff}').unwrap_or(xml);
     let mut target_depth = 0usize;
     let mut collected = String::new();
     let mut first_empty = false;
@@ -1738,9 +1798,30 @@ struct McFrame {
     is_figure: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct FigureMcid {
+    pg: Option<u32>,
+    stm: Option<u32>,
+    mcid: i64,
+}
+
+#[derive(Clone, Copy)]
+enum StreamScope {
+    Page,
+    Form(Option<u32>),
+}
+
+#[derive(Default)]
+struct FigureScanState {
+    active_forms: Vec<u32>,
+    visited_forms: HashSet<(u32, Option<u32>, bool, bool)>,
+    untagged: Vec<String>,
+    incomplete: Option<String>,
+}
+
 #[expect(
     clippy::too_many_arguments,
-    reason = "content stream image audit needs document, page id, figure mcids, recursion state, and results"
+    reason = "content stream image audit needs document, page id, stream scope, figure mcids, recursion state, and results"
 )]
 fn scan_stream_untagged_images(
     doc: &mut Document<'_>,
@@ -1748,15 +1829,19 @@ fn scan_stream_untagged_images(
     resources: &Dict,
     page_idx: usize,
     page_obj_id: Option<u32>,
-    figure_mcids: &HashSet<(Option<u32>, i64)>,
+    stream_scope: StreamScope,
+    figure_mcids: &HashSet<FigureMcid>,
     initial_artifact: bool,
     initial_figure: bool,
     depth: usize,
-    active_forms: &mut Vec<u32>,
-    visited_forms: &mut HashSet<(u32, Option<u32>, bool, bool)>,
-    untagged: &mut Vec<String>,
+    state: &mut FigureScanState,
 ) {
     if depth > MAX_XOBJECT_DEPTH {
+        state.incomplete.get_or_insert_with(|| {
+            format!(
+                "Form XObject nesting exceeded {MAX_XOBJECT_DEPTH}-level limit during /Figure audit"
+            )
+        });
         return;
     }
     let max_depth = doc.max_depth();
@@ -1821,8 +1906,30 @@ fn scan_stream_untagged_images(
             b"BDC" => {
                 let tag = operands.first().and_then(Object::as_name).unwrap_or("");
                 let mcid = operands.get(1).and_then(|o| extract_mcid(doc, o));
-                let mcid_in_fig = mcid.is_some_and(|m| {
-                    figure_mcids.contains(&(page_obj_id, m)) || figure_mcids.contains(&(None, m))
+                let mcid_in_fig = mcid.is_some_and(|m| match stream_scope {
+                    StreamScope::Page => {
+                        figure_mcids.contains(&FigureMcid {
+                            pg: page_obj_id,
+                            stm: None,
+                            mcid: m,
+                        }) || figure_mcids.contains(&FigureMcid {
+                            pg: None,
+                            stm: None,
+                            mcid: m,
+                        })
+                    }
+                    StreamScope::Form(Some(stm_id)) => {
+                        figure_mcids.contains(&FigureMcid {
+                            pg: page_obj_id,
+                            stm: Some(stm_id),
+                            mcid: m,
+                        }) || figure_mcids.contains(&FigureMcid {
+                            pg: None,
+                            stm: Some(stm_id),
+                            mcid: m,
+                        })
+                    }
+                    StreamScope::Form(None) => false,
                 });
                 mc_stack.push(McFrame {
                     is_artifact: tag == "Artifact",
@@ -1836,7 +1943,9 @@ fn scan_stream_untagged_images(
                 let in_artifact = initial_artifact || mc_stack.iter().any(|f| f.is_artifact);
                 let in_figure = initial_figure || mc_stack.iter().any(|f| f.is_figure);
                 if !in_artifact && !in_figure {
-                    untagged.push(format!("page {} inline image", page_idx + 1));
+                    state
+                        .untagged
+                        .push(format!("page {} inline image", page_idx + 1));
                 }
                 in_inline_dict = true;
             }
@@ -1855,46 +1964,64 @@ fn scan_stream_untagged_images(
                         match subtype.as_deref() {
                             Some("Image") => {
                                 if !in_artifact && !in_figure {
-                                    untagged.push(format!("page {} image /{name}", page_idx + 1));
+                                    state
+                                        .untagged
+                                        .push(format!("page {} image /{name}", page_idx + 1));
                                 }
                             }
                             Some("Form") => {
-                                let cyclic = ref_id.is_some_and(|id| active_forms.contains(&id));
-                                let fresh = !cyclic
-                                    && visited_forms.len() < MAX_RESOURCE_NODES
-                                    && ref_id.is_none_or(|id| {
-                                        visited_forms.insert((
-                                            id,
-                                            page_obj_id,
-                                            in_artifact,
-                                            in_figure,
-                                        ))
-                                    });
-                                if fresh && let Ok(Ok(form_bytes)) = doc.decode_stream(&xstream) {
-                                    let sub_res = doc
-                                        .lookup(&xstream.dict, "Resources")
-                                        .ok()
-                                        .and_then(|o| o.as_dict().cloned())
-                                        .unwrap_or_else(|| resources.clone());
-                                    if let Some(id) = ref_id {
-                                        active_forms.push(id);
-                                    }
-                                    scan_stream_untagged_images(
-                                        doc,
-                                        &form_bytes,
-                                        &sub_res,
-                                        page_idx,
+                                let cyclic =
+                                    ref_id.is_some_and(|id| state.active_forms.contains(&id));
+                                let already_visited = ref_id.is_some_and(|id| {
+                                    state.visited_forms.contains(&(
+                                        id,
                                         page_obj_id,
-                                        figure_mcids,
                                         in_artifact,
                                         in_figure,
-                                        depth + 1,
-                                        active_forms,
-                                        visited_forms,
-                                        untagged,
-                                    );
-                                    if ref_id.is_some() {
-                                        active_forms.pop();
+                                    ))
+                                });
+                                if !cyclic && !already_visited {
+                                    if state.visited_forms.len() >= MAX_RESOURCE_NODES {
+                                        state.incomplete.get_or_insert_with(|| {
+                                            format!(
+                                                "Form XObject traversal exceeded {MAX_RESOURCE_NODES}-node limit during /Figure audit"
+                                            )
+                                        });
+                                    } else {
+                                        if let Some(id) = ref_id {
+                                            state.visited_forms.insert((
+                                                id,
+                                                page_obj_id,
+                                                in_artifact,
+                                                in_figure,
+                                            ));
+                                        }
+                                        if let Ok(Ok(form_bytes)) = doc.decode_stream(&xstream) {
+                                            let sub_res = doc
+                                                .lookup(&xstream.dict, "Resources")
+                                                .ok()
+                                                .and_then(|o| o.as_dict().cloned())
+                                                .unwrap_or_else(|| resources.clone());
+                                            if let Some(id) = ref_id {
+                                                state.active_forms.push(id);
+                                            }
+                                            scan_stream_untagged_images(
+                                                doc,
+                                                &form_bytes,
+                                                &sub_res,
+                                                page_idx,
+                                                page_obj_id,
+                                                StreamScope::Form(ref_id),
+                                                figure_mcids,
+                                                in_artifact,
+                                                in_figure,
+                                                depth + 1,
+                                                state,
+                                            );
+                                            if ref_id.is_some() {
+                                                state.active_forms.pop();
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1926,7 +2053,7 @@ fn check_figure_alt(doc: &mut Document<'_>, catalog: &Dict, pages: &[Page]) -> (
 
     let mut figure_count = 0usize;
     let mut missing_alt = 0usize;
-    let mut figure_mcids: HashSet<(Option<u32>, i64)> = HashSet::new();
+    let mut figure_mcids: HashSet<FigureMcid> = HashSet::new();
     let mut visited: HashSet<u32> = HashSet::new();
     let mut nodes = 0usize;
     let mut truncated = false;
@@ -1953,7 +2080,11 @@ fn check_figure_alt(doc: &mut Document<'_>, catalog: &Dict, pages: &[Page]) -> (
         };
         match resolved {
             Object::Int(mcid) if in_figure => {
-                figure_mcids.insert((inherited_pg, mcid));
+                figure_mcids.insert(FigureMcid {
+                    pg: inherited_pg,
+                    stm: None,
+                    mcid,
+                });
             }
             Object::Array(kids) => {
                 for kid in kids.iter().rev() {
@@ -1964,7 +2095,8 @@ fn check_figure_alt(doc: &mut Document<'_>, catalog: &Dict, pages: &[Page]) -> (
                 if dict.get("Type").and_then(Object::as_name) == Some("MCR") {
                     if in_figure && let Some(mcid) = dict.get("MCID").and_then(Object::as_i64) {
                         let pg = dict.get("Pg").and_then(Object::ref_id).or(inherited_pg);
-                        figure_mcids.insert((pg, mcid));
+                        let stm = dict.get("Stm").and_then(Object::ref_id);
+                        figure_mcids.insert(FigureMcid { pg, stm, mcid });
                     }
                     continue;
                 }
@@ -1999,9 +2131,7 @@ fn check_figure_alt(doc: &mut Document<'_>, catalog: &Dict, pages: &[Page]) -> (
         );
     }
 
-    let mut untagged_images: Vec<String> = Vec::new();
-    let mut active_forms: Vec<u32> = Vec::new();
-    let mut visited_forms: HashSet<(u32, Option<u32>, bool, bool)> = HashSet::new();
+    let mut scan_state = FigureScanState::default();
     for (page_idx, page) in pages.iter().enumerate() {
         let Ok(stream) = page_content_bytes(doc, page) else {
             continue;
@@ -2012,18 +2142,25 @@ fn check_figure_alt(doc: &mut Document<'_>, catalog: &Dict, pages: &[Page]) -> (
             &page.resources,
             page_idx,
             page.id,
+            StreamScope::Page,
             &figure_mcids,
             false,
             false,
             0,
-            &mut active_forms,
-            &mut visited_forms,
-            &mut untagged_images,
+            &mut scan_state,
         );
     }
 
-    if !untagged_images.is_empty() {
-        let shown = untagged_images
+    if let Some(reason) = scan_state.incomplete {
+        return (
+            false,
+            format!("{reason}; /Figure /Alt audit is incomplete."),
+        );
+    }
+
+    if !scan_state.untagged.is_empty() {
+        let shown = scan_state
+            .untagged
             .into_iter()
             .take(6)
             .collect::<Vec<_>>()
@@ -3810,5 +3947,139 @@ mod tests {
             "<x:xmpmeta><!-- <dc:title>Fake</dc:title> --><dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">Real &amp; Valid</rdf:li></rdf:Alt></dc:title></x:xmpmeta>",
         ));
         assert!(real_ok, "real dc:title after XML comment must pass");
+    }
+
+    #[test]
+    fn xmp_scanner_handles_utf8_bom_and_rejects_plain_text_false_positives() {
+        // UTF-8 BOM prefix must not panic and must recognize real attributes and elements.
+        let bom_pdfa = "\u{feff}<x:xmpmeta><rdf:RDF><rdf:Description pdfaid:part=\"2\" pdfaid:conformance=\"B\"/></rdf:RDF></x:xmpmeta>";
+        let (pdfa_ok, pdfa_msg) = check_pdfa_xmp(Some(bom_pdfa), 'B');
+        assert!(pdfa_ok, "BOM-prefixed PDF/A XMP must pass: {pdfa_msg}");
+
+        let bom_pdfua = "\u{feff}<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta><rdf:RDF><rdf:Description pdfuaid:part='1'/></rdf:RDF></x:xmpmeta>";
+        let (pdfua_ok, pdfua_msg) = check_pdfua_xmp(Some(bom_pdfua));
+        assert!(pdfua_ok, "BOM-prefixed PDF/UA XMP must pass: {pdfua_msg}");
+
+        // Non-ASCII text between tags must advance by UTF-8 char length without panicking.
+        let non_ascii_xmp = "\u{feff}caf\u{00e9}<x:xmpmeta><rdf:RDF><rdf:Description pdfuaid:part=\"1\"/></rdf:RDF></x:xmpmeta>";
+        let (non_ascii_ok, _) = check_pdfua_xmp(Some(non_ascii_xmp));
+        assert!(non_ascii_ok);
+
+        // Plain body text mentioning identification substrings outside XML attributes must fail.
+        let text_only_pdfa = "<x:xmpmeta><rdf:RDF><rdf:Description><dc:description>Example pdfaid:part=\"2\" pdfaid:conformance=\"B\" text</dc:description></rdf:Description></rdf:RDF></x:xmpmeta>";
+        let (text_pdfa_ok, _) = check_pdfa_xmp(Some(text_only_pdfa), 'B');
+        assert!(
+            !text_pdfa_ok,
+            "plain text mentioning pdfaid attributes must not satisfy PDF/A check"
+        );
+
+        let text_only_pdfua = "<x:xmpmeta><rdf:RDF><rdf:Description dc:title=\"pdfuaid:part='1'\"><dc:description>pdfuaid:part=\"1\"</dc:description></rdf:Description></rdf:RDF></x:xmpmeta>";
+        let (text_pdfua_ok, _) = check_pdfua_xmp(Some(text_only_pdfua));
+        assert!(
+            !text_pdfua_ok,
+            "plain text or another attribute value mentioning pdfuaid:part must not satisfy PDF/UA check"
+        );
+    }
+
+    #[test]
+    fn pdfua_figure_alt_requires_form_xobject_stm_match_and_fails_closed_on_deep_forms() {
+        // 1. Page struct element references page MCID 0 (no /Stm), while image sits inside Form
+        // XObject 5 0 R under /Figure << /MCID 0 >> BDC. Page MCID 0 must not satisfy Form MCID 0.
+        let form_stream = "/Figure << /MCID 0 >> BDC /Im1 Do EMC";
+        let form_obj = format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /Im1 6 0 R >> >> /Length {} >>\nstream\n{form_stream}\nendstream",
+            form_stream.len()
+        );
+        let mismatched_pdf = build_minimal_pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 7 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm1 5 0 R >> >> /Contents 4 0 R >>",
+                "<< /Length 7 >>\nstream\n/Fm1 Do\nendstream",
+                &form_obj,
+                "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 1 >>\nstream\n\x00\nendstream",
+                "<< /Type /StructTreeRoot /ParentTree << /Nums [] >> /K [8 0 R] >>",
+                "<< /Type /StructElem /S /Figure /Alt (Page only) /P 7 0 R /Pg 3 0 R /K [0] >>",
+            ],
+            "",
+            true,
+        );
+        let mismatched_rep = check_pdf_compliance(&mismatched_pdf, ComplianceStandard::PdfUa1);
+        assert!(
+            mismatched_rep
+                .checks
+                .iter()
+                .any(|c| c.id == "pdfua.figure_alt" && !c.passed),
+            "page-stream MCID 0 must not satisfy Form XObject MCID 0:\n{}",
+            mismatched_rep.format_human()
+        );
+
+        // 2. Paired positive where /MCR explicitly binds /Stm 5 0 R passes pdfua.figure_alt.
+        let matched_pdf = build_minimal_pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 7 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm1 5 0 R >> >> /Contents 4 0 R >>",
+                "<< /Length 7 >>\nstream\n/Fm1 Do\nendstream",
+                &form_obj,
+                "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 1 >>\nstream\n\x00\nendstream",
+                "<< /Type /StructTreeRoot /ParentTree << /Nums [] >> /K [8 0 R] >>",
+                "<< /Type /StructElem /S /Figure /Alt (Form figure) /P 7 0 R /K [<< /Type /MCR /Pg 3 0 R /Stm 5 0 R /MCID 0 >>] >>",
+            ],
+            "",
+            true,
+        );
+        let matched_rep = check_pdf_compliance(&matched_pdf, ComplianceStandard::PdfUa1);
+        assert!(
+            matched_rep
+                .checks
+                .iter()
+                .any(|c| c.id == "pdfua.figure_alt" && c.passed),
+            "Form XObject /Figure MCID with matching /Stm must pass:\n{}",
+            matched_rep.format_human()
+        );
+
+        // 3. Nested Form XObjects exceeding MAX_XOBJECT_DEPTH must fail closed.
+        let depth_chain = MAX_XOBJECT_DEPTH + 2;
+        let struct_root_id = 5 + depth_chain + 1;
+        let mut objs: Vec<String> = Vec::new();
+        objs.push(format!(
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot {struct_root_id} 0 R >>"
+        ));
+        objs.push("<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned());
+        objs.push(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm0 5 0 R >> >> /Contents 4 0 R >>".to_owned(),
+        );
+        objs.push("<< /Length 7 >>\nstream\n/Fm0 Do\nendstream".to_owned());
+        for level in 0..depth_chain {
+            let next_id = 5 + level + 1;
+            if level + 1 < depth_chain {
+                let next_name = format!("Fm{}", level + 1);
+                let body = format!("/{next_name} Do");
+                objs.push(format!(
+                    "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /{next_name} {next_id} 0 R >> >> /Length {} >>\nstream\n{body}\nendstream",
+                    body.len()
+                ));
+            } else {
+                objs.push(format!(
+                    "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /Im1 {next_id} 0 R >> >> /Length 7 >>\nstream\n/Im1 Do\nendstream"
+                ));
+            }
+        }
+        objs.push(
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 1 >>\nstream\n\x00\nendstream".to_owned(),
+        );
+        objs.push("<< /Type /StructTreeRoot /ParentTree << /Nums [] >> /K [] >>".to_owned());
+        let obj_refs: Vec<&str> = objs.iter().map(String::as_str).collect();
+        let deep_pdf = build_minimal_pdf(&obj_refs, "", true);
+        let deep_rep = check_pdf_compliance(&deep_pdf, ComplianceStandard::PdfUa1);
+        assert!(
+            deep_rep
+                .checks
+                .iter()
+                .any(|c| c.id == "pdfua.figure_alt" && !c.passed),
+            "Form XObject nesting past MAX_XOBJECT_DEPTH must fail closed:\n{}",
+            deep_rep.format_human()
+        );
     }
 }

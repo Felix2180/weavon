@@ -51,6 +51,25 @@ pub(in super::super) fn target_dimensions(
     Ok((dst_w, dst_h))
 }
 
+/// Returns the extra output buffer bytes allocated concurrently with the
+/// source buffers when downscaling, or `0` when the dimensions match.
+pub(super) fn downscale_output_bytes(
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+    channels: usize,
+    has_alpha: bool,
+) -> Option<usize> {
+    if src_w == dst_w && src_h == dst_h {
+        return Some(0);
+    }
+    let bpp = channels.checked_add(usize::from(has_alpha))?;
+    (dst_w as usize)
+        .checked_mul(dst_h as usize)
+        .and_then(|pixels| pixels.checked_mul(bpp))
+}
+
 /// Box-averages a decoded image buffer to `(dst_w, dst_h)` when smaller.
 ///
 /// When an alpha plane is present, color channels are premultiplied by alpha

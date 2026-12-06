@@ -208,14 +208,25 @@ pub fn read_pdf_with_fallback(
     // or a lone tagged margin page number).
     let tagged_block_pages: std::collections::HashSet<usize> =
         tagged_blocks.iter().filter_map(|(page, _)| *page).collect();
-    let tagged_non_page_num_pages: std::collections::HashSet<usize> = tagged_blocks
-        .iter()
-        .filter_map(|(page, block)| {
-            let page = (*page)?;
-            let plain = weavon_core::shared::stringify_blocks(std::slice::from_ref(block));
-            let trimmed = plain.trim();
-            (!trimmed.is_empty() && !is_bare_page_number_text(trimmed)).then_some(page)
-        })
+    let mut tagged_text_by_page: HashMap<usize, String> = HashMap::new();
+    for (page, block) in &tagged_blocks {
+        let Some(page) = *page else {
+            continue;
+        };
+        let plain = weavon_core::shared::stringify_blocks(std::slice::from_ref(block));
+        let trimmed = plain.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let entry = tagged_text_by_page.entry(page).or_default();
+        if !entry.is_empty() {
+            entry.push(' ');
+        }
+        entry.push_str(trimmed);
+    }
+    let tagged_non_page_num_pages: std::collections::HashSet<usize> = tagged_text_by_page
+        .into_iter()
+        .filter_map(|(page, text)| (!is_bare_page_number_text(text.trim())).then_some(page))
         .collect();
     let mut page_blocks: Vec<(usize, Vec<Block>)> = Vec::new();
     for (index, (page, content)) in pages.iter().zip(&contents).enumerate() {
@@ -283,17 +294,52 @@ fn is_bare_page_number_text(trimmed: &str) -> bool {
     saw_digit
 }
 
-/// Returns `true` when a non-artifact run is solely a bare margin page number
-/// (for example `1`, `- 1 -`, or `Page 1`) in the top or bottom margin band.
-fn is_margin_page_number(run: &content::TextRun, media_box: [f64; 4]) -> bool {
+/// Returns `true` when `run` sits inside the top or bottom 12 percent margin band.
+fn in_margin_band(run: &content::TextRun, media_box: [f64; 4]) -> bool {
     let min_y = media_box[1].min(media_box[3]);
     let max_y = media_box[1].max(media_box[3]);
     let height = (max_y - min_y).max(1.0);
-    let in_margin = run.y <= min_y + 0.12 * height || run.y >= max_y - 0.12 * height;
-    if !in_margin {
+    run.y <= min_y + 0.12 * height || run.y >= max_y - 0.12 * height
+}
+
+/// Returns `true` when all non-artifact runs sit in the top or bottom margin
+/// band and every margin line is solely a bare page number, including
+/// multi-run footers such as `"Page"` followed by `"1"`.
+fn only_margin_page_numbers(runs: &[&content::TextRun], media_box: [f64; 4]) -> bool {
+    if runs.is_empty() || !runs.iter().all(|run| in_margin_band(run, media_box)) {
         return false;
     }
-    is_bare_page_number_text(run.text.trim())
+    let mut sorted: Vec<&content::TextRun> = runs.to_vec();
+    sorted.sort_by(|a, b| b.y.total_cmp(&a.y).then(a.x.total_cmp(&b.x)));
+
+    let mut lines: Vec<(f64, f64, Vec<&content::TextRun>)> = Vec::new();
+    for run in sorted {
+        if let Some(last) = lines.last_mut()
+            && (last.0 - run.y).abs() <= 0.4 * last.1.max(run.font_size).max(0.1)
+        {
+            last.1 = last.1.max(run.font_size);
+            last.2.push(run);
+            continue;
+        }
+        lines.push((run.y, run.font_size, vec![run]));
+    }
+
+    lines.into_iter().all(|(_, _, mut line)| {
+        line.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let mut assembled = String::new();
+        let mut spaced = String::new();
+        for (idx, run) in line.iter().enumerate() {
+            if idx > 0 {
+                if text::separator(line[idx - 1], run) == text::Separator::Space {
+                    assembled.push(' ');
+                }
+                spaced.push(' ');
+            }
+            assembled.push_str(&run.text);
+            spaced.push_str(run.text.trim());
+        }
+        is_bare_page_number_text(assembled.trim()) || is_bare_page_number_text(spaced.trim())
+    })
 }
 
 /// Returns the page facts when a page has images and no extractable body text.
@@ -303,10 +349,7 @@ fn scanned_page(index: usize, page: &document::Page, content: &PageContent) -> O
         .iter()
         .filter(|run| !run.is_artifact && !run.text.trim().is_empty())
         .collect();
-    let only_margin_page_num = !non_artifact_runs.is_empty()
-        && non_artifact_runs
-            .iter()
-            .all(|run| is_margin_page_number(run, page.media_box));
+    let only_margin_page_num = only_margin_page_numbers(&non_artifact_runs, page.media_box);
     let text_chars: usize = if only_margin_page_num {
         0
     } else {

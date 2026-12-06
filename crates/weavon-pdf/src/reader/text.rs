@@ -178,12 +178,6 @@ fn should_preserve_compound_hyphen(first: &str, second: &str) -> bool {
         ("multi", "row"),
         ("multi", "file"),
         ("multi", "format"),
-        ("user", "defined"),
-        ("user", "facing"),
-        ("user", "friendly"),
-        ("user", "supplied"),
-        ("user", "provided"),
-        ("user", "space"),
         ("single", "byte"),
         ("single", "line"),
         ("single", "page"),
@@ -211,6 +205,28 @@ fn should_preserve_compound_hyphen(first: &str, second: &str) -> bool {
         ("anti", "alias"),
         ("anti", "pattern"),
         ("anti", "virus"),
+        ("anti", "hero"),
+        ("anti", "war"),
+        ("anti", "lock"),
+        ("anti", "theft"),
+        ("anti", "spam"),
+        ("anti", "fraud"),
+        ("anti", "cheat"),
+        ("anti", "tamper"),
+        ("anti", "rollback"),
+        ("anti", "malware"),
+        ("anti", "phishing"),
+        ("anti", "corrupt"),
+        ("anti", "competit"),
+        ("anti", "social"),
+        ("anti", "aging"),
+        ("anti", "depress"),
+        ("anti", "histamin"),
+        ("anti", "bacteri"),
+        ("anti", "fungal"),
+        ("anti", "viral"),
+        ("anti", "climax"),
+        ("anti", "clockwise"),
     ];
     if COMPOUND_PAIRS
         .iter()
@@ -220,6 +236,12 @@ fn should_preserve_compound_hyphen(first: &str, second: &str) -> bool {
     }
     if next_word.len() < 3 {
         return false;
+    }
+    if stem_lower == "anti" && next_word.starts_with('i') {
+        return true;
+    }
+    if stem_lower == "user" && !matches!(next_word.as_str(), "name" | "names" | "land") {
+        return true;
     }
     const COMPOUND_PREFIXES: &[&str] = &[
         "cross", "self", "well", "non", "twenty", "thirty", "forty", "fifty", "sixty", "seventy",

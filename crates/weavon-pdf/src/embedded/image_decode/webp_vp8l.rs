@@ -518,10 +518,7 @@ fn decode_vp8l_stream(
         match transform {
             Vp8lTransform::SubtractGreen => {
                 for px in &mut out {
-                    let g = (*px >> 8) & 0xFF;
-                    let r = ((*px >> 16) + g) & 0xFF;
-                    let b = (*px + g) & 0xFF;
-                    *px = (*px & 0xFF00_FF00) | (r << 16) | b;
+                    *px = add_green(*px);
                 }
             }
             Vp8lTransform::Color {
@@ -619,6 +616,13 @@ fn decode_vp8l_stream(
         }
     }
     Ok(out)
+}
+
+pub(super) fn add_green(px: u32) -> u32 {
+    let g = ((px >> 8) & 0xFF) as u8;
+    let r = (((px >> 16) & 0xFF) as u8).wrapping_add(g);
+    let b = ((px & 0xFF) as u8).wrapping_add(g);
+    (px & 0xFF00_FF00) | (u32::from(r) << 16) | u32::from(b)
 }
 
 fn add_pixels(a: u32, b: u32) -> u32 {

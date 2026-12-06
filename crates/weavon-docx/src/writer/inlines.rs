@@ -743,19 +743,38 @@ fn is_east_asian(ch: char) -> bool {
     )
 }
 
-pub(super) fn split_equation_number(tex: &str) -> Option<(&str, std::borrow::Cow<'_, str>)> {
-    if let Some((body, tag)) = tex.rsplit_once("\\qquad") {
-        let tag = tag.trim();
-        let body = body.trim_end();
-        if !body.is_empty() && !tag.is_empty() {
-            return Some((body, std::borrow::Cow::Borrowed(tag)));
+fn is_parenthesized_equation_label(tag: &str) -> bool {
+    let Some(inner) = tag.strip_prefix('(').and_then(|s| s.strip_suffix(')')) else {
+        return false;
+    };
+    if inner.is_empty() || inner.len() > 24 {
+        return false;
+    }
+    let mut has_digit = false;
+    let mut prev_sep = true;
+    for ch in inner.chars() {
+        if ch.is_ascii_digit() {
+            has_digit = true;
+            prev_sep = false;
+        } else if ch.is_ascii_alphabetic() {
+            prev_sep = false;
+        } else if matches!(ch, '.' | '-') && !prev_sep {
+            prev_sep = true;
+        } else {
+            return false;
         }
     }
-    if let Some((body, tag)) = tex.rsplit_once("\\quad") {
-        let tag = tag.trim();
-        let body = body.trim_end();
-        if !body.is_empty() && (tag.starts_with('(') || tag.starts_with('[')) {
-            return Some((body, std::borrow::Cow::Borrowed(tag)));
+    has_digit && !prev_sep
+}
+
+pub(super) fn split_equation_number(tex: &str) -> Option<(&str, std::borrow::Cow<'_, str>)> {
+    for sep in ["\\qquad", "\\quad"] {
+        if let Some((body, tag)) = tex.rsplit_once(sep) {
+            let tag = tag.trim();
+            let body = body.trim_end();
+            if !body.is_empty() && is_parenthesized_equation_label(tag) {
+                return Some((body, std::borrow::Cow::Borrowed(tag)));
+            }
         }
     }
     if let Some((body, rest)) = tex.rsplit_once("\\tag{")

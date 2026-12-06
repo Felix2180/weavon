@@ -311,11 +311,18 @@ fn strip_bare_pagination_footer(content: &mut Vec<u8>, resources: &Obj, objects:
 
 fn is_bare_page_number_block(block: &[u8], resources: &Obj, objects: &[Copied]) -> bool {
     let mut i = 0usize;
+    let mut iterations = 0usize;
+    let max_iterations = block.len();
     let mut saw_digits = false;
     let mut active_font: Option<Vec<u8>> = None;
     let mut last_name: Option<Vec<u8>> = None;
     let mut dict_depth = 0usize;
     while i < block.len() {
+        iterations += 1;
+        if iterations > max_iterations {
+            return false;
+        }
+        let prev_i = i;
         match block[i] {
             b'%' => {
                 while i < block.len() && !matches!(block[i], b'\n' | b'\r') {
@@ -427,6 +434,10 @@ fn is_bare_page_number_block(block: &[u8], resources: &Obj, objects: &[Copied]) 
                 {
                     i += 1;
                 }
+                if i == start {
+                    // Fail closed on a stray delimiter such as an unmatched parenthesis or angle bracket.
+                    return false;
+                }
                 if dict_depth == 0 {
                     let tok = &block[start..i];
                     if tok == b"Tf" {
@@ -459,6 +470,9 @@ fn is_bare_page_number_block(block: &[u8], resources: &Obj, objects: &[Copied]) 
                     }
                 }
             }
+        }
+        if i <= prev_i {
+            i = prev_i + 1;
         }
     }
     saw_digits
@@ -2460,5 +2474,34 @@ mod tests {
         pdf.extend(&rows);
         pdf.extend(format!("\nendstream\nendobj\nstartxref\n{at1}\n%%EOF\n").bytes());
         assert!(import_first_page(&pdf, 100, 1 << 20).is_err());
+    }
+
+    #[test]
+    fn footer_page_number_scanner_terminates_on_stray_delimiters() {
+        let empty_res = Obj::Dict(Vec::new());
+        for block in [
+            b"BT /F1 10 Tf ) (1) Tj ET".as_slice(),
+            b"BT /F1 10 Tf > (1) Tj ET".as_slice(),
+            b")".as_slice(),
+            b">".as_slice(),
+        ] {
+            assert!(
+                !is_bare_page_number_block(block, &empty_res, &[]),
+                "stray delimiter block must terminate and fail closed"
+            );
+        }
+
+        let mut content =
+            b"/Artifact <</Type /Pagination /Subtype /Footer>> BDC BT /F1 10 Tf ) (1) Tj ET EMC"
+                .to_vec();
+        let original = content.clone();
+        strip_bare_pagination_footer(&mut content, &empty_res, &[]);
+        assert_eq!(content, original);
+
+        let mut clean =
+            b"/Artifact <</Type /Pagination /Subtype /Footer>> BDC BT /F1 10 Tf (1) Tj ET EMC"
+                .to_vec();
+        strip_bare_pagination_footer(&mut clean, &empty_res, &[]);
+        assert!(clean.is_empty());
     }
 }

@@ -511,6 +511,7 @@ pub(crate) fn build(tree: &Tree, contents: &[PageContent], max_cells: usize) -> 
         .iter()
         .map(|(name, _, _)| name.clone())
         .collect();
+    let mut claimed_named: HashSet<String> = HashSet::new();
     collect_heading_anchors(
         &tree.nodes,
         &runs,
@@ -518,6 +519,7 @@ pub(crate) fn build(tree: &Tree, contents: &[PageContent], max_cells: usize) -> 
         &explicit_dests,
         &named_links,
         &mut used_slugs,
+        &mut claimed_named,
         &mut heading_ids,
         &mut heading_targets,
     );
@@ -531,6 +533,7 @@ pub(crate) fn build(tree: &Tree, contents: &[PageContent], max_cells: usize) -> 
         &explicit_dests,
         &named_links,
         &mut used_slugs,
+        &mut claimed_named,
         &mut note_counter,
         &mut note_ids,
         &mut note_targets,
@@ -637,6 +640,7 @@ fn collect_heading_anchors(
     explicit_dests: &[(usize, Option<f64>)],
     named_links: &HashSet<String>,
     used_slugs: &mut HashSet<String>,
+    claimed_named: &mut HashSet<String>,
     heading_ids: &mut Vec<(usize, String)>,
     heading_targets: &mut Vec<(usize, f64, String)>,
 ) {
@@ -649,7 +653,11 @@ fn collect_heading_anchors(
                 let y = first_run.y;
                 let matched_named = named_dests
                     .iter()
-                    .filter(|(_, p, ny)| *p == page && ny.is_none_or(|ny| (ny - y).abs() <= 30.0))
+                    .filter(|(name, p, ny)| {
+                        !claimed_named.contains(name)
+                            && *p == page
+                            && ny.is_none_or(|ny| (ny - y).abs() <= 30.0)
+                    })
                     .min_by(|(_, _, a), (_, _, b)| {
                         let da = a.map_or(15.0, |ny| (ny - y).abs());
                         let db = b.map_or(15.0, |ny| (ny - y).abs());
@@ -661,6 +669,7 @@ fn collect_heading_anchors(
                     .any(|&(p, ty)| p == page && ty.is_none_or(|ty| (ty - y).abs() <= 30.0));
                 let assigned = match matched_named {
                     Some(name) if is_explicitly_targeted || named_links.contains(&name) => {
+                        claimed_named.insert(name.clone());
                         Some(name)
                     }
                     _ if is_explicitly_targeted => {
@@ -686,6 +695,7 @@ fn collect_heading_anchors(
                 explicit_dests,
                 named_links,
                 used_slugs,
+                claimed_named,
                 heading_ids,
                 heading_targets,
             );
@@ -704,6 +714,7 @@ fn collect_note_anchors(
     explicit_dests: &[(usize, Option<f64>)],
     named_links: &HashSet<String>,
     used_slugs: &mut HashSet<String>,
+    claimed_named: &mut HashSet<String>,
     note_counter: &mut usize,
     note_ids: &mut Vec<(usize, String)>,
     note_targets: &mut Vec<(usize, f64, String)>,
@@ -717,7 +728,11 @@ fn collect_note_anchors(
                 let y = first_run.y;
                 let matched_named = named_dests
                     .iter()
-                    .filter(|(_, p, ny)| *p == page && ny.is_none_or(|ny| (ny - y).abs() <= 36.0))
+                    .filter(|(name, p, ny)| {
+                        !claimed_named.contains(name)
+                            && *p == page
+                            && ny.is_none_or(|ny| (ny - y).abs() <= 36.0)
+                    })
                     .min_by(|(_, _, a), (_, _, b)| {
                         let da = a.map_or(18.0, |ny| (ny - y).abs());
                         let db = b.map_or(18.0, |ny| (ny - y).abs());
@@ -729,6 +744,7 @@ fn collect_note_anchors(
                     .any(|&(p, ty)| p == page && ty.is_none_or(|ty| (ty - y).abs() <= 36.0));
                 let assigned = match matched_named {
                     Some(name) if is_explicitly_targeted || named_links.contains(&name) => {
+                        claimed_named.insert(name.clone());
                         Some(name)
                     }
                     _ if is_explicitly_targeted => {
@@ -755,6 +771,7 @@ fn collect_note_anchors(
                 explicit_dests,
                 named_links,
                 used_slugs,
+                claimed_named,
                 note_counter,
                 note_ids,
                 note_targets,

@@ -687,6 +687,26 @@ fn confluence_unclosed_angle_brackets_stay_linear_time() {
         "50,000 unclosed `<` tags took too long: {:?}",
         start.elapsed()
     );
+
+    // Thousands of unclosed `<a` tokens followed by a quoted `>` must also stay linear time.
+    let mut quoted_gt_input = String::with_capacity(100_064);
+    quoted_gt_input.push_str("<p>");
+    for _ in 0..50_000 {
+        quoted_gt_input.push_str("<a");
+    }
+    quoted_gt_input.push_str(" title=\">");
+    let start_quoted = std::time::Instant::now();
+    let mut ctx_quoted = Context::pure().with_compat(CompatMode::Native);
+    let _ = read_confluence(
+        quoted_gt_input.as_bytes(),
+        &ReaderOptions::default(),
+        &mut ctx_quoted,
+    );
+    assert!(
+        start_quoted.elapsed().as_secs() < 5,
+        "50,000 unclosed `<` tags before a quoted `>` took too long: {:?}",
+        start_quoted.elapsed()
+    );
 }
 
 #[test]

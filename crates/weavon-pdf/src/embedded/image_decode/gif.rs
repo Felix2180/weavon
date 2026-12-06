@@ -3,7 +3,7 @@
 use weavon_core::Context;
 
 use super::super::image::{ColorSpace, Failure, skip, skip_str};
-use super::scale::{downscale_buffers, target_dimensions};
+use super::scale::{downscale_buffers, downscale_output_bytes, target_dimensions};
 use super::{
     DecodedImage, MAX_INPUT_PIXELS, check_input_dimensions, check_source_budget,
     source_decode_budget,
@@ -30,7 +30,16 @@ pub(in super::super) fn decode_gif(
     let h = height as usize;
     let canvas_pixels = w.checked_mul(h);
     let canvas_bytes = canvas_pixels.and_then(|p| p.checked_mul(4));
-    check_source_budget(canvas_bytes, max_peak)?;
+    let min_canvas_bytes = canvas_pixels.and_then(|p| p.checked_mul(3));
+    let min_downscale_bytes = downscale_output_bytes(width, height, dst_w, dst_h, 3, false);
+    let header_peak = match (
+        canvas_bytes,
+        min_canvas_bytes.and_then(|c| min_downscale_bytes.and_then(|d| c.checked_add(d))),
+    ) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        _ => None,
+    };
+    check_source_budget(header_peak, max_peak)?;
 
     let packed = bytes[10];
     let has_gct = (packed & 0x80) != 0;
@@ -122,12 +131,37 @@ pub(in super::super) fn decode_gif(
                     || top.saturating_add(img_h) < h;
                 let need_alpha = transparent_idx.is_some() || sub_rect;
                 let canvas_bpp = if need_alpha { 4usize } else { 3usize };
-                let peak = canvas_pixels
-                    .and_then(|p| p.checked_mul(canvas_bpp))
-                    .and_then(|c| c.checked_add(expected_pixels));
+                let subblock_start = pos;
+                let mut lzw_payload_bytes = 0usize;
+                let mut scan_pos = subblock_start;
+                while let Some(&sub_len) = bytes.get(scan_pos) {
+                    scan_pos += 1;
+                    if sub_len == 0 {
+                        break;
+                    }
+                    let n = usize::from(sub_len);
+                    if bytes.get(scan_pos..scan_pos + n).is_none() {
+                        return skip("the GIF image sub-block is truncated");
+                    }
+                    lzw_payload_bytes = lzw_payload_bytes.checked_add(n).ok_or_else(|| {
+                        skip_str("the GIF image payload size overflows".to_owned())
+                    })?;
+                    scan_pos += n;
+                }
+                let frame_canvas_bytes = canvas_pixels.and_then(|p| p.checked_mul(canvas_bpp));
+                let downscale_bytes =
+                    downscale_output_bytes(width, height, dst_w, dst_h, 3, need_alpha);
+                let lzw_peak = lzw_payload_bytes.checked_add(expected_pixels);
+                let blit_peak = frame_canvas_bytes.and_then(|c| c.checked_add(expected_pixels));
+                let downscale_peak =
+                    frame_canvas_bytes.and_then(|c| downscale_bytes.and_then(|d| c.checked_add(d)));
+                let peak = match (lzw_peak, blit_peak, downscale_peak) {
+                    (Some(a), Some(b), Some(c)) => Some(a.max(b).max(c)),
+                    _ => None,
+                };
                 check_source_budget(peak, max_peak)?;
 
-                let mut lzw_data = Vec::new();
+                let mut lzw_data = Vec::with_capacity(lzw_payload_bytes);
                 while let Some(&sub_len) = bytes.get(pos) {
                     pos += 1;
                     if sub_len == 0 {
@@ -141,6 +175,7 @@ pub(in super::super) fn decode_gif(
                     pos += n;
                 }
                 let indices = gif_lzw_decode(&lzw_data, min_code_size, expected_pixels, context)?;
+                drop(lzw_data);
                 let mut color = vec![0u8; w * h * 3];
                 // Initialize uncovered logical-screen pixels as transparent whenever the first
                 // frame uses transparency or only paints a sub-rectangle of the canvas.
