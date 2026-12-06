@@ -21,6 +21,7 @@ impl FastIdentifierSet {
     }
 
     pub(super) fn unique(&mut self, base: &str) -> Text {
+        use std::fmt::Write as _;
         let base = if base.is_empty() { "section" } else { base };
         let Some(next_slot) = self.used.get_mut(base) else {
             let text = Text::new(base);
@@ -30,71 +31,22 @@ impl FastIdentifierSet {
         let initial_next = *next_slot;
         *next_slot = initial_next + 1;
         let mut next = initial_next;
-        let base_bytes = base.as_bytes();
-        if base_bytes.len() <= 104 {
-            let mut buf = [0u8; 128];
-            buf[..base_bytes.len()].copy_from_slice(base_bytes);
-            buf[base_bytes.len()] = b'-';
-            let prefix_len = base_bytes.len() + 1;
-            loop {
-                let mut n = next;
-                next += 1;
-                let mut digits = [0u8; 20];
-                let mut start = digits.len();
-                loop {
-                    start -= 1;
-                    digits[start] = b'0' + (n % 10) as u8;
-                    n /= 10;
-                    if n == 0 {
-                        break;
-                    }
-                }
-                let dlen = digits.len() - start;
-                buf[prefix_len..prefix_len + dlen].copy_from_slice(&digits[start..]);
-                if let Ok(cand) = std::str::from_utf8(&buf[..prefix_len + dlen])
-                    && !self.used.contains_key(cand)
-                {
-                    if next != initial_next + 1
-                        && let Some(slot) = self.used.get_mut(base)
-                    {
-                        *slot = next;
-                    }
-                    let text = Text::new(cand);
-                    self.used.insert(text.clone(), 1);
-                    return text;
-                }
-            }
-        }
-        let mut candidate = String::with_capacity(base.len() + 12);
+        let mut candidate = Text::with_capacity(base.len() + 8);
         candidate.push_str(base);
         candidate.push('-');
         let prefix_len = candidate.len();
         loop {
             candidate.truncate(prefix_len);
-            let mut n = next;
+            let _ = write!(candidate, "{next}");
             next += 1;
-            let mut digits = [0u8; 20];
-            let mut start = digits.len();
-            loop {
-                start -= 1;
-                digits[start] = b'0' + (n % 10) as u8;
-                n /= 10;
-                if n == 0 {
-                    break;
-                }
-            }
-            if let Ok(s) = std::str::from_utf8(&digits[start..]) {
-                candidate.push_str(s);
-            }
             if !self.used.contains_key(candidate.as_str()) {
                 if next != initial_next + 1
                     && let Some(slot) = self.used.get_mut(base)
                 {
                     *slot = next;
                 }
-                let text = Text::new(&candidate);
-                self.used.insert(text.clone(), 1);
-                return text;
+                self.used.insert(candidate.clone(), 1);
+                return candidate;
             }
         }
     }
@@ -129,11 +81,9 @@ fn title_block_authors(field: &str) -> impl Iterator<Item = &str> {
 /// `weavon_core::shared::auto_identifier` byte-for-byte for pure-ASCII headings.
 /// Returns `false` if any non-ASCII text, emoji span, or deep nesting requires
 /// the full Unicode path.
-fn ascii_auto_identifier_into(inlines: &[Inline], exts: Extensions, out: &mut Text) -> bool {
+fn ascii_auto_identifier_into(inlines: &[Inline], exts: Extensions, out: &mut String) -> bool {
     struct AsciiId<'a> {
-        out: &'a mut Text,
-        buf: [u8; 128],
-        len: usize,
+        out: &'a mut String,
         gfm: bool,
         check_emoji_span: bool,
         in_word: bool,
@@ -142,23 +92,9 @@ fn ascii_auto_identifier_into(inlines: &[Inline], exts: Extensions, out: &mut Te
     }
 
     impl AsciiId<'_> {
-        #[inline]
-        fn flush(&mut self) {
-            if self.len > 0 {
-                if let Ok(s) = std::str::from_utf8(&self.buf[..self.len]) {
-                    self.out.push_str(s);
-                }
-                self.len = 0;
-            }
-        }
-
-        #[inline]
+        #[inline(always)]
         fn push_byte(&mut self, b: u8) {
-            if self.len == self.buf.len() {
-                self.flush();
-            }
-            self.buf[self.len] = b;
-            self.len += 1;
+            self.out.push(char::from(b));
         }
 
         #[inline]
@@ -296,8 +232,6 @@ fn ascii_auto_identifier_into(inlines: &[Inline], exts: Extensions, out: &mut Te
     let check_emoji_span = gfm || exts.contains(Extension::AsciiIdentifiers);
     let mut state = AsciiId {
         out,
-        buf: [0u8; 128],
-        len: 0,
         gfm,
         check_emoji_span,
         in_word: false,
@@ -308,9 +242,7 @@ fn ascii_auto_identifier_into(inlines: &[Inline], exts: Extensions, out: &mut Te
         state.out.clear();
         return false;
     }
-    if state.gfm || state.seen_letter {
-        state.flush();
-    } else {
+    if !state.gfm && !state.seen_letter {
         state.out.clear();
     }
     true
@@ -370,10 +302,8 @@ impl Parser {
         if let Some(date) = it.next()
             && !date.is_empty()
         {
-            self.meta.insert(
-                "date",
-                MetaValue::MetaInlines(vec![self.placeholder(&date)]),
-            );
+            let value = MetaValue::MetaInlines(vec![self.placeholder(&date)]);
+            self.meta.insert("date", value);
         }
         i
     }
@@ -416,8 +346,8 @@ impl Parser {
             return 0;
         }
         for (key, value) in fields {
-            self.meta
-                .insert(key, MetaValue::MetaInlines(vec![self.placeholder(&value)]));
+            let value = MetaValue::MetaInlines(vec![self.placeholder(&value)]);
+            self.meta.insert(key, value);
         }
         i
     }
@@ -613,24 +543,25 @@ impl Parser {
         *level = pending.level;
         let line = pending.line;
         let has_bracket = pending.raw_text.as_str().contains('[');
-        let mut scratch = std::mem::take(&mut self.scratch);
         if attr.id.is_empty() {
             if self.ext(Extension::AutoIdentifiers) {
+                let mut id_buf = std::mem::take(&mut self.id_buf);
                 if has_bracket {
                     let raw = pending.raw_text.as_str().to_string();
                     let first = self.first_pass_inlines(&raw);
-                    if ascii_auto_identifier_into(&first, self.exts, &mut scratch) {
-                        attr.id = self.idset.unique(&scratch);
+                    if ascii_auto_identifier_into(&first, self.exts, &mut id_buf) {
+                        attr.id = self.idset.unique(&id_buf);
                     } else {
                         let base = auto_identifier(&first, self.exts);
                         attr.id = self.idset.unique(&base);
                     }
-                } else if ascii_auto_identifier_into(inlines, self.exts, &mut scratch) {
-                    attr.id = self.idset.unique(&scratch);
+                } else if ascii_auto_identifier_into(inlines, self.exts, &mut id_buf) {
+                    attr.id = self.idset.unique(&id_buf);
                 } else {
                     let base = auto_identifier(inlines, self.exts);
                     attr.id = self.idset.unique(&base);
                 }
+                self.id_buf = id_buf;
             }
         } else if !self.idset.register(&attr.id) {
             let pos = self.pos(line);
@@ -639,38 +570,105 @@ impl Parser {
         if self.ext(Extension::ImplicitHeaderReferences)
             && let Some(pending) = self.pending_headers.get(idx)
         {
-            normalize_key_into(pending.raw_text.as_str(), &mut scratch);
-            if !scratch.is_empty() {
-                let key_chars = if scratch.is_ascii() {
-                    scratch.len()
-                } else {
-                    scratch.chars().count()
+            let record_first =
+                |s: &str, mask: &mut u128, non_ascii: &mut bool, longest: &mut usize| {
+                    let trimmed = s.trim_start();
+                    if let Some(&b) = trimmed.as_bytes().first() {
+                        *longest = (*longest).max(trimmed.len());
+                        if b < 128 {
+                            *mask |= 1u128 << b.to_ascii_lowercase();
+                        } else {
+                            *non_ascii = true;
+                        }
+                    }
                 };
-                self.longest_key = self.longest_key.max(key_chars);
-                if !self.header_refs.contains_key(scratch.as_str()) {
-                    let mut url = Text::with_capacity(1 + attr.id.len());
-                    url.push('#');
-                    url.push_str(&attr.id);
-                    self.header_refs
-                        .insert(scratch.clone(), Target::new(url, ""));
-                }
-            }
+            record_first(
+                pending.raw_text.as_str(),
+                &mut self.header_first_bytes,
+                &mut self.header_has_non_ascii,
+                &mut self.longest_key,
+            );
             if let Some(label) = pending.label.as_deref() {
-                normalize_key_into(label, &mut scratch);
-                if !scratch.is_empty() {
-                    let key_chars = if scratch.is_ascii() {
-                        scratch.len()
-                    } else {
-                        scratch.chars().count()
-                    };
-                    self.longest_key = self.longest_key.max(key_chars);
-                    if !self.header_refs.contains_key(scratch.as_str()) {
-                        let mut url = Text::with_capacity(1 + attr.id.len());
+                record_first(
+                    label,
+                    &mut self.header_first_bytes,
+                    &mut self.header_has_non_ascii,
+                    &mut self.longest_key,
+                );
+            }
+            if self.header_refs_ready {
+                let mut scratch = std::mem::take(&mut self.scratch);
+                let mut insert_key = |raw: &str, id: &Text, scratch: &mut Text| {
+                    normalize_key_into(raw, scratch);
+                    if !scratch.is_empty() && !self.header_refs.contains_key(scratch.as_str()) {
+                        let mut url = Text::with_capacity(1 + id.len());
                         url.push('#');
-                        url.push_str(&attr.id);
+                        url.push_str(id);
                         self.header_refs
                             .insert(scratch.clone(), Target::new(url, ""));
                     }
+                };
+                if let Some(pending) = self.pending_headers.get(idx) {
+                    let raw = pending.raw_text.as_str();
+                    insert_key(raw, &attr.id, &mut scratch);
+                    if let Some(label) = pending.label.as_deref() {
+                        insert_key(label, &attr.id, &mut scratch);
+                    }
+                }
+                self.scratch = scratch;
+            } else {
+                self.pending_header_refs.push((idx, attr.id.clone()));
+            }
+        }
+    }
+
+    /// Looks up an implicit header reference, materializing `header_refs`
+    /// lazily on the first miss whose leading byte matches a heading.
+    pub(crate) fn lookup_header_ref(&mut self, key: &str) -> Option<&Target> {
+        if !self.header_refs_ready {
+            if self.pending_header_refs.is_empty() {
+                return None;
+            }
+            if let Some(&b) = key.as_bytes().first()
+                && b < 128
+                && (self.header_first_bytes & (1u128 << b)) == 0
+            {
+                return None;
+            }
+            self.materialize_header_refs();
+        }
+        self.header_refs.get(key)
+    }
+
+    #[cold]
+    fn materialize_header_refs(&mut self) {
+        self.header_refs_ready = true;
+        let pending_refs = std::mem::take(&mut self.pending_header_refs);
+        if pending_refs.is_empty() {
+            return;
+        }
+        self.header_refs.reserve(pending_refs.len());
+        let mut scratch = std::mem::take(&mut self.scratch);
+        for (idx, id) in pending_refs {
+            let Some(pending) = self.pending_headers.get(idx) else {
+                continue;
+            };
+            normalize_key_into(pending.raw_text.as_str(), &mut scratch);
+            if !scratch.is_empty() && !self.header_refs.contains_key(scratch.as_str()) {
+                let mut url = Text::with_capacity(1 + id.len());
+                url.push('#');
+                url.push_str(&id);
+                self.header_refs
+                    .insert(scratch.clone(), Target::new(url, ""));
+            }
+            if let Some(label) = pending.label.as_deref() {
+                normalize_key_into(label, &mut scratch);
+                if !scratch.is_empty() && !self.header_refs.contains_key(scratch.as_str()) {
+                    let mut url = Text::with_capacity(1 + id.len());
+                    url.push('#');
+                    url.push_str(&id);
+                    self.header_refs
+                        .insert(scratch.clone(), Target::new(url, ""));
                 }
             }
         }
@@ -695,11 +693,23 @@ impl Parser {
         let pending = self.pending_headers.len();
         if self.idset.used.is_empty() && pending > 16 {
             self.idset.reserve(pending);
-            if self.ext(Extension::ImplicitHeaderReferences) {
-                self.header_refs.reserve(pending);
-            }
         }
         self.assign_header_ids_inner(blocks);
+    }
+
+    pub(super) fn assign_top_header_ids(&mut self, blocks: &mut [Block], indices: &[usize]) {
+        if self.pending_headers.is_empty() || indices.is_empty() {
+            return;
+        }
+        let pending = self.pending_headers.len();
+        if self.idset.used.is_empty() && pending > 16 {
+            self.idset.reserve(pending);
+        }
+        for &idx in indices {
+            if let Some(block) = blocks.get_mut(idx..idx + 1) {
+                self.assign_header_ids_inner(block);
+            }
+        }
     }
 
     fn assign_header_ids_inner(&mut self, blocks: &mut [Block]) {

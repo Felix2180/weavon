@@ -1,179 +1,383 @@
 use super::*;
 
-impl Html<'_> {
-    fn fast_plain_inlines(&mut self, inlines: &[Inline], i: &mut usize, wraps: bool) {
-        let len = inlines.len();
-        if self.out.is_recording() {
-            while *i < len {
-                match &inlines[*i] {
-                    Inline::Str(text) => {
-                        if !text.is_empty() {
-                            let mut flags = 0u8;
-                            for &b in text.as_bytes() {
-                                flags |= TEXT_FLAGS[usize::from(b)];
-                            }
-                            if flags == 0 || (flags == 4 && !wraps) {
-                                if wraps
-                                    && matches!(
-                                        inlines.get(*i + 1),
-                                        Some(Inline::Space | Inline::SoftBreak)
-                                    )
-                                {
-                                    self.out.text_sized_space(text, text.len());
-                                    *i += 2;
-                                    continue;
-                                }
-                                self.out.text_sized(text, text.len());
-                                *i += 1;
-                                continue;
-                            }
-                            self.text(text);
-                        }
-                        *i += 1;
+#[inline(always)]
+fn text_flags(text: &str) -> u8 {
+    let mut flags = 0u8;
+    for &b in text.as_bytes() {
+        flags |= TEXT_FLAGS[usize::from(b)];
+    }
+    flags
+}
+
+#[inline]
+fn is_plain_attr_val(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|b| (0x20..=0x7e).contains(&b) && !matches!(b, b'&' | b'<' | b'>' | b'"' | b'\''))
+}
+
+#[inline]
+fn is_plain_ascii_slice(inlines: &[Inline], wraps: bool) -> bool {
+    for inline in inlines {
+        match inline {
+            Inline::Str(text) => {
+                if !text.is_empty() {
+                    let flags = text_flags(text);
+                    if flags != 0 && (wraps || flags != 4) {
+                        return false;
                     }
-                    Inline::Space => {
-                        if wraps {
-                            self.out.space();
-                        } else {
-                            self.out.text_sized(" ", 1);
-                        }
-                        *i += 1;
-                    }
-                    Inline::SoftBreak if wraps => {
-                        self.out.space();
-                        *i += 1;
-                    }
-                    _ => return,
                 }
             }
-            return;
+            Inline::Space => {}
+            Inline::SoftBreak if wraps => {}
+            _ => return false,
         }
-        while *i < len {
-            let mut need_escape: Option<&str> = None;
-            let mut non_plain = false;
-            if let Some(mut fast) = self.out.try_fast_line() {
-                while *i < len {
-                    match &inlines[*i] {
-                        Inline::Str(text) => {
-                            if text.is_empty() {
-                                *i += 1;
-                                continue;
-                            }
-                            if wraps {
-                                let followed_by_space = matches!(
-                                    inlines.get(*i + 1),
-                                    Some(Inline::Space | Inline::SoftBreak)
-                                );
-                                if !followed_by_space && fast.is_pending_space() {
-                                    break;
-                                }
-                                let mut flags = 0u8;
-                                for &b in text.as_bytes() {
-                                    flags |= TEXT_FLAGS[usize::from(b)];
-                                }
-                                if flags != 0 {
-                                    need_escape = Some(text);
-                                    break;
-                                }
-                                if followed_by_space {
-                                    if fast.write_word_space(text) {
-                                        *i += 2;
-                                        continue;
-                                    }
-                                    break;
-                                }
-                                if fast.write_word_no_space(text) {
+    }
+    true
+}
+
+#[inline]
+fn write_plain_slice_on(
+    fast: &mut weavon_layout::FastLine<'_>,
+    inlines: &[Inline],
+    wraps: bool,
+) -> bool {
+    let len = inlines.len();
+    let mut j = 0;
+    while j < len {
+        match &inlines[j] {
+            Inline::Str(text) => {
+                if text.is_empty() {
+                    j += 1;
+                    continue;
+                }
+                let followed_by_space =
+                    wraps && matches!(inlines.get(j + 1), Some(Inline::Space | Inline::SoftBreak));
+                let ok = if followed_by_space {
+                    fast.write_word_space(text)
+                } else {
+                    fast.write_word_no_space(text)
+                };
+                if !ok {
+                    return false;
+                }
+                j += 1 + usize::from(followed_by_space);
+            }
+            Inline::Space => {
+                if wraps {
+                    fast.push_space();
+                } else if !fast.write_word_no_space(" ") {
+                    return false;
+                }
+                j += 1;
+            }
+            Inline::SoftBreak if wraps => {
+                fast.push_space();
+                j += 1;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+impl Html<'_> {
+    #[inline]
+    fn emit_plain_str(&mut self, text: &str, followed_by_space: bool, wraps: bool) -> usize {
+        if wraps && followed_by_space {
+            self.out.text_sized_space(text, text.len());
+            2
+        } else {
+            self.out.text_sized(text, text.len());
+            1
+        }
+    }
+
+    fn fast_plain_inlines(&mut self, inlines: &[Inline], i: &mut usize, wraps: bool, depth: usize) {
+        let len = inlines.len();
+        if !self.out.is_recording() {
+            let can_nest = depth + 2 < self.max_depth;
+            let html5 = self.html5();
+            let in_link = self.in_link;
+            let in_cite = self.in_cite;
+            let plain_fragment_ok = !self.revealjs() && self.options.identifier_prefix.is_empty();
+            while *i < len {
+                enum Bail<'a> {
+                    Done,
+                    Plain(&'a str, bool),
+                    Escape(&'a str),
+                    Fallback,
+                }
+                let mut bail = Bail::Done;
+                if let Some(mut fast) = self.out.try_fast_line() {
+                    while *i < len {
+                        match &inlines[*i] {
+                            Inline::Str(text) => {
+                                if text.is_empty() {
                                     *i += 1;
                                     continue;
                                 }
+                                let flags = text_flags(text);
+                                if flags != 0 && (wraps || flags != 4) {
+                                    bail = Bail::Escape(text);
+                                    break;
+                                }
+                                let followed_by_space = wraps
+                                    && matches!(
+                                        inlines.get(*i + 1),
+                                        Some(Inline::Space | Inline::SoftBreak)
+                                    );
+                                let wrote = if followed_by_space {
+                                    fast.write_word_space(text)
+                                } else {
+                                    fast.write_word_no_space(text)
+                                };
+                                if wrote {
+                                    *i += 1 + usize::from(followed_by_space);
+                                    continue;
+                                }
+                                bail = Bail::Plain(text, followed_by_space);
                                 break;
                             }
-                            let mut flags = 0u8;
-                            for &b in text.as_bytes() {
-                                flags |= TEXT_FLAGS[usize::from(b)];
-                            }
-                            if flags != 0 && flags != 4 {
-                                need_escape = Some(text);
+                            Inline::Space => {
+                                if wraps {
+                                    fast.push_space();
+                                    *i += 1;
+                                    continue;
+                                }
+                                if fast.write_word_no_space(" ") {
+                                    *i += 1;
+                                    continue;
+                                }
+                                bail = Bail::Fallback;
                                 break;
                             }
-                            if fast.write_word_no_space(text) {
-                                *i += 1;
-                                continue;
-                            }
-                            break;
-                        }
-                        Inline::Space => {
-                            if wraps {
+                            Inline::SoftBreak if wraps => {
                                 fast.push_space();
                                 *i += 1;
                                 continue;
                             }
-                            if fast.write_word_no_space(" ") {
+                            Inline::Emph(inner)
+                            | Inline::Strong(inner)
+                            | Inline::Underline(inner)
+                            | Inline::Strikeout(inner)
+                            | Inline::Superscript(inner)
+                            | Inline::Subscript(inner)
+                                if can_nest && is_plain_ascii_slice(inner, wraps) =>
+                            {
+                                let (open, close) = match &inlines[*i] {
+                                    Inline::Emph(_) => ("<em>", "</em>"),
+                                    Inline::Strong(_) => ("<strong>", "</strong>"),
+                                    Inline::Underline(_) => ("<u>", "</u>"),
+                                    Inline::Strikeout(_) => ("<del>", "</del>"),
+                                    Inline::Superscript(_) => ("<sup>", "</sup>"),
+                                    _ => ("<sub>", "</sub>"),
+                                };
+                                let cp = fast.checkpoint();
+                                if !fast.write_word_no_space(open)
+                                    || !write_plain_slice_on(&mut fast, inner, wraps)
+                                    || !fast.write_word_no_space(close)
+                                {
+                                    fast.rollback(cp);
+                                    bail = Bail::Done;
+                                    break;
+                                }
                                 *i += 1;
                                 continue;
                             }
-                            break;
-                        }
-                        Inline::SoftBreak if wraps => {
-                            fast.push_space();
-                            *i += 1;
-                            continue;
-                        }
-                        _ => {
-                            non_plain = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            if let Some(text) = need_escape {
-                self.text(text);
-                *i += 1;
-                continue;
-            }
-            if non_plain || *i >= len {
-                return;
-            }
-            match &inlines[*i] {
-                Inline::Str(text) => {
-                    if !text.is_empty() {
-                        let mut flags = 0u8;
-                        for &b in text.as_bytes() {
-                            flags |= TEXT_FLAGS[usize::from(b)];
-                        }
-                        if flags == 0 || (flags == 4 && !wraps) {
-                            if wraps
-                                && matches!(
-                                    inlines.get(*i + 1),
-                                    Some(Inline::Space | Inline::SoftBreak)
-                                )
+                            Inline::Code(b)
+                                if can_nest
+                                    && b.0.is_empty()
+                                    && !b.1.is_empty()
+                                    && (text_flags(&b.1) & !4) == 0 =>
                             {
-                                self.out.text_sized_space(text, text.len());
-                                *i += 2;
+                                let code = b.1.as_str();
+                                if !fast.write_parts_no_space(
+                                    &["<code>", code, "</code>"],
+                                    13 + code.len(),
+                                ) {
+                                    bail = Bail::Done;
+                                    break;
+                                }
+                                *i += 1;
                                 continue;
                             }
-                            self.out.text_sized(text, text.len());
-                            *i += 1;
-                            continue;
+                            Inline::Link(b)
+                                if can_nest
+                                    && !in_link
+                                    && html5
+                                    && b.0.id.is_empty()
+                                    && b.0.attributes.is_empty()
+                                    && b.0.classes.len() <= 1
+                                    && !b.2.url.starts_with("mailto:")
+                                    && (!in_cite || !b.2.url.starts_with("#ref-"))
+                                    && (!b.2.url.starts_with('#') || plain_fragment_ok)
+                                    && is_plain_attr_val(&b.2.url)
+                                    && is_plain_attr_val(&b.2.title)
+                                    && b.0.classes.first().is_none_or(|c| is_plain_attr_val(c))
+                                    && is_plain_ascii_slice(&b.1, wraps) =>
+                            {
+                                let cp = fast.checkpoint();
+                                let class =
+                                    b.0.classes
+                                        .first()
+                                        .map(weavon_ast::Text::as_str)
+                                        .filter(|c| !c.is_empty());
+                                let title = (!b.2.title.is_empty()).then_some(b.2.title.as_str());
+                                let url = b.2.url.as_str();
+                                let open_ok = if !fast.write_word_space("<a") {
+                                    false
+                                } else {
+                                    match (class, title) {
+                                        (None, None) => fast.write_parts_no_space(
+                                            &["href=\"", url, "\">"],
+                                            8 + url.len(),
+                                        ),
+                                        (None, Some(t)) => {
+                                            fast.write_parts_no_space(
+                                                &["href=\"", url, "\""],
+                                                7 + url.len(),
+                                            ) && {
+                                                fast.push_space();
+                                                fast.write_parts_no_space(
+                                                    &["title=\"", t, "\">"],
+                                                    9 + t.len(),
+                                                )
+                                            }
+                                        }
+                                        (Some(c), None) => {
+                                            fast.write_parts_no_space(
+                                                &["href=\"", url, "\""],
+                                                7 + url.len(),
+                                            ) && {
+                                                fast.push_space();
+                                                fast.write_parts_no_space(
+                                                    &["class=\"", c, "\">"],
+                                                    9 + c.len(),
+                                                )
+                                            }
+                                        }
+                                        (Some(c), Some(t)) => {
+                                            fast.write_parts_no_space(
+                                                &["href=\"", url, "\""],
+                                                7 + url.len(),
+                                            ) && {
+                                                fast.push_space();
+                                                fast.write_parts_no_space(
+                                                    &["class=\"", c, "\""],
+                                                    8 + c.len(),
+                                                )
+                                            } && {
+                                                fast.push_space();
+                                                fast.write_parts_no_space(
+                                                    &["title=\"", t, "\">"],
+                                                    9 + t.len(),
+                                                )
+                                            }
+                                        }
+                                    }
+                                };
+                                if !open_ok
+                                    || !write_plain_slice_on(&mut fast, &b.1, wraps)
+                                    || !fast.write_word_no_space("</a>")
+                                {
+                                    fast.rollback(cp);
+                                    bail = Bail::Done;
+                                    break;
+                                }
+                                *i += 1;
+                                continue;
+                            }
+                            Inline::Cite(b)
+                                if can_nest
+                                    && html5
+                                    && b.0.len() == 1
+                                    && is_plain_attr_val(&b.0[0].id)
+                                    && is_plain_ascii_slice(&b.1, wraps) =>
+                            {
+                                let cp = fast.checkpoint();
+                                let id = b.0[0].id.as_str();
+                                let ok = fast.write_word_space("<span")
+                                    && fast.write_word_space("class=\"citation\"")
+                                    && fast.write_parts_no_space(
+                                        &["data-cites=\"", id, "\">"],
+                                        14 + id.len(),
+                                    )
+                                    && write_plain_slice_on(&mut fast, &b.1, wraps)
+                                    && fast.write_word_no_space("</span>");
+                                if !ok {
+                                    fast.rollback(cp);
+                                    bail = Bail::Done;
+                                    break;
+                                }
+                                *i += 1;
+                                continue;
+                            }
+                            _ => {
+                                bail = Bail::Done;
+                                break;
+                            }
                         }
+                    }
+                } else {
+                    bail = Bail::Fallback;
+                }
+                match bail {
+                    Bail::Done => return,
+                    Bail::Escape(text) => {
                         self.text(text);
+                        *i += 1;
                     }
-                    *i += 1;
-                }
-                Inline::Space => {
-                    if wraps {
-                        self.out.space();
-                    } else {
-                        self.out.text_sized(" ", 1);
+                    Bail::Plain(text, followed_by_space) => {
+                        *i += self.emit_plain_str(text, followed_by_space, wraps);
                     }
-                    *i += 1;
+                    Bail::Fallback => {
+                        if !self.emit_one_plain_inline(inlines, i, wraps) {
+                            return;
+                        }
+                    }
                 }
-                Inline::SoftBreak if wraps => {
-                    self.out.space();
-                    *i += 1;
-                }
-                _ => return,
             }
+            return;
+        }
+        while *i < len && self.emit_one_plain_inline(inlines, i, wraps) {}
+    }
+
+    #[inline]
+    fn emit_one_plain_inline(&mut self, inlines: &[Inline], i: &mut usize, wraps: bool) -> bool {
+        match &inlines[*i] {
+            Inline::Str(text) => {
+                if !text.is_empty() {
+                    let flags = text_flags(text);
+                    if flags == 0 || (flags == 4 && !wraps) {
+                        let followed_by_space = wraps
+                            && matches!(
+                                inlines.get(*i + 1),
+                                Some(Inline::Space | Inline::SoftBreak)
+                            );
+                        *i += self.emit_plain_str(text, followed_by_space, wraps);
+                        return true;
+                    }
+                    self.text(text);
+                }
+                *i += 1;
+                true
+            }
+            Inline::Space => {
+                if wraps {
+                    self.out.space();
+                } else {
+                    self.out.text_sized(" ", 1);
+                }
+                *i += 1;
+                true
+            }
+            Inline::SoftBreak if wraps => {
+                self.out.space();
+                *i += 1;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -187,7 +391,7 @@ impl Html<'_> {
             let mut i = 0;
             while i < inlines.len() {
                 let start = i;
-                self.fast_plain_inlines(inlines, &mut i, wraps);
+                self.fast_plain_inlines(inlines, &mut i, wraps, depth);
                 if i == start && i < inlines.len() {
                     self.inline(&inlines[i], depth)?;
                     i += 1;

@@ -102,7 +102,15 @@ impl<'a> Parser<'a> {
             return Err(Stop::Fail);
         };
         let ordered = name == "ol";
-        let clean = self.clean_attrs(attr_range);
+        let list_attr = if ordered {
+            if attr_range.is_empty() {
+                weavon_ast::ListAttributes::default()
+            } else {
+                list_attributes(&self.clean_attrs(attr_range))
+            }
+        } else {
+            weavon_ast::ListAttributes::default()
+        };
         let items = self.nested(|parser| {
             parser.pos += 1;
             let mut items: Vec<Vec<Block>> = Vec::new();
@@ -139,7 +147,7 @@ impl<'a> Parser<'a> {
             .map(|item| fix_plains(item, true))
             .collect();
         out.push(if ordered {
-            Block::ordered_list(list_attributes(&clean), items)
+            Block::ordered_list(list_attr, items)
         } else {
             Block::BulletList(items)
         });
@@ -147,10 +155,36 @@ impl<'a> Parser<'a> {
     }
 
     fn list_item(&mut self, attr_range: AttrRange) -> Parse<Vec<Block>> {
+        if attr_range.is_empty()
+            && self.spans.is_none()
+            && self.depth < self.max_depth
+            && let Some(&t1) = self.tokens.tokens.get(self.pos + 1)
+            && t1.kind() == CompactKind::Text
+            && let Some(&t2) = self.tokens.tokens.get(self.pos + 2)
+            && t2.kind() == CompactKind::Close
+            && self.tokens.resolve(self.input, t2.text) == "li"
+        {
+            let text = self.tokens.resolve(self.input, t1.text);
+            if let Some((_, items, _)) = plain_words_trimmed_edges(text, self.mode, self.extensions)
+            {
+                self.step()?;
+                self.furthest_failure = self.furthest_failure.max(self.pos + 1);
+                self.ended_at_eof = false;
+                self.pos += 3;
+                return Ok(if items.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Block::Plain(items)]
+                });
+            }
+        }
         let was = std::mem::replace(&mut self.in_list_item, true);
         let content = self.blocks_in("li");
         self.in_list_item = was;
         let mut content = content?;
+        if attr_range.is_empty() {
+            return Ok(content);
+        }
         let id = Text::new(attribute(&self.clean_attrs(attr_range), "id").unwrap_or_default());
         if id.is_empty() {
             return Ok(content);

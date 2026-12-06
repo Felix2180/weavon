@@ -148,8 +148,10 @@ pub(crate) fn is_space(c: char) -> bool {
 }
 
 /// Returns true when the text has only white space.
+#[inline]
 pub(crate) fn is_blank(text: &str) -> bool {
-    text.chars().all(is_space)
+    text.bytes()
+        .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
 }
 
 /// How a text token becomes inlines.
@@ -219,6 +221,155 @@ const WORD_CLASS: [u8; 256] = {
     table
 };
 
+/// Single-pass direct splitter for standalone `<tag>text</tag>` elements when
+/// `mode != TextMode::Pre` and no special text extensions (`Smart`, TeX math,
+/// `RawTex`) are enabled.
+///
+/// Returns `Some((leading_edge, trimmed_inlines, trailing_edge))` allocated
+/// directly into an exact-sized `Vec<Inline>` (zero scratch-pool bounce and
+/// zero `drain_trimmed_exact` element copy), or `None` when the full
+/// `quoted_text_inlines` path is required.
+pub(crate) fn plain_words_trimmed_edges(
+    text: &str,
+    mode: TextMode,
+    extensions: Extensions,
+) -> Option<(Option<Inline>, Vec<Inline>, Option<Inline>)> {
+    if mode == TextMode::Pre
+        || extensions.contains(Extension::Smart)
+        || extensions.contains(Extension::TexMathDollars)
+        || extensions.contains(Extension::TexMathSingleBackslash)
+        || extensions.contains(Extension::TexMathDoubleBackslash)
+        || extensions.contains(Extension::RawTex)
+    {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    if len == 0 {
+        return Some((None, Vec::new(), None));
+    }
+    let mut lo = 0usize;
+    let mut left_nl = false;
+    while lo < len && is_space_byte(bytes[lo]) {
+        left_nl |= matches!(bytes[lo], b'\n' | b'\r');
+        lo += 1;
+    }
+    let left_edge = (lo > 0).then_some(if left_nl {
+        Inline::SoftBreak
+    } else {
+        Inline::Space
+    });
+    if lo == len {
+        return Some((left_edge.clone(), Vec::new(), left_edge));
+    }
+    let mut hi = len;
+    let mut right_nl = false;
+    while hi > lo && is_space_byte(bytes[hi - 1]) {
+        right_nl |= matches!(bytes[hi - 1], b'\n' | b'\r');
+        hi -= 1;
+    }
+    let right_edge = (hi < len).then_some(if right_nl {
+        Inline::SoftBreak
+    } else {
+        Inline::Space
+    });
+    let trimmed = &text[lo..hi];
+    let tb = trimmed.as_bytes();
+    let tlen = tb.len();
+    let legacy = mode != TextMode::Attribute;
+    // Scan first word directly without pre-scanning for whitespace count.
+    let mut i = 0usize;
+    let mut first_legacy = false;
+    loop {
+        while i < tlen && (tb[i] as i8) > 0x20 {
+            i += 1;
+        }
+        if i >= tlen {
+            break;
+        }
+        let b = tb[i];
+        if is_space_byte(b) {
+            break;
+        }
+        if legacy && b == 0xC2 && tb.get(i + 1).is_some_and(|n| (0x80..=0x9F).contains(n)) {
+            first_legacy = true;
+        }
+        i += 1;
+    }
+    let first_word = if first_legacy {
+        let mut mapped = Text::with_capacity(i);
+        for ch in trimmed[..i].chars() {
+            mapped.push(legacy_character(ch));
+        }
+        Inline::Str(mapped)
+    } else {
+        Inline::Str(Text::new(&trimmed[..i]))
+    };
+    if i == tlen {
+        return Some((left_edge, vec![first_word], right_edge));
+    }
+    let mut out = Vec::with_capacity((tlen / 2).max(4));
+    out.push(first_word);
+    // Emit separator after first word, then loop over remaining words.
+    loop {
+        let sep = tb[i];
+        if (sep == b' ' || sep == b'\n') && i + 1 < tlen && (tb[i + 1] as i8) > 0x20 {
+            out.push(if sep == b'\n' {
+                Inline::SoftBreak
+            } else {
+                Inline::Space
+            });
+            i += 1;
+        } else {
+            let mut has_nl = matches!(sep, b'\n' | b'\r');
+            i += 1;
+            while i < tlen && is_space_byte(tb[i]) {
+                has_nl |= matches!(tb[i], b'\n' | b'\r');
+                i += 1;
+            }
+            out.push(if has_nl {
+                Inline::SoftBreak
+            } else {
+                Inline::Space
+            });
+            if i >= tlen {
+                break;
+            }
+        }
+        let start = i;
+        let mut has_legacy = false;
+        loop {
+            while i < tlen && (tb[i] as i8) > 0x20 {
+                i += 1;
+            }
+            if i >= tlen {
+                break;
+            }
+            let b = tb[i];
+            if is_space_byte(b) {
+                break;
+            }
+            if legacy && b == 0xC2 && tb.get(i + 1).is_some_and(|n| (0x80..=0x9F).contains(n)) {
+                has_legacy = true;
+            }
+            i += 1;
+        }
+        if has_legacy {
+            let mut mapped = Text::with_capacity(i - start);
+            for ch in trimmed[start..i].chars() {
+                mapped.push(legacy_character(ch));
+            }
+            out.push(Inline::Str(mapped));
+        } else {
+            out.push(Inline::Str(Text::new(&trimmed[start..i])));
+        }
+        if i >= tlen {
+            break;
+        }
+    }
+    Some((left_edge, out, right_edge))
+}
+
 /// Converts a text with no special character and no character that
 /// `legacy_character` changes, as `convert` does, without a character list.
 /// Returns false and appends nothing for another text.
@@ -259,10 +410,18 @@ fn plain_words(text: &str, mode: TextMode, extensions: Extensions, out: &mut Inl
                 }
             } else {
                 loop {
-                    while i < len && WORD_CLASS[bytes[i] as usize] == 0 {
+                    while i < len && (bytes[i] as i8) > 0x20 {
                         i += 1;
                     }
-                    if i < len && WORD_CLASS[bytes[i] as usize] == 3 {
+                    if i >= len {
+                        break;
+                    }
+                    let cls = WORD_CLASS[bytes[i] as usize];
+                    if cls == 0 {
+                        i += 1;
+                        continue;
+                    }
+                    if cls == 3 {
                         if legacy && bytes.get(i + 1).is_some_and(|n| (0x80..=0x9F).contains(n)) {
                             return false;
                         }
@@ -276,11 +435,69 @@ fn plain_words(text: &str, mode: TextMode, extensions: Extensions, out: &mut Inl
             out.push(first);
         }
         while i < len {
-            let cls = WORD_CLASS[bytes[i] as usize];
+            let b = bytes[i];
+            if (b as i8) > 0x20 {
+                let start = i;
+                i += 1;
+                while i < len && (bytes[i] as i8) > 0x20 {
+                    i += 1;
+                }
+                if i == len {
+                    out.0
+                        .push(Inline::Str(weavon_ast::Text::new(&text[start..i])));
+                    break;
+                }
+                let sep = bytes[i];
+                if sep == b' ' || sep == b'\n' {
+                    out.0
+                        .push(Inline::Str(weavon_ast::Text::new(&text[start..i])));
+                    if i + 1 < len && (bytes[i + 1] as i8) > 0x20 {
+                        out.0.push(if sep == b'\n' {
+                            Inline::SoftBreak
+                        } else {
+                            Inline::Space
+                        });
+                        i += 1;
+                    }
+                    continue;
+                }
+                let mut has_legacy = false;
+                loop {
+                    let cls = WORD_CLASS[bytes[i] as usize];
+                    if cls == 1 || cls == 2 {
+                        break;
+                    }
+                    if cls == 3
+                        && legacy
+                        && bytes.get(i + 1).is_some_and(|n| (0x80..=0x9F).contains(n))
+                    {
+                        has_legacy = true;
+                    }
+                    i += 1;
+                    while i < len && (bytes[i] as i8) > 0x20 {
+                        i += 1;
+                    }
+                    if i >= len {
+                        break;
+                    }
+                }
+                if has_legacy {
+                    let mut mapped = Text::with_capacity(i - start);
+                    for ch in text[start..i].chars() {
+                        mapped.push(legacy_character(ch));
+                    }
+                    out.0.push(Inline::Str(mapped));
+                } else {
+                    out.0
+                        .push(Inline::Str(weavon_ast::Text::new(&text[start..i])));
+                }
+                continue;
+            }
+            let cls = WORD_CLASS[b as usize];
             if cls == 1 || cls == 2 {
                 let mut has_nl = cls == 2;
                 i += 1;
-                if i < len {
+                if i < len && (bytes[i] as i8) <= 0x20 {
                     let next_cls = WORD_CLASS[bytes[i] as usize];
                     if next_cls == 1 || next_cls == 2 {
                         has_nl |= next_cls == 2;
@@ -304,17 +521,23 @@ fn plain_words(text: &str, mode: TextMode, extensions: Extensions, out: &mut Inl
                 let start = i;
                 let mut has_legacy = false;
                 loop {
-                    while i < len && WORD_CLASS[bytes[i] as usize] == 0 {
+                    let c = WORD_CLASS[bytes[i] as usize];
+                    if c == 1 || c == 2 {
+                        break;
+                    }
+                    if c == 3
+                        && legacy
+                        && bytes.get(i + 1).is_some_and(|n| (0x80..=0x9F).contains(n))
+                    {
+                        has_legacy = true;
+                    }
+                    i += 1;
+                    while i < len && (bytes[i] as i8) > 0x20 {
                         i += 1;
                     }
-                    if i < len && WORD_CLASS[bytes[i] as usize] == 3 {
-                        if legacy && bytes.get(i + 1).is_some_and(|n| (0x80..=0x9F).contains(n)) {
-                            has_legacy = true;
-                        }
-                        i += 1;
-                        continue;
+                    if i >= len {
+                        break;
                     }
-                    break;
                 }
                 if has_legacy {
                     let mut mapped = Text::with_capacity(i - start);

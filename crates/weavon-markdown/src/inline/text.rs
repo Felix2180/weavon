@@ -66,7 +66,12 @@ impl Inl<'_, '_> {
             }
         }
         self.i = i;
-        out.push(Inline::Str(self.text(start, i)));
+        let slice = self.s.all.get(start..i).unwrap_or("");
+        if let Some(Inline::Str(prev)) = out.last_mut() {
+            prev.push_str(slice);
+        } else {
+            out.push(Inline::Str(Text::new(slice)));
+        }
     }
 
     pub(super) fn whitespace(&mut self, out: &mut Vec<Inline>) {
@@ -453,6 +458,34 @@ impl Inl<'_, '_> {
             return None;
         }
         let start = at + 1;
+        // Fast path for single-line inline math without escapes or comments
+        // (avoids initializing `TokenIndex` over the paragraph).
+        let bytes = self.s.bytes();
+        let scan_end = self.s.hi.min(start + 256);
+        let mut p = start;
+        while p < scan_end {
+            match bytes[p] {
+                b'$' => {
+                    let k = p;
+                    let before = self.s.char_before(k);
+                    if k == start
+                        || before.is_some_and(char::is_whitespace)
+                        || self.s.byte(k + 1).is_some_and(|b| b.is_ascii_digit())
+                    {
+                        return None;
+                    }
+                    crate::step(k - start + 1);
+                    return Some(MathSpan {
+                        display: false,
+                        body: start..k,
+                        after_comment: false,
+                        end: k + 1,
+                    });
+                }
+                b'\\' | b'%' | b'\n' | b'{' | b'}' => break,
+                _ => p += 1,
+            }
+        }
         let MathEnd {
             dollar: k,
             after_comment,
@@ -771,41 +804,8 @@ pub(super) fn join_white_space(mut xs: Vec<Inline>) -> Vec<Inline> {
     xs
 }
 
-/// As [`join_white_space`] for a reused list: the result is a copy of the
-/// exact length, and `buffer` keeps its capacity.
-pub(super) fn join_white_space_from(buffer: &mut Vec<Inline>) -> Vec<Inline> {
-    join_in_place(buffer);
-    let mut out = Vec::with_capacity(buffer.len());
-    out.append(buffer);
-    out
-}
-
-/// As [`normalize`] for a reused list: the result is a copy of the exact
-/// length, and `buffer` keeps its capacity.
-pub(super) fn normalize_from(buffer: &mut Vec<Inline>) -> Vec<Inline> {
-    join_in_place(buffer);
-    let is_space = |x: &Inline| matches!(x, Inline::Space | Inline::SoftBreak);
-    let lead = buffer.iter().take_while(|x| is_space(x)).count();
-    let trail = buffer[lead..]
-        .iter()
-        .rev()
-        .take_while(|x| is_space(x))
-        .count();
-    let end = buffer.len() - trail;
-    buffer.truncate(end);
-    let len = end - lead;
-    let mut out = Vec::with_capacity(len);
-    if lead == 0 {
-        out.append(buffer);
-    } else {
-        out.extend(buffer.drain(lead..));
-        buffer.clear();
-    }
-    out
-}
-
 /// Merges adjacent `Str` inlines and runs of white space in place.
-fn join_in_place(xs: &mut Vec<Inline>) {
+pub(super) fn join_in_place(xs: &mut Vec<Inline>) {
     // Fast scan: if no empty `Str`, no adjacent `Str`s, and no adjacent
     // whitespace items exist, nothing needs merging.
     let mut needs_work = false;

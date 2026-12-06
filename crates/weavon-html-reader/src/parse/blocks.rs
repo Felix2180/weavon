@@ -310,8 +310,7 @@ impl<'a> Parser<'a> {
     }
 
     fn para(&mut self, out: &mut Vec<Block>) -> Parse<()> {
-        let content = self.inlines_in("p")?;
-        let exact = self.finish_inlines_trimmed(content);
+        let exact = self.inlines_in_trimmed_exact("p")?;
         if !exact.is_empty() || self.has(Extension::EmptyParagraphs) {
             out.push(Block::Para(exact));
         }
@@ -332,14 +331,16 @@ impl<'a> Parser<'a> {
         let types =
             attribute(&clean, "epub:type").map_or(0, |types| types.split_whitespace().count());
         attr.classes.truncate(attr.classes.len() - types);
-        let content = self.inlines_in(name)?;
-        let exact = self.finish_inlines_trimmed(content);
+        let exact = self.inlines_in_trimmed_exact(name)?;
         let closed = matches!(
             self.view_at(self.pos.wrapping_sub(1)),
             Some(CompactTokenView::Close(close)) if close == name
         );
         self.heading_ends
             .push(if closed { self.pos - 1 } else { self.pos });
+        if self.depth > 0 {
+            self.has_nested_headings = true;
+        }
         out.push(Block::header(level, attr, exact));
         Ok(())
     }
@@ -360,7 +361,13 @@ impl<'a> Parser<'a> {
             }
             _ => {}
         }
+        if attr.get("role") == Some("main") {
+            self.has_main_div = true;
+        }
         let content = self.blocks_in(name)?;
+        if !attr.id.is_empty() && matches!(content.first(), Some(Block::Header(_))) {
+            self.has_id_div = true;
+        }
         out.push(Block::div(attr, content));
         Ok(())
     }

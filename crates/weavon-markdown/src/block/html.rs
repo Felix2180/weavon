@@ -106,7 +106,15 @@ pub(super) const NON_INTERRUPTING_TAGS: &[&str] =
     &["applet", "area", "audio", "button", "del", "ins", "svg"];
 
 /// Returns the name and the closing flag of an HTML tag at the start of `s`.
+#[inline]
 pub(super) fn html_tag_name(s: &str) -> Option<(Text, bool)> {
+    if !s.starts_with('<') {
+        return None;
+    }
+    html_tag_name_inner(s)
+}
+
+fn html_tag_name_inner(s: &str) -> Option<(Text, bool)> {
     let t = s.strip_prefix('<')?;
     let (closing, t) = match t.strip_prefix('/') {
         Some(rest) => (true, rest),

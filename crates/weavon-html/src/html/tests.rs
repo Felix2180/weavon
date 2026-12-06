@@ -956,3 +956,73 @@ fn native_callouts_and_changes_are_safe_on_a_small_stack() {
         assert!(deep_error.contains("nested too deeply"), "{callouts}");
     }
 }
+
+#[test]
+fn live_html_emission_matches_recorded_and_doc_layout() {
+    let blocks = vec![
+        Block::Para(vec![
+            Inline::Str("adjacent".into()),
+            Inline::Str("".into()),
+            Inline::Str("words".into()),
+            Inline::Space,
+            Inline::Str("a&b<c>".into()),
+            Inline::Space,
+            Inline::Str("café".into()),
+            Inline::SoftBreak,
+            Inline::Str("日本語".into()),
+            Inline::Space,
+            Inline::Str("two  spaces".into()),
+            Inline::Space,
+            Inline::Emph(vec![
+                Inline::Str("emph".into()),
+                Inline::Space,
+                Inline::Str("tail".into()),
+            ]),
+            Inline::Str(".".into()),
+        ]),
+        Block::code_block(
+            Attr::new("", vec!["python".into()], vec![]),
+            "def f(x):\n    return x + 1\n".into(),
+        ),
+    ];
+    let doc = Pandoc {
+        blocks,
+        ..Pandoc::default()
+    };
+    for wrap in [
+        WrapOption::WrapAuto,
+        WrapOption::WrapNone,
+        WrapOption::WrapPreserve,
+    ] {
+        for columns in [12, 24, 72] {
+            let mut options = WriterOptions::default();
+            options.wrap_text = wrap;
+            options.columns = columns;
+            let recorded = write(&doc, &options, &mut Context::pure(), Version::Html5).unwrap();
+            let live = with_forced_live_sink(|| {
+                write(&doc, &options, &mut Context::pure(), Version::Html5).unwrap()
+            });
+            assert_eq!(live, recorded, "wrap={wrap:?} columns={columns}");
+        }
+    }
+    // Also verify output-size limit fails consistently on live and recorded paths.
+    let mut limited = Context::pure();
+    limited.limits.max_output_size = 20;
+    let rec_err = write(
+        &doc,
+        &WriterOptions::default(),
+        &mut limited,
+        Version::Html5,
+    );
+    let mut live_limited = Context::pure();
+    live_limited.limits.max_output_size = 20;
+    let live_err = with_forced_live_sink(|| {
+        write(
+            &doc,
+            &WriterOptions::default(),
+            &mut live_limited,
+            Version::Html5,
+        )
+    });
+    assert!(rec_err.is_err() && live_err.is_err());
+}

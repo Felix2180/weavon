@@ -6,31 +6,46 @@ use crate::syntax::{CharSet, KeywordList, Matcher, Re, Rule, fold_case};
 use super::{Attempt, CaptureSet, Captures, Dynamic, Span, Tokenizer};
 
 impl<'s, 'l> Tokenizer<'s, 'l> {
-    pub(super) fn match_text(&mut self, rule: &'s Rule, matcher: &'s Matcher) -> Attempt<Span> {
+    pub(super) fn match_text(
+        &mut self,
+        rule: &'s Rule,
+        matcher: &'s Matcher,
+        precompiled: Option<&'s regex::Compiled>,
+    ) -> Attempt<Span> {
         let delims = &rule.word_delimiters;
         Ok(match matcher {
             Matcher::DetectChar(c) if !rule.dynamic && c.is_ascii() => {
                 let b = *c as u8;
                 (self.rest().as_bytes().first() == Some(&b))
-                    .then(|| self.take_bytes(1))
+                    .then(|| self.take_ascii(1))
                     .flatten()
             }
             Matcher::Detect2Chars(c, d) if !rule.dynamic && c.is_ascii() && d.is_ascii() => {
                 let bytes = self.rest().as_bytes();
                 (bytes.len() >= 2 && bytes[0] == *c as u8 && bytes[1] == *d as u8)
-                    .then(|| self.take_bytes(2))
+                    .then(|| self.take_ascii(2))
                     .flatten()
             }
             Matcher::DetectChar(c) => self.detect_chars(rule.dynamic, &[*c]),
             Matcher::Detect2Chars(c, d) => self.detect_chars(rule.dynamic, &[*c, *d]),
-            Matcher::AnyChar(set) => self
-                .rest()
-                .chars()
-                .next()
-                .filter(|c| set.contains(*c))
-                .and_then(|_| self.take_chars(1)),
+            Matcher::AnyChar(set) => {
+                let bytes = self.rest().as_bytes();
+                match bytes.first() {
+                    Some(&b) if b < 128 => set
+                        .contains(char::from(b))
+                        .then(|| self.take_ascii(1))
+                        .flatten(),
+                    Some(_) => self
+                        .rest()
+                        .chars()
+                        .next()
+                        .filter(|c| set.contains(*c))
+                        .and_then(|_| self.take_chars(1)),
+                    None => None,
+                }
+            }
             Matcher::RangeDetect(c, d) => self.range_detect(*c, *d),
-            Matcher::RegExpr(re) => return self.reg_expr(rule.dynamic, re),
+            Matcher::RegExpr(re) => return self.reg_expr(rule.dynamic, re, precompiled),
             Matcher::Int => self.number(delims, scan_int),
             Matcher::HlCOct => self.number(delims, scan_oct),
             Matcher::HlCHex => self.number(delims, scan_hex),
@@ -145,7 +160,12 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         found
     }
 
-    fn reg_expr(&mut self, dynamic: bool, re: &'s Re) -> Attempt<Span> {
+    fn reg_expr(
+        &mut self,
+        dynamic: bool,
+        re: &'s Re,
+        precompiled: Option<&'s regex::Compiled>,
+    ) -> Attempt<Span> {
         let rest = self.rest();
         if re.source.starts_with("\\b")
             && let Some(d) = rest.chars().next()
@@ -153,9 +173,12 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         {
             return Ok(None);
         }
-        let compiled = match re.compiled() {
-            Ok(x) => x,
-            Err(e) => return Err(format!("Error compiling regex {}: {e}", re.source)),
+        let compiled = match precompiled {
+            Some(c) => c,
+            None => match re.compiled() {
+                Ok(x) => x,
+                Err(e) => return Err(format!("Error compiling regex {}: {e}", re.source)),
+            },
         };
         if self.regex_budget == 0 {
             return Ok(None);
@@ -181,10 +204,20 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                 plain(&mut regex::DeadEnds::default()),
             )
         } else {
-            let Some(result) =
-                compiled.search(rest, budget, &mut self.dead_ends, self.cursor.byte_pos)
-            else {
-                return Ok(None);
+            let result = if precompiled.is_some() {
+                compiled.search_after_prefix(
+                    rest,
+                    budget,
+                    &mut self.dead_ends,
+                    self.cursor.byte_pos,
+                )
+            } else {
+                let Some(result) =
+                    compiled.search(rest, budget, &mut self.dead_ends, self.cursor.byte_pos)
+                else {
+                    return Ok(None);
+                };
+                result
             };
             #[cfg(test)]
             if let Some((calls, diffs)) = &mut self.compare_engines {

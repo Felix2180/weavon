@@ -330,23 +330,20 @@ impl Html<'_> {
             && !self.obfuscating
             && self.options.identifier_prefix.is_empty()
         {
-            let mut href_buf = [0u8; 32];
-            let mut id_buf = [0u8; 32];
             let mut num_buf = [0u8; 32];
-            let href = fmt_prefixed_usize(&mut href_buf, b"#fn", number);
-            let id = fmt_prefixed_usize(&mut id_buf, b"fnref", number);
             let num = fmt_prefixed_usize(&mut num_buf, b"", number);
+            let nlen = num.len();
             self.out.text_sized("<a", 2);
             self.out.space();
             self.out
-                .text_parts_sized(&["href=\"", href, "\""], 7 + href.len(), 7 + href.len());
+                .text_parts_sized(&["href=\"#fn", num, "\""], 10 + nlen, 10 + nlen);
             self.out.space();
             self.out.text_sized("class=\"footnote-ref\"", 20);
             self.out.space();
             self.out
-                .text_parts_sized(&["id=\"", id, "\""], 5 + id.len(), 5 + id.len());
+                .text_parts_sized(&["id=\"fnref", num, "\""], 10 + nlen, 10 + nlen);
             self.out.space();
-            let tail_len = 24 + num.len() + 10;
+            let tail_len = 34 + nlen;
             self.out.text_parts_sized(
                 &["role=\"doc-noteref\"><sup>", num, "</sup></a>"],
                 tail_len,

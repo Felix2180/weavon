@@ -111,6 +111,12 @@ impl Compiled {
         self.first.as_ref().is_none_or(|first| first.allows(c))
     }
 
+    /// 128-bit mask of ASCII bytes that a match can start with.
+    #[inline(always)]
+    pub(crate) fn ascii_start_mask(&self) -> u128 {
+        self.first.as_ref().map_or(u128::MAX, |first| first.ascii)
+    }
+
     #[inline(always)]
     pub(crate) fn prefix_allows(&self, input: &str) -> bool {
         let bytes = input.as_bytes();
@@ -157,6 +163,18 @@ impl Compiled {
         if !self.prefix_allows(input) {
             return None;
         }
+        Some(self.search_after_prefix(input, max_steps, dead_ends, base))
+    }
+
+    /// Runs the compiled matcher after the caller has already verified
+    /// [`Compiled::prefix_allows`].
+    pub(crate) fn search_after_prefix(
+        &self,
+        input: &str,
+        max_steps: usize,
+        dead_ends: &mut DeadEnds,
+        base: usize,
+    ) -> (Option<RegexMatch>, usize) {
         let mut fast_steps = 0;
         let compiled_key = std::ptr::from_ref(self) as usize;
         if let Some(fast) = &self.fast
@@ -169,12 +187,12 @@ impl Compiled {
                             len,
                             captures: BTreeMap::new(),
                         });
-                        return Some((found, steps));
+                        return (found, steps);
                     }
                     Err(bail) => {
                         fast_steps = bail.steps;
                         if bail.budget_exhausted || fast_steps >= max_steps {
-                            return Some((None, fast_steps.min(max_steps)));
+                            return (None, fast_steps.min(max_steps));
                         }
                         if self.probe {
                             dead_ends.1.insert(compiled_key);
@@ -192,12 +210,12 @@ impl Compiled {
                                 .filter_map(|(group, slot)| Some((group, slot?)))
                                 .collect(),
                         });
-                        return Some((found, steps));
+                        return (found, steps);
                     }
                     Err(bail) => {
                         fast_steps = bail.steps;
                         if bail.budget_exhausted || fast_steps >= max_steps {
-                            return Some((None, fast_steps.min(max_steps)));
+                            return (None, fast_steps.min(max_steps));
                         }
                         if self.probe {
                             dead_ends.1.insert(compiled_key);
@@ -224,7 +242,7 @@ impl Compiled {
         } else {
             fallback_steps
         };
-        Some((found, total_steps))
+        (found, total_steps)
     }
 
     #[cfg(test)]

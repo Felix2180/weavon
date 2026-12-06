@@ -150,6 +150,8 @@ fn read_document(
         &mut notes,
         options,
         &parser.heading_ends,
+        parser.has_nested_headings,
+        parser.has_id_div,
         &position,
         &mut logs,
     );
@@ -163,7 +165,11 @@ fn read_document(
         .into_iter()
         .chain(missing_notes)
         .map(|(_, message)| message);
-    let mut blocks = main_content(blocks);
+    let mut blocks = if parser.has_main_div {
+        main_content(blocks)
+    } else {
+        blocks
+    };
     parser.resolve_iframes(&mut blocks);
     let mut document_meta = Meta::default();
     for (key, value) in parser.meta {
@@ -536,14 +542,266 @@ thread_local! {
     static OWNER_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+#[derive(Default)]
+struct FxHasher(u64);
+
+impl std::hash::Hasher for FxHasher {
+    #[inline(always)]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline(always)]
+    fn write(&mut self, mut bytes: &[u8]) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        let mut hash = self.0;
+        while bytes.len() >= 8 {
+            let chunk = u64::from_ne_bytes([
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            ]);
+            hash = (hash.rotate_left(5) ^ chunk).wrapping_mul(K);
+            bytes = &bytes[8..];
+        }
+        if bytes.len() >= 4 {
+            let chunk = u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            hash = (hash.rotate_left(5) ^ u64::from(chunk)).wrapping_mul(K);
+            bytes = &bytes[4..];
+        }
+        for &b in bytes {
+            hash = (hash.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
+        }
+        self.0 = hash;
+    }
+}
+
+/// Fast heading identifier uniqueness set using `FxHasher` instead of SipHash.
+#[derive(Default)]
+struct FastIdentifierSet {
+    used: std::collections::HashMap<Text, usize, std::hash::BuildHasherDefault<FxHasher>>,
+}
+
+impl FastIdentifierSet {
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            used: std::collections::HashMap::with_capacity_and_hasher(cap, Default::default()),
+        }
+    }
+
+    fn register(&mut self, id: &str) -> bool {
+        if self.used.contains_key(id) {
+            return false;
+        }
+        self.used.insert(Text::new(id), 1);
+        true
+    }
+
+    fn unique(&mut self, base: &str) -> Text {
+        use std::fmt::Write as _;
+        let base = if base.is_empty() { "section" } else { base };
+        let Some(next_slot) = self.used.get_mut(base) else {
+            let text = Text::new(base);
+            self.used.insert(text.clone(), 1);
+            return text;
+        };
+        let initial_next = *next_slot;
+        *next_slot = initial_next + 1;
+        let mut next = initial_next;
+        let mut candidate = Text::with_capacity(base.len() + 8);
+        candidate.push_str(base);
+        candidate.push('-');
+        let prefix_len = candidate.len();
+        loop {
+            candidate.truncate(prefix_len);
+            let _ = write!(candidate, "{next}");
+            next += 1;
+            if !self.used.contains_key(candidate.as_str()) {
+                if next != initial_next + 1
+                    && let Some(slot) = self.used.get_mut(base)
+                {
+                    *slot = next;
+                }
+                self.used.insert(candidate.clone(), 1);
+                return candidate;
+            }
+        }
+    }
+}
+
+fn ascii_auto_identifier_into(
+    inlines: &[Inline],
+    exts: weavon_core::Extensions,
+    out: &mut String,
+) -> bool {
+    struct AsciiId<'a> {
+        out: &'a mut String,
+        gfm: bool,
+        check_emoji_span: bool,
+        in_word: bool,
+        pending_dash: bool,
+        seen_letter: bool,
+    }
+
+    impl AsciiId<'_> {
+        #[inline(always)]
+        fn push_byte(&mut self, b: u8) {
+            self.out.push(char::from(b));
+        }
+
+        #[inline]
+        fn push_space(&mut self) {
+            if self.gfm {
+                self.push_byte(b'-');
+            } else if self.in_word {
+                self.in_word = false;
+                self.pending_dash = true;
+            }
+        }
+
+        #[inline]
+        fn start_word(&mut self) {
+            if !self.in_word {
+                if self.pending_dash && self.seen_letter {
+                    self.push_byte(b'-');
+                }
+                self.pending_dash = false;
+                self.in_word = true;
+            }
+        }
+
+        #[inline]
+        fn push_str(&mut self, s: &str) -> bool {
+            let bytes = s.as_bytes();
+            if self.gfm {
+                for &b in bytes {
+                    if b >= 0x80 {
+                        return false;
+                    }
+                    match b {
+                        b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' => self.push_byte(b),
+                        b'A'..=b'Z' => self.push_byte(b | 0x20),
+                        b' ' | b'\t'..=b'\r' => self.push_byte(b'-'),
+                        _ => {}
+                    }
+                }
+            } else {
+                for &b in bytes {
+                    if b >= 0x80 {
+                        return false;
+                    }
+                    match b {
+                        b'a'..=b'z' => {
+                            self.start_word();
+                            self.seen_letter = true;
+                            self.push_byte(b);
+                        }
+                        b'A'..=b'Z' => {
+                            self.start_word();
+                            self.seen_letter = true;
+                            self.push_byte(b | 0x20);
+                        }
+                        b'0'..=b'9' | b'_' | b'-' | b'.' => {
+                            self.start_word();
+                            if self.seen_letter {
+                                self.push_byte(b);
+                            }
+                        }
+                        b' ' | b'\t'..=b'\r' => self.push_space(),
+                        _ => {}
+                    }
+                }
+            }
+            true
+        }
+
+        fn feed(&mut self, inlines: &[Inline], depth: usize) -> bool {
+            if depth >= 16 {
+                return false;
+            }
+            for inline in inlines {
+                match inline {
+                    Inline::Str(text) | Inline::Math(_, text) => {
+                        if !self.push_str(text) {
+                            return false;
+                        }
+                    }
+                    Inline::Code(b) => {
+                        if !self.push_str(&b.1) {
+                            return false;
+                        }
+                    }
+                    Inline::Space | Inline::SoftBreak | Inline::LineBreak => self.push_space(),
+                    Inline::RawInline(b) if b.0.0 == "html" && b.1.starts_with("<br") => {
+                        self.push_space();
+                    }
+                    Inline::RawInline(..) | Inline::Note(_) => {}
+                    Inline::Span(b) => {
+                        let (attr, content) = &**b;
+                        if self.check_emoji_span
+                            && attr.id.is_empty()
+                            && attr.classes.len() == 1
+                            && attr.classes[0] == "emoji"
+                            && attr.attributes.len() == 1
+                            && attr.attributes[0].0 == "data-emoji"
+                        {
+                            return false;
+                        }
+                        if !self.feed(content, depth + 1) {
+                            return false;
+                        }
+                    }
+                    Inline::Quoted(_, content)
+                    | Inline::Emph(content)
+                    | Inline::Underline(content)
+                    | Inline::Strong(content)
+                    | Inline::Strikeout(content)
+                    | Inline::Superscript(content)
+                    | Inline::Subscript(content)
+                    | Inline::SmallCaps(content) => {
+                        if !self.feed(content, depth + 1) {
+                            return false;
+                        }
+                    }
+                    Inline::Cite(b) => {
+                        if !self.feed(&b.1, depth + 1) {
+                            return false;
+                        }
+                    }
+                    Inline::Link(b) | Inline::Image(b) => {
+                        if !self.feed(&b.1, depth + 1) {
+                            return false;
+                        }
+                    }
+                }
+            }
+            true
+        }
+    }
+
+    out.clear();
+    let gfm = exts.contains(Extension::GfmAutoIdentifiers);
+    let check_emoji_span = gfm || exts.contains(Extension::AsciiIdentifiers);
+    let mut state = AsciiId {
+        out,
+        gfm,
+        check_emoji_span,
+        in_word: false,
+        pending_dash: false,
+        seen_letter: false,
+    };
+    state.feed(inlines, 0)
+}
+
 /// Gives each heading without an identifier an automatic identifier, and
 /// reports an explicit identifier that is in use. Both go in source order, so
 /// a heading of a note comes where the note is, not where it is referenced.
+#[allow(clippy::too_many_arguments)]
 fn identify_headings(
     blocks: &mut Vec<Block>,
     notes: &mut [(Text, Vec<Block>, std::ops::Range<usize>)],
     options: &ReaderOptions,
     ends: &[usize],
+    has_nested_headings: bool,
+    has_id_div: bool,
     position: &dyn Fn(usize) -> SourcePos,
     logs: &mut Vec<(usize, LogMessage)>,
 ) {
@@ -554,26 +812,43 @@ fn identify_headings(
     // Fast single-pass path when there are no notes: headings are already in
     // source order and children are visited before enclosing divs.
     if notes.is_empty() {
-        let mut ids = IdentifierSet::new();
+        let mut ids = FastIdentifierSet::with_capacity(ends.len());
         let mut heading_idx = 0usize;
-        walk_blocks_only(blocks, &mut |block: &mut Block| match block {
-            Block::Header(b) => {
-                let Some(&end) = ends.get(heading_idx) else {
-                    return;
-                };
-                heading_idx += 1;
-                let (_, attr, inlines) = &mut **b;
-                if !attr.id.is_empty() {
-                    if !ids.register(&attr.id) {
-                        logs.push((
-                            end,
-                            LogMessage::DuplicateIdentifier(attr.id.clone(), position(end)),
-                        ));
-                    }
-                } else if automatic {
+        let mut scratch = String::with_capacity(64);
+        let mut handle_header = |attr: &mut weavon_ast::Attr, inlines: &[Inline]| {
+            let Some(&end) = ends.get(heading_idx) else {
+                return;
+            };
+            heading_idx += 1;
+            if !attr.id.is_empty() {
+                if !ids.register(&attr.id) {
+                    logs.push((
+                        end,
+                        LogMessage::DuplicateIdentifier(attr.id.clone(), position(end)),
+                    ));
+                }
+            } else if automatic {
+                if ascii_auto_identifier_into(inlines, options.extensions, &mut scratch) {
+                    attr.id = ids.unique(&scratch);
+                } else {
                     let base = auto_identifier(inlines, options.extensions);
                     attr.id = ids.unique(&base);
                 }
+            }
+        };
+        if !has_nested_headings && !has_id_div {
+            for block in blocks.iter_mut() {
+                if let Block::Header(b) = block {
+                    let (_, attr, inlines) = &mut **b;
+                    handle_header(attr, inlines);
+                }
+            }
+            return;
+        }
+        walk_blocks_only(blocks, &mut |block: &mut Block| match block {
+            Block::Header(b) => {
+                let (_, attr, inlines) = &mut **b;
+                handle_header(attr, inlines);
             }
             Block::Div(b) if !b.0.id.is_empty() => {
                 let (attr, content) = &mut **b;
@@ -1581,5 +1856,33 @@ mod gdocs_integration_tests {
         );
         assert!(out.contains(r#"{"t":"Str","c":"plain"}"#), "{out}");
         assert!(!out.contains("docs-internal-guid"), "{out}");
+    }
+
+    #[test]
+    fn google_docs_detector_ignores_marker_text_and_comments_in_native_mode() {
+        let mut opts = ReaderOptions::default();
+        opts.native_features = true;
+        opts.extensions = Extensions::from_list(&[Extension::NativeSpans]);
+        for html in [
+            r#"<p><span class="c0" style="color:red">red</span> docs-internal-guid-example</p>"#,
+            r#"<!-- lst-kix_example --><p><span class="c0" style="color:red">red</span></p>"#,
+            r#"<!-- docs-internal-guid-123 --><p><span class="c0" style="color:red">red</span></p>"#,
+            r#"<p><span class="c0" style="color:red">red</span> lst-kix_example</p>"#,
+        ] {
+            assert!(!is_google_docs_html(html), "false positive on {html}");
+            let mut ctx = Context::pure().with_compat(CompatMode::Native);
+            let doc = read_html(html, "", &opts, &mut ctx).unwrap();
+            let out = json::value_to_json(&doc.blocks);
+            assert!(
+                out.contains(r#"["",["c0"],[["style","color:red"]]]"#),
+                "styled span lost on {html}: {out}"
+            );
+        }
+        assert!(is_google_docs_html(
+            r#"<ul class="c1 lst-kix_abc-0 start"><li>Item</li></ul>"#
+        ));
+        assert!(is_google_docs_html(
+            r#"<style>.lst-kix_abc-0>li:before{content:"x"}</style><p class="c0">Item</p>"#
+        ));
     }
 }

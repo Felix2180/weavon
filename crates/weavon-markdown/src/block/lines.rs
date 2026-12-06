@@ -182,7 +182,7 @@ pub(crate) struct Ln {
     /// block inside a raw HTML element starts with no copy of its lines.
     pub(super) off: Cell<usize>,
     /// The exclusive end of the line in `src`.
-    end: usize,
+    pub(super) end: usize,
     /// The number of leading spaces. Each level of a nested container asks
     /// for it, so the line keeps it and does not count the spaces again.
     spaces: Cell<usize>,

@@ -11,7 +11,23 @@ impl<'s> Inl<'_, 's> {
             self.find(Find::Char('>'), from + 2)
                 .map_or(from + 2, |k| k + 1)
         } else {
+            // Fast bounded scan for common short autolinks and tags without
+            // running four separate paragraph-wide `find` scans.
+            let bytes = self.s.bytes();
+            let hi = self.s.hi;
+            let limit = (from + 1 + 256).min(hi);
             let mut k = from + 1;
+            while k < limit {
+                match bytes[k] {
+                    b'>' => return (k + 1).min(hi),
+                    b'<' => return k.min(hi),
+                    b'"' | b'\'' => break,
+                    _ => k += 1,
+                }
+            }
+            if k == hi {
+                return hi;
+            }
             loop {
                 let gt = self.find(Find::Char('>'), k).unwrap_or(self.s.len());
                 let lt = self.find(Find::Char('<'), k).unwrap_or(self.s.len());
@@ -410,9 +426,12 @@ impl<'s> Inl<'_, 's> {
             && !image
             && self.s.byte(close + 1) != Some(b'{')
             && !matches!(self.s.byte(open + 1), Some(b'^' | b'['))
-            && self
-                .find(Find::Char('@'), open + 1)
-                .is_none_or(|at| at > close)
+            && if close - open <= 128 {
+                !self.slice(open + 1, close).as_bytes().contains(&b'@')
+            } else {
+                self.find(Find::Char('@'), open + 1)
+                    .is_none_or(|at| at > close)
+            }
         {
             return false;
         }
@@ -536,9 +555,12 @@ impl<'s> Inl<'_, 's> {
         if !image
             && (after != Some(b'[') || self.s.byte(close + 2) == Some(b']'))
             && self.ext(Extension::Citations)
-            && self
-                .find(Find::Char('@'), open + 1)
-                .is_some_and(|at| at < close)
+            && if close - open <= 128 {
+                self.slice(open + 1, close).as_bytes().contains(&b'@')
+            } else {
+                self.find(Find::Char('@'), open + 1)
+                    .is_some_and(|at| at < close)
+            }
         {
             let label = self.slice(open + 1, close);
             let cites = if label.contains(';') {
@@ -655,6 +677,14 @@ impl<'s> Inl<'_, 's> {
         kind: Window,
     ) -> Vec<Inline> {
         crate::step(1);
+        if matches!(kind, Window::Label | Window::Text)
+            && self.depth < self.p.max_depth
+            && self.p.spans.is_none()
+            && let Some(text) = self.s.slice(range.clone())
+            && let Some(fast) = self.p.try_parse_plain_inlines(text)
+        {
+            return fast;
+        }
         let window = self.window(range);
         let ix = self.shared_index();
         self.p

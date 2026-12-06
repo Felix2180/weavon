@@ -16,10 +16,7 @@ pub(crate) use text::{
     AbbreviationEnds, decode_entities, decode_entities_cow, is_comment_block, is_one_comment,
     join_abbreviations, merge, normalize, strip_comments, unescape_cow,
 };
-use text::{
-    SPECIAL_BYTE, drain_merged, entity_at, join_white_space_from, normalize_from, raw_content,
-    trim_inlines,
-};
+use text::{SPECIAL_BYTE, drain_merged, entity_at, join_in_place, raw_content, trim_inlines};
 
 use crate::block::SPACE;
 use std::borrow::Cow;
@@ -327,11 +324,37 @@ enum Find {
     Ender(char, usize),
 }
 
+/// Shared lookup tables with a dirty flag so untouched parses reset in O(1).
+#[derive(Default)]
+pub(crate) struct TablesCell(RefCell<Tables>);
+
+impl TablesCell {
+    #[inline(always)]
+    pub(super) fn borrow(&self) -> std::cell::Ref<'_, Tables> {
+        self.0.borrow()
+    }
+
+    #[inline(always)]
+    pub(super) fn borrow_mut(&self) -> std::cell::RefMut<'_, Tables> {
+        let mut t = self.0.borrow_mut();
+        t.dirty = true;
+        t
+    }
+
+    #[inline(always)]
+    fn reset(&self) {
+        let mut t = self.0.borrow_mut();
+        if t.dirty {
+            t.reset();
+        }
+    }
+}
+
 /// The memo of one parse, and the lookup tables that it shares with the
 /// sub-parses of windows of its buffer.
 #[derive(Default)]
 struct Index {
-    tables: Rc<RefCell<Tables>>,
+    tables: Rc<TablesCell>,
     /// The memo of failed attempts, with the largest depth of a failure.
     /// A failure holds at each depth that is not larger. If the depth limit
     /// did not stop a parse inside the attempt, a smaller depth gives the
@@ -385,6 +408,8 @@ fn find_slot(kind: Find) -> Option<usize> {
 /// match past the end of the window is no match.
 #[derive(Default)]
 pub(crate) struct Tables {
+    /// True once any field has been populated since the last reset.
+    dirty: bool,
     /// For each `[`, the byte index of its `]`, or `u32::MAX`.
     brackets: Vec<u32>,
     brackets_ready: bool,
@@ -431,6 +456,7 @@ impl Tables {
     /// Empties the tables for a new buffer. All collections keep their capacity,
     /// except `code_runs_large` which is reset if it grew past the retained-key cap.
     fn reset(&mut self) {
+        self.dirty = false;
         self.brackets_ready = false;
         self.code_runs_ready = false;
         for runs in &mut self.code_runs_small {
@@ -618,22 +644,28 @@ impl Parser {
         let old_dashes = smart && self.ext(Extension::OldDashes);
         let only_dot = self.abbreviation_ends.is_only_dot();
 
-        // Pass 1 (register-only): validate every byte, check `--`, `...`,
-        // `  \n`, and abbreviations while counting exact inline count. Avoids
-        // building/dropping any `Inline` on non-plain text and eliminates the
-        // scratch-buffer copy on plain text.
         let len = bytes.len();
+        if len > (u32::MAX >> 1) as usize || !self.can_read() {
+            return None;
+        }
+        // Single-pass validation with direct disjoint borrow of `self.plain_spans`
+        // (zero stack memset, zero take/restore on bail, single-word fast path).
+        let spans = &mut self.plain_spans;
+        let abbrev_ends = &self.abbreviation_ends;
         let mut i = 0usize;
         let mut inline_count = 0usize;
+        let mut spans_ready = false;
         while i < len {
             let word_start = i;
-            while i < len {
+            loop {
+                while i < len && PLAIN_CLASS[usize::from(bytes[i])] == 0 {
+                    i += 1;
+                }
+                if i >= len {
+                    break;
+                }
                 let b = bytes[i];
                 let cls = PLAIN_CLASS[usize::from(b)];
-                if cls == 0 {
-                    i += 1;
-                    continue;
-                }
                 if cls == 1 {
                     break;
                 }
@@ -661,8 +693,13 @@ impl Parser {
                 i += 1;
             }
             let word_end = i;
-            inline_count += 1;
             if i == len {
+                if !spans_ready {
+                    crate::step(text.len());
+                    return Some(vec![Inline::Str(Text::new(trimmed))]);
+                }
+                inline_count += 1;
+                spans.push((word_start as u32, (word_end as u32) << 1));
                 break;
             }
             let mut has_newline = false;
@@ -697,7 +734,7 @@ impl Parser {
                 let maybe = if only_dot {
                     last_byte == b'.'
                 } else {
-                    self.abbreviation_ends.may_end_ascii(last_byte)
+                    abbrev_ends.may_end_ascii(last_byte)
                 };
                 if maybe {
                     let mut tail_start = word_end;
@@ -709,47 +746,31 @@ impl Parser {
                             break;
                         }
                     }
-                    if self
-                        .abbreviation_ends
-                        .contains(&trimmed[tail_start..word_end])
-                    {
+                    if abbrev_ends.contains(&trimmed[tail_start..word_end]) {
                         return None;
                     }
                 }
             }
-            inline_count += 1;
+            if !spans_ready {
+                spans.clear();
+                spans_ready = true;
+            }
+            spans.push((
+                word_start as u32,
+                ((word_end as u32) << 1) | u32::from(has_newline),
+            ));
+            inline_count += 2;
         }
 
-        if !self.can_read() {
-            return None;
-        }
         crate::step(text.len());
-        if inline_count == 1 {
-            return Some(vec![Inline::Str(Text::new(trimmed))]);
-        }
-
-        // Pass 2: split validated ASCII directly into exact-capacity output.
         let mut out = Vec::with_capacity(inline_count);
-        i = 0;
-        while i < len {
-            let word_start = i;
-            while i < len && bytes[i] > b' ' {
-                i += 1;
-            }
-            out.push(Inline::Str(Text::new(&trimmed[word_start..i])));
-            if i == len {
-                break;
-            }
-            if bytes[i] == b' ' && i + 1 < len && bytes[i + 1] > b' ' {
-                out.push(Inline::Space);
-                i += 1;
-            } else {
-                let mut has_newline = false;
-                while i < len && bytes[i] <= b' ' {
-                    has_newline |= bytes[i] == b'\n';
-                    i += 1;
-                }
-                out.push(if has_newline {
+        let word_count = spans.len();
+        for (idx, &(ws, we_nl)) in spans.iter().enumerate() {
+            let start = ws as usize;
+            let end = (we_nl >> 1) as usize;
+            out.push(Inline::Str(Text::new(&trimmed[start..end])));
+            if idx + 1 < word_count {
+                out.push(if (we_nl & 1) != 0 {
                     Inline::SoftBreak
                 } else {
                     Inline::Space
@@ -809,7 +830,7 @@ impl Parser {
         // The tables of the last parse serve again when no window kept them.
         let tables = match self.spare_tables.take() {
             Some(tables) if Rc::strong_count(&tables) == 1 && Rc::weak_count(&tables) == 0 => {
-                tables.borrow_mut().reset();
+                tables.reset();
                 tables
             }
             _ => Rc::default(),
@@ -832,21 +853,32 @@ impl Parser {
         kind: Window,
         depth: usize,
     ) -> Vec<Inline> {
-        let buffer = self.inline_buffers.pop().unwrap_or_default();
+        let cap = ((slice.hi - slice.lo) / 4).max(4);
         let mut inl = Inl::new(self, slice, ix, in_link, depth);
         inl.window = kind;
-        let mut seq = inl.seq_into(buffer);
+        let (mut out, needs_join, maybe_abbrev) = inl.seq_into_tracked(Vec::with_capacity(cap));
         inl.recycle_buffers();
-        let mut out = match kind {
-            Window::Text | Window::Label => normalize_from(&mut seq),
-            Window::Content | Window::Element => join_white_space_from(&mut seq),
-        };
-        seq.clear();
-        self.inline_buffers.push(seq);
+        if needs_join {
+            join_in_place(&mut out);
+        }
+        if matches!(kind, Window::Text | Window::Label) {
+            while matches!(out.last(), Some(Inline::Space | Inline::SoftBreak)) {
+                out.pop();
+            }
+            let lead = out
+                .iter()
+                .take_while(|x| matches!(x, Inline::Space | Inline::SoftBreak))
+                .count();
+            if lead > 0 {
+                out.drain(..lead);
+            }
+        }
         if self.ext(Extension::EastAsianLineBreaks) {
             out.retain(|x| !matches!(x, Inline::RawInline(b) if b.0.as_str() == NOTHING));
         }
-        if self.ext(Extension::Smart) {
+        if self.ext(Extension::Smart)
+            && (maybe_abbrev || needs_join || self.abbreviation_ends.has_empty())
+        {
             return join_abbreviations(out, &self.abbreviations, &self.abbreviation_ends);
         }
         out
@@ -1322,35 +1354,109 @@ impl<'s> Inl<'_, 's> {
     }
 
     fn seq(&mut self) -> Vec<Inline> {
-        self.seq_into(Vec::new())
+        self.seq_into_tracked(Vec::new()).0
     }
 
-    /// As [`Inl::seq`], into the empty list `out`.
-    fn seq_into(&mut self, mut out: Vec<Inline>) -> Vec<Inline> {
+    /// Checks whether byte `bytes[k]` is an ordinary literal character inside
+    /// `seq_into_tracked` / `inline_into_buffer` (when `AutolinkBareUris` is off).
+    #[inline(always)]
+    fn is_plain_seq_byte(bytes: &[u8], k: usize, hi: usize, flags: u8) -> bool {
+        const SMART: u8 = 1 << 0;
+        const OLD_DASHES: u8 = 1 << 1;
+        const CITATIONS: u8 = 1 << 2;
+        const EMOJI: u8 = 1 << 3;
+        const MARK: u8 = 1 << 4;
+        const XTAGS: u8 = 1 << 5;
+        const CRITIC: u8 = 1 << 6;
+        let b = bytes[k];
+        if !SEQ_FAST_STOP[usize::from(b)] {
+            return true;
+        }
+        match b {
+            b'.' => {
+                (flags & SMART) == 0 || k + 2 >= hi || bytes[k + 1] != b'.' || bytes[k + 2] != b'.'
+            }
+            b'-' => {
+                let next = if k + 1 < hi { bytes[k + 1] } else { 0 };
+                ((flags & CITATIONS) == 0 || next != b'@')
+                    && ((flags & SMART) == 0
+                        || (next != b'-' && ((flags & OLD_DASHES) == 0 || !next.is_ascii_digit())))
+            }
+            b':' => (flags & EMOJI) == 0,
+            b'=' => (flags & MARK) == 0 || k + 1 >= hi || bytes[k + 1] != b'=',
+            b'!' => k + 1 >= hi || bytes[k + 1] != b'[',
+            b'#' => (flags & XTAGS) == 0,
+            b'{' => (flags & CRITIC) == 0,
+            _ => false,
+        }
+    }
+
+    /// Parses inlines into `out`, tracking whether `join_in_place` or
+    /// `join_abbreviations` may still have work to do.
+    fn seq_into_tracked(&mut self, mut out: Vec<Inline>) -> (Vec<Inline>, bool, bool) {
         let bytes = self.s.bytes();
         let allow_fast = !self.at_limit() && !self.ext(Extension::AutolinkBareUris);
-        let critic = self.ext(Extension::XCriticmarkup);
+        let smart = self.ext(Extension::Smart);
+        let only_dot = self.p.abbreviation_ends.is_only_dot();
+        let seq_flags = u8::from(smart)
+            | (u8::from(smart && self.ext(Extension::OldDashes)) << 1)
+            | (u8::from(self.ext(Extension::Citations)) << 2)
+            | (u8::from(self.ext(Extension::Emoji)) << 3)
+            | (u8::from(self.ext(Extension::Mark)) << 4)
+            | (u8::from(self.ext(Extension::XTags)) << 5)
+            | (u8::from(self.ext(Extension::XCriticmarkup)) << 6);
+        let simple_nl = !self.ext(Extension::HardLineBreaks)
+            && !self.ext(Extension::IgnoreLineBreaks)
+            && !self.ext(Extension::EastAsianLineBreaks);
+        let mut prev_kind = 0u8; // 0 = other, 1 = Str, 2 = ws
+        let mut needs_join = false;
+        let mut maybe_abbrev = false;
         while self.i < self.s.hi && self.p.can_read() {
             let hi = self.s.hi;
             if allow_fast {
                 let b = bytes[self.i];
-                if !SEQ_FAST_STOP[usize::from(b)] {
+                if Self::is_plain_seq_byte(bytes, self.i, hi, seq_flags) {
                     let start = self.i;
                     let mut k = start + 1;
-                    if critic {
-                        while k < hi && !SPECIAL_BYTE[usize::from(bytes[k])] && bytes[k] != b'{' {
-                            k += 1;
-                        }
-                    } else {
-                        while k < hi && !SPECIAL_BYTE[usize::from(bytes[k])] {
-                            k += 1;
-                        }
+                    while k < hi && Self::is_plain_seq_byte(bytes, k, hi, seq_flags) {
+                        k += 1;
                     }
                     self.i = k;
                     crate::step(1 + (k - start));
-                    out.push(Inline::Str(Text::new(
-                        self.s.all.get(start..k).unwrap_or(""),
-                    )));
+                    let slice = self.s.all.get(start..k).unwrap_or("");
+                    if prev_kind == 1
+                        && let Some(Inline::Str(prev)) = out.last_mut()
+                    {
+                        prev.push_str(slice);
+                    } else {
+                        out.push(Inline::Str(Text::new(slice)));
+                        prev_kind = 1;
+                    }
+                    if smart {
+                        let last_b = bytes[k - 1];
+                        if only_dot {
+                            if last_b == b'.' && k < hi && bytes[k] == b' ' {
+                                maybe_abbrev = true;
+                            }
+                        } else if self.p.abbreviation_ends.may_end_ascii(last_b) {
+                            maybe_abbrev = true;
+                        }
+                    }
+                    if k + 1 < hi {
+                        let sep = bytes[k];
+                        if sep == b' ' && !matches!(bytes[k + 1], b' ' | b'\t' | b'\n') {
+                            self.i = k + 1;
+                            crate::step(1);
+                            out.push(Inline::Space);
+                            prev_kind = 2;
+                        } else if sep == b'\n' && simple_nl && !matches!(bytes[k + 1], b' ' | b'\t')
+                        {
+                            self.i = k + 1;
+                            crate::step(1);
+                            out.push(Inline::SoftBreak);
+                            prev_kind = 2;
+                        }
+                    }
                     continue;
                 }
                 if b == b' '
@@ -1359,17 +1465,74 @@ impl<'s> Inl<'_, 's> {
                 {
                     self.i += 1;
                     crate::step(1);
+                    if prev_kind == 2 {
+                        needs_join = true;
+                    }
                     out.push(Inline::Space);
+                    prev_kind = 2;
+                    continue;
+                }
+                if b == b'\n'
+                    && simple_nl
+                    && self.i + 1 < hi
+                    && !matches!(bytes[self.i + 1], b' ' | b'\t')
+                {
+                    self.i += 1;
+                    crate::step(1);
+                    if prev_kind == 2 {
+                        needs_join = true;
+                    }
+                    out.push(Inline::SoftBreak);
+                    prev_kind = 2;
                     continue;
                 }
             }
             let start = self.i;
+            let before = out.len();
             self.inline(InlineDestination::Result, &mut out);
             if self.i == start {
                 self.i = self.s.next_pos(self.i);
             }
+            let added = out.len() - before;
+            if added == 1 {
+                match &out[before] {
+                    Inline::Str(s) => {
+                        if s.is_empty() || prev_kind == 1 {
+                            needs_join = true;
+                        }
+                        if smart {
+                            maybe_abbrev = true;
+                        }
+                        prev_kind = 1;
+                    }
+                    Inline::Space | Inline::SoftBreak | Inline::LineBreak => {
+                        if prev_kind == 2 {
+                            needs_join = true;
+                        }
+                        prev_kind = 2;
+                    }
+                    Inline::Emph(_)
+                    | Inline::Strong(_)
+                    | Inline::Strikeout(_)
+                    | Inline::Superscript(_)
+                    | Inline::Subscript(_)
+                    | Inline::Quoted(..) => {
+                        if smart {
+                            maybe_abbrev = true;
+                        }
+                        prev_kind = 0;
+                    }
+                    _ => prev_kind = 0,
+                }
+            } else if added > 1 {
+                needs_join = true;
+                if smart {
+                    maybe_abbrev = true;
+                }
+                prev_kind = 0;
+            }
         }
-        out
+        (out, needs_join, maybe_abbrev)
     }
 
     /// Returns the context flags that change the result of a sequence: inside
@@ -1627,7 +1790,7 @@ impl<'s> Inl<'_, 's> {
         if handled {
             return;
         }
-        if self.bare_uri(out) {
+        if self.ext(Extension::AutolinkBareUris) && self.bare_uri(out) {
             return;
         }
         self.str_run(out);

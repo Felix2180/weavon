@@ -281,7 +281,7 @@ impl TextSpan {
     }
 
     /// Resolves this span against `input` and `arena`.
-    #[inline]
+    #[inline(always)]
     pub fn resolve<'a>(self, input: &'a str, arena: &'a str) -> &'a str {
         if self.len == 0 || self.is_wide() {
             return "";
@@ -436,7 +436,7 @@ pub struct CompactTokens {
 
 impl CompactTokens {
     /// Resolves a [`TextSpan`] against `input` and `self.arena`.
-    #[inline]
+    #[inline(always)]
     pub fn resolve<'a>(&'a self, input: &'a str, span: TextSpan) -> &'a str {
         if span.is_wide() {
             let idx = (span.start & !ARENA_BIT) as usize;
@@ -482,7 +482,7 @@ impl CompactTokens {
     }
 
     /// Returns a resolved view of the token at `index`.
-    #[inline]
+    #[inline(always)]
     pub fn view<'a>(&'a self, input: &'a str, index: usize) -> Option<CompactTokenView<'a>> {
         let tok = *self.tokens.get(index)?;
         let text = self.resolve(input, tok.text);
@@ -675,15 +675,27 @@ const FLAG_ENTITY_CHAR: u8 = 1 << 6;
 const FLAG_NON_CANONICAL: u8 = 1 << 7;
 
 const SWAR_ONES: u64 = u64::from_ne_bytes([0x01; 8]);
+#[cfg(test)]
+const SWAR_LOWS: u64 = u64::from_ne_bytes([0x7f; 8]);
 const SWAR_HIGHS: u64 = u64::from_ne_bytes([0x80; 8]);
 
-#[inline]
+#[inline(always)]
 fn swar_eq(word: u64, byte: u8) -> u64 {
     let x = word ^ (SWAR_ONES * u64::from(byte));
     x.wrapping_sub(SWAR_ONES) & !x & SWAR_HIGHS
 }
 
+/// Sets bit 7 of every byte lane in `word` that equals `byte`, with zero
+/// cross-lane borrow so `count_ones()` is always exact (even on `<=======`).
+#[cfg(test)]
+#[inline(always)]
+fn swar_eq_exact(word: u64, byte: u8) -> u64 {
+    let x = word ^ (SWAR_ONES * u64::from(byte));
+    !((x & SWAR_LOWS).wrapping_add(SWAR_LOWS) | x) & SWAR_HIGHS
+}
+
 /// Counts occurrences of `<` and `=` in `bytes` using 8-byte SWAR chunks.
+#[cfg(test)]
 #[inline]
 fn count_lt_and_eq(bytes: &[u8]) -> (usize, usize) {
     let mut tags = 0usize;
@@ -691,8 +703,8 @@ fn count_lt_and_eq(bytes: &[u8]) -> (usize, usize) {
     let (chunks, remainder) = bytes.as_chunks::<8>();
     for chunk in chunks {
         let w = u64::from_ne_bytes(*chunk);
-        tags += swar_eq(w, b'<').count_ones() as usize;
-        eqs += swar_eq(w, b'=').count_ones() as usize;
+        tags += swar_eq_exact(w, b'<').count_ones() as usize;
+        eqs += swar_eq_exact(w, b'=').count_ones() as usize;
     }
     for &b in remainder {
         if b == b'<' {
@@ -827,12 +839,15 @@ struct CompactLexer<'a> {
 /// Splits `input` into a `Copy`, zero-drop [`CompactTokens`] stream along with
 /// a conservative `all_canonical` hint.
 pub fn tokenize_compact(input: &str) -> (CompactTokens, bool) {
-    let (tags, eqs) = count_lt_and_eq(input.as_bytes());
+    // Conservative capacity estimates avoid a full pre-pass over `input` and
+    // prevent adversarial over-reservation on inputs like `<=======...`.
+    let token_cap = (input.len() / 16).clamp(16, 1 << 20);
+    let attr_cap = (input.len() / 32).clamp(8, 1 << 19);
     let mut lexer = CompactLexer {
         input,
         byte: 0,
-        tokens: Vec::with_capacity(2 * tags + 1),
-        attrs: Vec::with_capacity(eqs),
+        tokens: Vec::with_capacity(token_cap),
+        attrs: Vec::with_capacity(attr_cap),
         arena: String::new(),
         wide_spans: Vec::new(),
         text: TextBuf::Empty,
@@ -1158,33 +1173,61 @@ impl<'a> CompactLexer<'a> {
     }
 
     /// The input after `<`.
+    #[inline]
     fn tag_open(&mut self, mark: usize) {
-        let head = self.head();
-        match head {
-            '!' => {
+        let bytes = self.input.as_bytes();
+        let Some(&b0) = bytes.get(self.byte) else {
+            self.push_text_range(mark..self.byte, mark);
+            return;
+        };
+        if b0.is_ascii_lowercase() {
+            let name_start = self.byte;
+            let mut p = name_start + 1;
+            while p < bytes.len() && (bytes[p].is_ascii_lowercase() || bytes[p].is_ascii_digit()) {
+                p += 1;
+            }
+            if p < bytes.len() {
+                let bp = bytes[p];
+                if bp == b'>' && (b0 != b's' || &bytes[name_start..p] != b"script") {
+                    self.byte = p + 1;
+                    let span = encode_span(name_start, p - name_start, false, &mut self.wide_spans);
+                    self.push_token(CompactKind::Open, span, AttrRange::default(), mark);
+                    return;
+                }
+                if (BYTE_FLAGS[usize::from(bp)] & FLAG_WHITE) != 0
+                    && (b0 != b's' || &bytes[name_start..p] != b"script")
+                {
+                    let name_span =
+                        encode_span(name_start, p - name_start, false, &mut self.wide_spans);
+                    self.byte = p;
+                    self.tag_after_name(mark, name_span, TagType::Normal, false);
+                    return;
+                }
+            }
+            let tag_type = if b0 == b's' && self.at_script() {
+                TagType::Script
+            } else {
+                TagType::Normal
+            };
+            self.byte = name_start + 1;
+            self.tag(mark, name_start, tag_type, false);
+            return;
+        }
+        match b0 {
+            b'/' => {
+                self.byte += 1;
+                self.close_tag_open(mark);
+            }
+            b'!' => {
                 let bang_byte = self.byte;
                 self.byte += 1;
                 self.markup_declaration(mark, bang_byte);
             }
-            '/' => {
-                self.byte += 1;
-                self.close_tag_open(mark);
-            }
-            _ if head.is_alphabetic() => {
-                let tag_type = if self.at_script() {
-                    TagType::Script
-                } else {
-                    TagType::Normal
-                };
-                let name_start = self.byte;
-                self.advance();
-                self.tag(mark, name_start, tag_type, false);
-            }
-            '>' => {
+            b'>' => {
                 self.byte += 1;
                 self.push_text_range(mark..self.byte, mark);
             }
-            '?' => {
+            b'?' => {
                 let q_byte = self.byte;
                 self.byte += 1;
                 let next = self.head();
@@ -1195,7 +1238,21 @@ impl<'a> CompactLexer<'a> {
                     self.push_text_range(mark..self.byte, mark);
                 }
             }
-            _ => self.push_text_range(mark..self.byte, mark),
+            _ => {
+                let head = self.head();
+                if head.is_alphabetic() {
+                    let tag_type = if matches!(b0, b's' | b'S') && self.at_script() {
+                        TagType::Script
+                    } else {
+                        TagType::Normal
+                    };
+                    let name_start = self.byte;
+                    self.advance();
+                    self.tag(mark, name_start, tag_type, false);
+                } else {
+                    self.push_text_range(mark..self.byte, mark);
+                }
+            }
         }
     }
 
@@ -1216,7 +1273,27 @@ impl<'a> CompactLexer<'a> {
     }
 
     /// The input after `</`.
+    #[inline]
     fn close_tag_open(&mut self, mark: usize) {
+        let bytes = self.input.as_bytes();
+        if let Some(&b0) = bytes.get(self.byte)
+            && b0.is_ascii_lowercase()
+        {
+            let name_start = self.byte;
+            let mut p = name_start + 1;
+            while p < bytes.len() && (bytes[p].is_ascii_lowercase() || bytes[p].is_ascii_digit()) {
+                p += 1;
+            }
+            if p < bytes.len() && bytes[p] == b'>' {
+                self.byte = p + 1;
+                let span = encode_span(name_start, p - name_start, false, &mut self.wide_spans);
+                self.push_token(CompactKind::Close, span, AttrRange::default(), mark);
+                return;
+            }
+            self.byte = name_start + 1;
+            self.tag(mark, name_start, TagType::Normal, true);
+            return;
+        }
         let head = self.head();
         if head.is_alphabetic() || head == '?' || head == '!' {
             let name_start = self.byte;
@@ -1362,7 +1439,6 @@ impl<'a> CompactLexer<'a> {
     fn tag(&mut self, mark: usize, name_start: usize, tag_type: TagType, is_close: bool) {
         let bytes = self.input.as_bytes();
         let xml = tag_type == TagType::Xml;
-        let normal = tag_type == TagType::Normal;
         let name_mask = if xml {
             FLAG_NAME_END | FLAG_XML_Q
         } else {
@@ -1412,6 +1488,101 @@ impl<'a> CompactLexer<'a> {
             }
             return;
         }
+        self.tag_after_name(mark, name_span, tag_type, is_close);
+    }
+
+    fn tag_after_name(
+        &mut self,
+        mark: usize,
+        name_span: TextSpan,
+        tag_type: TagType,
+        is_close: bool,
+    ) {
+        let bytes = self.input.as_bytes();
+        let xml = tag_type == TagType::Xml;
+        let normal = tag_type == TagType::Normal;
+        // Fast path for normal open tags with standard double-quoted attributes
+        // (lowercase ASCII keys, values free of `&` / `"`). Falls back to the
+        // full state machine on any unusual syntax.
+        let attr_start = self.attrs.len();
+        if !is_close
+            && normal
+            && self.byte < bytes.len()
+            && (BYTE_FLAGS[usize::from(bytes[self.byte])] & FLAG_WHITE) != 0
+        {
+            let saved_byte = self.byte;
+            let mut p = saved_byte;
+            let mut fast_ok = false;
+            loop {
+                while p < bytes.len() && (BYTE_FLAGS[usize::from(bytes[p])] & FLAG_WHITE) != 0 {
+                    p += 1;
+                }
+                if p >= bytes.len() {
+                    break;
+                }
+                if bytes[p] == b'>' {
+                    p += 1;
+                    fast_ok = true;
+                    break;
+                }
+                let key_start = p;
+                while p < bytes.len() {
+                    let b = bytes[p];
+                    if b.is_ascii_lowercase() || b == b'-' || b == b'_' || b.is_ascii_digit() {
+                        p += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if p == key_start
+                    || p + 1 >= bytes.len()
+                    || bytes[p] != b'='
+                    || bytes[p + 1] != b'"'
+                {
+                    break;
+                }
+                let key_end = p;
+                let val_start = p + 2;
+                let val_end = find_two_bytes(bytes, val_start, b'"', b'&');
+                if val_end >= bytes.len() || bytes[val_end] != b'"' {
+                    break;
+                }
+                let key_span =
+                    encode_span(key_start, key_end - key_start, false, &mut self.wide_spans);
+                let val_span =
+                    encode_span(val_start, val_end - val_start, false, &mut self.wide_spans);
+                self.attrs.push(CompactAttr {
+                    key: key_span,
+                    value: val_span,
+                });
+                p = val_end + 1;
+                if p >= bytes.len() {
+                    break;
+                }
+                if bytes[p] == b'>' {
+                    p += 1;
+                    fast_ok = true;
+                    break;
+                }
+                if (BYTE_FLAGS[usize::from(bytes[p])] & FLAG_WHITE) == 0 {
+                    break;
+                }
+            }
+            if fast_ok {
+                self.byte = p;
+                let attr_range = AttrRange {
+                    start: attr_start as u32,
+                    len: (self.attrs.len() - attr_start) as u32,
+                };
+                self.push_token(CompactKind::Open, name_span, attr_range, mark);
+                if tag_type == TagType::Script {
+                    self.script_body();
+                }
+                return;
+            }
+            self.attrs.truncate(attr_start);
+            self.byte = saved_byte;
+        }
         let att_name_mask = if xml {
             FLAG_ATT_NAME_END | FLAG_XML_Q
         } else {
@@ -1422,7 +1593,6 @@ impl<'a> CompactLexer<'a> {
         } else {
             FLAG_UNQUOTED_END
         };
-        let attr_start = self.attrs.len();
         let mut open_name = false;
         let mut cur_val = TextBuf::Empty;
         let mut has_val = false;
@@ -2464,5 +2634,16 @@ mod tests {
         assert_eq!(tokens.source_slice(input, src_span), Some("hello_world"));
         assert_eq!(tokens.resolve(input, arena_span), "ARENA_TEXT");
         assert_eq!(tokens.source_slice(input, arena_span), None);
+    }
+
+    #[test]
+    fn count_lt_and_eq_has_no_swar_borrow_overcount() {
+        assert_eq!(count_lt_and_eq(b"<======="), (1, 7));
+        assert_eq!(count_lt_and_eq(b"<=======<======="), (2, 14));
+        assert_eq!(count_lt_and_eq(b"<<<<<<<<"), (8, 0));
+        assert_eq!(count_lt_and_eq(b"========"), (0, 8));
+        assert_eq!(count_lt_and_eq(b"a<b=c<d=e<f=g<h="), (4, 4));
+        let repeated = "<=======".repeat(128);
+        assert_eq!(count_lt_and_eq(repeated.as_bytes()), (128, 128 * 7));
     }
 }

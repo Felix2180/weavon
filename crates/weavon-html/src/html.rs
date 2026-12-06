@@ -87,7 +87,7 @@ pub(crate) fn write_with_slides(
     } else {
         output_sink(width, context)
     };
-    writer.out.reserve(doc.blocks.len().saturating_mul(128));
+    writer.out.reserve(doc.blocks.len().saturating_mul(256));
     if let Some(slides) = slides {
         let untitled = Block::header(
             slides.level,
@@ -140,6 +140,19 @@ pub(crate) fn write_with_slides(
     if options.prefer_ascii {
         // Pandoc measures line widths before it writes character references.
         out = ascii_references(&out);
+    }
+    #[cfg(test)]
+    if options.template.is_none() && context.deadline().is_none() && !is_forcing_live_sink() {
+        let mut live_ctx = Context::pure().with_compat(context.compat_mode());
+        live_ctx.limits = context.limits;
+        let live = with_forced_live_sink(|| {
+            write_with_slides(doc, options, &mut live_ctx, version, format)
+        })?;
+        assert_eq!(
+            live.as_str(),
+            out.as_str(),
+            "live HTML emission differed from recorded layout"
+        );
     }
     Ok(out.into())
 }
@@ -229,15 +242,53 @@ fn render_fragment(
     if options.prefer_ascii {
         out = weavon_ast::Text::from(ascii_references(&out));
     }
+    #[cfg(test)]
+    if context.deadline().is_none() && !is_forcing_live_sink() {
+        let mut live_ctx = Context::pure().with_compat(context.compat_mode());
+        live_ctx.limits = context.limits;
+        let (live, live_hl) =
+            with_forced_live_sink(|| render_fragment(blocks, options, &mut live_ctx, version))?;
+        assert_eq!(
+            live.as_str(),
+            out.as_str(),
+            "live HTML fragment emission differed from recorded layout"
+        );
+        assert_eq!(live_hl, writer.wrote_highlighting);
+    }
     Ok((out, writer.wrote_highlighting))
+}
+
+#[cfg(test)]
+thread_local! {
+    static FORCE_LIVE_SINK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn is_forcing_live_sink() -> bool {
+    FORCE_LIVE_SINK.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(crate) fn with_forced_live_sink<T>(f: impl FnOnce() -> T) -> T {
+    struct Guard(bool);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            FORCE_LIVE_SINK.with(|flag| flag.set(self.0));
+        }
+    }
+    let prev = FORCE_LIVE_SINK.with(|flag| flag.replace(true));
+    let _guard = Guard(prev);
+    f()
 }
 
 /// Returns the sink of a fragment: it lays the text out at `width` as the
 /// writer writes it, within the output limit and the deadline of the
-/// context. A test build records the text, so that `finish_output` can
-/// compare the layout of the sink with the layout of the document.
+/// context. A test build records the text unless `FORCE_LIVE_SINK` is active,
+/// so that `finish_output` compares recorded layout against `Doc` while the
+/// caller also checks live `try_fast_line` emission byte-for-byte.
 fn output_sink(width: Option<usize>, context: &Context) -> Sink {
-    if cfg!(test) {
+    #[cfg(test)]
+    if !is_forcing_live_sink() {
         return Sink::recorder();
     }
     let limit = usize::try_from(context.limits.max_output_size).unwrap_or(usize::MAX);
@@ -623,66 +674,53 @@ impl Html<'_> {
         }
     }
 
-    /// Writes the start tag of an element with borrowed `(key, value)` pairs.
-    pub(crate) fn open_str(&mut self, name: &str, attrs: &[(&str, &str)]) {
+    /// Writes a start or void tag with attribute pairs and closing suffix.
+    fn write_tag_attrs<K: AsRef<str>, V: AsRef<str>>(
+        &mut self,
+        name: &str,
+        attrs: &[(K, V)],
+        close_suffix: &str,
+    ) {
         let Some((last, init)) = attrs.split_last() else {
-            self.open_empty(name);
+            if close_suffix == "\">" {
+                self.open_empty(name);
+            } else {
+                self.out.text_parts(&["<", name, " />"]);
+            }
             return;
         };
         write_tag_open_prefix(&mut self.out, name);
-        for &(key, value) in init {
+        for (key, value) in init {
             self.out.space();
-            write_attr_token(&mut self.out, key, value, "\"");
+            write_attr_token(&mut self.out, key.as_ref(), value.as_ref(), "\"");
         }
         self.out.space();
-        write_attr_token(&mut self.out, last.0, last.1, "\">");
+        write_attr_token(
+            &mut self.out,
+            last.0.as_ref(),
+            last.1.as_ref(),
+            close_suffix,
+        );
+    }
+
+    /// Writes the start tag of an element with borrowed `(key, value)` pairs.
+    pub(crate) fn open_str(&mut self, name: &str, attrs: &[(&str, &str)]) {
+        self.write_tag_attrs(name, attrs, "\">");
     }
 
     /// Writes the start tag of an element: `<name attr="value">`.
     pub(crate) fn open(&mut self, name: &str, attrs: &[(String, String)]) {
-        let Some((last, init)) = attrs.split_last() else {
-            self.open_empty(name);
-            return;
-        };
-        write_tag_open_prefix(&mut self.out, name);
-        for (key, value) in init {
-            self.out.space();
-            write_attr_token(&mut self.out, key, value, "\"");
-        }
-        self.out.space();
-        write_attr_token(&mut self.out, &last.0, &last.1, "\">");
+        self.write_tag_attrs(name, attrs, "\">");
     }
 
     /// Writes an empty element with borrowed `(key, value)` pairs: `<name attr="value" />`.
     pub(crate) fn void_str(&mut self, name: &str, attrs: &[(&str, &str)]) {
-        let Some((last, init)) = attrs.split_last() else {
-            self.out.text_parts(&["<", name, " />"]);
-            return;
-        };
-        write_tag_open_prefix(&mut self.out, name);
-        for &(key, value) in init {
-            self.out.space();
-            write_attr_token(&mut self.out, key, value, "\"");
-        }
-        self.out.space();
-        write_attr_token(&mut self.out, last.0, last.1, "\" />");
+        self.write_tag_attrs(name, attrs, "\" />");
     }
 
     /// Writes an empty element: `<name attr="value" />`.
     pub(crate) fn void(&mut self, name: &str, attrs: &[(String, String)]) {
-        let Some((last, init)) = attrs.split_last() else {
-            self.out.text_parts(&["<", name, " />"]);
-            return;
-        };
-        self.out.text_parts(&["<", name]);
-        for (key, value) in init {
-            self.out.space();
-            self.out
-                .text_parts(&[key, "=\"", &escape_attribute_borrowed(value), "\""]);
-        }
-        self.out.space();
-        self.out
-            .text_parts(&[&last.0, "=\"", &escape_attribute_borrowed(&last.1), "\" />"]);
+        self.write_tag_attrs(name, attrs, "\" />");
     }
 
     fn tag_start(&mut self, name: &str, attrs: &[(String, String)]) {

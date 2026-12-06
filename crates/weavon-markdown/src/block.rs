@@ -54,14 +54,116 @@ use crate::inline::FastHashMap;
 use crate::tokens::{BracketRegion, TokenIndex, TokenRules, View};
 use weavon_core::shared::{auto_identifier, parse_roman_numeral};
 
-/// The format name of a placeholder inline that holds raw Markdown text.
+/// The format name of a placeholder inline that indexes `Parser::pending_inlines`.
 pub(crate) const PLACEHOLDER: &str = "\u{0}markdown";
 
-/// Tells whether `format` is a phase-1 placeholder format.
+/// Encodes a pending inline index as a compact ASCII decimal `Text` (inline in
+/// `CompactString`, zero heap allocation).
 #[inline]
-pub(crate) fn is_placeholder_format(format: &Format) -> bool {
-    let s = format.as_str();
-    s.is_empty() || s.starts_with(PLACEHOLDER)
+pub(crate) fn encode_placeholder_index(mut idx: usize) -> Text {
+    let mut buf = [0u8; 20];
+    let mut start = buf.len();
+    loop {
+        start -= 1;
+        buf[start] = b'0' + (idx % 10) as u8;
+        idx /= 10;
+        if idx == 0 {
+            break;
+        }
+    }
+    Text::new(std::str::from_utf8(&buf[start..]).unwrap_or("0"))
+}
+
+/// Decodes a phase-1 placeholder inline into its `Parser::pending_inlines` index.
+#[inline]
+pub(crate) fn placeholder_index(format: &Format, text: &Text) -> Option<usize> {
+    if format.as_str() != PLACEHOLDER {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut acc = 0usize;
+    for &b in bytes {
+        let digit = b.checked_sub(b'0')?;
+        if digit > 9 {
+            return None;
+        }
+        acc = acc.checked_mul(10)?.checked_add(usize::from(digit))?;
+    }
+    Some(acc)
+}
+
+/// Raw source text of a deferred inline run, borrowing the shared document
+/// buffer when contiguous lines allow zero-copy slicing.
+#[derive(Clone)]
+pub(crate) enum PendingText {
+    Shared(Rc<str>, usize, usize),
+    Owned(Text),
+}
+
+impl PendingText {
+    #[inline]
+    pub(crate) fn as_str(&self) -> &str {
+        match self {
+            PendingText::Shared(src, start, end) => src.get(*start..*end).unwrap_or(""),
+            PendingText::Owned(s) => s.as_str(),
+        }
+    }
+}
+
+/// Typed phase-1 deferred inline work item stored in `Parser::pending_inlines`.
+#[derive(Clone)]
+pub(crate) struct PendingInline {
+    pub(crate) text: PendingText,
+    pub(crate) source_line: u32,
+    pub(crate) directory: Option<Text>,
+    pub(crate) skip_plain: bool,
+    pub(crate) no_trailing_newline: bool,
+}
+
+/// Returns the contiguous slice `(src, start, end)` if all `lines` come from
+/// the same shared buffer separated by single `'\n'` bytes with no modification.
+#[inline]
+fn contiguous_lines_span(lines: &[Ln]) -> Option<(&Rc<str>, usize, usize)> {
+    let first = lines.first()?;
+    let start = first.off.get();
+    let mut prev_end = first.end;
+    let src_bytes = first.src.as_bytes();
+    for line in &lines[1..] {
+        if !Rc::ptr_eq(&line.src, &first.src)
+            || line.off.get() != prev_end + 1
+            || src_bytes.get(prev_end) != Some(&b'\n')
+        {
+            return None;
+        }
+        prev_end = line.end;
+    }
+    Some((&first.src, start, prev_end))
+}
+
+/// Fast guard for whether a line starting with `first_byte` at `ind` could
+/// possibly begin an ordered list item (digits, `(`, `#`, `@`, or single
+/// ASCII letter / Roman numeral followed by `.` or `)`).
+#[inline]
+fn may_start_ordered_list(bytes: &[u8], ind: usize, first_byte: u8) -> bool {
+    if first_byte.is_ascii_digit() || matches!(first_byte, b'(' | b'#' | b'@') {
+        return true;
+    }
+    if !first_byte.is_ascii_alphabetic() {
+        return false;
+    }
+    let Some(&second) = bytes.get(ind + 1) else {
+        return false;
+    };
+    if matches!(second, b'.' | b')') {
+        return true;
+    }
+    const fn is_roman_byte(b: u8) -> bool {
+        matches!(b | 0x20, b'i' | b'v' | b'x' | b'l' | b'c' | b'd' | b'm')
+    }
+    is_roman_byte(first_byte) && is_roman_byte(second)
 }
 
 /// Raw source text of a pending heading, borrowing the shared line buffer when
@@ -117,6 +219,15 @@ pub(crate) struct Parser {
     log: Vec<LogMessage>,
     pub refs: FastHashMap<Text, (Target, Attr)>,
     pub header_refs: FastHashMap<Text, Target>,
+    /// Deferred implicit header reference entries `(pending_header_idx, id)`
+    /// materialized lazily into `header_refs` only on a reference lookup miss.
+    pub(crate) pending_header_refs: Vec<(usize, Text)>,
+    /// ASCII first-byte bitmask of lowercased pending header reference keys.
+    pub(crate) header_first_bytes: u128,
+    /// True if any pending header reference starts with a non-ASCII character.
+    pub(crate) header_has_non_ascii: bool,
+    /// True once `pending_header_refs` has been flushed into `header_refs`.
+    pub(crate) header_refs_ready: bool,
     /// The largest number of characters of a key of `refs` or `header_refs`.
     pub longest_key: usize,
     pub notes: FastHashMap<Rc<str>, (NoteBody, u64)>,
@@ -222,8 +333,12 @@ pub(crate) struct Parser {
     pub(crate) emphasis_buffers: Vec<Vec<Inline>>,
     /// Reusable temporary string buffer for key normalization and lookups.
     pub(crate) scratch: Text,
+    /// Reusable buffer for ASCII heading auto-identifier generation.
+    pub(crate) id_buf: String,
+    /// Reusable word-span buffer for `try_parse_plain_inlines`.
+    pub(crate) plain_spans: Vec<(u32, u32)>,
     /// The lookup tables of the last inline parse, for the next one.
-    pub(crate) spare_tables: Option<Rc<RefCell<crate::inline::Tables>>>,
+    pub(crate) spare_tables: Option<Rc<crate::inline::TablesCell>>,
     /// `true` when the top-level block loop reads a YAML metadata string that
     /// has no trailing newline, so the last line cannot end a block that
     /// requires a line ending and a trailing backslash stays literal text.
@@ -233,6 +348,17 @@ pub(crate) struct Parser {
     pub(crate) no_trailing_newline: bool,
     /// Deferred heading metadata indexed by negative `Block::Header` levels.
     pub(crate) pending_headers: Vec<PendingHeader>,
+    /// Deferred inline payloads indexed by `PLACEHOLDER` raw inlines.
+    pub(crate) pending_inlines: Vec<PendingInline>,
+    /// Counter bumped whenever phase-1 creates a `RawBlock("tex")` or grid
+    /// table that requires phase-2 processing even without `pending_inlines`.
+    pub(crate) phase2_extra: usize,
+    /// Top-level document block indices that contain a `PendingHeader`.
+    top_header_blocks: Vec<usize>,
+    /// Top-level document block indices that require phase-2 resolution.
+    top_resolve_blocks: Vec<usize>,
+    /// True while parsing the top-level document block list in `parse_document`.
+    tracking_top: bool,
     /// Reusable `Vec<Ln>` buffers for lists, quotes, definitions, and notes.
     pub(crate) ln_buffers: Vec<Vec<Ln>>,
     /// The source spans, for `Context::track_source_spans`.
@@ -293,6 +419,10 @@ impl Parser {
             log: Vec::new(),
             refs: FastHashMap::default(),
             header_refs: FastHashMap::default(),
+            pending_header_refs: Vec::new(),
+            header_first_bytes: 0,
+            header_has_non_ascii: false,
+            header_refs_ready: false,
             longest_key: 0,
             notes: FastHashMap::default(),
             expansion_left: u64::MAX,
@@ -340,10 +470,17 @@ impl Parser {
             memo_buffers: Vec::new(),
             emphasis_buffers: Vec::new(),
             scratch: Text::default(),
+            id_buf: String::with_capacity(64),
+            plain_spans: Vec::with_capacity(32),
             spare_tables: None,
             no_final_newline: false,
             no_trailing_newline: false,
             pending_headers: Vec::new(),
+            pending_inlines: Vec::new(),
+            phase2_extra: 0,
+            top_header_blocks: Vec::new(),
+            top_resolve_blocks: Vec::new(),
+            tracking_top: false,
             ln_buffers: Vec::new(),
             spans: None,
             track_spans: false,
@@ -384,47 +521,44 @@ impl Parser {
             )
     }
 
+    fn push_pending(&mut self, text: PendingText, skip_plain: bool) -> Inline {
+        let directory = if self.ext(Extension::RebaseRelativePaths) {
+            let dir = self.source_directory();
+            (!dir.is_empty()).then(|| Text::new(dir))
+        } else {
+            None
+        };
+        let idx = self.pending_inlines.len();
+        self.pending_inlines.push(PendingInline {
+            text,
+            source_line: self.source_line,
+            directory,
+            skip_plain,
+            no_trailing_newline: self.no_trailing_newline,
+        });
+        Inline::raw_inline(Format::new(PLACEHOLDER), encode_placeholder_index(idx))
+    }
+
     /// Makes a placeholder inline for raw Markdown text.
-    pub(crate) fn placeholder(&self, text: &str) -> Inline {
-        self.placeholder_owned(text.into())
+    pub(crate) fn placeholder(&mut self, text: &str) -> Inline {
+        self.push_pending(PendingText::Owned(Text::new(text)), false)
     }
 
     /// Makes a placeholder inline from an already-owned `Text`, avoiding a copy.
-    pub(crate) fn placeholder_owned(&self, text: Text) -> Inline {
-        let rebase = self.ext(Extension::RebaseRelativePaths);
-        // `source_line` is only read for example-list references (`@key`), and
-        // `inline_directory` only when `RebaseRelativePaths` is enabled. When
-        // neither can apply (and the paragraph ends with a normal line break),
-        // an empty `Format` avoids allocating a `String`.
-        if !rebase && !self.no_trailing_newline && !text.contains('@') {
-            return Inline::raw_inline(Format::new(""), text);
-        }
-        let directory = if rebase { self.source_directory() } else { "" };
-        // The name is `PLACEHOLDER`, an optional `!` when the last line has no
-        // trailing newline, the line and the directory. The digits are written
-        // by hand, because this runs for each paragraph.
-        let mut name = Text::with_capacity(
-            PLACEHOLDER.len() + usize::from(self.no_trailing_newline) + 11 + directory.len(),
-        );
-        name.push_str(PLACEHOLDER);
-        if self.no_trailing_newline {
-            name.push('!');
-        }
-        let mut digits = [0u8; 10];
-        let mut start = digits.len();
-        let mut line = self.source_line;
-        loop {
-            start -= 1;
-            digits[start] = b'0' + (line % 10) as u8;
-            line /= 10;
-            if line == 0 {
-                break;
-            }
-        }
-        name.extend(digits[start..].iter().map(|d| char::from(*d)));
-        name.push(':');
-        name.push_str(directory);
-        Inline::raw_inline(Format::new(name), Text::new(text))
+    #[allow(dead_code)]
+    pub(crate) fn placeholder_owned(&mut self, text: Text) -> Inline {
+        self.push_pending(PendingText::Owned(text), false)
+    }
+
+    /// Makes a zero-copy placeholder inline borrowing `src[start..end]`.
+    pub(crate) fn placeholder_shared(
+        &mut self,
+        src: Rc<str>,
+        start: usize,
+        end: usize,
+        skip_plain: bool,
+    ) -> Inline {
+        self.push_pending(PendingText::Shared(src, start, end), skip_plain)
     }
 
     /// Tells whether `text` has no constructs that depend on forward references,
@@ -469,53 +603,47 @@ impl Parser {
     /// Parses `text` eagerly when safe, otherwise returns a single-element
     /// placeholder list for phase 2.
     pub(crate) fn inline_or_placeholder(&mut self, text: &str) -> Vec<Inline> {
+        self.resolve_or_defer_text(text, None, true)
+    }
+
+    /// Unified eager/deferred inline decision for both paragraphs and cells.
+    /// When `shared` is `Some((src, start, end))` covering `text`, deferral
+    /// borrows `src` directly with zero copy.
+    fn resolve_or_defer_text(
+        &mut self,
+        text: &str,
+        shared: Option<(&Rc<str>, usize, usize)>,
+        may_block_eager: bool,
+    ) -> Vec<Inline> {
         if self.depth + 8 < self.max_depth && !self.ext(Extension::RebaseRelativePaths) {
             if let Some(fast) = self.try_parse_plain_inlines(text) {
                 return fast;
             }
-            if !text
-                .as_bytes()
-                .iter()
-                .any(|&b| matches!(b, b'[' | b'@' | b'\\' | b'$' | b'<' | b'^' | b'{'))
+            if !may_block_eager
+                || !text
+                    .as_bytes()
+                    .iter()
+                    .any(|&b| matches!(b, b'[' | b'@' | b'\\' | b'$' | b'<' | b'^' | b'{'))
             {
                 return self.parse_inlines_skip_plain(text);
             }
-            return vec![self.placeholder_non_plain(text)];
+            return vec![match shared {
+                Some((src, start, end)) => {
+                    self.placeholder_shared(Rc::clone(src), start, end, true)
+                }
+                None => self.placeholder_non_plain(text),
+            }];
         }
-        vec![self.placeholder(text)]
+        vec![match shared {
+            Some((src, start, end)) => self.placeholder_shared(Rc::clone(src), start, end, false),
+            None => self.placeholder(text),
+        }]
     }
 
     /// Like [`Parser::placeholder`], marking the text as already known not to
     /// be plain ASCII so phase 2 skips `try_parse_plain_inlines`.
-    pub(crate) fn placeholder_non_plain(&self, text: &str) -> Inline {
-        let rebase = self.ext(Extension::RebaseRelativePaths);
-        if !rebase && !self.no_trailing_newline && !text.contains('@') {
-            return Inline::raw_inline(Format::new("\u{0}markdown?"), Text::new(text));
-        }
-        let directory = if rebase { self.source_directory() } else { "" };
-        let mut name = Text::with_capacity(
-            PLACEHOLDER.len() + 1 + usize::from(self.no_trailing_newline) + 11 + directory.len(),
-        );
-        name.push_str(PLACEHOLDER);
-        name.push('?');
-        if self.no_trailing_newline {
-            name.push('!');
-        }
-        let mut digits = [0u8; 10];
-        let mut start = digits.len();
-        let mut line = self.source_line;
-        loop {
-            start -= 1;
-            digits[start] = b'0' + (line % 10) as u8;
-            line /= 10;
-            if line == 0 {
-                break;
-            }
-        }
-        name.extend(digits[start..].iter().map(|d| char::from(*d)));
-        name.push(':');
-        name.push_str(directory);
-        Inline::raw_inline(Format::new(name), Text::new(text))
+    pub(crate) fn placeholder_non_plain(&mut self, text: &str) -> Inline {
+        self.push_pending(PendingText::Owned(Text::new(text)), true)
     }
 
     pub(crate) fn rebase_inline_target(&self, target: Text) -> Text {
@@ -628,7 +756,12 @@ impl Parser {
             start = self.mmd_title_block(&lines);
         }
         let rest = lines.get(start..).unwrap_or(&[]);
-        let mut blocks = self.blocks(rest)?;
+        self.top_header_blocks.clear();
+        self.top_resolve_blocks.clear();
+        self.tracking_top = true;
+        let blocks = self.blocks(rest);
+        self.tracking_top = false;
+        let mut blocks = blocks?;
         if let Some(state) = self.spans.as_mut() {
             state.blocks_done = true;
         }
@@ -642,12 +775,14 @@ impl Parser {
         for value in meta.0.values_mut() {
             self.assign_meta_header_ids(value);
         }
-        self.assign_header_ids(&mut blocks);
+        let top_headers = std::mem::take(&mut self.top_header_blocks);
+        self.assign_top_header_ids(&mut blocks, &top_headers);
         for (key, value) in std::mem::take(&mut meta.0) {
             let value = self.resolve_meta(value);
             meta.insert(key, value);
         }
-        self.resolve_document(&mut blocks);
+        let top_resolve = std::mem::take(&mut self.top_resolve_blocks);
+        self.resolve_document(&mut blocks, &top_resolve);
         if let Some(error) = self.read_error.take() {
             return Err(error);
         }
@@ -802,7 +937,24 @@ impl Parser {
                 .as_ref()
                 .filter(|state| !state.blocks_done)
                 .map(|state| (out.len(), state.recorder.mark(), state.line_start(line)));
+            let track_this = self.depth == 1 && self.tracking_top;
+            let mark_out = out.len();
+            let mark_pending_inlines = self.pending_inlines.len();
+            let mark_pending_headers = self.pending_headers.len();
+            let mark_phase2_extra = self.phase2_extra;
             let used = self.block_at(lines, i, prev_blank, fences, &mut out)?;
+            if track_this && out.len() > mark_out {
+                let headers_grew = self.pending_headers.len() > mark_pending_headers;
+                if headers_grew {
+                    self.top_header_blocks.extend(mark_out..out.len());
+                }
+                if headers_grew
+                    || self.pending_inlines.len() > mark_pending_inlines
+                    || self.phase2_extra > mark_phase2_extra
+                {
+                    self.top_resolve_blocks.extend(mark_out..out.len());
+                }
+            }
             if let Some((count, mark, start)) = before {
                 self.record_block_span(
                     lines.get(i..i + used.max(1)).unwrap_or(&[]),
@@ -949,7 +1101,7 @@ impl Parser {
             out.push(Block::HorizontalRule);
             return Ok(1);
         }
-        if (first_byte.is_ascii_alphanumeric() || matches!(first_byte, b'(' | b'#' | b'@'))
+        if may_start_ordered_list(s.as_bytes(), ind, first_byte)
             && let Some(n) = self.list(rest, false, out)?
         {
             return Ok(n);
@@ -1274,87 +1426,52 @@ impl Parser {
         }
         let may_have_tag = (para_flags & (LN_HAS_LT | LN_HAS_BSLASH)) != 0;
         let may_block_eager = (para_flags & LN_HAS_EAGER_BLOCKER) != 0;
-        let inlines = match para_lines {
-            [only] => {
-                let text = only.t();
-                if may_have_tag
-                    && let Some(k) = self.inline_block_tag(text)
-                    && let Some(n) = self.paragraph_before_tag(lines, text, k, out)?
-                {
+        let inlines = if let Some((src, raw_start, raw_end)) = contiguous_lines_span(para_lines) {
+            let text = src.get(raw_start..raw_end).unwrap_or("");
+            if may_have_tag
+                && let Some(k) = self.inline_block_tag(text)
+                && let Some(n) = self.paragraph_before_tag(lines, text, k, out)?
+            {
+                return Ok(n);
+            }
+            let prev_no_nl = std::mem::replace(&mut self.no_trailing_newline, is_last_no_nl);
+            let trimmed = Self::trim_start_space(text);
+            let trim_delta = text.len() - trimmed.len();
+            let res = self.resolve_or_defer_text(
+                trimmed,
+                Some((src, raw_start + trim_delta, raw_end)),
+                may_block_eager,
+            );
+            self.no_trailing_newline = prev_no_nl;
+            res
+        } else {
+            // Join into a reusable scratch buffer first so eager multi-line
+            // paragraphs (e.g. blockquotes) do not allocate a temporary String.
+            let mut scratch = std::mem::take(&mut self.scratch);
+            scratch.clear();
+            for (idx, line) in para_lines.iter().enumerate() {
+                if idx > 0 {
+                    scratch.push('\n');
+                }
+                scratch.push_str(line.t());
+            }
+            if may_have_tag && let Some(k) = self.inline_block_tag(&scratch) {
+                let owned = scratch.clone();
+                self.scratch = scratch;
+                if let Some(n) = self.paragraph_before_tag(lines, &owned, k, out)? {
                     return Ok(n);
                 }
                 let prev_no_nl = std::mem::replace(&mut self.no_trailing_newline, is_last_no_nl);
-                let trimmed = Self::trim_start_space(text);
-                let res = if self.depth + 8 < self.max_depth
-                    && !self.ext(Extension::RebaseRelativePaths)
-                {
-                    if !may_block_eager {
-                        self.try_parse_plain_inlines(trimmed)
-                            .unwrap_or_else(|| self.parse_inlines_skip_plain(trimmed))
-                    } else if trimmed
-                        .as_bytes()
-                        .iter()
-                        .any(|&b| matches!(b, b'[' | b'@' | b'\\' | b'$' | b'<' | b'^' | b'{'))
-                    {
-                        vec![self.placeholder_non_plain(trimmed)]
-                    } else {
-                        self.try_parse_plain_inlines(trimmed)
-                            .unwrap_or_else(|| self.parse_inlines_skip_plain(trimmed))
-                    }
-                } else {
-                    vec![self.placeholder(trimmed)]
-                };
+                let res = self.inline_or_placeholder(Self::trim_start_space(&owned));
                 self.no_trailing_newline = prev_no_nl;
                 res
-            }
-            _ => {
-                // Join into a reusable scratch buffer first so eager multi-line
-                // paragraphs (e.g. blockquotes) do not allocate a temporary String.
-                let mut scratch = std::mem::take(&mut self.scratch);
-                scratch.clear();
-                for (idx, line) in para_lines.iter().enumerate() {
-                    if idx > 0 {
-                        scratch.push('\n');
-                    }
-                    scratch.push_str(line.t());
-                }
-                if may_have_tag && let Some(k) = self.inline_block_tag(&scratch) {
-                    let owned = scratch.clone();
-                    self.scratch = scratch;
-                    if let Some(n) = self.paragraph_before_tag(lines, &owned, k, out)? {
-                        return Ok(n);
-                    }
-                    let prev_no_nl =
-                        std::mem::replace(&mut self.no_trailing_newline, is_last_no_nl);
-                    let res = self.inline_or_placeholder(Self::trim_start_space(&owned));
-                    self.no_trailing_newline = prev_no_nl;
-                    res
-                } else {
-                    let prev_no_nl =
-                        std::mem::replace(&mut self.no_trailing_newline, is_last_no_nl);
-                    let trimmed = Self::trim_start_space(&scratch);
-                    let inlines =
-                        if self.depth + 8 < self.max_depth
-                            && !self.ext(Extension::RebaseRelativePaths)
-                        {
-                            if !may_block_eager {
-                                self.try_parse_plain_inlines(trimmed)
-                                    .unwrap_or_else(|| self.parse_inlines_skip_plain(trimmed))
-                            } else if trimmed.as_bytes().iter().any(|&b| {
-                                matches!(b, b'[' | b'@' | b'\\' | b'$' | b'<' | b'^' | b'{')
-                            }) {
-                                vec![self.placeholder_non_plain(trimmed)]
-                            } else {
-                                self.try_parse_plain_inlines(trimmed)
-                                    .unwrap_or_else(|| self.parse_inlines_skip_plain(trimmed))
-                            }
-                        } else {
-                            vec![self.placeholder(trimmed)]
-                        };
-                    self.no_trailing_newline = prev_no_nl;
-                    self.scratch = scratch;
-                    inlines
-                }
+            } else {
+                let prev_no_nl = std::mem::replace(&mut self.no_trailing_newline, is_last_no_nl);
+                let trimmed = Self::trim_start_space(&scratch);
+                let inlines = self.resolve_or_defer_text(trimmed, None, may_block_eager);
+                self.no_trailing_newline = prev_no_nl;
+                self.scratch = scratch;
+                inlines
             }
         };
         if boundary == ParagraphBoundary::Paragraph
@@ -1401,10 +1518,18 @@ impl Parser {
     fn first_pass_inlines(&mut self, text: &str) -> Vec<Inline> {
         let refs = std::mem::take(&mut self.refs);
         let header_refs = std::mem::take(&mut self.header_refs);
+        let pending_header_refs = std::mem::take(&mut self.pending_header_refs);
+        let header_first_bytes = std::mem::replace(&mut self.header_first_bytes, 0);
+        let header_has_non_ascii = std::mem::replace(&mut self.header_has_non_ascii, false);
+        let header_refs_ready = std::mem::replace(&mut self.header_refs_ready, false);
         let notes = std::mem::take(&mut self.notes);
         let inlines = self.without_effects(|p| p.parse_inlines(text));
         self.refs = refs;
         self.header_refs = header_refs;
+        self.pending_header_refs = pending_header_refs;
+        self.header_first_bytes = header_first_bytes;
+        self.header_has_non_ascii = header_has_non_ascii;
+        self.header_refs_ready = header_refs_ready;
         self.notes = notes;
         inlines
     }

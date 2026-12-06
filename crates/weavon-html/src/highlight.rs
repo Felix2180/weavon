@@ -7,7 +7,7 @@ use weavon_ast::{Attr, Text};
 use weavon_core::{Context, Error, LogMessage, Result, WriterOptions};
 use weavon_highlight::{
     FormatOptions, HighlightError, HtmlVersion, MAX_THEME_BYTES, Registry, SliceSession,
-    SourceLine, Style, Syntax, TokenType, html_block, html_inline, tokenize_slices,
+    SourceLine, Style, Syntax, TokenType, html_block, html_inline,
 };
 
 /// Adds the syntax definition files of the options to the embedded
@@ -489,15 +489,18 @@ fn stream_html_fast<'s>(
     };
     let line_count = if let Some(syntax) = syntax {
         if let Some(session) = session {
-            session.tokenize_slices(syntax, code, depth, |line, kind, text| {
-                renderer.token(line, kind, text);
-            })?;
+            session
+                .tokenize_slices_counted(syntax, code, depth, None, |line, kind, text| {
+                    renderer.token(line, kind, text);
+                })
+                .map_err(|e| e.to_string())?
         } else {
-            tokenize_slices(registry, syntax, code, depth, |line, kind, text| {
-                renderer.token(line, kind, text);
-            })?;
+            SliceSession::new(registry)
+                .tokenize_slices_counted(syntax, code, depth, None, |line, kind, text| {
+                    renderer.token(line, kind, text);
+                })
+                .map_err(|e| e.to_string())?
         }
-        code.split_terminator('\n').count()
     } else {
         let mut count = 0;
         for (line, text) in code.split_terminator('\n').enumerate() {
@@ -513,8 +516,8 @@ fn stream_html_fast<'s>(
     Ok((renderer.all_printable_ascii, renderer.last_nl_pos))
 }
 
-fn push_i64(out: &mut String, value: i64) {
-    let mut buf = [0u8; 21];
+#[inline]
+fn fmt_i64(buf: &mut [u8; 21], value: i64) -> &[u8] {
     let mut at = buf.len();
     let mut n = value.unsigned_abs();
     loop {
@@ -529,9 +532,7 @@ fn push_i64(out: &mut String, value: i64) {
         at -= 1;
         buf[at] = b'-';
     }
-    if let Ok(s) = std::str::from_utf8(&buf[at..]) {
-        out.push_str(s);
-    }
+    &buf[at..]
 }
 
 struct CodeHtml<'a> {
@@ -562,12 +563,17 @@ impl CodeHtml<'_> {
             self.line = Some(line);
             if let Some(version) = self.version {
                 let number = self.start_number.wrapping_add(line as i64);
+                let mut num_buf = [0u8; 21];
+                let num_str =
+                    std::str::from_utf8(fmt_i64(&mut num_buf, number)).unwrap_or_default();
+                self.out
+                    .reserve(self.escaped_prefix.len() * 2 + num_str.len() * 2 + 64);
                 self.out.push_str("<span id=\"");
                 self.out.push_str(self.escaped_prefix);
-                push_i64(self.out, number);
+                self.out.push_str(num_str);
                 self.out.push_str("\"><a href=\"#");
                 self.out.push_str(self.escaped_prefix);
-                push_i64(self.out, number);
+                self.out.push_str(num_str);
                 if version == HtmlVersion::Html5 && !self.number_lines {
                     self.out
                         .push_str("\" aria-hidden=\"true\" tabindex=\"-1\"></a>");
@@ -575,7 +581,7 @@ impl CodeHtml<'_> {
                     self.out.push('"');
                     if version == HtmlVersion::Html5 && self.number_lines {
                         self.out.push_str(" aria-label=\"");
-                        push_i64(self.out, number);
+                        self.out.push_str(num_str);
                         self.out.push('"');
                     }
                     if !self.number_lines {

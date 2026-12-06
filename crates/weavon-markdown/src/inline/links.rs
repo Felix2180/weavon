@@ -110,11 +110,17 @@ impl Inl<'_, '_> {
         let Some(close) = self.matching_bracket(open) else {
             return;
         };
-        let before_close = |found: Option<usize>| found.is_some_and(|at| at < close);
-        if !(before_close(self.find(Find::Char('@'), open + 1))
-            || before_close(self.find(Find::Char('^'), open + 1)))
-            || close - open > self.p.label_budget
-        {
+        let has_at_or_caret = if close - open <= 128 {
+            self.slice(open + 1, close)
+                .as_bytes()
+                .iter()
+                .any(|&b| b == b'@' || b == b'^')
+        } else {
+            let before_close = |found: Option<usize>| found.is_some_and(|at| at < close);
+            before_close(self.find(Find::Char('@'), open + 1))
+                || before_close(self.find(Find::Char('^'), open + 1))
+        };
+        if !has_at_or_caret || close - open > self.p.label_budget {
             return;
         }
         self.p.label_budget -= close - open;
@@ -445,12 +451,13 @@ impl Inl<'_, '_> {
             Some(key) => key.as_str(),
             None => slice,
         };
-        let found = self
-            .p
-            .refs
-            .get(key_str)
-            .map(|(target, attr)| (target, Some(attr)))
-            .or_else(|| self.p.header_refs.get(key_str).map(|target| (target, None)));
+        let found = if let Some((target, attr)) = self.p.refs.get(key_str) {
+            Some((target.clone(), Some(attr.clone())))
+        } else {
+            self.p
+                .lookup_header_ref(key_str)
+                .map(|target| (target.clone(), None))
+        };
         let Some((target, attr)) = found else {
             if let Some(key) = key_buf.take() {
                 self.p.scratch = key;
@@ -458,7 +465,7 @@ impl Inl<'_, '_> {
             return false;
         };
         let mut bytes = target.url.len().saturating_add(target.title.len()) as u64;
-        if let Some(attr) = attr {
+        if let Some(attr) = &attr {
             bytes = bytes.saturating_add(attr.id.len() as u64);
             for class in &attr.classes {
                 bytes = bytes.saturating_add(class.len() as u64);
@@ -469,7 +476,7 @@ impl Inl<'_, '_> {
                     .saturating_add(av.len() as u64);
             }
         }
-        let (target, mut attr) = (target.clone(), attr.cloned().unwrap_or_default());
+        let mut attr = attr.unwrap_or_default();
         if let Some(key) = key_buf {
             self.p.scratch = key;
         }

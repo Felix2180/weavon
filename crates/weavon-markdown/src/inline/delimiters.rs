@@ -108,6 +108,41 @@ impl Inl<'_, '_> {
             out.push(Inline::Str(self.text(start, self.i)));
             return;
         }
+        // Fast path for simple plain-ASCII `*...*` / `**...**` spans: avoids
+        // `self.buf` push/drain/merge and `inline_into_buffer` dispatch.
+        if c == '*'
+            && (n == 1 || n == 2)
+            && destination == InlineDestination::Result
+            && !self.at_limit()
+            && self.p.spans.is_none()
+        {
+            let bytes = self.s.bytes();
+            let hi = self.s.hi;
+            let inner_start = self.i;
+            let limit = (inner_start + 64).min(hi);
+            let mut k = inner_start;
+            while k < limit && bytes[k] != b'*' {
+                k += 1;
+            }
+            if k > inner_start
+                && k + n <= hi
+                && (n == 1 || bytes[k + 1] == b'*')
+                && bytes.get(k + n) != Some(&b'*')
+                && !matches!(bytes[inner_start], b' ' | b'\t' | b'\n')
+                && !matches!(bytes[k - 1], b' ' | b'\t' | b'\n')
+                && let Some(inner) = self.s.slice(inner_start..k)
+                && let Some(parsed) = self.p.try_parse_plain_inlines(inner)
+            {
+                self.i = k + n;
+                self.word_end = (self.i, true);
+                out.push(if n == 1 {
+                    Inline::Emph(parsed)
+                } else {
+                    Inline::Strong(parsed)
+                });
+                return;
+            }
+        }
         let construct = Construct::Emphasis(c, n);
         // An emphasis that failed here before runs to the end of the text
         // again, and an active sequence then fails and discards the result.

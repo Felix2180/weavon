@@ -1,12 +1,57 @@
 use super::*;
 
 impl<'a> Parser<'a> {
+    /// Fast path for `<tag>text</tag>` avoiding `nested`/`ends`/`inline` loop
+    /// overhead and direct-splitting plain text with zero pool-copy overhead.
+    pub(super) fn inlines_in_trimmed_exact(&mut self, tag: &str) -> Parse<Vec<Inline>> {
+        if self.depth < self.max_depth
+            && let Some(&t1) = self.tokens.tokens.get(self.pos + 1)
+            && t1.kind() == CompactKind::Text
+            && let Some(&t2) = self.tokens.tokens.get(self.pos + 2)
+            && t2.kind() == CompactKind::Close
+            && self.tokens.resolve(self.input, t2.text) == tag
+        {
+            self.step()?;
+            let text_pos = self.pos + 1;
+            self.furthest_failure = self.furthest_failure.max(text_pos);
+            self.ended_at_eof = false;
+            self.pos += 3;
+            let text = self.tokens.resolve(self.input, t1.text);
+            if let Some((_, items, _)) = plain_words_trimmed_edges(text, self.mode, self.extensions)
+            {
+                return Ok(items);
+            }
+            let mut content = self.take_inlines();
+            self.text(text, &mut content);
+            return Ok(self.finish_inlines_trimmed(content));
+        }
+        let content = self.inlines_in(tag)?;
+        Ok(self.finish_inlines_trimmed(content))
+    }
+
     /// Reads the inline content of an element whose open tag is the current token.
     pub(super) fn inlines_in(&mut self, tag: &str) -> Parse<Inlines> {
         self.nested(|parser| {
             parser.pos += 1;
             let mut content = parser.take_inlines();
-            while !parser.ends(tag) {
+            loop {
+                if let Some(&tok) = parser.tokens.tokens.get(parser.pos)
+                    && tok.kind() == CompactKind::Text
+                {
+                    parser.ended_at_eof = false;
+                    if let Err(stop) = parser.step() {
+                        parser.recycle_inlines(content);
+                        return Err(stop);
+                    }
+                    parser.furthest_failure = parser.furthest_failure.max(parser.pos);
+                    parser.pos += 1;
+                    let text = parser.tokens.resolve(parser.input, tok.text);
+                    parser.text(text, &mut content);
+                    continue;
+                }
+                if parser.ends(tag) {
+                    break;
+                }
                 if let Err(stop) = parser.inline(&mut content) {
                     parser.recycle_inlines(content);
                     return Err(stop);
@@ -273,6 +318,35 @@ impl<'a> Parser<'a> {
         out: &mut Inlines,
         wrap: impl FnOnce(Vec<Inline>) -> Inline,
     ) -> Parse<()> {
+        if self.depth < self.max_depth
+            && let Some(&t1) = self.tokens.tokens.get(self.pos + 1)
+            && t1.kind() == CompactKind::Text
+            && let Some(&t2) = self.tokens.tokens.get(self.pos + 2)
+            && t2.kind() == CompactKind::Close
+            && self.tokens.resolve(self.input, t2.text) == tag
+        {
+            self.step()?;
+            self.furthest_failure = self.furthest_failure.max(self.pos + 1);
+            self.ended_at_eof = false;
+            self.pos += 3;
+            let text = self.tokens.resolve(self.input, t1.text);
+            if let Some((left, items, right)) =
+                plain_words_trimmed_edges(text, self.mode, self.extensions)
+            {
+                if let Some(left) = left {
+                    out.push(left);
+                }
+                out.push(wrap(items));
+                if let Some(right) = right {
+                    out.push(right);
+                }
+                return Ok(());
+            }
+            let mut content = self.take_inlines();
+            self.text(text, &mut content);
+            self.push_wrapped(content, out, wrap);
+            return Ok(());
+        }
         let content = self.inlines_in(tag)?;
         self.push_wrapped(content, out, wrap);
         Ok(())
@@ -332,6 +406,44 @@ impl<'a> Parser<'a> {
             self.pos = self.element_end("a");
             return Ok(());
         }
+        if self.depth < self.max_depth
+            && let Some(&t1) = self.tokens.tokens.get(self.pos + 1)
+            && t1.kind() == CompactKind::Text
+            && let Some(&t2) = self.tokens.tokens.get(self.pos + 2)
+            && t2.kind() == CompactKind::Close
+            && self.tokens.resolve(self.input, t2.text) == "a"
+        {
+            self.step()?;
+            self.furthest_failure = self.furthest_failure.max(self.pos + 1);
+            self.ended_at_eof = false;
+            self.pos += 3;
+            let text = self.tokens.resolve(self.input, t1.text);
+            if let Some((left, items, right)) =
+                plain_words_trimmed_edges(text, self.mode, self.extensions)
+            {
+                let mut attr = to_attr_excluding(&clean, &["name", "title", "href"]);
+                if attr.id.is_empty() {
+                    attr.id = weavon_ast::Text::new(attribute(&clean, "name").unwrap_or_default());
+                }
+                if let Some(left) = left {
+                    out.push(left);
+                }
+                if let Some(href) = attribute(&clean, "href") {
+                    let target = Target::new(
+                        self.url(href),
+                        attribute(&clean, "title").unwrap_or_default(),
+                    );
+                    out.push(Inline::link(attr, items, target));
+                } else {
+                    out.push(Inline::span(attr, items));
+                }
+                if let Some(right) = right {
+                    out.push(right);
+                }
+                return Ok(());
+            }
+            self.pos -= 3;
+        }
         let content = self.inlines_in("a")?;
         if self.ended_at_eof {
             self.recycle_inlines(content);
@@ -374,6 +486,36 @@ impl<'a> Parser<'a> {
     }
 
     fn code(&mut self, name: &str, attr_range: AttrRange, out: &mut Inlines) -> Parse<()> {
+        if self.code_depth == 0
+            && name == "code"
+            && attr_range.is_empty()
+            && self.depth < self.max_depth
+            && let Some(&t1) = self.tokens.tokens.get(self.pos + 1)
+            && t1.kind() == CompactKind::Text
+            && let Some(&t2) = self.tokens.tokens.get(self.pos + 2)
+            && t2.kind() == CompactKind::Close
+            && self.tokens.resolve(self.input, t2.text) == "code"
+        {
+            let text = self.tokens.resolve(self.input, t1.text);
+            if !text.is_empty()
+                && !self.has(Extension::Smart)
+                && !self.has(Extension::TexMathDollars)
+                && !self.has(Extension::TexMathSingleBackslash)
+                && !self.has(Extension::TexMathDoubleBackslash)
+                && !self.has(Extension::RawTex)
+                && self.mode != TextMode::Pre
+                && text.bytes().all(|b| (b as i8) > 0x20)
+            {
+                self.step()?;
+                self.furthest_failure = self.furthest_failure.max(self.pos + 1);
+                self.ended_at_eof = false;
+                self.pos += 3;
+                #[cfg(test)]
+                CODIFY_VISITS.with(|visits| visits.set(visits.get() + 1));
+                out.push(Inline::code(Attr::default(), Text::new(text)));
+                return Ok(());
+            }
+        }
         let mut attr = to_attr(&self.clean_attrs(attr_range));
         match name {
             "samp" => attr.classes.insert(0, "sample".into()),

@@ -125,9 +125,25 @@ impl Html<'_> {
                 return Ok(());
             }
         }
-        let mut attrs = self.attrs(attr);
-        attrs.extend(extra);
-        self.open("pre", &attrs);
+        if extra.is_empty()
+            && attr.id.is_empty()
+            && attr.attributes.is_empty()
+            && attr.classes.len() <= 1
+        {
+            match attr
+                .classes
+                .first()
+                .map(Text::as_str)
+                .filter(|c| !c.is_empty())
+            {
+                Some(class) => self.open_str("pre", &[("class", class)]),
+                None => self.out.text_sized("<pre>", 5),
+            }
+        } else {
+            let mut attrs = self.attrs(attr);
+            attrs.extend(extra);
+            self.open("pre", &attrs);
+        }
         self.out.text_sized("<code>", 6);
         // Pandoc does not count the code text when it decides a line
         // break in the start tag: the text is a nested part of the layout.
@@ -202,7 +218,13 @@ impl Html<'_> {
             Block::Plain(inlines) => self.inlines(inlines, depth)?,
             Block::Para(inlines) if self.plain_paragraphs => self.inlines(inlines, depth)?,
             Block::Para(inlines) => {
-                self.inline_element("p", &extra, |w| w.inlines(inlines, depth))?;
+                if extra.is_empty() {
+                    self.out.text_sized("<p>", 3);
+                    self.inlines(inlines, depth)?;
+                    self.out.text_sized("</p>", 4);
+                } else {
+                    self.inline_element("p", &extra, |w| w.inlines(inlines, depth))?;
+                }
             }
             Block::LineBlock(lines) => self.line_block(lines, depth, extra)?,
             Block::CodeBlock(b) => {

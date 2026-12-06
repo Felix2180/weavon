@@ -1193,3 +1193,72 @@ fn a_wide_markua_pipe_table_uses_fixed_separator_widths() {
         "| first wide | second wide |\n|----|----|"
     );
 }
+
+#[test]
+fn preserved_soft_break_escapes_heading_openers_like_pandoc_314() {
+    let para_heading = vec![Block::Para(vec![
+        text("intro"),
+        Inline::SoftBreak,
+        text("# Heading"),
+    ])];
+    let mut preserve = WriterOptions::default();
+    preserve.wrap_text = WrapOption::WrapPreserve;
+    assert_eq!(
+        render(
+            "markdown-blank_before_header",
+            document(para_heading.clone()),
+            preserve.clone(),
+        ),
+        "intro\n\\# Heading"
+    );
+    assert_eq!(
+        render("markdown", document(para_heading.clone()), preserve.clone()),
+        "intro\n\\# Heading"
+    );
+    assert_eq!(
+        render(
+            "markdown",
+            document(para_heading.clone()),
+            WriterOptions::default(),
+        ),
+        "intro \\# Heading"
+    );
+    assert_eq!(
+        render(
+            "markdown",
+            document(vec![Block::Para(vec![
+                text("intro"),
+                Inline::SoftBreak,
+                text("#Heading"),
+            ])]),
+            preserve.clone(),
+        ),
+        "intro\n#Heading"
+    );
+    assert_eq!(
+        render(
+            "markdown-space_in_atx_header",
+            document(vec![Block::Para(vec![
+                text("intro"),
+                Inline::SoftBreak,
+                text("#Heading"),
+            ])]),
+            preserve.clone(),
+        ),
+        "intro\n\\#Heading"
+    );
+    assert_eq!(
+        render(
+            "markdown",
+            document(vec![Block::Para(vec![
+                text("intro"),
+                Inline::SoftBreak,
+                text("-"),
+                Inline::Space,
+                text("item"),
+            ])]),
+            preserve,
+        ),
+        "intro\n- item"
+    );
+}

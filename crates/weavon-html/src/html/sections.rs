@@ -17,6 +17,7 @@ impl Html<'_> {
     /// div whose first block is such a block. Such a block closes the sections
     /// of its level and higher levels. The loop does not recurse, and each div
     /// is walked once in a conversion.
+    #[inline]
     fn leading_heading_level(&self, block: &Block) -> Option<i64> {
         match block {
             Block::Header(b) => return Some(b.0),
@@ -137,7 +138,68 @@ impl Html<'_> {
     /// Writes blocks and groups each heading with the blocks after it into a section.
     /// Each nested section and each nested div of this path counts as one depth level.
     pub(crate) fn section_blocks(&mut self, blocks: &[Block], depth: usize) -> Result<()> {
+        if self.can_render_flat_sections(blocks) {
+            return self.render_flat_sections(blocks, depth);
+        }
         self.section_units(blocks, None, depth, "\n", &[])
+    }
+
+    fn can_render_flat_sections(&self, blocks: &[Block]) -> bool {
+        if self.slides.is_some()
+            || self.section_divs()
+            || self.options.number_sections
+            || (self.options.table_of_contents && self.options.template.is_some())
+            || self.reference_location() != ReferenceLocation::EndOfDocument
+            || !self.html5()
+            || self.epub()
+            || !self.options.identifier_prefix.is_empty()
+        {
+            return false;
+        }
+        blocks.iter().all(|block| match block {
+            Block::Header(b) => {
+                heading_tag(b.0).is_some() && b.1.classes.is_empty() && b.1.attributes.is_empty()
+            }
+            Block::Para(xs) | Block::Plain(xs) => xs
+                .first()
+                .is_some_and(|x| matches!(x, Inline::Str(s) if !s.is_empty())),
+            Block::Div(_) | Block::RawBlock(_) => false,
+            _ => true,
+        })
+    }
+
+    fn render_flat_sections(&mut self, blocks: &[Block], depth: usize) -> Result<()> {
+        let base_depth = self.enter(depth)?;
+        let mut open_levels = [0i64; 8];
+        let mut open_len = 0usize;
+        for (index, block) in blocks.iter().enumerate() {
+            if index > 0 {
+                self.out.newline();
+            }
+            if let Block::Header(b) = block {
+                let (level, attr, inlines) = &**b;
+                while open_len > 0 && open_levels[open_len - 1] >= *level {
+                    open_len -= 1;
+                }
+                let heading_depth = base_depth + open_len;
+                let tag = heading_tag(*level).unwrap_or("h1");
+                if attr.id.is_empty() {
+                    self.open_empty(tag);
+                } else {
+                    self.open_str(tag, &[("id", attr.id.as_str())]);
+                }
+                self.inlines(inlines, heading_depth)?;
+                self.close(tag);
+                let _ = self.enter(heading_depth)?;
+                if open_len < open_levels.len() {
+                    open_levels[open_len] = *level;
+                    open_len += 1;
+                }
+            } else {
+                self.block_with(block, base_depth + open_len, Vec::new())?;
+            }
+        }
+        Ok(())
     }
 
     /// As `section_blocks`, with `separator` between the units: a block, or a

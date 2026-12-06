@@ -137,6 +137,18 @@ pub fn highlight_with_deadline(
         .run_until(text, deadline)
 }
 
+#[cold]
+#[inline(never)]
+fn err_too_many_attempts() -> String {
+    format!("More than {MAX_RULE_ATTEMPTS} rule attempts at one position")
+}
+
+#[cold]
+#[inline(never)]
+fn err_rule_depth(limit: usize) -> String {
+    format!("Child rules or IncludeRules nest deeper than {limit}")
+}
+
 /// Reusable scratch state for [`SliceSession::tokenize_slices`], caching
 /// resolved context targets and internal buffers across code blocks that share
 /// a [`Registry`].
@@ -148,6 +160,7 @@ pub struct SliceSession<'s> {
     including: Vec<&'s Context>,
     dead_ends: regex::DeadEnds,
     range_memo: AddressMap<char, (usize, Option<usize>)>,
+    stop_masks: Vec<(*const Context, Option<u128>)>,
 }
 
 impl<'s> SliceSession<'s> {
@@ -161,6 +174,7 @@ impl<'s> SliceSession<'s> {
             including: Vec::new(),
             dead_ends: regex::DeadEnds::default(),
             range_memo: AddressMap::default(),
+            stop_masks: Vec::new(),
         }
     }
 
@@ -172,14 +186,30 @@ impl<'s> SliceSession<'s> {
         syntax: &'s Syntax,
         text: &'text str,
         max_depth: usize,
-        mut emit: impl FnMut(usize, TokenType, &'text str),
+        emit: impl FnMut(usize, TokenType, &'text str),
     ) -> Result<(), String> {
+        self.tokenize_slices_counted(syntax, text, max_depth, None, emit)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Calls `emit` with the zero-based line index, token type, and a slice of
+    /// `text`, optionally checking `deadline`, and returns the total line count.
+    pub fn tokenize_slices_counted<'text>(
+        &mut self,
+        syntax: &'s Syntax,
+        text: &'text str,
+        max_depth: usize,
+        deadline: Option<Instant>,
+        mut emit: impl FnMut(usize, TokenType, &'text str),
+    ) -> Result<usize, HighlightError> {
         let syntax_ptr = std::ptr::from_ref(syntax);
         let (start, own) = match self.last_syntax {
             Some((ptr, start, own)) if ptr == syntax_ptr => (start, own),
             _ => {
-                let start = lookup_context(syntax, &syntax.starting_context)
-                    .ok_or_else(|| "No starting context specified".to_string())?;
+                let start = lookup_context(syntax, &syntax.starting_context).ok_or_else(|| {
+                    HighlightError::Failed("No starting context specified".into())
+                })?;
                 let own = self
                     .registry
                     .get(&syntax.name)
@@ -194,36 +224,48 @@ impl<'s> SliceSession<'s> {
         std::mem::swap(&mut tokenizer.including, &mut self.including);
         std::mem::swap(&mut tokenizer.dead_ends, &mut self.dead_ends);
         std::mem::swap(&mut tokenizer.range_memo, &mut self.range_memo);
+        std::mem::swap(&mut tokenizer.stop_masks, &mut self.stop_masks);
         tokenizer.including.clear();
         let result = (|| {
+            let mut count = 0usize;
             for (i, line) in lines(text).enumerate() {
+                if let Some(deadline) = deadline
+                    && i.is_multiple_of(DEADLINE_LINES)
+                    && Instant::now() >= deadline
+                {
+                    return Err(HighlightError::DeadlinePassed);
+                }
+                count = i + 1;
                 let mut pending: Option<Piece> = None;
                 let mut flush = |(kind, start, end)| {
                     if let Some(slice) = line.get(start..end) {
                         emit(i, kind, slice);
                     }
                 };
-                tokenizer.scan_line(line, i + 1, |(kind, start, end)| {
-                    if let Some((previous_kind, _, previous_end)) = &mut pending
-                        && *previous_kind == kind
-                        && *previous_end == start
-                    {
-                        *previous_end = end;
-                    } else if let Some(previous) = pending.replace((kind, start, end)) {
-                        flush(previous);
-                    }
-                })?;
+                tokenizer
+                    .scan_line(line, i + 1, |(kind, start, end)| {
+                        if let Some((previous_kind, _, previous_end)) = &mut pending
+                            && *previous_kind == kind
+                            && *previous_end == start
+                        {
+                            *previous_end = end;
+                        } else if let Some(previous) = pending.replace((kind, start, end)) {
+                            flush(previous);
+                        }
+                    })
+                    .map_err(HighlightError::Failed)?;
                 if let Some(previous) = pending {
                     flush(previous);
                 }
             }
-            Ok(())
+            Ok(count)
         })();
         std::mem::swap(&mut tokenizer.targets, &mut self.targets);
         std::mem::swap(&mut tokenizer.more_targets, &mut self.more_targets);
         std::mem::swap(&mut tokenizer.including, &mut self.including);
         std::mem::swap(&mut tokenizer.dead_ends, &mut self.dead_ends);
         std::mem::swap(&mut tokenizer.range_memo, &mut self.range_memo);
+        std::mem::swap(&mut tokenizer.stop_masks, &mut self.stop_masks);
         result
     }
 }
@@ -389,73 +431,122 @@ fn rule_index(rules: &[Rule]) -> Option<Box<FirstCharIndex>> {
         if is_deferred {
             index.deferred_rules |= bit;
         }
-        for (b, mask) in (0u8..).zip(index.ascii.iter_mut()) {
-            if may_start(rule, Some(char::from(b))) {
-                *mask |= bit;
-                if !is_deferred {
-                    index.static_mask |= 1u128 << b;
-                }
+        let ascii_mask = rule_ascii_mask(rule);
+        if !is_deferred {
+            index.static_mask |= ascii_mask;
+        }
+        if ascii_mask == u128::MAX {
+            for slot in &mut index.ascii {
+                *slot |= bit;
+            }
+        } else {
+            let mut m = ascii_mask;
+            while m != 0 {
+                let b = m.trailing_zeros() as usize;
+                index.ascii[b] |= bit;
+                m &= m - 1;
             }
         }
-        if may_start(rule, None) {
+        if may_start_non_ascii(rule) {
             index.other |= bit;
         }
     }
     Some(index)
 }
 
-/// False when `rule` cannot match before the character `c`, as
-/// [`Tokenizer::cannot_match`] decides it from that character alone.
-/// `None` stands for each character that is not ASCII.
-fn may_start(rule: &Rule, c: Option<char>) -> bool {
-    let Some(c) = c else {
-        return match &rule.matcher {
-            Matcher::DetectChar(d) | Matcher::Detect2Chars(d, _) => {
-                rule.dynamic && d.is_ascii_digit() || !d.is_ascii()
-            }
-            Matcher::LineContinue(d) | Matcher::RangeDetect(d, _) => !d.is_ascii(),
-            Matcher::StringDetect(s) => {
-                rule.dynamic || !rule.case_sensitive || s.bytes().next().is_some_and(|b| b >= 128)
-            }
-            Matcher::WordDetect(s) => {
-                !rule.case_sensitive || s.bytes().next().is_some_and(|b| b >= 128)
-            }
-            Matcher::AnyChar(set) => set.has_non_ascii(),
-            Matcher::Int
-            | Matcher::HlCOct
-            | Matcher::HlCHex
-            | Matcher::Float
-            | Matcher::HlCStringChar
-            | Matcher::HlCChar
-            | Matcher::DetectSpaces
-            | Matcher::DetectIdentifier => false,
-            Matcher::RegExpr(_) | Matcher::Keyword(..) | Matcher::IncludeRules(_) => true,
-        };
-    };
-    let byte = u8::try_from(c).unwrap_or(0);
-    let literal = |d: char| !(rule.dynamic && d.is_ascii_digit());
+const ASCII_DIGITS_MASK: u128 = 0x03ffu128 << b'0';
+const ASCII_SPACES_MASK: u128 =
+    (1u128 << 9) | (1u128 << 10) | (1u128 << 11) | (1u128 << 12) | (1u128 << 13) | (1u128 << 32);
+const ASCII_IDENT_MASK: u128 =
+    (0x03ff_ffffu128 << b'A') | (0x03ff_ffffu128 << b'a') | (1u128 << b'_');
+
+/// 128-bit mask of ASCII bytes that `rule` may start with, computed in O(1)
+/// instead of probing all 128 bytes individually.
+fn rule_ascii_mask(rule: &Rule) -> u128 {
     match &rule.matcher {
-        Matcher::DetectChar(d) | Matcher::Detect2Chars(d, _) => !literal(*d) || c == *d,
-        Matcher::AnyChar(set) => set.contains(c),
+        Matcher::DetectChar(d) | Matcher::Detect2Chars(d, _) => {
+            if rule.dynamic && d.is_ascii_digit() {
+                u128::MAX
+            } else if d.is_ascii() {
+                1u128 << (*d as u8)
+            } else {
+                0
+            }
+        }
+        Matcher::AnyChar(set) => set.ascii_mask(),
         Matcher::StringDetect(s) => {
-            rule.dynamic || !rule.case_sensitive || s.as_bytes().first() == Some(&byte)
+            if rule.dynamic || !rule.case_sensitive {
+                u128::MAX
+            } else {
+                match s.as_bytes().first() {
+                    Some(&b) if b < 128 => 1u128 << b,
+                    _ => 0,
+                }
+            }
         }
-        Matcher::WordDetect(s) => !rule.case_sensitive || s.as_bytes().first() == Some(&byte),
-        Matcher::RegExpr(re) => match re.compiled() {
-            Ok(compiled) => rule.dynamic || compiled.can_start_with(c),
-            Err(_) => true,
-        },
+        Matcher::WordDetect(s) => {
+            if !rule.case_sensitive {
+                u128::MAX
+            } else {
+                match s.as_bytes().first() {
+                    Some(&b) if b < 128 => 1u128 << b,
+                    _ => 0,
+                }
+            }
+        }
+        Matcher::RegExpr(re) => {
+            if rule.dynamic {
+                u128::MAX
+            } else {
+                match re.compiled() {
+                    Ok(compiled) => compiled.ascii_start_mask(),
+                    Err(_) => u128::MAX,
+                }
+            }
+        }
         Matcher::Keyword(attr, KeywordList::Resolved(words)) => {
-            !attr.delims.contains(c) && words.may_start_ascii(byte)
+            !attr.delims.ascii_mask() & words.first_ascii_mask()
         }
-        Matcher::Int | Matcher::HlCOct | Matcher::HlCHex => byte.is_ascii_digit(),
-        Matcher::Float => byte.is_ascii_digit() || byte == b'.',
-        Matcher::HlCStringChar => byte == b'\\',
-        Matcher::HlCChar => byte == b'\'',
-        Matcher::DetectSpaces => is_space_byte(byte),
-        Matcher::DetectIdentifier => byte.is_ascii_alphabetic() || byte == b'_',
-        Matcher::LineContinue(d) | Matcher::RangeDetect(d, _) => c == *d,
-        Matcher::Keyword(_, KeywordList::Unresolved(_)) | Matcher::IncludeRules(_) => true,
+        Matcher::Int | Matcher::HlCOct | Matcher::HlCHex => ASCII_DIGITS_MASK,
+        Matcher::Float => ASCII_DIGITS_MASK | (1u128 << b'.'),
+        Matcher::HlCStringChar => 1u128 << b'\\',
+        Matcher::HlCChar => 1u128 << b'\'',
+        Matcher::DetectSpaces => ASCII_SPACES_MASK,
+        Matcher::DetectIdentifier => ASCII_IDENT_MASK,
+        Matcher::LineContinue(d) | Matcher::RangeDetect(d, _) => {
+            if d.is_ascii() {
+                1u128 << (*d as u8)
+            } else {
+                0
+            }
+        }
+        Matcher::Keyword(_, KeywordList::Unresolved(_)) | Matcher::IncludeRules(_) => u128::MAX,
+    }
+}
+
+/// False when `rule` cannot match before a non-ASCII character.
+fn may_start_non_ascii(rule: &Rule) -> bool {
+    match &rule.matcher {
+        Matcher::DetectChar(d) | Matcher::Detect2Chars(d, _) => {
+            rule.dynamic && d.is_ascii_digit() || !d.is_ascii()
+        }
+        Matcher::LineContinue(d) | Matcher::RangeDetect(d, _) => !d.is_ascii(),
+        Matcher::StringDetect(s) => {
+            rule.dynamic || !rule.case_sensitive || s.bytes().next().is_some_and(|b| b >= 128)
+        }
+        Matcher::WordDetect(s) => {
+            !rule.case_sensitive || s.bytes().next().is_some_and(|b| b >= 128)
+        }
+        Matcher::AnyChar(set) => set.has_non_ascii(),
+        Matcher::Int
+        | Matcher::HlCOct
+        | Matcher::HlCHex
+        | Matcher::Float
+        | Matcher::HlCStringChar
+        | Matcher::HlCChar
+        | Matcher::DetectSpaces
+        | Matcher::DetectIdentifier => false,
+        Matcher::RegExpr(_) | Matcher::Keyword(..) | Matcher::IncludeRules(_) => true,
     }
 }
 
@@ -579,6 +670,8 @@ struct Frame<'s, 'l> {
     /// address of the rule pattern. Lazily allocated only when a dynamic
     /// regex actually runs in this frame.
     dynamic: Option<Box<DynamicCache>>,
+    /// Cached stop mask for this frame (`None` = uncomputed, `Some(mask)` = cached).
+    stop_mask: Option<Option<u128>>,
 }
 
 impl<'s, 'l> Frame<'s, 'l> {
@@ -588,6 +681,7 @@ impl<'s, 'l> Frame<'s, 'l> {
             context,
             captures: Captures::default(),
             dynamic: None,
+            stop_mask: None,
         }
     }
 }
@@ -744,6 +838,8 @@ struct Tokenizer<'s, 'l> {
     /// For `RangeDetect`: for each end character, the position of a search
     /// and its result in the current line.
     range_memo: AddressMap<char, (usize, Option<usize>)>,
+    /// Cached capture-independent stop masks across frames and code blocks.
+    stop_masks: Vec<(*const Context, Option<u128>)>,
     /// For keyword rules: the byte position in the current line, the
     /// delimiters (ASCII only) and the byte length of the word there.
     word_end: Option<(usize, u128, usize)>,
@@ -799,6 +895,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
             compare_engines: None,
             attempts: 0,
             range_memo: AddressMap::default(),
+            stop_masks: Vec::new(),
             word_end: None,
             #[cfg(test)]
             steps: 0,
@@ -1015,6 +1112,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                 if let Some(dynamic) = top.dynamic.as_mut() {
                     dynamic.clear();
                 }
+                top.stop_mask = None;
             }
         }
     }
@@ -1044,6 +1142,19 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         }
         self.cursor.loop_counter += 1;
         self.attempts = 0;
+        // Fast path: when no rule in `context` (or its included contexts) can
+        // start with the next ASCII byte, skip `try_rules` completely and scan
+        // the entire non-stop ASCII run in one pass.
+        if !context.fallthrough
+            && context.fallthrough_context.is_empty()
+            && let Some(&b0) = self.line.as_bytes().get(self.cursor.byte_pos)
+            && b0 < 128
+            && let Some(stop_mask) = self.cached_stop_mask(context)
+            && (stop_mask >> b0) & 1 == 0
+            && let Some(piece) = self.take_non_stop_ascii(stop_mask, context.attribute)
+        {
+            return Ok(Some(Some(piece)));
+        }
         if let Some(result) = self.try_rules(context)? {
             return Ok(Some(result));
         }
@@ -1054,58 +1165,52 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
             self.switch(POP)?;
             Ok(Some(None))
         } else {
-            if let Some(&b0) = self.line.as_bytes().get(self.cursor.byte_pos)
-                && b0 < 128
-                && let Some(stop_mask) = self.stop_mask_for(context, 0, &mut 0)
-                && (stop_mask >> b0) & 1 == 0
-            {
-                let bytes = self.line.as_bytes();
-                let pos = self.cursor.byte_pos;
-                let mut n = 0;
-                while pos + n < bytes.len() {
-                    let b = bytes[pos + n];
-                    if b >= 128 || (stop_mask >> b) & 1 != 0 {
-                        break;
-                    }
-                    if b == b' ' {
-                        n += 1;
-                        while pos + n < bytes.len() && bytes[pos + n] == b' ' {
-                            n += 1;
-                        }
-                    } else if b.is_ascii_alphanumeric() {
-                        let word_start = n;
-                        n += 1;
-                        let mut non_ascii = false;
-                        while pos + n < bytes.len() {
-                            let c = bytes[pos + n];
-                            if c < 128 {
-                                if !c.is_ascii_alphanumeric() {
-                                    break;
-                                }
-                                n += 1;
-                            } else {
-                                non_ascii = true;
-                                break;
-                            }
-                        }
-                        if non_ascii {
-                            n = word_start;
-                            break;
-                        }
-                    } else {
-                        n += 1;
-                    }
-                }
-                if n > 0 {
-                    return Ok(self
-                        .take_ascii(n)
-                        .map(|(start, end)| Some((context.attribute, start, end))));
-                }
-            }
             Ok(self
                 .normal_chunk()
                 .map(|(start, end)| Some((context.attribute, start, end))))
         }
+    }
+
+    #[inline]
+    fn take_non_stop_ascii(&mut self, stop_mask: u128, attr: TokenType) -> Option<Piece> {
+        let bytes = self.line.as_bytes();
+        let pos = self.cursor.byte_pos;
+        let mut n = 0;
+        while pos + n < bytes.len() {
+            let b = bytes[pos + n];
+            if b >= 128 || (stop_mask >> b) & 1 != 0 {
+                break;
+            }
+            if b == b' ' {
+                n += 1;
+                while pos + n < bytes.len() && bytes[pos + n] == b' ' {
+                    n += 1;
+                }
+            } else if b.is_ascii_alphanumeric() {
+                let word_start = n;
+                n += 1;
+                let mut non_ascii = false;
+                while pos + n < bytes.len() {
+                    let c = bytes[pos + n];
+                    if c < 128 {
+                        if !c.is_ascii_alphanumeric() {
+                            break;
+                        }
+                        n += 1;
+                    } else {
+                        non_ascii = true;
+                        break;
+                    }
+                }
+                if non_ascii {
+                    n = word_start;
+                    break;
+                }
+            } else {
+                n += 1;
+            }
+        }
+        self.take_ascii(n).map(|(start, end)| (attr, start, end))
     }
 
     /// Moves the cursor over `byte_len` ASCII bytes (caller guarantees all
@@ -1188,6 +1293,33 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         Some((start, start + end))
     }
 
+    #[inline]
+    fn cached_stop_mask(&mut self, context: &'s Context) -> Option<u128> {
+        if let Some(cached) = self.stack.last().and_then(|f| f.stop_mask) {
+            return cached;
+        }
+        let key = std::ptr::from_ref(context);
+        let no_captures = self.stack.last().is_none_or(|f| f.captures.is_empty());
+        if self.max_depth >= 4
+            && no_captures
+            && let Some(&(_, mask)) = self.stop_masks.iter().find(|&&(k, _)| k == key)
+        {
+            if let Some(top) = self.stack.last_mut() {
+                top.stop_mask = Some(mask);
+            }
+            return mask;
+        }
+        let mut used_capture = false;
+        let mask = self.stop_mask_for(context, 0, &mut 0, &mut used_capture);
+        if let Some(top) = self.stack.last_mut() {
+            top.stop_mask = Some(mask);
+        }
+        if !used_capture && self.max_depth >= 4 && self.stop_masks.len() < 32 {
+            self.stop_masks.push((key, mask));
+        }
+        mask
+    }
+
     /// Returns a 128-bit mask of all ASCII bytes that could start any rule in
     /// `context` (recursively resolving plain `IncludeRules` and dynamic `%N`
     /// `StringDetect` captures), or `None` if the context cannot be summarized.
@@ -1196,6 +1328,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         context: &'s Context,
         depth: usize,
         rule_budget: &mut usize,
+        used_capture: &mut bool,
     ) -> Option<u128> {
         if depth > 3 || depth >= MAX_RULE_DEPTH.min(self.max_depth) {
             return None;
@@ -1214,6 +1347,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
             let rule = &context.rules[i];
             match &rule.matcher {
                 Matcher::StringDetect(s) => {
+                    *used_capture = true;
                     let digit = usize::from(s.as_bytes()[1] - b'0');
                     if let Some(cap) = self.get_capture(digit) {
                         let &first = cap.as_bytes().first()?;
@@ -1225,7 +1359,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                 }
                 Matcher::IncludeRules(target) => {
                     let sub = self.target(target)?;
-                    mask |= self.stop_mask_for(sub, depth + 1, rule_budget)?;
+                    mask |= self.stop_mask_for(sub, depth + 1, rule_budget, used_capture)?;
                 }
                 _ => return None,
             }
@@ -1247,9 +1381,10 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
             }
             return Ok(None);
         };
-        let mut candidates = match self.line.as_bytes().get(self.cursor.byte_pos) {
+        let next_byte = self.line.as_bytes().get(self.cursor.byte_pos).copied();
+        let mut candidates = match next_byte {
             None => 0,
-            Some(&b) if b < 128 => index.ascii[usize::from(b)],
+            Some(b) if b < 128 => index.ascii[usize::from(b)],
             Some(_) => index.other,
         };
         let limit = MAX_RULE_DEPTH.min(self.max_depth);
@@ -1296,12 +1431,16 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                             self.charge(attempts);
                             self.attempts += attempts;
                             if self.attempts > MAX_RULE_ATTEMPTS {
-                                return Err(format!(
-                                    "More than {MAX_RULE_ATTEMPTS} rule attempts at one position"
-                                ));
+                                return Err(err_too_many_attempts());
                             }
-                            self.captures.clear();
-                            let span = self.take_bytes(word_len);
+                            if !self.captures.is_empty() {
+                                self.captures.clear();
+                            }
+                            let span = if word.is_ascii() {
+                                self.take_ascii(word_len)
+                            } else {
+                                self.take_bytes(word_len)
+                            };
                             return Ok(Some(
                                 span.and_then(|(s, e)| (s != e).then_some((tt, s, e))),
                             ));
@@ -1311,9 +1450,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                     self.charge(skipped);
                     self.attempts += skipped;
                     if self.attempts > MAX_RULE_ATTEMPTS {
-                        return Err(format!(
-                            "More than {MAX_RULE_ATTEMPTS} rule attempts at one position"
-                        ));
+                        return Err(err_too_many_attempts());
                     }
                     if end_rule >= 64 {
                         candidates = 0;
@@ -1328,9 +1465,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                     self.charge(skipped);
                     self.attempts += skipped;
                     if self.attempts > MAX_RULE_ATTEMPTS {
-                        return Err(format!(
-                            "More than {MAX_RULE_ATTEMPTS} rule attempts at one position"
-                        ));
+                        return Err(err_too_many_attempts());
                     }
                 }
                 next = i + 1;
@@ -1345,9 +1480,20 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                     self.attempts += 1;
                     self.charge(1);
                     if self.attempts > MAX_RULE_ATTEMPTS {
-                        return Err(format!(
-                            "More than {MAX_RULE_ATTEMPTS} rule attempts at one position"
-                        ));
+                        return Err(err_too_many_attempts());
+                    }
+                    if let Some(b) = next_byte
+                        && b < 128
+                        && self.including.is_empty()
+                        && self.rule_depth + 1 < limit
+                        && let Some(sub) = self.target(target)
+                        && self.attempts.saturating_add(sub.rules.len()) <= MAX_RULE_ATTEMPTS
+                        && let Some(sub_index) = sub.index.0.get().and_then(|o| o.as_deref())
+                        && sub_index.ascii[usize::from(b)] == 0
+                    {
+                        self.charge(sub.rules.len());
+                        self.attempts += sub.rules.len();
+                        continue;
                     }
                     self.rule_depth += 1;
                     let include_attr = rule.include_attribute.then_some(rule.attribute);
@@ -1367,9 +1513,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                 self.charge(tail);
                 self.attempts += tail;
                 if self.attempts > MAX_RULE_ATTEMPTS {
-                    return Err(format!(
-                        "More than {MAX_RULE_ATTEMPTS} rule attempts at one position"
-                    ));
+                    return Err(err_too_many_attempts());
                 }
             }
             return Ok(None);
@@ -1399,21 +1543,15 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         self.charge(n);
         self.attempts += 1;
         if self.attempts > MAX_RULE_ATTEMPTS {
-            return Err(format!(
-                "More than {MAX_RULE_ATTEMPTS} rule attempts at one position"
-            ));
+            return Err(err_too_many_attempts());
         }
         let limit = MAX_RULE_DEPTH.min(self.max_depth);
         if self.rule_depth >= limit {
-            return Err(format!(
-                "Child rules or IncludeRules nest deeper than {limit}"
-            ));
+            return Err(err_rule_depth(limit));
         }
         self.attempts += n - 1;
         if self.attempts > MAX_RULE_ATTEMPTS {
-            return Err(format!(
-                "More than {MAX_RULE_ATTEMPTS} rule attempts at one position"
-            ));
+            return Err(err_too_many_attempts());
         }
         Ok(())
     }
@@ -1427,16 +1565,13 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         self.attempts += 1;
         self.charge(1);
         if self.attempts > MAX_RULE_ATTEMPTS {
-            return Err(format!(
-                "More than {MAX_RULE_ATTEMPTS} rule attempts at one position"
-            ));
+            return Err(err_too_many_attempts());
         }
         let limit = MAX_RULE_DEPTH.min(self.max_depth);
         if self.rule_depth >= limit {
-            return Err(format!(
-                "Child rules or IncludeRules nest deeper than {limit}"
-            ));
+            return Err(err_rule_depth(limit));
         }
+        let mut precompiled: Option<&'s regex::Compiled> = None;
         if indexed {
             if rule.column.is_some_and(|n| n != self.cursor.char_column)
                 || rule.first_non_space && self.first_nonspace != Some(self.cursor.char_column)
@@ -1460,10 +1595,11 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                     return Ok(None);
                 }
                 Matcher::RegExpr(re) if !rule.dynamic => {
-                    if let Ok(compiled) = re.compiled()
-                        && !compiled.prefix_allows(self.rest())
-                    {
-                        return Ok(None);
+                    if let Ok(compiled) = re.compiled() {
+                        if !compiled.prefix_allows(self.rest()) {
+                            return Ok(None);
+                        }
+                        precompiled = Some(compiled);
                     }
                 }
                 _ => {}
@@ -1475,7 +1611,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         let result = if self.captures.is_empty() {
             let saved_cursor = self.cursor;
             let saved_cont = self.line_continuation;
-            let res = self.try_rule_inner(rule);
+            let res = self.try_rule_inner(rule, precompiled);
             if matches!(res, Ok(None)) {
                 self.cursor = saved_cursor;
                 self.line_continuation = saved_cont;
@@ -1486,7 +1622,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
             res
         } else {
             let before = self.snapshot();
-            let res = self.try_rule_inner(rule);
+            let res = self.try_rule_inner(rule, precompiled);
             if matches!(res, Ok(None)) {
                 self.restore(before);
             }
@@ -1541,18 +1677,18 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         }
     }
 
-    fn try_rule_inner(&mut self, rule: &'s Rule) -> Attempt<Option<Piece>> {
+    fn try_rule_inner(
+        &mut self,
+        rule: &'s Rule,
+        precompiled: Option<&'s regex::Compiled>,
+    ) -> Attempt<Option<Piece>> {
         if self.cursor.byte_pos >= self.line.len() {
             return Ok(None);
         }
-        if rule.column.is_some_and(|n| n != self.cursor.char_column) {
-            return Ok(None);
-        }
-        if rule.first_non_space && self.first_nonspace != Some(self.cursor.char_column) {
-            return Ok(None);
-        }
         let cursor = self.cursor;
-        self.captures.clear();
+        if !self.captures.is_empty() {
+            self.captures.clear();
+        }
         let attr = rule.attribute;
         let token = match &rule.matcher {
             Matcher::IncludeRules(target) => {
@@ -1562,7 +1698,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                     None => return Ok(None),
                 }
             }
-            matcher => match self.match_text(rule, matcher)? {
+            matcher => match self.match_text(rule, matcher, precompiled)? {
                 Some((start, end)) => (start != end).then_some((attr, start, end)),
                 None => return Ok(None),
             },

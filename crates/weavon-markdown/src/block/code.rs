@@ -169,7 +169,12 @@ impl Parser {
             text.push_str(&line.code_text(ind, self.tab_stop, false));
         }
         match raw_format {
-            Some(format) => out.push(Block::raw_block(self.raw_format(&format, &text), text)),
+            Some(format) => {
+                if format.as_str() == "tex" {
+                    self.phase2_extra += 1;
+                }
+                out.push(Block::raw_block(self.raw_format(&format, &text), text));
+            }
             None => out.push(Block::code_block(attr, text)),
         }
         Some(j)
@@ -371,6 +376,7 @@ impl Parser {
         else {
             return Ok(None);
         };
+        self.phase2_extra += 1;
         out.push(Block::raw_block(Format::new("tex"), raw));
         let line_text = if line == 0 {
             s
@@ -422,6 +428,7 @@ impl Parser {
             raw.push_str(line_text(j).get(..close_at).unwrap_or(""));
             raw
         };
+        self.phase2_extra += 1;
         out.push(Block::raw_block(Format::new("tex"), raw));
         let rest_len = line_text(j).len().saturating_sub(close_at);
         Ok(Some(self.rest_after(lines, j, rest_len, true, false, out)?))

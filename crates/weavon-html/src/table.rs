@@ -34,16 +34,14 @@ fn normalize(rows: &[Row], columns: usize, row_heads: usize) -> Vec<PlacedRow<'_
     let mut out = Vec::with_capacity(rows.len());
     for (index, row) in rows.iter().enumerate() {
         let rows_left = rows.len() - index;
-        let mut taken: Vec<bool> = covered.iter().map(|&n| n > 0).collect();
-        let mut placed = Vec::new();
-        let mut cells = row.cells.iter();
+        let mut placed = Vec::with_capacity(columns);
         let mut column = 0;
-        'cells: for cell in cells.by_ref() {
-            while taken.get(column).copied().unwrap_or(false) {
+        for cell in &row.cells {
+            while column < columns && covered[column] > 0 {
                 column += 1;
             }
             if column >= columns {
-                break 'cells;
+                break;
             }
             let limit = if column < row_heads {
                 row_heads.min(columns) - column
@@ -51,23 +49,18 @@ fn normalize(rows: &[Row], columns: usize, row_heads: usize) -> Vec<PlacedRow<'_
                 columns - column
             };
             let wanted = span(cell.col_span).min(limit);
-            let col_span = free_run(taken.get(column..column + wanted).unwrap_or_default());
+            let col_span = free_run(&covered[column..column + wanted]);
             let row_span = span(cell.row_span).min(rows_left);
-            for position in column..column + col_span {
-                if let Some(slot) = taken.get_mut(position) {
-                    *slot = true;
-                }
-                if let Some(slot) = covered.get_mut(position) {
-                    *slot = row_span;
-                }
+            for slot in &mut covered[column..column + col_span] {
+                *slot = row_span;
             }
             placed.push(place(cell, column, row_span, col_span));
             column += col_span;
         }
-        for (position, is_taken) in taken.iter().enumerate() {
-            if !is_taken {
+        while column < columns {
+            if covered[column] == 0 {
                 placed.push(PlacedCell {
-                    column: position,
+                    column,
                     attr: &EMPTY_ATTR,
                     align: Alignment::AlignDefault,
                     row_span: 1,
@@ -75,8 +68,8 @@ fn normalize(rows: &[Row], columns: usize, row_heads: usize) -> Vec<PlacedRow<'_
                     content: &[],
                 });
             }
+            column += 1;
         }
-        placed.sort_by_key(|cell| cell.column);
         for count in &mut covered {
             *count = count.saturating_sub(1);
         }
@@ -89,12 +82,12 @@ fn normalize(rows: &[Row], columns: usize, row_heads: usize) -> Vec<PlacedRow<'_
 }
 
 /// Returns the number of free positions at the start of `slots`.
-fn free_run(slots: &[bool]) -> usize {
+fn free_run(slots: &[usize]) -> usize {
     let mut count = 0;
-    for taken in slots {
+    for &covered in slots {
         #[cfg(test)]
         steps::add(1);
-        if *taken {
+        if covered != 0 {
             break;
         }
         count += 1;
@@ -427,6 +420,30 @@ impl Html<'_> {
         Ok(())
     }
 
+    /// Renders a single `<tr>...</tr>` row, preserving Pandoc's warning order.
+    fn render_row(
+        &mut self,
+        attr: &Attr,
+        body: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        Context::check_deadline_at(self.deadline)?;
+        self.out.cr();
+        let later = if attr.is_empty() {
+            self.out.text_sized("<tr>", 4);
+            Vec::new()
+        } else {
+            let (row_attrs, later) = self.warn_later(|w| w.attrs(attr));
+            self.open("tr", &row_attrs);
+            later
+        };
+        self.out.newline();
+        body(self)?;
+        self.out.cr();
+        self.out.text_sized("</tr>", 5);
+        self.report_later(later);
+        Ok(())
+    }
+
     /// Renders already-normalized rows directly without intermediate grid allocation.
     fn rows_raw(
         &mut self,
@@ -436,13 +453,9 @@ impl Html<'_> {
         depth: usize,
     ) -> Result<()> {
         for row in rows {
-            Context::check_deadline_at(self.deadline)?;
-            self.out.cr();
-            if row.attr.is_empty() {
-                self.out.text_sized("<tr>", 4);
-                self.out.newline();
+            self.render_row(&row.attr, |w| {
                 for (column, cell) in row.cells.iter().enumerate() {
-                    self.render_cell(
+                    w.render_cell(
                         column,
                         &cell.attr,
                         cell.align,
@@ -454,29 +467,8 @@ impl Html<'_> {
                         depth,
                     )?;
                 }
-                self.out.cr();
-                self.out.text_sized("</tr>", 5);
-            } else {
-                let (row_attrs, later) = self.warn_later(|w| w.attrs(&row.attr));
-                self.open("tr", &row_attrs);
-                self.out.newline();
-                for (column, cell) in row.cells.iter().enumerate() {
-                    self.render_cell(
-                        column,
-                        &cell.attr,
-                        cell.align,
-                        1,
-                        1,
-                        &cell.content,
-                        col_specs,
-                        row_heads,
-                        depth,
-                    )?;
-                }
-                self.out.cr();
-                self.out.text_sized("</tr>", 5);
-                self.report_later(later);
-            }
+                Ok(())
+            })?;
         }
         Ok(())
     }
@@ -490,34 +482,22 @@ impl Html<'_> {
         depth: usize,
     ) -> Result<()> {
         for row in rows {
-            Context::check_deadline_at(self.deadline)?;
-            self.out.cr();
-            // Pandoc computes the attributes of the row after its cells.
-            let later = if row.attr.is_empty() {
-                self.out.text_sized("<tr>", 4);
-                Vec::new()
-            } else {
-                let (row_attrs, later) = self.warn_later(|w| w.attrs(row.attr));
-                self.open("tr", &row_attrs);
-                later
-            };
-            self.out.newline();
-            for cell in &row.cells {
-                self.render_cell(
-                    cell.column,
-                    cell.attr,
-                    cell.align,
-                    cell.row_span,
-                    cell.col_span,
-                    cell.content,
-                    col_specs,
-                    row_heads,
-                    depth,
-                )?;
-            }
-            self.out.cr();
-            self.out.text_sized("</tr>", 5);
-            self.report_later(later);
+            self.render_row(row.attr, |w| {
+                for cell in &row.cells {
+                    w.render_cell(
+                        cell.column,
+                        cell.attr,
+                        cell.align,
+                        cell.row_span,
+                        cell.col_span,
+                        cell.content,
+                        col_specs,
+                        row_heads,
+                        depth,
+                    )?;
+                }
+                Ok(())
+            })?;
         }
         Ok(())
     }
@@ -538,6 +518,7 @@ impl Html<'_> {
         } else {
             usize::MAX
         };
+        // Fast path for single-word plain printable ASCII cells (zero buffer copy).
         if let [Inline::Str(text)] = inlines {
             let ok = text.bytes().all(|b| {
                 (0x20..=0x7e).contains(&b)
@@ -551,6 +532,66 @@ impl Html<'_> {
                     .text_parts_sized(&[open_full, text.as_str(), close_tag], total, total);
                 return Ok(());
             }
+        }
+        // Fast path for multi-word plain printable ASCII cells that fit on one
+        // line without wrapping, reusing `self.math_buf` (zero stack memset or UTF-8 re-check).
+        let max_buf = limit.min(256);
+        if inlines.len() > 1 && open_full.len() + close_tag.len() < max_buf {
+            let mut buf = std::mem::take(&mut self.math_buf);
+            buf.clear();
+            buf.push_str(open_full);
+            let mut ok = true;
+            let mut prev_space = true;
+            for inline in inlines {
+                match inline {
+                    Inline::Str(text) if !text.is_empty() => {
+                        let bytes = text.as_bytes();
+                        if buf.len() + bytes.len() + close_tag.len() > max_buf
+                            || !bytes.iter().all(|&b| {
+                                (0x20..=0x7e).contains(&b)
+                                    && !matches!(b, b'&' | b'<' | b'>')
+                                    && (!wraps || b != b' ')
+                            })
+                        {
+                            ok = false;
+                            break;
+                        }
+                        buf.push_str(text);
+                        prev_space = false;
+                    }
+                    Inline::Space if !wraps || !prev_space => {
+                        if buf.len() + 1 + close_tag.len() > max_buf {
+                            ok = false;
+                            break;
+                        }
+                        buf.push(' ');
+                        prev_space = true;
+                    }
+                    Inline::SoftBreak if wraps && !prev_space => {
+                        if buf.len() + 1 + close_tag.len() > max_buf {
+                            ok = false;
+                            break;
+                        }
+                        buf.push(' ');
+                        prev_space = true;
+                    }
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok && (!wraps || !prev_space) {
+                buf.push_str(close_tag);
+                let res = self.enter(cell_depth);
+                if res.is_ok() {
+                    self.out.text_sized(&buf, buf.len());
+                }
+                self.math_buf = buf;
+                res?;
+                return Ok(());
+            }
+            self.math_buf = buf;
         }
         let can_merge_open = align_frag.is_none()
             || !wraps

@@ -68,9 +68,8 @@ impl Parser {
     fn marker_with(&self, s: &str, expected: Option<ListKind>, fancy: bool) -> Option<Marker> {
         let ind = indent(s);
         let t = s.get(ind..)?;
-        let mut chars = t.char_indices();
-        let (_, c0) = chars.next()?;
-        let (kind, start, label, width) = if matches!(c0, '*' | '+' | '-') {
+        let &b0 = t.as_bytes().first()?;
+        let (kind, start, label, width) = if matches!(b0, b'*' | b'+' | b'-') {
             if expected.is_some_and(|k| k != ListKind::Bullet) {
                 return None;
             }
@@ -144,22 +143,59 @@ impl Parser {
         fancy: bool,
         expected: Option<ListKind>,
     ) -> Option<(ListKind, i64, Option<Text>, usize)> {
+        let tb = t.as_bytes();
+        let &first_b = tb.first()?;
+        // Fast reject for ordinary prose lines starting with non-marker words.
+        if first_b.is_ascii_alphabetic() {
+            if !fancy {
+                return None;
+            }
+            let next_b = tb.get(1).copied().unwrap_or(0);
+            if !matches!(next_b, b'.' | b')')
+                && !matches!(
+                    first_b,
+                    b'i' | b'v'
+                        | b'x'
+                        | b'l'
+                        | b'c'
+                        | b'd'
+                        | b'm'
+                        | b'I'
+                        | b'V'
+                        | b'X'
+                        | b'L'
+                        | b'C'
+                        | b'D'
+                        | b'M'
+                )
+            {
+                return None;
+            }
+        } else if !first_b.is_ascii_digit() && !matches!(first_b, b'(' | b'#' | b'@') {
+            return None;
+        }
         let (paren, body) = match t.strip_prefix('(') {
             Some(rest) if fancy => (true, rest),
             _ => (false, t),
         };
         // The token has ASCII characters only, so its byte count is its
         // character count.
-        let token_len = body
-            .bytes()
-            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'#' | b'@' | b'_' | b'-'))
-            .count();
+        let body_bytes = body.as_bytes();
+        let mut token_len = 0usize;
+        while token_len < body_bytes.len() {
+            let b = body_bytes[token_len];
+            if b.is_ascii_alphanumeric() || matches!(b, b'#' | b'@' | b'_' | b'-') {
+                token_len += 1;
+            } else {
+                break;
+            }
+        }
         let token = body.get(..token_len)?;
-        let delim_char = body.get(token_len..)?.chars().next()?;
-        let delim = match (paren, delim_char) {
-            (true, ')') => ListNumberDelim::TwoParens,
-            (false, ')') if fancy => ListNumberDelim::OneParen,
-            (false, '.') => ListNumberDelim::Period,
+        let delim_byte = *body_bytes.get(token_len)?;
+        let delim = match (paren, delim_byte) {
+            (true, b')') => ListNumberDelim::TwoParens,
+            (false, b')') if fancy => ListNumberDelim::OneParen,
+            (false, b'.') => ListNumberDelim::Period,
             _ => return None,
         };
         let width = usize::from(paren) + token_len + 1;
@@ -585,7 +621,7 @@ impl Parser {
     /// Turns a task box at the start of the first paragraph of an item
     /// into a symbol. The item is parsed first, so the text after the box
     /// stays text of the paragraph.
-    fn task_box(&self, blocks: &mut [Block]) {
+    fn task_box(&mut self, blocks: &mut [Block]) {
         if !self.ext(Extension::TaskLists) {
             return;
         }
@@ -595,11 +631,13 @@ impl Parser {
         let [Inline::RawInline(b)] = xs.as_slice() else {
             return;
         };
-        let (format, text) = &**b;
-        if !is_placeholder_format(format) {
+        let Some(idx) = placeholder_index(&b.0, &b.1) else {
             return;
-        }
-        let format = format.clone();
+        };
+        let Some(pending) = self.pending_inlines.get_mut(idx) else {
+            return;
+        };
+        let text = pending.text.as_str();
         let symbol = match text.get(..3) {
             Some("[ ]") => "\u{2610}",
             Some("[x]" | "[X]") => "\u{2612}",
@@ -614,10 +652,22 @@ impl Parser {
             return;
         }
         let rest = rest.trim_start_matches(SPACE);
+        let rest_empty = rest.is_empty();
+        let delta = text.len() - rest.len();
+        if !rest_empty {
+            match &mut pending.text {
+                PendingText::Shared(_, start, _) => *start += delta,
+                PendingText::Owned(s) => *s = Text::new(s.get(delta..).unwrap_or("")),
+            }
+            pending.skip_plain = false;
+        }
         let mut inlines = vec![Inline::Str(Text::new(symbol))];
-        if !rest.is_empty() {
+        if !rest_empty {
             inlines.push(Inline::Space);
-            inlines.push(Inline::raw_inline(format, rest.into()));
+            inlines.push(Inline::raw_inline(
+                Format::new(PLACEHOLDER),
+                encode_placeholder_index(idx),
+            ));
         }
         *xs = inlines;
     }

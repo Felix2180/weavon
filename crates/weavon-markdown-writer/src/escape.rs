@@ -195,7 +195,14 @@ impl W<'_> {
                 {
                     out.push_str("\\&");
                 }
-                '#' if i == 0 && (commonmark || chars.iter().all(|&h| h == '#')) => {
+                '#' if i == 0
+                    && (commonmark
+                        || !self.has(Extension::SpaceInAtxHeader)
+                        || matches!(
+                            chars.iter().find(|&&h| h != '#'),
+                            None | Some(' ' | '\t')
+                        )) =>
+                {
                     out.push_str("\\#");
                 }
                 ':' if fenced_divs && next == Some(':') && chars.get(i + 2) == Some(&':') => {

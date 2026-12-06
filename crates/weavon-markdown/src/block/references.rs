@@ -211,15 +211,15 @@ impl Parser {
         // For each closing character: the start of the last search and the
         // closer that it found. A later search finds the same closer while
         // it does not start past it.
-        let mut searches: HashMap<char, (usize, Option<usize>)> = HashMap::new();
+        let mut searches: [Option<(usize, Option<usize>)>; 4] = [None; 4];
         text.char_indices()
             .take_while(|(i, _)| *i <= end)
             .any(|(i, open)| {
-                let close = match open {
-                    '"' => '"',
-                    '\'' => '\'',
-                    '(' => ')',
-                    '{' => '}',
+                let (close, slot) = match open {
+                    '"' => ('"', 0),
+                    '\'' => ('\'', 1),
+                    '(' => (')', 2),
+                    '{' => ('}', 3),
                     _ => return false,
                 };
                 if !text
@@ -229,8 +229,8 @@ impl Parser {
                     return false;
                 }
                 let from = i + 1;
-                let found = match searches.get(&close) {
-                    Some(&(start, found)) if from >= start && found.is_none_or(|k| k >= from) => {
+                let found = match searches[slot] {
+                    Some((start, found)) if from >= start && found.is_none_or(|k| k >= from) => {
                         found
                     }
                     _ => {
@@ -238,7 +238,7 @@ impl Parser {
                             .get(from..)
                             .and_then(|rest| rest.find(close))
                             .map(|k| from + k);
-                        searches.insert(close, (from, found));
+                        searches[slot] = Some((from, found));
                         found
                     }
                 };
@@ -378,14 +378,33 @@ impl Parser {
         Ok(Some(j))
     }
 
-    pub(super) fn resolve_document(&mut self, blocks: &mut Vec<Block>) {
-        self.resolve_blocks_in_place(blocks);
+    pub(super) fn resolve_document(&mut self, blocks: &mut Vec<Block>, top_resolve: &[usize]) {
+        if self.strip_comments || self.deadline.is_some() || self.cancel.is_some() {
+            self.resolve_blocks_in_place(blocks);
+        } else if self.depth < self.max_depth {
+            self.depth += 1;
+            for &idx in top_resolve {
+                if !self.can_read() {
+                    blocks.truncate(idx);
+                    break;
+                }
+                if let Some(block) = blocks.get_mut(idx) {
+                    self.resolve_block_in_place(block);
+                }
+            }
+            self.depth -= 1;
+        }
         if self.note_pos.is_empty() && self.log.is_empty() {
             return;
         }
         let mut unused: Vec<(Text, SourcePos)> = Vec::new();
-        let mut seen: HashSet<&str> = HashSet::with_capacity(self.note_pos.len());
-        let used: HashSet<&str> = self.used_notes.iter().map(|s| s.as_ref()).collect();
+        let mut seen = crate::inline::FastHashSet::default();
+        seen.reserve(self.note_pos.len());
+        let mut used = crate::inline::FastHashSet::default();
+        used.reserve(self.used_notes.len());
+        for s in &self.used_notes {
+            used.insert(s.as_ref());
+        }
         for (key, pos) in self.note_pos.iter().rev() {
             if seen.insert(key.as_ref()) && !used.contains(key.as_ref()) {
                 unused.push((Text::new(key.as_ref()), pos.clone()));
@@ -619,56 +638,42 @@ impl Parser {
         }
     }
 
-    pub(crate) fn resolve_inlines(&mut self, mut inlines: Vec<Inline>) -> Vec<Inline> {
+    fn resolve_placeholder(&mut self, idx: usize) -> Vec<Inline> {
+        let Some(pending) = self.pending_inlines.get(idx).cloned() else {
+            return Vec::new();
+        };
+        let previous_line = self.source_line;
+        self.source_line = pending.source_line;
+        let previous_dir = match pending.directory {
+            Some(dir) => Some(std::mem::replace(&mut self.inline_directory, dir)),
+            None if !self.inline_directory.is_empty() => {
+                Some(std::mem::take(&mut self.inline_directory))
+            }
+            None => None,
+        };
+        let prev_no_nl =
+            std::mem::replace(&mut self.no_trailing_newline, pending.no_trailing_newline);
+        let text = pending.text.as_str();
+        let parsed = if pending.skip_plain {
+            self.parse_inlines_skip_plain(text)
+        } else {
+            self.parse_inlines(text)
+        };
+        self.no_trailing_newline = prev_no_nl;
+        if let Some(prev) = previous_dir {
+            self.inline_directory = prev;
+        }
+        self.source_line = previous_line;
+        parsed
+    }
+
+    pub(crate) fn resolve_inlines(&mut self, inlines: Vec<Inline>) -> Vec<Inline> {
         // Fast path: single placeholder (the common case for almost every deferred block).
         if inlines.len() == 1
-            && matches!(
-                inlines.first(),
-                Some(Inline::RawInline(b)) if is_placeholder_format(&b.0)
-            )
+            && let Some(Inline::RawInline(b)) = inlines.first()
+            && let Some(idx) = placeholder_index(&b.0, &b.1)
         {
-            let Some(Inline::RawInline(b)) = inlines.pop() else {
-                return inlines;
-            };
-            let (format, text) = *b;
-            let parsed = if format.as_str().is_empty() {
-                self.parse_inlines(&text)
-            } else if format.as_str() == "\u{0}markdown?" {
-                self.parse_inlines_skip_plain(&text)
-            } else {
-                let (_, position) = format.as_str().split_at(PLACEHOLDER.len());
-                let (skip_plain, position) = match position.strip_prefix('?') {
-                    Some(rest) => (true, rest),
-                    None => (false, position),
-                };
-                let (no_nl, position) = match position.strip_prefix('!') {
-                    Some(rest) => (true, rest),
-                    None => (false, position),
-                };
-                let (line, directory) = position.split_once(':').unwrap_or_default();
-                let previous_line = self.source_line;
-                self.source_line = line.parse().unwrap_or(previous_line);
-                let previous = if directory.is_empty() && self.inline_directory.is_empty() {
-                    None
-                } else {
-                    Some(std::mem::replace(
-                        &mut self.inline_directory,
-                        directory.into(),
-                    ))
-                };
-                let prev_no_nl = std::mem::replace(&mut self.no_trailing_newline, no_nl);
-                let parsed = if skip_plain {
-                    self.parse_inlines_skip_plain(&text)
-                } else {
-                    self.parse_inlines(&text)
-                };
-                self.no_trailing_newline = prev_no_nl;
-                if let Some(prev) = previous {
-                    self.inline_directory = prev;
-                }
-                self.source_line = previous_line;
-                parsed
-            };
+            let parsed = self.resolve_placeholder(idx);
             if !self.strip_comments {
                 return parsed;
             }
@@ -686,46 +691,11 @@ impl Parser {
         let mut out = Vec::new();
         for inline in inlines {
             match inline {
-                Inline::RawInline(b) if is_placeholder_format(&b.0) => {
-                    let (format, text) = *b;
-                    let parsed = if format.as_str().is_empty() {
-                        self.parse_inlines(&text)
-                    } else if format.as_str() == "\u{0}markdown?" {
-                        self.parse_inlines_skip_plain(&text)
-                    } else {
-                        let (_, position) = format.as_str().split_at(PLACEHOLDER.len());
-                        let (skip_plain, position) = match position.strip_prefix('?') {
-                            Some(rest) => (true, rest),
-                            None => (false, position),
-                        };
-                        let (no_nl, position) = match position.strip_prefix('!') {
-                            Some(rest) => (true, rest),
-                            None => (false, position),
-                        };
-                        let (line, directory) = position.split_once(':').unwrap_or_default();
-                        let previous_line = self.source_line;
-                        self.source_line = line.parse().unwrap_or(previous_line);
-                        let previous = if directory.is_empty() && self.inline_directory.is_empty() {
-                            None
-                        } else {
-                            Some(std::mem::replace(
-                                &mut self.inline_directory,
-                                directory.into(),
-                            ))
-                        };
-                        let prev_no_nl = std::mem::replace(&mut self.no_trailing_newline, no_nl);
-                        let parsed = if skip_plain {
-                            self.parse_inlines_skip_plain(&text)
-                        } else {
-                            self.parse_inlines(&text)
-                        };
-                        self.no_trailing_newline = prev_no_nl;
-                        if let Some(prev) = previous {
-                            self.inline_directory = prev;
-                        }
-                        self.source_line = previous_line;
-                        parsed
+                Inline::RawInline(b) if placeholder_index(&b.0, &b.1).is_some() => {
+                    let Some(idx) = placeholder_index(&b.0, &b.1) else {
+                        continue;
                     };
+                    let parsed = self.resolve_placeholder(idx);
                     // The first text takes the list of its inlines, which
                     // has the exact size, as it is.
                     if out.is_empty() {

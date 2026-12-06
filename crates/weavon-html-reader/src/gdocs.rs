@@ -75,7 +75,8 @@ impl InlineStyle {
 /// Returns `true` when `input` carries real Google Docs HTML export or clipboard markers.
 ///
 /// Ordinary HTML pages that merely contain a `google.com/url?q=` redirect link
-/// are NOT classified as Google Docs HTML so their styles and markup stay intact.
+/// or mention marker substrings in body text or HTML comments are NOT classified
+/// as Google Docs HTML so their styles and markup stay intact.
 pub fn is_google_docs_html(input: &str) -> bool {
     #[inline(always)]
     fn has_zero_byte_raw(x: u64) -> u64 {
@@ -89,10 +90,9 @@ pub fn is_google_docs_html(input: &str) -> bool {
 
     let bytes = input.as_bytes();
     let len = bytes.len();
-    let mut has_style = false;
-    let mut has_utf8_meta = false;
+    let mut has_candidate = false;
 
-    let check_at = |i: usize, has_style: &mut bool, has_utf8_meta: &mut bool| -> bool {
+    let check_at = |i: usize, has_candidate: &mut bool| -> bool {
         match bytes[i] {
             b'-' => {
                 if i >= 13
@@ -101,24 +101,26 @@ pub fn is_google_docs_html(input: &str) -> bool {
                     && &bytes[i + 1..i + 6] == b"guid-"
                     && &bytes[i - 13..i] == b"docs-internal"
                 {
+                    *has_candidate = true;
                     return true;
                 }
             }
             b'_' => {
                 if i >= 7 && bytes[i - 1] == b'x' && &bytes[i - 7..i] == b"lst-kix" {
+                    *has_candidate = true;
                     return true;
                 }
             }
-            b'<' if !*has_style => {
+            b'<' => {
                 if i + 6 <= len
                     && (bytes[i + 1] | 0x20) == b's'
                     && bytes[i + 1..i + 6].eq_ignore_ascii_case(b"style")
                 {
-                    *has_style = true;
+                    *has_candidate = true;
+                    return true;
                 }
             }
-            b';' if !*has_utf8_meta
-                && i >= 18
+            b';' if i >= 18
                 && i + 16 <= len
                 && bytes[i + 1] == b' '
                 && matches!(bytes[i - 10], b'"' | b'\'')
@@ -127,7 +129,8 @@ pub fn is_google_docs_html(input: &str) -> bool {
                 && bytes[i - 9..i].eq_ignore_ascii_case(b"text/html")
                 && bytes[i - 18..i - 10].eq_ignore_ascii_case(b"content=") =>
             {
-                *has_utf8_meta = true;
+                *has_candidate = true;
+                return true;
             }
             _ => {}
         }
@@ -136,7 +139,7 @@ pub fn is_google_docs_html(input: &str) -> bool {
 
     let (chunks, tail) = bytes.as_chunks::<8>();
     let mut base = 0usize;
-    for chunk in chunks {
+    'scan: for chunk in chunks {
         let w = u64::from_le_bytes(*chunk);
         let mut mask = (has_zero_byte_raw(w ^ DASH)
             | has_zero_byte_raw(w ^ UNDERSCORE)
@@ -145,42 +148,121 @@ pub fn is_google_docs_html(input: &str) -> bool {
             & 0x8080_8080_8080_8080;
         while mask != 0 {
             let offset = (mask.trailing_zeros() >> 3) as usize;
-            if check_at(base + offset, &mut has_style, &mut has_utf8_meta) {
-                return true;
+            if check_at(base + offset, &mut has_candidate) {
+                break 'scan;
             }
             mask &= mask - 1;
         }
         base += 8;
     }
-    for offset in 0..tail.len() {
-        if check_at(base + offset, &mut has_style, &mut has_utf8_meta) {
-            return true;
+    if !has_candidate {
+        for offset in 0..tail.len() {
+            if check_at(base + offset, &mut has_candidate) {
+                break;
+            }
+        }
+    }
+    if !has_candidate {
+        return false;
+    }
+    verify_google_docs_tokens(input)
+}
+
+/// Verifies candidate Google Docs markers against the tokenized HTML structure
+/// so body text and comments cannot trigger normalization.
+fn verify_google_docs_tokens(input: &str) -> bool {
+    let (tokens, _) = weavon_tagsoup::tokenize_compact(input);
+    let mut in_style = false;
+    let mut has_style_tag = false;
+    let mut has_utf8_meta = false;
+    let mut has_doc_content = false;
+    let mut has_gdocs_css = false;
+    let mut has_gdocs_struct = false;
+    let mut has_c_class = false;
+    let mut has_google_redirect = false;
+
+    for token in &tokens.tokens {
+        match token.kind() {
+            weavon_tagsoup::CompactKind::Open => {
+                let name = tokens.resolve(input, token.text);
+                if name.eq_ignore_ascii_case("style") {
+                    in_style = true;
+                    has_style_tag = true;
+                }
+                let is_meta = name.eq_ignore_ascii_case("meta");
+                for attr in tokens
+                    .attrs
+                    .get(token.attr_range().as_range())
+                    .unwrap_or(&[])
+                {
+                    let key = tokens.resolve(input, attr.key);
+                    let val = tokens.resolve(input, attr.value);
+                    if key.eq_ignore_ascii_case("id") {
+                        if val.starts_with("docs-internal-guid-") {
+                            return true;
+                        }
+                        if is_gdocs_heading_id(val) || val.starts_with("cmnt_ref") {
+                            has_gdocs_struct = true;
+                        }
+                    } else if key.eq_ignore_ascii_case("class") {
+                        for cls in val.split_whitespace() {
+                            if cls.starts_with("lst-kix_") {
+                                return true;
+                            }
+                            if cls == "doc-content" {
+                                has_doc_content = true;
+                            } else if matches!(cls, "c0" | "c1" | "c2") {
+                                has_c_class = true;
+                            }
+                        }
+                    } else if key.eq_ignore_ascii_case("href") {
+                        if val.starts_with("#cmnt") {
+                            has_gdocs_struct = true;
+                        } else if val.contains("google.com/url?q=") {
+                            has_google_redirect = true;
+                        }
+                    } else if is_meta
+                        && key.eq_ignore_ascii_case("content")
+                        && val.trim().eq_ignore_ascii_case("text/html; charset=utf-8")
+                    {
+                        has_utf8_meta = true;
+                    }
+                }
+            }
+            weavon_tagsoup::CompactKind::Close => {
+                if tokens
+                    .resolve(input, token.text)
+                    .eq_ignore_ascii_case("style")
+                {
+                    in_style = false;
+                }
+            }
+            weavon_tagsoup::CompactKind::Text if in_style => {
+                let css = tokens.resolve(input, token.text);
+                if css.contains("lst-kix_") {
+                    return true;
+                }
+                if css.contains("doc-content") {
+                    has_doc_content = true;
+                }
+                if css.contains(".c0{") || css.contains(".c1{") || css.contains(".c0 {") {
+                    has_gdocs_css = true;
+                }
+            }
+            weavon_tagsoup::CompactKind::Text | weavon_tagsoup::CompactKind::Comment => {}
         }
     }
 
-    if !has_style && !has_utf8_meta {
-        return false;
-    }
-    if has_style && input.contains("doc-content") {
+    if has_style_tag && has_doc_content {
         return true;
     }
-    let has_gdocs_css =
-        has_style && (input.contains(".c0{") || input.contains(".c1{") || input.contains(".c0 {"));
     if !has_gdocs_css && !has_utf8_meta {
         return false;
     }
-    let has_gdocs_struct = input.contains("id=\"h.")
-        || input.contains("id='h.")
-        || input.contains("id=\"cmnt_ref")
-        || input.contains("href=\"#cmnt");
     if has_gdocs_struct {
         return true;
     }
-    has_gdocs_css
-        && (input.contains("class=\"c0\"")
-            || input.contains("class=\"c1\"")
-            || input.contains("class=\"c2\"")
-            || input.contains("google.com/url?q="))
+    has_gdocs_css && (has_c_class || has_google_redirect)
 }
 
 /// Rewrites Google Docs HTML into clean semantic HTML before standard parsing.

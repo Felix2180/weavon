@@ -34,8 +34,8 @@ use crate::iframe::Outcome;
 use crate::table::CellBudget;
 use crate::text::{
     CleanAttrs, Inlines, TextMode, attribute, clean_attributes_iter, clean_compact_attributes,
-    escape_uri, is_blank, quoted_text_inlines, read_integer, style_property, text_inlines, to_attr,
-    to_attr_excluding,
+    escape_uri, is_blank, plain_words_trimmed_edges, quoted_text_inlines, read_integer,
+    style_property, text_inlines, to_attr, to_attr_excluding,
 };
 use weavon_tagsoup::{
     AttrRange, CompactKind, CompactTokenView, CompactTokens, escape_into, render_close,
@@ -268,7 +268,13 @@ fn is_heading(name: &str) -> bool {
 }
 
 /// Returns true when the open tag `opening` ends an open element `open`.
+#[inline]
 fn closes(opening: &str, open: &str) -> bool {
+    match open {
+        "body" | "html" | "div" | "blockquote" | "ol" | "ul" => return false,
+        "li" => return opening == "li",
+        _ => {}
+    }
     match (opening, open) {
         (_, "body" | "html") => false,
         // Fast path for the most common inline tags: they never close
@@ -381,6 +387,12 @@ pub(crate) struct Parser<'a> {
     next_definition_part: Vec<usize>,
     /// The token after each heading, in parse order, for a duplicate identifier message.
     pub(crate) heading_ends: Vec<usize>,
+    /// True when any heading was parsed inside a nested container (`depth > 0`).
+    pub(crate) has_nested_headings: bool,
+    /// True when any parsed `Div` has a non-empty `id`.
+    pub(crate) has_id_div: bool,
+    /// True when any parsed `Div` has `role="main"`.
+    pub(crate) has_main_div: bool,
     /// The messages, each with the index of the token that it is about.
     pub(crate) logs: Vec<(usize, LogMessage)>,
     /// The notes of the document: the identifier, the content, and the
@@ -460,6 +472,9 @@ impl<'a> Parser<'a> {
             close_tables: Vec::new(),
             next_definition_part: Vec::new(),
             heading_ends: Vec::new(),
+            has_nested_headings: false,
+            has_id_div: false,
+            has_main_div: false,
             logs: Vec::new(),
             notes: Vec::new(),
             note_refs: 0,
@@ -627,32 +642,42 @@ impl<'a> Parser<'a> {
 
     /// Returns the index of the next close tag `name` after the current token.
     ///
-    /// The first call for a name makes a table for all positions, so that
-    /// many unclosed elements do not scan the input many times.
+    /// The first call for a name collects the sorted positions of all matching
+    /// close tags so repeated lookups use binary search without O(N) dense
+    /// tables per tag name.
     fn next_close(&mut self, name: &'static str) -> Option<usize> {
+        let tokens = &self.tokens.tokens;
+        let scan_start = self.pos.saturating_add(1);
+        let scan_end = scan_start.saturating_add(64).min(tokens.len());
+        for (offset, tok) in tokens[scan_start..scan_end].iter().enumerate() {
+            if tok.kind() == CompactKind::Close && self.tokens.resolve(self.input, tok.text) == name
+            {
+                return Some(scan_start + offset);
+            }
+        }
+        if scan_end == tokens.len() {
+            return None;
+        }
         let table = match self.close_tables.iter().position(|(key, _)| *key == name) {
             Some(index) => index,
             None => {
-                let len = self.tokens.tokens.len();
-                let mut table = vec![u32::MAX; len + 1];
-                let mut next = u32::MAX;
-                for index in (0..len).rev() {
-                    let tok = self.tokens.tokens[index];
+                let mut positions = Vec::new();
+                for (index, tok) in tokens.iter().enumerate() {
                     if tok.kind() == CompactKind::Close
                         && self.tokens.resolve(self.input, tok.text) == name
+                        && let Ok(idx) = u32::try_from(index)
                     {
-                        next = u32::try_from(index).unwrap_or(u32::MAX);
-                    }
-                    if let Some(slot) = table.get_mut(index) {
-                        *slot = next;
+                        positions.push(idx);
                     }
                 }
-                self.close_tables.push((name, table));
+                self.close_tables.push((name, positions));
                 self.close_tables.len() - 1
             }
         };
-        let next = *self.close_tables.get(table)?.1.get(self.pos + 1)?;
-        (next != u32::MAX).then_some(next as usize)
+        let positions = &self.close_tables.get(table)?.1;
+        let target = u32::try_from(self.pos).unwrap_or(u32::MAX);
+        let idx = positions.partition_point(|&i| i <= target);
+        positions.get(idx).map(|&i| i as usize)
     }
 
     /// Returns the index after the close tag of the element at the current
@@ -713,35 +738,40 @@ impl<'a> Parser<'a> {
 
     /// Returns true when the element `tag` ends at the current token. The
     /// close tag of the element is consumed.
+    #[inline]
     pub(crate) fn ends(&mut self, tag: &str) -> bool {
-        self.ended_at_eof = self.at_end();
-        match self.peek() {
-            Some(CompactTokenView::Text(_) | CompactTokenView::Comment(_)) => false,
-            None => true,
-            Some(CompactTokenView::Close(name))
-                if name == tag || matches!(name, "td" | "th") && matches!(tag, "td" | "th") =>
-            {
-                self.pos += 1;
-                true
-            }
-            Some(CompactTokenView::Open(name, _)) => closes(name, tag),
-            // The close tag of a table cell ends each open block element.
-            Some(CompactTokenView::Close(name))
-                if matches!(name, "td" | "th") && is_block_name(tag) =>
-            {
-                true
-            }
-            Some(CompactTokenView::Close(name)) => match tag {
-                "li" => matches!(name, "ul" | "ol"),
-                "dd" | "dt" => name == "dl",
-                "td" | "th" => {
-                    matches!(name, "tr" | "tbody" | "thead" | "tfoot" | "table")
+        let Some(&tok) = self.tokens.tokens.get(self.pos) else {
+            self.ended_at_eof = true;
+            return true;
+        };
+        self.ended_at_eof = false;
+        match tok.kind() {
+            CompactKind::Text | CompactKind::Comment => false,
+            CompactKind::Close => {
+                let name = self.tokens.resolve(self.input, tok.text);
+                if name == tag || matches!(name, "td" | "th") && matches!(tag, "td" | "th") {
+                    self.pos += 1;
+                    true
+                } else if matches!(name, "td" | "th") && is_block_name(tag) {
+                    true
+                } else {
+                    match tag {
+                        "li" => matches!(name, "ul" | "ol"),
+                        "dd" | "dt" => name == "dl",
+                        "td" | "th" => {
+                            matches!(name, "tr" | "tbody" | "thead" | "tfoot" | "table")
+                        }
+                        "tr" => matches!(name, "tbody" | "thead" | "tfoot" | "table"),
+                        "thead" | "tbody" | "tfoot" | "caption" | "colgroup" => name == "table",
+                        "p" => is_html_block_tag(name),
+                        _ => false,
+                    }
                 }
-                "tr" => matches!(name, "tbody" | "thead" | "tfoot" | "table"),
-                "thead" | "tbody" | "tfoot" | "caption" | "colgroup" => name == "table",
-                "p" => is_html_block_tag(name),
-                _ => false,
-            },
+            }
+            CompactKind::Open => {
+                let name = self.tokens.resolve(self.input, tok.text);
+                closes(name, tag)
+            }
         }
     }
 

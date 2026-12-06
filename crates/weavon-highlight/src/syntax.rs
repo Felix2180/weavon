@@ -62,6 +62,12 @@ impl CharSet {
         !self.other.is_empty()
     }
 
+    /// The bitmap of ASCII characters in the set.
+    #[inline(always)]
+    pub(crate) fn ascii_mask(&self) -> u128 {
+        self.ascii
+    }
+
     /// The bitmap of the set, for a set of ASCII characters only.
     pub(crate) fn ascii_only(&self) -> Option<u128> {
         self.other.is_empty().then_some(self.ascii)
@@ -304,15 +310,15 @@ impl WordSet {
             .filter_map(|&(start, end)| self.text.get(start as usize..end as usize))
     }
 
-    /// False when no word of the set starts with the ASCII byte `byte`.
-    #[inline]
-    pub(crate) fn may_start_ascii(&self, byte: u8) -> bool {
-        let b = if self.folded {
-            byte.to_ascii_lowercase()
+    /// 128-bit mask of ASCII bytes that a word in the set can start with.
+    #[inline(always)]
+    pub(crate) fn first_ascii_mask(&self) -> u128 {
+        if self.folded {
+            let lower_letters = (self.firsts >> b'a') & 0x03ff_ffff;
+            self.firsts | (lower_letters << b'A')
         } else {
-            byte
-        };
-        (self.firsts & (1u128 << b.min(127))) != 0
+            self.firsts
+        }
     }
 
     /// False when no word of the set has the length or the first byte of
