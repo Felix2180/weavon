@@ -87,6 +87,24 @@ fn replay_style() -> String {
     line.split('\t').nth(1).unwrap().to_owned()
 }
 
+#[test]
+fn invalid_document_language_is_reported_once() {
+    let mut context = context(&replay_style());
+    let input = r#"{"pandoc-api-version":[1,23,1],"meta":{
+        "csl":{"t":"MetaString","c":"s.csl"},
+        "lang":{"t":"MetaString","c":"!"}
+    },"blocks":[]}"#;
+    filter(&mut context, input).unwrap();
+    assert_eq!(
+        context
+            .log()
+            .iter()
+            .filter(|message| { matches!(message, weavon_core::LogMessage::InvalidLang(_)) })
+            .count(),
+        1
+    );
+}
+
 /// The JSON of one `Cite` of one key.
 fn cite_json(id: &str, note: i64) -> String {
     format!(

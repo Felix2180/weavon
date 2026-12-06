@@ -97,7 +97,7 @@ pub(super) struct Image {
 #[derive(Debug)]
 pub(super) enum Form {
     /// A parsed SVG image before its content stream exists.
-    Svg(Box<Scene>),
+    Svg { scene: Box<Scene>, source: String },
     /// A content stream of `width` × `height` units.
     Vector {
         ops: String,
@@ -360,8 +360,13 @@ impl ImageStore {
                 (h * 0.75).clamp(MIN_POINTS, MAX_POINTS),
             );
             self.decoded = self.decoded.saturating_add(cost);
-            self.images
-                .push(Image::form(Form::Svg(Box::new(scene)), natural));
+            self.images.push(Image::form(
+                Form::Svg {
+                    scene: Box::new(scene),
+                    source: short_url(url),
+                },
+                natural,
+            ));
             let index = self.images.len() - 1;
             self.by_digest.insert(digest, index);
             return Ok(index);
@@ -443,7 +448,10 @@ fn decode(
 /// Returns a URL for a message: a data URI shows only its media type.
 fn short_url(url: &str) -> String {
     let url = url.trim();
-    if url.len() > 6 && url[..5].eq_ignore_ascii_case("data:") {
+    if url
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+    {
         let header = url.split([',', ';']).next().unwrap_or("data:");
         return format!("<{header} URI>");
     }

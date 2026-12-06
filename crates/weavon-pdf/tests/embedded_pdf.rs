@@ -3114,7 +3114,8 @@ fn expands_newcommand_macros_from_header_includes_in_math() {
 
 const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"50\" viewBox=\"0 0 100 50\">\
 <rect x=\"5\" y=\"5\" width=\"90\" height=\"40\" fill=\"#3366cc\"/>\
-<text x=\"50\" y=\"30\" text-anchor=\"middle\" font-size=\"12\" fill=\"white\">Hi SVG</text>\
+<defs><clipPath id=\"c\"><rect width=\"5\" height=\"10\"/></clipPath></defs>\
+<g transform=\"translate(10 5)\" clip-path=\"url(#c)\"><text transform=\"translate(2 3)\" x=\"50\" y=\"30\" text-anchor=\"middle\" font-size=\"12\" fill=\"white\">Hi SVG</text></g>\
 <filter id=\"f\"/></svg>";
 
 #[test]
@@ -3148,10 +3149,56 @@ fn embeds_svg_images_as_vector_forms() {
         body.contains("(Hi SVG) Tj"),
         "the SVG text uses the embedded fonts"
     );
+    assert!(
+        body.contains(
+            "10 5 m\n15 5 l\n15 15 l\n10 15 l\nh\nW n\n1 0 0 1 12 8 cm\n1 0 0 -1 50 30 cm\nBT"
+        ),
+        "{body}"
+    );
     assert!(body.contains(" /Im1 Do"));
     assert!(body.contains("/S /Figure") && body.contains(&utf16_hex("A chart")));
     assert_eq!(codes(&context), ["W_SVG_FEATURE_UNSUPPORTED"]);
     assert!(context.diagnostics()[0].message.contains("filter"));
+}
+
+#[test]
+fn oversized_svg_form_uses_a_placeholder_and_preserves_page_content() {
+    let clip = r#"<rect width="20" height="20"/>"#.repeat(12);
+    let shapes = r##"<rect width="50" height="50" clip-path="url(#c)"/>"##.repeat(300);
+    let svg = format!(
+        r#"<svg width="50" height="50"><defs><clipPath id="c">{clip}</clipPath></defs>{shapes}</svg>"#
+    );
+    let mut context = Context::pure();
+    context.limits.max_output_size = 64 * 1024;
+    context.media.insert(
+        "large-form.svg",
+        MediaItem {
+            mime_type: "image/svg+xml".into(),
+            contents: svg.into_bytes(),
+        },
+    );
+    let document = doc(
+        &[],
+        vec![
+            para("BeforeImage"),
+            Block::Para(vec![Inline::image(
+                Attr::default(),
+                words("Large form"),
+                Target::new("large-form.svg", ""),
+            )]),
+            para("AfterImage"),
+        ],
+    );
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut context).unwrap();
+    check_structure(&pdf);
+    assert_eq!(codes(&context), ["W_PDF_IMAGE_FALLBACK"]);
+    assert!(context.diagnostics()[0].message.contains("large-form.svg"));
+    let body = text(&pdf);
+    assert!(body.contains("0.01 0.01 0.98 0.98 re S"), "{body}");
+    assert!(
+        body.contains(" /Im1 Do") && body.contains("BeforeImage") && body.contains("AfterImage")
+    );
+    assert!(!body.contains("W n\n"));
 }
 
 #[test]
@@ -7230,6 +7277,100 @@ fn css_break_inside_avoid_keeps_cards_intact_and_handles_oversized_blocks() {
         (2..=10).contains(&pcount),
         "oversized break-inside: avoid block should paginate cleanly, got {pcount} pages"
     );
+}
+
+#[test]
+fn css_keep_together_moves_a_display_fraction_to_the_next_page() {
+    let mut blocks = vec![para("Filler paragraph."); 26];
+    blocks.push(Block::div(
+        Attr::new(
+            "",
+            vec![],
+            vec![("style".into(), "break-inside: avoid".into())],
+        ),
+        vec![
+            para("OpeningCard"),
+            Block::Para(vec![math(
+                weavon_ast::MathType::DisplayMath,
+                r"\frac{a}{b}",
+            )]),
+            para("ClosingCard"),
+        ],
+    ));
+    let pdf = write_embedded_pdf(
+        &doc(&[], blocks),
+        &EmbeddedPdfOptions::default(),
+        &mut Context::pure(),
+    )
+    .unwrap();
+    check_structure(&pdf);
+    let pages = content_streams(&pdf);
+    assert_eq!(pages.len(), 2);
+    assert!(!pages[0].contains("OpeningCard"));
+    let open = pages[1].find("OpeningCard").unwrap();
+    let formula = pages[1].find("(a) Tj").unwrap();
+    let close = pages[1].find("ClosingCard").unwrap();
+    assert!(open < formula && formula < close, "{}", pages[1]);
+}
+
+#[test]
+fn css_keep_together_ignores_hidden_inline_content() {
+    let hidden = Attr::new("", vec!["hidden".into()], vec![]);
+    let long = words(&"Hidden text with a substantial width. ".repeat(12));
+    let middle = Block::Para(vec![
+        Inline::span(hidden.clone(), long.clone()),
+        Inline::link(hidden.clone(), long.clone(), Target::new("#hidden", "")),
+        Inline::image(hidden, long.clone(), Target::new("hidden.svg", "")),
+        Inline::raw_inline(Format("html".into()), "<span class=\"hidden\">".into()),
+        math(weavon_ast::MathType::DisplayMath, r"\frac{a}{b}"),
+        Inline::raw_inline(Format("html".into()), "</span>".into()),
+        Inline::Str("Ordinary middle.".into()),
+    ]);
+    let mut blocks = vec![para("Filler paragraph."); 26];
+    blocks.push(Block::div(
+        Attr::new(
+            "",
+            vec![],
+            vec![("style".into(), "break-inside: avoid".into())],
+        ),
+        vec![para("OpeningCard"), middle, para("ClosingCard")],
+    ));
+    let document = doc(
+        &[("pdf-css", meta_text(".hidden { display: none; }"))],
+        blocks,
+    );
+    let mut context = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut context).unwrap();
+    assert!(context.diagnostics().is_empty(), "{:?}", codes(&context));
+    let pages = content_streams(&pdf);
+    assert_eq!(pages.len(), 1);
+    assert!(pages[0].contains("ClosingCard"));
+    assert!(!pages[0].contains("Hidden text"));
+}
+
+#[test]
+fn math_alphabet_fallback_reports_once_and_preserves_actual_text() {
+    let document = doc(
+        &[],
+        vec![
+            Block::Para(vec![math(
+                weavon_ast::MathType::InlineMath,
+                r"\mathbb{R} \cdot \mathbb{R}",
+            )]),
+            Block::Para(vec![math(weavon_ast::MathType::InlineMath, r"\mathbb{R}")]),
+        ],
+    );
+    let mut context = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut context).unwrap();
+    assert_eq!(codes(&context), ["W_PDF_MATH_ALPHABET_FALLBACK"]);
+    assert!(context.diagnostics()[0].message.contains('ℝ'));
+    let body = text(&pdf);
+    assert_eq!(
+        body.matches("/Span << /ActualText <FEFF211D> >> BDC ")
+            .count(),
+        3
+    );
+    assert!(body.contains("/Span << /ActualText <FEFF22C5> >> BDC "));
 }
 
 #[test]

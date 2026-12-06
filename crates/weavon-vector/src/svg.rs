@@ -640,6 +640,12 @@ impl<'a> SvgParser<'a> {
                 (self.viewport_w, self.viewport_h) = parent_viewport;
             }
             "g" | "a" => {
+                if bbox_clip_id.is_some() {
+                    self.note_unsupported(
+                        "clipPathUnits",
+                        "objectBoundingBox clips on containers and text are not supported",
+                    );
+                }
                 let children = self.element_children(node_id);
                 for cid in children {
                     self.visit_element(cid, &style, xform, depth + 1, false, items)?;
@@ -728,6 +734,12 @@ impl<'a> SvgParser<'a> {
                 }
             }
             "text" => {
+                if bbox_clip_id.is_some() {
+                    self.note_unsupported(
+                        "clipPathUnits",
+                        "objectBoundingBox clips on containers and text are not supported",
+                    );
+                }
                 if !style.visible {
                     return Ok(());
                 }
@@ -1458,6 +1470,7 @@ impl<'a> SvgParser<'a> {
             fill,
             stroke,
             transform: xform,
+            clip: style.clip.clone(),
         }));
         Ok(())
     }

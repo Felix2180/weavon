@@ -145,7 +145,6 @@ pub fn process_citations(context: &mut Context, doc: &mut Pandoc, mut hooks: Hoo
         Some(text) => match parse_lang(&text) {
             Ok(lang) => Some(lang),
             Err(_) => {
-                context.report(LogMessage::InvalidLang(text.clone().into()));
                 context.report(LogMessage::InvalidLang(text.into()));
                 None
             }
@@ -225,12 +224,16 @@ pub fn process_citations(context: &mut Context, doc: &mut Pandoc, mut hooks: Hoo
         context.report(LogMessage::CiteprocWarning(warning.clone().into()));
     }
 
+    if result.citations.len() != citations.len() {
+        return Err(Error::App(
+            "The citation processor returned an incorrect number of results.".into(),
+        ));
+    }
     let is_note = style.options.is_note_style;
-    let mut rendered = result.citations.into_iter();
     let mut contents = Vec::with_capacity(collected.len());
-    for cite in &collected {
+    for (cite, rendered) in collected.iter().zip(result.citations) {
         Context::check_deadline_at(deadline)?;
-        let inlines = clean_quotes(rendered.next().unwrap_or_default());
+        let inlines = clean_quotes(rendered);
         let inlines = if is_note {
             note_citation(inlines, cite, locale.language.as_ref(), max_depth)?
         } else {

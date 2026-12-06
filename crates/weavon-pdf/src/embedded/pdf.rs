@@ -1167,7 +1167,7 @@ fn write_form(
             )
         }
         Form::Page(page) => write_page_form(file, page, id),
-        Form::Svg(_) => file.flate_stream(
+        Form::Svg { .. } => file.flate_stream(
             id,
             &format!(" /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources {resources} 0 R"),
             b"",

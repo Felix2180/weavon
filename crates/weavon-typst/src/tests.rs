@@ -98,6 +98,85 @@ fn reader_enforces_size_and_table_limits() {
 }
 
 #[test]
+fn cells_use_explicit_coordinates_before_automatic_placement() -> Result<()> {
+    for element in ["grid", "table"] {
+        let input = format!(
+            "#{element}(columns: 3, [auto],              {element}.cell(x: 1, y: 0)[right],              {element}.cell(x: 0, y: 0, rowspan: 2)[left],              {element}.cell(x: 1, y: 2, colspan: 2)[wide],              {element}.cell(x: 2)[column], {element}.cell(y: 2)[row])"
+        );
+        let document = read(&input, &options(), &mut Context::pure())?;
+        let [Block::Table(table)] = document.blocks.as_slice() else {
+            panic!("{:?}", document.blocks);
+        };
+        let rows = &table.bodies[0].body;
+        let labels = |row: &Row| {
+            row.cells
+                .iter()
+                .map(|cell| weavon_core::shared::stringify_blocks(&cell.content).into_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rows.len(), 3);
+        assert_eq!(labels(&rows[0]), ["left", "right", "column"]);
+        assert_eq!(labels(&rows[1]), ["auto", ""]);
+        assert_eq!(labels(&rows[2]), ["row", "wide"]);
+        assert_eq!(rows[0].cells[0].row_span, 2);
+        assert_eq!(rows[2].cells[1].col_span, 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn table_sections_share_row_coordinates_and_cell_budget() -> Result<()> {
+    let input = "#table(columns: 2, table.header([A], [B]),         table.cell(x: 1, y: 2)[body], table.footer(table.cell(x: 1, y: 3)[foot]))";
+    let mut context = Context::pure();
+    context.limits.max_table_cells = 4;
+    let document = read(input, &options(), &mut context)?;
+    let [Block::Table(table)] = document.blocks.as_slice() else {
+        panic!("{:?}", document.blocks);
+    };
+    assert_eq!(table.head.rows.len(), 1);
+    assert_eq!(table.bodies[0].body[0].cells, vec![Cell::default(); 2]);
+    let body = &table.bodies[0].body[1].cells[1];
+    assert_eq!(
+        body.content,
+        [Block::Plain(vec![Inline::Str("body".into())])]
+    );
+    assert_eq!(table.foot.rows.len(), 1);
+    assert_eq!(table.foot.rows[0].cells[0], Cell::default());
+    context.limits.max_table_cells = 3;
+    assert!(
+        matches!(read(input, &options(), &mut context), Err(Error::Parse(message)) if message.contains("cell limit"))
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_table_cells_report_the_cell_position() {
+    for (args, reason) in [
+        ("x: 3", "exceed the table width"),
+        ("x: 1, colspan: 2", "exceed the table width"),
+        ("x: -1", "Invalid Typst cell x"),
+        ("x: 0pt", "Invalid Typst cell x"),
+        ("y: 1.5", "Invalid Typst cell y"),
+        ("rowspan: 0", "Invalid Typst cell rowspan"),
+        ("y: 20", "exceeds the cell limit"),
+        ("x: 0, y: 0", "position is occupied"),
+    ] {
+        let input = format!(
+            "#table(columns: 2,\n  table.cell(x: 0, y: 0)[first],\n  table.cell({args})[second])"
+        );
+        let mut context = Context::pure();
+        context.limits.max_table_cells = 10;
+        let error = read(&input, &options(), &mut context)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("line 3") && error.contains(reason),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn reader_rejects_unbounded_evaluation() {
     let math_text = format!("#let s = \"x\" * 15000000\n$ {} $", "#s ".repeat(1000));
     let math_content = "#let s = \"x\" * 7000000; #let c = [$#s$]; $#c #c$";

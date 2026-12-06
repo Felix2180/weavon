@@ -493,6 +493,7 @@ mod tests {
                 }),
                 stroke: None,
                 transform,
+                clip: None,
             };
 
         // Start anchor at x=20, y=100 -> x in [25, 75], y in [25, 100] (Y flipped!).

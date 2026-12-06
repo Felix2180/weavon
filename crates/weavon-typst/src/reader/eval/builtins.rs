@@ -254,7 +254,7 @@ impl<'a> Evaluator<'a, '_> {
             }
             "label" => {
                 let text = self.text(&first, pos)?;
-                Value::element("label", vec![Value::Text(text.into())], named)
+                Value::element("label", pos, vec![Value::Text(text.into())], named)
             }
             "heading.where" => Value::Builtin(if let Some(level) = named.get("level") {
                 format!("heading:{}", self.text(level, pos)?)
@@ -341,7 +341,7 @@ impl<'a> Evaluator<'a, '_> {
                 )
             }
             _ if builtin(name) => {
-                let element = Value::element(name, values, named);
+                let element = Value::element(name, pos, values, named);
                 if let Some(rule) = self.rule(pos, 1, |rule| {
                     rule.selector.as_ref() == name && matches!(rule.transform, Value::Builtin(_))
                 })? {

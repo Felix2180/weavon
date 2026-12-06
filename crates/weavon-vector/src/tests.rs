@@ -8,7 +8,8 @@ use crate::{
     Color, Fill, FillRule, GlyphOutliner, GradientStop, GradientUnits, Item, LineCap, LineJoin,
     LinearGradient, Paint, PathSeg, PdfExtGState, PdfTextEmitter, Rgba8, Scene, SpreadMethod,
     Stroke, SvgLimits, TextAnchor, TextItem, Transform, VectorError, emit_pdf,
-    emit_pdf_with_gstates, encode_png, parse_svg, render, svg_to_png, svg_to_png_with_outliner,
+    emit_pdf_with_gstates, emit_pdf_with_gstates_bounded, encode_png, parse_svg, render,
+    svg_to_png, svg_to_png_with_outliner,
 };
 
 fn decode_and_verify_png(png: &[u8]) -> (u32, u32, Vec<u8>) {
@@ -547,7 +548,7 @@ fn pdf_emitter_emits_valid_operators_clips_gradients_and_text_hook() {
 
     // 1. Default fallback text emitter (None) emits vector strokes for text.
     let mut pdf_fallback = String::new();
-    emit_pdf(&scene, &mut pdf_fallback, None);
+    emit_pdf(&scene, &mut pdf_fallback, None).unwrap();
     assert!(pdf_fallback.starts_with("q\n1 0 0 -1 0 50 cm\n"));
     assert!(pdf_fallback.ends_with("Q\n"));
     assert!(pdf_fallback.contains("W n\n"), "clip path");
@@ -573,7 +574,7 @@ fn pdf_emitter_emits_valid_operators_clips_gradients_and_text_hook() {
     }
     let mut mock = MockPdfText { seen: Vec::new() };
     let mut pdf_native = String::new();
-    emit_pdf(&scene, &mut pdf_native, Some(&mut mock));
+    emit_pdf(&scene, &mut pdf_native, Some(&mut mock)).unwrap();
     assert_eq!(mock.seen, vec!["Hello"]);
     assert!(pdf_native.contains("BT /F1 12 Tf (Hello) Tj ET\n"));
 }
@@ -625,6 +626,80 @@ fn text_rasterizes_with_builtin_fallback_and_custom_outliner() {
 }
 
 #[test]
+fn svg_text_obeys_transformed_parent_clips() {
+    let source = r##"<svg width="90" height="50">
+        <defs><clipPath id="clip"><rect width="4" height="40"/></clipPath></defs>
+        <g transform="translate(15 5)" clip-path="url(#clip)">
+            <text transform="translate(20 0)" x="0" y="24" stroke="black">HI</text>
+        </g></svg>"##;
+    let limits = SvgLimits::default();
+    let (scene, _) = parse_svg(source.as_bytes(), &limits).unwrap();
+    let control = source.replace(r##" clip-path="url(#clip)""##, "");
+    let (control, _) = parse_svg(control.as_bytes(), &limits).unwrap();
+    struct BoxOutliner;
+    impl GlyphOutliner for BoxOutliner {
+        fn outline_text(&self, item: &TextItem, sink: &mut Vec<PathSeg>) -> bool {
+            let (x, y) = (item.x, item.y);
+            sink.extend_from_slice(&[
+                PathSeg::MoveTo(x, y),
+                PathSeg::LineTo(x + 10.0, y),
+                PathSeg::LineTo(x + 10.0, y - 10.0),
+                PathSeg::Close,
+            ]);
+            true
+        }
+    }
+    for outliner in [None, Some(&BoxOutliner as &dyn GlyphOutliner)] {
+        assert!(
+            render(&control, 1.0, &limits, outliner)
+                .unwrap()
+                .data
+                .iter()
+                .any(|&b| b != 0)
+        );
+        assert!(
+            render(&scene, 1.0, &limits, outliner)
+                .unwrap()
+                .data
+                .iter()
+                .all(|&b| b == 0)
+        );
+    }
+
+    let mut ops = String::new();
+    emit_pdf(&scene, &mut ops, None).unwrap();
+    assert!(ops.contains("15 5 m\n19 5 l\n19 45 l\n15 45 l\nh\nW n\n1 0 0 1 35 5 cm\n"));
+    assert!(ops.ends_with("S\nQ\nQ\n"));
+}
+
+#[test]
+fn pdf_form_budget_rejects_incomplete_output() {
+    let svg = br##"<svg width="50" height="50">
+        <defs><clipPath id="clip"><rect width="20" height="20"/><rect x="24" width="20" height="20"/></clipPath></defs>
+        <rect clip-path="url(#clip)" width="50" height="50" fill-opacity="0.5"/>
+        </svg>"##;
+    let (scene, _) = parse_svg(svg, &SvgLimits::default()).unwrap();
+    let mut complete = String::new();
+    assert_eq!(
+        emit_pdf_with_gstates_bounded(&scene, &mut complete, None, 1024)
+            .unwrap()
+            .len(),
+        1
+    );
+    for budget in [44, complete.len() - 1] {
+        let mut existing = String::from("q Q\n");
+        assert_eq!(
+            emit_pdf_with_gstates_bounded(&scene, &mut existing, None, budget),
+            Err(VectorError::LimitExceeded("max_pdf_ops_bytes"))
+        );
+        assert_eq!(existing, "q Q\n");
+    }
+    let mut exact = String::new();
+    emit_pdf_with_gstates_bounded(&scene, &mut exact, None, complete.len()).unwrap();
+    assert_eq!(exact, complete);
+}
+
+#[test]
 fn png_encoder_round_trips_exact_rgba_pixels() {
     let mut data = Vec::with_capacity(16 * 12 * 4);
     for y in 0..12u8 {
@@ -660,7 +735,7 @@ fn renders_weavon_diagram_svg_with_markers_and_negative_viewbox() {
     let (scene, unsup) = parse_svg(diagram_svg, &limits).unwrap();
     assert!(unsup.is_empty(), "{unsup:?}");
     let mut pdf = String::new();
-    emit_pdf(&scene, &mut pdf, None);
+    emit_pdf(&scene, &mut pdf, None).unwrap();
     assert!(pdf.contains("16 16 cm") || pdf.contains("1 0 0 1 16 16 cm"));
 
     let (png, w, h, _) = svg_to_png(diagram_svg, 1.0, &limits).unwrap();
@@ -715,6 +790,7 @@ fn scene_image_item_blits_into_raster_output() {
                     ..Stroke::default()
                 }),
                 transform: Transform::identity(),
+                clip: None,
             }),
         ],
     };
@@ -755,7 +831,7 @@ fn advanced_gradients_obb_clip_and_caps_joins_render_cleanly() {
     assert!(unsup.is_empty());
 
     let mut pdf = String::new();
-    emit_pdf(&scene, &mut pdf, None);
+    emit_pdf(&scene, &mut pdf, None).unwrap();
     assert!(pdf.contains("W n\n"));
     assert!(pdf.contains("2 J\n"));
     assert!(pdf.contains("1 J\n1 j\n"));
@@ -1054,7 +1130,7 @@ fn pdf_emitter_union_clip_finite_nums_singular_cm_and_extgstate() {
 </svg>"##;
     let (clip_scene, _) = parse_svg(clip_svg, &SvgLimits::default()).unwrap();
     let mut clip_pdf = String::new();
-    emit_pdf(&clip_scene, &mut clip_pdf, None);
+    emit_pdf(&clip_scene, &mut clip_pdf, None).unwrap();
     assert_eq!(
         clip_pdf.matches("W n\n").count(),
         1,
@@ -1121,7 +1197,7 @@ fn pdf_emitter_union_clip_finite_nums_singular_cm_and_extgstate() {
         ],
     };
     let mut extreme_pdf = String::new();
-    emit_pdf(&extreme_scene, &mut extreme_pdf, None);
+    emit_pdf(&extreme_scene, &mut extreme_pdf, None).unwrap();
     let lower = extreme_pdf.to_ascii_lowercase();
     assert!(!lower.contains("inf"), "PDF emitted inf: {extreme_pdf}");
     assert!(!lower.contains("nan"), "PDF emitted NaN: {extreme_pdf}");
@@ -1140,14 +1216,14 @@ fn pdf_emitter_union_clip_finite_nums_singular_cm_and_extgstate() {
     let (alpha_scene, _) = parse_svg(alpha_svg, &SvgLimits::default()).unwrap();
 
     let mut legacy_pdf = String::new();
-    emit_pdf(&alpha_scene, &mut legacy_pdf, None);
+    emit_pdf(&alpha_scene, &mut legacy_pdf, None).unwrap();
     assert!(
         !legacy_pdf.contains(" gs\n"),
         "legacy emit_pdf must not emit /GSn gs: {legacy_pdf}"
     );
 
     let mut gs_pdf = String::new();
-    let gstates = emit_pdf_with_gstates(&alpha_scene, &mut gs_pdf, None);
+    let gstates = emit_pdf_with_gstates(&alpha_scene, &mut gs_pdf, None).unwrap();
     assert_eq!(
         gstates,
         vec![

@@ -24,7 +24,7 @@ pub(super) struct FaceMetrics<'a>(pub(super) &'a Fonts);
 impl MathMetrics for FaceMetrics<'_> {
     fn measure(&self, font: MathFont, text: &str, size_em: f64) -> GlyphMetrics {
         let style = font_for(font);
-        let text = plain_math(self.0, text, style);
+        let (text, _) = plain_math(self.0, text, style);
         let extent = self.0.extent(&text, style);
         GlyphMetrics {
             width: extent.width * size_em,
@@ -52,16 +52,22 @@ fn font_for(font: MathFont) -> Font {
 /// Replaces each mathematical alphanumeric or operator character that no font
 /// has with a visually matching fallback that the font chain covers, for
 /// example `\u{211D}` with `R` and `\u{22C5}` (`\cdot`) with `\u{00B7}` (`·`).
-fn plain_math<'t>(fonts: &Fonts, text: &'t str, font: Font) -> Cow<'t, str> {
+fn plain_math<'t>(
+    fonts: &Fonts,
+    text: &'t str,
+    font: Font,
+) -> (Cow<'t, str>, Option<(char, char)>) {
     if text.chars().all(|c| c.is_ascii() || fonts.covers(c, font)) {
-        return Cow::Borrowed(text);
+        return (Cow::Borrowed(text), None);
     }
     let mut out = String::with_capacity(text.len());
+    let mut alphabet = None;
     for c in text.chars() {
         if fonts.covers(c, font) {
             out.push(c);
         } else if let Some(letter) = plain_letter(c).filter(|&l| fonts.covers(l, font)) {
             out.push(letter);
+            alphabet.get_or_insert((c, letter));
         } else if let Some(fallback) =
             symbol_fallback(c).filter(|s| s.chars().all(|f| fonts.covers(f, font)))
         {
@@ -70,7 +76,7 @@ fn plain_math<'t>(fonts: &Fonts, text: &'t str, font: Font) -> Cow<'t, str> {
             out.push(c);
         }
     }
-    Cow::Owned(out)
+    (Cow::Owned(out), alphabet)
 }
 
 /// Returns a visually faithful fallback string for a math symbol that the
@@ -148,7 +154,8 @@ pub(super) fn draw(
     size: f64,
     color: Rgb,
     artifact: bool,
-) {
+) -> Option<(char, char)> {
+    let mut alphabet = None;
     let [r, g, b] = color;
     let at = |px: f64, py: f64| (x + px * size, baseline - py * size);
     for item in &list.items {
@@ -162,7 +169,8 @@ pub(super) fn draw(
                 text,
             } => {
                 let style = font_for(*font);
-                let rendered = plain_math(fonts, text, style);
+                let (rendered, fallback) = plain_math(fonts, text, style);
+                alphabet = alphabet.or(fallback);
                 let stretch = if stretch_y.is_finite() && *stretch_y > 0.0 {
                     *stretch_y
                 } else {
@@ -270,6 +278,7 @@ pub(super) fn draw(
             }
         }
     }
+    alphabet
 }
 
 fn write_curve(out: &mut String, (x1, y1): (f64, f64), (x2, y2): (f64, f64), (x, y): (f64, f64)) {

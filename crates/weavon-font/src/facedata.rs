@@ -1,27 +1,35 @@
 //! An owned font with its parsed index.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::error::{FontError, FontLimits};
 use crate::face::{Face, FaceIndex, OutlineFormat};
 
-/// A parsed font that owns its bytes.
+/// A parsed font with owned or static bytes.
 ///
 /// The value keeps the table index next to the bytes, so [`FaceData::face`]
 /// gives a [`Face`] without parsing again. A [`crate::FontStack`] holds
 /// `Arc<FaceData>` values.
 pub struct FaceData {
-    bytes: Arc<Vec<u8>>,
+    bytes: FontBytes,
     idx: FaceIndex,
     family_name: Option<String>,
     postscript_name: Option<String>,
 }
 
+enum FontBytes {
+    Owned(Arc<Vec<u8>>),
+    Static {
+        bytes: &'static [u8],
+        shared: OnceLock<Arc<Vec<u8>>>,
+    },
+}
+
 impl fmt::Debug for FaceData {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FaceData")
-            .field("len", &self.bytes.len())
+            .field("len", &self.bytes().len())
             .field("family_name", &self.family_name)
             .field("postscript_name", &self.postscript_name)
             .finish()
@@ -67,7 +75,31 @@ impl FaceData {
         index: usize,
         limits: &FontLimits,
     ) -> Result<Self, FontError> {
-        let face = Face::parse_index(bytes.as_slice(), index, limits)?;
+        Self::parse(FontBytes::Owned(bytes), index, limits)
+    }
+
+    /// Parses a font from a static buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of [`Face::parse`].
+    pub fn from_static(bytes: &'static [u8], limits: &FontLimits) -> Result<Self, FontError> {
+        Self::parse(
+            FontBytes::Static {
+                bytes,
+                shared: OnceLock::new(),
+            },
+            0,
+            limits,
+        )
+    }
+
+    fn parse(bytes: FontBytes, index: usize, limits: &FontLimits) -> Result<Self, FontError> {
+        let data = match &bytes {
+            FontBytes::Owned(data) => data.as_slice(),
+            FontBytes::Static { bytes, .. } => bytes,
+        };
+        let face = Face::parse_index(data, index, limits)?;
         let idx = face.idx;
         let family_name = face.family_name();
         let postscript_name = face.postscript_name();
@@ -82,7 +114,7 @@ impl FaceData {
     /// Returns the parsed font.
     pub fn face(&self) -> Face<'_> {
         Face {
-            data: self.bytes.as_slice(),
+            data: self.bytes(),
             idx: self.idx,
         }
     }
@@ -91,12 +123,18 @@ impl FaceData {
     /// are the bytes of the whole collection; [`Face::standalone_sfnt`]
     /// gives the face alone.
     pub fn bytes(&self) -> &[u8] {
-        self.bytes.as_slice()
+        match &self.bytes {
+            FontBytes::Owned(bytes) => bytes.as_slice(),
+            FontBytes::Static { bytes, .. } => bytes,
+        }
     }
 
-    /// Returns the shared bytes of the font file.
+    /// Returns the shared bytes of the font file. Copies static bytes on first use.
     pub fn shared_bytes(&self) -> &Arc<Vec<u8>> {
-        &self.bytes
+        match &self.bytes {
+            FontBytes::Owned(bytes) => bytes,
+            FontBytes::Static { bytes, shared } => shared.get_or_init(|| Arc::new(bytes.to_vec())),
+        }
     }
 
     /// Returns the family name.

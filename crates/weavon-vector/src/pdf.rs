@@ -5,7 +5,9 @@
 //! 0..scene.height]` in standard Y-up PDF user space.
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
+
+use crate::VectorError;
 
 use crate::scene::{
     ClipPath, Color, Fill, FillRule, GradientUnits, Item, LineCap, LineJoin, LinearGradient, Paint,
@@ -43,28 +45,16 @@ impl GStateTable {
         (clamped * 10_000.0).round() as u16
     }
 
-    fn emit_if_needed(&mut self, out: &mut String, fill_alpha: f32, stroke_alpha: f32) {
+    fn emit_if_needed(&mut self, out: &mut Content<'_>, fill_alpha: f32, stroke_alpha: f32) {
         let fq = Self::quantize(fill_alpha);
         let sq = Self::quantize(stroke_alpha);
         if fq >= 10_000 && sq >= 10_000 {
             return;
         }
-        let idx = *self.index.entry((fq, sq)).or_insert_with(|| {
-            let id = self.entries.len();
-            self.entries.push(PdfExtGState {
-                name: format!("GS{}", id + 1),
-                fill_alpha: f32::from(fq) / 10_000.0,
-                stroke_alpha: f32::from(sq) / 10_000.0,
-            });
-            id
-        });
-        let name = &self.entries[idx].name;
-        let _ = writeln!(out, "/{name} gs");
+        self.emit_alpha(out, fq, sq);
     }
 
-    fn emit_alpha(&mut self, out: &mut String, fill_alpha: f32, stroke_alpha: f32) {
-        let fq = Self::quantize(fill_alpha);
-        let sq = Self::quantize(stroke_alpha);
+    fn emit_alpha(&mut self, out: &mut Content<'_>, fq: u16, sq: u16) {
         let idx = *self.index.entry((fq, sq)).or_insert_with(|| {
             let id = self.entries.len();
             self.entries.push(PdfExtGState {
@@ -82,10 +72,9 @@ impl GStateTable {
 /// Hook allowing a PDF writer (such as `weavon-pdf`) to emit native embedded
 /// font text operators for [`TextItem`] elements.
 ///
-/// When [`emit_text`](Self::emit_text) is called, the active PDF graphics state
-/// has already applied the scene's viewport transform, `item.transform`, and a
-/// local Y-flip at `(item.x, item.y)` (`1 0 0 -1 x y cm`), so `(0, 0)` is the
-/// text's baseline anchor point in standard Y-up PDF coordinates.
+/// The returned operators run after the scene transform, the clip paths,
+/// `item.transform`, and a local Y-flip at `(item.x, item.y)`. The baseline
+/// anchor is `(0, 0)` in PDF coordinates.
 pub trait PdfTextEmitter {
     /// Writes PDF text operators for `item` into `out`.
     ///
@@ -99,35 +88,105 @@ pub trait PdfTextEmitter {
 /// The emitted operators assume the caller has positioned the PDF current
 /// transformation matrix so that `(0, 0)` is the bottom-left corner of the
 /// target box and `scene.width × scene.height` are in PDF user units.
-pub fn emit_pdf(scene: &Scene, out: &mut String, text_emitter: Option<&mut dyn PdfTextEmitter>) {
-    emit_pdf_impl(scene, out, text_emitter, None);
+///
+/// # Errors
+///
+/// Returns a size limit error and leaves `out` unchanged if the stream is too large.
+pub fn emit_pdf(
+    scene: &Scene,
+    out: &mut String,
+    text_emitter: Option<&mut dyn PdfTextEmitter>,
+) -> Result<(), VectorError> {
+    emit_pdf_impl(scene, out, text_emitter, None, MAX_PDF_OPS_BYTES)
 }
 
-/// Emits PDF content-stream vector operators for `scene` into `out`, emitting
-/// `/GSn gs` operators for non-opaque `fill-opacity`, `stroke-opacity`,
-/// `opacity`, and alpha colors, and returning the deduplicated [`PdfExtGState`]
-/// resource definitions to embed in `/Resources /ExtGState`.
+/// Emits PDF operators and returns the graphics states for `/Resources /ExtGState`.
+///
+/// # Errors
+///
+/// Returns a size limit error and leaves `out` unchanged if the stream is too large.
 pub fn emit_pdf_with_gstates(
     scene: &Scene,
     out: &mut String,
     text_emitter: Option<&mut dyn PdfTextEmitter>,
-) -> Vec<PdfExtGState> {
-    let mut gstates = GStateTable::default();
-    emit_pdf_impl(scene, out, text_emitter, Some(&mut gstates));
-    gstates.entries
+) -> Result<Vec<PdfExtGState>, VectorError> {
+    emit_pdf_with_gstates_bounded(scene, out, text_emitter, MAX_PDF_OPS_BYTES)
 }
 
-/// Maximum PDF content-stream bytes emitted for one SVG scene (bounds repeated
-/// shared clip serialization across many items).
-const MAX_PDF_OPS_BYTES: usize = 8 * 1024 * 1024;
+/// Emits PDF operators and returns the graphics states for `/Resources /ExtGState`.
+///
+/// # Errors
+///
+/// Returns a size limit error and leaves `out` unchanged if the stream exceeds
+/// `max_bytes` or the per-scene limit.
+pub fn emit_pdf_with_gstates_bounded(
+    scene: &Scene,
+    out: &mut String,
+    text_emitter: Option<&mut dyn PdfTextEmitter>,
+    max_bytes: usize,
+) -> Result<Vec<PdfExtGState>, VectorError> {
+    let mut gstates = GStateTable::default();
+    emit_pdf_impl(scene, out, text_emitter, Some(&mut gstates), max_bytes)?;
+    Ok(gstates.entries)
+}
+
+/// Maximum content stream size of one PDF form.
+pub const MAX_PDF_OPS_BYTES: usize = 8 * 1024 * 1024;
+
+struct Content<'a> {
+    out: &'a mut String,
+    end: usize,
+    exceeded: bool,
+}
+
+impl Content<'_> {
+    fn push_str(&mut self, text: &str) {
+        let _ = self.write_str(text);
+    }
+
+    fn push(&mut self, c: char) {
+        let _ = self.write_char(c);
+    }
+}
+
+impl fmt::Write for Content<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        if self.exceeded || text.len() > self.end - self.out.len() {
+            self.exceeded = true;
+            return Err(fmt::Error);
+        }
+        self.out.push_str(text);
+        Ok(())
+    }
+}
 
 fn emit_pdf_impl(
     scene: &Scene,
     out: &mut String,
     mut text_emitter: Option<&mut dyn PdfTextEmitter>,
     mut gstates: Option<&mut GStateTable>,
+    max_bytes: usize,
+) -> Result<(), VectorError> {
+    let start = out.len();
+    let mut content = Content {
+        out,
+        end: start.saturating_add(max_bytes.min(MAX_PDF_OPS_BYTES)),
+        exceeded: false,
+    };
+    emit_scene(scene, &mut content, &mut text_emitter, &mut gstates);
+    if content.exceeded {
+        content.out.truncate(start);
+        return Err(VectorError::LimitExceeded("max_pdf_ops_bytes"));
+    }
+    Ok(())
+}
+
+fn emit_scene(
+    scene: &Scene,
+    out: &mut Content<'_>,
+    text_emitter: &mut Option<&mut dyn PdfTextEmitter>,
+    gstates: &mut Option<&mut GStateTable>,
 ) {
-    let start_len = out.len();
     let h = if scene.height.is_finite() && scene.height > 0.0 {
         scene.height
     } else {
@@ -145,7 +204,7 @@ fn emit_pdf_impl(
     }
 
     for item in &scene.items {
-        if out.len().saturating_sub(start_len) >= MAX_PDF_OPS_BYTES {
+        if out.exceeded {
             break;
         }
         match item {
@@ -162,7 +221,6 @@ fn emit_pdf_impl(
                 }
                 emit_path_item(
                     out,
-                    start_len,
                     segs,
                     fill.as_ref(),
                     stroke.as_ref(),
@@ -173,13 +231,7 @@ fn emit_pdf_impl(
                 );
             }
             Item::Text(text) => {
-                emit_text_item(
-                    out,
-                    start_len,
-                    text,
-                    &mut text_emitter,
-                    gstates.as_deref_mut(),
-                );
+                emit_text_item(out, text, text_emitter, gstates.as_deref_mut());
             }
             Item::Image { .. } => {
                 // Embedded raster images require PDF XObject resources outside the
@@ -190,10 +242,12 @@ fn emit_pdf_impl(
     out.push_str("Q\n");
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a path uses separate fill, stroke, transform, and clip settings"
+)]
 fn emit_path_item(
-    out: &mut String,
-    start_len: usize,
+    out: &mut Content<'_>,
     segs: &[PathSeg],
     fill: Option<&Fill>,
     stroke: Option<&Stroke>,
@@ -212,15 +266,7 @@ fn emit_path_item(
     }
 
     out.push_str("q\n");
-    if let Some(clips) = clips {
-        for clip in clips {
-            if out.len().saturating_sub(start_len) >= MAX_PDF_OPS_BYTES {
-                out.push_str("Q\n");
-                return;
-            }
-            emit_clip(out, start_len, clip);
-        }
-    }
+    emit_clips(out, clips);
     if !transform.is_identity() {
         write_cm(out, transform);
     }
@@ -255,7 +301,7 @@ fn emit_path_item(
 }
 
 fn emit_fill_only(
-    out: &mut String,
+    out: &mut Content<'_>,
     segs: &[PathSeg],
     fill: &Fill,
     item_opacity: f64,
@@ -288,17 +334,13 @@ fn emit_fill_only(
 }
 
 fn emit_stroke_only(
-    out: &mut String,
+    out: &mut Content<'_>,
     segs: &[PathSeg],
     stroke: &Stroke,
     item_opacity: f64,
     gstates: Option<&mut GStateTable>,
 ) {
-    let color = match &stroke.paint {
-        Paint::Solid(c) => *c,
-        Paint::LinearGradient(g) => sample_gradient_stops(&g.stops, 0.5, g.spread),
-        Paint::RadialGradient(g) => sample_gradient_stops(&g.stops, 0.5, g.spread),
-    };
+    let color = paint_color(&stroke.paint);
     if color.a == 0 {
         return;
     }
@@ -312,53 +354,31 @@ fn emit_stroke_only(
     out.push_str("S\n");
 }
 
-/// Emits all child paths of one `<clipPath>` as ONE compound path before a
-/// single `W n` (or `W* n` for a single even-odd child) operator so PDF clips
-/// to their UNION (matching SVG) without cancelling overlaps between children.
-fn emit_clip(out: &mut String, start_len: usize, clip: &ClipPath) {
+fn emit_clips(out: &mut Content<'_>, clips: Option<&[ClipPath]>) {
+    for clip in clips.unwrap_or_default() {
+        if out.exceeded {
+            break;
+        }
+        emit_clip(out, clip);
+    }
+}
+
+/// Emits a compound path and clips to the union of its child paths.
+fn emit_clip(out: &mut Content<'_>, clip: &ClipPath) {
     let mut emitted_paths = 0usize;
     let mut all_even_odd = true;
     for (cpath, rule) in clip.paths.iter() {
         if cpath.is_empty() {
             continue;
         }
-        if out.len().saturating_sub(start_len) >= MAX_PDF_OPS_BYTES {
+        if out.exceeded {
             break;
         }
         emitted_paths += 1;
         if *rule != FillRule::EvenOdd {
             all_even_odd = false;
         }
-        if clip.transform.is_identity() {
-            write_path_ops(out, cpath);
-        } else {
-            let transformed: Vec<PathSeg> = cpath
-                .iter()
-                .map(|&seg| match seg {
-                    PathSeg::MoveTo(x, y) => {
-                        let (nx, ny) = clip.transform.apply(x, y);
-                        PathSeg::MoveTo(nx, ny)
-                    }
-                    PathSeg::LineTo(x, y) => {
-                        let (nx, ny) = clip.transform.apply(x, y);
-                        PathSeg::LineTo(nx, ny)
-                    }
-                    PathSeg::QuadTo(x1, y1, x, y) => {
-                        let (nx1, ny1) = clip.transform.apply(x1, y1);
-                        let (nx, ny) = clip.transform.apply(x, y);
-                        PathSeg::QuadTo(nx1, ny1, nx, ny)
-                    }
-                    PathSeg::CubicTo(x1, y1, x2, y2, x, y) => {
-                        let (nx1, ny1) = clip.transform.apply(x1, y1);
-                        let (nx2, ny2) = clip.transform.apply(x2, y2);
-                        let (nx, ny) = clip.transform.apply(x, y);
-                        PathSeg::CubicTo(nx1, ny1, nx2, ny2, nx, ny)
-                    }
-                    PathSeg::Close => PathSeg::Close,
-                })
-                .collect();
-            write_path_ops(out, &transformed);
-        }
+        write_transformed_path(out, cpath, clip.transform);
     }
     if emitted_paths > 0 {
         // Use even-odd only for a single child path; multiple overlapping even-odd
@@ -373,7 +393,7 @@ fn emit_clip(out: &mut String, start_len: usize, clip: &ClipPath) {
 
 /// Approximates a linear gradient fill using clipped perpendicular color bands.
 fn emit_linear_gradient_fill(
-    out: &mut String,
+    out: &mut Content<'_>,
     segs: &[PathSeg],
     rule: FillRule,
     grad: &LinearGradient,
@@ -461,7 +481,7 @@ fn emit_linear_gradient_fill(
             let fa = (fill_opacity * (f64::from(c.a) / 255.0)) as f32;
             let q = GStateTable::quantize(fa);
             if q != cur_alpha {
-                gs.emit_alpha(out, fa, 1.0);
+                gs.emit_alpha(out, q, 10_000);
                 cur_alpha = q;
             }
         }
@@ -486,7 +506,7 @@ fn emit_linear_gradient_fill(
 
 /// Approximates a radial gradient fill using clipped concentric ellipses.
 fn emit_radial_gradient_fill(
-    out: &mut String,
+    out: &mut Content<'_>,
     segs: &[PathSeg],
     rule: FillRule,
     grad: &RadialGradient,
@@ -521,7 +541,7 @@ fn emit_radial_gradient_fill(
         let fa = (fill_opacity * (f64::from(outer.a) / 255.0)) as f32;
         let q = GStateTable::quantize(fa);
         if q != cur_alpha {
-            gs.emit_alpha(out, fa, 1.0);
+            gs.emit_alpha(out, q, 10_000);
             cur_alpha = q;
         }
     }
@@ -543,7 +563,7 @@ fn emit_radial_gradient_fill(
                 let fa = (fill_opacity * (f64::from(c.a) / 255.0)) as f32;
                 let q = GStateTable::quantize(fa);
                 if q != cur_alpha {
-                    gs.emit_alpha(out, fa, 1.0);
+                    gs.emit_alpha(out, q, 10_000);
                     cur_alpha = q;
                 }
             }
@@ -555,57 +575,39 @@ fn emit_radial_gradient_fill(
 }
 
 fn emit_text_item(
-    out: &mut String,
-    start_len: usize,
+    out: &mut Content<'_>,
     item: &TextItem,
     text_emitter: &mut Option<&mut dyn PdfTextEmitter>,
-    mut gstates: Option<&mut GStateTable>,
+    gstates: Option<&mut GStateTable>,
 ) {
-    if item.text.is_empty() || out.len().saturating_sub(start_len) >= MAX_PDF_OPS_BYTES {
+    if item.text.is_empty() || (!item.transform.is_identity() && !is_valid_pdf_cm(item.transform)) {
         return;
     }
-    if !item.transform.is_identity() && !is_valid_pdf_cm(item.transform) {
-        return;
-    }
-    let text_fill_alpha = item.fill.as_ref().map_or(1.0_f32, |f| {
-        let ca = match &f.paint {
-            Paint::Solid(c) => f64::from(c.a) / 255.0,
-            Paint::LinearGradient(g) => {
-                f64::from(sample_gradient_stops(&g.stops, 0.5, g.spread).a) / 255.0
-            }
-            Paint::RadialGradient(g) => {
-                f64::from(sample_gradient_stops(&g.stops, 0.5, g.spread).a) / 255.0
-            }
-        };
-        (f.opacity * ca) as f32
-    });
-    let text_stroke_alpha = item.stroke.as_ref().map_or(1.0_f32, |s| {
-        let ca = match &s.paint {
-            Paint::Solid(c) => f64::from(c.a) / 255.0,
-            Paint::LinearGradient(g) => {
-                f64::from(sample_gradient_stops(&g.stops, 0.5, g.spread).a) / 255.0
-            }
-            Paint::RadialGradient(g) => {
-                f64::from(sample_gradient_stops(&g.stops, 0.5, g.spread).a) / 255.0
-            }
-        };
-        (s.opacity * ca) as f32
-    });
-
-    if let Some(emitter) = text_emitter.as_deref_mut() {
+    let mut ops = String::new();
+    if text_emitter
+        .as_deref_mut()
+        .is_some_and(|emitter| emitter.emit_text(item, &mut ops))
+    {
         out.push_str("q\n");
-        if let Some(gs) = gstates.as_deref_mut() {
-            gs.emit_if_needed(out, text_fill_alpha, text_stroke_alpha);
+        emit_clips(out, item.clip.as_deref());
+        if let Some(gs) = gstates {
+            let fill = item
+                .fill
+                .as_ref()
+                .map_or(1.0, |f| paint_alpha(&f.paint, f.opacity));
+            let stroke = item
+                .stroke
+                .as_ref()
+                .map_or(1.0, |s| paint_alpha(&s.paint, s.opacity));
+            gs.emit_if_needed(out, fill, stroke);
         }
         if !item.transform.is_identity() {
             write_cm(out, item.transform);
         }
         write_cm(out, Transform([1.0, 0.0, 0.0, -1.0, item.x, item.y]));
-        let handled = emitter.emit_text(item, out);
+        out.push_str(&ops);
         out.push_str("Q\n");
-        if handled {
-            return;
-        }
+        return;
     }
 
     // Vector stroke fallback when no external PDF font emitter handles the text.
@@ -613,69 +615,78 @@ fn emit_text_item(
     if segs.is_empty() {
         return;
     }
-    let (color, opacity) = item
+    let (paint, opacity) = item
         .fill
         .as_ref()
-        .map(|f| {
-            let c = match &f.paint {
-                Paint::Solid(c) => *c,
-                Paint::LinearGradient(g) => sample_gradient_stops(&g.stops, 0.5, g.spread),
-                Paint::RadialGradient(g) => sample_gradient_stops(&g.stops, 0.5, g.spread),
-            };
-            (c, f.opacity)
-        })
-        .or_else(|| {
-            item.stroke.as_ref().map(|s| {
-                let c = match &s.paint {
-                    Paint::Solid(c) => *c,
-                    Paint::LinearGradient(g) => sample_gradient_stops(&g.stops, 0.5, g.spread),
-                    Paint::RadialGradient(g) => sample_gradient_stops(&g.stops, 0.5, g.spread),
-                };
-                (c, s.opacity)
-            })
-        })
-        .unwrap_or((Color::BLACK, 1.0));
-    if color.a == 0 || opacity <= 0.0 {
-        return;
-    }
-
-    let fallback_stroke = Stroke {
-        paint: Paint::Solid(color),
+        .map(|f| (&f.paint, f.opacity))
+        .or_else(|| item.stroke.as_ref().map(|s| (&s.paint, s.opacity)))
+        .unwrap_or((&Paint::Solid(Color::BLACK), 1.0));
+    let stroke = Stroke {
+        paint: Paint::Solid(paint_color(paint)),
         width: stroke_w,
         cap: LineCap::Round,
         join: LineJoin::Round,
         ..Stroke::default()
     };
-    out.push_str("q\n");
-    if let Some(gs) = gstates {
-        let sa = (opacity * (f64::from(color.a) / 255.0)) as f32;
-        gs.emit_if_needed(out, 1.0, sa);
-    }
-    if !item.transform.is_identity() {
-        write_cm(out, item.transform);
-    }
-    write_stroke_state(out, &fallback_stroke, color);
-    write_path_ops(out, &segs);
-    out.push_str("S\nQ\n");
+    emit_path_item(
+        out,
+        &segs,
+        None,
+        Some(&stroke),
+        item.transform,
+        item.clip.as_deref(),
+        opacity,
+        gstates,
+    );
 }
 
-fn write_path_ops(out: &mut String, segs: &[PathSeg]) {
+fn paint_alpha(paint: &Paint, opacity: f64) -> f32 {
+    (opacity * f64::from(paint_color(paint).a) / 255.0) as f32
+}
+
+fn paint_color(paint: &Paint) -> Color {
+    match paint {
+        Paint::Solid(c) => *c,
+        Paint::LinearGradient(g) => sample_gradient_stops(&g.stops, 0.5, g.spread),
+        Paint::RadialGradient(g) => sample_gradient_stops(&g.stops, 0.5, g.spread),
+    }
+}
+
+fn write_path_ops(out: &mut Content<'_>, segs: &[PathSeg]) {
+    write_transformed_path(out, segs, Transform::identity());
+}
+
+fn write_transformed_path(out: &mut Content<'_>, segs: &[PathSeg], transform: Transform) {
+    let point = |x, y| {
+        if transform.is_identity() {
+            (x, y)
+        } else {
+            transform.apply(x, y)
+        }
+    };
     let mut cur = (0.0_f64, 0.0_f64);
     let mut start = (0.0_f64, 0.0_f64);
     for &seg in segs {
+        if out.exceeded {
+            break;
+        }
         match seg {
             PathSeg::MoveTo(x, y) => {
+                let (x, y) = point(x, y);
                 write_pt(out, x, y);
                 out.push_str(" m\n");
                 cur = (x, y);
                 start = (x, y);
             }
             PathSeg::LineTo(x, y) => {
+                let (x, y) = point(x, y);
                 write_pt(out, x, y);
                 out.push_str(" l\n");
                 cur = (x, y);
             }
             PathSeg::QuadTo(qx, qy, x, y) => {
+                let (qx, qy) = point(qx, qy);
+                let (x, y) = point(x, y);
                 // Exact degree elevation from quadratic to cubic Bézier.
                 let c1x = cur.0 + (2.0 / 3.0) * (qx - cur.0);
                 let c1y = cur.1 + (2.0 / 3.0) * (qy - cur.1);
@@ -690,6 +701,9 @@ fn write_path_ops(out: &mut String, segs: &[PathSeg]) {
                 cur = (x, y);
             }
             PathSeg::CubicTo(x1, y1, x2, y2, x, y) => {
+                let (x1, y1) = point(x1, y1);
+                let (x2, y2) = point(x2, y2);
+                let (x, y) = point(x, y);
                 write_pt(out, x1, y1);
                 out.push(' ');
                 write_pt(out, x2, y2);
@@ -706,7 +720,7 @@ fn write_path_ops(out: &mut String, segs: &[PathSeg]) {
     }
 }
 
-fn write_stroke_state(out: &mut String, stroke: &Stroke, color: Color) {
+fn write_stroke_state(out: &mut Content<'_>, stroke: &Stroke, color: Color) {
     write_stroke_rgb(out, color);
     write_num(out, stroke.width);
     out.push_str(" w\n");
@@ -739,7 +753,7 @@ fn write_stroke_state(out: &mut String, stroke: &Stroke, color: Color) {
     }
 }
 
-fn write_fill_rgb(out: &mut String, c: Color) {
+fn write_fill_rgb(out: &mut Content<'_>, c: Color) {
     write_num(out, f64::from(c.r) / 255.0);
     out.push(' ');
     write_num(out, f64::from(c.g) / 255.0);
@@ -748,7 +762,7 @@ fn write_fill_rgb(out: &mut String, c: Color) {
     out.push_str(" rg\n");
 }
 
-fn write_stroke_rgb(out: &mut String, c: Color) {
+fn write_stroke_rgb(out: &mut Content<'_>, c: Color) {
     write_num(out, f64::from(c.r) / 255.0);
     out.push(' ');
     write_num(out, f64::from(c.g) / 255.0);
@@ -757,7 +771,7 @@ fn write_stroke_rgb(out: &mut String, c: Color) {
     out.push_str(" RG\n");
 }
 
-fn write_cm(out: &mut String, t: Transform) {
+fn write_cm(out: &mut Content<'_>, t: Transform) {
     for (i, &v) in t.0.iter().enumerate() {
         if i > 0 {
             out.push(' ');
@@ -767,14 +781,14 @@ fn write_cm(out: &mut String, t: Transform) {
     out.push_str(" cm\n");
 }
 
-fn write_rect_fill(out: &mut String, x: f64, y: f64, w: f64, h: f64) {
+fn write_rect_fill(out: &mut Content<'_>, x: f64, y: f64, w: f64, h: f64) {
     write_pt(out, x, y);
     out.push(' ');
     write_pt(out, w, h);
     out.push_str(" re f\n");
 }
 
-fn write_circle_fill(out: &mut String, cx: f64, cy: f64, r: f64) {
+fn write_circle_fill(out: &mut Content<'_>, cx: f64, cy: f64, r: f64) {
     let k = r * KAPPA;
     let segs = [
         PathSeg::MoveTo(cx + r, cy),
@@ -788,7 +802,7 @@ fn write_circle_fill(out: &mut String, cx: f64, cy: f64, r: f64) {
     out.push_str("f\n");
 }
 
-fn write_pt(out: &mut String, x: f64, y: f64) {
+fn write_pt(out: &mut Content<'_>, x: f64, y: f64) {
     write_num(out, x);
     out.push(' ');
     write_num(out, y);
@@ -797,17 +811,10 @@ fn write_pt(out: &mut String, x: f64, y: f64) {
 /// Maximum magnitude emitted for any single PDF number so `v * 10_000.0` stays
 /// well within exact `f64` integer precision and PDF viewer real limits.
 const MAX_PDF_NUM: f64 = 1.0e9;
+const PDF_SCALE: u64 = 10_000;
 
-fn round_pdf_num(v: f64) -> f64 {
-    if !v.is_finite() {
-        return f64::NAN;
-    }
-    let clamped = v.clamp(-MAX_PDF_NUM, MAX_PDF_NUM);
-    let scaled = clamped * 10_000.0;
-    if !scaled.is_finite() {
-        return f64::NAN;
-    }
-    scaled.round() / 10_000.0
+fn scaled_pdf_num(v: f64) -> i64 {
+    (v.clamp(-MAX_PDF_NUM, MAX_PDF_NUM) * PDF_SCALE as f64).round() as i64
 }
 
 /// Returns `true` if `t` is finite and non-singular both before and after
@@ -821,40 +828,26 @@ fn is_valid_pdf_cm(t: Transform) -> bool {
     if !det.is_finite() || det.abs() <= 1e-12 {
         return false;
     }
-    let ra = round_pdf_num(a);
-    let rb = round_pdf_num(b);
-    let rc = round_pdf_num(c);
-    let rd = round_pdf_num(d);
+    let [ra, rb, rc, rd] = [a, b, c, d].map(|v| scaled_pdf_num(v) as f64 / PDF_SCALE as f64);
     let rdet = ra * rd - rb * rc;
     rdet.is_finite() && rdet.abs() > 1e-12
 }
 
-fn write_num(out: &mut String, v: f64) {
-    if !v.is_finite() {
-        out.push('0');
-        return;
+fn write_num(out: &mut Content<'_>, v: f64) {
+    let scaled = if v.is_finite() { scaled_pdf_num(v) } else { 0 };
+    if scaled < 0 {
+        out.push('-');
     }
-    let clamped = v.clamp(-MAX_PDF_NUM, MAX_PDF_NUM);
-    let scaled_raw = clamped * 10_000.0;
-    if !scaled_raw.is_finite() {
-        out.push('0');
-        return;
-    }
-    let scaled = scaled_raw.round();
-    if !scaled.is_finite() || scaled == 0.0 {
-        out.push('0');
-        return;
-    }
-    let clean = scaled / 10_000.0;
-    if !clean.is_finite() {
-        out.push('0');
-        return;
-    }
-    let formatted = format!("{clean:.4}");
-    let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
-    if trimmed == "-0" || trimmed.is_empty() {
-        out.push('0');
-    } else {
-        out.push_str(trimmed);
+    let magnitude = scaled.unsigned_abs();
+    let _ = write!(out, "{}", magnitude / PDF_SCALE);
+    let mut fraction = magnitude % PDF_SCALE;
+    if fraction != 0 {
+        out.push('.');
+        let mut divisor = PDF_SCALE / 10;
+        while fraction != 0 {
+            out.push(char::from(b'0' + (fraction / divisor) as u8));
+            fraction %= divisor;
+            divisor /= 10;
+        }
     }
 }

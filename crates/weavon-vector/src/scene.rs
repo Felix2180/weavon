@@ -816,6 +816,8 @@ pub struct TextItem {
     pub stroke: Option<Stroke>,
     /// Local-to-scene transform.
     pub transform: Transform,
+    /// Clip paths in scene coordinates.
+    pub clip: Option<Arc<[ClipPath]>>,
 }
 
 /// A single drawable element in a [`Scene`].

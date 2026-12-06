@@ -116,6 +116,7 @@ pub(super) enum Value<'a> {
 
 pub(super) struct Element<'a> {
     pub name: String,
+    pub origin: usize,
     pub pos: Vec<Value<'a>>,
     pub named: Scope<'a>,
 }
@@ -311,10 +312,11 @@ impl<'a> Value<'a> {
         }))
     }
 
-    fn element(name: &str, pos: Vec<Self>, named: Scope<'a>) -> Self {
+    fn element(name: &str, origin: usize, pos: Vec<Self>, named: Scope<'a>) -> Self {
         let depth = child_depth(pos.iter().chain(named.values()));
         let data = Element {
             name: name.into(),
+            origin,
             pos,
             named,
         };

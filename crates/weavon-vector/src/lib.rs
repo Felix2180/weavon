@@ -17,7 +17,10 @@ mod tests;
 use std::fmt;
 
 pub use font_bridge::FontOutliner;
-pub use pdf::{PdfExtGState, PdfTextEmitter, emit_pdf, emit_pdf_with_gstates};
+pub use pdf::{
+    MAX_PDF_OPS_BYTES, PdfExtGState, PdfTextEmitter, emit_pdf, emit_pdf_with_gstates,
+    emit_pdf_with_gstates_bounded,
+};
 pub use png::encode_png;
 pub use raster::{GlyphOutliner, Rgba8, render};
 pub use scene::{

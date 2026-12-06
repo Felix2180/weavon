@@ -257,8 +257,8 @@ pub(super) struct Fonts {
 fn core_faces() -> Result<&'static [Arc<FaceData>; 3]> {
     static CORE: OnceLock<Option<[Arc<FaceData>; 3]>> = OnceLock::new();
     CORE.get_or_init(|| {
-        let parse = |bytes: &[u8]| {
-            FaceData::new(bytes.to_vec(), &FontLimits::default())
+        let parse = |bytes: &'static [u8]| {
+            FaceData::from_static(bytes, &FontLimits::default())
                 .ok()
                 .map(Arc::new)
         };
@@ -943,21 +943,24 @@ fn read_faces(
         })?;
     let bytes = Arc::new(bytes);
     let collection = Collection::parse(bytes.as_slice(), &limits)?;
-    let mut picks = match (file.index, collection.best_match(FaceStyle::REGULAR)) {
-        (Some(index), _) => vec![(role, index)],
-        (None, Some(regular)) => vec![(role, regular)],
-        // No face parses: the error of the first face tells why.
-        (None, None) => {
-            let error = collection
-                .face(0)
-                .err()
-                .unwrap_or(FontError::BadCollection("no face parses"));
-            return Err(error.into());
-        }
+    let regular = match file.index {
+        Some(index) => index,
+        None => match collection.best_match(FaceStyle::REGULAR) {
+            Some(index) => index,
+            None => {
+                let error = collection
+                    .face(0)
+                    .err()
+                    .unwrap_or(FontError::BadCollection("no face parses"));
+                return Err(error.into());
+            }
+        },
     };
-    if file.index.is_none() && role == Role::Main && collection.is_collection() {
-        let regular = picks.first().map_or(0, |pick| pick.1);
-        if let Some(bold) = collection
+    let mut picks = vec![(role, regular)];
+    if file.index.is_none()
+        && role == Role::Main
+        && collection.is_collection()
+        && let Some(bold) = collection
             .best_match(FaceStyle::BOLD)
             .filter(|&bold| bold != regular)
             .filter(|&bold| {
@@ -965,9 +968,8 @@ fn read_faces(
                     .face(bold)
                     .is_ok_and(|face| face.style().is_bold())
             })
-        {
-            picks.push((Role::MainBold, bold));
-        }
+    {
+        picks.push((Role::MainBold, bold));
     }
     let mut out = Vec::with_capacity(picks.len());
     for (role, index) in picks {

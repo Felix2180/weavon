@@ -1044,9 +1044,16 @@ impl<'a> Evaluator<'a, '_> {
             }
         }
         let mut remaining = limit;
-        let mut head = self.table_rows(head, count, &mut remaining, depth, pos)?;
-        let mut body = self.table_rows(body, count, &mut remaining, depth, pos)?;
-        let mut foot = self.table_rows(foot, count, &mut remaining, depth, pos)?;
+        let mut head = self.table_rows(head, count, 0, &mut remaining, depth, pos)?;
+        let mut body = self.table_rows(body, count, head.len(), &mut remaining, depth, pos)?;
+        let mut foot = self.table_rows(
+            foot,
+            count,
+            head.len() + body.len(),
+            &mut remaining,
+            depth,
+            pos,
+        )?;
         if head
             .iter()
             .chain(&body)
@@ -1083,96 +1090,186 @@ impl<'a> Evaluator<'a, '_> {
         })
     }
 
+    fn table_cell(&mut self, value: Value<'a>, origin: usize) -> Result<TableCell<'a>> {
+        let Value::Element(cell) = &value else {
+            return Ok(TableCell::automatic(value, origin));
+        };
+        if !matches!(cell.name.as_str(), "table.cell" | "grid.cell") {
+            return Ok(TableCell::automatic(value, origin));
+        }
+        let origin = cell.origin;
+        let integer = |key, span: bool| match cell.named.get(key) {
+            None => Ok(None),
+            Some(Value::Builtin(name)) if !span && name == "auto" => Ok(None),
+            Some(Value::Number(n, ""))
+                if *n >= f64::from(u8::from(span))
+                    && *n < usize::MAX as f64
+                    && n.fract() == 0.0 =>
+            {
+                Ok(Some(*n as usize))
+            }
+            _ => Err(self.fail(origin, &format!("Invalid Typst cell {key}."))),
+        };
+        Ok(TableCell {
+            x: integer("x", false)?,
+            y: integer("y", false)?,
+            width: integer("colspan", true)?.unwrap_or(1),
+            height: integer("rowspan", true)?.unwrap_or(1),
+            align: match cell.named.get("align") {
+                Some(value) => alignment(&self.text(value, origin)?),
+                None => Alignment::AlignDefault,
+            },
+            value: cell.pos.last().cloned().unwrap_or(Value::None),
+            origin,
+        })
+    }
+
     fn table_rows(
         &mut self,
         items: Vec<Value<'a>>,
         cols: usize,
+        top: usize,
         remaining: &mut usize,
         depth: usize,
         pos: usize,
     ) -> Result<Vec<Row>> {
-        if items.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut occupied = vec![0; cols];
-        let mut rows = Vec::new();
-        let mut row = 0usize;
-        let mut column = 0usize;
-        let too_large = || Error::Parse("The Typst table exceeds the cell limit.".into());
-        let mut charge = |count| {
-            *remaining = remaining.checked_sub(count).ok_or_else(too_large)?;
-            Ok::<(), Error>(())
-        };
-        for value in items {
-            let (value, width, height, align) = if let Value::Element(cell) = &value
-                && cell.name.ends_with(".cell")
-            {
-                let span = |key| {
-                    cell.named
-                        .get(key)
-                        .and_then(Value::number)
-                        .unwrap_or(1.)
-                        .max(1.) as usize
+        // Each slot is empty, covered by a span, or the start of a cell.
+        const COVERED: usize = usize::MAX;
+        let max_rows = remaining.saturating_add(items.len()) / cols;
+        let mut slots = Vec::new();
+        let mut cells = items
+            .into_iter()
+            .map(|value| self.table_cell(value, pos))
+            .collect::<Result<Vec<_>>>()?;
+        let mut next = 0;
+        // Reserve exact positions, then cells with one coordinate, then automatic cells.
+        for coordinates in [2, 1, 0] {
+            for (index, cell) in cells.iter().enumerate() {
+                if usize::from(cell.x.is_some()) + usize::from(cell.y.is_some()) != coordinates {
+                    continue;
+                }
+                let TableCell {
+                    x,
+                    y,
+                    width,
+                    height,
+                    origin,
+                    ..
+                } = *cell;
+                let too_large = || self.fail(origin, "The Typst table exceeds the cell limit.");
+                if width > cols || x.is_some_and(|x| x > cols - width) {
+                    return Err(self.fail(
+                        origin,
+                        "The Typst cell column and span exceed the table width.",
+                    ));
+                }
+                let last_row = max_rows.checked_sub(height).ok_or_else(too_large)?;
+                let y = y
+                    .map(|row| {
+                        row.checked_sub(top).ok_or_else(|| {
+                            self.fail(origin, "The Typst cell row is before its table section.")
+                        })
+                    })
+                    .transpose()?;
+                if y.is_some_and(|row| row > last_row) {
+                    return Err(too_large());
+                }
+                let limit = (last_row + 1) * cols;
+                let (start, end, step) = match (x, y) {
+                    (Some(x), Some(y)) => (y * cols + x, y * cols + x + 1, 1),
+                    (Some(x), None) => (x, limit, cols),
+                    (None, Some(y)) => (y * cols, (y + 1) * cols, 1),
+                    (None, None) => (next, limit, 1),
                 };
-                (
-                    cell.pos.last().cloned().unwrap_or(Value::None),
-                    span("colspan"),
-                    span("rowspan"),
-                    match cell.named.get("align") {
-                        Some(value) => alignment(&self.text(value, pos)?),
-                        None => Alignment::AlignDefault,
-                    },
-                )
-            } else {
-                (value, 1, 1, Alignment::AlignDefault)
-            };
-            if width > cols {
-                return Err(too_large());
-            }
-            charge(width.checked_mul(height).ok_or_else(too_large)? - 1)?;
-            loop {
-                if column <= cols - width {
-                    self.work(width.div_ceil(16), pos)?;
-                    if occupied[column..column + width]
-                        .iter()
-                        .all(|end| *end <= row)
-                    {
+                let mut location = None;
+                for slot in (start..end).step_by(step) {
+                    if slot % cols > cols - width {
+                        continue;
+                    }
+                    self.work(1, origin)?;
+                    let bottom = slot + (height - 1) * cols;
+                    let mut free = true;
+                    let column = slot % cols;
+                    let row = slot / cols;
+                    for row in row..(row + height).min(slots.len() / cols) {
+                        let offset = row * cols + column;
+                        self.work(width.div_ceil(16), origin)?;
+                        if slots[offset..offset + width].iter().any(|&slot| slot != 0) {
+                            free = false;
+                            break;
+                        }
+                    }
+                    if free {
+                        location = Some((slot, bottom));
                         break;
                     }
                 }
-                if column < cols && occupied[column] <= row {
-                    charge(1)?;
-                    rows.resize_with(rows.len().max(row + 1), Row::default);
-                    rows[row].cells.push(Cell::default());
+                let Some((slot, bottom)) = location else {
+                    return Err(if y.is_some() {
+                        self.fail(origin, "The requested Typst cell position is occupied.")
+                    } else {
+                        self.fail(origin, "The Typst table exceeds the cell limit.")
+                    });
+                };
+                slots.resize(slots.len().max((bottom / cols + 1) * cols), 0);
+                for offset in (slot..=bottom).step_by(cols) {
+                    slots[offset..offset + width].fill(COVERED);
                 }
-                column += 1;
-                if column >= cols {
-                    column = 0;
-                    row += 1;
+                slots[slot] = index + 1;
+                if coordinates == 0 {
+                    next = slot + width;
                 }
             }
-            rows.resize_with(rows.len().max(row + height), Row::default);
-            let content = finish(self.content(value, depth, pos)?);
-            rows[row].cells.push(Cell {
-                content,
-                align,
-                row_span: height as i64,
-                col_span: width as i64,
-                ..Cell::default()
-            });
-            occupied[column..column + width].fill(row + height);
-            column += width;
         }
-        for (index, remaining_row) in rows.iter_mut().enumerate().skip(row) {
-            let start = if index == row { column } else { 0 };
-            for end in &occupied[start..] {
-                if *end <= index {
-                    charge(1)?;
-                    remaining_row.cells.push(Cell::default());
+        // Source cells already use the input budget. Charge gaps and span extensions here.
+        *remaining -= slots.len() - cells.len();
+        let mut rows = Vec::with_capacity(slots.len() / cols);
+        for slots in slots.chunks_exact(cols) {
+            let mut row = Row::default();
+            for &slot in slots {
+                match slot {
+                    COVERED => {}
+                    0 => row.cells.push(Cell::default()),
+                    _ => {
+                        let cell = &mut cells[slot - 1];
+                        let value = std::mem::replace(&mut cell.value, Value::None);
+                        row.cells.push(Cell {
+                            content: finish(self.content(value, depth, cell.origin)?),
+                            align: cell.align,
+                            row_span: cell.height as i64,
+                            col_span: cell.width as i64,
+                            ..Cell::default()
+                        });
+                    }
                 }
             }
+            rows.push(row);
         }
         Ok(rows)
+    }
+}
+
+struct TableCell<'a> {
+    value: Value<'a>,
+    x: Option<usize>,
+    y: Option<usize>,
+    width: usize,
+    height: usize,
+    align: Alignment,
+    origin: usize,
+}
+
+impl<'a> TableCell<'a> {
+    fn automatic(value: Value<'a>, origin: usize) -> Self {
+        Self {
+            value,
+            x: None,
+            y: None,
+            width: 1,
+            height: 1,
+            align: Alignment::AlignDefault,
+            origin,
+        }
     }
 }
 

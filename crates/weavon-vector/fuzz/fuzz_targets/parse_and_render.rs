@@ -18,7 +18,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let mut pdf = String::new();
-    emit_pdf(&scene, &mut pdf, None);
+    let _ = emit_pdf(&scene, &mut pdf, None);
     if let Ok(rgba) = render(&scene, 1.0, &limits, None) {
         let _ = encode_png(&rgba);
     }

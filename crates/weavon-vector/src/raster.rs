@@ -307,7 +307,7 @@ pub fn render(
                     root_xform,
                     outliner,
                     &mut budget,
-                    &mut scratch.deltas,
+                    &mut scratch,
                     &mut image,
                 )?;
             }
@@ -350,12 +350,20 @@ fn render_text_item(
     root_xform: Transform,
     outliner: Option<&dyn GlyphOutliner>,
     budget: &mut FlattenBudget,
-    deltas: &mut [f64],
+    scratch: &mut RasterScratch,
     image: &mut Rgba8,
 ) -> Result<(), VectorError> {
     if item.text.is_empty() {
         return Ok(());
     }
+    let has_clip = scratch.prepare_clip_mask(
+        item.clip.as_deref(),
+        root_xform,
+        image.width,
+        image.height,
+        budget,
+    )?;
+    let clip = has_clip.then_some(scratch.clip_mask.as_slice());
     let full_xform = root_xform.multiply(item.transform);
     let mut outlined = Vec::new();
     let handled = outliner.is_some_and(|o| o.outline_text(item, &mut outlined));
@@ -381,8 +389,8 @@ fn render_text_item(
                 f.rule,
                 &sampler,
                 f.opacity as f32,
-                None,
-                deltas,
+                clip,
+                &mut scratch.deltas,
                 image,
             );
         }
@@ -407,8 +415,8 @@ fn render_text_item(
                 FillRule::NonZero,
                 &sampler,
                 s.opacity as f32,
-                None,
-                deltas,
+                clip,
+                &mut scratch.deltas,
                 image,
             );
         }
@@ -455,8 +463,8 @@ fn render_text_item(
         FillRule::NonZero,
         &sampler,
         opacity as f32,
-        None,
-        deltas,
+        clip,
+        &mut scratch.deltas,
         image,
     );
     Ok(())

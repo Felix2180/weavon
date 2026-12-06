@@ -30,7 +30,9 @@ use weavon_core::shared::{sha256_hex, stringify, stringify_blocks, stringify_met
 use weavon_core::{CaptionPosition, Context, Diagnostic, Error, Result};
 use weavon_font::{Direction, line_break_opportunities, reorder_bidi};
 use weavon_math::layout::DisplayList;
-use weavon_vector::{Paint, PdfTextEmitter, TextAnchor, TextItem, emit_pdf_with_gstates};
+use weavon_vector::{
+    MAX_PDF_OPS_BYTES, Paint, PdfTextEmitter, TextAnchor, TextItem, emit_pdf_with_gstates_bounded,
+};
 
 use super::css::{
     self, AlignItems, BoxRule, BreakAfter, BreakBefore, BreakInside, ContentItem, Display,
@@ -988,6 +990,7 @@ struct Layout<'d, 'c> {
     tags: Tagger,
     ts: Typeset,
     formulas: Vec<Formula>,
+    math_alphabet_fallback: Option<(char, char)>,
     /// The current column and its horizontal offset.
     col: usize,
     col_dx: f64,
@@ -1079,6 +1082,7 @@ impl<'d, 'c> Layout<'d, 'c> {
                 index: HashMap::new(),
             },
             formulas: Vec::new(),
+            math_alphabet_fallback: None,
             col: 0,
             col_dx: 0.0,
             col_top: top0,
@@ -2015,6 +2019,17 @@ impl<'d> Layout<'d, '_> {
         depth: usize,
         out: &mut Vec<Piece>,
     ) -> Result<()> {
+        self.inline_pieces(inlines, style, depth, out, false)
+    }
+
+    fn inline_pieces(
+        &mut self,
+        inlines: &'d [Inline],
+        style: &RunStyle,
+        depth: usize,
+        out: &mut Vec<Piece>,
+        measure: bool,
+    ) -> Result<()> {
         if depth > self.max_depth {
             return self.words(out, &stringify(inlines), style);
         }
@@ -2062,15 +2077,16 @@ impl<'d> Layout<'d, '_> {
                                 self.words(out, &text, &current)?;
                             }
                         }
-                        Event::Ignored(name) => {
+                        Event::Ignored(name) if !measure => {
                             self.html_ignored.insert(name);
                         }
+                        Event::Ignored(_) => {}
                     }
                 }
                 continue;
             }
             if !hidden {
-                self.inline(inline, &current, depth, out)?;
+                self.inline(inline, &current, depth, out, measure)?;
             }
         }
         Ok(())
@@ -2082,6 +2098,7 @@ impl<'d> Layout<'d, '_> {
         style: &RunStyle,
         depth: usize,
         out: &mut Vec<Piece>,
+        measure: bool,
     ) -> Result<()> {
         let mut inner = style.clone();
         match inline {
@@ -2090,33 +2107,33 @@ impl<'d> Layout<'d, '_> {
             Inline::LineBreak => out.push(Piece::Break),
             Inline::Emph(children) => {
                 inner.italic = !inner.italic;
-                self.inlines(children, &inner, depth + 1, out)?;
+                self.inline_pieces(children, &inner, depth + 1, out, measure)?;
             }
             Inline::Strong(children) => {
                 inner.bold = true;
-                self.inlines(children, &inner, depth + 1, out)?;
+                self.inline_pieces(children, &inner, depth + 1, out, measure)?;
             }
             Inline::Underline(children) => {
                 inner.underline = true;
-                self.inlines(children, &inner, depth + 1, out)?;
+                self.inline_pieces(children, &inner, depth + 1, out, measure)?;
             }
             Inline::Strikeout(children) => {
                 inner.strike = true;
-                self.inlines(children, &inner, depth + 1, out)?;
+                self.inline_pieces(children, &inner, depth + 1, out, measure)?;
             }
             Inline::Superscript(children) => {
                 inner.rise += 0.33 * inner.scale;
                 inner.scale *= 0.7;
-                self.inlines(children, &inner, depth + 1, out)?;
+                self.inline_pieces(children, &inner, depth + 1, out, measure)?;
             }
             Inline::Subscript(children) => {
                 inner.rise -= 0.15 * inner.scale;
                 inner.scale *= 0.7;
-                self.inlines(children, &inner, depth + 1, out)?;
+                self.inline_pieces(children, &inner, depth + 1, out, measure)?;
             }
             Inline::SmallCaps(children) => {
                 inner.caps = true;
-                self.inlines(children, &inner, depth + 1, out)?;
+                self.inline_pieces(children, &inner, depth + 1, out, measure)?;
             }
             Inline::Quoted(kind, children) => {
                 let (open, close) = match kind {
@@ -2124,12 +2141,12 @@ impl<'d> Layout<'d, '_> {
                     QuoteType::DoubleQuote => ("\u{201C}", "\u{201D}"),
                 };
                 self.words(out, open, style)?;
-                self.inlines(children, style, depth + 1, out)?;
+                self.inline_pieces(children, style, depth + 1, out, measure)?;
                 self.words(out, close, style)?;
             }
             Inline::Cite(b) => {
                 let (_, children) = &**b;
-                self.inlines(children, style, depth + 1, out)?
+                self.inline_pieces(children, style, depth + 1, out, measure)?
             }
             Inline::Code(b) => {
                 let (attr, text) = &**b;
@@ -2146,7 +2163,7 @@ impl<'d> Layout<'d, '_> {
                 if display {
                     out.push(Piece::Break);
                 }
-                match self.formula(text, display, &inner)? {
+                match self.formula(text, display, &inner, measure)? {
                     Some(piece) => out.push(Piece::Math(piece)),
                     None => {
                         inner.italic = true;
@@ -2159,12 +2176,12 @@ impl<'d> Layout<'d, '_> {
             }
             Inline::RawInline(b) => {
                 let (format, text) = &**b;
-                if inline_html::is_html(&format.0) {
+                if !measure && inline_html::is_html(&format.0) {
                     for name in inline_html::tag_names(text) {
                         self.html_ignored.insert(name);
                     }
                 } else if latex_boundary::is_latex(&format.0) {
-                    self.raw_latex_inline(text, style, out)?;
+                    self.raw_latex_inline(text, style, out, measure)?;
                 }
             }
             Inline::Link(b) => {
@@ -2177,7 +2194,7 @@ impl<'d> Layout<'d, '_> {
                     Some(LinkTarget::Anchor(id)) => Some(id.clone()),
                     _ => None,
                 };
-                let link_idx = if let Some(parsed) = parsed_target {
+                let link_idx = if let Some(parsed) = parsed_target.filter(|_| !measure) {
                     let idx = self.links.len();
                     inner.link = Some(idx);
                     inner.color = LINK;
@@ -2197,16 +2214,16 @@ impl<'d> Layout<'d, '_> {
                     anchor_id.as_deref(),
                     &inner,
                     out,
-                    true,
+                    !measure,
                 )?;
-                self.inlines(children, &inner, depth + 1, out)?;
+                self.inline_pieces(children, &inner, depth + 1, out, measure)?;
                 let after_text = self.emit_link_pseudo(
                     LinkPseudoPos::After,
                     link_attr,
                     anchor_id.as_deref(),
                     &inner,
                     out,
-                    true,
+                    !measure,
                 )?;
                 if let Some(idx) = link_idx
                     && self.links[idx].text.is_empty()
@@ -2245,6 +2262,10 @@ impl<'d> Layout<'d, '_> {
                     self.words(out, &label, &inner)?;
                 }
             }
+            Inline::Note(_) if measure => {
+                inner.scale *= 0.7;
+                self.words(out, "9", &inner)?;
+            }
             Inline::Note(blocks) => {
                 self.notes.push(blocks);
                 let number = self.notes.len();
@@ -2265,11 +2286,11 @@ impl<'d> Layout<'d, '_> {
                 if self.is_hidden_attr("span", attr) {
                     return Ok(());
                 }
-                if !attr.id.is_empty() {
+                if !measure && !attr.id.is_empty() {
                     out.push(Piece::Anchor(attr.id.to_string()));
                 }
                 apply_classes(attr, &mut inner);
-                self.inlines(children, &inner, depth + 1, out)?;
+                self.inline_pieces(children, &inner, depth + 1, out, measure)?;
             }
         }
         Ok(())
@@ -2390,7 +2411,13 @@ impl<'d> Layout<'d, '_> {
     /// Lays out a formula with the embedded fonts. Returns `None` and
     /// gives the warning `W_PDF_MATH_FALLBACK` when the formula does not
     /// lay out, so the caller writes its text form.
-    fn formula(&mut self, tex: &str, display: bool, style: &RunStyle) -> Result<Option<MathPiece>> {
+    fn formula(
+        &mut self,
+        tex: &str,
+        display: bool,
+        style: &RunStyle,
+        measure: bool,
+    ) -> Result<Option<MathPiece>> {
         let expanded = self.s.macros.expand(tex);
         let depth = self.ctx.limits.max_nesting_depth.clamp(8, 256);
         match weavon_math::layout_tex(&expanded, display, depth, &FaceMetrics(&self.ts.fonts)) {
@@ -2404,14 +2431,17 @@ impl<'d> Layout<'d, '_> {
                     display,
                     style: self.ts.intern(style)?,
                 };
-                self.formulas.push(Formula {
-                    list,
-                    tex: tex.to_owned(),
-                    display,
-                });
+                if !measure {
+                    self.formulas.push(Formula {
+                        list,
+                        tex: tex.to_owned(),
+                        display,
+                    });
+                }
                 Ok(Some(piece))
             }
             Ok(_) => Ok(None),
+            Err(_) if measure => Ok(None),
             Err(error) => {
                 self.pending_diagnostics.push(
                     Diagnostic::warning(
@@ -2436,6 +2466,7 @@ impl<'d> Layout<'d, '_> {
         text: &str,
         style: &RunStyle,
         out: &mut Vec<Piece>,
+        measure: bool,
     ) -> Result<()> {
         let mut unknown = Vec::new();
         for item in latex_boundary::parse(text, self.s.font_size) {
@@ -2455,7 +2486,9 @@ impl<'d> Layout<'d, '_> {
                 Tex::PageBreak | Tex::VSpace(_) | Tex::Define { .. } => {}
             }
         }
-        self.unsupported_latex(unknown);
+        if !measure {
+            self.unsupported_latex(unknown);
+        }
         Ok(())
     }
 
@@ -2497,7 +2530,7 @@ impl<'d> Layout<'d, '_> {
     /// quotes, definition lists, and multi-paragraph cells.
     fn flow(&mut self, blocks: &'d [Block], style: &RunStyle, depth: usize) -> Result<Vec<Piece>> {
         let mut out = Vec::new();
-        self.flow_into(blocks, style, depth, &mut out)?;
+        self.flow_into(blocks, style, depth, &mut out, false)?;
         Ok(out)
     }
 
@@ -2507,6 +2540,7 @@ impl<'d> Layout<'d, '_> {
         style: &RunStyle,
         depth: usize,
         out: &mut Vec<Piece>,
+        measure: bool,
     ) -> Result<()> {
         if depth > self.max_depth {
             return self.words(out, &stringify_blocks(blocks), style);
@@ -2521,7 +2555,7 @@ impl<'d> Layout<'d, '_> {
             }
             match block {
                 Block::Plain(inlines) | Block::Para(inlines) => {
-                    self.inlines(inlines, style, depth + 1, out)?;
+                    self.inline_pieces(inlines, style, depth + 1, out, measure)?;
                     emitted = true;
                 }
                 Block::LineBlock(lines) => {
@@ -2529,7 +2563,7 @@ impl<'d> Layout<'d, '_> {
                         if number > 0 {
                             out.push(Piece::Break);
                         }
-                        self.inlines(line, style, depth + 1, out)?;
+                        self.inline_pieces(line, style, depth + 1, out, measure)?;
                     }
                     emitted = true;
                 }
@@ -2581,15 +2615,15 @@ impl<'d> Layout<'d, '_> {
                             if !rest_str.is_empty() {
                                 self.words(out, rest_str, style)?;
                             }
-                            self.inlines(rest_inlines, style, depth + 1, out)?;
+                            self.inline_pieces(rest_inlines, style, depth + 1, out, measure)?;
                             if item.len() > 1 {
                                 out.push(Piece::Break);
-                                self.flow_into(&item[1..], style, depth + 1, out)?;
+                                self.flow_into(&item[1..], style, depth + 1, out, measure)?;
                             }
                         } else {
                             self.words(out, bullet, style)?;
                             out.push(Piece::Space(self.ts.intern(style)?));
-                            self.flow_into(item, style, depth + 1, out)?;
+                            self.flow_into(item, style, depth + 1, out, measure)?;
                         }
                     }
                     emitted = !items.is_empty();
@@ -2603,7 +2637,7 @@ impl<'d> Layout<'d, '_> {
                         }
                         self.words(out, &marker, style)?;
                         out.push(Piece::Space(self.ts.intern(style)?));
-                        self.flow_into(item, style, depth + 1, out)?;
+                        self.flow_into(item, style, depth + 1, out, measure)?;
                     }
                     emitted = !items.is_empty();
                 }
@@ -2613,7 +2647,7 @@ impl<'d> Layout<'d, '_> {
                     qstyle.color = MUTED;
                     self.words(out, "\u{2502}", &qstyle)?;
                     out.push(Piece::Space(self.ts.intern(&qstyle)?));
-                    self.flow_into(children, &qstyle, depth + 1, out)?;
+                    self.flow_into(children, &qstyle, depth + 1, out, measure)?;
                     emitted = true;
                 }
                 Block::DefinitionList(items) => {
@@ -2623,10 +2657,10 @@ impl<'d> Layout<'d, '_> {
                         if item_idx > 0 {
                             out.push(Piece::Break);
                         }
-                        self.inlines(term, &term_style, depth + 1, out)?;
+                        self.inline_pieces(term, &term_style, depth + 1, out, measure)?;
                         for def in definitions {
                             out.push(Piece::Break);
-                            self.flow_into(def, style, depth + 1, out)?;
+                            self.flow_into(def, style, depth + 1, out, measure)?;
                         }
                     }
                     emitted = !items.is_empty();
@@ -2635,20 +2669,20 @@ impl<'d> Layout<'d, '_> {
                     let (_, _, inlines) = &**b;
                     let mut hstyle = style.clone();
                     hstyle.bold = true;
-                    self.inlines(inlines, &hstyle, depth + 1, out)?;
+                    self.inline_pieces(inlines, &hstyle, depth + 1, out, measure)?;
                     emitted = true;
                 }
                 Block::Div(b) => {
                     let (_, children) = &**b;
-                    self.flow_into(children, style, depth + 1, out)?;
+                    self.flow_into(children, style, depth + 1, out, measure)?;
                     emitted = !children.is_empty();
                 }
                 Block::Figure(b) => {
                     let (_, caption, children) = &**b;
-                    self.flow_into(children, style, depth + 1, out)?;
+                    self.flow_into(children, style, depth + 1, out, measure)?;
                     if !caption.long.is_empty() {
                         out.push(Piece::Break);
-                        self.flow_into(&caption.long, style, depth + 1, out)?;
+                        self.flow_into(&caption.long, style, depth + 1, out, measure)?;
                     }
                     emitted = true;
                 }
@@ -2658,7 +2692,7 @@ impl<'d> Layout<'d, '_> {
                 }
                 Block::RawBlock(b) => {
                     let (format, text) = &**b;
-                    if inline_html::is_html(&format.0) {
+                    if !measure && inline_html::is_html(&format.0) {
                         let trimmed = text.trim_start();
                         if !trimmed.starts_with("<!--")
                             && !trimmed.to_ascii_lowercase().starts_with("<style")
@@ -3043,7 +3077,7 @@ impl<'d> Layout<'d, '_> {
         let index = self.page;
         let page = &mut self.pages[index];
         self.tags.mark(&mut page.fg, index, mark);
-        math::draw(
+        let fallback = math::draw(
             &formula.list,
             &mut self.ts.fonts,
             &mut page.fg,
@@ -3052,6 +3086,7 @@ impl<'d> Layout<'d, '_> {
             color,
             artifact,
         );
+        self.math_alphabet_fallback = self.math_alphabet_fallback.or(fallback);
     }
 
     /// Returns the `/Link` structure element of a link, and makes it on
@@ -4179,6 +4214,9 @@ impl<'d> Layout<'d, '_> {
         w: f64,
         depth: usize,
     ) -> Result<bool> {
+        if self.is_hidden_attr("img", attr) {
+            return Ok(false);
+        }
         let is_fig = target.title.starts_with("fig:");
         let fig_idx = if is_fig {
             let idx = self.figure_counter;
@@ -6196,7 +6234,7 @@ impl<'d> Layout<'d, '_> {
     fn task_first_fit_height(
         &mut self,
         rest_str: &str,
-        rest_inlines: &[Inline],
+        rest_inlines: &'d [Inline],
         style: &RunStyle,
         id: StyleId,
         cw: f64,
@@ -6225,30 +6263,12 @@ impl<'d> Layout<'d, '_> {
     /// links, notes, formulas, anchors, or structure tags.
     fn measure_flow(
         &mut self,
-        blocks: &[Block],
+        blocks: &'d [Block],
         style: &RunStyle,
         depth: usize,
     ) -> Result<Vec<Piece>> {
         let mut out = Vec::new();
-        for (index, block) in blocks.iter().enumerate() {
-            if index > 0 {
-                out.push(Piece::Break);
-            }
-            match block {
-                Block::Plain(inlines) | Block::Para(inlines) => {
-                    self.measure_inlines_into(inlines, style, depth + 1, &mut out)?;
-                }
-                Block::LineBlock(lines) => {
-                    for (number, line) in lines.iter().enumerate() {
-                        if number > 0 {
-                            out.push(Piece::Break);
-                        }
-                        self.measure_inlines_into(line, style, depth + 1, &mut out)?;
-                    }
-                }
-                other => self.words(&mut out, &stringify_blocks(slice::from_ref(other)), style)?,
-            }
-        }
+        self.flow_into(blocks, style, depth, &mut out, true)?;
         Ok(out)
     }
 
@@ -6256,7 +6276,7 @@ impl<'d> Layout<'d, '_> {
     /// `w`, matching `table_row`'s whole-row page-break rule.
     fn measure_table_first_row_height(
         &mut self,
-        table: &Table,
+        table: &'d Table,
         w: f64,
         extra_pad: f64,
         depth: usize,
@@ -6688,6 +6708,9 @@ impl<'d> Layout<'d, '_> {
         w: f64,
         extra_pad: f64,
     ) -> Result<Option<f64>> {
+        if self.is_hidden_attr("img", attr) {
+            return Ok(None);
+        }
         let Some(index) = self.images.load(self.ctx, url)? else {
             return Ok(None);
         };
@@ -6703,7 +6726,7 @@ impl<'d> Layout<'d, '_> {
 
     fn measure_inlines_lines(
         &mut self,
-        inlines: &[Inline],
+        inlines: &'d [Inline],
         style: &RunStyle,
         w: f64,
         depth: usize,
@@ -6715,147 +6738,14 @@ impl<'d> Layout<'d, '_> {
             .len())
     }
 
-    /// Flattens inlines into `Piece`s for pure width/line-count measurement
-    /// without mutating links, notes, formulas, anchors, or diagnostics.
     fn measure_inlines_into(
         &mut self,
-        inlines: &[Inline],
+        inlines: &'d [Inline],
         style: &RunStyle,
         depth: usize,
         out: &mut Vec<Piece>,
     ) -> Result<()> {
-        if depth > self.max_depth {
-            return self.words(out, &stringify(inlines), style);
-        }
-        let mut current = style.clone();
-        let mut open: Vec<(String, RunStyle)> = Vec::new();
-        for inline in inlines {
-            if let Inline::RawInline(b) = inline
-                && inline_html::is_html(&b.0.0)
-            {
-                for event in inline_html::events(&b.1) {
-                    match event {
-                        Event::Open(name, tag) => {
-                            let mut next = current.clone();
-                            apply_tag(&tag, &mut next);
-                            open.push((name, std::mem::replace(&mut current, next)));
-                        }
-                        Event::Close(name) => {
-                            if let Some(position) = open.iter().rposition(|(tag, _)| *tag == name) {
-                                current = open[position].1.clone();
-                                open.truncate(position);
-                            }
-                        }
-                        Event::Break => out.push(Piece::Break),
-                        Event::Text(text) => self.words(out, &text, &current)?,
-                        Event::Ignored(_) => {}
-                    }
-                }
-                continue;
-            }
-            let mut inner = current.clone();
-            match inline {
-                Inline::Str(text) => self.words(out, text, &current)?,
-                Inline::Space | Inline::SoftBreak => {
-                    out.push(Piece::Space(self.ts.intern(&current)?));
-                }
-                Inline::LineBreak => out.push(Piece::Break),
-                Inline::Emph(children) => {
-                    inner.italic = !inner.italic;
-                    self.measure_inlines_into(children, &inner, depth + 1, out)?;
-                }
-                Inline::Strong(children) => {
-                    inner.bold = true;
-                    self.measure_inlines_into(children, &inner, depth + 1, out)?;
-                }
-                Inline::Underline(children) | Inline::Strikeout(children) => {
-                    self.measure_inlines_into(children, &inner, depth + 1, out)?;
-                }
-                Inline::Superscript(children) => {
-                    inner.rise += 0.33 * inner.scale;
-                    inner.scale *= 0.7;
-                    self.measure_inlines_into(children, &inner, depth + 1, out)?;
-                }
-                Inline::Subscript(children) => {
-                    inner.rise -= 0.15 * inner.scale;
-                    inner.scale *= 0.7;
-                    self.measure_inlines_into(children, &inner, depth + 1, out)?;
-                }
-                Inline::SmallCaps(children) => {
-                    inner.caps = true;
-                    self.measure_inlines_into(children, &inner, depth + 1, out)?;
-                }
-                Inline::Quoted(kind, children) => {
-                    let (open, close) = match kind {
-                        QuoteType::SingleQuote => ("\u{2018}", "\u{2019}"),
-                        QuoteType::DoubleQuote => ("\u{201C}", "\u{201D}"),
-                    };
-                    self.words(out, open, &current)?;
-                    self.measure_inlines_into(children, &current, depth + 1, out)?;
-                    self.words(out, close, &current)?;
-                }
-                Inline::Cite(b) => {
-                    self.measure_inlines_into(&b.1, &current, depth + 1, out)?;
-                }
-                Inline::Code(b) => {
-                    inner.mono = true;
-                    inner.scale *= 0.92;
-                    self.words(out, &b.1, &inner)?;
-                }
-                Inline::Math(_, text) => {
-                    inner.italic = true;
-                    self.words(out, &tex_to_text(text), &inner)?;
-                }
-                Inline::Link(b) => {
-                    let (link_attr, children, target) = &**b;
-                    let anchor_id = match link_target(&target.url) {
-                        Some(LinkTarget::Anchor(id)) => Some(id),
-                        _ => None,
-                    };
-                    self.emit_link_pseudo(
-                        LinkPseudoPos::Before,
-                        link_attr,
-                        anchor_id.as_deref(),
-                        &inner,
-                        out,
-                        false,
-                    )?;
-                    self.measure_inlines_into(children, &inner, depth + 1, out)?;
-                    self.emit_link_pseudo(
-                        LinkPseudoPos::After,
-                        link_attr,
-                        anchor_id.as_deref(),
-                        &inner,
-                        out,
-                        false,
-                    )?;
-                }
-                Inline::Note(_) => {
-                    inner.scale *= 0.7;
-                    self.words(out, "9", &inner)?;
-                }
-                Inline::Span(b) => {
-                    apply_classes(&b.0, &mut inner);
-                    self.measure_inlines_into(&b.1, &inner, depth + 1, out)?;
-                }
-                Inline::Image(b) => {
-                    let (attr, alt, target) = &**b;
-                    let alt = image_alt(alt, &target.title);
-                    if let Some(piece) = self.image_piece(attr, &alt, &target.url, &current)? {
-                        out.push(Piece::Image(piece));
-                    } else {
-                        let label = if alt.is_empty() {
-                            "[image]".to_owned()
-                        } else {
-                            format!("[{alt}]")
-                        };
-                        self.words(out, &label, &inner)?;
-                    }
-                }
-                Inline::RawInline(_) => {}
-            }
-        }
-        Ok(())
+        self.inline_pieces(inlines, style, depth, out, true)
     }
 
     fn column_item(
@@ -7559,6 +7449,20 @@ impl<'d> Layout<'d, '_> {
         for diagnostic in std::mem::take(&mut self.pending_diagnostics) {
             self.ctx.emit_diagnostic(diagnostic);
         }
+        if let Some((original, replacement)) = self.math_alphabet_fallback {
+            let install = if super::pack_coverage::covers("math", original) {
+                "Run `weavon setup --fonts math`, or set"
+            } else {
+                "Set"
+            };
+            self.ctx.emit_diagnostic(
+                Diagnostic::warning(
+                    "W_PDF_MATH_ALPHABET_FALLBACK",
+                    format!("The PDF shows some mathematical letters or digits in plain form, for example {replacement} for {original}."),
+                )
+                .with_help(format!("{install} `pdf-font` to a local font file that has the mathematical glyphs.")),
+            );
+        }
         if !self.html_ignored.is_empty() {
             let shown: Vec<String> = self
                 .html_ignored
@@ -7898,11 +7802,31 @@ impl<'d> Layout<'d, '_> {
         }
         let mut images = std::mem::take(&mut self.images).into_images();
         for image in &mut images {
-            if let Some(Form::Svg(scene)) = &image.form {
+            if let Some(Form::Svg { scene, source }) = &image.form {
+                self.ctx.check_deadline()?;
                 let mut ops = String::new();
-                let gstates =
-                    emit_pdf_with_gstates(scene, &mut ops, Some(&mut SvgText(&mut self.ts.fonts)));
-                let (width, height) = (scene.width, scene.height);
+                let budget = self.output_limit.saturating_sub(total_bytes);
+                let (width, height, gstates) = match emit_pdf_with_gstates_bounded(
+                    scene,
+                    &mut ops,
+                    Some(&mut SvgText(&mut self.ts.fonts)),
+                    budget,
+                ) {
+                    Ok(gstates) => (scene.width, scene.height, gstates),
+                    Err(_) => {
+                        total_bytes += budget.min(MAX_PDF_OPS_BYTES);
+                        self.ctx.emit_diagnostic(
+                            Diagnostic::warning(
+                                "W_PDF_IMAGE_FALLBACK",
+                                format!("The SVG image {source} exceeds the PDF content stream limit. The PDF shows a placeholder."),
+                            )
+                            .with_help("Simplify the SVG image, or convert it to PNG."),
+                        );
+                        ops.push_str("q 0.5 G 0.01 w 0.01 0.01 0.98 0.98 re S 0.01 0.01 m 0.99 0.99 l 0.01 0.99 m 0.99 0.01 l S Q\n");
+                        (1.0, 1.0, Vec::new())
+                    }
+                };
+                total_bytes = total_bytes.saturating_add(ops.len());
                 image.form = Some(Form::Vector {
                     ops,
                     width,
