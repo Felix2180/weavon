@@ -257,7 +257,7 @@ impl<'a> Evaluator<'a, '_> {
             }
             "label" => {
                 let text = self.text(&first, pos)?;
-                Value::element("label", pos, vec![Value::Text(text.into())], named)
+                Value::Label(text.into())
             }
             "heading.where" => Value::Builtin(if let Some(level) = named.get("level") {
                 weavon_data::concat2("heading:", &(self.text(level, pos)?))

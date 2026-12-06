@@ -358,8 +358,25 @@ fn load_translation_table(
         .as_ref()
         .filter(|_| lang.region.is_some())
         .map(|script| weavon_data::concat3(&*base, "-", script));
+    let likely_script = if base.eq_ignore_ascii_case("zh") && lang.script.is_none() {
+        match lang.region.as_deref() {
+            Some(region)
+                if region.eq_ignore_ascii_case("TW")
+                    || region.eq_ignore_ascii_case("HK")
+                    || region.eq_ignore_ascii_case("MO") =>
+            {
+                Some("zh-Hant")
+            }
+            _ => Some("zh-Hans"),
+        }
+    } else {
+        None
+    };
     let mut tags = vec![full.as_str()];
-    for tag in [script.as_deref(), Some(base)].into_iter().flatten() {
+    for tag in [script.as_deref(), likely_script, Some(base)]
+        .into_iter()
+        .flatten()
+    {
         if !tags.contains(&tag) {
             tags.push(tag);
         }
@@ -759,5 +776,36 @@ mod tests {
         }));
         assert!(result.is_err());
         assert!(context.host().is_sandboxed());
+    }
+
+    #[test]
+    fn chinese_lang_tags_resolve_to_embedded_simplified_and_traditional_translations() {
+        let cases = [
+            ("zh", "图", "摘要"),
+            ("zh-CN", "图", "摘要"),
+            ("zh-SG", "图", "摘要"),
+            ("zh-TW", "圖", "摘要"),
+            ("zh-HK", "圖", "摘要"),
+            ("zh-MO", "圖", "摘要"),
+        ];
+        for (tag, expected_figure, expected_abstract) in cases {
+            let mut context = Context::pure();
+            load_translations(Some(tag), Phase::Reader, "/nonexistent", &mut context);
+            assert_eq!(
+                context.term(weavon::Term::Figure).as_str(),
+                expected_figure,
+                "figure label for {tag}"
+            );
+            assert_eq!(
+                context.term(weavon::Term::Abstract).as_str(),
+                expected_abstract,
+                "abstract label for {tag}"
+            );
+            assert!(
+                context.log().is_empty(),
+                "unexpected warnings for {tag}: {:?}",
+                context.log()
+            );
+        }
     }
 }

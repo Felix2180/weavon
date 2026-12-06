@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="$lang$">
+<html lang="$lang$"$if(dir)$ dir="$dir$"$endif$>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -9,7 +9,7 @@
 @media(prefers-color-scheme:dark){:root{--bg:#0f172a;--fg:#e2e8f0;--muted:#94a3b8;--line:#1e293b;--accent:#60a5fa;--side:#111827}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.65 system-ui,-apple-system,sans-serif;display:grid;grid-template-columns:260px minmax(0,1fr);min-height:100vh}
-aside.sidebar{position:sticky;top:0;height:100vh;overflow-y:auto;padding:1.25rem 1rem;background:var(--side);border-right:1px solid var(--line)}
+aside.sidebar{position:sticky;top:0;height:100vh;overflow-y:auto;padding:1.25rem 1rem;background:var(--side);border-inline-end:1px solid var(--line)}
 .book-title{font-size:1.05rem;font-weight:700;margin:0 0 .25rem}
 .book-author{font-size:.85rem;color:var(--muted);margin:0 0 1rem}
 #book-search{width:100%;padding:.45rem .6rem;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit;font-size:.9rem}
@@ -20,20 +20,20 @@ aside.sidebar{position:sticky;top:0;height:100vh;overflow-y:auto;padding:1.25rem
 #search-results .empty{margin:0;padding:.5rem .6rem;color:var(--muted);font-size:.85rem}
 nav#book-toc ul{list-style:none;margin:.75rem 0 0;padding:0}
 nav#book-toc li{margin:.2rem 0}
-nav#book-toc li.lvl-2{padding-left:.85rem;font-size:.92rem}
-nav#book-toc li.lvl-3{padding-left:1.7rem;font-size:.86rem}
+nav#book-toc li.lvl-2{padding-inline-start:.85rem;font-size:.92rem}
+nav#book-toc li.lvl-3{padding-inline-start:1.7rem;font-size:.86rem}
 nav#book-toc a{color:var(--fg);text-decoration:none}
 nav#book-toc a:hover{color:var(--accent)}
 main.content{max-width:74ch;width:100%;margin:0 auto;padding:2rem 1.75rem 4rem}
 section.chapter{margin-bottom:3rem}
 table{border-collapse:collapse;width:100%;margin:1.25rem 0;font-size:.94rem}
-th,td{border:1px solid var(--line);padding:.45rem .65rem;text-align:left}
+th,td{border:1px solid var(--line);padding:.45rem .65rem;text-align:start}
 th{background:var(--side);font-weight:600}
 pre{background:var(--side);border:1px solid var(--line);border-radius:6px;padding:.85rem;overflow-x:auto}
-.callout{border-left:4px solid var(--accent);background:var(--side);padding:.75rem 1rem;margin:1rem 0;border-radius:4px}
+.callout{border-inline-start:4px solid var(--accent);background:var(--side);padding:.75rem 1rem;margin:1rem 0;border-radius:4px}
 .callout-title{font-weight:700;margin:0 0 .35rem}
 a{color:var(--accent)}
-@media(max-width:800px){body{grid-template-columns:1fr}aside.sidebar{position:static;height:auto;border-right:none;border-bottom:1px solid var(--line)}}
+@media(max-width:800px){body{grid-template-columns:1fr}aside.sidebar{position:static;height:auto;border-inline-end:none;border-bottom:1px solid var(--line)}}
 $custom-css$
 </style>
 </head>
@@ -65,16 +65,17 @@ $if(search)$<script>
       .catch(domIndex).then(function(d){idx=d;return d;});
   }
   function esc(s){return s.replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+  function norm(s){return (s||'').normalize?s.normalize('NFC').toLowerCase():(s||'').toLowerCase();}
   q.addEventListener('input',function(){
-    var term=q.value.trim().toLowerCase();
+    var term=norm(q.value.trim());
     if(!term){res.innerHTML='';res.hidden=true;return;}
     load().then(function(items){
       var hits=items.filter(function(x){
-        return (x.title+' '+(x.chapter||'')+' '+x.body).toLowerCase().indexOf(term)!==-1;
+        return norm(x.title+' '+(x.chapter||'')+' '+x.body).indexOf(term)!==-1;
       }).slice(0,12);
       res.hidden=false;
       res.innerHTML=hits.length?hits.map(function(x){
-        return '<a href="#'+esc(x.id)+'"><strong>'+esc(x.title)+'</strong><span>'+esc((x.body||'').slice(0,120))+'</span></a>';
+        return '<a href="#'+esc(x.id)+'"><strong>'+esc(x.title)+'</strong><span>'+esc(Array.from(x.body||'').slice(0,120).join(''))+'</span></a>';
       }).join(''):'<p class="empty">No matches</p>';
     });
   });

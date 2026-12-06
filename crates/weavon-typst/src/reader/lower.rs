@@ -547,7 +547,7 @@ impl<'a> Evaluator<'a, '_> {
             }
             Value::Number(_, _) | Value::Float(_) => inline_text(&self.text(&value, pos)?),
             Value::Label(id) => Flow::from([Item::Inline(Inline::span(
-                Attr::new(id, vec![], vec![]),
+                Attr::new(id.as_ref(), vec![], vec![]),
                 vec![],
             ))]),
             Value::Builtin(name) if name.starts_with("sym.") || name.starts_with("emoji.") => {

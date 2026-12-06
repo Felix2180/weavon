@@ -313,7 +313,7 @@ impl<'a> Evaluator<'a, '_> {
             return Ok(Value::Text(decode_string(text).into()));
         }
         if let Some(id) = text.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
-            return Ok(Value::Label(id));
+            return Ok(Value::Label(Rc::from(id)));
         }
         for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
             if let Some(text) = text.strip_prefix(prefix) {

@@ -1063,14 +1063,23 @@ fn resolve_meta_var(name: &str, frame: &Frame<'_>) -> Option<MergeValue> {
     }
 }
 
-/// Converts arbitrary text into a lowercase ASCII URL/filename slug.
+/// Converts arbitrary text into a lowercase Unicode URL or filename slug.
 pub(super) fn slugify_text(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
+    let normalized = weavon::shared::nfc(text);
+    let mut out = String::with_capacity(normalized.len());
     let mut dash = false;
-    for ch in text.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
+    for ch in normalized.chars() {
+        if ch.is_alphanumeric() {
+            for lower in ch.to_lowercase() {
+                out.push(lower);
+            }
             dash = false;
+        } else if !ch.is_ascii()
+            && weavon::ast::ucd::general_category_15_1(ch).is_mark()
+            && !out.is_empty()
+            && !dash
+        {
+            out.push(ch);
         } else if !dash && !out.is_empty() {
             out.push('-');
             dash = true;
@@ -1346,5 +1355,23 @@ Escaped: \\{{literal}}
         assert!(CompiledTemplate::compile("{{else}}", "a.md").is_err());
         assert!(CompiledTemplate::compile("{{unclosed", "a.md").is_err());
         assert!(CompiledTemplate::compile("{{name | bogus}}", "a.md").is_err());
+    }
+
+    #[test]
+    fn slugify_text_preserves_unicode_and_strips_unsafe_filename_chars() {
+        assert_eq!(slugify_text("한국어 보고서"), "한국어-보고서");
+        assert_eq!(slugify_text("项目总结 2026"), "项目总结-2026");
+        assert_eq!(slugify_text("日本語タイトル"), "日本語タイトル");
+        assert_eq!(slugify_text("تقرير عربي"), "تقرير-عربي");
+        assert_eq!(slugify_text("हिंदी रिपोर्ट"), "हिंदी-रिपोर्ट");
+        assert_eq!(
+            slugify_text("unsafe/path\\name:1?2"),
+            "unsafe-path-name-1-2"
+        );
+        assert_eq!(slugify_text("///"), "");
+
+        let mut row = MergeRow::new();
+        row.insert("title".into(), MergeValue::String("한국어 보고서".into()));
+        assert_eq!(auto_slug(&row, None, 1), "한국어-보고서");
     }
 }

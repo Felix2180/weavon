@@ -19,12 +19,15 @@ impl Renderer<'_> {
     pub(super) fn document(&mut self, doc: &Pandoc, section: &str) -> Result<String> {
         let max_depth = self.context.limits.max_nesting_depth;
         let lang = doc.meta.0.get("lang").map(stringify_meta);
-        let run = Run::default().with_language(lang.as_deref());
         let bidi = doc
             .meta
             .0
             .get("dir")
             .is_some_and(|value| stringify_meta(value) == "rtl");
+        let run = Run::default()
+            .with_language(lang.as_deref())
+            .with_rtl(self.native && bidi)
+            .with_native_lang(self.native);
         let flow = Flow {
             run,
             bidi,
@@ -99,6 +102,7 @@ impl Renderer<'_> {
             encoded.escaped(&label);
             fields.insert("abstract-title", Val::text(encoded.into_string()?));
         }
+        let mut title_style_ids = Vec::with_capacity(5);
         for (field, name) in [
             ("title", "Title"),
             ("subtitle", "Subtitle"),
@@ -108,9 +112,11 @@ impl Renderer<'_> {
         ] {
             let mut id = self.budget.xml();
             id.escaped(self.styles.id(Kind::Paragraph, name));
+            let style_id = id.into_string()?;
+            title_style_ids.push(style_id.clone());
             fields.insert(
                 weavon_data::concat2(field, "-style-id"),
-                Val::text(id.into_string()?),
+                Val::text(style_id),
             );
         }
         let toc = self.options.table_of_contents || meta_truthy(&doc.meta, "toc");
@@ -173,7 +179,8 @@ impl Renderer<'_> {
                 fields.0.remove(field);
             }
         }
-        fields.insert("body", Val::text(body.into_string()?));
+        let body_xml = body.into_string()?;
+        fields.insert("body", Val::text(body_xml.clone()));
         fields.insert("sectpr", Val::text(section));
         let fallback;
         let template = if let Some(template) = &self.options.template {
@@ -202,7 +209,19 @@ impl Renderer<'_> {
             self.context.deadline(),
         );
         self.context.check_deadline()?;
-        let rendered = rendered.ok_or_else(size_error)?;
+        let mut rendered = rendered.ok_or_else(size_error)?;
+        if self.native && bidi {
+            let abstract_title = match fields.get("abstract-title") {
+                Some(Val::Simple(doc)) => Some(doc.render(None)),
+                _ => None,
+            };
+            rendered = inject_bidi_on_title_block(
+                &rendered,
+                &title_style_ids,
+                abstract_title.as_deref(),
+                &body_xml,
+            );
+        }
         self.budget.charge(rendered.len())?;
         Ok(rendered)
     }
@@ -339,4 +358,45 @@ pub(super) fn iso_time(seconds: i64) -> String {
         seconds / 60 % 60,
         seconds % 60
     )
+}
+
+fn inject_bidi_on_title_block(
+    rendered: &str,
+    title_style_ids: &[String],
+    abstract_title: Option<&str>,
+    body_xml: &str,
+) -> String {
+    let split_at = if !body_xml.is_empty() {
+        rendered.rfind(body_xml).unwrap_or(rendered.len())
+    } else {
+        rendered.len()
+    };
+    let (head, tail) = rendered.split_at(split_at);
+    let mut updated = head.to_owned();
+    for style_id in title_style_ids {
+        let needle = format!(r#"<w:pStyle w:val="{style_id}" />"#);
+        let mut search_from = 0;
+        while let Some(rel) = updated[search_from..].find(&needle) {
+            let tag_end = search_from + rel + needle.len();
+            let Some(ppr_close_rel) = updated[tag_end..].find("</w:pPr>") else {
+                break;
+            };
+            let ppr_tail = &updated[tag_end..tag_end + ppr_close_rel];
+            if !ppr_tail.contains("<w:bidi") {
+                updated.insert_str(tag_end, "<w:bidi />");
+                search_from = tag_end + "<w:bidi />".len();
+            } else {
+                search_from = tag_end;
+            }
+        }
+    }
+    if let Some(abstract_title) = abstract_title {
+        let run_needle = format!(r#"<w:r><w:t xml:space="preserve">{abstract_title}</w:t></w:r>"#);
+        let run_rtl = format!(
+            r#"<w:r><w:rPr><w:rtl /></w:rPr><w:t xml:space="preserve">{abstract_title}</w:t></w:r>"#
+        );
+        updated = updated.replacen(&run_needle, &run_rtl, 1);
+    }
+    updated.push_str(tail);
+    updated
 }

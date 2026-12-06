@@ -19,10 +19,12 @@ pub(super) fn write(
     context: &mut Context,
 ) -> Result<String> {
     let depth = context.limits.max_nesting_depth;
+    let native = options.native_features || context.compat_mode().is_native();
     let writer = RefCell::new(Renderer {
         options,
         context,
         depth,
+        native,
         highlight: None,
         csl: Attr::default(),
     });
@@ -60,6 +62,22 @@ pub(super) fn write(
             vars.0
                 .entry("region".into())
                 .or_insert_with(|| Val::text(region.to_ascii_uppercase()));
+        }
+    }
+    if native
+        && let Some(Val::Simple(dir)) = vars.get("dir")
+        && let Some(dir) = typst_direction(&dir.render(None))
+    {
+        let rule = Val::text(weavon_data::concat3("#set text(dir: ", dir, ")"));
+        match vars.0.get_mut("header-includes") {
+            Some(Val::List(items)) => items.insert(0, rule),
+            Some(existing) => {
+                let prev = std::mem::replace(existing, Val::List(Vec::new()));
+                *existing = Val::List(vec![rule, prev]);
+            }
+            None => {
+                vars.insert("header-includes", Val::List(vec![rule]));
+            }
         }
     }
     let mut default = |key: &str, value: Val| {
@@ -145,6 +163,7 @@ struct Renderer<'a> {
     options: &'a WriterOptions,
     context: &'a mut Context,
     depth: usize,
+    native: bool,
     highlight: Option<(weavon_highlight::Style, Option<weavon_highlight::Registry>)>,
     csl: Attr,
 }
@@ -328,7 +347,7 @@ impl Renderer<'_> {
                 {
                     self.csl = attr.clone();
                 }
-                let (params, settings) = properties(attr, attr.get("lang"));
+                let (params, settings) = properties(attr, attr.get("lang"), self.native);
                 let head = if params.is_empty() {
                     "#block[\n".into()
                 } else {
@@ -590,7 +609,7 @@ impl Renderer<'_> {
         if attr.has_class("mark") {
             body = surround("#highlight[", body, "]");
         }
-        let (params, rules) = properties(attr, attr.get("lang"));
+        let (params, rules) = properties(attr, attr.get("lang"), self.native);
         let text_params = rules
             .strip_prefix("#set text(")
             .and_then(|s| s.strip_suffix(");"))
@@ -789,9 +808,18 @@ fn markup(text: &str, smart: bool, line_start: bool) -> Doc {
     }
 }
 
-fn properties(attr: &Attr, lang: Option<&str>) -> (Vec<String>, String) {
+fn typst_direction(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "rtl" => Some("rtl"),
+        "ltr" => Some("ltr"),
+        _ => None,
+    }
+}
+
+fn properties(attr: &Attr, lang: Option<&str>, native: bool) -> (Vec<String>, String) {
     let mut params = Vec::new();
     let mut text = Vec::new();
+    let mut has_explicit_dir = false;
     if let Some(lang) = lang
         .and_then(|lang| lang.split('-').next())
         .filter(|lang| !lang.is_empty())
@@ -800,12 +828,21 @@ fn properties(attr: &Attr, lang: Option<&str>) -> (Vec<String>, String) {
     }
     for (key, value) in &attr.attributes {
         if let Some(name) = key.strip_prefix("typst:text:") {
+            if name == "dir" {
+                has_explicit_dir = true;
+            }
             text.push(weavon_data::concat3(name, ": ", value));
         } else if !key.starts_with("typst:figure:")
             && let Some(name) = key.strip_prefix("typst:")
         {
             params.push(weavon_data::concat3(name, ": ", value));
         }
+    }
+    if native
+        && !has_explicit_dir
+        && let Some(dir) = attr.get("dir").and_then(typst_direction)
+    {
+        text.push(weavon_data::concat2("dir: ", dir));
     }
     (
         params,

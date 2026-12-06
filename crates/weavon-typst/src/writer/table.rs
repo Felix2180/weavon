@@ -2,7 +2,7 @@ use super::*;
 
 impl Renderer<'_> {
     pub(super) fn table(&mut self, table: &Table, depth: usize) -> Result<Doc> {
-        let (params, rules) = properties(&table.attr, None);
+        let (params, rules) = properties(&table.attr, None, self.native);
         let figure = !table.attr.has_class("typst:no-figure");
         let mut content = vec![literal("table("), cr()];
         let columns = if table
@@ -135,7 +135,7 @@ impl Renderer<'_> {
                 if c != 0 {
                     docs.push(literal(" "));
                 }
-                let (mut args, rules) = properties(&cell.attr, cell.attr.get("lang"));
+                let (mut args, rules) = properties(&cell.attr, cell.attr.get("lang"), self.native);
                 if cell.col_span > 1 {
                     args.insert(0, format!("colspan: {}", cell.col_span));
                 }

@@ -961,3 +961,97 @@ fn show_figure_where_does_not_rewrite_prose_word_figure() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn link_to_non_ascii_label_preserves_fragment_target() -> Result<()> {
+    for (label_id, display) in [
+        ("한국어-제목", "section"),
+        ("中文标题", "章节"),
+        ("日本語の見出し", "節"),
+        ("العربية-عنوان", "قسم"),
+    ] {
+        let source = format!("#link(label(\"{label_id}\"))[{display}]");
+        let doc = read(&source, &options(), &mut Context::pure())?;
+        let expected_url = format!("#{label_id}");
+        assert_eq!(
+            doc.blocks,
+            vec![Block::Para(vec![Inline::link(
+                Attr::default(),
+                vec![Inline::Str(display.into())],
+                Target::new(expected_url.clone(), ""),
+            )])],
+            "failed for label {label_id}"
+        );
+
+        let bare_source = format!("#link(label(\"{label_id}\"))");
+        let bare_doc = read(&bare_source, &options(), &mut Context::pure())?;
+        assert_eq!(
+            bare_doc.blocks,
+            vec![Block::Para(vec![Inline::link(
+                Attr::default(),
+                vec![Inline::Str(expected_url.clone().into())],
+                Target::new(expected_url, ""),
+            )])],
+            "failed for bare link label {label_id}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn writer_propagates_dir_rtl_in_native_mode_and_preserves_compat_mode() -> Result<()> {
+    let mut meta = Meta::default();
+    meta.0
+        .insert("title".into(), MetaValue::MetaString("العربية".into()));
+    meta.0
+        .insert("lang".into(), MetaValue::MetaString("ar".into()));
+    meta.0
+        .insert("dir".into(), MetaValue::MetaString("rtl".into()));
+    let doc = Pandoc {
+        meta,
+        blocks: vec![
+            Block::div(
+                Attr::new(
+                    "",
+                    vec![],
+                    vec![("dir".into(), "rtl".into()), ("lang".into(), "ar".into())],
+                ),
+                vec![Block::Para(vec![Inline::Str("فقرة عربية.".into())])],
+            ),
+            Block::Para(vec![Inline::span(
+                Attr::new(
+                    "",
+                    vec![],
+                    vec![("dir".into(), "rtl".into()), ("lang".into(), "ar".into())],
+                ),
+                vec![Inline::Str("نص".into())],
+            )]),
+        ],
+    };
+
+    let mut native_ctx = Context::pure().with_compat(weavon_core::CompatMode::Native);
+    let mut native_opts = WriterOptions::default();
+    native_opts.extensions = default_extensions("typst");
+    native_opts.native_features = true;
+    native_opts.template =
+        weavon_core::compile_default_template("typst", native_ctx.limits.max_nesting_depth)?;
+    let native_out = super::writer::write(&doc, &native_opts, &mut native_ctx)?;
+    assert!(native_out.contains("#set text(dir: rtl)"), "{native_out}");
+    assert!(
+        native_out.contains("#set text(lang: \"ar\", dir: rtl);"),
+        "{native_out}"
+    );
+    assert!(
+        native_out.contains("#text(lang: \"ar\", dir: rtl)[نص]"),
+        "{native_out}"
+    );
+
+    let mut compat_ctx = Context::pure().with_compat(weavon_core::CompatMode::Pandoc3_14);
+    let mut compat_opts = WriterOptions::default();
+    compat_opts.extensions = default_extensions("typst");
+    compat_opts.template =
+        weavon_core::compile_default_template("typst", compat_ctx.limits.max_nesting_depth)?;
+    let compat_out = super::writer::write(&doc, &compat_opts, &mut compat_ctx)?;
+    assert!(!compat_out.contains("dir: rtl"), "{compat_out}");
+    Ok(())
+}

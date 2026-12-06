@@ -1408,4 +1408,76 @@ mod tests {
             ])]
         );
     }
+
+    #[test]
+    fn bidi_commands_and_environments_preserve_text_and_direction() {
+        let doc = convert(r"\RL{مرحبا} عالم \LR{hello} world", "latex").expect("parse");
+        assert_eq!(
+            doc.blocks,
+            vec![Block::Para(vec![
+                Inline::span(
+                    Attr::new("", vec![], vec![("dir".into(), "rtl".into())]),
+                    vec![Inline::Str("مرحبا".into())],
+                ),
+                Inline::Space,
+                Inline::Str("عالم".into()),
+                Inline::Space,
+                Inline::span(
+                    Attr::new("", vec![], vec![("dir".into(), "ltr".into())]),
+                    vec![Inline::Str("hello".into())],
+                ),
+                Inline::Space,
+                Inline::Str("world".into()),
+            ])]
+        );
+
+        let envs = convert(
+            "\\begin{RTL}\nمرحبا\n\\end{RTL}\n\n\\begin{LTR}\nhello\n\\end{LTR}\n",
+            "latex",
+        )
+        .expect("parse");
+        assert_eq!(
+            envs.blocks,
+            vec![
+                Block::div(
+                    Attr::new("", vec![], vec![("dir".into(), "rtl".into())]),
+                    vec![Block::Para(vec![Inline::Str("مرحبا".into())])],
+                ),
+                Block::div(
+                    Attr::new("", vec![], vec![("dir".into(), "ltr".into())]),
+                    vec![Block::Para(vec![Inline::Str("hello".into())])],
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn polyglossia_text_commands_and_foreignlanguage_preserve_content() {
+        let cases = [
+            (r"\textarabic{مرحبا}", "ar", "مرحبا"),
+            (r"\texthebrew{שלום}", "he", "שלום"),
+            (r"\textpersian{سلام}", "fa", "سلام"),
+            (r"\textfarsi{فارسی}", "fa", "فارسی"),
+            (r"\textgreek{Ελλάδα}", "el", "Ελλάδα"),
+            (r"\textrussian{Привет}", "ru", "Привет"),
+            (r"\texthindi{नमस्ते}", "hi", "नमस्ते"),
+            (r"\textthai{สวัสดี}", "th", "สวัสดี"),
+            (r"\textvietnamese{Xin}", "vi", "Xin"),
+            (r"\textkorean{한국어}", "ko", "한국어"),
+            (r"\textchinese{中文}", "zh", "中文"),
+            (r"\textjapanese{日本語}", "ja", "日本語"),
+            (r"\foreignlanguage{arabic}{مرحبا}", "ar", "مرحبا"),
+        ];
+        for (input, lang, expected_text) in cases {
+            let doc = convert(input, "latex").expect("parse");
+            assert_eq!(
+                doc.blocks,
+                vec![Block::Para(vec![Inline::span(
+                    Attr::new("", vec![], vec![("lang".into(), lang.into())]),
+                    vec![Inline::Str(expected_text.into())],
+                )])],
+                "failed for {input}"
+            );
+        }
+    }
 }

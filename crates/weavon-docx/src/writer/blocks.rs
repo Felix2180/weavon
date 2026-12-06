@@ -280,6 +280,11 @@ impl Renderer<'_> {
             } else {
                 flow.custom
             },
+            bidi: if self.native {
+                attr.get("dir").map_or(flow.bidi, |dir| dir == "rtl")
+            } else {
+                flow.bidi
+            },
             ..flow
         };
         self.open_paragraph(out, &mut flow, Some(&format!("Heading{level}")));

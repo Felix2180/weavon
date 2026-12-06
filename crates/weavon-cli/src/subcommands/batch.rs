@@ -2626,6 +2626,7 @@ fn render_html_book(
         .get("lang")
         .map(|v| stringify_meta(v).into_string())
         .unwrap_or_else(|| "en".to_owned());
+    let dir = resolve_book_dir(&doc.meta, &lang);
 
     let tpl = if let Some(custom_path) = target.template.as_deref().or(config.template.as_deref()) {
         load_cached_template(
@@ -2651,6 +2652,9 @@ fn render_html_book(
         vars.insert("author", weavon_templates::Val::text(escape_html(&author)));
     }
     vars.insert("lang", weavon_templates::Val::text(escape_html(&lang)));
+    if let Some(dir) = dir {
+        vars.insert("dir", weavon_templates::Val::text(escape_html(&dir)));
+    }
     if let Some(toc) = toc_html {
         vars.insert("toc", weavon_templates::Val::text(toc));
     }
@@ -2749,11 +2753,14 @@ fn split_chapters(blocks: &[Block]) -> Vec<&[Block]> {
 
 /// Generates a compact JSON search index (`search.json`) via [`JsonWriter`].
 fn build_search_index(doc: &Pandoc) -> String {
+    const MAX_SEARCH_BODY_CHARS: usize = 400;
+
     struct Entry {
         id: String,
         title: String,
         chapter: String,
         body: String,
+        body_chars: usize,
     }
     let mut entries: Vec<Entry> = Vec::new();
     let mut current_chapter = doc
@@ -2778,6 +2785,7 @@ fn build_search_index(doc: &Pandoc) -> String {
                 title,
                 chapter: current_chapter.clone(),
                 body: String::new(),
+                body_chars: 0,
             });
             continue;
         }
@@ -2790,14 +2798,37 @@ fn build_search_index(doc: &Pandoc) -> String {
             title: current_chapter.clone(),
             chapter: current_chapter.clone(),
             body: String::new(),
+            body_chars: 0,
         });
-        if entry.body.len() < 400 {
+        if entry.body_chars < MAX_SEARCH_BODY_CHARS {
             if !entry.body.is_empty() {
                 entry.body.push(' ');
+                entry.body_chars += 1;
             }
-            let remaining = 400 - entry.body.len();
-            let snippet: String = text.chars().take(remaining).collect();
-            entry.body.push_str(&snippet);
+            if entry.body_chars < MAX_SEARCH_BODY_CHARS {
+                let remaining = MAX_SEARCH_BODY_CHARS - entry.body_chars;
+                let mut added = 0usize;
+                let mut chars = text.chars().peekable();
+                while let Some(ch) = chars.next() {
+                    if added >= remaining {
+                        break;
+                    }
+                    entry.body.push(ch);
+                    added += 1;
+                    while let Some(&next) = chars.peek() {
+                        if !next.is_ascii()
+                            && weavon::ast::ucd::general_category_15_1(next).is_mark()
+                        {
+                            entry.body.push(next);
+                            chars.next();
+                            added += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                entry.body_chars += added;
+            }
         }
     }
     if let Some(last) = current {
@@ -2858,13 +2889,42 @@ fn text_words(text: &str) -> Vec<Inline> {
     out
 }
 
+fn resolve_book_dir(meta: &weavon::ast::Meta, lang: &str) -> Option<String> {
+    if let Some(dir) = meta
+        .get("dir")
+        .map(|v| stringify_meta(v).into_string())
+        .map(|d| d.trim().to_owned())
+        .filter(|d| !d.is_empty())
+    {
+        return Some(dir);
+    }
+    is_rtl_language(lang).then(|| "rtl".to_owned())
+}
+
+fn is_rtl_language(lang: &str) -> bool {
+    let primary = lang.split(['-', '_']).next().unwrap_or("");
+    matches!(
+        primary.to_ascii_lowercase().as_str(),
+        "ar" | "he" | "iw" | "fa" | "ur" | "ps" | "yi" | "dv" | "ug" | "syr"
+    )
+}
+
 fn slugify(text: &str) -> String {
+    let normalized = weavon::shared::nfc(text);
     let mut out = String::new();
     let mut dash = false;
-    for ch in text.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
+    for ch in normalized.chars() {
+        if ch.is_alphanumeric() {
+            for lower in ch.to_lowercase() {
+                out.push(lower);
+            }
             dash = false;
+        } else if !ch.is_ascii()
+            && weavon::ast::ucd::general_category_15_1(ch).is_mark()
+            && !out.is_empty()
+            && !dash
+        {
+            out.push(ch);
         } else if !dash && !out.is_empty() {
             out.push('-');
             dash = true;
@@ -4644,5 +4704,83 @@ mod tests {
         };
         assert_eq!(upper_link.2.url.as_str(), "#Intro-1");
         assert_eq!(lower_link.2.url.as_str(), "#intro-1");
+    }
+
+    #[test]
+    fn book_slugify_preserves_unicode_scripts_and_nfc_normalization() {
+        assert_eq!(slugify("한국어 제목"), "한국어-제목");
+        assert_eq!(slugify("中文标题"), "中文标题");
+        assert_eq!(slugify("日本語 テスト"), "日本語-テスト");
+        assert_eq!(slugify("العربية"), "العربية");
+        assert_eq!(slugify("हिंदी शीर्षक"), "हिंदी-शीर्षक");
+        assert_eq!(slugify("ภาษาไทย ดีมาก"), "ภาษาไทย-ดีมาก");
+        let nfd_korean = "\u{1112}\u{1161}\u{11AB}\u{1100}\u{116E}\u{11A8}\u{110B}\u{1165}";
+        assert_eq!(slugify(nfd_korean), "한국어");
+        assert_eq!(slugify("Hello, World!"), "hello-world");
+        assert_eq!(slugify("///"), "section");
+    }
+
+    #[test]
+    fn book_search_index_truncates_by_characters_not_utf8_bytes() {
+        let p1 = "中".repeat(150);
+        let p2 = "绝密量子算法";
+        let doc = Pandoc {
+            meta: Default::default(),
+            blocks: vec![
+                Block::header(
+                    1,
+                    weavon::ast::Attr::new("zh", vec![], vec![]),
+                    vec![Inline::Str("中文".into())],
+                ),
+                Block::Para(vec![Inline::Str(p1.into())]),
+                Block::Para(vec![Inline::Str(p2.into())]),
+            ],
+        };
+        let json = build_search_index(&doc);
+        assert!(
+            json.contains("绝密量子算法"),
+            "second paragraph should fit well within 400 characters: {json}"
+        );
+    }
+
+    #[test]
+    fn book_dir_propagates_explicit_dir_and_inferred_rtl_languages() {
+        let mut meta = weavon::ast::Meta::default();
+        assert_eq!(resolve_book_dir(&meta, "en"), None);
+        assert_eq!(resolve_book_dir(&meta, "ar").as_deref(), Some("rtl"));
+        assert_eq!(resolve_book_dir(&meta, "he-IL").as_deref(), Some("rtl"));
+        assert_eq!(resolve_book_dir(&meta, "fa").as_deref(), Some("rtl"));
+        assert_eq!(resolve_book_dir(&meta, "ur-PK").as_deref(), Some("rtl"));
+
+        meta.0
+            .insert("dir".into(), MetaValue::MetaString("ltr".into()));
+        assert_eq!(resolve_book_dir(&meta, "ar").as_deref(), Some("ltr"));
+
+        meta.0
+            .insert("dir".into(), MetaValue::MetaString("rtl".into()));
+        assert_eq!(resolve_book_dir(&meta, "en").as_deref(), Some("rtl"));
+
+        let html_src = crate::cold_text::get(crate::cold_text::BATCH_BOOK_HTML);
+        let mut no_partials = |name: &str| -> Result<String> { Err(crate::data_file_err(name)) };
+        let tpl = weavon_templates::Template::compile(
+            "weavon-book.html",
+            html_src,
+            128,
+            &mut no_partials,
+        )
+        .unwrap();
+        let mut vars = weavon_templates::Context::new();
+        vars.insert("title", weavon_templates::Val::text("تقرير"));
+        vars.insert("lang", weavon_templates::Val::text("ar"));
+        vars.insert("dir", weavon_templates::Val::text("rtl"));
+        vars.insert("body", weavon_templates::Val::text("<p>مرحبا</p>"));
+        vars.insert("search", weavon_templates::Val::Bool(false));
+        vars.insert("custom-css", weavon_templates::Val::text(""));
+        let ctx = Context::pure();
+        let rendered = ctx.render_template(&tpl, &vars, None).unwrap();
+        assert!(
+            rendered.contains(r#"<html lang="ar" dir="rtl">"#),
+            "book HTML must include dir=\"rtl\": {rendered}"
+        );
     }
 }

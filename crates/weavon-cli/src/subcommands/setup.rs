@@ -240,9 +240,10 @@ fn install_font_packs(
     install_packs(&packs, fonts_dir, force, source)
 }
 
-/// Returns `true` for the `--fonts` value `list`.
+/// Returns `true` for the `--fonts` value `list` or `--list`.
 fn is_list(spec: &str) -> bool {
-    spec.trim().eq_ignore_ascii_case("list")
+    let trimmed = spec.trim();
+    trimmed.eq_ignore_ascii_case("list") || trimmed.eq_ignore_ascii_case("--list")
 }
 
 /// Returns `true` when `path` is a regular file with the pinned SHA-256
@@ -1674,5 +1675,20 @@ mod tests {
             "{err}"
         );
         assert!(select_font_packs(" , ").is_err());
+    }
+
+    #[test]
+    fn fonts_list_accepts_list_and_double_dash_list() {
+        assert!(is_list("list"));
+        assert!(is_list("LIST"));
+        assert!(is_list("--list"));
+        assert!(is_list(" --LIST "));
+        assert!(!is_list("cjk"));
+
+        let dir = Dir::new("fonts-list-alias");
+        let listed = install_font_packs("--list", &dir.0, false, FontSource::Folder(&dir.0))
+            .expect("--fonts --list should succeed");
+        assert!(listed.contains("Font pack folder:"), "{listed}");
+        assert!(listed.contains("japanese"), "{listed}");
     }
 }

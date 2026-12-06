@@ -120,7 +120,7 @@ impl Styles {
             let properties = if builtin_native {
                 let size = [44, 34, 28, 26, 24, 22, 22, 22, 22, 22][outline];
                 format!(
-                    r#"<w:pPr><w:keepNext /><w:keepLines /><w:spacing w:before="300" w:after="100" /><w:outlineLvl w:val="{outline}" /></w:pPr><w:rPr><w:b /><w:color w:val="17344A" /><w:sz w:val="{size}" /></w:rPr>"#
+                    r#"<w:pPr><w:keepNext /><w:keepLines /><w:spacing w:before="300" w:after="100" /><w:outlineLvl w:val="{outline}" /></w:pPr><w:rPr><w:b /><w:bCs /><w:color w:val="17344A" /><w:sz w:val="{size}" /><w:szCs w:val="{size}" /></w:rPr>"#
                 )
             } else {
                 format!(

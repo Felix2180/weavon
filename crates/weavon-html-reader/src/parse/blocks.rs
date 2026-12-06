@@ -493,11 +493,21 @@ impl<'a> Parser<'a> {
     }
 
     fn set_lang(&mut self, attr_range: AttrRange) {
-        if let Some(lang) = attribute(&self.clean_attrs(attr_range), "lang") {
+        let attrs = self.clean_attrs(attr_range);
+        if let Some(lang) = attribute(&attrs, "lang") {
             let mut inlines = self.take_inlines();
             text_inlines(lang, TextMode::Attribute, Extensions::empty(), &mut inlines);
             let exact = self.finish_inlines(inlines);
             self.set_meta("lang", MetaValue::MetaInlines(exact), true);
+        }
+        if self.preserve_dir
+            && let Some(dir) = attribute(&attrs, "dir")
+            && !dir.trim().is_empty()
+        {
+            let mut inlines = self.take_inlines();
+            text_inlines(dir, TextMode::Attribute, Extensions::empty(), &mut inlines);
+            let exact = self.finish_inlines(inlines);
+            self.set_meta("dir", MetaValue::MetaInlines(exact), true);
         }
     }
 

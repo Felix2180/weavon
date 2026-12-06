@@ -243,6 +243,12 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                     self.blocks(End::Environment(name))?,
                 ));
             }
+            EnvironmentKind::Direction(dir) => {
+                blocks.push(Block::div(
+                    dir_attr(dir),
+                    self.blocks(End::Environment(name))?,
+                ));
+            }
             EnvironmentKind::Document => {
                 blocks.extend(self.blocks(End::Environment(name))?);
                 if self.peek_raw().is_none() {
@@ -707,6 +713,7 @@ pub(crate) enum EnvironmentKind {
     Math,
     Theorem,
     Language(&'static str),
+    Direction(&'static str),
     Document,
     List,
     Quote,
@@ -750,6 +757,8 @@ pub(crate) const ENVIRONMENTS: &[(&str, Environment)] = {
     use EnvironmentKind::*;
     use EnvironmentPolicy::*;
     &[
+        ("LTR", Environment::new(Direction("ltr"), Semantic)),
+        ("RTL", Environment::new(Direction("rtl"), Semantic)),
         ("Verbatim", Environment::new(Verbatim, Semantic)),
         ("abstract", Environment::new(Abstract, Semantic)),
         ("align", Environment::new(Math, Retry)),
@@ -809,6 +818,8 @@ pub(crate) fn environment_class(name: &str, literate_haskell: bool) -> Environme
         return Environment::new(Verbatim, Semantic);
     }
     match name {
+        "LTR" => return Environment::new(Direction("ltr"), Semantic),
+        "RTL" => return Environment::new(Direction("rtl"), Semantic),
         "Verbatim" | "comment" | "lstlisting" | "minted" | "verbatim" => {
             return Environment::new(Verbatim, Semantic);
         }

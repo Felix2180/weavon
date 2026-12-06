@@ -39,7 +39,7 @@ pub(crate) use environments::{EnvironmentKind, environment_class, is_inline_envi
 use expansion::substitute;
 use expansion::token_cost;
 use inline_commands::{
-    babel_language, is_latex_block_only, is_latex_unknown_command, language_attr,
+    babel_language, dir_attr, is_latex_block_only, is_latex_unknown_command, language_attr,
 };
 pub(crate) use inline_commands::{is_block_only, is_unknown_command};
 use raw_content::{code_attributes, listing_extension};

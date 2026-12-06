@@ -62,7 +62,8 @@ fn read_html(
 ) -> Result<Pandoc> {
     let limits = context.limits;
     let track = context.track_source_spans();
-    let normalized = (context.compat_mode().is_native() && gdocs::is_google_docs_html(input))
+    let preserve_dir = context.compat_mode().is_native();
+    let normalized = (preserve_dir && gdocs::is_google_docs_html(input))
         .then(|| gdocs::normalize_google_docs_html(input));
     let effective = normalized.as_deref().unwrap_or(input);
     let mut iframes = iframe::Iframes::new(context);
@@ -73,6 +74,7 @@ fn read_html(
         limits,
         &mut iframes,
         track && normalized.is_none(),
+        preserve_dir,
     )?;
     for message in logs {
         context.report(message);
@@ -88,6 +90,7 @@ fn read_document(
     limits: weavon_core::Limits,
     iframes: &mut iframe::Iframes<'_>,
     track: bool,
+    preserve_dir: bool,
 ) -> Result<(Pandoc, Vec<LogMessage>, Option<weavon_core::SpanRecorder>)> {
     let (mut tokens, all_canonical) = weavon_tagsoup::tokenize_compact(input);
     if !all_canonical {
@@ -101,7 +104,7 @@ fn read_document(
             depth,
             SOURCE_NAME,
             |input, source, opts, lim, ifr| {
-                read_document(input, source, opts, lim, ifr, false)
+                read_document(input, source, opts, lim, ifr, false, false)
                     .map(|(doc, msgs, _)| (doc, msgs))
             },
         )
@@ -115,6 +118,7 @@ fn read_document(
     );
     parser.read_iframe = Some(&mut read_iframe);
     parser.spans = track.then(weavon_core::SpanRecorder::new);
+    parser.preserve_dir = preserve_dir;
     let mut blocks = parser.document().map_err(|stop| {
         Error::Parse(match stop {
             Stop::TooDeep => Text::new("the document is nested too deeply"),
@@ -1617,5 +1621,51 @@ mod gdocs_integration_tests {
             out.contains(r#""keep-id""#),
             "ordinary HTML body.doc-content lost span id: {out}"
         );
+    }
+
+    #[test]
+    fn html_dir_attribute_is_preserved_in_native_mode_and_omitted_in_compat_mode() {
+        let html = concat!(
+            r#"<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8">"#,
+            r#"<title>اختبار</title></head><body><p>مرحبا</p></body></html>"#,
+        );
+        let opts = ReaderOptions::default();
+
+        let mut native_ctx = Context::pure().with_compat(CompatMode::Native);
+        let native_doc = read_html(html, "", &opts, &mut native_ctx).unwrap();
+        assert_eq!(
+            native_doc
+                .meta
+                .0
+                .get("lang")
+                .map(weavon_core::shared::stringify_meta)
+                .as_deref(),
+            Some("ar")
+        );
+        assert_eq!(
+            native_doc
+                .meta
+                .0
+                .get("dir")
+                .map(weavon_core::shared::stringify_meta)
+                .as_deref(),
+            Some("rtl")
+        );
+
+        let ltr_html = r#"<html lang="en" dir="ltr"><body><p>Hello</p></body></html>"#;
+        let ltr_doc = read_html(ltr_html, "", &opts, &mut native_ctx).unwrap();
+        assert_eq!(
+            ltr_doc
+                .meta
+                .0
+                .get("dir")
+                .map(weavon_core::shared::stringify_meta)
+                .as_deref(),
+            Some("ltr")
+        );
+
+        let mut compat_ctx = Context::pure().with_compat(CompatMode::Pandoc3_14);
+        let compat_doc = read_html(html, "", &opts, &mut compat_ctx).unwrap();
+        assert!(!compat_doc.meta.0.contains_key("dir"));
     }
 }

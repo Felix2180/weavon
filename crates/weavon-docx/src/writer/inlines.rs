@@ -14,6 +14,7 @@ pub(super) struct Run<'a> {
     style: Option<&'a str>,
     lang: Option<&'a str>,
     rtl: bool,
+    native_lang: bool,
     marks: u8,
     bold: usize,
     italic: bool,
@@ -38,6 +39,17 @@ impl<'a> Run<'a> {
 
     pub(super) fn with_language(self, lang: Option<&'a str>) -> Self {
         Self { lang, ..self }
+    }
+
+    pub(super) fn with_rtl(self, rtl: bool) -> Self {
+        Self { rtl, ..self }
+    }
+
+    pub(super) fn with_native_lang(self, native_lang: bool) -> Self {
+        Self {
+            native_lang,
+            ..self
+        }
     }
 
     /// Returns the run with one more level of bold.
@@ -109,7 +121,20 @@ impl<'a> Run<'a> {
         if let Some(lang) = self.lang {
             out.raw(r#"<w:lang w:val=""#);
             out.escaped(lang);
-            out.raw("\" />");
+            out.raw("\"");
+            if self.native_lang {
+                if is_east_asian_lang(lang) {
+                    out.raw(r#" w:eastAsia=""#);
+                    out.escaped(lang);
+                    out.raw("\"");
+                }
+                if self.rtl || is_bidi_or_cs_lang(lang) {
+                    out.raw(r#" w:bidi=""#);
+                    out.escaped(lang);
+                    out.raw("\"");
+                }
+            }
+            out.raw(" />");
         }
         out.raw("</w:rPr>");
     }
@@ -732,11 +757,56 @@ fn is_space(ch: char) -> bool {
         || (ch > '\u{ff}' && ch.is_whitespace() && !matches!(ch, '\u{2028}' | '\u{2029}'))
 }
 
+fn primary_lang_subtag(lang: &str) -> &str {
+    lang.split(['-', '_']).next().unwrap_or("")
+}
+
+fn is_east_asian_lang(lang: &str) -> bool {
+    let primary = primary_lang_subtag(lang);
+    primary.eq_ignore_ascii_case("zh")
+        || primary.eq_ignore_ascii_case("ja")
+        || primary.eq_ignore_ascii_case("ko")
+}
+
+fn is_bidi_or_cs_lang(lang: &str) -> bool {
+    matches!(
+        primary_lang_subtag(lang).to_ascii_lowercase().as_str(),
+        "ar" | "he"
+            | "iw"
+            | "fa"
+            | "ur"
+            | "ps"
+            | "sd"
+            | "yi"
+            | "dv"
+            | "ug"
+            | "syr"
+            | "th"
+            | "hi"
+            | "bn"
+            | "ta"
+            | "te"
+            | "ml"
+            | "kn"
+            | "gu"
+            | "mr"
+            | "pa"
+            | "ne"
+            | "si"
+            | "my"
+            | "km"
+            | "lo"
+            | "bo"
+    )
+}
+
 fn is_east_asian(ch: char) -> bool {
     matches!(
         ch,
-        '\u{2E80}'..='\u{A4CF}'
-            | '\u{AC00}'..='\u{D7AF}'
+        '\u{1100}'..='\u{11FF}'
+            | '\u{2E80}'..='\u{A4CF}'
+            | '\u{A960}'..='\u{A97F}'
+            | '\u{AC00}'..='\u{D7FF}'
             | '\u{F900}'..='\u{FAFF}'
             | '\u{FF00}'..='\u{FFEE}'
             | '\u{20000}'..='\u{323AF}'

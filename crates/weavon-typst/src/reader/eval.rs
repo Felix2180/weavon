@@ -219,7 +219,7 @@ pub(super) enum Value<'a> {
     Number(f64, &'a str),
     Float(f64),
     Text(Rc<str>),
-    Label(&'a str),
+    Label(Rc<str>),
     Array(Rc<Measured<Vec<Value<'a>>>>),
     Dict(Rc<Measured<Dictionary<'a>>>),
     Content(Rc<Flow>),
@@ -400,7 +400,7 @@ impl<'a> Value<'a> {
             Self::Float(n) if *n == f64::NEG_INFINITY => "-Infinity".into(),
             Self::Float(n) => format!("{n:?}"),
             Self::Text(text) => text.to_string(),
-            Self::Label(id) => (*id).into(),
+            Self::Label(id) => id.to_string(),
             Self::Content(flow) => {
                 (weavon_core::shared::stringify_blocks(&finish((**flow).clone()))).into_string()
             }

@@ -1552,3 +1552,176 @@ fn equation_number_splitting_requires_parenthesized_label_for_quad_and_qquad() {
         "math clause after \\qquad must stay in OMML instead of plain text: {xml}"
     );
 }
+
+#[test]
+fn native_docx_emits_rtl_bidi_table_and_complex_script_styles() {
+    use weavon_ast::{
+        Alignment, Attr, Block, Caption, Cell, ColSpec, ColWidth, Inline, Meta, MetaValue, Pandoc,
+        Row, Table, TableBody, TableFoot, TableHead,
+    };
+    use weavon_core::CompatMode;
+
+    let mut meta = Meta::default();
+    meta.0.insert(
+        "title".into(),
+        MetaValue::MetaInlines(vec![Inline::Str("تقرير".into())]),
+    );
+    meta.0.insert(
+        "author".into(),
+        MetaValue::MetaInlines(vec![Inline::Str("أحمد".into())]),
+    );
+    meta.0
+        .insert("lang".into(), MetaValue::MetaString("ar".into()));
+    meta.0
+        .insert("dir".into(), MetaValue::MetaString("rtl".into()));
+
+    let cell = |text: &str| Cell {
+        attr: Attr::default(),
+        align: Alignment::AlignDefault,
+        row_span: 1,
+        col_span: 1,
+        content: vec![Block::Plain(vec![Inline::Str(text.into())])],
+    };
+    let table = Table {
+        attr: Attr::default(),
+        caption: Caption::default(),
+        col_specs: vec![
+            ColSpec {
+                align: Alignment::AlignDefault,
+                width: ColWidth::ColWidthDefault,
+            },
+            ColSpec {
+                align: Alignment::AlignDefault,
+                width: ColWidth::ColWidthDefault,
+            },
+        ],
+        head: TableHead {
+            attr: Attr::default(),
+            rows: vec![Row {
+                attr: Attr::default(),
+                cells: vec![cell("أ"), cell("ب")],
+            }],
+        },
+        bodies: vec![TableBody {
+            attr: Attr::default(),
+            row_head_columns: 0,
+            head: vec![],
+            body: vec![Row {
+                attr: Attr::default(),
+                cells: vec![cell("1"), cell("2")],
+            }],
+        }],
+        foot: TableFoot::default(),
+    };
+    let doc = Pandoc {
+        meta,
+        blocks: vec![
+            Block::header(1, Attr::default(), vec![Inline::Str("مقدمة".into())]),
+            Block::Para(vec![Inline::Str("مرحبا".into())]),
+            Block::Table(Box::new(table)),
+        ],
+    };
+
+    let bytes = super::DocxWriter
+        .write(
+            &doc,
+            &WriterOptions::default(),
+            &mut Context::pure().with_compat(CompatMode::Native),
+        )
+        .unwrap();
+    let mut archive =
+        weavon_archive::zip::Archive::open(&bytes, weavon_archive::zip::ArchiveLimits::default())
+            .unwrap();
+    let xml = String::from_utf8(archive.read("word/document.xml").unwrap().unwrap()).unwrap();
+    let styles = String::from_utf8(archive.read("word/styles.xml").unwrap().unwrap()).unwrap();
+
+    assert!(
+        xml.contains(r#"<w:pStyle w:val="Title" /><w:bidi />"#),
+        "Title paragraph must carry w:bidi: {xml}"
+    );
+    assert!(
+        xml.contains(r#"<w:pStyle w:val="Author" /><w:bidi />"#),
+        "Author paragraph must carry w:bidi: {xml}"
+    );
+    assert!(
+        xml.contains(r#"<w:pStyle w:val="Heading1" /><w:bidi />"#),
+        "Heading1 paragraph must carry w:bidi: {xml}"
+    );
+    assert!(xml.contains("<w:rtl />"), "RTL runs must emit w:rtl: {xml}");
+    assert!(
+        xml.contains("<w:bidiVisual />"),
+        "RTL table must emit w:bidiVisual: {xml}"
+    );
+    assert!(
+        xml.contains(r#"<w:lang w:val="ar" w:bidi="ar" />"#),
+        "Arabic runs must set w:bidi on w:lang: {xml}"
+    );
+    assert!(styles.contains("<w:szCs "), "{styles}");
+    assert!(styles.contains("<w:bCs />"), "{styles}");
+    assert!(styles.contains(r#"w:eastAsia="Calibri""#), "{styles}");
+    assert!(styles.contains(r#"w:cs="Calibri""#), "{styles}");
+
+    // Compat mode must remain unchanged for Pandoc 3.14 parity.
+    let compat_bytes = super::DocxWriter
+        .write(
+            &doc,
+            &WriterOptions::default(),
+            &mut Context::pure().with_compat(CompatMode::Pandoc3_14),
+        )
+        .unwrap();
+    let mut compat_archive = weavon_archive::zip::Archive::open(
+        &compat_bytes,
+        weavon_archive::zip::ArchiveLimits::default(),
+    )
+    .unwrap();
+    let compat_xml =
+        String::from_utf8(compat_archive.read("word/document.xml").unwrap().unwrap()).unwrap();
+    assert!(!compat_xml.contains("<w:bidiVisual />"), "{compat_xml}");
+    assert!(!compat_xml.contains(r#"w:bidi="ar""#), "{compat_xml}");
+}
+
+#[test]
+fn native_docx_handles_heading_rtl_attr_cjk_lang_and_hangul_jamo() {
+    use weavon_ast::{Attr, Block, Inline, Meta, MetaValue, Pandoc};
+    use weavon_core::CompatMode;
+
+    let mut meta = Meta::default();
+    meta.0
+        .insert("lang".into(), MetaValue::MetaString("zh-CN".into()));
+    let nfd_korean = "\u{1112}\u{1161}\u{11AB}\u{1100}\u{116E}\u{11A8}\u{110B}\u{1165}";
+    let doc = Pandoc {
+        meta,
+        blocks: vec![
+            Block::header(
+                1,
+                Attr::new("", vec![], vec![("dir".into(), "rtl".into())]),
+                vec![Inline::Str("عنوان".into())],
+            ),
+            Block::Para(vec![Inline::Str(nfd_korean.into())]),
+        ],
+    };
+
+    let bytes = super::DocxWriter
+        .write(
+            &doc,
+            &WriterOptions::default(),
+            &mut Context::pure().with_compat(CompatMode::Native),
+        )
+        .unwrap();
+    let mut archive =
+        weavon_archive::zip::Archive::open(&bytes, weavon_archive::zip::ArchiveLimits::default())
+            .unwrap();
+    let xml = String::from_utf8(archive.read("word/document.xml").unwrap().unwrap()).unwrap();
+    assert!(
+        xml.contains(r#"<w:pStyle w:val="Heading1" /><w:bidi />"#),
+        "RTL heading attribute must emit w:bidi: {xml}"
+    );
+    assert!(
+        xml.contains(r#"<w:lang w:val="zh-CN" w:eastAsia="zh-CN" />"#),
+        "CJK lang must emit w:eastAsia: {xml}"
+    );
+    assert!(
+        xml.contains(r#"<w:rFonts w:hint="eastAsia" />"#),
+        "Hangul Jamo NFD text must emit eastAsia font hint: {xml}"
+    );
+}

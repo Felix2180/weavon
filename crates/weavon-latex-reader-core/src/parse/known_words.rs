@@ -165,6 +165,8 @@ const KNOWN_WORDS: &[&str] = &[
     "foreignquote",
     "hyphenquote",
     "foreignlanguage",
+    "RL",
+    "LR",
     "MakeUppercase",
     "uppercase",
     "MakeLowercase",
@@ -363,6 +365,9 @@ const KNOWN_WORD_FILTER: [u64; 32] = {
 /// without `spaces_after_option`.
 #[inline(always)]
 pub fn is_maybe_known_word(bytes: &[u8]) -> bool {
+    if bytes.len() > 4 && bytes.starts_with(b"text") {
+        return true;
+    }
     let h = fnv1a_64(bytes);
     let b1 = (h as usize) & 2047;
     let b2 = ((h >> 11) as usize) & 2047;
