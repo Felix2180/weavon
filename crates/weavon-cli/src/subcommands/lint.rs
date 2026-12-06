@@ -142,6 +142,20 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
             diagnostic
         }));
     }
+    // Sort findings deterministically by (file, start byte / line+col, end byte, code).
+    findings.sort_by(|a, b| {
+        let loc_a = a
+            .primary
+            .map(|span| (span.file.0, span.start, span.end))
+            .unwrap_or((u32::MAX, u32::MAX, u32::MAX));
+        let loc_b = b
+            .primary
+            .map(|span| (span.file.0, span.start, span.end))
+            .unwrap_or((u32::MAX, u32::MAX, u32::MAX));
+        loc_a
+            .cmp(&loc_b)
+            .then_with(|| a.code.as_str().cmp(b.code.as_str()))
+    });
     let text = match format {
         DiagnosticFormat::Human => {
             render_human(&findings, &sources, std::io::stdout().is_terminal())

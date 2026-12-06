@@ -312,33 +312,38 @@ fn native_help_leads_with_the_quick_start_and_compat_help_is_unchanged() {
     );
     let quick = native.stdout.find("Quick start:").expect("a quick start");
     let commands = native.stdout.find("Commands:").expect("a command list");
-    let options = native
+    assert!(quick < commands);
+    assert!(native.stdout.lines().count() <= 45, "{}", native.stdout);
+    for line in [
+        "  weavon notes.md -o notes.html",
+        "  weavon notes.md -o notes.pdf",
+        "  weavon build docs --output-dir site",
+        "  weavon setup --as-pandoc",
+        "    init         Write a starter weavon.yaml or project template\n",
+        "    setup        Set up drop-in mode (weavon as pandoc) or fonts\n",
+        "    completions  Print a shell completion script\n",
+        "    server       Run the HTTP conversion server\n",
+        "weavon --help-all",
+        "weavon help COMMAND",
+    ] {
+        assert!(native.stdout.contains(line), "{line}\n{}", native.stdout);
+    }
+    let native_all = run(&work, &["--help-all"], |_| {});
+    assert_eq!(native_all.code, 0, "{}", native_all.stderr);
+    let options = native_all
         .stdout
         .find("Pandoc options:")
         .expect("the Pandoc options");
-    assert!(quick < commands && commands < options);
-    for line in [
-        "  weavon notes.md -o notes.html\n",
-        "  weavon notes.md -o notes.html --math-method=plain\n",
-        "  weavon notes.md -o notes.pdf --pdf-engine=embedded\n",
-        "  weavon init\n",
-        "  weavon setup --as-pandoc\n",
-        "  init         Write a starter weavon.yaml or project template\n",
-        "  setup        Set up drop-in mode (weavon as pandoc) or fonts\n",
-        "  completions  Print a shell completion script\n",
-        "  server       Run the HTTP conversion server\n",
-    ] {
-        assert!(native.stdout.contains(line), "{line}");
-    }
+    assert!(native_all.stdout.find("Commands:").unwrap() < options);
     let compat = run(&work, &["--compat=pandoc-3.13", "--help"], |_| {});
     assert_eq!(compat.code, 0);
     assert!(compat.stdout.starts_with("pandoc [OPTIONS] [FILES]\n"));
     assert!(!compat.stdout.contains("Quick start"));
-    assert!(!compat.stdout.contains("--math-method=plain"));
+    assert!(!compat.stdout.contains("--help-all"));
     assert!(!compat.stdout.contains("completions"));
     assert!(!compat.stdout.contains("weavon setup") && !compat.stdout.contains("weavon init"));
     let (_, pandoc_options) = compat.stdout.split_once('\n').expect("a usage line");
-    assert!(native.stdout.ends_with(pandoc_options));
+    assert!(native_all.stdout.ends_with(pandoc_options));
 }
 
 #[test]
@@ -766,9 +771,208 @@ fn version_fast_path_matches_worker_path_for_weavon_and_pandoc() {
         assert_eq!(pandoc_long.stdout, pandoc_short.stdout);
         assert_eq!(pandoc_long.stdout, pandoc_worker.stdout);
         assert!(pandoc_long.stdout.starts_with("pandoc 3.14\n"));
+        // Native `weavon --version` has a single version header line (no duplicate Weavon line);
+        // everything from `Features:` onward matches `pandoc --version`.
+        fn after_features(s: &str) -> Option<&str> {
+            s.find("Features:").map(|idx| &s[idx..])
+        }
         assert_eq!(
-            weavon_long.stdout.split_once('\n').map(|(_, rest)| rest),
-            pandoc_long.stdout.split_once('\n').map(|(_, rest)| rest),
+            after_features(&weavon_long.stdout),
+            after_features(&pandoc_long.stdout),
         );
+        assert!(
+            !weavon_long.stdout.contains("\nWeavon "),
+            "native --version should not repeat version on two lines: {}",
+            weavon_long.stdout
+        );
+    }
+}
+
+#[test]
+fn native_cli_ux_overhaul_preserves_pandoc_compat() {
+    let work = Work::new("cli-ux-overhaul");
+    std::fs::write(work.path("notes.md"), "# Hello\n\nBody.\n").unwrap();
+
+    // 1. Native PDF defaults to embedded without needing `--pdf-engine=embedded`.
+    let pdf = run(&work, &["notes.md", "-o", "notes.pdf"], |_| {});
+    assert_eq!(pdf.code, 0, "{}", pdf.stderr);
+    assert!(
+        std::fs::read(work.path("notes.pdf"))
+            .unwrap()
+            .starts_with(b"%PDF-")
+    );
+
+    // Invalid `--pdf-engine` lists `embedded` first in native mode, omitted in compat mode.
+    let bad_native = run(
+        &work,
+        &["notes.md", "-o", "bad.pdf", "--pdf-engine=bogus"],
+        |_| {},
+    );
+    assert_eq!(bad_native.code, 6);
+    assert!(
+        bad_native
+            .stderr
+            .starts_with("Argument of --pdf-engine must be one of\n\tembedded\n"),
+        "{}",
+        bad_native.stderr
+    );
+    let bad_compat = run(
+        &work,
+        &[
+            "--compat=pandoc-3.14",
+            "notes.md",
+            "-o",
+            "bad.pdf",
+            "--pdf-engine=bogus",
+        ],
+        |_| {},
+    );
+    assert_eq!(bad_compat.code, 6);
+    assert!(
+        !bad_compat.stderr.contains("embedded"),
+        "{}",
+        bad_compat.stderr
+    );
+
+    // 2. `weavon help [SUBCOMMAND]` and `weavon convert` work in native mode.
+    let help_diff = run(&work, &["help", "diff"], |_| {});
+    assert_eq!(help_diff.code, 0, "{}", help_diff.stderr);
+    assert!(help_diff.stdout.starts_with("Usage: weavon diff"));
+
+    let conv = run(&work, &["convert", "notes.md", "-t", "html"], |_| {});
+    assert_eq!(conv.code, 0, "{}", conv.stderr);
+    assert!(conv.stdout.contains("<h1 id=\"hello\">Hello</h1>"));
+
+    // 3. Typo'd subcommand suggests the right subcommand without spurious format-guess warnings.
+    let typo = run(&work, &["diffx", "notes.md"], |_| {});
+    assert_eq!(typo.code, 6);
+    assert!(
+        typo.stderr.contains("error: no file or command 'diffx'")
+            && typo.stderr.contains("did you mean 'weavon diff'?"),
+        "{}",
+        typo.stderr
+    );
+    assert!(
+        !typo.stderr.contains("Could not deduce format"),
+        "{}",
+        typo.stderr
+    );
+
+    // 4. Clean missing-file errors in native mode & subcommands, exact Haskell error in compat mode.
+    let missing_native = run(&work, &["notez.md"], |_| {});
+    assert_eq!(missing_native.code, 1);
+    assert!(
+        missing_native
+            .stderr
+            .contains("error: cannot read notez.md: no such file")
+            && missing_native.stderr.contains("did you mean 'notes.md'?"),
+        "{}",
+        missing_native.stderr
+    );
+    assert!(!missing_native.stderr.contains("withBinaryFile"));
+
+    let missing_lint = run(&work, &["lint", "missing.md"], |_| {});
+    assert_eq!(missing_lint.code, 1);
+    assert!(
+        missing_lint
+            .stderr
+            .contains("error: cannot read missing.md: no such file")
+            && !missing_lint.stderr.contains("withBinaryFile"),
+        "{}",
+        missing_lint.stderr
+    );
+
+    let missing_compat = run(&work, &["--compat=pandoc-3.14", "missing.md"], |_| {});
+    assert_eq!(missing_compat.code, 1);
+    assert!(
+        missing_compat
+            .stderr
+            .contains("missing.md: withBinaryFile: does not exist (No such file or directory)"),
+        "{}",
+        missing_compat.stderr
+    );
+
+    // 5. `weavon build notes.md` defaults `--output-dir` to `dist`.
+    let build_default = run(&work, &["build", "notes.md"], |_| {});
+    assert_eq!(build_default.code, 0, "{}", build_default.stderr);
+    assert!(work.path("dist/notes.html").is_file());
+
+    // 6. Native standalone HTML emits `weavon <ver>` generator; compat keeps `pandoc 3.14`.
+    let native_html = run(&work, &["-s", "notes.md"], |_| {});
+    assert_eq!(native_html.code, 0, "{}", native_html.stderr);
+    assert!(
+        native_html.stdout.contains(&format!(
+            "<meta name=\"generator\" content=\"weavon {}\" />",
+            weavon::WEAVON_VERSION
+        )),
+        "{}",
+        native_html.stdout
+    );
+    let compat_html = run(&work, &["--compat=pandoc-3.14", "-s", "notes.md"], |_| {});
+    assert_eq!(compat_html.code, 0, "{}", compat_html.stderr);
+    assert!(
+        compat_html
+            .stdout
+            .contains("<meta name=\"generator\" content=\"pandoc 3.14\" />"),
+        "{}",
+        compat_html.stdout
+    );
+
+    // 7. `lint` sorts findings by line/col order.
+    std::fs::write(
+        work.path("lint_order.md"),
+        "# Top\n\n![](missing.png)\n\n### Skipped\n",
+    )
+    .unwrap();
+    let lint_out = run(
+        &work,
+        &["lint", "--diagnostics=json", "lint_order.md"],
+        |_| {},
+    );
+    let findings: Vec<serde_json::Value> = serde_json::from_str(&lint_out.stdout).unwrap();
+    let lines: Vec<u64> = findings
+        .iter()
+        .filter_map(|f| f["location"]["start_line"].as_u64())
+        .collect();
+    let mut sorted_lines = lines.clone();
+    sorted_lines.sort_unstable();
+    assert_eq!(
+        lines, sorted_lines,
+        "findings out of line order: {findings:?}"
+    );
+
+    // 8. `--print-config` tags implicit compat as `# default` and explicit `--compat` as `# command line`,
+    // and displays project config path relative to cwd.
+    std::fs::write(work.path("weavon.yaml"), "to: html\n").unwrap();
+    let pc_default = run(&work, &["--print-config"], |_| {});
+    assert_eq!(pc_default.code, 0, "{}", pc_default.stderr);
+    assert!(
+        pc_default.stdout.contains("compat: native  # default"),
+        "{}",
+        pc_default.stdout
+    );
+    assert!(
+        pc_default.stdout.contains("# project file: weavon.yaml\n"),
+        "{}",
+        pc_default.stdout
+    );
+    let pc_explicit = run(&work, &["--compat=native", "--print-config"], |_| {});
+    assert!(
+        pc_explicit
+            .stdout
+            .contains("compat: native  # command line"),
+        "{}",
+        pc_explicit.stdout
+    );
+
+    // 9. `setup --help` references Pandoc 3.14, and standardized subcommand help pages include Options & -h, --help.
+    let setup_help = run(&work, &["setup", "--help"], |_| {});
+    assert!(setup_help.stdout.contains("Pandoc 3.14 mode"));
+    assert!(!setup_help.stdout.contains("Pandoc 3.13"));
+    for cmd in ["extract", "redact", "git-setup", "server"] {
+        let h = run(&work, &[cmd, "--help"], |_| {});
+        assert_eq!(h.code, 0, "{cmd}: {}", h.stderr);
+        assert!(h.stdout.contains("Options:"), "{cmd}: {}", h.stdout);
+        assert!(h.stdout.contains("-h, --help"), "{cmd}: {}", h.stdout);
     }
 }

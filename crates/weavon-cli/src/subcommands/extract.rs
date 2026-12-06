@@ -23,18 +23,23 @@ use super::document::{LoadOptions, load_bytes, note, read_bytes, write_output};
 pub(super) const USAGE: &str = "\
 Usage: weavon extract INPUT [OPTIONS]
 
-  -f, --from FORMAT       Set the input format.
+Extracts clean Markdown, JSON, or RAG chunks from a document or URL.
+
+Options:
+  -f, --from FORMAT       The input format.
   -o, --output PATH       Write the result to PATH.
-  -t, --to, --format FMT  Use markdown, llm-markdown, json or chunks. The default is markdown.
-      --max-tokens N      Set the largest chunk size estimate.
-      --overlap N         Set the number of tokens that a chunk repeats.
+  -t, --to FORMAT         Output format: markdown (default), llm-markdown, json, or chunks
+                          (--format is accepted as an alias).
+      --max-tokens N      Largest chunk size estimate for chunks output.
+      --overlap N         Number of tokens that each chunk repeats.
       --clean             Remove markup from the document.
       --main-content      Extract the main article of an HTML page.
       --allow-network     Permit HTTP and HTTPS input.
-      --timeout SECS      Set the time limit. The default is 30 seconds.
-      --ocr CMD           Run CMD for scanned PDF pages. Send the PDF to stdin.
-                          Set WEAVON_OCR_PAGE, WEAVON_OCR_WIDTH_PT,
-                          WEAVON_OCR_HEIGHT_PT, and WEAVON_OCR_IMAGE_COUNT.
+      --timeout SECS      Time limit in seconds (default: 30).
+      --ocr CMD           Run CMD for scanned PDF pages (reads PDF from stdin with
+                          WEAVON_OCR_PAGE, WEAVON_OCR_WIDTH_PT, WEAVON_OCR_HEIGHT_PT,
+                          and WEAVON_OCR_IMAGE_COUNT).
+  -h, --help              Show this text.
 ";
 
 const OPTIONS: &[&str] = &[

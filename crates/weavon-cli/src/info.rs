@@ -199,15 +199,18 @@ fn push_version_head(buf: &mut String, program: &str) {
     if program == "pandoc" {
         buf.push_str("pandoc ");
         buf.push_str(weavon::PANDOC_VERSION);
+        buf.push_str("\nWeavon ");
+        buf.push_str(weavon::WEAVON_VERSION);
+        buf.push_str(" (compatible with Pandoc ");
+        buf.push_str(weavon::PANDOC_VERSION);
+        buf.push_str(")\n");
     } else {
         buf.push_str("weavon ");
         buf.push_str(weavon::WEAVON_VERSION);
+        buf.push_str(" (compatible with Pandoc ");
+        buf.push_str(weavon::PANDOC_VERSION);
+        buf.push_str(")\n");
     }
-    buf.push_str("\nWeavon ");
-    buf.push_str(weavon::WEAVON_VERSION);
-    buf.push_str(" (compatible with Pandoc ");
-    buf.push_str(weavon::PANDOC_VERSION);
-    buf.push_str(")\n");
 }
 
 /// Returns the text of `--version` or `-v` as a separate argument.
@@ -434,86 +437,149 @@ pub fn completion_script(shell: Shell) -> String {
     }
 }
 
-/// The start of `weavon --help`: the usage and the quick start examples.
+/// The concise native `weavon --help` front door (~35 lines).
 const NATIVE_HELP_START: &str = "\
-Weavon converts documents between formats. It accepts the options of Pandoc 3.14.
+Weavon converts documents between formats and speaks Pandoc 3.14.
 
 Usage:
   weavon [OPTIONS] [FILES]
   weavon COMMAND [ARGS]
+  weavon help [COMMAND]
 
 Quick start:
-  # Convert Markdown to HTML.
-  weavon notes.md -o notes.html
-  # Write HTML math as <span> text, as Pandoc 3.10 and earlier do.
-  weavon notes.md -o notes.html --math-method=plain
-  # Make a PDF with the built-in engine. TeX is not necessary.
-  weavon notes.md -o notes.pdf --pdf-engine=embedded
-  # Start a project with a weavon.yaml file and its profiles.
-  weavon init
-  # Use Weavon as a drop-in pandoc. The name pandoc selects Pandoc 3.14 mode.
-  weavon setup --as-pandoc
+  weavon notes.md -o notes.html                  Convert Markdown to HTML
+  weavon notes.md -o notes.pdf                   Make a PDF (built-in engine, no TeX needed)
+  weavon build docs --output-dir site            Convert a folder or book in parallel
+  weavon diff old.docx new.docx -o redline.docx  Semantic diff with tracked changes
+  weavon setup --as-pandoc                       Use Weavon as a drop-in pandoc 3.14
 
 Commands:
 ";
 
-/// The native options in `weavon --help`.
-const NATIVE_OPTIONS_HELP: &str = "\
-Use weavon COMMAND --help for the options of a command.
+const NATIVE_HELP_FOOTER: &str = "\
+Run 'weavon --help-all' for all native and Pandoc conversion options,
+or 'weavon help COMMAND' (or 'weavon COMMAND --help') for command help.
+";
 
+/// The native options in `weavon --help-all`, each with a concise description.
+const NATIVE_OPTIONS_HELP: &str = "\
 Native options:
-  --compat=native|pandoc-3.14
-  --diagnostics=human|json|sarif
-  --loss-report[=human|json|sarif]
-  --loss-report-file=PATH
-  --clean
-  --main-content
-  --base-url=URL
-  --profile=NAME
-  --config=PATH
-  --trust-config
-  --print-config
-  --no-config
-  --output-dir=DIR
-  -j N, --jobs=N
-  --keep-going
-  --emit-llms-txt
-  --include-root=DIR
-  --allow-include-outside
-  --preserve-yaml-types
-  --resolve-citations=off|lockfile|update
-  --citations-lockfile=PATH
-  --diagram-cache=DIR
-  --pdf-engine=embedded
-  --pdf-preset=article|report|book|letter|resume|slides
-  --pdf-standard=none|a-2b|a-2u|ua-1
-  --pdf-fallback=off|fragment|document
-  --pdf-prepend=FILE
-  --pdf-append=FILE
-  --pdf-watermark=TEXT
-  --pdf-bates=SPEC
-  --pdf-check[=pdfa-2u|pdfua-1|all]
-  --docx-live-fields
-  --math-svg
-  --offline
+  --compat=native|pandoc|pandoc-3.14   Select native or Pandoc 3.14 mode (pandoc-3.13 alias)
+  --help-all                           Show all native and Pandoc options
+  --diagnostics=human|json|sarif       Format diagnostics as text, JSON, or SARIF
+  --loss-report[=human|json|sarif]     Report content dropped or degraded by conversion
+  --loss-report-file=PATH              Write the loss report to PATH
+  --clean                              Clean markup for LLM and retrieval output
+  --main-content                       Extract only the main article from HTML input
+  --base-url=URL                       Resolve relative links and images against URL
+  --profile=NAME                       Apply a profile from weavon.yaml
+  --config=PATH                        Use a specific weavon.yaml project file
+  --trust-config                       Trust paths, styles, templates, and filters in weavon.yaml
+  --print-config                       Show resolved settings and where each came from
+  --no-config                          Ignore weavon.yaml project files
+  --output-dir=DIR                     Convert multiple inputs in parallel into DIR
+  -j N, --jobs=N                       Worker thread count for batch conversion
+  --keep-going                         Continue converting other files after an error
+  --emit-llms-txt                      Write llms.txt and llms-full.txt in --output-dir
+  --include-root=DIR                   Confine x_include paths to DIR
+  --allow-include-outside              Allow x_include paths outside the project root
+  --preserve-yaml-types                Preserve plain YAML scalar text in metadata
+  --resolve-citations=MODE             Resolve DOI/arXiv/PMID/ISBN keys (off|lockfile|update)
+  --citations-lockfile=PATH            Path to the citation resolution lockfile
+  --diagram-cache=DIR                  Cache folder for rendered x_diagrams SVGs
+  --cache-dir=DIR                      Persistent incremental build cache directory
+  --no-cache                           Disable the persistent incremental build cache
+  --optimize-assets                    Deduplicate and downscale images during batch builds
+  --max-image-width=PX                 Max pixel width for --optimize-assets (default: 1600)
+  --pdf-preset=PRESET                  Embedded PDF layout (article|report|book|letter|resume|slides)
+  --pdf-standard=STANDARD              PDF archival/accessibility standard (none|a-2b|a-2u|ua-1)
+  --pdf-fallback=MODE                  External PDF fallback behavior (off|fragment|document)
+  --pdf-prepend=FILE                   Prepend PDF pages before output (repeatable)
+  --pdf-append=FILE                    Append PDF pages after output (repeatable)
+  --pdf-watermark=TEXT                 Stamp a diagonal watermark across PDF pages
+  --pdf-bates=SPEC                     Stamp sequential Bates numbers on PDF pages
+  --pdf-check[=STANDARD]               Check PDF/A-2u and PDF/UA-1 compliance (pdfa-2u|pdfua-1|all)
+  --docx-live-fields                   Emit live Word REF/SEQ and Zotero citation fields
+  --math-svg                           Render TeX math to inline SVG in HTML output
+  --offline                            Disable outbound HTTP/HTTPS network access
 
 Pandoc options:
 ";
 
-/// Returns `weavon --help`: the quick start, the commands, the native
-/// options, then the options of Pandoc 3.13 without the Pandoc usage line.
-fn native_help() -> String {
-    let mut text = String::from(NATIVE_HELP_START);
-    let mut commands: Vec<(&str, &str)> = crate::subcommands::Subcommand::ALL
-        .iter()
-        .map(|command| (command.name(), command.summary()))
-        .collect();
+fn push_grouped_commands(text: &mut String) {
+    use crate::subcommands::Subcommand as S;
+    let groups: &[(&str, &[(&str, &str)])] = &[
+        (
+            "Convert",
+            &[
+                (
+                    "convert",
+                    "Convert files or stdin (explicit alias for default action)",
+                ),
+                (S::Build.name(), S::Build.summary()),
+                (S::Watch.name(), S::Watch.summary()),
+                (S::Preview.name(), S::Preview.summary()),
+                (S::Merge.name(), S::Merge.summary()),
+            ],
+        ),
+        (
+            "Check and compare",
+            &[
+                (S::Lint.name(), S::Lint.summary()),
+                (S::Fmt.name(), S::Fmt.summary()),
+                (S::Diff.name(), S::Diff.summary()),
+                (S::Audit.name(), S::Audit.summary()),
+                (S::Inspect.name(), S::Inspect.summary()),
+            ],
+        ),
+        (
+            "AI and retrieval",
+            &[
+                (S::Extract.name(), S::Extract.summary()),
+                (S::Chunk.name(), S::Chunk.summary()),
+                (S::Redact.name(), S::Redact.summary()),
+                (S::Mcp.name(), S::Mcp.summary()),
+            ],
+        ),
+        (
+            "Project and setup",
+            &[
+                (S::Init.name(), S::Init.summary()),
+                (S::Doctor.name(), S::Doctor.summary()),
+                (S::Setup.name(), S::Setup.summary()),
+                (S::Completions.name(), S::Completions.summary()),
+                (S::GitSetup.name(), S::GitSetup.summary()),
+            ],
+        ),
+    ];
+    for (heading, items) in groups {
+        text.push_str(&format!("  {heading}:\n"));
+        for (name, summary) in *items {
+            text.push_str(&format!("    {name:<13}{summary}\n"));
+        }
+    }
+    text.push_str("  Servers:\n");
+    text.push_str(&format!("    {:<13}{}\n", S::Lsp.name(), S::Lsp.summary()));
     if cfg!(feature = "server") {
-        commands.push(crate::subcommands::SERVER);
+        let (name, summary) = crate::subcommands::SERVER;
+        text.push_str(&format!("    {name:<13}{summary}\n"));
     }
-    for (name, summary) in commands {
-        text.push_str(&format!("  {name:<13}{summary}\n"));
-    }
+    text.push('\n');
+}
+
+/// Returns the concise `weavon --help` front door (~35 lines).
+pub(crate) fn native_help() -> String {
+    let mut text = String::from(NATIVE_HELP_START);
+    push_grouped_commands(&mut text);
+    text.push_str(NATIVE_HELP_FOOTER);
+    text
+}
+
+/// Returns `weavon --help-all`: quick start, grouped commands, all native
+/// options with descriptions, and the full Pandoc option table.
+pub(crate) fn native_help_all() -> String {
+    let mut text = String::from(NATIVE_HELP_START);
+    push_grouped_commands(&mut text);
     text.push_str(NATIVE_OPTIONS_HELP);
     let pandoc = crate::opts::help_text();
     text.push_str(pandoc.split_once('\n').map_or("", |(_, options)| options));
@@ -536,6 +602,7 @@ pub fn run(
     let text = match command {
         InfoCommand::Help if native => native_help(),
         InfoCommand::Help => crate::opts::help_text(),
+        InfoCommand::HelpAll => native_help_all(),
         InfoCommand::Version => short_version_text(program, user_data_dir),
         InfoCommand::ListInputFormats if native => {
             sorted_lines(input_formats(), weavon::formats::native_reader_names())
@@ -667,38 +734,52 @@ mod tests {
         };
         let compat = text(InfoCommand::Help, CompatMode::Pandoc3_14);
         let native = text(InfoCommand::Help, CompatMode::Native);
+        let native_all = text(InfoCommand::HelpAll, CompatMode::Native);
         assert_eq!(compat, crate::opts::help_text());
         assert!(native.starts_with("Weavon converts documents"), "{native}");
+        assert!(
+            native.lines().count() <= 45,
+            "concise native --help should stay compact, got {} lines:\n{native}",
+            native.lines().count()
+        );
         let (_, pandoc_options) = compat.split_once('\n').unwrap_or_default();
-        assert!(native.ends_with(pandoc_options));
+        assert!(native_all.ends_with(pandoc_options));
         assert!(native.find("Quick start:") < native.find("Commands:"));
         assert!(!native.contains("pandoc [OPTIONS]"));
+        assert!(!native_all.contains("pandoc [OPTIONS]"));
+        assert!(native.contains("weavon --help-all"));
+        assert!(native.contains("weavon help COMMAND"));
+        // No duplicate `--pdf-engine=embedded` in native options block.
+        assert!(!native_all.contains("--pdf-engine=embedded"));
         for word in [
             "Commands:",
-            "  completions  Print a shell completion script",
-            "  build        Convert many files or multi-target books in parallel",
-            "  watch ",
-            "  mcp          Run the Model Context Protocol (MCP) server",
-            "  lsp          Run the Language Server Protocol (LSP) server",
-            "  preview      Start a live preview server with hot reload",
-            "  extract      Extract documents or URLs to Markdown, JSON or chunks",
-            "  redact       Redact PII, secrets and metadata deterministically",
-            "  git-setup    Configure Git textconv diffs for Office and PDF files",
-            "  merge        Generate documents in parallel from a template and dataset",
-            "weavon COMMAND --help",
+            "    completions  Print a shell completion script",
+            "    build        Convert many files or multi-target books in parallel",
+            "    watch ",
+            "    mcp          Run the Model Context Protocol (MCP) server",
+            "    lsp          Run the Language Server Protocol (LSP) server",
+            "    preview      Start a live preview server with hot reload",
+            "    extract      Extract documents or URLs to Markdown, JSON or chunks",
+            "    redact       Redact PII, secrets and metadata deterministically",
+            "    git-setup    Configure Git textconv diffs for Office and PDF files",
+            "    merge        Generate documents in parallel from a template and dataset",
+        ] {
+            assert!(native.contains(word), "{word}");
+            assert!(!compat.contains(word), "{word}");
+        }
+        for word in [
             "--trust-config",
             "--preserve-yaml-types",
             "--resolve-citations",
             "--citations-lockfile",
             "--diagram-cache",
-            "--pdf-engine=embedded",
             "--pdf-preset",
             "--pdf-standard",
             "--pdf-fallback",
             "--docx-live-fields",
             "--math-svg",
         ] {
-            assert!(native.contains(word), "{word}");
+            assert!(native_all.contains(word), "{word}");
             assert!(!compat.contains(word), "{word}");
         }
         let inputs = text(InfoCommand::ListInputFormats, CompatMode::Native);

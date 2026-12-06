@@ -335,7 +335,7 @@ fn a_failed_lua_version_check_names_the_filter_and_the_versions() {
         "x\n",
     );
     let stderr = text(&out.stderr);
-    assert!(stderr.contains("expected version 3.99 or newer, got 3.13"));
+    assert!(stderr.contains("expected version 3.99 or newer, got 3.14"));
     assert!(!stderr.contains("PANDOC_API_VERSION is"), "{stderr}");
     // A custom message stays as the filter wrote it.
     work.write(

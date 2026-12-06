@@ -79,7 +79,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         if check {
             if result.changed {
                 needs_change = true;
-                write_output(None, format!("{name}\n").as_bytes())?;
+                write_output(None, format!("would reformat {name}\n").as_bytes())?;
             }
         } else if write && !is_stdin(path) {
             if result.changed {

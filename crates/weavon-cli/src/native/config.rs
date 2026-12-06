@@ -604,8 +604,46 @@ pub fn print(config: Option<ResolvedConfig>, parsed: &Parsed, settings: &Setting
         .to_owned()
     });
     config.compat = Some(native.mode.as_str().to_owned());
-    config
-        .origins
-        .insert("compat".to_owned(), ConfigOrigin::Cli);
+    config.origins.insert(
+        "compat".to_owned(),
+        if native.compat_explicit {
+            ConfigOrigin::Cli
+        } else {
+            ConfigOrigin::BuiltIn
+        },
+    );
+    shorten_config_paths(&mut config);
     format_resolved_config(&config)
+}
+
+/// Shortens config file paths in `config` relative to the current working
+/// directory when they reside inside it, keeping `--print-config` readable.
+fn shorten_config_paths(config: &mut ResolvedConfig) {
+    let cwd = std::env::current_dir().ok();
+    let canonical_cwd = cwd.as_deref().and_then(|d| std::fs::canonicalize(d).ok());
+    let shorten = |raw: &str| -> String {
+        let path = std::path::Path::new(raw);
+        for base in [cwd.as_deref(), canonical_cwd.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if let Ok(rel) = path.strip_prefix(base) {
+                let s = rel.to_string_lossy();
+                if !s.is_empty() {
+                    return s.into_owned();
+                }
+            }
+        }
+        raw.to_owned()
+    };
+    if let Some(path) = &mut config.config_path {
+        *path = shorten(path);
+    }
+    for origin in config.origins.values_mut() {
+        match origin {
+            ConfigOrigin::ProjectFile(file) => *file = shorten(file),
+            ConfigOrigin::Profile { file, .. } => *file = shorten(file),
+            ConfigOrigin::BuiltIn | ConfigOrigin::Cli => {}
+        }
+    }
 }

@@ -22,6 +22,8 @@ use crate::settings::{Eol, Filter, IpynbOutput, Settings, VarJson, VarValue};
 pub enum InfoCommand {
     /// `--help`.
     Help,
+    /// `--help-all` (native mode only): full native + Pandoc option table.
+    HelpAll,
     /// `--version` in a form that the early check does not see, for example `-sv`.
     Version,
     /// `--list-input-formats`.
@@ -436,10 +438,26 @@ pub fn apply(settings: &mut Settings, action: &Action, env: &mut dyn Environment
         Opt::TabStop => s.tab_stop = positive(opt, arg)?,
         Opt::PdfEngine => {
             // Native mode also accepts the built-in engine. Compat mode
-            // gives the error of Pandoc 3.13 for it.
+            // gives the error of Pandoc 3.14 for it.
             let embedded = s.native.mode.is_native() && arg == weavon_pdf::EMBEDDED_ENGINE;
             if !embedded {
-                weavon_pdf::validate_pdf_engine(arg)?;
+                weavon_pdf::validate_pdf_engine(arg).map_err(|err| {
+                    if s.native.mode.is_native()
+                        && let Error::Option(msg) = &err
+                        && let Some(rest) =
+                            msg.strip_prefix("Argument of --pdf-engine must be one of\n")
+                    {
+                        Error::Option(
+                            format!(
+                                "Argument of --pdf-engine must be one of\n\t{}\n{rest}",
+                                weavon_pdf::EMBEDDED_ENGINE
+                            )
+                            .into(),
+                        )
+                    } else {
+                        err
+                    }
+                })?;
             }
             s.pdf_engine = Some(arg.to_owned());
         }

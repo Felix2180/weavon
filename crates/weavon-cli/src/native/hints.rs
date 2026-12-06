@@ -3,12 +3,86 @@
 //! Compat mode never calls these functions, so its messages stay equal to
 //! Pandoc 3.13.
 
+use std::path::Path;
+
 use weavon::{CompatMode, Error, did_you_mean, formats, supported_extensions_for_mode};
 
 use crate::info::{input_formats, output_formats};
 use crate::opts::OPTIONS;
 
 use super::NATIVE_OPTIONS;
+
+/// Suggests a close native subcommand name for a mistyped word.
+pub fn subcommand_hint(typed: &str) -> Option<&'static str> {
+    let mut names: Vec<&'static str> = crate::subcommands::Subcommand::ALL
+        .iter()
+        .map(|cmd| cmd.name())
+        .collect();
+    names.push("help");
+    names.push("convert");
+    if cfg!(feature = "server") {
+        names.push("server");
+    }
+    did_you_mean(typed, names)
+}
+
+/// Looks in the parent directory of `path` for an existing entry whose name
+/// is close to the missing file name.
+pub fn nearby_file_hint(path: &str) -> Option<String> {
+    let p = Path::new(path);
+    let target = p.file_name()?.to_str()?;
+    let parent = p
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let entries: Vec<String> = std::fs::read_dir(parent)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    let near = did_you_mean(target, entries.iter().map(String::as_str))?;
+    let suggested = match p.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        Some(dir) => dir.join(near).to_string_lossy().into_owned(),
+        None => near.to_owned(),
+    };
+    Some(suggested)
+}
+
+/// Formats an I/O error for native mode (and native subcommands) cleanly
+/// without Haskell `withBinaryFile` wording, adding a near-filename hint when
+/// an entry with a similar name exists in the same folder.
+pub fn native_io_error(path: &str, error: &std::io::Error) -> Error {
+    use std::io::ErrorKind;
+    let msg = match error.kind() {
+        ErrorKind::NotFound => {
+            if let Some(near) = nearby_file_hint(path) {
+                format!("error: cannot read {path}: no such file\nhint: did you mean '{near}'?")
+            } else {
+                format!("error: cannot read {path}: no such file")
+            }
+        }
+        ErrorKind::PermissionDenied => format!("error: cannot read {path}: permission denied"),
+        ErrorKind::IsADirectory => format!("error: cannot read {path}: is a directory"),
+        _ => format!("error: cannot read {path}: {error}"),
+    };
+    Error::Io(msg.into())
+}
+
+/// Formats an I/O error according to the active compatibility mode: native mode
+/// emits clean `error: cannot read ...` messages, while Pandoc compat mode
+/// preserves Haskell's exact `withBinaryFile: ...` wording byte for byte.
+pub fn io_error_for_mode(
+    mode: CompatMode,
+    path: &str,
+    operation: &str,
+    error: &std::io::Error,
+) -> Error {
+    if mode.is_native() {
+        native_io_error(path, error)
+    } else {
+        weavon::error::io_error(path, operation, error)
+    }
+}
 
 /// Returns the hint line for an unknown option as the user typed it, for
 /// example `Did you mean '--embed-resources'?` for `--embed-resourcez`.

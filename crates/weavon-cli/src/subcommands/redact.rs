@@ -30,20 +30,25 @@ use super::document::{LoadOptions, load_bytes, note, read_bytes, write_output};
 pub(super) const USAGE: &str = "\
 Usage: weavon redact INPUT [OPTIONS]
 
-  -f, --from FORMAT       Set the input format.
-  -t, --to FORMAT         Set the output format.
-  -o, --output PATH       Write the redacted document to PATH.
-      --profile PROFILE   Use pii, secrets, metadata or all. The default is all.
-      --scrub-metadata     Remove document metadata with any profile.
-      --term WORD         Replace a literal term. Repeat for more terms.
-      --terms-file PATH   Read one literal term per line.
-      --ignore-case       Match literal terms without case differences.
-      --pattern PAT       Match a glob. Use *, ?, \\d, \\w, or a range such as [a-z].
-      --replacement TEXT  Use TEXT in place of each match.
+Deterministically redacts PII, secrets, custom terms, and metadata from a
+document, with optional audit reporting and leak verification.
+
+Options:
+  -f, --from FORMAT         The input format.
+  -t, --to FORMAT           The output format.
+  -o, --output PATH         Write the redacted document to PATH.
+      --profile PROFILE     Redaction profile: pii, secrets, metadata, or all (default: all).
+      --scrub-metadata      Remove document metadata with any profile.
+      --term WORD           Replace a literal term (repeatable).
+      --terms-file PATH     Read one literal term per line.
+      --ignore-case         Match literal terms case-insensitively.
+      --pattern PAT         Match a glob (*, ?, \\d, \\w, or ranges like [a-z]).
+      --replacement TEXT    Replacement text for each match.
       --typed-placeholders  Include the category in each default placeholder.
-      --report FORMAT     Write the audit report as text or json.
-      --dry-run           Write only the audit report to standard output.
-      --verify            Independently re-read and verify zero leaks in written output.
+      --report FORMAT       Write the audit report as text or json.
+      --dry-run             Write only the audit report to standard output.
+      --verify              Independently re-read and verify zero leaks in written output.
+  -h, --help                Show this text.
 ";
 
 const OPTIONS: &[&str] = &[

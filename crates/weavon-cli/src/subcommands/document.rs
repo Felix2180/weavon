@@ -71,7 +71,7 @@ pub(super) fn read_bytes(path: Option<&str>, context: &mut Context) -> Result<Ve
         Some(path) => context
             .host()
             .read_file_limited(path, limit)
-            .map_err(|error| weavon::error::io_error(path, "withBinaryFile", &error)),
+            .map_err(|error| crate::native::hints::native_io_error(path, &error)),
         None => crate::convert::read_stdin_limited(context.limits.max_input_size),
     }
 }

@@ -1645,12 +1645,20 @@ fn convert_with_cache(
                 .into(),
         ));
     }
+    let default_embedded_pdf = pdf_output
+        && mode.is_native()
+        && settings.pdf_engine.is_none()
+        && matches!(settings.to.as_deref(), None | Some("pdf"));
+    let embedded_pdf_selected = default_embedded_pdf
+        || (pdf_output
+            && mode.is_native()
+            && settings.pdf_engine.as_deref() == Some(weavon_pdf::EMBEDDED_ENGINE));
     if mode.is_native()
         && (!settings.native.pdf_prepend.is_empty()
             || !settings.native.pdf_append.is_empty()
             || settings.native.pdf_watermark.is_some()
             || settings.native.pdf_bates.is_some())
-        && !(pdf_output && settings.pdf_engine.as_deref() == Some(weavon_pdf::EMBEDDED_ENGINE))
+        && !embedded_pdf_selected
     {
         return Err(Error::Option(
             "--pdf-prepend, --pdf-append, --pdf-watermark, and --pdf-bates require PDF output with --pdf-engine=embedded."
@@ -1697,11 +1705,10 @@ fn convert_with_cache(
         .disable(Extension::EastAsianLineBreaks);
     let to_spec = input::format_spec_with_mode(&to, mode)?;
     // The embedded engine writes the PDF from the document tree in this
-    // process, so it needs no program and works in the sandbox. The steps
-    // before it see the LaTeX writer, the default writer of PDF output.
-    let embedded_pdf = pdf_output
-        && mode.is_native()
-        && settings.pdf_engine.as_deref() == Some(weavon_pdf::EMBEDDED_ENGINE);
+    // process, so it needs no program and works in the sandbox. In native
+    // mode, PDF output defaults to `embedded` when no `--pdf-engine` and no
+    // intermediate `-t` format are requested; compat mode keeps `pdflatex`.
+    let embedded_pdf = embedded_pdf_selected;
     let (to_spec, pdf_plan) = if embedded_pdf {
         if let Some(writer) = settings.to.as_deref().filter(|to| *to != "pdf") {
             let base = format_spec(writer)?.name;
@@ -1804,7 +1811,20 @@ fn convert_with_cache(
             Some(crate::template::compile_with_refs(&text, &files, context)?)
         }
         (None, _) if standalone => {
-            let text = crate::template::default_template(&to_spec.name, &files, context)?;
+            let mut text = crate::template::default_template(&to_spec.name, &files, context)?;
+            if mode.is_native()
+                && !text.is_file
+                && matches!(to_spec.name.as_str(), "html" | "html5" | "html4")
+            {
+                text.text = text.text.replacen(
+                    "<meta name=\"generator\" content=\"pandoc $pandoc-version$\" />",
+                    &format!(
+                        "<meta name=\"generator\" content=\"weavon {}\" />",
+                        weavon::WEAVON_VERSION
+                    ),
+                    1,
+                );
+            }
             Some(crate::template::compile_with_refs(&text, &files, context)?)
         }
         (None, _) => None,

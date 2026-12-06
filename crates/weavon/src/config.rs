@@ -196,7 +196,7 @@ pub enum ConfigOrigin {
 impl std::fmt::Display for ConfigOrigin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ConfigOrigin::BuiltIn => f.write_str("built-in"),
+            ConfigOrigin::BuiltIn => f.write_str("default"),
             ConfigOrigin::ProjectFile(file) => f.write_str(file),
             ConfigOrigin::Profile { file, name } => write!(f, "profile {name} in {file}"),
             ConfigOrigin::Cli => f.write_str("command line"),

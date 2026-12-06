@@ -551,13 +551,11 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     }
     match crate::native_settings("weavon", arguments, &mut weavon::NativeHost)? {
         crate::NativeRun::Exit(code) => Ok(code),
-        crate::NativeRun::Convert(settings, positional) => {
-            let Some(output_dir) = settings.native.output_dir.as_deref() else {
-                return Err(Error::Option(
-                    "weavon build: give the output folder with --output-dir DIR.\nTry weavon build --help for more information."
-                        .into(),
-                ));
-            };
+        crate::NativeRun::Convert(mut settings, positional) => {
+            if settings.native.output_dir.is_none() {
+                settings.native.output_dir = Some("dist".to_owned());
+            }
+            let output_dir = settings.native.output_dir.as_deref().unwrap_or("dist");
             if cli.output_dir.is_none() {
                 let mut host = weavon::NativeHost;
                 let project_dir = load_raw_book_config(&cli, &mut host)?
@@ -1671,7 +1669,7 @@ fn assemble_book(
         let bytes = context
             .host()
             .read_file_limited(chapter_path, max_bytes)
-            .map_err(|error| weavon::error::io_error(chapter_path, "withBinaryFile", &error))?;
+            .map_err(|error| crate::native::hints::native_io_error(chapter_path, &error))?;
         let fmt = if config.from.is_some() {
             from_spec.name.to_string()
         } else {

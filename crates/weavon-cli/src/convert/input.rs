@@ -3,7 +3,6 @@ use std::io::Read;
 
 use weavon::ast::walk::{VisitorMut, walk_mut};
 use weavon::ast::{Attr, Block, Inline, Pandoc};
-use weavon::error::io_error;
 use weavon::{
     Context, Error, FormatSpec, LogMessage, Reader, ReaderOptions, Result, Source, Sources, Text,
     formats,
@@ -124,6 +123,13 @@ pub(super) fn guess_format(inputs: &[String], default: &str, context: &mut Conte
     }
     if let Some(format) = inputs.iter().find_map(|path| format_from_extension(path)) {
         return format.to_owned();
+    }
+    if context.compat_mode().is_native()
+        && inputs
+            .iter()
+            .all(|path| path != "-" && !std::path::Path::new(path).exists())
+    {
+        return default.to_owned();
     }
     context.report(LogMessage::CouldNotDeduceFormat(
         inputs
@@ -316,10 +322,13 @@ pub(super) fn read_inputs(
             };
             out.push((String::new(), bytes));
         } else {
+            let mode = context.compat_mode();
             let bytes = context
                 .host()
                 .read_file_limited(&path, max_file_bytes)
-                .map_err(|error| io_error(&path, "withBinaryFile", &error))?;
+                .map_err(|error| {
+                    crate::native::hints::io_error_for_mode(mode, &path, "withBinaryFile", &error)
+                })?;
             out.push((path, bytes));
         }
     }

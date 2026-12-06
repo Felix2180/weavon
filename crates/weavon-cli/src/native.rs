@@ -40,6 +40,10 @@ pub fn offline_env_enabled(value: Option<&str>) -> bool {
 pub struct NativeSettings {
     /// The conversion mode.
     pub mode: CompatMode,
+    /// True when `--compat` or `WEAVON_COMPAT` was explicitly provided.
+    pub compat_explicit: bool,
+    /// `--help-all`: print full native and Pandoc option tables.
+    pub help_all: bool,
     /// `--diagnostics=human|json|sarif`.
     pub diagnostics: Option<DiagnosticFormat>,
     /// `--loss-report[=human|json|sarif]`: the form of the conversion loss
@@ -132,6 +136,12 @@ pub struct NativeSettings {
 
 /// The native options of a conversion. Compat mode does not know them.
 pub const NATIVE_OPTIONS: &[NativeDef] = &[
+    NativeDef {
+        long: "help-all",
+        short: None,
+        value: None,
+        optional: false,
+    },
     NativeDef {
         long: "diagnostics",
         short: None,
@@ -360,11 +370,13 @@ pub const NATIVE_OPTIONS: &[NativeDef] = &[
 /// # Errors
 ///
 /// An unknown value or a `--compat` with no value gives [`Error::Option`].
-pub fn resolve_mode(
+/// Resolves the conversion mode and reports whether `--compat` or
+/// `WEAVON_COMPAT` was explicitly provided.
+pub fn resolve_mode_with_origin(
     args: &[String],
     env_value: Option<&str>,
     program: &str,
-) -> Result<(CompatMode, Vec<String>)> {
+) -> Result<(CompatMode, Vec<String>, bool)> {
     let mut rest = Vec::with_capacity(args.len());
     let mut explicit = None;
     let mut iter = args.iter();
@@ -386,11 +398,24 @@ pub fn resolve_mode(
         };
         explicit = Some(parse_mode(&value, "--compat")?);
     }
-    let mode = match (explicit, env_value.filter(|value| !value.is_empty())) {
+    let env_non_empty = env_value.filter(|value| !value.is_empty());
+    let from_explicit = explicit.is_some() || env_non_empty.is_some();
+    let mode = match (explicit, env_non_empty) {
         (Some(mode), _) => mode,
         (None, Some(value)) => parse_mode(value, COMPAT_VARIABLE)?,
         (None, None) => CompatMode::for_program_name(program),
     };
+    Ok((mode, rest, from_explicit))
+}
+
+/// Removes each `--compat` option before `--` and returns the mode with the
+/// other arguments.
+pub fn resolve_mode(
+    args: &[String],
+    env_value: Option<&str>,
+    program: &str,
+) -> Result<(CompatMode, Vec<String>)> {
+    let (mode, rest, _) = resolve_mode_with_origin(args, env_value, program)?;
     Ok((mode, rest))
 }
 
@@ -433,6 +458,7 @@ pub fn machine_diagnostics(args: &[String]) -> Option<DiagnosticFormat> {
 pub fn apply(native: &mut NativeSettings, action: &NativeAction) -> Result<()> {
     let value = action.value.clone().unwrap_or_default();
     match action.name {
+        "help-all" => native.help_all = true,
         "diagnostics" => {
             native.diagnostics = Some(DiagnosticFormat::parse(&value).ok_or_else(|| {
                 Error::Option(format!(

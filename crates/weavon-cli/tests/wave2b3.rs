@@ -290,7 +290,7 @@ fn parity_i_cli_54_gfm_lua_writer_options_includes_auto_identifiers() {
 #[test]
 fn offline_flag_and_compat_isolation() {
     let work = Work::new("offline");
-    let native_help = work.run(&["--help"], "");
+    let native_help = work.run(&["--help-all"], "");
     assert_eq!(native_help.code, 0);
     assert!(native_help.stdout.contains("--offline"));
 

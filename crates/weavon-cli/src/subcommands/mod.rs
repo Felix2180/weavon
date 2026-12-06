@@ -155,7 +155,7 @@ impl Subcommand {
         Self::ALL.into_iter().find(|command| command.name() == name)
     }
 
-    fn usage(self) -> &'static str {
+    pub(crate) fn usage(self) -> &'static str {
         match self {
             Subcommand::Init => init::USAGE,
             Subcommand::Setup => setup::USAGE,

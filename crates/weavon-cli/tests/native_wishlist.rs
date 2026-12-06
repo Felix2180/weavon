@@ -531,7 +531,10 @@ fn fmt_checks_and_writes_files() {
     work.write("messy.md", "Title\n=====\n\n* a\n* b\n");
     work.write("clean.md", "# Clean\n\n- a\n");
     let run = work.run(&["fmt", "--check", "messy.md", "clean.md"], "");
-    assert_eq!((run.code, run.stdout.as_str()), (1, "messy.md\n"));
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (1, "would reformat messy.md\n")
+    );
     let run = work.run(&["fmt"], "Title\n=====\n");
     assert_eq!((run.code, run.stdout.as_str()), (0, "# Title\n"));
     let run = work.run(&["fmt", "-w", "messy.md", "clean.md"], "");
@@ -791,7 +794,7 @@ fn math_svg_writes_inline_svg_math_in_native_mode_only() {
     }
     let help = compat_runs(&work, &["--help"], "");
     assert!(help.iter().all(|run| !run.stdout.contains("math-svg")));
-    assert!(work.run(&["--help"], "").stdout.contains("--math-svg"));
+    assert!(work.run(&["--help-all"], "").stdout.contains("--math-svg"));
 }
 
 const PANDOC_BAD_ENGINE: &str = concat!(
@@ -815,10 +818,10 @@ fn compat_mode_rejects_the_embedded_pdf_engine_with_the_pandoc_error() {
         assert_eq!(run.stdout, help[0].stdout);
         assert!(!run.stdout.contains("embedded"));
     }
-    let native = work.run(&["--help"], "");
+    let native = work.run(&["--help-all"], "");
     let (_, pandoc_options) = help[0].stdout.split_once('\n').expect("a usage line");
     assert!(native.stdout.ends_with(pandoc_options));
-    assert!(native.stdout.contains("--pdf-engine=embedded"));
+    assert!(native.stdout.contains("--pdf-preset"));
 }
 
 /// The error of Pandoc 3.13 for PDF input.
@@ -983,8 +986,10 @@ fn batch_conversion_mirrors_the_tree_and_writes_llms_txt() {
         "{}",
         run.stderr
     );
+    // `weavon build docs` defaults `--output-dir` to `dist`.
     let run = work.run(&["build", "docs"], "");
-    assert_eq!(run.code, 6);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(work.path("dist/a.html").is_file());
 }
 
 #[test]
@@ -1349,8 +1354,13 @@ fn native_help_and_lists_show_the_native_features() {
     let work = Work::new("native-help");
     let native = work.run(&["--help"], "");
     assert_eq!(native.code, 0);
-    for word in ["Commands:", "  build ", "--trust-config", "--include-root"] {
+    for word in ["Commands:", "  build ", "weavon --help-all"] {
         assert!(native.stdout.contains(word), "{word}");
+    }
+    let native_all = work.run(&["--help-all"], "");
+    assert_eq!(native_all.code, 0);
+    for word in ["--trust-config", "--include-root"] {
+        assert!(native_all.stdout.contains(word), "{word}");
     }
     let inputs = work.run(&["--list-input-formats"], "");
     assert!(inputs.stdout.lines().any(|line| line == "obsidian"));
@@ -1637,7 +1647,7 @@ fn compat_mode_rejects_the_citation_and_diagram_options() {
             assert!(!run.stdout.contains(word), "{word}");
         }
     }
-    let native = work.run(&["--help"], "");
+    let native = work.run(&["--help-all"], "");
     let (_, pandoc_options) = help[0].stdout.split_once('\n').expect("a usage line");
     assert!(native.stdout.ends_with(pandoc_options));
     for word in [
@@ -1835,10 +1845,10 @@ fn compat_mode_treats_watch_as_an_input_file() {
         assert_eq!(run.stdout, help[0].stdout);
         assert!(!run.stdout.contains("watch"));
     }
-    let native = work.run(&["--help"], "");
+    let native = work.run(&["--help-all"], "");
     let (_, pandoc_options) = help[0].stdout.split_once('\n').expect("a usage line");
     assert!(native.stdout.ends_with(pandoc_options));
-    assert!(native.stdout.contains("  watch "));
+    assert!(native.stdout.contains("    watch "));
 }
 
 #[cfg(feature = "server")]
@@ -1862,7 +1872,7 @@ fn server_help_names_the_native_routes_only_in_native_mode() {
     assert!(
         native
             .stdout
-            .starts_with("Usage: weavon server [OPTION...]\n"),
+            .starts_with("Usage: weavon server [OPTIONS]\n"),
         "{}",
         native.stdout
     );
@@ -1872,8 +1882,8 @@ fn server_help_names_the_native_routes_only_in_native_mode() {
         native.stdout
     );
     for text in [
-        "--host=ADDR",
-        "--bind=ADDR",
+        "--host ADDR",
+        "--bind",
         "127.0.0.1",
         "/healthz",
         "/metrics",
@@ -2044,8 +2054,8 @@ fn native_docx_and_pdf_flags_work_and_compat_mode_rejects_them() {
         }
     }
 
-    // 5b. Native --help lists all 4 flags; compat --help omits them completely.
-    let native_help = work.run(&["--help"], "");
+    // 5b. Native --help-all lists all 4 flags; compat --help omits them completely.
+    let native_help = work.run(&["--help-all"], "");
     assert_eq!(native_help.code, 0);
     let compat_helps = compat_runs(&work, &["--help"], "");
     for flag in [
@@ -2818,7 +2828,10 @@ fn a_missing_pdflatex_gets_the_embedded_engine_hint_only_in_native_mode() {
     work.write("doc.md", "# Hi\n");
     const PANDOC: &str =
         "'pdflatex' not found. Please select a different --pdf-engine or install 'pdflatex'\n";
-    let native = run_without_path(&work, &["doc.md", "-o", "doc.pdf"]);
+    // Native mode defaults to embedded PDF; explicit `--pdf-engine=pdflatex` gets the hint.
+    let native_default = run_without_path(&work, &["doc.md", "-o", "doc_embedded.pdf"]);
+    assert_eq!(native_default.status.code(), Some(0));
+    let native = run_without_path(&work, &["doc.md", "-o", "doc.pdf", "--pdf-engine=pdflatex"]);
     assert_eq!(native.status.code(), Some(47));
     assert_eq!(
         String::from_utf8_lossy(&native.stderr),

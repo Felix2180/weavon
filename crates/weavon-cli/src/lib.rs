@@ -27,7 +27,7 @@ pub mod subcommands;
 pub mod subsystem;
 pub mod template;
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 
 use weavon::{CompatMode, Error, Result};
 
@@ -160,7 +160,7 @@ fn is_main_thread_info_request(program: &str, rest: &[String]) -> bool {
     }
     matches!(
         rest,
-        [flag] if matches!(flag.as_str(), "--version" | "-v" | "--help" | "-h")
+        [flag] if matches!(flag.as_str(), "--version" | "-v" | "--help" | "-h" | "--help-all")
     )
 }
 
@@ -216,28 +216,48 @@ fn server_program(program: &str) -> &str {
     }
 }
 
-/// The help text about the native routes. Only native mode adds it.
+/// Standardized native-mode help text for `weavon server --help`.
+/// Compat mode (`pandoc server --help`, `pandoc-server --help`) keeps
+/// Pandoc's exact getopt help text untouched.
 #[cfg(feature = "server")]
 const NATIVE_SERVER_HELP: &str = "\
-Native mode listens on 127.0.0.1, so only this computer can connect. Use
---host 0.0.0.0 to accept connections from the network, for example in a
-container. Native mode also serves these routes on the same address and
-port as the Pandoc routes:
-  GET  /healthz       health check
-  GET  /metrics       Prometheus metrics
-  POST /v1/convert    raw input bytes in, raw output bytes out (PDF too)
-  POST /v1/diff       semantic diff of two documents
-  POST /v1/chunk      JSON Lines chunks for retrieval
-  POST /v1/lint       lint findings as SARIF, JSON or text
-Use --compat=pandoc-3.14 to turn off the native routes.
+Usage: weavon server [OPTIONS]
 
+Runs the HTTP conversion server. Native mode listens on 127.0.0.1 and serves
+both the Pandoc server endpoints and the Weavon /v1 API routes.
+
+Options:
+      --host ADDR          Listen address (default: 127.0.0.1; alias --bind; use 0.0.0.0 in containers).
+  -p, --port NUMBER        Port number (default: 3030).
+  -t, --timeout NUMBER     Request timeout in seconds (default: 2).
+  -v, --version            Show version information.
+  -h, --help               Show this text.
+
+Native routes:
+  GET  /healthz         Health check
+  GET  /metrics         Prometheus metrics
+  POST /v1/convert      Raw input bytes in, raw output bytes out (PDF too)
+  POST /v1/diff         Semantic diff of two documents
+  POST /v1/chunk        JSON Lines chunks for retrieval
+  POST /v1/lint         Lint findings as SARIF, JSON or text
+
+Use --compat=pandoc-3.14 to turn off the native routes.
 ";
+
+#[cfg(feature = "server")]
+fn native_server_help(program: &str) -> String {
+    if program == "weavon-server" {
+        NATIVE_SERVER_HELP.replacen("weavon server", "weavon-server", 1)
+    } else {
+        NATIVE_SERVER_HELP.to_owned()
+    }
+}
 
 #[cfg(feature = "server")]
 fn run_server(program: &str, mode: CompatMode, arguments: &[String]) -> i32 {
     use weavon_server::ServerCliAction;
 
-    // Compat mode keeps the Pandoc 3.13 options, help text and address.
+    // Compat mode keeps the Pandoc 3.14 options, help text and address.
     let parsed = if mode.is_native() {
         weavon_server::parse_native_server_args(arguments)
     } else {
@@ -245,14 +265,12 @@ fn run_server(program: &str, mode: CompatMode, arguments: &[String]) -> i32 {
     };
     let result = match parsed {
         Ok(ServerCliAction::Run(config)) => weavon_server::run_server(&config.with_compat(mode)),
-        Ok(ServerCliAction::Help(mut text)) => {
+        Ok(ServerCliAction::Help(text)) => {
             if mode.is_native() {
-                if program == "weavon-server" {
-                    text = text.replacen("weavon server", "weavon-server", 1);
-                }
-                text.push_str(NATIVE_SERVER_HELP);
+                write_stdout(native_server_help(program).as_bytes())
+            } else {
+                write_stdout(text.as_bytes())
             }
-            write_stdout(text.as_bytes())
         }
         // Pandoc prints the text of `pandoc --version`.
         Ok(ServerCliAction::Version(_)) => write_stdout(
@@ -290,11 +308,12 @@ fn run(args: &[String]) -> i32 {
         return exit_code(lua_interpreter("pandoc lua", arguments).map(|()| 0), None);
     }
     let variable = std::env::var(native::COMPAT_VARIABLE).ok();
-    let (mode, rest) = match native::resolve_mode(rest, variable.as_deref(), program) {
-        Ok(resolved) => resolved,
-        Err(error) => return exit_code(Err(error), None),
-    };
-    let result = run_checked(program, mode, &rest);
+    let (mode, rest, compat_explicit) =
+        match native::resolve_mode_with_origin(rest, variable.as_deref(), program) {
+            Ok(resolved) => resolved,
+            Err(error) => return exit_code(Err(error), None),
+        };
+    let result = run_checked(program, mode, compat_explicit, &rest);
     exit_code(result, mode.is_native().then_some(rest.as_slice()))
 }
 
@@ -514,18 +533,87 @@ fn apply_actions(
     Ok((settings, None))
 }
 
-fn run_checked(program: &str, mode: CompatMode, rest: &[String]) -> Result<i32> {
+fn run_help_subcommand(arguments: &[String]) -> Result<i32> {
+    let Some(topic) = arguments.first().map(String::as_str) else {
+        write_stdout(info::native_help().as_bytes())?;
+        return Ok(0);
+    };
+    if matches!(topic, "--all" | "all") {
+        write_stdout(info::native_help_all().as_bytes())?;
+        return Ok(0);
+    }
+    if topic == "convert" || topic == "help" {
+        write_stdout(info::native_help().as_bytes())?;
+        return Ok(0);
+    }
+    #[cfg(feature = "server")]
+    if topic == "server" {
+        write_stdout(native_server_help("weavon").as_bytes())?;
+        return Ok(0);
+    }
+    if let Some(command) = subcommands::Subcommand::from_name(topic) {
+        write_stdout(command.usage().as_bytes())?;
+        return Ok(0);
+    }
+    let hint = native::hints::subcommand_hint(topic)
+        .map(|near| format!("\nhint: did you mean 'weavon help {near}'?"))
+        .unwrap_or_else(|| "\nhint: run 'weavon --help' to list available commands".to_owned());
+    Err(Error::Option(
+        format!("error: unknown command '{topic}'{hint}").into(),
+    ))
+}
+
+fn check_mistyped_subcommand(positional: &[String]) -> Result<()> {
+    let Some(first) = positional.first() else {
+        return Ok(());
+    };
+    if first == "-"
+        || convert::is_http_url(first)
+        || first.contains(['.', '/', '\\'])
+        || std::path::Path::new(first).exists()
+    {
+        return Ok(());
+    }
+    if let Some(near) = native::hints::subcommand_hint(first) {
+        return Err(Error::Option(
+            format!("error: no file or command '{first}'\nhint: did you mean 'weavon {near}'?")
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+fn run_checked(
+    program: &str,
+    mode: CompatMode,
+    compat_explicit: bool,
+    rest: &[String],
+) -> Result<i32> {
     if version_requested(rest) {
         write_stdout(info::version_text(program, &default_user_data_dir()).as_bytes())?;
         return Ok(0);
     }
     if mode.is_native() {
-        if let Some((name, arguments)) = rest.split_first()
-            && let Some(command) = subcommands::Subcommand::from_name(name)
-        {
-            return subcommands::run(command, arguments);
+        if rest.is_empty() && std::io::stdin().is_terminal() {
+            write_stdout(info::native_help().as_bytes())?;
+            return Ok(0);
         }
-        return run_native(program, rest);
+        if let Some((name, arguments)) = rest.split_first() {
+            if name == "help" {
+                return run_help_subcommand(arguments);
+            }
+            if name == "convert" {
+                if arguments.is_empty() && std::io::stdin().is_terminal() {
+                    write_stdout(info::native_help().as_bytes())?;
+                    return Ok(0);
+                }
+                return run_native_with_origin(program, arguments, compat_explicit);
+            }
+            if let Some(command) = subcommands::Subcommand::from_name(name) {
+                return subcommands::run(command, arguments);
+            }
+        }
+        return run_native_with_origin(program, rest, compat_explicit);
     }
     let mut env = NativeEnvironment {
         defaults_stack: Vec::new(),
@@ -554,11 +642,12 @@ fn run_info(command: &cli::InfoCommand, program: &str, settings: &Settings) -> R
 
 /// Runs a conversion in native mode: the native options, `weavon.yaml`,
 /// `--print-config` and the batch of `--output-dir`.
-pub(crate) fn run_native(program: &str, rest: &[String]) -> Result<i32> {
-    match native_settings(program, rest, &mut weavon::NativeHost)? {
+fn run_native_with_origin(program: &str, rest: &[String], compat_explicit: bool) -> Result<i32> {
+    match native_settings_with_origin(program, rest, compat_explicit, &mut weavon::NativeHost)? {
         NativeRun::Exit(code) => Ok(code),
         NativeRun::Convert(settings, positional) => {
             convert::native_steps::set_machine_format(settings.native.diagnostics);
+            check_mistyped_subcommand(&positional)?;
             if settings.native.output_dir.is_some() {
                 return subcommands::batch::run_conversion_batch(*settings, positional);
             }
@@ -584,14 +673,28 @@ pub(crate) fn native_settings(
     rest: &[String],
     host: &mut dyn weavon::Host,
 ) -> Result<NativeRun> {
+    native_settings_with_origin(program, rest, false, host)
+}
+
+fn native_settings_with_origin(
+    program: &str,
+    rest: &[String],
+    compat_explicit: bool,
+    host: &mut dyn weavon::Host,
+) -> Result<NativeRun> {
     let parsed = opts::parse_with_native(rest, native::NATIVE_OPTIONS);
     check_parsed(&parsed, CompatMode::Native)?;
     let mut base = Settings::default();
     base.native.mode = CompatMode::Native;
+    base.native.compat_explicit = compat_explicit;
     base.native.offline =
         native::offline_env_enabled(std::env::var(native::OFFLINE_VARIABLE).ok().as_deref());
     for action in &parsed.native {
         native::apply(&mut base.native, action)?;
+    }
+    if base.native.help_all {
+        run_info(&cli::InfoCommand::HelpAll, program, &base)?;
+        return Ok(NativeRun::Exit(0));
     }
     let config = native::config::load(
         &base.native,
