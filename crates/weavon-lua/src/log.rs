@@ -34,13 +34,13 @@ pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
     let lua = host.cx.lua;
     match call.name {
         "error" => {
-            let text = call.required(0, "message", |value| call.cx.text(value))?;
+            let text = call.text(0, "message")?;
             Ok(vec![Value::UserData(
                 lua.create_userdata(LuaError(lua.create_string(text)?))?,
             )])
         }
         "info" | "warn" => {
-            let text = call.required(0, "message", |v| call.cx.text(v))?;
+            let text = call.text(0, "message")?;
             let position = caller_position(lua);
             let message = if call.name == "info" {
                 LogMessage::ScriptingInfo(text, position)
@@ -102,51 +102,107 @@ pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
     }
 }
 
+fn log_message_kind(message: &LogMessage) -> &'static str {
+    use LogMessage::*;
+    match message {
+        SkippedContent(..) => "SkippedContent",
+        IgnoredElement(..) => "IgnoredElement",
+        DuplicateLinkReference(..) => "DuplicateLinkReference",
+        DuplicateNoteReference(..) => "DuplicateNoteReference",
+        NoteDefinedButNotUsed(..) => "NoteDefinedButNotUsed",
+        DuplicateIdentifier(..) => "DuplicateIdentifier",
+        ReferenceNotFound(..) => "ReferenceNotFound",
+        CircularReference(..) => "CircularReference",
+        UndefinedToggle(..) => "UndefinedToggle",
+        ParsingUnescaped(..) => "ParsingUnescaped",
+        CouldNotLoadIncludeFile(..) => "CouldNotLoadIncludeFile",
+        CouldNotParseIncludeFile(..) => "CouldNotParseIncludeFile",
+        MacroAlreadyDefined(..) => "MacroAlreadyDefined",
+        InlineNotRendered(..) => "InlineNotRendered",
+        BlockNotRendered(..) => "BlockNotRendered",
+        DocxParserWarning(..) => "DocxParserWarning",
+        PowerpointTemplateWarning(..) => "PowerpointTemplateWarning",
+        IgnoredIoError(..) => "IgnoredIoError",
+        CouldNotFetchResource(..) => "CouldNotFetchResource",
+        CouldNotDetermineImageSize(..) => "CouldNotDetermineImageSize",
+        CouldNotConvertImage(..) => "CouldNotConvertImage",
+        CouldNotDetermineMimeType(..) => "CouldNotDetermineMimeType",
+        CouldNotConvertTexMath(..) => "CouldNotConvertTexMath",
+        CouldNotParseCss(..) => "CouldNotParseCss",
+        Fetching(..) => "Fetching",
+        Extracting(..) => "Extracting",
+        LoadedResource(..) => "LoadedResource",
+        ScriptingInfo(..) => "ScriptingInfo",
+        ScriptingWarning(..) => "ScriptingWarning",
+        NoTitleElement(..) => "NoTitleElement",
+        NoLangSpecified => "NoLangSpecified",
+        InvalidLang(..) => "InvalidLang",
+        CouldNotHighlight(..) => "CouldNotHighlight",
+        MissingCharacter(..) => "MissingCharacter",
+        Deprecated(..) => "Deprecated",
+        NoTranslation(..) => "NoTranslation",
+        CouldNotLoadTranslations(..) => "CouldNotLoadTranslations",
+        UnusualConversion(..) => "UnusualConversion",
+        UnexpectedXmlElement(..) => "UnexpectedXmlElement",
+        UnknownOrgExportOption(..) => "UnknownOrgExportOption",
+        CouldNotDeduceFormat(..) => "CouldNotDeduceFormat",
+        RunningFilter(..) => "RunningFilter",
+        FilterCompleted(..) => "FilterCompleted",
+        CiteprocWarning(..) => "CiteprocWarning",
+        AtxHeadingInLhs(..) => "AtxHeadingInLhs",
+        EnvironmentVariableUndefined(..) => "EnvironmentVariableUndefined",
+        DuplicateAttribute(..) => "DuplicateAttribute",
+        NotUtf8Encoded(..) => "NotUTF8Encoded",
+        MakePdfInfo(..) => "MakePdfInfo",
+        MakePdfWarning(..) => "MakePdfWarning",
+        UnclosedDiv(..) => "UnclosedDiv",
+        UnsupportedCodePage(..) => "UnsupportedCodePage",
+        YamlWarning(..) => "YamlWarning",
+    }
+}
+
 fn fields(lua: &Lua, message: &LogMessage) -> mlua::Result<mlua::Table> {
     use LogMessage::*;
     let fields = lua.create_table()?;
-    let debug = format!("{message:?}");
-    let kind = debug
-        .split_once('(')
-        .map_or(debug.as_str(), |(name, _)| name);
-    fields.raw_set(
-        "type",
-        if kind == "NotUtf8Encoded" {
-            "NotUTF8Encoded"
-        } else {
-            kind
-        },
-    )?;
-    fields.raw_set("verbosity", message.level().label())?;
-    fields.raw_set("pretty", message.text().as_str())?;
+    push::raw_set_text(lua, &fields, "type", log_message_kind(message))?;
+    push::raw_set_text(lua, &fields, "verbosity", message.level().label())?;
+    push::raw_set_text(lua, &fields, "pretty", message.text().as_str())?;
     match message {
         ScriptingInfo(text, position) | ScriptingWarning(text, position) => {
-            fields.raw_set("message", text.as_str())?;
+            push::raw_set_text(lua, &fields, "message", text.as_str())?;
             if let Some(position) = position {
-                fields.raw_set("source", position.source.as_str())?;
-                fields.raw_set("line", position.line)?;
-                fields.raw_set("column", position.column)?;
+                push::raw_set_text(lua, &fields, "source", position.source.as_str())?;
+                push::raw_set_value(&fields, "line", Value::Integer(i64::from(position.line)))?;
+                push::raw_set_value(
+                    &fields,
+                    "column",
+                    Value::Integer(i64::from(position.column)),
+                )?;
             }
         }
         CouldNotFetchResource(path, message) => {
-            fields.raw_set("path", path.as_str())?;
-            fields.raw_set("message", message.as_str())?;
+            push::raw_set_text(lua, &fields, "path", path.as_str())?;
+            push::raw_set_text(lua, &fields, "message", message.as_str())?;
         }
-        Extracting(path) => fields.raw_set("path", path.as_str())?,
-        Fetching(url) => fields.raw_set("path", url.as_str())?,
-        RunningFilter(filter) => fields.raw_set("path", filter.as_str())?,
+        Extracting(path) => push::raw_set_text(lua, &fields, "path", path.as_str())?,
+        Fetching(url) => push::raw_set_text(lua, &fields, "path", url.as_str())?,
+        RunningFilter(filter) => push::raw_set_text(lua, &fields, "path", filter.as_str())?,
         FilterCompleted(filter, time) => {
-            fields.raw_set("path", filter.as_str())?;
-            fields.raw_set("milliseconds", time.to_string())?;
+            push::raw_set_text(lua, &fields, "path", filter.as_str())?;
+            push::raw_set_text(lua, &fields, "milliseconds", &time.to_string())?;
         }
         LoadedResource(original, found) => {
-            fields.raw_set("for", original.as_str())?;
-            fields.raw_set("from", found.as_str())?;
+            push::raw_set_text(lua, &fields, "for", original.as_str())?;
+            push::raw_set_text(lua, &fields, "from", found.as_str())?;
         }
-        NotUtf8Encoded(source) => fields.raw_set("source", source.as_str())?,
+        NotUtf8Encoded(source) => push::raw_set_text(lua, &fields, "source", source.as_str())?,
         CouldNotDeduceFormat(extensions, format) => {
-            fields.raw_set("extensions", crate::module::string_list(lua, extensions)?)?;
-            fields.raw_set("format", format.as_str())?;
+            push::raw_set_value(
+                &fields,
+                "extensions",
+                crate::module::string_list(lua, extensions)?,
+            )?;
+            push::raw_set_text(lua, &fields, "format", format.as_str())?;
         }
         _ => {}
     }

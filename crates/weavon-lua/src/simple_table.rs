@@ -280,7 +280,7 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
         "SimpleTable" => userdata(
             lua,
             SimpleTable {
-                caption: call.required(0, "caption", |v| cx.inlines_fuzzy(v))?,
+                caption: call.inlines(0, "caption")?,
                 aligns: call.required(1, "align", |v| cx.list(v, |v| cx.alignment(v)))?,
                 widths: call.required(2, "widths", |v| cx.list(v, |v| cx.real_float(v)))?,
                 headers: call.required(3, "header", |v| read_cells(cx, v, &budget))?,

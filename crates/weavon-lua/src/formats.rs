@@ -14,22 +14,20 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
     let cx = call.cx;
     let lua = cx.lua;
     let names = |extensions: Extensions| -> Peek<Vec<Value>> {
-        let values = extension_names(extensions)
-            .into_iter()
-            .map(|name| push::text(lua, name))
-            .collect::<mlua::Result<Vec<_>>>()?;
+        let mut values = Vec::new();
+        for name in extension_names(extensions) {
+            values.push(push::text(lua, name)?);
+        }
         Ok(vec![push::list_of(lua, "List", values)?])
     };
     match name {
-        "default_extensions" => names(default_extensions_of(
-            &call.required(0, "format", |v| cx.text(v))?,
-        )),
+        "default_extensions" => names(default_extensions_of(&call.text(0, "format")?)),
         "all_extensions" => {
-            let format = call.required(0, "format", |v| cx.text(v))?;
+            let format = call.text(0, "format")?;
             names(all(&format))
         }
         "extensions" => {
-            let format = call.required(0, "format", |v| cx.text(v))?;
+            let format = call.text(0, "format")?;
             let on = default_extensions_of(&format);
             let table = lua.create_table()?;
             let mut keys = all(&format);
@@ -37,7 +35,11 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
                 keys.enable(extension);
             }
             for extension in keys.iter() {
-                table.set(extension.name(), on.contains(extension))?;
+                push::set_value(
+                    &table,
+                    extension.name(),
+                    Value::Boolean(on.contains(extension)),
+                )?;
             }
             Ok(vec![Value::Table(table)])
         }

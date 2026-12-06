@@ -976,7 +976,8 @@ impl VisitorMut for Scrubber<'_> {
 /// Sorts the spans and joins the spans that overlap. A joined span keeps
 /// the category of its first span.
 fn merge_hits(mut hits: Vec<Hit>) -> Vec<Hit> {
-    hits.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
+    use weavon_ast::SortCold as _;
+    hits.sort_cold_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
     let mut merged: Vec<Hit> = Vec::with_capacity(hits.len());
     for hit in hits {
         match merged.last_mut() {
@@ -2437,7 +2438,7 @@ impl RedactionVerifier {
                 None => hits.push((start, end, category)),
             }
         }
-        hits.sort_by_key(|hit| hit.0);
+        weavon_ast::SortCold::sort_cold_by_key(hits.as_mut_slice(), |hit| hit.0);
         self.steps = detector.steps;
         let hit_limit = detector.exceeded;
         std::mem::swap(&mut detector.terms, &mut self.terms);

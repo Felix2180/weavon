@@ -30,8 +30,8 @@ impl<'a, 'context> Host<'a, 'context> {
         }
     }
 
-    /// Borrows the context for a step that does not call Lua code.
-    pub(crate) fn context<T>(&self, step: impl FnOnce(&mut Context) -> Peek<T>) -> Peek<T> {
+    #[inline(never)]
+    fn context_dyn(&self, step: &mut dyn FnMut(&mut Context) -> Peek<()>) -> Peek<()> {
         let mut context = self
             .context
             .try_borrow_mut()
@@ -39,13 +39,26 @@ impl<'a, 'context> Host<'a, 'context> {
         step(&mut context)
     }
 
-    /// Runs a step with the system access for the current Lua mode.
-    pub(crate) fn system<T>(&self, step: impl FnOnce(&mut Context) -> Peek<T>) -> Peek<T> {
-        self.context(|context| {
+    /// Borrows the context for a step that does not call Lua code.
+    pub(crate) fn context<T>(&self, step: impl FnOnce(&mut Context) -> Peek<T>) -> Peek<T> {
+        let mut step = Some(step);
+        let mut out = None;
+        self.context_dyn(&mut |context| {
+            if let Some(step) = step.take() {
+                out = Some(step(context)?);
+            }
+            Ok(())
+        })?;
+        out.ok_or_else(|| PeekError::Thrown("internal error: host step did not run".into()))
+    }
+
+    #[inline(never)]
+    fn system_dyn(&self, step: &mut dyn FnMut(&mut Context) -> Peek<()>) -> Peek<()> {
+        self.context_dyn(&mut |context| {
             let mode = self.environment.mode;
             let saved = (mode == Mode::Full && self.environment.sandbox)
                 .then(|| context.replace_host(Box::new(NativeHost)));
-            let result = without_system_access(mode, context, step);
+            let result = without_system_access(mode, context, |context| step(context));
             if let Some(saved) = saved {
                 context.replace_host(saved);
             }
@@ -53,7 +66,21 @@ impl<'a, 'context> Host<'a, 'context> {
         })
     }
 
+    /// Runs a step with the system access for the current Lua mode.
+    pub(crate) fn system<T>(&self, step: impl FnOnce(&mut Context) -> Peek<T>) -> Peek<T> {
+        let mut step = Some(step);
+        let mut out = None;
+        self.system_dyn(&mut |context| {
+            if let Some(step) = step.take() {
+                out = Some(step(context)?);
+            }
+            Ok(())
+        })?;
+        out.ok_or_else(|| PeekError::Thrown("internal error: host step did not run".into()))
+    }
+
     /// Returns an error if an operation requires full mode.
+    #[inline(never)]
     pub(crate) fn require_full(&self, name: &str) -> Peek<()> {
         if self.environment.mode == Mode::Full {
             Ok(())
@@ -82,6 +109,8 @@ pub(crate) fn call(host: &Host, module: &str, call: &Call) -> Peek<Vec<Value>> {
     }
 }
 
+#[cold]
+#[inline(never)]
 pub(crate) fn missing(module: &str, name: &str) -> PeekError {
     PeekError::Thrown(format!("{module}.{name} is not implemented in Weavon"))
 }

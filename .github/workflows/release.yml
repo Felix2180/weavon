@@ -111,42 +111,74 @@ jobs:
       - name: Build the stripped binary
         shell: bash
         run: |
+          if [[ "$TARGET" == *-unknown-linux-* ]]; then
+            host="$(rustc -vV | sed -n 's/^host: //p')"
+            gcc_ld="$(rustc --print sysroot)/lib/rustlib/$host/bin/gcc-ld"
+            test -x "$gcc_ld/ld.lld" || { echo "missing bundled lld at $gcc_ld/ld.lld"; exit 1; }
+            lld_flags="-C link-arg=-B$gcc_ld -C link-arg=-fuse-ld=lld"
+          fi
           if [[ "$TARGET" == aarch64-apple-darwin ]]; then
             export MACOSX_DEPLOYMENT_TARGET=12.0
           elif [[ "$TARGET" == x86_64-apple-darwin ]]; then
             export MACOSX_DEPLOYMENT_TARGET=13.0
+          elif [[ "$TARGET" == x86_64-unknown-linux-gnu || "$TARGET" == aarch64-unknown-linux-gnu ]]; then
+            export RUSTFLAGS="$lld_flags"
           elif [[ "$TARGET" == x86_64-unknown-linux-musl ]]; then
             export CC_x86_64_unknown_linux_musl=musl-gcc
             export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
-            export RUSTFLAGS="-C target-feature=+crt-static"
+            export RUSTFLAGS="-C target-feature=+crt-static $lld_flags"
           elif [[ "$TARGET" == aarch64-unknown-linux-musl ]]; then
             export CC_aarch64_unknown_linux_musl=musl-gcc
             export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
             # 16 KiB ELF LOAD alignment also allows direct execution on Android arm64-v8a.
-            export RUSTFLAGS="-C target-feature=+crt-static -C link-arg=-Wl,-z,max-page-size=16384"
+            export RUSTFLAGS="-C target-feature=+crt-static -C link-arg=-Wl,-z,max-page-size=16384 $lld_flags"
           fi
           if [[ "$TARGET" == aarch64-* ]]; then
             RUSTFLAGS="${RUSTFLAGS:-} -Cllvm-args=-homogeneous-prolog-epilog -Cllvm-args=-machine-outliner-reruns=1"
           fi
           export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src/="
           cargo build --locked --profile dist --target "$TARGET" -p weavon-cli --bin weavon
+          bin="target/$TARGET/dist/weavon"
           if [[ "$TARGET" == *-apple-darwin ]]; then
-            [[ "$(otool -l "target/$TARGET/dist/weavon")" == *LC_DYLD_CHAINED_FIXUPS* ]] \
-              || { echo "target/$TARGET/dist/weavon has no chained fixups"; exit 1; }
-          elif [[ "$TARGET" == *-unknown-linux-musl ]]; then
-            file "target/$TARGET/dist/weavon"
-            if readelf -l "target/$TARGET/dist/weavon" | grep -q INTERP; then
-              echo "target/$TARGET/dist/weavon has a dynamic ELF interpreter"
-              readelf -l "target/$TARGET/dist/weavon"
+            [[ "$(otool -l "$bin")" == *LC_DYLD_CHAINED_FIXUPS* ]] \
+              || { echo "$bin has no chained fixups"; exit 1; }
+          elif [[ "$TARGET" == *-unknown-linux-* ]]; then
+            size "$bin"
+            # Gate 1: confirm ELF .eh_frame and .eh_frame_hdr were discarded.
+            if readelf -S -W "$bin" | grep -qE '[[:space:]]\.eh_frame(_hdr)?[[:space:]]'; then
+              echo "$bin still contains .eh_frame or .eh_frame_hdr"
+              readelf -S -W "$bin"
               exit 1
             fi
-            if readelf -d "target/$TARGET/dist/weavon" 2>/dev/null | grep -q "(NEEDED)"; then
-              echo "target/$TARGET/dist/weavon has dynamic shared library dependencies"
-              readelf -d "target/$TARGET/dist/weavon"
+            if [[ "$TARGET" == *-unknown-linux-musl ]]; then
+              file "$bin"
+              if readelf -l "$bin" | grep -q INTERP; then
+                echo "$bin has a dynamic ELF interpreter"
+                readelf -l "$bin"
+                exit 1
+              fi
+              if readelf -d "$bin" 2>/dev/null | grep -q "(NEEDED)"; then
+                echo "$bin has dynamic shared library dependencies"
+                readelf -d "$bin"
+                exit 1
+              fi
+            fi
+            # Gate 2: --version smoke run.
+            "$bin" --version | grep -q '^weavon '
+            # Gate 3: Lua filter error reports cleanly (exit 83) without crashing.
+            verify_dir="$(mktemp -d)"
+            trap 'rm -rf "$verify_dir"' EXIT
+            printf 'function Str() error("boom-verify") end\n' > "$verify_dir/fail.lua"
+            set +e
+            lua_err="$(printf 'hello\n' | "$bin" -f markdown -t html --lua-filter="$verify_dir/fail.lua" 2>&1)"
+            lua_rc=$?
+            set -e
+            if [[ "$lua_rc" -ne 83 ]] || [[ "$lua_err" != *boom-verify* ]]; then
+              echo "Lua filter error gate failed (rc=$lua_rc): $lua_err"
               exit 1
             fi
             if [[ "$TARGET" == aarch64-unknown-linux-musl ]]; then
-              python3 - "target/$TARGET/dist/weavon" <<'PY'
+              python3 - "$bin" <<'PY'
           import subprocess, sys
 
           out = subprocess.check_output(["readelf", "-lW", sys.argv[1]], text=True)
@@ -163,6 +195,16 @@ jobs:
           print(f"Verified 16 KiB PT_LOAD alignment across {seen} segments.")
           PY
             fi
+            # Gate 4: conversion and multi-threaded batch build work cleanly.
+            printf '# Hello\n\n**world**\n' | "$bin" -f markdown -t html \
+              | grep -qF '<h1 id="hello">Hello</h1>'
+            mkdir -p "$verify_dir/in" "$verify_dir/out"
+            printf '# One\n' > "$verify_dir/in/a.md"
+            printf '# Two\n' > "$verify_dir/in/b.md"
+            "$bin" build -j 2 --no-cache --to html --output-dir "$verify_dir/out" \
+              "$verify_dir/in/a.md" "$verify_dir/in/b.md"
+            grep -qF '<h1 id="one">One</h1>' "$verify_dir/out/a.html"
+            grep -qF '<h1 id="two">Two</h1>' "$verify_dir/out/b.html"
           fi
       - name: Generate dependency notices
         shell: bash

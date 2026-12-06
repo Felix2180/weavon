@@ -26,10 +26,51 @@ pub(crate) fn metatable(lua: &Lua, name: &str) -> mlua::Result<Table> {
 }
 
 /// Makes a list table with the metatable `name` from Lua values.
+#[inline(never)]
 pub(crate) fn list_of(lua: &Lua, name: &str, items: Vec<Value>) -> mlua::Result<Value> {
     let table = lua.create_sequence_from(items)?;
     table.set_metatable(Some(metatable(lua, name)?))?;
     Ok(Value::Table(table))
+}
+
+/// Makes a plain Lua sequence table from static string slices.
+#[inline(never)]
+pub(crate) fn str_list(lua: &Lua, items: &[&str]) -> mlua::Result<Table> {
+    let mut values = Vec::with_capacity(items.len());
+    for item in items {
+        values.push(text(lua, item)?);
+    }
+    lua.create_sequence_from(values)
+}
+
+/// Sets a string key on `table` using a single `Table::set<&str, Value>` monomorphization.
+#[inline(never)]
+pub(crate) fn set_value(table: &Table, key: &str, value: Value) -> mlua::Result<()> {
+    table.set(key, value)
+}
+
+/// Sets a string key on `table` to a Lua string using shared monomorphizations.
+#[inline(never)]
+pub(crate) fn set_text(lua: &Lua, table: &Table, key: &str, value: &str) -> mlua::Result<()> {
+    table.set(key, text(lua, value)?)
+}
+
+/// Raw-sets a string key on `table` using a single `Table::raw_set<&str, Value>` monomorphization.
+#[inline(never)]
+pub(crate) fn raw_set_value(table: &Table, key: &str, value: Value) -> mlua::Result<()> {
+    table.raw_set(key, value)
+}
+
+/// Raw-sets a string key on `table` to a Lua string using shared monomorphizations.
+#[inline(never)]
+pub(crate) fn raw_set_text(lua: &Lua, table: &Table, key: &str, value: &str) -> mlua::Result<()> {
+    table.raw_set(key, text(lua, value)?)
+}
+
+/// Raw-sets an integer index on `table` using a single `Table::raw_set<usize, Value>` monomorphization.
+#[inline(never)]
+pub(crate) fn raw_set_index(table: &Table, index: usize, value: Value) -> mlua::Result<()> {
+    table.raw_set(index, value)
 }
 
 /// Makes a `List` from the items of a slice.
@@ -38,21 +79,24 @@ pub(crate) fn list<T>(
     items: &[T],
     push: impl Fn(&Lua, &T) -> mlua::Result<Value>,
 ) -> mlua::Result<Value> {
-    let values = items
-        .iter()
-        .map(|item| push(lua, item))
-        .collect::<mlua::Result<Vec<Value>>>()?;
+    let mut values = Vec::with_capacity(items.len());
+    for item in items {
+        values.push(push(lua, item)?);
+    }
     list_of(lua, "List", values)
 }
 
 /// Makes a Lua string.
+#[inline(never)]
 pub(crate) fn text(lua: &Lua, text: &str) -> mlua::Result<Value> {
     lua.create_string(text).map(Value::String)
 }
 
 /// Makes a plain table of two items.
+#[inline(never)]
 fn pair(lua: &Lua, first: Value, second: Value) -> mlua::Result<Value> {
-    lua.create_sequence_from([first, second]).map(Value::Table)
+    lua.create_sequence_from(vec![first, second])
+        .map(Value::Table)
 }
 
 /// Makes an `Inline` object.
@@ -66,20 +110,22 @@ pub(crate) fn block(lua: &Lua, block: &Block) -> mlua::Result<Value> {
 }
 
 /// Makes an `Inlines` list.
+#[inline(never)]
 pub(crate) fn inlines(lua: &Lua, items: &[Inline]) -> mlua::Result<Value> {
-    let values = items
-        .iter()
-        .map(|item| inline(lua, item))
-        .collect::<mlua::Result<Vec<Value>>>()?;
+    let mut values = Vec::with_capacity(items.len());
+    for item in items {
+        values.push(inline(lua, item)?);
+    }
     list_of(lua, "Inlines", values)
 }
 
 /// Makes a `Blocks` list.
+#[inline(never)]
 pub(crate) fn blocks(lua: &Lua, items: &[Block]) -> mlua::Result<Value> {
-    let values = items
-        .iter()
-        .map(|item| block(lua, item))
-        .collect::<mlua::Result<Vec<Value>>>()?;
+    let mut values = Vec::with_capacity(items.len());
+    for item in items {
+        values.push(block(lua, item)?);
+    }
     list_of(lua, "Blocks", values)
 }
 

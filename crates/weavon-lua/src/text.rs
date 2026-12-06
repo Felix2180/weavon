@@ -17,7 +17,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
     let cx = call.cx;
     let lua = cx.lua;
     let text = |value: &str| -> Peek<Vec<Value>> { Ok(vec![push::text(lua, value)?]) };
-    let input = |parameter: &str| call.required(0, parameter, |v| cx.text(v));
+    let input = |parameter: &str| call.text(0, parameter);
     match name {
         "len" => Ok(vec![Value::Integer(input("s")?.chars().count() as i64)]),
         "lower" => text(
@@ -35,8 +35,8 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
         "reverse" => text(&input("s")?.chars().rev().collect::<String>()),
         "sub" => {
             let s = input("s")?;
-            let start = call.required(1, "i", |v| cx.integral(v))?;
-            let end = call.optional(2, "j", |v| cx.integral(v))?;
+            let start = call.integral(1, "i")?;
+            let end = call.opt_integral(2, "j")?;
             text(&substring(&s, start, end.unwrap_or(-1)))
         }
         "subscript" | "superscript" => {
@@ -54,7 +54,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
         }
         "fromencoding" => {
             let bytes = call.required(0, "s", |v| string_bytes(cx, v))?;
-            let encoding = call.optional(1, "encoding", |v| cx.text(v))?;
+            let encoding = call.opt_text(1, "encoding")?;
             let decoded = match encoding {
                 None => decode_lenient(&bytes),
                 Some(name) => Encoding::parse(&name)?.decode(&bytes)?,
@@ -63,7 +63,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
         }
         "toencoding" => {
             let s = input("s")?;
-            let encoding = call.optional(1, "enc", |v| cx.text(v))?;
+            let encoding = call.opt_text(1, "enc")?;
             let bytes = match encoding {
                 None => s.into_string().into_bytes(),
                 Some(name) => Encoding::parse(&name)?.encode(&s)?,

@@ -246,12 +246,16 @@ pub(crate) fn get_property(lua: &Lua, node: &Node, key: &str) -> mlua::Result<Va
     }
 }
 
+#[cold]
+#[inline(never)]
+fn unavailable_error(key: &str) -> PeekError {
+    PeekError::Thrown(format!("Trying to set unavailable property {key}."))
+}
+
 /// Makes the error for a property that the constructor of the object does
 /// not have.
 fn unavailable<T>(key: &str) -> Peek<T> {
-    Err(PeekError::Thrown(format!(
-        "Trying to set unavailable property {key}."
-    )))
+    Err(unavailable_error(key))
 }
 
 /// Converts a failure of a property value to a Lua error, as `forcePeek`

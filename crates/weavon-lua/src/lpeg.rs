@@ -51,14 +51,14 @@ pub(crate) fn install(lua: &Lua, mode: Mode) -> mlua::Result<()> {
     let open_lpeg = lpeg_opener(lua)?;
     let lpeg: Table = open_lpeg.call("lpeg")?;
     let globals = lua.globals();
-    globals.set("lpeg", &lpeg)?;
+    crate::push::set_value(&globals, "lpeg", Value::Table(lpeg.clone()))?;
     let re = match mode {
         Mode::Full => {
             let package: Table = globals.get("package")?;
             let loaded: Table = package.get("loaded")?;
-            loaded.set("lpeg", &lpeg)?;
+            crate::push::set_value(&loaded, "lpeg", Value::Table(lpeg.clone()))?;
             let re: Table = re_loader(lua)?.call("re")?;
-            loaded.set("re", &re)?;
+            crate::push::set_value(&loaded, "re", Value::Table(re.clone()))?;
             let searchers: Table = package.get("searchers")?;
             searchers.push(searcher(lua, open_lpeg)?)?;
             re
@@ -68,12 +68,12 @@ pub(crate) fn install(lua: &Lua, mode: Mode) -> mlua::Result<()> {
             let re = restricted_re(lua, lpeg.clone())?;
             let package: Table = globals.get("package")?;
             let loaded: Table = package.get("loaded")?;
-            loaded.set("lpeg", &lpeg)?;
-            loaded.set("re", &re)?;
+            crate::push::set_value(&loaded, "lpeg", Value::Table(lpeg.clone()))?;
+            crate::push::set_value(&loaded, "re", Value::Table(re.clone()))?;
             re
         }
     };
-    globals.set("re", re)
+    crate::push::set_value(&globals, "re", Value::Table(re))
 }
 
 /// Loads `re.lua` as a function that returns the module.
@@ -89,12 +89,13 @@ fn re_loader(lua: &Lua) -> mlua::Result<Function> {
 /// chunk sees the globals and a `require` that gives `lpeg`.
 fn restricted_re(lua: &Lua, lpeg: Table) -> mlua::Result<Table> {
     let environment = lua.create_table()?;
-    environment.set(
+    crate::push::set_value(
+        &environment,
         "require",
-        lua.create_function(move |_, _: mlua::MultiValue| Ok(lpeg.clone()))?,
+        Value::Function(lua.create_function(move |_, _: mlua::MultiValue| Ok(lpeg.clone()))?),
     )?;
     let meta = lua.create_table()?;
-    meta.set("__index", lua.globals())?;
+    crate::push::set_value(&meta, "__index", Value::Table(lua.globals()))?;
     environment.set_metatable(Some(meta))?;
     let source = crate::chunks::re();
     lua.load(source)

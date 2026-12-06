@@ -98,8 +98,12 @@ fn optimize_for_size(build: &mut cc::Build) {
         return;
     }
     let compiler = build.get_compiler();
+    let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     if compiler.is_like_msvc() {
         build.flag_if_supported("/O1");
+        if target_env == "msvc" {
+            build.flag_if_supported("/Gw");
+        }
         return;
     }
     // A later `-O` flag replaces the `-O` flag of `cc`.

@@ -14,13 +14,13 @@ use crate::push;
 pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
     let cx = call.cx;
     let lua = cx.lua;
-    let path = |index: usize, parameter: &str| call.required(index, parameter, |v| cx.text(v));
+    let path = |index: usize, parameter: &str| call.text(index, parameter);
     let text = |value: &str| -> Peek<Vec<Value>> { Ok(vec![push::text(lua, value)?]) };
     let list = |items: Vec<String>| -> Peek<Vec<Value>> {
-        let values = items
-            .iter()
-            .map(|item| push::text(lua, item))
-            .collect::<mlua::Result<Vec<_>>>()?;
+        let mut values = Vec::with_capacity(items.len());
+        for item in &items {
+            values.push(push::text(lua, item)?);
+        }
         Ok(vec![Value::Table(lua.create_sequence_from(values)?)])
     };
     match name {
@@ -52,7 +52,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
             Ok(vec![push::text(lua, base)?, push::text(lua, &extension)?])
         }
         "split_search_path" => {
-            let search = call.required(0, "search_path", |v| cx.text(v))?;
+            let search = call.text(0, "search_path")?;
             list(
                 search
                     .split(':')
@@ -62,7 +62,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
         }
         "add_extension" => {
             let file = path(0, "filepath")?;
-            let extension = call.required(1, "extension", |v| cx.text(v))?;
+            let extension = call.text(1, "extension")?;
             text(&add_extension(&file, &extension))
         }
         "combine" => {

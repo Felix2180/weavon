@@ -12,7 +12,7 @@ use weavon_ast::json::{value_from_json, value_to_json};
 use weavon_ast::{Block, Inline, Pandoc};
 
 use crate::construct::Call;
-use crate::object::{Node, with_node};
+use crate::object::{Node, node_type_name};
 use crate::peek::{
     Cx, LuaText, Peek, PeekError, depth_message, described_type, is_none_or_nil, none,
 };
@@ -56,7 +56,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
             Ok(vec![push::text(lua, &out)?])
         }
         "decode" => {
-            let text = call.required(0, "str", |v| cx.text(v))?;
+            let text = call.text(0, "str")?;
             let typed = call.argument(1);
             let typed = is_none_or_nil(&typed) || !matches!(typed, Value::Boolean(false));
             if typed && let Some(value) = decode_typed(lua, &text)? {
@@ -70,7 +70,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
         "list_tojson" => {
             // The metamethod gives the JSON text of `pandoc-types` as it
             // is, without the key order of `encode`.
-            let kind = call.required(0, "kind", |v| cx.text(v))?;
+            let kind = call.text(0, "kind")?;
             let list = call.argument(1);
             let text = if kind == "Inlines" {
                 value_to_json(&cx.inlines_fuzzy(&list).map_err(PeekError::thrown)?)
@@ -142,7 +142,7 @@ fn to_json(cx: &Cx, value: &Value, depth: usize) -> Result<Json, Fail> {
                 return custom_json(value, &tojson);
             }
             let thrown = |error: PeekError| Fail::Error(error.thrown());
-            let type_name = with_node(value, Node::type_name).unwrap_or("");
+            let type_name = node_type_name(value).unwrap_or("");
             let text = match cx.object(type_name, value).map_err(thrown)? {
                 Node::Inline(inline) => value_to_json(&inline),
                 Node::Block(block) => value_to_json(&block),

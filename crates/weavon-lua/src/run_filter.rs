@@ -20,8 +20,8 @@ pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
         "pandoc.utils.run_json_filter"
     })?;
     let cx = call.cx;
-    let mut doc = call.required(0, "doc", |v| cx.pandoc(v))?;
-    let path = call.required(1, "filter", |v| cx.text(v))?;
+    let mut doc = call.pandoc(0, "doc")?;
+    let path = call.text(1, "filter")?;
     check_document(cx, &doc)?;
     if call.name == "run_lua_filter" {
         run_lua(host, call, &mut doc, &path)?;
@@ -79,7 +79,7 @@ fn run_lua(host: &Host, call: &Call, doc: &mut Pandoc, path: &str) -> Peek<()> {
         None => {
             let env = lua.create_table()?;
             let mt = lua.create_table()?;
-            mt.raw_set("__index", lua.globals())?;
+            push::raw_set_value(&mt, "__index", Value::Table(lua.globals()))?;
             env.set_metatable(Some(mt))?;
             env
         }

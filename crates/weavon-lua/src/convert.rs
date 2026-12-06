@@ -220,8 +220,8 @@ pub(crate) fn readers_table(lua: &Lua, lookup: ReaderLookup) -> mlua::Result<Tab
     let table = lua.create_table()?;
     for name in READER_NAMES {
         match lookup(name) {
-            Some(Reader::Text(_)) => table.set(name, "text")?,
-            Some(Reader::Binary(_)) => table.set(name, "bytestring")?,
+            Some(Reader::Text(_)) => push::set_text(lua, &table, name, "text")?,
+            Some(Reader::Binary(_)) => push::set_text(lua, &table, name, "bytestring")?,
             None => {}
         }
     }
@@ -233,8 +233,8 @@ pub(crate) fn writers_table(lua: &Lua, lookup: WriterLookup) -> mlua::Result<Tab
     let table = lua.create_table()?;
     for name in WRITER_NAMES {
         match lookup(name) {
-            Some(Writer::Text(_)) => table.set(name, "text")?,
-            Some(Writer::Binary(_)) => table.set(name, "bytestring")?,
+            Some(Writer::Text(_)) => push::set_text(lua, &table, name, "text")?,
+            Some(Writer::Binary(_)) => push::set_text(lua, &table, name, "bytestring")?,
             None => {}
         }
     }
@@ -298,7 +298,7 @@ pub(crate) fn read(call: &Call, lookup: ReaderLookup, context: &mut Context) -> 
 /// `pandoc.write (doc[, format[, writer_options]])`.
 pub(crate) fn write(call: &Call, lookup: WriterLookup, context: &mut Context) -> Peek<Value> {
     let cx = call.cx;
-    let doc = call.required(0, "doc", |value| cx.pandoc(value))?;
+    let doc = call.pandoc(0, "doc")?;
     let format = call
         .optional(1, "formatspec", |value| flavored(cx, value))?
         .map_or_else(|| from_spec(DEFAULT_FORMAT), Ok)?;

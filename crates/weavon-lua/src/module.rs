@@ -8,7 +8,8 @@ use weavon_core::shared::{stringify, stringify_blocks, stringify_meta};
 
 use crate::construct::{CONSTRUCTORS, Call, construct, version};
 use crate::object::{
-    METAMETHODS, Node, TYPE_SPECS, cache_of, ensure_cache, new_object, set_node, with_node,
+    METAMETHODS, Node, TYPE_SPECS, attribute_list_pairs, cache_of, ensure_cache, new_object,
+    node_type_name, set_attribute_list, with_node,
 };
 use crate::peek::{Cx, LuaText, Peek, PeekError, is_none_or_nil, mismatch, none, retrieving};
 use crate::properties::get_property;
@@ -80,44 +81,65 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
     });
     lua.set_app_data(crate::peek::ActiveObjects::default());
     let native = lua.create_table()?;
-    native.set("metatables", lua.create_table()?)?;
-    native.set("typed", lua.create_table()?)?;
-    native.set("constructors", lua.create_sequence_from(CONSTRUCTORS)?)?;
-    native.set("constants", lua.create_sequence_from(CONSTANTS)?)?;
-    native.set("types", type_tables(lua)?)?;
-    native.set(
-        "typename",
-        lua.create_function(|_, value: Value| Ok(with_node(&value, Node::type_name)))?,
+    push::set_value(&native, "metatables", Value::Table(lua.create_table()?))?;
+    push::set_value(&native, "typed", Value::Table(lua.create_table()?))?;
+    push::set_value(
+        &native,
+        "constructors",
+        Value::Table(push::str_list(lua, &CONSTRUCTORS)?),
     )?;
-    native.set(
+    push::set_value(
+        &native,
+        "constants",
+        Value::Table(push::str_list(lua, &CONSTANTS)?),
+    )?;
+    push::set_value(&native, "types", Value::Table(type_tables(lua)?))?;
+    push::set_value(
+        &native,
+        "typename",
+        Value::Function(lua.create_function(|_, value: Value| Ok(node_type_name(&value)))?),
+    )?;
+    push::set_value(
+        &native,
         "userdata_name",
-        lua.create_function(|_, value: Value| {
+        Value::Function(lua.create_function(|_, value: Value| {
             let name = match value {
                 Value::UserData(userdata) => userdata.type_name().ok(),
                 _ => None,
             };
             Ok(name)
-        })?,
+        })?),
     )?;
-    native.set(
+    push::set_value(
+        &native,
         "cache",
-        lua.create_function(|lua, object: mlua::AnyUserData| ensure_cache(lua, &object))?,
+        Value::Function(
+            lua.create_function(|lua, object: mlua::AnyUserData| ensure_cache(lua, &object))?,
+        ),
     )?;
-    native.set("traceback", lua.create_function(traceback)?)?;
-    native.set("json_null", json::null())?;
-    native.set("os", system_os())?;
-    native.set("arch", system_arch())?;
-    native.set(
+    push::set_value(
+        &native,
+        "traceback",
+        Value::Function(lua.create_function(traceback)?),
+    )?;
+    push::set_value(&native, "json_null", json::null())?;
+    push::set_value(&native, "os", push::text(lua, system_os())?)?;
+    push::set_value(&native, "arch", push::text(lua, system_arch())?)?;
+    push::set_value(
+        &native,
         "docs",
-        lua.load(crate::chunks::docs())
-            .set_name(format!("={PRELUDE_NAME}"))
-            .eval::<Table>()?,
+        Value::Table(
+            lua.load(crate::chunks::docs())
+                .set_name(format!("={PRELUDE_NAME}"))
+                .eval::<Table>()?,
+        ),
     )?;
     crate::repl::install(lua, &native)?;
     lua.set_named_registry_value(NATIVE, native.clone())?;
-    native.set(
+    push::set_value(
+        &native,
         "call",
-        lua.create_function(|lua, arguments: Variadic<Value>| {
+        Value::Function(lua.create_function(|lua, arguments: Variadic<Value>| {
             let cx = cx(lua);
             let mut results = Vec::new();
             match dispatch(&cx, &arguments) {
@@ -131,7 +153,7 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
                 }
             }
             Ok(MultiValue::from_vec(results))
-        })?,
+        })?),
     )?;
     lua.load(crate::chunks::prelude())
         .set_name(format!("={PRELUDE_NAME}"))
@@ -172,6 +194,7 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
 }
 
 /// Makes the table that tells the prelude the members of each object type.
+#[inline(never)]
 fn type_tables(lua: &Lua) -> mlua::Result<Table> {
     let types = lua.create_table()?;
     for spec in &TYPE_SPECS {
@@ -180,26 +203,27 @@ fn type_tables(lua: &Lua) -> mlua::Result<Table> {
         let setters = lua.create_table()?;
         let readonly = lua.create_table()?;
         for name in spec.properties {
-            getters.set(*name, true)?;
-            setters.set(*name, true)?;
+            push::set_value(&getters, name, Value::Boolean(true))?;
+            push::set_value(&setters, name, Value::Boolean(true))?;
         }
         for name in spec.readonly {
-            getters.set(*name, true)?;
-            readonly.set(*name, true)?;
+            push::set_value(&getters, name, Value::Boolean(true))?;
+            push::set_value(&readonly, name, Value::Boolean(true))?;
         }
         let aliases = lua.create_table()?;
         for (name, path) in spec.aliases {
-            aliases.set(*name, lua.create_sequence_from(path.iter().copied())?)?;
+            push::set_value(&aliases, name, Value::Table(push::str_list(lua, path)?))?;
         }
-        table.set("getters", getters)?;
-        table.set("setters", setters)?;
-        table.set("readonly", readonly)?;
-        table.set("aliases", aliases)?;
-        table.set(
+        push::set_value(&table, "getters", Value::Table(getters))?;
+        push::set_value(&table, "setters", Value::Table(setters))?;
+        push::set_value(&table, "readonly", Value::Table(readonly))?;
+        push::set_value(&table, "aliases", Value::Table(aliases))?;
+        push::set_value(
+            &table,
             "method_names",
-            lua.create_sequence_from(spec.methods.iter().copied())?,
+            Value::Table(push::str_list(lua, spec.methods)?),
         )?;
-        types.set(spec.name, table)?;
+        push::set_value(&types, spec.name, Value::Table(table))?;
     }
     Ok(types)
 }
@@ -276,7 +300,7 @@ fn dispatch(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
             // The getter of Pandoc reads the object with its cached
             // properties first, so a bad cached value gives its error here.
             let value = if cached {
-                let type_name = with_node(&object, Node::type_name).unwrap_or("");
+                let type_name = node_type_name(&object).unwrap_or("");
                 let node = cx.object(type_name, &object).map_err(PeekError::thrown)?;
                 get_property(lua, &node, &key)?
             } else {
@@ -297,8 +321,8 @@ fn dispatch(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
         }
         "eq" => {
             let (first, second) = (argument(rest, 0), argument(rest, 1));
-            let type_name = with_node(&first, Node::type_name)
-                .or_else(|| with_node(&second, Node::type_name))
+            let type_name = node_type_name(&first)
+                .or_else(|| node_type_name(&second))
                 .unwrap_or("");
             let read = |value: &Value| match cx.object(type_name, value) {
                 Ok(node) => Ok(Some(node)),
@@ -310,7 +334,7 @@ fn dispatch(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
         }
         "tostring" => {
             let value = argument(rest, 0);
-            let type_name = with_node(&value, Node::type_name).unwrap_or("");
+            let type_name = node_type_name(&value).unwrap_or("");
             let node = cx.object(type_name, &value).map_err(PeekError::thrown)?;
             let text = show_node(&node, cx.max_depth).unwrap_or_default();
             one(push::text(lua, &text)?)
@@ -321,8 +345,8 @@ fn dispatch(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
                 name: "",
                 arguments: rest,
             };
-            let mut first = call.required(0, "a", |v| cx.pandoc(v))?;
-            let second = call.required(1, "b", |v| cx.pandoc(v))?;
+            let mut first = call.pandoc(0, "a")?;
+            let second = call.pandoc(1, "b")?;
             first.meta.0.extend(second.meta.0);
             first.blocks.extend(second.blocks);
             one(push::pandoc(lua, &first)?)
@@ -337,9 +361,9 @@ fn dispatch(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
                 arguments: rest.get(1..).unwrap_or_default(),
             };
             let node = if kind == "Inlines" {
-                ListNode::Inlines(call.required(0, "self", |v| cx.inlines_fuzzy(v))?)
+                ListNode::Inlines(call.inlines(0, "self")?)
             } else {
-                ListNode::Blocks(call.required(0, "self", |v| cx.blocks_fuzzy(v))?)
+                ListNode::Blocks(call.blocks(0, "self")?)
             };
             match (operation.as_str(), node) {
                 ("list_show", ListNode::Inlines(items)) => {
@@ -521,22 +545,21 @@ fn attributes(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
     let lua = cx.lua;
     let operation = name_argument(arguments, 0)?;
     let object = argument(arguments, 1);
-    let pairs = match with_node(&object, |node| match node {
-        Node::AttributeList(pairs) => Some(pairs.clone()),
-        _ => None,
-    }) {
-        Some(Some(pairs)) => pairs,
-        _ => return Err(mismatch("AttributeList", &object).thrown()),
+    let Some(pairs) = attribute_list_pairs(&object) else {
+        return Err(mismatch("AttributeList", &object).thrown());
     };
     let key = argument(arguments, 2);
     let pair_value = |pair: &(Text, Text)| -> Peek<Value> {
-        let items = [push::text(lua, &pair.0)?, push::text(lua, &pair.1)?];
+        let items = vec![push::text(lua, &pair.0)?, push::text(lua, &pair.1)?];
         Ok(Value::Table(lua.create_sequence_from(items)?))
     };
     match operation.as_str() {
         "len" => Ok(vec![Value::Integer(pairs.len() as i64)]),
         "pairs" => {
-            let items = pairs.iter().map(pair_value).collect::<Peek<Vec<Value>>>()?;
+            let mut items = Vec::with_capacity(pairs.len());
+            for pair in &pairs {
+                items.push(pair_value(pair)?);
+            }
             Ok(vec![Value::Table(lua.create_sequence_from(items)?)])
         }
         "index" => match &key {
@@ -562,7 +585,7 @@ fn attributes(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
         "newindex" => {
             let value = argument(arguments, 3);
             let updated = set_attribute(cx, pairs, &key, &value)?;
-            set_node(&object, Node::AttributeList(updated));
+            set_attribute_list(&object, updated);
             Ok(Vec::new())
         }
         other => Err(PeekError::Thrown(format!(
@@ -715,7 +738,7 @@ fn versions(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
 /// Returns the text of a value without its formatting, as
 /// `pandoc.utils.stringify` does.
 fn stringify_value(cx: &Cx, value: &Value) -> Peek<String> {
-    let node = with_node(value, Node::type_name)
+    let node = node_type_name(value)
         .map(|type_name| cx.object(type_name, value).map_err(PeekError::thrown))
         .transpose()?;
     match node {

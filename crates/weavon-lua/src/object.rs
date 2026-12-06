@@ -93,37 +93,53 @@ macro_rules! kinds {
             }
         )*
 
-        /// Calls `f` with the base of the object in `userdata`.
-        fn with_any<R>(userdata: &AnyUserData, f: impl FnOnce(&Node) -> R) -> Option<R> {
+        /// Returns the Pandoc type name of an object userdata without borrowing it.
+        #[inline(never)]
+        fn type_name_any(userdata: &AnyUserData) -> Option<&'static str> {
+            let type_id = userdata.type_id()?;
             $(
-                if let Ok(object) = userdata.borrow::<Object<$kind>>() {
-                    return Some(f(&object.node));
+                if type_id == std::any::TypeId::of::<Object<$kind>>() {
+                    return Some($name);
                 }
             )*
             None
         }
 
-        /// Replaces the base of the object in `userdata`.
-        fn set_any(userdata: &AnyUserData, node: Node) -> bool {
+        /// Calls `f` with the base of the object in `userdata`.
+        #[inline(never)]
+        fn with_any_dyn(userdata: &AnyUserData, f: &mut dyn FnMut(&Node)) -> bool {
+            let Some(type_id) = userdata.type_id() else {
+                return false;
+            };
             $(
-                if let Ok(mut object) = userdata.borrow_mut::<Object<$kind>>() {
-                    object.node = node;
-                    return true;
+                if type_id == std::any::TypeId::of::<Object<$kind>>() {
+                    if let Ok(object) = userdata.borrow::<Object<$kind>>() {
+                        f(&object.node);
+                        return true;
+                    }
+                    return false;
                 }
             )*
             false
         }
 
         /// Makes a userdata value for `node`, with the type of its name.
+        #[inline(never)]
         pub(crate) fn new_object(lua: &Lua, node: Node) -> mlua::Result<Value> {
             match node.type_name() {
-                $($name => lua
-                    .create_userdata(Object::<$kind> { node, kind: PhantomData })
-                    .map(Value::UserData),)*
+                $($name => create_object::<$kind>(lua, node),)*
                 other => Err(mlua::Error::runtime(format!("no object type {other}"))),
             }
         }
     };
+}
+
+fn create_object<K: Kind>(lua: &Lua, node: Node) -> mlua::Result<Value> {
+    lua.create_userdata(Object::<K> {
+        node,
+        kind: PhantomData,
+    })
+    .map(Value::UserData)
 }
 
 kinds! {
@@ -152,16 +168,57 @@ pub(crate) const METAMETHODS: &str = "weavon.metamethods";
 /// They are Lua functions, not Rust functions: `mlua` raises an error of a
 /// Rust function as a userdata value, and a script must get a string.
 const COMMON_METAMETHODS: [&str; 5] = ["__index", "__newindex", "__eq", "__tostring", "__pairs"];
+const TYPED_METAMETHODS: [&str; 4] = ["__index", "__newindex", "__tostring", "__pairs"];
+
+#[inline(never)]
+fn meta_field_value(
+    lua: &Lua,
+    table_key: Option<&str>,
+    type_name: &str,
+    method: Option<&str>,
+) -> mlua::Result<Value> {
+    match method {
+        Some(name) => {
+            let metamethods: Table = match table_key {
+                Some(key) => lua.named_registry_value(key)?,
+                None => lua.named_registry_value(&format!("weavon.typed.{type_name}"))?,
+            };
+            metamethods.get::<Value>(name)
+        }
+        None => lua.create_string(type_name).map(Value::String),
+    }
+}
+
+fn register_meta_fields<T: UserData, F: UserDataFields<T>>(
+    fields: &mut F,
+    table_key: Option<&'static str>,
+    type_name: &'static str,
+    common: &'static [&'static str],
+    extra: &'static [&'static str],
+) {
+    let mut add = |field_name: &'static str, method: Option<&'static str>| {
+        fields.add_meta_field_with(field_name, move |lua| {
+            meta_field_value(lua, table_key, type_name, method)
+        });
+    };
+    for &name in common {
+        add(name, Some(name));
+    }
+    for &name in extra {
+        add(name, Some(name));
+    }
+    add("__name", None);
+}
 
 impl<K: Kind> UserData for Object<K> {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
-        for name in COMMON_METAMETHODS.iter().chain(K::EXTRA) {
-            fields.add_meta_field_with(*name, move |lua| {
-                let metamethods: Table = lua.named_registry_value(METAMETHODS)?;
-                metamethods.get::<Value>(*name)
-            });
-        }
-        fields.add_meta_field("__name", K::NAME);
+        register_meta_fields(
+            fields,
+            Some(METAMETHODS),
+            K::NAME,
+            &COMMON_METAMETHODS,
+            K::EXTRA,
+        );
     }
 }
 
@@ -171,35 +228,57 @@ pub(crate) fn typed_fields<T: UserData, F: UserDataFields<T>>(
     type_name: &'static str,
     extra: &'static [&'static str],
 ) {
-    for method in ["__index", "__newindex", "__tostring", "__pairs"]
-        .into_iter()
-        .chain(extra.iter().copied())
-    {
-        fields.add_meta_field_with(method, move |lua| {
-            let metamethods: Table =
-                lua.named_registry_value(&format!("weavon.typed.{type_name}"))?;
-            metamethods.get::<Value>(method)
-        });
+    register_meta_fields(fields, None, type_name, &TYPED_METAMETHODS, extra);
+}
+
+/// Returns the Pandoc type name of an object without borrowing its contents.
+pub(crate) fn node_type_name(value: &Value) -> Option<&'static str> {
+    match value {
+        Value::UserData(userdata) => type_name_any(userdata),
+        _ => None,
     }
-    fields.add_meta_field("__name", type_name);
 }
 
 /// Calls `f` with the base of an object. Returns `None` when `value` is not
 /// an object of this crate.
 pub(crate) fn with_node<R>(value: &Value, f: impl FnOnce(&Node) -> R) -> Option<R> {
-    match value {
-        Value::UserData(userdata) => with_any(userdata, f),
+    let Value::UserData(userdata) = value else {
+        return None;
+    };
+    let mut f = Some(f);
+    let mut out = None;
+    with_any_dyn(userdata, &mut |node| {
+        if let Some(f) = f.take() {
+            out = Some(f(node));
+        }
+    });
+    out
+}
+
+/// Reads the key-value pairs of an `AttributeList` object.
+#[inline(never)]
+pub(crate) fn attribute_list_pairs(value: &Value) -> Option<Vec<(Text, Text)>> {
+    let Value::UserData(userdata) = value else {
+        return None;
+    };
+    let object = userdata.borrow::<Object<AttributeListKind>>().ok()?;
+    match &object.node {
+        Node::AttributeList(pairs) => Some(pairs.clone()),
         _ => None,
     }
 }
 
-/// Replaces the base of an object. Returns `false` when `value` is not an
-/// object of this crate.
-pub(crate) fn set_node(value: &Value, node: Node) -> bool {
-    match value {
-        Value::UserData(userdata) => set_any(userdata, node),
-        _ => false,
-    }
+/// Replaces the key-value pairs of an `AttributeList` object.
+#[inline(never)]
+pub(crate) fn set_attribute_list(value: &Value, pairs: Vec<(Text, Text)>) -> bool {
+    let Value::UserData(userdata) = value else {
+        return false;
+    };
+    let Ok(mut object) = userdata.borrow_mut::<Object<AttributeListKind>>() else {
+        return false;
+    };
+    object.node = Node::AttributeList(pairs);
+    true
 }
 
 /// Returns the caching table of an object when it exists.
@@ -428,7 +507,7 @@ impl Cx<'_> {
             with_node(value, |node| self.clone_node(node))
                 .unwrap_or_else(|| Err(mismatch(type_name, value)))
         };
-        if with_node(value, Node::type_name) != Some(type_name) {
+        if node_type_name(value) != Some(type_name) {
             return Err(mismatch(type_name, value));
         }
         let Value::UserData(userdata) = value else {
@@ -465,7 +544,7 @@ impl Cx<'_> {
             };
             let _conversion = ConversionCache::install(self.lua);
             for value in &order {
-                if let Some(type_name) = with_node(value, Node::type_name) {
+                if let Some(type_name) = node_type_name(value) {
                     // The error, if any, comes again from the outer conversion.
                     let _ = self.object(type_name, value);
                     self.check_budget()?;

@@ -119,7 +119,7 @@ fn bounded_number(number: i64) -> usize {
 }
 
 fn magnitude(call: &Call, index: usize, name: &str) -> Peek<usize> {
-    let value = bounded_number(call.required(index, name, |v| call.cx.integral(v))?);
+    let value = bounded_number(call.integral(index, name)?);
     if value > LIMIT {
         return Err(size_error());
     }
@@ -223,7 +223,7 @@ fn concat(call: &Call) -> Peek<Doc> {
 
 pub(crate) fn call(call: &Call) -> Peek<Value> {
     let cx = call.cx;
-    let text = |index, name| call.required(index, name, |v| cx.text(v));
+    let text = |index, name| call.text(index, name);
     let doc = match call.name {
         "get" => return Ok(Value::Nil),
         "set" => return Err(PeekError::Thrown("Cannot set unknown property.".into())),
@@ -309,7 +309,7 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
                     )?);
                 }
                 "update_column" => {
-                    let column = call.required(1, "i", |v| cx.integral(v))?;
+                    let column = call.integral(1, "i")?;
                     if column < 0
                         && let Some(text) = doc.render_limited(LIMIT)
                         && !text.contains('\n')

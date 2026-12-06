@@ -41,7 +41,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
             Ok(push::blocks(lua, &sections)?)
         }
         "normalize_date" => {
-            let date = call.required(0, "date", |v| cx.text(v))?;
+            let date = call.text(0, "date")?;
             match normalize_date(&date) {
                 Some(date) => Ok(push::text(lua, &date)?),
                 None => Ok(Value::Nil),
@@ -52,7 +52,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
             Ok(push::text(lua, &sha1_hex(&input))?)
         }
         "to_roman_numeral" => {
-            let number = call.required(0, "n", |v| cx.integral(v))?;
+            let number = call.integral(0, "n")?;
             Ok(push::text(lua, &roman_numeral(number))?)
         }
         "slide_level" => {
@@ -554,7 +554,7 @@ pub(crate) fn sha1_hex(input: &[u8]) -> String {
 
 /// The blocks of a `Pandoc` object, or a value that can stand for blocks.
 pub(crate) fn document_blocks(cx: &Cx, value: &Value) -> Peek<Vec<Block>> {
-    if crate::object::with_node(value, crate::object::Node::type_name) == Some("Pandoc") {
+    if crate::object::node_type_name(value) == Some("Pandoc") {
         return Ok(cx.pandoc(value).map_err(PeekError::thrown)?.blocks);
     }
     cx.blocks_fuzzy(value)

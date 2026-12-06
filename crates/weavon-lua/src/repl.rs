@@ -34,18 +34,20 @@ impl Drop for DeferredStdout {
 
 /// Adds the Rust functions of the REPL to the table of the prelude.
 pub(crate) fn install(lua: &Lua, native: &Table) -> mlua::Result<()> {
-    native.set(
+    crate::push::set_value(
+        native,
         "repl_terminal",
-        lua.create_function(|_, ()| {
+        mlua::Value::Function(lua.create_function(|_, ()| {
             Ok(std::io::stdin().is_terminal() && std::io::stdout().is_terminal())
-        })?,
+        })?),
     )?;
-    native.set(
+    crate::push::set_value(
+        native,
         "repl_banner",
-        lua.create_function(|lua, ()| {
+        mlua::Value::Function(lua.create_function(|lua, ()| {
             banner(lua, std::io::stdout().is_terminal());
             Ok(())
-        })?,
+        })?),
     )?;
     Ok(())
 }

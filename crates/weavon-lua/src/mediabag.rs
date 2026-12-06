@@ -22,14 +22,14 @@ pub(crate) fn bytes(cx: &Cx, value: &Value) -> Peek<mlua::LuaString> {
 pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
     let cx = call.cx;
     let lua = cx.lua;
-    let text = |index, name| call.required(index, name, |v| cx.text(v));
+    let text = |index, name| call.text(index, name);
     match call.name {
         "insert" => {
             let path = text(0, "filepath")?;
             let mime_type = if is_none(&call.argument(1)) {
                 Some(text(1, "mimetype")?)
             } else {
-                call.optional(1, "mimetype", |v| cx.text(v))?
+                call.opt_text(1, "mimetype")?
             }
             .unwrap_or_else(|| {
                 mime::by_path(&path)
@@ -79,13 +79,13 @@ pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
             for (path, mime, len, contents) in snapshot {
                 let entry = lua.create_table()?;
                 if let Some(contents) = contents {
-                    entry.raw_set(1, path.as_str())?;
-                    entry.raw_set(2, mime.as_str())?;
-                    entry.raw_set(3, lua.create_string(contents)?)?;
+                    push::raw_set_index(&entry, 1, push::text(lua, &path)?)?;
+                    push::raw_set_index(&entry, 2, push::text(lua, &mime)?)?;
+                    push::raw_set_index(&entry, 3, Value::String(lua.create_string(contents)?))?;
                 } else {
-                    entry.raw_set("path", path.as_str())?;
-                    entry.raw_set("type", mime.as_str())?;
-                    entry.raw_set("length", len)?;
+                    push::raw_set_text(lua, &entry, "path", path.as_str())?;
+                    push::raw_set_text(lua, &entry, "type", mime.as_str())?;
+                    push::raw_set_value(&entry, "length", Value::Integer(len as i64))?;
                 }
                 items.push(Value::Table(entry));
             }
@@ -113,7 +113,7 @@ pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
             pair(lua, &mime, &bytes)
         }
         "fill" => {
-            let mut doc = call.required(0, "doc", |v| cx.pandoc(v))?;
+            let mut doc = call.pandoc(0, "doc")?;
             check_document(cx, &doc)?;
             host.system(|context| {
                 walk_inlines_mut(&mut doc, |inline| fill_image(host, context, inline));
@@ -123,7 +123,7 @@ pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
         }
         "write" => {
             let dir = text(0, "dir")?;
-            let path = call.optional(1, "fp", |v| cx.text(v))?;
+            let path = call.opt_text(1, "fp")?;
             host.require_full("pandoc.mediabag.write")?;
             host.system(|context| write_items(context, &dir, path.as_deref()))?;
             Ok(vec![])

@@ -11,9 +11,7 @@ use weavon_ast::{
 };
 
 use crate::object::{Node, new_object};
-use crate::peek::{
-    Cx, LuaText, Peek, PeekError, all_choices, is_none_or_nil, none, retrieving, within,
-};
+use crate::peek::{Cx, LuaText, Peek, PeekError, all_choices, is_none_or_nil, none, retrieving};
 use crate::push;
 
 /// The arguments of one call of a function of the `pandoc` module.
@@ -33,14 +31,10 @@ impl Call<'_> {
     }
 
     fn in_context<T>(&self, parameter: &str, result: Peek<T>) -> Peek<T> {
-        let result = within(
-            || format!("retrieving function argument {parameter}"),
-            result,
-        );
-        within(
-            || format!("retrieving arguments for function {}", self.name),
-            result,
-        )
+        match result {
+            Ok(value) => Ok(value),
+            Err(error) => Err(error.with_argument(parameter, self.name)),
+        }
     }
 
     /// Reads a required argument.
@@ -50,7 +44,9 @@ impl Call<'_> {
         parameter: &str,
         read: impl FnOnce(&Value) -> Peek<T>,
     ) -> Peek<T> {
-        self.in_context(parameter, read(&self.argument(index)))
+        let missing = none();
+        let value = self.arguments.get(index).unwrap_or(&missing);
+        self.in_context(parameter, read(value))
     }
 
     /// Reads an optional argument: `nil` and a missing argument give `None`.
@@ -60,31 +56,68 @@ impl Call<'_> {
         parameter: &str,
         read: impl FnOnce(&Value) -> Peek<T>,
     ) -> Peek<Option<T>> {
-        let value = self.argument(index);
-        if is_none_or_nil(&value) {
+        let Some(value) = self.arguments.get(index) else {
+            return Ok(None);
+        };
+        if is_none_or_nil(value) {
             return Ok(None);
         }
-        self.in_context(parameter, read(&value)).map(Some)
+        self.in_context(parameter, read(value)).map(Some)
     }
 
-    fn inlines(&self, index: usize, parameter: &str) -> Peek<Vec<Inline>> {
+    #[inline(never)]
+    pub(crate) fn inlines(&self, index: usize, parameter: &str) -> Peek<Vec<Inline>> {
         self.required(index, parameter, |v| self.cx.inlines_fuzzy(v))
     }
 
-    fn blocks(&self, index: usize, parameter: &str) -> Peek<Vec<Block>> {
+    #[inline(never)]
+    pub(crate) fn opt_inlines(&self, index: usize, parameter: &str) -> Peek<Option<Vec<Inline>>> {
+        self.optional(index, parameter, |v| self.cx.inlines_fuzzy(v))
+    }
+
+    #[inline(never)]
+    pub(crate) fn blocks(&self, index: usize, parameter: &str) -> Peek<Vec<Block>> {
         self.required(index, parameter, |v| self.cx.blocks_fuzzy(v))
     }
 
-    fn text(&self, index: usize, parameter: &str) -> Peek<weavon_ast::Text> {
+    #[inline(never)]
+    pub(crate) fn opt_blocks(&self, index: usize, parameter: &str) -> Peek<Option<Vec<Block>>> {
+        self.optional(index, parameter, |v| self.cx.blocks_fuzzy(v))
+    }
+
+    #[inline(never)]
+    pub(crate) fn pandoc(&self, index: usize, parameter: &str) -> Peek<Pandoc> {
+        self.required(index, parameter, |v| self.cx.pandoc(v))
+    }
+
+    #[inline(never)]
+    pub(crate) fn text(&self, index: usize, parameter: &str) -> Peek<weavon_ast::Text> {
         self.required(index, parameter, |v| self.cx.text(v))
     }
 
+    #[inline(never)]
+    pub(crate) fn opt_text(&self, index: usize, parameter: &str) -> Peek<Option<weavon_ast::Text>> {
+        self.optional(index, parameter, |v| self.cx.text(v))
+    }
+
+    #[inline(never)]
+    pub(crate) fn integral(&self, index: usize, parameter: &str) -> Peek<i64> {
+        self.required(index, parameter, |v| self.cx.integral(v))
+    }
+
+    #[inline(never)]
+    pub(crate) fn opt_integral(&self, index: usize, parameter: &str) -> Peek<Option<i64>> {
+        self.optional(index, parameter, |v| self.cx.integral(v))
+    }
+
+    #[inline(never)]
     fn attr(&self, index: usize) -> Peek<Attr> {
         Ok(self
             .optional(index, "attr", |v| self.cx.attr(v))?
             .unwrap_or_default())
     }
 
+    #[inline(never)]
     fn rows(&self, index: usize, parameter: &str) -> Peek<Vec<Row>> {
         Ok(self
             .optional(index, parameter, |v| self.cx.rows(v))?
@@ -262,7 +295,7 @@ pub(crate) fn construct(call: &Call) -> Peek<Value> {
             block(call, Block::figure(call.attr(2)?, caption, content))
         }
         "Header" => {
-            let level = call.required(0, "level", |v| cx.integral(v))?;
+            let level = call.integral(0, "level")?;
             let content = call.inlines(1, "content")?;
             block(call, Block::header(level, call.attr(2)?, content))
         }
@@ -316,8 +349,8 @@ pub(crate) fn construct(call: &Call) -> Peek<Value> {
             object(call, Node::AttributeList(pairs))
         }
         "Caption" => {
-            let long = call.optional(0, "long", |v| cx.blocks_fuzzy(v))?;
-            let short = call.optional(1, "short", |v| cx.inlines_fuzzy(v))?;
+            let long = call.opt_blocks(0, "long")?;
+            let short = call.opt_inlines(1, "short")?;
             object(
                 call,
                 Node::Caption(Caption {
@@ -329,8 +362,8 @@ pub(crate) fn construct(call: &Call) -> Peek<Value> {
         "Cell" => {
             let content = call.blocks(0, "blocks")?;
             let align = call.optional(1, "align", |v| cx.alignment(v))?;
-            let row_span = call.optional(2, "rowspan", |v| cx.integral(v))?;
-            let col_span = call.optional(3, "colspan", |v| cx.integral(v))?;
+            let row_span = call.opt_integral(2, "rowspan")?;
+            let col_span = call.opt_integral(3, "colspan")?;
             let attr = call.attr(4)?;
             let default = Cell::default();
             object(
@@ -347,10 +380,10 @@ pub(crate) fn construct(call: &Call) -> Peek<Value> {
         "Citation" => {
             let id = call.text(0, "id")?;
             let mode = call.required(1, "mode", |v| cx.citation_mode(v))?;
-            let prefix = call.optional(2, "prefix", |v| cx.inlines_fuzzy(v))?;
-            let suffix = call.optional(3, "suffix", |v| cx.inlines_fuzzy(v))?;
-            let note_num = call.optional(4, "note_num", |v| cx.integral(v))?;
-            let hash = call.optional(5, "hash", |v| cx.integral(v))?;
+            let prefix = call.opt_inlines(2, "prefix")?;
+            let suffix = call.opt_inlines(3, "suffix")?;
+            let note_num = call.opt_integral(4, "note_num")?;
+            let hash = call.opt_integral(5, "hash")?;
             object(
                 call,
                 Node::Citation(Citation {
@@ -364,7 +397,7 @@ pub(crate) fn construct(call: &Call) -> Peek<Value> {
             )
         }
         "ListAttributes" => {
-            let start = call.optional(0, "start", |v| cx.integral(v))?;
+            let start = call.opt_integral(0, "start")?;
             let style = call.optional(1, "style", |v| cx.number_style(v))?;
             let delim = call.optional(2, "delimiter", |v| cx.number_delim(v))?;
             object(

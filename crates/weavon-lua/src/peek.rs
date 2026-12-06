@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use mlua::{Lua, Table, Value};
 use weavon_ast::{Block, Inline, Text};
 
-use crate::object::{Node, with_node};
+use crate::object::{Node, node_type_name};
 use crate::runtime;
 
 /// One item of a definition list: the term and its definitions.
@@ -43,13 +43,21 @@ pub(crate) type Peek<T> = Result<T, PeekError>;
 impl PeekError {
     /// Makes a failure with no context.
     pub(crate) fn failure(message: impl Into<String>) -> Self {
+        Self::failure_string(message.into())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn failure_string(message: String) -> Self {
         PeekError::Failure {
-            message: message.into(),
+            message,
             context: Vec::new(),
         }
     }
 
     /// Returns the text that Lua code sees.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn text(&self) -> String {
         match self {
             PeekError::Thrown(message) => message.clone(),
@@ -65,12 +73,110 @@ impl PeekError {
     }
 
     /// Makes the error final: no caller adds a context after this.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn thrown(self) -> Self {
         PeekError::Thrown(self.text())
+    }
+
+    /// Appends one context line to a failure.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn with_context(self, line: String) -> Self {
+        match self {
+            PeekError::Failure {
+                message,
+                mut context,
+            } => {
+                context.push(line);
+                PeekError::Failure { message, context }
+            }
+            thrown => thrown,
+        }
+    }
+
+    /// Appends `retrieving WHAT` to a failure.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn with_retrieving(self, what: &str) -> Self {
+        match self {
+            PeekError::Failure {
+                message,
+                mut context,
+            } => {
+                context.push(format!("retrieving {what}"));
+                PeekError::Failure { message, context }
+            }
+            thrown => thrown,
+        }
+    }
+
+    /// Appends function argument and function contexts to a failure.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn with_argument(self, parameter: &str, function: &str) -> Self {
+        match self {
+            PeekError::Failure {
+                message,
+                mut context,
+            } => {
+                context.push(format!("retrieving function argument {parameter}"));
+                context.push(format!("retrieving arguments for function {function}"));
+                PeekError::Failure { message, context }
+            }
+            thrown => thrown,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn with_index(self, index: usize) -> Self {
+        match self {
+            PeekError::Failure {
+                message,
+                mut context,
+            } => {
+                context.push(format!("retrieving index {index}"));
+                PeekError::Failure { message, context }
+            }
+            thrown => thrown,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn with_raw_field(self, name: &str) -> Self {
+        match self {
+            PeekError::Failure {
+                message,
+                mut context,
+            } => {
+                context.push(format!("retrieving raw field '{name}'"));
+                PeekError::Failure { message, context }
+            }
+            thrown => thrown,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn with_raw_index(self, index: usize) -> Self {
+        match self {
+            PeekError::Failure {
+                message,
+                mut context,
+            } => {
+                context.push(format!("retrieving raw index '{index}'"));
+                PeekError::Failure { message, context }
+            }
+            thrown => thrown,
+        }
     }
 }
 
 impl From<mlua::Error> for PeekError {
+    #[cold]
+    #[inline(never)]
     fn from(error: mlua::Error) -> Self {
         PeekError::Thrown(runtime::message(&error))
     }
@@ -78,24 +184,19 @@ impl From<mlua::Error> for PeekError {
 
 /// Adds a context to a failure.
 pub(crate) fn within<T>(context: impl FnOnce() -> String, result: Peek<T>) -> Peek<T> {
-    result.map_err(|error| match error {
-        PeekError::Failure {
-            message,
-            context: mut items,
-        } => {
-            items.push(context());
-            PeekError::Failure {
-                message,
-                context: items,
-            }
-        }
-        thrown => thrown,
-    })
+    match result {
+        Ok(value) => Ok(value),
+        Err(error @ PeekError::Failure { .. }) => Err(error.with_context(context())),
+        Err(thrown) => Err(thrown),
+    }
 }
 
 /// Adds the context `retrieving WHAT` to a failure.
 pub(crate) fn retrieving<T>(what: &str, result: Peek<T>) -> Peek<T> {
-    within(|| format!("retrieving {what}"), result)
+    match result {
+        Ok(value) => Ok(value),
+        Err(error) => Err(error.with_retrieving(what)),
+    }
 }
 
 /// Returns `first` when it converts, and the result of `second` when it
@@ -107,10 +208,22 @@ fn or_else<T>(first: Peek<T>, second: impl FnOnce() -> Peek<T>) -> Peek<T> {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn all_choices_error(error: PeekError) -> PeekError {
+    match error {
+        PeekError::Failure { .. } => PeekError::failure("all choices failed"),
+        thrown => thrown,
+    }
+}
+
 /// Replaces the failure of the last form of a `choice` list with the
 /// failure that `choice` of `hslua-marshalling` gives.
 pub(crate) fn all_choices<T>(result: Peek<T>) -> Peek<T> {
-    or_else(result, || Err(PeekError::failure("all choices failed")))
+    match result {
+        Ok(value) => Ok(value),
+        Err(error) => Err(all_choices_error(error)),
+    }
 }
 
 /// Converts a failure to `None`. A Lua error stays an error.
@@ -182,11 +295,13 @@ pub(crate) fn metatable_name(table: &Table) -> Option<String> {
 
 /// Returns the type of a value for a message: the `__name` of its
 /// metatable, or the name of its Lua type.
+#[cold]
+#[inline(never)]
 pub(crate) fn described_type(value: &Value) -> String {
     match value {
         Value::Table(table) => metatable_name(table).unwrap_or_else(|| "table".to_string()),
         Value::UserData(userdata) => {
-            if let Some(name) = with_node(value, Node::type_name) {
+            if let Some(name) = node_type_name(value) {
                 return name.to_string();
             }
             match userdata.type_name() {
@@ -199,6 +314,8 @@ pub(crate) fn described_type(value: &Value) -> String {
 }
 
 /// Makes the failure `EXPECTED expected, got TYPE`.
+#[cold]
+#[inline(never)]
 pub(crate) fn mismatch(expected: &str, value: &Value) -> PeekError {
     PeekError::failure(format!(
         "{expected} expected, got {}",
@@ -299,40 +416,57 @@ impl Cx<'_> {
     }
 
     /// Reads a constructor name of a type with no fields.
-    fn read<T>(&self, value: &Value, parse: impl Fn(&str) -> Option<T>) -> Peek<T> {
+    fn read<T>(&self, value: &Value, parse: fn(&str) -> Option<T>) -> Peek<T> {
         let text = self.text(value)?;
-        parse(text.trim()).ok_or_else(|| PeekError::failure(format!("Could not read: {text}")))
+        parse(text.trim()).ok_or_else(|| could_not_read(&text))
     }
 
-    /// Reads a list: a table whose items are at the indices 1 to its raw
-    /// length.
-    pub(crate) fn list<T>(&self, value: &Value, item: impl Fn(&Value) -> Peek<T>) -> Peek<Vec<T>> {
-        let read = || {
+    #[inline(never)]
+    fn for_each_list_item(
+        &self,
+        value: &Value,
+        visit: &mut dyn FnMut(&Value) -> Peek<()>,
+    ) -> Peek<()> {
+        let mut read = || {
             let Value::Table(table) = value else {
                 return Err(mismatch("table", value));
             };
             let length = table.raw_len();
             self.charge(length, 0)?;
-            let mut items = Vec::new();
             for index in 1..=length {
                 let element: Value = table.raw_get(index)?;
-                items.push(within(
-                    || format!("retrieving index {index}"),
-                    item(&element),
-                )?);
+                visit(&element).map_err(|error| error.with_index(index))?;
             }
-            Ok(items)
+            Ok(())
         };
         retrieving("list", read())
     }
 
+    /// Reads a list: a table whose items are at the indices 1 to its raw
+    /// length.
+    pub(crate) fn list<T>(&self, value: &Value, item: impl Fn(&Value) -> Peek<T>) -> Peek<Vec<T>> {
+        let mut items = Vec::new();
+        self.for_each_list_item(value, &mut |element| {
+            items.push(item(element)?);
+            Ok(())
+        })?;
+        Ok(items)
+    }
+
     /// Returns the table of a value, or the Lua error of a raw access to a
     /// value that is not a table.
+    #[inline(never)]
     fn raw_table<'v>(&self, value: &'v Value) -> Peek<&'v Table> {
         match value {
             Value::Table(table) => Ok(table),
             other => Err(mismatch("table", other).thrown()),
         }
+    }
+
+    #[inline(never)]
+    fn raw_pair(&self, value: &Value) -> Peek<(Value, Value)> {
+        let table = self.raw_table(value)?;
+        Ok((table.raw_get::<Value>(1)?, table.raw_get::<Value>(2)?))
     }
 
     fn pair<A, B>(
@@ -341,21 +475,41 @@ impl Cx<'_> {
         first: impl Fn(&Value) -> Peek<A>,
         second: impl Fn(&Value) -> Peek<B>,
     ) -> Peek<(A, B)> {
+        let (a, b) = self.raw_pair(value)?;
+        Ok((first(&a)?, second(&b)?))
+    }
+
+    #[inline(never)]
+    fn raw_field(&self, value: &Value, name: &str) -> Peek<Value> {
         let table = self.raw_table(value)?;
-        let a = first(&table.raw_get::<Value>(1)?)?;
-        let b = second(&table.raw_get::<Value>(2)?)?;
-        Ok((a, b))
+        Ok(table.raw_get(name)?)
     }
 
     fn field<T>(&self, value: &Value, name: &str, read: impl Fn(&Value) -> Peek<T>) -> Peek<T> {
-        let table = self.raw_table(value)?;
-        let item: Value = table.raw_get(name)?;
-        within(|| format!("retrieving raw field '{name}'"), read(&item))
+        let item = self.raw_field(value, name)?;
+        read(&item).map_err(|error| error.with_raw_field(name))
     }
 
     fn index<T>(&self, table: &Table, index: usize, read: impl Fn(&Value) -> Peek<T>) -> Peek<T> {
         let item: Value = table.raw_get(index)?;
-        within(|| format!("retrieving raw index '{index}'"), read(&item))
+        read(&item).map_err(|error| error.with_raw_index(index))
+    }
+
+    #[inline(never)]
+    fn for_each_pair(
+        &self,
+        value: &Value,
+        visit: &mut dyn FnMut(&Value, &Value) -> Peek<()>,
+    ) -> Peek<()> {
+        let Value::Table(table) = value else {
+            return Err(mismatch("table", value));
+        };
+        for pair in table.pairs::<Value, Value>() {
+            self.charge(1, 0)?;
+            let (k, v) = pair?;
+            retrieving("key-value pair", visit(&k, &v))?;
+        }
+        Ok(())
     }
 
     fn key_value_pairs<K, V>(
@@ -364,20 +518,13 @@ impl Cx<'_> {
         key: impl Fn(&Value) -> Peek<K>,
         item: impl Fn(&Value) -> Peek<V>,
     ) -> Peek<Vec<(K, V)>> {
-        let Value::Table(table) = value else {
-            return Err(mismatch("table", value));
-        };
         let mut pairs = Vec::new();
-        for pair in table.pairs::<Value, Value>() {
-            self.charge(1, 0)?;
-            let (k, v) = pair?;
-            let read = || {
-                let k = retrieving("key", key(&k))?;
-                let v = retrieving("value", item(&v))?;
-                Ok((k, v))
-            };
-            pairs.push(retrieving("key-value pair", read())?);
-        }
+        self.for_each_pair(value, &mut |k, v| {
+            let k = retrieving("key", key(k))?;
+            let v = retrieving("value", item(v))?;
+            pairs.push((k, v));
+            Ok(())
+        })?;
         Ok(pairs)
     }
 
@@ -505,7 +652,15 @@ impl Cx<'_> {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn could_not_read(text: &str) -> PeekError {
+    PeekError::failure(format!("Could not read: {text}"))
+}
+
 /// Returns the message of the error for a value that is nested too deep.
+#[cold]
+#[inline(never)]
 pub(crate) fn depth_message(max_depth: usize) -> String {
     format!("the value is nested deeper than the limit of {max_depth} levels")
 }

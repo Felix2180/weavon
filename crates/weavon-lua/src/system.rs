@@ -32,7 +32,7 @@ pub(crate) fn call(
         name: haskell_name(name),
         arguments,
     };
-    let path = |index: usize, parameter: &str| call.required(index, parameter, |v| cx.text(v));
+    let path = |index: usize, parameter: &str| call.text(index, parameter);
     let text = |value: &str| -> Peek<Vec<Value>> { Ok(vec![push::text(lua, value)?]) };
     let truthy = |index: usize| {
         let value = call.argument(index);

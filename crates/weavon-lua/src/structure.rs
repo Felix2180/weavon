@@ -93,7 +93,7 @@ fn sections(call: &Call) -> Peek<Value> {
 
 fn split(call: &Call) -> Peek<Value> {
     let cx = call.cx;
-    let doc = call.required(0, "doc", |v| cx.pandoc(v))?;
+    let doc = call.pandoc(0, "doc")?;
     check_document(cx, &doc)?;
     let defaults = ChunkOptions::default();
     let mut path = defaults.path_template.to_owned();

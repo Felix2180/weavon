@@ -258,15 +258,15 @@ fn push_field(lua: &Lua, field: &Field, max_depth: usize) -> mlua::Result<Value>
         Field::Set(items) => {
             let table = lua.create_table()?;
             for item in items {
-                table.set(*item, true)?;
+                push::set_value(&table, item, Value::Boolean(true))?;
             }
             Value::Table(table)
         }
         Field::Math(method, None) => push::text(lua, method)?,
         Field::Math(method, Some(url)) => {
             let table = lua.create_table()?;
-            table.set("method", *method)?;
-            table.set("url", *url)?;
+            push::set_text(lua, &table, "method", method)?;
+            push::set_text(lua, &table, "url", url)?;
             Value::Table(table)
         }
         Field::Variables(context) => Value::Table(push_context(lua, context, 1, max_depth)?),

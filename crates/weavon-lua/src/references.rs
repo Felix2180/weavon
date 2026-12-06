@@ -19,7 +19,7 @@ use crate::walk::check_document;
 
 pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
     let cx = call.cx;
-    let mut doc = call.required(0, "doc", |v| cx.pandoc(v))?;
+    let mut doc = call.pandoc(0, "doc")?;
     check_document(cx, &doc)?;
     let hook = host
         .environment
@@ -65,8 +65,8 @@ fn cited_ids(doc: &mut Pandoc) -> (HashSet<weavon_ast::Text>, bool) {
 fn push_reference(cx: &Cx, reference: &Reference<Vec<Markup>>) -> Peek<Value> {
     let lua = cx.lua;
     let table = lua.create_table()?;
-    table.raw_set("id", reference.id.as_str())?;
-    table.raw_set("type", reference.kind.as_str())?;
+    push::raw_set_text(lua, &table, "id", reference.id.as_str())?;
+    push::raw_set_text(lua, &table, "type", reference.kind.as_str())?;
     for (key, value) in &reference.variables {
         let value = match value {
             Val::Text(text) => push::text(lua, text)?,
@@ -79,7 +79,7 @@ fn push_reference(cx: &Cx, reference: &Reference<Vec<Markup>>) -> Peek<Value> {
             Val::Names(names) => push::list(lua, names, push_name)?,
             Val::Date(date) => push_date(lua, date)?,
         };
-        table.raw_set(key.as_str(), value)?;
+        push::raw_set_value(&table, key.as_str(), value)?;
     }
     Ok(Value::Table(table))
 }
@@ -95,14 +95,14 @@ fn push_name(lua: &Lua, name: &Name) -> mlua::Result<Value> {
         ("literal", &name.literal),
     ] {
         if let Some(text) = text {
-            table.raw_set(key, text.as_str())?;
+            push::raw_set_text(lua, &table, key, text.as_str())?;
         }
     }
     if name.comma_suffix {
-        table.raw_set("comma-suffix", true)?;
+        push::raw_set_value(&table, "comma-suffix", Value::Boolean(true))?;
     }
     if name.static_ordering {
-        table.raw_set("static-ordering", true)?;
+        push::raw_set_value(&table, "static-ordering", Value::Boolean(true))?;
     }
     Ok(Value::Table(table))
 }
@@ -112,15 +112,15 @@ fn push_date(lua: &Lua, date: &Date) -> mlua::Result<Value> {
     let parts = push::list(lua, &date.parts, |lua, part| {
         push::list(lua, &part.0, |_, n| Ok(Value::Integer(*n)))
     })?;
-    table.raw_set("date-parts", parts)?;
+    push::raw_set_value(&table, "date-parts", parts)?;
     if date.circa {
-        table.raw_set("circa", true)?;
+        push::raw_set_value(&table, "circa", Value::Boolean(true))?;
     }
     if let Some(season) = date.season {
-        table.raw_set("season", season)?;
+        push::raw_set_value(&table, "season", Value::Integer(season))?;
     }
     if let Some(literal) = &date.literal {
-        table.raw_set("literal", literal.as_str())?;
+        push::raw_set_text(lua, &table, "literal", literal.as_str())?;
     }
     Ok(Value::Table(table))
 }
