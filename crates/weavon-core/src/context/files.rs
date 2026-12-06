@@ -219,6 +219,32 @@ pub fn write_real_media_file(root_dir: &str, rel_path: &str, contents: &[u8]) ->
     }
 }
 
+#[cfg(any(not(unix), test))]
+pub(super) fn check_nofollow_symlink_metadata(
+    path: &Path,
+    sym_meta: &std::fs::Metadata,
+) -> io::Result<()> {
+    if sym_meta.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{}: not a regular file", path.display()),
+        ));
+    }
+    if sym_meta.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::IsADirectory,
+            format!("{}: is a directory", path.display()),
+        ));
+    }
+    if !sym_meta.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{}: not a regular file", path.display()),
+        ));
+    }
+    Ok(())
+}
+
 /// Opens a regular file without following a final symbolic link and without
 /// blocking on FIFOs or devices.
 ///
@@ -233,12 +259,7 @@ pub fn open_regular_nofollow(path: &Path) -> io::Result<std::fs::File> {
     #[cfg(not(unix))]
     let file = {
         let sym_meta = std::fs::symlink_metadata(path)?;
-        if sym_meta.file_type().is_symlink() || !sym_meta.file_type().is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{}: not a regular file", path.display()),
-            ));
-        }
+        check_nofollow_symlink_metadata(path, &sym_meta)?;
         std::fs::File::open(path)?
     };
     let meta = file.metadata()?;

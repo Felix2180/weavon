@@ -674,3 +674,131 @@ fn chunking_keeps_tight_code_fragments_links_under_overlap_table_headers_and_ric
         fig_chunks[0].markdown
     );
 }
+
+#[test]
+fn huge_single_code_line_splits_efficiently_within_budget() {
+    let payload: String = (0..40_000)
+        .map(|i| char::from(b'a' + (i % 26) as u8))
+        .collect();
+    let doc = Pandoc {
+        meta: Meta::default(),
+        blocks: vec![Block::code_block(
+            Attr::new("", vec!["txt".into()], vec![]),
+            payload.clone().into(),
+        )],
+    };
+    let started = std::time::Instant::now();
+    let chunks = chunk_document(
+        &doc,
+        &ChunkOptions {
+            max_tokens: 32,
+            overlap_tokens: 0,
+            ..ChunkOptions::default()
+        },
+        &mut native(),
+    )
+    .unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "splitting a 40k-char code line took too long: {:?}",
+        started.elapsed()
+    );
+    assert!(chunks.len() > 100);
+    let mut reconstructed = String::new();
+    for chunk in &chunks {
+        assert!(
+            chunk.token_estimate <= 32,
+            "code chunk exceeded max_tokens=32: {} -> {}",
+            chunk.token_estimate,
+            chunk.markdown
+        );
+        let lines: Vec<&str> = chunk.markdown.lines().collect();
+        assert_eq!(
+            lines.len(),
+            3,
+            "unexpected fence layout: {}",
+            chunk.markdown
+        );
+        assert!(lines[0].starts_with("```"));
+        assert_eq!(lines[2], "```");
+        reconstructed.push_str(lines[1]);
+    }
+    assert_eq!(reconstructed, payload);
+}
+
+#[test]
+fn oversized_table_row_preserves_header_and_row_structure() {
+    let long_desc = (0..30)
+        .map(|i| format!("detail{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let md = format!("| Metric | Description |\n|---|---|\n| latency | {long_desc} |\n");
+    let chunks = chunk_document(
+        &read(&md),
+        &ChunkOptions {
+            max_tokens: 28,
+            overlap_tokens: 0,
+            ..ChunkOptions::default()
+        },
+        &mut native(),
+    )
+    .unwrap();
+    assert!(
+        chunks.len() >= 2,
+        "expected oversized table row to split across chunks: {chunks:#?}"
+    );
+    for chunk in &chunks {
+        assert!(
+            chunk.token_estimate <= 28,
+            "table chunk exceeded max_tokens=28: {} -> {}",
+            chunk.token_estimate,
+            chunk.markdown
+        );
+        let lines: Vec<&str> = chunk.markdown.lines().collect();
+        assert_eq!(
+            lines.len(),
+            3,
+            "expected structured header + separator + row, got:\n{}",
+            chunk.markdown
+        );
+        assert!(lines[0].contains("Metric") && lines[0].contains("Description"));
+        assert!(
+            is_pipe_separator_line(lines[1]),
+            "missing separator: {}",
+            lines[1]
+        );
+        assert!(
+            lines[2].starts_with("| ") && lines[2].ends_with(" |"),
+            "malformed table row: {}",
+            lines[2]
+        );
+    }
+    let combined = chunks
+        .iter()
+        .map(|c| c.markdown.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(combined.contains("latency"));
+    assert!(combined.contains("detail0") && combined.contains("detail29"));
+
+    // Even under a tiny budget where header plus row cannot fit together,
+    // table newlines must not be flattened into a single line.
+    let tiny_chunks = chunk_document(
+        &read(&md),
+        &ChunkOptions {
+            max_tokens: 10,
+            overlap_tokens: 0,
+            ..ChunkOptions::default()
+        },
+        &mut native(),
+    )
+    .unwrap();
+    assert!(tiny_chunks.len() > 2);
+    for chunk in &tiny_chunks {
+        assert!(
+            !chunk.markdown.contains("| |---"),
+            "table separator was collapsed onto header line: {}",
+            chunk.markdown
+        );
+    }
+}

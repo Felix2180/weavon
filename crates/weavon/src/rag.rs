@@ -623,13 +623,29 @@ fn split_code_line(
     let byte_end = |char_idx: usize| char_offsets.get(char_idx).copied().unwrap_or(line.len());
     let mut parts = Vec::new();
     let mut start_char = 0;
+    // `estimate_tokens` is at least `chars / 8`, so capping the initial search
+    // window keeps splitting `O(N log B)` instead of `O(N^2)` on long lines.
+    let initial_cap = max_tokens.saturating_mul(8).max(1);
     while start_char < total_chars {
         let start_byte = char_offsets[start_char];
         let remaining = total_chars - start_char;
         let mut lo = 1usize;
-        let mut hi = remaining;
+        let mut hi = remaining.min(initial_cap);
         let mut best_len = 1usize;
         let mut best_rendered = None;
+        while hi < remaining {
+            let end_byte = byte_end(start_char + hi);
+            let rendered = render_code(&line[start_byte..end_byte], context)?;
+            if estimate_tokens(&rendered) <= max_tokens {
+                best_len = hi;
+                best_rendered = Some(rendered);
+                lo = hi + 1;
+                hi = remaining.min(hi.saturating_mul(2));
+            } else {
+                hi -= 1;
+                break;
+            }
+        }
         while lo <= hi {
             let mid = lo + (hi - lo) / 2;
             let end_byte = byte_end(start_char + mid);
@@ -719,11 +735,13 @@ fn split_table(table: &Table, max_tokens: usize, context: &mut Context) -> Resul
         if group.is_empty() {
             return Ok(());
         }
-        let rendered = render_group(group, context)?;
+        let rendered = render_group(group.clone(), context)?;
         if estimate_tokens(&rendered) <= max_tokens {
             parts.push(rendered);
         } else {
-            parts.extend(split_words(&rendered, max_tokens, max_tokens));
+            parts.extend(split_oversized_table_group(
+                table, &group, &rendered, max_tokens, context,
+            )?);
         }
         Ok(())
     };
@@ -739,6 +757,177 @@ fn split_table(table: &Table, max_tokens: usize, context: &mut Context) -> Resul
         }
     }
     push_group(group, &mut parts, context)?;
+    Ok(parts)
+}
+
+#[cfg(test)]
+fn is_pipe_separator_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.starts_with('|')
+        && trimmed.ends_with('|')
+        && trimmed.contains('-')
+        && trimmed
+            .bytes()
+            .all(|b| matches!(b, b'|' | b'-' | b':' | b' ' | b'\t'))
+}
+
+fn format_pipe_row(cells: &[String]) -> String {
+    let mut out = String::from("| ");
+    for (idx, cell) in cells.iter().enumerate() {
+        if idx > 0 {
+            out.push_str(" | ");
+        }
+        out.push_str(cell);
+    }
+    out.push_str(" |");
+    out
+}
+
+fn format_pipe_separator(cols: usize) -> String {
+    let dashes = vec!["---".to_owned(); cols];
+    format_pipe_row(&dashes)
+}
+
+fn render_cell_inline(cell: &weavon_ast::Cell, context: &mut Context) -> Result<String> {
+    if cell.content.is_empty() {
+        return Ok(String::new());
+    }
+    let rendered = render(cell.content.clone(), context)?;
+    let collapsed = rendered
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    Ok(collapsed.replace('|', "\\|"))
+}
+
+fn split_lines_preserving_breaks(rendered: &str, max_tokens: usize) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    for line in rendered.lines() {
+        if estimate_tokens(line) > max_tokens {
+            if !current.is_empty() {
+                parts.push(std::mem::take(&mut current));
+            }
+            parts.extend(split_words(line, max_tokens, max_tokens));
+            continue;
+        }
+        if !current.is_empty() {
+            let mut candidate = current.clone();
+            candidate.push('\n');
+            candidate.push_str(line);
+            if estimate_tokens(&candidate) > max_tokens {
+                parts.push(std::mem::take(&mut current));
+            }
+        }
+        if !current.is_empty() {
+            current.push('\n');
+        }
+        current.push_str(line);
+    }
+    if !current.is_empty() {
+        parts.push(current);
+    }
+    parts
+}
+
+/// Splits an oversized table group while preserving header and row structure
+/// instead of collapsing table newlines with `split_words`.
+fn split_oversized_table_group(
+    table: &Table,
+    group: &[weavon_ast::Row],
+    rendered: &str,
+    max_tokens: usize,
+    context: &mut Context,
+) -> Result<Vec<String>> {
+    let mut headers = Vec::new();
+    if let Some(head_row) = table.head.rows.first() {
+        for cell in &head_row.cells {
+            headers.push(render_cell_inline(cell, context)?);
+        }
+    }
+    let mut parsed_rows = Vec::with_capacity(group.len());
+    for row in group {
+        let mut cells = Vec::with_capacity(row.cells.len());
+        for cell in &row.cells {
+            cells.push(render_cell_inline(cell, context)?);
+        }
+        parsed_rows.push(cells);
+    }
+    let col_count = headers
+        .len()
+        .max(parsed_rows.iter().map(Vec::len).max().unwrap_or(0));
+    if col_count == 0 || headers.is_empty() {
+        return Ok(split_lines_preserving_breaks(rendered, max_tokens));
+    }
+    headers.resize(col_count, String::new());
+    let header_block = format!(
+        "{}\n{}",
+        format_pipe_row(&headers),
+        format_pipe_separator(col_count)
+    );
+    let with_header = |cells: &[String]| format!("{header_block}\n{}", format_pipe_row(cells));
+    let mut probe = vec![String::new(); col_count];
+    probe[0].push('a');
+    if estimate_tokens(&with_header(&probe)) > max_tokens {
+        return Ok(split_lines_preserving_breaks(rendered, max_tokens));
+    }
+
+    let mut parts = Vec::new();
+    for mut row_cells in parsed_rows {
+        row_cells.resize(col_count, String::new());
+        let mut current = vec![String::new(); col_count];
+        let mut has_content = false;
+        let flush = |current: &mut Vec<String>, has_content: &mut bool, parts: &mut Vec<String>| {
+            if *has_content {
+                parts.push(with_header(current));
+                for cell in current.iter_mut() {
+                    cell.clear();
+                }
+                *has_content = false;
+            }
+        };
+        for (col_idx, cell_text) in row_cells.into_iter().enumerate() {
+            let units = markdown_units(&cell_text);
+            for unit in units {
+                let prev_len = current[col_idx].len();
+                if prev_len > 0 {
+                    current[col_idx].push(' ');
+                }
+                current[col_idx].push_str(unit);
+                if estimate_tokens(&with_header(&current)) <= max_tokens {
+                    has_content = true;
+                    continue;
+                }
+                current[col_idx].truncate(prev_len);
+                flush(&mut current, &mut has_content, &mut parts);
+                current[col_idx].push_str(unit);
+                if estimate_tokens(&with_header(&current)) <= max_tokens {
+                    has_content = true;
+                    continue;
+                }
+                current[col_idx].clear();
+                // Split a single oversized token across continuation pipe rows.
+                for ch in unit.chars() {
+                    let before = current[col_idx].len();
+                    current[col_idx].push(ch);
+                    if before > 0 && estimate_tokens(&with_header(&current)) > max_tokens {
+                        current[col_idx].truncate(before);
+                        has_content = true;
+                        flush(&mut current, &mut has_content, &mut parts);
+                        current[col_idx].push(ch);
+                    }
+                    has_content = true;
+                }
+            }
+        }
+        if has_content {
+            flush(&mut current, &mut has_content, &mut parts);
+        } else {
+            parts.push(with_header(&current));
+        }
+    }
     Ok(parts)
 }
 

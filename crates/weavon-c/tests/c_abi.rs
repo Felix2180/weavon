@@ -820,6 +820,81 @@ fn convert_ex_observes_timeout_and_cross_thread_cancel() {
     );
 }
 
+#[test]
+#[allow(unsafe_code)]
+fn convert_ex_validates_struct_size_bounds() {
+    let input = b"# Title\n";
+    let (from, to) = (c("markdown"), c("html"));
+    let full_size = std::mem::size_of::<weavon_c::WeavonConvertOptions>();
+    let align = std::mem::align_of::<weavon_c::WeavonConvertOptions>();
+
+    // Zero-initialized struct_size == 0 and exact full_size both succeed.
+    for valid_size in [0, full_size] {
+        let mut opts = weavon_convert_options_default();
+        opts.struct_size = valid_size;
+        // SAFETY: `opts` is a full `WeavonConvertOptions` buffer.
+        let taken = take(unsafe {
+            weavon_convert_ex(
+                input.as_ptr(),
+                input.len(),
+                from.as_ptr(),
+                to.as_ptr(),
+                &opts,
+            )
+        });
+        assert_eq!(
+            taken.status, WEAVON_OK,
+            "valid_size={valid_size}: {:?}",
+            taken.error
+        );
+        assert!(taken.text().contains("<h1"));
+    }
+
+    // Forward-compatible larger aligned struct_size also succeeds.
+    #[repr(C)]
+    struct ExtendedOptions {
+        base: weavon_c::WeavonConvertOptions,
+        extra: usize,
+    }
+    let mut ext = ExtendedOptions {
+        base: weavon_convert_options_default(),
+        extra: 0,
+    };
+    ext.base.struct_size = std::mem::size_of::<ExtendedOptions>();
+    // SAFETY: `ext` starts with `WeavonConvertOptions` and is larger and aligned.
+    let taken_ext = take(unsafe {
+        weavon_convert_ex(
+            input.as_ptr(),
+            input.len(),
+            from.as_ptr(),
+            to.as_ptr(),
+            (&raw const ext).cast::<weavon_c::WeavonConvertOptions>(),
+        )
+    });
+    assert_eq!(taken_ext.status, WEAVON_OK, "{:?}", taken_ext.error);
+
+    // Partial smaller non-zero sizes (including 16) and misaligned/oversized sizes fail.
+    for bad_size in [1, 8, 16, 24, 32, full_size - 1, full_size + 1, 4096 + align] {
+        let mut opts = weavon_convert_options_default();
+        opts.struct_size = bad_size;
+        // SAFETY: `opts` is a full buffer, and invalid sizes are rejected before field reads.
+        let taken = take(unsafe {
+            weavon_convert_ex(
+                input.as_ptr(),
+                input.len(),
+                from.as_ptr(),
+                to.as_ptr(),
+                &opts,
+            )
+        });
+        assert_eq!(
+            taken.status, WEAVON_ERR_INVALID_ARG,
+            "expected invalid arg for bad_size={bad_size}, got {:?}",
+            taken
+        );
+    }
+}
+
 /// Returns the folder of the build output, for example `target/debug`.
 fn build_dir() -> PathBuf {
     let exe = std::env::current_exe().unwrap();

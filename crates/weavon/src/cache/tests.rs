@@ -686,3 +686,48 @@ fn cached_host_forwards_run_process_until_and_read_regular_file() {
     assert!(host.inner.saw_deadline);
     assert!(host.inner.saw_cancel);
 }
+
+#[test]
+fn cached_host_read_regular_file_bounds_underlying_reads() {
+    struct CountingZeroReader {
+        bytes_read: usize,
+    }
+    impl io::Read for CountingZeroReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            buf.fill(b'x');
+            self.bytes_read += buf.len();
+            Ok(buf.len())
+        }
+    }
+    let mut reader = CountingZeroReader { bytes_read: 0 };
+    let err = read_bounded(&mut reader, Path::new("growing.txt"), Some(16)).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::FileTooLarge);
+    assert_eq!(
+        reader.bytes_read, 17,
+        "bounded read must stop after limit + 1 bytes"
+    );
+
+    let dir = TempDir::new("bounded-regular");
+    let path = dir.file("data.txt", "0123456789");
+    let path_str = path.as_str();
+    let cache = BatchCache::new();
+    let mut host = CachedHost::new(weavon_core::NativeHost, Arc::clone(&cache));
+    assert_eq!(
+        host.read_regular_file(path_str, Some(10)).unwrap(),
+        b"0123456789"
+    );
+    assert_eq!(
+        host.read_regular_file(path_str, Some(10)).unwrap(),
+        b"0123456789"
+    );
+    assert_eq!(
+        host.read_regular_file(path_str, Some(9))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::FileTooLarge
+    );
+    assert_eq!(
+        host.read_file_limited(path_str, 9).unwrap_err().kind(),
+        io::ErrorKind::FileTooLarge
+    );
+}

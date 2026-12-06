@@ -176,17 +176,16 @@ WeavonResult weavon_convert_with_options(const uint8_t *input, size_t input_len,
  * Initialize with weavon_convert_options_default() so struct_size is set,
  * _reserved bytes are zeroed, and unused fields default safely to 0 / NULL.
  *
- * Forward and backward compatibility of struct_size:
+ * Validation of struct_size:
  * - 0: reads the full current WeavonConvertOptions layout (for callers that
  *   zero-initialize the struct with `{0}`).
- * - A valid field-aligned prefix size (at least covering mode, e.g. from an
- *   older header): reads that prefix and leaves newer fields at defaults.
  * - sizeof(WeavonConvertOptions): reads the full struct.
  * - A larger aligned size from a newer header (up to 4096 bytes): reads only
  *   the known prefix of sizeof(WeavonConvertOptions) bytes without touching
  *   trailing extension bytes or padding.
- * - Any truncated, mid-field, misaligned, or oversized value is rejected with
- *   WEAVON_ERR_INVALID_ARG before reading past struct_size.
+ * - Any non-zero size smaller than sizeof(WeavonConvertOptions), misaligned, or
+ *   oversized value is rejected with WEAVON_ERR_INVALID_ARG before reading
+ *   additional fields.
  */
 typedef struct WeavonConvertOptions {
     /* Size of this struct in bytes (set to sizeof(WeavonConvertOptions)). */

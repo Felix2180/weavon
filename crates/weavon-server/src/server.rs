@@ -18,6 +18,7 @@ use crate::{ServerConfig, ServerLimits, v1};
 
 const CONNECTION_WORKERS: usize = 64;
 const HEALTH_WORKERS: usize = 4;
+const HEALTH_PROBE_WORKERS: usize = 2;
 const MAX_PENDING_IDLE: usize = 1024;
 const IDLE_FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(2);
 const PENDING_POLL_INTERVAL: Duration = Duration::from_millis(2);
@@ -199,6 +200,7 @@ struct Service {
     shared: Arc<Shared>,
     connections: Workers<Connection>,
     health: Option<Workers<Connection>>,
+    health_probe: Option<Workers<HealthProbe>>,
     _conversions: Workers<ConversionJob>,
     _preparation: Option<Preparation>,
 }
@@ -249,10 +251,24 @@ impl Service {
         } else {
             None
         };
+        let health_probe = if is_native {
+            let state = Arc::clone(&shared);
+            Some(Workers::start(
+                "weavon-health-probe",
+                HEALTH_PROBE_WORKERS,
+                128 << 10,
+                move |probe| {
+                    serve_health_probe(probe, &state);
+                },
+            )?)
+        } else {
+            None
+        };
         Ok(Self {
             shared,
             connections,
             health,
+            health_probe,
             _conversions: conversions,
             _preparation: preparation,
         })
@@ -276,19 +292,43 @@ impl Service {
         match connections.try_send(connection) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(connection)) => {
-                if self.shared.compat.is_native()
-                    && probe_healthz_stream(&connection.stream, prefix)
-                    && let Some(health) = &self.health
-                    && let Ok(sender) = health.sender()
-                {
-                    match sender.try_send(connection) {
-                        Ok(()) => return Ok(()),
-                        Err(TrySendError::Full(connection))
-                        | Err(TrySendError::Disconnected(connection)) => {
-                            self.shared.metrics.reject();
-                            self.shared.metrics.respond(503);
-                            reject_busy(&connection.stream);
-                            return Ok(());
+                if self.shared.compat.is_native() {
+                    if is_healthz_probe(prefix) {
+                        if let Some(health) = &self.health
+                            && let Ok(sender) = health.sender()
+                        {
+                            match sender.try_send(connection) {
+                                Ok(()) => return Ok(()),
+                                Err(TrySendError::Full(connection))
+                                | Err(TrySendError::Disconnected(connection)) => {
+                                    self.shared.metrics.reject();
+                                    self.shared.metrics.respond(503);
+                                    reject_busy(&connection.stream);
+                                    return Ok(());
+                                }
+                            }
+                        }
+                    } else if could_be_healthz_probe(prefix)
+                        && let Some(health_probe) = &self.health_probe
+                        && let Ok(sender) = health_probe.sender()
+                    {
+                        let mut initial = [0_u8; 32];
+                        let initial_len = prefix.len().min(initial.len());
+                        initial[..initial_len].copy_from_slice(&prefix[..initial_len]);
+                        let probe = HealthProbe {
+                            connection,
+                            initial,
+                            initial_len,
+                        };
+                        match sender.try_send(probe) {
+                            Ok(()) => return Ok(()),
+                            Err(TrySendError::Full(probe))
+                            | Err(TrySendError::Disconnected(probe)) => {
+                                self.shared.metrics.reject();
+                                self.shared.metrics.respond(503);
+                                reject_busy(&probe.connection.stream);
+                                return Ok(());
+                            }
                         }
                     }
                 }
@@ -477,7 +517,7 @@ fn could_be_healthz_probe(prefix: &[u8]) -> bool {
         .any(|candidate| candidate.starts_with(prefix))
 }
 
-fn probe_healthz_stream(stream: &TcpStream, initial: &[u8]) -> bool {
+fn probe_healthz_stream(stream: &TcpStream, initial: &[u8], stopping: &AtomicBool) -> bool {
     if is_healthz_probe(initial) {
         return true;
     }
@@ -490,6 +530,9 @@ fn probe_healthz_stream(stream: &TcpStream, initial: &[u8]) -> bool {
     let deadline = Instant::now() + HEALTHZ_PROBE_TIMEOUT;
     let mut buf = [0_u8; 64];
     loop {
+        if stopping.load(Ordering::Acquire) {
+            return false;
+        }
         match stream.peek(&mut buf) {
             Ok(0) => return false,
             Ok(n) => {
@@ -515,6 +558,23 @@ fn probe_healthz_stream(stream: &TcpStream, initial: &[u8]) -> bool {
             return false;
         }
         thread::sleep(Duration::from_millis(2));
+    }
+}
+
+struct HealthProbe {
+    connection: Connection,
+    initial: [u8; 32],
+    initial_len: usize,
+}
+
+fn serve_health_probe(probe: HealthProbe, shared: &Shared) {
+    let initial = &probe.initial[..probe.initial_len];
+    if probe_healthz_stream(&probe.connection.stream, initial, &shared.stopping) {
+        serve_health_connection(probe.connection, shared);
+    } else {
+        shared.metrics.reject();
+        shared.metrics.respond(503);
+        reject_busy(&probe.connection.stream);
     }
 }
 
@@ -937,6 +997,14 @@ fn write_deadline(deadline: Deadline, conn_deadline: Instant) -> Option<Deadline
 /// stall the accept loop.
 fn reject_busy(mut stream: &TcpStream) {
     if stream.set_nonblocking(true).is_ok() {
+        // Drain already-buffered request bytes so closing the socket does not
+        // send TCP RST and discard the 503 response on BSD/macOS.
+        let mut discard = [0_u8; 1024];
+        for _ in 0..4 {
+            if !matches!(stream.read(&mut discard), Ok(n) if n > 0) {
+                break;
+            }
+        }
         let response = busy_response(false);
         let mut bytes = response.head().into_bytes();
         bytes.extend_from_slice(&response.body);
@@ -1369,11 +1437,123 @@ mod tests {
             client.flush().unwrap();
         });
         let (mut server_stream, _) = listener.accept().unwrap();
-        assert!(probe_healthz_stream(&server_stream, b""));
+        let stopping = AtomicBool::new(false);
+        assert!(probe_healthz_stream(&server_stream, b"", &stopping));
         server_stream.set_nonblocking(false).unwrap();
         let mut full = Vec::new();
         server_stream.read_to_end(&mut full).unwrap();
         assert!(full.starts_with(b"GET /healthz/ HTTP/1.1\r\n"));
         writer.join().unwrap();
+    }
+
+    #[test]
+    fn slow_partial_client_when_queue_is_full_does_not_stall_accept_or_healthz() {
+        let config = ServerConfig::default().with_compat(CompatMode::Native);
+        let service =
+            Service::new(ServerLimits::default(), Duration::from_secs(2), &config).unwrap();
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        // Fill a bounded connection channel so `dispatch_ready` takes the full-queue path.
+        let (full_tx, _full_rx) = channel::bounded::<Connection>(1);
+        let _filler_client = TcpStream::connect(addr).unwrap();
+        let (filler_stream, _) = listener.accept().unwrap();
+        assert!(
+            full_tx
+                .try_send(Connection {
+                    stream: filler_stream,
+                    deadline: Deadline::new(Duration::from_secs(2)),
+                    accepted: Instant::now(),
+                })
+                .is_ok()
+        );
+
+        // Slow partial client sends only "GET /he" and stalls.
+        let mut slow_client = TcpStream::connect(addr).unwrap();
+        slow_client.write_all(b"GET /he").unwrap();
+        slow_client.flush().unwrap();
+        let (slow_stream, _) = listener.accept().unwrap();
+        let dispatch_start = Instant::now();
+        service
+            .dispatch_ready(
+                Connection {
+                    stream: slow_stream,
+                    deadline: Deadline::new(Duration::from_secs(2)),
+                    accepted: Instant::now(),
+                },
+                b"GET /he",
+                &full_tx,
+            )
+            .unwrap();
+        assert!(
+            dispatch_start.elapsed() < Duration::from_millis(50),
+            "dispatch_ready stalled the accept loop for {:?}",
+            dispatch_start.elapsed()
+        );
+
+        // A healthy /healthz probe must succeed immediately while the slow partial client is stalled.
+        let mut health_client = TcpStream::connect(addr).unwrap();
+        let req = b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        health_client.write_all(req).unwrap();
+        health_client.flush().unwrap();
+        let (health_stream, _) = listener.accept().unwrap();
+        service
+            .dispatch_ready(
+                Connection {
+                    stream: health_stream,
+                    deadline: Deadline::new(Duration::from_secs(2)),
+                    accepted: Instant::now(),
+                },
+                &req[..32],
+                &full_tx,
+            )
+            .unwrap();
+        let mut health_reply = String::new();
+        health_client.read_to_string(&mut health_reply).unwrap();
+        assert!(
+            health_reply.starts_with("HTTP/1.1 200 OK\r\n"),
+            "unexpected /healthz reply: {health_reply}"
+        );
+
+        // Fragmented genuine /healthz probe also completes via the fallback probe worker.
+        let frag_writer = thread::spawn(move || {
+            let mut client = TcpStream::connect(addr).unwrap();
+            client.write_all(b"GET /he").unwrap();
+            client.flush().unwrap();
+            thread::sleep(Duration::from_millis(15));
+            client
+                .write_all(b"althz/ HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .unwrap();
+            client.flush().unwrap();
+            let mut reply = String::new();
+            client.read_to_string(&mut reply).unwrap();
+            reply
+        });
+        let (frag_stream, _) = listener.accept().unwrap();
+        service
+            .dispatch_ready(
+                Connection {
+                    stream: frag_stream,
+                    deadline: Deadline::new(Duration::from_secs(2)),
+                    accepted: Instant::now(),
+                },
+                b"GET /he",
+                &full_tx,
+            )
+            .unwrap();
+        let frag_reply = frag_writer.join().unwrap();
+        assert!(
+            frag_reply.starts_with("HTTP/1.1 200 OK\r\n"),
+            "fragmented /healthz reply failed: {frag_reply}"
+        );
+
+        // The stalled partial client eventually receives 503 after the probe timeout.
+        let mut slow_reply = String::new();
+        slow_client.read_to_string(&mut slow_reply).unwrap();
+        assert!(
+            slow_reply.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+            "unexpected slow client reply: {slow_reply}"
+        );
     }
 }

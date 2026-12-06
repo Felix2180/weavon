@@ -51,6 +51,14 @@ pub struct FmtResult {
     pub changed: bool,
 }
 
+fn child_context(parent: &Context) -> Context {
+    let mut ctx = Context::pure();
+    ctx.limits = parent.limits;
+    ctx.set_deadline(parent.deadline());
+    ctx.set_cancel_token(parent.cancel_token().cloned());
+    ctx
+}
+
 /// Formats Pandoc Markdown.
 ///
 /// The reader uses the `markdown` defaults (YAML metadata, pipe tables,
@@ -68,18 +76,17 @@ pub fn format_markdown(
     options: &FmtOptions,
     context: &mut Context,
 ) -> Result<FmtResult> {
+    context.check_deadline()?;
     // Windows line ends become `\n`, so the output never mixes the two.
     let text = source.replace("\r\n", "\n");
     let reader_options = reader_options(&text);
-    let mut doc_ctx = Context::pure();
-    doc_ctx.limits = context.limits;
+    let mut doc_ctx = child_context(context);
     doc_ctx.set_track_source_spans(true);
     let doc = weavon_markdown::read_markdown(&text, "", &reader_options, &mut doc_ctx)?;
     let doc_spans = doc_ctx.span_table().clone();
     context.check_deadline()?;
     let parts = MetadataParts::split(&text);
-    let mut body_ctx = Context::pure();
-    body_ctx.limits = context.limits;
+    let mut body_ctx = child_context(context);
     body_ctx.set_track_source_spans(true);
     let body = weavon_markdown::read_markdown(&parts.body, "", &reader_options, &mut body_ctx)?;
     let body_spans = body_ctx.span_table().clone();
@@ -124,8 +131,7 @@ pub fn format_markdown(
     }
     if options.verify_ast {
         context.check_deadline()?;
-        let mut again_ctx = Context::pure();
-        again_ctx.limits = context.limits;
+        let mut again_ctx = child_context(context);
         again_ctx.set_track_source_spans(true);
         let again =
             weavon_markdown::read_markdown(&formatted, "", &reader_options, &mut again_ctx)?;
@@ -311,6 +317,7 @@ fn is_pipe_table_source(slice: &str) -> bool {
 fn walk_blocks_with_paths(
     blocks: &mut [Block],
     path: &mut Vec<u32>,
+    quote_depth: usize,
     f: &mut impl FnMut(&NodePath, usize, &mut Block),
 ) {
     for (idx, block) in blocks.iter_mut().enumerate() {
@@ -318,17 +325,18 @@ fn walk_blocks_with_paths(
             continue;
         };
         path.push(i);
-        let depth = path.len();
         let node_path = NodePath::from_indices(path.iter().copied());
-        f(&node_path, depth, block);
+        f(&node_path, quote_depth, block);
         match block {
-            Block::BlockQuote(children) => walk_blocks_with_paths(children, path, f),
-            Block::Div(b) => walk_blocks_with_paths(&mut b.1, path, f),
+            Block::BlockQuote(children) => {
+                walk_blocks_with_paths(children, path, quote_depth + 1, f);
+            }
+            Block::Div(b) => walk_blocks_with_paths(&mut b.1, path, quote_depth, f),
             Block::BulletList(items) => {
                 for (item_idx, item) in items.iter_mut().enumerate() {
                     if let Ok(ii) = u32::try_from(item_idx) {
                         path.push(ii);
-                        walk_blocks_with_paths(item, path, f);
+                        walk_blocks_with_paths(item, path, quote_depth, f);
                         path.pop();
                     }
                 }
@@ -337,7 +345,7 @@ fn walk_blocks_with_paths(
                 for (item_idx, item) in b.1.iter_mut().enumerate() {
                     if let Ok(ii) = u32::try_from(item_idx) {
                         path.push(ii);
-                        walk_blocks_with_paths(item, path, f);
+                        walk_blocks_with_paths(item, path, quote_depth, f);
                         path.pop();
                     }
                 }
@@ -346,9 +354,8 @@ fn walk_blocks_with_paths(
                 for (child_idx, child) in b.2.iter_mut().enumerate() {
                     if let Ok(ci) = u32::try_from(child_idx + 1) {
                         path.push(ci);
-                        let child_depth = path.len();
                         let child_path = NodePath::from_indices(path.iter().copied());
-                        f(&child_path, child_depth, child);
+                        f(&child_path, quote_depth, child);
                         path.pop();
                     }
                 }
@@ -357,6 +364,52 @@ fn walk_blocks_with_paths(
         }
         path.pop();
     }
+}
+
+fn strip_blockquote_markers(mut line: &str, max_markers: usize) -> &str {
+    for _ in 0..max_markers {
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        let Some(after) = trimmed.strip_prefix('>') else {
+            break;
+        };
+        line = after.strip_prefix(' ').unwrap_or(after);
+    }
+    line
+}
+
+fn strip_grid_table_prefixes(raw: &str, quote_depth: usize) -> String {
+    let trimmed = raw.trim_end_matches('\n');
+    let mut lines: Vec<&str> = trimmed
+        .split('\n')
+        .enumerate()
+        .map(|(idx, line)| {
+            if idx == 0 || quote_depth == 0 {
+                line
+            } else {
+                strip_blockquote_markers(line, quote_depth)
+            }
+        })
+        .collect();
+    if lines.len() > 1 {
+        let min_indent = lines[1..]
+            .iter()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                line.bytes()
+                    .take_while(|b| matches!(b, b' ' | b'\t'))
+                    .count()
+            })
+            .min()
+            .unwrap_or(0);
+        if min_indent > 0 {
+            for line in &mut lines[1..] {
+                if line.len() >= min_indent {
+                    *line = &line[min_indent..];
+                }
+            }
+        }
+    }
+    lines.join("\n")
 }
 
 fn prefer_pipe_tables(
@@ -372,7 +425,8 @@ fn prefer_pipe_tables(
     walk_blocks_with_paths(
         &mut doc.blocks,
         &mut path,
-        &mut |node_path, depth, block| {
+        0,
+        &mut |node_path, quote_depth, block| {
             if failure.is_some() {
                 return;
             }
@@ -390,15 +444,12 @@ fn prefer_pipe_tables(
             }
             // Preserve explicit grid tables verbatim when the writer's column width
             // or wrapping would alter their explicit column widths or soft breaks.
-            if let Some(raw) = slice.filter(|s| is_grid_table_source(s))
-                && depth == 1
-            {
+            if let Some(raw) = slice.filter(|s| is_grid_table_source(s)) {
                 let sub = Pandoc {
                     meta: Meta::default(),
                     blocks: vec![block.clone()],
                 };
-                let mut trial = Context::pure();
-                trial.limits = context.limits;
+                let mut trial = child_context(context);
                 let written = match weavon_markdown_writer::write_round_trip_markdown(
                     &sub,
                     writer_options,
@@ -410,17 +461,38 @@ fn prefer_pipe_tables(
                         return;
                     }
                 };
-                let mut re_read_ctx = Context::pure();
-                re_read_ctx.limits = context.limits;
+                let mut re_read_ctx = child_context(context);
                 let round_tripped =
                     weavon_markdown::read_markdown(&written, "", reader_options, &mut re_read_ctx);
                 let normalize_breaks = writer_options.wrap_text != WrapOption::WrapPreserve;
-                let matches = round_tripped.is_ok_and(|parsed| {
-                    normalized(parsed, normalize_breaks) == normalized(sub, normalize_breaks)
-                });
+                let expected = normalized(sub, normalize_breaks);
+                let matches = match round_tripped {
+                    Ok(parsed) => normalized(parsed, normalize_breaks) == expected,
+                    Err(err @ (Error::Cancelled | Error::Timeout)) => {
+                        failure = Some(err);
+                        return;
+                    }
+                    Err(_) => false,
+                };
                 if !matches {
-                    let preserved = raw.trim_end_matches('\n');
-                    *block = Block::raw_block(Format::new("markdown"), preserved.into());
+                    let preserved = strip_grid_table_prefixes(raw, quote_depth);
+                    let mut verify_ctx = child_context(context);
+                    let preserved_ok = match weavon_markdown::read_markdown(
+                        &preserved,
+                        "",
+                        reader_options,
+                        &mut verify_ctx,
+                    ) {
+                        Ok(parsed) => normalized(parsed, normalize_breaks) == expected,
+                        Err(err @ (Error::Cancelled | Error::Timeout)) => {
+                            failure = Some(err);
+                            return;
+                        }
+                        Err(_) => false,
+                    };
+                    if preserved_ok {
+                        *block = Block::raw_block(Format::new("markdown"), preserved.into());
+                    }
                 }
             }
         },
@@ -478,8 +550,7 @@ fn preserve_example_lists(
                 .all(|item| matches!(item.first(), Some(Block::Plain(_))) && item.len() == 1);
         let mut rendered_items = Vec::with_capacity(b.1.len());
         for item in &b.1 {
-            let mut trial = Context::pure();
-            trial.limits = context.limits;
+            let mut trial = child_context(context);
             let sub = Pandoc {
                 meta: Meta::default(),
                 blocks: item.clone(),
@@ -542,8 +613,7 @@ fn preserve_callouts(
             out.push_str(title);
         }
         if !callout.body.is_empty() {
-            let mut trial = Context::pure();
-            trial.limits = context.limits;
+            let mut trial = child_context(context);
             let sub = Pandoc {
                 meta: Meta::default(),
                 blocks: callout.body,
@@ -621,8 +691,7 @@ fn describe_ast_mismatch(
     if expected.meta != actual.meta {
         return "document metadata changed".to_owned();
     }
-    let mut span_ctx = Context::pure();
-    span_ctx.limits = context.limits;
+    let mut span_ctx = child_context(context);
     span_ctx.set_track_source_spans(true);
     span_ctx.source_map_mut().add_file("", source);
     let _ = weavon_markdown::read_markdown(source, "", reader_options, &mut span_ctx);
@@ -717,8 +786,7 @@ fn fence_raw_blocks(
         if failure.is_some() || format == "markdown" {
             return;
         }
-        let mut trial = Context::pure();
-        trial.limits = context.limits;
+        let mut trial = child_context(context);
         let alone = Pandoc {
             meta: Meta::default(),
             blocks: vec![block.clone()],
@@ -917,7 +985,7 @@ fn yaml_blocks(source: &str) -> Vec<(usize, usize)> {
 /// tables, while keeping explicit grid-table column widths intact.
 fn normalize_pipe_table_widths(doc: &mut Pandoc, spans: &weavon_core::SpanTable, source: &str) {
     let mut path = Vec::new();
-    walk_blocks_with_paths(&mut doc.blocks, &mut path, &mut |node_path, _, block| {
+    walk_blocks_with_paths(&mut doc.blocks, &mut path, 0, &mut |node_path, _, block| {
         if let Block::Table(table) = block
             && is_pipe_table_compatible(table)
             && spans

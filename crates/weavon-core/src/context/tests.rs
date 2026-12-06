@@ -1794,11 +1794,27 @@ fn open_regular_nofollow_reads_regular_and_rejects_dir_and_symlink() {
         super::open_regular_nofollow(&dir).unwrap_err().kind(),
         io::ErrorKind::IsADirectory
     );
+    let file_meta = std::fs::symlink_metadata(&file).unwrap();
+    assert!(super::files::check_nofollow_symlink_metadata(&file, &file_meta).is_ok());
+    let dir_meta = std::fs::symlink_metadata(&dir).unwrap();
+    assert_eq!(
+        super::files::check_nofollow_symlink_metadata(&dir, &dir_meta)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::IsADirectory
+    );
     #[cfg(unix)]
     {
         let link = dir.join("link.txt");
         std::os::unix::fs::symlink(&file, &link).unwrap();
         assert!(super::open_regular_nofollow(&link).is_err());
+        let link_meta = std::fs::symlink_metadata(&link).unwrap();
+        assert_eq!(
+            super::files::check_nofollow_symlink_metadata(&link, &link_meta)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

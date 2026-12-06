@@ -4,7 +4,7 @@ Weavon embeds directly into C, Python, and Node.js processes through `libweavon_
 
 ## Sub-features
 
-- `c-abi-core` loads `libweavon_c` and verifies `weavon_version`, `weavon_convert` (HTML and embedded PDF), `weavon_convert_cancellable` returning `WEAVON_ERR_CANCELLED` (5), unknown format returning `WEAVON_ERR_CONVERT` (2), and compiling against `crates/weavon-c/include/weavon.h`.
+- `c-abi-core` loads `libweavon_c` and verifies `weavon_version`, `weavon_convert` (HTML and embedded PDF), `weavon_convert_ex` returning `WEAVON_ERR_CANCELLED` (5), unknown format returning `WEAVON_ERR_CONVERT` (2), and compiling against `crates/weavon-c/include/weavon.h`.
 - `python-api` loads `bindings/python/weavon` via `WEAVON_LIB_PATH` and verifies `convert`, `convert_bytes` (PDF and DOCX), `diff`, `chunk`, `lint`, in-process AST `parse`/`walk`/`render`, `weavon.compat` (`pypandoc` drop-in), `CancelToken`, and `WeavonConvertError`.
 - `node-wasm-api` loads `bindings/node/index.mjs` with `WEAVON_WASM_PATH` on Node.js 22+ and verifies `loadWeavon`, `convert`, `convertBytes` (PDF), `sniffFormat`, `diff`, `chunk`, `lint`, AST `parse`/`walk`/`render`/`stringify`, `convertAsync` with `CancelToken` (`ResultCode.CANCELLED` = 5), and unknown format errors (`ResultCode.CONVERT` = 2).
 

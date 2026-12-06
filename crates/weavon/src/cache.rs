@@ -329,15 +329,32 @@ impl BatchCache {
     ///
     /// A file that the program cannot read gives the I/O error.
     pub fn get_or_load_bytes(&self, path: impl AsRef<Path>) -> io::Result<Arc<[u8]>> {
-        let path = path.as_ref();
+        self.get_or_load_bytes_bounded(path.as_ref(), None)
+    }
+
+    fn get_or_load_bytes_bounded(
+        &self,
+        path: &Path,
+        max_bytes: Option<usize>,
+    ) -> io::Result<Arc<[u8]>> {
         let key = FileKey::of(path)?;
+        if let Some(max) = max_bytes
+            && key.len > max as u64
+        {
+            return Err(file_too_large(path, max));
+        }
         let slot = CacheKey::Bytes(key.clone());
         if let Some(CacheVal::Bytes(bytes)) = read(&self.entries).get(&slot) {
             self.hits.fetch_add(1, Ordering::Relaxed);
+            if let Some(max) = max_bytes
+                && bytes.len() > max
+            {
+                return Err(file_too_large(path, max));
+            }
             return Ok(bytes.clone());
         }
         self.misses.fetch_add(1, Ordering::Relaxed);
-        let bytes: Arc<[u8]> = std::fs::read(path)?.into();
+        let bytes: Arc<[u8]> = read_file_bounded(path, max_bytes)?.into();
         if key.len <= MAX_CACHED_FILE_BYTES && bytes.len() as u64 == key.len {
             let mut cached = write(&self.entries);
             if !cached.contains_key(&slot) && self.reserve(key.len) {
@@ -356,14 +373,22 @@ impl BatchCache {
     ///
     /// A file that the program cannot read gives the I/O error.
     pub fn read_shared(&self, path: impl AsRef<Path>) -> io::Result<Arc<[u8]>> {
-        let path = path.as_ref();
+        self.read_shared_bounded(path.as_ref(), None)
+    }
+
+    fn read_shared_bounded(&self, path: &Path, max_bytes: Option<usize>) -> io::Result<Arc<[u8]>> {
         let key = FileKey::of(path)?;
+        if let Some(max) = max_bytes
+            && key.len > max as u64
+        {
+            return Err(file_too_large(path, max));
+        }
         let slot = CacheKey::Bytes(key.clone());
         if !read(&self.entries).contains_key(&slot) && self.first_read(key) {
             self.misses.fetch_add(1, Ordering::Relaxed);
-            return Ok(std::fs::read(path)?.into());
+            return Ok(read_file_bounded(path, max_bytes)?.into());
         }
-        self.get_or_load_bytes(path)
+        self.get_or_load_bytes_bounded(path, max_bytes)
     }
 
     /// Returns the value that `parse` makes from the bytes of a file. The
@@ -859,16 +884,10 @@ impl<H: Host> Host for CachedHost<H> {
             return self.inner.read_file_limited(path, max_bytes);
         };
         match FileKey::of(&full) {
-            Ok(key) if key.len <= max_bytes as u64 => {
-                let bytes = self.cache.read_shared(&full)?;
-                if bytes.len() > max_bytes {
-                    return Err(io::Error::new(
-                        io::ErrorKind::FileTooLarge,
-                        format!("{path}: the file is larger than {max_bytes} bytes"),
-                    ));
-                }
-                Ok(bytes.to_vec())
-            }
+            Ok(key) if key.len <= max_bytes as u64 => self
+                .cache
+                .read_shared_bounded(Path::new(&full), Some(max_bytes))
+                .map(|bytes| bytes.to_vec()),
             _ => self.inner.read_file_limited(path, max_bytes),
         }
     }
@@ -882,18 +901,10 @@ impl<H: Host> Host for CachedHost<H> {
             return self.inner.read_regular_file(path, max_bytes);
         };
         match FileKey::of(&full) {
-            Ok(key) if max_bytes.is_none_or(|max| key.len <= max as u64) => {
-                let bytes = self.cache.read_shared(&full)?;
-                if let Some(max) = max_bytes
-                    && bytes.len() > max
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::FileTooLarge,
-                        format!("{path}: the file is larger than {max} bytes"),
-                    ));
-                }
-                Ok(bytes.to_vec())
-            }
+            Ok(key) if max_bytes.is_none_or(|max| key.len <= max as u64) => self
+                .cache
+                .read_shared_bounded(Path::new(&full), max_bytes)
+                .map(|bytes| bytes.to_vec()),
             _ => self.inner.read_regular_file(path, max_bytes),
         }
     }
@@ -1035,6 +1046,56 @@ impl<H: Host> Host for CachedHost<H> {
     fn processor_time(&mut self) -> io::Result<std::time::Duration> {
         self.inner.processor_time()
     }
+}
+
+fn file_too_large(path: &Path, max_bytes: usize) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::FileTooLarge,
+        format!(
+            "{}: the file is larger than {max_bytes} bytes",
+            path.display()
+        ),
+    )
+}
+
+fn read_bounded(
+    mut reader: impl io::Read,
+    path: &Path,
+    max_bytes: Option<usize>,
+) -> io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    match max_bytes {
+        Some(max) => {
+            let limit = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
+            reader.take(limit).read_to_end(&mut bytes)?;
+            if bytes.len() > max {
+                return Err(file_too_large(path, max));
+            }
+        }
+        None => {
+            reader.read_to_end(&mut bytes)?;
+        }
+    }
+    Ok(bytes)
+}
+
+fn read_file_bounded(path: &Path, max_bytes: Option<usize>) -> io::Result<Vec<u8>> {
+    let file = std::fs::File::open(path)?;
+    let meta = file.metadata()?;
+    if meta.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::IsADirectory,
+            format!("{}: is a directory", path.display()),
+        ));
+    }
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{}: not a regular file", path.display()),
+        ));
+    }
+    read_bounded(file, path, max_bytes)
 }
 
 #[cfg(test)]

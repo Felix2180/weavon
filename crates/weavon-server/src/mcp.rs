@@ -120,7 +120,20 @@ fn mcp_tool_rows() -> impl Iterator<Item = (&'static str, &'static str, &'static
         .lines()
         .filter_map(|line| {
             let mut it = line.split('\t');
-            Some((it.next()?, it.next()?, it.next()?, it.next()?))
+            let name = it.next()?;
+            let desc = it.next()?;
+            let props = it.next()?;
+            let req = it.next()?;
+            if name == "resolve_citations" {
+                Some((
+                    name,
+                    "Check the citation keys of `input` or `path` (inside the root; default from markdown) against BibTeX `bibliography` text or path (mode verify), or resolve DOI, arXiv, PMID and ISBN keys into the lockfile (mode update).",
+                    "input:string,path:string,from:string,bibliography:string,mode:string",
+                    "",
+                ))
+            } else {
+                Some((name, desc, props, req))
+            }
         })
 }
 
@@ -381,13 +394,34 @@ impl McpServer {
     }
 
     fn citations(&self, a: Args<'_>, cx: &mut Context) -> Result<Out, String> {
-        let Some(input) = a.str("input") else {
-            return Err("missing required argument: provide `input`".to_owned());
-        };
+        if a.str("input").is_some() && a.str("path").is_some() {
+            return Err("provide either `input` or `path`, not both".to_owned());
+        }
+        for candidate in [a.str("path"), a.str("input")].into_iter().flatten() {
+            if is_http_url(candidate) {
+                return Err(
+                    "MCP `resolve_citations` does not fetch remote URLs; provide document text in `input` or a local file path in `path`"
+                        .to_owned(),
+                );
+            }
+        }
+        if let Some(path) = a.str("path")
+            && path.is_empty()
+        {
+            return Err("argument `path` must not be empty".to_owned());
+        }
+        let (bytes, name) = self.source(a, cx)?;
+        let from = a.str("from").unwrap_or_else(|| {
+            if name.is_some() {
+                sniff_format(&bytes).format
+            } else {
+                "markdown"
+            }
+        });
         let mut doc = read_bytes(
-            input.as_bytes(),
-            "",
-            Some(a.str("from").unwrap_or("markdown")),
+            &bytes,
+            name.as_deref().unwrap_or_default(),
+            Some(from),
             false,
             false,
             cx,
@@ -1184,9 +1218,95 @@ mod tests {
             bad_mode.contains(r#""isError":true"#) && bad_mode.contains("invalid `mode`"),
             "{bad_mode}"
         );
-        // `citations()` error matches its schema (no misleading `path` suggestion).
+        // `citations()` error matches its schema (accepts either `input` or `path`).
         let mut cx = server.context(None);
         let err = server.citations(Args(None), &mut cx).err().unwrap();
-        assert!(err.contains("`input`") && !err.contains("`path`"), "{err}");
+        assert!(err.contains("`input`") && err.contains("`path`"), "{err}");
+    }
+
+    #[test]
+    fn resolve_citations_accepts_validated_local_path_and_rejects_invalid_sources() {
+        let dir = std::env::temp_dir().join(format!(
+            "weavon-mcp-cite-path-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("paper.md"), "See [@known; @missing].\n").unwrap();
+        std::fs::write(root.join("refs.bib"), "@book{known, title={Known}}\n").unwrap();
+        std::fs::write(dir.join("outside.md"), "See [@secret].\n").unwrap();
+
+        let server = McpServer::new(McpConfig {
+            root: Some(root.clone()),
+            ..McpConfig::default()
+        })
+        .unwrap();
+
+        // Schema advertises `path` alongside `input` and does not require `input` unconditionally.
+        let list = server
+            .handle(br#"{"jsonrpc":"2.0","id":10,"method":"tools/list"}"#)
+            .unwrap();
+        let rc_pos = list.find(r#""name":"resolve_citations""#).unwrap();
+        let rc_schema = &list[rc_pos..];
+        assert!(
+            rc_schema.contains(r#""path":{"type":"string"}"#),
+            "{rc_schema}"
+        );
+        assert!(rc_schema.contains(r#""required":[]"#), "{rc_schema}");
+
+        // Valid local path inside root succeeds with local bibliography path.
+        let ok = call(
+            &server,
+            "resolve_citations",
+            r#"{"path":"paper.md","bibliography":"refs.bib"}"#,
+        );
+        assert!(ok.contains(r#""isError":false"#), "{ok}");
+        assert!(ok.contains(r#"\"cited\":[\"known\",\"missing\"]"#), "{ok}");
+        assert!(ok.contains(r#"\"missing\":[\"missing\"]"#), "{ok}");
+
+        // Rejects neither `input` nor `path`.
+        let neither = call(&server, "resolve_citations", r#"{}"#);
+        assert!(
+            neither.contains(r#""isError":true"#)
+                && neither.contains("`input`")
+                && neither.contains("`path`"),
+            "{neither}"
+        );
+
+        // Rejects both `input` and `path` together.
+        let both = call(
+            &server,
+            "resolve_citations",
+            r#"{"input":"See [@a].","path":"paper.md"}"#,
+        );
+        assert!(
+            both.contains(r#""isError":true"#) && both.contains("not both"),
+            "{both}"
+        );
+
+        // Rejects URLs and traversal paths outside root.
+        let url_err = call(
+            &server,
+            "resolve_citations",
+            r#"{"path":"https://example.com/paper.md"}"#,
+        );
+        assert!(
+            url_err.contains(r#""isError":true"#) && url_err.contains("does not fetch remote URLs"),
+            "{url_err}"
+        );
+        let traversal = call(&server, "resolve_citations", r#"{"path":"../outside.md"}"#);
+        assert!(traversal.contains(r#""isError":true"#), "{traversal}");
+
+        // Sandbox mode rejects `path` cleanly.
+        let sandbox = McpServer::new(McpConfig::default()).unwrap();
+        let sandbox_err = call(&sandbox, "resolve_citations", r#"{"path":"paper.md"}"#);
+        assert!(
+            sandbox_err.contains(r#""isError":true"#) && sandbox_err.contains("sandbox"),
+            "{sandbox_err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

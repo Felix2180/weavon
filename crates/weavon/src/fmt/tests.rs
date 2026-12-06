@@ -338,3 +338,88 @@ fn preserves_explicit_grid_table_widths_and_table_soft_breaks_under_wrap_preserv
     );
     let _ = format_markdown(flat_grid, &FmtOptions::default(), &mut native()).unwrap();
 }
+
+#[test]
+fn format_markdown_propagates_cancel_token_and_deadline() {
+    let token = weavon_core::CancelToken::new();
+    token.cancel();
+    let mut ctx = native();
+    ctx.set_cancel_token(Some(token));
+    let err =
+        format_markdown("# Title\n\nSome text.\n", &FmtOptions::default(), &mut ctx).unwrap_err();
+    assert_eq!(err, Error::Cancelled);
+
+    let mut expired = native();
+    expired.set_deadline(Some(
+        std::time::Instant::now() - std::time::Duration::from_secs(1),
+    ));
+    let err = format_markdown(
+        "# Title\n\nSome text.\n",
+        &FmtOptions::default(),
+        &mut expired,
+    )
+    .unwrap_err();
+    assert_eq!(err, Error::Timeout);
+}
+
+#[test]
+fn preserves_nested_grid_tables_inside_containers_across_column_widths() {
+    let quoted = "\
+> +-------+---------------+
+> | A     | B             |
+> +=======+===============+
+> | 1     | 2             |
+> +-------+---------------+
+";
+    let in_div = "\
+::: note
++-------+---------------+
+| A     | B             |
++=======+===============+
+| 1     | 2             |
++-------+---------------+
+:::
+";
+    let in_list = "\
+- +-------+---------------+
+  | A     | B             |
+  +=======+===============+
+  | 1     | 2             |
+  +-------+---------------+
+";
+    let nested_quote = "\
+> > +-------+---------------+
+> > | A     | B             |
+> > +=======+===============+
+> > | 1     | 2             |
+> > +-------+---------------+
+";
+    for columns in [40, 80, 120] {
+        let options = FmtOptions {
+            columns,
+            wrap: WrapOption::WrapPreserve,
+            verify_ast: true,
+        };
+        for (name, sample) in [
+            ("blockquote", quoted),
+            ("div", in_div),
+            ("list", in_list),
+            ("nested_quote", nested_quote),
+        ] {
+            let first = format_markdown(sample, &options, &mut native())
+                .unwrap_or_else(|e| panic!("{name} (columns={columns}) failed: {e}"));
+            assert!(
+                first.formatted.contains("+=======+===============+"),
+                "{name} (columns={columns}) lost explicit grid widths:\n{}",
+                first.formatted
+            );
+            let second = format_markdown(&first.formatted, &options, &mut native())
+                .unwrap_or_else(|e| panic!("{name} second pass (columns={columns}) failed: {e}"));
+            assert!(
+                !second.changed,
+                "{name} (columns={columns}) not idempotent:\n{}",
+                second.formatted
+            );
+        }
+    }
+}

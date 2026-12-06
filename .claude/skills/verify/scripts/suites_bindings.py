@@ -27,6 +27,21 @@ def suite_c_abi(paths: dict[str, Path | None], work_dir: Path, evidence_dir: Pat
             ("error", ctypes.c_char_p),
         ]
 
+    class WeavonConvertOptions(ctypes.Structure):
+        _fields_ = [
+            ("struct_size", ctypes.c_size_t),
+            ("mode", ctypes.c_int32),
+            ("main_content", ctypes.c_int32),
+            ("clean", ctypes.c_int32),
+            ("base_url", ctypes.c_char_p),
+            ("timeout_ms", ctypes.c_uint64),
+            ("cancel_token", ctypes.c_void_p),
+            ("standalone", ctypes.c_uint8),
+            ("table_of_contents", ctypes.c_uint8),
+            ("_reserved", ctypes.c_uint8 * 6),
+            ("math_method", ctypes.c_char_p),
+        ]
+
     lib = ctypes.CDLL(str(lib_path))
     lib.weavon_version.restype = ctypes.c_char_p
     lib.weavon_convert.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int32]
@@ -36,19 +51,16 @@ def suite_c_abi(paths: dict[str, Path | None], work_dir: Path, evidence_dir: Pat
     lib.weavon_cancel_token_new.restype = ctypes.c_void_p
     lib.weavon_cancel_token_cancel.argtypes = [ctypes.c_void_p]
     lib.weavon_cancel_token_free.argtypes = [ctypes.c_void_p]
-    lib.weavon_convert_cancellable.argtypes = [
+    lib.weavon_convert_options_default.argtypes = []
+    lib.weavon_convert_options_default.restype = WeavonConvertOptions
+    lib.weavon_convert_ex.argtypes = [
         ctypes.c_char_p,
         ctypes.c_size_t,
         ctypes.c_char_p,
         ctypes.c_char_p,
-        ctypes.c_int32,
-        ctypes.c_int32,
-        ctypes.c_int32,
-        ctypes.c_char_p,
-        ctypes.c_uint64,
-        ctypes.c_void_p,
+        ctypes.POINTER(WeavonConvertOptions),
     ]
-    lib.weavon_convert_cancellable.restype = WeavonResult
+    lib.weavon_convert_ex.restype = WeavonResult
 
     ver = lib.weavon_version().decode("utf-8")
     rec.check("c-abi-version", bool(ver), f"version={ver}", command="weavon_version()")
@@ -82,7 +94,9 @@ def suite_c_abi(paths: dict[str, Path | None], work_dir: Path, evidence_dir: Pat
 
     tok = lib.weavon_cancel_token_new()
     lib.weavon_cancel_token_cancel(tok)
-    r_cancel = lib.weavon_convert_cancellable(md, len(md), b"markdown", b"html", 0, 0, 0, None, 0, tok)
+    opts = lib.weavon_convert_options_default()
+    opts.cancel_token = tok
+    r_cancel = lib.weavon_convert_ex(md, len(md), b"markdown", b"html", ctypes.byref(opts))
     cancel_status = r_cancel.status
     lib.weavon_result_free(ctypes.byref(r_cancel))
     lib.weavon_cancel_token_free(tok)
@@ -90,7 +104,7 @@ def suite_c_abi(paths: dict[str, Path | None], work_dir: Path, evidence_dir: Pat
         "c-abi-cancel-token",
         cancel_status == 5,
         f"status={cancel_status} (expected WEAVON_ERR_CANCELLED=5)",
-        command="weavon_convert_cancellable(cancelled token)",
+        command="weavon_convert_ex(cancelled token)",
     )
 
     r_bad = lib.weavon_convert(md, len(md), b"markdown", b"nonexistent_fmt", 0)

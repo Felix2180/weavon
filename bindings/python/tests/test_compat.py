@@ -305,6 +305,52 @@ class ConvertFileTest(CompatTestCase):
             doc_xml = archive.read("word/document.xml").decode("utf-8")
             self.assertNotIn("root:x:", doc_xml)
 
+    def test_convert_file_rejects_in_root_symlinks_and_symlink_loops(self) -> None:
+        import base64
+        from unittest import mock
+
+        png_bytes = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        )
+        sub = self.dir / "docdir"
+        img_dir = sub / "img"
+        img_dir.mkdir(parents=True)
+        real_png = img_dir / "real.png"
+        real_png.write_bytes(png_bytes)
+
+        # In-root file symlink and in-root directory symlink must both be rejected.
+        in_root_file_link = sub / "link.png"
+        in_root_file_link.symlink_to(real_png)
+        in_root_dir_link = sub / "linked_img"
+        in_root_dir_link.symlink_to(img_dir)
+
+        # Symlink loop must be rejected cleanly without raising RuntimeError.
+        loop_a = sub / "loop_a.png"
+        loop_b = sub / "loop_b.png"
+        loop_a.symlink_to(loop_b)
+        loop_b.symlink_to(loop_a)
+
+        for url in ("link.png", "linked_img/real.png", "loop_a.png"):
+            self.assertIsNone(
+                pypandoc._resolve_local_image(url, [sub.resolve()]),
+                f"resolver must reject symlink path {url!r}",
+            )
+
+        # Simulated RuntimeError from Path.resolve() (Python < 3.13 symlink loops) is caught cleanly.
+        with mock.patch.object(Path, "resolve", side_effect=RuntimeError("Symlink loop")):
+            self.assertIsNone(pypandoc._resolve_local_image("img/real.png", [sub]))
+
+        src = sub / "symlinks.md"
+        src.write_text(
+            "# Symlinks\n\n![f](link.png)\n\n![d](linked_img/real.png)\n\n![l](loop_a.png)\n",
+            encoding="utf-8",
+        )
+        out_docx = self.dir / "symlinks.docx"
+        pypandoc.convert_file(src, "docx", outputfile=out_docx)
+        with zipfile.ZipFile(out_docx) as archive:
+            media = [name for name in archive.namelist() if name.startswith("word/media/")]
+            self.assertEqual(media, [], f"symlinked media must not be embedded: {media}")
+
     def test_each_extension_names_a_known_reader(self) -> None:
         for extension, name in sorted(pypandoc._EXTENSION_FORMATS.items()):
             if name in pypandoc._BINARY_INPUTS:

@@ -138,46 +138,18 @@ pub struct WeavonConvertOptions {
 /// compatibility with newer callers whose headers append additional fields.
 const MAX_OPTIONS_STRUCT_SIZE: usize = 4096;
 
-/// Returns `true` when `size` ends cleanly on a field boundary of
-/// [`WeavonConvertOptions`] at or after `mode`, without splitting any field.
-fn is_valid_options_prefix_size(size: usize) -> bool {
-    let min_size = std::mem::offset_of!(WeavonConvertOptions, mode) + std::mem::size_of::<i32>();
-    if size < min_size {
-        return false;
-    }
-    let align = std::mem::align_of::<WeavonConvertOptions>();
-    let round_up = |n: usize| n.div_ceil(align) * align;
-    let field_ends = [
-        std::mem::offset_of!(WeavonConvertOptions, mode) + std::mem::size_of::<i32>(),
-        std::mem::offset_of!(WeavonConvertOptions, main_content) + std::mem::size_of::<i32>(),
-        std::mem::offset_of!(WeavonConvertOptions, clean) + std::mem::size_of::<i32>(),
-        std::mem::offset_of!(WeavonConvertOptions, base_url) + std::mem::size_of::<*const c_char>(),
-        std::mem::offset_of!(WeavonConvertOptions, timeout_ms) + std::mem::size_of::<u64>(),
-        std::mem::offset_of!(WeavonConvertOptions, cancel_token)
-            + std::mem::size_of::<*const WeavonCancelToken>(),
-        std::mem::offset_of!(WeavonConvertOptions, standalone) + std::mem::size_of::<u8>(),
-        std::mem::offset_of!(WeavonConvertOptions, table_of_contents) + std::mem::size_of::<u8>(),
-        std::mem::offset_of!(WeavonConvertOptions, _reserved) + std::mem::size_of::<[u8; 6]>(),
-        std::mem::offset_of!(WeavonConvertOptions, math_method)
-            + std::mem::size_of::<*const c_char>(),
-    ];
-    field_ends
-        .iter()
-        .any(|&end| size == end || size == round_up(end))
-}
-
-/// Reads caller-supplied [`WeavonConvertOptions`] with forward/backward
-/// `struct_size` compatibility.
+/// Reads caller-supplied [`WeavonConvertOptions`] with `struct_size` validation.
 ///
-/// Only reads known fields within `min(struct_size, size_of::<WeavonConvertOptions>())`
-/// via [`ptr::read_unaligned`], never touching C struct padding, `_reserved`,
-/// or bytes past `size_of::<WeavonConvertOptions>()`.
+/// Accepts `struct_size == 0` (zero-initialized full struct) or an aligned
+/// `struct_size >= size_of::<WeavonConvertOptions>()` up to
+/// [`MAX_OPTIONS_STRUCT_SIZE`] for forward compatibility, and rejects any
+/// smaller non-zero size so partial structs cannot be read past their bounds.
 ///
 /// # Safety
 ///
 /// If `options` is non-null, it points to at least the leading `struct_size`
-/// field, and if `struct_size` is non-zero it points to `struct_size` readable
-/// bytes (or a full `WeavonConvertOptions` when `struct_size == 0`).
+/// field, and if `struct_size == 0` or `struct_size >= size_of::<WeavonConvertOptions>()`
+/// it points to at least `size_of::<WeavonConvertOptions>()` readable bytes.
 #[allow(unsafe_code)]
 unsafe fn read_convert_options(
     options: *const WeavonConvertOptions,
@@ -190,33 +162,23 @@ unsafe fn read_convert_options(
     let base = options.cast::<u8>();
     // SAFETY: caller guarantees `options` points to at least `struct_size`.
     let struct_size = unsafe { ptr::read_unaligned(base.cast::<usize>()) };
-    let read_size = if struct_size == 0 {
-        full_size
-    } else if struct_size >= full_size {
-        if struct_size > MAX_OPTIONS_STRUCT_SIZE || !struct_size.is_multiple_of(align) {
-            return Err(Failure::InvalidArg(format!(
-                "invalid WeavonConvertOptions.struct_size {struct_size} (expected 0, a valid prefix size, or >= {full_size})"
-            )));
-        }
-        full_size
-    } else {
-        if !is_valid_options_prefix_size(struct_size) {
-            return Err(Failure::InvalidArg(format!(
-                "invalid WeavonConvertOptions.struct_size {struct_size} (expected 0, a valid prefix size, or {full_size})"
-            )));
-        }
-        struct_size
-    };
+    if struct_size != 0
+        && (struct_size < full_size
+            || struct_size > MAX_OPTIONS_STRUCT_SIZE
+            || !struct_size.is_multiple_of(align))
+    {
+        return Err(Failure::InvalidArg(format!(
+            "invalid WeavonConvertOptions.struct_size {struct_size} (expected 0 or >= {full_size})"
+        )));
+    }
 
     let mut opts = weavon_convert_options_default();
     macro_rules! read_field {
         ($field:ident, $ty:ty) => {
             let offset = std::mem::offset_of!(WeavonConvertOptions, $field);
-            if offset + std::mem::size_of::<$ty>() <= read_size {
-                // SAFETY: `read_size <= min(caller_size, full_size)` and this field
-                // lies wholly inside `read_size`.
-                opts.$field = unsafe { ptr::read_unaligned(base.add(offset).cast::<$ty>()) };
-            }
+            // SAFETY: `struct_size == 0` or `struct_size >= full_size`, so every
+            // known field lies wholly within the caller buffer.
+            opts.$field = unsafe { ptr::read_unaligned(base.add(offset).cast::<$ty>()) };
         };
     }
     read_field!(mode, i32);
@@ -1609,7 +1571,7 @@ mod tests {
             weavon_result_free(&raw mut res);
         }
 
-        // Prefix struct (without math_method) works without over-reading.
+        // Partial struct smaller than size_of::<WeavonConvertOptions>() is rejected.
         let prefix = PrefixOptions {
             struct_size: std::mem::size_of::<PrefixOptions>(),
             mode: WEAVON_MODE_COMPAT_PANDOC_3_14,
@@ -1631,7 +1593,7 @@ mod tests {
                 (&raw const prefix).cast::<WeavonConvertOptions>(),
             )
         };
-        assert_eq!(res_prefix.status, WEAVON_OK);
+        assert_eq!(res_prefix.status, WEAVON_ERR_INVALID_ARG);
         #[allow(unsafe_code)]
         unsafe {
             weavon_result_free(&raw mut res_prefix);
@@ -1681,10 +1643,12 @@ mod tests {
             weavon_result_free(&raw mut res_unaligned);
         }
 
-        // Truncated, mid-field, misaligned, and oversized corrupt struct_size values are rejected.
+        // Partial, truncated, misaligned, and oversized struct_size values are rejected.
         for bad_size in [
             1,
             std::mem::size_of::<usize>(),
+            16,
+            24,
             full - 1,
             full + 1,
             MAX_OPTIONS_STRUCT_SIZE + std::mem::align_of::<WeavonConvertOptions>(),

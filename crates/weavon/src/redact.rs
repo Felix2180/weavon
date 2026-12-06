@@ -1365,7 +1365,12 @@ fn pii_matches(
         .and_then(|rest| rest.chars().next_back());
     let numeric_sep = matches!(prev, '-' | '.') && prev_before.is_some_and(|c| c.is_ascii_digit());
     if (first.is_ascii_digit() || matches!(first, b'+' | b'(')) && !numeric_sep && prev != '+' {
-        best = best_match(best, phone(s), start, Category::Phone);
+        let phone_len = phone(s);
+        let dotted_version =
+            phone_len > 0 && is_dotted_numeric(str_to(s, phone_len)) && is_version_context(prefix);
+        if !dotted_version {
+            best = best_match(best, phone_len, start, Category::Phone);
+        }
         best = best_match(best, card(s), start, Category::Card);
         best = best_match(best, ssn(s), start, Category::Ssn);
     }
@@ -1435,6 +1440,13 @@ fn ip(s: &str, prefix: &str, prev: char) -> usize {
     if host.parse::<Ipv4Addr>().is_err() {
         return 0;
     }
+    if is_version_context(prefix) {
+        return 0;
+    }
+    host.len()
+}
+
+fn is_version_context(prefix: &str) -> bool {
     let previous_word = prefix
         .trim_end_matches(|ch: char| {
             ch.is_whitespace() || matches!(ch, ':' | '\u{FF1A}' | '=' | '-' | '#' | '(' | '[' | '.')
@@ -1442,13 +1454,13 @@ fn ip(s: &str, prefix: &str, prev: char) -> usize {
         .rsplit(|ch| !word(ch))
         .next()
         .unwrap_or_default();
-    if "v version release"
+    "v version release"
         .split(' ')
         .any(|name| previous_word.eq_ignore_ascii_case(name))
-    {
-        return 0;
-    }
-    host.len()
+}
+
+fn is_dotted_numeric(text: &str) -> bool {
+    text.contains('.') && text.bytes().all(|b| b.is_ascii_digit() || b == b'.')
 }
 
 fn phone(text: &str) -> usize {
@@ -3628,5 +3640,38 @@ mod tests {
         );
         assert_eq!(p2, &[Inline::Str("[REDACTED]".into())]);
         Ok(())
+    }
+
+    #[test]
+    fn dotted_version_numbers_are_not_redacted_as_phone_numbers() {
+        let pii = RedactOptions {
+            profile: RedactProfile::Pii,
+            ..typed()
+        };
+        for sample in [
+            "release 202.234.2026",
+            "version 202.234.2026",
+            "v 202.234.2026",
+            "release: 202.234.2026",
+            "version 1.202.234.2026",
+        ] {
+            assert_eq!(
+                engine(sample, &pii).0,
+                sample,
+                "dotted version should not match phone: {sample}"
+            );
+        }
+        assert_eq!(
+            engine("call 202.234.2026 now", &pii).0,
+            "call [REDACTED:PHONE] now"
+        );
+        assert_eq!(
+            engine("release 202-234-2026 now", &pii).0,
+            "release [REDACTED:PHONE] now"
+        );
+        assert_eq!(
+            engine("version +1 202.234.2026 now", &pii).0,
+            "version [REDACTED:PHONE] now"
+        );
     }
 }

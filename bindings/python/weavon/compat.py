@@ -247,10 +247,26 @@ def _resolve_local_image(url: str, search_dirs: Sequence[Path]) -> Optional[Path
     if any(part == ".." for part in path_obj.parts) or ".." in raw_path.split("/"):
         return None
     for base_dir in search_dirs:
-        root = base_dir.resolve()
         try:
-            resolved = (root / path_obj).resolve(strict=True)
-        except OSError:
+            root = base_dir.resolve()
+        except (OSError, RuntimeError):
+            continue
+        candidate = root
+        has_symlink = False
+        for part in path_obj.parts:
+            candidate = candidate / part
+            try:
+                if candidate.is_symlink():
+                    has_symlink = True
+                    break
+            except OSError:
+                has_symlink = True
+                break
+        if has_symlink:
+            continue
+        try:
+            resolved = candidate.resolve(strict=True)
+        except (OSError, RuntimeError):
             continue
         if not resolved.is_file():
             continue
@@ -433,7 +449,10 @@ def convert_file(
         format = guessed.pop()
     search_dirs: List[Path] = []
     for p in paths:
-        parent = p.parent.resolve()
+        try:
+            parent = p.parent.resolve()
+        except (OSError, RuntimeError):
+            continue
         if parent not in search_dirs:
             search_dirs.append(parent)
     return _convert(_read_inputs(paths, format, encoding), to, format, outputfile, options, search_dirs)

@@ -617,9 +617,12 @@ impl<H: Host> Host for PolicyHost<H> {
     fn copy_file(&mut self, from: &str, to: &str) -> io::Result<()> {
         let from = self.permitted(from, Access::Read)?;
         self.ensure_regular(&from)?;
-        let to = self.permitted(to, Access::Write)?;
-        self.ensure_writable_regular(&to)?;
-        self.inner.copy_file(&from, &to)
+        let canonical_to = self.permitted(to, Access::Write)?;
+        // Check the raw destination before using its canonical target so a
+        // final symbolic link inside the write root is rejected.
+        self.ensure_writable_regular(to)?;
+        self.ensure_writable_regular(&canonical_to)?;
+        self.inner.copy_file(&from, &canonical_to)
     }
 
     fn path_kind(&mut self, path: &str, follow_links: bool) -> io::Result<PathKind> {
@@ -1049,13 +1052,20 @@ mod tests {
 
         #[cfg(unix)]
         {
-            // Copying onto a symlink inside the write root must be rejected.
+            // Copying onto a symlink inside the write root must be rejected
+            // without overwriting its target.
             let target = dir.join("target.txt");
             std::fs::write(&target, b"keep").unwrap();
             let link = dir.join("link.txt");
             std::os::unix::fs::symlink(&target, &link).unwrap();
-            // `link` resolves canonically to `target` (regular), whereas a
-            // non-regular destination like a directory must fail `ensure_writable_regular`.
+            assert_eq!(
+                host.copy_file(&text(&src), &text(&link))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+            assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+            // A non-regular destination like a directory must fail `ensure_writable_regular`.
             let subdir = dir.join("sub");
             std::fs::create_dir(&subdir).unwrap();
             assert_eq!(
