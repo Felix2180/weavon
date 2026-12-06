@@ -1,10 +1,12 @@
 //! The embedded core fonts, the sRGB ICC profile and the optional font packs.
 //!
 //! The core fonts are subsets of the Croscore fonts Arimo (regular and bold)
-//! and Cousine (regular) under the Apache-2.0 licence. Each subset has the
-//! WGL4 characters, Greek, Hebrew and common math symbols, without hinting.
-//! `weavon-font` made them with its own subsetter (the `croscore_subset`
-//! example). The ICC profile comes from `tools/icc_gen.py` (MIT).
+//! and Cousine (regular) under the Apache-2.0 licence. Together they cover
+//! WGL4, Latin Extended-B, Latin Extended Additional (including Vietnamese),
+//! Combining Diacritical Marks, Greek and polytonic Greek Extended, Cyrillic,
+//! Hebrew, and common math symbols without hinting. `weavon-font` made them
+//! with its own subsetter (the `croscore_subset` example). The ICC profile
+//! comes from `tools/icc_gen.py` (MIT).
 //!
 //! The build compresses the files in one bundle. The crate decompresses and
 //! caches the bundle on the first request.
@@ -392,7 +394,7 @@ mod tests {
     #[test]
     fn compressed_blobs_fit_the_size_budget() {
         let total = compressed_size();
-        assert!(total <= 80_000, "{total}");
+        assert!(total <= 115_000, "{total}");
         assert!(total > 0);
     }
 

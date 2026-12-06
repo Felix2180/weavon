@@ -655,3 +655,121 @@ fn limits_are_enforced() {
         Err(FontError::CompositeTooDeep)
     );
 }
+
+#[test]
+fn nfc_composes_hangul_jamo_and_vietnamese_nfd() {
+    // macOS NFD Hangul "한국어" -> NFC "한국어"
+    let nfd_ko = "\u{1112}\u{1161}\u{11AB}\u{1100}\u{116E}\u{11A8}\u{110B}\u{1165}";
+    assert_eq!(normalize_nfc(nfd_ko).as_ref(), "한국어");
+    // NFD Vietnamese "Tiếng Việt" (both NFD order and mixed precomposed + dot below)
+    let nfd_vi = "Tie\u{0302}\u{0301}ng Vie\u{0323}\u{0302}t";
+    assert_eq!(normalize_nfc(nfd_vi).as_ref(), "Tiếng Việt");
+    let mixed_vi = "Vi\u{00EA}\u{0323}t";
+    assert_eq!(normalize_nfc(mixed_vi).as_ref(), "Việt");
+    // Already-NFC ASCII borrows without allocating.
+    assert!(matches!(
+        normalize_nfc("hello world"),
+        std::borrow::Cow::Borrowed(_)
+    ));
+    // Shape maps NFD Hangul directly to the precomposed syllable glyph.
+    let glyphs: Vec<Vec<u8>> = (0..4).map(|_| square()).collect();
+    let cmap = build_cmap(&[(0xAD6D, 2), (0xC5B4, 3), (0xD55C, 1)]).unwrap_or_default();
+    let data = font(&glyphs, cmap, vec![]);
+    let face = FaceData::new(data, &FontLimits::default()).expect("parse");
+    let stack = FontStack {
+        faces: vec![Arc::new(face)],
+    };
+    let run = shape(nfd_ko, &stack, Direction::Ltr);
+    let ids: Vec<u16> = run.glyphs.iter().map(|g| g.glyph.0).collect();
+    assert_eq!(ids, [1, 2, 3]);
+    assert!(run.missing_chars.is_empty());
+}
+
+#[test]
+fn rtl_mirrors_paired_brackets_and_keeps_logical_clusters() {
+    let glyphs: Vec<Vec<u8>> = (0..6).map(|_| square()).collect();
+    let cmap = build_cmap(&[
+        (u32::from('('), 1),
+        (u32::from(')'), 2),
+        (u32::from('['), 3),
+        (u32::from(']'), 4),
+        (0x0646, 5),
+    ])
+    .unwrap_or_default();
+    let data = font(&glyphs, cmap, vec![]);
+    let face = FaceData::new(data, &FontLimits::default()).expect("parse");
+    let stack = FontStack {
+        faces: vec![Arc::new(face)],
+    };
+    let text = "(ن)";
+    let run = shape(text, &stack, Direction::Rtl);
+    // Visual order (left to right): logical ')' drawn with '(' glyph (1),
+    // then 'ن' (5), then logical '(' drawn with ')' glyph (2).
+    let summary: Vec<(u16, &str, bool)> = run
+        .glyphs
+        .iter()
+        .map(|g| (g.glyph.0, &text[g.cluster.clone()], g.mirrored))
+        .collect();
+    assert_eq!(summary, [(1, ")", true), (5, "ن", false), (2, "(", true)]);
+}
+
+#[test]
+fn persian_and_urdu_join_via_presentation_forms_a_without_gsub() {
+    let glyphs: Vec<Vec<u8>> = (0..22).map(|_| square()).collect();
+    let mut entries = [
+        (0x0679, 1),  // tteh
+        (0xFB67, 2),  // tteh fina
+        (0xFB68, 3),  // tteh init
+        (0x067E, 4),  // peh
+        (0xFB58, 5),  // peh init
+        (0x0686, 6),  // tcheh
+        (0xFB7D, 7),  // tcheh medi
+        (0x06A9, 8),  // keheh
+        (0xFB8F, 9),  // keheh fina
+        (0x06AF, 10), // gaf
+        (0xFB93, 11), // gaf fina
+        (0x06CC, 12), // farsi yeh
+        (0xFBFE, 13), // farsi yeh init
+        (0xFBFF, 14), // farsi yeh medi
+        (0x0633, 15), // seen
+        (0xFEB4, 16), // seen medi
+        // Letter 0x06C1 (heh goal) present ONLY in base form (no PF-A glyphs)
+        // to test non-joining fallback for neighbours.
+        (0x06C1, 17),
+        (0x0628, 18), // beh
+        (0xFE8F, 19), // beh isol
+        (0xFE91, 20), // beh init
+        (0xFE90, 21), // beh fina
+    ];
+    entries.sort_by_key(|&(cp, _)| cp);
+    let cmap = build_cmap(&entries).unwrap_or_default();
+    let data = font(&glyphs, cmap, vec![]);
+    let face = FaceData::new(data, &FontLimits::default()).expect("parse");
+    let stack = FontStack {
+        faces: vec![Arc::new(face)],
+    };
+    let yek = shape("یک", &stack, Direction::Rtl);
+    let yek_ids: Vec<u16> = yek.glyphs.iter().map(|g| g.glyph.0).collect();
+    assert_eq!(yek_ids, [9, 13], "visual keheh-fina then yeh-init");
+
+    let pcg = shape("پچگ", &stack, Direction::Rtl);
+    let pcg_ids: Vec<u16> = pcg.glyphs.iter().map(|g| g.glyph.0).collect();
+    assert_eq!(pcg_ids, [11, 7, 5], "visual gaf-fina, tcheh-medi, peh-init");
+
+    let test_ur = shape("ٹیسٹ", &stack, Direction::Rtl);
+    let ur_ids: Vec<u16> = test_ur.glyphs.iter().map(|g| g.glyph.0).collect();
+    assert_eq!(ur_ids, [2, 16, 14, 3]);
+
+    // When a joining letter lacks presentation forms in a non-GSUB font,
+    // its neighbours stay isolated instead of half-joining into a gap.
+    let gap_avoid = shape("ب\u{06C1}ب", &stack, Direction::Rtl);
+    let gap_ids: Vec<u16> = gap_avoid.glyphs.iter().map(|g| g.glyph.0).collect();
+    assert_eq!(gap_ids, [19, 17, 19]);
+}
+
+#[test]
+fn paragraph_direction_follows_first_strong_character() {
+    assert_eq!(paragraph_direction("123 كلمة X1"), Direction::Rtl);
+    assert_eq!(paragraph_direction("Weavon هو برنامج"), Direction::Ltr);
+    assert_eq!(paragraph_direction("12345"), Direction::Ltr);
+}

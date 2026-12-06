@@ -7,6 +7,7 @@ use weavon_ast::SortCold as _;
 
 use weavon_ast::Attr;
 use weavon_core::shared::{str_from, str_range, str_to};
+use weavon_font::Direction;
 
 use super::font::Rgb;
 use super::hyphen::Hyphens;
@@ -343,6 +344,7 @@ pub(super) struct Rule {
     pub(super) mono: Option<bool>,
     pub(super) columns: Option<usize>,
     pub(super) text_align: Option<Align>,
+    pub(super) direction: Option<Direction>,
     pub(super) hyphens: Option<Hyphens>,
     pub(super) protrusion: Option<bool>,
     pub(super) expansion: Option<bool>,
@@ -387,6 +389,7 @@ pub(super) struct BoxRule {
     pub(super) break_inside: Option<BreakInside>,
     pub(super) break_after: Option<BreakAfter>,
     pub(super) string_set: Option<String>,
+    pub(super) direction: Option<Direction>,
 }
 
 impl BoxRule {
@@ -427,7 +430,8 @@ impl BoxRule {
             break_before,
             break_inside,
             break_after,
-            string_set
+            string_set,
+            direction
         );
         self.underline |= other.underline;
         self.strike |= other.strike;
@@ -1630,6 +1634,9 @@ fn apply(rule: &mut Rule, decls: &[(String, String)]) {
             "text-align" => {
                 rule.text_align = Align::parse(value).or(rule.text_align);
             }
+            "direction" => {
+                rule.direction = parse_direction(value).or(rule.direction);
+            }
             "hyphens" | "-webkit-hyphens" => {
                 rule.hyphens = Hyphens::parse(value).or(rule.hyphens);
             }
@@ -1665,6 +1672,15 @@ fn apply(rule: &mut Rule, decls: &[(String, String)]) {
     }
 }
 
+/// Parses a CSS or HTML `direction` value (`rtl` or `ltr`).
+pub(super) fn parse_direction(value: &str) -> Option<Direction> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "rtl" => Some(Direction::Rtl),
+        "ltr" => Some(Direction::Ltr),
+        _ => None,
+    }
+}
+
 /// Applies box, flex, visual, and break declarations into a [`BoxRule`].
 pub(super) fn parse_box_declarations(decls: &[(String, String)], out: &mut BoxRule) {
     for (name, value) in decls {
@@ -1681,6 +1697,9 @@ pub(super) fn parse_box_declarations(decls: &[(String, String)], out: &mut BoxRu
                 "column" => out.flex_direction = Some(FlexDirection::Column),
                 _ => {}
             },
+            "direction" => {
+                out.direction = parse_direction(value).or(out.direction);
+            }
             "flex-wrap" => match lower.as_str() {
                 "wrap" => out.flex_wrap = Some(FlexWrap::Wrap),
                 "nowrap" => out.flex_wrap = Some(FlexWrap::Nowrap),

@@ -9,6 +9,7 @@
 //! metadata names extend the fallback chain. A font file can be a single
 //! TrueType or OpenType font or a collection (`.ttc`, `.otc`).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, OnceLock};
@@ -21,7 +22,7 @@ use crate::{PdfResult as Result, pdf_err};
 use weavon_data::fonts::{FONT_PACKS, arimo_bold, arimo_regular, cousine_regular};
 use weavon_font::{
     Collection, Direction, FaceData, FaceStyle, FontError, FontLimits, FontStack, GlyphId,
-    GlyphSet, shape,
+    GlyphSet, mirror_bidi_char, needs_complex_shaper, normalize_nfc, shape,
 };
 
 use super::pdf::{Num, text_string};
@@ -234,6 +235,8 @@ struct Placed {
     cluster: std::ops::Range<usize>,
     /// `true` for a substitute of a missing glyph.
     substitute: bool,
+    /// `true` when an RTL paired bracket was mirrored to its visual glyph.
+    mirrored: bool,
 }
 
 /// The measured box of a text, in em.
@@ -285,8 +288,14 @@ impl Fonts {
     /// Makes the font set with the core faces, the font packs in the user
     /// data directory and the font files that `explicit` names. Only native
     /// mode reads files; compat mode uses the core faces only. A file that
-    /// does not load gives the warning `W_PDF_FONT_UNAVAILABLE`.
-    pub(super) fn load(context: &mut Context, explicit: &[(Role, FontFile)]) -> Result<Self> {
+    /// does not load gives the warning `W_PDF_FONT_UNAVAILABLE`. `lang`
+    /// selects the CJK pack fallback preference (Chinese first for `zh*`,
+    /// Korean first for `ko*`).
+    pub(super) fn load(
+        context: &mut Context,
+        explicit: &[(Role, FontFile)],
+        lang: &str,
+    ) -> Result<Self> {
         let mut extras: Vec<(Role, Arc<FaceData>)> = Vec::new();
         if !context.compat_mode().is_native() {
             return Self::core();
@@ -314,12 +323,28 @@ impl Fonts {
             }
         }
         if let Some(dir) = context.state.user_data_dir.clone() {
-            // `FONT_PACKS` is in fallback order: Japanese, Chinese, Korean,
-            // Arabic, math. A missing pack gives no warning.
-            for path in font_pack_paths(&dir) {
+            // Optional packs load in language-aware fallback order. A missing
+            // pack is silent, while an existing pack that fails to read or
+            // parse emits `W_PDF_FONT_UNAVAILABLE`.
+            for path in font_pack_paths_for_lang(&dir, lang) {
                 let file = FontFile { path, index: None };
-                if let Ok(faces) = read_faces(context, Role::Fallback, &file) {
-                    extras.extend(faces);
+                match read_faces(context, Role::Fallback, &file) {
+                    Ok(faces) => extras.extend(faces),
+                    Err(error) if error.missing => {}
+                    Err(error) => {
+                        context.emit_diagnostic(
+                            Diagnostic::warning(
+                                "W_PDF_FONT_UNAVAILABLE",
+                                format!(
+                                    "The embedded PDF engine cannot load the font pack {} ({}).",
+                                    file.path, error.reason
+                                ),
+                            )
+                            .with_help(
+                                "Check the file permissions or reinstall the font pack with `weavon setup --fonts`.",
+                            ),
+                        );
+                    }
                 }
             }
         }
@@ -439,15 +464,16 @@ impl Fonts {
         index
     }
 
-    /// Places the glyphs of a text in visual order.
-    fn place(
+    /// Places the glyphs of a text in visual order after NFC normalization.
+    fn place<'a>(
         &self,
-        text: &str,
+        text: &'a str,
         font: Font,
         dir: Direction,
-    ) -> (Vec<Placed>, Vec<char>, Vec<&'static str>) {
+    ) -> (Vec<Placed>, Vec<char>, Cow<'a, str>) {
+        let norm = normalize_nfc(text);
         let (stack, order) = &self.stacks[font.family()];
-        let shaped = shape(text, stack, dir);
+        let shaped = shape(&norm, stack, dir);
         let primary = order.first().copied().unwrap_or(0);
         let mut placed = Vec::with_capacity(shaped.glyphs.len());
         for glyph in &shaped.glyphs {
@@ -464,13 +490,14 @@ impl Fonts {
                 kern: 0.0,
                 cluster: glyph.cluster.clone(),
                 substitute: false,
+                mirrored: glyph.mirrored,
             };
             let data = face_entry.data.face();
             let upem = f64::from(data.units_per_em().max(1));
             if glyph.glyph.0 == 0 {
                 // PDF/A forbids `.notdef`: a missing glyph becomes `?`, and
                 // a missing control character draws nothing.
-                let visible = text
+                let visible = norm
                     .get(glyph.cluster.clone())
                     .and_then(|s| s.chars().next())
                     .is_some_and(|c| !c.is_control() && !is_format(c));
@@ -484,6 +511,7 @@ impl Fonts {
                 entry.face = primary;
                 entry.glyph = question.0;
                 entry.substitute = true;
+                entry.mirrored = false;
                 entry.advance = f64::from(primary_face.advance(question))
                     / f64::from(primary_face.units_per_em().max(1));
             } else {
@@ -492,7 +520,7 @@ impl Fonts {
             }
             placed.push(entry);
         }
-        (placed, shaped.missing_chars, shaped.complex_scripts)
+        (placed, shaped.missing_chars, norm)
     }
 
     /// Returns `true` when a face of the fallback chain of `font` has `c`.
@@ -543,7 +571,7 @@ impl Fonts {
 
     /// Shapes a text, records its glyphs and returns the glyph runs.
     pub(super) fn runs(&mut self, text: &str, font: Font, dir: Direction) -> Vec<GlyphRun> {
-        let (placed, missing, complex) = self.place(text, font, dir);
+        let (placed, missing, norm) = self.place(text, font, dir);
         for c in missing {
             if !c.is_control()
                 && !is_format(c)
@@ -553,35 +581,59 @@ impl Fonts {
                 self.missing.insert(pos, c);
             }
         }
-        for script in complex {
-            if !self.complex.contains(&script) {
-                self.complex.push(script);
-            }
-        }
         let mut runs: Vec<GlyphRun> = Vec::new();
         for glyph in placed {
-            let chars: Vec<char> = if glyph.substitute {
+            let mut chars: Vec<char> = if glyph.substitute {
                 vec!['?']
             } else {
-                text.get(glyph.cluster.clone())
+                norm.get(glyph.cluster.clone())
                     .map(|s| s.chars().collect())
                     .unwrap_or_default()
             };
+            // Only record a complex-shaper warning when at least one glyph of
+            // that script actually rendered instead of falling back to `?`.
+            if !glyph.substitute {
+                for &c in &chars {
+                    if let Some(script) = needs_complex_shaper(c)
+                        && !self.complex.contains(&script)
+                    {
+                        self.complex.push(script);
+                    }
+                }
+            }
+            // In visual-order RTL PDF streams, multi-character ligatures (such
+            // as lam-alef or Allah) must emit their Unicode characters in
+            // visual left-to-right order so readers reversing the RTL span
+            // recover the logical string cleanly.
+            if dir == Direction::Rtl && !glyph.substitute && !glyph.mirrored && chars.len() > 1 {
+                chars.reverse();
+            }
             // `/ToUnicode` keeps the first text of a glyph. A glyph that a
             // font shares between characters, for example U+2044 and
             // U+2215 in Arimo, gets its other texts as `/ActualText`.
+            // A mirrored RTL bracket keeps its visual character in `/ToUnicode`
+            // (so LTR uses of the same glyph stay accurate) and always carries
+            // its logical character in `/ActualText`.
             let Some(face_entry) = self.faces.get_mut(glyph.face) else {
                 continue;
             };
             let used = &mut face_entry.used;
-            let actual = match used.get(&GlyphId(glyph.glyph)) {
-                Some(first) if *first != chars && !chars.is_empty() => {
-                    Some(chars.iter().collect::<String>())
+            let actual = if glyph.mirrored && !chars.is_empty() {
+                let visual = mirror_bidi_char(chars[0]).unwrap_or(chars[0]);
+                if used.get(&GlyphId(glyph.glyph)).is_none() {
+                    used.insert(GlyphId(glyph.glyph), vec![visual]);
                 }
-                Some(_) => None,
-                None => {
-                    used.insert(GlyphId(glyph.glyph), chars);
-                    None
+                Some(chars.iter().collect::<String>())
+            } else {
+                match used.get(&GlyphId(glyph.glyph)) {
+                    Some(first) if *first != chars && !chars.is_empty() => {
+                        Some(chars.iter().collect::<String>())
+                    }
+                    Some(_) => None,
+                    None => {
+                        used.insert(GlyphId(glyph.glyph), chars);
+                        None
+                    }
                 }
             };
             let variant = self.variant(glyph.face, font);
@@ -742,7 +794,7 @@ impl Fonts {
             context.emit_diagnostic(
                 Diagnostic::warning(
                     "W_PDF_SCRIPT_NEEDS_SHAPER",
-                    format!("The embedded PDF engine has no complex shaper for {script} text. The glyphs show without reordering or conjuncts."),
+                    format!("The embedded PDF engine has no complex shaper for {script} text. Rendered glyphs appear without reordering or conjuncts."),
                 )
                 .with_help("Use an external engine, for example --pdf-engine=lualatex, for this script."),
             );
@@ -822,7 +874,7 @@ fn is_format(c: char) -> bool {
 enum Script {
     /// Precomposed syllables and compatibility jamo: Nanum Gothic has them.
     Hangul,
-    /// Conjoining jamo and halfwidth jamo: no font pack has them.
+    /// Standalone or archaic conjoining jamo that did not compose to Hangul syllables.
     HangulJamo,
     Kana,
     /// The CJK ideographs, radicals, strokes, Bopomofo, punctuation and
@@ -832,7 +884,31 @@ enum Script {
     /// compatibility ideographs: the packs have only a small part of them.
     RareHan,
     Arabic,
+    Hebrew,
+    Vietnamese,
+    LatinExtended,
+    Greek,
+    Cyrillic,
+    Devanagari,
+    Bengali,
+    Gurmukhi,
+    Gujarati,
+    Oriya,
+    Tamil,
+    Telugu,
+    Kannada,
+    Malayalam,
+    Sinhala,
+    Thai,
+    Lao,
+    Tibetan,
+    Myanmar,
+    Khmer,
+    Georgian,
+    Armenian,
+    Ethiopic,
     Math,
+    Emoji,
     Other,
 }
 
@@ -866,7 +942,33 @@ impl Script {
             | 0x08A0..=0x08FF
             | 0xFB50..=0xFDFF
             | 0xFE70..=0xFEFF => Script::Arabic,
+            0x0590..=0x05FF | 0xFB1D..=0xFB4F => Script::Hebrew,
+            0x1EA0..=0x1EF9 | 0x20AB => Script::Vietnamese,
+            0x0180..=0x024F | 0x0300..=0x036F | 0x1E00..=0x1E9F | 0x1EFA..=0x1EFF => {
+                Script::LatinExtended
+            }
+            0x0370..=0x03FF | 0x1F00..=0x1FFF => Script::Greek,
+            0x0400..=0x052F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F => Script::Cyrillic,
+            0x0900..=0x097F | 0xA8E0..=0xA8FF => Script::Devanagari,
+            0x0980..=0x09FF => Script::Bengali,
+            0x0A00..=0x0A7F => Script::Gurmukhi,
+            0x0A80..=0x0AFF => Script::Gujarati,
+            0x0B00..=0x0B7F => Script::Oriya,
+            0x0B80..=0x0BFF => Script::Tamil,
+            0x0C00..=0x0C7F => Script::Telugu,
+            0x0C80..=0x0CFF => Script::Kannada,
+            0x0D00..=0x0D7F => Script::Malayalam,
+            0x0D80..=0x0DFF => Script::Sinhala,
+            0x0E00..=0x0E7F => Script::Thai,
+            0x0E80..=0x0EFF => Script::Lao,
+            0x0F00..=0x0FFF => Script::Tibetan,
+            0x1000..=0x109F | 0xA9E0..=0xA9FF | 0xAA60..=0xAA7F => Script::Myanmar,
+            0x1780..=0x17FF | 0x19E0..=0x19FF => Script::Khmer,
+            0x10A0..=0x10FF | 0x1C90..=0x1CBF | 0x2D00..=0x2D2F => Script::Georgian,
+            0x0530..=0x058F | 0xFB13..=0xFB17 => Script::Armenian,
+            0x1200..=0x139F | 0x2D80..=0x2DDF | 0xAB00..=0xAB2F => Script::Ethiopic,
             0x2200..=0x22FF | 0x27C0..=0x27EF | 0x2980..=0x2AFF | 0x1D400..=0x1D7FF => Script::Math,
+            0x2600..=0x27BF | 0x1F300..=0x1FAFF => Script::Emoji,
             _ => Script::Other,
         }
     }
@@ -880,7 +982,31 @@ impl Script {
             Script::Han => "Chinese/Japanese (CJK)",
             Script::RareHan => "rare CJK ideograph",
             Script::Arabic => "Arabic",
+            Script::Hebrew => "Hebrew",
+            Script::Vietnamese => "Vietnamese",
+            Script::LatinExtended => "Latin Extended",
+            Script::Greek => "Greek",
+            Script::Cyrillic => "Cyrillic",
+            Script::Devanagari => "Devanagari",
+            Script::Bengali => "Bengali",
+            Script::Gurmukhi => "Gurmukhi",
+            Script::Gujarati => "Gujarati",
+            Script::Oriya => "Oriya",
+            Script::Tamil => "Tamil",
+            Script::Telugu => "Telugu",
+            Script::Kannada => "Kannada",
+            Script::Malayalam => "Malayalam",
+            Script::Sinhala => "Sinhala",
+            Script::Thai => "Thai",
+            Script::Lao => "Lao",
+            Script::Tibetan => "Tibetan",
+            Script::Myanmar => "Myanmar",
+            Script::Khmer => "Khmer",
+            Script::Georgian => "Georgian",
+            Script::Armenian => "Armenian",
+            Script::Ethiopic => "Ethiopic",
             Script::Math => "math symbol",
+            Script::Emoji => "emoji or pictograph",
             Script::Other => "other script or Unicode symbol",
         }
     }
@@ -892,7 +1018,7 @@ impl Script {
             Script::Hangul | Script::Kana | Script::Han => Some("cjk"),
             Script::Arabic => Some("arabic"),
             Script::Math => Some("math"),
-            Script::HangulJamo | Script::RareHan | Script::Other => None,
+            _ => None,
         }
     }
 
@@ -909,7 +1035,7 @@ impl Script {
             Some(pack) => format!(
                 "Run `weavon setup --fonts {pack}`, set `pdf-font` metadata to a local TTF/OTF/TTC, or use `--pdf-engine=lualatex`."
             ),
-            None if self == Script::HangulJamo => "No font pack has conjoining Hangul Jamo. Set `pdf-font` metadata to a local TTF/OTF/TTC with these characters, or use `--pdf-engine=lualatex` with such a font.".to_owned(),
+            None if self == Script::HangulJamo => "Modern decomposed Hangul composes automatically to syllables. For standalone or archaic Hangul Jamo, set `pdf-font` metadata to a local TTF/OTF/TTC with jamo glyphs, or use `--pdf-engine=lualatex`.".to_owned(),
             None => "Set `pdf-font` metadata to a local TTF/OTF/TTC with these characters, or use `--pdf-engine=lualatex`.".to_owned(),
         }
     }
@@ -925,14 +1051,47 @@ pub(super) struct FontFile {
     pub(super) index: Option<usize>,
 }
 
-/// The paths of the font packs in the user data folder, in fallback order:
-/// Japanese, Chinese, Korean, Arabic, math.
+/// The paths of the font packs in the user data folder, in default fallback
+/// order (Japanese, Chinese, Korean, Arabic, math).
 pub(super) fn font_pack_paths(user_data_dir: &str) -> Vec<String> {
+    font_pack_paths_for_lang(user_data_dir, "")
+}
+
+/// The paths of the font packs in the user data folder, ordered for document
+/// language `lang`: Chinese first for `zh*`, Korean first for `ko*`, and
+/// default `FONT_PACKS` order otherwise.
+pub(super) fn font_pack_paths_for_lang(user_data_dir: &str, lang: &str) -> Vec<String> {
     let dir = user_data_dir.trim_end_matches('/');
-    FONT_PACKS
-        .iter()
-        .map(|pack| format!("{dir}/fonts/{}", pack.filename))
-        .collect()
+    let primary = lang
+        .trim()
+        .split(['-', '_'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let preferred: &[&str] = match primary.as_str() {
+        "zh" => &["chinese", "japanese", "korean", "arabic", "math"],
+        "ko" => &["korean", "chinese", "japanese", "arabic", "math"],
+        _ => &[],
+    };
+    if preferred.is_empty() {
+        return FONT_PACKS
+            .iter()
+            .map(|pack| format!("{dir}/fonts/{}", pack.filename))
+            .collect();
+    }
+    let mut out = Vec::with_capacity(FONT_PACKS.len());
+    for &id in preferred {
+        if let Some(pack) = FONT_PACKS.iter().find(|p| p.id == id) {
+            out.push(format!("{dir}/fonts/{}", pack.filename));
+        }
+    }
+    for pack in FONT_PACKS {
+        let path = format!("{dir}/fonts/{}", pack.filename);
+        if !out.contains(&path) {
+            out.push(path);
+        }
+    }
+    out
 }
 
 fn normalize_font_key(text: &str) -> String {
@@ -959,11 +1118,40 @@ pub(super) fn is_bundled_core_family(role: Role, family: &str) -> bool {
     }
 }
 
+fn style_distance_regular(style: FaceStyle) -> u32 {
+    let slope = if style.italic { 100_000 } else { 0 };
+    let width = u32::from(style.width.abs_diff(FaceStyle::REGULAR.width)) * 1000;
+    slope + width + u32::from(style.weight.abs_diff(FaceStyle::REGULAR.weight))
+}
+
+fn match_name_rank(name: &str, nid: u16, target: &str) -> Option<u8> {
+    let key = normalize_font_key(name);
+    if key.is_empty() {
+        return None;
+    }
+    if key == target {
+        return Some(match nid {
+            16 | 1 => 0,
+            _ => 1,
+        });
+    }
+    if key == format!("{target}regular") || key == format!("{target}roman") {
+        return Some(2);
+    }
+    // macOS system UI collections (such as `.PingFang UI SC`) insert `ui` into
+    // the family name; accept them as a lower-priority fallback match.
+    if matches!(nid, 16 | 1) && key.contains("ui") && key.replace("ui", "") == target {
+        return Some(3);
+    }
+    None
+}
+
 /// Attempts to locate an installed system font file matching a logical family
-/// name (such as `"Georgia"` or `"Helvetica"`). Routes all environment and
-/// directory queries through `context.host()` and never touches the filesystem
-/// when the host is sandboxed or in compat mode.
+/// name (such as `"Georgia"`, `"PingFang SC"`, or `"Hiragino Sans"`). Routes
+/// all environment, directory, and font reads through `context.host()` and
+/// never touches the filesystem when the host is sandboxed or in compat mode.
 pub(super) fn resolve_system_font_family(context: &mut Context, family: &str) -> Option<FontFile> {
+    const MAX_NAME_SCAN_FILES: usize = 64;
     if !context.compat_mode().is_native() || context.host().is_sandboxed() {
         return None;
     }
@@ -982,6 +1170,10 @@ pub(super) fn resolve_system_font_family(context: &mut Context, family: &str) ->
         dirs.push("/Library/Fonts".to_owned());
         dirs.push("/System/Library/Fonts".to_owned());
         dirs.push("/System/Library/Fonts/Supplemental".to_owned());
+        dirs.push(
+            "/System/Library/PrivateFrameworks/FontServices.framework/Resources/Reserved"
+                .to_owned(),
+        );
     }
     #[cfg(target_os = "linux")]
     {
@@ -1005,8 +1197,10 @@ pub(super) fn resolve_system_font_family(context: &mut Context, family: &str) ->
     }
 
     let mut stack: Vec<(String, usize)> = dirs.into_iter().map(|d| (d, 0)).collect();
-    let mut best: Option<(u8, String)> = None;
+    let mut best_stem: Option<(u8, String)> = None;
+    let mut candidates: Vec<(u8, String)> = Vec::new();
     let mut visited = 0usize;
+    let prefix = target.get(..target.len().min(5)).unwrap_or("");
     while let Some((dir, depth)) = stack.pop() {
         if depth > 3 || visited > 4096 {
             continue;
@@ -1038,25 +1232,76 @@ pub(super) fn resolve_system_font_family(context: &mut Context, family: &str) ->
                 continue;
             }
             let key = normalize_font_key(stem);
-            let rank = if key == target {
+            if key == target {
+                return Some(FontFile { path, index: None });
+            }
+            if (key == format!("{target}regular") || key == format!("{target}roman"))
+                && best_stem.as_ref().is_none_or(|(b, _)| 1 < *b)
+            {
+                best_stem = Some((1, path.clone()));
+            }
+            let priority = if !key.is_empty()
+                && ((key.len() >= 4 && (target.contains(&key) || key.contains(&target)))
+                    || (prefix.len() >= 4 && key.starts_with(prefix)))
+            {
                 0
-            } else if key == format!("{target}regular") || key == format!("{target}roman") {
+            } else if !stem.is_ascii() {
                 1
             } else {
+                2
+            };
+            candidates.push((priority, path));
+        }
+    }
+
+    if let Some((_, path)) = best_stem {
+        return Some(FontFile { path, index: None });
+    }
+
+    // Fast filename pass did not match; inspect the OpenType `name` table
+    // (IDs 16, 1, 4, 6) of a bounded set of prioritized candidate font files.
+    candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let limits = FontLimits::default();
+    let mut best_face: Option<(u8, u32, FontFile)> = None;
+    for (_, path) in candidates.into_iter().take(MAX_NAME_SCAN_FILES) {
+        let Ok(bytes) = context.host().read_font(&path, limits.max_collection_bytes) else {
+            continue;
+        };
+        let Ok(collection) = Collection::parse(&bytes, &limits) else {
+            continue;
+        };
+        for face_idx in 0..collection.len() {
+            let Ok(face) = collection.face(face_idx) else {
                 continue;
             };
-            if best.as_ref().is_none_or(|(b, _)| rank < *b) {
-                best = Some((rank, path));
-                if rank == 0 {
-                    break;
-                }
+            let Some(rank) = face
+                .lookup_names()
+                .iter()
+                .filter_map(|(nid, name)| match_name_rank(name, *nid, &target))
+                .min()
+            else {
+                continue;
+            };
+            let dist = style_distance_regular(face.style());
+            let file = FontFile {
+                path: path.clone(),
+                index: collection.is_collection().then_some(face_idx),
+            };
+            if best_face
+                .as_ref()
+                .is_none_or(|(br, bd, _)| (rank, dist) < (*br, *bd))
+            {
+                best_face = Some((rank, dist, file));
             }
         }
-        if best.as_ref().is_some_and(|(r, _)| *r == 0) {
+        if best_face
+            .as_ref()
+            .is_some_and(|(rank, dist, _)| *rank == 0 && *dist == 0)
+        {
             break;
         }
     }
-    best.map(|(_, path)| FontFile { path, index: None })
+    best_face.map(|(_, _, file)| file)
 }
 
 /// Why a font file does not load.
@@ -1396,12 +1641,21 @@ mod tests {
         assert!(arabic.contains("weavon setup --fonts arabic"), "{arabic}");
         let math = find("math symbol").help.as_deref().unwrap_or_default();
         assert!(math.contains("weavon setup --fonts math"), "{math}");
-        let other = find("other script").help.as_deref().unwrap_or_default();
+        let devanagari = find("Devanagari").help.as_deref().unwrap_or_default();
         assert!(
-            !other.contains("weavon setup") && other.contains("pdf-font"),
-            "{other}"
+            !devanagari.contains("weavon setup") && devanagari.contains("pdf-font"),
+            "{devanagari}"
         );
         assert_eq!(missing.len(), 6, "{missing:?}");
+        // No complex-shaper warning when every Devanagari glyph is missing.
+        assert!(
+            !context
+                .diagnostics()
+                .iter()
+                .any(|d| d.code == "W_PDF_SCRIPT_NEEDS_SHAPER"),
+            "{:?}",
+            context.diagnostics()
+        );
     }
 
     #[test]
@@ -1506,8 +1760,9 @@ mod tests {
     #[test]
     fn the_warning_counts_distinct_characters() {
         let mut fonts = Fonts::core().unwrap();
+        // Two standalone leading Jamo that do not compose into a Hangul syllable.
         fonts.runs(
-            "\u{1100}\u{1100}\u{1161} \u{4DC0}",
+            "\u{1100}\u{1100}\u{1102} \u{4DC0}",
             Font::Regular,
             Direction::Ltr,
         );
@@ -1521,7 +1776,7 @@ mod tests {
         assert!(
             messages
                 .iter()
-                .any(|m| m.contains("2 distinct Korean (Hangul Jamo) characters (U+1100, U+1161)")),
+                .any(|m| m.contains("2 distinct Korean (Hangul Jamo) characters (U+1100, U+1102)")),
             "{messages:?}"
         );
         assert!(
@@ -1530,5 +1785,116 @@ mod tests {
                 .any(|m| m.contains("1 distinct other script or Unicode symbol character (U+4DC0)")),
             "{messages:?}"
         );
+    }
+
+    #[test]
+    fn font_pack_paths_order_cjk_by_lang() {
+        let zh = font_pack_paths_for_lang("/data", "zh-CN");
+        assert!(
+            zh[0].ends_with("ChocolateClassicalSans-Regular.ttf"),
+            "{zh:?}"
+        );
+        assert!(zh[1].ends_with("Kosugi-Regular.ttf"), "{zh:?}");
+
+        let ko = font_pack_paths_for_lang("/data", "ko-KR");
+        assert!(ko[0].ends_with("NanumGothic-Regular.ttf"), "{ko:?}");
+
+        let ja = font_pack_paths_for_lang("/data", "ja");
+        assert!(ja[0].ends_with("Kosugi-Regular.ttf"), "{ja:?}");
+    }
+
+    #[test]
+    fn script_names_cover_common_scripts() {
+        assert_eq!(Script::of('\u{1EBF}').name(), "Vietnamese");
+        assert_eq!(Script::of('\u{0915}').name(), "Devanagari");
+        assert_eq!(Script::of('\u{0995}').name(), "Bengali");
+        assert_eq!(Script::of('\u{0B95}').name(), "Tamil");
+        assert_eq!(Script::of('\u{0E01}').name(), "Thai");
+        assert_eq!(Script::of('\u{1780}').name(), "Khmer");
+        assert_eq!(Script::of('\u{1000}').name(), "Myanmar");
+        assert_eq!(Script::of('\u{10D0}').name(), "Georgian");
+        assert_eq!(Script::of('\u{0531}').name(), "Armenian");
+        assert_eq!(Script::of('\u{1200}').name(), "Ethiopic");
+        assert_eq!(Script::of('\u{0F40}').name(), "Tibetan");
+    }
+
+    #[test]
+    fn bundled_core_fonts_cover_vietnamese_romanian_combining_and_polytonic_greek() {
+        let mut fonts = Fonts::core().unwrap();
+        // All 90 Vietnamese precomposed letters (U+1EA0..=U+1EF9), horn letters,
+        // Romanian comma-below letters, dong sign, combining marks, and polytonic Greek.
+        let mut sample = String::from("Tiếng Việt Đà Nẵng Ơ ơ Ư ư ₫ Ș ș Ț ț ");
+        for cp in 0x1EA0u32..=0x1EF9 {
+            if let Some(c) = char::from_u32(cp) {
+                sample.push(c);
+            }
+        }
+        sample.push_str(" e\u{0301} a\u{0308} Ἀρχὴ σοφίας φόβος");
+        fonts.runs(&sample, Font::Regular, Direction::Ltr);
+        let mut context = Context::pure();
+        fonts.report(&mut context);
+        assert!(
+            context.diagnostics().is_empty(),
+            "expected zero missing-glyph warnings, got: {:?}",
+            context.diagnostics()
+        );
+    }
+
+    #[test]
+    fn zh_lang_loads_chinese_pack_before_japanese_pack() {
+        let make_ctx = || {
+            let mut host = weavon_core::PureHost::default();
+            host.files.insert(
+                "/data/fonts/Kosugi-Regular.ttf".into(),
+                cousine_regular().to_vec(),
+            );
+            host.files.insert(
+                "/data/fonts/ChocolateClassicalSans-Regular.ttf".into(),
+                arimo_bold().to_vec(),
+            );
+            let mut ctx = Context::new(Box::new(host)).with_compat(weavon_core::CompatMode::Native);
+            ctx.state.user_data_dir = Some("/data".into());
+            ctx
+        };
+        let mut zh_ctx = make_ctx();
+        let zh_fonts = Fonts::load(&mut zh_ctx, &[], "zh-CN").unwrap();
+        // faces[0..3] are core; faces[3] is the first loaded pack.
+        assert_eq!(
+            zh_fonts.faces[3].data.postscript_name(),
+            Some("Arimo-Bold"),
+            "zh-CN must load chinese pack before japanese pack"
+        );
+
+        let mut ja_ctx = make_ctx();
+        let ja_fonts = Fonts::load(&mut ja_ctx, &[], "ja").unwrap();
+        assert_eq!(
+            ja_fonts.faces[3].data.postscript_name(),
+            Some("Cousine-Regular"),
+            "ja must load japanese pack before chinese pack"
+        );
+    }
+
+    #[test]
+    fn system_font_lookup_matches_opentype_name_table_when_filename_differs() {
+        // Place Cousine under an unrelated filename in a platform font directory
+        // and verify `resolve_system_font_family` finds it via its `name` table.
+        let dir = if cfg!(target_os = "macos") {
+            "/Library/Fonts"
+        } else if cfg!(target_os = "windows") {
+            "C:/Windows/Fonts"
+        } else {
+            "/usr/share/fonts"
+        };
+        let path = format!("{dir}/OpaqueAliasFont.ttf");
+        let mut host = weavon_core::PureHost::default();
+        if cfg!(target_os = "windows") {
+            host.environment
+                .insert("WINDIR".into(), "C:/Windows".into());
+        }
+        host.files
+            .insert(path.clone().into(), cousine_regular().to_vec());
+        let mut ctx = Context::new(Box::new(host)).with_compat(weavon_core::CompatMode::Native);
+        let found = resolve_system_font_family(&mut ctx, "Cousine");
+        assert_eq!(found, Some(FontFile { path, index: None }));
     }
 }

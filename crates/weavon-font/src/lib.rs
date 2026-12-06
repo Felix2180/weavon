@@ -20,6 +20,7 @@ mod collection;
 mod error;
 mod face;
 mod facedata;
+mod nfc;
 mod otl;
 mod reader;
 mod shape;
@@ -30,11 +31,12 @@ pub use collection::{Collection, FaceStyle};
 pub use error::{FontError, FontLimits};
 pub use face::{CidSystemInfo, Face, GlyphId, OutlineFormat, PathSink, Rect, VMetrics};
 pub use facedata::FaceData;
-pub use shape::{FontStack, ShapedGlyph, ShapedRun, shape};
+pub use nfc::normalize_nfc;
+pub use shape::{FontStack, ShapedGlyph, ShapedRun, mirror_bidi_char, shape};
 pub use subset::{GidMap, GlyphSet, SubsetFont, subset_truetype, to_unicode_cmap};
 pub use text::{
     BidiRun, BreakOpportunity, Direction, line_break_opportunities, needs_complex_shaper,
-    reorder_bidi,
+    paragraph_direction, reorder_bidi,
 };
 
 #[cfg(test)]

@@ -879,6 +879,71 @@ impl<'a> Face<'a> {
         self.name_string(16).or_else(|| self.name_string(1))
     }
 
+    /// Returns the legacy family name (`name` ID 1).
+    pub fn legacy_family_name(&self) -> Option<String> {
+        self.name_string(1)
+    }
+
+    /// Returns the full font name (`name` ID 4).
+    pub fn full_name(&self) -> Option<String> {
+        self.name_string(4)
+    }
+
+    /// Returns all decodable names of `name` IDs 16, 1, 4, and 6 across
+    /// Unicode and Mac Roman records (for example English and localized family
+    /// names in a font collection).
+    pub fn lookup_names(&self) -> Vec<(u16, String)> {
+        let name = self.opt_table(self.idx.name);
+        let (Some(count), Some(storage)) = (u16_at(name, 2), u16_at(name, 4)) else {
+            return Vec::new();
+        };
+        let count = usize::from(count);
+        let storage = usize::from(storage);
+        let mut out = Vec::new();
+        for i in 0..count {
+            let r = 6 + 12 * i;
+            let (Some(p), Some(e), Some(nid), Some(len), Some(off)) = (
+                u16_at(name, r),
+                u16_at(name, r + 2),
+                u16_at(name, r + 6),
+                u16_at(name, r + 8),
+                u16_at(name, r + 10),
+            ) else {
+                break;
+            };
+            if !matches!(nid, 1 | 4 | 6 | 16) {
+                continue;
+            }
+            let utf16 = match (p, e) {
+                (3, 1 | 10) | (0, _) => true,
+                (1, 0) => false,
+                _ => continue,
+            };
+            let Some(bytes) = slice(name, storage + usize::from(off), usize::from(len)) else {
+                continue;
+            };
+            let text: String = if utf16 {
+                let units = bytes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&pair| u16::from_be_bytes(pair));
+                char::decode_utf16(units)
+                    .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
+                    .collect()
+            } else {
+                bytes
+                    .iter()
+                    .map(|&b| if b < 0x80 { char::from(b) } else { '?' })
+                    .collect()
+            };
+            if !text.is_empty() && !out.iter().any(|&(id, ref s)| id == nid && s == &text) {
+                out.push((nid, text));
+            }
+        }
+        out
+    }
+
     /// Decodes the best record of a `name` ID.
     fn name_string(&self, id: u16) -> Option<String> {
         let name = self.opt_table(self.idx.name);

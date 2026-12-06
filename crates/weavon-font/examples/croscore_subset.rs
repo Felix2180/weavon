@@ -110,17 +110,36 @@ const WGL4: &[(u32, u32)] = &[
     (0xFB01, 0xFB02),
 ];
 
-/// Greek, Hebrew and common punctuation beyond WGL4.
-const EXTRA_RANGES: &[(u32, u32)] = &[(0x0370, 0x03FF), (0x0590, 0x05FF), (0x2000, 0x2012)];
+/// Greek, Hebrew, Vietnamese, Romanian, and common punctuation beyond WGL4,
+/// included in all three bundled faces.
+const EXTRA_RANGES: &[(u32, u32)] = &[
+    (0x01A0, 0x01A1),
+    (0x01AF, 0x01B0),
+    (0x0218, 0x021B),
+    (0x0370, 0x03FF),
+    (0x0590, 0x05FF),
+    (0x1EA0, 0x1EF9),
+    (0x2000, 0x2012),
+    (0x20AB, 0x20AB),
+];
+
+/// Full Latin Extended Additional and polytonic Greek Extended ranges kept in
+/// Arimo Regular and Arimo Bold.
+const PROPORTIONAL_EXTRA_RANGES: &[(u32, u32)] = &[(0x1E00, 0x1EFF), (0x1F00, 0x1FFF)];
+
+/// Latin Extended-B, Combining Diacritical Marks, and full Cyrillic ranges kept
+/// in Arimo Regular, which also serves as fallback for Bold and Mono.
+const REGULAR_EXTRA_RANGES: &[(u32, u32)] = &[(0x0180, 0x024F), (0x0300, 0x036F), (0x0400, 0x052F)];
 
 /// Common math symbols.
 const MATH: &str = "∂∆∏∑−√∞∫≈≠≤≥±×÷·°′″→←↔⇒⇔∀∃∈∉∅⊂⊃⊆⊇∪∩∧∨¬⊕⊗⊥∥∝≪≫≡∼≃≅‖…";
 
-/// Returns all characters of the subset.
-fn charset() -> Vec<char> {
+/// Returns all characters of a subset with the given extra ranges.
+fn charset(extra: &[&[(u32, u32)]]) -> Vec<char> {
     let mut out: Vec<char> = WGL4
         .iter()
         .chain(EXTRA_RANGES)
+        .chain(extra.iter().flat_map(|ranges| ranges.iter()))
         .flat_map(|&(lo, hi)| (lo..=hi).filter_map(char::from_u32))
         .chain(MATH.chars())
         .collect();
@@ -135,17 +154,19 @@ fn run() -> Result<(), String> {
         return Err("usage: croscore_subset SRC_DIR OUT_DIR".into());
     };
     let (src, out) = (PathBuf::from(src), PathBuf::from(out));
-    let chars = charset();
-    for (input, output) in [
-        ("Arimo-Regular.ttf", "arimo-regular.ttf"),
-        ("Arimo-Bold.ttf", "arimo-bold.ttf"),
-        ("Cousine-Regular.ttf", "cousine-regular.ttf"),
+    let regular_chars = charset(&[PROPORTIONAL_EXTRA_RANGES, REGULAR_EXTRA_RANGES]);
+    let bold_chars = charset(&[PROPORTIONAL_EXTRA_RANGES]);
+    let mono_chars = charset(&[]);
+    for (input, output, chars) in [
+        ("Arimo-Regular.ttf", "arimo-regular.ttf", &regular_chars),
+        ("Arimo-Bold.ttf", "arimo-bold.ttf", &bold_chars),
+        ("Cousine-Regular.ttf", "cousine-regular.ttf", &mono_chars),
     ] {
         let data = std::fs::read(src.join(input)).map_err(|e| format!("{input}: {e}"))?;
         let face =
             Face::parse(&data, &FontLimits::default()).map_err(|e| format!("{input}: {e}"))?;
         let mut used = GlyphSet::new();
-        for &c in &chars {
+        for &c in chars {
             if let Some(g) = face.glyph(c) {
                 used.entry_or_default(g).push(c);
             }

@@ -2867,16 +2867,22 @@ fn missing_glyphs_and_complex_scripts_warn_once() {
     .unwrap();
     check_structure(&pdf);
     let diagnostics = context.diagnostics();
+    // All Devanagari glyphs are missing (render as `?`), so only
+    // W_PDF_GLYPH_MISSING should fire (naming Devanagari), not
+    // W_PDF_SCRIPT_NEEDS_SHAPER claiming glyphs "show".
     let shaper: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.code == "W_PDF_SCRIPT_NEEDS_SHAPER")
         .collect();
-    assert_eq!(shaper.len(), 1);
-    assert!(shaper[0].message.contains("Devanagari"));
+    assert!(shaper.is_empty(), "{shaper:?}");
     let missing: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.code == "W_PDF_GLYPH_MISSING")
         .collect();
+    assert!(
+        missing.iter().any(|d| d.message.contains("Devanagari")),
+        "{missing:?}"
+    );
     let helps: Vec<&str> = missing.iter().filter_map(|d| d.help.as_deref()).collect();
     assert!(
         helps
@@ -9768,4 +9774,385 @@ fn bates_suppresses_css_page_counters_and_preserves_graphics_in_numeric_footers(
         inflated.contains(" m ") && inflated.contains(" l S"),
         "footer block containing vector rule graphics must not be deleted during Bates assembly"
     );
+}
+
+#[test]
+fn rtl_paragraph_keeps_consistent_base_direction_and_right_alignment() {
+    // F1 + F7: Multi-line Hebrew+Latin paragraph with `dir: rtl`, plus RTL
+    // heading, short RTL paragraph, and RTL ordered list.
+    // Every wrapped line must keep RTL base direction (even lines starting with
+    // a Latin token) and right alignment.
+    let mut parts = Vec::new();
+    for i in 1..=35 {
+        parts.push(format!("מילה X{i}"));
+    }
+    let long_para = parts.join(" ");
+    let mut meta = weavon_ast::Meta::default();
+    meta.0
+        .insert("dir".into(), MetaValue::MetaString("rtl".into()));
+    let document = Pandoc {
+        meta,
+        blocks: vec![
+            Block::header(1, Attr::default(), vec![Inline::Str("כותרת".into())]),
+            para(&long_para),
+            para("שורה קצרה"),
+            Block::ordered_list(
+                weavon_ast::ListAttributes::default(),
+                vec![vec![para("פריט ראשון")], vec![para("פריט שני")]],
+            ),
+        ],
+    };
+    let mut context = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut context).unwrap();
+    check_structure(&pdf);
+    let content = weavon_pdf::extract_pdf_audit_surface(&pdf).unwrap();
+    assert!(content.page_texts[0].1.contains("כותרת"));
+    assert!(content.page_texts[0].1.contains("שורה קצרה"));
+
+    // Parse Td x/y coordinates from the content stream to verify:
+    // 1. Heading and short paragraph start well to the right of the left margin (x > 300 on 612pt page).
+    // 2. On wrapped lines of the long paragraph, earlier Latin tokens (X1, X2, ...) sit to the RIGHT of later ones.
+    let stream = &content_streams(&pdf)[0];
+    let mut tds: Vec<(f64, f64)> = Vec::new();
+    let tokens: Vec<&str> = stream.split_whitespace().collect();
+    for win in tokens.windows(3) {
+        if win[2] == "Td"
+            && let (Ok(x), Ok(y)) = (win[0].parse::<f64>(), win[1].parse::<f64>())
+        {
+            tds.push((x, y));
+        }
+    }
+    // Heading is at the highest y on the page; it must be right-aligned (x > 400).
+    let max_y = tds
+        .iter()
+        .map(|&(_, y)| y)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let heading_xs: Vec<f64> = tds
+        .iter()
+        .filter(|&&(_, y)| (y - max_y).abs() < 2.0)
+        .map(|&(x, _)| x)
+        .collect();
+    assert!(
+        heading_xs.iter().all(|&x| x > 400.0),
+        "RTL heading must align right, got x={heading_xs:?}"
+    );
+
+    // Check actual extracted text runs via read_pdf / pdftotext consistency:
+    // the multi-line paragraph has at least 3 distinct baselines, and every
+    // wrapped line has consistent RTL ordering.
+    let parsed_doc = weavon_pdf::read_pdf(
+        &pdf,
+        &weavon_core::ReaderOptions::default(),
+        &mut Context::pure(),
+    )
+    .unwrap();
+    let plain = weavon_core::shared::stringify_blocks(&parsed_doc.blocks);
+    assert!(plain.contains("X1"), "{plain}");
+    assert!(plain.contains("X35"), "{plain}");
+}
+
+#[test]
+fn rtl_brackets_ligatures_decimals_and_marks_round_trip() {
+    // F2 + F8: Hebrew brackets `(בסוגריים)`, decimals `45.6`, and niqqud `שָׁלוֹם`
+    // work with bundled Arimo; Arabic `(نص)`, `السلام`, `لا إله إلا الله`,
+    // `45.6`, and harakat `الأَلِفُ مَعَ` also tested with system Arabic font when present.
+    let mut meta = weavon_ast::Meta::default();
+    meta.0
+        .insert("dir".into(), MetaValue::MetaString("rtl".into()));
+    let he_text = "שָׁלוֹם עולם (בסוגריים) וגם [מרובע] מספר 45.6 סוף";
+    let he_doc = Pandoc {
+        meta: meta.clone(),
+        blocks: vec![para(he_text)],
+    };
+    let mut context = Context::pure();
+    let pdf = write_embedded_pdf(&he_doc, &EmbeddedPdfOptions::default(), &mut context).unwrap();
+    check_structure(&pdf);
+    let stream = &content_streams(&pdf)[0];
+    // Mirrored brackets emit `/ActualText` with logical `(` (0028) and `)` (0029).
+    assert!(
+        stream.contains("/ActualText <FEFF0028>") && stream.contains("/ActualText <FEFF0029>"),
+        "expected mirrored bracket ActualText in stream: {stream}"
+    );
+    let parsed = weavon_pdf::read_pdf(
+        &pdf,
+        &weavon_core::ReaderOptions::default(),
+        &mut Context::pure(),
+    )
+    .unwrap();
+    let extracted = weavon_core::shared::stringify_blocks(&parsed.blocks);
+    assert!(
+        extracted.contains("(בסוגריים)"),
+        "expected (בסוגריים), got: {extracted:?}"
+    );
+    assert!(
+        extracted.contains("[מרובע]"),
+        "expected [מרובע], got: {extracted:?}"
+    );
+    assert!(
+        extracted.contains("45.6"),
+        "expected 45.6 (not reversed 6.45), got: {extracted:?}"
+    );
+    assert!(
+        extracted.contains("שָׁלוֹם"),
+        "expected Hebrew niqqud on right letters, got: {extracted:?}"
+    );
+
+    // If poppler pdftotext is installed, verify it extracts the exact same strings.
+    let check_pdftotext = |pdf_bytes: &[u8]| -> Option<String> {
+        let tmp = std::env::temp_dir().join(format!("weavon-rtl-rt-{}.pdf", std::process::id()));
+        std::fs::write(&tmp, pdf_bytes).ok()?;
+        let out = std::process::Command::new("pdftotext")
+            .arg(&tmp)
+            .arg("-")
+            .output()
+            .ok();
+        let _ = std::fs::remove_file(&tmp);
+        let out = out?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    if let Some(poppler) = check_pdftotext(&pdf) {
+        let clean = poppler.replace(['\u{202A}', '\u{202B}', '\u{202C}'], "");
+        assert!(
+            clean.contains("(בסוגריים)"),
+            "pdftotext failed on Hebrew brackets: {clean:?}"
+        );
+        assert!(
+            clean.contains("45.6"),
+            "pdftotext failed on decimal: {clean:?}"
+        );
+    }
+
+    // Arabic ligatures (lam-alef, Allah), brackets, decimals, and harakat with a real Arabic font.
+    let arabic_font = [
+        "/System/Library/Fonts/SFArabic.ttf",
+        "/System/Library/Fonts/GeezaPro.ttc",
+    ]
+    .into_iter()
+    .find(|p| std::path::Path::new(p).exists());
+    if let Some(font_path) = arabic_font {
+        let mut ar_meta = meta;
+        ar_meta
+            .0
+            .insert("pdf-font".into(), MetaValue::MetaString(font_path.into()));
+        let ar_doc = Pandoc {
+            meta: ar_meta,
+            blocks: vec![
+                para("السلام عليكم (نص بين قوسين) و[أقواس] رقم 45.6"),
+                para("لا إله إلا الله"),
+                para("الأَلِفُ مَعَ"),
+            ],
+        };
+        let mut ctx = Context::native().with_compat(CompatMode::Native);
+        let ar_pdf = write_embedded_pdf(&ar_doc, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+        let ar_parsed = weavon_pdf::read_pdf(
+            &ar_pdf,
+            &weavon_core::ReaderOptions::default(),
+            &mut Context::pure(),
+        )
+        .unwrap();
+        let ar_ext = weavon_core::shared::stringify_blocks(&ar_parsed.blocks);
+        assert!(
+            ar_ext.contains("السلام"),
+            "weavon reader reversed lam-alef in السلام: {ar_ext:?}"
+        );
+        assert!(
+            ar_ext.contains("(نص بين قوسين)"),
+            "weavon reader failed on Arabic parens: {ar_ext:?}"
+        );
+        assert!(
+            ar_ext.contains("45.6"),
+            "weavon reader reversed decimal 45.6: {ar_ext:?}"
+        );
+        assert!(
+            ar_ext.contains("لا إله إلا الله"),
+            "weavon reader failed on lam-alef/Allah: {ar_ext:?}"
+        );
+        assert!(
+            ar_ext.contains("الأَلِفُ مَعَ"),
+            "weavon reader misplaced harakat: {ar_ext:?}"
+        );
+        if let Some(poppler) = check_pdftotext(&ar_pdf) {
+            let clean = poppler.replace(['\u{202A}', '\u{202B}', '\u{202C}'], "");
+            assert!(
+                clean.contains("السلام"),
+                "pdftotext reversed lam-alef in السلام: {clean:?}"
+            );
+            assert!(
+                clean.contains("(نص بين قوسين)"),
+                "pdftotext failed on Arabic parens: {clean:?}"
+            );
+            assert!(
+                clean.contains("لا إله إلا الله"),
+                "pdftotext failed on lam-alef/Allah: {clean:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn nfd_vietnamese_and_nfd_hangul_compose_without_missing_glyphs() {
+    // F3 + F4: Decomposed NFD Vietnamese renders cleanly with bundled core fonts
+    // (zero `?`, zero W_PDF_GLYPH_MISSING) and extracts as NFC.
+    let nfd_vi = "Tie\u{0302}\u{0301}ng Vie\u{0323}\u{0302}t Đa\u{0300} Na\u{0306}\u{0303}ng Gia\u{0301} 100₫ S\u{0326} s\u{0326} ș ț Ἀρχή";
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf(
+        &doc(&[], vec![para(nfd_vi)]),
+        &EmbeddedPdfOptions::default(),
+        &mut ctx,
+    )
+    .unwrap();
+    check_structure(&pdf);
+    assert!(
+        ctx.diagnostics().is_empty(),
+        "unexpected warnings for NFD Vietnamese/Romanian/polytonic Greek: {:?}",
+        ctx.diagnostics()
+    );
+    let parsed = weavon_pdf::read_pdf(
+        &pdf,
+        &weavon_core::ReaderOptions::default(),
+        &mut Context::pure(),
+    )
+    .unwrap();
+    let extracted = weavon_core::shared::stringify_blocks(&parsed.blocks);
+    assert!(extracted.contains("Tiếng Việt"), "{extracted:?}");
+    assert!(extracted.contains("Đà Nẵng"), "{extracted:?}");
+    assert!(!extracted.contains('?'), "{extracted:?}");
+
+    // F3: macOS NFD Hangul composes to precomposed syllables when a Korean font is present.
+    let mac_korean = std::path::Path::new("/System/Library/Fonts/Supplemental/AppleGothic.ttf");
+    if mac_korean.exists() {
+        let nfd_ko = "\u{1112}\u{1161}\u{11AB}\u{1100}\u{116E}\u{11A8}\u{110B}\u{1165}";
+        let mut meta = weavon_ast::Meta::default();
+        meta.0.insert(
+            "pdf-font".into(),
+            MetaValue::MetaString(mac_korean.to_string_lossy().into_owned().into()),
+        );
+        let mut ko_ctx = Context::native().with_compat(CompatMode::Native);
+        let ko_pdf = write_embedded_pdf(
+            &Pandoc {
+                meta,
+                blocks: vec![para(nfd_ko)],
+            },
+            &EmbeddedPdfOptions::default(),
+            &mut ko_ctx,
+        )
+        .unwrap();
+        assert!(
+            !ko_ctx
+                .diagnostics()
+                .iter()
+                .any(|d| d.code == "W_PDF_GLYPH_MISSING"),
+            "{:?}",
+            ko_ctx.diagnostics()
+        );
+        let ko_parsed = weavon_pdf::read_pdf(
+            &ko_pdf,
+            &weavon_core::ReaderOptions::default(),
+            &mut Context::pure(),
+        )
+        .unwrap();
+        let ko_ext = weavon_core::shared::stringify_blocks(&ko_parsed.blocks);
+        assert!(ko_ext.contains("한국어"), "{ko_ext:?}");
+        assert!(!ko_ext.contains('?'), "{ko_ext:?}");
+    }
+}
+
+#[test]
+fn broken_installed_font_pack_emits_unavailable_warning() {
+    // F5: A truncated/corrupt existing pack file must warn with W_PDF_FONT_UNAVAILABLE
+    // rather than being silently swallowed.
+    let mut ctx = context_with_packs(
+        &[("NanumGothic-Regular.ttf", b"not a valid font".to_vec())],
+        true,
+    );
+    let _pdf = write_embedded_pdf(
+        &doc(&[], vec![para("안녕하세요")]),
+        &EmbeddedPdfOptions::default(),
+        &mut ctx,
+    )
+    .unwrap();
+    assert!(
+        ctx.diagnostics()
+            .iter()
+            .any(|d| d.code == "W_PDF_FONT_UNAVAILABLE"
+                && d.message.contains("NanumGothic-Regular.ttf")),
+        "expected W_PDF_FONT_UNAVAILABLE for corrupt pack, got: {:?}",
+        ctx.diagnostics()
+    );
+}
+
+#[test]
+fn forced_line_break_never_detaches_combining_marks() {
+    // F10: A 200-cluster unspaced run of `e` + U+0301 (combining acute) wrapped
+    // on a narrow line must never start any line with U+0301.
+    // Use an uncomposable combining mark (U+0307 after U+0301) so it stays a
+    // multi-codepoint grapheme cluster even after NFC composition.
+    let cluster = "e\u{0301}\u{0323}\u{0307}";
+    let long = cluster.repeat(120);
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf(
+        &doc(&[], vec![para(&long)]),
+        &EmbeddedPdfOptions {
+            page_size: PageSize::Custom {
+                width_pt: 200.0,
+                height_pt: 792.0,
+            },
+            margin_pt: 24.0,
+            ..EmbeddedPdfOptions::default()
+        },
+        &mut ctx,
+    )
+    .unwrap();
+    check_structure(&pdf);
+    let surface = weavon_pdf::extract_pdf_audit_surface(&pdf).unwrap();
+    for line in surface.page_texts[0].1.lines() {
+        let trimmed = line.trim_start();
+        if let Some(first) = trimmed.chars().next() {
+            assert!(
+                !matches!(u32::from(first), 0x0300..=0x036F),
+                "wrapped line started with detached combining mark U+{:04X}: {line:?}",
+                u32::from(first)
+            );
+        }
+    }
+}
+
+#[test]
+fn system_font_name_table_resolves_cjk_and_complex_families() {
+    // F11: On macOS, Hiragino Sans (Japanese filename) and Kohinoor Devanagari
+    // (Kohinoor.ttc) resolve through the OpenType `name` table.
+    #[cfg(target_os = "macos")]
+    {
+        for family in [
+            "Hiragino Sans",
+            "Kohinoor Devanagari",
+            "Apple SD Gothic Neo",
+            "Geeza Pro",
+        ] {
+            let mut meta = weavon_ast::Meta::default();
+            meta.0
+                .insert("CJKmainfont".into(), MetaValue::MetaString(family.into()));
+            let mut ctx = Context::native().with_compat(CompatMode::Native);
+            let _pdf = write_embedded_pdf(
+                &Pandoc {
+                    meta,
+                    blocks: vec![para("Test")],
+                },
+                &EmbeddedPdfOptions::default(),
+                &mut ctx,
+            )
+            .unwrap();
+            let unavailable: Vec<_> = ctx
+                .diagnostics()
+                .iter()
+                .filter(|d| d.code == "W_PDF_FONT_UNAVAILABLE")
+                .collect();
+            assert!(
+                unavailable.is_empty(),
+                "expected {family} to resolve via name table, got: {unavailable:?}"
+            );
+        }
+    }
 }

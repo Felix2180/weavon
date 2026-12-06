@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::face::{Face, GlyphId};
 use crate::facedata::FaceData;
+use crate::nfc::nfc_clusters;
 use crate::otl;
 use crate::text::{Direction, needs_complex_shaper};
 
@@ -50,6 +51,59 @@ pub struct ShapedGlyph {
     /// The kerning in font units between this glyph and the next glyph in
     /// visual order (negative moves the next glyph closer).
     pub kern: i16,
+    /// `true` when an RTL paired bracket or symbol was mirrored to its
+    /// `Bidi_Mirroring_Glyph` while [`ShapedGlyph::cluster`] keeps the
+    /// logical character.
+    pub mirrored: bool,
+}
+
+/// Returns the Unicode `Bidi_Mirroring_Glyph` for common paired brackets,
+/// parentheses, guillemets, and directional math relations in RTL runs
+/// (UAX #9 rule L4).
+pub fn mirror_bidi_char(c: char) -> Option<char> {
+    Some(match c {
+        '(' => ')',
+        ')' => '(',
+        '[' => ']',
+        ']' => '[',
+        '{' => '}',
+        '}' => '{',
+        '<' => '>',
+        '>' => '<',
+        '\u{00AB}' => '\u{00BB}', // « »
+        '\u{00BB}' => '\u{00AB}',
+        '\u{2039}' => '\u{203A}', // ‹ ›
+        '\u{203A}' => '\u{2039}',
+        '\u{2208}' => '\u{220B}', // ∈ ∋
+        '\u{220B}' => '\u{2208}',
+        '\u{2209}' => '\u{220C}', // ∉ ∌
+        '\u{220C}' => '\u{2209}',
+        '\u{2264}' => '\u{2265}', // ≤ ≥
+        '\u{2265}' => '\u{2264}',
+        '\u{226A}' => '\u{226B}', // ≪ ≫
+        '\u{226B}' => '\u{226A}',
+        '\u{2282}' => '\u{2283}', // ⊂ ⊃
+        '\u{2283}' => '\u{2282}',
+        '\u{2286}' => '\u{2287}', // ⊆ ⊇
+        '\u{2287}' => '\u{2286}',
+        '\u{2308}' => '\u{2309}', // ⌈ ⌉
+        '\u{2309}' => '\u{2308}',
+        '\u{230A}' => '\u{230B}', // ⌊ ⌋
+        '\u{230B}' => '\u{230A}',
+        '\u{27E8}' => '\u{27E9}', // ⟨ ⟩
+        '\u{27E9}' => '\u{27E8}',
+        '\u{27EA}' => '\u{27EB}', // ⟪ ⟫
+        '\u{27EB}' => '\u{27EA}',
+        '\u{FF08}' => '\u{FF09}', // （ ）
+        '\u{FF09}' => '\u{FF08}',
+        '\u{FF1C}' => '\u{FF1E}', // ＜ ＞
+        '\u{FF1E}' => '\u{FF1C}',
+        '\u{FF3B}' => '\u{FF3D}', // ［ ］
+        '\u{FF3D}' => '\u{FF3B}',
+        '\u{FF5B}' => '\u{FF5D}', // ｛ ｝
+        '\u{FF5D}' => '\u{FF5B}',
+        _ => return None,
+    })
 }
 
 /// The result of [`shape`].
@@ -107,11 +161,13 @@ fn joining(c: char) -> Joining {
         | 0xFE20..=0xFE2F => T,
         0x0620 | 0x0626 | 0x0628 | 0x062A..=0x062E | 0x0633..=0x063F => D,
         0x0641..=0x0647 | 0x0649..=0x064A | 0x066E..=0x066F | 0x0678..=0x0687 => D,
-        0x069A..=0x06BF | 0x06C1..=0x06C2 | 0x06CC | 0x06CE | 0x06D0..=0x06D1 => D,
+        0x069A..=0x06B9 | 0x06BB..=0x06BF | 0x06C1..=0x06C2 | 0x06CC | 0x06CE | 0x06D0..=0x06D1 => {
+            D
+        }
         0x06FA..=0x06FC | 0x06FF | 0x0750..=0x0758 | 0x075C..=0x076A => D,
         0x076D..=0x0770 | 0x0772 | 0x0775..=0x0777 | 0x077A..=0x077F => D,
         0x0622..=0x0625 | 0x0627 | 0x0629 | 0x062F..=0x0632 | 0x0648 => R,
-        0x0671..=0x0673 | 0x0675..=0x0677 | 0x0688..=0x0699 | 0x06C0 => R,
+        0x0671..=0x0673 | 0x0675..=0x0677 | 0x0688..=0x0699 | 0x06BA | 0x06C0 => R,
         0x06C3..=0x06CB | 0x06CD | 0x06CF | 0x06D2..=0x06D3 | 0x06D5 => R,
         0x06EE..=0x06EF | 0x0759..=0x075B | 0x076B..=0x076C | 0x0771 => R,
         0x0773..=0x0774 | 0x0778..=0x0779 => R,
@@ -140,8 +196,9 @@ fn ignorable(c: char) -> bool {
     )
 }
 
-/// Arabic Presentation Forms-B: the base letter, the first form and the
-/// number of forms (isolated, final, initial, medial).
+/// Arabic Presentation Forms-B and Forms-A (for Persian and Urdu): the base
+/// letter, the first form, and the number of forms (isolated, final, initial,
+/// medial).
 const PRESENTATION_FORMS: &[(u16, u16, u8)] = &[
     (0x0621, 0xFE80, 1),
     (0x0622, 0xFE81, 2),
@@ -179,6 +236,23 @@ const PRESENTATION_FORMS: &[(u16, u16, u8)] = &[
     (0x0648, 0xFEED, 2),
     (0x0649, 0xFEEF, 2),
     (0x064A, 0xFEF1, 4),
+    // Arabic Presentation Forms-A (Persian and Urdu letters).
+    (0x0671, 0xFB50, 2), // alef wasla
+    (0x0679, 0xFB66, 4), // tteh
+    (0x067E, 0xFB56, 4), // peh
+    (0x0686, 0xFB7A, 4), // tcheh
+    (0x0688, 0xFB88, 2), // ddal
+    (0x0691, 0xFB8C, 2), // rreh
+    (0x0698, 0xFB8A, 2), // jeh
+    (0x06A9, 0xFB8E, 4), // keheh
+    (0x06AF, 0xFB92, 4), // gaf
+    (0x06BA, 0xFB9E, 2), // noon ghunna
+    (0x06BE, 0xFBAA, 4), // heh doachashmee
+    (0x06C0, 0xFBA4, 2), // heh with yeh above
+    (0x06C1, 0xFBA6, 4), // heh goal
+    (0x06CC, 0xFBFC, 4), // farsi yeh
+    (0x06D2, 0xFBAE, 2), // yeh barree
+    (0x06D3, 0xFBB0, 2), // yeh barree with hamza above
 ];
 
 /// Returns the presentation form of an Arabic letter.
@@ -196,6 +270,31 @@ fn presentation_form(c: char, form: Form) -> Option<char> {
     char::from_u32(u32::from(first) + index)
 }
 
+/// Returns `true` when a non-GSUB face has at least one joined presentation
+/// form (or lam-alef ligature) for `c`.
+fn has_presentation_joining(face: &Face<'_>, c: char) -> bool {
+    if [Form::Fina, Form::Init, Form::Medi].into_iter().any(|f| {
+        presentation_form(c, f)
+            .and_then(|pf| face.glyph(pf))
+            .is_some()
+    }) {
+        return true;
+    }
+    if c == '\u{0644}' {
+        return ['\u{0622}', '\u{0623}', '\u{0625}', '\u{0627}']
+            .into_iter()
+            .any(|alef| {
+                lam_alef(alef, false).and_then(|g| face.glyph(g)).is_some()
+                    || lam_alef(alef, true).and_then(|g| face.glyph(g)).is_some()
+            });
+    }
+    if matches!(c, '\u{0622}' | '\u{0623}' | '\u{0625}' | '\u{0627}') {
+        return lam_alef(c, false).and_then(|g| face.glyph(g)).is_some()
+            || lam_alef(c, true).and_then(|g| face.glyph(g)).is_some();
+    }
+    false
+}
+
 /// Returns the lam-alef ligature of the presentation forms for `alef`.
 /// `joined` is true when the lam joins the previous letter.
 fn lam_alef(alef: char, joined: bool) -> Option<char> {
@@ -209,9 +308,9 @@ fn lam_alef(alef: char, joined: bool) -> Option<char> {
     char::from_u32(base + u32::from(joined))
 }
 
-/// Computes the positional form of each character (logical order).
-fn arabic_forms(chars: &[char]) -> Vec<Option<Form>> {
-    let types: Vec<Joining> = chars.iter().map(|&c| joining(c)).collect();
+/// Computes the positional form of each character from its effective joining
+/// type (logical order).
+fn arabic_forms_from_types(types: &[Joining]) -> Vec<Option<Form>> {
     let n = types.len();
     let mut prev = vec![None; n];
     let mut last = None;
@@ -261,6 +360,7 @@ struct Item {
     ch: char,
     form: Option<Form>,
     ligature_group: usize,
+    mirrored: bool,
 }
 
 /// Returns the kerning between two glyphs of one face with cached `GPOS`
@@ -359,15 +459,19 @@ fn ligature_at(
 /// kerning of each font. `run` is in logical order; the result is in visual
 /// order.
 pub fn shape(run: &str, stack: &FontStack, dir: Direction) -> ShapedRun {
-    let chars: Vec<(usize, char)> = run.char_indices().collect();
-    let plain: Vec<char> = chars.iter().map(|&(_, c)| c).collect();
-    let forms = arabic_forms(&plain);
+    let chars = nfc_clusters(run);
     let faces: Vec<Face<'_>> = stack.faces.iter().map(|f| f.face()).collect();
     let mut missing_chars = Vec::new();
     let mut complex_scripts = Vec::new();
     let mut items: Vec<Item> = Vec::with_capacity(chars.len());
+    let mut char_to_item: Vec<Option<usize>> = Vec::with_capacity(chars.len());
     let mut ligature_group = 0;
-    for (k, &(start, c)) in chars.iter().enumerate() {
+    let mut has_joining = false;
+    for (span, c) in &chars {
+        let c = *c;
+        if matches!(joining(c), Joining::R | Joining::D) {
+            has_joining = true;
+        }
         if let Some(script) = needs_complex_shaper(c)
             && !complex_scripts.contains(&script)
         {
@@ -378,38 +482,86 @@ pub fn shape(run: &str, stack: &FontStack, dir: Direction) -> ShapedRun {
             if matches!(c, '\u{200c}' | '\u{200d}') {
                 ligature_group += 1;
             }
+            char_to_item.push(None);
             continue;
         }
-        let (face, glyph) = match stack.resolve_char(c) {
-            Some(found) => found,
-            None => {
-                if !missing_chars.contains(&c) {
-                    missing_chars.push(c);
-                }
-                if faces.is_empty() {
-                    continue;
-                }
-                (0, GlyphId(0))
-            }
+        let mirrored_char = if dir == Direction::Rtl {
+            mirror_bidi_char(c)
+        } else {
+            None
         };
+        let (face, glyph, mirrored) = match mirrored_char.and_then(|m| stack.resolve_char(m)) {
+            Some((f, g)) => (f, g, true),
+            None => match stack.resolve_char(c) {
+                Some((f, g)) => (f, g, false),
+                None => {
+                    if !missing_chars.contains(&c) {
+                        missing_chars.push(c);
+                    }
+                    if faces.is_empty() {
+                        char_to_item.push(None);
+                        continue;
+                    }
+                    (0, GlyphId(0), false)
+                }
+            },
+        };
+        let idx = items.len();
         items.push(Item {
             face,
             glyph,
-            cluster: start..start + c.len_utf8(),
+            cluster: span.clone(),
             ch: c,
             ligature_group,
-            form: forms.get(k).copied().flatten().filter(|_| glyph.0 != 0),
+            form: None,
+            mirrored,
         });
+        char_to_item.push(Some(idx));
     }
 
     // The `GSUB` lookups of each face, read once for the run. A font uses
     // `GSUB` for Arabic only when it has the positional features.
-    let arabic: Vec<ArabicLookups> = if items.iter().any(|item| item.form.is_some()) {
+    let arabic: Vec<ArabicLookups> = if has_joining {
         faces.iter().map(ArabicLookups::new).collect()
     } else {
         Vec::new()
     };
     let gsub_of = |face: usize| arabic.get(face).filter(|lookups| lookups.uses_gsub());
+
+    if has_joining {
+        let types: Vec<Joining> = chars
+            .iter()
+            .enumerate()
+            .map(|(k, &(_, c))| {
+                let t = joining(c);
+                if !matches!(t, Joining::R | Joining::D) {
+                    return t;
+                }
+                let Some(item_idx) = char_to_item.get(k).copied().flatten() else {
+                    return Joining::U;
+                };
+                let item = &items[item_idx];
+                if item.glyph.0 == 0 {
+                    return Joining::U;
+                }
+                if gsub_of(item.face).is_none() {
+                    let has_pf = faces
+                        .get(item.face)
+                        .is_some_and(|face| has_presentation_joining(face, item.ch));
+                    if !has_pf {
+                        return Joining::U;
+                    }
+                }
+                t
+            })
+            .collect();
+        let forms = arabic_forms_from_types(&types);
+        for (k, form) in forms.into_iter().enumerate() {
+            if let Some(item_idx) = char_to_item.get(k).copied().flatten() {
+                items[item_idx].form = form;
+            }
+        }
+    }
 
     // Positional forms.
     for item in &mut items {
@@ -488,6 +640,7 @@ pub fn shape(run: &str, stack: &FontStack, dir: Direction) -> ShapedRun {
             cluster: item.cluster.clone(),
             advance: face.advance(item.glyph),
             kern,
+            mirrored: item.mirrored,
         });
     }
     if dir == Direction::Rtl {

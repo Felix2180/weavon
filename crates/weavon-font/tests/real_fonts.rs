@@ -154,8 +154,8 @@ fn embedded_subsets_parse_with_names_and_metrics() {
         assert_eq!(m.is_fixed_pitch, fixed, "{ps}");
         assert!(m.ascender > 0 && m.descender < 0, "{ps}");
         assert!(m.cap_height > m.x_height && m.x_height > 0, "{ps}");
-        assert!(face.num_glyphs() > 700 && face.num_glyphs() < 900, "{ps}");
-        for c in "Aé€ΩαאשЖ∑√∞≤≠→…‰ﬁ".chars() {
+        assert!(face.num_glyphs() > 900 && face.num_glyphs() < 2000, "{ps}");
+        for c in "Aé€ΩαאשЖ∑√∞≤≠→…‰ﬁếệơư₫șț".chars() {
             assert!(face.glyph(c).is_some(), "{ps} lacks {c:?}");
         }
         assert_eq!(face.glyph('日'), None);

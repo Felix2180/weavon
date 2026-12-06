@@ -1196,20 +1196,12 @@ fn is_strong_ltr(c: char) -> bool {
     c.is_alphabetic() && !is_strong_rtl(c) && !is_combining_mark(c)
 }
 
-fn mirror_bidi_char(c: char) -> char {
-    match c {
-        '(' => ')',
-        ')' => '(',
-        '[' => ']',
-        ']' => '[',
-        '{' => '}',
-        '}' => '{',
-        '<' => '>',
-        '>' => '<',
-        '«' => '»',
-        '»' => '«',
-        _ => c,
-    }
+fn is_number_separator(clusters: &[String]) -> bool {
+    clusters.len() == 1
+        && matches!(
+            clusters[0].as_str(),
+            "." | "," | ":" | "/" | "\u{066B}" | "\u{066C}"
+        )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1227,43 +1219,94 @@ fn visual_rtl_to_logical(text: &str) -> String {
     if !text.chars().any(is_strong_rtl) {
         return text.to_owned();
     }
-    // Split into base character + trailing combining marks clusters.
-    let mut clusters: Vec<(&str, BidiClass)> = Vec::new();
-    let mut indices = text.char_indices().peekable();
-    while let Some((start, base)) = indices.next() {
-        let mut end = start + base.len_utf8();
-        while let Some(&(_, next_c)) = indices.peek() {
-            if is_combining_mark(next_c) {
-                let (ns, nc) = indices.next().unwrap_or((end, next_c));
-                end = ns + nc.len_utf8();
-            } else {
-                break;
+    let chars: Vec<char> = text.chars().collect();
+    let mut clusters: Vec<(String, BidiClass)> = Vec::with_capacity(chars.len());
+    let mut idx = 0usize;
+    while idx < chars.len() {
+        let c = chars[idx];
+        if is_combining_mark(c) {
+            // In visual RTL streams, combining marks precede their RTL base in
+            // reversed order. Attach the mark run to the following RTL base and
+            // restore logical mark order after the base.
+            let mark_start = idx;
+            while idx < chars.len() && is_combining_mark(chars[idx]) {
+                idx += 1;
             }
+            if idx < chars.len() && is_strong_rtl(chars[idx]) {
+                let base = chars[idx];
+                idx += 1;
+                let mut cluster = String::new();
+                cluster.push(base);
+                for &m in chars[mark_start..idx - 1].iter().rev() {
+                    cluster.push(m);
+                }
+                clusters.push((cluster, BidiClass::Rtl));
+            } else if let Some((prev, _)) = clusters.last_mut() {
+                for &m in &chars[mark_start..idx] {
+                    prev.push(m);
+                }
+            } else {
+                let s: String = chars[mark_start..idx].iter().collect();
+                clusters.push((s, BidiClass::Neutral));
+            }
+            continue;
         }
-        let class = if is_strong_rtl(base) {
-            BidiClass::Rtl
-        } else if is_strong_ltr(base) {
-            BidiClass::Ltr
-        } else if is_digit_char(base) {
-            BidiClass::Digit
+        idx += 1;
+        if is_strong_rtl(c) {
+            clusters.push((c.to_string(), BidiClass::Rtl));
+        } else if is_strong_ltr(c) {
+            let mut cluster = c.to_string();
+            while idx < chars.len() && is_combining_mark(chars[idx]) {
+                let mut peek = idx;
+                while peek < chars.len() && is_combining_mark(chars[peek]) {
+                    peek += 1;
+                }
+                if peek < chars.len() && is_strong_rtl(chars[peek]) {
+                    break;
+                }
+                cluster.push(chars[idx]);
+                idx += 1;
+            }
+            clusters.push((cluster, BidiClass::Ltr));
+        } else if is_digit_char(c) {
+            clusters.push((c.to_string(), BidiClass::Digit));
         } else {
-            BidiClass::Neutral
-        };
-        if let Some(slice) = text.get(start..end) {
-            clusters.push((slice, class));
+            clusters.push((c.to_string(), BidiClass::Neutral));
         }
     }
 
     // Group adjacent clusters of the same BidiClass into tokens.
-    let mut tokens: Vec<(BidiClass, Vec<&str>)> = Vec::new();
+    let mut raw_tokens: Vec<(BidiClass, Vec<String>)> = Vec::new();
     for (cluster, class) in clusters {
-        if let Some((last_class, list)) = tokens.last_mut()
+        if let Some((last_class, list)) = raw_tokens.last_mut()
             && *last_class == class
         {
             list.push(cluster);
             continue;
         }
-        tokens.push((class, vec![cluster]));
+        raw_tokens.push((class, vec![cluster]));
+    }
+
+    // Merge common numeric separators between digit runs (UAX #9 W4/W6) so
+    // decimals, grouped numbers, and times such as `45.6` stay forward.
+    let mut tokens: Vec<(BidiClass, Vec<String>)> = Vec::with_capacity(raw_tokens.len());
+    let mut ti = 0usize;
+    while ti < raw_tokens.len() {
+        let mut cur = std::mem::take(&mut raw_tokens[ti].1);
+        let class = raw_tokens[ti].0;
+        if class == BidiClass::Digit {
+            while ti + 2 < raw_tokens.len()
+                && raw_tokens[ti + 1].0 == BidiClass::Neutral
+                && is_number_separator(&raw_tokens[ti + 1].1)
+                && raw_tokens[ti + 2].0 == BidiClass::Digit
+            {
+                cur.extend(std::mem::take(&mut raw_tokens[ti + 1].1));
+                cur.extend(std::mem::take(&mut raw_tokens[ti + 2].1));
+                ti += 2;
+            }
+        }
+        tokens.push((class, cur));
+        ti += 1;
     }
 
     let has_ltr = tokens.iter().any(|(c, _)| *c == BidiClass::Ltr);
@@ -1323,19 +1366,12 @@ fn visual_rtl_to_logical(text: &str) -> String {
     out
 }
 
-fn emit_reversed_rtl_span(tokens: &[(BidiClass, Vec<&str>)], out: &mut String) {
+fn emit_reversed_rtl_span(tokens: &[(BidiClass, Vec<String>)], out: &mut String) {
     for (class, list) in tokens.iter().rev() {
         match class {
-            BidiClass::Rtl => {
+            BidiClass::Rtl | BidiClass::Neutral => {
                 for cluster in list.iter().rev() {
                     out.push_str(cluster);
-                }
-            }
-            BidiClass::Neutral => {
-                for cluster in list.iter().rev() {
-                    for c in cluster.chars() {
-                        out.push(mirror_bidi_char(c));
-                    }
                 }
             }
             BidiClass::Digit | BidiClass::Ltr => {
@@ -1599,6 +1635,22 @@ mod tests {
         );
         // Leading visual punctuation on a pure-RTL run moves to logical end.
         assert_eq!(visual_rtl_to_logical(".ملاعلاب ابحرم"), "مرحبا بالعالم.");
+        // Decimal numbers and grouped numbers inside RTL stay forward.
+        assert_eq!(
+            visual_rtl_to_logical("ملاعلاب 45.6 ابحرم"),
+            "مرحبا 45.6 بالعالم"
+        );
+        assert_eq!(
+            visual_rtl_to_logical("ملاعلاب 1,234.56 ابحرم"),
+            "مرحبا 1,234.56 بالعالم"
+        );
+        // Logical brackets carried by mirrored glyphs extract without double-mirroring.
+        assert_eq!(visual_rtl_to_logical(")نيسوق نيب صن("), "(نص بين قوسين)");
+        // Arabic harakat and Hebrew niqqud attach to the following RTL base in visual order.
+        let visual_ar_harakat: String = "الأَلِفُ مَعَ".chars().rev().collect();
+        assert_eq!(visual_rtl_to_logical(&visual_ar_harakat), "الأَلِفُ مَعَ");
+        let visual_he_niqqud: String = "שָׁלוֹם".chars().rev().collect();
+        assert_eq!(visual_rtl_to_logical(&visual_he_niqqud), "שָׁלוֹם");
         // Multi-run RTL line reorders runs from visual left-to-right to logical order.
         let mut runs = vec![
             TextRun {

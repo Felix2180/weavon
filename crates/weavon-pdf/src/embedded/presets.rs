@@ -86,7 +86,7 @@ impl PdfPreset {
     /// The default body paragraph alignment of this preset.
     pub(super) fn text_align(self) -> Align {
         match self {
-            PdfPreset::Resume | PdfPreset::Slides => Align::Left,
+            PdfPreset::Resume | PdfPreset::Slides => Align::Start,
             PdfPreset::Article | PdfPreset::Report | PdfPreset::Book | PdfPreset::Letter => {
                 Align::Justify
             }
@@ -200,10 +200,10 @@ mod tests {
         assert_eq!(PdfPreset::Book.text_align(), Align::Justify);
         assert_eq!(PdfPreset::Book.hyphens(), Hyphens::Auto);
         assert!(PdfPreset::Book.microtype());
-        assert_eq!(PdfPreset::Slides.text_align(), Align::Left);
+        assert_eq!(PdfPreset::Slides.text_align(), Align::Start);
         assert_eq!(PdfPreset::Slides.hyphens(), Hyphens::None);
         assert!(!PdfPreset::Slides.microtype());
-        assert_eq!(PdfPreset::Resume.text_align(), Align::Left);
+        assert_eq!(PdfPreset::Resume.text_align(), Align::Start);
         assert_eq!(PdfPreset::Resume.hyphens(), Hyphens::Manual);
     }
 }

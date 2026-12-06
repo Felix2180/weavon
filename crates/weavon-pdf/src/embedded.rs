@@ -1059,6 +1059,11 @@ fn render(
     settings.macros = preamble.macros.clone();
     settings.preamble = preamble.source.clone();
     settings.lang = hyphen::HyphenLang::from_bcp47(&info.lang);
+    settings.dir = flag("dir")
+        .as_deref()
+        .and_then(css::parse_direction)
+        .or(sheet.para.direction)
+        .or(sheet.body.direction);
     settings.text_align = preset.map_or(layout::Align::Justify, PdfPreset::text_align);
     settings.hyphens = preset.map_or(hyphen::Hyphens::Auto, PdfPreset::hyphens);
     let default_microtype = preset.is_none_or(PdfPreset::microtype);
@@ -1134,7 +1139,7 @@ fn render(
         }
         if let Some(align) = rule.text_align {
             style.align = match align {
-                layout::Align::Justify => layout::Align::Left,
+                layout::Align::Justify => layout::Align::Start,
                 other => other,
             };
         }
@@ -1291,7 +1296,7 @@ fn render(
         effective_info.title = None;
     }
 
-    let fonts = Fonts::load(context, &explicit)?;
+    let fonts = Fonts::load(context, &explicit, &info.lang)?;
 
     context.check_deadline()?;
     let mut rendered = layout::render(doc, &effective_info, &settings, fonts, context)?;
@@ -1655,7 +1660,7 @@ fn settings(
             after: size * 0.45,
             color: layout::HEADING,
             mono: false,
-            align: layout::Align::Left,
+            align: layout::Align::Start,
             break_before: None,
             break_after: None,
             string_set: None,
@@ -1680,6 +1685,7 @@ fn settings(
         preamble: String::new(),
         pdfa: false,
         text_align: layout::Align::Justify,
+        dir: None,
         hyphens: hyphen::Hyphens::Auto,
         lang: Some(hyphen::HyphenLang::EnUs),
         protrusion: true,

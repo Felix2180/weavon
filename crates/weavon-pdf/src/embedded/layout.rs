@@ -33,7 +33,9 @@ use weavon_core::shared::{
 use weavon_core::{CaptionPosition, Context, Diagnostic};
 
 use crate::{PdfResult as Result, pdf_err};
-use weavon_font::{Direction, line_break_opportunities, reorder_bidi};
+use weavon_font::{
+    Direction, line_break_opportunities, normalize_nfc, paragraph_direction, reorder_bidi,
+};
 use weavon_math::layout::DisplayList;
 use weavon_vector::{
     MAX_PDF_OPS_BYTES, Paint, PdfTextEmitter, TextAnchor, TextItem, emit_pdf_with_gstates_bounded,
@@ -122,6 +124,8 @@ pub(super) struct Settings {
     pub(super) pdfa: bool,
     /// Horizontal alignment of body paragraphs.
     pub(super) text_align: Align,
+    /// Explicit document base direction (`dir: rtl` / `dir: ltr` or CSS `direction`).
+    pub(super) dir: Option<Direction>,
     /// Hyphenation policy (`none`, `manual`, `auto`).
     pub(super) hyphens: Hyphens,
     /// Document hyphenation language resolved from BCP-47 `lang`.
@@ -566,6 +570,8 @@ pub(super) struct Line {
     /// `true` when this line wrapped at a non-space break (discretionary hyphen,
     /// explicit hyphen, soft break, or character break).
     pub(super) join_without_space: bool,
+    /// Paragraph-level base direction (UAX #9 P2/P3 or explicit `dir`).
+    pub(super) base_dir: Direction,
 }
 
 impl Default for Line {
@@ -579,6 +585,7 @@ impl Default for Line {
             justified: false,
             hard_break_after: false,
             join_without_space: false,
+            base_dir: Direction::Ltr,
         }
     }
 }
@@ -632,6 +639,8 @@ impl Line {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Align {
+    Start,
+    End,
     Left,
     Center,
     Right,
@@ -641,11 +650,21 @@ pub(super) enum Align {
 impl Align {
     pub(super) fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "left" | "start" => Some(Align::Left),
+            "start" => Some(Align::Start),
+            "end" => Some(Align::End),
+            "left" => Some(Align::Left),
             "center" | "centre" => Some(Align::Center),
-            "right" | "end" => Some(Align::Right),
+            "right" => Some(Align::Right),
             "justify" | "justified" => Some(Align::Justify),
             _ => None,
+        }
+    }
+
+    pub(super) fn resolve(self, dir: Direction) -> Self {
+        match (self, dir) {
+            (Align::Start, Direction::Ltr) | (Align::End, Direction::Rtl) => Align::Left,
+            (Align::Start, Direction::Rtl) | (Align::End, Direction::Ltr) => Align::Right,
+            (other, _) => other,
         }
     }
 
@@ -653,7 +672,8 @@ impl Align {
         match alignment {
             Alignment::AlignRight => Align::Right,
             Alignment::AlignCenter => Align::Center,
-            Alignment::AlignLeft | Alignment::AlignDefault => Align::Left,
+            Alignment::AlignLeft => Align::Left,
+            Alignment::AlignDefault => Align::Start,
         }
     }
 }
@@ -711,6 +731,7 @@ struct DivStyle {
     break_inside: Option<BreakInside>,
     break_after: Option<BreakAfter>,
     string_set: Option<String>,
+    direction: Option<Direction>,
 }
 
 impl DivStyle {
@@ -806,6 +827,7 @@ struct Marker {
     pos: MarkerPos,
     /// The `/Lbl` structure element of the marker.
     elem: usize,
+    dir: Direction,
 }
 
 /// A saved position in the page and column flow, for synchronizing sibling
@@ -1055,6 +1077,8 @@ struct Layout<'d, 'c> {
     table_counter: usize,
     /// True when `title_block` rendered visible content on page 1.
     has_title_on_page_1: bool,
+    /// Stack of explicit directions from document metadata, CSS, or enclosing `Div`s.
+    dir_stack: Vec<Direction>,
 }
 
 impl<'d, 'c> Layout<'d, 'c> {
@@ -1131,6 +1155,7 @@ impl<'d, 'c> Layout<'d, 'c> {
             figure_counter: 0,
             table_counter: 0,
             has_title_on_page_1: false,
+            dir_stack: settings.dir.into_iter().collect(),
         }
     }
 
@@ -1195,7 +1220,18 @@ impl PdfTextEmitter for SvgText<'_> {
             return paint.is_none();
         };
         let rgb = [color.r, color.g, color.b].map(|c| f64::from(c) / 255.0);
-        draw_text_with_checkboxes(self.0, out, &item.text, font, size, rgb, (x, 0.0), false);
+        let base_dir = paragraph_direction(&item.text);
+        draw_text_with_checkboxes(
+            self.0,
+            out,
+            &item.text,
+            font,
+            size,
+            rgb,
+            (x, 0.0),
+            false,
+            base_dir,
+        );
         true
     }
 }
@@ -1239,22 +1275,39 @@ fn draw_text_with_checkboxes(
     color: Rgb,
     (x, y): (f64, f64),
     artifact: bool,
+    base_dir: Direction,
 ) {
+    let has_rtl = base_dir == Direction::Rtl || text.chars().any(is_rtl);
     if !text.chars().any(|c| Checkbox::from_char(c).is_some()) {
-        let dir = if text.chars().any(is_rtl) {
-            Direction::Rtl
-        } else {
-            Direction::Ltr
-        };
-        fonts.show(out, text, font, size, color, (x, y), dir, 1.0);
+        if !has_rtl {
+            fonts.show(out, text, font, size, color, (x, y), Direction::Ltr, 1.0);
+            return;
+        }
+        let mut cursor = x;
+        for run in reorder_bidi(text, Some(base_dir)) {
+            let Some(slice) = text.get(run.range) else {
+                continue;
+            };
+            fonts.show(
+                out,
+                slice,
+                font,
+                size,
+                color,
+                (cursor, y),
+                run.direction,
+                1.0,
+            );
+            cursor += fonts.measure_with_dir(slice, font, run.direction) * size;
+        }
         return;
     }
     enum SvgPart<'a> {
         Text(&'a str),
         Box(Checkbox),
     }
-    let runs: Vec<(Range<usize>, Direction)> = if text.chars().any(is_rtl) {
-        reorder_bidi(text, None)
+    let runs: Vec<(Range<usize>, Direction)> = if has_rtl {
+        reorder_bidi(text, Some(base_dir))
             .into_iter()
             .map(|run| (run.range, run.direction))
             .collect()
@@ -1347,11 +1400,68 @@ pub(super) fn is_rtl(c: char) -> bool {
     matches!(u32::from(c), 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
 }
 
+/// Computes the base direction of a paragraph once from `explicit` (document,
+/// CSS, or enclosing `Div`/`Span` `dir`) or else from the first strong
+/// character of the full paragraph text (UAX #9 rules P2 and P3).
+fn paragraph_base_direction(pieces: &[Piece], explicit: Option<Direction>) -> Direction {
+    if let Some(dir) = explicit {
+        return dir;
+    }
+    let has_rtl = pieces
+        .iter()
+        .any(|piece| matches!(piece, Piece::Text(t, _) if t.chars().any(is_rtl)));
+    if !has_rtl {
+        return Direction::Ltr;
+    }
+    let mut full = String::new();
+    for piece in pieces {
+        match piece {
+            Piece::Text(t, _) => full.push_str(t),
+            Piece::Space(_) => full.push(' '),
+            _ => {}
+        }
+    }
+    paragraph_direction(&full)
+}
+
+/// Extracts an explicit `dir="rtl"` / `dir="ltr"` or inline CSS `direction`
+/// from an element's attributes.
+fn attr_direction(attr: &Attr) -> Option<Direction> {
+    let mut found = None;
+    for (key, value) in &attr.attributes {
+        if key.eq_ignore_ascii_case("dir") {
+            found = css::parse_direction(value).or(found);
+        } else if key.eq_ignore_ascii_case("style") {
+            let mut rule = BoxRule::default();
+            let decls = css::declarations(value);
+            css::parse_box_declarations(&decls, &mut rule);
+            found = rule.direction.or(found);
+        }
+    }
+    found
+}
+
+/// Returns the first-strong direction of a list's items.
+fn list_blocks_direction(items: &[Vec<Block>]) -> Direction {
+    let mut text = String::new();
+    for item in items {
+        let s = stringify_blocks(item);
+        if !s.trim().is_empty() {
+            text.push_str(&s);
+            if text.chars().any(|c| c.is_alphabetic() || is_rtl(c)) {
+                break;
+            }
+        }
+    }
+    paragraph_direction(&text)
+}
+
 /// Returns the segments of a line in visual order: the segment index, the
 /// byte range of its text and the direction. A line without right-to-left
-/// text keeps its order.
+/// text and with an LTR paragraph base keeps its order.
 fn visual_order(line: &Line) -> Vec<(usize, Range<usize>, Direction)> {
-    let rtl = line.segs.iter().any(|seg| seg.text.chars().any(is_rtl));
+    let rtl =
+        line.base_dir == Direction::Rtl || line.segs.iter().any(|seg| seg.text.chars().any(is_rtl));
     if !rtl {
         return line
             .segs
@@ -1372,7 +1482,7 @@ fn visual_order(line: &Line) -> Vec<(usize, Range<usize>, Direction)> {
         spans.push(start..text.len());
     }
     let mut out = Vec::new();
-    for run in reorder_bidi(&text, None) {
+    for run in reorder_bidi(&text, Some(line.base_dir)) {
         let mut parts = Vec::new();
         for (index, (seg, span)) in line.segs.iter().zip(&spans).enumerate() {
             let from = span.start.max(run.range.start);
@@ -1718,11 +1828,16 @@ impl<'d> Layout<'d, '_> {
         );
     }
 
-    /// Interns a style and adds the words of a text.
+    /// Interns a style and adds the NFC-normalized words of a text.
     fn words(&mut self, out: &mut Vec<Piece>, text: &str, style: &RunStyle) -> Result<()> {
         let id = self.ts.intern(style)?;
-        push_words(out, text, id, style.caps);
+        let norm = normalize_nfc(text);
+        push_words(out, &norm, id, style.caps);
         Ok(())
+    }
+
+    fn effective_dir(&self) -> Option<Direction> {
+        self.dir_stack.last().copied()
     }
 
     // Vertical flow.
@@ -2355,7 +2470,18 @@ impl<'d> Layout<'d, '_> {
                     out.push(Piece::Anchor(attr.id.to_string()));
                 }
                 apply_classes(attr, &mut inner);
+                let span_dir = attr_direction(attr);
+                if let Some(dir) = span_dir {
+                    let iso = match dir {
+                        Direction::Rtl => "\u{2067}",
+                        Direction::Ltr => "\u{2066}",
+                    };
+                    out.push(Piece::Text(iso.to_owned(), self.ts.intern(&inner)?));
+                }
                 self.inline_pieces(children, &inner, depth + 1, out, measure)?;
+                if span_dir.is_some() {
+                    out.push(Piece::Text("\u{2069}".to_owned(), self.ts.intern(&inner)?));
+                }
             }
         }
         Ok(())
@@ -2819,13 +2945,22 @@ impl<'d> Layout<'d, '_> {
     ) -> f64 {
         let x = self.shift_x(x);
         let baseline = top - (lh - base) / 2.0 - 0.78 * base;
-        let align = if line.display() { Align::Center } else { align };
+        let align = if line.display() {
+            Align::Center
+        } else {
+            match align.resolve(line.base_dir) {
+                Align::Justify if !line.justified && line.base_dir == Direction::Rtl => {
+                    Align::Right
+                }
+                other => other,
+            }
+        };
         let avail_left = (x + self.col_dx).max(0.0);
         let left_prot = line.left_protrusion.clamp(0.0, avail_left);
         let mut cursor = x + match align {
-            Align::Left | Align::Justify => -left_prot,
+            Align::Left | Align::Justify | Align::Start => -left_prot,
             Align::Center => ((w - line.width) / 2.0).max(0.0),
-            Align::Right => (w - line.width).max(0.0),
+            Align::Right | Align::End => (w - line.width).max(0.0),
         };
         let page = self.page_index();
         let pill_z = self.frame_z + self.frames.len() + 1;
@@ -3344,15 +3479,35 @@ impl<'d> Layout<'d, '_> {
                     MarkerPos::RightAligned { right, min_x } => (right - width).max(min_x),
                     MarkerPos::LeftAligned { x, .. } => x,
                 } + x_delta;
-                self.show_text(
-                    Mark::Elem(marker.elem),
-                    text,
-                    style.font(),
-                    size,
-                    style.color,
-                    (draw_x, baseline),
-                    Direction::Ltr,
-                );
+                if marker.dir == Direction::Rtl {
+                    let mut cursor = draw_x;
+                    let font = style.font();
+                    for run in reorder_bidi(text, Some(Direction::Rtl)) {
+                        let Some(slice) = text.get(run.range) else {
+                            continue;
+                        };
+                        self.show_text(
+                            Mark::Elem(marker.elem),
+                            slice,
+                            font,
+                            size,
+                            style.color,
+                            (cursor, baseline),
+                            run.direction,
+                        );
+                        cursor += self.ts.fonts.measure_with_dir(slice, font, run.direction) * size;
+                    }
+                } else {
+                    self.show_text(
+                        Mark::Elem(marker.elem),
+                        text,
+                        style.font(),
+                        size,
+                        style.color,
+                        (draw_x, baseline),
+                        Direction::Ltr,
+                    );
+                }
             }
             MarkerKind::Checkbox(kind) => {
                 let (width, draw_x) = match marker.pos {
@@ -3443,29 +3598,35 @@ impl<'d> Layout<'d, '_> {
         base: f64,
         align: Align,
     ) -> Vec<Line> {
+        let base_dir = paragraph_base_direction(pieces, self.effective_dir());
+        let resolved_align = align.resolve(base_dir);
         let sx = self.shift_x(x);
         let page_w = self.page_geom(self.page).width;
         let max_left_protrusion = (sx + self.col_dx).max(0.0);
         let max_right_protrusion = (page_w - (sx + self.col_dx + w)).max(0.0);
-        knuth_plass::break_paragraph(
+        let mut lines = knuth_plass::break_paragraph(
             pieces,
             BreakConfig {
                 width: w,
                 base_size: base,
-                align,
-                hyphens: if align == Align::Center {
+                align: resolved_align,
+                hyphens: if resolved_align == Align::Center {
                     Hyphens::None
                 } else {
                     self.s.hyphens
                 },
                 lang: self.s.lang,
-                protrusion: self.s.protrusion,
+                protrusion: self.s.protrusion && base_dir != Direction::Rtl,
                 expansion: self.s.expansion,
                 max_left_protrusion,
                 max_right_protrusion,
             },
             &mut self.ts,
-        )
+        );
+        for line in &mut lines {
+            line.base_dir = base_dir;
+        }
+        lines
     }
 
     /// Reconstructs remaining wrapped lines back into inline pieces so a
@@ -4180,18 +4341,32 @@ impl<'d> Layout<'d, '_> {
                 }
                 let style = self.style(size);
                 let align = self.s.text_align;
-                self.tagged("P", |layout| {
+                let span_dir = if self.effective_dir().is_none()
+                    && let [Inline::Span(b)] = inlines.as_slice()
+                {
+                    attr_direction(&b.0)
+                } else {
+                    None
+                };
+                if let Some(d) = span_dir {
+                    self.dir_stack.push(d);
+                }
+                let result = self.tagged("P", |layout| {
                     let mut pieces = Vec::new();
                     layout.inlines(inlines, &style, 0, &mut pieces)?;
                     layout.paragraph(&pieces, x, w, size, lh, align, gap)
-                })?;
+                });
+                if span_dir.is_some() {
+                    self.dir_stack.pop();
+                }
+                result?;
             }
             Block::LineBlock(_) => {
                 let style = self.style(size);
                 self.tagged("P", |layout| {
                     let pieces = layout.flow(slice::from_ref(block), &style, depth)?;
                     let gap = layout.para_gap();
-                    layout.paragraph(&pieces, x, w, size, lh, Align::Left, gap)
+                    layout.paragraph(&pieces, x, w, size, lh, Align::Start, gap)
                 })?;
             }
             Block::CodeBlock(b) => {
@@ -4252,7 +4427,7 @@ impl<'d> Layout<'d, '_> {
                     self.tagged("Lbl", |layout| {
                         let mut pieces = Vec::new();
                         layout.inlines(term, &style, 0, &mut pieces)?;
-                        layout.paragraph(&pieces, x, w, size, lh, Align::Left, size * 0.2)
+                        layout.paragraph(&pieces, x, w, size, lh, Align::Start, size * 0.2)
                     })?;
                     let (cx, cw) = indent(x, w, 18.0);
                     self.tagged("LBody", |layout| {
@@ -4417,8 +4592,15 @@ impl<'d> Layout<'d, '_> {
             pieces.push(Piece::Space(self.ts.intern(&style)?));
         }
         self.inlines(inlines, &style, 0, &mut pieces)?;
+        let heading_dir = paragraph_base_direction(
+            &pieces,
+            attr_direction(attr).or_else(|| self.effective_dir()),
+        );
         let mut cur_w = self.effective_width(x, w);
         let mut lines = wrap_with_soft_hyphens(&pieces, cur_w, false, &mut self.ts);
+        for line in &mut lines {
+            line.base_dir = heading_dir;
+        }
         // Keep the heading with at least two lines of the next block.
         let keep = lines.len() as f64 * lh + 2.5 * self.body_lh();
         self.ensure(keep)?;
@@ -4426,6 +4608,9 @@ impl<'d> Layout<'d, '_> {
         if (next_w - cur_w).abs() >= 0.5 {
             cur_w = next_w;
             lines = wrap_with_soft_hyphens(&pieces, cur_w, false, &mut self.ts);
+            for line in &mut lines {
+                line.base_dir = heading_dir;
+            }
         }
         let page = self.page_index();
         let top = self.y;
@@ -4471,6 +4656,9 @@ impl<'d> Layout<'d, '_> {
                         let remaining = layout.lines_to_pieces(lines.get(idx..).unwrap_or(&[]));
                         cur_w = nw;
                         lines = wrap_with_soft_hyphens(&remaining, cur_w, false, &mut layout.ts);
+                        for line in &mut lines {
+                            line.base_dir = heading_dir;
+                        }
                         idx = 0;
                         continue;
                     }
@@ -4763,8 +4951,14 @@ impl<'d> Layout<'d, '_> {
             .fold(0.0, f64::max);
         let gutter = (widest + 8.0).max(18.0);
         let stacked_marker = w - gutter < MIN_LIST_BODY_WIDTH;
+        let list_dir = self
+            .effective_dir()
+            .unwrap_or_else(|| list_blocks_direction(items));
+        let rtl_list = list_dir == Direction::Rtl;
         let (cx, cw) = if stacked_marker {
             (x, w)
+        } else if rtl_list {
+            (x, w - gutter)
         } else {
             (x + gutter, w - gutter)
         };
@@ -4826,8 +5020,16 @@ impl<'d> Layout<'d, '_> {
                 self.marker = Some(Marker {
                     kind: marker,
                     style: id,
-                    pos: MarkerPos::LeftAligned { x, max_w: w },
+                    pos: if rtl_list {
+                        MarkerPos::RightAligned {
+                            right: x + w,
+                            min_x: x,
+                        }
+                    } else {
+                        MarkerPos::LeftAligned { x, max_w: w }
+                    },
                     elem: lbl_elem,
+                    dir: list_dir,
                 });
                 self.place_marker()?;
                 self.y -= self.body_lh();
@@ -4835,11 +5037,19 @@ impl<'d> Layout<'d, '_> {
                 self.marker = Some(Marker {
                     kind: marker,
                     style: id,
-                    pos: MarkerPos::RightAligned {
-                        right: cx - 6.0,
-                        min_x: x,
+                    pos: if rtl_list {
+                        MarkerPos::LeftAligned {
+                            x: x + cw + 6.0,
+                            max_w: (gutter - 6.0).max(1.0),
+                        }
+                    } else {
+                        MarkerPos::RightAligned {
+                            right: cx - 6.0,
+                            min_x: x,
+                        }
                     },
                     elem: lbl_elem,
+                    dir: list_dir,
                 });
             }
             self.tagged("LBody", |layout| match body {
@@ -5132,28 +5342,36 @@ impl<'d> Layout<'d, '_> {
         if style.display == Some(Display::None) {
             return Ok(());
         }
-        if let Some(callout) = Callout::from_block(&Block::div(attr.clone(), Vec::new())) {
+        let pushed_dir = style.direction;
+        if let Some(d) = pushed_dir {
+            self.dir_stack.push(d);
+        }
+        let res = if let Some(callout) = Callout::from_block(&Block::div(attr.clone(), Vec::new()))
+        {
             let prev = self.push_ancestors(attr);
             let res = self.callout(&callout, children, x, w, depth);
             self.pop_ancestors(prev);
-            return res;
-        }
-        if attr.classes.iter().any(|class| class == "columns") {
+            res
+        } else if attr.classes.iter().any(|class| class == "columns") {
             let prev = self.push_ancestors(attr);
             let res = self.columns_div(attr, children, x, w, depth);
             self.pop_ancestors(prev);
-            return res;
-        }
-        if style.display == Some(Display::Flex) {
+            res
+        } else if style.display == Some(Display::Flex) {
             let prev = self.push_ancestors(attr);
             let res = self.flex_div(attr, &style, children, x, w, depth);
             self.pop_ancestors(prev);
-            return res;
+            res
+        } else {
+            let prev = self.push_ancestors(attr);
+            let res = self.styled_div_with(attr, &style, children, x, w, depth, false);
+            self.pop_ancestors(prev);
+            res.map(|_| ())
+        };
+        if pushed_dir.is_some() {
+            self.dir_stack.pop();
         }
-        let prev = self.push_ancestors(attr);
-        let res = self.styled_div_with(attr, &style, children, x, w, depth, false);
-        self.pop_ancestors(prev);
-        res.map(|_| ())
+        res
     }
 
     fn styled_div(
@@ -5165,9 +5383,16 @@ impl<'d> Layout<'d, '_> {
         depth: usize,
     ) -> Result<()> {
         let style = self.resolve_div_style(attr);
+        let pushed_dir = style.direction;
+        if let Some(d) = pushed_dir {
+            self.dir_stack.push(d);
+        }
         let prev = self.push_ancestors(attr);
         let res = self.styled_div_with(attr, &style, children, x, w, depth, false);
         self.pop_ancestors(prev);
+        if pushed_dir.is_some() {
+            self.dir_stack.pop();
+        }
         res.map(|_| ())
     }
 
@@ -7090,7 +7315,7 @@ impl<'d> Layout<'d, '_> {
                         Alignment::AlignDefault => table
                             .col_specs
                             .get(col)
-                            .map_or(Align::Left, |spec| Align::from_alignment(&spec.align)),
+                            .map_or(Align::Start, |spec| Align::from_alignment(&spec.align)),
                         ref other => Align::from_alignment(other),
                     };
                     let mut cell_style = style.clone();
@@ -7242,12 +7467,18 @@ impl<'d> Layout<'d, '_> {
                     if *header || local_span > 1 || cell.row_span > 1 {
                         self.tags.set_attributes(elem, attributes);
                     }
+                    let cell_dir = paragraph_base_direction(&cell.pieces, self.effective_dir());
+                    let mut cell_lines =
+                        wrap(&cell.pieces, (width - 2.0 * pad).max(1.0), &mut self.ts);
+                    for line in &mut cell_lines {
+                        line.base_dir = cell_dir;
+                    }
                     cell_layouts.push(CellLayout {
                         col: local_col,
                         span: local_span,
                         row_span: cell.row_span,
                         align: cell.align,
-                        lines: wrap(&cell.pieces, (width - 2.0 * pad).max(1.0), &mut self.ts),
+                        lines: cell_lines,
                         elem,
                     });
                 }
@@ -7514,12 +7745,14 @@ impl<'d> Layout<'d, '_> {
             let note = self.tags.begin("Note");
             let style = self.style(size);
             let lbl_elem = self.tags.create("Lbl", note);
+            let note_dir = self.effective_dir().unwrap_or(Direction::Ltr);
             if stacked_marker {
                 self.marker = Some(Marker {
                     kind: MarkerKind::Text(format!("{}.", index + 1)),
                     style: self.ts.intern(&style)?,
                     pos: MarkerPos::LeftAligned { x, max_w: w },
                     elem: lbl_elem,
+                    dir: note_dir,
                 });
                 self.place_marker()?;
                 self.y -= lh;
@@ -7532,6 +7765,7 @@ impl<'d> Layout<'d, '_> {
                         min_x: x,
                     },
                     elem: lbl_elem,
+                    dir: note_dir,
                 });
             }
             self.blocks(blocks, cx, cw, 1)?;
@@ -7801,23 +8035,31 @@ impl<'d> Layout<'d, '_> {
                     (left_x, right_x)
                 } else if !has_center {
                     match item.slot_align {
-                        Align::Left | Align::Justify => (left_x, left_x + content_w * 0.5),
-                        Align::Right => (left_x + content_w * 0.5, right_x),
+                        Align::Left | Align::Start | Align::Justify => {
+                            (left_x, left_x + content_w * 0.5)
+                        }
+                        Align::Right | Align::End => (left_x + content_w * 0.5, right_x),
                         Align::Center => (left_x + content_w / 3.0, left_x + 2.0 * content_w / 3.0),
                     }
                 } else {
                     match item.slot_align {
-                        Align::Left | Align::Justify => (left_x, left_x + content_w / 3.0),
+                        Align::Left | Align::Start | Align::Justify => {
+                            (left_x, left_x + content_w / 3.0)
+                        }
                         Align::Center => (left_x + content_w / 3.0, left_x + 2.0 * content_w / 3.0),
-                        Align::Right => (left_x + 2.0 * content_w / 3.0, right_x),
+                        Align::Right | Align::End => (left_x + 2.0 * content_w / 3.0, right_x),
                     }
                 };
                 if !item.text.is_empty() {
                     let box_w = (box_x2 - box_x1).max(1.0);
-                    let x = match item.text_align {
-                        Align::Left | Align::Justify => box_x1,
+                    let box_dir = self
+                        .s
+                        .dir
+                        .unwrap_or_else(|| paragraph_direction(&item.text));
+                    let x = match item.text_align.resolve(box_dir) {
+                        Align::Left | Align::Start | Align::Justify => box_x1,
                         Align::Center => box_x1 + ((box_w - width) * 0.5).max(0.0),
-                        Align::Right => (box_x2 - width).max(box_x1),
+                        Align::Right | Align::End => (box_x2 - width).max(box_x1),
                     };
                     let clip = width > box_w + 0.01;
                     if clip {
@@ -7841,6 +8083,7 @@ impl<'d> Layout<'d, '_> {
                         item.color,
                         (x, y),
                         true,
+                        box_dir,
                     );
                     if clip {
                         out.push_str("Q\n");
@@ -8482,6 +8725,190 @@ pub(super) fn wrap_with_soft_hyphens(
     lines
 }
 
+/// Returns `true` when `c` continues the preceding grapheme cluster and must
+/// not be separated onto a new line during a forced break (combining marks,
+/// Arabic harakat, Hebrew niqqud, Indic/Thai/Khmer/Myanmar/Tibetan marks,
+/// Hangul Jamo, variation selectors, joiners, and emoji modifiers).
+fn continues_grapheme_cluster(prev: char, c: char) -> bool {
+    let p = u32::from(prev);
+    let u = u32::from(c);
+    // ZWJ joins the following character into the cluster, and Indic virama /
+    // Khmer coeng bind the following consonant into the conjunct.
+    if matches!(
+        p,
+        0x200D
+            | 0x094D
+            | 0x09CD
+            | 0x0A4D
+            | 0x0ACD
+            | 0x0B4D
+            | 0x0BCD
+            | 0x0C4D
+            | 0x0CCD
+            | 0x0D4D
+            | 0x0DCA
+            | 0x1039
+            | 0x17D2
+    ) {
+        return true;
+    }
+    // Hangul conjoining Jamo sequences (L + V + T).
+    let prev_l = matches!(p, 0x1100..=0x115F | 0xA960..=0xA97C);
+    let prev_v = matches!(p, 0x1160..=0x11A7 | 0xD7B0..=0xD7C6);
+    let prev_t = matches!(p, 0x11A8..=0x11FF | 0xD7CB..=0xD7FB);
+    let prev_lv = (0xAC00..=0xD7A3).contains(&p) && (p - 0xAC00).is_multiple_of(28);
+    let prev_lvt = (0xAC00..=0xD7A3).contains(&p) && !(p - 0xAC00).is_multiple_of(28);
+    let cur_l = matches!(u, 0x1100..=0x115F | 0xA960..=0xA97C);
+    let cur_v = matches!(u, 0x1160..=0x11A7 | 0xD7B0..=0xD7C6);
+    let cur_t = matches!(u, 0x11A8..=0x11FF | 0xD7CB..=0xD7FB);
+    let cur_s = (0xAC00..=0xD7A3).contains(&u);
+    if (prev_l && (cur_l || cur_v || cur_s))
+        || ((prev_v || prev_lv) && (cur_v || cur_t))
+        || ((prev_t || prev_lvt) && cur_t)
+    {
+        return true;
+    }
+    matches!(
+        u,
+        // Join controls, variation selectors, keycap combining mark, skin tones.
+        0x200C..=0x200D
+            | 0x20E3
+            | 0xFE00..=0xFE0F
+            | 0x1F3FB..=0x1F3FF
+            | 0xE0100..=0xE01EF
+            // Combining Diacritical Marks (General, Extended, Supplement, Symbols, Half).
+            | 0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x20D0..=0x20FF
+            | 0xFE20..=0xFE2F
+            // Hebrew niqqud and cantillation.
+            | 0x0591..=0x05BD
+            | 0x05BF
+            | 0x05C1..=0x05C2
+            | 0x05C4..=0x05C5
+            | 0x05C7
+            // Arabic harakat and Quranic annotation marks.
+            | 0x0610..=0x061A
+            | 0x064B..=0x065F
+            | 0x0670
+            | 0x06D6..=0x06DC
+            | 0x06DF..=0x06E4
+            | 0x06E7..=0x06E8
+            | 0x06EA..=0x06ED
+            | 0x08D3..=0x08E1
+            | 0x08E3..=0x08FF
+            // Syriac, Thaana, N'Ko combining marks.
+            | 0x0711
+            | 0x0730..=0x074A
+            | 0x07A6..=0x07B0
+            | 0x07EB..=0x07F3
+            // Devanagari and Indic vowel/diacritic/virama marks.
+            | 0x0900..=0x0903
+            | 0x093A..=0x094F
+            | 0x0951..=0x0957
+            | 0x0962..=0x0963
+            | 0x0981..=0x0983
+            | 0x09BC
+            | 0x09BE..=0x09C4
+            | 0x09C7..=0x09C8
+            | 0x09CB..=0x09CD
+            | 0x09D7
+            | 0x09E2..=0x09E3
+            | 0x0A01..=0x0A03
+            | 0x0A3C
+            | 0x0A3E..=0x0A4D
+            | 0x0A51
+            | 0x0A70..=0x0A71
+            | 0x0A75
+            | 0x0A81..=0x0A83
+            | 0x0ABC
+            | 0x0ABE..=0x0ACD
+            | 0x0AE2..=0x0AE3
+            | 0x0B01..=0x0B03
+            | 0x0B3C
+            | 0x0B3E..=0x0B4D
+            | 0x0B55..=0x0B57
+            | 0x0B62..=0x0B63
+            | 0x0B82
+            | 0x0BBE..=0x0BCD
+            | 0x0BD7
+            | 0x0C00..=0x0C04
+            | 0x0C3C
+            | 0x0C3E..=0x0C4D
+            | 0x0C55..=0x0C56
+            | 0x0C62..=0x0C63
+            | 0x0C81..=0x0C83
+            | 0x0CBC
+            | 0x0CBE..=0x0CCD
+            | 0x0CD5..=0x0CD6
+            | 0x0CE2..=0x0CE3
+            | 0x0D00..=0x0D03
+            | 0x0D3B..=0x0D3C
+            | 0x0D3E..=0x0D4D
+            | 0x0D57
+            | 0x0D62..=0x0D63
+            | 0x0D81..=0x0D83
+            | 0x0DCA
+            | 0x0DCF..=0x0DDF
+            | 0x0DF2..=0x0DF3
+            // Thai and Lao combining vowel and tone marks.
+            | 0x0E31
+            | 0x0E33..=0x0E3A
+            | 0x0E47..=0x0E4E
+            | 0x0EB1
+            | 0x0EB3..=0x0EBC
+            | 0x0EC8..=0x0ECD
+            // Tibetan marks.
+            | 0x0F18..=0x0F19
+            | 0x0F35
+            | 0x0F37
+            | 0x0F39
+            | 0x0F3E..=0x0F3F
+            | 0x0F71..=0x0F84
+            | 0x0F86..=0x0F87
+            | 0x0F8D..=0x0FBC
+            // Myanmar marks.
+            | 0x102B..=0x103E
+            | 0x1056..=0x1059
+            | 0x105E..=0x1060
+            | 0x1062..=0x1064
+            | 0x1067..=0x106D
+            | 0x1071..=0x1074
+            | 0x1082..=0x108D
+            | 0x108F
+            | 0x109A..=0x109D
+            // Khmer marks.
+            | 0x17B4..=0x17D3
+            | 0x17DD
+            // Kana voicing marks.
+            | 0x3099..=0x309A
+    )
+}
+
+/// Splits `text` into grapheme-safe slices so forced line breaks never detach
+/// combining marks or joiners from their base character.
+fn grapheme_clusters(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut chars = text.char_indices();
+    let Some((mut start, mut prev)) = chars.next() else {
+        return out;
+    };
+    for (idx, c) in chars {
+        if !continues_grapheme_cluster(prev, c) {
+            if let Some(slice) = text.get(start..idx) {
+                out.push(slice);
+            }
+            start = idx;
+        }
+        prev = c;
+    }
+    if let Some(tail) = text.get(start..) {
+        out.push(tail);
+    }
+    out
+}
+
 fn push_char_broken_segs(
     segs: Vec<Seg>,
     line: &mut Line,
@@ -8499,17 +8926,40 @@ fn push_char_broken_segs(
             line.push(seg);
             continue;
         }
-        for c in seg.text.chars() {
-            let text = c.to_string();
-            let char_width = ts.measure(&text, seg.style);
-            if !line.segs.is_empty() && line.width + char_width > width + 0.01 {
+        let mut chunk = String::new();
+        let mut chunk_width = 0.0f64;
+        for cluster in grapheme_clusters(&seg.text) {
+            let mut candidate = chunk.clone();
+            candidate.push_str(cluster);
+            let candidate_width = ts.measure(&candidate, seg.style);
+            if (!line.segs.is_empty() || !chunk.is_empty())
+                && line.width + candidate_width > width + 0.01
+            {
+                if !chunk.is_empty() {
+                    line.push(Seg {
+                        text: std::mem::take(&mut chunk),
+                        style: seg.style,
+                        width: chunk_width,
+                        extra_advance: 0.0,
+                        expandable: seg.expandable,
+                        boxed: None,
+                        discretionary_hyphen: false,
+                    });
+                }
                 line.join_without_space = true;
                 lines.push(std::mem::take(line));
+                chunk.push_str(cluster);
+                chunk_width = ts.measure(&chunk, seg.style);
+            } else {
+                chunk = candidate;
+                chunk_width = candidate_width;
             }
+        }
+        if !chunk.is_empty() {
             line.push(Seg {
-                text,
+                text: chunk,
                 style: seg.style,
-                width: char_width,
+                width: chunk_width,
                 extra_advance: 0.0,
                 expandable: seg.expandable,
                 boxed: None,
@@ -9168,6 +9618,7 @@ fn div_style_with_base(base: &BoxRule, attr: &Attr, body_size: f64) -> DivStyle 
         break_inside: base.break_inside,
         break_after: base.break_after,
         string_set: base.string_set.clone(),
+        direction: base.direction,
     };
     let mut border_color: Option<Rgb> = None;
     let mut border_width: Option<f64> = None;
@@ -9267,6 +9718,11 @@ fn div_style_with_base(base: &BoxRule, attr: &Attr, body_size: f64) -> DivStyle 
                     out.row_gap = Some(pts);
                 }
             }
+            "dir" => {
+                if let Some(d) = css::parse_direction(value) {
+                    out.direction = Some(d);
+                }
+            }
             "style" => {
                 let inline = css::inline_style(value);
                 if let Some(bold) = inline.bold {
@@ -9298,6 +9754,9 @@ fn div_style_with_base(base: &BoxRule, attr: &Attr, body_size: f64) -> DivStyle 
                 }
                 if let Some(rg) = extra.row_gap {
                     out.row_gap = Some(rg);
+                }
+                if let Some(dir) = extra.direction {
+                    out.direction = Some(dir);
                 }
                 if let Some(jc) = extra.justify_content {
                     out.justify_content = jc;

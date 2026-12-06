@@ -42,11 +42,14 @@ of the repository and at https://www.apache.org/licenses/LICENSE-2.0.
 | `apache/cousine/Cousine-Regular.ttf` | `69e1ea59eb770014204e5174f805750f9a793db4a2531e6516b30b7460d470b3` |
 
 Weavon changed the fonts. The `croscore_subset` example of the
-`weavon-font` crate kept only the glyphs of WGL4, Greek, Hebrew and common
-math symbols. It removed the hinting instructions and the tables `fpgm`,
-`prep`, `cvt `, `gasp`, `hdmx`, `VDMX`, `LTSH`, `kern`, `GDEF`, `GPOS` and
-`GSUB`. It numbered the glyphs again and wrote new `cmap`, `hmtx`, `loca`,
-`glyf` and `post` tables. The `name` table is not changed.
+`weavon-font` crate kept WGL4, Vietnamese, Romanian, Latin Extended Additional,
+Greek and Greek Extended, Hebrew, and common math symbols across the core
+faces, plus Latin Extended-B, Combining Diacritical Marks, and extended
+Cyrillic in Arimo Regular (the fallback face). It removed the hinting
+instructions and the tables `fpgm`, `prep`, `cvt `, `gasp`, `hdmx`, `VDMX`,
+`LTSH`, `kern`, `GDEF`, `GPOS` and `GSUB`. It numbered the glyphs again and
+wrote new `cmap`, `hmtx`, `loca`, `glyf` and `post` tables. The `name` table is
+not changed.
 
 Optional font packs (`fonts::FONT_PACKS`) are not part of this crate. The
 program downloads them from the pinned URLs and checks their SHA-256 digests.

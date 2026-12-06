@@ -26,7 +26,7 @@ const BINARIES: &[&str] = &[
 ];
 
 /// The limit for the compressed size of all binary files together.
-const MAX_BINARY_BYTES: usize = 80_000;
+const MAX_BINARY_BYTES: usize = 115_000;
 
 /// The label table: a header row, then tag, term and value.
 const TERMS: &str = "terms.tsv";

@@ -210,7 +210,14 @@ fn multilingual_korean_cjk_rtl_math_pdf_warns_without_packs_and_renders_when_pre
     if mac_korean.exists() {
         let pack_data = td.path("pack-data");
         fs::create_dir_all(pack_data.join("fonts")).unwrap();
-        fs::copy(mac_korean, pack_data.join("fonts/NanumGothic-Regular.ttf")).unwrap();
+        // Write plain bytes rather than `fs::copy` so macOS APFS `UF_COMPRESSED`
+        // flags are not cloned onto the temporary test file.
+        let korean_bytes = fs::read(mac_korean).unwrap();
+        fs::write(
+            pack_data.join("fonts/NanumGothic-Regular.ttf"),
+            korean_bytes,
+        )
+        .unwrap();
         let ko_pdf = td.path("korean.pdf");
         let ko_doc =
             "# 한국어 제목\n\n안녕하세요 세계! 가나다라마바사 $x \\less y \\greater z \\cdot w$.\n";

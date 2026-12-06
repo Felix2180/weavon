@@ -55,6 +55,20 @@ pub fn reorder_bidi(paragraph: &str, base_dir: Option<Direction>) -> Vec<BidiRun
     out
 }
 
+/// Returns the base direction of `paragraph` from its first strong
+/// directional character (UAX #9 rules P2 and P3), defaulting to
+/// [`Direction::Ltr`].
+pub fn paragraph_direction(paragraph: &str) -> Direction {
+    let info = BidiInfo::new(paragraph, None);
+    info.paragraphs.first().map_or(Direction::Ltr, |para| {
+        if para.level.is_rtl() {
+            Direction::Rtl
+        } else {
+            Direction::Ltr
+        }
+    })
+}
+
 /// A position where a line can break.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BreakOpportunity {
