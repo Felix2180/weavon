@@ -75,9 +75,10 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     }
     let handle = bind_mcp_http(server, &addr).map_err(fail)?;
     super::document::note(&format!(
-        "weavon mcp: listening on http://{}/mcp (root={root_label} auth={auth_label})",
+        "weavon mcp: listening on http://{}/mcp",
         handle.local_addr()
     ));
+    super::document::note(&format!("weavon mcp: root={root_label} auth={auth_label}"));
     if !has_token {
         super::document::note(
             "weavon mcp: warning: no auth token set; local processes can read files under root (set WEAVON_MCP_TOKEN or pass --sandbox)",

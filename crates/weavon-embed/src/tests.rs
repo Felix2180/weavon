@@ -24,7 +24,7 @@ fn embedding_stops_at_an_expired_deadline() {
     context.set_deadline(Some(std::time::Instant::now()));
     assert!(matches!(
         embed_resources("<img src='p.png'>", &mut context),
-        Err(Error::App(_))
+        Err(Error::Timeout)
     ));
 }
 
