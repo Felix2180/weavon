@@ -3,48 +3,7 @@ use weavon_core::Result;
 
 use super::{Element, Node, Read, append, attr, class, id, mathml_to_tex, name, space};
 
-pub(crate) const DBFO: &str = "_dbfo";
-
-// The XML parser drops processing instructions. Keep the numeric width in an empty element.
-pub(super) fn table_width_instructions(input: &str) -> Option<String> {
-    if !input.contains("<?dbfo") || input.contains(DBFO) {
-        return None;
-    }
-    let mut output = None;
-    let mut offset = 0;
-    let mut copied = 0;
-    while let Some(index) = input[offset..].find('<') {
-        let start = offset + index;
-        let markup = &input[start..];
-        let len = if let Some(instruction) = markup.strip_prefix("<?") {
-            let end = instruction.find("?>")? + 2;
-            if let Some(body) = markup[2..end].strip_prefix("dbfo")
-                && body.starts_with(space)
-                && let Some(width) = table_width(body)
-            {
-                let output = output.get_or_insert_with(|| String::with_capacity(input.len()));
-                output.push_str(&input[copied..start]);
-                output.push_str("<_dbfo width=\"");
-                output.push_str(width);
-                output.push_str("\"/>");
-                copied = start + end + 2;
-            }
-            end + 2
-        } else if markup.starts_with("<!--") {
-            markup.find("-->")? + 3
-        } else if markup.starts_with("<![CDATA[") {
-            markup.find("]]>")? + 3
-        } else {
-            markup_end(markup)?
-        };
-        offset = start + len;
-    }
-    let mut output = output?;
-    output.push_str(&input[copied..]);
-    Some(output)
-}
-
-fn table_width(mut attrs: &str) -> Option<&str> {
+pub(super) fn parse_table_width(mut attrs: &str) -> Option<f64> {
     loop {
         let (key, value) = attrs.trim_start_matches(space).split_once('=')?;
         let value = value.trim_start_matches(space);
@@ -54,40 +13,13 @@ fn table_width(mut attrs: &str) -> Option<&str> {
             let end = value
                 .find(|c: char| !(c.is_ascii_digit() || c == '.'))
                 .unwrap_or(value.len());
-            return (end > 0).then_some(&value[..end]);
+            return (end > 0)
+                .then(|| value[..end].parse::<f64>().ok())
+                .flatten()
+                .filter(|width| width.is_finite());
         }
         attrs = rest;
     }
-}
-
-fn markup_end(markup: &str) -> Option<usize> {
-    let doctype = markup.starts_with("<!DOCTYPE");
-    let mut quote = None;
-    let mut subset = false;
-    let mut index = 1;
-    while let Some(&byte) = markup.as_bytes().get(index) {
-        if let Some(delimiter) = quote {
-            if byte == delimiter {
-                quote = None;
-            }
-        } else {
-            match byte {
-                b'\'' | b'"' => quote = Some(byte),
-                b'[' if doctype => subset = true,
-                b']' if doctype => subset = false,
-                b'>' if !subset => return Some(index + 1),
-                b'<' if subset && markup[index..].starts_with("<!--") => {
-                    index += markup[index..].find("-->")? + 2;
-                }
-                b'<' if subset && markup[index..].starts_with("<?") => {
-                    index += markup[index..].find("?>")? + 1;
-                }
-                _ => {}
-            }
-        }
-        index += 1;
-    }
-    None
 }
 
 pub(super) fn element_attr(el: &Element) -> Attr {
@@ -214,17 +146,16 @@ impl<'a> Read<'a, '_> {
 
 #[cfg(test)]
 mod tests {
-    use super::table_width_instructions;
+    use super::parse_table_width;
 
     #[test]
-    fn handles_short_processing_instructions() {
+    fn parses_dbfo_table_width_attribute() {
+        assert_eq!(parse_table_width(r#"table-width="40%""#), Some(40.0));
         assert_eq!(
-            table_width_instructions(r#"<?><?dbfo table-width="50"?>"#),
-            None
+            parse_table_width(r#"keep-together="auto" table-width='50.5%'"#),
+            Some(50.5)
         );
-        assert_eq!(
-            table_width_instructions(r#"<??><?dbfo table-width="50"?>"#).as_deref(),
-            Some(r#"<??><_dbfo width="50"/>"#)
-        );
+        assert_eq!(parse_table_width(r#"table-width="auto""#), None);
+        assert_eq!(parse_table_width(""), None);
     }
 }

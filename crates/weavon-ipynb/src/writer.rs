@@ -86,18 +86,19 @@ enum CellOutput {
 }
 
 pub(crate) fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> Result<Text> {
-    let limit = usize::try_from(
+    let work_limit = usize::try_from(
         context
             .limits
             .max_input_size
             .min(context.limits.max_archive_size),
     )
     .unwrap_or(usize::MAX);
+    let output_limit = usize::try_from(context.limits.max_output_size).unwrap_or(usize::MAX);
     check_depth(doc, context.limits.max_nesting_depth)?;
     let mut writer = NotebookWriter {
         context,
         options,
-        budget: limit,
+        budget: work_limit,
         emitted_ids: doc
             .blocks
             .iter()
@@ -149,12 +150,12 @@ pub(crate) fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context
         metadata,
     };
     let mut output = BoundedWriter {
-        limit: limit.saturating_sub(1),
+        limit: output_limit,
         out: String::new(),
         depth: 0,
     };
     output.write_notebook(&notebook)?;
-    output.out.push('\n');
+    output.push('\n')?;
     Ok(output.out.into())
 }
 
@@ -931,120 +932,13 @@ fn depth_error() -> Error {
 }
 
 fn check_depth(doc: &Pandoc, limit: usize) -> Result<()> {
-    enum Nodes<'a> {
-        Blocks(&'a [Block]),
-        Inlines(&'a [Inline]),
-        Meta(&'a MetaValue),
-    }
-    use Nodes::{Blocks, Inlines, Meta};
-    let mut pending = vec![(0, Blocks(&doc.blocks))];
-    if let Some(meta) = doc.meta.get("jupyter") {
-        pending.push((0, Meta(meta)));
-    }
-    while let Some((depth, nodes)) = pending.pop() {
-        if depth > limit {
-            return Err(depth_error());
-        }
-        let mut push = |node| pending.push((depth + 1, node));
-        match nodes {
-            Blocks(blocks) => {
-                for block in blocks {
-                    match block {
-                        Block::Plain(nodes) | Block::Para(nodes) => push(Inlines(nodes)),
-                        Block::Header(b) => {
-                            let (_, _, nodes) = &**b;
-                            push(Inlines(nodes))
-                        }
-                        Block::BlockQuote(blocks) => push(Blocks(blocks)),
-                        Block::Div(b) => {
-                            let (_, blocks) = &**b;
-                            push(Blocks(blocks))
-                        }
-                        Block::LineBlock(lines) => {
-                            lines.iter().for_each(|line| push(Inlines(line)))
-                        }
-                        Block::BulletList(items) => {
-                            items.iter().for_each(|item| push(Blocks(item)))
-                        }
-                        Block::OrderedList(b) => {
-                            let (_, items) = &**b;
-                            items.iter().for_each(|item| push(Blocks(item)))
-                        }
-                        Block::DefinitionList(items) => {
-                            for (term, defs) in items {
-                                push(Inlines(term));
-                                defs.iter().for_each(|def| push(Blocks(def)));
-                            }
-                        }
-                        Block::Table(table) => {
-                            push(Blocks(&table.caption.long));
-                            if let Some(short) = &table.caption.short {
-                                push(Inlines(short));
-                            }
-                            let rows = table.head.rows.iter().chain(&table.foot.rows).chain(
-                                table
-                                    .bodies
-                                    .iter()
-                                    .flat_map(|body| body.head.iter().chain(&body.body)),
-                            );
-                            for cell in rows.flat_map(|row| &row.cells) {
-                                push(Blocks(&cell.content));
-                            }
-                        }
-                        Block::Figure(b) => {
-                            let (_, caption, body) = &**b;
-                            push(Blocks(body));
-                            push(Blocks(&caption.long));
-                            if let Some(short) = &caption.short {
-                                push(Inlines(short));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Inlines(inlines) => {
-                for inline in inlines {
-                    match inline {
-                        Inline::Emph(nodes)
-                        | Inline::Underline(nodes)
-                        | Inline::Strong(nodes)
-                        | Inline::Strikeout(nodes)
-                        | Inline::Superscript(nodes)
-                        | Inline::Subscript(nodes)
-                        | Inline::SmallCaps(nodes)
-                        | Inline::Quoted(_, nodes) => push(Inlines(nodes)),
-                        Inline::Link(b) | Inline::Image(b) => {
-                            let (_, nodes, _) = &**b;
-                            push(Inlines(nodes))
-                        }
-                        Inline::Span(b) => {
-                            let (_, nodes) = &**b;
-                            push(Inlines(nodes))
-                        }
-                        Inline::Cite(b) => {
-                            let (citations, nodes) = &**b;
-                            push(Inlines(nodes));
-                            for citation in citations {
-                                push(Inlines(&citation.prefix));
-                                push(Inlines(&citation.suffix));
-                            }
-                        }
-                        Inline::Note(blocks) => push(Blocks(blocks)),
-                        _ => {}
-                    }
-                }
-            }
-            Meta(value) => match value {
-                MetaValue::MetaBlocks(blocks) => push(Blocks(blocks)),
-                MetaValue::MetaInlines(inlines) => push(Inlines(inlines)),
-                MetaValue::MetaMap(values) => values.values().for_each(|value| push(Meta(value))),
-                MetaValue::MetaList(values) => values.iter().for_each(|value| push(Meta(value))),
-                _ => {}
-            },
-        }
-    }
-    Ok(())
+    weavon_core::shared::chunks::inspect_tree(
+        &doc.blocks,
+        doc.meta.get("jupyter").into_iter(),
+        limit.saturating_add(1),
+        |_| {},
+    )
+    .map_err(|_| depth_error())
 }
 
 #[cfg(test)]

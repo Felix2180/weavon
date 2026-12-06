@@ -167,6 +167,30 @@ fn docbook_processing_instruction_scales_cals_widths() {
 }
 
 #[test]
+fn docbook_comment_with_dbfo_marker_preserves_table_widths() {
+    let table = r#"<tgroup cols="2"><colspec colwidth="1*"/><colspec colwidth="3*"/><tbody><row><entry>A</entry><entry>B</entry></row></tbody></tgroup>"#;
+    let parsed = read(
+        "docbook",
+        &format!(
+            r#"<!-- invoice_dbfo --><informaltable><?dbfo table-width='40%'?>{table}</informaltable>"#
+        ),
+    );
+    let [Block::Table(table)] = parsed.blocks.as_slice() else {
+        panic!("expected one table, got {:?}", parsed.blocks);
+    };
+    assert_eq!(table.col_specs.len(), 2);
+    for (column, expected) in table.col_specs.iter().zip([0.1, 0.3]) {
+        let ColWidth::ColWidth(width) = column.width else {
+            panic!("expected explicit width, got {:?}", column.width);
+        };
+        assert!(
+            (width - expected).abs() < f64::EPSILON,
+            "expected {expected}, got {width}"
+        );
+    }
+}
+
+#[test]
 fn jats_reference_id_removes_one_prefix() {
     let parsed = read(
         "jats",

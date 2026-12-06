@@ -162,7 +162,7 @@ impl StyleNames {
     }
 
     /// Returns the most specific style name, if any.
-    #[inline(always)]
+    #[inline]
     pub fn first(&self) -> Option<&str> {
         self.0.as_deref().map(|node| node.name.as_ref())
     }
@@ -174,61 +174,61 @@ impl StyleNames {
         StyleNamesIter(self.0.as_deref())
     }
 
-    #[inline(always)]
+    #[inline]
     fn flags(&self) -> u16 {
         self.0.as_deref().map_or(0, |n| n.flags)
     }
 
     /// Returns `true` if any ancestor is a source-code paragraph style.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn is_source_code(&self) -> bool {
         self.flags() & SF_SOURCE_CODE != 0
     }
 
     /// Returns `true` if any ancestor is a caption paragraph style.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn is_caption(&self) -> bool {
         self.flags() & SF_CAPTION != 0
     }
 
     /// Returns `true` if any ancestor is a blockquote paragraph style.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn is_blockquote(&self) -> bool {
         self.flags() & SF_BLOCKQUOTE != 0
     }
 
     /// Returns `true` if any ancestor is an inline-code character style.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn is_code_char(&self) -> bool {
         self.flags() & SF_CODE_CHAR != 0
     }
 
     /// Returns `true` if any ancestor is a hyperlink character style.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn is_hyperlink(&self) -> bool {
         self.flags() & SF_HYPERLINK != 0
     }
 
     /// Returns `true` if the primary style name is `Compact`.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn is_compact(&self) -> bool {
         self.flags() & SF_FIRST_COMPACT != 0
     }
 
     /// Returns `true` if the primary style name is `Definition Term`.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn is_def_term(&self) -> bool {
         self.flags() & SF_FIRST_DEF_TERM != 0
     }
 
     /// Returns `true` if the primary style name is `Definition`.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn is_def_body(&self) -> bool {
         self.flags() & SF_FIRST_DEF_BODY != 0
     }
 
     /// Returns the metadata style key (`title`, `subtitle`, `author`, `date`, `abstract`), if any.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn meta_key(&self) -> Option<&'static str> {
         match self.0.as_deref().map_or(0, |n| n.meta_key) {
             1 => Some("title"),
@@ -241,7 +241,7 @@ impl StyleNames {
     }
 
     /// Returns `true` when [`heading_info`] would return `Some`.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn is_heading(&self) -> bool {
         matches!(self.0.as_deref().map_or(0, |n| n.heading), 1..=HEADING_ZERO)
     }
@@ -330,27 +330,27 @@ impl RunProps {
         | Self::ALIGN_MASK
         | Self::CODE_CHAR_BIT;
 
-    #[inline(always)]
+    #[inline]
     pub(super) fn is_on(&self, flag: RunFlag) -> bool {
         self.flags & flag.mask() != 0
     }
 
-    #[inline(always)]
+    #[inline]
     pub(super) fn is_code_char(&self) -> bool {
         self.flags & Self::CODE_CHAR_BIT != 0
     }
 
-    #[inline(always)]
+    #[inline]
     pub(super) fn is_hyperlink(&self) -> bool {
         self.flags & Self::HYPERLINK_BIT != 0
     }
 
-    #[inline(always)]
+    #[inline]
     pub(super) fn has_formatting(&self) -> bool {
         self.flags & Self::WRAPPER_FLAGS != 0 || self.style.is_some()
     }
 
-    #[inline(always)]
+    #[inline]
     pub(super) fn set(&mut self, flag: RunFlag, value: Option<bool>) {
         let bit = flag.mask();
         let present = bit << Self::PRESENT_SHIFT;
@@ -360,7 +360,7 @@ impl RunProps {
         }
     }
 
-    #[inline(always)]
+    #[inline]
     pub(super) fn vert_align(&self) -> Option<VertAlign> {
         match (self.flags & Self::ALIGN_MASK) >> Self::ALIGN_SHIFT {
             1 => Some(VertAlign::Baseline),
@@ -380,12 +380,12 @@ impl RunProps {
         self.flags = (self.flags & !Self::ALIGN_MASK) | (bits << Self::ALIGN_SHIFT);
     }
 
-    #[inline(always)]
+    #[inline]
     pub(super) fn font(&self) -> Option<&str> {
         self.style.as_deref()?.font.as_deref()
     }
 
-    #[inline(always)]
+    #[inline]
     pub(super) fn style_name(&self) -> Option<&str> {
         self.style.as_deref()?.style_name.as_deref()
     }
@@ -730,7 +730,7 @@ struct ResolvedStyle {
 
 const HOT_STYLE_SLOTS: usize = 16;
 
-#[inline(always)]
+#[inline]
 fn hot_style_slot(id: &str) -> usize {
     let b = id.as_bytes();
     let first = b.first().copied().unwrap_or(0) as usize;
@@ -749,7 +749,7 @@ struct StyleCache {
 }
 
 impl StyleCache {
-    #[inline(always)]
+    #[inline]
     fn get_cached(&self, id: &str) -> Option<&ResolvedStyle> {
         let slot = hot_style_slot(id);
         let packed = self.hot[slot].get() as usize;
@@ -1065,6 +1065,51 @@ impl StyleSheet {
         self.cache.borrow().steps_used
     }
 
+    /// Inspects the cached paragraph style for `style_id` (falling back to the
+    /// document default paragraph style when `None`) without cloning `ParaProps`
+    /// or `StyleNames`.
+    pub(crate) fn with_para_style<R>(
+        &self,
+        style_id: Option<&str>,
+        f: impl FnOnce(Option<(&ParaProps, &StyleNames, i64)>) -> R,
+    ) -> R {
+        let Some(id) = style_id.or(self.default_para_style.as_deref()) else {
+            return f(None);
+        };
+        self.with_resolved(id, |cached| {
+            f(cached.map(|c| (&c.para_props, &c.names, c.style_indent_left)))
+        })
+    }
+
+    /// Resolves paragraph properties and style-name ancestry directly from an
+    /// optional style ID without needing an `<w:pPr>` XML element.
+    pub(crate) fn resolve_para_by_id(&self, style_id: Option<&str>) -> (ParaProps, StyleNames) {
+        let resolved_id = style_id.or(self.default_para_style.as_deref());
+        let (mut resolved_p, names, style_left) = if let Some(id) = resolved_id {
+            self.with_resolved(id, |cached| {
+                if let Some(cached) = cached {
+                    (
+                        cached.para_props.clone(),
+                        cached.names.clone(),
+                        cached.style_indent_left,
+                    )
+                } else {
+                    let names = if style_id.is_some() {
+                        StyleNames::from_vec(vec![Text::from(id)])
+                    } else {
+                        StyleNames::new()
+                    };
+                    (ParaProps::default(), names, 0)
+                }
+            })
+        } else {
+            (ParaProps::default(), StyleNames::new(), 0)
+        };
+        resolved_p.has_explicit_style = style_id.is_some();
+        resolved_p.style_indent_left = style_left;
+        (resolved_p, names)
+    }
+
     /// Parses an optional `<w:pPr>` element and resolves paragraph properties,
     /// style-name ancestry, and direct `<w:rPr>`/`<w:pBdr>` info in one pass.
     pub fn resolve_para_el<'a>(
@@ -1072,45 +1117,6 @@ impl StyleSheet {
         p_pr_el: Option<ElemRef<'a>>,
         ns: &DocxNs,
     ) -> (ParaProps, StyleNames, ParaPrExtras<'a>) {
-        // Fast path: `<w:pPr>` has a single `<w:pStyle w:val="..."/>` child
-        // (the common case for ~90%+ of paragraphs). Skips `ParaProps::default()`
-        // staging, direct-field overlay checks, and `Arc<str>` style_id cloning.
-        if let Some(el) = p_pr_el {
-            let mut children = el.elements();
-            if let Some(first) = children.next()
-                && children.next().is_none()
-                && ns.is_w_tag(first, KnownTag::PStyle)
-                && let Some(id) = ns.w_attr_val(first)
-            {
-                let (mut resolved_p, names, style_left) = self.with_resolved(id, |cached| {
-                    if let Some(cached) = cached {
-                        (
-                            cached.para_props.clone(),
-                            cached.names.clone(),
-                            cached.style_indent_left,
-                        )
-                    } else {
-                        (
-                            ParaProps::default(),
-                            StyleNames::from_vec(vec![Text::from(id)]),
-                            0,
-                        )
-                    }
-                });
-                resolved_p.has_explicit_style = true;
-                resolved_p.style_indent_left = style_left;
-                return (
-                    resolved_p,
-                    names,
-                    ParaPrExtras {
-                        style_id: Some(id),
-                        r_pr: None,
-                        bottom_border: false,
-                    },
-                );
-            }
-        }
-
         let mut direct = ParaProps::default();
         let mut direct_style_id: Option<&str> = None;
         let mut extras = ParaPrExtras::default();
@@ -1174,29 +1180,25 @@ impl StyleSheet {
         let Some(el) = r_pr_el else {
             return RunProps::default();
         };
-        // Fast path: `<w:rPr>` has only `<w:rStyle w:val="..."/>` (the common
-        // case for Hyperlink, VerbatimChar, and syntax-highlighted runs).
-        let mut children = el.elements();
-        let style_only = if let Some(first) = children.next()
-            && children.next().is_none()
-            && ns.is_w_tag(first, KnownTag::RStyle)
-        {
-            ns.w_attr_val(first)
-        } else {
-            None
-        };
-        let (style_id, direct) = if let Some(sid) = style_only {
-            (sid, None)
-        } else {
-            let mut direct = RunProps::default();
-            let mut direct_style_id: Option<&str> = None;
-            RunProps::parse_into(el, ns, &mut direct, &mut direct_style_id);
-            let Some(sid) = direct_style_id else {
-                return direct;
-            };
-            (sid, Some(direct))
+        let mut direct = RunProps::default();
+        let mut direct_style_id: Option<&str> = None;
+        RunProps::parse_into(el, ns, &mut direct, &mut direct_style_id);
+        let Some(style_id) = direct_style_id else {
+            return direct;
         };
 
+        let mut out = self.resolve_run_style_only(style_id, keep_styles, in_link);
+        out.overlay(&direct);
+        out
+    }
+
+    /// Resolves run properties for a character style ID (`w:rStyle`) alone.
+    pub(crate) fn resolve_run_style_only(
+        &self,
+        style_id: &str,
+        keep_styles: bool,
+        in_link: bool,
+    ) -> RunProps {
         let mut out = RunProps::default();
         self.with_resolved(style_id, |cached| {
             if let Some(cached) = cached {
@@ -1210,14 +1212,7 @@ impl StyleSheet {
                     out.flags |= RunProps::HYPERLINK_BIT;
                 }
                 if keep_styles {
-                    if out.style.is_none() {
-                        out.style = Some(Arc::clone(&cached.run_style));
-                    } else {
-                        let style = Arc::make_mut(out.style.get_or_insert_default());
-                        style.style_id = cached.run_style.style_id.clone();
-                        style.style_name = cached.run_style.style_name.clone();
-                        style.style_names = cached.run_style.style_names.clone();
-                    }
+                    out.style = Some(Arc::clone(&cached.run_style));
                 }
             } else {
                 if is_code_char_style(style_id) {
@@ -1237,11 +1232,54 @@ impl StyleSheet {
                 }
             }
         });
-        if let Some(direct) = direct {
-            out.overlay(&direct);
-        }
         out
     }
+
+    /// Lightweight character-style classification for zero-arena fast runs
+    /// (avoids constructing and dropping `RunProps`).
+    pub(crate) fn classify_run_style_fast(
+        &self,
+        style_id: &str,
+        keep_styles: bool,
+        in_link: bool,
+    ) -> FastRunStyle {
+        if keep_styles {
+            return FastRunStyle::Other;
+        }
+        self.with_resolved(style_id, |cached| {
+            if let Some(cached) = cached {
+                if in_link && cached.is_hyperlink {
+                    return if cached.is_verbatim {
+                        FastRunStyle::PlainCode
+                    } else {
+                        FastRunStyle::Plain
+                    };
+                }
+                if cached.is_verbatim
+                    && cached.run_props.vert_align().is_none()
+                    && !cached.run_props.is_on(RunFlag::Highlight)
+                {
+                    FastRunStyle::PlainCode
+                } else if !cached.is_verbatim && !cached.run_props.has_formatting() {
+                    FastRunStyle::Plain
+                } else {
+                    FastRunStyle::Other
+                }
+            } else if is_code_char_style(style_id) {
+                FastRunStyle::PlainCode
+            } else {
+                FastRunStyle::Plain
+            }
+        })
+    }
+}
+
+/// Fast-path classification of a character style (`w:rStyle`) when `!keep_styles`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FastRunStyle {
+    Plain,
+    PlainCode,
+    Other,
 }
 
 /// Returns `true` if a character style name denotes inline code (`Verbatim Char`).

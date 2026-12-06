@@ -84,19 +84,19 @@ impl DocxNs {
     }
 
     /// Returns `true` if `el` is a WordprocessingML element with local name `local`.
-    #[inline(always)]
+    #[inline]
     pub fn is_w(&self, el: ElemRef<'_>, local: &str) -> bool {
         self.w_uri != 0 && el.ns_id() == self.w_uri && el.local_is(local)
     }
 
     /// Returns `true` if `el` is a WordprocessingML element matching [`KnownTag`].
-    #[inline(always)]
+    #[inline]
     pub(crate) fn is_w_tag(&self, el: ElemRef<'_>, tag: KnownTag) -> bool {
         self.w_uri != 0 && el.ns_id() == self.w_uri && el.known_tag() == tag
     }
 
     /// Returns `true` if `el` is in the WordprocessingML namespace.
-    #[inline(always)]
+    #[inline]
     pub fn in_w(&self, el: ElemRef<'_>) -> bool {
         self.w_uri != 0 && el.ns_id() == self.w_uri
     }
@@ -112,7 +112,7 @@ impl DocxNs {
     }
 
     /// Returns the first direct WordprocessingML child matching [`KnownTag`].
-    #[inline(always)]
+    #[inline]
     pub(crate) fn w_child_tag<'a>(&self, el: ElemRef<'a>, tag: KnownTag) -> Option<ElemRef<'a>> {
         if self.w_uri == 0 {
             return None;

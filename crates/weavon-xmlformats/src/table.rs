@@ -5,7 +5,7 @@ use weavon_ast::*;
 use weavon_core::Result;
 
 use crate::limit_error;
-use crate::read::{Read, attr, docbook::DBFO, id, name};
+use crate::read::{Read, attr, id, name};
 
 pub(crate) fn check_grid(rows: usize, cols: usize, limit: usize) -> Result<usize> {
     rows.max(1)
@@ -128,11 +128,11 @@ pub(crate) fn read<'a>(
     } else {
         100.0
     };
-    let scale = if state.has_table_widths && cal {
-        el.children_local(DBFO)
-            .filter_map(|pi| attr(pi, "width").parse::<f64>().ok())
-            .find(|width| width.is_finite())
-            .map_or(1.0, |width| width / 100.0)
+    let scale = if cal {
+        state
+            .table_widths
+            .get(&std::ptr::from_ref(el))
+            .map_or(1.0, |&width| width / 100.0)
     } else {
         1.0
     };

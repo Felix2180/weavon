@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use weavon_archive::media::{image_size_and_mime, media_key, mime_from_extension};
+use weavon_archive::media::{image_size_and_mime, mime_from_extension};
 use weavon_archive::xml::{self, XmlElement, XmlError, XmlLimits, XmlOptions};
 use weavon_archive::zip::{Archive, ArchiveError, ArchiveLimits};
 use weavon_ast::walk::{VisitorMut, walk_blocks_mut, walk_inlines_mut, walk_mut};
@@ -356,9 +356,8 @@ impl Media<'_, '_> {
             .or_else(|| image_size_and_mime(&contents, Some(&display)).1)
             .or_else(|| mime_from_extension(&display))
             .unwrap_or("application/octet-stream");
-        let key = media_key(&display, Some(mime), &contents);
         context.media.insert(
-            key,
+            display.as_str(),
             MediaItem {
                 mime_type: mime.into(),
                 contents,

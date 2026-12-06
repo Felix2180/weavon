@@ -9,7 +9,8 @@ use weavon_ast::{ListNumberDelim, ListNumberStyle, Text};
 use crate::ns::DocxNs;
 use crate::symbol::decode_symbol;
 use crate::xml::{
-    CompactDoc, ElemRef, MAX_INDEX, decode_owned_utf8, first_invalid_xml_char, prolog_has_doctype,
+    CompactDoc, ElemRef, MAX_INDEX, decode_owned_utf8, first_invalid_xml_char, load_u64_slice,
+    prolog_has_doctype,
 };
 
 /// Maximum dense lookup table size for numeric `w:numId` values before falling back to a map.
@@ -33,7 +34,7 @@ pub struct LevelDef {
 }
 
 /// Concrete list marker kind resolved from `numbering.xml`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListKind {
     /// Unordered bullet list (with optional task-list checkbox prefix `☐` / `☒`).
     Bullet {
@@ -49,6 +50,15 @@ pub enum ListKind {
         /// Delimiter style.
         delim: ListNumberDelim,
     },
+}
+
+/// Complete list-level info resolved in a single lookup.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ResolvedListItem<'a> {
+    pub kind: ListKind,
+    pub abstract_id: &'a str,
+    pub indent: Option<i64>,
+    pub has_start_override: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -79,12 +89,16 @@ struct EagerNumbering {
     style_to_num: HashMap<Text, (Text, i64)>,
 }
 
+const NO_FAST_START_OV: i32 = i32::MIN;
+
 #[derive(Debug, Clone, Copy)]
 struct NumIndexEntry {
     abs_start: u32,
     abs_end: u32,
     ov_start: u32,
     ov_end: u32,
+    fast_starts: [i32; 2],
+    simple_overrides: bool,
 }
 
 impl NumIndexEntry {
@@ -93,6 +107,8 @@ impl NumIndexEntry {
         abs_end: 0,
         ov_start: 0,
         ov_end: 0,
+        fast_starts: [NO_FAST_START_OV; 2],
+        simple_overrides: false,
     };
 
     #[inline(always)]
@@ -203,18 +219,54 @@ impl LazyNumbering {
         self.sparse_nums.get(num_id).copied().map(|e| (None, e))
     }
 
-    #[inline]
-    fn with_overrides<R>(
-        &self,
-        dense_idx: Option<usize>,
-        entry: NumIndexEntry,
-        f: impl FnOnce(Option<&ParsedOverrides>) -> R,
-    ) -> R {
-        if entry.ov_start >= entry.ov_end {
-            return f(None);
+    fn resolve_full(&self, num_id: &str, ilvl: i64) -> Option<ResolvedListItem<'_>> {
+        if num_id.len() == 1 && num_id.as_bytes()[0] == b'0' {
+            return None;
+        }
+        let (dense_idx, entry) = self.lookup_entry(num_id)?;
+        let abs_id = &self.source[entry.abs_start as usize..entry.abs_end as usize];
+        let abs_levels = self.abstract_nums.get(abs_id)?;
+        if (ilvl == 0 || ilvl == 1) && entry.simple_overrides {
+            let lvl = find_abs_level(abs_levels, ilvl)?;
+            let raw = entry.fast_starts[ilvl as usize];
+            let start_ov = (raw != NO_FAST_START_OV).then_some(i64::from(raw));
+            let start = start_ov.unwrap_or(lvl.start);
+            let kind = resolve_level_kind(lvl, start)?;
+            return Some(ResolvedListItem {
+                kind,
+                abstract_id: abs_id,
+                indent: lvl.indent,
+                has_start_override: start_ov.is_some(),
+            });
         }
         let mut cache = self.cache.borrow_mut();
-        let slot_idx = if let Some(idx) = dense_idx {
+        let ov_slot = if entry.ov_start < entry.ov_end {
+            Some(self.ensure_overrides_cached(&mut cache, dense_idx, entry))
+        } else {
+            None
+        };
+        let ov = ov_slot.map(|idx| &cache.parsed[idx]);
+        let start_ov = ov.and_then(|o| o.start_override(ilvl));
+        let lvl = ov
+            .and_then(|o| o.lvl_override(ilvl))
+            .or_else(|| find_abs_level(abs_levels, ilvl))?;
+        let start = start_ov.unwrap_or(lvl.start);
+        let kind = resolve_level_kind(lvl, start)?;
+        Some(ResolvedListItem {
+            kind,
+            abstract_id: abs_id,
+            indent: lvl.indent,
+            has_start_override: start_ov.is_some(),
+        })
+    }
+
+    fn ensure_overrides_cached(
+        &self,
+        cache: &mut LazyOverrideCache,
+        dense_idx: Option<usize>,
+        entry: NumIndexEntry,
+    ) -> usize {
+        if let Some(idx) = dense_idx {
             if cache.dense_slots.is_empty() {
                 cache.dense_slots.resize(self.dense_nums.len(), u32::MAX);
             }
@@ -239,57 +291,47 @@ impl LazyNumbering {
             cache.parsed.push(parsed);
             cache.sparse_slots.insert(entry.ov_start, pos);
             pos as usize
-        };
-        f(Some(&cache.parsed[slot_idx]))
+        }
     }
 
-    #[inline]
+    #[cfg(test)]
     fn abstract_id(&self, num_id: &str) -> Option<&str> {
         let (_, entry) = self.lookup_entry(num_id)?;
         Some(&self.source[entry.abs_start as usize..entry.abs_end as usize])
     }
 
+    #[cfg(test)]
     fn indent(&self, num_id: &str, ilvl: i64) -> Option<i64> {
-        if num_id == "0" {
+        if num_id.len() == 1 && num_id.as_bytes()[0] == b'0' {
             return None;
         }
         let (dense_idx, entry) = self.lookup_entry(num_id)?;
         let abs_id = &self.source[entry.abs_start as usize..entry.abs_end as usize];
-        let abs = self.abstract_nums.get(abs_id)?;
-        self.with_overrides(dense_idx, entry, |ov| {
-            let lvl = ov
-                .and_then(|o| o.lvl_override(ilvl))
-                .or_else(|| find_abs_level(abs, ilvl))?;
-            lvl.indent
-        })
-    }
-
-    fn resolve(&self, num_id: &str, ilvl: i64) -> Option<ListKind> {
-        if num_id == "0" {
-            return None;
+        let abs_levels = self.abstract_nums.get(abs_id)?;
+        let mut cache = self.cache.borrow_mut();
+        if entry.ov_start < entry.ov_end {
+            let slot = self.ensure_overrides_cached(&mut cache, dense_idx, entry);
+            if let Some(lvl) = cache.parsed[slot].lvl_override(ilvl) {
+                return lvl.indent;
+            }
         }
-        let (dense_idx, entry) = self.lookup_entry(num_id)?;
-        let abs_id = &self.source[entry.abs_start as usize..entry.abs_end as usize];
-        let abs = self.abstract_nums.get(abs_id)?;
-        self.with_overrides(dense_idx, entry, |ov| {
-            let lvl = ov
-                .and_then(|o| o.lvl_override(ilvl))
-                .or_else(|| find_abs_level(abs, ilvl))?;
-            let start = ov.and_then(|o| o.start_override(ilvl)).unwrap_or(lvl.start);
-            resolve_level_kind(lvl, start)
-        })
+        find_abs_level(abs_levels, ilvl)?.indent
     }
 
+    #[cfg(test)]
     fn has_start_override(&self, num_id: &str, ilvl: i64) -> bool {
         let Some((dense_idx, entry)) = self.lookup_entry(num_id) else {
             return false;
         };
+        if (ilvl == 0 || ilvl == 1) && entry.simple_overrides {
+            return entry.fast_starts[ilvl as usize] != NO_FAST_START_OV;
+        }
         if entry.ov_start >= entry.ov_end {
             return false;
         }
-        self.with_overrides(dense_idx, entry, |ov| {
-            ov.is_some_and(|o| o.start_override(ilvl).is_some())
-        })
+        let mut cache = self.cache.borrow_mut();
+        let slot = self.ensure_overrides_cached(&mut cache, dense_idx, entry);
+        cache.parsed[slot].start_override(ilvl).is_some()
     }
 }
 
@@ -324,6 +366,7 @@ impl Numbering {
         // Conservative mathematical proof that fast-path cannot bypass `max_nodes` or
         // `max_dom_bytes`: every element is >= 4 bytes and charges at most ~18x its raw size.
         let within_conservative_budget = !prolog_has_doctype(content)
+            && content.len() <= limits.max_attr_bytes
             && content.len() / 4 <= limits.max_nodes
             && content.len().saturating_mul(18) <= limits.max_dom_bytes;
 
@@ -455,6 +498,7 @@ impl Numbering {
     }
 
     /// Returns the left indent of the level `(num_id, ilvl)`, in twips.
+    #[cfg(test)]
     pub fn indent(&self, num_id: &str, ilvl: i64) -> Option<i64> {
         match &self.inner {
             NumberingInner::Empty => None,
@@ -463,21 +507,45 @@ impl Numbering {
         }
     }
 
-    /// Resolves `(num_id, ilvl)` to a [`ListKind`]. Returns `None` if `num_id`
-    /// is `"0"` (explicitly no list), unknown, or has `numFmt="none"`.
-    pub fn resolve(&self, num_id: &str, ilvl: i64) -> Option<ListKind> {
+    /// Resolves `(num_id, ilvl)` to full list info (`kind`, `abstract_id`, `indent`,
+    /// `has_start_override`) in a single lookup.
+    #[inline]
+    pub(crate) fn resolve_full(&self, num_id: &str, ilvl: i64) -> Option<ResolvedListItem<'_>> {
         match &self.inner {
             NumberingInner::Empty => None,
             NumberingInner::Eager(e) => {
-                let (lvl, ov) = e.level(num_id, ilvl)?;
-                let start = ov.and_then(|o| o.start_override).unwrap_or(lvl.start);
-                resolve_level_kind(lvl, start)
+                if num_id == "0" {
+                    return None;
+                }
+                let num = e.nums.get(num_id)?;
+                let abs = e.abstract_nums.get(&num.abstract_num_id)?;
+                let ov = num.get_override(ilvl);
+                let lvl = ov
+                    .and_then(|o| o.lvl_override.as_ref())
+                    .or_else(|| find_abs_level(abs, ilvl))?;
+                let start_ov = ov.and_then(|o| o.start_override);
+                let start = start_ov.unwrap_or(lvl.start);
+                let kind = resolve_level_kind(lvl, start)?;
+                Some(ResolvedListItem {
+                    kind,
+                    abstract_id: num.abstract_num_id.as_str(),
+                    indent: lvl.indent,
+                    has_start_override: start_ov.is_some(),
+                })
             }
-            NumberingInner::Lazy(l) => l.resolve(num_id, ilvl),
+            NumberingInner::Lazy(l) => l.resolve_full(num_id, ilvl),
         }
     }
 
+    /// Resolves `(num_id, ilvl)` to a [`ListKind`]. Returns `None` if `num_id`
+    /// is `"0"` (explicitly no list), unknown, or has `numFmt="none"`.
+    #[cfg(test)]
+    pub fn resolve(&self, num_id: &str, ilvl: i64) -> Option<ListKind> {
+        self.resolve_full(num_id, ilvl).map(|r| r.kind)
+    }
+
     /// Returns `true` if `(num_id, ilvl)` has an explicit `startOverride`.
+    #[cfg(test)]
     pub fn has_start_override(&self, num_id: &str, ilvl: i64) -> bool {
         match &self.inner {
             NumberingInner::Empty => false,
@@ -491,6 +559,7 @@ impl Numbering {
     }
 
     /// Returns the shared numbering definition for a numbering instance.
+    #[cfg(test)]
     pub fn abstract_id(&self, num_id: &str) -> Option<&str> {
         match &self.inner {
             NumberingInner::Empty => None,
@@ -500,9 +569,10 @@ impl Numbering {
     }
 }
 
+#[cfg(test)]
 impl EagerNumbering {
     fn level(&self, num_id: &str, ilvl: i64) -> Option<(&LevelDef, Option<&NumOverride>)> {
-        if num_id == "0" {
+        if num_id.len() == 1 && num_id.as_bytes()[0] == b'0' {
             return None;
         }
         let num = self.nums.get(num_id)?;
@@ -567,7 +637,7 @@ fn is_ws(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\r' | b'\n')
 }
 
-#[inline(always)]
+#[inline]
 fn skip_ws(bytes: &[u8], mut pos: usize) -> usize {
     while pos < bytes.len() && is_ws(bytes[pos]) {
         pos += 1;
@@ -575,7 +645,7 @@ fn skip_ws(bytes: &[u8], mut pos: usize) -> usize {
     pos
 }
 
-#[inline(always)]
+#[inline]
 fn parse_ascii_u32(s: &str) -> Option<u32> {
     let bytes = s.as_bytes();
     if bytes.is_empty() || bytes.len() > 10 {
@@ -596,7 +666,7 @@ fn parse_ascii_u32(s: &str) -> Option<u32> {
     u32::try_from(val).ok()
 }
 
-#[inline(always)]
+#[inline]
 fn parse_ascii_i64(s: &str) -> Option<i64> {
     let bytes = s.as_bytes();
     if bytes.is_empty() || bytes.len() > 18 {
@@ -632,6 +702,7 @@ fn scan_tag_attrs(
     mut on_attr: impl FnMut(&[u8], usize, usize) -> bool,
 ) -> Option<(usize, bool)> {
     let len = bytes.len();
+    let mut first_key: Option<&[u8]> = None;
     let mut seen_inline: [&[u8]; 8] = [&[]; 8];
     let mut seen_len = 0usize;
     let mut seen_overflow: Vec<&[u8]> = Vec::new();
@@ -664,15 +735,21 @@ fn scan_tag_attrs(
             return None;
         }
         let key = &bytes[ks..ke];
-        if seen_len > 0 && (seen_inline[..seen_len].contains(&key) || seen_overflow.contains(&key))
-        {
-            return None;
-        }
-        if seen_len < seen_inline.len() {
-            seen_inline[seen_len] = key;
-            seen_len += 1;
+        if let Some(first) = first_key {
+            if key == first
+                || (seen_len > 0
+                    && (seen_inline[..seen_len].contains(&key) || seen_overflow.contains(&key)))
+            {
+                return None;
+            }
+            if seen_len < seen_inline.len() {
+                seen_inline[seen_len] = key;
+                seen_len += 1;
+            } else {
+                seen_overflow.push(key);
+            }
         } else {
-            seen_overflow.push(key);
+            first_key = Some(key);
         }
         if !allow_xmlns
             && key.len() >= 5
@@ -743,6 +820,9 @@ fn scan_single_w_attr(
 #[inline]
 fn read_tag_name(bytes: &[u8], start: usize) -> Option<(&[u8], usize)> {
     let len = bytes.len();
+    if start >= len || matches!(bytes[start], b'!' | b'?') {
+        return None;
+    }
     let mut pos = start;
     while pos < len {
         let b = bytes[pos];
@@ -767,71 +847,6 @@ fn consume_close_tag(bytes: &[u8], pos: usize, expected: &[u8]) -> Option<usize>
     }
     let after = skip_ws(bytes, end);
     (after < bytes.len() && bytes[after] == b'>').then_some(after + 1)
-}
-
-/// Fast-path scan checking that `bytes` contains no `&`, `!`, or `?` (entities, comments, CDATA, PIs).
-#[inline]
-fn has_special_markup(bytes: &[u8]) -> bool {
-    let (chunks, tail) = bytes.as_chunks::<8>();
-    for &chunk in chunks {
-        let w = u64::from_ne_bytes(chunk);
-        let m = swar_eq(w, 0x2626_2626_2626_2626) // '&'
-            | swar_eq(w, 0x2121_2121_2121_2121) // '!'
-            | swar_eq(w, 0x3F3F_3F3F_3F3F_3F3F); // '?'
-        if m != 0 {
-            return true;
-        }
-    }
-    tail.iter().any(|&b| matches!(b, b'&' | b'!' | b'?'))
-}
-
-#[inline(always)]
-fn swar_eq(w: u64, splat: u64) -> u64 {
-    let x = w ^ splat;
-    x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080
-}
-
-/// Finds the first occurrence of `</w:num>` starting at `pos`, using 8-byte SWAR scan for `'<'`.
-#[inline]
-fn find_close_w_num(bytes: &[u8], mut pos: usize) -> Option<usize> {
-    const NEEDLE: &[u8] = b"</w:num>";
-    let len = bytes.len();
-    while pos + NEEDLE.len() <= len {
-        // SWAR advance to next '<'.
-        let rem = &bytes[pos..];
-        let (chunks, _) = rem.as_chunks::<8>();
-        let mut advance = 0usize;
-        for &chunk in chunks {
-            let w = u64::from_ne_bytes(chunk);
-            let m = swar_eq(w, 0x3C3C_3C3C_3C3C_3C3C);
-            if m != 0 {
-                if cfg!(target_endian = "little") {
-                    advance += (m.trailing_zeros() >> 3) as usize;
-                }
-                break;
-            }
-            advance += 8;
-        }
-        pos += advance;
-        while pos < len && bytes[pos] != b'<' {
-            pos += 1;
-        }
-        if pos + NEEDLE.len() > len {
-            return None;
-        }
-        if &bytes[pos..pos + NEEDLE.len()] == NEEDLE {
-            return Some(pos);
-        }
-        // Reject nested `<w:num` or `xmlns` inside `<w:num>` by letting fallback handle it.
-        if bytes[pos + 1..].starts_with(b"w:num") {
-            let after_byte = bytes.get(pos + 6).copied().unwrap_or(0);
-            if matches!(after_byte, b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>') {
-                return None;
-            }
-        }
-        pos += 1;
-    }
-    None
 }
 
 /// Skips an arbitrary balanced element whose opening tag has already been consumed.
@@ -980,12 +995,11 @@ fn try_parse_lazy_borrowed(
         return Some(LazyParts::Empty);
     }
 
-    // Fast reject if body contains entities, comments, CDATA, PIs, or inner `xmlns`.
-    if has_special_markup(&bytes[after_root..]) || source[after_root..].contains("xmlns") {
+    if limits.max_depth < 4 {
         return None;
     }
 
-    let max_num_body_len = limits.max_depth.saturating_mul(7);
+    let child_max_depth = limits.max_depth.saturating_sub(2);
     let mut abstract_nums: HashMap<Text, Vec<(i64, LevelDef)>> = HashMap::new();
     let mut raw_nums: Vec<(&str, NumIndexEntry)> = Vec::new();
     let mut any_p_style = false;
@@ -1008,6 +1022,37 @@ fn try_parse_lazy_borrowed(
             break;
         }
 
+        // Fast path for `<w:num w:numId="...">` (99%+ of top-level children in large numbering.xml).
+        if let Some(h) = bytes.get(pos..pos + 16)
+            && load_u64_slice(&h[..8]) == u64::from_ne_bytes(*b"<w:num w")
+            && load_u64_slice(&h[8..16]) == u64::from_ne_bytes(*b":numId=\"")
+        {
+            let id_start = pos + 16;
+            let mut p = id_start;
+            while p < len && bytes[p] != b'"' {
+                if bytes[p] == b'<' || bytes[p] == b'&' {
+                    return None;
+                }
+                p += 1;
+            }
+            let id_end = p;
+            p += 1;
+            if p < len && bytes[p] == b'>' {
+                let (next_pos, entry_opt) = parse_num_body(bytes, p + 1, child_max_depth)?;
+                pos = next_pos;
+                if let Some(entry) = entry_opt {
+                    let num_id = &source[id_start..id_end];
+                    if let Some(id) = parse_ascii_u32(num_id) {
+                        min_numeric = min_numeric.min(id);
+                        max_numeric = max_numeric.max(id);
+                        numeric_count += 1;
+                    }
+                    raw_nums.push((num_id, entry));
+                }
+                continue;
+            }
+        }
+
         let (tag_name, after_name) = read_tag_name(bytes, pos + 1)?;
         if tag_name == b"w:abstractNum" {
             let (after_open, empty, abs_id_span) =
@@ -1018,7 +1063,7 @@ fn try_parse_lazy_borrowed(
                 pos = parse_abstract_num_body(
                     source,
                     pos,
-                    limits.max_depth.saturating_sub(2),
+                    child_max_depth,
                     &mut levels,
                     &mut any_p_style,
                 )?;
@@ -1033,27 +1078,13 @@ fn try_parse_lazy_borrowed(
             if empty {
                 continue;
             }
-            let body_start = pos;
-            let close_pos = find_close_w_num(bytes, body_start)?;
-            let body_len = close_pos - body_start;
-            if body_len >= max_num_body_len {
-                return None;
-            }
-            pos = close_pos + b"</w:num>".len();
-
+            let (next_pos, entry_opt) = parse_num_body(bytes, pos, child_max_depth)?;
+            pos = next_pos;
             let Some((ns_s, ns_e)) = num_id_span else {
                 continue;
             };
-            let num_id = &source[ns_s..ns_e];
-            if let Some((abs_span, ov_span)) =
-                extract_num_abstract_and_overrides(bytes, body_start, close_pos)?
-            {
-                let entry = NumIndexEntry {
-                    abs_start: abs_span.0 as u32,
-                    abs_end: abs_span.1 as u32,
-                    ov_start: ov_span.0 as u32,
-                    ov_end: ov_span.1 as u32,
-                };
+            if let Some(entry) = entry_opt {
+                let num_id = &source[ns_s..ns_e];
                 if let Some(id) = parse_ascii_u32(num_id) {
                     min_numeric = min_numeric.min(id);
                     max_numeric = max_numeric.max(id);
@@ -1065,12 +1096,7 @@ fn try_parse_lazy_borrowed(
             let (after_open, empty) = scan_tag_attrs(bytes, after_name, false, |_, _, _| true)?;
             pos = after_open;
             if !empty {
-                pos = skip_balanced_element(
-                    bytes,
-                    pos,
-                    tag_name,
-                    limits.max_depth.saturating_sub(2),
-                )?;
+                pos = skip_balanced_element(bytes, pos, tag_name, child_max_depth)?;
             }
         }
     }
@@ -1127,119 +1153,220 @@ fn try_parse_lazy_borrowed(
     })
 }
 
-/// Extracts `(abstractNumId_val_span, overrides_scan_span)` from the interior of `<w:num>...</w:num>`.
-/// Returns `Some(None)` when no `<w:abstractNumId>` child exists, or `None` on unexpected XML syntax.
-fn extract_num_abstract_and_overrides(
-    bytes: &[u8],
-    body_start: usize,
-    body_end: usize,
-) -> Option<Option<(ByteSpan, ByteSpan)>> {
-    let mut pos = skip_ws(bytes, body_start);
-    if pos >= body_end {
-        return Some(None);
+/// Matches `<w:lvlOverride w:ilvl="N"><w:startOverride w:val="M" /></w:lvlOverride>`
+/// (with `/>` or ` />`). Returns `Some((ilvl_slice, start_slice, next_pos))`.
+#[inline]
+fn scan_fast_start_override(bytes: &[u8], pos: usize) -> Option<(&[u8], &[u8], usize)> {
+    const OPEN_LEN: usize = 23; // b"<w:lvlOverride w:ilvl=\""
+    const MID_LEN: usize = 25; // b"\"><w:startOverride w:val=\""
+    const CLOSE_LEN: usize = 16; // b"</w:lvlOverride>"
+    let oh = bytes.get(pos..pos + OPEN_LEN)?;
+    if load_u64_slice(&oh[..8]) != u64::from_ne_bytes(*b"<w:lvlOv")
+        || load_u64_slice(&oh[8..16]) != u64::from_ne_bytes(*b"erride w")
+        || load_u64_slice(&oh[15..23]) != u64::from_ne_bytes(*b"w:ilvl=\"")
+    {
+        return None;
     }
-
-    // Fast path: `<w:abstractNumId w:val="..." />` is the first child (99.99% of OOXML files).
-    if bytes[pos..body_end].starts_with(b"<w:abstractNumId") {
-        let after_name = pos + b"<w:abstractNumId".len();
-        if after_name < body_end
-            && matches!(
-                bytes[after_name],
-                b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>'
-            )
-        {
-            let (after_open, empty, val_span) =
-                scan_single_w_attr(bytes, after_name, b"w:val", b"val")?;
-            if after_open > body_end {
-                return None;
-            }
-            let after_elem = if empty {
-                after_open
-            } else {
-                skip_balanced_element(&bytes[..body_end], after_open, b"w:abstractNumId", 8)?
-            };
-            if let Some(abs_span) = val_span {
-                let ov_start = skip_ws(bytes, after_elem);
-                if ov_start >= body_end {
-                    return Some(Some((abs_span, (0, 0))));
-                }
-                let slice = &bytes[..body_end];
-                let mut check_pos = ov_start;
-                let mut has_override = false;
-                while check_pos < body_end {
-                    check_pos = skip_ws(slice, check_pos);
-                    if check_pos >= body_end {
-                        break;
-                    }
-                    if slice[check_pos] != b'<'
-                        || check_pos + 1 >= body_end
-                        || slice[check_pos + 1] == b'/'
-                    {
-                        return None;
-                    }
-                    let (tag_name, tag_after) = read_tag_name(slice, check_pos + 1)?;
-                    if tag_name == b"w:lvlOverride" {
-                        has_override = true;
-                    }
-                    let (tag_end, tag_empty) =
-                        scan_tag_attrs(slice, tag_after, false, |_, _, _| true)?;
-                    check_pos = if tag_empty {
-                        tag_end
-                    } else {
-                        skip_balanced_element(slice, tag_end, tag_name, 16)?
-                    };
-                }
-                let ov_span = if has_override {
-                    (ov_start, body_end)
-                } else {
-                    (0, 0)
-                };
-                return Some(Some((abs_span, ov_span)));
-            }
-        }
-    }
-
-    // General path: scan direct children inside `body_start..body_end` to find first `w:abstractNumId`.
-    let slice = &bytes[..body_end];
-    let mut abs_span: Option<(usize, usize)> = None;
-    let mut has_override = false;
-    while pos < body_end {
-        pos = skip_ws(slice, pos);
-        if pos >= body_end {
-            break;
-        }
-        if slice[pos] != b'<' || pos + 1 >= body_end || slice[pos + 1] == b'/' {
+    let ilvl_start = pos + OPEN_LEN;
+    let mut p = ilvl_start;
+    while p < bytes.len() && bytes[p] != b'"' {
+        if bytes[p] == b'<' || bytes[p] == b'&' {
             return None;
         }
-        let (tag_name, after_name) = read_tag_name(slice, pos + 1)?;
+        p += 1;
+    }
+    let ilvl = &bytes[ilvl_start..p];
+    let mh = bytes.get(p..p + MID_LEN)?;
+    if load_u64_slice(&mh[..8]) != u64::from_ne_bytes(*b"\"><w:sta")
+        || load_u64_slice(&mh[8..16]) != u64::from_ne_bytes(*b"rtOverri")
+        || load_u64_slice(&mh[16..24]) != u64::from_ne_bytes(*b"de w:val")
+        || mh[24] != b'='
+    {
+        return None;
+    }
+    // Check opening quote after `=` (MID is 26 bytes: `"><w:startOverride w:val="`).
+    if *bytes.get(p + MID_LEN)? != b'"' {
+        return None;
+    }
+    let val_start = p + MID_LEN + 1;
+    p = val_start;
+    while p < bytes.len() && bytes[p] != b'"' {
+        if bytes[p] == b'<' || bytes[p] == b'&' {
+            return None;
+        }
+        p += 1;
+    }
+    let val = &bytes[val_start..p];
+    p += 1;
+    let tail = bytes.get(p..)?;
+    if tail.len() >= 2 && tail[0] == b'/' && tail[1] == b'>' {
+        p += 2;
+    } else if tail.len() >= 3 && tail[0] == b' ' && tail[1] == b'/' && tail[2] == b'>' {
+        p += 3;
+    } else {
+        return None;
+    }
+    let ch = bytes.get(p..p + CLOSE_LEN)?;
+    if load_u64_slice(&ch[..8]) != u64::from_ne_bytes(*b"</w:lvlO")
+        || load_u64_slice(&ch[8..16]) != u64::from_ne_bytes(*b"verride>")
+    {
+        return None;
+    }
+    Some((ilvl, val, p + CLOSE_LEN))
+}
+
+/// Parses `<w:num>...</w:num>` in a single forward pass up to `</w:num>`.
+/// Returns `Some((pos_after_close, Option<NumIndexEntry>))`, or `None` on unexpected XML syntax.
+fn parse_num_body(
+    bytes: &[u8],
+    body_start: usize,
+    max_depth: usize,
+) -> Option<(usize, Option<NumIndexEntry>)> {
+    let len = bytes.len();
+    let mut pos = skip_ws(bytes, body_start);
+
+    // Fast path: `<w:abstractNumId w:val="..." />` as first child, followed by zero or more
+    // `<w:lvlOverride w:ilvl="N"><w:startOverride w:val="M" /></w:lvlOverride>` and `</w:num>`.
+    const ABS_OPEN_LEN: usize = 24; // b"<w:abstractNumId w:val=\""
+    if let Some(ah) = bytes.get(pos..pos + ABS_OPEN_LEN)
+        && load_u64_slice(&ah[..8]) == u64::from_ne_bytes(*b"<w:abstr")
+        && load_u64_slice(&ah[8..16]) == u64::from_ne_bytes(*b"actNumId")
+        && load_u64_slice(&ah[16..24]) == u64::from_ne_bytes(*b" w:val=\"")
+    {
+        let abs_start = pos + ABS_OPEN_LEN;
+        let mut p = abs_start;
+        while p < len && bytes[p] != b'"' {
+            if bytes[p] == b'<' || bytes[p] == b'&' {
+                return None;
+            }
+            p += 1;
+        }
+        let abs_end = p;
+        p += 1;
+        let tail = bytes.get(p..)?;
+        let after_abs = if tail.len() >= 2 && tail[0] == b'/' && tail[1] == b'>' {
+            Some(p + 2)
+        } else if tail.len() >= 3 && tail[0] == b' ' && tail[1] == b'/' && tail[2] == b'>' {
+            Some(p + 3)
+        } else {
+            None
+        };
+        if let Some(mut check_pos) = after_abs {
+            let ov_start = skip_ws(bytes, check_pos);
+            check_pos = ov_start;
+            let mut has_override = false;
+            let mut simple_overrides = true;
+            let mut fast_starts = [NO_FAST_START_OV; 2];
+            loop {
+                check_pos = skip_ws(bytes, check_pos);
+                if check_pos + 1 >= len || bytes[check_pos] != b'<' {
+                    return None;
+                }
+                if bytes[check_pos + 1] == b'/' {
+                    let close_end = consume_close_tag(bytes, check_pos + 2, b"w:num")?;
+                    let (ov_s, ov_e) = if has_override {
+                        (ov_start as u32, check_pos as u32)
+                    } else {
+                        (0, 0)
+                    };
+                    return Some((
+                        close_end,
+                        Some(NumIndexEntry {
+                            abs_start: abs_start as u32,
+                            abs_end: abs_end as u32,
+                            ov_start: ov_s,
+                            ov_end: ov_e,
+                            fast_starts,
+                            simple_overrides,
+                        }),
+                    ));
+                }
+                if let Some((ilvl_b, val_b, next_pos)) = scan_fast_start_override(bytes, check_pos)
+                {
+                    has_override = true;
+                    let slot = if ilvl_b.len() == 1 {
+                        match ilvl_b[0] {
+                            b'0' => Some(0),
+                            b'1' => Some(1),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(idx) = slot {
+                        if let Ok(val_s) = std::str::from_utf8(val_b)
+                            && let Some(v) = parse_ascii_i64(val_s)
+                            && let Ok(v32) = i32::try_from(v)
+                            && v32 != NO_FAST_START_OV
+                        {
+                            fast_starts[idx] = v32;
+                        } else {
+                            simple_overrides = false;
+                            fast_starts = [NO_FAST_START_OV; 2];
+                        }
+                    }
+                    check_pos = next_pos;
+                    continue;
+                }
+                let (tag_name, tag_after) = read_tag_name(bytes, check_pos + 1)?;
+                if tag_name == b"w:lvlOverride" {
+                    has_override = true;
+                    simple_overrides = false;
+                    fast_starts = [NO_FAST_START_OV; 2];
+                }
+                let (tag_end, tag_empty) = scan_tag_attrs(bytes, tag_after, false, |_, _, _| true)?;
+                check_pos = if tag_empty {
+                    tag_end
+                } else {
+                    skip_balanced_element(bytes, tag_end, tag_name, max_depth)?
+                };
+            }
+        }
+    }
+
+    // General path: scan direct children inside `<w:num>` up to `</w:num>`.
+    let mut abs_span: Option<(usize, usize)> = None;
+    let mut has_override = false;
+    loop {
+        pos = skip_ws(bytes, pos);
+        if pos + 1 >= len || bytes[pos] != b'<' {
+            return None;
+        }
+        if bytes[pos + 1] == b'/' {
+            let close_end = consume_close_tag(bytes, pos + 2, b"w:num")?;
+            return Some((
+                close_end,
+                abs_span.map(|abs| NumIndexEntry {
+                    abs_start: abs.0 as u32,
+                    abs_end: abs.1 as u32,
+                    ov_start: if has_override { body_start as u32 } else { 0 },
+                    ov_end: if has_override { pos as u32 } else { 0 },
+                    fast_starts: [NO_FAST_START_OV; 2],
+                    simple_overrides: !has_override,
+                }),
+            ));
+        }
+        let (tag_name, after_name) = read_tag_name(bytes, pos + 1)?;
         if tag_name == b"w:abstractNumId" && abs_span.is_none() {
-            let (after_open, empty, val) = scan_single_w_attr(slice, after_name, b"w:val", b"val")?;
+            let (after_open, empty, val) = scan_single_w_attr(bytes, after_name, b"w:val", b"val")?;
             abs_span = val;
             pos = if empty {
                 after_open
             } else {
-                skip_balanced_element(slice, after_open, tag_name, 16)?
+                skip_balanced_element(bytes, after_open, tag_name, max_depth)?
             };
         } else {
             if tag_name == b"w:lvlOverride" {
                 has_override = true;
             }
-            let (after_open, empty) = scan_tag_attrs(slice, after_name, false, |_, _, _| true)?;
+            let (after_open, empty) = scan_tag_attrs(bytes, after_name, false, |_, _, _| true)?;
             pos = if empty {
                 after_open
             } else {
-                skip_balanced_element(slice, after_open, tag_name, 16)?
+                skip_balanced_element(bytes, after_open, tag_name, max_depth)?
             };
         }
     }
-    Some(abs_span.map(|abs| {
-        let ov = if has_override {
-            (body_start, body_end)
-        } else {
-            (0, 0)
-        };
-        (abs, ov)
-    }))
 }
 
 fn parse_abstract_num_body(

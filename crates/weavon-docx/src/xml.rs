@@ -9,8 +9,9 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
+pub(crate) use weavon_archive::xml::first_invalid_xml_char;
 use weavon_archive::xml::{
-    self, XmlDoc, XmlElement, XmlError, XmlLimits, XmlNode, XmlOptions, XmlPos,
+    self, XmlDoc, XmlElement, XmlError, XmlLimits, XmlNode, XmlOptions, XmlPos, check_xmlns_binding,
 };
 use weavon_ast::Text;
 
@@ -33,11 +34,9 @@ pub(crate) const MAX_INDEX: usize = (1 << 31) - 1;
 const ATTR_LEN_MASK: u32 = 0x00FF_FFFF;
 const KNOWN_TAG_SHIFT: u32 = 24;
 const KNOWN_TAG_MASK: u32 = 0x7F;
-const XML_SPACE_PRESERVE_BIT: u32 = 1 << 31;
 const ELEMENT_OVERHEAD_BYTES: usize = 64;
 const OWN_DUPLICATE_CHECK_MAX: usize = 32;
 const XML_NS_URI: &str = "http://www.w3.org/XML/1998/namespace";
-const XMLNS_NS_URI: &str = "http://www.w3.org/2000/xmlns/";
 
 /// Compact classification of the hottest OOXML local element names, packed into
 /// 7 bits of [`ElemData::attr_meta`] for O(1) integer dispatch without slice compares.
@@ -120,7 +119,7 @@ pub(crate) enum KnownTag {
 }
 
 impl KnownTag {
-    #[inline(always)]
+    #[inline]
     fn from_bits(bits: u8) -> Self {
         match bits {
             1 => Self::P,
@@ -202,7 +201,6 @@ impl KnownTag {
 
 /// Fast length-bucketed lookup for hot OOXML local element names using inline
 /// integer/byte compares so `opt-level = "z"` never emits out-of-line `bcmp` calls.
-#[inline(always)]
 fn classify_local_tag(bytes: &[u8]) -> KnownTag {
     match bytes.len() {
         1 => match bytes[0] {
@@ -361,14 +359,8 @@ fn classify_local_tag_long(bytes: &[u8]) -> KnownTag {
 }
 
 #[inline(always)]
-fn pack_attr_meta(attr_len: u32, tag: KnownTag, xml_space_preserve: bool) -> u32 {
-    (attr_len & ATTR_LEN_MASK)
-        | (u32::from(tag as u8) << KNOWN_TAG_SHIFT)
-        | if xml_space_preserve {
-            XML_SPACE_PRESERVE_BIT
-        } else {
-            0
-        }
+fn pack_attr_meta(attr_len: u32, tag: KnownTag) -> u32 {
+    (attr_len & ATTR_LEN_MASK) | (u32::from(tag as u8) << KNOWN_TAG_SHIFT)
 }
 
 // Fixed compile-time symbol IDs pre-interned into every `StringPool`.
@@ -414,7 +406,7 @@ impl TextRef {
         }
     }
 
-    #[inline(always)]
+    #[inline]
     fn resolve<'a>(self, source: &'a str, decoded: &'a str) -> &'a str {
         let start = self.start as usize;
         let len = (self.len_and_src & !DECODED_TAG) as usize;
@@ -426,31 +418,9 @@ impl TextRef {
         text.get(start..start + len).unwrap_or_default()
     }
 
-    #[inline(always)]
+    #[inline]
     fn eq_str(self, source: &str, decoded: &str, target: &str) -> bool {
-        let len = (self.len_and_src & !DECODED_TAG) as usize;
-        if len != target.len() {
-            return false;
-        }
-        self.eq_same_len(source, decoded, target.as_bytes())
-    }
-
-    #[inline(always)]
-    fn eq_same_len_checked(self, source: &str, decoded: &str, target: &[u8]) -> bool {
-        let len = (self.len_and_src & !DECODED_TAG) as usize;
-        len == target.len() && self.eq_same_len(source, decoded, target)
-    }
-
-    #[inline(always)]
-    fn eq_same_len(self, source: &str, decoded: &str, target: &[u8]) -> bool {
-        let start = self.start as usize;
-        let buf = if (self.len_and_src & DECODED_TAG) == 0 {
-            source.as_bytes()
-        } else {
-            decoded.as_bytes()
-        };
-        buf.get(start..start + target.len())
-            .is_some_and(|value| bytes_eq_inline(value, target))
+        self.resolve(source, decoded) == target
     }
 }
 
@@ -719,7 +689,7 @@ impl CompactDoc {
                 prefix,
                 local,
                 attr_start,
-                attr_meta: pack_attr_meta(attr_len, known_tag, false),
+                attr_meta: pack_attr_meta(attr_len, known_tag),
                 raw_start: 0,
                 raw_end: 0,
                 first_child: NONE,
@@ -800,24 +770,115 @@ pub enum StreamError<E> {
     App(E),
 }
 
+/// Parsed header and DOM budget delta for a direct zero-arena `<w:p>` paragraph.
+pub(crate) struct FastPara {
+    pub raw_start: usize,
+    pub raw_end: usize,
+    pub style_start: u32,
+    pub style_len: u32,
+    pub num_id_start: u32,
+    pub num_id_len: u32,
+    pub ilvl: i64,
+    pub has_num_pr: bool,
+    pub add_nodes: usize,
+    pub add_bytes: usize,
+}
+
+/// One hyperlink run inside a direct zero-arena `<w:p>` paragraph.
+#[derive(Clone, Copy)]
+pub(crate) struct FastLink {
+    pub rid_start: u32,
+    pub rid_len: u32,
+    pub tip_start: u32,
+    pub tip_len: u32,
+    pub style_start: u32,
+    pub style_len: u32,
+    pub text_start: u32,
+    pub text_len_and_flags: u32,
+}
+
+/// Formatting variant of an unstyled direct zero-arena text run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FastTextKind {
+    Plain,
+    Bold,
+    Italic,
+}
+
+/// One inline element inside a direct zero-arena `<w:p>` paragraph (16 bytes).
+#[derive(Clone, Copy)]
+pub(crate) enum FastRun {
+    Text {
+        kind: FastTextKind,
+        text_start: u32,
+        text_len_and_flags: u32,
+    },
+    Styled {
+        style_start: u32,
+        style_len: u32,
+        text_start: u32,
+        text_len_and_flags: u32,
+    },
+    Space,
+    LineBreak,
+    Hyperlink(u32),
+}
+
+impl FastRun {
+    const ASCII_BIT: u32 = 1 << 31;
+    const DECODED_BIT: u32 = 1 << 30;
+    const LEN_MASK: u32 = (1 << 30) - 1;
+
+    #[inline(always)]
+    pub(crate) fn pack_len_flags(len: usize, is_ascii: bool, is_decoded: bool) -> u32 {
+        (len as u32 & Self::LEN_MASK)
+            | if is_ascii { Self::ASCII_BIT } else { 0 }
+            | if is_decoded { Self::DECODED_BIT } else { 0 }
+    }
+
+    #[inline(always)]
+    pub(crate) fn resolve_text<'a>(
+        text_start: u32,
+        len_and_flags: u32,
+        source: &'a str,
+        decoded: &'a str,
+    ) -> (&'a str, bool) {
+        let start = text_start as usize;
+        let len = (len_and_flags & Self::LEN_MASK) as usize;
+        let buf = if (len_and_flags & Self::DECODED_BIT) == 0 {
+            source
+        } else {
+            decoded
+        };
+        (
+            &buf[start..start + len],
+            (len_and_flags & Self::ASCII_BIT) != 0,
+        )
+    }
+}
+
 /// Streams a DOCX `word/document.xml` part, calling `on_root` on `<w:document>`,
 /// `on_sect_pr` on the first direct `<w:sectPr>` child of `<w:body>` (lazily
-/// before the first table or external-table body), and `on_body_child` once per
-/// direct child element of the first `<w:body>` using a single reused compact arena.
+/// before the first table or external-table body), `on_fast_para` on eligible
+/// direct `<w:p>` children without materializing arena nodes, and `on_body_child`
+/// on all remaining direct child elements using a single reused compact arena.
 ///
 /// Falls back to full [`CompactDoc::parse_bytes`] only when the input contains
 /// an internal `<!DOCTYPE`.
-pub fn stream_docx_body<S, E, FRoot, FSec, FChild>(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stream_docx_body<S, E, FRoot, FSec, FFast, FChild>(
     bytes: Vec<u8>,
     limits: &XmlLimits,
     has_external_tables: bool,
-    mut on_root: FRoot,
+    on_root: FRoot,
     mut on_sect_pr: FSec,
+    mut on_fast_para: FFast,
     mut on_body_child: FChild,
 ) -> Result<bool, StreamError<E>>
 where
-    FRoot: FnMut(ElemRef<'_>, &Arena) -> Result<(SymId, S), E>,
+    FRoot: FnOnce(ElemRef<'_>, &Arena) -> Result<(SymId, S), E>,
     FSec: FnMut(ElemRef<'_>, &mut S),
+    FFast: FnMut(&FastPara, &[FastRun], &[FastLink], &str, &str, &mut S) -> Result<bool, E>,
     FChild: FnMut(ElemRef<'_>, &mut S) -> Result<(), E>,
 {
     let (source, start_offset) = decode_owned_utf8(bytes).map_err(StreamError::Xml)?;
@@ -863,8 +924,9 @@ where
         &source,
         &mut arena,
         has_external_tables,
-        &mut on_root,
+        on_root,
         &mut on_sect_pr,
+        &mut on_fast_para,
         &mut on_body_child,
     )
 }
@@ -878,7 +940,7 @@ pub struct ElemRef<'a> {
 }
 
 impl<'a> ElemRef<'a> {
-    #[inline(always)]
+    #[inline]
     fn data(self) -> &'a ElemData {
         &self.arena.elems.as_slice()[self.id as usize]
     }
@@ -891,37 +953,31 @@ impl<'a> ElemRef<'a> {
             .then(|| &self.source[data.raw_start as usize..data.raw_end as usize])
     }
 
-    #[inline(always)]
+    #[inline]
     pub fn id(self) -> ElemId {
         self.id
     }
 
     /// Returns the interned namespace URI ID (`0` when unqualified).
-    #[inline(always)]
+    #[inline]
     pub fn ns_id(self) -> SymId {
         self.data().ns
     }
 
     /// Returns the classified [`KnownTag`] of this element's local name.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn known_tag(self) -> KnownTag {
         KnownTag::from_bits(((self.data().attr_meta >> KNOWN_TAG_SHIFT) & KNOWN_TAG_MASK) as u8)
     }
 
-    /// Returns `true` when this element carried compact `xml:space="preserve"`.
-    #[inline(always)]
-    fn has_xml_space_preserve(self) -> bool {
-        (self.data().attr_meta & XML_SPACE_PRESERVE_BIT) != 0
-    }
-
     /// Returns the local name of this element.
-    #[inline(always)]
+    #[inline]
     pub fn local(self) -> &'a str {
         self.data().local.resolve(self.source, &self.arena.decoded)
     }
 
     /// Returns `true` when this element's local name equals `target`.
-    #[inline(always)]
+    #[inline]
     pub fn local_is(self, target: &str) -> bool {
         self.data()
             .local
@@ -936,13 +992,9 @@ impl<'a> ElemRef<'a> {
     }
 
     /// Returns the value of the first attribute with matching namespace symbol ID and local name.
-    #[inline]
     pub fn attr_ns_id(self, ns_id: SymId, local: &str) -> Option<&'a str> {
         if ns_id == 0 {
             return None;
-        }
-        if ns_id == XML_NS_ID && self.has_xml_space_preserve() && local == "space" {
-            return Some("preserve");
         }
         for a in self.attribute_data() {
             if a.ns == ns_id && a.local.eq_str(self.source, &self.arena.decoded, local) {
@@ -953,7 +1005,6 @@ impl<'a> ElemRef<'a> {
     }
 
     /// Returns the value of the first attribute with matching local name and no namespace.
-    #[inline]
     pub fn attr_unqualified(self, local: &str) -> Option<&'a str> {
         for a in self.attribute_data() {
             if a.ns == 0 && a.local.eq_str(self.source, &self.arena.decoded, local) {
@@ -964,11 +1015,7 @@ impl<'a> ElemRef<'a> {
     }
 
     /// Returns the value of the first attribute with matching local name (ignoring namespace).
-    #[inline]
     pub fn attr_local(self, local: &str) -> Option<&'a str> {
-        if self.has_xml_space_preserve() && local == "space" {
-            return Some("preserve");
-        }
         for a in self.attribute_data() {
             if a.local.eq_str(self.source, &self.arena.decoded, local) {
                 return Some(a.val.resolve(self.source, &self.arena.decoded));
@@ -977,22 +1024,10 @@ impl<'a> ElemRef<'a> {
         None
     }
 
-    /// Fast WordprocessingML attribute lookup (`w:local` or unqualified fallback)
-    /// with a zero-overhead single-attribute fast path.
-    #[inline]
+    /// WordprocessingML attribute lookup (`w:local` or unqualified fallback).
     pub(crate) fn attr_w(self, w_uri: SymId, local: &str) -> Option<&'a str> {
-        let attrs = self.attribute_data();
-        if attrs.len() == 1 {
-            let a = &attrs[0];
-            if ((a.ns == w_uri && w_uri != 0) || a.ns == 0)
-                && a.local.eq_str(self.source, &self.arena.decoded, local)
-            {
-                return Some(a.val.resolve(self.source, &self.arena.decoded));
-            }
-            return None;
-        }
         let mut fallback: Option<TextRef> = None;
-        for a in attrs {
+        for a in self.attribute_data() {
             if a.ns == w_uri && w_uri != 0 {
                 if a.local.eq_str(self.source, &self.arena.decoded, local) {
                     return Some(a.val.resolve(self.source, &self.arena.decoded));
@@ -1007,36 +1042,12 @@ impl<'a> ElemRef<'a> {
         fallback.map(|v| v.resolve(self.source, &self.arena.decoded))
     }
 
-    /// Specialized hot lookup for `w:val` (or unqualified `val`), used tens of
-    /// thousands of times on `<w:pStyle>`, `<w:rStyle>`, `<w:numId>`, `<w:ilvl>`, etc.
-    #[inline(always)]
+    /// Lookup for `w:val` (or unqualified `val`).
     pub(crate) fn attr_w_val(self, w_uri: SymId) -> Option<&'a str> {
-        let attrs = self.attribute_data();
-        if attrs.len() == 1 {
-            let a = &attrs[0];
-            if ((a.ns == w_uri && w_uri != 0) || a.ns == 0)
-                && (a.local.len_and_src & !DECODED_TAG) == 3
-            {
-                let start = a.local.start as usize;
-                let buf = if (a.local.len_and_src & DECODED_TAG) == 0 {
-                    self.source.as_bytes()
-                } else {
-                    self.arena.decoded.as_bytes()
-                };
-                if start + 3 <= buf.len()
-                    && buf[start] == b'v'
-                    && buf[start + 1] == b'a'
-                    && buf[start + 2] == b'l'
-                {
-                    return Some(a.val.resolve(self.source, &self.arena.decoded));
-                }
-            }
-            return None;
-        }
         self.attr_w(w_uri, "val")
     }
 
-    #[inline(always)]
+    #[inline]
     fn attribute_data(self) -> &'a [AttrEntry] {
         let d = self.data();
         let start = d.attr_start as usize;
@@ -1045,25 +1056,19 @@ impl<'a> ElemRef<'a> {
     }
 
     /// Iterates `(local_name, value)` pairs for all attributes on this element.
-    #[inline(always)]
+    #[inline]
     pub fn attrs_local(self) -> impl Iterator<Item = (&'a str, &'a str)> {
         let source = self.source;
         let decoded = self.arena.decoded.as_str();
-        let xml_space = self
-            .has_xml_space_preserve()
-            .then_some(("space", "preserve"));
-        xml_space
-            .into_iter()
-            .chain(self.attribute_data().iter().map(move |a| {
-                (
-                    a.local.resolve(source, decoded),
-                    a.val.resolve(source, decoded),
-                )
-            }))
+        self.attribute_data().iter().map(move |a| {
+            (
+                a.local.resolve(source, decoded),
+                a.val.resolve(source, decoded),
+            )
+        })
     }
 
     /// Returns `true` if this element has at least one direct child element.
-    #[inline]
     pub fn has_element_children(self) -> bool {
         let mut cur = self.data().first_child;
         while cur != NONE {
@@ -1076,7 +1081,7 @@ impl<'a> ElemRef<'a> {
     }
 
     /// Iterates direct child elements of this element in document order.
-    #[inline(always)]
+    #[inline]
     pub fn elements(self) -> ElemIter<'a> {
         ElemIter {
             source: self.source,
@@ -1086,7 +1091,7 @@ impl<'a> ElemRef<'a> {
     }
 
     /// Iterates direct text child slices of this element in document order.
-    #[inline(always)]
+    #[inline]
     pub fn text_chunks(self) -> TextChunkIter<'a> {
         TextChunkIter {
             source: self.source,
@@ -1097,7 +1102,7 @@ impl<'a> ElemRef<'a> {
 
     /// Returns direct text content without allocating when there are zero or one
     /// direct text children.
-    #[inline(always)]
+    #[inline]
     pub fn text_cow(self) -> Cow<'a, str> {
         let first = self.data().first_child;
         if first == NONE {
@@ -1142,7 +1147,7 @@ pub struct ElemIter<'a> {
 impl<'a> Iterator for ElemIter<'a> {
     type Item = ElemRef<'a>;
 
-    #[inline(always)]
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         while self.next != NONE {
             let cur = self.next;
@@ -1170,7 +1175,7 @@ pub struct TextChunkIter<'a> {
 impl<'a> Iterator for TextChunkIter<'a> {
     type Item = &'a str;
 
-    #[inline(always)]
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         while self.next != NONE {
             let cur = self.next;
@@ -1346,9 +1351,7 @@ impl ParserState {
         let (cs, ce, cp, cu) = self.prefix_cache;
         if cp != 0
             && (ce - cs) == prefix.len()
-            && bytes
-                .get(cs..ce)
-                .is_some_and(|cached| bytes_eq_inline(cached, prefix))
+            && bytes.get(cs..ce).is_some_and(|cached| cached == prefix)
         {
             return Ok((cp, cu));
         }
@@ -1442,27 +1445,36 @@ impl ParserState {
         Ok(ParseOutcome::Done)
     }
 
-    fn stream_body<S, E, FRoot, FSec, FChild>(
+    #[allow(clippy::too_many_arguments)]
+    fn stream_body<S, E, FRoot, FSec, FFast, FChild>(
         &mut self,
         source: &str,
         arena: &mut Arena,
         has_external_tables: bool,
-        on_root: &mut FRoot,
+        on_root: FRoot,
         on_sect_pr: &mut FSec,
+        on_fast_para: &mut FFast,
         on_body_child: &mut FChild,
     ) -> Result<bool, StreamError<E>>
     where
-        FRoot: FnMut(ElemRef<'_>, &Arena) -> Result<(SymId, S), E>,
+        FRoot: FnOnce(ElemRef<'_>, &Arena) -> Result<(SymId, S), E>,
         FSec: FnMut(ElemRef<'_>, &mut S),
+        FFast: FnMut(&FastPara, &[FastRun], &[FastLink], &str, &str, &mut S) -> Result<bool, E>,
         FChild: FnMut(ElemRef<'_>, &mut S) -> Result<(), E>,
     {
+        let mut on_root = Some(on_root);
         let bytes = source.as_bytes();
         let len = bytes.len();
         let mut w_uri: SymId = 0;
         let mut user_state: Option<S> = None;
         let mut found_body = false;
         let mut in_body = false;
+        let mut w_bound = false;
+        let mut r_bound = false;
         let mut sect_pr_resolved = false;
+        let mut fast_runs: Vec<FastRun> = Vec::with_capacity(32);
+        let mut fast_links: Vec<FastLink> = Vec::with_capacity(4);
+        let mut fast_decoded: String = String::with_capacity(256);
 
         while self.pos < len {
             let b = bytes[self.pos];
@@ -1540,9 +1552,11 @@ impl ParserState {
                                 arena,
                                 id: elem_id,
                             };
-                            let (w, st) = on_root(root_ref, arena).map_err(StreamError::App)?;
-                            w_uri = w;
-                            user_state = Some(st);
+                            if let Some(on_root) = on_root.take() {
+                                let (w, st) = on_root(root_ref, arena).map_err(StreamError::App)?;
+                                w_uri = w;
+                                user_state = Some(st);
+                            }
                             arena.clear_nodes();
                             if !empty && let Some(top) = self.stack.last_mut() {
                                 top.elem_id = NONE;
@@ -1563,6 +1577,20 @@ impl ParserState {
                                     found_body = true;
                                     if !empty {
                                         in_body = true;
+                                        w_bound = self
+                                            .ns_bindings
+                                            .iter()
+                                            .rev()
+                                            .find(|&&(p, _)| arena.pool.get(p) == "w")
+                                            .is_some_and(|&(_, u)| u == w_uri);
+                                        r_bound = self
+                                            .ns_bindings
+                                            .iter()
+                                            .rev()
+                                            .find(|&&(p, _)| arena.pool.get(p) == "r")
+                                            .is_some_and(|&(_, u)| {
+                                                u == R_TRANS_ID || u == R_STRICT_ID
+                                            });
                                     }
                                 }
                                 arena.clear_nodes();
@@ -1582,6 +1610,47 @@ impl ParserState {
                                 }
                             }
                         } else if in_body {
+                            // Direct zero-arena fast path for common `<w:p>...</w:p>` direct body children.
+                            if depth_before == 2
+                                && w_bound
+                                && self.stack.len() + 4 < self.limits.max_depth
+                                && self.limits.max_attr_bytes >= 8
+                                && eq5(bytes, tag_start, b"<w:p>")
+                                && let Some(st) = user_state.as_mut()
+                                && let Some(fp) = scan_fast_para(
+                                    bytes,
+                                    source,
+                                    tag_start,
+                                    r_bound,
+                                    self.limits.max_attr_bytes,
+                                    &mut fast_runs,
+                                    &mut fast_links,
+                                    &mut fast_decoded,
+                                )
+                            {
+                                if self.dom_nodes.saturating_add(fp.add_nodes)
+                                    > self.limits.max_nodes
+                                    || self.dom_bytes.saturating_add(fp.add_bytes)
+                                        > self.limits.max_dom_bytes
+                                {
+                                    return Err(StreamError::Xml(XmlError::DomBudget));
+                                }
+                                if on_fast_para(
+                                    &fp,
+                                    &fast_runs,
+                                    &fast_links,
+                                    source,
+                                    &fast_decoded,
+                                    st,
+                                )
+                                .map_err(StreamError::App)?
+                                {
+                                    self.dom_nodes += fp.add_nodes;
+                                    self.dom_bytes += fp.add_bytes;
+                                    self.pos = fp.raw_end;
+                                    continue;
+                                }
+                            }
                             // Inside `<w:body>` (depth >= 2): materialize this child subtree.
                             let (elem_id, empty) = self
                                 .parse_start_tag(source, arena, tag_start, true)
@@ -1878,48 +1947,25 @@ impl ParserState {
         let mut pos = self.pos;
         let name_start = pos;
         let mut name_colon: Option<usize> = None;
-        if pos + 2 < len && bytes[pos] == b'w' && bytes[pos + 1] == b':' {
-            name_colon = Some(pos + 1);
-            pos += 2;
-            while pos < len {
-                let b = bytes[pos];
-                if b <= b'>' {
-                    if matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>') {
-                        break;
-                    }
-                    if b == b'<' {
-                        self.pos = pos;
-                        return Err(self.syntax(
-                            source,
-                            tag_start,
-                            pos + 1,
-                            "unexpected '<' in start tag",
-                        ));
-                    }
+        while pos < len {
+            let b = bytes[pos];
+            if b <= b'>' {
+                if matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>') {
+                    break;
                 }
-                pos += 1;
-            }
-        } else {
-            while pos < len {
-                let b = bytes[pos];
-                if b <= b'>' {
-                    if matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>') {
-                        break;
-                    }
-                    if b == b':' && name_colon.is_none() {
-                        name_colon = Some(pos);
-                    } else if b == b'<' {
-                        self.pos = pos;
-                        return Err(self.syntax(
-                            source,
-                            tag_start,
-                            pos + 1,
-                            "unexpected '<' in start tag",
-                        ));
-                    }
+                if b == b':' && name_colon.is_none() {
+                    name_colon = Some(pos);
+                } else if b == b'<' {
+                    self.pos = pos;
+                    return Err(self.syntax(
+                        source,
+                        tag_start,
+                        pos + 1,
+                        "unexpected '<' in start tag",
+                    ));
                 }
-                pos += 1;
             }
+            pos += 1;
         }
         let name_end = pos;
         if name_end == name_start {
@@ -1929,9 +1975,6 @@ impl ParserState {
 
         let mut ns_decl_count = 0u32;
         let mut has_pending_attrs = false;
-        let mut xml_space_preserve = false;
-        // Fast path for a single `w:val="..."` attribute: `(local_start, val_start, val_len)`.
-        let mut inline_w_val: Option<(usize, usize, usize)> = None;
         let empty;
 
         if pos < len && bytes[pos] == b'>' {
@@ -1942,21 +1985,6 @@ impl ParserState {
             pos += 2;
             self.pos = pos;
             empty = true;
-        } else if self.limits.max_attr_bytes >= 8
-            && let Some((after_pos, is_empty)) = match_xml_space_preserve(bytes, pos)
-        {
-            self.charge_dom(1, 9 + 8)?;
-            self.pos = after_pos;
-            xml_space_preserve = true;
-            empty = is_empty;
-        } else if self.w_binding.1 != 0
-            && let Some((after_pos, is_empty, local_start, val_start, val_len)) =
-                match_single_w_val(bytes, pos, self.limits.max_attr_bytes)
-        {
-            self.charge_dom(1, 5 + val_len)?;
-            self.pos = after_pos;
-            inline_w_val = Some((local_start, val_start, val_len));
-            empty = is_empty;
         } else {
             while pos < len && is_xml_ws_byte(bytes[pos]) {
                 pos += 1;
@@ -2015,18 +2043,7 @@ impl ParserState {
         // Resolve all attribute namespaces and verify `(ns_id, local_name)` uniqueness
         // in both stored and streamed/skipped subtrees.
         let attr_start = arena.attrs.len() as u32;
-        let attr_len = if let Some((l_start, val_start, val_len)) = inline_w_val {
-            if materialize {
-                arena.attrs.push(AttrEntry {
-                    ns: self.w_binding.1,
-                    local: TextRef::from_source(l_start, 3),
-                    val: TextRef::from_source(val_start, val_len),
-                });
-                1
-            } else {
-                0
-            }
-        } else if !has_pending_attrs {
+        let attr_len = if !has_pending_attrs {
             0
         } else if self.pending_attrs.len() == 1 {
             let (ks, ke, kc, val_ref) = self.pending_attrs[0];
@@ -2042,8 +2059,6 @@ impl ParserState {
             } else {
                 0
             }
-        } else if self.pending_attrs.len() <= 4 && materialize {
-            self.resolve_small_attrs(source, arena, tag_start, attr_start as usize)?
         } else {
             self.resolve_multi_attrs(source, arena, tag_start, materialize)?
         };
@@ -2062,7 +2077,7 @@ impl ParserState {
                 prefix: prefix_id,
                 local: local_ref,
                 attr_start,
-                attr_meta: pack_attr_meta(attr_len, known_tag, xml_space_preserve),
+                attr_meta: pack_attr_meta(attr_len, known_tag),
                 raw_start: tag_start as u32,
                 raw_end: self.pos as u32,
                 first_child: NONE,
@@ -2096,122 +2111,6 @@ impl ParserState {
                 self.w_binding = (0, 0);
                 self.prefix_cache = (0, 0, 0, 0);
             }
-        } else if materialize
-            && ns_decl_count == 0
-            && known_tag == KnownTag::R
-            && name_colon == Some(name_start + 1)
-            && bytes[name_start] == b'w'
-            && self.stack.len() + 1 < self.limits.max_depth
-            && self.limits.max_attr_bytes >= 8
-            && let Some((t_tag_start, text_start, text_len, t_close_end, r_close_end)) =
-                scan_fused_wr_wt_plain(bytes, self.pos)
-        {
-            // Fused `<w:r><w:t xml:space="preserve">PLAIN_TEXT</w:t></w:r>` fast path:
-            // skips OpenFrame push/pop for `<w:r>`, `<w:t>` start tag parsing,
-            // `</w:r>` end tag parsing, and two outer `stream_body` iterations.
-            let add_nodes = 2 + usize::from(text_len > 0);
-            let add_bytes = (9 + 8) + (ELEMENT_OVERHEAD_BYTES + 1) + text_len;
-            self.charge_dom(add_nodes, add_bytes)?;
-            if arena.elems.len() >= MAX_INDEX || arena.texts.len() >= MAX_INDEX {
-                return Err(XmlError::DomBudget);
-            }
-            let first_child = if text_len > 0 {
-                let t_id = arena.texts.len() as u32;
-                arena.texts.push(TextData {
-                    span: TextRef::from_source(text_start, text_len),
-                    next_sibling: NONE,
-                });
-                t_id | TEXT_TAG
-            } else {
-                NONE
-            };
-            let t_elem_id = arena.elems.len() as u32;
-            arena.elems.push(ElemData {
-                ns: ns_id,
-                prefix: prefix_id,
-                local: TextRef::from_source(t_tag_start + 3, 1),
-                attr_start: arena.attrs.len() as u32,
-                attr_meta: pack_attr_meta(0, KnownTag::T, true),
-                raw_start: t_tag_start as u32,
-                raw_end: t_close_end as u32,
-                first_child,
-                next_sibling: NONE,
-            });
-            arena.elems[elem_id as usize].first_child = t_elem_id;
-            arena.elems[elem_id as usize].raw_end = r_close_end as u32;
-            self.pos = r_close_end;
-            return Ok((elem_id, true));
-        } else if materialize
-            && ns_decl_count == 0
-            && (known_tag == KnownTag::PPr || known_tag == KnownTag::RPr)
-            && name_colon == Some(name_start + 1)
-            && bytes[name_start] == b'w'
-            && self.stack.len() + 1 < self.limits.max_depth
-            && let Some((child_start, val_start, val_len, child_end, prop_close_end)) =
-                scan_fused_style_prop(
-                    bytes,
-                    self.pos,
-                    known_tag == KnownTag::PPr,
-                    self.limits.max_attr_bytes,
-                )
-        {
-            // Fused `<w:pPr><w:pStyle w:val="..."/></w:pPr>` and
-            // `<w:rPr><w:rStyle w:val="..."/></w:rPr>` fast path.
-            self.charge_dom(2, 5 + val_len + ELEMENT_OVERHEAD_BYTES + 6)?;
-            if arena.elems.len() >= MAX_INDEX {
-                return Err(XmlError::DomBudget);
-            }
-            let c_attr_start = arena.attrs.len() as u32;
-            arena.attrs.push(AttrEntry {
-                ns: ns_id,
-                local: TextRef::from_source(child_start + 12, 3),
-                val: TextRef::from_source(val_start, val_len),
-            });
-            let child_tag = if known_tag == KnownTag::PPr {
-                KnownTag::PStyle
-            } else {
-                KnownTag::RStyle
-            };
-            let child_elem_id = arena.elems.len() as u32;
-            arena.elems.push(ElemData {
-                ns: ns_id,
-                prefix: prefix_id,
-                local: TextRef::from_source(child_start + 3, 6),
-                attr_start: c_attr_start,
-                attr_meta: pack_attr_meta(1, child_tag, false),
-                raw_start: child_start as u32,
-                raw_end: child_end as u32,
-                first_child: NONE,
-                next_sibling: NONE,
-            });
-            arena.elems[elem_id as usize].first_child = child_elem_id;
-            arena.elems[elem_id as usize].raw_end = prop_close_end as u32;
-            self.pos = prop_close_end;
-            return Ok((elem_id, true));
-        } else if materialize
-            && ns_decl_count == 0
-            && known_tag == KnownTag::T
-            && name_colon == Some(name_start + 1)
-            && bytes[name_start] == b'w'
-            && let Some((text_start, text_len, close_end)) = scan_fused_wt_plain(bytes, self.pos)
-        {
-            // Fused `<w:t ...>PLAIN_TEXT</w:t>` fast path: avoids pushing/popping
-            // an `OpenFrame` and skips two iterations of the outer parser loop.
-            if text_len > 0 {
-                self.charge_dom(1, text_len)?;
-                if arena.texts.len() >= MAX_INDEX {
-                    return Err(XmlError::DomBudget);
-                }
-                let t_id = arena.texts.len() as u32;
-                arena.texts.push(TextData {
-                    span: TextRef::from_source(text_start, text_len),
-                    next_sibling: NONE,
-                });
-                arena.elems[elem_id as usize].first_child = t_id | TEXT_TAG;
-            }
-            arena.elems[elem_id as usize].raw_end = close_end as u32;
-            self.pos = close_end;
-            return Ok((elem_id, true));
         } else {
             self.stack.push(OpenFrame {
                 elem_id,
@@ -2222,6 +2121,7 @@ impl ParserState {
                 ns_decl_count,
             });
         }
+        let _ = known_tag;
         Ok((elem_id, empty))
     }
 
@@ -2310,7 +2210,7 @@ impl ParserState {
                     }
                 } else if self.attr_keys.len() < OWN_DUPLICATE_CHECK_MAX {
                     for &(ps, pe) in &self.attr_keys {
-                        if bytes_eq_inline(&bytes[ps..pe], key_bytes) {
+                        if &bytes[ps..pe] == key_bytes {
                             self.pos = pos;
                             return Err(self.syntax(
                                 source,
@@ -2372,24 +2272,6 @@ impl ParserState {
             pos += 1;
             let val_start = pos;
             let mut has_amp = false;
-            // SWAR advance across long attribute values (URLs, tooltips, namespaces).
-            if len - pos >= 8 {
-                let q_splat = u64::from_ne_bytes([quote; 8]);
-                let (chunks, _) = bytes[pos..].as_chunks::<8>();
-                for &chunk in chunks {
-                    let w = u64::from_ne_bytes(chunk);
-                    let m = swar_eq_mask(w, q_splat)
-                        | swar_eq_mask(w, 0x2626_2626_2626_2626)
-                        | swar_eq_mask(w, 0x3C3C_3C3C_3C3C_3C3C);
-                    if m != 0 {
-                        if cfg!(target_endian = "little") {
-                            pos += (m.trailing_zeros() >> 3) as usize;
-                        }
-                        break;
-                    }
-                    pos += 8;
-                }
-            }
             while pos < len {
                 let vb = bytes[pos];
                 if vb <= b'<' {
@@ -2448,67 +2330,21 @@ impl ParserState {
 
             if is_xmlns {
                 self.pos = pos;
-                if key_bytes.len() == 5 {
-                    let uri = val_ref.resolve(source, &arena.decoded);
-                    if uri == XML_NS_URI || uri == XMLNS_NS_URI {
-                        return Err(self.syntax(
-                            source,
-                            tag_start,
-                            key_end,
-                            "reserved namespace URI cannot be bound to default namespace",
-                        ));
-                    }
-                    let uri_id = self.intern_text_ref(source, arena, val_ref)?;
-                    self.charge_dom(1, 0)?;
-                    self.ns_bindings.push((0, uri_id));
-                    ns_decl_count += 1;
-                    if is_root {
-                        arena.root_ns_decls.push((0, uri_id));
-                    }
-                } else {
-                    let prefix = &source[key_start + 6..key_end];
-                    if prefix.is_empty() {
-                        return Err(self.syntax(
-                            source,
-                            tag_start,
-                            key_end,
-                            "empty namespace prefix",
-                        ));
-                    }
-                    let uri = val_ref.resolve(source, &arena.decoded);
-                    if prefix == "xmlns" {
-                        return Err(self.syntax(
-                            source,
-                            tag_start,
-                            key_end,
-                            "prefix 'xmlns' cannot be declared",
-                        ));
-                    }
-                    if prefix == "xml" {
-                        if uri != XML_NS_URI {
-                            return Err(self.syntax(
-                                source,
-                                tag_start,
-                                key_end,
-                                "prefix 'xml' can only be bound to http://www.w3.org/XML/1998/namespace",
-                            ));
-                        }
-                    } else if uri == XML_NS_URI || uri == XMLNS_NS_URI {
-                        return Err(self.syntax(
-                            source,
-                            tag_start,
-                            key_end,
-                            format!("reserved namespace URI cannot be bound to prefix '{prefix}'"),
-                        ));
-                    }
-                    let p_id = self.intern_charged(arena, prefix)?;
-                    let uri_id = self.intern_text_ref(source, arena, val_ref)?;
-                    self.charge_dom(1, 0)?;
-                    self.ns_bindings.push((p_id, uri_id));
-                    ns_decl_count += 1;
-                    if is_root {
-                        arena.root_ns_decls.push((p_id, uri_id));
-                    }
+                let prefix = (key_bytes.len() > 5).then(|| &source[key_start + 6..key_end]);
+                let uri = val_ref.resolve(source, &arena.decoded);
+                if let Err(msg) = check_xmlns_binding(prefix, uri) {
+                    return Err(self.syntax(source, tag_start, key_end, msg));
+                }
+                let p_id = match prefix {
+                    Some(p) => self.intern_charged(arena, p)?,
+                    None => 0,
+                };
+                let uri_id = self.intern_text_ref(source, arena, val_ref)?;
+                self.charge_dom(1, 0)?;
+                self.ns_bindings.push((p_id, uri_id));
+                ns_decl_count += 1;
+                if is_root {
+                    arena.root_ns_decls.push((p_id, uri_id));
                 }
             } else {
                 self.charge_dom(1, key_bytes.len().saturating_add(val_len))?;
@@ -2541,47 +2377,6 @@ impl ParserState {
         Ok((n_id, l_start, ke))
     }
 
-    /// Fast direct resolution for elements with 2..=4 attributes: pushes straight
-    /// into `arena.attrs` with a tiny linear duplicate check and zero `HashSet`.
-    #[inline]
-    fn resolve_small_attrs(
-        &mut self,
-        source: &str,
-        arena: &mut Arena,
-        tag_start: usize,
-        attr_start: usize,
-    ) -> Result<u32, XmlError> {
-        let bytes = source.as_bytes();
-        let count = self.pending_attrs.len();
-        for i in 0..count {
-            let (ks, ke, kc, val_ref) = self.pending_attrs[i];
-            let (a_ns, l_start, l_end) =
-                self.resolve_attr_name_colon(source, arena, tag_start, ks, ke, kc)?;
-            let local_bytes = &bytes[l_start..l_end];
-            for prev in &arena.attrs[attr_start..] {
-                if prev.ns == a_ns
-                    && prev
-                        .local
-                        .eq_same_len_checked(source, &arena.decoded, local_bytes)
-                {
-                    return Err(self.syntax(
-                        source,
-                        tag_start,
-                        ke,
-                        format!("duplicated attribute {}", &source[ks..ke]),
-                    ));
-                }
-            }
-            arena.attrs.push(AttrEntry {
-                ns: a_ns,
-                local: TextRef::from_source(l_start, l_end - l_start),
-                val: val_ref,
-            });
-        }
-        Ok(count as u32)
-    }
-
-    #[cold]
     #[inline(never)]
     fn resolve_multi_attrs(
         &mut self,
@@ -2609,7 +2404,7 @@ impl ParserState {
                 }
             } else if self.resolved_attrs.len() < OWN_DUPLICATE_CHECK_MAX {
                 for &(p_ns, ps, pe, _) in &self.resolved_attrs {
-                    if p_ns == a_ns && bytes_eq_inline(&bytes[ps..pe], local_bytes) {
+                    if p_ns == a_ns && &bytes[ps..pe] == local_bytes {
                         return Err(self.syntax(
                             source,
                             tag_start,
@@ -2658,47 +2453,7 @@ impl ParserState {
     ) -> Result<u32, XmlError> {
         let bytes = source.as_bytes();
         let len = bytes.len();
-        let pos = self.pos + 1; // skip '/'
-
-        // Fast path: closing tag name immediately matches top open frame followed by `>`.
-        if let Some(open) = self.stack.last() {
-            let raw_len = open.raw_end - open.raw_start;
-            let close_pos = pos + raw_len;
-            if close_pos < len
-                && bytes[close_pos] == b'>'
-                && bytes_eq_inline(&bytes[open.raw_start..open.raw_end], &bytes[pos..close_pos])
-            {
-                let end_pos = close_pos + 1;
-                self.pos = end_pos;
-                let elem_id = open.elem_id;
-                if elem_id != NONE {
-                    arena.elems[elem_id as usize].raw_end = end_pos as u32;
-                }
-                let ns_decl_count = open.ns_decl_count;
-                self.stack.pop();
-                if ns_decl_count > 0 {
-                    let new_len = self.ns_bindings.len() - ns_decl_count as usize;
-                    self.ns_bindings.truncate(new_len);
-                    self.w_binding = (0, 0);
-                    self.prefix_cache = (0, 0, 0, 0);
-                }
-                return Ok(elem_id);
-            }
-        }
-        self.parse_end_tag_slow(source, arena, tag_start, pos)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn parse_end_tag_slow(
-        &mut self,
-        source: &str,
-        arena: &mut Arena,
-        tag_start: usize,
-        mut pos: usize,
-    ) -> Result<u32, XmlError> {
-        let bytes = source.as_bytes();
-        let len = bytes.len();
+        let mut pos = self.pos + 1; // skip '/'
         let name_start = pos;
         while pos < len && !matches!(bytes[pos], b' ' | b'\t' | b'\r' | b'\n' | b'>') {
             pos += 1;
@@ -2715,10 +2470,7 @@ impl ParserState {
         self.pos = pos;
 
         if let Some(open) = self.stack.last()
-            && bytes_eq_inline(
-                &bytes[open.raw_start..open.raw_end],
-                &bytes[name_start..name_end],
-            )
+            && bytes[open.raw_start..open.raw_end] == bytes[name_start..name_end]
         {
             let elem_id = open.elem_id;
             if elem_id != NONE {
@@ -2754,22 +2506,6 @@ impl ParserState {
         let start = self.pos;
         let mut pos = start;
         let mut needs_decode = false;
-        if len - pos >= 8 && bytes[pos] != b'<' && bytes[pos + 1] != b'<' {
-            let (chunks, _) = bytes[pos..].as_chunks::<8>();
-            for &chunk in chunks {
-                let w = u64::from_ne_bytes(chunk);
-                let m = swar_eq_mask(w, 0x3C3C_3C3C_3C3C_3C3C)
-                    | swar_eq_mask(w, 0x2626_2626_2626_2626)
-                    | swar_eq_mask(w, 0x0D0D_0D0D_0D0D_0D0D);
-                if m != 0 {
-                    if cfg!(target_endian = "little") {
-                        pos += (m.trailing_zeros() >> 3) as usize;
-                    }
-                    break;
-                }
-                pos += 8;
-            }
-        }
         while pos < len {
             let b = bytes[pos];
             if b <= b'<' {
@@ -2815,7 +2551,7 @@ impl ParserState {
         Ok(())
     }
 
-    #[inline(always)]
+    #[inline]
     fn push_text_node(
         &mut self,
         arena: &mut Arena,
@@ -2952,21 +2688,6 @@ impl ParserState {
 }
 
 #[inline(always)]
-fn bytes_eq_inline(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut i = 0;
-    while i < a.len() {
-        if a[i] != b[i] {
-            return false;
-        }
-        i += 1;
-    }
-    true
-}
-
-#[inline(always)]
 fn is_xml_ws_byte(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\r' | b'\n')
 }
@@ -3040,114 +2761,107 @@ fn is_valid_xml_char(ch: char) -> bool {
 }
 
 #[inline(always)]
-fn load_u64_slice(slice: &[u8]) -> u64 {
+fn load_u32_slice(slice: &[u8]) -> u32 {
+    let arr: [u8; 4] = slice.try_into().unwrap_or([0; 4]);
+    u32::from_ne_bytes(arr)
+}
+
+#[inline(always)]
+pub(crate) fn load_u64_slice(slice: &[u8]) -> u64 {
     let arr: [u8; 8] = slice.try_into().unwrap_or([0; 8]);
     u64::from_ne_bytes(arr)
 }
 
 #[inline(always)]
-fn match_xml_space_preserve(bytes: &[u8], pos: usize) -> Option<(usize, bool)> {
-    const PREFIX_LEN: usize = 21; // b" xml:space=\"preserve\""
-    let rest = bytes.get(pos..pos + PREFIX_LEN + 1)?;
-    if load_u64_slice(&rest[..8]) == u64::from_ne_bytes(*b" xml:spa")
-        && load_u64_slice(&rest[8..16]) == u64::from_ne_bytes(*b"ce=\"pres")
-        && load_u64_slice(&rest[13..21]) == u64::from_ne_bytes(*b"reserve\"")
-    {
-        let after = pos + PREFIX_LEN;
-        let next = rest[PREFIX_LEN];
-        if next == b'>' {
-            return Some((after + 1, false));
-        }
-        if next == b'/' && after + 1 < bytes.len() && bytes[after + 1] == b'>' {
-            return Some((after + 2, true));
-        }
-        if next == b' '
-            && after + 2 < bytes.len()
-            && bytes[after + 1] == b'/'
-            && bytes[after + 2] == b'>'
-        {
-            return Some((after + 3, true));
-        }
-    }
-    None
+fn eq5(bytes: &[u8], pos: usize, lit: &[u8; 5]) -> bool {
+    let Some(s) = bytes.get(pos..pos + 5) else {
+        return false;
+    };
+    load_u32_slice(&s[..4]) == load_u32_slice(&lit[..4]) && s[4] == lit[4]
 }
 
 #[inline(always)]
-fn match_single_w_val(
-    bytes: &[u8],
-    pos: usize,
-    max_attr_bytes: usize,
-) -> Option<(usize, bool, usize, usize, usize)> {
-    const PREFIX_LEN: usize = 8; // b" w:val=\""
-    let len = bytes.len();
-    let head = bytes.get(pos..pos + PREFIX_LEN)?;
-    if load_u64_slice(head) != u64::from_ne_bytes(*b" w:val=\"") {
-        return None;
-    }
-    let val_start = pos + PREFIX_LEN;
-    let mut p = val_start;
-    while p < len {
-        let b = bytes[p];
-        if b <= b'<' {
-            if b == b'"' {
-                let val_len = p - val_start;
-                if val_len > max_attr_bytes {
-                    return None;
-                }
-                let after = p + 1;
-                if after < len {
-                    let next = bytes[after];
-                    if next == b'>' {
-                        return Some((after + 1, false, pos + 3, val_start, val_len));
-                    }
-                    if next == b'/' && after + 1 < len && bytes[after + 1] == b'>' {
-                        return Some((after + 2, true, pos + 3, val_start, val_len));
-                    }
-                    if next == b' '
-                        && after + 2 < len
-                        && bytes[after + 1] == b'/'
-                        && bytes[after + 2] == b'>'
-                    {
-                        return Some((after + 3, true, pos + 3, val_start, val_len));
-                    }
-                }
-                return None;
-            }
-            if b == b'&' || b == b'<' {
-                return None;
-            }
-        }
-        p += 1;
-    }
-    None
+fn eq6(bytes: &[u8], pos: usize, lit: &[u8; 6]) -> bool {
+    let Some(s) = bytes.get(pos..pos + 6) else {
+        return false;
+    };
+    load_u32_slice(&s[..4]) == load_u32_slice(&lit[..4]) && s[4] == lit[4] && s[5] == lit[5]
 }
 
 #[inline(always)]
-fn swar_eq_mask(w: u64, splat: u64) -> u64 {
+fn eq7(bytes: &[u8], pos: usize, lit: &[u8; 7]) -> bool {
+    let Some(s) = bytes.get(pos..pos + 7) else {
+        return false;
+    };
+    load_u32_slice(&s[..4]) == load_u32_slice(&lit[..4])
+        && load_u32_slice(&s[3..7]) == load_u32_slice(&lit[3..7])
+}
+
+#[inline(always)]
+fn eq8(bytes: &[u8], pos: usize, lit: &[u8; 8]) -> bool {
+    let Some(s) = bytes.get(pos..pos + 8) else {
+        return false;
+    };
+    load_u64_slice(s) == u64::from_ne_bytes(*lit)
+}
+
+#[inline(always)]
+fn eq12(bytes: &[u8], pos: usize, lit: &[u8; 12]) -> bool {
+    let Some(s) = bytes.get(pos..pos + 12) else {
+        return false;
+    };
+    load_u64_slice(&s[..8]) == load_u64_slice(&lit[..8])
+        && load_u32_slice(&s[8..12]) == load_u32_slice(&lit[8..12])
+}
+
+#[inline(always)]
+fn is_wt_space_run(bytes: &[u8], pos: usize) -> bool {
+    let Some(s) = bytes.get(pos..pos + 39) else {
+        return false;
+    };
+    s[26] == b' '
+        && load_u64_slice(&s[..8]) == u64::from_ne_bytes(*b"<w:t xml")
+        && load_u64_slice(&s[8..16]) == u64::from_ne_bytes(*b":space=\"")
+        && load_u64_slice(&s[16..24]) == u64::from_ne_bytes(*b"preserve")
+        && load_u64_slice(&s[24..32]) == u64::from_ne_bytes(*b"\"> </w:t")
+        && load_u64_slice(&s[31..39]) == u64::from_ne_bytes(*b"t></w:r>")
+}
+
+#[inline(always)]
+pub(crate) fn swar_eq_mask(w: u64, splat: u64) -> u64 {
     let x = w ^ splat;
     x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080
 }
 
-#[inline(always)]
-fn scan_fused_wt_plain(bytes: &[u8], start: usize) -> Option<(usize, usize, usize)> {
-    let len = bytes.len();
-    let mut pos = start;
-    // Fast skip for 1-byte texts (like `" "` and `"."`) without SWAR setup.
-    if let Some(short) = bytes.get(pos..pos + 7)
-        && short[0] != b'<'
-        && short[0] != b'&'
-        && short[0] != b'\r'
-        && short[1] == b'<'
-        && short[2] == b'/'
-        && short[3] == b'w'
-        && short[4] == b':'
-        && short[5] == b't'
-        && short[6] == b'>'
+/// Scans `<w:t xml:space="preserve">TEXT</w:t></w:r>` or `<w:t>TEXT</w:t></w:r>` with 8-byte SWAR,
+/// decoding predefined/numeric XML entities into `decoded` when present.
+/// Returns `(text_start, text_len, len_flags, has_space_attr, after_r_close)`.
+fn scan_wt_run_close(
+    bytes: &[u8],
+    source: &str,
+    pos: usize,
+    decoded: &mut String,
+) -> Option<(usize, usize, u32, bool, usize)> {
+    const WT_PRESERVE_LEN: usize = 26; // b"<w:t xml:space=\"preserve\">"
+    let (start, has_space_attr) = if let Some(head) = bytes.get(pos..pos + WT_PRESERVE_LEN)
+        && load_u64_slice(&head[..8]) == u64::from_ne_bytes(*b"<w:t xml")
+        && load_u64_slice(&head[8..16]) == u64::from_ne_bytes(*b":space=\"")
+        && load_u64_slice(&head[16..24]) == u64::from_ne_bytes(*b"preserve")
+        && head[24] == b'"'
+        && head[25] == b'>'
     {
-        return Some((start, 1, pos + 7));
-    }
-    if len.saturating_sub(pos) >= 8 && bytes[pos] != b'<' {
-        let (chunks, _) = bytes[pos..].as_chunks::<8>();
+        (pos + WT_PRESERVE_LEN, true)
+    } else if eq5(bytes, pos, b"<w:t>") {
+        (pos + 5, false)
+    } else {
+        return None;
+    };
+
+    let len = bytes.len();
+    let mut p = start;
+    let mut non_ascii: u64 = 0;
+    if len - p >= 8 {
+        let (chunks, _) = bytes[p..].as_chunks::<8>();
         for &chunk in chunks {
             let w = u64::from_ne_bytes(chunk);
             let m = swar_eq_mask(w, 0x3C3C_3C3C_3C3C_3C3C)
@@ -3155,89 +2869,210 @@ fn scan_fused_wt_plain(bytes: &[u8], start: usize) -> Option<(usize, usize, usiz
                 | swar_eq_mask(w, 0x0D0D_0D0D_0D0D_0D0D);
             if m != 0 {
                 if cfg!(target_endian = "little") {
-                    pos += (m.trailing_zeros() >> 3) as usize;
+                    let k = (m.trailing_zeros() >> 3) as usize;
+                    if k > 0 {
+                        let mask = (1u64 << (k * 8)) - 1;
+                        non_ascii |= w & mask & 0x8080_8080_8080_8080;
+                    }
+                    p += k;
                 }
                 break;
             }
-            pos += 8;
+            non_ascii |= w & 0x8080_8080_8080_8080;
+            p += 8;
         }
     }
-    while pos < len {
-        let b = bytes[pos];
+    while p < len {
+        let b = bytes[p];
         if b <= b'<' {
             if b == b'<' {
-                if let Some(close) = bytes.get(pos..pos + 6)
-                    && close[1] == b'/'
-                    && close[2] == b'w'
-                    && close[3] == b':'
-                    && close[4] == b't'
-                    && close[5] == b'>'
-                {
-                    return Some((start, pos - start, pos + 6));
+                if eq12(bytes, p, b"</w:t></w:r>") {
+                    let tl = p - start;
+                    return (tl <= FastRun::LEN_MASK as usize).then_some((
+                        start,
+                        tl,
+                        FastRun::pack_len_flags(tl, non_ascii == 0, false),
+                        has_space_attr,
+                        p + 12,
+                    ));
                 }
                 return None;
             }
-            if b == b'&' || b == b'\r' {
+            if b == b'&' {
+                return scan_wt_run_close_entities(
+                    bytes,
+                    source,
+                    start,
+                    p,
+                    non_ascii,
+                    has_space_attr,
+                    decoded,
+                );
+            }
+            if b == b'\r' {
                 return None;
             }
+        } else if b >= 0x80 {
+            non_ascii = 1;
         }
-        pos += 1;
+        p += 1;
     }
     None
 }
 
-#[inline(always)]
-fn scan_fused_wr_wt_plain(bytes: &[u8], pos: usize) -> Option<(usize, usize, usize, usize, usize)> {
-    const WT_OPEN_LEN: usize = 26; // b"<w:t xml:space=\"preserve\">"
-    let head = bytes.get(pos..pos + WT_OPEN_LEN)?;
-    if load_u64_slice(&head[..8]) != u64::from_ne_bytes(*b"<w:t xml")
-        || load_u64_slice(&head[8..16]) != u64::from_ne_bytes(*b":space=\"")
-        || load_u64_slice(&head[16..24]) != u64::from_ne_bytes(*b"preserve")
-        || head[24] != b'"'
-        || head[25] != b'>'
-    {
-        return None;
+/// Entity-decoding slow tail for [`scan_wt_run_close`] so runs containing `&quot;`,
+/// `&amp;`, `&lt;`, `&gt;`, `&apos;`, or numeric character references stay on
+/// the zero-arena fast path.
+fn scan_wt_run_close_entities(
+    bytes: &[u8],
+    source: &str,
+    start: usize,
+    mut p: usize,
+    mut non_ascii: u64,
+    has_space_attr: bool,
+    decoded: &mut String,
+) -> Option<(usize, usize, u32, bool, usize)> {
+    let dec_start = decoded.len();
+    if p > start {
+        decoded.push_str(&source[start..p]);
     }
-    let (text_start, text_len, t_close_end) = scan_fused_wt_plain(bytes, pos + WT_OPEN_LEN)?;
-    let r_close = bytes.get(t_close_end..t_close_end + 6)?;
-    if r_close[0] == b'<'
-        && r_close[1] == b'/'
-        && r_close[2] == b'w'
-        && r_close[3] == b':'
-        && r_close[4] == b'r'
-        && r_close[5] == b'>'
-    {
-        Some((pos, text_start, text_len, t_close_end, t_close_end + 6))
+    let len = bytes.len();
+    let mut copy_start = p;
+    while p < len {
+        let b = bytes[p];
+        if b <= b'<' {
+            if b == b'<' {
+                if eq12(bytes, p, b"</w:t></w:r>") {
+                    if p > copy_start {
+                        decoded.push_str(&source[copy_start..p]);
+                    }
+                    let tl = decoded.len() - dec_start;
+                    if decoded.len() > MAX_INDEX || tl > FastRun::LEN_MASK as usize {
+                        decoded.truncate(dec_start);
+                        return None;
+                    }
+                    return Some((
+                        dec_start,
+                        tl,
+                        FastRun::pack_len_flags(tl, non_ascii == 0, true),
+                        has_space_attr,
+                        p + 12,
+                    ));
+                }
+                decoded.truncate(dec_start);
+                return None;
+            }
+            if b == b'&' {
+                if p > copy_start {
+                    decoded.push_str(&source[copy_start..p]);
+                }
+                let semi_limit = (p + 32).min(len);
+                let mut semi = p + 1;
+                while semi < semi_limit && bytes[semi] != b';' {
+                    if bytes[semi] == b'<' || bytes[semi] == b'&' {
+                        decoded.truncate(dec_start);
+                        return None;
+                    }
+                    semi += 1;
+                }
+                if semi >= semi_limit || bytes[semi] != b';' {
+                    decoded.truncate(dec_start);
+                    return None;
+                }
+                let name = &source[p + 1..semi];
+                let ch = match name {
+                    "amp" => '&',
+                    "lt" => '<',
+                    "gt" => '>',
+                    "quot" => '"',
+                    "apos" => '\'',
+                    _ if name.starts_with('#') => match parse_char_ref(&name[1..]) {
+                        Some(c) => {
+                            if !c.is_ascii() {
+                                non_ascii = 1;
+                            }
+                            c
+                        }
+                        None => {
+                            decoded.truncate(dec_start);
+                            return None;
+                        }
+                    },
+                    _ => {
+                        decoded.truncate(dec_start);
+                        return None;
+                    }
+                };
+                decoded.push(ch);
+                p = semi + 1;
+                copy_start = p;
+                continue;
+            }
+            if b == b'\r' {
+                decoded.truncate(dec_start);
+                return None;
+            }
+        } else if b >= 0x80 {
+            non_ascii = 1;
+        }
+        p += 1;
+    }
+    decoded.truncate(dec_start);
+    None
+}
+
+/// Scans `<w:TAG w:val="..." />` or `<w:TAG w:val="..."/>` given `prefix = b"<w:TAG w:val=\""`.
+fn scan_w_val_tag(
+    bytes: &[u8],
+    pos: usize,
+    prefix: &[u8],
+    max_attr_bytes: usize,
+) -> Option<(usize, usize, usize)> {
+    let val_start = pos + prefix.len();
+    let head = bytes.get(pos..val_start)?;
+    let mut k = 0;
+    while k < prefix.len() {
+        if head[k] != prefix[k] {
+            return None;
+        }
+        k += 1;
+    }
+    let (val_len, after) = scan_quoted_plain(bytes, val_start, max_attr_bytes)?;
+    let tail = bytes.get(after..)?;
+    if tail.len() >= 2 && tail[0] == b'/' && tail[1] == b'>' {
+        Some((val_start, val_len, after + 2))
+    } else if tail.len() >= 3 && tail[0] == b' ' && tail[1] == b'/' && tail[2] == b'>' {
+        Some((val_start, val_len, after + 3))
     } else {
         None
     }
 }
 
-#[inline(always)]
-fn scan_fused_style_prop(
-    bytes: &[u8],
-    pos: usize,
-    is_ppr: bool,
-    max_attr_bytes: usize,
-) -> Option<(usize, usize, usize, usize, usize)> {
-    // Matches `<w:pStyle w:val="..." />` + `</w:pPr>` or `<w:rStyle w:val="..." />` + `</w:rPr>`.
-    const OPEN_LEN: usize = 17;
-    let head = bytes.get(pos..pos + OPEN_LEN)?;
-    let expected_kind = if is_ppr { b'p' } else { b'r' };
-    if head[0] != b'<'
-        || head[1] != b'w'
-        || head[2] != b':'
-        || head[3] != expected_kind
-        || load_u64_slice(&head[4..12]) != u64::from_ne_bytes(*b"Style w:")
-        || head[12] != b'v'
-        || head[13] != b'a'
-        || head[14] != b'l'
-        || head[15] != b'='
-        || head[16] != b'"'
-    {
-        return None;
+fn scan_empty_tag(bytes: &[u8], pos: usize, open: &[u8]) -> Option<usize> {
+    let after = pos + open.len();
+    let head = bytes.get(pos..after)?;
+    let mut k = 0;
+    while k < open.len() {
+        if head[k] != open[k] {
+            return None;
+        }
+        k += 1;
     }
-    let val_start = pos + OPEN_LEN;
+    let tail = bytes.get(after..)?;
+    if tail.len() >= 2 && tail[0] == b'/' && tail[1] == b'>' {
+        Some(after + 2)
+    } else if tail.len() >= 3 && tail[0] == b' ' && tail[1] == b'/' && tail[2] == b'>' {
+        Some(after + 3)
+    } else {
+        None
+    }
+}
+
+fn scan_quoted_plain(
+    bytes: &[u8],
+    val_start: usize,
+    max_attr_bytes: usize,
+) -> Option<(usize, usize)> {
     let len = bytes.len();
     let mut p = val_start;
     while p < len {
@@ -3245,38 +3080,306 @@ fn scan_fused_style_prop(
         if b <= b'<' {
             if b == b'"' {
                 let val_len = p - val_start;
-                if val_len > max_attr_bytes {
-                    return None;
-                }
-                let after = p + 1;
-                let child_end =
-                    if after + 1 < len && bytes[after] == b'/' && bytes[after + 1] == b'>' {
-                        after + 2
-                    } else if after + 2 < len
-                        && bytes[after] == b' '
-                        && bytes[after + 1] == b'/'
-                        && bytes[after + 2] == b'>'
-                    {
-                        after + 3
-                    } else {
-                        return None;
-                    };
-                let close = bytes.get(child_end..child_end + 8)?;
-                let expected_close = if is_ppr {
-                    u64::from_ne_bytes(*b"</w:pPr>")
-                } else {
-                    u64::from_ne_bytes(*b"</w:rPr>")
-                };
-                if load_u64_slice(close) == expected_close {
-                    return Some((pos, val_start, val_len, child_end, child_end + 8));
-                }
-                return None;
+                return (val_len <= max_attr_bytes).then_some((val_len, p + 1));
             }
             if b == b'&' || b == b'<' {
                 return None;
             }
         }
         p += 1;
+    }
+    None
+}
+
+#[inline]
+fn parse_fast_i64(bytes: &[u8]) -> Option<i64> {
+    if bytes.is_empty() || bytes.len() > 18 {
+        return None;
+    }
+    let (neg, digits) = if bytes[0] == b'-' {
+        (true, &bytes[1..])
+    } else {
+        (false, bytes)
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    let mut val = 0i64;
+    for &b in digits {
+        let d = b.wrapping_sub(b'0');
+        if d > 9 {
+            return None;
+        }
+        val = val * 10 + i64::from(d);
+    }
+    Some(if neg { -val } else { val })
+}
+
+/// Scans a common `<w:p>...</w:p>` paragraph directly from validated XML bytes
+/// into `runs` without allocating `Arena` nodes. Returns `None` on any uncommon
+/// construct so the caller falls back cleanly to the general DOM path.
+#[allow(clippy::too_many_arguments)]
+fn scan_fast_para(
+    bytes: &[u8],
+    source: &str,
+    tag_start: usize,
+    r_bound: bool,
+    max_attr_bytes: usize,
+    runs: &mut Vec<FastRun>,
+    links: &mut Vec<FastLink>,
+    decoded: &mut String,
+) -> Option<FastPara> {
+    runs.clear();
+    links.clear();
+    decoded.clear();
+    let mut p = tag_start + 5; // after `<w:p>`
+    let len = bytes.len();
+    let mut add_nodes = 1usize; // `<w:p>`
+    let mut add_bytes = ELEMENT_OVERHEAD_BYTES + 1;
+
+    let mut style_start = 0u32;
+    let mut style_len = 0u32;
+    let mut num_id_start = 0u32;
+    let mut num_id_len = 0u32;
+    let mut ilvl = 0i64;
+    let mut has_num_pr = false;
+
+    // Optional `<w:pPr>...</w:pPr>`.
+    if eq7(bytes, p, b"<w:pPr>") {
+        p += 7;
+        add_nodes += 1;
+        add_bytes += ELEMENT_OVERHEAD_BYTES + 3;
+        if let Some((vs, vl, next)) =
+            scan_w_val_tag(bytes, p, b"<w:pStyle w:val=\"", max_attr_bytes)
+        {
+            style_start = vs as u32;
+            style_len = vl as u32;
+            add_nodes += 2;
+            add_bytes += ELEMENT_OVERHEAD_BYTES + 6 + 5 + vl;
+            p = next;
+        }
+        if eq8(bytes, p, b"<w:numPr") && bytes.get(p + 8) == Some(&b'>') {
+            p += 9;
+            add_nodes += 1;
+            add_bytes += ELEMENT_OVERHEAD_BYTES + 5;
+            if let Some((vs, vl, next)) =
+                scan_w_val_tag(bytes, p, b"<w:ilvl w:val=\"", max_attr_bytes)
+            {
+                ilvl = parse_fast_i64(&bytes[vs..vs + vl])?;
+                add_nodes += 2;
+                add_bytes += ELEMENT_OVERHEAD_BYTES + 4 + 5 + vl;
+                p = next;
+            }
+            let (ns, nl, next) = scan_w_val_tag(bytes, p, b"<w:numId w:val=\"", max_attr_bytes)?;
+            num_id_start = ns as u32;
+            num_id_len = nl as u32;
+            has_num_pr = true;
+            add_nodes += 2;
+            add_bytes += ELEMENT_OVERHEAD_BYTES + 5 + 5 + nl;
+            p = next;
+            if !(eq8(bytes, p, b"</w:numP") && bytes.get(p + 8..p + 10) == Some(b"r>")) {
+                return None;
+            }
+            p += 10;
+        }
+        if !eq8(bytes, p, b"</w:pPr>") {
+            return None;
+        }
+        p += 8;
+    }
+
+    // Scan child runs and hyperlinks up to `</w:p>`.
+    while p < len {
+        if bytes[p] != b'<' {
+            return None;
+        }
+        let next_b = *bytes.get(p + 1)?;
+        if next_b == b'/' {
+            if eq6(bytes, p, b"</w:p>") {
+                return Some(FastPara {
+                    raw_start: tag_start,
+                    raw_end: p + 6,
+                    style_start,
+                    style_len,
+                    num_id_start,
+                    num_id_len,
+                    ilvl,
+                    has_num_pr,
+                    add_nodes,
+                    add_bytes,
+                });
+            }
+            return None;
+        }
+        if eq5(bytes, p, b"<w:r>") {
+            p += 5;
+            add_nodes += 1;
+            add_bytes += ELEMENT_OVERHEAD_BYTES + 1;
+            enum RKind {
+                Text(FastTextKind),
+                Styled(u32, u32),
+            }
+            // Dispatch on `<w:X` using inline u32 compare so the dominant plain `<w:t>` case
+            // does zero wasted checks for `<w:rPr>` or `<w:br>`.
+            let kind = match bytes.get(p..p + 4).map(load_u32_slice) {
+                Some(w) if w == u32::from_ne_bytes(*b"<w:t") => {
+                    if is_wt_space_run(bytes, p) {
+                        add_nodes += 3;
+                        add_bytes += ELEMENT_OVERHEAD_BYTES + 1 + 9 + 8 + 1;
+                        runs.push(FastRun::Space);
+                        p += 39;
+                        continue;
+                    }
+                    RKind::Text(FastTextKind::Plain)
+                }
+                Some(w) if w == u32::from_ne_bytes(*b"<w:r") && eq7(bytes, p, b"<w:rPr>") => {
+                    p += 7;
+                    add_nodes += 1;
+                    add_bytes += ELEMENT_OVERHEAD_BYTES + 3;
+                    let k = match bytes.get(p + 3) {
+                        Some(&b'r') => {
+                            let (vs, vl, next) =
+                                scan_w_val_tag(bytes, p, b"<w:rStyle w:val=\"", max_attr_bytes)?;
+                            add_nodes += 2;
+                            add_bytes += ELEMENT_OVERHEAD_BYTES + 6 + 5 + vl;
+                            p = next;
+                            RKind::Styled(vs as u32, vl as u32)
+                        }
+                        Some(&b'b') => {
+                            p = scan_empty_tag(bytes, p, b"<w:b")?;
+                            add_nodes += 1;
+                            add_bytes += ELEMENT_OVERHEAD_BYTES + 1;
+                            if let Some(next2) = scan_empty_tag(bytes, p, b"<w:bCs") {
+                                add_nodes += 1;
+                                add_bytes += ELEMENT_OVERHEAD_BYTES + 3;
+                                p = next2;
+                            }
+                            RKind::Text(FastTextKind::Bold)
+                        }
+                        Some(&b'i') => {
+                            p = scan_empty_tag(bytes, p, b"<w:i")?;
+                            add_nodes += 1;
+                            add_bytes += ELEMENT_OVERHEAD_BYTES + 1;
+                            if let Some(next2) = scan_empty_tag(bytes, p, b"<w:iCs") {
+                                add_nodes += 1;
+                                add_bytes += ELEMENT_OVERHEAD_BYTES + 3;
+                                p = next2;
+                            }
+                            RKind::Text(FastTextKind::Italic)
+                        }
+                        _ => return None,
+                    };
+                    if !eq8(bytes, p, b"</w:rPr>") {
+                        return None;
+                    }
+                    p += 8;
+                    k
+                }
+                Some(w) if w == u32::from_ne_bytes(*b"<w:b") => {
+                    let after_br = scan_empty_tag(bytes, p, b"<w:br")?;
+                    if !eq6(bytes, after_br, b"</w:r>") {
+                        return None;
+                    }
+                    add_nodes += 1;
+                    add_bytes += ELEMENT_OVERHEAD_BYTES + 2;
+                    runs.push(FastRun::LineBreak);
+                    p = after_br + 6;
+                    continue;
+                }
+                _ => return None,
+            };
+            let (ts, tl, len_flags, has_space, after_r) =
+                scan_wt_run_close(bytes, source, p, decoded)?;
+            add_nodes += 1 + usize::from(has_space) + usize::from(tl > 0);
+            add_bytes += ELEMENT_OVERHEAD_BYTES + 1 + if has_space { 9 + 8 } else { 0 } + tl;
+            let run = match kind {
+                RKind::Text(tk) => FastRun::Text {
+                    kind: tk,
+                    text_start: ts as u32,
+                    text_len_and_flags: len_flags,
+                },
+                RKind::Styled(style_start, style_len) => FastRun::Styled {
+                    style_start,
+                    style_len,
+                    text_start: ts as u32,
+                    text_len_and_flags: len_flags,
+                },
+            };
+            runs.push(run);
+            p = after_r;
+            continue;
+        }
+        // `<w:hyperlink r:id="..." [w:tooltip="..."]><w:r>[<w:rPr><w:rStyle w:val="..."/></w:rPr>]<w:t ...>TEXT</w:t></w:r></w:hyperlink>`
+        if r_bound
+            && eq8(bytes, p, b"<w:hyper")
+            && eq8(bytes, p + 8, b"link r:i")
+            && bytes.get(p + 16..p + 19) == Some(b"d=\"")
+        {
+            let rid_start = p + 19;
+            let (rid_len, mut hp) = scan_quoted_plain(bytes, rid_start, max_attr_bytes)?;
+            let mut tip_start = 0usize;
+            let mut tip_len = 0usize;
+            let mut has_tip = false;
+            if eq12(bytes, hp, b" w:tooltip=\"") {
+                tip_start = hp + 12;
+                let (tl, after_tip) = scan_quoted_plain(bytes, tip_start, max_attr_bytes)?;
+                tip_len = tl;
+                has_tip = true;
+                hp = after_tip;
+            }
+            if *bytes.get(hp)? != b'>' {
+                return None;
+            }
+            hp += 1;
+            add_nodes += 2 + usize::from(has_tip);
+            add_bytes +=
+                ELEMENT_OVERHEAD_BYTES + 9 + 4 + rid_len + if has_tip { 9 + tip_len } else { 0 };
+            if !eq5(bytes, hp, b"<w:r>") {
+                return None;
+            }
+            hp += 5;
+            add_nodes += 1;
+            add_bytes += ELEMENT_OVERHEAD_BYTES + 1;
+            let mut h_style_start = 0u32;
+            let mut h_style_len = 0u32;
+            if eq7(bytes, hp, b"<w:rPr>") {
+                hp += 7;
+                add_nodes += 1;
+                add_bytes += ELEMENT_OVERHEAD_BYTES + 3;
+                let (vs, vl, next) =
+                    scan_w_val_tag(bytes, hp, b"<w:rStyle w:val=\"", max_attr_bytes)?;
+                if !eq8(bytes, next, b"</w:rPr>") {
+                    return None;
+                }
+                h_style_start = vs as u32;
+                h_style_len = vl as u32;
+                add_nodes += 2;
+                add_bytes += ELEMENT_OVERHEAD_BYTES + 6 + 5 + vl;
+                hp = next + 8;
+            }
+            let (ts, tl, len_flags, has_space, after_r) =
+                scan_wt_run_close(bytes, source, hp, decoded)?;
+            if !(eq8(bytes, after_r, b"</w:hype") && eq6(bytes, after_r + 8, b"rlink>")) {
+                return None;
+            }
+            add_nodes += 1 + usize::from(has_space) + usize::from(tl > 0);
+            add_bytes += ELEMENT_OVERHEAD_BYTES + 1 + if has_space { 9 + 8 } else { 0 } + tl;
+            let link_idx = links.len() as u32;
+            links.push(FastLink {
+                rid_start: rid_start as u32,
+                rid_len: rid_len as u32,
+                tip_start: tip_start as u32,
+                tip_len: tip_len as u32,
+                style_start: h_style_start,
+                style_len: h_style_len,
+                text_start: ts as u32,
+                text_len_and_flags: len_flags,
+            });
+            runs.push(FastRun::Hyperlink(link_idx));
+            p = after_r + 14;
+            continue;
+        }
+        return None;
     }
     None
 }
@@ -3295,114 +3398,6 @@ fn tag_name_ends_with_sect_pr(bytes: &[u8], start: usize) -> bool {
         pos += 1;
     }
     bytes[start..pos].ends_with(b"sectPr")
-}
-
-/// Fast single-pass 32-byte SWAR scan for XML 1.0 illegal characters in a valid UTF-8 string.
-pub(crate) fn first_invalid_xml_char(text: &str) -> Option<(usize, char)> {
-    const LO: u64 = 0x2020_2020_2020_2020;
-    const HI: u64 = 0x8080_8080_8080_8080;
-
-    let bytes = text.as_bytes();
-    let len = bytes.len();
-    let (words, tail) = bytes.as_chunks::<8>();
-    let (quads, rem_words) = words.as_chunks::<4>();
-
-    for (qi, &[c0, c1, c2, c3]) in quads.iter().enumerate() {
-        let w0 = u64::from_ne_bytes(c0);
-        let w1 = u64::from_ne_bytes(c1);
-        let w2 = u64::from_ne_bytes(c2);
-        let w3 = u64::from_ne_bytes(c3);
-        let bad = ((w0 | w0.wrapping_sub(LO))
-            | (w1 | w1.wrapping_sub(LO))
-            | (w2 | w2.wrapping_sub(LO))
-            | (w3 | w3.wrapping_sub(LO)))
-            & HI;
-        if bad != 0
-            && let Err(found) = check_xml_quad(bytes, qi * 32, [c0, c1, c2, c3], [w0, w1, w2, w3])
-        {
-            return Some(found);
-        }
-    }
-
-    let rem_start = quads.len() * 32;
-    for (wi, &chunk) in rem_words.iter().enumerate() {
-        let w = u64::from_ne_bytes(chunk);
-        if ((w | w.wrapping_sub(LO)) & HI) != 0
-            && let Err(found) = check_xml_word(bytes, rem_start + wi * 8, chunk)
-        {
-            return Some(found);
-        }
-    }
-
-    let tail_start = len - tail.len();
-    check_xml_char_slice(bytes, tail_start, len)
-}
-
-#[inline(never)]
-fn check_xml_quad(
-    bytes: &[u8],
-    base: usize,
-    chunks: [[u8; 8]; 4],
-    words: [u64; 4],
-) -> Result<(), (usize, char)> {
-    const LO: u64 = 0x2020_2020_2020_2020;
-    const HI: u64 = 0x8080_8080_8080_8080;
-    for k in 0..4 {
-        let w = words[k];
-        if ((w | w.wrapping_sub(LO)) & HI) != 0 {
-            check_xml_word(bytes, base + k * 8, chunks[k])?;
-        }
-    }
-    Ok(())
-}
-
-#[inline(always)]
-fn check_xml_word(bytes: &[u8], base: usize, chunk: [u8; 8]) -> Result<(), (usize, char)> {
-    for (j, &b) in chunk.iter().enumerate() {
-        if b < 0x20 {
-            if !matches!(b, 0x09 | 0x0A | 0x0D) {
-                return Err((base + j, char::from(b)));
-            }
-        } else if b == 0xEF
-            && let Some(found) = check_nonchar_ef(bytes, base + j)
-        {
-            return Err(found);
-        }
-    }
-    Ok(())
-}
-
-#[cold]
-#[inline(never)]
-fn check_nonchar_ef(bytes: &[u8], i: usize) -> Option<(usize, char)> {
-    if i + 2 < bytes.len() && bytes[i + 1] == 0xBF && matches!(bytes[i + 2], 0xBE | 0xBF) {
-        let ch = if bytes[i + 2] == 0xBE {
-            '\u{FFFE}'
-        } else {
-            '\u{FFFF}'
-        };
-        return Some((i, ch));
-    }
-    None
-}
-
-#[cold]
-#[inline(never)]
-fn check_xml_char_slice(bytes: &[u8], mut i: usize, end: usize) -> Option<(usize, char)> {
-    while i < end {
-        let b = bytes[i];
-        if b < 0x20 {
-            if !matches!(b, 0x09 | 0x0A | 0x0D) {
-                return Some((i, char::from(b)));
-            }
-        } else if b == 0xEF
-            && let Some(found) = check_nonchar_ef(bytes, i)
-        {
-            return Some(found);
-        }
-        i += 1;
-    }
-    None
 }
 
 fn position(input: &str, byte_offset: usize) -> XmlPos {
@@ -3446,6 +3441,7 @@ mod tests {
             false,
             |root, _arena| Ok((root.ns_id(), ())),
             |_sect, _| {},
+            |_fp, _runs, _links, _src, _dec, _| Ok(false),
             |_child, _| Ok(()),
         )
     }

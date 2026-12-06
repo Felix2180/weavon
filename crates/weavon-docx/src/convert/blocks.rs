@@ -8,7 +8,7 @@ use super::formatting::{
     is_space, normalize_inline_list, push_normalized_inline, trim_para_edges_in_place,
 };
 use super::{BodyItem, Converter, ListCounters, ParaMarkChange, ParsedPara, reset_deeper_lists};
-use crate::numbering::ListKind;
+use crate::numbering::{ListKind, ResolvedListItem};
 use crate::styles::{StyleNames, heading_info};
 
 impl<'a, 'b> Converter<'a, 'b> {
@@ -23,17 +23,57 @@ impl<'a, 'b> Converter<'a, 'b> {
 
     pub(super) fn build_blocks_with_origins(
         &mut self,
-        items: Vec<BodyItem>,
+        mut items: Vec<BodyItem>,
+        allow_meta: bool,
+        allow_lists: bool,
+        origins: Option<&mut Vec<Option<Range<usize>>>>,
+    ) -> Result<Vec<Block>> {
+        let mut blocks = Vec::with_capacity(items.len());
+        let mut list_counters = ListCounters::new();
+        self.build_blocks_into(
+            &mut items,
+            allow_meta,
+            allow_lists,
+            origins,
+            &mut list_counters,
+            &mut blocks,
+        )?;
+        Ok(blocks)
+    }
+
+    pub(super) fn build_blocks_into(
+        &mut self,
+        items: &mut Vec<BodyItem>,
         allow_meta: bool,
         allow_lists: bool,
         mut origins: Option<&mut Vec<Option<Range<usize>>>>,
-    ) -> Result<Vec<Block>> {
+        list_counters: &mut ListCounters,
+        blocks: &mut Vec<Block>,
+    ) -> Result<()> {
         let mut item_origins = origins.is_some().then(Vec::new);
+        let mut merged_storage: Vec<BodyItem>;
         // Each item gives its blocks one time, so the branches take the
         // inlines and blocks out of `merged` instead of cloning them.
-        let mut merged = self.merge_tracked_and_dropcap_paragraphs(items, item_origins.as_mut());
-        let mut blocks = Vec::with_capacity(merged.len());
-        let mut list_counters = ListCounters::new();
+        let merged: &mut [BodyItem] = if self.has_mergeable_para {
+            merged_storage = self
+                .merge_tracked_and_dropcap_paragraphs(std::mem::take(items), item_origins.as_mut());
+            &mut merged_storage
+        } else {
+            if let Some(item_origins) = &mut item_origins {
+                item_origins.extend((0..items.len()).map(|index| Some(index..index + 1)));
+            }
+            if self.has_needs_normalize {
+                for item in items.iter_mut() {
+                    if let BodyItem::Para(p) = item
+                        && p.needs_normalize
+                    {
+                        p.inlines = normalize_inline_list(std::mem::take(&mut p.inlines));
+                    }
+                }
+            }
+            items.as_mut_slice()
+        };
+        blocks.reserve(merged.len());
         let mut in_bibl = false;
         let mut idx = 0usize;
 
@@ -82,7 +122,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             };
             if let Some((table_idx, level, caption_idx)) = table {
                 if let Some(level) = level {
-                    reset_deeper_lists(&mut list_counters, level);
+                    reset_deeper_lists(list_counters, level);
                 }
                 let mut table = match &mut merged[table_idx] {
                     BodyItem::Table(table, _) => std::mem::take(table),
@@ -109,7 +149,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                 && let Some(fig) = try_make_figure(&p.inlines, p.caption_blocks())
             {
                 blocks.push(fig);
-                blocks.extend(take_extra(&mut merged, idx));
+                blocks.extend(take_extra(merged, idx));
                 self.needs_post_trim = true;
                 idx += 1;
                 continue;
@@ -121,9 +161,9 @@ impl<'a, 'b> Converter<'a, 'b> {
                 && let Some(fig) =
                     try_make_figure(&p.inlines, &[Block::Para(next_p.inlines.clone())])
             {
-                blocks.extend(take_extra(&mut merged, idx));
+                blocks.extend(take_extra(merged, idx));
                 blocks.push(fig);
-                blocks.extend(take_extra(&mut merged, idx + 1));
+                blocks.extend(take_extra(merged, idx + 1));
                 self.needs_post_trim = true;
                 idx += 2;
                 continue;
@@ -134,7 +174,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     let name = primary_style_name(&p.style_names).unwrap_or("Source Code");
                     let name_text: Text = name.into();
                     let rule = p.rule;
-                    let code = take_source_code_text(&mut merged, idx);
+                    let code = take_source_code_text(merged, idx);
                     blocks.push(Block::div(
                         Attr::new("", vec![], vec![("custom-style".into(), name_text)]),
                         vec![Block::code_block(Attr::default(), code)],
@@ -142,11 +182,11 @@ impl<'a, 'b> Converter<'a, 'b> {
                     if rule {
                         blocks.push(Block::HorizontalRule);
                     }
-                    blocks.extend(take_extra(&mut merged, idx));
+                    blocks.extend(take_extra(merged, idx));
                     idx += 1;
                 } else {
                     let mut rule = p.rule;
-                    let mut joined = take_source_code_text(&mut merged, idx);
+                    let mut joined = take_source_code_text(merged, idx);
                     let mut end = idx + 1;
                     while !rule && let Some(BodyItem::Para(next_p)) = merged.get_mut(end) {
                         if is_source_code_style(&next_p.style_names) {
@@ -164,7 +204,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     if rule {
                         blocks.push(Block::HorizontalRule);
                     }
-                    blocks.extend(take_extra(&mut merged, idx));
+                    blocks.extend(take_extra(merged, idx));
                     idx = end;
                 }
                 continue;
@@ -184,7 +224,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                             && blocks.iter().all(is_meta_div))))
             {
                 let rule = p.rule;
-                blocks.extend(take_extra(&mut merged, idx));
+                blocks.extend(take_extra(merged, idx));
                 if rule {
                     blocks.push(Block::HorizontalRule);
                 } else if self.empty_paragraphs() {
@@ -202,9 +242,9 @@ impl<'a, 'b> Converter<'a, 'b> {
                         vec!["__docx_meta".into()],
                         vec![("key".into(), meta_key.into())],
                     ),
-                    vec![Block::Para(take_inlines(&mut merged, idx))],
+                    vec![Block::Para(take_inlines(merged, idx))],
                 ));
-                blocks.extend(take_extra(&mut merged, idx));
+                blocks.extend(take_extra(merged, idx));
                 idx += 1;
                 continue;
             }
@@ -223,7 +263,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     Vec::new()
                 };
                 let classes = custom_class.into_iter().collect();
-                let mut inlines = take_inlines(&mut merged, idx);
+                let mut inlines = take_inlines(merged, idx);
                 if !self.keep_heading_edges() {
                     trim_para_edges_in_place(&mut inlines);
                 }
@@ -232,29 +272,23 @@ impl<'a, 'b> Converter<'a, 'b> {
                     Attr::new("", classes, attributes),
                     inlines,
                 ));
-                blocks.extend(take_extra(&mut merged, idx));
+                blocks.extend(take_extra(merged, idx));
                 idx += 1;
                 continue;
             }
 
             if is_def_term_style(&p.style_names) {
-                let (dl, next_idx) = self.consume_definition_list(&mut merged, idx);
+                let (dl, next_idx) = self.consume_definition_list(merged, idx);
                 blocks.push(dl);
                 self.needs_post_trim = true;
                 idx = next_idx;
                 continue;
             }
 
-            if allow_lists && let Some((num_id, ilvl, kind)) = self.para_list_info(p) {
-                let (list_block, next_idx) = self.consume_list(
-                    &mut merged,
-                    idx,
-                    &num_id,
-                    ilvl,
-                    kind,
-                    &mut list_counters,
-                    0,
-                )?;
+            if allow_lists && let Some((num_id, ilvl, resolved)) = self.para_list_info(p) {
+                let num_id = Text::from(num_id);
+                let (list_block, next_idx) =
+                    self.consume_list(merged, idx, &num_id, ilvl, resolved, list_counters, 0)?;
                 blocks.push(list_block);
                 idx = next_idx;
                 continue;
@@ -264,7 +298,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                 let style_name = primary_style_name(&p.style_names).map(Text::new);
                 let explicit = p.props.has_explicit_style;
                 let mut rule = p.rule;
-                let mut first_inlines = take_inlines(&mut merged, idx);
+                let mut first_inlines = take_inlines(merged, idx);
                 trim_para_edges_in_place(&mut first_inlines);
                 let mut quote_paras = vec![Block::Para(first_inlines)];
                 let mut end = idx + 1;
@@ -297,7 +331,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                 if rule {
                     blocks.push(Block::HorizontalRule);
                 }
-                blocks.extend(take_extra(&mut merged, idx));
+                blocks.extend(take_extra(merged, idx));
                 idx = end;
                 continue;
             }
@@ -309,8 +343,8 @@ impl<'a, 'b> Converter<'a, 'b> {
                 None
             };
             let rule = p.rule;
-            blocks.extend(take_extra(&mut merged, idx));
-            let mut inlines = take_inlines(&mut merged, idx);
+            blocks.extend(take_extra(merged, idx));
+            let mut inlines = take_inlines(merged, idx);
             trim_para_edges_in_place(&mut inlines);
             let para = if is_compact {
                 Block::Plain(inlines)
@@ -337,7 +371,8 @@ impl<'a, 'b> Converter<'a, 'b> {
             idx,
             blocks.len(),
         );
-        Ok(blocks)
+        items.clear();
+        Ok(())
     }
 
     /// Merges adjacent paragraphs for tracked paragraph-mark changes (with a Space)
@@ -473,13 +508,17 @@ impl<'a, 'b> Converter<'a, 'b> {
         out
     }
 
-    pub(super) fn para_list_info(&self, p: &ParsedPara) -> Option<(Text, i64, ListKind)> {
+    #[inline]
+    pub(super) fn para_list_info<'s, 'p>(
+        &'s self,
+        p: &'p ParsedPara,
+    ) -> Option<(&'p str, i64, ResolvedListItem<'s>)> {
         if p.style_names.is_heading() {
             return None;
         }
         let num_pr = p.props.num_pr.as_ref()?;
-        let kind = self.numbering.resolve(&num_pr.num_id, num_pr.ilvl)?;
-        Some((num_pr.num_id.clone(), num_pr.ilvl, kind))
+        let resolved = self.numbering.resolve_full(&num_pr.num_id, num_pr.ilvl)?;
+        Some((num_pr.num_id.as_str(), num_pr.ilvl, resolved))
     }
 
     fn consume_definition_list(&self, items: &mut [BodyItem], start_idx: usize) -> (Block, usize) {
@@ -520,13 +559,13 @@ impl<'a, 'b> Converter<'a, 'b> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn consume_list(
-        &self,
+    fn consume_list<'s>(
+        &'s self,
         items: &mut [BodyItem],
         start_idx: usize,
         root_num_id: &str,
         root_ilvl: i64,
-        root_kind: ListKind,
+        root_resolved: ResolvedListItem<'s>,
         counters: &mut ListCounters,
         list_depth: usize,
     ) -> Result<(Block, usize)> {
@@ -538,14 +577,12 @@ impl<'a, 'b> Converter<'a, 'b> {
         }
         let mut list_items: Vec<Vec<Block>> = Vec::new();
         let mut idx = start_idx;
-        let abstract_id = self
-            .numbering
-            .abstract_id(root_num_id)
-            .unwrap_or(root_num_id);
+        let root_kind = root_resolved.kind;
+        let abstract_id = root_resolved.abstract_id;
 
         let effective_start = match &root_kind {
             ListKind::Ordered { start, .. } => {
-                if self.numbering.has_start_override(root_num_id, root_ilvl) {
+                if root_resolved.has_start_override {
                     *start
                 } else if let Some(&prev) = counters
                     .get(&root_ilvl)
@@ -568,7 +605,13 @@ impl<'a, 'b> Converter<'a, 'b> {
             let BodyItem::Para(p) = &mut items[idx] else {
                 break;
             };
-            if let Some((num_id, ilvl, kind)) = self.para_list_info(p) {
+            let list_info = if idx == start_idx {
+                Some((root_num_id, root_ilvl, root_resolved))
+            } else {
+                self.para_list_info(p)
+            };
+            if let Some((num_id, ilvl, resolved)) = list_info {
+                let kind = resolved.kind;
                 if ilvl < root_ilvl {
                     break;
                 }
@@ -588,11 +631,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                                 delim: d2,
                                 ..
                             },
-                        ) => {
-                            s1 == s2
-                                && d1 == d2
-                                && self.numbering.abstract_id(&num_id) == Some(abstract_id)
-                        }
+                        ) => s1 == s2 && d1 == d2 && resolved.abstract_id == abstract_id,
                         _ => false,
                     };
                     if !compatible && idx > start_idx {
@@ -623,17 +662,18 @@ impl<'a, 'b> Converter<'a, 'b> {
                     item_indent = p
                         .props
                         .direct_indent_left
-                        .or_else(|| self.numbering.indent(&num_id, ilvl))
+                        .or(resolved.indent)
                         .or(p.props.indent_left);
                     item_count += 1;
                     idx += 1;
                 } else {
+                    let nested_num_id = Text::from(num_id);
                     let (nested, next_idx) = self.consume_list(
                         items,
                         idx,
-                        &num_id,
+                        &nested_num_id,
                         ilvl,
-                        kind,
+                        resolved,
                         counters,
                         list_depth + 1,
                     )?;
@@ -875,12 +915,12 @@ fn is_compact_style_name(name: &str) -> bool {
     name.eq_ignore_ascii_case("Compact")
 }
 
-#[inline(always)]
+#[inline]
 fn is_compact_style(names: &StyleNames) -> bool {
     names.is_compact()
 }
 
-#[inline(always)]
+#[inline]
 pub(super) fn is_source_code_style(names: &StyleNames) -> bool {
     names.is_source_code()
 }
@@ -891,17 +931,17 @@ fn caption_blocks(p: &ParsedPara) -> Vec<Block> {
     text.into_iter().chain(rule).collect()
 }
 
-#[inline(always)]
+#[inline]
 pub(super) fn is_caption_style(names: &StyleNames) -> bool {
     names.is_caption()
 }
 
-#[inline(always)]
+#[inline]
 fn is_def_term_style(names: &StyleNames) -> bool {
     names.is_def_term()
 }
 
-#[inline(always)]
+#[inline]
 fn is_def_body_style(names: &StyleNames) -> bool {
     names.is_def_body()
 }

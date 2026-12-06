@@ -17,7 +17,7 @@ use super::{BodyItem, Converter, PartSource, map_read_error, parse_xml_optional}
 use crate::ns::DocxNs;
 use crate::xml::{
     CompactDoc, ElemId, ElemRef, MAX_INDEX, decode_owned_utf8, first_invalid_xml_char,
-    parse_char_ref, prolog_has_doctype,
+    parse_char_ref, prolog_has_doctype, swar_eq_mask,
 };
 
 const MAX_DENSE_RIDS: usize = 16_384;
@@ -49,7 +49,7 @@ impl SpanRef {
         }
     }
 
-    #[inline(always)]
+    #[inline]
     fn resolve<'a>(self, source: &'a str, decoded: &'a str) -> &'a str {
         let start = self.start as usize;
         let len = (self.len_and_src & REL_LEN_MASK) as usize;
@@ -87,7 +87,7 @@ impl RelSpan {
         self.target_start != REL_EMPTY
     }
 
-    #[inline(always)]
+    #[inline]
     fn resolve<'a>(self, source: &'a str, decoded: &'a str) -> RelRef<'a> {
         let external = (self.target_meta & REL_EXTERNAL_BIT) != 0;
         let start = self.target_start as usize;
@@ -123,7 +123,7 @@ pub(super) struct RelsIndex {
 
 impl RelsIndex {
     #[inline]
-    fn get(&self, rid: &str) -> Option<RelRef<'_>> {
+    pub(super) fn get(&self, rid: &str) -> Option<RelRef<'_>> {
         if !self.dense_rids.is_empty()
             && let Some(idx) = parse_dense_rid(rid)
             && let Some(&span) = self.dense_rids.get(idx)
@@ -214,7 +214,7 @@ fn push_decoded_span(decoded: &mut String, s: &str) -> SpanRef {
     SpanRef::from_decoded(start, s.len())
 }
 
-#[inline(always)]
+#[inline]
 fn parse_dense_rid(rid: &str) -> Option<usize> {
     let digits = rid.as_bytes().strip_prefix(b"rId")?;
     if digits.is_empty() || digits.len() > 5 || (digits.len() > 1 && digits[0] == b'0') {
@@ -236,7 +236,7 @@ fn rels_is_ws(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\r' | b'\n')
 }
 
-#[inline(always)]
+#[inline]
 fn rels_skip_ws(bytes: &[u8], mut pos: usize) -> usize {
     while pos < bytes.len() && rels_is_ws(bytes[pos]) {
         pos += 1;
@@ -459,7 +459,10 @@ fn parse_rels_body(
             np += 1;
         }
         let tag_name = &bytes[name_start..np];
-        if tag_name != b"Relationship" {
+        if tag_name.len() != 12
+            || crate::xml::load_u64_slice(&tag_name[..8]) != u64::from_ne_bytes(*b"Relation")
+            || crate::xml::load_u64_slice(&tag_name[4..12]) != u64::from_ne_bytes(*b"tionship")
+        {
             return false;
         }
 
@@ -523,15 +526,34 @@ fn parse_rels_body(
             pos += 1;
             let vs = pos;
             let mut has_amp = false;
+            if len - pos >= 8 {
+                let q_splat = u64::from_ne_bytes([quote; 8]);
+                let (chunks, _) = bytes[pos..].as_chunks::<8>();
+                for &chunk in chunks {
+                    let w = u64::from_ne_bytes(chunk);
+                    let m = swar_eq_mask(w, q_splat)
+                        | swar_eq_mask(w, 0x2626_2626_2626_2626)
+                        | swar_eq_mask(w, 0x3C3C_3C3C_3C3C_3C3C);
+                    if m != 0 {
+                        if cfg!(target_endian = "little") {
+                            pos += (m.trailing_zeros() >> 3) as usize;
+                        }
+                        break;
+                    }
+                    pos += 8;
+                }
+            }
             while pos < len {
                 let vb = bytes[pos];
-                if vb == quote {
-                    break;
-                }
-                if vb == b'&' {
-                    has_amp = true;
-                } else if vb == b'<' {
-                    return false;
+                if vb <= b'<' {
+                    if vb == quote {
+                        break;
+                    }
+                    if vb == b'&' {
+                        has_amp = true;
+                    } else if vb == b'<' {
+                        return false;
+                    }
                 }
                 pos += 1;
             }
@@ -555,26 +577,35 @@ fn parse_rels_body(
                 sp
             };
 
-            match key {
-                b"Id" => {
+            match key.len() {
+                2 if key[0] == b'I' && key[1] == b'd' => {
                     if id_span.is_some() {
                         return false;
                     }
                     id_span = Some(span);
                 }
-                b"Type" => {
+                4 if key[0] == b'T' && key[1] == b'y' && key[2] == b'p' && key[3] == b'e' => {
                     if kind_span.is_some() {
                         return false;
                     }
                     kind_span = Some(span);
                 }
-                b"Target" => {
+                6 if key[0] == b'T'
+                    && key[1] == b'a'
+                    && key[2] == b'r'
+                    && key[3] == b'g'
+                    && key[4] == b'e'
+                    && key[5] == b't' =>
+                {
                     if target_span.is_some() {
                         return false;
                     }
                     target_span = Some(span);
                 }
-                b"TargetMode" => {
+                10 if crate::xml::load_u64_slice(&key[..8]) == u64::from_ne_bytes(*b"TargetMo")
+                    && key[8] == b'd'
+                    && key[9] == b'e' =>
+                {
                     if seen_target_mode {
                         return false;
                     }
@@ -852,7 +883,7 @@ pub(super) enum NoteKind {
 }
 
 impl<'a, 'b> Converter<'a, 'b> {
-    #[inline(always)]
+    #[inline]
     pub(super) fn in_expanded_note_or_comment(&self) -> bool {
         !self.active_notes[0].is_empty()
             || !self.active_notes[1].is_empty()
@@ -873,7 +904,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(())
     }
 
-    #[inline(always)]
+    #[inline]
     pub(super) fn run_text<'d>(&mut self, element: ElemRef<'d>) -> Result<Cow<'d, str>> {
         if self.in_expanded_note_or_comment() {
             self.charge_expanded_text(element)?;

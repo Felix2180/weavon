@@ -18,42 +18,13 @@ impl<'a, 'b> Converter<'a, 'b> {
         let mut atoms = std::mem::take(&mut self.run_atoms);
         let text_buf = std::mem::take(&mut self.run_text_buf);
         let mut scratch = std::mem::take(&mut self.inline_scratch);
-        let res = self.render_items_top(items, &mut atoms, &text_buf, &mut scratch);
+        scratch.clear();
+        let res = self.render_items_into(items, &mut atoms, &text_buf, &mut scratch);
         scratch.clear();
         self.inline_scratch = scratch;
         self.run_text_buf = text_buf;
         self.run_atoms = atoms;
         res
-    }
-
-    fn render_items_top(
-        &self,
-        items: &mut Vec<RawInline>,
-        atoms: &mut [RunAtom],
-        text_buf: &str,
-        scratch: &mut Vec<Inline>,
-    ) -> (Vec<Inline>, bool) {
-        scratch.clear();
-        if let [
-            RawInline::Run {
-                props,
-                atoms: range,
-            },
-        ] = items.as_slice()
-            && !props.has_formatting()
-            && atoms[range.clone()]
-                .iter()
-                .all(|atom| !matches!(atom, RunAtom::Inline(_)))
-        {
-            let range = range.clone();
-            push_atom_range(atoms, text_buf, range, scratch, 0);
-            items.clear();
-            let mut out = Vec::with_capacity(scratch.len());
-            out.append(scratch);
-            return (out, false);
-        }
-
-        self.render_items_into(items, atoms, text_buf, scratch)
     }
 
     fn render_items(
@@ -400,7 +371,9 @@ fn push_atom_range(
     let mut saw_inline = false;
     for atom in &mut atoms[range] {
         match take_atom(atom) {
-            RunAtom::Text(r) => push_text_tokens(&text_buf[r], out, floor),
+            RunAtom::Text(r) => {
+                let _ = push_text_tokens(&text_buf[r], out, floor);
+            }
             RunAtom::Tab => push_merging_space_after(out, floor, Inline::Space),
             RunAtom::LineBreak => out.push(Inline::LineBreak),
             RunAtom::Inline(inline) => {
@@ -425,36 +398,25 @@ pub(super) fn tokenize_plain_inlines(text: &str) -> Vec<Inline> {
 
 pub(super) fn tokenize_text_preserving_edges(text: &str) -> Vec<Inline> {
     let mut out = Vec::new();
-    let mut buf = Text::default();
-
-    for ch in text.chars() {
-        if matches!(ch, ' ' | '\t' | '\n' | '\r') {
-            if !buf.is_empty() {
-                out.push(Inline::Str(std::mem::take(&mut buf)));
-            }
-            let space = if matches!(ch, '\n' | '\r') {
-                Inline::SoftBreak
-            } else {
-                Inline::Space
-            };
-            push_merging_space(&mut out, space);
-        } else {
-            buf.push(ch);
-        }
-    }
-    if !buf.is_empty() {
-        out.push(Inline::Str(buf));
-    }
+    push_text_tokens(text, &mut out, 0);
     out
 }
 
 /// Pushes the tokens of `tokenize_text_preserving_edges(text)` with
 /// [`push_normalized_after`]. The result is the same: the normalization
 /// merges adjacent spaces as the tokenizer does.
-pub(super) fn push_text_tokens(text: &str, out: &mut Vec<Inline>, floor: usize) {
+/// Returns `true` if at least one non-whitespace `Inline::Str` token was emitted.
+#[inline]
+pub(super) fn push_text_tokens(text: &str, out: &mut Vec<Inline>, floor: usize) -> bool {
     let bytes = text.as_bytes();
+    if bytes.len() == 1 && bytes[0] == b' ' {
+        push_merging_space_after(out, floor, Inline::Space);
+        return false;
+    }
     let len = bytes.len();
     let mut i = 0;
+    let mut pushed_word = false;
+    let mut can_merge_prev_str = out.len() > floor && matches!(out.last(), Some(Inline::Str(_)));
     while i < len {
         let start = i;
         while i < len {
@@ -465,16 +427,24 @@ pub(super) fn push_text_tokens(text: &str, out: &mut Vec<Inline>, floor: usize) 
             i += 1;
         }
         if i > start {
+            pushed_word = true;
             let word = &text[start..i];
-            if start == 0
-                && out.len() > floor
-                && let Some(Inline::Str(prev)) = out.last_mut()
-            {
-                prev.push_str(word);
+            if can_merge_prev_str {
+                can_merge_prev_str = false;
+                if let Some(Inline::Str(prev)) = out.last_mut() {
+                    prev.push_str(word);
+                }
             } else {
                 out.push(Inline::Str(Text::from(word)));
             }
+            // Fast path: single ASCII space between two non-whitespace words.
+            if i + 1 < len && bytes[i] == b' ' && bytes[i + 1] > b' ' {
+                out.push(Inline::Space);
+                i += 1;
+                continue;
+            }
         }
+        can_merge_prev_str = false;
         if i < len {
             let ws_start = i;
             let mut is_soft = false;
@@ -502,6 +472,7 @@ pub(super) fn push_text_tokens(text: &str, out: &mut Vec<Inline>, floor: usize) 
             }
         }
     }
+    pushed_word
 }
 
 #[inline(always)]
@@ -638,7 +609,7 @@ fn formatted_parts_mut(inline: &mut Inline) -> Option<(FmtTag, &mut Vec<Inline>)
 
 /// Returns `true` if [`push_normalized_inline`] changes `prev` when it
 /// pushes `next` after it, instead of only pushing `next`.
-#[inline(always)]
+#[inline]
 fn merges(prev: &Inline, next: &Inline) -> bool {
     match (prev, next) {
         (Inline::Str(_), Inline::Str(_)) => true,
@@ -1044,6 +1015,7 @@ mod tests {
             has_tracked_changes: false,
             has_comments: false,
             has_mergeable_para: false,
+            has_bibl: false,
             has_needs_normalize: false,
             has_meta_divs: false,
             has_headings: false,

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 
 use weavon_archive::opc::{self, Relationship};
-use weavon_archive::xml::{self, XmlDoc, XmlElement, XmlError, XmlLimits, XmlNode, XmlOptions};
+use weavon_archive::xml::{self, XmlDoc, XmlElement, XmlError, XmlLimits, XmlOptions};
 use weavon_archive::zip::{Archive, ArchiveLimits};
 use weavon_ast::{Block, ColSpec, Row, Table, TableBody, TableHead};
 use weavon_core::{Context, Error, Limits, PathKind, Result, SourcePackage};
@@ -131,12 +131,7 @@ impl DerefMut for PartXml {
 impl Drop for PartXml {
     fn drop(&mut self) {
         // The caller can set an XML depth greater than the default.
-        let mut pending = std::mem::take(&mut self.0.root.children);
-        while let Some(node) = pending.pop() {
-            if let XmlNode::Element(mut element) = node {
-                pending.append(&mut element.children);
-            }
-        }
+        xml::drop_nodes(std::mem::take(&mut self.0.root.children));
     }
 }
 

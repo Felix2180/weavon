@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use weavon_archive::opc::Relationship;
 use weavon_archive::xml::XmlElement;
@@ -147,6 +147,16 @@ fn open_worksheet<'a>(
     }))
 }
 
+fn lookup_shared_string<'a>(value: &str, strings: &'a [SharedText]) -> Option<&'a SharedText> {
+    let (negative, digits) = number_lexeme(value);
+    let (digits, radix) = radix_prefix(digits);
+    integer_digits(digits, radix)
+        .then(|| usize::from_str_radix(digits, radix).ok())
+        .flatten()
+        .filter(|index| !negative || *index == 0)
+        .and_then(|index| strings.get(index))
+}
+
 fn cell_has_value(cell: &XmlElement, ns: &str, strings: &[SharedText]) -> bool {
     match cell.attr_unqualified("t") {
         Some("inlineStr") => cell
@@ -154,8 +164,7 @@ fn cell_has_value(cell: &XmlElement, ns: &str, strings: &[SharedText]) -> bool {
             .is_some_and(|item| !shared_text(item, ns, true).is_empty()),
         Some("s") => cell
             .child(ns, "v")
-            .and_then(|v| v.text().trim().parse::<usize>().ok())
-            .and_then(|idx| strings.get(idx))
+            .and_then(|v| lookup_shared_string(&v.text(), strings))
             .is_some_and(|s| !s.text.is_empty()),
         _ => cell.child(ns, "v").is_some_and(|v| !v.text().is_empty()),
     }
@@ -556,14 +565,7 @@ fn decode_sheet_value(
     }
 
     if cell_type == Some("s") {
-        let (negative, digits) = number_lexeme(&value);
-        let (digits, radix) = radix_prefix(digits);
-        let shared = integer_digits(digits, radix)
-            .then(|| usize::from_str_radix(digits, radix).ok())
-            .flatten()
-            .filter(|index| !negative || *index == 0)
-            .and_then(|index| strings.get(index));
-        return if let Some(shared) = shared {
+        return if let Some(shared) = lookup_shared_string(&value, strings) {
             *remaining_text = remaining_text
                 .checked_sub(shared.bytes)
                 .ok_or_else(|| package.error("Shared strings exceed the output limit"))?;
@@ -693,15 +695,14 @@ impl BinaryReader for XlsxReader {
                 Attr::new(format!("sheet-{}", index + 1), vec![], vec![]),
                 text_inlines(sheet.attr_unqualified("name").unwrap_or_default()),
             ));
-            let merges = parse_merges(&xml.root, ns);
             if let Some(data) = xml.root.child(ns, "sheetData")
                 && let Some(table) = sheet_table(
                     &package,
+                    &xml.root,
                     data,
                     ns,
                     &strings,
                     &styles,
-                    &merges,
                     date1904,
                     &mut remaining_cells,
                     &mut remaining_text,
@@ -882,11 +883,31 @@ fn font_styles(root: &XmlElement, ns: &str) -> Vec<Font> {
 }
 
 type CellPos = (usize, usize);
-type MergeMap = (HashMap<CellPos, CellPos>, HashSet<CellPos>);
 
-fn parse_merges(root: &XmlElement, ns: &str) -> MergeMap {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct MergeRect {
+    row_start: usize,
+    col_start: usize,
+    row_end: usize,
+    col_end: usize,
+    has_anchor_at_start: bool,
+}
+
+struct ClippedMerges {
+    spans: HashMap<CellPos, (usize, usize)>,
+    rects: Vec<MergeRect>,
+}
+
+fn parse_clipped_merges(
+    root: &XmlElement,
+    ns: &str,
+    first_row: usize,
+    last_row: usize,
+    first_col: usize,
+    last_col: usize,
+) -> ClippedMerges {
     let mut spans = HashMap::new();
-    let mut covered = HashSet::new();
+    let mut rects = Vec::new();
     for merge in root
         .child(ns, "mergeCells")
         .into_iter()
@@ -904,16 +925,30 @@ fn parse_merges(root: &XmlElement, ns: &str) -> MergeMap {
         if r2 < r1 || c2 < c1 {
             continue;
         }
-        spans.insert((r1, c1), (r2 - r1 + 1, c2 - c1 + 1));
-        for r in r1..=r2 {
-            for c in c1..=c2 {
-                if (r, c) != (r1, c1) {
-                    covered.insert((r, c));
-                }
-            }
+        if r2 < first_row || r1 > last_row || c2 < first_col || c1 > last_col {
+            continue;
+        }
+        let row_start = r1.max(first_row);
+        let row_end = r2.min(last_row);
+        let col_start = c1.max(first_col);
+        let col_end = c2.min(last_col);
+        let has_anchor_at_start = r1 == row_start && c1 == col_start;
+        if has_anchor_at_start {
+            spans.insert((r1, c1), (row_end - row_start + 1, col_end - col_start + 1));
+        }
+        if !has_anchor_at_start || row_start < row_end || col_start < col_end {
+            rects.push(MergeRect {
+                row_start,
+                col_start,
+                row_end,
+                col_end,
+                has_anchor_at_start,
+            });
         }
     }
-    (spans, covered)
+    rects.sort_unstable();
+    rects.dedup();
+    ClippedMerges { spans, rects }
 }
 
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
@@ -1025,11 +1060,11 @@ fn coordinate(value: &str) -> Option<(usize, usize)> {
 #[allow(clippy::too_many_arguments)]
 fn sheet_table(
     package: &Package<'_>,
+    root: &XmlElement,
     data: &XmlElement,
     ns: &str,
     strings: &[SharedText],
     styles: &[Font],
-    merges: &MergeMap,
     date1904: bool,
     remaining_cells: &mut usize,
     remaining_text: &mut u64,
@@ -1052,8 +1087,15 @@ fn sheet_table(
     if occupied.is_empty() {
         return Ok(None);
     }
-    let width = last_col - first_col + 1;
-    let padding = (last_row - first_row + 1)
+    let width = last_col
+        .checked_sub(first_col)
+        .and_then(|span| span.checked_add(1))
+        .ok_or_else(|| package.error("Table exceeds the cell limit"))?;
+    let height = last_row
+        .checked_sub(first_row)
+        .and_then(|span| span.checked_add(1))
+        .ok_or_else(|| package.error("Table exceeds the cell limit"))?;
+    let padding = height
         .checked_mul(width)
         .and_then(|area| area.checked_sub(occupied.len()))
         .ok_or_else(|| package.error("Table exceeds the cell limit"))?;
@@ -1103,26 +1145,79 @@ fn sheet_table(
             contents.insert((row, col), inlines);
         }
     }
-    let (merge_spans, covered_cells) = merges;
-    let rows = (first_row..=last_nonempty).map(|row| Row {
-        cells: (first_col..=last_col)
-            .filter(|&col| !covered_cells.contains(&(row, col)))
-            .map(|col| {
-                let (row_span, col_span) = merge_spans.get(&(row, col)).copied().unwrap_or((1, 1));
-                let row_span = row_span.min(last_nonempty - row + 1);
-                let col_span = col_span.min(last_col - col + 1);
-                Cell {
-                    row_span: row_span as i64,
-                    col_span: col_span as i64,
-                    content: vec![Block::Plain(
-                        contents.remove(&(row, col)).unwrap_or_default(),
-                    )],
-                    ..Cell::default()
+    let merges = parse_clipped_merges(root, ns, first_row, last_nonempty, first_col, last_col);
+    let mut active: Vec<MergeRect> = Vec::new();
+    let mut next_rect = 0usize;
+    let mut raw_intervals: Vec<(usize, usize)> = Vec::new();
+    let mut covered: Vec<(usize, usize)> = Vec::new();
+    let mut rows = Vec::with_capacity(last_nonempty - first_row + 1);
+    for row in first_row..=last_nonempty {
+        active.retain(|rect| rect.row_end >= row);
+        while next_rect < merges.rects.len() && merges.rects[next_rect].row_start <= row {
+            let rect = merges.rects[next_rect];
+            next_rect += 1;
+            if rect.row_end >= row {
+                active.push(rect);
+            }
+        }
+        raw_intervals.clear();
+        for rect in &active {
+            if row == rect.row_start && rect.has_anchor_at_start {
+                if rect.col_start < rect.col_end {
+                    raw_intervals.push((rect.col_start + 1, rect.col_end));
                 }
-            })
-            .collect(),
-        ..Row::default()
-    });
+            } else {
+                raw_intervals.push((rect.col_start, rect.col_end));
+            }
+        }
+        raw_intervals.sort_unstable();
+        covered.clear();
+        for &(start, end) in &raw_intervals {
+            if let Some(last) = covered.last_mut()
+                && start <= last.1.saturating_add(1)
+            {
+                last.1 = last.1.max(end);
+            } else {
+                covered.push((start, end));
+            }
+        }
+        let mut cells = Vec::new();
+        let mut iv_idx = 0usize;
+        let mut col = first_col;
+        while col <= last_col {
+            while iv_idx < covered.len() && covered[iv_idx].1 < col {
+                iv_idx += 1;
+            }
+            if iv_idx < covered.len() && col >= covered[iv_idx].0 {
+                let end = covered[iv_idx].1;
+                iv_idx += 1;
+                match end.checked_add(1) {
+                    Some(next) => {
+                        col = next;
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+            let (row_span, col_span) = merges.spans.get(&(row, col)).copied().unwrap_or((1, 1));
+            cells.push(Cell {
+                row_span: row_span as i64,
+                col_span: col_span as i64,
+                content: vec![Block::Plain(
+                    contents.remove(&(row, col)).unwrap_or_default(),
+                )],
+                ..Cell::default()
+            });
+            match col.checked_add(1) {
+                Some(next) => col = next,
+                None => break,
+            }
+        }
+        rows.push(Row {
+            cells,
+            ..Row::default()
+        });
+    }
     Ok(Some(table(width, rows)))
 }
 
@@ -1164,14 +1259,7 @@ fn read_value(
 ) -> Result<Vec<Inline>> {
     let cell_type = cell.attr_unqualified("t");
     if cell_type == Some("s") {
-        let (negative, digits) = number_lexeme(value);
-        let (digits, radix) = radix_prefix(digits);
-        let shared = integer_digits(digits, radix)
-            .then(|| usize::from_str_radix(digits, radix).ok())
-            .flatten()
-            .filter(|index| !negative || *index == 0)
-            .and_then(|index| strings.get(index));
-        if let Some(shared) = shared {
+        if let Some(shared) = lookup_shared_string(value, strings) {
             *remaining_text = remaining_text
                 .checked_sub(shared.bytes)
                 .ok_or_else(|| package.error("Shared strings exceed the output limit"))?;
@@ -1502,5 +1590,186 @@ mod tests {
         .unwrap();
         assert_eq!(cell_text(&rows[1].cells[1]), "TRUE");
         assert_eq!(cell_text(&rows[2].cells[1]), "FALSE");
+    }
+
+    fn build_workbook_with_strings(sheet_xml: &str, strings_xml: &str) -> Vec<u8> {
+        let mut zip = ArchiveWriter::new();
+        let parts = [
+            (
+                "_rels/.rels",
+                format!(
+                    r#"<Relationships xmlns="{RELS}"><Relationship Id="rId1" Type="{R}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
+                ),
+            ),
+            (
+                "xl/workbook.xml",
+                format!(
+                    r#"<workbook xmlns="{S}" xmlns:r="{R}"><sheets><sheet name="Sheet1" r:id="rId1"/></sheets></workbook>"#
+                ),
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                format!(
+                    r#"<Relationships xmlns="{RELS}"><Relationship Id="rId1" Type="{R}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="{R}/sharedStrings" Target="sharedStrings.xml"/></Relationships>"#
+                ),
+            ),
+            ("xl/worksheets/sheet1.xml", sheet_xml.to_owned()),
+            (
+                "xl/sharedStrings.xml",
+                format!(r#"<sst xmlns="{S}">{strings_xml}</sst>"#),
+            ),
+        ];
+        for (name, body) in parts {
+            zip.write_deflated(name, body.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap()
+    }
+
+    fn read_xlsx_table(bytes: &[u8], context: &mut Context) -> Result<Option<weavon_ast::Table>> {
+        let doc = XlsxReader.read(bytes, &ReaderOptions::default(), context)?;
+        Ok(doc.blocks.into_iter().find_map(|block| match block {
+            Block::Table(table) => Some(*table),
+            _ => None,
+        }))
+    }
+
+    #[test]
+    fn xlsx_merges_normal_overlap_out_of_bounds_and_cell_budget() {
+        // 1. Normal 2x2 merge + horizontal merge in a 3x3 table.
+        let normal_xml = format!(
+            r#"<worksheet xmlns="{S}">
+<sheetData>
+  <row r="1"><c r="A1" t="inlineStr"><is><t>H1</t></is></c><c r="C1" t="inlineStr"><is><t>H3</t></is></c></row>
+  <row r="2"><c r="C2" t="inlineStr"><is><t>R2C3</t></is></c></row>
+  <row r="3"><c r="A3" t="inlineStr"><is><t>R3</t></is></c><c r="C3" t="inlineStr"><is><t>R3C3</t></is></c></row>
+</sheetData>
+<mergeCells count="2">
+  <mergeCell ref="A1:B2"/>
+  <mergeCell ref="A3:B3"/>
+</mergeCells>
+</worksheet>"#
+        );
+        let normal_table = read_xlsx_table(&build_workbook(&normal_xml), &mut Context::pure())
+            .unwrap()
+            .unwrap();
+        assert_eq!(normal_table.col_specs.len(), 3);
+        assert_eq!(normal_table.head.rows.len(), 1);
+        assert_eq!(normal_table.head.rows[0].cells.len(), 2);
+        assert_eq!(normal_table.head.rows[0].cells[0].row_span, 2);
+        assert_eq!(normal_table.head.rows[0].cells[0].col_span, 2);
+        assert_eq!(cell_text(&normal_table.head.rows[0].cells[0]), "H1");
+        assert_eq!(cell_text(&normal_table.head.rows[0].cells[1]), "H3");
+        assert_eq!(normal_table.bodies[0].body.len(), 2);
+        assert_eq!(normal_table.bodies[0].body[0].cells.len(), 1);
+        assert_eq!(cell_text(&normal_table.bodies[0].body[0].cells[0]), "R2C3");
+        assert_eq!(normal_table.bodies[0].body[1].cells.len(), 2);
+        assert_eq!(normal_table.bodies[0].body[1].cells[0].col_span, 2);
+        assert_eq!(cell_text(&normal_table.bodies[0].body[1].cells[0]), "R3");
+
+        // 2. Overlapping merges: B1 is covered by A1:B2 even though B1:C2 starts there.
+        let overlap_xml = format!(
+            r#"<worksheet xmlns="{S}">
+<sheetData>
+  <row r="1"><c r="A1" t="inlineStr"><is><t>A</t></is></c><c r="B1" t="inlineStr"><is><t>B</t></is></c><c r="C1" t="inlineStr"><is><t>C</t></is></c></row>
+  <row r="2"><c r="A2" t="inlineStr"><is><t>D</t></is></c><c r="C2" t="inlineStr"><is><t>F</t></is></c></row>
+</sheetData>
+<mergeCells count="2">
+  <mergeCell ref="A1:B2"/>
+  <mergeCell ref="B1:C2"/>
+</mergeCells>
+</worksheet>"#
+        );
+        let overlap_table = read_xlsx_table(&build_workbook(&overlap_xml), &mut Context::pure())
+            .unwrap()
+            .unwrap();
+        assert_eq!(overlap_table.head.rows[0].cells.len(), 1);
+        assert_eq!(overlap_table.head.rows[0].cells[0].row_span, 2);
+        assert_eq!(overlap_table.head.rows[0].cells[0].col_span, 2);
+        assert_eq!(overlap_table.bodies[0].body[0].cells.len(), 0);
+
+        // 3. Out-of-bounds merge span (huge A1:XFD1048576) clips to emitted table without OOM.
+        let oob_xml = format!(
+            r#"<worksheet xmlns="{S}">
+<sheetData>
+  <row r="1"><c r="A1" t="inlineStr"><is><t>Top</t></is></c><c r="B1" t="inlineStr"><is><t>Right</t></is></c></row>
+  <row r="2"><c r="A2" t="inlineStr"><is><t>Bot</t></is></c><c r="B2" t="inlineStr"><is><t>Corner</t></is></c></row>
+</sheetData>
+<mergeCells count="1"><mergeCell ref="A1:XFD1048576"/></mergeCells>
+</worksheet>"#
+        );
+        let oob_table = read_xlsx_table(&build_workbook(&oob_xml), &mut Context::pure())
+            .unwrap()
+            .unwrap();
+        assert_eq!(oob_table.head.rows[0].cells.len(), 1);
+        assert_eq!(oob_table.head.rows[0].cells[0].row_span, 2);
+        assert_eq!(oob_table.head.rows[0].cells[0].col_span, 2);
+        assert_eq!(oob_table.bodies[0].body[0].cells.len(), 0);
+
+        // Empty sheet with gigantic merge produces no table and no allocation blowup.
+        let empty_merge_xml = format!(
+            r#"<worksheet xmlns="{S}">
+<sheetData/>
+<mergeCells count="1"><mergeCell ref="A1:XFD1048576"/></mergeCells>
+</worksheet>"#
+        );
+        assert!(
+            read_xlsx_table(&build_workbook(&empty_merge_xml), &mut Context::pure())
+                .unwrap()
+                .is_none()
+        );
+
+        // 4. Tight cell budget fails before merge work when implied grid exceeds max_table_cells.
+        let tight_xml = format!(
+            r#"<worksheet xmlns="{S}">
+<sheetData>
+  <row r="1"><c r="A1"><v>1</v></c></row>
+  <row r="5"><c r="E5"><v>2</v></c></row>
+</sheetData>
+<mergeCells count="1"><mergeCell ref="A1:XFD1048576"/></mergeCells>
+</worksheet>"#
+        );
+        let tight_bytes = build_workbook(&tight_xml);
+        let mut ctx = Context::pure();
+        ctx.limits.max_table_cells = 10;
+        let err = read_xlsx_table(&tight_bytes, &mut ctx).unwrap_err();
+        assert!(err.to_string().contains("cell limit"), "{err}");
+
+        // Exact padding budget (25 - 2 = 23) succeeds and clips the huge merge to 5x5.
+        ctx.limits.max_table_cells = 23;
+        let ok_table = read_xlsx_table(&tight_bytes, &mut ctx).unwrap().unwrap();
+        assert_eq!(ok_table.head.rows[0].cells[0].row_span, 5);
+        assert_eq!(ok_table.head.rows[0].cells[0].col_span, 5);
+    }
+
+    #[test]
+    fn extract_sheet_values_unifies_shared_string_radix_lookup_for_truncation() {
+        let xml = format!(
+            r#"<worksheet xmlns="{S}"><sheetData>
+<row r="1"><c r="A1" t="s"><v>0x0</v></c></row>
+<row r="2"><c r="A2" t="s"><v>0x1</v></c></row>
+</sheetData></worksheet>"#
+        );
+        let bytes =
+            build_workbook_with_strings(&xml, "<si><t>First</t></si><si><t>Second</t></si>");
+        let mut ctx = Context::pure();
+        let full = extract_sheet_values(&bytes, None, None, None, None, &mut ctx).unwrap();
+        assert_eq!(
+            full.rows,
+            vec![
+                vec![SheetValue::String("First".into())],
+                vec![SheetValue::String("Second".into())],
+            ]
+        );
+        assert!(!full.truncated);
+
+        // Capping at 1 row must recognize row 2's `0x1` shared-string cell as nonempty.
+        let capped = extract_sheet_values(&bytes, None, None, Some(1), None, &mut ctx).unwrap();
+        assert_eq!(capped.rows, vec![vec![SheetValue::String("First".into())]]);
+        assert!(capped.truncated);
+
+        // Capping at 0 rows must also recognize row 1's `0x0` shared-string cell as nonempty.
+        let zero = extract_sheet_values(&bytes, None, None, Some(0), None, &mut ctx).unwrap();
+        assert!(zero.rows.is_empty());
+        assert!(zero.truncated);
     }
 }

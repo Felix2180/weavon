@@ -649,3 +649,41 @@ fn writer_json_depth_on_two_mib_stack() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn registered_writer_enforces_max_output_size_including_escaping_and_newline() {
+    let Some(weavon_core::Writer::Text(writer)) = super::writer("ipynb") else {
+        panic!("ipynb writer missing");
+    };
+    let doc = Pandoc {
+        blocks: vec![Block::Para(vec![Inline::Str(
+            "quote \"and\" slash \\ line".into(),
+        )])],
+        ..Pandoc::default()
+    };
+    let mut options = WriterOptions::default();
+    options.extensions = default_extensions("ipynb");
+    options.wrap_text = WrapOption::WrapNone;
+
+    let mut ctx = Context::pure();
+    let baseline = writer.write(&doc, &options, &mut ctx).unwrap();
+    let exact_len = baseline.len() as u64;
+    assert!(baseline.ends_with('\n'));
+    assert!(baseline.contains("\\\"and\\\""));
+
+    // Exact serialized byte length (indentation + escaping + trailing newline) must succeed.
+    let mut exact_ctx = Context::pure();
+    exact_ctx.limits.max_output_size = exact_len;
+    let exact = writer.write(&doc, &options, &mut exact_ctx).unwrap();
+    assert_eq!(exact, baseline);
+
+    // One byte less (fails on trailing newline) must return a limit error.
+    let mut short_ctx = Context::pure();
+    short_ctx.limits.max_output_size = exact_len - 1;
+    assert!(writer.write(&doc, &options, &mut short_ctx).is_err());
+
+    // Zero output budget must also fail.
+    let mut zero_ctx = Context::pure();
+    zero_ctx.limits.max_output_size = 0;
+    assert!(writer.write(&doc, &options, &mut zero_ctx).is_err());
+}

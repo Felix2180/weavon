@@ -63,7 +63,7 @@ impl<'a> Read<'a, '_> {
                 continue;
             };
             let tag = name(el);
-            if frame.skip.contains(&tag) || self.has_table_widths && tag == docbook::DBFO {
+            if frame.skip.contains(&tag) {
                 continue;
             }
             flush_plain(&mut frame.plain, &mut frame.out);

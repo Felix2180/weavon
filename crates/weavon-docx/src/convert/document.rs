@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use weavon_ast::{Block, Inline, Meta, MetaValue, Pandoc, Text};
-use weavon_core::shared::{IdentifierSet, auto_identifier};
+use weavon_core::shared::auto_identifier;
 use weavon_core::{Extension, Extensions, ReaderOptions};
 
 use super::formatting::{trim_para_edges, trim_para_edges_in_place};
@@ -143,6 +143,56 @@ pub(super) fn trim_all_block_edges(blocks: &mut [Block], keep_heading_edges: boo
     }
 }
 
+struct DocxIdSet {
+    used: HashSet<Text>,
+    next_suffix: HashMap<Text, usize>,
+}
+
+impl DocxIdSet {
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            used: HashSet::with_capacity(cap),
+            next_suffix: HashMap::new(),
+        }
+    }
+
+    fn unique(&mut self, base: &str) -> Text {
+        let base = if base.is_empty() { "section" } else { base };
+        let key = Text::new(base);
+        if self.used.insert(key.clone()) {
+            return key;
+        }
+        let next = match self.next_suffix.get_mut(base) {
+            Some(next) => next,
+            None => self.next_suffix.entry(key).or_insert(1),
+        };
+        let mut candidate = Text::with_capacity(base.len() + 12);
+        let mut digits = [0u8; 20];
+        loop {
+            candidate.clear();
+            candidate.push_str(base);
+            candidate.push('-');
+            let mut n = *next;
+            *next += 1;
+            let mut pos = digits.len();
+            loop {
+                pos -= 1;
+                digits[pos] = b'0' + (n % 10) as u8;
+                n /= 10;
+                if n == 0 {
+                    break;
+                }
+            }
+            if let Ok(s) = std::str::from_utf8(&digits[pos..]) {
+                candidate.push_str(s);
+            }
+            if self.used.insert(candidate.clone()) {
+                return candidate;
+            }
+        }
+    }
+}
+
 pub(super) fn apply_identifiers_and_bookmarks(
     blocks: &mut [Block],
     options: &ReaderOptions,
@@ -154,7 +204,15 @@ pub(super) fn apply_identifiers_and_bookmarks(
     // Pandoc's DOCX reader always assigns heading identifiers (oracle-verified:
     // even with `docx-auto_identifiers`, headings receive auto-generated IDs).
     let auto_ids = true;
-    let mut id_set = IdentifierSet::new();
+    let est_headings = if !has_notes && !has_nested_headings {
+        blocks
+            .iter()
+            .filter(|b| matches!(b, Block::Header(_)))
+            .count()
+    } else {
+        16
+    };
+    let mut id_set = DocxIdSet::with_capacity(est_headings);
     let mut retarget: HashMap<Text, Text> = HashMap::new();
 
     assign_heading_ids(
@@ -366,11 +424,27 @@ fn assign_heading_ids(
     has_anchors: bool,
     has_notes: bool,
     has_nested_headings: bool,
-    id_set: &mut IdentifierSet,
+    id_set: &mut DocxIdSet,
     retarget: &mut HashMap<Text, Text>,
 ) {
     let mut scratch = Text::default();
     if !has_notes && !has_nested_headings {
+        if !has_anchors && auto_ids {
+            for block in blocks.iter_mut() {
+                if let Block::Header(b) = block {
+                    let (_, attr, inlines) = &mut **b;
+                    if attr.id.is_empty() {
+                        if try_fast_ascii_identifier(inlines, options.extensions, &mut scratch) {
+                            attr.id = id_set.unique(&scratch);
+                        } else {
+                            let base = auto_identifier(inlines, options.extensions);
+                            attr.id = id_set.unique(&base);
+                        }
+                    }
+                }
+            }
+            return;
+        }
         for block in blocks.iter_mut() {
             if matches!(block, Block::Header(_)) {
                 assign_heading_ids_block(
@@ -408,7 +482,7 @@ fn assign_heading_ids_block(
     auto_ids: bool,
     has_anchors: bool,
     has_notes: bool,
-    id_set: &mut IdentifierSet,
+    id_set: &mut DocxIdSet,
     retarget: &mut HashMap<Text, Text>,
     scratch: &mut Text,
 ) {
@@ -696,7 +770,7 @@ fn assign_heading_ids_inlines(
     options: &ReaderOptions,
     auto_ids: bool,
     has_anchors: bool,
-    id_set: &mut IdentifierSet,
+    id_set: &mut DocxIdSet,
     retarget: &mut HashMap<Text, Text>,
     scratch: &mut Text,
 ) {
@@ -802,7 +876,7 @@ fn assign_heading_ids_inlines(
 }
 
 /// Fast-path Pandoc `auto_identifier` for pure-ASCII plain headings, writing
-/// directly into `out` without intermediate `String`/`Vec` allocations.
+/// directly into a single stack buffer without intermediate allocations.
 /// Returns `false` if any non-ASCII character, `GfmAutoIdentifiers`, or
 /// complex inline requires the full Unicode implementation.
 fn try_fast_ascii_identifier(inlines: &[Inline], extensions: Extensions, out: &mut Text) -> bool {
@@ -810,17 +884,33 @@ fn try_fast_ascii_identifier(inlines: &[Inline], extensions: Extensions, out: &m
         return false;
     }
     out.clear();
+    let mut buf = [0u8; 128];
+    let mut len = 0usize;
     let mut in_word = false;
     let mut need_dash = false;
 
-    fn feed_ascii(s: &str, out: &mut Text, in_word: &mut bool, need_dash: &mut bool) -> bool {
-        let mut buf = [0u8; 64];
-        let mut len = 0usize;
+    fn flush(buf: &[u8], len: &mut usize, out: &mut Text) {
+        if *len > 0 {
+            if let Ok(chunk) = std::str::from_utf8(&buf[..*len]) {
+                out.push_str(chunk);
+            }
+            *len = 0;
+        }
+    }
+
+    fn feed_ascii(
+        s: &str,
+        buf: &mut [u8; 128],
+        len: &mut usize,
+        out: &mut Text,
+        in_word: &mut bool,
+        need_dash: &mut bool,
+    ) -> bool {
         for &b in s.as_bytes() {
             if b >= 0x80 {
                 return false;
             }
-            if matches!(b, b' ' | b'\t'..=b'\r') {
+            if b <= b' ' && matches!(b, b' ' | b'\t'..=b'\r') {
                 if *in_word {
                     *need_dash = true;
                     *in_word = false;
@@ -829,47 +919,43 @@ fn try_fast_ascii_identifier(inlines: &[Inline], extensions: Extensions, out: &m
                 let lb = b.to_ascii_lowercase();
                 if matches!(lb, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'.') {
                     if *need_dash {
-                        if len == buf.len() {
-                            if let Ok(chunk) = std::str::from_utf8(&buf[..len]) {
-                                out.push_str(chunk);
-                            }
-                            len = 0;
+                        if *len == buf.len() {
+                            flush(buf, len, out);
                         }
-                        buf[len] = b'-';
-                        len += 1;
+                        buf[*len] = b'-';
+                        *len += 1;
                         *need_dash = false;
                     }
-                    if len == buf.len() {
-                        if let Ok(chunk) = std::str::from_utf8(&buf[..len]) {
-                            out.push_str(chunk);
-                        }
-                        len = 0;
+                    if *len == buf.len() {
+                        flush(buf, len, out);
                     }
-                    buf[len] = lb;
-                    len += 1;
+                    buf[*len] = lb;
+                    *len += 1;
                     *in_word = true;
                 }
             }
         }
-        if len > 0
-            && let Ok(chunk) = std::str::from_utf8(&buf[..len])
-        {
-            out.push_str(chunk);
-        }
         true
     }
 
-    fn walk(inlines: &[Inline], out: &mut Text, in_word: &mut bool, need_dash: &mut bool) -> bool {
+    fn walk(
+        inlines: &[Inline],
+        buf: &mut [u8; 128],
+        len: &mut usize,
+        out: &mut Text,
+        in_word: &mut bool,
+        need_dash: &mut bool,
+    ) -> bool {
         for inl in inlines {
             match inl {
                 Inline::Str(s) => {
-                    if !feed_ascii(s, out, in_word, need_dash) {
+                    if !feed_ascii(s, buf, len, out, in_word, need_dash) {
                         return false;
                     }
                 }
                 Inline::Code(b) => {
                     let (_, s) = &**b;
-                    if !feed_ascii(s, out, in_word, need_dash) {
+                    if !feed_ascii(s, buf, len, out, in_word, need_dash) {
                         return false;
                     }
                 }
@@ -886,13 +972,13 @@ fn try_fast_ascii_identifier(inlines: &[Inline], extensions: Extensions, out: &m
                 | Inline::SmallCaps(v)
                 | Inline::Superscript(v)
                 | Inline::Subscript(v) => {
-                    if !walk(v, out, in_word, need_dash) {
+                    if !walk(v, buf, len, out, in_word, need_dash) {
                         return false;
                     }
                 }
                 Inline::Link(b) => {
                     let (_, v, _) = &**b;
-                    if !walk(v, out, in_word, need_dash) {
+                    if !walk(v, buf, len, out, in_word, need_dash) {
                         return false;
                     }
                 }
@@ -902,9 +988,26 @@ fn try_fast_ascii_identifier(inlines: &[Inline], extensions: Extensions, out: &m
         true
     }
 
-    if !walk(inlines, out, &mut in_word, &mut need_dash) {
+    if !walk(
+        inlines,
+        &mut buf,
+        &mut len,
+        out,
+        &mut in_word,
+        &mut need_dash,
+    ) {
         return false;
     }
+    if out.is_empty() {
+        let slice = &buf[..len];
+        if let Some(start) = slice.iter().position(u8::is_ascii_lowercase)
+            && let Ok(chunk) = std::str::from_utf8(&slice[start..])
+        {
+            out.push_str(chunk);
+        }
+        return true;
+    }
+    flush(&buf, &mut len, out);
     match out.as_bytes().iter().position(|b| b.is_ascii_lowercase()) {
         Some(0) => {}
         Some(start) => {

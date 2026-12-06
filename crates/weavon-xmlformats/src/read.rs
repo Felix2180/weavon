@@ -43,7 +43,7 @@ impl TextReader for XmlReader {
         }
         let input = input.strip_prefix('\u{feff}').unwrap_or(&input);
         let limits = XmlLimits::from_limits(&context.limits);
-        let mut has_table_widths = false;
+        let mut raw_table_widths: HashMap<usize, f64> = HashMap::new();
         let nodes = if self.0 == Dialect::Fb2 {
             vec![Node::Element(
                 xml::parse(input, &limits, XmlOptions::default())
@@ -55,29 +55,23 @@ impl TextReader for XmlReader {
                 html_entities: self.0.docbook(),
                 extra_entities: self.0.docbook().then_some(docbook_entity),
             };
-            let table_widths = if self.0.docbook() {
-                docbook::table_width_instructions(input)
-            } else {
-                None
-            };
-            let with_widths = table_widths.as_deref().unwrap_or(input);
-            has_table_widths = table_widths.is_some();
-            xml::parse_fragment(with_widths, &limits, options)
-                .or_else(|error| {
-                    if has_table_widths
-                        && matches!(
-                            error,
-                            XmlError::Syntax { .. } | XmlError::UnknownEntity { .. }
-                        )
+            if self.0.docbook() {
+                xml::parse_fragment_with_pi(input, &limits, options, |parent, target, content| {
+                    if let Some(parent) = parent
+                        && target == "dbfo"
+                        && !raw_table_widths.contains_key(&parent)
+                        && let Some(width) = docbook::parse_table_width(content)
                     {
-                        has_table_widths = false;
-                        xml::parse_fragment(input, &limits, options)
-                    } else {
-                        Err(error)
+                        raw_table_widths.insert(parent, width);
                     }
                 })
                 .map_err(xml_error)?
                 .nodes
+            } else {
+                xml::parse_fragment(input, &limits, options)
+                    .map_err(xml_error)?
+                    .nodes
+            }
         };
         let mut state = Read {
             dialect: self.0,
@@ -92,13 +86,13 @@ impl TextReader for XmlReader {
             expansions_left: limits.max_dom_bytes,
             note_costs: HashMap::new(),
             table_cells_left: context.limits.max_table_cells,
-            has_table_widths,
+            table_widths: HashMap::new(),
             reference_labels: HashMap::new(),
             depth: limits.max_depth,
             context,
             meta: Meta::default(),
         };
-        state.index(&nodes);
+        state.index(&nodes, &raw_table_widths);
         let blocks = state.blocks(&nodes, 1, 0)?;
         if self.0 == Dialect::Fb2 {
             state.media(&nodes)?;
@@ -123,7 +117,7 @@ pub(crate) struct Read<'a, 'c> {
     expansions_left: usize,
     note_costs: HashMap<&'a str, usize>,
     pub(crate) table_cells_left: usize,
-    pub(crate) has_table_widths: bool,
+    pub(crate) table_widths: HashMap<*const Element, f64>,
     reference_labels: HashMap<(&'a str, bool), String>,
     depth: usize,
     pub(crate) context: &'c mut Context,
@@ -320,11 +314,16 @@ fn docbook_code(tag: &str) -> bool {
 }
 
 impl<'a> Read<'a, '_> {
-    fn index(&mut self, nodes: &'a [Node]) {
+    fn index(&mut self, nodes: &'a [Node], raw_table_widths: &HashMap<usize, f64>) {
+        let mut elem_index = 0usize;
         let mut pending = vec![nodes.iter()];
         while let Some(children) = pending.last_mut() {
             match children.next() {
                 Some(Node::Element(el)) => {
+                    if let Some(&width) = raw_table_widths.get(&elem_index) {
+                        self.table_widths.insert(std::ptr::from_ref(el), width);
+                    }
+                    elem_index += 1;
                     if let Some(key) = el.attr_local("id") {
                         self.ids.entry(key).or_insert(el);
                     }

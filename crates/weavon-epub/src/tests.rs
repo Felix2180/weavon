@@ -734,3 +734,70 @@ fn bundles_media_bag_svg_with_manifest_type_and_spine_svg_property() {
         "{opf}"
     );
 }
+
+#[test]
+fn percent_encoded_embedded_image_survives_epub_round_trip() {
+    let png: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, b'I', b'D', b'A', b'T', 0x08, 0xd7, 0x63, 0xf8,
+        0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d, 0xb0, 0x00, 0x00, 0x00,
+        0x00, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
+    ];
+    let package = r#"<package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Book</dc:title></metadata><manifest><item id="ch1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/><item id="img" href="images/front%20cover.png" media-type="image/png"/></manifest><spine><itemref idref="ch1"/></spine></package>"#;
+    let chapter = r#"<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Cover</h1><p><img src="../images/front%20cover.png" alt="Front" /></p></body></html>"#;
+
+    let mut src_zip = ArchiveWriter::new();
+    src_zip
+        .write_stored("META-INF/container.xml", CONTAINER.as_bytes())
+        .unwrap();
+    src_zip
+        .write_stored("OPS/content.opf", package.as_bytes())
+        .unwrap();
+    src_zip
+        .write_stored("OPS/text/ch1.xhtml", chapter.as_bytes())
+        .unwrap();
+    src_zip
+        .write_stored("OPS/images/front cover.png", png)
+        .unwrap();
+    let src_epub = src_zip.finish().unwrap();
+
+    let mut context = Context::pure();
+    let doc = read(&src_epub, &mut context).unwrap();
+    let mut urls = Vec::new();
+    weavon_ast::walk::query_inlines(&doc.blocks, |inline| {
+        if let Inline::Image(b) = inline {
+            urls.push(b.2.url.as_str().to_owned());
+        }
+    });
+    assert_eq!(urls, ["images/front%20cover.png"]);
+    assert_eq!(
+        context
+            .media
+            .get("images/front%20cover.png")
+            .map(|item| item.contents.as_slice()),
+        Some(png)
+    );
+
+    let out_epub = super::writer("epub3")
+        .unwrap()
+        .write(&doc, &WriterOptions::default(), &mut context)
+        .unwrap()
+        .into_bytes();
+    assert!(
+        context.log().is_empty(),
+        "expected no missing-resource warnings, got {:?}",
+        context.log()
+    );
+    let mut out_zip = Archive::open(&out_epub, ArchiveLimits::default()).unwrap();
+    let out_chapter =
+        String::from_utf8(out_zip.read("EPUB/text/ch002.xhtml").unwrap().unwrap()).unwrap();
+    assert!(
+        out_chapter.contains("src=\"../media/file0.png\""),
+        "expected rewritten embedded media reference in chapter, got {out_chapter}"
+    );
+    assert_eq!(
+        out_zip.read("EPUB/media/file0.png").unwrap().as_deref(),
+        Some(png)
+    );
+}

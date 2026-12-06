@@ -14,7 +14,7 @@ use std::sync::Arc;
 use weavon_archive::opc::resolve_target;
 use weavon_archive::xml::{XmlError, XmlLimits};
 use weavon_archive::zip::{Archive, ArchiveError, ArchiveLimits};
-use weavon_ast::{Block, Inline, MathType, MetaValue, Pandoc, Table, Text};
+use weavon_ast::{Attr, Block, Inline, MathType, MetaValue, Pandoc, Table, Target, Text};
 use weavon_core::{
     Context, Error, Extension, OfficeFamily, OfficeShadow, ReaderOptions, Result, SourcePackage,
     TrackChanges,
@@ -26,18 +26,21 @@ use self::document::{
     join_change_spans, nest_comment_ends,
 };
 use self::fields::is_caption_label;
-use self::formatting::{flatten_code_inlines, push_text_tokens};
+use self::formatting::{flatten_code_inlines, push_text_tokens, trim_para_edges_in_place};
 use self::parts::{
     CommentsPart, NotesPart, PartRels, choose_alternate_content, is_vml_rule, load_comments_part,
     load_notes_part, load_optional_part, load_optional_part_bytes, load_part_rels,
     parse_relationships,
 };
-use self::runs::{RawInline, RunAtom, make_change_span, parse_change_info, push_run_plain_str};
+use self::runs::{RawInline, RunAtom, make_change_span, parse_change_info};
 use crate::ns::DocxNs;
 use crate::numbering::Numbering;
 use crate::omml::omml_to_tex;
-use crate::styles::{ParaProps, StyleNames, StyleSheet};
-use crate::xml::{CompactDoc, ElemRef, KnownTag, StreamError, stream_docx_body};
+use crate::styles::{FastRunStyle, ParaProps, StyleNames, StyleSheet, heading_info};
+use crate::xml::{
+    CompactDoc, ElemRef, FastLink, FastPara, FastRun, FastTextKind, KnownTag, StreamError,
+    stream_docx_body,
+};
 
 const DOC_ERROR: &str = "couldn't parse docx file: DocxError";
 const DEFAULT_PAGE_WIDTH: f64 = 9360.0;
@@ -171,13 +174,24 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         has_meta_divs: false,
         has_headings: false,
         has_nested_headings: false,
+        has_bibl: false,
         needs_post_trim: false,
         in_code_para: false,
     };
 
     let has_external_tables =
         footnotes.has_tables() || endnotes.has_tables() || comments.has_tables();
-    let mut raw_items: Vec<BodyItem> = Vec::with_capacity((main_bytes.len() / 512).min(16_384));
+    let mut raw_items: Vec<BodyItem> = Vec::with_capacity(if replay {
+        (main_bytes.len() / 512).min(16_384)
+    } else {
+        64
+    });
+    let mut streamed_blocks: Vec<Block> = if replay {
+        Vec::new()
+    } else {
+        Vec::with_capacity((main_bytes.len() / 512).min(16_384))
+    };
+    let mut list_counters = ListCounters::new();
     let found_body = stream_docx_body(
         main_bytes,
         &xml_limits,
@@ -187,24 +201,60 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
             if main_ns.w_uri == 0 || !main_ns.is_w(root, "document") || root.prefix() != Some("w") {
                 return Err(Error::Some(DOC_ERROR.into()));
             }
-            Ok((main_ns.w_uri, (main_ns, DEFAULT_PAGE_WIDTH)))
+            Ok((
+                main_ns.w_uri,
+                (
+                    main_ns,
+                    DEFAULT_PAGE_WIDTH,
+                    &mut conv,
+                    &mut raw_items,
+                    &mut streamed_blocks,
+                    &mut list_counters,
+                    &mut raw_xml,
+                ),
+            ))
         },
-        |sect, (main_ns, page_width)| {
+        |sect, (main_ns, page_width, _, _, _, _, _)| {
             *page_width = extract_page_width_from_sect(sect, main_ns);
         },
-        |child, &mut (main_ns, page_width)| {
-            conv.page_width = page_width;
+        |fp,
+         runs,
+         links,
+         source,
+         decoded,
+         (_main_ns, _page_width, conv, raw_items, streamed_blocks, list_counters, raw_xml)| {
+            let handled = conv.try_fast_paragraph(
+                fp,
+                runs,
+                links,
+                source,
+                decoded,
+                &doc_rels,
+                raw_items,
+                if raw_xml.is_none() {
+                    Some((streamed_blocks, list_counters))
+                } else {
+                    None
+                },
+            )?;
+            if handled && let Some(raw) = raw_xml.as_mut() {
+                raw.push(Some(Arc::<str>::from(&source[fp.raw_start..fp.raw_end])));
+            }
+            Ok(handled)
+        },
+        |child, (main_ns, page_width, conv, raw_items, _, _, raw_xml)| {
+            conv.page_width = *page_width;
             conv.depth = 1;
             let start = raw_items.len();
             let res = conv.parse_body_element(
                 child,
-                &main_ns,
+                main_ns,
                 &main_part,
                 PartRels::Loaded(&doc_rels),
-                &mut raw_items,
+                raw_items,
             );
             conv.depth = 0;
-            if let Some(raw) = &mut raw_xml {
+            if let Some(raw) = raw_xml.as_mut() {
                 if raw_items.len() == start + 1
                     && (main_ns.is_w(child, "p") || main_ns.is_w(child, "tbl"))
                 {
@@ -225,7 +275,21 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
     }
     drop(doc_rels);
     let mut provenance = replay.then(Vec::new);
-    let mut blocks = conv.build_blocks_with_origins(raw_items, true, true, provenance.as_mut())?;
+    let mut blocks = if replay {
+        conv.build_blocks_with_origins(raw_items, true, true, provenance.as_mut())?
+    } else {
+        if !raw_items.is_empty() {
+            conv.build_blocks_into(
+                &mut raw_items,
+                true,
+                true,
+                None,
+                &mut list_counters,
+                &mut streamed_blocks,
+            )?;
+        }
+        streamed_blocks
+    };
     let mut loose_added = false;
     if let Some(loose) = conv.loose_comments.take().filter(|loose| !loose.is_empty()) {
         blocks.push(Block::Para(loose));
@@ -572,8 +636,14 @@ enum BodyItem {
 
 type ListCounters = BTreeMap<i64, HashMap<Text, i64>>;
 
+#[inline]
 fn reset_deeper_lists(counters: &mut ListCounters, level: i64) {
-    if let Some(deeper_level) = level.checked_add(1) {
+    if counters
+        .keys()
+        .next_back()
+        .is_some_and(|&max_lvl| max_lvl > level)
+        && let Some(deeper_level) = level.checked_add(1)
+    {
         counters.split_off(&deeper_level);
     }
 }
@@ -627,6 +697,8 @@ struct Converter<'a, 'b> {
     has_headings: bool,
     /// `true` if any `Block::Header` was emitted inside a nested container.
     has_nested_headings: bool,
+    /// `true` if any paragraph started a bibliography field.
+    has_bibl: bool,
     /// `true` if a table, figure, or definition list requires a post-pass edge trim.
     needs_post_trim: bool,
     /// `true` while parsing inline runs of a `SourceCode` paragraph whose
@@ -763,6 +835,337 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn try_fast_paragraph(
+        &mut self,
+        fp: &FastPara,
+        runs: &[FastRun],
+        links: &[FastLink],
+        source: &str,
+        decoded: &str,
+        doc_rels: &parts::RelsIndex,
+        out: &mut Vec<BodyItem>,
+        direct: Option<(&mut Vec<Block>, &mut ListCounters)>,
+    ) -> Result<bool> {
+        self.context.check_deadline()?;
+        if self.context.limits.max_nesting_depth < 1 {
+            return Ok(false);
+        }
+        let style_id = (fp.style_len > 0)
+            .then(|| &source[fp.style_start as usize..(fp.style_start + fp.style_len) as usize]);
+
+        enum ParaRoute {
+            DirectPara,
+            DirectHeader(i64, Option<Text>),
+            Buffered(Box<(ParaProps, StyleNames)>),
+        }
+
+        let can_direct = direct.is_some()
+            && self.shadow.is_none()
+            && !self.has_mergeable_para
+            && !self.has_bibl
+            && !self.keep_styles()
+            && !fp.has_num_pr
+            && self.loose_comments.as_ref().is_none_or(Vec::is_empty);
+
+        let Some((is_code_para, route)) = self.styles.with_para_style(style_id, |cached| {
+            if let Some((p, names, style_left)) = cached {
+                if p.drop_cap || is_caption_style(names) {
+                    return None;
+                }
+                let is_code = is_source_code_style(names);
+                if can_direct
+                    && !is_code
+                    && p.num_pr.is_none()
+                    && p.indent_left.is_none()
+                    && !names.is_blockquote()
+                    && !names.is_def_term()
+                    && !names.is_def_body()
+                    && !names.is_compact()
+                    && names.meta_key().is_none()
+                    && style_id
+                        .or(p.style_id.as_deref())
+                        .is_none_or(|sid| self.numbering.by_style_id(sid).is_none())
+                {
+                    let route = if let Some((level, custom_class)) = heading_info(names) {
+                        ParaRoute::DirectHeader(level, custom_class)
+                    } else {
+                        ParaRoute::DirectPara
+                    };
+                    Some((false, route))
+                } else {
+                    let mut props = p.clone();
+                    props.has_explicit_style = style_id.is_some();
+                    props.style_indent_left = style_left;
+                    Some((
+                        is_code,
+                        ParaRoute::Buffered(Box::new((props, names.clone()))),
+                    ))
+                }
+            } else if style_id.is_none() {
+                let route = if can_direct {
+                    ParaRoute::DirectPara
+                } else {
+                    ParaRoute::Buffered(Box::new((ParaProps::default(), StyleNames::new())))
+                };
+                Some((false, route))
+            } else {
+                let sid = style_id.unwrap_or_default();
+                let names = StyleNames::from_vec(vec![Text::from(sid)]);
+                if is_caption_style(&names) {
+                    return None;
+                }
+                let is_code = is_source_code_style(&names);
+                let props = ParaProps {
+                    has_explicit_style: true,
+                    ..ParaProps::default()
+                };
+                Some((is_code, ParaRoute::Buffered(Box::new((props, names)))))
+            }
+        }) else {
+            return Ok(false);
+        };
+
+        let mut has_non_ws = false;
+        let mut inlines = if is_code_para {
+            let mut code = Text::with_capacity(runs.len().saturating_mul(16));
+            for &run in runs {
+                match run {
+                    FastRun::Space => code.push(' '),
+                    FastRun::LineBreak => code.push('\n'),
+                    FastRun::Hyperlink(_) => return Ok(false),
+                    FastRun::Text {
+                        text_start,
+                        text_len_and_flags,
+                        ..
+                    }
+                    | FastRun::Styled {
+                        text_start,
+                        text_len_and_flags,
+                        ..
+                    } => {
+                        let (text, is_ascii) =
+                            FastRun::resolve_text(text_start, text_len_and_flags, source, decoded);
+                        if !is_ascii && has_pua_char(text) {
+                            return Ok(false);
+                        }
+                        code.push_str(text);
+                    }
+                }
+            }
+            if code.is_empty() {
+                Vec::new()
+            } else {
+                has_non_ws = true;
+                vec![Inline::Str(code)]
+            }
+        } else {
+            let keep_styles = self.keep_styles();
+            let mut prev_is_fmt = false;
+            self.inline_scratch.clear();
+            for &run in runs {
+                match run {
+                    FastRun::Space => {
+                        if !matches!(
+                            self.inline_scratch.last(),
+                            Some(Inline::Space | Inline::SoftBreak)
+                        ) {
+                            self.inline_scratch.push(Inline::Space);
+                        }
+                        prev_is_fmt = false;
+                    }
+                    FastRun::Text {
+                        kind,
+                        text_start,
+                        text_len_and_flags,
+                    } => {
+                        let (text, is_ascii) =
+                            FastRun::resolve_text(text_start, text_len_and_flags, source, decoded);
+                        if !is_ascii && has_pua_char(text) {
+                            return Ok(false);
+                        }
+                        if text.is_empty() {
+                            continue;
+                        }
+                        if kind == FastTextKind::Plain {
+                            has_non_ws |= push_text_tokens(text, &mut self.inline_scratch, 0);
+                            prev_is_fmt = false;
+                        } else {
+                            if prev_is_fmt || has_edge_ws(text) {
+                                return Ok(false);
+                            }
+                            let mut inner = Vec::with_capacity(3);
+                            push_text_tokens(text, &mut inner, 0);
+                            self.inline_scratch.push(if kind == FastTextKind::Bold {
+                                Inline::Strong(inner)
+                            } else {
+                                Inline::Emph(inner)
+                            });
+                            has_non_ws = true;
+                            prev_is_fmt = true;
+                        }
+                    }
+                    FastRun::Styled {
+                        style_start,
+                        style_len,
+                        text_start,
+                        text_len_and_flags,
+                    } => {
+                        let (text, is_ascii) =
+                            FastRun::resolve_text(text_start, text_len_and_flags, source, decoded);
+                        if !is_ascii && has_pua_char(text) {
+                            return Ok(false);
+                        }
+                        if text.is_empty() {
+                            continue;
+                        }
+                        let sid = &source[style_start as usize..(style_start + style_len) as usize];
+                        match self.styles.classify_run_style_fast(sid, keep_styles, false) {
+                            FastRunStyle::PlainCode => {
+                                if matches!(self.inline_scratch.last(), Some(Inline::Code(_))) {
+                                    return Ok(false);
+                                }
+                                self.inline_scratch
+                                    .push(Inline::code(Attr::default(), text.into()));
+                                has_non_ws = true;
+                                prev_is_fmt = false;
+                            }
+                            FastRunStyle::Plain => {
+                                has_non_ws |= push_text_tokens(text, &mut self.inline_scratch, 0);
+                                prev_is_fmt = false;
+                            }
+                            FastRunStyle::Other => return Ok(false),
+                        }
+                    }
+                    FastRun::Hyperlink(link_idx) => {
+                        let link = links[link_idx as usize];
+                        let (text, is_ascii) = FastRun::resolve_text(
+                            link.text_start,
+                            link.text_len_and_flags,
+                            source,
+                            decoded,
+                        );
+                        if text.is_empty() || (!is_ascii && has_pua_char(text)) || has_edge_ws(text)
+                        {
+                            return Ok(false);
+                        }
+                        let rid = &source
+                            [link.rid_start as usize..(link.rid_start + link.rid_len) as usize];
+                        let Some(rel) = doc_rels.get(rid) else {
+                            return Ok(false);
+                        };
+                        if rel.target.is_empty() {
+                            return Ok(false);
+                        }
+                        if link.style_len > 0 {
+                            let sid = &source[link.style_start as usize
+                                ..(link.style_start + link.style_len) as usize];
+                            if self.styles.classify_run_style_fast(sid, keep_styles, true)
+                                != FastRunStyle::Plain
+                            {
+                                return Ok(false);
+                            }
+                        }
+                        let mut inner = Vec::with_capacity(3);
+                        push_text_tokens(text, &mut inner, 0);
+                        let tip = &source
+                            [link.tip_start as usize..(link.tip_start + link.tip_len) as usize];
+                        self.inline_scratch.push(Inline::link(
+                            Attr::default(),
+                            inner,
+                            Target::new(rel.target, tip),
+                        ));
+                        has_non_ws = true;
+                        prev_is_fmt = false;
+                    }
+                    FastRun::LineBreak => {
+                        self.inline_scratch.push(Inline::LineBreak);
+                        prev_is_fmt = false;
+                    }
+                }
+            }
+            if self.inline_scratch.is_empty() {
+                Vec::new()
+            } else {
+                let mut exact = Vec::with_capacity(self.inline_scratch.len());
+                exact.append(&mut self.inline_scratch);
+                exact
+            }
+        };
+
+        let (mut props, style_names) = match route {
+            ParaRoute::DirectPara | ParaRoute::DirectHeader(..) if has_non_ws => {
+                if let Some((blocks, list_counters)) = direct {
+                    if !out.is_empty() {
+                        self.build_blocks_into(out, true, true, None, list_counters, blocks)?;
+                    }
+                    match route {
+                        ParaRoute::DirectHeader(level, custom_class) => {
+                            self.has_headings = true;
+                            if !self.keep_heading_edges() {
+                                trim_para_edges_in_place(&mut inlines);
+                            }
+                            blocks.push(Block::header(
+                                level,
+                                Attr::new("", custom_class.into_iter().collect(), Vec::new()),
+                                inlines,
+                            ));
+                        }
+                        ParaRoute::DirectPara => {
+                            trim_para_edges_in_place(&mut inlines);
+                            blocks.push(Block::Para(inlines));
+                        }
+                        ParaRoute::Buffered(_) => unreachable!(),
+                    }
+                    return Ok(true);
+                }
+                self.styles.resolve_para_by_id(style_id)
+            }
+            ParaRoute::DirectPara | ParaRoute::DirectHeader(..) => {
+                self.styles.resolve_para_by_id(style_id)
+            }
+            ParaRoute::Buffered(pair) => *pair,
+        };
+        if fp.has_num_pr {
+            let num_id =
+                &source[fp.num_id_start as usize..(fp.num_id_start + fp.num_id_len) as usize];
+            props.num_pr = Some(crate::styles::NumPr {
+                num_id: Text::from(num_id),
+                ilvl: fp.ilvl,
+            });
+        } else if props.num_pr.is_none()
+            && let Some(sid) = style_id.or(props.style_id.as_deref())
+            && let Some((nid, ilvl)) = self.numbering.by_style_id(sid)
+        {
+            props.num_pr = Some(crate::styles::NumPr {
+                num_id: Text::from(nid),
+                ilvl,
+            });
+        }
+
+        if let Some(loose) = self
+            .loose_comments
+            .as_mut()
+            .filter(|loose| !loose.is_empty())
+        {
+            inlines.splice(0..0, loose.drain(..));
+        }
+
+        out.push(BodyItem::Para(ParsedPara {
+            props,
+            style_names,
+            inlines,
+            mark_change: ParaMarkChange::None,
+            extra: None,
+            has_seq_any: false,
+            is_bibl_start: false,
+            is_bibl_end: false,
+            rule: false,
+            needs_normalize: false,
+        }));
+        Ok(true)
+    }
+
     fn parse_paragraph(
         &mut self,
         el: ElemRef<'_>,
@@ -820,60 +1223,6 @@ impl<'a, 'b> Converter<'a, 'b> {
             None
         };
 
-        let in_expanded = self.in_expanded_note_or_comment();
-        let depth_ok = self.depth <= self.context.limits.max_nesting_depth;
-
-        // Fast path for a plain single-run paragraph (`<w:p><w:pPr>...</w:pPr><w:r><w:t>TEXT</w:t></w:r></w:p>`):
-        // tokenizes directly into `inline_scratch` without staging `run_text_buf`, `run_atoms`,
-        // `raw_inlines`, or running `resolve_fields`.
-        if !is_code_para
-            && label_end.is_none()
-            && !in_expanded
-            && depth_ok
-            && self.options.track_changes != TrackChanges::AllChanges
-        {
-            let mut body_elems = el.elements().filter(|&c| !ns.is_w_tag(c, KnownTag::PPr));
-            if let Some(only_run) = body_elems.next()
-                && body_elems.next().is_none()
-                && ns.is_w_tag(only_run, KnownTag::R)
-            {
-                let mut r_children = only_run.elements();
-                if let Some(only_t) = r_children.next()
-                    && r_children.next().is_none()
-                    && ns.is_w_tag(only_t, KnownTag::T)
-                {
-                    let text = only_t.text_cow();
-                    if text.is_ascii()
-                        || !text
-                            .chars()
-                            .any(|c| (0xF000..=0xF0FF).contains(&u32::from(c)))
-                    {
-                        let inlines = if text.is_empty() {
-                            Vec::new()
-                        } else {
-                            self.inline_scratch.clear();
-                            push_text_tokens(&text, &mut self.inline_scratch, 0);
-                            let mut out = Vec::with_capacity(self.inline_scratch.len());
-                            out.append(&mut self.inline_scratch);
-                            out
-                        };
-                        return Ok(ParsedPara {
-                            props,
-                            style_names,
-                            inlines,
-                            mark_change,
-                            extra: None,
-                            has_seq_any: false,
-                            is_bibl_start: false,
-                            is_bibl_end: false,
-                            rule: p_pr_extras.bottom_border,
-                            needs_normalize: false,
-                        });
-                    }
-                }
-            }
-        }
-
         let atom_start = self.run_atoms.len();
         let text_start = self.run_text_buf.len();
         let mut raw_inlines = std::mem::take(&mut self.raw_scratch);
@@ -890,46 +1239,6 @@ impl<'a, 'b> Converter<'a, 'b> {
                     })
                 {
                     continue;
-                }
-                // Direct inline fast path for plain `<w:r><w:t>TEXT</w:t></w:r>` and
-                // `SourceCode` `<w:r><w:rPr>...</w:rPr><w:t>TEXT</w:t></w:r>` runs,
-                // avoiding 10-argument stack-spilling calls to `parse_inline_element` + `parse_run`.
-                if !in_expanded && depth_ok && ns.is_w_tag(child, KnownTag::R) {
-                    let mut rc = child.elements();
-                    if let Some(first) = rc.next() {
-                        let fast_t = if ns.is_w_tag(first, KnownTag::T) && rc.next().is_none() {
-                            Some(first)
-                        } else if is_code_para
-                            && ns.is_w_tag(first, KnownTag::RPr)
-                            && let Some(second) = rc.next()
-                            && ns.is_w_tag(second, KnownTag::T)
-                            && rc.next().is_none()
-                        {
-                            Some(second)
-                        } else {
-                            None
-                        };
-                        if let Some(t_el) = fast_t {
-                            let text = t_el.text_cow();
-                            if text.is_empty() {
-                                continue;
-                            }
-                            if text.is_ascii()
-                                || !text
-                                    .chars()
-                                    .any(|c| (0xF000..=0xF0FF).contains(&u32::from(c)))
-                            {
-                                push_run_plain_str(
-                                    &mut self.run_atoms,
-                                    &mut self.run_text_buf,
-                                    &mut raw_inlines,
-                                    &crate::styles::RunProps::default(),
-                                    &text,
-                                );
-                                continue;
-                            }
-                        }
-                    }
                 }
                 if child.known_tag() == KnownTag::OMathPara && ns.in_m(child) {
                     for sub in child.elements() {
@@ -959,6 +1268,9 @@ impl<'a, 'b> Converter<'a, 'b> {
         parse_res?;
 
         let (mut resolved, seq_info) = self.resolve_fields(raw_inlines)?;
+        if seq_info.is_bibl_start {
+            self.has_bibl = true;
+        }
         let (mut inlines, needs_normalize) = if is_code_para {
             (
                 flatten_code_inlines(&resolved, &self.run_atoms, &self.run_text_buf),
@@ -1013,4 +1325,17 @@ impl<'a, 'b> Converter<'a, 'b> {
             needs_normalize,
         })
     }
+}
+
+#[inline(always)]
+fn has_pua_char(text: &str) -> bool {
+    text.chars()
+        .any(|c| (0xF000..=0xF0FF).contains(&u32::from(c)))
+}
+
+#[inline(always)]
+fn has_edge_ws(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    matches!(bytes.first(), Some(b' ' | b'\t' | b'\n' | b'\r'))
+        || matches!(bytes.last(), Some(b' ' | b'\t' | b'\n' | b'\r'))
 }

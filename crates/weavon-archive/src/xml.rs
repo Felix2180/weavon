@@ -438,10 +438,48 @@ pub fn decode_utf8(bytes: &[u8]) -> Result<&str, XmlError> {
     })
 }
 
+/// Releases a tree of [`XmlNode`] values iteratively without overflowing the
+/// call stack on deeply nested XML documents.
+pub fn drop_nodes(mut nodes: Vec<XmlNode>) {
+    while let Some(node) = nodes.pop() {
+        if let XmlNode::Element(mut element) = node {
+            nodes.append(&mut element.children);
+        }
+    }
+}
+
+/// Validates an XML namespace binding (`xmlns="..."` when `prefix` is `None`,
+/// or `xmlns:prefix="..."` when `Some(prefix)`) against the XML Namespaces 1.0
+/// reserved-prefix and reserved-URI rules.
+pub fn check_xmlns_binding(prefix: Option<&str>, uri: &str) -> Result<(), &'static str> {
+    match prefix {
+        None => {
+            if uri == XML_NS_URI || uri == XMLNS_NS_URI {
+                return Err("reserved namespace URI cannot be bound to default namespace");
+            }
+        }
+        Some("") => return Err("empty namespace prefix"),
+        Some("xmlns") => return Err("prefix 'xmlns' cannot be declared"),
+        Some("xml") => {
+            if uri != XML_NS_URI {
+                return Err(
+                    "prefix 'xml' can only be bound to http://www.w3.org/XML/1998/namespace",
+                );
+            }
+        }
+        Some(_) => {
+            if uri == XML_NS_URI || uri == XMLNS_NS_URI {
+                return Err("reserved namespace URI cannot be bound to prefix");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Parses an XML document string into an [`XmlDoc`] within `limits`.
 pub fn parse(input: &str, limits: &XmlLimits, options: XmlOptions) -> Result<XmlDoc, XmlError> {
     let input = input.strip_prefix('\u{FEFF}').unwrap_or(input);
-    let mut nodes = parse_nodes(input, limits, options, false)?;
+    let mut nodes = parse_nodes(input, limits, options, false, None)?;
     match nodes.pop() {
         Some(XmlNode::Element(root)) => Ok(XmlDoc { root }),
         _ => Err(syntax_at(
@@ -458,14 +496,34 @@ pub fn parse_fragment(
     limits: &XmlLimits,
     options: XmlOptions,
 ) -> Result<XmlFragment, XmlError> {
-    parse_nodes(input, limits, options, true).map(|nodes| XmlFragment { nodes })
+    parse_nodes(input, limits, options, true, None).map(|nodes| XmlFragment { nodes })
 }
+
+/// Parses zero or more top-level text and element nodes with one shared budget,
+/// notifying `on_pi` for each processing instruction with `(parent_element, target, content)`.
+///
+/// `parent_element` is the 0-based pre-order index of the containing element in the
+/// returned fragment, or `None` when the instruction appears at the top level.
+pub fn parse_fragment_with_pi<F>(
+    input: &str,
+    limits: &XmlLimits,
+    options: XmlOptions,
+    mut on_pi: F,
+) -> Result<XmlFragment, XmlError>
+where
+    F: FnMut(Option<usize>, &str, &str),
+{
+    parse_nodes(input, limits, options, true, Some(&mut on_pi)).map(|nodes| XmlFragment { nodes })
+}
+
+type PiCallback<'pi> = &'pi mut dyn FnMut(Option<usize>, &str, &str);
 
 fn parse_nodes(
     input: &str,
     limits: &XmlLimits,
     options: XmlOptions,
     fragment: bool,
+    on_pi: Option<PiCallback<'_>>,
 ) -> Result<Vec<XmlNode>, XmlError> {
     if let Some((idx, ch)) = first_invalid_xml_char(input) {
         return Err(syntax_at(
@@ -474,7 +532,7 @@ fn parse_nodes(
             "invalid XML 1.0 character",
         ));
     }
-    let mut parser = Parser::new(input, *limits, options, fragment);
+    let mut parser = Parser::new(input, *limits, options, fragment, on_pi);
     parser.parse_stream(input, 0, None)?;
     Ok(parser.nodes)
 }
@@ -530,9 +588,11 @@ struct OpenElement {
     bound_prefixes: Vec<Option<Arc<str>>>,
     /// The index of the first child of this element in `Parser::pending`.
     children_start: usize,
+    /// 0-based pre-order element index assigned when this element opened.
+    element_id: usize,
 }
 
-struct Parser<'a> {
+struct Parser<'a, 'pi> {
     root_input: &'a str,
     limits: XmlLimits,
     options: XmlOptions,
@@ -543,6 +603,8 @@ struct Parser<'a> {
     pending: Vec<XmlNode>,
     nodes: Vec<XmlNode>,
     fragment: bool,
+    element_count: usize,
+    on_pi: Option<PiCallback<'pi>>,
     namespaces: BTreeMap<Option<Arc<str>>, Vec<Arc<str>>>,
     interned: HashSet<Arc<str>>,
     entities: BTreeMap<Text, Text>,
@@ -558,8 +620,14 @@ struct Parser<'a> {
     prefix_cache: Option<(Arc<str>, Option<Arc<str>>, u64)>,
 }
 
-impl<'a> Parser<'a> {
-    fn new(root_input: &'a str, limits: XmlLimits, options: XmlOptions, fragment: bool) -> Self {
+impl<'a, 'pi> Parser<'a, 'pi> {
+    fn new(
+        root_input: &'a str,
+        limits: XmlLimits,
+        options: XmlOptions,
+        fragment: bool,
+        on_pi: Option<PiCallback<'pi>>,
+    ) -> Self {
         let mut parser = Self {
             root_input,
             limits,
@@ -568,6 +636,8 @@ impl<'a> Parser<'a> {
             pending: Vec::new(),
             nodes: Vec::new(),
             fragment,
+            element_count: 0,
+            on_pi,
             namespaces: BTreeMap::new(),
             interned: HashSet::new(),
             entities: BTreeMap::new(),
@@ -707,7 +777,15 @@ impl<'a> Parser<'a> {
                         ));
                     }
                 }
-                Kind::Declaration | Kind::Pi => {}
+                Kind::Declaration => {}
+                Kind::Pi => {
+                    if let Some(on_pi) = self.on_pi.as_deref_mut() {
+                        let (target, content) = xml_scan::split_name(body);
+                        let content = content.trim_start_matches([' ', '\t', '\r', '\n']);
+                        let parent = self.stack.last().map(|open| open.element_id);
+                        on_pi(parent, target, content);
+                    }
+                }
                 Kind::Eof => {
                     if self.stack.len() > base_depth
                         && let Some(open) = self.stack.last()
@@ -775,11 +853,8 @@ impl<'a> Parser<'a> {
                 return Err(XmlError::EntityBudget);
             }
             if key == "xmlns" {
-                if value == XML_NS_URI || value == XMLNS_NS_URI {
-                    return Err(self.syntax_span(
-                        span.clone(),
-                        "reserved namespace URI cannot be bound to default namespace",
-                    ));
+                if let Err(msg) = check_xmlns_binding(None, &value) {
+                    return Err(self.syntax_span(span.clone(), msg));
                 }
                 let uri = self.intern(&value)?;
                 self.charge_dom(1, 0)?;
@@ -791,24 +866,8 @@ impl<'a> Parser<'a> {
                 self.ns_generation += 1;
                 ns_decls.push((None, uri));
             } else if let Some(prefix) = key.strip_prefix("xmlns:") {
-                if prefix.is_empty() {
-                    return Err(self.syntax_span(span.clone(), "empty namespace prefix"));
-                }
-                if prefix == "xmlns" {
-                    return Err(self.syntax_span(span.clone(), "prefix 'xmlns' cannot be declared"));
-                }
-                if prefix == "xml" {
-                    if value != XML_NS_URI {
-                        return Err(self.syntax_span(
-                            span.clone(),
-                            "prefix 'xml' can only be bound to http://www.w3.org/XML/1998/namespace",
-                        ));
-                    }
-                } else if value == XML_NS_URI || value == XMLNS_NS_URI {
-                    return Err(self.syntax_span(
-                        span.clone(),
-                        format!("reserved namespace URI cannot be bound to prefix '{prefix}'"),
-                    ));
+                if let Err(msg) = check_xmlns_binding(Some(prefix), &value) {
+                    return Err(self.syntax_span(span.clone(), msg));
                 }
                 let p = self.intern(prefix)?;
                 let uri = self.intern(&value)?;
@@ -847,10 +906,13 @@ impl<'a> Parser<'a> {
             ns_decls,
             children: Vec::new(),
         };
+        let element_id = self.element_count;
+        self.element_count += 1;
         self.stack.push(OpenElement {
             element,
             bound_prefixes,
             children_start: self.pending.len(),
+            element_id,
         });
         if empty {
             self.pop_element();
@@ -1302,24 +1364,111 @@ fn is_xml_whitespace(text: &str) -> bool {
         .all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
 }
 
-/// Returns the byte index and the character of the first character of
-/// `text` that XML 1.0 does not allow. ASCII bytes need no decoding.
-fn first_invalid_xml_char(text: &str) -> Option<(usize, char)> {
+/// Fast single-pass 32-byte SWAR scan for the first XML 1.0 illegal character
+/// in a valid UTF-8 string.
+pub fn first_invalid_xml_char(text: &str) -> Option<(usize, char)> {
+    const LO: u64 = 0x2020_2020_2020_2020;
+    const HI: u64 = 0x8080_8080_8080_8080;
+
     let bytes = text.as_bytes();
-    let mut i = 0;
-    while let Some(&byte) = bytes.get(i) {
-        if byte.is_ascii() {
-            if byte < 0x20 && !matches!(byte, 0x9 | 0xA | 0xD) {
-                return Some((i, char::from(byte)));
-            }
-            i += 1;
-        } else {
-            let ch = text.get(i..)?.chars().next()?;
-            if !is_valid_xml_char(ch) {
-                return Some((i, ch));
-            }
-            i += ch.len_utf8();
+    let len = bytes.len();
+    let (words, tail) = bytes.as_chunks::<8>();
+    let (quads, rem_words) = words.as_chunks::<4>();
+
+    for (qi, &[c0, c1, c2, c3]) in quads.iter().enumerate() {
+        let w0 = u64::from_ne_bytes(c0);
+        let w1 = u64::from_ne_bytes(c1);
+        let w2 = u64::from_ne_bytes(c2);
+        let w3 = u64::from_ne_bytes(c3);
+        let bad = ((w0 | w0.wrapping_sub(LO))
+            | (w1 | w1.wrapping_sub(LO))
+            | (w2 | w2.wrapping_sub(LO))
+            | (w3 | w3.wrapping_sub(LO)))
+            & HI;
+        if bad != 0
+            && let Err(found) = check_xml_quad(bytes, qi * 32, [c0, c1, c2, c3], [w0, w1, w2, w3])
+        {
+            return Some(found);
         }
+    }
+
+    let rem_start = quads.len() * 32;
+    for (wi, &chunk) in rem_words.iter().enumerate() {
+        let w = u64::from_ne_bytes(chunk);
+        if ((w | w.wrapping_sub(LO)) & HI) != 0
+            && let Err(found) = check_xml_word(bytes, rem_start + wi * 8, chunk)
+        {
+            return Some(found);
+        }
+    }
+
+    let tail_start = len - tail.len();
+    check_xml_char_slice(bytes, tail_start, len)
+}
+
+#[inline(never)]
+fn check_xml_quad(
+    bytes: &[u8],
+    base: usize,
+    chunks: [[u8; 8]; 4],
+    words: [u64; 4],
+) -> Result<(), (usize, char)> {
+    const LO: u64 = 0x2020_2020_2020_2020;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    for k in 0..4 {
+        let w = words[k];
+        if ((w | w.wrapping_sub(LO)) & HI) != 0 {
+            check_xml_word(bytes, base + k * 8, chunks[k])?;
+        }
+    }
+    Ok(())
+}
+
+#[inline(always)]
+fn check_xml_word(bytes: &[u8], base: usize, chunk: [u8; 8]) -> Result<(), (usize, char)> {
+    for (j, &b) in chunk.iter().enumerate() {
+        if b < 0x20 {
+            if !matches!(b, 0x09 | 0x0A | 0x0D) {
+                return Err((base + j, char::from(b)));
+            }
+        } else if b == 0xEF
+            && let Some(found) = check_nonchar_ef(bytes, base + j)
+        {
+            return Err(found);
+        }
+    }
+    Ok(())
+}
+
+#[cold]
+#[inline(never)]
+fn check_nonchar_ef(bytes: &[u8], i: usize) -> Option<(usize, char)> {
+    if i + 2 < bytes.len() && bytes[i + 1] == 0xBF && matches!(bytes[i + 2], 0xBE | 0xBF) {
+        let ch = if bytes[i + 2] == 0xBE {
+            '\u{FFFE}'
+        } else {
+            '\u{FFFF}'
+        };
+        return Some((i, ch));
+    }
+    None
+}
+
+#[cold]
+#[inline(never)]
+fn check_xml_char_slice(bytes: &[u8], mut i: usize, end: usize) -> Option<(usize, char)> {
+    while i < end {
+        let b = bytes[i];
+        if b < 0x20 {
+            if !matches!(b, 0x09 | 0x0A | 0x0D) {
+                return Some((i, char::from(b)));
+            }
+        } else if b == 0xEF
+            && let Some(found) = check_nonchar_ef(bytes, i)
+        {
+            return Some(found);
+        }
+        i += 1;
     }
     None
 }
