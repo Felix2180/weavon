@@ -718,7 +718,7 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
 
     // Pre-compute and validate ALL destination paths (targets + search indices) for containment
     // and zero collisions (including against input files) BEFORE assembling or spawning workers.
-    let plans = plan_target_outputs(
+    let (plans, planner) = plan_target_outputs(
         &output_dir,
         &approved_output_root,
         &config,
@@ -726,6 +726,7 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
         &chapters,
         &input_paths,
     )?;
+    let reservations = Mutex::new(planner);
 
     let offline = cli.offline
         || crate::native::offline_env_enabled(
@@ -847,7 +848,7 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
                 &chapter_anchors,
                 &project_dir,
                 &canonical_project_root,
-                &input_paths,
+                &reservations,
                 sandboxed,
                 offline,
                 optimize_assets,
@@ -1312,20 +1313,7 @@ pub(super) fn resolve_real_path(path: &Path) -> std::io::Result<PathBuf> {
     Ok(resolved)
 }
 
-pub(super) fn resolve_real_path_pub(path: &Path) -> std::io::Result<PathBuf> {
-    resolve_real_path(path)
-}
-
-pub(super) fn ensure_within_root_pub(
-    canonical_root: &Path,
-    candidate: &Path,
-    label: &str,
-    display: &str,
-) -> Result<PathBuf> {
-    ensure_within_root(canonical_root, candidate, label, display)
-}
-
-fn ensure_within_root(
+pub(super) fn ensure_within_root(
     canonical_root: &Path,
     candidate: &Path,
     label: &str,
@@ -1496,15 +1484,26 @@ fn file_identity(_path: &Path) -> Option<FileIdentity> {
     None
 }
 
+/// Outcome of reserving a copied asset destination in [`OutputPlanner`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AssetReservation {
+    /// Caller owns this destination and should write the asset bytes.
+    Write,
+    /// Identical source file was already reserved for this destination.
+    AlreadyCopied,
+}
+
 /// Shared build output planner that reserves all inputs, document outputs,
-/// and generated index files (`search.json`, `llms.txt`, `llms-full.txt`)
-/// before any worker starts or any file is written.
+/// generated index files (`search.json`, `llms.txt`, `llms-full.txt`), and
+/// copied local assets so parallel workers never overwrite one another.
 #[derive(Default)]
 struct OutputPlanner {
     inputs_by_path: Vec<(String, String, PathBuf)>,
     inputs_by_id: Vec<(FileIdentity, String, PathBuf)>,
     outputs_by_path: Vec<(String, String)>,
     outputs_by_id: Vec<(FileIdentity, String)>,
+    assets_by_path: Vec<(String, PathBuf)>,
+    assets_by_id: Vec<(FileIdentity, PathBuf)>,
 }
 
 impl OutputPlanner {
@@ -1591,6 +1590,95 @@ impl OutputPlanner {
         }
         Ok(resolved)
     }
+
+    fn reserve_asset(
+        &mut self,
+        dest: &Path,
+        real_src: &Path,
+        approved_root: &Path,
+    ) -> Result<AssetReservation> {
+        let resolved =
+            ensure_within_root(approved_root, dest, "copied asset", &dest.to_string_lossy())?;
+        if resolved == approved_root {
+            return Err(crate::opt_err_fmt(format_args!(
+                "weavon build: copied asset '{}' cannot overwrite output-dir itself",
+                dest.display()
+            )));
+        }
+        let key = resolved.to_string_lossy().to_lowercase();
+        let id = file_identity(&resolved).or_else(|| file_identity(dest));
+        if let Some((in_role, in_path)) = self
+            .inputs_by_path
+            .iter()
+            .find(|(k, _, _)| *k == key)
+            .map(|(_, r, p)| (r, p))
+            .or_else(|| {
+                id.and_then(|fid| {
+                    self.inputs_by_id
+                        .iter()
+                        .find(|(i, _, _)| *i == fid)
+                        .map(|(_, r, p)| (r, p))
+                })
+            })
+        {
+            return Err(crate::opt_err_fmt(format_args!(
+                "weavon build: copied asset '{}' would overwrite {in_role} '{}'",
+                resolved.display(),
+                in_path.display()
+            )));
+        }
+        if let Some(prev_src) = self
+            .assets_by_path
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, src)| src)
+            .or_else(|| {
+                id.and_then(|fid| {
+                    self.assets_by_id
+                        .iter()
+                        .find(|(i, _)| *i == fid)
+                        .map(|(_, src)| src)
+                })
+            })
+        {
+            if prev_src == real_src {
+                return Ok(AssetReservation::AlreadyCopied);
+            }
+            return Err(crate::opt_err_fmt(format_args!(
+                "weavon build: colliding assets — '{}' and '{}' both copy to '{}'.",
+                prev_src.display(),
+                real_src.display(),
+                resolved.display()
+            )));
+        }
+        if let Some(prev) = self
+            .outputs_by_path
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, r)| r)
+            .or_else(|| {
+                id.and_then(|fid| {
+                    self.outputs_by_id
+                        .iter()
+                        .find(|(i, _)| *i == fid)
+                        .map(|(_, r)| r)
+                })
+            })
+        {
+            return Err(crate::opt_err_fmt(format_args!(
+                "weavon build: copied asset '{}' collides with {prev}.",
+                resolved.display()
+            )));
+        }
+        let role = format!("copied asset '{}'", real_src.display());
+        self.outputs_by_path.push((key.clone(), role.clone()));
+        self.assets_by_path.push((key, real_src.to_path_buf()));
+        if let Some(fid) = id {
+            self.outputs_by_id.push((fid, role));
+            self.assets_by_id.push((fid, real_src.to_path_buf()));
+        }
+        Ok(AssetReservation::Write)
+    }
 }
 
 /// Computes and validates all target output paths and HTML search index paths
@@ -1603,7 +1691,7 @@ fn plan_target_outputs(
     targets: &[TargetConfig],
     chapters: &[String],
     input_paths: &[PathBuf],
-) -> Result<Vec<TargetPlan>> {
+) -> Result<(Vec<TargetPlan>, OutputPlanner)> {
     let is_multi_chapter = chapters.len() > 1;
     let html_search_count = targets
         .iter()
@@ -1678,7 +1766,7 @@ fn plan_target_outputs(
             search_fetch_name,
         });
     }
-    Ok(plans)
+    Ok((plans, planner))
 }
 
 /// Cleans previous planned target outputs when `--clean` is passed in book mode.
@@ -1738,7 +1826,17 @@ fn book_context(
     ctx
 }
 
-type AssembledBook = (Pandoc, Extensions, weavon::MediaBag, Vec<(String, String)>);
+/// Resolved HTML heading anchors for one chapter in an assembled book.
+struct ChapterAnchor {
+    /// Normalized lowercase relative path key of the chapter file.
+    key: String,
+    /// Globally deduplicated anchor of the chapter's first heading (or `chapter-N`).
+    anchor: String,
+    /// `(original_id_lowercase, deduplicated_html_id)` for headings in this chapter.
+    heading_ids: Vec<(String, String)>,
+}
+
+type AssembledBook = (Pandoc, Extensions, weavon::MediaBag, Vec<ChapterAnchor>);
 
 #[expect(
     clippy::too_many_arguments,
@@ -1797,7 +1895,8 @@ fn assemble_book(
     let mut assembled = Pandoc::default();
     let max_bytes = usize::try_from(context.limits.max_input_size).unwrap_or(usize::MAX);
     let mut all_include_deps: Vec<DepDigest> = Vec::new();
-    let mut chapter_anchors: Vec<(String, String)> = Vec::new();
+    let mut chapter_anchors: Vec<ChapterAnchor> = Vec::new();
+    let mut used_heading_ids: HashSet<String> = HashSet::new();
 
     for (chapter_idx, chapter_path) in chapters.iter().enumerate() {
         let bytes = context
@@ -1904,9 +2003,14 @@ fn assemble_book(
             }
         };
         normalize_chapter_image_urls(&mut ch_doc, chapter_path, canonical_project_root);
-        let anchor = first_heading_anchor(&ch_doc.blocks)
-            .unwrap_or_else(|| format!("chapter-{}", chapter_idx + 1));
-        chapter_anchors.push((normalize_rel_key(chapter_path, project_dir), anchor));
+        let chapter_anchor = collect_chapter_anchor(
+            chapter_path,
+            project_dir,
+            chapter_idx,
+            &ch_doc.blocks,
+            &mut used_heading_ids,
+        );
+        chapter_anchors.push(chapter_anchor);
         for (k, v) in ch_doc.meta.0 {
             assembled.meta.0.entry(k).or_insert(v);
         }
@@ -2090,10 +2194,10 @@ fn emit_book_target(
     plan: &TargetPlan,
     approved_output_root: &Path,
     chapters: &[String],
-    chapter_anchors: &[(String, String)],
+    chapter_anchors: &[ChapterAnchor],
     project_dir: &str,
     canonical_project_root: &Path,
-    input_paths: &[PathBuf],
+    reservations: &Mutex<OutputPlanner>,
     sandboxed: bool,
     offline: bool,
     optimize_assets: bool,
@@ -2219,7 +2323,7 @@ fn emit_book_target(
                     out_dir,
                     approved_output_root,
                     &[canonical_project_root.to_path_buf()],
-                    input_paths,
+                    reservations,
                 )?;
             }
             render_html_book(&mut doc, config, plan, cache, &mut ctx)?;
@@ -2364,17 +2468,7 @@ fn render_html_book(
         if let Block::Header(h) = block {
             let (level, attr, inlines) = &mut **h;
             let text = stringify(inlines).into_string();
-            let base = if attr.id.is_empty() {
-                slugify(&text)
-            } else {
-                attr.id.to_string()
-            };
-            let mut id = base.clone();
-            let mut suffix = 1usize;
-            while !used_ids.insert(id.clone()) {
-                id = format!("{base}-{suffix}");
-                suffix += 1;
-            }
+            let (_, id) = next_unique_heading_id(&attr.id, &text, &mut used_ids);
             attr.id = id.as_str().into();
             if *level <= 3 {
                 toc_entries.push((*level, id, text));
@@ -2739,10 +2833,6 @@ fn escape_html(text: &str) -> String {
     out
 }
 
-pub(super) fn write_bytes_atomic_pub(path: &Path, bytes: &[u8]) -> Result<()> {
-    write_bytes_atomic(path, bytes)
-}
-
 /// Writes `bytes` atomically via a unique sibling temp file and rename so a
 /// failed or cancelled write never leaves a truncated output behind.
 pub(super) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -2913,6 +3003,7 @@ fn run_conversion_batch_inner(
     let build_dep_hash = persistent_cache
         .as_ref()
         .map(|_| build_dep_hash_for_batch(&settings));
+    let reservations = Mutex::new(planner);
     let next = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
     let results: Vec<Mutex<Option<Done>>> = jobs.iter().map(|_| Mutex::new(None)).collect();
@@ -2933,7 +3024,7 @@ fn run_conversion_batch_inner(
                 &outputs[index],
                 &approved_output_root,
                 &allowed_asset_roots,
-                &protected_inputs,
+                &reservations,
                 &cache,
                 optimizer.as_deref(),
                 persistent_cache.as_ref(),
@@ -2951,11 +3042,13 @@ fn run_conversion_batch_inner(
     let mut converted = 0;
     let mut failed = 0;
     let mut entries = Vec::new();
-    for (job, slot) in jobs.iter().zip(results) {
+    let mut written_outputs = Vec::new();
+    for ((job, slot), planned_out) in jobs.iter().zip(results).zip(&planned_outputs) {
         match slot.into_inner().ok().flatten() {
             Some(Done { error: None, llms }) => {
                 converted += 1;
                 entries.extend(llms);
+                written_outputs.push(planned_out.clone());
             }
             Some(Done {
                 error: Some(error), ..
@@ -2968,6 +3061,11 @@ fn run_conversion_batch_inner(
     }
     if converted > 0 {
         mark_weavon_output_dir(&approved_output_root, None);
+        record_generated_outputs(
+            &approved_output_root,
+            &allowed_asset_roots,
+            &written_outputs,
+        );
     }
     if settings.native.emit_llms_txt {
         write_llms_txt(&output_dir, &entries)?;
@@ -3056,7 +3154,7 @@ fn convert_one(
     output: &str,
     approved_output_root: &Path,
     allowed_asset_roots: &[PathBuf],
-    protected_inputs: &[PathBuf],
+    reservations: &Mutex<OutputPlanner>,
     cache: &Arc<BatchCache>,
     optimizer: Option<&AssetOptimizer>,
     persistent_cache: Option<&Arc<PersistentCache>>,
@@ -3095,7 +3193,7 @@ fn convert_one(
                 &out_dir,
                 approved_output_root,
                 allowed_asset_roots,
-                protected_inputs,
+                reservations,
             )?;
         }
         Ok(())
@@ -3255,7 +3353,10 @@ pub(super) fn output_extension(format: &str) -> &str {
 /// pattern gives the files that match it.
 fn expand_inputs(inputs: &[String], output_dir: &Path, target_extension: &str) -> Result<Vec<Job>> {
     let skip = resolve_real_path(output_dir).ok();
-    let output_dir_str = output_dir.to_string_lossy();
+    let generated_manifest = skip
+        .as_deref()
+        .map(load_generated_manifest)
+        .unwrap_or_default();
     let mut jobs = Vec::new();
     // The file inputs, by job index. They keep their path below the
     // longest common folder of all file inputs.
@@ -3285,32 +3386,14 @@ fn expand_inputs(inputs: &[String], output_dir: &Path, target_extension: &str) -
                 .into_iter()
                 .filter(|relative| has_document_extension(relative))
                 .collect();
-            // Track stems that have a non-target-extension source in the same folder
-            // so stale generated outputs (e.g. `notes.html` alongside `notes.md`)
-            // are skipped instead of colliding during `weavon build .`.
-            let source_stems: HashSet<String> = docs
-                .iter()
-                .filter(|rel| {
-                    file_extension(rel)
-                        .is_none_or(|ext| !ext.eq_ignore_ascii_case(target_extension))
-                })
-                .map(|rel| stem_key(rel))
-                .collect();
             for relative in docs {
                 let full = join(input, &relative);
-                let planned_out = output_path(&output_dir_str, &relative, target_extension);
-                let self_overwrite = resolve_real_path(Path::new(&full))
-                    .ok()
-                    .zip(resolve_real_path(Path::new(&planned_out)).ok())
-                    .is_some_and(|(a, b)| a == b);
-                if self_overwrite {
-                    continue;
-                }
                 let is_target_ext = file_extension(&relative)
                     .is_some_and(|ext| ext.eq_ignore_ascii_case(target_extension));
+                // Only skip files that are demonstrably prior Weavon build outputs
+                // (never dropping authored files whose output path would collide).
                 if is_target_ext
-                    && (source_stems.contains(&stem_key(&relative))
-                        || is_generated_weavon_html(Path::new(&full)))
+                    && is_generated_weavon_output(Path::new(&full), &generated_manifest)
                 {
                     continue;
                 }
@@ -3339,11 +3422,80 @@ fn expand_inputs(inputs: &[String], output_dir: &Path, target_extension: &str) -
     Ok(jobs)
 }
 
-fn stem_key(relative: &str) -> String {
-    match relative.rsplit_once('.') {
-        Some((stem, _)) if !stem.ends_with('/') && !stem.is_empty() => stem.to_ascii_lowercase(),
-        _ => relative.to_ascii_lowercase(),
+const GENERATED_MANIFEST: &str = ".weavon-generated";
+
+fn load_generated_manifest(output_root: &Path) -> BTreeMap<String, String> {
+    let manifest_path = output_root.join(GENERATED_MANIFEST);
+    let Ok(meta) = std::fs::symlink_metadata(&manifest_path) else {
+        return BTreeMap::new();
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > (1 << 20) {
+        return BTreeMap::new();
     }
+    let Ok(text) = std::fs::read_to_string(&manifest_path) else {
+        return BTreeMap::new();
+    };
+    let mut map = BTreeMap::new();
+    for line in text.lines() {
+        if let Some((hash, path_key)) = line.split_once('\t')
+            && hash.len() == 64
+            && !path_key.is_empty()
+        {
+            map.insert(path_key.to_owned(), hash.to_owned());
+        }
+    }
+    map
+}
+
+fn record_generated_outputs(
+    output_root: &Path,
+    input_roots: &[PathBuf],
+    written_outputs: &[PathBuf],
+) {
+    let overlaps_input = input_roots.iter().any(|root| {
+        output_root == root || output_root.starts_with(root) || root.starts_with(output_root)
+    });
+    if !overlaps_input || written_outputs.is_empty() {
+        return;
+    }
+    let manifest_path = output_root.join(GENERATED_MANIFEST);
+    if let Ok(meta) = std::fs::symlink_metadata(&manifest_path)
+        && meta.file_type().is_symlink()
+    {
+        return;
+    }
+    let mut entries = load_generated_manifest(output_root);
+    entries.retain(|path_key, recorded_hash| {
+        hash_file_content(Path::new(path_key))
+            .is_some_and(|current_hash| current_hash == *recorded_hash)
+    });
+    for out in written_outputs {
+        let resolved = resolve_real_path(out).unwrap_or_else(|_| out.clone());
+        if let Some(hash) = hash_file_content(&resolved) {
+            entries.insert(resolved.to_string_lossy().to_lowercase(), hash);
+        }
+    }
+    let mut body = String::new();
+    for (path_key, hash) in &entries {
+        let _ = writeln!(body, "{hash}\t{path_key}");
+    }
+    let _ = write_bytes_atomic(&manifest_path, body.as_bytes());
+}
+
+fn is_generated_weavon_output(path: &Path, manifest: &BTreeMap<String, String>) -> bool {
+    if is_generated_weavon_html(path) {
+        return true;
+    }
+    if manifest.is_empty() {
+        return false;
+    }
+    let Ok(resolved) = resolve_real_path(path) else {
+        return false;
+    };
+    let key = resolved.to_string_lossy().to_lowercase();
+    manifest
+        .get(&key)
+        .is_some_and(|recorded| hash_file_content(&resolved).as_deref() == Some(recorded.as_str()))
 }
 
 fn is_generated_weavon_html(path: &Path) -> bool {
@@ -3449,20 +3601,58 @@ fn normalize_rel_key(path: &str, base_dir: &str) -> String {
     rel.to_ascii_lowercase()
 }
 
-fn first_heading_anchor(blocks: &[Block]) -> Option<String> {
+/// Computes the globally unique heading ID for one heading block, matching
+/// the deduplication performed by [`render_html_book`]. Returns `(base_id, unique_id)`.
+fn next_unique_heading_id(
+    attr_id: &str,
+    text: &str,
+    used_ids: &mut HashSet<String>,
+) -> (String, String) {
+    let base = if attr_id.is_empty() {
+        slugify(text)
+    } else {
+        attr_id.to_owned()
+    };
+    let mut id = base.clone();
+    let mut suffix = 1usize;
+    while !used_ids.insert(id.clone()) {
+        id = format!("{base}-{suffix}");
+        suffix += 1;
+    }
+    (base, id)
+}
+
+fn collect_chapter_anchor(
+    chapter_path: &str,
+    project_dir: &str,
+    chapter_idx: usize,
+    blocks: &[Block],
+    used_ids: &mut HashSet<String>,
+) -> ChapterAnchor {
+    let mut first_heading: Option<String> = None;
+    let mut heading_ids: Vec<(String, String)> = Vec::new();
     for block in blocks {
         if let Block::Header(h) = block {
             let (_, attr, inlines) = &**h;
-            if !attr.id.is_empty() {
-                return Some(attr.id.to_string());
+            let text = stringify(inlines).into_string();
+            let (base, unique_id) = next_unique_heading_id(&attr.id, &text, used_ids);
+            if first_heading.is_none() {
+                first_heading = Some(unique_id.clone());
             }
-            return Some(slugify(&stringify(inlines)));
+            let base_key = base.to_ascii_lowercase();
+            if !heading_ids.iter().any(|(k, _)| *k == base_key) {
+                heading_ids.push((base_key, unique_id));
+            }
         }
     }
-    None
+    ChapterAnchor {
+        key: normalize_rel_key(chapter_path, project_dir),
+        anchor: first_heading.unwrap_or_else(|| format!("chapter-{}", chapter_idx + 1)),
+        heading_ids,
+    }
 }
 
-fn rewrite_book_markdown_links(doc: &mut Pandoc, chapter_anchors: &[(String, String)]) {
+fn rewrite_book_markdown_links(doc: &mut Pandoc, chapter_anchors: &[ChapterAnchor]) {
     weavon::ast::walk::walk_inlines_mut(doc, |inline| {
         let Inline::Link(b) = inline else {
             return;
@@ -3479,16 +3669,26 @@ fn rewrite_book_markdown_links(doc: &mut Pandoc, chapter_anchors: &[(String, Str
                 .trim_start_matches("./")
                 .to_ascii_lowercase();
             let base_name = key.rsplit('/').next().unwrap_or(&key);
-            if let Some((_, anchor)) = chapter_anchors
-                .iter()
-                .find(|(ch_key, _)| *ch_key == key || ch_key.rsplit('/').next() == Some(base_name))
-            {
+            let matched = chapter_anchors.iter().find(|ch| ch.key == key).or_else(|| {
+                chapter_anchors
+                    .iter()
+                    .find(|ch| ch.key.rsplit('/').next() == Some(base_name))
+            });
+            if let Some(ch) = matched {
                 if let Some(hash_pos) = suffix.find('#')
                     && hash_pos + 1 < suffix.len()
                 {
-                    target.url = suffix[hash_pos..].into();
+                    let frag = &suffix[hash_pos + 1..];
+                    let frag_key = frag.to_ascii_lowercase();
+                    if let Some((_, resolved_id)) =
+                        ch.heading_ids.iter().find(|(orig, _)| *orig == frag_key)
+                    {
+                        target.url = format!("#{resolved_id}").into();
+                    } else {
+                        target.url = suffix[hash_pos..].into();
+                    }
                 } else {
-                    target.url = format!("#{anchor}").into();
+                    target.url = format!("#{}", ch.anchor).into();
                 }
             } else {
                 let rewritten = format!("{}.html{suffix}", &path_part[..stem_len]);
@@ -3537,11 +3737,10 @@ fn copy_referenced_local_assets(
     out_dir: &Path,
     approved_output_root: &Path,
     allowed_input_roots: &[PathBuf],
-    protected_inputs: &[PathBuf],
+    reservations: &Mutex<OutputPlanner>,
 ) -> Result<()> {
     const MAX_COPY_BYTES: u64 = 64 << 20;
     let mut first_error: Option<Error> = None;
-    let mut copied: HashSet<PathBuf> = HashSet::new();
 
     weavon::ast::walk::walk_inlines_mut(doc, |inline| {
         if first_error.is_some() {
@@ -3602,14 +3801,20 @@ fn copy_referenced_local_assets(
                 (real_fallback, Some(format!("{rel_url}{suffix}")))
             }
         };
-        if dest == real_src || protected_inputs.contains(&dest) {
+        if dest == real_src {
             if let Some(new_url) = rewritten {
                 target.url = new_url.into();
             }
             return;
         }
-        if copied.insert(dest.clone()) {
-            match std::fs::read(&real_src) {
+        let reservation = {
+            let mut guard = reservations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.reserve_asset(&dest, &real_src, approved_output_root)
+        };
+        match reservation {
+            Ok(AssetReservation::Write) => match std::fs::read(&real_src) {
                 Ok(bytes) => {
                     if let Err(err) = write_bytes_atomic(&dest, &bytes) {
                         first_error = Some(err);
@@ -3617,6 +3822,11 @@ fn copy_referenced_local_assets(
                     }
                 }
                 Err(_) => return,
+            },
+            Ok(AssetReservation::AlreadyCopied) => {}
+            Err(err) => {
+                first_error = Some(err);
+                return;
             }
         }
         if let Some(new_url) = rewritten {

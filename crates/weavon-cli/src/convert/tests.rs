@@ -656,7 +656,7 @@ fn a_failure_for_warnings_writes_no_output_but_the_log() {
     );
 }
 
-// Review cli-R9-20: `run` used the stack of its caller.
+// `run` executes on a dedicated stack so deep documents do not overflow a small caller stack.
 #[test]
 fn run_is_safe_on_a_small_stack_for_deep_documents() {
     let check = || {

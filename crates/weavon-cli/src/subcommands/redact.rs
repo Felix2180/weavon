@@ -986,7 +986,9 @@ fn scrub_wml_element_tree(root: &mut XmlElement) {
                 }
             }
         } else {
-            let mut finished = frames.pop().unwrap_or_else(|| unreachable!());
+            let Some(mut finished) = frames.pop() else {
+                break;
+            };
             finished.elem.children = finished.out_children;
             if let Some(parent) = frames.last_mut() {
                 parent.out_children.push(XmlNode::Element(finished.elem));

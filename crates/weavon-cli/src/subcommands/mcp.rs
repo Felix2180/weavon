@@ -29,7 +29,13 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         match arg {
             Arg::Option(name, value) => match name.as_str() {
                 "--http" => http = Some(args.value(&name, value)?),
-                "--token" => config.token = Some(args.value(&name, value)?),
+                "--token" => {
+                    let token = args.value(&name, value)?;
+                    if token.trim().is_empty() {
+                        return Err(crate::opt_err("weavon mcp: --token cannot be empty"));
+                    }
+                    config.token = Some(token);
+                }
                 "--root" => config.root = Some(args.value(&name, value)?.into()),
                 "--timeout" => {
                     config.timeout = Duration::from_secs(args.number(&name, value)? as u64)

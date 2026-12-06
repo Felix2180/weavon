@@ -51,7 +51,7 @@ fn yaml_to_meta(node: &Node, options: &ReaderOptions, context: &mut Context) -> 
 
 /// The reader options of the strings of a metadata file: the options of the
 /// input, with the extensions of `markdown` unless the input format is
-/// `markdown` or `commonmark` (oracle probes of cli-R9-23).
+/// `markdown` or `commonmark`.
 pub(super) fn metadata_options(reader_options: &ReaderOptions, from: &str) -> ReaderOptions {
     let mut options = reader_options.clone();
     if !matches!(from, "markdown" | "commonmark") {
@@ -84,7 +84,7 @@ fn yaml_quoted(text: &str) -> String {
 
 /// Parses a metadata string as Markdown. The Markdown reader reads it as the
 /// value of a metadata block, so that the string gets the rules of a YAML
-/// metadata block: blocks for a final line break, else inlines (cli-R9-04).
+/// metadata block: blocks for a final line break, else inlines.
 ///
 /// Without a Markdown reader the text becomes words and spaces.
 fn markdown_meta(text: &str, options: &ReaderOptions, context: &mut Context) -> Result<MetaValue> {
@@ -443,9 +443,8 @@ fn read_translation_file(path: &str, context: &mut Context) -> Option<BTreeMap<T
 
 /// Runs the citation filter of `weavon-citeproc` with the resource path
 /// and the Markdown reader of this program. Pandoc reads the style, the
-/// locales, the bibliographies and the abbreviations also with `--sandbox`
-/// (oracle probe of r-b98611b-16bf516 finding 4), so the filter uses the
-/// host of the program for its time.
+/// locales, the bibliographies and the abbreviations also with `--sandbox`,
+/// so the filter uses the host of the program for its duration.
 pub(super) fn run_citeproc(
     doc: &mut Pandoc,
     settings: &Settings,
@@ -736,8 +735,8 @@ pub(crate) fn yaml_references(
 mod tests {
     use super::*;
 
-    /// Review Neon 1.4.2: the sandbox host comes back after the citation
-    /// run returns and also after it panics.
+    /// The sandbox host must be restored after the citation run returns and
+    /// also when it unwinds from a panic.
     #[test]
     fn the_citation_hooks_restore_the_host_after_a_panic() {
         let mut context = Context::new(Box::new(super::super::resources::SandboxHost::default()));

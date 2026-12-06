@@ -413,7 +413,8 @@ pub(crate) fn parse_pdf_check(value: &str) -> Result<weavon_pdf::ComplianceStand
             "Unknown --pdf-check value ''. Expected one of: pdfa-2u (a-2u), pdfa-2b (a-2b), pdfua-1 (ua-1), or all.",
         ));
     }
-    let mut want_a = false;
+    let mut want_a2b = false;
+    let mut want_a2u = false;
     let mut want_ua = false;
     for raw in trimmed.split(',') {
         let token = raw.trim().to_ascii_lowercase();
@@ -422,28 +423,27 @@ pub(crate) fn parse_pdf_check(value: &str) -> Result<weavon_pdf::ComplianceStand
                 "Invalid --pdf-check value '{value}': empty standard token."
             )));
         }
-        match token.as_str() {
-            "a-2b" | "pdfa-2b" | "pdf/a-2b" => want_a = true,
-            _ => match weavon_pdf::ComplianceStandard::parse(&token) {
-                Some(weavon_pdf::ComplianceStandard::PdfA2u) => want_a = true,
-                Some(weavon_pdf::ComplianceStandard::PdfUa1) => want_ua = true,
-                Some(weavon_pdf::ComplianceStandard::All) => {
-                    want_a = true;
-                    want_ua = true;
-                }
-                None => {
-                    return Err(crate::opt_err_fmt(format_args!(
-                        "Unknown --pdf-check value '{raw}'. The values are pdfa-2u (a-2u), pdfa-2b (a-2b), pdfua-1 (ua-1) and all."
-                    )));
-                }
-            },
+        match weavon_pdf::ComplianceStandard::parse(&token) {
+            Some(weavon_pdf::ComplianceStandard::PdfA2b) => want_a2b = true,
+            Some(weavon_pdf::ComplianceStandard::PdfA2u) => want_a2u = true,
+            Some(weavon_pdf::ComplianceStandard::PdfUa1) => want_ua = true,
+            Some(weavon_pdf::ComplianceStandard::All) => {
+                want_a2u = true;
+                want_ua = true;
+            }
+            None => {
+                return Err(crate::opt_err_fmt(format_args!(
+                    "Unknown --pdf-check value '{raw}'. The values are pdfa-2u (a-2u), pdfa-2b (a-2b), pdfua-1 (ua-1) and all."
+                )));
+            }
         }
     }
-    Ok(match (want_a, want_ua) {
-        (true, true) => weavon_pdf::ComplianceStandard::All,
-        (true, false) => weavon_pdf::ComplianceStandard::PdfA2u,
-        (false, true) => weavon_pdf::ComplianceStandard::PdfUa1,
-        (false, false) => weavon_pdf::ComplianceStandard::All,
+    Ok(match (want_a2u, want_a2b, want_ua) {
+        (true, _, true) | (_, true, true) => weavon_pdf::ComplianceStandard::All,
+        (true, _, false) => weavon_pdf::ComplianceStandard::PdfA2u,
+        (false, true, false) => weavon_pdf::ComplianceStandard::PdfA2b,
+        (false, false, true) => weavon_pdf::ComplianceStandard::PdfUa1,
+        (false, false, false) => weavon_pdf::ComplianceStandard::All,
     })
 }
 

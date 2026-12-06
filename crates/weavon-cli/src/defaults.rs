@@ -320,7 +320,7 @@ impl<'a> Cursor<'a> {
 
     /// Moves over the source text of a key that starts here: a quoted key
     /// to its closing quote, so that a `:` inside the quotes or an escape
-    /// does not move the mark (cli-R9-L05); a plain key over its `length`
+    /// does not move the mark; a plain key over its `length`
     /// characters.
     fn skip_key(&mut self, length: usize) -> Option<()> {
         let quote = self.peek()?;
@@ -528,7 +528,7 @@ fn int(node: &Node) -> std::result::Result<i64, KeyError> {
     match node.resolve() {
         Value::Integer(n) => Ok(n),
         // `weavon-yaml` gives an integral float in the range of `i64` as
-        // integer text, and Pandoc accepts it as an integer (cli-R9-08).
+        // integer text, and Pandoc accepts it as an integer.
         Value::Float(text) => text.parse().map_err(|_| {
             (
                 format!(
@@ -1629,7 +1629,8 @@ verbosity: ERROR\nfail-if-warnings: true\nlog-file: l\n";
         assert_eq!(s.css, ["/home//c"]);
     }
 
-    // Review cli-R9-15: each empty value searched the text from its start.
+    // Regression guard: each empty value must advance from the current cursor
+    // rather than rescanning the source text from the start.
     #[test]
     fn the_marks_of_empty_values_take_linear_steps() {
         let steps = |text: &str| {
@@ -1732,8 +1733,8 @@ verbosity: ERROR\nfail-if-warnings: true\nlog-file: l\n";
         }
     }
 
-    /// Codex review round 7, cli-R7-01: a chain of defaults files that each
-    /// name the next file overflowed a 2 MB stack at 435 files.
+    /// A chain of defaults files that each name the next file must stop at
+    /// the nesting limit without overflowing a 2 MB stack.
     #[test]
     fn a_chain_of_defaults_files_stops_at_the_nesting_limit_on_a_small_stack() {
         let run = |length: usize, depth: usize| {

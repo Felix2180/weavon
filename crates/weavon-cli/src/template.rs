@@ -301,8 +301,7 @@ pub(crate) fn compile_with_refs(
 /// Pandoc reads an absolute template name or partial name at once, so a
 /// file that exists and cannot be read (a folder) is an error. For a
 /// relative name, a file of the resource path that cannot be read sends the
-/// search on, also when the folder of the resource path is absolute
-/// (cli-R10-02).
+/// search on, also when the folder of the resource path is absolute.
 pub fn unreadable_absolute_path(name: &str, path: &str, error: &std::io::Error) -> Result<()> {
     if std::path::Path::new(name).has_root() && error.kind() != std::io::ErrorKind::NotFound {
         return Err(weavon::error::io_error(path, "withBinaryFile", error));
@@ -440,10 +439,10 @@ fn json_val(json: &VarJson, depth: usize) -> Option<Val> {
 const MAX_ZEROS: i64 = 100_000;
 
 /// The text of a template variable for the decimal number `token`, as
-/// Pandoc 3.13 gives it (oracle probes of cli-R9-16): an exact integer
-/// gives all its digits (`1e22`, `2.0`, `9007199254740993.0`), and another
-/// number gives the text of the nearest `f64` in the Haskell form (`1.5`,
-/// `1.0e-6`, `1.23456785e7`). `None` for a token that is not a number.
+/// Pandoc gives it: an exact integer gives all its digits
+/// (`1e22`, `2.0`, `9007199254740993.0`), and another number gives the text
+/// of the nearest `f64` in the Haskell form (`1.5`, `1.0e-6`, `1.23456785e7`).
+/// `None` for a token that is not a number.
 pub fn number_display(token: &str) -> Option<String> {
     let (negative, unsigned) = match token.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -572,11 +571,11 @@ pub(crate) fn warn_missing_lang(vars: &Variables, doc: &Pandoc, context: &mut Co
 /// from the first `sourcefile` without folder and extension.
 ///
 /// The page title is the variable `pagetitle`, else the metadata field
-/// `pagetitle`, else the plain text of the metadata field `title`. Oracle
-/// probes of cli-R9-06 give the rule for a usable value: a list (a repeated
-/// `-V`), a Boolean value and a map are never usable; a variable needs text;
-/// the `pagetitle` field needs more than white space; the `title` field needs
-/// plain text with more than line breaks.
+/// `pagetitle`, else the plain text of the metadata field `title`. Usable
+/// values follow Pandoc's rule: a list (a repeated `-V`), a Boolean value and
+/// a map are never usable; a variable needs text; the `pagetitle` field needs
+/// more than white space; the `title` field needs plain text with more than
+/// line breaks.
 pub fn page_title_fallback(vars: &mut Variables, doc: &Pandoc, context: &mut Context) {
     let usable = match (vars.get("pagetitle"), doc.meta.0.get("pagetitle")) {
         (Some(variable), _) => matches!(variable, Val::Simple(_)) && !val_text(variable).is_empty(),
@@ -651,7 +650,7 @@ pub fn clean_template(mut bytes: Vec<u8>) -> Vec<u8> {
 /// Finds and compiles a template as Pandoc does: the first of the template
 /// candidates that can be read. For a NAME without an extension, a file
 /// that cannot be read, is not UTF-8 or does not compile sends the search
-/// on to NAME.FORMAT (cli-R9-24).
+/// on to NAME.FORMAT.
 pub(crate) fn find_template(
     name: &str,
     format: &str,
@@ -673,7 +672,7 @@ pub(crate) fn find_template(
     );
     // The first file of a name that can be read is the one attempt for that
     // name: when the attempt fails, the search goes on with the next name,
-    // not with the next file of the same name (cli-R10-05).
+    // not with the next file of the same name.
     for group in candidates.chunk_by(|left, right| left.name == right.name) {
         for candidate in group {
             let attempt = match files.read(&candidate.path, context) {
@@ -969,7 +968,7 @@ mod tests {
         drop(value);
     }
 
-    // Review cli-R9-01: the conversion of a deep value overflowed the stack.
+    // Deeply nested JSON values must hit the depth limit without overflowing the stack.
     #[test]
     fn deep_json_variables_give_the_depth_error_on_a_small_stack() {
         let run = || {

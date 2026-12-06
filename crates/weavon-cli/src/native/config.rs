@@ -319,11 +319,14 @@ pub fn restrict(mut config: ResolvedConfig) -> ResolvedConfig {
 }
 
 /// Returns why a found project file is not safe to read. The reasons are a
-/// file or a folder that each user can write, and a file of another user.
+/// file or a folder that each user can write, a file of another user, or
+/// metadata that cannot be verified.
 #[cfg(unix)]
 fn unsafe_location(path: &str) -> Option<&'static str> {
     use std::os::unix::fs::MetadataExt;
-    let file = std::fs::metadata(path).ok()?;
+    let Ok(file) = std::fs::metadata(path) else {
+        return Some("its permissions cannot be verified");
+    };
     if file.mode() & 0o002 != 0 {
         return Some("each user can write the file");
     }
@@ -331,10 +334,13 @@ fn unsafe_location(path: &str) -> Option<&'static str> {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(std::path::Path::new("."));
-    if std::fs::metadata(parent).is_ok_and(|dir| dir.mode() & 0o002 != 0) {
+    let Ok(dir) = std::fs::metadata(parent) else {
+        return Some("its folder permissions cannot be verified");
+    };
+    if dir.mode() & 0o002 != 0 {
         return Some("each user can write its folder");
     }
-    if effective_uid().is_some_and(|uid| uid != file.uid()) {
+    if nix::unistd::geteuid().as_raw() != file.uid() {
         return Some("another user owns the file");
     }
     None
@@ -343,26 +349,6 @@ fn unsafe_location(path: &str) -> Option<&'static str> {
 #[cfg(not(unix))]
 fn unsafe_location(_path: &str) -> Option<&'static str> {
     None
-}
-
-/// Returns the user ID of the program, which owns each new temporary file.
-/// The standard library has no safe call for it.
-#[cfg(unix)]
-fn effective_uid() -> Option<u32> {
-    use std::os::unix::fs::MetadataExt;
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |time| time.subsec_nanos());
-    let path = std::env::temp_dir().join(format!(".weavon-uid-{}-{nanos}", std::process::id()));
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .ok()?;
-    let uid = file.metadata().ok().map(|metadata| metadata.uid());
-    drop(file);
-    let _ = std::fs::remove_file(&path);
-    uid
 }
 
 /// Applies the values of a project file to the settings.
@@ -646,5 +632,38 @@ fn shorten_config_paths(config: &mut ResolvedConfig) {
             ConfigOrigin::Profile { file, .. } => *file = shorten(file),
             ConfigOrigin::BuiltIn | ConfigOrigin::Cli => {}
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    #[test]
+    fn unsafe_location_uses_geteuid_and_fails_closed_on_metadata_error() {
+        let base = std::env::temp_dir().join(format!("weavon-cfg-uid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Missing file fails closed rather than returning None.
+        let missing = base.join("missing.yaml");
+        assert!(
+            unsafe_location(&missing.to_string_lossy()).is_some(),
+            "unverifiable metadata must fail closed"
+        );
+
+        // User-owned 0o644 file in 0o755 folder is accepted.
+        let safe = base.join("weavon.yaml");
+        std::fs::write(&safe, "to: html\n").unwrap();
+        std::fs::set_permissions(&safe, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(unsafe_location(&safe.to_string_lossy()), None);
+
+        // World-writable file is rejected.
+        std::fs::set_permissions(&safe, std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(unsafe_location(&safe.to_string_lossy()).is_some());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

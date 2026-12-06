@@ -1,13 +1,13 @@
 //! The command-line program of Weavon.
 //!
-//! The program accepts the options of Pandoc 3.13. The steps are: resolve
+//! The program accepts the options of Pandoc 3.14. The steps are: resolve
 //! the conversion mode ([`native::resolve_mode`]), parse the arguments
 //! ([`opts`]), apply them to the [`settings::Settings`] ([`cli`],
 //! [`defaults`]), then run an information command ([`info`]) or the
 //! conversion ([`convert`]).
 //!
 //! Compat mode (ADR 28) keeps each option, message, exit code and output of
-//! Pandoc 3.13. Native mode adds the native options ([`native`]),
+//! Pandoc 3.14. Native mode adds the native options ([`native`]),
 //! `weavon.yaml`, "did you mean?" hints and the subcommands of
 //! [`subcommands`].
 

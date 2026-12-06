@@ -660,12 +660,12 @@ fn is_protected_input(path: &Path, protected_inputs: &[PathBuf]) -> bool {
 
 /// Checks for exact or case-folded file-vs-directory prefix conflicts (such as
 /// `a` and `a/b`) and updates `seen_files` and `seen_dirs`.
-fn record_path_and_check_conflicts(
+fn check_path_conflicts(
     key: &str,
     rel_display: &str,
     index: usize,
-    seen_files: &mut HashMap<String, usize>,
-    seen_dirs: &mut HashMap<String, usize>,
+    seen_files: &HashMap<String, usize>,
+    seen_dirs: &HashMap<String, usize>,
     case_insensitive: bool,
 ) -> Result<()> {
     let suffix = if case_insensitive {
@@ -696,10 +696,21 @@ fn record_path_and_check_conflicts(
                 prev_idx + 1
             )));
         }
+    }
+    Ok(())
+}
+
+fn commit_path_reservation(
+    key: &str,
+    index: usize,
+    seen_files: &mut HashMap<String, usize>,
+    seen_dirs: &mut HashMap<String, usize>,
+) {
+    for (slash_pos, _) in key.match_indices('/') {
+        let dir_prefix = &key[..slash_pos];
         seen_dirs.entry(dir_prefix.to_owned()).or_insert(index);
     }
     seen_files.insert(key.to_owned(), index);
-    Ok(())
 }
 
 fn handle_missing_placeholders(row_index: usize, missing: &[String], strict: bool) -> Result<()> {
@@ -793,31 +804,16 @@ fn plan_rows(
                     index + 1
                 )));
             }
-            record_path_and_check_conflicts(
-                &rel,
-                &rel,
-                index,
-                &mut seen_files,
-                &mut seen_dirs,
-                false,
-            )?;
+            check_path_conflicts(&rel, &rel, index, &seen_files, &seen_dirs, false)?;
 
             #[cfg(any(target_os = "macos", windows))]
-            {
+            let folded = {
                 let folded = rel.to_lowercase();
-                record_path_and_check_conflicts(
-                    &folded,
-                    &rel,
-                    index,
-                    &mut seen_ci_files,
-                    &mut seen_ci_dirs,
-                    true,
-                )?;
-            }
+                check_path_conflicts(&folded, &rel, index, &seen_ci_files, &seen_ci_dirs, true)?;
+                folded
+            };
             #[cfg(not(any(target_os = "macos", windows)))]
             let _ = (&mut seen_ci_files, &mut seen_ci_dirs);
-
-            seen_real.insert(real_key, index);
 
             let target_format = match explicit_to {
                 Some(fmt) => fmt.to_owned(),
@@ -825,6 +821,12 @@ fn plan_rows(
             };
             let target_spec = parse_format_spec(&target_format)?;
             validate_target_format(&target_spec.name, pdf_engine, sandbox)?;
+
+            // All path, collision, and target validations succeeded: commit reservations.
+            commit_path_reservation(&rel, index, &mut seen_files, &mut seen_dirs);
+            #[cfg(any(target_os = "macos", windows))]
+            commit_path_reservation(&folded, index, &mut seen_ci_files, &mut seen_ci_dirs);
+            seen_real.insert(real_key, index);
 
             if let Some(fmt) = explicit_to
                 && !warned_ext_conflict
@@ -1503,29 +1505,48 @@ mod tests {
 
     #[test]
     fn conflict_checker_detects_unicode_case_and_file_dir_prefixes() {
+        let check_and_commit = |key: &str,
+                                display: &str,
+                                idx: usize,
+                                files: &mut HashMap<String, usize>,
+                                dirs: &mut HashMap<String, usize>,
+                                ci: bool|
+         -> Result<()> {
+            check_path_conflicts(key, display, idx, files, dirs, ci)?;
+            commit_path_reservation(key, idx, files, dirs);
+            Ok(())
+        };
+
         // Exact file-vs-directory conflicts in both orders.
         let mut files = HashMap::new();
         let mut dirs = HashMap::new();
-        assert!(record_path_and_check_conflicts("a", "a", 0, &mut files, &mut dirs, false).is_ok());
-        assert!(
-            record_path_and_check_conflicts("a/b", "a/b", 1, &mut files, &mut dirs, false).is_err()
-        );
+        assert!(check_and_commit("a", "a", 0, &mut files, &mut dirs, false).is_ok());
+        assert!(check_and_commit("a/b", "a/b", 1, &mut files, &mut dirs, false).is_err());
 
         let mut files = HashMap::new();
         let mut dirs = HashMap::new();
-        assert!(
-            record_path_and_check_conflicts("x/y/z", "x/y/z", 0, &mut files, &mut dirs, false)
-                .is_ok()
-        );
-        assert!(
-            record_path_and_check_conflicts("x/y", "x/y", 1, &mut files, &mut dirs, false).is_err()
-        );
+        assert!(check_and_commit("x/y/z", "x/y/z", 0, &mut files, &mut dirs, false).is_ok());
+        assert!(check_and_commit("x/y", "x/y", 1, &mut files, &mut dirs, false).is_err());
+
+        // Rejected deeper prefix conflict must NOT poison intermediate directories.
+        let mut files = HashMap::new();
+        let mut dirs = HashMap::new();
+        assert!(check_and_commit("p/q", "p/q", 0, &mut files, &mut dirs, false).is_ok());
+        assert!(check_and_commit("p/q/r", "p/q/r", 1, &mut files, &mut dirs, false).is_err());
+        assert!(check_and_commit("other/p", "other/p", 2, &mut files, &mut dirs, false).is_ok());
+
+        // Pure conflict check does not mutate reservation maps when rejected.
+        let mut files = HashMap::new();
+        let mut dirs = HashMap::new();
+        assert!(check_and_commit("k/leaf", "k/leaf", 0, &mut files, &mut dirs, false).is_ok());
+        assert!(check_path_conflicts("k/leaf/sub", "k/leaf/sub", 1, &files, &dirs, false).is_err());
+        assert!(!dirs.contains_key("k/leaf"));
 
         // Unicode case-folded collisions (`É.html` vs `é.html`) and prefix conflicts (`É` vs `é/b`).
         let mut ci_files = HashMap::new();
         let mut ci_dirs = HashMap::new();
         assert!(
-            record_path_and_check_conflicts(
+            check_and_commit(
                 &"É.html".to_lowercase(),
                 "É.html",
                 0,
@@ -1536,7 +1557,7 @@ mod tests {
             .is_ok()
         );
         assert!(
-            record_path_and_check_conflicts(
+            check_and_commit(
                 &"é.html".to_lowercase(),
                 "é.html",
                 1,
@@ -1550,7 +1571,7 @@ mod tests {
         let mut ci_files = HashMap::new();
         let mut ci_dirs = HashMap::new();
         assert!(
-            record_path_and_check_conflicts(
+            check_and_commit(
                 &"É".to_lowercase(),
                 "É",
                 0,
@@ -1561,7 +1582,7 @@ mod tests {
             .is_ok()
         );
         assert!(
-            record_path_and_check_conflicts(
+            check_and_commit(
                 &"é/doc.html".to_lowercase(),
                 "é/doc.html",
                 1,
@@ -1571,5 +1592,55 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn rejected_row_under_keep_going_does_not_poison_later_valid_row() {
+        let base = std::env::temp_dir().join(format!(
+            "weavon-merge-keep-going-poison-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let root = std::fs::canonicalize(&base).unwrap();
+
+        let make_row = |name: &str| {
+            let mut row = MergeRow::new();
+            row.insert("name".to_owned(), data::MergeValue::String(name.to_owned()));
+            row
+        };
+        // Row 1 uses `sub/doc.pdf` with an unknown target format in `--to`? Even better:
+        // Row 1 collides with Row 0 on macOS case-insensitively OR tries a directory-prefix
+        // after an earlier file, or fails target validation under `--sandbox` (e.g. external engine).
+        // Under sandbox with pdf_engine = "xelatex", row 1 (`report/out.pdf`) fails
+        // `validate_target_format`, which MUST NOT reserve `report` or `report/out.pdf`.
+        // Row 2 (`report`) is then a valid file path if `report` was NOT poisoned into `seen_dirs`!
+        let rows = vec![make_row("report/out.pdf"), make_row("report")];
+        let compiled =
+            super::template::CompiledTemplate::compile("{{name}}", "--filename").unwrap();
+        let plans = plan_rows(
+            &rows,
+            None,
+            &compiled,
+            &root.to_string_lossy(),
+            &root,
+            &[],
+            None,
+            "xelatex",
+            true,
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(plans.len(), 2);
+        assert!(
+            matches!(plans[0], PlannedRow::Failed { .. }),
+            "row 1 should fail sandbox external PDF validation"
+        );
+        assert!(
+            matches!(plans[1], PlannedRow::Ready(ref p) if p.relative == "report"),
+            "row 2 must succeed and not be poisoned by rejected row 1"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

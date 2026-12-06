@@ -967,11 +967,336 @@ fn cli_polish_math_svg_sniffing_broken_pipe_diagnostics_completions_doctor_setup
         "textconv should resolve current_exe when weavon is not on PATH: {tc_str:?}"
     );
 
-    // 10. `weavon diff --exit-code` returns 1 on differences and 0 on identical docs.
+    // 10. `weavon diff --exit-code` returns 1 on differences (including metadata-only)
+    //     and 0 on identical docs.
     work.write("a.md", "Hello world.\n");
     work.write("b.md", "Hello rust.\n");
     let diff_same = run_in(&work.0, &["diff", "--exit-code", "a.md", "a.md"]);
     assert_eq!(diff_same.code, 0, "{}", diff_same.stderr);
     let diff_changed = run_in(&work.0, &["diff", "--exit-code", "a.md", "b.md"]);
     assert_eq!(diff_changed.code, 1, "{}", diff_changed.stderr);
+
+    work.write(
+        "meta1.md",
+        "---\ntitle: First Title\nauthor: Alice\n---\n\nSame body.\n",
+    );
+    work.write(
+        "meta2.md",
+        "---\ntitle: Second Title\nauthor: Alice\n---\n\nSame body.\n",
+    );
+    let diff_meta_same = run_in(&work.0, &["diff", "--exit-code", "meta1.md", "meta1.md"]);
+    assert_eq!(diff_meta_same.code, 0, "{}", diff_meta_same.stderr);
+    let diff_meta_changed = run_in(&work.0, &["diff", "--exit-code", "meta1.md", "meta2.md"]);
+    assert_eq!(
+        diff_meta_changed.code, 1,
+        "metadata-only difference must return exit code 1: {}",
+        diff_meta_changed.stderr
+    );
+}
+
+#[test]
+fn inplace_build_protects_authored_html_with_and_without_clean_output() {
+    let work = Work::new("inplace-protect-authored");
+    let authored = "<html><body><h1>Hand-Authored Guide</h1></body></html>\n";
+    work.write("site/guide.md", "# Generated From Markdown\n\nBody.\n");
+    work.write("site/guide.html", authored);
+    let site_dir = work.path("site");
+
+    // Without --clean-output: must refuse to overwrite authored guide.html.
+    let res1 = run_in(&site_dir, &["build", ".", "--output-dir", "."]);
+    assert_ne!(
+        res1.code, 0,
+        "in-place build must refuse to overwrite authored guide.html"
+    );
+    assert_eq!(
+        fs::read_to_string(site_dir.join("guide.html")).unwrap(),
+        authored,
+        "authored guide.html must remain untouched"
+    );
+
+    // With --clean-output: must NOT delete or overwrite authored guide.html.
+    let res2 = run_in(
+        &site_dir,
+        &["build", ".", "--output-dir", ".", "--clean-output"],
+    );
+    assert_ne!(
+        res2.code, 0,
+        "in-place build --clean-output must refuse to delete/overwrite authored guide.html"
+    );
+    assert_eq!(
+        fs::read_to_string(site_dir.join("guide.html")).unwrap(),
+        authored,
+        "authored guide.html must remain untouched under --clean-output"
+    );
+
+    // If a Weavon-generated HTML file is later hand-edited, it becomes protected.
+    work.write("gen/note.md", "# Note\n\nBody.\n");
+    let gen_dir = work.path("gen");
+    let p1 = run_in(&gen_dir, &["build", ".", "--output-dir", "."]);
+    assert_eq!(p1.code, 0, "{}", p1.stderr);
+    let p2 = run_in(&gen_dir, &["build", ".", "--output-dir", "."]);
+    assert_eq!(p2.code, 0, "{}", p2.stderr);
+    let custom_edit = "<h1>Manually Edited</h1>\n";
+    fs::write(gen_dir.join("note.html"), custom_edit).unwrap();
+    let p3 = run_in(
+        &gen_dir,
+        &["build", ".", "--output-dir", ".", "--clean-output"],
+    );
+    assert_ne!(
+        p3.code, 0,
+        "hand-edited output must be protected on subsequent builds"
+    );
+    assert_eq!(
+        fs::read_to_string(gen_dir.join("note.html")).unwrap(),
+        custom_edit
+    );
+}
+
+#[test]
+fn build_reserves_copied_assets_against_planned_outputs_and_worker_collisions() {
+    let work = Work::new("asset-reservations");
+
+    // 1. Two documents referencing the SAME image file succeed cleanly in parallel.
+    work.write_bytes("shared/logo.png", TINY_PNG);
+    work.write("shared/a.md", "# A\n\n![Logo](logo.png)\n");
+    work.write("shared/b.md", "# B\n\n![Logo](logo.png)\n");
+    let ok = run_in(
+        &work.0,
+        &[
+            "build",
+            "shared",
+            "--output-dir",
+            "out-shared",
+            "--jobs",
+            "2",
+        ],
+    );
+    assert_eq!(ok.code, 0, "{}", ok.stderr);
+    assert!(work.path("out-shared/logo.png").is_file());
+
+    // 2. An asset reference whose destination collides with a planned generated index (`llms.txt`)
+    //    must fail instead of overwriting `llms.txt`.
+    work.write("idx/llms.txt", "ASSET_PAYLOAD");
+    work.write("idx/doc.md", "# Doc\n\n![Fake](llms.txt)\n");
+    let collide_idx = run_in(
+        &work.0,
+        &["build", "idx", "--output-dir", "out-idx", "--emit-llms-txt"],
+    );
+    assert_ne!(
+        collide_idx.code, 0,
+        "copied asset must not overwrite planned llms.txt"
+    );
+
+    // 3. Two distinct fallback assets mapping to `assets/pic.png` must collide instead of racing.
+    work.write_bytes("fallback/dir1/pic.png", TINY_PNG);
+    let mut alt_png = TINY_PNG.to_vec();
+    alt_png.extend_from_slice(b"EXTRA");
+    work.write_bytes("fallback/dir2/pic.png", &alt_png);
+    work.write("fallback/docs/a.md", "# A\n\n![P1](../dir1/pic.png)\n");
+    work.write("fallback/docs/b.md", "# B\n\n![P2](../dir2/pic.png)\n");
+    let collide_assets = run_in(
+        &work.0,
+        &[
+            "build",
+            "fallback/docs",
+            "--resource-path",
+            "fallback",
+            "--output-dir",
+            "out-fallback",
+            "--jobs",
+            "2",
+        ],
+    );
+    assert_ne!(
+        collide_assets.code, 0,
+        "two distinct assets copying to the same fallback destination must fail"
+    );
+}
+
+#[test]
+fn book_html_link_rewriting_prefers_exact_path_and_matches_deduplicated_heading_ids() {
+    let work = Work::new("book-link-dedup");
+    work.write(
+        "weavon.yaml",
+        "\
+title: Multi Part Book
+chapters:
+  - part1/intro.md
+  - part2/intro.md
+targets:
+  html: {}
+",
+    );
+    work.write(
+        "part1/intro.md",
+        "# Overview\n\n## Details\n\nRead [Part 2](part2/intro.md) and [Part 2 Details](part2/intro.md#details).\n",
+    );
+    work.write(
+        "part2/intro.md",
+        "# Overview\n\n## Details\n\nBack to [Part 1](part1/intro.md#details).\n",
+    );
+    let res = run_in(&work.0, &["build", "--trust-config"]);
+    assert_eq!(res.code, 0, "{}", res.stderr);
+    let html = fs::read_to_string(work.path("dist/index.html")).expect("book html");
+    assert!(
+        html.contains("id=\"overview\"") && html.contains("id=\"overview-1\""),
+        "expected deduplicated h1 IDs in HTML: {html}"
+    );
+    assert!(
+        html.contains("id=\"details\"") && html.contains("id=\"details-1\""),
+        "expected deduplicated h2 IDs in HTML: {html}"
+    );
+    assert!(
+        html.contains("href=\"#overview-1\""),
+        "part2/intro.md must match exact path and deduplicated heading id #overview-1: {html}"
+    );
+    assert!(
+        html.contains("href=\"#details-1\""),
+        "part2/intro.md#details must resolve to deduplicated heading id #details-1: {html}"
+    );
+    assert!(
+        html.contains("href=\"#details\""),
+        "part1/intro.md#details must resolve to #details: {html}"
+    );
+}
+
+#[test]
+fn pdf_check_a2b_and_a2u_run_distinct_checks() {
+    let work = Work::new("pdf-check-a2b-distinct");
+    work.write(
+        "doc.md",
+        "---\ntitle: A2B Test\n---\n\n# Hello\n\nBody text.\n",
+    );
+
+    // Automatic `--pdf-standard=a-2b --pdf-check` runs PdfA2b and succeeds.
+    let auto_2b = run_in(
+        &work.0,
+        &[
+            "doc.md",
+            "--pdf-standard=a-2b",
+            "--pdf-check",
+            "-o",
+            "a2b.pdf",
+        ],
+    );
+    assert_eq!(auto_2b.code, 0, "auto a-2b check: {}", auto_2b.stderr);
+    assert!(
+        auto_2b.stderr.contains("pdfa-2b"),
+        "expected pdfa-2b report, got:\n{}",
+        auto_2b.stderr
+    );
+    assert!(
+        !auto_2b.stderr.contains("pdfa.fonts_to_unicode"),
+        "pdfa-2b check must not run ToUnicode requirement:\n{}",
+        auto_2b.stderr
+    );
+
+    // Explicit `--pdf-check=a-2b` on the a-2b PDF succeeds.
+    let explicit_2b = run_in(&work.0, &["--pdf-check=a-2b", "a2b.pdf"]);
+    assert_eq!(
+        explicit_2b.code, 0,
+        "explicit a-2b check failed: {}",
+        explicit_2b.stderr
+    );
+
+    // Explicit `--pdf-check=a-2u` on the SAME a-2b PDF MUST fail (distinct check: requires conformance=U).
+    let explicit_2u = run_in(&work.0, &["--pdf-check=a-2u", "a2b.pdf"]);
+    assert_ne!(
+        explicit_2u.code, 0,
+        "a-2b PDF must fail stricter a-2u check:\nstdout={}\nstderr={}",
+        explicit_2u.stdout, explicit_2u.stderr
+    );
+    assert!(
+        explicit_2u.stderr.contains("pdfa-2u"),
+        "expected pdfa-2u failure report, got:\n{}",
+        explicit_2u.stderr
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn embedded_pdf_css_rejects_symlinks_and_fifos_and_extensionless_fifo_is_not_double_read() {
+    let work = Work::new("css-fifo-sandbox-and-sniff");
+    work.write("doc.md", "# Test\n\nBody.\n");
+    work.write("outside.css", "@page { size: 300pt 400pt; }\n");
+
+    // 1. `--sandbox` rejects symlink `--css` (O_NOFOLLOW).
+    let sym_css = work.path("link.css");
+    std::os::unix::fs::symlink(work.path("outside.css"), &sym_css).unwrap();
+    let r_sym = run_in(
+        &work.0,
+        &["--sandbox", "doc.md", "--css", "link.css", "-o", "sym.pdf"],
+    );
+    assert_ne!(
+        r_sym.code, 0,
+        "--sandbox must reject symlink --css:\n{}",
+        r_sym.stderr
+    );
+
+    // 2. `--sandbox` (and non-sandbox) rejects FIFO `--css` immediately without blocking.
+    let fifo_css = work.path("pipe.css");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo_css)
+            .status()
+            .expect("mkfifo")
+            .success()
+    );
+    let r_fifo_sb = run_in(
+        &work.0,
+        &["--sandbox", "doc.md", "--css", "pipe.css", "-o", "fifo.pdf"],
+    );
+    assert_ne!(
+        r_fifo_sb.code, 0,
+        "--sandbox must reject FIFO --css without blocking"
+    );
+    let r_fifo = run_in(&work.0, &["doc.md", "--css", "pipe.css", "-o", "fifo2.pdf"]);
+    assert_ne!(
+        r_fifo.code, 0,
+        "FIFO --css must be rejected without blocking"
+    );
+
+    // 3. Extensionless FIFO input is NOT double-read by content sniffing.
+    let input_fifo = work.path("stream_input");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&input_fifo)
+            .status()
+            .expect("mkfifo")
+            .success()
+    );
+    let fifo_for_writer = input_fifo.clone();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        let _ = ready_tx.send(());
+        fs::write(&fifo_for_writer, "# Hello From FIFO\n\nPipe body.\n").expect("write fifo");
+    });
+    let _ = ready_rx.recv();
+    std::thread::sleep(Duration::from_millis(25));
+    let r_pipe = run_in(&work.0, &[input_fifo.to_str().unwrap(), "-t", "html"]);
+    writer.join().expect("fifo writer thread");
+    assert_eq!(r_pipe.code, 0, "{}", r_pipe.stderr);
+    assert!(
+        r_pipe.stdout.contains("Hello From FIFO") && r_pipe.stdout.contains("Pipe body."),
+        "extensionless FIFO must not be drained by format sniffing: stdout={:?}",
+        r_pipe.stdout
+    );
+}
+
+#[test]
+fn mcp_rejects_empty_token() {
+    let work = Work::new("mcp-empty-token");
+    for args in [
+        &["mcp", "--token", ""][..],
+        &["mcp", "--token="][..],
+        &["mcp", "--token", "   "][..],
+    ] {
+        let res = run_in(&work.0, args);
+        assert_ne!(res.code, 0, "{args:?} must fail");
+        assert!(
+            res.stderr.contains("--token cannot be empty"),
+            "{args:?} stderr: {}",
+            res.stderr
+        );
+    }
 }

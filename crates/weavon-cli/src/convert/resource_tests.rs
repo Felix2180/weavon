@@ -1034,8 +1034,8 @@ fn theme_file_is_read_only_once_across_validation_and_html_write() {
     assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
-/// Review Neon 1.4.2: the folder check of the named files goes through the
-/// sandbox host, which gives the kind of a named file only.
+/// The folder check of the named files goes through the sandbox host, which
+/// reports the kind of a named file only.
 #[test]
 fn the_sandbox_host_checks_folders_of_named_files_only() {
     let folder = out_path("sandbox-named-folder");
@@ -1058,8 +1058,8 @@ fn the_sandbox_host_checks_folders_of_named_files_only() {
     );
 }
 
-/// Review Neon 1.4.2: a filter run with output limits works under the
-/// sandbox, as a run without them does.
+/// A filter run with output limits works under the sandbox, just as a run
+/// without them does.
 #[cfg(unix)]
 #[test]
 fn the_sandbox_host_runs_a_filter_with_output_limits() {
@@ -1081,8 +1081,8 @@ fn the_sandbox_host_runs_a_filter_with_output_limits() {
     assert_eq!(output.stdout, b"abc");
 }
 
-/// Review Neon 1.4.2: the joins of the data folder and the names keep a
-/// separator at the end of the folder, and an absolute name stays as it is.
+/// Joining the data folder and relative names keeps one separator at the end
+/// of the folder, and preserves absolute names unchanged.
 #[test]
 fn data_paths_keep_one_separator_and_absolute_names() {
     assert_eq!(data_path("/u", "x.lua"), "/u/x.lua");
@@ -1110,4 +1110,83 @@ fn data_paths_keep_one_separator_and_absolute_names() {
             r"/u/filters/C:\x.lua"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn sandbox_host_read_regular_file_rejects_symlinks_and_fifos_and_bounds_size() {
+    use weavon::Host;
+
+    let dir = out_path("sandbox-regular-file");
+    std::fs::create_dir_all(&dir).unwrap();
+    let real_css = format!("{dir}/real.css");
+    let sym_css = format!("{dir}/sym.css");
+    let fifo_css = format!("{dir}/pipe.css");
+    std::fs::write(&real_css, "body { color: #123456; }\n").unwrap();
+    let _ = std::fs::remove_file(&sym_css);
+    let _ = std::fs::remove_file(&fifo_css);
+    std::os::unix::fs::symlink(&real_css, &sym_css).unwrap();
+    nix::unistd::mkfifo(
+        std::path::Path::new(&fifo_css),
+        nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+    )
+    .unwrap();
+
+    let settings = Settings {
+        sandbox: true,
+        css: vec![real_css.clone(), sym_css.clone(), fifo_css.clone()],
+        ..Settings::default()
+    };
+    let mut host = SandboxHost::new(&settings, &[], "/u");
+
+    // Regular permitted file succeeds within limit and rejects over-limit reads.
+    assert_eq!(
+        host.read_regular_file(&real_css, Some(1024)).unwrap(),
+        b"body { color: #123456; }\n"
+    );
+    assert_eq!(
+        host.read_regular_file(&real_css, Some(4))
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::FileTooLarge
+    );
+
+    // Symlink is rejected on open (O_NOFOLLOW).
+    assert!(
+        host.read_regular_file(&sym_css, Some(1024)).is_err(),
+        "SandboxHost::read_regular_file must reject symlinks"
+    );
+
+    // FIFO is rejected immediately without blocking (O_NONBLOCK + !is_file).
+    assert!(
+        host.read_regular_file(&fifo_css, Some(1024)).is_err(),
+        "SandboxHost::read_regular_file must reject FIFOs"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn sandbox_host_forwards_run_process_until_cancellation() {
+    use weavon::Host;
+
+    let mut host = SandboxHost::new(&Settings::default(), &[], "/u");
+    let cancel = weavon::CancelToken::new();
+    cancel.cancel();
+    let arguments = ["-c".into(), "printf should_not_run".into()];
+    let err = host
+        .run_process_until(
+            &weavon::ProcessRequest {
+                program: "sh",
+                arguments: &arguments,
+                input: b"",
+                working_directory: None,
+                environment: &[],
+                max_stdout_bytes: Some(16),
+                max_stderr_bytes: Some(16),
+            },
+            None,
+            Some(&cancel),
+        )
+        .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
 }

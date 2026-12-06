@@ -34,8 +34,7 @@ fn find(path: &str, data_dir: &str, extra_data_dirs: &[weavon::Text]) -> String 
 
 /// The request headers that a filter sees: the first value of each header
 /// name of the command line, then the default `User-Agent` when the command
-/// line has no header of that exact name. Names are compared with their case
-/// (oracle probes of cli-R9-18).
+/// line has no header of that exact name. Names are compared with their case.
 #[cfg(feature = "lua")]
 fn request_headers(settings: &Settings) -> Vec<(weavon::ast::Text, weavon::ast::Text)> {
     let mut seen = std::collections::HashSet::new();
@@ -479,8 +478,8 @@ mod tests {
         );
     }
 
-    /// Pandoc 3.13 for `--request-header` with `A:1 B:2 A:3 user-agent:x`:
-    /// `A=1;B=2;user-agent=x;User-Agent=pandoc/3.13`.
+    /// Pandoc 3.14 for `--request-header` with `A:1 B:2 A:3 user-agent:x`:
+    /// `A=1;B=2;user-agent=x;User-Agent=pandoc/3.14`.
     #[test]
     fn the_first_value_of_each_exact_name_stays() {
         let pairs = [("A", "1"), ("B", "2"), ("A", "3"), ("user-agent", "x")];

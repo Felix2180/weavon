@@ -147,7 +147,7 @@ pub fn run(
     let started = std::time::Instant::now();
     let input = weavon::ast::json::to_json(doc).into_bytes();
     // The variables are for the filter alone: a later Lua filter sees the
-    // environment of the program (cli-R9-11).
+    // environment of the program.
     let mut variables = vec![
         ("PANDOC_VERSION", weavon::PANDOC_VERSION.to_owned()),
         (

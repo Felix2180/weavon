@@ -137,7 +137,8 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     }
     let bytes = render(&result.document, format, standalone)?;
     write_output(output.as_deref(), &bytes)?;
-    let differs = result.stats.blocks_added > 0
+    let differs = old.meta != new.meta
+        || result.stats.blocks_added > 0
         || result.stats.blocks_removed > 0
         || result.stats.blocks_modified > 0
         || result.stats.words_added > 0

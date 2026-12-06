@@ -611,7 +611,7 @@ fn terminal_output_error(format: &str) -> Error {
 pub fn run(settings: Settings, positional: Vec<String>) -> Result<()> {
     std::thread::Builder::new()
         .stack_size(crate::CONVERSION_STACK_BYTES)
-        .spawn(move || run_on_this_thread(settings, positional))
+        .spawn(move || run_with(settings, positional, RunHooks::default()))
         .map_err(|error| {
             Error::ShouldNeverHappen(format!("The conversion thread: {error}").into())
         })?
@@ -621,12 +621,6 @@ pub fn run(settings: Settings, positional: Vec<String>) -> Result<()> {
                 "The conversion thread stopped.".into(),
             ))
         })
-}
-
-/// Runs the conversion on the thread of the caller, which must have the
-/// stack of `run`.
-pub(crate) fn run_on_this_thread(settings: Settings, positional: Vec<String>) -> Result<()> {
-    run_with(settings, positional, RunHooks::default())
 }
 
 /// Runs the one conversion of a `weavon` process on the thread of the
@@ -692,7 +686,7 @@ struct LossCapture {
     events: Vec<weavon::audit::LossEvent>,
 }
 
-/// Runs the conversion as [`run_on_this_thread`] does, with the hooks.
+/// Runs the conversion on the thread of the caller, with the hooks.
 pub(crate) fn run_with(
     settings: Settings,
     positional: Vec<String>,
@@ -1388,6 +1382,17 @@ impl weavon::Host for SlotHost {
         self.inner.run_process_with(request)
     }
 
+    fn run_process_until(
+        &mut self,
+        request: &weavon::ProcessRequest<'_>,
+        deadline: Option<std::time::Instant>,
+        cancel: Option<&weavon::CancelToken>,
+    ) -> std::io::Result<weavon::ProcessOutput> {
+        self.untrackable
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.inner.run_process_until(request, deadline, cancel)
+    }
+
     fn create_temporary_directory(
         &mut self,
         parent: &str,
@@ -1690,7 +1695,8 @@ fn convert_with_cache(
             let sniffed = inputs
                 .iter()
                 .find(|path| *path != "-" && !clipper::is_http_url(path))
-                .and_then(|path| context.host().read_file_limited(path, limit).ok())
+                .filter(|path| std::fs::metadata(path).is_ok_and(|meta| meta.is_file()))
+                .and_then(|path| context.host().read_regular_file(path, Some(limit)).ok())
                 .map(|bytes| weavon::sniff_format(&bytes).format.to_owned());
             sniffed.unwrap_or_else(|| guess_format(inputs, "markdown", context))
         }
@@ -1864,7 +1870,7 @@ fn convert_with_cache(
         for path in paths {
             let bytes = read_include(path, settings, context)?;
             check_utf8(path, &bytes)?;
-            // Pandoc cleans an include file as a template (cli-R9-05).
+            // Pandoc cleans an include file as a template.
             texts.push(String::from_utf8_lossy(&clean_template(bytes)).into_owned());
         }
     }
@@ -2486,7 +2492,7 @@ fn apply_embedded_pdf_css(
         }
         let bytes = context
             .host()
-            .read_file_limited(trimmed, MAX_PDF_CSS_BYTES)
+            .read_regular_file(trimmed, Some(MAX_PDF_CSS_BYTES))
             .map_err(|err| {
                 crate::native::hints::io_error_for_mode(
                     settings.native.mode,
@@ -2514,7 +2520,10 @@ fn apply_embedded_pdf_css(
         let trimmed = existing_text.trim();
         if !trimmed.is_empty() {
             if !trimmed.contains('{') && trimmed.to_ascii_lowercase().ends_with(".css") {
-                match context.host().read_file_limited(trimmed, MAX_PDF_CSS_BYTES) {
+                match context
+                    .host()
+                    .read_regular_file(trimmed, Some(MAX_PDF_CSS_BYTES))
+                {
                     Ok(bytes) => {
                         combined.push_str(&String::from_utf8_lossy(&bytes));
                         combined.push('\n');
@@ -2646,7 +2655,8 @@ fn effective_pdf_check_standard(
         return Some(requested);
     }
     match native.pdf_standard.as_deref() {
-        Some("a-2u" | "a-2b") => Some(weavon_pdf::ComplianceStandard::PdfA2u),
+        Some("a-2b") => Some(weavon_pdf::ComplianceStandard::PdfA2b),
+        Some("a-2u") => Some(weavon_pdf::ComplianceStandard::PdfA2u),
         Some("ua-1") => Some(weavon_pdf::ComplianceStandard::PdfUa1),
         _ => Some(requested),
     }

@@ -31,7 +31,7 @@ pkg-fmt = "zip"
 
 [features]
 default = ["lua", "server"]
-lua = ["dep:weavon-lua"]
+lua = ["dep:weavon-lua", "weavon-server?/lua"]
 server = ["dep:weavon-server"]
 
 [dependencies]
@@ -47,7 +47,7 @@ weavon-layout = { workspace = true }
 weavon-native = { workspace = true }
 weavon-office = { workspace = true }
 weavon-pdf = { workspace = true }
-weavon-server = { workspace = true, optional = true }
+weavon-server = { workspace = true, optional = true, default-features = false }
 weavon-tabular = { workspace = true }
 weavon-templates = { workspace = true }
 weavon-wasm-filter = { workspace = true }
@@ -55,9 +55,9 @@ weavon-yaml = { workspace = true }
 # Lua filters; a WebAssembly build turns the feature off (ADR 11).
 weavon-lua = { workspace = true, optional = true }
 
-# `weavon setup --fonts` opens font files with `O_NOFOLLOW | O_NONBLOCK`.
+# `weavon setup --fonts`, `--sandbox` regular-file reads, preview assets, and config UID checks.
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", default-features = false, features = ["fs"] }
+nix = { version = "0.31", default-features = false, features = ["fs", "user"] }
 
 [dev-dependencies]
 flate2 = { workspace = true }

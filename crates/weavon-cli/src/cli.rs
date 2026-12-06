@@ -717,7 +717,7 @@ pub fn apply(settings: &mut Settings, action: &Action, env: &mut dyn Environment
 
 /// Returns the filter for a name in the `filters` list of a defaults file: a
 /// name that ends with `.lua` is a Lua filter. Case counts: `a.LUA` is a JSON
-/// filter (cli-R9-14).
+/// filter.
 pub fn filter_for(path: &str) -> Filter {
     if path.ends_with(".lua") {
         Filter::Lua(path.to_owned())

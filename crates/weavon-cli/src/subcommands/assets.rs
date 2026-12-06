@@ -281,9 +281,9 @@ impl AssetOptimizer {
             }
         };
 
-        let resolved_out_dir = super::batch::resolve_real_path_pub(output_file_dir)
+        let resolved_out_dir = super::batch::resolve_real_path(output_file_dir)
             .unwrap_or_else(|_| output_file_dir.to_path_buf());
-        let resolved_assets_dir = super::batch::resolve_real_path_pub(&self.assets_dir)
+        let resolved_assets_dir = super::batch::resolve_real_path(&self.assets_dir)
             .unwrap_or_else(|_| self.assets_dir.clone());
         let full_asset_path = resolved_assets_dir.join(&emitted.file_name);
         let rel_url = relative_posix_path(&resolved_out_dir, &full_asset_path);
@@ -310,8 +310,8 @@ impl AssetOptimizer {
             )));
         }
 
-        let canonical_root = super::batch::resolve_real_path_pub(&self.approved_output_root)
-            .map_err(|error| {
+        let canonical_root =
+            super::batch::resolve_real_path(&self.approved_output_root).map_err(|error| {
                 weavon::error::io_error(
                     &self.approved_output_root.to_string_lossy(),
                     "canonicalize",
@@ -320,7 +320,7 @@ impl AssetOptimizer {
             })?;
 
         // Check lexical & symlink-resolved confinement BEFORE any directory creation.
-        let resolved_assets = super::batch::ensure_within_root_pub(
+        let resolved_assets = super::batch::ensure_within_root(
             &canonical_root,
             &self.assets_dir,
             "assets directory",
@@ -396,13 +396,13 @@ impl AssetOptimizer {
                 dest_path.display()
             )));
         }
-        super::batch::ensure_within_root_pub(
+        super::batch::ensure_within_root(
             &canon_root_after,
             &dest_path,
             "optimized asset",
             &dest_path.to_string_lossy(),
         )?;
-        super::batch::write_bytes_atomic_pub(&dest_path, bytes)
+        super::batch::write_bytes_atomic(&dest_path, bytes)
     }
 
     fn read_local_asset(&self, rel_path: &str, source_dir: &Path) -> Result<Option<Vec<u8>>> {
@@ -455,10 +455,10 @@ pub(crate) fn rebase_asset_urls(
     if emitted_root_urls.is_empty() {
         return;
     }
-    let resolved_root = super::batch::resolve_real_path_pub(output_root)
-        .unwrap_or_else(|_| output_root.to_path_buf());
-    let resolved_target = super::batch::resolve_real_path_pub(target_dir)
-        .unwrap_or_else(|_| target_dir.to_path_buf());
+    let resolved_root =
+        super::batch::resolve_real_path(output_root).unwrap_or_else(|_| output_root.to_path_buf());
+    let resolved_target =
+        super::batch::resolve_real_path(target_dir).unwrap_or_else(|_| target_dir.to_path_buf());
     if resolved_target == resolved_root {
         return;
     }

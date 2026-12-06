@@ -647,6 +647,17 @@ impl weavon::Host for SandboxHost {
         weavon::read_real_file_limited(path, max_bytes)
     }
 
+    /// Reads a permitted file strictly as a regular non-symlink file, bounded
+    /// by `max_bytes`, so symlinks and FIFOs cannot escape or block `--sandbox`.
+    fn read_regular_file(
+        &mut self,
+        path: &str,
+        max_bytes: Option<usize>,
+    ) -> std::io::Result<Vec<u8>> {
+        self.check_read(path)?;
+        read_regular_file_nofollow(path, max_bytes)
+    }
+
     /// Reads a font file that the caller names, or a font pack of the user
     /// data folder. Only regular files read, so a device or a pipe never
     /// opens.
@@ -713,7 +724,7 @@ impl weavon::Host for SandboxHost {
     }
 
     /// Gives the working directory to the variable `curdir`: Pandoc fills it
-    /// also with `--sandbox` (oracle probe of cli-R9-L01).
+    /// also with `--sandbox`.
     fn working_directory(&mut self) -> std::io::Result<weavon::Text> {
         weavon::Host::working_directory(&mut weavon::NativeHost)
     }
@@ -741,6 +752,113 @@ impl weavon::Host for SandboxHost {
     ) -> std::io::Result<weavon::ProcessOutput> {
         weavon::Host::run_process_with(&mut weavon::NativeHost, request)
     }
+
+    /// Runs a filter with a deadline and cancellation token, under the same
+    /// rule as `run_process`.
+    fn run_process_until(
+        &mut self,
+        request: &weavon::ProcessRequest<'_>,
+        deadline: Option<std::time::Instant>,
+        cancel: Option<&weavon::CancelToken>,
+    ) -> std::io::Result<weavon::ProcessOutput> {
+        weavon::Host::run_process_until(&mut weavon::NativeHost, request, deadline, cancel)
+    }
+}
+
+/// Reads `path` strictly as a regular non-symlink file (`O_NOFOLLOW | O_NONBLOCK`
+/// on Unix), bounded by `max_bytes` when given.
+fn read_regular_file_nofollow(path: &str, max_bytes: Option<usize>) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+
+    #[cfg(unix)]
+    let mut file = {
+        use nix::fcntl::OFlag;
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        let open_nb = || {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits())
+                .open(path)
+        };
+        match open_nb() {
+            Ok(file) => file,
+            #[cfg(target_os = "macos")]
+            Err(err) if err.raw_os_error() == Some(93) => match open_nb() {
+                Ok(file) => file,
+                Err(retry_err) if retry_err.raw_os_error() == Some(93) => {
+                    let lmeta = std::fs::symlink_metadata(path)?;
+                    if !lmeta.file_type().is_file() {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            format!("{path}: not a regular file"),
+                        ));
+                    }
+                    std::fs::OpenOptions::new()
+                        .read(true)
+                        .custom_flags(OFlag::O_NOFOLLOW.bits())
+                        .open(path)?
+                }
+                Err(retry_err) => return Err(retry_err),
+            },
+            Err(err) if err.raw_os_error() == Some(nix::errno::Errno::ELOOP as i32) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("{path}: symbolic links are not permitted"),
+                ));
+            }
+            Err(err) => return Err(err),
+        }
+    };
+
+    #[cfg(not(unix))]
+    let mut file = {
+        let lmeta = std::fs::symlink_metadata(path)?;
+        if lmeta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("{path}: symbolic links are not permitted"),
+            ));
+        }
+        std::fs::File::open(path)?
+    };
+
+    let meta = file.metadata()?;
+    if meta.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::IsADirectory,
+            format!("{path}: is a directory"),
+        ));
+    }
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("{path}: not a regular file"),
+        ));
+    }
+    let mut bytes = Vec::new();
+    match max_bytes {
+        Some(max) => {
+            if meta.len() > max as u64 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::FileTooLarge,
+                    format!("{path}: file is larger than {max} bytes"),
+                ));
+            }
+            let limit = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
+            file.take(limit).read_to_end(&mut bytes)?;
+            if bytes.len() > max {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::FileTooLarge,
+                    format!("{path}: file is larger than {max} bytes"),
+                ));
+            }
+        }
+        None => {
+            file.read_to_end(&mut bytes)?;
+        }
+    }
+    Ok(bytes)
 }
 
 /// Joins the user data folder and a path in it, as the Haskell `</>` does:

@@ -312,8 +312,8 @@ targets:
     TemplateFile {
         path: "invoice.md",
         contents: "\
-**From:** Northwind Studio LLC, 100 Harbor Way  
-**Bill To:** Acme Publishing Corp, 42 Market St  
+**From:** Northwind Studio LLC, 100 Harbor Way\\
+**Bill To:** Acme Publishing Corp, 42 Market St\\
 **Invoice Date:** 2026-12-01 | **Due Date:** 2026-12-31
 
 ## Line Items

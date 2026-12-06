@@ -125,13 +125,24 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         backend_addr,
         doc_dir: canonical_doc_dir,
         format: format.0,
+        active_threads: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     });
     for incoming in listener.incoming() {
         let Ok(stream) = incoming else {
             continue;
         };
+        let Some(slot) = ThreadSlot::try_acquire(&state.active_threads) else {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            continue;
+        };
         let state = Arc::clone(&state);
-        let _ = thread::spawn(move || handle_connection(stream, &state));
+        let _ = thread::Builder::new()
+            .name("weavon-preview-proxy".to_owned())
+            .stack_size(WRAPPER_THREAD_STACK_BYTES)
+            .spawn(move || {
+                let _slot = slot;
+                handle_connection(stream, &state);
+            });
     }
     drop(backend);
     Ok(0)
@@ -142,8 +153,57 @@ struct ProxyState {
     backend_addr: std::net::SocketAddr,
     doc_dir: std::path::PathBuf,
     format: weavon_server::PreviewFormat,
+    active_threads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
+#[cfg(feature = "server")]
+struct ThreadSlot {
+    active: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[cfg(feature = "server")]
+impl ThreadSlot {
+    fn try_acquire(active: &std::sync::Arc<std::sync::atomic::AtomicUsize>) -> Option<Self> {
+        use std::sync::atomic::Ordering;
+
+        let mut current = active.load(Ordering::Acquire);
+        loop {
+            if current >= MAX_WRAPPER_THREADS {
+                return None;
+            }
+            match active.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    return Some(Self {
+                        active: std::sync::Arc::clone(active),
+                    });
+                }
+                Err(observed) => current = observed,
+            }
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+impl Drop for ThreadSlot {
+    fn drop(&mut self) {
+        self.active
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+#[cfg(feature = "server")]
+const MAX_WRAPPER_THREADS: usize = 64;
+#[cfg(feature = "server")]
+const WRAPPER_THREAD_STACK_BYTES: usize = 8 << 20;
+#[cfg(feature = "server")]
+const REQUEST_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+#[cfg(feature = "server")]
+const CLIENT_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 #[cfg(feature = "server")]
 const MAX_REQUEST_HEAD_BYTES: usize = 64 << 10;
 #[cfg(feature = "server")]
@@ -239,6 +299,7 @@ fn shell_html(format: weavon_server::PreviewFormat) -> String {
 }
 
 #[cfg(feature = "server")]
+#[derive(Debug)]
 struct ParsedHead {
     method: String,
     target: String,
@@ -248,11 +309,13 @@ struct ParsedHead {
 }
 
 #[cfg(feature = "server")]
-fn read_request_head(stream: &mut std::net::TcpStream) -> std::io::Result<Option<ParsedHead>> {
+fn read_request_head(
+    stream: &mut std::net::TcpStream,
+    deadline: std::time::Instant,
+) -> std::io::Result<Option<ParsedHead>> {
     use std::io::Read as _;
-    use std::time::Duration;
+    use std::time::Instant;
 
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     let head_end = loop {
@@ -265,7 +328,24 @@ fn read_request_head(stream: &mut std::net::TcpStream) -> std::io::Result<Option
                 "request header too large",
             ));
         }
-        let n = stream.read(&mut chunk)?;
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "request header deadline exceeded",
+            ));
+        };
+        if remaining.is_zero() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "request header deadline exceeded",
+            ));
+        }
+        let _ = stream.set_read_timeout(Some(remaining));
+        let n = match stream.read(&mut chunk) {
+            Ok(n) => n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
         if n == 0 {
             return Ok(None);
         }
@@ -298,44 +378,25 @@ fn read_request_head(stream: &mut std::net::TcpStream) -> std::io::Result<Option
 }
 
 #[cfg(feature = "server")]
-fn is_loopback_host(host: &str) -> bool {
-    let trimmed = host.trim();
-    let host_only = if let Some(rest) = trimmed.strip_prefix('[') {
-        rest.split(']').next().unwrap_or("")
-    } else {
-        trimmed.split(':').next().unwrap_or("")
-    };
-    host_only.eq_ignore_ascii_case("localhost") || host_only == "127.0.0.1" || host_only == "::1"
-}
-
-#[cfg(feature = "server")]
 fn is_local_request(headers: &[(String, String)]) -> bool {
-    let host_ok = headers
+    let mut hosts = headers
         .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("host"))
-        .is_none_or(|(_, v)| is_loopback_host(v));
-    if !host_ok {
+        .filter(|(k, _)| k.eq_ignore_ascii_case("host"))
+        .map(|(_, v)| v.trim());
+    let Some(host) = hosts.next() else {
+        return false;
+    };
+    if hosts.next().is_some() {
         return false;
     }
-    for (k, v) in headers {
-        if k.eq_ignore_ascii_case("origin") {
-            let trimmed = v.trim();
-            if trimmed == "null" {
-                return false;
-            }
-            let Some(rest) = trimmed
-                .strip_prefix("http://")
-                .or_else(|| trimmed.strip_prefix("https://"))
-            else {
-                return false;
-            };
-            let authority = rest.split('/').next().unwrap_or("");
-            if !is_loopback_host(authority) {
-                return false;
-            }
-        }
+    if !weavon_server::sse::is_loopback_origin(&weavon_data::concat2("http://", host)) {
+        return false;
     }
-    true
+    let origins = headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("origin"))
+        .map(|(_, v)| v.trim());
+    weavon_server::sse::local_request(Some(host), origins)
 }
 
 #[cfg(feature = "server")]
@@ -368,7 +429,9 @@ fn write_http_response(
 
 #[cfg(feature = "server")]
 fn handle_connection(mut client: std::net::TcpStream, state: &ProxyState) {
-    let Ok(Some(req)) = read_request_head(&mut client) else {
+    let deadline = std::time::Instant::now() + REQUEST_DEADLINE;
+    let _ = client.set_write_timeout(Some(CLIENT_WRITE_TIMEOUT));
+    let Ok(Some(req)) = read_request_head(&mut client, deadline) else {
         return;
     };
     if !is_local_request(&req.headers) {
@@ -397,7 +460,7 @@ fn handle_connection(mut client: std::net::TcpStream, state: &ProxyState) {
             "/ws" | "/events" | "/cursor/events" | "/sourcemap" | "/cursor" | "/document.pdf",
         )
         | ("POST", "/sync" | "/scroll" | "/cursor") => {
-            proxy_passthrough(client, &req, state.backend_addr);
+            proxy_passthrough(client, &req, state, deadline);
         }
         ("GET", asset_path) => {
             serve_local_asset(&mut client, asset_path, &state.doc_dir);
@@ -503,16 +566,20 @@ fn inject_content_css(html: &str) -> String {
 fn proxy_passthrough(
     mut client: std::net::TcpStream,
     req: &ParsedHead,
-    backend_addr: std::net::SocketAddr,
+    state: &ProxyState,
+    deadline: std::time::Instant,
 ) {
-    use std::io::Write as _;
+    use std::io::{Read as _, Write as _};
     use std::net::Shutdown;
     use std::thread;
+    use std::time::{Duration, Instant};
 
+    let backend_addr = state.backend_addr;
     let Ok(mut upstream) = std::net::TcpStream::connect(backend_addr) else {
         let _ = write_http_response(&mut client, 502, &[], b"preview backend unavailable");
         return;
     };
+    let _ = upstream.set_write_timeout(Some(CLIENT_WRITE_TIMEOUT));
 
     let mut head = format!("{} {} {}\r\n", req.method, req.target, req.version);
     head.push_str(&format!("Host: {backend_addr}\r\n"));
@@ -545,15 +612,26 @@ fn proxy_passthrough(
 
     let is_sse = req.target.starts_with("/events") || req.target.starts_with("/cursor/events");
     if is_upgrade {
+        let Some(pump_slot) = ThreadSlot::try_acquire(&state.active_threads) else {
+            let _ = write_http_response(&mut client, 502, &[], b"preview proxy busy");
+            return;
+        };
         let _ = client.set_read_timeout(None);
         let _ = upstream.set_read_timeout(None);
         let (Ok(mut c_read), Ok(mut u_write)) = (client.try_clone(), upstream.try_clone()) else {
             return;
         };
-        let pump = thread::spawn(move || {
-            let _ = std::io::copy(&mut c_read, &mut u_write);
-            let _ = u_write.shutdown(Shutdown::Write);
-        });
+        let Ok(pump) = thread::Builder::new()
+            .name("weavon-preview-ws".to_owned())
+            .stack_size(WRAPPER_THREAD_STACK_BYTES)
+            .spawn(move || {
+                let _slot = pump_slot;
+                let _ = std::io::copy(&mut c_read, &mut u_write);
+                let _ = u_write.shutdown(Shutdown::Write);
+            })
+        else {
+            return;
+        };
         let _ = std::io::copy(&mut upstream, &mut client);
         let _ = client.shutdown(Shutdown::Both);
         let _ = pump.join();
@@ -568,14 +646,38 @@ fn proxy_passthrough(
         return;
     }
 
-    // Standard HTTP request/response: forward any remaining request body bytes,
-    // then stream the upstream response back to the client.
+    // Standard HTTP request/response: forward any remaining request body bytes
+    // within the request deadline, then stream the upstream response back to the client.
+    let _ = upstream.set_read_timeout(Some(Duration::from_secs(15)));
     if content_length > req.extra.len() {
-        let remaining = (content_length - req.extra.len()) as u64;
-        let _ = std::io::copy(
-            &mut std::io::Read::take(&mut client, remaining),
-            &mut upstream,
-        );
+        let mut remaining_bytes = content_length - req.extra.len();
+        let mut buf = [0u8; 4096];
+        while remaining_bytes > 0 {
+            let Some(remaining_time) = deadline.checked_duration_since(Instant::now()) else {
+                let _ = client.shutdown(Shutdown::Both);
+                return;
+            };
+            if remaining_time.is_zero() {
+                let _ = client.shutdown(Shutdown::Both);
+                return;
+            }
+            let _ = client.set_read_timeout(Some(remaining_time));
+            let want = remaining_bytes.min(buf.len());
+            match client.read(&mut buf[..want]) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if upstream.write_all(&buf[..n]).is_err() {
+                        return;
+                    }
+                    remaining_bytes -= n;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    let _ = client.shutdown(Shutdown::Both);
+                    return;
+                }
+            }
+        }
     }
     let _ = upstream.flush();
     let _ = std::io::copy(&mut upstream, &mut client);
@@ -635,40 +737,117 @@ fn asset_mime(path: &std::path::Path) -> Option<&'static str> {
     }
 }
 
-/// Resolves `raw_path` strictly inside `canonical_doc_dir`, blocking `..`,
-/// backslashes, NUL bytes, drive prefixes, and symlink escapes outside `doc_dir`.
+/// Opens and reads `raw_path` strictly inside `canonical_doc_dir` without
+/// symlink-swap TOCTOU, blocking `..`, backslashes, NUL bytes, drive prefixes,
+/// symlinks, non-regular files (directories, FIFOs, devices), and oversized files.
 #[cfg(feature = "server")]
-fn resolve_confined_asset(
+fn open_and_read_confined_asset(
     raw_path: &str,
     canonical_doc_dir: &std::path::Path,
-) -> std::result::Result<std::path::PathBuf, u16> {
+) -> std::result::Result<(Vec<u8>, &'static str), u16> {
+    use std::io::Read as _;
+
     let decoded = percent_decode_path(raw_path).ok_or(400u16)?;
     let rel = decoded.strip_prefix('/').unwrap_or(&decoded);
     if rel.is_empty() || rel.contains('\0') || rel.contains('\\') {
         return Err(403);
     }
-    let mut candidate = canonical_doc_dir.to_path_buf();
+    let mut segments = Vec::new();
     for (idx, seg) in rel.split('/').enumerate() {
         if seg.is_empty() || seg == "." || seg == ".." || (idx == 0 && seg.contains(':')) {
             return Err(403);
         }
-        candidate.push(seg);
+        segments.push(seg);
     }
-    let meta = std::fs::symlink_metadata(&candidate).map_err(|_| 404u16)?;
-    let canonical = std::fs::canonicalize(&candidate).map_err(|_| {
-        if meta.file_type().is_symlink() {
-            403u16
-        } else {
-            404u16
+    let last = *segments.last().ok_or(403u16)?;
+
+    #[cfg(unix)]
+    let file = {
+        use nix::errno::Errno;
+        use nix::fcntl::{OFlag, open, openat};
+        use nix::sys::stat::Mode;
+
+        let dir_flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+        let mut dir_fd = open(canonical_doc_dir, dir_flags, Mode::empty()).map_err(|_| 404u16)?;
+        let step_flags =
+            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+        for &seg in &segments[..segments.len() - 1] {
+            dir_fd = openat(&dir_fd, seg, step_flags, Mode::empty()).map_err(|err| match err {
+                Errno::ELOOP => 403u16,
+                Errno::ENOENT | Errno::ENOTDIR => 404u16,
+                _ => 403u16,
+            })?;
         }
-    })?;
-    if !canonical.starts_with(canonical_doc_dir) {
-        return Err(403);
-    }
-    if !canonical.is_file() {
+        let file_flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
+        let open_leaf = || openat(&dir_fd, last, file_flags, Mode::empty());
+        let fd = match open_leaf() {
+            Ok(fd) => fd,
+            #[cfg(target_os = "macos")]
+            Err(err) if err == Errno::from_raw(93) => match open_leaf() {
+                Ok(fd) => fd,
+                Err(retry) if retry == Errno::from_raw(93) => {
+                    use nix::fcntl::AtFlags;
+                    use nix::sys::stat::{SFlag, fstatat};
+                    let st =
+                        fstatat(&dir_fd, last, AtFlags::AT_SYMLINK_NOFOLLOW).map_err(|_| 403u16)?;
+                    if !SFlag::from_bits_truncate(st.st_mode).contains(SFlag::S_IFREG) {
+                        return Err(403);
+                    }
+                    openat(
+                        &dir_fd,
+                        last,
+                        OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+                        Mode::empty(),
+                    )
+                    .map_err(|_| 403u16)?
+                }
+                Err(Errno::ELOOP) => return Err(403),
+                Err(Errno::ENOENT | Errno::ENOTDIR | Errno::EISDIR) => return Err(404),
+                Err(_) => return Err(403),
+            },
+            Err(Errno::ELOOP) => return Err(403),
+            Err(Errno::ENOENT | Errno::ENOTDIR | Errno::EISDIR) => return Err(404),
+            Err(_) => return Err(403),
+        };
+        std::fs::File::from(fd)
+    };
+
+    #[cfg(not(unix))]
+    let file = {
+        let mut candidate = canonical_doc_dir.to_path_buf();
+        for seg in &segments {
+            candidate.push(seg);
+            let lmeta = std::fs::symlink_metadata(&candidate).map_err(|_| 404u16)?;
+            if lmeta.file_type().is_symlink() {
+                return Err(403);
+            }
+        }
+        let canonical = std::fs::canonicalize(&candidate).map_err(|_| 404u16)?;
+        if !canonical.starts_with(canonical_doc_dir) {
+            return Err(403);
+        }
+        std::fs::File::open(&canonical).map_err(|_| 404u16)?
+    };
+
+    let meta = file.metadata().map_err(|_| 404u16)?;
+    if meta.is_dir() {
         return Err(404);
     }
-    Ok(canonical)
+    if !meta.is_file() {
+        return Err(403);
+    }
+    let mime = asset_mime(std::path::Path::new(last)).ok_or(404u16)?;
+    if meta.len() > MAX_ASSET_BYTES {
+        return Err(403);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_ASSET_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|_| 404u16)?;
+    if bytes.len() as u64 > MAX_ASSET_BYTES {
+        return Err(403);
+    }
+    Ok((bytes, mime))
 }
 
 #[cfg(feature = "server")]
@@ -677,8 +856,8 @@ fn serve_local_asset(
     raw_path: &str,
     canonical_doc_dir: &std::path::Path,
 ) {
-    let canonical = match resolve_confined_asset(raw_path, canonical_doc_dir) {
-        Ok(path) => path,
+    let (bytes, mime) = match open_and_read_confined_asset(raw_path, canonical_doc_dir) {
+        Ok(pair) => pair,
         Err(status) => {
             let msg = if status == 403 {
                 b"forbidden".as_slice()
@@ -688,22 +867,6 @@ fn serve_local_asset(
             let _ = write_http_response(client, status, &[], msg);
             return;
         }
-    };
-    let Some(mime) = asset_mime(&canonical) else {
-        let _ = write_http_response(client, 404, &[], b"not found");
-        return;
-    };
-    let Ok(meta) = std::fs::metadata(&canonical) else {
-        let _ = write_http_response(client, 404, &[], b"not found");
-        return;
-    };
-    if meta.len() > MAX_ASSET_BYTES {
-        let _ = write_http_response(client, 403, &[], b"asset too large");
-        return;
-    }
-    let Ok(bytes) = std::fs::read(&canonical) else {
-        let _ = write_http_response(client, 404, &[], b"not found");
-        return;
     };
     let mut headers = vec![
         ("Content-Type", mime),
@@ -734,23 +897,44 @@ mod tests {
         std::fs::write(base.join("secret.png"), b"\x89PNG").unwrap();
         let canonical = std::fs::canonicalize(&doc_dir).unwrap();
 
-        assert!(resolve_confined_asset("/img/ok.png", &canonical).is_ok());
+        assert!(open_and_read_confined_asset("/img/ok.png", &canonical).is_ok());
         assert_eq!(
-            resolve_confined_asset("/../secret.png", &canonical),
+            open_and_read_confined_asset("/../secret.png", &canonical),
             Err(403)
         );
         assert_eq!(
-            resolve_confined_asset("/%2e%2e/secret.png", &canonical),
+            open_and_read_confined_asset("/%2e%2e/secret.png", &canonical),
             Err(403)
         );
         assert_eq!(
-            resolve_confined_asset("/img/missing.png", &canonical),
+            open_and_read_confined_asset("/img/missing.png", &canonical),
             Err(404)
         );
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(base.join("secret.png"), doc_dir.join("sym.png")).unwrap();
-            assert_eq!(resolve_confined_asset("/sym.png", &canonical), Err(403));
+            assert_eq!(
+                open_and_read_confined_asset("/sym.png", &canonical),
+                Err(403)
+            );
+            // Symlink staying inside doc_dir is also rejected on open (O_NOFOLLOW).
+            std::os::unix::fs::symlink(img_dir.join("ok.png"), doc_dir.join("local_sym.png"))
+                .unwrap();
+            assert_eq!(
+                open_and_read_confined_asset("/local_sym.png", &canonical),
+                Err(403)
+            );
+            // Non-regular file (FIFO) is rejected immediately without blocking.
+            let fifo = doc_dir.join("pipe.png");
+            nix::unistd::mkfifo(
+                &fifo,
+                nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+            )
+            .unwrap();
+            assert_eq!(
+                open_and_read_confined_asset("/pipe.png", &canonical),
+                Err(403)
+            );
         }
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -768,5 +952,113 @@ mod tests {
         assert!(html.contains("const startSse="));
         assert!(html.contains("startWs()"));
         assert!(!html.contains("goWs();if(typeof EventSource"));
+    }
+
+    #[test]
+    fn thread_slot_bounds_concurrency_and_releases_on_drop() {
+        let active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut slots = Vec::new();
+        for _ in 0..MAX_WRAPPER_THREADS {
+            slots.push(ThreadSlot::try_acquire(&active).expect("acquire slot"));
+        }
+        assert!(
+            ThreadSlot::try_acquire(&active).is_none(),
+            "concurrency must cap at MAX_WRAPPER_THREADS"
+        );
+        slots.pop();
+        assert!(
+            ThreadSlot::try_acquire(&active).is_some(),
+            "dropping a slot must release capacity immediately"
+        );
+        drop(slots);
+        assert_eq!(active.load(std::sync::atomic::Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn local_request_requires_single_loopback_host_and_exact_loopback_origin() {
+        let hdrs = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect()
+        };
+        assert!(is_local_request(&hdrs(&[("Host", "127.0.0.1:8080")])));
+        assert!(is_local_request(&hdrs(&[
+            ("Host", "localhost:3000"),
+            ("Origin", "http://localhost:3000")
+        ])));
+        assert!(is_local_request(&hdrs(&[
+            ("Host", "[::1]:8080"),
+            ("Origin", "https://[::1]:8080")
+        ])));
+        // Missing Host must be rejected.
+        assert!(!is_local_request(&hdrs(&[])));
+        // Duplicate Host must be rejected.
+        assert!(!is_local_request(&hdrs(&[
+            ("Host", "127.0.0.1:8080"),
+            ("Host", "127.0.0.1:8080")
+        ])));
+        assert!(!is_local_request(&hdrs(&[
+            ("Host", "127.0.0.1:8080"),
+            ("Host", "evil.example")
+        ])));
+        // Malformed Host must be rejected.
+        assert!(!is_local_request(&hdrs(&[("Host", "127.0.0.1/evil")])));
+        assert!(!is_local_request(&hdrs(&[("Host", "127.0.0.1@evil.com")])));
+        assert!(!is_local_request(&hdrs(&[("Host", "evil.example:80")])));
+        // Origin must match strict loopback origin grammar and not be duplicated.
+        assert!(!is_local_request(&hdrs(&[
+            ("Host", "127.0.0.1:8080"),
+            ("Origin", "null")
+        ])));
+        assert!(!is_local_request(&hdrs(&[
+            ("Host", "127.0.0.1:8080"),
+            ("Origin", "http://127.0.0.1:8080/path")
+        ])));
+        assert!(!is_local_request(&hdrs(&[
+            ("Host", "127.0.0.1:8080"),
+            ("Origin", "http://127.0.0.1@evil.example")
+        ])));
+        assert!(!is_local_request(&hdrs(&[
+            ("Host", "127.0.0.1:8080"),
+            ("Origin", "http://127.0.0.1:8080"),
+            ("Origin", "http://127.0.0.1:8080")
+        ])));
+    }
+
+    #[test]
+    fn read_request_head_enforces_total_deadline_against_slowloris() {
+        use std::io::Write as _;
+        use std::net::{TcpListener, TcpStream};
+        use std::time::{Duration, Instant};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client_thread = std::thread::spawn(move || {
+            let mut client = TcpStream::connect(addr).unwrap();
+            for _ in 0..20 {
+                if client.write_all(b"X").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        });
+        let (mut server, _) = listener.accept().unwrap();
+        let started = Instant::now();
+        let err = read_request_head(&mut server, started + Duration::from_millis(120)).unwrap_err();
+        assert!(
+            matches!(
+                err.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ),
+            "expected timeout, got {err:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "slowloris read took too long: {:?}",
+            started.elapsed()
+        );
+        drop(server);
+        let _ = client_thread.join();
     }
 }

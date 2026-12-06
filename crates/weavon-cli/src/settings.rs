@@ -331,8 +331,8 @@ mod tests {
         }
     }
 
-    /// Codex review round 7, cli-R7-03: each option moved the whole earlier
-    /// list, so N options took N * N / 2 moves.
+    /// Appending repeated resource paths must stay linear rather than shifting
+    /// the existing entries on each option.
     #[test]
     fn repeated_resource_paths_take_linear_steps() {
         for count in [10_000, 40_000] {
