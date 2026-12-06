@@ -314,6 +314,9 @@ impl<'a> Evaluator<'a, '_> {
                     .path
                     .rsplit_once('/')
                     .map_or(path.clone(), |(dir, _)| format!("{dir}/{path}"));
+                if self.context.host().is_sandboxed() {
+                    return Err(weavon_core::Error::ResourceNotFound(path.into()).into());
+                }
                 let limit = usize::try_from(self.context.limits.max_input_size)
                     .unwrap_or(usize::MAX)
                     .min(self.budget.expansion);

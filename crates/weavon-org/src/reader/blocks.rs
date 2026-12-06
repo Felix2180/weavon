@@ -188,31 +188,44 @@ impl Boundaries {
         let mut dynamic = Vec::new();
         let mut dynamic_close = None;
         for (index, line) in lines.iter().enumerate().rev() {
-            if dynamic_end(line) {
-                dynamic_close = Some(index);
-            } else if dynamic_block(line).is_some()
-                && let Some(end) = dynamic_close
-            {
-                dynamic.push((index, end));
+            let bytes = line.as_bytes();
+            let start = bytes
+                .iter()
+                .position(|&b| b != b' ' && b != b'\t')
+                .unwrap_or(bytes.len());
+            let trimmed = line[start..].trim();
+            if trimmed.is_empty() {
+                continue;
             }
-            if let Some((name, _)) = block_mark(line, "#+end_") {
-                let lower = name.to_ascii_lowercase();
-                if let Some((_, existing)) = next_end.iter_mut().find(|(k, _)| *k == lower) {
-                    *existing = index;
-                } else {
-                    next_end.push((lower, index));
+            let first = trimmed.as_bytes()[0];
+            if first == b'#' {
+                if dynamic_end(trimmed) {
+                    dynamic_close = Some(index);
+                } else if dynamic_block(trimmed).is_some()
+                    && let Some(end) = dynamic_close
+                {
+                    dynamic.push((index, end));
                 }
-            } else if let Some((name, args)) = block_mark(line, "#+begin_")
-                && (!name.eq_ignore_ascii_case("export") || !args.is_empty())
-                && let Some(&(_, end)) = next_end.iter().find(|(k, _)| k.eq_ignore_ascii_case(name))
-            {
-                ends.push((index, end));
+                if let Some((name, _)) = block_mark(trimmed, "#+end_") {
+                    let lower = name.to_ascii_lowercase();
+                    if let Some((_, existing)) = next_end.iter_mut().find(|(k, _)| *k == lower) {
+                        *existing = index;
+                    } else {
+                        next_end.push((lower, index));
+                    }
+                } else if let Some((name, args)) = block_mark(trimmed, "#+begin_")
+                    && (!name.eq_ignore_ascii_case("export") || !args.is_empty())
+                    && let Some(&(_, end)) =
+                        next_end.iter().find(|(k, _)| k.eq_ignore_ascii_case(name))
+                {
+                    ends.push((index, end));
+                }
             }
             // A LaTeX block ends with a line whose `\\end{NAME}` has no text after it.
-            let content = line.trim_end();
-            if let Some(offset) = content.rfind("\\end{")
-                && let Some(env) = latex_name(&content[offset + 5..])
-                && offset + 5 + env.len() + 1 == content.len()
+            if trimmed.ends_with('}')
+                && let Some(offset) = trimmed.rfind("\\end{")
+                && let Some(env) = latex_name(&trimmed[offset + 5..])
+                && offset + 5 + env.len() + 1 == trimmed.len()
             {
                 if let Some((_, existing)) = latex_ends.iter_mut().find(|(k, _)| *k == env) {
                     *existing = index;
@@ -220,19 +233,22 @@ impl Boundaries {
                     latex_ends.push((env, index));
                 }
             }
-            if let Some(env) = latex_env(line)
+            if first == b'\\'
+                && let Some(env) = latex_env(trimmed)
                 && let Some(&(_, end)) = latex_ends.iter().find(|(k, _)| *k == env)
             {
                 latex.push((index, end));
             }
-            if let Some(name) = drawer(line) {
+            if first == b':'
+                && let Some(name) = drawer(trimmed)
+            {
                 if name.eq_ignore_ascii_case("end") {
                     end_drawer = Some(index);
                 } else {
                     drawers[index] = end_drawer;
                 }
             }
-            if heading(line).is_some() {
+            if start == 0 && first == b'*' && heading(line).is_some() {
                 end_drawer = None;
             }
         }
@@ -297,6 +313,16 @@ impl Parser<'_> {
         self.source_blocks(lines, depth, depth == 0 && self.select_active, false)
     }
 
+    pub(super) fn blocks_from(
+        &mut self,
+        lines: &[&str],
+        start: usize,
+        boundaries: &Boundaries,
+        depth: usize,
+    ) -> Result<Vec<Block>> {
+        self.source_blocks_inner(lines, start, boundaries, depth, false, false)
+    }
+
     pub(super) fn source_blocks(
         &mut self,
         lines: &[&str],
@@ -306,10 +332,23 @@ impl Parser<'_> {
     ) -> Result<Vec<Block>> {
         self.check_depth(depth)?;
         let boundaries = Boundaries::new(lines);
+        self.source_blocks_inner(lines, 0, &boundaries, depth, filter, final_plain)
+    }
+
+    fn source_blocks_inner(
+        &mut self,
+        lines: &[&str],
+        start_index: usize,
+        boundaries: &Boundaries,
+        depth: usize,
+        filter: bool,
+        final_plain: bool,
+    ) -> Result<Vec<Block>> {
+        self.check_depth(depth)?;
         let mut output = Vec::new();
-        let mut index = 0;
+        let mut index = start_index;
         let mut excluded = None;
-        let selection = filter.then(|| self.selected_headings(lines, &boundaries));
+        let selection = filter.then(|| self.selected_headings(lines, boundaries));
         let leading = (depth == 0)
             .then(|| lines.iter().position(|line| !comment(line)))
             .flatten();
@@ -418,7 +457,7 @@ impl Parser<'_> {
                 if name.eq_ignore_ascii_case("src")
                     && let Some((start, finish)) = result_range(
                         lines,
-                        &boundaries,
+                        boundaries,
                         index,
                         self.enabled(Extension::FancyLists),
                     )
@@ -521,7 +560,7 @@ impl Parser<'_> {
                 continue;
             }
             if let Some(item) = marker(line, self.enabled(Extension::FancyLists)) {
-                let (block, count) = self.list(lines, index, &boundaries, item, depth)?;
+                let (block, count) = self.list(lines, index, boundaries, item, depth)?;
                 output.push(block);
                 index += count;
                 continue;
@@ -540,7 +579,7 @@ impl Parser<'_> {
                 index = end + 1;
                 continue;
             }
-            index = self.paragraph_end(lines, &boundaries, index);
+            index = self.paragraph_end(lines, boundaries, index);
             let paragraph = lines[start..index].join("\n");
             let inlines = self.inlines(&paragraph, depth + 1)?;
             if !inlines.is_empty() {

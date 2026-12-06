@@ -42,11 +42,28 @@ impl<'a> Line<'a> {
     }
 
     fn indent(self) -> usize {
-        self.text.len() - self.text.trim_start_matches(' ').len()
+        self.text
+            .as_bytes()
+            .iter()
+            .position(|&b| b != b' ')
+            .unwrap_or(self.text.len())
+    }
+
+    fn indent_capped(self, limit: usize) -> usize {
+        let bytes = self.text.as_bytes();
+        let end = limit.min(bytes.len());
+        bytes[..end].iter().position(|&b| b != b' ').unwrap_or(end)
     }
 
     fn blank(self) -> bool {
-        self.text.trim().is_empty()
+        let bytes = self.text.as_bytes();
+        let Some(first) = bytes.iter().position(|&b| b != b' ' && b != b'\t') else {
+            return true;
+        };
+        if bytes[first].is_ascii() && !bytes[first].is_ascii_whitespace() {
+            return false;
+        }
+        self.text[first..].trim().is_empty()
     }
 }
 

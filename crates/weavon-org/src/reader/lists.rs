@@ -122,7 +122,12 @@ impl Parser<'_> {
             let mut child = vec![body];
             let mut blank = 0;
             while let Some(&line) = lines.get(position) {
-                if line.trim().is_empty() {
+                let bytes = line.as_bytes();
+                let indent = bytes
+                    .iter()
+                    .position(|&b| b != b' ' && b != b'\t')
+                    .unwrap_or(bytes.len());
+                if indent == bytes.len() || line[indent..].trim().is_empty() {
                     blank += 1;
                     position += 1;
                     if blank == 2 {
@@ -130,8 +135,6 @@ impl Parser<'_> {
                     }
                     continue;
                 }
-                let trimmed = line.trim_start_matches([' ', '\t']);
-                let indent = line.len() - trimmed.len();
                 if indent <= item.indent {
                     break;
                 }
@@ -232,16 +235,20 @@ impl Parser<'_> {
     /// Reads the blocks of a list item. The text on the line of the marker always
     /// starts a paragraph.
     fn item_blocks(&mut self, lines: &[&str], depth: usize) -> Result<Vec<Block>> {
+        self.check_depth(depth)?;
         if lines.first().is_none_or(|line| line.trim().is_empty()) {
             return self.blocks(lines, depth);
         }
-        let end = self.paragraph_end(lines, &Boundaries::new(lines), 0);
+        let boundaries = Boundaries::new(lines);
+        let end = self.paragraph_end(lines, &boundaries, 0);
         let text = self.inlines(&lines[..end].join("\n"), depth + 1)?;
         let mut blocks = Vec::new();
         if !text.is_empty() {
             blocks.push(Block::Para(text));
         }
-        blocks.extend(self.blocks(&lines[end..], depth)?);
+        if end < lines.len() {
+            blocks.extend(self.blocks_from(lines, end, &boundaries, depth)?);
+        }
         Ok(blocks)
     }
 }

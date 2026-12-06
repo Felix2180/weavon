@@ -548,22 +548,24 @@ impl Parser<'_> {
         };
         let resource = Path::new(file);
         let mut paths = Vec::new();
-        if !resource.is_absolute() {
-            if let Some(parent) = Path::new(&self.source)
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-            {
-                paths.push(parent.join(resource));
+        if !self.context.host().is_sandboxed() {
+            if !resource.is_absolute() {
+                if let Some(parent) = Path::new(&self.source)
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                {
+                    paths.push(parent.join(resource));
+                }
+                paths.extend(
+                    self.context
+                        .state
+                        .resource_path
+                        .iter()
+                        .map(|path| Path::new(path).join(resource)),
+                );
             }
-            paths.extend(
-                self.context
-                    .state
-                    .resource_path
-                    .iter()
-                    .map(|path| Path::new(path).join(resource)),
-            );
+            paths.push(resource.to_owned());
         }
-        paths.push(resource.to_owned());
         let limit = usize::try_from(self.remaining()).unwrap_or(usize::MAX);
         let mut visited = HashSet::new();
         let current = normalized(Path::new(&self.source));

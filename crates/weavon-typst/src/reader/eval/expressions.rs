@@ -479,6 +479,9 @@ impl<'a> Evaluator<'a, '_> {
         if self.budget.active.contains(&path) {
             return Err(self.fail(pos, "The Typst include is recursive."));
         }
+        if self.context.host().is_sandboxed() {
+            return Err(weavon_core::Error::ResourceNotFound(path.into()));
+        }
         let max = usize::try_from(self.context.limits.max_input_size)
             .unwrap_or(usize::MAX)
             .min(self.budget.expansion);

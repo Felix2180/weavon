@@ -24,7 +24,7 @@ pub(super) fn indented<'a>(
     let mut last = start;
     while let Some(&line) = input.get(end) {
         if !line.blank() {
-            let width = line.indent();
+            let width = line.indent_capped(indent);
             if width < minimum {
                 break;
             }
@@ -481,18 +481,21 @@ impl Parser<'_> {
         first: Marker,
         depth: usize,
     ) -> Result<(Block, usize)> {
+        self.check_depth(depth + 1)?;
         let mut items = Vec::new();
         let mut i = start;
         while let Some(&row) = input.get(i) {
             let Some(m) = marker(row.text).filter(|m| marker_matches(&first, m)) else {
                 break;
             };
+            let strip = m.len.max(2);
             let mut end = i + 1;
             let mut blank = false;
             while let Some(&line) = input.get(end) {
+                let cap = line.indent_capped(strip);
                 if line.blank() {
                     blank = true;
-                } else if line.indent() < m.len.max(2) && (blank || line.indent() == 0) {
+                } else if cap < strip && (blank || cap == 0) {
                     break;
                 } else {
                     blank = false;
@@ -502,7 +505,7 @@ impl Parser<'_> {
             let mut body = vec![row.cut(m.len)];
             if let Some(line) = input
                 .get(i + 1)
-                .filter(|l| !l.blank() && l.indent() == m.len)
+                .filter(|l| !l.blank() && l.indent_capped(m.len + 1) == m.len)
                 && marker(line.cut(m.len).text).is_some()
             {
                 body.push(line.with(""));
@@ -510,7 +513,7 @@ impl Parser<'_> {
             body.extend(
                 input[i + 1..end]
                     .iter()
-                    .map(|l| l.cut(l.indent().min(m.len.max(2)))),
+                    .map(|l| l.cut(l.indent_capped(strip))),
             );
             items.push(self.blocks(&body, depth + 1)?);
             i = end;
