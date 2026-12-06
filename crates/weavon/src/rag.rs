@@ -528,7 +528,8 @@ fn is_grapheme_extend(ch: char) -> bool {
             | 0x17B4..=0x17D3
             | 0x17DD
             | 0x1AB0..=0x1AFF
-            | 0x1CD0..=0x1CFF
+            | 0x1CD0..=0x1CF4
+            | 0x1CF7..=0x1CFF
             | 0x1DC0..=0x1DFF
             | 0x200C
             | 0x20D0..=0x20FF
@@ -621,7 +622,8 @@ fn is_extended_pictographic(ch: char) -> bool {
             | 0x303D
             | 0x3297
             | 0x3299
-            | 0x1F000..=0x1FAFF
+            | 0x1F000..=0x1F1E5
+            | 0x1F200..=0x1FAFF
     )
 }
 

@@ -2910,7 +2910,12 @@ fn resolve_book_dir(meta: &weavon::ast::Meta, lang: &str) -> Option<String> {
 }
 
 fn bcp47_script(lang: &str) -> Option<&str> {
-    for subtag in lang.split(['-', '_']).skip(1) {
+    let mut parts = lang.split(['-', '_']);
+    let primary = parts.next()?;
+    if primary.len() == 1 {
+        return None;
+    }
+    for subtag in parts {
         if subtag.len() == 1 {
             break;
         }

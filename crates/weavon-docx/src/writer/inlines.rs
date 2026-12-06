@@ -239,10 +239,11 @@ impl<'a> Run<'a> {
                 run_start = end;
                 run_rtl = None;
             } else {
-                let token_rtl = if token.chars().any(is_rtl_char) {
-                    Some(true)
-                } else if token.chars().any(is_strongly_ltr_char) {
+                let has_ltr = token.chars().any(is_strongly_ltr_char);
+                let token_rtl = if has_ltr {
                     Some(false)
+                } else if token.chars().any(is_rtl_char) {
+                    Some(true)
                 } else {
                     None
                 };
