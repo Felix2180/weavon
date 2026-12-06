@@ -1251,7 +1251,7 @@ fn slice_actual_ranges(
         .filter_map(|r| {
             let s = r.start.max(start);
             let e = r.end.min(end);
-            (s < e).then_some(s - start..e - start)
+            (s < e).then(|| s - start..e - start)
         })
         .collect()
 }
