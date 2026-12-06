@@ -13,7 +13,7 @@ use super::args::{Arg, Args};
 use super::document::{LoadOptions, load, native_context, note, write_output};
 
 const KNOWN: &str =
-    "from from-old from-new to author date no-word-level stats standalone output help";
+    "from from-old from-new to author date no-word-level stats standalone output exit-code help";
 
 /// The output forms of a diff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,7 +60,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let (mut from, mut from_old, mut from_new) = (None, None, None);
     let mut to = None;
     let mut options = DiffOptions::default();
-    let (mut stats, mut standalone) = (false, false);
+    let (mut stats, mut standalone, mut exit_code) = (false, false, false);
     let mut output = None;
     let mut inputs = Vec::new();
     while let Some(arg) = args.next_arg() {
@@ -90,6 +90,10 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                 "-s" | "--standalone" => {
                     args.flag(&name, value)?;
                     standalone = true;
+                }
+                "--exit-code" => {
+                    args.flag(&name, value)?;
+                    exit_code = true;
                 }
                 "-o" | "--output" => output = Some(args.value(&name, value)?),
                 _ => return Err(args.unknown(&name)),
@@ -133,7 +137,12 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     }
     let bytes = render(&result.document, format, standalone)?;
     write_output(output.as_deref(), &bytes)?;
-    Ok(0)
+    let differs = result.stats.blocks_added > 0
+        || result.stats.blocks_removed > 0
+        || result.stats.blocks_modified > 0
+        || result.stats.words_added > 0
+        || result.stats.words_removed > 0;
+    Ok(if exit_code && differs { 1 } else { 0 })
 }
 
 fn stats_line(stats: &DiffStats) -> String {

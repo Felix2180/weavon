@@ -205,12 +205,18 @@ fn default_math_url(method: &str) -> weavon::ast::Text {
         .into()
 }
 
-/// The native name of [`HtmlMathMethod::MathSvg`] in `--math-method` and in
+/// The native names of [`HtmlMathMethod::MathSvg`] in `--math-method` and in
 /// a defaults file.
 pub(crate) const MATH_SVG: &str = "mathsvg";
+pub(crate) const MATH_SVG_ALIAS: &str = "svg";
 
 /// Parses the argument of `--math-method`, for example `mathjax:URL`.
 pub fn math_method(text: &str) -> Result<HtmlMathMethod> {
+    math_method_with_mode(text, false)
+}
+
+/// Parses `--math-method`, accepting `mathsvg` and `svg` in native mode.
+pub(crate) fn math_method_with_mode(text: &str, native: bool) -> Result<HtmlMathMethod> {
     let (name, url) = match text.split_once(':') {
         Some((name, url)) => (name, url.into()),
         None => (text, default_math_url(text)),
@@ -222,10 +228,17 @@ pub fn math_method(text: &str) -> Result<HtmlMathMethod> {
         "mathjax" => HtmlMathMethod::MathJax(url),
         "katex" => HtmlMathMethod::KaTex(url),
         "gladtex" => HtmlMathMethod::GladTex,
+        MATH_SVG | MATH_SVG_ALIAS if native && text == name => HtmlMathMethod::MathSvg,
         _ => {
-            return Err(option_error(format!(
-                "Unknown math-method '{text}'.  Expected one of: plain, mathml, webtex, mathjax, katex, gladtex."
-            )));
+            return Err(option_error(if native {
+                format!(
+                    "Unknown math-method '{text}'.  Expected one of: plain, mathml, webtex, mathjax, katex, gladtex, mathsvg, svg."
+                )
+            } else {
+                format!(
+                    "Unknown math-method '{text}'.  Expected one of: plain, mathml, webtex, mathjax, katex, gladtex."
+                )
+            }));
         }
     })
 }
@@ -619,11 +632,10 @@ pub fn apply(settings: &mut Settings, action: &Action, env: &mut dyn Environment
         }
         Opt::Natbib => s.cite_method = CiteMethod::Natbib,
         Opt::Biblatex => s.cite_method = CiteMethod::Biblatex,
-        // Native mode also accepts the SVG math of ADR 31.
-        Opt::MathMethod if s.native.mode.is_native() && arg == MATH_SVG => {
-            s.html_math_method = HtmlMathMethod::MathSvg;
+        // Native mode also accepts the SVG math of ADR 31 (`mathsvg` or `svg`).
+        Opt::MathMethod => {
+            s.html_math_method = math_method_with_mode(arg, s.native.mode.is_native())?;
         }
-        Opt::MathMethod => s.html_math_method = math_method(arg)?,
         Opt::Mathml => {
             deprecated(env, "mathml", "--math-method=mathml");
             s.html_math_method = HtmlMathMethod::MathMl;

@@ -250,6 +250,7 @@ fn merge_csv_to_html_docx_and_embedded_pdf_in_parallel() {
         "out-html",
         "--filename",
         "{{id}}-{{slug}}.html",
+        "-s",
         "--jobs",
         "2",
         "--json",
@@ -1072,6 +1073,7 @@ fn merge_escapes_fields_keeps_raw_fields_checks_css_and_names_the_generator() {
             &out,
             "--filename",
             "{{id}}.html",
+            "-s",
         ]);
         let html = w.read_string(&format!("{out}/1.html"));
         assert!(!html.contains("<script>"), "{template}: {html}");
@@ -1088,10 +1090,11 @@ fn merge_escapes_fields_keeps_raw_fields_checks_css_and_names_the_generator() {
             greeting.contains("*x* &amp;") && greeting.contains("[link](https://e.test)"),
             "{template}: {html}"
         );
-        assert!(
-            html.contains(r#"<meta name="generator" content="pandoc 3.14" />"#),
-            "{template}: {html}"
+        let expected_generator = format!(
+            r#"<meta name="generator" content="weavon {}" />"#,
+            weavon::WEAVON_VERSION
         );
+        assert!(html.contains(&expected_generator), "{template}: {html}");
     }
     let markdown = w.read_string("out-letter.md/1.html");
     assert!(
@@ -1131,6 +1134,7 @@ fn merge_escapes_fields_keeps_raw_fields_checks_css_and_names_the_generator() {
         "https://cdn.example.test/x.css",
         "--filename",
         "{{id}}.html",
+        "-s",
     ]);
     assert!(w.read_string("out-css-ok/1.html").contains("site.css"));
 }

@@ -138,22 +138,30 @@ pub struct NativeSettings {
 pub fn native_options() -> &'static [NativeDef] {
     static OPTIONS: std::sync::OnceLock<Vec<NativeDef>> = std::sync::OnceLock::new();
     OPTIONS.get_or_init(|| {
-        weavon_data::cold::get(weavon_data::cold::CLI_NATIVE_OPTIONS)
-            .lines()
-            .filter_map(|line| {
-                let mut parts = line.split('\t');
-                let long = parts.next()?;
-                let short = parts.next()?.chars().next();
-                let value = parts.next().filter(|s| !s.is_empty());
-                let optional = parts.next()? == "1";
-                Some(NativeDef {
-                    long,
-                    short,
-                    value,
-                    optional,
+        let mut opts: Vec<NativeDef> =
+            weavon_data::cold::get(weavon_data::cold::CLI_NATIVE_OPTIONS)
+                .lines()
+                .filter_map(|line| {
+                    let mut parts = line.split('\t');
+                    let long = parts.next()?;
+                    let short = parts.next()?.chars().next();
+                    let value = parts.next().filter(|s| !s.is_empty());
+                    let optional = parts.next()? == "1";
+                    Some(NativeDef {
+                        long,
+                        short,
+                        value,
+                        optional,
+                    })
                 })
-            })
-            .collect()
+                .collect();
+        opts.push(NativeDef {
+            long: "clean-markup",
+            short: None,
+            value: None,
+            optional: false,
+        });
+        opts
     })
 }
 
@@ -287,7 +295,7 @@ pub fn apply(native: &mut NativeSettings, action: &NativeAction) -> Result<()> {
             native.loss_report.get_or_insert(format);
             native.loss_report_file = Some(value);
         }
-        "clean" => native.clean = true,
+        "clean" | "clean-markup" => native.clean = true,
         "main-content" => native.main_content = true,
         "base-url" => native.base_url = Some(value),
         "profile" => native.profile = Some(value),
@@ -353,14 +361,7 @@ pub fn apply(native: &mut NativeSettings, action: &NativeAction) -> Result<()> {
         "pdf-check" => {
             let (standard, explicit) = match action.value.as_deref() {
                 None => (weavon_pdf::ComplianceStandard::All, false),
-                Some(raw) => (
-                    weavon_pdf::ComplianceStandard::parse(raw).ok_or_else(|| {
-                        crate::opt_err_fmt(format_args!(
-                                "Unknown --pdf-check value '{raw}'. The values are pdfa-2u, pdfua-1 and all."
-                            ))
-                    })?,
-                    true,
-                ),
+                Some(raw) => (parse_pdf_check(raw)?, true),
             };
             native.pdf_check = Some(standard);
             native.pdf_check_explicit = explicit;
@@ -391,8 +392,63 @@ pub(crate) fn parse_pdf_preset(value: &str) -> Result<String> {
     }
 }
 
+/// Normalizes one `--pdf-standard` token (`a-2b`/`pdfa-2b`, `a-2u`/`pdfa-2u`,
+/// `ua-1`/`pdfua-1`, or `none`) to its canonical short form.
+fn normalize_pdf_standard_token(token: &str) -> Option<&'static str> {
+    match token {
+        "none" => Some("none"),
+        "a-2b" | "pdfa-2b" | "pdf/a-2b" => Some("a-2b"),
+        "a-2u" | "pdfa-2u" | "pdf/a-2u" => Some("a-2u"),
+        "ua-1" | "pdfua-1" | "pdf/ua-1" => Some("ua-1"),
+        _ => None,
+    }
+}
+
+/// Validates `--pdf-check` (`a-2u`/`pdfa-2u`, `a-2b`/`pdfa-2b`, `ua-1`/`pdfua-1`,
+/// `all`, or comma-separated combinations).
+pub(crate) fn parse_pdf_check(value: &str) -> Result<weavon_pdf::ComplianceStandard> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(crate::opt_err(
+            "Unknown --pdf-check value ''. Expected one of: pdfa-2u (a-2u), pdfa-2b (a-2b), pdfua-1 (ua-1), or all.",
+        ));
+    }
+    let mut want_a = false;
+    let mut want_ua = false;
+    for raw in trimmed.split(',') {
+        let token = raw.trim().to_ascii_lowercase();
+        if token.is_empty() {
+            return Err(crate::opt_err_fmt(format_args!(
+                "Invalid --pdf-check value '{value}': empty standard token."
+            )));
+        }
+        match token.as_str() {
+            "a-2b" | "pdfa-2b" | "pdf/a-2b" => want_a = true,
+            _ => match weavon_pdf::ComplianceStandard::parse(&token) {
+                Some(weavon_pdf::ComplianceStandard::PdfA2u) => want_a = true,
+                Some(weavon_pdf::ComplianceStandard::PdfUa1) => want_ua = true,
+                Some(weavon_pdf::ComplianceStandard::All) => {
+                    want_a = true;
+                    want_ua = true;
+                }
+                None => {
+                    return Err(crate::opt_err_fmt(format_args!(
+                        "Unknown --pdf-check value '{raw}'. The values are pdfa-2u (a-2u), pdfa-2b (a-2b), pdfua-1 (ua-1) and all."
+                    )));
+                }
+            },
+        }
+    }
+    Ok(match (want_a, want_ua) {
+        (true, true) => weavon_pdf::ComplianceStandard::All,
+        (true, false) => weavon_pdf::ComplianceStandard::PdfA2u,
+        (false, true) => weavon_pdf::ComplianceStandard::PdfUa1,
+        (false, false) => weavon_pdf::ComplianceStandard::All,
+    })
+}
+
 /// Validates `--pdf-standard` (`none` or comma-separated supported PDF standard
-/// tokens: `a-2b`, `a-2u`, `ua-1`).
+/// tokens: `a-2b`/`pdfa-2b`, `a-2u`/`pdfa-2u`, `ua-1`/`pdfua-1`).
 pub(crate) fn parse_pdf_standard(value: &str) -> Result<String> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -408,18 +464,23 @@ pub(crate) fn parse_pdf_standard(value: &str) -> Result<String> {
                 "Invalid --pdf-standard value '{value}': empty standard token."
             )));
         }
-        tokens.push(token);
+        let Some(canonical) = normalize_pdf_standard_token(&token) else {
+            return Err(crate::opt_err_fmt(format_args!(
+                "Unknown --pdf-standard value '{token}'. Expected one of: none, a-2b, a-2u, ua-1 (or pdfa-2b, pdfa-2u, pdfua-1)."
+            )));
+        };
+        tokens.push(canonical);
     }
     if tokens.len() == 1 && tokens[0] == "none" {
         return Ok("none".to_owned());
     }
     for token in &tokens {
-        if token == "none" {
+        if *token == "none" {
             return Err(crate::opt_err_fmt(format_args!(
                 "Invalid --pdf-standard value '{value}': 'none' cannot be combined with other standards."
             )));
         }
-        if !PDF_STANDARD_TOKENS.contains(&token.as_str()) {
+        if !PDF_STANDARD_TOKENS.contains(token) {
             return Err(crate::opt_err_fmt(format_args!(
                 "Unknown --pdf-standard value '{token}'. Expected one of: none, a-2b, a-2u, ua-1."
             )));

@@ -394,17 +394,24 @@ fn init_all_six_templates_and_build_multi_target_book() {
     );
     let slides_pdf_text = run_in(
         &slides_dir,
-        &["-f", "pdf", "-t", "plain", "dist/slides.pdf"],
+        &["-s", "-f", "pdf", "-t", "plain", "dist/slides.pdf"],
     );
     assert_eq!(
         slides_pdf_text.code, 0,
         "read slides.pdf: {}",
         slides_pdf_text.stderr
     );
-    assert!(
+    assert_eq!(
         slides_pdf_text
             .stdout
-            .contains("Quarterly Architecture Review")
+            .matches("Quarterly Architecture Review")
+            .count(),
+        1,
+        "slides PDF must render title slide once: {}",
+        slides_pdf_text.stdout
+    );
+    assert!(
+        slides_pdf_text.stdout.contains("Agenda")
             && slides_pdf_text.stdout.contains("Pipeline Overview"),
         "slides PDF missing slide headings: {}",
         slides_pdf_text.stdout
@@ -660,9 +667,13 @@ targets:
     );
 
     let proj = work.path("proj");
-    // 1. Auto-discovered weavon.yaml WITHOUT --trust-config strips all unsafe keys & x_include.
+    // 1. Auto-discovered weavon.yaml WITHOUT --trust-config refuses to build with skipped keys.
     let untrusted = run_in(&proj, &["build"]);
-    assert_eq!(untrusted.code, 0, "stderr: {}", untrusted.stderr);
+    assert_ne!(
+        untrusted.code, 0,
+        "untrusted build with skipped keys must fail non-zero, stderr: {}",
+        untrusted.stderr
+    );
     for key in [
         "output-dir",
         "output-file",
@@ -680,6 +691,11 @@ targets:
         );
     }
     assert!(
+        untrusted.stderr.contains("--trust-config"),
+        "expected --trust-config hint, got: {}",
+        untrusted.stderr
+    );
+    assert!(
         !proj.join("custom-out").exists(),
         "untrusted output-dir must not be created"
     );
@@ -687,23 +703,9 @@ targets:
         !proj.join("dist/renamed.html").exists(),
         "untrusted target output-file must not be used"
     );
-    let untrusted_html =
-        std::fs::read_to_string(proj.join("dist/index.html")).expect("read dist/index.html");
     assert!(
-        !untrusted_html.contains("CUSTOM_TPL:"),
-        "untrusted template ran"
-    );
-    assert!(
-        !untrusted_html.contains("7px solid green"),
-        "untrusted css loaded"
-    );
-    assert!(
-        !untrusted_html.contains("999"),
-        "untrusted x_include expanded"
-    );
-    assert!(
-        !untrusted_html.contains("TrustedBook"),
-        "untrusted bibliography loaded"
+        !proj.join("dist/index.html").exists(),
+        "untrusted build must not write broken partial output"
     );
 
     // 2. Passing --trust-config applies all project settings cleanly.
@@ -787,21 +789,21 @@ targets:
     batch_work.write("docs/a.md", "Hello\n\n!include secret.txt\n");
 
     let batch_untrusted = run_in(&batch_work.0, &["build", "docs", "--output-dir", "out-u"]);
-    assert_eq!(
+    assert_ne!(
         batch_untrusted.code, 0,
-        "stderr: {}",
+        "legacy batch without --trust-config must fail when skipping config keys: {}",
         batch_untrusted.stderr
     );
-    let out_u = std::fs::read_to_string(batch_work.path("out-u/a.txt")).expect("out-u/a.txt");
     assert!(
-        !out_u.contains("BATCH_SECRET"),
-        "legacy batch without --trust-config must not expand untrusted x_include: {out_u}"
+        !batch_work.path("out-u/a.txt").exists(),
+        "legacy batch without --trust-config must not write incomplete output"
     );
     assert!(
         batch_untrusted
             .stderr
-            .contains("'from (x_include)' needs --trust-config"),
-        "expected trust warning in legacy batch: {}",
+            .contains("'from (x_include)' needs --trust-config")
+            && batch_untrusted.stderr.contains("--trust-config"),
+        "expected trust warning and hint in legacy batch: {}",
         batch_untrusted.stderr
     );
 

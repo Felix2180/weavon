@@ -72,6 +72,21 @@ struct Expr {
     filters: Vec<Filter>,
 }
 
+impl Expr {
+    fn display_name(&self) -> String {
+        let mut out = String::new();
+        for _ in 0..self.parent_hops {
+            out.push_str("../");
+        }
+        if self.segments.is_empty() {
+            out.push_str("this");
+        } else {
+            out.push_str(&self.segments.join("."));
+        }
+        out
+    }
+}
+
 /// How `{{field}}` escapes a value, so that the data cannot add markup to
 /// the document. `{{{field}}}` never escapes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -199,7 +214,20 @@ impl CompiledTemplate {
 
     /// Renders this template against one dataset row within `max_bytes` and
     /// `MAX_RENDER_STEPS`.
+    #[cfg(test)]
     pub(super) fn render(&self, ctx: RowContext<'_>, max_bytes: usize) -> Result<String> {
+        let (out, _) = self.render_tracking(ctx, max_bytes)?;
+        Ok(out)
+    }
+
+    /// Renders this template against one dataset row within `max_bytes` and
+    /// `MAX_RENDER_STEPS`, also returning any undefined `{{placeholder}}` names
+    /// encountered during variable interpolation.
+    pub(super) fn render_tracking(
+        &self,
+        ctx: RowContext<'_>,
+        max_bytes: usize,
+    ) -> Result<(String, Vec<String>)> {
         let mut frames = vec![Frame {
             value: FrameValue::Root {
                 row: ctx.row,
@@ -211,14 +239,16 @@ impl CompiledTemplate {
         }];
         let mut out = String::new();
         let mut remaining_steps = MAX_RENDER_STEPS;
+        let mut missing = Vec::new();
         let mut state = RenderState {
             out: &mut out,
             max_bytes,
             remaining_steps: &mut remaining_steps,
             escape: self.escape,
+            missing: &mut missing,
         };
         render_nodes(&self.nodes, &mut frames, ctx, &mut state)?;
-        Ok(out)
+        Ok((out, missing))
     }
 }
 
@@ -806,6 +836,7 @@ struct RenderState<'s> {
     max_bytes: usize,
     remaining_steps: &'s mut usize,
     escape: Escape,
+    missing: &'s mut Vec<String>,
 }
 
 fn render_nodes<'a>(
@@ -830,6 +861,11 @@ fn render_nodes<'a>(
                         text = escaped;
                     }
                     push_bounded(state.out, &text, state.max_bytes)?;
+                } else {
+                    let name = expr.display_name();
+                    if !state.missing.contains(&name) {
+                        state.missing.push(name);
+                    }
                 }
             }
             Node::If {

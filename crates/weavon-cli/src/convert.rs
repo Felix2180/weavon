@@ -1128,10 +1128,14 @@ fn stream_json_output(
         None => {
             let stdout = std::io::stdout();
             let mut writer = BufWriter::with_capacity(STREAM_BUF_BYTES, stdout.lock());
-            weavon::ast::json::to_json_writer(doc, &mut writer)
+            match weavon::ast::json::to_json_writer(doc, &mut writer)
                 .and_then(|()| writer.write_all(trailer))
                 .and_then(|()| writer.flush())
-                .map_err(|error| Error::Io(format!("<stdout>: {error}").into()))
+            {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+                Err(error) => Err(Error::Io(format!("<stdout>: {error}").into())),
+            }
         }
     }
 }
@@ -1676,6 +1680,19 @@ fn convert_with_cache(
             let format = weavon::sniff_format(&bytes).format.to_owned();
             stdin_bytes = Some(bytes);
             format
+        }
+        None if mode.is_native()
+            && inputs
+                .iter()
+                .all(|path| format_from_extension(path).is_none()) =>
+        {
+            let limit = usize::try_from(context.limits.max_input_size).unwrap_or(usize::MAX);
+            let sniffed = inputs
+                .iter()
+                .find(|path| *path != "-" && !clipper::is_http_url(path))
+                .and_then(|path| context.host().read_file_limited(path, limit).ok())
+                .map(|bytes| weavon::sniff_format(&bytes).format.to_owned());
+            sniffed.unwrap_or_else(|| guess_format(inputs, "markdown", context))
         }
         None => guess_format(inputs, "markdown", context),
     };
@@ -2239,6 +2256,7 @@ fn convert_with_cache(
         }
     };
     if embedded_pdf {
+        apply_embedded_pdf_css(settings, &mut writer_options, context)?;
         return write_embedded_pdf_output(
             &doc,
             &writer_options,
@@ -2442,6 +2460,86 @@ fn read_cached_document(
         *include_deps = deps;
     }
     Ok(parsed)
+}
+
+fn apply_embedded_pdf_css(
+    settings: &Settings,
+    writer_options: &mut WriterOptions,
+    context: &mut Context,
+) -> Result<()> {
+    if settings.css.is_empty() {
+        return Ok(());
+    }
+    const MAX_PDF_CSS_BYTES: usize = 1 << 20;
+    let mut combined = String::new();
+    for css_ref in &settings.css {
+        let trimmed = css_ref.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if is_http_url(trimmed) || trimmed.contains("://") {
+            context.emit_diagnostic(weavon::Diagnostic::warning(
+                "W_PDF_CSS_UNAVAILABLE",
+                format!("The embedded PDF engine cannot read remote style sheet {trimmed}."),
+            ));
+            continue;
+        }
+        let bytes = context
+            .host()
+            .read_file_limited(trimmed, MAX_PDF_CSS_BYTES)
+            .map_err(|err| {
+                crate::native::hints::io_error_for_mode(
+                    settings.native.mode,
+                    trimmed,
+                    "withBinaryFile",
+                    &err,
+                )
+            })?;
+        combined.push_str(&String::from_utf8_lossy(&bytes));
+        combined.push('\n');
+    }
+    if let Some(existing) = writer_options.variables.get("pdf-css") {
+        let existing_text = match existing {
+            weavon_templates::Val::Simple(doc) => doc.render(None),
+            weavon_templates::Val::List(items) => items
+                .iter()
+                .filter_map(|item| match item {
+                    weavon_templates::Val::Simple(doc) => Some(doc.render(None)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => String::new(),
+        };
+        let trimmed = existing_text.trim();
+        if !trimmed.is_empty() {
+            if !trimmed.contains('{') && trimmed.to_ascii_lowercase().ends_with(".css") {
+                match context.host().read_file_limited(trimmed, MAX_PDF_CSS_BYTES) {
+                    Ok(bytes) => {
+                        combined.push_str(&String::from_utf8_lossy(&bytes));
+                        combined.push('\n');
+                    }
+                    Err(_) => {
+                        context.emit_diagnostic(weavon::Diagnostic::warning(
+                            "W_PDF_CSS_UNAVAILABLE",
+                            format!(
+                                "The embedded PDF engine cannot read the style sheet {trimmed}."
+                            ),
+                        ));
+                    }
+                }
+            } else {
+                combined.push_str(trimmed);
+                combined.push('\n');
+            }
+        }
+    }
+    if !combined.is_empty() {
+        writer_options
+            .variables
+            .insert("pdf-css", weavon_templates::Val::text(combined));
+    }
+    Ok(())
 }
 
 #[cold]

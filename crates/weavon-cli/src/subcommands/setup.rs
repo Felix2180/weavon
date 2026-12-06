@@ -888,6 +888,10 @@ fn status(program: &Path, path_var: &OsStr) -> String {
             row(&mut out, "Turn it on", "weavon setup --as-pandoc");
         }
     }
+    out.push_str("\nFont packs\n");
+    row(&mut out, "List packs", "weavon setup --fonts list");
+    row(&mut out, "Install CJK", "weavon setup --fonts cjk");
+    row(&mut out, "Install all", "weavon setup --fonts all");
     out.push_str("\nShell completions\n");
     let shell = std::env::var_os("SHELL").and_then(|shell| {
         Path::new(&shell)

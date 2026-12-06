@@ -15,17 +15,23 @@ use super::document::write_output;
 const START: &str = "# weavon git-setup";
 const END: &str = "# end weavon git-setup";
 const PATTERNS: &[&str] = &["*.docx", "*.pptx", "*.xlsx", "*.pdf", "*.odt", "*.epub"];
-const SETTINGS: &[(&str, &str)] = &[
-    (
-        "diff.weavon.textconv",
-        "weavon extract --format markdown --",
-    ),
-    ("diff.weavon.cachetextconv", "true"),
-];
+const TEXTCONV_KEY: &str = "diff.weavon.textconv";
+const CACHE_KEY: &str = "diff.weavon.cachetextconv";
 fn check_script() -> &'static str {
     crate::cold_text::get(crate::cold_text::GIT_SETUP_CHECK)
 }
 const ORIGINAL: &str = "pre-commit.weavon-original";
+
+fn resolved_textconv() -> String {
+    let path_var = std::env::var_os("PATH").unwrap_or_default();
+    if super::doctor::find_program("weavon", &path_var).is_some() {
+        "weavon extract --format markdown --".to_owned()
+    } else if let Ok(exe) = std::env::current_exe() {
+        format!("{} extract --format markdown --", super::setup::quote(&exe))
+    } else {
+        "weavon extract --format markdown --".to_owned()
+    }
+}
 
 #[inline(never)]
 pub(super) fn run(arguments: &[String]) -> Result<i32> {
@@ -68,9 +74,13 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     } else {
         None
     };
-    attributes_file(&attributes, dry)?;
-    for &(key, value) in SETTINGS {
+    let attributes_changed = attributes_file(&attributes, dry)?;
+    let textconv = resolved_textconv();
+    let settings = [(TEXTCONV_KEY, textconv.as_str()), (CACHE_KEY, "true")];
+    let mut config_changed = false;
+    for (key, value) in settings {
         if git_text(&dir, &["config", scope, "--get", key], true)?.as_deref() != Some(value) {
+            config_changed = true;
             if dry {
                 report(&format!(
                     "git config {scope} --replace-all {key} \"{value}\"\n"
@@ -80,8 +90,25 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
             }
         }
     }
+    let mut hook_installed = false;
     if let Some(path) = hook_path {
         pre_commit(&path.join("pre-commit"), dry)?;
+        hook_installed = true;
+    }
+    if !dry {
+        let mut details = vec![format!("attributes: {}", attributes.display())];
+        if config_changed {
+            details.push(format!("git config {scope} ({TEXTCONV_KEY}={textconv})"));
+        }
+        if hook_installed {
+            details.push("pre-commit hook installed".to_owned());
+        }
+        let status = if attributes_changed || config_changed || hook_installed {
+            "Configured Git diff integration"
+        } else {
+            "Git diff integration is already configured"
+        };
+        report(&format!("{status} ({}).\n", details.join(", ")))?;
     }
     Ok(0)
 }
@@ -148,7 +175,7 @@ fn read_existing(path: &Path) -> Result<String> {
     }
 }
 
-fn attributes_file(path: &Path, dry: bool) -> Result<()> {
+fn attributes_file(path: &Path, dry: bool) -> Result<bool> {
     let text = read_existing(path)?;
     let missing = PATTERNS
         .iter()
@@ -156,18 +183,20 @@ fn attributes_file(path: &Path, dry: bool) -> Result<()> {
         .map(|p| weavon_data::concat2(p, " diff=weavon\n"))
         .collect::<String>();
     if missing.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let block = weavon_data::concat5(START, "\n", &missing, END, "\n");
     if dry {
-        return report(&format!(
+        report(&format!(
             "Add default rules at the start of {}\n{block}",
             path.display()
-        ));
+        ))?;
+        return Ok(true);
     }
     // Later rules can override these defaults for specific files and directories.
     let permissions = fs::metadata(path).ok().map(|meta| meta.permissions());
-    replace(path, &(block + &text), permissions)
+    replace(path, &(block + &text), permissions)?;
+    Ok(true)
 }
 
 fn diff_attr<'a>(line: &'a str, pattern: &str) -> Option<&'a str> {

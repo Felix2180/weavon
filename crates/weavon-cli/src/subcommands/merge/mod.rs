@@ -41,7 +41,7 @@ const MAX_DEFAULT_JOBS: usize = 8;
 /// Maximum byte length of a rendered `--filename` relative path.
 const MAX_FILENAME_BYTES: usize = 4_096;
 
-const OPTIONS: &str = "data data-format sheet range output-dir filename from to pdf-engine pdf-preset pdf-standard template css standalone jobs keep-going dry-run sandbox json";
+const OPTIONS: &str = "data data-format sheet range output-dir filename from to pdf-engine pdf-preset pdf-standard template css standalone strict jobs keep-going dry-run sandbox json";
 
 /// Parsed CLI options for `weavon merge`.
 #[derive(Debug, Default)]
@@ -61,6 +61,7 @@ struct MergeCli {
     layout_template: Option<String>,
     css: Vec<String>,
     standalone: bool,
+    strict: bool,
     jobs: Option<usize>,
     keep_going: bool,
     dry_run: bool,
@@ -76,6 +77,19 @@ struct RowPlan {
     output_path: PathBuf,
     target_format: String,
     stem: String,
+}
+
+/// Planned row outcome before parallel rendering (`Failed` is only emitted
+/// under `--keep-going` so valid rows still render).
+enum PlannedRow {
+    Ready(RowPlan),
+    Failed {
+        index: usize,
+        relative: String,
+        display_path: String,
+        format: String,
+        error: String,
+    },
 }
 
 /// Outcome of rendering one dataset row.
@@ -101,6 +115,7 @@ struct RenderShared<'a> {
     custom_layout_template: Option<&'a weavon_templates::Template>,
     css: &'a [String],
     standalone: bool,
+    strict: bool,
     sandbox: bool,
     offline: bool,
     cache: &'a Arc<BatchCache>,
@@ -155,9 +170,17 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     }
     let template_source = decode(template_path, &template_bytes, &mut load_ctx);
     // `{{field}}` escapes the data for the format of the template, as the
-    // reader of each row finds it.
+    // reader of each row finds it. Validate explicit `--from` eagerly so
+    // `--dry-run` also catches unknown readers and invalid extensions.
     let template_format = match cli.from.as_deref() {
-        Some(spec) => parse_format_spec(spec)?.name.to_string(),
+        Some(spec) => {
+            let parsed = parse_format_spec(spec)?;
+            if formats::reader_with_mode(&parsed.name, CompatMode::Native).is_none() {
+                return Err(crate::unknown_reader_err(&parsed.name));
+            }
+            parsed.extensions_with_mode(CompatMode::Native)?;
+            parsed.name.to_string()
+        }
         None => format_from_extension(template_path)
             .unwrap_or_else(|| sniff_format(template_source.as_bytes()).format)
             .to_owned(),
@@ -203,11 +226,14 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         }
     }
 
-    // Validate explicit `--to` format early.
+    // Validate explicit `--to` format and extensions early.
     let explicit_to = match cli.to.as_deref() {
         Some(raw) => {
             let spec = parse_format_spec(raw)?;
             validate_target_format(&spec.name, pdf_engine, cli.sandbox)?;
+            if spec.name != "pdf" {
+                spec.extensions_with_mode(CompatMode::Native)?;
+            }
             Some(raw.to_owned())
         }
         None => None,
@@ -241,7 +267,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let compiled_filename = CompiledTemplate::compile(&filename_pattern, "--filename")?;
 
     // Plan and strictly validate EVERY output path BEFORE writing anything.
-    let plans = plan_rows(
+    let planned_rows = plan_rows(
         rows,
         defaults,
         &compiled_filename,
@@ -251,30 +277,68 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         explicit_to.as_deref(),
         pdf_engine,
         cli.sandbox,
+        cli.strict,
+        cli.keep_going,
     )?;
 
     // In dry-run mode, also verify template rendering for every row without
     // creating any directories or writing any files.
     if cli.dry_run {
-        let mut dry_results = Vec::with_capacity(plans.len());
-        for (plan, row) in plans.iter().zip(rows) {
-            let rendered = compiled_doc.render(
-                RowContext {
-                    row,
-                    defaults,
-                    index: plan.index,
-                    total: rows.len(),
-                },
-                MAX_RENDERED_BYTES,
-            )?;
-            dry_results.push(RowResult {
-                index: plan.index,
-                display_path: plan.display_path.clone(),
-                relative: plan.relative.clone(),
-                format: plan.target_format.clone(),
-                bytes: rendered.len(),
-                error: None,
-            });
+        let mut dry_results = Vec::with_capacity(planned_rows.len());
+        for planned in &planned_rows {
+            match planned {
+                PlannedRow::Failed {
+                    index,
+                    relative,
+                    display_path,
+                    format,
+                    error,
+                } => {
+                    dry_results.push(RowResult {
+                        index: *index,
+                        display_path: display_path.clone(),
+                        relative: relative.clone(),
+                        format: format.clone(),
+                        bytes: 0,
+                        error: Some(error.clone()),
+                    });
+                }
+                PlannedRow::Ready(plan) => {
+                    let row = &rows[plan.index];
+                    let render_res = compiled_doc.render_tracking(
+                        RowContext {
+                            row,
+                            defaults,
+                            index: plan.index,
+                            total: rows.len(),
+                        },
+                        MAX_RENDERED_BYTES,
+                    );
+                    let checked = render_res.and_then(|(rendered, missing)| {
+                        handle_missing_placeholders(plan.index, &missing, cli.strict)?;
+                        Ok(rendered)
+                    });
+                    match checked {
+                        Ok(rendered) => dry_results.push(RowResult {
+                            index: plan.index,
+                            display_path: plan.display_path.clone(),
+                            relative: plan.relative.clone(),
+                            format: plan.target_format.clone(),
+                            bytes: rendered.len(),
+                            error: None,
+                        }),
+                        Err(err) if cli.keep_going => dry_results.push(RowResult {
+                            index: plan.index,
+                            display_path: plan.display_path.clone(),
+                            relative: plan.relative.clone(),
+                            format: plan.target_format.clone(),
+                            bytes: 0,
+                            error: Some(err.to_string()),
+                        }),
+                        Err(err) => return Err(err),
+                    }
+                }
+            }
         }
         return emit_summary(&dry_results, output_dir, true, cli.json, started);
     }
@@ -341,6 +405,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         custom_layout_template: custom_layout_template.as_ref(),
         css: &cli.css,
         standalone: cli.standalone,
+        strict: cli.strict,
         sandbox: cli.sandbox,
         offline,
         cache: &cache,
@@ -353,11 +418,12 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                 .map_or(1, std::num::NonZeroUsize::get)
                 .min(MAX_DEFAULT_JOBS)
         })
-        .clamp(1, plans.len().max(1));
+        .clamp(1, planned_rows.len().max(1));
 
     let next_index = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
-    let slots: Vec<Mutex<Option<RowResult>>> = plans.iter().map(|_| Mutex::new(None)).collect();
+    let slots: Vec<Mutex<Option<RowResult>>> =
+        planned_rows.iter().map(|_| Mutex::new(None)).collect();
 
     let run_worker = || {
         loop {
@@ -365,33 +431,51 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                 return;
             }
             let idx = next_index.fetch_add(1, Ordering::Relaxed);
-            let Some(plan) = plans.get(idx) else {
+            let Some(planned) = planned_rows.get(idx) else {
                 return;
             };
-            let Some(row) = rows.get(idx) else {
-                return;
-            };
-            let outcome = render_and_write_row(plan, row, rows.len(), &shared);
-            let row_result = match outcome {
-                Ok(written_bytes) => RowResult {
-                    index: plan.index,
-                    display_path: plan.display_path.clone(),
-                    relative: plan.relative.clone(),
-                    format: plan.target_format.clone(),
-                    bytes: written_bytes,
-                    error: None,
+            let row_result = match planned {
+                PlannedRow::Failed {
+                    index,
+                    relative,
+                    display_path,
+                    format,
+                    error,
+                } => RowResult {
+                    index: *index,
+                    display_path: display_path.clone(),
+                    relative: relative.clone(),
+                    format: format.clone(),
+                    bytes: 0,
+                    error: Some(error.clone()),
                 },
-                Err(err) => {
-                    if !cli.keep_going {
-                        stop.store(true, Ordering::Relaxed);
-                    }
-                    RowResult {
-                        index: plan.index,
-                        display_path: plan.display_path.clone(),
-                        relative: plan.relative.clone(),
-                        format: plan.target_format.clone(),
-                        bytes: 0,
-                        error: Some(err.to_string()),
+                PlannedRow::Ready(plan) => {
+                    let Some(row) = rows.get(plan.index) else {
+                        return;
+                    };
+                    let outcome = render_and_write_row(plan, row, rows.len(), &shared);
+                    match outcome {
+                        Ok(written_bytes) => RowResult {
+                            index: plan.index,
+                            display_path: plan.display_path.clone(),
+                            relative: plan.relative.clone(),
+                            format: plan.target_format.clone(),
+                            bytes: written_bytes,
+                            error: None,
+                        },
+                        Err(err) => {
+                            if !cli.keep_going {
+                                stop.store(true, Ordering::Relaxed);
+                            }
+                            RowResult {
+                                index: plan.index,
+                                display_path: plan.display_path.clone(),
+                                relative: plan.relative.clone(),
+                                format: plan.target_format.clone(),
+                                bytes: 0,
+                                error: Some(err.to_string()),
+                            }
+                        }
                     }
                 }
             };
@@ -468,6 +552,10 @@ fn parse_args(arguments: &[String]) -> Result<MergeCli> {
                 "-s" | "--standalone" => {
                     args.flag(&name, value)?;
                     cli.standalone = true;
+                }
+                "--strict" => {
+                    args.flag(&name, value)?;
+                    cli.strict = true;
                 }
                 "--keep-going" => {
                     args.flag(&name, value)?;
@@ -614,6 +702,40 @@ fn record_path_and_check_conflicts(
     Ok(())
 }
 
+fn handle_missing_placeholders(row_index: usize, missing: &[String], strict: bool) -> Result<()> {
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let joined = missing.join(", ");
+    if strict {
+        return Err(crate::opt_err_fmt(format_args!(
+            "weavon merge: row {}: undefined placeholder(s): {joined}.",
+            row_index + 1
+        )));
+    }
+    note(&format!(
+        "[WARNING] weavon merge: row {}: undefined placeholder(s): {joined}",
+        row_index + 1
+    ));
+    Ok(())
+}
+
+fn format_family(name: &str) -> &str {
+    match name {
+        "html" | "html4" | "html5" | "chunkedhtml" | "revealjs" | "s5" | "slidy" | "slideous"
+        | "dzslides" => "html",
+        "markdown" | "markdown_strict" | "markdown_phpextra" | "markdown_github"
+        | "markdown_mmd" | "gfm" | "commonmark" | "commonmark_x" | "llm-markdown" | "mkdocs-md"
+        | "hugo-md" | "starlight-md" | "myst-md" | "markua" => "markdown",
+        "epub" | "epub2" | "epub3" => "epub",
+        "latex" | "beamer" => "latex",
+        "asciidoc" | "asciidoctor" | "asciidoc_legacy" => "asciidoc",
+        "docbook" | "docbook4" | "docbook5" => "docbook",
+        "jats" | "jats_archiving" | "jats_articleauthoring" | "jats_publishing" => "jats",
+        other => other,
+    }
+}
+
 /// Renders and validates all output paths, preventing path traversal, symlink
 /// escapes, input overwrites, file-vs-directory conflicts, and filename
 /// collisions across rows.
@@ -631,83 +753,119 @@ fn plan_rows(
     explicit_to: Option<&str>,
     pdf_engine: &str,
     sandbox: bool,
-) -> Result<Vec<RowPlan>> {
+    strict: bool,
+    keep_going: bool,
+) -> Result<Vec<PlannedRow>> {
     let mut plans = Vec::with_capacity(rows.len());
     let mut seen_real: HashMap<String, usize> = HashMap::with_capacity(rows.len());
     let mut seen_files: HashMap<String, usize> = HashMap::with_capacity(rows.len());
     let mut seen_dirs: HashMap<String, usize> = HashMap::new();
     let mut seen_ci_files: HashMap<String, usize> = HashMap::with_capacity(rows.len());
     let mut seen_ci_dirs: HashMap<String, usize> = HashMap::new();
+    let mut warned_ext_conflict = false;
 
     for (index, row) in rows.iter().enumerate() {
-        let raw_rel = compiled_filename.render(
-            RowContext {
-                row,
-                defaults,
-                index,
-                total: rows.len(),
-            },
-            MAX_FILENAME_BYTES,
-        )?;
-        let rel = validate_relative_filename(&raw_rel, index)?;
-        let real = verify_output_confinement(approved_output_root, &rel, index)?;
+        let planned = (|| -> Result<RowPlan> {
+            let (raw_rel, missing) = compiled_filename.render_tracking(
+                RowContext {
+                    row,
+                    defaults,
+                    index,
+                    total: rows.len(),
+                },
+                MAX_FILENAME_BYTES,
+            )?;
+            handle_missing_placeholders(index, &missing, strict)?;
+            let rel = validate_relative_filename(&raw_rel, index)?;
+            let real = verify_output_confinement(approved_output_root, &rel, index)?;
 
-        if is_protected_input(&real, protected_inputs) {
-            return Err(crate::opt_err_fmt(format_args!(
-                "weavon merge: row {}: rendered filename '{rel}' would overwrite an input file.",
-                index + 1
-            )));
-        }
-        let real_key = real.to_string_lossy().into_owned();
-        if let Some(&prev_idx) = seen_real.get(&real_key) {
-            return Err(crate::opt_err_fmt(format_args!(
-                "weavon merge: duplicate output filename '{rel}' for rows {} and {}; include a unique field or {{{{@index}}}} in --filename.",
-                prev_idx + 1,
-                index + 1
-            )));
-        }
-        seen_real.insert(real_key, index);
-
-        record_path_and_check_conflicts(&rel, &rel, index, &mut seen_files, &mut seen_dirs, false)?;
-
-        #[cfg(any(target_os = "macos", windows))]
-        {
-            let folded = rel.to_lowercase();
+            if is_protected_input(&real, protected_inputs) {
+                return Err(crate::opt_err_fmt(format_args!(
+                    "weavon merge: row {}: rendered filename '{rel}' would overwrite an input file.",
+                    index + 1
+                )));
+            }
+            let real_key = real.to_string_lossy().into_owned();
+            if let Some(&prev_idx) = seen_real.get(&real_key) {
+                return Err(crate::opt_err_fmt(format_args!(
+                    "weavon merge: duplicate output filename '{rel}' for rows {} and {}; include a unique field or {{{{@index}}}} in --filename.",
+                    prev_idx + 1,
+                    index + 1
+                )));
+            }
             record_path_and_check_conflicts(
-                &folded,
+                &rel,
                 &rel,
                 index,
-                &mut seen_ci_files,
-                &mut seen_ci_dirs,
-                true,
+                &mut seen_files,
+                &mut seen_dirs,
+                false,
             )?;
+
+            #[cfg(any(target_os = "macos", windows))]
+            {
+                let folded = rel.to_lowercase();
+                record_path_and_check_conflicts(
+                    &folded,
+                    &rel,
+                    index,
+                    &mut seen_ci_files,
+                    &mut seen_ci_dirs,
+                    true,
+                )?;
+            }
+            #[cfg(not(any(target_os = "macos", windows)))]
+            let _ = (&mut seen_ci_files, &mut seen_ci_dirs);
+
+            seen_real.insert(real_key, index);
+
+            let target_format = match explicit_to {
+                Some(fmt) => fmt.to_owned(),
+                None => format_from_extension(&rel).unwrap_or("html").to_owned(),
+            };
+            let target_spec = parse_format_spec(&target_format)?;
+            validate_target_format(&target_spec.name, pdf_engine, sandbox)?;
+
+            if let Some(fmt) = explicit_to
+                && !warned_ext_conflict
+                && let Some(ext_fmt) = format_from_extension(&rel)
+                && format_family(ext_fmt) != format_family(&target_spec.name)
+            {
+                warned_ext_conflict = true;
+                note(&format!(
+                    "[WARNING] weavon merge: --to {fmt} conflicts with filename extension of '{rel}' (expected '{ext_fmt}')."
+                ));
+            }
+
+            let display_path = join_display_path(output_dir_display, &rel);
+            let stem = Path::new(&rel)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("document")
+                .to_owned();
+
+            Ok(RowPlan {
+                index,
+                relative: rel,
+                display_path,
+                output_path: real,
+                target_format,
+                stem,
+            })
+        })();
+
+        match planned {
+            Ok(plan) => plans.push(PlannedRow::Ready(plan)),
+            Err(err) if keep_going => plans.push(PlannedRow::Failed {
+                index,
+                relative: format!("row-{}", index + 1),
+                display_path: join_display_path(output_dir_display, &format!("row-{}", index + 1)),
+                format: explicit_to.unwrap_or("unknown").to_owned(),
+                error: err.to_string(),
+            }),
+            Err(err) => return Err(err),
         }
-        #[cfg(not(any(target_os = "macos", windows)))]
-        let _ = (&mut seen_ci_files, &mut seen_ci_dirs);
-
-        let target_format = match explicit_to {
-            Some(fmt) => fmt.to_owned(),
-            None => format_from_extension(&rel).unwrap_or("html").to_owned(),
-        };
-        let target_spec = parse_format_spec(&target_format)?;
-        validate_target_format(&target_spec.name, pdf_engine, sandbox)?;
-
-        let display_path = join_display_path(output_dir_display, &rel);
-        let stem = Path::new(&rel)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("document")
-            .to_owned();
-
-        plans.push(RowPlan {
-            index,
-            relative: rel,
-            display_path,
-            output_path: real,
-            target_format,
-            stem,
-        });
     }
 
     Ok(plans)
@@ -736,7 +894,9 @@ pub(super) fn validate_relative_filename(raw: &str, row_index: usize) -> Result<
     }
 
     let mut segments = Vec::new();
-    for (seg_idx, segment) in raw.split('/').enumerate() {
+    let split_segments: Vec<&str> = raw.split('/').collect();
+    let last_idx = split_segments.len().saturating_sub(1);
+    for (seg_idx, segment) in split_segments.into_iter().enumerate() {
         if segment.is_empty() || segment == "." || segment == ".." {
             return Err(crate::opt_err_fmt(format_args!(
                 "weavon merge: row {}: rendered filename '{raw}' contains disallowed path segment '{segment}'.",
@@ -746,6 +906,16 @@ pub(super) fn validate_relative_filename(raw: &str, row_index: usize) -> Result<
         if seg_idx == 0 && segment.contains(':') {
             return Err(crate::opt_err_fmt(format_args!(
                 "weavon merge: row {}: rendered filename '{raw}' contains a drive or colon prefix.",
+                row_index + 1
+            )));
+        }
+        if seg_idx == last_idx
+            && (segment.starts_with('.')
+                || segment.trim().starts_with('.')
+                || segment.ends_with('.'))
+        {
+            return Err(crate::opt_err_fmt(format_args!(
+                "weavon merge: row {}: rendered filename '{raw}' has an empty stem or hidden dotfile name.",
                 row_index + 1
             )));
         }
@@ -846,7 +1016,7 @@ fn render_and_write_row(
     total: usize,
     shared: &RenderShared<'_>,
 ) -> Result<usize> {
-    let rendered_source = shared.compiled_doc.render(
+    let (rendered_source, missing) = shared.compiled_doc.render_tracking(
         RowContext {
             row,
             defaults: shared.defaults,
@@ -855,6 +1025,7 @@ fn render_and_write_row(
         },
         MAX_RENDERED_BYTES,
     )?;
+    handle_missing_placeholders(plan.index, &missing, shared.strict)?;
 
     let mut ctx = make_worker_context(shared.sandbox, shared.offline, shared.cache);
 
@@ -1048,8 +1219,7 @@ fn write_target_document(
 
     let is_html = matches!(target_spec.name.as_str(), "html" | "html5" | "html4");
     let is_epub = matches!(target_spec.name.as_str(), "epub" | "epub2" | "epub3");
-    let wants_standalone =
-        shared.standalone || shared.custom_layout_template.is_some() || is_html || is_epub;
+    let wants_standalone = shared.standalone || shared.custom_layout_template.is_some() || is_epub;
 
     if let Some(custom) = shared.custom_layout_template {
         opts.template = Some(custom.clone());
@@ -1093,8 +1263,21 @@ fn write_pdf_document(
     if let Some(standard) = shared.pdf_standard {
         row_vars.insert("pdf-standard", Val::text(standard));
     }
-    if let Some(first_css) = shared.css.first() {
-        row_vars.insert("pdf-css", Val::text(first_css.as_str()));
+    if !shared.css.is_empty() {
+        if shared.css.len() == 1 {
+            row_vars.insert("pdf-css", Val::text(shared.css[0].as_str()));
+        } else {
+            let mut combined = String::new();
+            for css_path in shared.css {
+                if let Ok(bytes) = ctx.host().read_file_limited(css_path, 1 << 20) {
+                    combined.push_str(&String::from_utf8_lossy(&bytes));
+                    combined.push('\n');
+                }
+            }
+            if !combined.is_empty() {
+                row_vars.insert("pdf-css", Val::text(combined));
+            }
+        }
     }
 
     if shared.pdf_engine == weavon_pdf::EMBEDDED_ENGINE {
@@ -1150,9 +1333,22 @@ fn load_cached_default_template(
     max_depth: usize,
 ) -> Result<weavon_templates::Template> {
     let data_key = crate::info::template_name(format);
-    let source = weavon_data::data_file(&data_key)
+    let mut source = weavon_data::data_file(&data_key)
         .map(|b| String::from_utf8_lossy(b).into_owned())
         .ok_or_else(|| crate::data_file_err(&data_key))?;
+    let cache_key = if matches!(format, "html" | "html5" | "html4") {
+        source = source.replacen(
+            "<meta name=\"generator\" content=\"pandoc $pandoc-version$\" />",
+            &format!(
+                "<meta name=\"generator\" content=\"weavon {}\" />",
+                weavon::WEAVON_VERSION
+            ),
+            1,
+        );
+        weavon_data::concat2(&data_key, "#native")
+    } else {
+        data_key
+    };
     let mut load_partial = |name: &str| -> Result<String> {
         let partial_key =
             weavon_data::concat2("templates/", name.rsplit('/').next().unwrap_or(name));
@@ -1161,7 +1357,7 @@ fn load_cached_default_template(
             .ok_or_else(|| crate::data_file_err(&partial_key))
     };
     let compiled =
-        cache.get_or_compile_template_source(&data_key, &source, max_depth, &mut load_partial)?;
+        cache.get_or_compile_template_source(&cache_key, &source, max_depth, &mut load_partial)?;
     Ok((*compiled).clone())
 }
 

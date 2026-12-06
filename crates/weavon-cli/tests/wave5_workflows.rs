@@ -316,10 +316,15 @@ fn git_setup_is_idempotent_and_preserves_existing_hook() {
             1
         );
     }
-    assert_eq!(
+    let textconv = String::from_utf8(
         w.git(&["config", "--local", "--get", "diff.weavon.textconv"])
             .stdout,
-        b"weavon extract --format markdown --\n"
+    )
+    .expect("utf-8 textconv");
+    assert!(
+        textconv.ends_with(" extract --format markdown --\n")
+            && (textconv.starts_with("weavon ") || textconv.contains(WEAVON)),
+        "unexpected textconv: {textconv:?}"
     );
     assert_eq!(
         w.git(&["config", "--local", "--get", "diff.weavon.cachetextconv"])

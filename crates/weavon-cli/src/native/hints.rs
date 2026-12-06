@@ -100,27 +100,20 @@ pub fn option_hint(typed: &str) -> Option<String> {
 pub const PDF_ENGINE_HINT: &str =
     "Use --pdf-engine=embedded to make the PDF with the built-in engine, which needs no TeX.";
 
-/// Returns the hint line for an unknown format or extension, or for a
-/// missing PDF program ([`PDF_ENGINE_HINT`]).
-///
-/// `args` are the arguments of the command line. An extension name ends at
-/// a `+` or a `-`, so `markdown+fenced-divs` gives the unknown extension
-/// `fenced`. The hint also tries the text up to the next `+` in the
-/// argument, `fenced-divs`, which gives `fenced_divs`.
-pub fn error_hint(error: &Error, args: &[String]) -> Option<String> {
+/// Returns the suggested replacement token for an unknown format or extension.
+pub fn error_suggestion(error: &Error, args: &[String]) -> Option<String> {
     let mode = CompatMode::Native;
-    let near = match error {
-        Error::PdfProgramNotFound(_) => return Some(PDF_ENGINE_HINT.to_owned()),
+    match error {
         Error::UnknownReader(name) => did_you_mean(
             name,
             input_formats().chain(formats::native_reader_names().iter().copied()),
-        )?
-        .to_owned(),
+        )
+        .map(str::to_owned),
         Error::UnknownWriter(name) => did_you_mean(
             name,
             output_formats().chain(formats::native_writer_names().iter().copied()),
-        )?
-        .to_owned(),
+        )
+        .map(str::to_owned),
         Error::UnsupportedExtension { extension, format } => {
             let names: Vec<&str> = supported_extensions_for_mode(format, mode)
                 .iter()
@@ -130,11 +123,25 @@ pub fn error_hint(error: &Error, args: &[String]) -> Option<String> {
             typed
                 .as_deref()
                 .and_then(|typed| did_you_mean(typed, names.iter().copied()))
-                .or_else(|| did_you_mean(extension, names.iter().copied()))?
-                .to_owned()
+                .or_else(|| did_you_mean(extension, names.iter().copied()))
+                .map(str::to_owned)
         }
-        _ => return None,
-    };
+        _ => None,
+    }
+}
+
+/// Returns the hint line for an unknown format or extension, or for a
+/// missing PDF program ([`PDF_ENGINE_HINT`]).
+///
+/// `args` are the arguments of the command line. An extension name ends at
+/// a `+` or a `-`, so `markdown+fenced-divs` gives the unknown extension
+/// `fenced`. The hint also tries the text up to the next `+` in the
+/// argument, `fenced-divs`, which gives `fenced_divs`.
+pub fn error_hint(error: &Error, args: &[String]) -> Option<String> {
+    if matches!(error, Error::PdfProgramNotFound(_)) {
+        return Some(PDF_ENGINE_HINT.to_owned());
+    }
+    let near = error_suggestion(error, args)?;
     Some(weavon_data::concat3("Did you mean '", &near, "'?"))
 }
 

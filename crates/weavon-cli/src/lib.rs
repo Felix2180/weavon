@@ -109,6 +109,27 @@ pub(crate) fn data_file_err(name: &str) -> Error {
     Error::CouldNotFindDataFile(name.into())
 }
 
+const CONVERT_HELP: &str = "\
+Usage: weavon [convert] [OPTIONS] [FILES...]
+
+Converts files (or standard input) between document formats.
+
+Common options:
+  -f, --from FORMAT     Input format (default: inferred from file extension or content)
+  -t, --to FORMAT       Output format (default: inferred from -o extension, or html)
+  -o, --output FILE     Write output to FILE (.pdf uses built-in engine, no TeX needed)
+  -s, --standalone      Produce a complete document with the default template
+  -c, --css PATH        Stylesheet for HTML and embedded PDF output (repeatable)
+  -V pdf-css=PATH|CSS   CSS stylesheet path or inline CSS rules for embedded PDF
+      --toc             Include a table of contents
+      --pdf-engine=ENG  PDF engine: embedded (default), typst, xelatex, lualatex, pdflatex
+      --clean           Clean markup for LLM and retrieval output
+      --profile=NAME    Apply a profile from weavon.yaml
+      --compat=MODE     Select native or pandoc-3.14 compatibility mode
+
+Run 'weavon --help-all' for the complete list of native and Pandoc options.
+";
+
 /// Fast path for `weavon --version` / `weavon -v` (and `pandoc --version` /
 /// `pandoc -v`) invoked directly from `main` before panic-hook setup or
 /// argument vector allocation.
@@ -124,11 +145,10 @@ pub fn try_fast_version() -> Option<i32> {
     }
     let arg0 = arg0.to_string_lossy();
     let program = fast_version_program(&arg0)?;
-    if !valid_compat_env() {
-        return None;
-    }
+    let mode = resolve_fast_version_mode(program)?;
+    let display_program = if mode.is_native() { "weavon" } else { program };
     let dir = default_user_data_dir();
-    let text = info::version_text(program, &dir);
+    let text = info::version_text(display_program, &dir);
     Some(exit_code(write_stdout(text.as_bytes()).map(|()| 0), None))
 }
 
@@ -157,11 +177,19 @@ fn fast_version_program(arg0: &str) -> Option<&'static str> {
     }
 }
 
-fn valid_compat_env() -> bool {
+fn resolve_fast_version_mode(program: &str) -> Option<CompatMode> {
     match std::env::var_os(native::COMPAT_VARIABLE) {
-        None => true,
-        Some(value) if value.is_empty() => true,
-        Some(value) => value.to_str().and_then(CompatMode::parse).is_some(),
+        None => Some(if program == "pandoc" {
+            CompatMode::Pandoc3_14
+        } else {
+            CompatMode::Native
+        }),
+        Some(value) if value.is_empty() => Some(if program == "pandoc" {
+            CompatMode::Pandoc3_14
+        } else {
+            CompatMode::Native
+        }),
+        Some(value) => value.to_str().and_then(CompatMode::parse),
     }
 }
 
@@ -172,9 +200,12 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
     let program = program_name(&args);
     let rest = args.get(1..).unwrap_or_default();
     if is_main_thread_info_request(&program, rest) {
-        if matches!(rest, [flag] if flag == "--version" || flag == "-v") && valid_compat_env() {
+        if matches!(rest, [flag] if flag == "--version" || flag == "-v")
+            && let Some(mode) = resolve_fast_version_mode(&program)
+        {
+            let display_program = if mode.is_native() { "weavon" } else { &program };
             let dir = default_user_data_dir();
-            let text = info::version_text(&program, &dir);
+            let text = info::version_text(display_program, &dir);
             return exit_code(write_stdout(text.as_bytes()).map(|()| 0), None);
         }
         return run(&args);
@@ -386,7 +417,8 @@ fn exit_code(result: Result<i32>, native_args: Option<&[String]>) -> i32 {
         convert::native_steps::machine_format().or_else(|| native::machine_diagnostics(args))
     }) {
         let help = Some(hint.trim_start().to_owned()).filter(|hint| !hint.is_empty());
-        let text = convert::native_steps::render_error(&error, help, format);
+        let suggestion = native_args.and_then(|args| native::hints::error_suggestion(&error, args));
+        let text = convert::native_steps::render_error(&error, help, suggestion, format);
         let _ = std::io::stderr().write_all(text.as_bytes());
         return error.exit_code();
     }
@@ -588,7 +620,7 @@ fn run_help_subcommand(arguments: &[String]) -> Result<i32> {
         return Ok(0);
     }
     if topic == "convert" {
-        write_stdout(cold_text::get(cold_text::LIB_CONVERT_HELP).as_bytes())?;
+        write_stdout(CONVERT_HELP.as_bytes())?;
         return Ok(0);
     }
     #[cfg(feature = "server")]
@@ -641,7 +673,8 @@ fn run_checked(
     rest: &[String],
 ) -> Result<i32> {
     if version_requested(rest) {
-        write_stdout(info::version_text(program, &default_user_data_dir()).as_bytes())?;
+        let display_program = if mode.is_native() { "weavon" } else { program };
+        write_stdout(info::version_text(display_program, &default_user_data_dir()).as_bytes())?;
         return Ok(0);
     }
     if mode.is_native() {
@@ -657,7 +690,7 @@ fn run_checked(
                 if arguments.is_empty() && std::io::stdin().is_terminal()
                     || matches!(arguments, [flag] if matches!(flag.as_str(), "-h" | "--help"))
                 {
-                    write_stdout(cold_text::get(cold_text::LIB_CONVERT_HELP).as_bytes())?;
+                    write_stdout(CONVERT_HELP.as_bytes())?;
                     return Ok(0);
                 }
                 return run_native_with_origin(program, arguments, compat_explicit, false);
@@ -764,8 +797,17 @@ fn native_settings_with_origin(
         &parsed.positional,
         host,
     )?
-    .map(|(config, trusted)| {
-        if trusted {
+    .and_then(|(config, trusted)| {
+        // Do not let an auto-discovered multi-target book/project weavon.yaml
+        // hijack or emit trust warnings on unrelated one-off conversions.
+        if base.native.config.is_none()
+            && base.native.profile.is_none()
+            && !base.native.print_config
+            && config.is_multi_target()
+        {
+            return None;
+        }
+        Some(if trusted {
             // `x_include` files of a trusted project can be anywhere in
             // the folder of the project file.
             if base.native.include_root.is_none() {
@@ -777,11 +819,15 @@ fn native_settings_with_origin(
             config
         } else {
             native::config::restrict(config)
-        }
+        })
     });
     let plain = config.as_ref().map(|_| base.clone());
+    let mut deferred_config_to = None;
     if let Some(config) = &config {
         native::config::apply(config, &mut base);
+        if base.native.profile.is_none() {
+            deferred_config_to = base.to.take();
+        }
         // Clear repeatable CLI attachment lists before re-applying CLI native
         // flags so attachments are not duplicated on the second pass.
         base.native.pdf_prepend.clear();
@@ -795,6 +841,19 @@ fn native_settings_with_origin(
         defaults_stack: Vec::new(),
     };
     let (mut settings, mut command) = apply_actions(&parsed, base, &mut env)?;
+    if settings.to.is_none()
+        && let Some(config_to) = deferred_config_to
+    {
+        let inferred_from_output = settings
+            .output_file
+            .as_deref()
+            .filter(|path| *path != "-")
+            .and_then(convert::format_from_extension)
+            .is_some();
+        if !inferred_from_output {
+            settings.to = Some(config_to);
+        }
+    }
     // A defaults file can turn on the sandbox. The project file then does
     // not apply.
     let config = if settings.sandbox && config.is_some() {
@@ -877,13 +936,15 @@ fn lua_interpreter(program: &str, arguments: &[String]) -> Result<()> {
     lua::interpreter(program, options, arguments)
 }
 
-/// Writes bytes to standard output.
+/// Writes bytes to standard output. A closed downstream pipe (`BrokenPipe`)
+/// exits cleanly like standard Unix CLI tools.
 pub fn write_stdout(bytes: &[u8]) -> Result<()> {
     let mut stdout = std::io::stdout().lock();
-    stdout
-        .write_all(bytes)
-        .and_then(|()| stdout.flush())
-        .map_err(|error| Error::Io(format!("<stdout>: {error}").into()))
+    match stdout.write_all(bytes).and_then(|()| stdout.flush()) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(error) => Err(Error::Io(format!("<stdout>: {error}").into())),
+    }
 }
 
 #[cfg(test)]

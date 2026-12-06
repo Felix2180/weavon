@@ -376,7 +376,7 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
             .iter()
             .any(|diagnostic| diagnostic.severity == Severity::Error)
         {
-            all.push(error_diagnostic(error, None));
+            all.push(error_diagnostic(error, None, None));
         }
         *SHOWN_ERROR.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
     }
@@ -406,13 +406,18 @@ pub(crate) fn machine_format() -> Option<DiagnosticFormat> {
 }
 
 /// Returns an error as one JSON array or SARIF log with one result.
-/// `help` is the hint of the error, if any.
+/// `help` is the hint of the error and `suggestion` is the suggested replacement, if any.
 pub(crate) fn render_error(
     error: &Error,
     help: Option<String>,
+    suggestion: Option<String>,
     format: DiagnosticFormat,
 ) -> String {
-    render_machine(&[error_diagnostic(error, help)], &SourceMap::new(), format)
+    render_machine(
+        &[error_diagnostic(error, help, suggestion)],
+        &SourceMap::new(),
+        format,
+    )
 }
 
 fn render_machine(
@@ -497,8 +502,9 @@ fn log_diagnostic(message: &LogMessage) -> Diagnostic {
 
 /// Returns the error of a run as a diagnostic, for example `E_IO` for a
 /// missing input file. A missing PDF program gets the hint of
-/// [`crate::native::hints::PDF_ENGINE_HINT`] when `help` is `None`.
-fn error_diagnostic(error: &Error, help: Option<String>) -> Diagnostic {
+/// [`crate::native::hints::PDF_ENGINE_HINT`], and unknown formats/extensions
+/// get `"help"` and `"suggestion"` populated automatically when not provided.
+fn error_diagnostic(error: &Error, help: Option<String>, suggestion: Option<String>) -> Diagnostic {
     let code = match error {
         Error::Io(_) => "E_IO",
         Error::FailOnWarning => "E_FAIL_ON_WARNING",
@@ -538,10 +544,10 @@ fn error_diagnostic(error: &Error, help: Option<String>) -> Diagnostic {
         Error::Timeout => "E_TIMEOUT",
     };
     let mut diagnostic = Diagnostic::error(code, error.to_string());
-    diagnostic.help = help.or_else(|| {
-        matches!(error, Error::PdfProgramNotFound(_))
-            .then(|| crate::native::hints::PDF_ENGINE_HINT.to_owned())
-    });
+    let inferred_suggestion =
+        suggestion.or_else(|| crate::native::hints::error_suggestion(error, &[]));
+    diagnostic.help = help.or_else(|| crate::native::hints::error_hint(error, &[]));
+    diagnostic.suggestion = inferred_suggestion;
     diagnostic
 }
 
@@ -567,11 +573,11 @@ mod tests {
     #[test]
     fn log_messages_and_errors_get_stable_codes() {
         assert_eq!(
-            error_diagnostic(&Error::UnknownReader("x".into()), None).code,
+            error_diagnostic(&Error::UnknownReader("x".into()), None, None).code,
             "E_UNKNOWN_READER"
         );
         assert_eq!(
-            error_diagnostic(&Error::FailOnWarning, None).code,
+            error_diagnostic(&Error::FailOnWarning, None, None).code,
             "E_FAIL_ON_WARNING"
         );
         let message =
@@ -580,13 +586,21 @@ mod tests {
         assert_eq!(diagnostic.code, "W_DUPLICATE_LINK_REFERENCE");
         assert_eq!(diagnostic.severity, Severity::Warning);
         assert_eq!(diagnostic.message, message.text().to_string());
-        let error = error_diagnostic(&Error::PdfProgramNotFound("'pdflatex'".into()), None);
+        let error = error_diagnostic(&Error::PdfProgramNotFound("'pdflatex'".into()), None, None);
         assert_eq!(error.code, "E_PDF_PROGRAM_NOT_FOUND");
         assert_eq!(
             error.help.as_deref(),
             Some(crate::native::hints::PDF_ENGINE_HINT)
         );
-        let json = render_error(&Error::Io("x: gone".into()), None, DiagnosticFormat::Json);
+        let typo = error_diagnostic(&Error::UnknownWriter("htlm".into()), None, None);
+        assert_eq!(typo.suggestion.as_deref(), Some("html"));
+        assert_eq!(typo.help.as_deref(), Some("Did you mean 'html'?"));
+        let json = render_error(
+            &Error::Io("x: gone".into()),
+            None,
+            None,
+            DiagnosticFormat::Json,
+        );
         assert!(json.starts_with("[{\"code\":\"E_IO\""), "{json}");
     }
 

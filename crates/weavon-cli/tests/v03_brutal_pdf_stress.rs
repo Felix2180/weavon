@@ -314,11 +314,19 @@ fn hostile_css_paged_media_never_emits_nan_inf_or_unreadable_pdf() {
             ],
             None,
         );
-        assert!(
-            out.status.success(),
-            "CSS case {name} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if matches!(name, "neg_margin" | "huge_margin") && !out.status.success() {
+            assert!(
+                stderr.contains("margins must leave at least 72 points"),
+                "CSS case {name} failed with unexpected error: {stderr}"
+            );
+            assert!(
+                !pdf_path.exists(),
+                "CSS case {name} wrote a PDF despite rejecting invalid margins"
+            );
+            continue;
+        }
+        assert!(out.status.success(), "CSS case {name} failed: {stderr}");
         let raw = fs::read(&pdf_path).unwrap();
         let raw_lossy = String::from_utf8_lossy(&raw);
         assert!(!raw_lossy.contains("NaN"), "PDF {name} contains NaN");

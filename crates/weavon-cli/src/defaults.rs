@@ -1269,7 +1269,10 @@ fn html_math_method(v: &Node, native: bool) -> std::result::Result<HtmlMathMetho
     if method.contains(':') || method.chars().any(char::is_uppercase) {
         return Err(unknown());
     }
-    if native && method == crate::cli::MATH_SVG && url.is_none() {
+    if native
+        && (method == crate::cli::MATH_SVG || method == crate::cli::MATH_SVG_ALIAS)
+        && url.is_none()
+    {
         return Ok(HtmlMathMethod::MathSvg);
     }
     // Without a URL the method gets its default URL; an empty URL stays.

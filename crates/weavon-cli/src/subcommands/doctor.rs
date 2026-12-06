@@ -172,7 +172,9 @@ fn collect() -> Report {
         pandoc: Pandoc::find(&path),
         lua: cfg!(feature = "lua"),
         server: cfg!(feature = "server"),
-        syntaxes: weavon_highlight::Registry::embedded().syntaxes().count(),
+        syntaxes: weavon_highlight::Registry::embedded()
+            .language_names()
+            .len(),
         data_dir_exists: Path::new(&data_dir).is_dir(),
         data_dir,
         csl_locales,

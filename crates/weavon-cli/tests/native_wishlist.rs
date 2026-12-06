@@ -2599,7 +2599,7 @@ targets:
     assert!(pdf_bytes.starts_with(b"%PDF-"));
     assert!(pdf_bytes.len() > 2000);
 
-    // Untrusted book build does not expand x_charts.
+    // Untrusted book build refuses to build silently with skipped keys (and does not expand x_charts).
     let untrusted = work.run(
         &[
             "build",
@@ -2610,12 +2610,13 @@ targets:
         ],
         "",
     );
-    assert_eq!(untrusted.code, 0, "{}", untrusted.stderr);
-    let untrusted_html = String::from_utf8(work.read("dist-untrusted/index.html")).unwrap();
+    assert_ne!(untrusted.code, 0, "{}", untrusted.stderr);
     assert!(
-        !untrusted_html.contains("<svg xmlns=\"http://www.w3.org/2000/svg\""),
-        "{untrusted_html}"
+        untrusted.stderr.contains("--trust-config"),
+        "{}",
+        untrusted.stderr
     );
+    assert!(!work.0.join("dist-untrusted/index.html").exists());
 }
 
 /// Regression: `-t chunkedhtml -o DIR` wrote the ZIP archive to the file

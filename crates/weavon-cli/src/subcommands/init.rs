@@ -19,100 +19,371 @@ const TEMPLATE_NAMES: &[&str] = &["paper", "resume", "book", "slides", "invoice"
 /// One file emitted by a project template.
 struct TemplateFile {
     path: &'static str,
-    text_id: usize,
+    contents: &'static str,
 }
 
 impl TemplateFile {
     fn contents(&self) -> &'static str {
-        crate::cold_text::get(self.text_id)
+        self.contents
     }
 }
 
+const STARTER_YAML: &str = "\
+# Weavon project settings.
+#
+# Weavon reads this file when it converts a file in this folder or in a
+# subfolder. An option on the command line wins over a value here.
+# Run weavon --print-config to see each setting and where it comes from.
+
+metadata:
+  lang: en
+
+# Pick a profile with --profile NAME.
+profiles:
+  # A complete web page.
+  #   weavon notes.md --profile web -o notes.html
+  web:
+    to: html
+    standalone: true
+
+  # A PDF from the built-in engine, so TeX is not necessary.
+  #   weavon notes.md --profile pdf -o notes.pdf
+  pdf:
+    to: pdf
+    pdf-engine: embedded
+
+  # Clean Markdown for language models and retrieval.
+  #   weavon page.html --profile llm -o page.md
+  llm:
+    to: llm-markdown
+    standalone: false
+    clean: true
+";
+
 pub(super) fn starter() -> &'static str {
-    crate::cold_text::get(crate::cold_text::INIT_STARTER)
+    STARTER_YAML
 }
 
 const PAPER_FILES: &[TemplateFile] = &[
     TemplateFile {
         path: "weavon.yaml",
-        text_id: crate::cold_text::INIT_PAPER_0,
+        contents: "\
+title: \"Deterministic Single-Binary Document Pipelines\"
+author: [\"A. Researcher\", \"B. Engineer\"]
+from: markdown+x_crossref
+chapters: [paper.md]
+bibliography: refs.bib
+citeproc: true
+number-sections: true
+targets:
+  pdf:
+    preset: article
+    standard: \"a-2u,ua-1\"
+  html: {}
+",
     },
     TemplateFile {
         path: "paper.md",
-        text_id: crate::cold_text::INIT_PAPER_1,
+        contents: "\
+---
+abstract: |
+  We describe a deterministic document pipeline that compiles Markdown,
+  math, cross-references and citations into archival PDF and HTML.
+---
+
+# Introduction {#sec:intro}
+
+Reproducible publishing benefits from compact, self-contained toolchains
+[@vance2021]. As detailed in @sec:method, throughput scales linearly with
+document size.
+
+# Methodology {#sec:method}
+
+Let $n$ denote input blocks and $t$ denote render time. The effective rate
+satisfies @eq:rate:
+
+$$R = \\frac{n}{t} \\times 10^3$$ {#eq:rate}
+
+Prior studies confirm that single-binary pipelines reduce setup drift
+[@lee2025].
+
+# References {.unnumbered}
+
+::: {#refs}
+:::
+",
     },
     TemplateFile {
         path: "refs.bib",
-        text_id: crate::cold_text::INIT_PAPER_2,
+        contents: "\
+@book{vance2021,
+  author = {Vance, Clara},
+  title = {Structured Document Compilers},
+  publisher = {Harbor Technical Press},
+  year = {2021}
+}
+
+@article{lee2025,
+  author = {Lee, Morgan},
+  title = {Reproducible Single-Binary Publishing},
+  journal = {Journal of Document Engineering},
+  year = {2025},
+  volume = {12},
+  pages = {1--14}
+}
+",
     },
 ];
 
 const RESUME_FILES: &[TemplateFile] = &[
     TemplateFile {
         path: "weavon.yaml",
-        text_id: crate::cold_text::INIT_RESUME_0,
+        contents: "\
+title: \"Jordan Taylor\"
+from: markdown
+chapters: [resume.md]
+targets:
+  pdf:
+    preset: resume
+  html: {}
+",
     },
     TemplateFile {
         path: "resume.md",
-        text_id: crate::cold_text::INIT_RESUME_1,
+        contents: "\
+San Francisco, CA | jordan@example.com | github.com/jtaylor
+
+## Summary
+
+Systems engineer focused on fast Rust compilers, document tooling and
+reliable developer infrastructure.
+
+## Experience
+
+**Senior Systems Engineer — Northwind Labs** *(2023–Present)*
+
+- Designed a zero-dependency PDF layout engine cutting build times by 8x.
+- Led multi-target publishing pipelines producing PDF, EPUB and HTML.
+
+**Software Engineer — Harbor Data** *(2020–2023)*
+
+- Built incremental static documentation builds for 400+ engineering docs.
+- Reduced CI artifact sizes by 45% through size-focused profiling.
+
+## Education
+
+**B.S. Computer Science** — State University *(2016–2020)*
+
+## Skills
+
+Rust, TypeScript, WebAssembly, PDF/UA, Typography, Distributed Systems
+",
     },
 ];
 
 const BOOK_FILES: &[TemplateFile] = &[
     TemplateFile {
         path: "weavon.yaml",
-        text_id: crate::cold_text::INIT_BOOK_0,
+        contents: "\
+title: \"Field Guide to Modern Documentation\"
+author: [\"Ada Writer\", \"Sam Editor\"]
+from: markdown+x_include+x_crossref+x_diagrams
+chapters:
+  - ch01.md
+  - ch02.md
+targets: [pdf, epub, docx, html]
+search: true
+number-sections: true
+",
     },
     TemplateFile {
         path: "ch01.md",
-        text_id: crate::cold_text::INIT_BOOK_1,
+        contents: "\
+# Foundations {#sec:foundations}
+
+Modern technical books compile once from plain source into print and web
+formats. See @sec:metrics for benchmark methodology and @tbl:metrics for
+live build measurements.
+
+```mermaid
+flowchart LR
+  Source[Markdown + Data] --> Build[Weavon Build]
+  Build --> Outputs[PDF + EPUB + DOCX + HTML]
+```
+
+Cross-chapter references stay synchronized across every generated target.
+",
     },
     TemplateFile {
         path: "ch02.md",
-        text_id: crate::cold_text::INIT_BOOK_2,
+        contents: "\
+# Benchmarks and Metrics {#sec:metrics}
+
+Building on @sec:foundations, this chapter pulls live tabular data directly
+from CSV so figures never drift from source measurements.
+
+::: {#tbl:metrics .include file=\"data/metrics.csv\" caption=\"Multi-target build timings\"}
+:::
+
+All targets listed in @tbl:metrics are produced in a single parallel pass.
+",
     },
     TemplateFile {
         path: "data/metrics.csv",
-        text_id: crate::cold_text::INIT_BOOK_3,
+        contents: "\
+Target,Format,BuildMs,Status
+Print,PDF 1.7,18,Ready
+Reader,EPUB 3,12,Ready
+Office,DOCX,14,Ready
+Web,HTML5,9,Ready
+",
     },
 ];
 
 const SLIDES_FILES: &[TemplateFile] = &[
     TemplateFile {
         path: "weavon.yaml",
-        text_id: crate::cold_text::INIT_SLIDES_0,
+        contents: "\
+title: \"Quarterly Architecture Review\"
+author: \"Engineering Team\"
+from: markdown+x_diagrams
+chapters: [slides.md]
+targets:
+  pdf:
+    preset: slides
+  html:
+    css: \"div.notes { display: none; }\"
+",
     },
     TemplateFile {
         path: "slides.md",
-        text_id: crate::cold_text::INIT_SLIDES_1,
+        contents: "\
+## Agenda
+
+Platform milestones, pipeline throughput and next-quarter roadmap.
+
+::: {.notes}
+Welcome everyone. Keep this intro slide to one minute.
+:::
+
+## Pipeline Overview
+
+::: {.columns}
+::: {.column width=\"50%\"}
+- Unified AST for all readers
+- Embedded PDF with zero TeX setup
+- Parallel multi-target builds
+:::
+::: {.column width=\"50%\"}
+```mermaid
+flowchart TD
+  In[Sources] --> AST[Unified AST]
+  AST --> Out[PDF / HTML]
+```
+:::
+:::
+
+## Scaling Model
+
+Throughput scales with worker threads $p$:
+
+$$T(p) = T_s + \\frac{T_p}{p}$$
+
+::: {.notes}
+Highlight shared BatchCache reuse across worker threads.
+:::
+",
     },
 ];
 
 const INVOICE_FILES: &[TemplateFile] = &[
     TemplateFile {
         path: "weavon.yaml",
-        text_id: crate::cold_text::INIT_INVOICE_0,
+        contents: "\
+title: \"Invoice #2026-042\"
+from: markdown+x_include
+chapters: [invoice.md]
+targets:
+  pdf:
+    preset: letter
+  html: {}
+",
     },
     TemplateFile {
         path: "invoice.md",
-        text_id: crate::cold_text::INIT_INVOICE_1,
+        contents: "\
+**From:** Northwind Studio LLC, 100 Harbor Way  
+**Bill To:** Acme Publishing Corp, 42 Market St  
+**Invoice Date:** 2026-12-01 | **Due Date:** 2026-12-31
+
+## Line Items
+
+::: {.include file=\"items.csv\" caption=\"Services Rendered (Tax 0%)\"}
+:::
+
+Please remit payment via ACH within 30 days referencing Invoice #2026-042.
+",
     },
     TemplateFile {
         path: "items.csv",
-        text_id: crate::cold_text::INIT_INVOICE_2,
+        contents: "\
+Item,Hours,Rate,Amount
+Architecture Design,12,$150,$1800
+Rust Implementation,24,$150,$3600
+Documentation and QA,6,$125,$750
+Total Due,42,-,$6150
+",
     },
 ];
 
 const REPORT_FILES: &[TemplateFile] = &[
     TemplateFile {
         path: "weavon.yaml",
-        text_id: crate::cold_text::INIT_REPORT_0,
+        contents: "\
+title: \"Annual Systems Reliability Report\"
+author: \"Platform Reliability Group\"
+from: markdown+x_alerts+x_crossref
+chapters: [report.md]
+number-sections: true
+targets:
+  pdf:
+    preset: report
+    standard: \"a-2u,ua-1\"
+  html: {}
+",
     },
     TemplateFile {
         path: "report.md",
-        text_id: crate::cold_text::INIT_REPORT_1,
+        contents: "\
+# Executive Summary {#sec:summary}
+
+Core document services maintained 99.98% availability across all regions.
+Key service level objectives appear in @tbl:slo.
+
+> [!NOTE]
+> All metrics reflect production traffic measured over the full calendar year.
+
+# Service Level Objectives {#sec:slo}
+
+| Service | Target | Observed | Status |
+| ---- | ---- | ---- | ---- |
+| Conversion API | 99.90% | 99.98% | Met |
+| Embedded PDF | 99.90% | 99.96% | Met |
+| Batch Builder | 99.50% | 99.91% | Met |
+
+: Annual SLO attainment {#tbl:slo}
+
+# Recommendations {#sec:next}
+
+1. Expand automated archival PDF/A-2u checks in continuous integration.
+2. Enable shared `BatchCache` warming for multi-target book pipelines.
+",
     },
 ];
+
+fn template_needs_trust(name: &str) -> bool {
+    matches!(name, "paper" | "book" | "slides" | "invoice")
+}
 
 fn template_files(name: &str) -> Result<(&'static str, &'static [TemplateFile])> {
     let lower = name.trim().to_ascii_lowercase();
@@ -163,10 +434,15 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         let base = dir.unwrap_or_else(|| PathBuf::from("."));
         write_template_files(&base, files, force)?;
         let listed: Vec<String> = files.iter().map(|f| display_path(&base, f.path)).collect();
+        let build_cmd = if template_needs_trust(canonical) {
+            "weavon build --trust-config"
+        } else {
+            "weavon build"
+        };
         crate::write_stdout(
             format!(
                 "Created '{canonical}' project ({} files):\n  {}\n\n\
-                 Build with:\n  weavon build --trust-config\n",
+                 Build with:\n  {build_cmd}\n",
                 files.len(),
                 listed.join("\n  ")
             )
@@ -599,11 +875,11 @@ mod tests {
         let files = &[
             TemplateFile {
                 path: "sub/first.txt",
-                text_id: crate::cold_text::INIT_STARTER,
+                contents: STARTER_YAML,
             },
             TemplateFile {
                 path: "sub",
-                text_id: crate::cold_text::INIT_STARTER,
+                contents: STARTER_YAML,
             },
         ];
         assert!(write_template_files(&dir, files, false).is_err());

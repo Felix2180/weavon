@@ -157,10 +157,15 @@ fn value_of(long: &str, arg: Option<&'static str>) -> Value {
 }
 
 fn model() -> Model {
-    let mut commands: Vec<(&'static str, &'static str)> = Subcommand::ALL
-        .iter()
-        .map(|command| (command.name(), command.summary()))
-        .collect();
+    let mut commands: Vec<(&'static str, &'static str)> = vec![(
+        "convert",
+        "Convert files or stdin (explicit alias for default action)",
+    )];
+    commands.extend(
+        Subcommand::ALL
+            .iter()
+            .map(|command| (command.name(), command.summary())),
+    );
     if cfg!(feature = "server") {
         commands.push(super::SERVER);
     }
