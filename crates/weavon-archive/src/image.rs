@@ -215,7 +215,7 @@ fn jpeg_size(bytes: &[u8]) -> Option<ImageSize> {
     size.map(|size| size.with_dpi(dpi.0, dpi.1))
 }
 
-fn svg_root(bytes: &[u8]) -> Option<(&str, usize)> {
+pub(crate) fn svg_root(bytes: &[u8]) -> Option<(&str, usize)> {
     let mut reader = Scanner::new(bytes);
     loop {
         let event = reader.read().ok()?;

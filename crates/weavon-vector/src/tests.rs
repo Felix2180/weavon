@@ -285,6 +285,26 @@ fn fill_rules_distinguish_nonzero_and_evenodd() {
 }
 
 #[test]
+fn reused_gradient_resolves_percentages_in_each_viewport() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="30">
+  <defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="100%">
+    <stop stop-color="black"/><stop offset="1" stop-color="white"/>
+  </linearGradient></defs>
+  <rect width="100" height="10" fill="url(#g)"/>
+  <svg y="10" width="20" height="10">
+    <rect width="20" height="10" fill="url(#g)"/>
+  </svg>
+  <rect y="20" width="100" height="10" fill="url(#g)"/>
+</svg>"##;
+    let limits = SvgLimits::default();
+    let (scene, _) = parse_svg(svg, &limits).unwrap();
+    let img = render(&scene, 1.0, &limits, None).unwrap();
+    assert_eq!(img.pixel(9, 15), Some([121, 121, 121, 255]));
+    assert_eq!(img.pixel(9, 5), Some([24, 24, 24, 255]));
+    assert_eq!(img.pixel(9, 25), img.pixel(9, 5));
+}
+
+#[test]
 fn gradients_clip_paths_styles_and_transforms_render_accurately() {
     let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
   <style>
@@ -358,6 +378,27 @@ fn gradients_clip_paths_styles_and_transforms_render_accurately() {
     assert_eq!(img.pixel(57, 37), Some([0, 0, 0, 0]));
     assert_eq!(img.pixel(77, 37), Some([0, 255, 0, 255]));
     assert_eq!(img.pixel(93, 37), Some([0x22, 0x44, 0x66, 255]));
+}
+
+#[test]
+fn stroke_joins_paint_the_outside_of_the_bend() {
+    let limits = SvgLimits::default();
+    for (join, corner_alpha) in [("miter", 255), ("bevel", 0), ("round", 0)] {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="30">
+  <g fill="none" stroke="black" stroke-width="10" stroke-linejoin="{join}">
+    <path d="M5 10 H20 V25"/>
+    <path d="M35 10 L50 25 V10 Z"/>
+  </g>
+</svg>"#
+        );
+        let (scene, _) = parse_svg(svg.as_bytes(), &limits).unwrap();
+        let img = render(&scene, 1.0, &limits, None).unwrap();
+        for x in [20, 50] {
+            assert_eq!(img.pixel(x + 1, 8), Some([0, 0, 0, 255]), "{join}");
+            assert_eq!(img.pixel(x + 4, 5), Some([0, 0, 0, corner_alpha]), "{join}");
+        }
+    }
 }
 
 #[test]

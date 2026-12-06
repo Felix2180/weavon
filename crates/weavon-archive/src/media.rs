@@ -261,12 +261,9 @@ pub fn image_size_and_mime(
     if bytes.len() >= 4 && (bytes.starts_with(b"II\x2a\x00") || bytes.starts_with(b"MM\x00\x2a")) {
         return (None, Some("image/tiff"));
     }
-    // SVG: text starting with "<svg" or "<?xml" containing "<svg".
-    let prefix_len = bytes.len().min(1024);
-    if let Ok(head) = std::str::from_utf8(&bytes[..prefix_len])
-        && head.contains("<svg")
-    {
-        return (svg_dimensions(head), Some("image/svg+xml"));
+    // SVG image with an `<svg>` root element.
+    if let Some((tag, name_end)) = crate::image::svg_root(bytes) {
+        return (svg_dimensions(tag, name_end), Some("image/svg+xml"));
     }
     (None, ext_hint.and_then(mime_from_extension))
 }
@@ -342,17 +339,23 @@ fn webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-fn svg_dimensions(head: &str) -> Option<(u32, u32)> {
-    let start = head.find("<svg")?;
-    let rest = &head[start..];
-    let end = rest.find('>')?;
-    let tag = &rest[..end];
-    let w = svg_attr_px(tag, "width");
-    let h = svg_attr_px(tag, "height");
-    if let (Some(w), Some(h)) = (w, h) {
+fn svg_dimensions(tag: &str, name_end: usize) -> Option<(u32, u32)> {
+    let mut width = None;
+    let mut height = None;
+    let mut view_box = None;
+    let mut attributes = weavon_core::shared::xml_scan::Attributes::new(tag, name_end);
+    while let Some(attr) = attributes.read().ok()? {
+        match attr.name {
+            "width" if width.is_none() => width = svg_px(attr.value),
+            "height" if height.is_none() => height = svg_px(attr.value),
+            "viewBox" if view_box.is_none() => view_box = Some(attr.value),
+            _ => {}
+        }
+    }
+    if let (Some(w), Some(h)) = (width, height) {
         return Some((w, h));
     }
-    let vb = svg_attr_str(tag, "viewBox")?;
+    let vb = view_box?;
     let nums: Vec<f64> = vb
         .split(|c: char| c.is_ascii_whitespace() || c == ',')
         .filter(|s| !s.is_empty())
@@ -365,21 +368,8 @@ fn svg_dimensions(head: &str) -> Option<(u32, u32)> {
     }
 }
 
-fn svg_attr_str<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let needle = format!("{name}=");
-    let pos = tag.find(&needle)?;
-    let after = &tag[pos + needle.len()..];
-    let quote = after.as_bytes().first().copied()?;
-    if quote != b'"' && quote != b'\'' {
-        return None;
-    }
-    let rest = &after[1..];
-    let end = rest.find(char::from(quote))?;
-    Some(&rest[..end])
-}
-
-fn svg_attr_px(tag: &str, name: &str) -> Option<u32> {
-    let val = svg_attr_str(tag, name)?.trim();
+fn svg_px(raw: &str) -> Option<u32> {
+    let val = raw.trim();
     let num = val.strip_suffix("px").unwrap_or(val);
     let parsed: f64 = num.parse().ok()?;
     if parsed > 0.0 && parsed < (u32::MAX as f64) {
@@ -714,5 +704,35 @@ mod tests {
             assert_eq!(dec, sample);
         }
         assert!(base64_decode("!!!").is_none());
+    }
+
+    #[test]
+    fn svg_dimensions_ignore_hyphenated_attribute_names_and_values() {
+        let icon = br#"<svg xmlns="http://www.w3.org/2000/svg" stroke-width="2" width="24" height="24" viewBox="0 0 24 24"><path d="M0 0"/></svg>"#;
+        assert_eq!(
+            image_size_and_mime(icon, None),
+            (Some((24, 24)), Some("image/svg+xml"))
+        );
+
+        let data_attrs = br#"<svg data-width="10" data-height="12" aria-label="width=5 height=6" width = '48px' height = '32px'/>"#;
+        assert_eq!(
+            image_size_and_mime(data_attrs, None),
+            (Some((48, 32)), Some("image/svg+xml"))
+        );
+
+        let viewbox_fallback = br#"<svg stroke-width="2" width="100%" viewBox="0 0 120 80"></svg>"#;
+        assert_eq!(
+            image_size_and_mime(viewbox_fallback, None),
+            (Some((120, 80)), Some("image/svg+xml"))
+        );
+
+        let mut multibyte_header = String::from("<!-- ");
+        multibyte_header.push_str(&"a".repeat(1018));
+        multibyte_header.push('\u{00e9}');
+        multibyte_header.push_str(" --><svg width=\"64\" height=\"32\"/>");
+        assert_eq!(
+            image_size_and_mime(multibyte_header.as_bytes(), None),
+            (Some((64, 32)), Some("image/svg+xml"))
+        );
     }
 }
