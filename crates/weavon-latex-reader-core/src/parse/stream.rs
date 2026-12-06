@@ -11,6 +11,18 @@ impl<'a, 'c> Parser<'a, 'c> {
         tok.text(self.input, &self.pool)
     }
 
+    /// Returns the text of the first logical token represented by `tok`.
+    /// For a coalesced `KindTag::TextRun` (`"foo bar"`), returns `"foo"`.
+    #[inline]
+    pub fn tok_first_text(&self, tok: &Tok) -> &str {
+        let text = tok.text(self.input, &self.pool);
+        if tok.tag() == KindTag::TextRun {
+            text.split_once(' ').map_or(text, |(first, _)| first)
+        } else {
+            text
+        }
+    }
+
     #[inline]
     pub fn tok_text_cow(&self, tok: &Tok) -> std::borrow::Cow<'a, str> {
         if tok.span.is_source() {

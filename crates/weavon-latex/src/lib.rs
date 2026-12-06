@@ -610,4 +610,119 @@ mod tests {
         assert!(compat_ctx.media.get("media/diagram-1.png").is_none());
         assert!(compat_ctx.diagnostics().is_empty());
     }
+
+    #[test]
+    fn simple_table_fast_path_respects_empty_paragraphs_and_empty_str() {
+        use weavon_ast::{
+            Alignment, Attr, Block, Caption, Cell, ColSpec, ColWidth, Inline, Meta, Pandoc, Row,
+            Table, TableBody, TableFoot, TableHead,
+        };
+        use weavon_core::{Context, Extension, WriterOptions};
+
+        let table = Table {
+            attr: Attr::default(),
+            caption: Caption {
+                short: None,
+                long: vec![],
+            },
+            col_specs: vec![
+                ColSpec {
+                    align: Alignment::AlignLeft,
+                    width: ColWidth::ColWidthDefault,
+                },
+                ColSpec {
+                    align: Alignment::AlignLeft,
+                    width: ColWidth::ColWidthDefault,
+                },
+            ],
+            head: TableHead {
+                attr: Attr::default(),
+                rows: vec![],
+            },
+            bodies: vec![TableBody {
+                attr: Attr::default(),
+                row_head_columns: 0,
+                head: vec![],
+                body: vec![Row {
+                    attr: Attr::default(),
+                    cells: vec![
+                        Cell {
+                            attr: Attr::default(),
+                            align: Alignment::AlignDefault,
+                            row_span: 1,
+                            col_span: 1,
+                            content: vec![Block::Para(vec![Inline::Str("A".into())])],
+                        },
+                        Cell {
+                            attr: Attr::default(),
+                            align: Alignment::AlignDefault,
+                            row_span: 1,
+                            col_span: 1,
+                            content: vec![Block::Para(vec![Inline::Str("".into())])],
+                        },
+                    ],
+                }],
+            }],
+            foot: TableFoot {
+                attr: Attr::default(),
+                rows: vec![],
+            },
+        };
+        let doc = Pandoc {
+            meta: Meta::default(),
+            blocks: vec![Block::Table(Box::new(table))],
+        };
+        let mut ctx = Context::pure();
+        let tex = crate::write_latex(&doc, &WriterOptions::default(), &mut ctx)
+            .unwrap_or_default()
+            .into_string();
+        assert!(tex.contains("A & \\\\"), "unexpected stray space: {tex}");
+        assert!(!tex.contains("A &  \\\\"), "stray space in row: {tex}");
+
+        let empty_para_table = Table {
+            attr: Attr::default(),
+            caption: Caption {
+                short: None,
+                long: vec![],
+            },
+            col_specs: vec![ColSpec {
+                align: Alignment::AlignLeft,
+                width: ColWidth::ColWidthDefault,
+            }],
+            head: TableHead {
+                attr: Attr::default(),
+                rows: vec![],
+            },
+            bodies: vec![TableBody {
+                attr: Attr::default(),
+                row_head_columns: 0,
+                head: vec![],
+                body: vec![Row {
+                    attr: Attr::default(),
+                    cells: vec![Cell {
+                        attr: Attr::default(),
+                        align: Alignment::AlignDefault,
+                        row_span: 1,
+                        col_span: 1,
+                        content: vec![Block::Para(vec![])],
+                    }],
+                }],
+            }],
+            foot: TableFoot {
+                attr: Attr::default(),
+                rows: vec![],
+            },
+        };
+        let empty_doc = Pandoc {
+            meta: Meta::default(),
+            blocks: vec![Block::Table(Box::new(empty_para_table))],
+        };
+        let mut opts = WriterOptions::default();
+        opts.extensions.enable(Extension::EmptyParagraphs);
+        let mut ctx = Context::pure();
+        let tex = crate::write_latex(&empty_doc, &opts, &mut ctx)
+            .unwrap_or_default()
+            .into_string();
+        assert!(tex.contains("\\hfill\\par \\\\"), "{tex}");
+    }
 }

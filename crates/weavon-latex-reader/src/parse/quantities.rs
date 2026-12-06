@@ -97,7 +97,10 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         let is_digits = |parser: &Self| {
             parser.peek_raw().is_some_and(|tok| {
                 tok.kind() == Kind::Letters
-                    && parser.tok_text(tok).bytes().all(|b| b.is_ascii_digit())
+                    && parser
+                        .tok_first_text(tok)
+                        .bytes()
+                        .all(|b| b.is_ascii_digit())
             })
         };
         let integer = is_digits(self);
@@ -117,7 +120,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         let Some(tok) = self.peek_raw() else {
             return self.ends_inside("unexpected ()");
         };
-        let tok_text = self.tok_text(tok);
+        let tok_text = self.tok_first_text(tok);
         let unit = tok_text.trim_start_matches(|c: char| c.is_ascii_digit());
         if (!integer && unit == tok_text)
             || !matches!(

@@ -226,7 +226,12 @@ impl LatexWriter<'_> {
                 .iter()
                 .any(|c| c.explicit && c.width.is_some_and(|w| w > 0.0));
             if !any_sized
+                && !self.beamer
                 && !self.options.prefer_ascii
+                && !self
+                    .options
+                    .extensions
+                    .contains(weavon_core::Extension::EmptyParagraphs)
                 && !self.skip_invalid
                 && !self.in_soul
                 && !self.in_caption

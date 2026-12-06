@@ -509,7 +509,8 @@ pub fn fast_plain_latex_run<'a>(
 fn is_fully_fast_latex_inlines(inlines: &[Inline], cfg: FastLatexConfig) -> bool {
     for inline in inlines {
         match inline {
-            Inline::Str(_) | Inline::Space => {}
+            Inline::Str(text) if !text.is_empty() => {}
+            Inline::Space => {}
             Inline::SoftBreak if cfg.wraps => {}
             Inline::Emph(inner) | Inline::Strong(inner)
                 if cfg.can_nest && is_plain_latex_slice(inner, cfg.wraps) => {}

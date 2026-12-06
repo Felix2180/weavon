@@ -607,7 +607,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 weavon_ast::json::show_string(&spelling)
             )
         } else {
-            format!("Symbol \"{}\"", self.tok_text(tok))
+            format!("Symbol \"{}\"", self.tok_first_text(tok))
         };
         let (line, column) = self.tok_position(tok);
         let source = if self.source_name.is_empty() {

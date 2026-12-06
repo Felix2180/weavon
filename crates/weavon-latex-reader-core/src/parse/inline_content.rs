@@ -818,7 +818,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 match self.peek_raw() {
                     Some(tok) if tok.kind() != Kind::Open => self.error_at(
                         tok,
-                        &format!("unexpected {}\n{expecting}", self.tok_text(tok)),
+                        &format!("unexpected {}\n{expecting}", self.tok_first_text(tok)),
                     ),
                     _ => {
                         self.argument_tokens();
@@ -885,14 +885,11 @@ impl<'a, 'c> Parser<'a, 'c> {
                 Kind::Par | Kind::Space | Kind::Newline | Kind::Comment
             )
         });
-        if first_non_blank.is_some_and(|tok| {
-            tok.kind() == Kind::Other('[')
-                || (name == "enumerate"
-                    && tok.kind() == Kind::Word
-                    && matches!(
-                        self.tok_word(tok),
-                        Some("setcounter" | "addtocounter" | "stepcounter" | "refstepcounter")
-                    ))
+        if first_non_blank.is_some_and(|tok| match tok.kind() {
+            Kind::Other('[') => true,
+            Kind::Word => !matches!(self.tok_word(tok), Some("item" | "end")),
+            Kind::Symbol(_) => !self.macros.is_empty(),
+            _ => false,
         }) {
             return Ok(false);
         }
@@ -1045,6 +1042,11 @@ impl<'a, 'c> Parser<'a, 'c> {
                         }
                     }
                     KindTag::Word | KindTag::Symbol => return false,
+                    KindTag::Verbatim | KindTag::Verb | KindTag::InlineCode
+                        if self.tok_text(&tok).as_bytes().contains(&b'\\') =>
+                    {
+                        return false;
+                    }
                     _ => {}
                 }
             }
@@ -1055,7 +1057,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     pub fn write_stream(&self) -> bool {
         self.ahead()
             .nth(1)
-            .is_some_and(|tok| self.tok_text(tok) == "18")
+            .is_some_and(|tok| tok.tag() != KindTag::TextRun && self.tok_text(tok) == "18")
             && self
                 .ahead()
                 .nth(2)
@@ -1181,10 +1183,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                     {
                         let url = parser.argument_text()?;
                         let url = unescape_owned(url);
-                        parser.skip_spaces();
-                        if parser.peek_raw().is_none_or(|t| t.kind() != Kind::Open) {
-                            return Err(parser.unexpected());
-                        }
+                        parser.require_link_text()?;
                         let text = parser.argument_inlines_untrimmed()?;
                         out.push(Inline::link(
                             Attr::default(),

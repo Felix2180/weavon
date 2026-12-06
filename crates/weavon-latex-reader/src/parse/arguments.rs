@@ -166,7 +166,7 @@ impl<'a, 'c> ColdRef<'_, 'a, 'c> {
         if let Some((call, origin)) = &self.expansion_call {
             return Err(self.macro_not_found(call, *origin, false));
         }
-        let tok_text = self.tok_text(tok);
+        let tok_text = self.tok_first_text(tok);
         let mut shown = match tok.kind() {
             Kind::Newline | Kind::Par => Text::from("\n"),
             Kind::Comment => tok_text.trim_end_matches('\n').into(),
@@ -251,9 +251,6 @@ fn argument_grammar(name: &str) -> Option<ArgumentGrammar> {
     if b0.is_ascii_uppercase() && !matches!(b0, b'A' | b'C' | b'D' | b'G' | b'P' | b'S' | b'T') {
         return None;
     }
-    if bytes.last() == Some(&b'k') {
-        return None;
-    }
     use ArgumentOptions as Options;
     let group = ArgumentGrammar {
         required: ArgumentRule::Group,
@@ -313,8 +310,22 @@ fn argument_grammar(name: &str) -> Option<ArgumentGrammar> {
 
 #[cfg(test)]
 mod tests {
-    use weavon_ast::{Block, Inline};
+    use weavon_ast::{
+        Attr, Block, Format, Inline, ListAttributes, ListNumberDelim, ListNumberStyle, Target,
+    };
     use weavon_core::{Context, Extension, ReaderOptions, Sources};
+
+    fn read_blocks(input: &str, raw_tex: bool) -> Result<Vec<Block>, String> {
+        let mut options = ReaderOptions::default();
+        options.extensions.enable(Extension::LatexMacros);
+        if raw_tex {
+            options.extensions.enable(Extension::RawTex);
+        }
+        let mut ctx = Context::pure();
+        crate::read(&Sources::from_text(input), &options, &mut ctx)
+            .map(|doc| doc.blocks)
+            .map_err(|err| err.to_string())
+    }
 
     #[test]
     fn short_newif_conditionals_expand_in_lookahead() {
@@ -351,5 +362,125 @@ mod tests {
         )
         .expect("long \\newif before section argument should expand");
         assert_eq!(short_heading.blocks, long_heading.blocks);
+    }
+
+    #[test]
+    fn text_run_argument_error_reports_first_word_only() {
+        let err = read_blocks(r"a \section x y", false).expect_err("unbraced section should error");
+        assert!(
+            err.contains("Error at (line 1, column 12):\nunexpected x\n"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn hyperlink_requires_braced_argument_without_options() {
+        let opt_err = read_blocks(r"\hyperlink[opt]{lab}{word}", false)
+            .expect_err("optional argument on \\hyperlink should error");
+        assert!(
+            opt_err.contains("Error at (line 1, column 11):\nunexpected [\n"),
+            "unexpected error: {opt_err}"
+        );
+        let word_err = read_blocks(r"a \hyperlink x y", false)
+            .expect_err("unbraced \\hyperlink argument should error");
+        assert!(
+            word_err.contains("Error at (line 1, column 14):\nunexpected x\n"),
+            "unexpected error: {word_err}"
+        );
+    }
+
+    #[test]
+    fn tex_length_handles_coalesced_text_run() {
+        let para = read_blocks(r"Before \hskip 1cm after.", false)
+            .expect("\\hskip followed by ASCII prose should parse");
+        assert_eq!(
+            para,
+            vec![Block::Para(vec![
+                Inline::Str("Before".into()),
+                Inline::Space,
+                Inline::Str("after.".into()),
+            ])]
+        );
+        let raw = read_blocks(r"Before \hskip 1cm after.", true)
+            .expect("\\hskip+raw_tex followed by ASCII prose should parse");
+        assert_eq!(
+            raw,
+            vec![Block::Para(vec![
+                Inline::Str("Before".into()),
+                Inline::Space,
+                Inline::raw_inline(Format::new("latex"), "\\hskip 1cm".into()),
+                Inline::Space,
+                Inline::Str("after.".into()),
+            ])]
+        );
+        let spaced = read_blocks(r"Before \vskip 1 cm after.", false)
+            .expect("\\vskip with space before unit should parse");
+        assert_eq!(spaced, para);
+        let kern = read_blocks(r"Before \kern 1pt after.", false)
+            .expect("\\kern followed by ASCII prose should parse");
+        assert_eq!(kern, para);
+    }
+
+    #[test]
+    fn url_and_href_fast_paths_preserve_macro_expansion_and_gaps() {
+        let url_blocks = read_blocks(r"\newcommand{\x}{k1,k2}\url{\x}", false)
+            .expect("\\url with macro should expand");
+        assert_eq!(
+            url_blocks,
+            vec![Block::Para(vec![Inline::link(
+                Attr::new("", vec!["uri".into()], vec![]),
+                vec![Inline::Str("k1,k2".into())],
+                Target::new("k1,k2", ""),
+            )])]
+        );
+
+        let href_blocks = read_blocks(r"\newcommand{\x}{k1,k2}\href{\x}{y}", false)
+            .expect("\\href with macro URL should expand");
+        assert_eq!(
+            href_blocks,
+            vec![Block::Para(vec![Inline::link(
+                Attr::default(),
+                vec![Inline::Str("y".into())],
+                Target::new("k1,k2", ""),
+            )])]
+        );
+
+        let gapped = read_blocks("\\href{u}%c\n\n{t}", false)
+            .expect("\\href with comment and blank line before text should parse");
+        assert_eq!(
+            gapped,
+            vec![Block::Para(vec![Inline::link(
+                Attr::default(),
+                vec![Inline::Str("t".into())],
+                Target::new("u", ""),
+            )])]
+        );
+
+        let eof_err =
+            read_blocks("\\href{u}\n", false).expect_err("\\href missing text should error");
+        assert!(
+            eof_err.contains("Error at (line 2, column 2):\nunexpected ()\n"),
+            "unexpected error: {eof_err}"
+        );
+    }
+
+    #[test]
+    fn enumerate_fast_list_expands_leading_counter_macro() {
+        let blocks = read_blocks(
+            r"\def\s{\setcounter{enumi}{4}}\begin{enumerate}\s\item y\end{enumerate}",
+            false,
+        )
+        .expect("enumerate with macro expanding to \\setcounter should parse");
+        assert_eq!(
+            blocks,
+            vec![Block::ordered_list(
+                ListAttributes {
+                    start: 5,
+                    style: ListNumberStyle::DefaultStyle,
+                    delim: ListNumberDelim::DefaultDelim,
+                },
+                vec![vec![Block::Para(vec![Inline::Str("y".into())])]],
+            )]
+        );
     }
 }
