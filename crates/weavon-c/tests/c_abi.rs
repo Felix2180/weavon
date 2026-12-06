@@ -561,7 +561,7 @@ fn list_input_formats_matches_registry_per_mode() {
     assert!(!compat.contains(&"pdf"));
     for name in &compat {
         assert!(
-            weavon::formats::reader_with_mode(name, weavon::CompatMode::Pandoc3_13).is_some(),
+            weavon::formats::reader_with_mode(name, weavon::CompatMode::Pandoc3_14).is_some(),
             "missing compat reader for {name}"
         );
     }
@@ -603,7 +603,7 @@ fn list_output_formats_matches_registry_per_mode() {
     assert!(!compat.contains(&"llm-markdown"));
     for name in &compat {
         assert!(
-            weavon::formats::writer_with_mode(name, weavon::CompatMode::Pandoc3_13).is_some(),
+            weavon::formats::writer_with_mode(name, weavon::CompatMode::Pandoc3_14).is_some(),
             "missing compat writer for {name}"
         );
     }

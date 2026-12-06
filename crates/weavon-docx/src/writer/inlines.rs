@@ -16,7 +16,7 @@ pub(super) struct Run<'a> {
     rtl: bool,
     marks: u8,
     bold: usize,
-    italic: usize,
+    italic: bool,
     vertical: Option<&'static str>,
 }
 
@@ -64,7 +64,7 @@ impl<'a> Run<'a> {
             && !east_asia
             && self.marks == 0
             && self.bold == 0
-            && self.italic == 0
+            && !self.italic
             && self.vertical.is_none()
         {
             return;
@@ -84,10 +84,8 @@ impl<'a> Run<'a> {
         for _ in 0..self.bold {
             out.raw("<w:bCs />");
         }
-        for _ in 0..self.italic {
+        if self.italic {
             out.raw("<w:i />");
-        }
-        for _ in 0..self.italic {
             out.raw("<w:iCs />");
         }
         if self.marks & SMALL_CAPS != 0 {
@@ -267,7 +265,7 @@ impl Renderer<'_> {
                 }
             }
             Inline::Emph(children) => {
-                run.italic += 1;
+                run.italic = !run.italic;
                 return self.inlines(out, children, run, depth);
             }
             Inline::Strong(children) => {

@@ -306,7 +306,22 @@ impl<'a, 'b> Converter<'a, 'b> {
             let non_empty = !is_effectively_empty(&inlines);
             out.push(RawBlock::CaptionCandidate(inlines, non_empty));
         } else {
-            out.push(RawBlock::Block(Block::Para(inlines)));
+            let para = Block::Para(inlines);
+            let block = if self
+                .options
+                .extensions
+                .contains(weavon_core::Extension::Styles)
+                && let Some(custom) =
+                    style_name.and_then(|sn| self.styles.custom_style_name(sn, self.max_depth))
+            {
+                Block::div(
+                    Attr::new("", Vec::new(), vec![("custom-style".into(), custom.into())]),
+                    vec![para],
+                )
+            } else {
+                para
+            };
+            out.push(RawBlock::Block(block));
         }
         Ok(())
     }

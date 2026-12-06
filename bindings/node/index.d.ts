@@ -224,7 +224,7 @@ export interface NativeParseOptions extends ParseOptions {
 }
 
 export interface ToFormatOptions {
-  compat?: "native" | "pandoc-3.13";
+  compat?: "native" | "pandoc-3.14" | "pandoc-3.13";
   standalone?: boolean;
   math?: "mathml" | "plain" | "svg";
   sourceDateEpoch?: number;

@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "ansi#cmd": {
       "key": "e506ff76b5c6028a",
@@ -165,7 +165,7 @@
       "file_changes": {
         "result.zip": {
           "kind": "zip",
-          "sha256": "ae63e073abfef389e06906816b746732b072c004076da677852f94c2f8c6fa4c",
+          "sha256": "1bba2df1a38c08a34b9c359f59ec4ff955c4018a0ee876e07c7198ca22be25ca",
           "first_stored_mimetype": false
         }
       }
@@ -362,7 +362,7 @@
       "file_changes": {
         "result.out": {
           "kind": "file",
-          "sha256": "167c19949f7b4e8b5766342d36fe3226bf08364082132ab68bd09443a16337d6"
+          "sha256": "991dc43746af3549c0d3a73882c317bb56b274fd8c8493f84d74671b9b3782e2"
         }
       }
     },
@@ -674,7 +674,7 @@
       "file_changes": {
         "result.odt": {
           "kind": "zip",
-          "sha256": "7935d98ff50cc81c1d08704446de5500bce5533f4cebcfbf4fab400c2c775f0b",
+          "sha256": "26b61cae19259c1f9eb3539dc6afe26e04a5b6c80d94805541bb4e041b97e16e",
           "first_stored_mimetype": true
         }
       }

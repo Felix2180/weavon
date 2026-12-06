@@ -1,5 +1,14 @@
 use super::*;
 
+/// Macros handled directly by the Pandoc 3.14 LaTeX reader whose template
+/// definitions must not be expanded.
+pub(super) fn is_ignored_macro_def(name: &str) -> bool {
+    matches!(
+        name,
+        "pandocbounded" | "pandocfootnotemark" | "pandocfootnotetext"
+    )
+}
+
 impl<'a, 'c> Parser<'a, 'c> {
     /// `\newcommand` and the other macro definitions.
     pub(super) fn definition(&mut self, command: &str, origin: Origin) -> R<()> {
@@ -78,7 +87,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                         delimiters: None,
                     }
                 });
-                self.macros.define(name, definition, level, global);
+                if !is_ignored_macro_def(&name) {
+                    self.macros.define(name, definition, level, global);
+                }
             }
             _ if is_def_word(command) => {
                 let name = self.defined_name();
@@ -130,18 +141,20 @@ impl<'a, 'c> Parser<'a, 'c> {
                         })
                     })
                 });
-                self.macros.define(
-                    name,
-                    Macro {
-                        parameters,
-                        default: None,
-                        signature: None,
-                        body: body.into(),
-                        delimiters,
-                    },
-                    level,
-                    global,
-                );
+                if !is_ignored_macro_def(&name) {
+                    self.macros.define(
+                        name,
+                        Macro {
+                            parameters,
+                            default: None,
+                            signature: None,
+                            body: body.into(),
+                            delimiters,
+                        },
+                        level,
+                        global,
+                    );
+                }
             }
             "newenvironment" | "renewenvironment" | "provideenvironment" => {
                 let name = self.argument_source_text();
@@ -196,18 +209,20 @@ impl<'a, 'c> Parser<'a, 'c> {
                 if exists && command == "providecommand" {
                     return Ok(());
                 }
-                self.macros.define(
-                    name,
-                    Macro {
-                        parameters,
-                        default,
-                        signature: None,
-                        body: body.into(),
-                        delimiters: None,
-                    },
-                    level,
-                    global,
-                );
+                if !is_ignored_macro_def(&name) {
+                    self.macros.define(
+                        name,
+                        Macro {
+                            parameters,
+                            default,
+                            signature: None,
+                            body: body.into(),
+                            delimiters: None,
+                        },
+                        level,
+                        global,
+                    );
+                }
             }
         }
         Ok(())

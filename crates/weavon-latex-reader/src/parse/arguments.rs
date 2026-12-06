@@ -1066,7 +1066,7 @@ fn argument_grammar(name: &str) -> Option<ArgumentGrammar> {
             ..no_options
         },
         "newenvironment" | "newtheorem" | "theoremstyle" | "gls" | "Gls" | "glspl" | "ac"
-        | "graphicspath" => no_options,
+        | "graphicspath" | "addtocounter" => no_options,
         "vref" | "nocite" | "usepackage" | "footnote" | "footnotetext" | "documentclass"
         | "title" | "author" | "thanks" | "bibliography" | "addbibresource" | "input"
         | "include" | "textcolor" | "colorbox" | "SI" | "SIrange" | "SIlist" | "si" | "num"

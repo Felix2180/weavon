@@ -797,7 +797,7 @@ fn native_mode_rasterizes_svg_to_2x_png_and_compat_mode_keeps_svg() {
 
     // Compat mode keeps the original SVG untouched without rasterizing.
     let mut compat_ctx = Context::pure();
-    compat_ctx.set_compat_mode(CompatMode::Pandoc3_13);
+    compat_ctx.set_compat_mode(CompatMode::Pandoc3_14);
     compat_ctx.media.insert(
         "media/diagram-1.svg",
         MediaItem {
@@ -1032,7 +1032,7 @@ fn compat_image_extents_match_pandoc() {
     let xml = sized_document(
         vec![Block::Para(images)],
         &WriterOptions::default(),
-        CompatMode::Pandoc3_13,
+        CompatMode::Pandoc3_14,
         None,
     );
     let expected: Vec<_> = cases.iter().map(|(_, _, extent)| *extent).collect();
@@ -1061,7 +1061,7 @@ fn compat_image_pixels_follow_the_dpi_option() {
                 sized_image("odd.png", &[]),
             ])],
             &options,
-            CompatMode::Pandoc3_13,
+            CompatMode::Pandoc3_14,
             None,
         );
         assert_eq!(extents(&xml), [plain, (3_205_212, 741_145)], "dpi {dpi}");
@@ -1125,7 +1125,7 @@ fn compat_image_text_width_follows_the_first_section_of_the_reference() {
                 Block::Table(Box::new(table)),
             ],
             &WriterOptions::default(),
-            CompatMode::Pandoc3_13,
+            CompatMode::Pandoc3_14,
             Some(reference),
         );
         assert_eq!(extents(&xml), [expected], "{body}");
@@ -1206,7 +1206,7 @@ fn compat_table_grid_matches_pandoc() {
         let xml = sized_document(
             vec![table(widths)],
             &WriterOptions::default(),
-            CompatMode::Pandoc3_13,
+            CompatMode::Pandoc3_14,
             None,
         );
         assert!(xml.contains(&properties), "{label}: {xml}");
@@ -1296,7 +1296,7 @@ fn compat_figure_images_scale_with_the_number_of_blocks() {
         let xml = sized_document(
             vec![block],
             &WriterOptions::default(),
-            CompatMode::Pandoc3_13,
+            CompatMode::Pandoc3_14,
             None,
         );
         assert_eq!(grid(&xml), columns, "case {index}");

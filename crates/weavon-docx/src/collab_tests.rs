@@ -659,12 +659,12 @@ fn compat_mode_reads_source_date_epoch_as_before() {
     let first = write(
         &source,
         &options,
-        &mut host_context(CompatMode::Pandoc3_13, 1, Some("86400")),
+        &mut host_context(CompatMode::Pandoc3_14, 1, Some("86400")),
     );
     let second = write(
         &source,
         &options,
-        &mut host_context(CompatMode::Pandoc3_13, 2, Some("86400")),
+        &mut host_context(CompatMode::Pandoc3_14, 2, Some("86400")),
     );
     assert_eq!(first, second);
     assert!(part(&first, "docProps/core.xml").contains("1970-01-02T00:00:00Z"));
@@ -789,7 +789,7 @@ fn google_docs_comments_that_cross_tracked_changes_keep_their_text() {
         run("next"),
         end(1),
     );
-    for mode in [CompatMode::Pandoc3_13, CompatMode::Native] {
+    for mode in [CompatMode::Pandoc3_14, CompatMode::Native] {
         let blocks = read_google(&body, mode, TrackChanges::AllChanges);
         assert_eq!(span_texts(&blocks, "comment-start"), ["first", "second"]);
         assert_eq!(comment_ids(&blocks, "comment-end"), ["0", "1"]);
@@ -832,7 +832,7 @@ fn google_docs_comment_marks_outside_paragraphs_join_the_next_paragraph() {
     );
     // Compat mode drops the loose marks, as Pandoc 3.13 does, and keeps the
     // end of comment 1 with no start.
-    let compat = read_google(&body, CompatMode::Pandoc3_13, TrackChanges::AllChanges);
+    let compat = read_google(&body, CompatMode::Pandoc3_14, TrackChanges::AllChanges);
     assert!(span_texts(&compat, "comment-start").is_empty());
     assert_eq!(comment_ids(&compat, "comment-end"), ["1"]);
 
@@ -852,7 +852,7 @@ fn unmatched_comment_ends_go_away_in_native_mode() {
         run("y"),
         end(1)
     );
-    let compat = read_google(&body, CompatMode::Pandoc3_13, TrackChanges::AllChanges);
+    let compat = read_google(&body, CompatMode::Pandoc3_14, TrackChanges::AllChanges);
     assert_eq!(comment_ids(&compat, "comment-end"), ["0", "1"]);
     let native = read_google(&body, CompatMode::Native, TrackChanges::AllChanges);
     assert_eq!(comment_ids(&native, "comment-end"), ["1"]);

@@ -36,6 +36,7 @@ impl LatexWriter<'_> {
         let spec = column_spec(columns);
         let unnumbered = table.attr.has_class("unnumbered");
         let floating = table.attr.has_class("float");
+        let repeat_caption = table.attr.has_class("repeat-caption");
         let has_caption = !table.caption.long.is_empty()
             || table.caption.short.is_some()
             || (!table.attr.id.is_empty() && !unnumbered);
@@ -98,11 +99,16 @@ impl LatexWriter<'_> {
             self.write_table_head(table, columns, has_head)?;
             self.out.cr();
             self.out.text("\\endfirsthead");
-            if has_head {
+            if repeat_caption {
+                self.out.cr();
+                self.write_repeated_caption(&table.caption)?;
+                self.out.text("\\tabularnewline");
+            }
+            if has_head || repeat_caption {
                 // The repeated head gives no second note mark.
                 let was_repeating = std::mem::replace(&mut self.repeated_head, true);
                 self.out.cr();
-                let res = self.write_table_head(table, columns, true);
+                let res = self.write_table_head(table, columns, has_head);
                 self.repeated_head = was_repeating;
                 res?;
             }

@@ -138,7 +138,7 @@ fn float_with_notes_and_footer() {
 \caption{Lengths}\tabularnewline
 \begin{tabular}{@{}l@{}}
 \toprule\noalign{}
-cm\footnotemark{} \\
+cm\pandocfootnotemark{1} \\
 \midrule\noalign{}
 24 \\
 \midrule\noalign{}
@@ -146,7 +146,7 @@ Total \\
 \bottomrule\noalign{}
 \end{tabular}
 \end{table}
-\footnotetext{Centimeters.}"
+\pandocfootnotetext{1}{Centimeters.}"
     );
 }
 

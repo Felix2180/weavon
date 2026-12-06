@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "extra-classes-commonlisp#e2e:html": {
       "key": "219893c7295a5a57",
@@ -904,13 +904,13 @@
     "inline-key-values-csv#e2e:html": {
       "key": "85b3535966fa6803",
       "exit": 0,
-      "stdout": "<p>x <code class=\"sourceCode csv\" data-x=\"1\" title=\"t\">a;b;c</code></p>\n",
+      "stdout": "<p>x <code class=\"sourceCode csv\" data-x=\"1\"\ntitle=\"t\">a;<span class=\"va\">b;</span><span class=\"st\">c</span></code></p>\n",
       "stderr": ""
     },
     "inline-key-values-csv#e2e:latex": {
       "key": "2429262e8c1ae77b",
       "exit": 0,
-      "stdout": "x \\VERB|\\NormalTok{a;b;c}|\n",
+      "stdout": "x \\VERB|\\NormalTok{a;}\\VariableTok{b;}\\StringTok{c}|\n",
       "stderr": ""
     },
     "inline-key-values-csv#read": {
@@ -922,13 +922,13 @@
     "inline-key-values-csv#write:html": {
       "key": "de6f328157568d8b",
       "exit": 0,
-      "stdout": "<p>x <code class=\"sourceCode csv\" data-x=\"1\" title=\"t\">a;b;c</code></p>\n",
+      "stdout": "<p>x <code class=\"sourceCode csv\" data-x=\"1\"\ntitle=\"t\">a;<span class=\"va\">b;</span><span class=\"st\">c</span></code></p>\n",
       "stderr": ""
     },
     "inline-key-values-csv#write:latex": {
       "key": "45fba03fcc8b39f3",
       "exit": 0,
-      "stdout": "x \\VERB|\\NormalTok{a;b;c}|\n",
+      "stdout": "x \\VERB|\\NormalTok{a;}\\VariableTok{b;}\\StringTok{c}|\n",
       "stderr": ""
     },
     "inline-key-values-gleam#e2e:html": {
@@ -2344,13 +2344,13 @@
     "key-values-csv#e2e:html": {
       "key": "c88e80ef0bc32f31",
       "exit": 0,
-      "stdout": "<div class=\"sourceCode\" id=\"cb1\" data-x=\"1\" title=\"t\"><pre\nclass=\"sourceCode csv\"><code class=\"sourceCode csv\"><span id=\"cb1-1\"><a href=\"#cb1-1\" aria-hidden=\"true\" tabindex=\"-1\"></a>a;b;c</span>\n<span id=\"cb1-2\"><a href=\"#cb1-2\" aria-hidden=\"true\" tabindex=\"-1\"></a>1;2;3</span></code></pre></div>\n",
+      "stdout": "<div class=\"sourceCode\" id=\"cb1\" data-x=\"1\" title=\"t\"><pre\nclass=\"sourceCode csv\"><code class=\"sourceCode csv\"><span id=\"cb1-1\"><a href=\"#cb1-1\" aria-hidden=\"true\" tabindex=\"-1\"></a>a;<span class=\"va\">b;</span><span class=\"st\">c</span></span>\n<span id=\"cb1-2\"><a href=\"#cb1-2\" aria-hidden=\"true\" tabindex=\"-1\"></a>1;<span class=\"va\">2;</span><span class=\"st\">3</span></span></code></pre></div>\n",
       "stderr": ""
     },
     "key-values-csv#e2e:latex": {
       "key": "0832bee82652fb29",
       "exit": 0,
-      "stdout": "\\begin{Shaded}\n\\begin{Highlighting}[]\n\\NormalTok{a;b;c}\n\\NormalTok{1;2;3}\n\\end{Highlighting}\n\\end{Shaded}\n",
+      "stdout": "\\begin{Shaded}\n\\begin{Highlighting}[]\n\\NormalTok{a;}\\VariableTok{b;}\\StringTok{c}\n\\NormalTok{1;}\\VariableTok{2;}\\StringTok{3}\n\\end{Highlighting}\n\\end{Shaded}\n",
       "stderr": ""
     },
     "key-values-csv#read": {
@@ -2362,13 +2362,13 @@
     "key-values-csv#write:html": {
       "key": "35cfa07f99df255a",
       "exit": 0,
-      "stdout": "<div class=\"sourceCode\" id=\"cb1\" data-x=\"1\" title=\"t\"><pre\nclass=\"sourceCode csv\"><code class=\"sourceCode csv\"><span id=\"cb1-1\"><a href=\"#cb1-1\" aria-hidden=\"true\" tabindex=\"-1\"></a>a;b;c</span>\n<span id=\"cb1-2\"><a href=\"#cb1-2\" aria-hidden=\"true\" tabindex=\"-1\"></a>1;2;3</span></code></pre></div>\n",
+      "stdout": "<div class=\"sourceCode\" id=\"cb1\" data-x=\"1\" title=\"t\"><pre\nclass=\"sourceCode csv\"><code class=\"sourceCode csv\"><span id=\"cb1-1\"><a href=\"#cb1-1\" aria-hidden=\"true\" tabindex=\"-1\"></a>a;<span class=\"va\">b;</span><span class=\"st\">c</span></span>\n<span id=\"cb1-2\"><a href=\"#cb1-2\" aria-hidden=\"true\" tabindex=\"-1\"></a>1;<span class=\"va\">2;</span><span class=\"st\">3</span></span></code></pre></div>\n",
       "stderr": ""
     },
     "key-values-csv#write:latex": {
       "key": "9296c461c0d58fd2",
       "exit": 0,
-      "stdout": "\\begin{Shaded}\n\\begin{Highlighting}[]\n\\NormalTok{a;b;c}\n\\NormalTok{1;2;3}\n\\end{Highlighting}\n\\end{Shaded}\n",
+      "stdout": "\\begin{Shaded}\n\\begin{Highlighting}[]\n\\NormalTok{a;}\\VariableTok{b;}\\StringTok{c}\n\\NormalTok{1;}\\VariableTok{2;}\\StringTok{3}\n\\end{Highlighting}\n\\end{Shaded}\n",
       "stderr": ""
     },
     "key-values-gleam#e2e:html": {

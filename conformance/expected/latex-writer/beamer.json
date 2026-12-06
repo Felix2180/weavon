@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "a-dir-h1-2#e2e:beamer": {
       "key": "cabffd4e9efe4fa9",
@@ -2272,7 +2272,7 @@
     "beamer-58#e2e:beamer": {
       "key": "8f2e83984c2d90dc",
       "exit": 0,
-      "stdout": "\\begin{frame}{S}\n\\protect\\phantomsection\\label{s}\n\\begin{longtable}[]{@{}ll@{}}\n\\caption[Cap]{Cap\\footnotemark{}}\\tabularnewline\n\\toprule\\noalign{}\np & q \\\\\n\\midrule\\noalign{}\n\\endfirsthead\n\\toprule\\noalign{}\np & q \\\\\n\\midrule\\noalign{}\n\\endhead\n1 & 2 \\\\\n\\bottomrule\\noalign{}\n\\end{longtable}\n\\footnotetext{tn}\n\\end{frame}\n",
+      "stdout": "\\begin{frame}{S}\n\\protect\\phantomsection\\label{s}\n\\begin{longtable}[]{@{}ll@{}}\n\\caption[Cap]{Cap\\pandocfootnotemark{1}}\\tabularnewline\n\\toprule\\noalign{}\np & q \\\\\n\\midrule\\noalign{}\n\\endfirsthead\n\\toprule\\noalign{}\np & q \\\\\n\\midrule\\noalign{}\n\\endhead\n1 & 2 \\\\\n\\bottomrule\\noalign{}\n\\end{longtable}\n\\pandocfootnotetext{1}{tn}\n\\end{frame}\n",
       "stderr": ""
     },
     "beamer-58#read": {
@@ -2284,7 +2284,7 @@
     "beamer-58#write:beamer": {
       "key": "db6a96ae598d4209",
       "exit": 0,
-      "stdout": "\\begin{frame}{S}\n\\protect\\phantomsection\\label{s}\n\\begin{longtable}[]{@{}ll@{}}\n\\caption[Cap]{Cap\\footnotemark{}}\\tabularnewline\n\\toprule\\noalign{}\np & q \\\\\n\\midrule\\noalign{}\n\\endfirsthead\n\\toprule\\noalign{}\np & q \\\\\n\\midrule\\noalign{}\n\\endhead\n1 & 2 \\\\\n\\bottomrule\\noalign{}\n\\end{longtable}\n\\footnotetext{tn}\n\\end{frame}\n",
+      "stdout": "\\begin{frame}{S}\n\\protect\\phantomsection\\label{s}\n\\begin{longtable}[]{@{}ll@{}}\n\\caption[Cap]{Cap\\pandocfootnotemark{1}}\\tabularnewline\n\\toprule\\noalign{}\np & q \\\\\n\\midrule\\noalign{}\n\\endfirsthead\n\\toprule\\noalign{}\np & q \\\\\n\\midrule\\noalign{}\n\\endhead\n1 & 2 \\\\\n\\bottomrule\\noalign{}\n\\end{longtable}\n\\pandocfootnotetext{1}{tn}\n\\end{frame}\n",
       "stderr": ""
     },
     "beamer-59#e2e:beamer": {

@@ -402,7 +402,9 @@ impl Parser<'_, '_> {
                     }
                     return Ok(());
                 }
-                if let Some(signature) = Signature::read(spec, self.input, &self.pool) {
+                if !definitions::is_ignored_macro_def(&name)
+                    && let Some(signature) = Signature::read(spec, self.input, &self.pool)
+                {
                     self.macros.define(
                         name,
                         Macro {
@@ -429,7 +431,9 @@ impl Parser<'_, '_> {
                 {
                     return Ok(());
                 }
-                if let Some(signature) = Signature::read(spec, self.input, &self.pool) {
+                if !definitions::is_ignored_macro_def(&name)
+                    && let Some(signature) = Signature::read(spec, self.input, &self.pool)
+                {
                     self.environments.define(
                         name,
                         EnvironmentMacro {
@@ -458,7 +462,9 @@ impl Parser<'_, '_> {
                             delimiters: None,
                         },
                     };
-                    self.macros.define(name, definition, level, false);
+                    if !definitions::is_ignored_macro_def(&name) {
+                        self.macros.define(name, definition, level, false);
+                    }
                 }
             }
             Definition::CopyEnvironment => {

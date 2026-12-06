@@ -121,17 +121,21 @@ pub(crate) fn is_pause(block: &Block) -> bool {
 pub(crate) fn dzslides_core(context: &mut Context) -> Result<String> {
     const PATH: &str = "dzslides/template.html";
     const MARKER: &str = "<!-- {{{{ dzslides core";
-    let override_path = context
+    let dirs: Vec<String> = context
         .state
-        .user_data_dir
-        .as_ref()
-        .map(|dir| format!("{dir}/{PATH}"));
+        .all_data_dirs()
+        .map(ToOwned::to_owned)
+        .collect();
+    let override_path = dirs
+        .into_iter()
+        .map(|dir| format!("{dir}/{PATH}"))
+        .find(|path| context.host().file_exists(path));
     let suffix = |asset: &str| {
         asset
             .find(MARKER)
             .map_or_else(String::new, |start| asset[start..].to_owned())
     };
-    if let Some(path) = override_path.filter(|path| context.host().file_exists(path)) {
+    if let Some(path) = override_path {
         let max_bytes = usize::try_from(context.limits.max_resource_size).unwrap_or(usize::MAX);
         let bytes = context.read_file_limited(&path, max_bytes)?;
         let asset = std::str::from_utf8(&bytes)

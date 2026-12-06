@@ -566,7 +566,7 @@ impl<'a> Parser<'a> {
                 }
                 Some(_) => {
                     return Err(ParseError::Syntax(
-                        "Unespected control character while parsing string literal".to_owned(),
+                        "Unexpected control character while parsing string literal".to_owned(),
                     ));
                 }
             }
@@ -756,7 +756,7 @@ mod tests {
             ("[1,2\n\n", "Unexpected end-of-input, expecting , or ]"),
             (
                 "\"abc\n\n",
-                "Unespected control character while parsing string literal",
+                "Unexpected control character while parsing string literal",
             ),
             ("\"a\\qb\"\n\n", INVALID_STRING),
             ("\"\\ud83d\"\n\n", INVALID_STRING),

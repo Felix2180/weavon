@@ -184,13 +184,19 @@ fn reference(
     context: &mut Context,
     copy_parts: bool,
 ) -> Result<(Option<Vec<u8>>, Resources)> {
-    let data_dir = context.state.user_data_dir.clone();
-    let candidate = data_dir.as_ref().map(|dir| format!("{dir}/reference.odt"));
+    let data_dirs: Vec<String> = context
+        .state
+        .all_data_dirs()
+        .map(ToOwned::to_owned)
+        .collect();
     let explicit = options.reference_doc.as_deref();
     let path = if let Some(name) = explicit {
         Some(reference_path(name, context)?)
     } else {
-        candidate.filter(|path| is_file(context, path))
+        data_dirs
+            .iter()
+            .map(|dir| format!("{dir}/reference.odt"))
+            .find(|path| is_file(context, path))
     };
     let mut resources = Resources::default();
     let limit = usize::try_from(context.limits.max_resource_size).unwrap_or(usize::MAX);
@@ -228,22 +234,26 @@ fn reference(
     }
     let mut styles = None;
     resources.layout = DEFAULT_LAYOUT.map(str::to_owned).to_vec();
-    if let Some(dir) = data_dir {
-        let path = format!("{dir}/odt/styles.xml");
-        if is_file(context, &path) {
-            let bytes = context.read_file_limited(&path, limit)?;
-            resources.text_width = Some(super::resources::text_width(&bytes, context));
-            styles = Some(bytes);
+    for dir in &data_dirs {
+        if styles.is_none() {
+            let path = format!("{dir}/odt/styles.xml");
+            if is_file(context, &path) {
+                let bytes = context.read_file_limited(&path, limit)?;
+                resources.text_width = Some(super::resources::text_width(&bytes, context));
+                styles = Some(bytes);
+            }
         }
         if copy_parts {
             for name in ["manifest.rdf", "settings.xml"] {
-                let path = format!("{dir}/odt/{name}");
-                if is_file(context, &path) {
-                    let bytes = context.read_file_limited(&path, limit)?;
-                    resources.charge(context, bytes.len(), 1)?;
-                    resources.insert(name.into(), part_type(name), bytes);
-                    if !resources.layout.iter().any(|entry| entry == name) {
-                        resources.layout.push(name.into());
+                if !resources.parts.contains_key(name) {
+                    let path = format!("{dir}/odt/{name}");
+                    if is_file(context, &path) {
+                        let bytes = context.read_file_limited(&path, limit)?;
+                        resources.charge(context, bytes.len(), 1)?;
+                        resources.insert(name.into(), part_type(name), bytes);
+                        if !resources.layout.iter().any(|entry| entry == name) {
+                            resources.layout.push(name.into());
+                        }
                     }
                 }
             }

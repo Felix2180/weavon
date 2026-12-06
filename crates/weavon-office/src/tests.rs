@@ -119,6 +119,18 @@ fn untitled_slide_heading() -> Block {
     )
 }
 
+fn compat_untitled_slide_heading() -> Block {
+    Block::header(
+        2,
+        Attr::new("slide-1", vec![], vec![]),
+        vec![
+            Inline::Str("Slide".into()),
+            Inline::Space,
+            Inline::Str("1".into()),
+        ],
+    )
+}
+
 #[test]
 fn xlsx_reads_serials_sparse_cells_and_fonts() {
     let bytes = xlsx(
@@ -146,21 +158,15 @@ fn xlsx_reads_serials_sparse_cells_and_fonts() {
     assert_eq!(table.bodies[0].body.len(), 1);
     assert_eq!(
         table.head.rows[0].cells[0].content,
-        [Block::Plain(vec![
-            Inline::Str("00".into()),
-            Inline::Space,
-            Inline::Str("1".into())
-        ])]
+        [Block::Plain(vec![Inline::Str("001".into())])]
     );
     assert_eq!(
         table.head.rows[0].cells[1].content,
-        [Block::Plain(vec![Inline::Emph(vec![Inline::Strong(
-            vec![Inline::Str("43363.0".into())]
-        )])])]
+        [Block::Plain(vec![Inline::Str("43363".into())])]
     );
     assert_eq!(
         table.bodies[0].body[0].cells[1].content,
-        [Block::Plain(vec![Inline::Str("35287.0".into())])]
+        [Block::Plain(vec![Inline::Str("35287".into())])]
     );
     assert_eq!(
         table.bodies[0].body[0].cells[2].content,
@@ -169,14 +175,17 @@ fn xlsx_reads_serials_sparse_cells_and_fonts() {
 }
 
 #[test]
-fn xlsx_preserves_absolute_target_error() {
+fn xlsx_resolves_absolute_targets_and_reports_missing_entries() {
     let bytes = xlsx("", "", "/xl/worksheets/sheet.xml");
-    let error = read("xlsx", &bytes, &mut Context::pure()).unwrap_err();
+    let doc = read("xlsx", &bytes, &mut Context::pure()).unwrap();
+    assert_eq!(doc.blocks.len(), 1);
+    let missing = xlsx("", "", "/xl/worksheets/missing.xml");
+    let error = read("xlsx", &missing, &mut Context::pure()).unwrap_err();
     assert_eq!(error.exit_code(), 64);
     assert!(
         error
             .to_string()
-            .contains("Entry not found: xl//xl/worksheets/sheet.xml")
+            .contains("Entry not found: xl/worksheets/missing.xml")
     );
 }
 
@@ -272,7 +281,7 @@ fn pptx_reader_on_two_mib_stack() {
             ])
         };
         let doc = read("pptx", &make(2000), &mut context).unwrap();
-        assert_eq!(doc.blocks, [untitled_slide_heading(), para("OK")]);
+        assert_eq!(doc.blocks, [compat_untitled_slide_heading(), para("OK")]);
         drop(doc);
         assert!(read("pptx", &make(2100), &mut context).is_err());
     });
@@ -295,7 +304,10 @@ fn pptx_writer_on_two_mib_stack() {
         let bytes = write(&doc, &options, &mut context).unwrap();
         assert_eq!(
             read("pptx", &bytes, &mut context).unwrap().blocks,
-            [untitled_slide_heading(), para("deep")]
+            [
+                compat_untitled_slide_heading(),
+                Block::Para(vec![Inline::Emph(vec![Inline::Str("deep".into())])])
+            ]
         );
         context.limits.max_nesting_depth = 150;
         assert!(
@@ -321,7 +333,10 @@ fn pptx_writer_on_two_mib_stack() {
         let bytes = write(&doc, &options, &mut context).unwrap();
         assert_eq!(
             read("pptx", &bytes, &mut context).unwrap().blocks,
-            [untitled_slide_heading(), para("deep block")]
+            [
+                compat_untitled_slide_heading(),
+                Block::BulletList(vec![plain_item("deep block")]),
+            ]
         );
         doc.blocks = vec![Block::BlockQuote(std::mem::take(&mut doc.blocks))];
         assert!(
@@ -564,7 +579,11 @@ fn pptx_packages_math_links_notes_images_and_animation() {
     assert!(get(&mut archive, "docProps/core.xml").contains("2023-11-14T22:13:20Z"));
     let round_trip = read("pptx", &bytes, &mut context).unwrap();
     assert_eq!(context.media.len(), 1);
-    assert!(round_trip.blocks.contains(&para("1. Endnote")));
+    assert!(
+        round_trip
+            .blocks
+            .contains(&Block::Para(words("1. Endnote")))
+    );
 }
 
 #[test]
@@ -670,7 +689,7 @@ fn xlsx_accepts_dense_sheet_with_zero_padding_budget() {
     assert!(rows.clone().all(|row| row.cells.len() == 450));
     assert_eq!(
         rows.last().unwrap().cells[449].content,
-        [Block::Plain(vec![Inline::Str("1.0".into())])]
+        [Block::Plain(vec![Inline::Str("1".into())])]
     );
 }
 
@@ -694,9 +713,7 @@ fn xlsx_trims_trailing_rows_without_visible_text() {
     assert_eq!(table.bodies[0].body.len(), 1);
     assert_eq!(
         table.bodies[0].body[0].cells[1].content,
-        [Block::Plain(vec![Inline::Emph(vec![Inline::Strong(
-            vec![]
-        )])])]
+        [Block::Plain(vec![])]
     );
 }
 
@@ -1204,8 +1221,8 @@ fn pptx_compat_mode_reads_source_date_epoch_as_before() {
         ..Pandoc::default()
     };
     let options = WriterOptions::default();
-    let mut first = clock_context(CompatMode::Pandoc3_13, 1, Some("86400"));
-    let mut second = clock_context(CompatMode::Pandoc3_13, 2, Some("86400"));
+    let mut first = clock_context(CompatMode::Pandoc3_14, 1, Some("86400"));
+    let mut second = clock_context(CompatMode::Pandoc3_14, 2, Some("86400"));
     let pptx = write(&doc, &options, &mut first).unwrap();
     assert_eq!(write(&doc, &options, &mut second).unwrap(), pptx);
     assert!(core_xml(&pptx).contains("1970-01-02T00:00:00Z"));
@@ -1267,12 +1284,15 @@ fn xlsx_native_reads_inline_strings_and_rich_text_runs() {
             plain(&["Big", "Data"]),
         ]
     );
-    // Compat mode keeps the output of Pandoc: no inline strings, and the
-    // runs (with the phonetic run) joined with a space.
+    // Pandoc 3.14 compat mode also reads inline strings and rich text runs.
     let doc = read("xlsx", &bytes, &mut Context::pure()).unwrap();
     assert_eq!(
         first_row(&doc),
-        [plain(&[]), plain(&[]), plain(&["Big", "Data", "x"])]
+        [
+            plain(&["Hello", "world"]),
+            plain(&["Hello"]),
+            plain(&["Big", "Data"]),
+        ]
     );
 }
 
@@ -1300,7 +1320,7 @@ fn native_xlsx_uses_the_font_of_the_cell_format() {
     assert_eq!(rows[0].cells[0].content, plain(&["1.0"]));
     assert_eq!(rows[0].cells[1].content, bold("2.0"));
     let compat = read("xlsx", &bytes, &mut Context::pure()).unwrap();
-    assert_eq!(first_row(&compat), [bold("1.0"), plain(&["2.0"])]);
+    assert_eq!(first_row(&compat), [plain(&["1"]), bold("2")]);
 }
 
 #[test]
@@ -1318,7 +1338,7 @@ fn xlsx_native_preserves_cached_string_results() {
             .unwrap();
     assert_eq!(rows[0].cells[0].content, expected[0]);
     let compat = read("xlsx", &bytes, &mut Context::pure()).unwrap();
-    assert_eq!(first_row(&compat), [plain(&["123.0"]), plain(&["123.0"])]);
+    assert_eq!(first_row(&compat), expected);
 }
 
 #[test]
@@ -1392,11 +1412,17 @@ fn pptx_native_reads_nested_group_shapes() {
             para("after"),
         ]
     );
-    // Compat mode ignores group shapes, as Pandoc does.
+    // Pandoc 3.14 compat mode also reads group shapes.
     let doc = read("pptx", &bytes, &mut Context::pure()).unwrap();
     assert_eq!(
         doc.blocks,
-        [untitled_slide_heading(), para("before"), para("after")]
+        [
+            compat_untitled_slide_heading(),
+            para("before"),
+            para("outer"),
+            para("inner"),
+            para("after"),
+        ]
     );
 }
 
@@ -1954,9 +1980,9 @@ fn pptx_native_reads_math_shapes_and_tables() {
         cells.contains(&vec![Block::Plain(vec![x_squared])]),
         "{cells:?}"
     );
-    // Compat mode skips the wrapper, as Pandoc 3.13 does.
+    // Pandoc 3.14 compat mode also reads mc:AlternateContent shapes and tables.
     let compat = read("pptx", &bytes, &mut Context::pure()).unwrap();
-    assert_eq!(compat.blocks.len(), 2, "{:?}", compat.blocks);
+    assert_eq!(compat.blocks.len(), 6, "{:?}", compat.blocks);
 }
 
 /// Regression: native mode flattened each run to plain text with a space
@@ -2008,12 +2034,9 @@ fn pptx_native_keeps_run_formatting_links_and_lists() {
     let bytes = write(&doc, &WriterOptions::default(), &mut native()).unwrap();
     let read_back = read("pptx", &bytes, &mut native()).unwrap();
     assert_eq!(read_back.blocks[1..], doc.blocks[1..]);
-    // Compat mode keeps the flat text of Pandoc 3.13.
+    // Pandoc 3.14 compat mode also preserves run formatting, links, and lists.
     let compat = read("pptx", &bytes, &mut Context::pure()).unwrap();
-    assert_eq!(
-        compat.blocks[1],
-        para("Hello  italic  and  bold   code   gone   a link .")
-    );
+    assert_eq!(compat.blocks[1..], doc.blocks[1..]);
 }
 
 #[test]
@@ -2068,30 +2091,17 @@ fn xlsx_native_reads_booleans_and_integral_numbers() {
         r#"<c r="F1"><v>1E3</v></c><c r="G1"><v>1E20</v></c>"#,
     );
     let bytes = xlsx(cells, "", "worksheets/sheet.xml");
+    let expected = [
+        plain(&["TRUE"]),
+        plain(&["FALSE"]),
+        plain(&["10"]),
+        plain(&["-3"]),
+        plain(&["2.5"]),
+        plain(&["1000"]),
+        plain(&["1E+20"]),
+    ];
     let doc = read("xlsx", &bytes, &mut native()).unwrap();
-    assert_eq!(
-        first_row(&doc),
-        [
-            plain(&["TRUE"]),
-            plain(&["FALSE"]),
-            plain(&["10"]),
-            plain(&["-3"]),
-            plain(&["2.5"]),
-            plain(&["1000"]),
-            plain(&["1.0e20"]),
-        ]
-    );
+    assert_eq!(first_row(&doc), expected);
     let compat = read("xlsx", &bytes, &mut Context::pure()).unwrap();
-    assert_eq!(
-        first_row(&compat),
-        [
-            plain(&["1.0"]),
-            plain(&["0.0"]),
-            plain(&["10.0"]),
-            plain(&["-3.0"]),
-            plain(&["2.5"]),
-            plain(&["1000.0"]),
-            plain(&["1.0e20"]),
-        ]
-    );
+    assert_eq!(first_row(&compat), expected);
 }

@@ -18,6 +18,10 @@ pub trait Loader {
     fn read(&mut self, path: &str) -> std::io::Result<Vec<u8>>;
     /// Returns the user data directory: `--data-dir` or the default directory.
     fn user_data_dir(&mut self, data_dir: Option<&str>) -> String;
+    /// Returns additional absolute data directories from `PANDOC_DATA_DIRS`.
+    fn extra_data_dirs(&mut self) -> Vec<String> {
+        Vec::new()
+    }
     /// Returns the absolute form of a folder, as `${.}` gives it.
     fn absolute(&mut self, path: &str) -> String {
         path.to_owned()
@@ -67,19 +71,18 @@ fn apply_file(
     stack: &mut Vec<String>,
 ) -> Result<()> {
     // Pandoc reads NAME, then NAME.yaml, also when NAME has an extension,
-    // first in the working directory and then in the `defaults` folder of
-    // the user data directory.
+    // first in the working directory, then in the `defaults` folder of the
+    // user data directory, then in each directory of `PANDOC_DATA_DIRS`.
     let names = [name.to_owned(), format!("{name}.yaml")];
     let data_dir = loader.user_data_dir(data_dir);
-    let candidates: Vec<String> = names
-        .iter()
-        .cloned()
-        .chain(
-            names
-                .iter()
-                .map(|n| crate::convert::data_file(&data_dir, "defaults", n)),
-        )
-        .collect();
+    let mut data_dirs = vec![data_dir];
+    data_dirs.extend(loader.extra_data_dirs());
+    let mut candidates: Vec<String> = names.to_vec();
+    for dir in &data_dirs {
+        for n in &names {
+            candidates.push(crate::convert::data_file(dir, "defaults", n));
+        }
+    }
     // Pandoc takes the first candidate that is a regular file. When no
     // candidate is one, it reads NAME itself, so the error is the error of NAME.
     let mut found = None;
@@ -108,8 +111,9 @@ fn apply_file(
         let error = error_of_name.unwrap_or_else(|| std::io::ErrorKind::NotFound.into());
         return Err(weavon::error::io_error(name, "withBinaryFile", &error));
     };
-    let file = path
-        .strip_prefix(&crate::convert::data_path(&data_dir, "defaults/"))
+    let file = data_dirs
+        .iter()
+        .find_map(|dir| path.strip_prefix(&crate::convert::data_path(dir, "defaults/")))
         .map_or(path.clone(), |rest| {
             names
                 .iter()

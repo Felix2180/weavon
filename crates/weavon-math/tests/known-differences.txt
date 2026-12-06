@@ -1831,6 +1831,7 @@ inline-warning	I	\\begin{equation*}a&b\\end{equation*}
 inline-warning	I	\\begin{equation*}a+b&=c\\\\d&=e-f\\end{equation*}
 inline-warning	I	\\begin{equation*}a,&b\\end{equation*}
 inline-warning	I	\\begin{equation*}a\\\\b\\end{equation*}
+inline-warning	I	\\begin{equation*}a\\cr b\\end{equation*}
 inline-warning	I	\\begin{equation*}x_1&=1\\\\\\end{equation*}
 inline-warning	I	\\begin{equation*}{2}a&b&c&d\\end{equation*}
 inline-warning	I	\\begin{equation*}{a}&b\\end{equation*}
@@ -1852,6 +1853,7 @@ inline-warning	I	\\begin{equation}a&b\\end{equation}
 inline-warning	I	\\begin{equation}a+b&=c\\\\d&=e-f\\end{equation}
 inline-warning	I	\\begin{equation}a,&b\\end{equation}
 inline-warning	I	\\begin{equation}a\\\\b\\end{equation}
+inline-warning	I	\\begin{equation}a\\cr b\\end{equation}
 inline-warning	I	\\begin{equation}x_1&=1\\\\\\end{equation}
 inline-warning	I	\\begin{equation}{2}a&b&c&d\\end{equation}
 inline-warning	I	\\begin{equation}{a}&b\\end{equation}
@@ -4594,6 +4596,7 @@ mathml-warning	I	\\begin{equation*}a&b\\end{equation*}
 mathml-warning	I	\\begin{equation*}a+b&=c\\\\d&=e-f\\end{equation*}
 mathml-warning	I	\\begin{equation*}a,&b\\end{equation*}
 mathml-warning	I	\\begin{equation*}a\\\\b\\end{equation*}
+mathml-warning	I	\\begin{equation*}a\\cr b\\end{equation*}
 mathml-warning	I	\\begin{equation*}x_1&=1\\\\\\end{equation*}
 mathml-warning	I	\\begin{equation*}{2}a&b&c&d\\end{equation*}
 mathml-warning	I	\\begin{equation*}{a}&b\\end{equation*}
@@ -4615,6 +4618,7 @@ mathml-warning	I	\\begin{equation}a&b\\end{equation}
 mathml-warning	I	\\begin{equation}a+b&=c\\\\d&=e-f\\end{equation}
 mathml-warning	I	\\begin{equation}a,&b\\end{equation}
 mathml-warning	I	\\begin{equation}a\\\\b\\end{equation}
+mathml-warning	I	\\begin{equation}a\\cr b\\end{equation}
 mathml-warning	I	\\begin{equation}x_1&=1\\\\\\end{equation}
 mathml-warning	I	\\begin{equation}{2}a&b&c&d\\end{equation}
 mathml-warning	I	\\begin{equation}{a}&b\\end{equation}

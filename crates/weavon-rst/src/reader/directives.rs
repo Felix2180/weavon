@@ -138,7 +138,12 @@ fn alignment_classes(class: &str, fields: &Options) -> impl Iterator<Item = Text
 }
 
 fn code_body(body: &[Line<'_>]) -> String {
-    let margin = body.first().map_or(0, |line| line.indent());
+    let margin = body
+        .iter()
+        .filter(|line| !line.blank())
+        .map(|line| line.indent())
+        .min()
+        .unwrap_or(0);
     body.iter()
         .map(|line| line.cut(line.indent().min(margin)).text)
         .collect::<Vec<_>>()
@@ -357,7 +362,7 @@ impl Parser<'_> {
                     if !value.is_empty() {
                         value.push('\n');
                     }
-                    value.push_str(next.text.trim_start());
+                    value.push_str(next.text);
                 }
                 start = end;
             }
@@ -368,10 +373,9 @@ impl Parser<'_> {
         let body = if matches!(kind, "code" | "code-block" | "sourcecode" | "raw") {
             body
         } else {
-            // A target can have less indentation than the surrounding directive text.
             let margin = body
                 .iter()
-                .filter(|line| !line.blank() && !line.text.trim_start().starts_with(".. _"))
+                .filter(|line| !line.blank())
                 .map(|line| line.indent())
                 .min()
                 .unwrap_or(0);
@@ -521,7 +525,12 @@ impl Parser<'_> {
                     .collect(),
             ),
             "math" => {
-                let margin = body.first().map_or(0, |line| line.indent());
+                let margin = body
+                    .iter()
+                    .filter(|line| !line.blank())
+                    .map(|line| line.indent())
+                    .min()
+                    .unwrap_or(0);
                 let argument = arg.lines().map(str::trim).collect::<Vec<_>>().join("\n");
                 let inlines = std::iter::once(argument)
                     .chain(

@@ -12,7 +12,7 @@ use crate::convert::{check_utf8, data_path, resource_candidates};
 use crate::settings::{Settings, VarJson, VarValue};
 
 /// The version that `pandoc-version` gives.
-const PANDOC_VERSION: &str = "3.13";
+const PANDOC_VERSION: &str = weavon::PANDOC_VERSION;
 
 /// Where the text of a template comes from. Partials of a template file are
 /// first searched next to the file; partials of a default template only in
@@ -95,15 +95,26 @@ pub fn default_template(
             is_file: false,
         });
     }
-    let text = match files.read(&crate::convert::data_path(files.data_dir, &name), context) {
-        Ok(bytes) => {
+    let extra_dirs: Vec<String> = context
+        .state
+        .data_dirs
+        .iter()
+        .map(|d| d.as_str().to_owned())
+        .collect();
+    let mut text = None;
+    for dir in std::iter::once(files.data_dir).chain(extra_dirs.iter().map(String::as_str)) {
+        if let Ok(bytes) = files.read(&crate::convert::data_path(dir, &name), context) {
             crate::convert::check_utf8(&name, &bytes)?;
-            String::from_utf8_lossy(&crate::convert::clean_template(bytes)).into_owned()
+            text =
+                Some(String::from_utf8_lossy(&crate::convert::clean_template(bytes)).into_owned());
+            break;
         }
-        Err(_) => weavon_data::data_file(&name)
+    }
+    let text = text.unwrap_or_else(|| {
+        weavon_data::data_file(&name)
             .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-            .unwrap_or_default(),
-    };
+            .unwrap_or_default()
+    });
     Ok(TemplateText {
         path,
         text,
@@ -244,6 +255,9 @@ pub(crate) fn compile_with_refs(
             Vec::new()
         };
         candidates.push((crate::convert::data_path(files.data_dir, &data_path), false));
+        for dir in &context.state.data_dirs {
+            candidates.push((crate::convert::data_path(dir.as_str(), &data_path), false));
+        }
         for (candidate, is_local) in candidates {
             match files.read(&candidate, context) {
                 Ok(bytes) => {
@@ -641,7 +655,19 @@ pub(crate) fn find_template(
     files: &TemplateFiles,
     context: &mut Context,
 ) -> Result<(weavon_templates::Template, TemplateRefs)> {
-    let candidates = template_candidates(name, format, files.data_dir, files.resource_path);
+    let extra_dirs: Vec<String> = context
+        .state
+        .data_dirs
+        .iter()
+        .map(|d| d.as_str().to_owned())
+        .collect();
+    let candidates = template_candidates_with_extra(
+        name,
+        format,
+        files.data_dir,
+        &extra_dirs,
+        files.resource_path,
+    );
     // The first file of a name that can be read is the one attempt for that
     // name: when the attempt fails, the search goes on with the next name,
     // not with the next file of the same name (cli-R10-05).
@@ -729,6 +755,16 @@ pub fn template_candidates(
     data_dir: &str,
     resource_path: &VecDeque<String>,
 ) -> Vec<TemplateCandidate> {
+    template_candidates_with_extra(name, format, data_dir, &[], resource_path)
+}
+
+fn template_candidates_with_extra(
+    name: &str,
+    format: &str,
+    data_dir: &str,
+    extra_data_dirs: &[String],
+    resource_path: &VecDeque<String>,
+) -> Vec<TemplateCandidate> {
     let mut names = vec![name.to_owned()];
     if !has_extension(name) {
         names.push(format!("{name}.{format}"));
@@ -742,11 +778,13 @@ pub fn template_candidates(
                 in_data_dir: false,
             });
         }
-        candidates.push(TemplateCandidate {
-            path: data_path(data_dir, &format!("templates/{}", file_name(&name))),
-            name,
-            in_data_dir: true,
-        });
+        for dir in std::iter::once(data_dir).chain(extra_data_dirs.iter().map(String::as_str)) {
+            candidates.push(TemplateCandidate {
+                path: data_path(dir, &format!("templates/{}", file_name(&name))),
+                name: name.clone(),
+                in_data_dir: true,
+            });
+        }
     }
     candidates
 }
@@ -867,10 +905,10 @@ mod tests {
     fn environment_variables_yield_to_the_options() {
         let none = Includes::default();
         let source = "s=[$for(sourcefile)$$sourcefile$;$endfor$] o=$outputfile$ c=$curdir$ v=$pandoc-version$";
-        assert_eq!(render(source, &[], &none), "s=[x.md;] o=- c=/cwd v=3.13");
+        assert_eq!(render(source, &[], &none), "s=[x.md;] o=- c=/cwd v=3.14");
         assert_eq!(
             render(source, &["-o", "out.txt"], &none),
-            "s=[x.md;] o=out.txt c=/cwd v=3.13"
+            "s=[x.md;] o=out.txt c=/cwd v=3.14"
         );
         assert_eq!(
             render(

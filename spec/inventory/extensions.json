@@ -491,6 +491,7 @@
     "empty_paragraphs",
     "gfm_auto_identifiers",
     "native_numbering",
+    "styles",
     "xrefs_name",
     "xrefs_number"
    ]
@@ -1375,6 +1376,7 @@
     "empty_paragraphs",
     "gfm_auto_identifiers",
     "native_numbering",
+    "styles",
     "xrefs_name",
     "xrefs_number"
    ]

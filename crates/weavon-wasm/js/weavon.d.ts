@@ -59,7 +59,7 @@ export interface ConvertOptions {
   /** Writes a complete document with the default template. The default is `false`. */
   standalone?: boolean;
   /** `native` (the default) or `pandoc-3.13` for output that is the same as Pandoc 3.13. */
-  compat?: "native" | "pandoc-3.13";
+  compat?: "native" | "pandoc-3.14" | "pandoc-3.13";
   /** The HTML math method. `svg` needs native mode. The default is `mathml`. */
   math?: "mathml" | "plain" | "svg";
   /** The time for reproducible output, in seconds since 1970-01-01 00:00:00 UTC. */

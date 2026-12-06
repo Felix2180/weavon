@@ -141,6 +141,11 @@ fn remove_final_period(mut inlines: Vec<Inline>) -> Vec<Inline> {
             let content = std::mem::take(inner);
             *inner = remove_final_period(content);
         }
+        Inline::Link(b) => {
+            let (_, inner, _) = &mut **b;
+            let content = std::mem::take(inner);
+            *inner = remove_final_period(content);
+        }
         _ => {}
     }
     inlines

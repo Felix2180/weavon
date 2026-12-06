@@ -271,7 +271,7 @@ fn svg_math_needs_native_mode_and_no_url() {
         br#"pandoc.WriterOptions{html_math_method = {method = "mathsvg", url = "https://x"}}"#;
     for source in [&constructor[..], table] {
         assert_eq!(filter_error(source, CompatMode::Native), None);
-        let error = filter_error(source, CompatMode::Pandoc3_13).unwrap();
+        let error = filter_error(source, CompatMode::Pandoc3_14).unwrap();
         assert!(
             error.contains("failed to decode: Unknown HTML math method mathsvg"),
             "{error}"

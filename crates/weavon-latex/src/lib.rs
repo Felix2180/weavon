@@ -240,7 +240,7 @@ pub(crate) struct LatexWriter<'a> {
     /// Set when the writer meets code, which makes a Beamer frame fragile.
     pub(crate) saw_code: bool,
     /// The texts of notes in notes, which follow the enclosing block.
-    pub(crate) block_notes: Vec<Tape>,
+    pub(crate) block_notes: Vec<(usize, Tape)>,
     /// `true` inside a footnote.
     pub(crate) in_note: bool,
     /// `true` inside a table or a minipage, where footnotes become marks.
@@ -288,7 +288,9 @@ pub(crate) struct LatexWriter<'a> {
     /// `true` when lists show one item at a time (Beamer).
     pub(crate) incremental: bool,
     /// The footnote texts that wait for the end of a table.
-    pub(crate) table_notes: Vec<Tape>,
+    pub(crate) table_notes: Vec<(usize, Tape)>,
+    /// Counter for unique `\pandocfootnotemark{n}` / `\pandocfootnotetext{n}` IDs.
+    pub(crate) next_note_id: usize,
     /// The addresses of the emphasis commands that the writer searched for
     /// notes that split them.
     pub(crate) emphasis_seen: HashSet<usize>,
@@ -353,6 +355,7 @@ impl<'a> LatexWriter<'a> {
             enum_level: 0,
             incremental: options.incremental,
             table_notes: Vec::new(),
+            next_note_id: 0,
             emphasis_seen: HashSet::new(),
             emphasis_split: HashSet::new(),
             registry: highlight::load_registry(options)?,
@@ -385,21 +388,13 @@ impl<'a> LatexWriter<'a> {
         self.out.recycle(tape);
     }
 
-    /// Writes `\footnotetext` commands for notes that have marks. Several texts
-    /// go back to the number of the first mark and count up again.
-    pub(crate) fn write_footnote_texts(&mut self, notes: Vec<Tape>) {
-        let count = notes.len();
-        for (index, note) in notes.into_iter().enumerate() {
-            if index == 0 && count > 1 {
-                self.out
-                    .text(&format!("\\addtocounter{{footnote}}{{-{}}}", count - 1));
-                self.out.cr();
-            } else if index > 0 {
-                self.out.cr();
-                self.out.text("\\addtocounter{footnote}{1}");
+    /// Writes `\pandocfootnotetext{id}{...}` commands for deferred notes.
+    pub(crate) fn write_footnote_texts(&mut self, notes: Vec<(usize, Tape)>) {
+        for (index, (id, note)) in notes.into_iter().enumerate() {
+            if index > 0 {
                 self.out.cr();
             }
-            self.out.text("\\footnotetext{");
+            self.out.text(&format!("\\pandocfootnotetext{{{id}}}{{"));
             self.emit(note);
             self.out.text("}");
         }
@@ -449,7 +444,7 @@ impl<'a> LatexWriter<'a> {
     pub(crate) fn with_note_marks<T>(
         &mut self,
         render: impl FnOnce(&mut Self) -> Result<T>,
-    ) -> Result<(T, Vec<Tape>)> {
+    ) -> Result<(T, Vec<(usize, Tape)>)> {
         let was_in_minipage = self.in_minipage;
         let outer_notes = std::mem::take(&mut self.table_notes);
         self.in_minipage = true;
@@ -564,7 +559,7 @@ mod tests {
 
         // Compat mode leaves MediaBag untouched and emits \includesvg as Pandoc 3.13 does.
         let mut compat_ctx = Context::pure();
-        compat_ctx.set_compat_mode(CompatMode::Pandoc3_13);
+        compat_ctx.set_compat_mode(CompatMode::Pandoc3_14);
         compat_ctx.media.insert(
             "media/diagram-1.svg",
             MediaItem {

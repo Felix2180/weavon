@@ -223,17 +223,20 @@ pub fn read_style(context: &mut Context, path: &str) -> Result<Style, Error> {
     parse_style(context, &text)
 }
 
-/// Reads `DATADIR/default.csl` or the built-in style if the file is absent.
+/// Reads `DATADIR/default.csl` across data directories or the built-in style if absent.
 pub fn read_default_style(context: &mut Context) -> Result<Style, Error> {
-    let path = context
+    let dirs: Vec<String> = context
         .state
-        .user_data_dir
-        .as_ref()
-        .map(|dir| format!("{dir}/{DEFAULT_STYLE_FILE}"));
-    match path {
-        Some(path) if context.host().file_exists(&path) => read_style(context, &path),
-        _ => parse_style(context, weavon_data::csl::default_style()),
+        .all_data_dirs()
+        .map(ToOwned::to_owned)
+        .collect();
+    for dir in dirs {
+        let path = format!("{dir}/{DEFAULT_STYLE_FILE}");
+        if context.host().file_exists(&path) {
+            return read_style(context, &path);
+        }
     }
+    parse_style(context, weavon_data::csl::default_style())
 }
 
 /// Returns the parsed built-in locale for an exact tag.
@@ -249,15 +252,19 @@ pub(crate) fn builtin_locale(code: &str) -> Option<&'static Locale> {
 }
 
 fn read_locale_file(context: &mut Context, code: &str) -> Result<FoundLocale, Error> {
-    let Some(data_dir) = context.state.user_data_dir.as_deref() else {
-        return Ok(None);
-    };
-    let path = locale_path(data_dir, code);
-    if !context.host().file_exists(&path) {
-        return Ok(None);
+    let dirs: Vec<String> = context
+        .state
+        .all_data_dirs()
+        .map(ToOwned::to_owned)
+        .collect();
+    for data_dir in dirs {
+        let path = locale_path(&data_dir, code);
+        if context.host().file_exists(&path) {
+            let text = read_text(context, &path)?;
+            return Ok(Some(parse_locale(&text, context.limits.max_nesting_depth)));
+        }
     }
-    let text = read_text(context, &path)?;
-    Ok(Some(parse_locale(&text, context.limits.max_nesting_depth)))
+    Ok(None)
 }
 
 /// Reads the locale for an exact tag. A data-directory file overrides
@@ -385,7 +392,12 @@ pub(crate) mod bibliography {
                 return Ok(found);
             }
         }
-        if let Some(dir) = context.state.user_data_dir.clone() {
+        let dirs: Vec<String> = context
+            .state
+            .all_data_dirs()
+            .map(ToOwned::to_owned)
+            .collect();
+        for dir in dirs {
             for candidate in &candidates {
                 let path = format!("{dir}/csl/{candidate}");
                 if context.host().file_exists(&path) {

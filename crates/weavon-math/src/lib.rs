@@ -792,15 +792,19 @@ mod tests {
         assert!(mathml.contains("<mspace width=\"0.222em\"></mspace><mi>b</mi>"));
         assert!(mathml.contains(&format!(">{tex}</annotation>")));
 
-        for (end, command) in [(concat!(r"\\\", "\t"), "\\\t"), ("\\cr\n", r"\cr")] {
-            let tex = array(end);
-            let error = to_mathml(MathType::DisplayMath, &tex, DEFAULT_DEPTH).unwrap_err();
-            assert!(
-                error
-                    .detail(&tex)
-                    .contains(&format!("unexpected control sequence {command}"))
-            );
-        }
+        let cr_tex = array("\\cr\n");
+        let cr_mathml = to_mathml(MathType::DisplayMath, &cr_tex, DEFAULT_DEPTH).unwrap();
+        assert!(cr_mathml.contains("<mtable>"));
+        assert!(cr_mathml.contains("<mi>a</mi>"));
+        assert!(cr_mathml.contains("<mi>b</mi>"));
+
+        let tab_tex = array(concat!(r"\\\", "\t"));
+        let error = to_mathml(MathType::DisplayMath, &tab_tex, DEFAULT_DEPTH).unwrap_err();
+        assert!(
+            error
+                .detail(&tab_tex)
+                .contains("unexpected control sequence \\\t")
+        );
     }
 
     #[test]

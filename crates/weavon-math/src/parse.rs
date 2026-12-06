@@ -334,10 +334,21 @@ impl Parser {
         Ok(true)
     }
 
+    /// Length of a row-ending separator at the cursor: `\\` (2) or `\cr` (3).
+    pub(super) fn row_end_len(&self) -> Option<usize> {
+        if self.peek() == Some('\\') && self.peek_at(1) == Some('\\') {
+            Some(2)
+        } else if self.at_word("cr") {
+            Some(3)
+        } else {
+            None
+        }
+    }
+
     /// Reports whether the list that ends at `stop` ends at the cursor, or
     /// an infix fraction command comes.
     fn at_list_end(&self, stop: Stop) -> bool {
-        let row_end = self.peek_at(1) == Some('\\');
+        let row_end = self.row_end_len().is_some();
         match self.peek() {
             None | Some('}' | '&') => true,
             Some(']') => stop == Stop::Bracket,
@@ -389,8 +400,7 @@ impl Parser {
                     return self.list_stray(stop, start, c);
                 }
                 Some('\\') => {
-                    if stop == Stop::Cell && (self.peek_at(1) == Some('\\') || self.at_word("end"))
-                    {
+                    if stop == Stop::Cell && (self.row_end_len().is_some() || self.at_word("end")) {
                         break;
                     }
                     if stop == Stop::Right && self.at_word("right") {

@@ -67,9 +67,30 @@ impl<'a, 'b> Converter<'a, 'b> {
             let props = style_name
                 .map(|sn| self.styles.direct_text_props(sn))
                 .unwrap_or_default();
-            if has_any_text_prop(props) {
+            let custom_style = if self
+                .options
+                .extensions
+                .contains(weavon_core::Extension::Styles)
+            {
+                style_name.and_then(|sn| self.styles.custom_style_name(sn, self.max_depth))
+            } else {
+                None
+            };
+            if has_any_text_prop(props) || custom_style.is_some() {
                 let inner = self.convert_inlines(el, depth + 1)?;
-                out.extend(apply_text_props(inner, props));
+                let styled = if has_any_text_prop(props) {
+                    apply_text_props(inner, props)
+                } else {
+                    inner
+                };
+                if let Some(custom) = custom_style {
+                    out.push(Inline::span(
+                        Attr::new("", Vec::new(), vec![("custom-style".into(), custom.into())]),
+                        styled,
+                    ));
+                } else {
+                    out.extend(styled);
+                }
             } else {
                 self.convert_inline_children(el, depth + 1, out)?;
             }

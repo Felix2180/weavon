@@ -46,29 +46,9 @@ impl Parser<'_> {
         Start::Consumed
     }
 
-    /// On an open last line, a block that takes the whole line is followed by an
-    /// empty paragraph, as the `commonmark` parser makes one at the end of input.
-    pub(super) fn add_empty_paragraph(&mut self) {
-        if !self.is_last_line {
-            return;
-        }
-        let mut parent = self.tip;
-        while matches!(
-            self.kind(parent),
-            Kind::Heading { .. } | Kind::CodeBlock { .. }
-        ) {
-            let tip = self.tip;
-            self.finalize(tip);
-            parent = self.tip;
-        }
-        if matches!(self.kind(parent), Kind::Item(_)) {
-            return;
-        }
-        let index = self.add_child(Kind::Paragraph);
-        if let Some(node) = self.nodes.get_mut(index) {
-            node.keep = true;
-        }
-    }
+    /// No-op in Pandoc 3.14: EOF terminates blocks directly without adding a
+    /// trailing empty paragraph.
+    pub(super) fn add_empty_paragraph(&mut self) {}
 
     pub(super) fn start_fenced_code(&mut self) -> Start {
         if self.indented {
@@ -108,7 +88,7 @@ impl Parser<'_> {
         let Some(kind) = html_block_start(&rest) else {
             return Start::None;
         };
-        if kind == 7 && (self.is_last_line || matches!(self.kind(container), Kind::Paragraph)) {
+        if kind == 7 && matches!(self.kind(container), Kind::Paragraph) {
             return Start::None;
         }
         self.close_unmatched_blocks();
@@ -185,7 +165,7 @@ impl Parser<'_> {
 
     pub(super) fn start_thematic_break(&mut self) -> Start {
         let other_after = self.last_other.is_some_and(|i| i >= self.next_nonspace);
-        if self.indented || self.is_last_line || other_after || !is_thematic_break(self.rest()) {
+        if self.indented || other_after || !is_thematic_break(self.rest()) {
             return Start::None;
         }
         self.close_unmatched_blocks();
@@ -195,7 +175,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn start_table(&mut self, container: usize) -> Start {
-        if self.indented || self.is_last_line || !matches!(self.kind(container), Kind::Paragraph) {
+        if self.indented || !matches!(self.kind(container), Kind::Paragraph) {
             return Start::None;
         }
         let Some(aligns) = parse_dividers(self.rest()) else {

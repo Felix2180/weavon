@@ -56,7 +56,7 @@ pub const WEAVON_ERR_TIMEOUT: i32 = 6;
 
 /// The Weavon behaviour, with the native extensions and steps.
 pub const WEAVON_MODE_NATIVE: i32 = 0;
-/// Output that is byte-identical to Pandoc 3.13.
+/// Output that is byte-identical to Pandoc 3.14.
 pub const WEAVON_MODE_COMPAT_PANDOC_3_13: i32 = 1;
 
 /// The stack size of the thread that runs the work of a call. The server
@@ -736,9 +736,9 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
 fn compat_mode(mode: i32) -> Result<CompatMode, Failure> {
     match mode {
         WEAVON_MODE_NATIVE => Ok(CompatMode::Native),
-        WEAVON_MODE_COMPAT_PANDOC_3_13 => Ok(CompatMode::Pandoc3_13),
+        WEAVON_MODE_COMPAT_PANDOC_3_13 => Ok(CompatMode::Pandoc3_14),
         _ => Err(Failure::InvalidArg(format!(
-            "unknown mode {mode}. The modes are 0 (native) and 1 (Pandoc 3.13)."
+            "unknown mode {mode}. The modes are 0 (native) and 1 (Pandoc 3.14)."
         ))),
     }
 }

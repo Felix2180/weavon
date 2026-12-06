@@ -139,7 +139,7 @@ impl Parser<'_> {
                     }),
                     _ => false,
                 };
-                if self.blank || self.is_last_line || full || self.table_row().is_none() {
+                if self.blank || full || self.table_row().is_none() {
                     Continue::NotMatched
                 } else {
                     Continue::Matched

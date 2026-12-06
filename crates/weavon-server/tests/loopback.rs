@@ -125,7 +125,7 @@ fn post(server: &ServerHandle, path: &str, accept: &str, body: Value) -> Reply {
 #[test]
 fn version_and_head() {
     let server = server();
-    for (method, body) in [("GET", "3.13"), ("HEAD", "")] {
+    for (method, body) in [("GET", "3.14"), ("HEAD", "")] {
         let reply = request(
             &server,
             format!("{method} /version HTTP/1.1\r\nHost: localhost\r\n\r\n"),
@@ -150,7 +150,7 @@ fn babelmark_query_order_and_decoding() {
     );
     assert_eq!(
         reply.json(),
-        json!({"html":"<p>café test+</p>","version":"3.13"})
+        json!({"html":"<p>café test+</p>","version":"3.14"})
     );
     let reply = request(
         &server,
@@ -750,7 +750,7 @@ fn image_extension_applies_to_markdown_images() {
 fn http_10_accepts_requests_without_host() {
     let server = server();
     let reply = request(&server, "GET /version HTTP/1.0\r\n\r\n");
-    assert_eq!((reply.status, reply.body()), (200, "3.13"));
+    assert_eq!((reply.status, reply.body()), (200, "3.14"));
 }
 
 #[test]
@@ -1313,7 +1313,7 @@ fn compat_mode_answers_native_routes_with_the_pandoc_404() {
 fn native_mode_keeps_the_pandoc_routes() {
     let server = native_server();
     let reply = request(&server, "GET /version HTTP/1.1\r\nHost: localhost\r\n\r\n");
-    assert_eq!((reply.status, reply.body()), (200, "3.13"));
+    assert_eq!((reply.status, reply.body()), (200, "3.14"));
     let reply = post(&server, "/", "application/json", json!({"text":"*hi*"}));
     assert_eq!(reply.json()["output"], "<p><em>hi</em></p>");
     let reply = raw_reply(
@@ -1826,20 +1826,20 @@ fn http_11_requests_share_one_connection() {
         "GET /version HTTP/1.1\r\nHost: localhost\r\n\r\n",
         false,
     );
-    assert_eq!((reply.status, reply.body()), (200, "3.13"));
+    assert_eq!((reply.status, reply.body()), (200, "3.14"));
     assert_eq!(reply.header("Connection"), None);
     let reply = send(
         &mut stream,
         "GET /version HTTP/1.1\r\nHost: localhost\r\nAccept: application/json\r\n\r\n",
         false,
     );
-    assert_eq!((reply.status, reply.json()), (200, json!("3.13")));
+    assert_eq!((reply.status, reply.json()), (200, json!("3.14")));
     let reply = send(
         &mut stream,
         "GET /version HTTP/1.1\r\nHost: localhost\r\nAccept: text/plain\r\n\r\n",
         false,
     );
-    assert_eq!((reply.status, reply.body()), (200, "3.13"));
+    assert_eq!((reply.status, reply.body()), (200, "3.14"));
     // A 404 is a normal response: the connection stays open.
     let reply = send(
         &mut stream,

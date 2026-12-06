@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "cmd-AA-alone#read": {
       "key": "3212fe984d9e2044",
@@ -939,9 +939,9 @@
     },
     "cmd-addtocounter-optional#read": {
       "key": "14ce9d5c660964b2",
-      "exit": 0,
-      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[]}\n",
-      "stderr": ""
+      "exit": 64,
+      "stdout": "",
+      "stderr": "Error at (line 1, column 14):\nunexpected [\n\\addtocounter[opt]{page}{2}\n             ^\n"
     },
     "cmd-addtocounter-para#read": {
       "key": "932258e94159e47b",

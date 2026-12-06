@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "syntax-000#e2e:json": {
       "key": "efe596a62708321f",
@@ -317,13 +317,13 @@
       "key": "381ca9bef9199b05",
       "exit": 64,
       "stdout": "",
-      "stderr": "JSON parse error: Unespected control character while parsing string literal\n"
+      "stderr": "JSON parse error: Unexpected control character while parsing string literal\n"
     },
     "syntax-026#read": {
       "key": "381ca9bef9199b05",
       "exit": 64,
       "stdout": "",
-      "stderr": "JSON parse error: Unespected control character while parsing string literal\n"
+      "stderr": "JSON parse error: Unexpected control character while parsing string literal\n"
     },
     "syntax-027#e2e:json": {
       "key": "6612d0fbc1093e91",
@@ -701,13 +701,13 @@
       "key": "fbb7dafaf4358636",
       "exit": 64,
       "stdout": "",
-      "stderr": "JSON parse error: Unespected control character while parsing string literal\n"
+      "stderr": "JSON parse error: Unexpected control character while parsing string literal\n"
     },
     "syntax-058#read": {
       "key": "fbb7dafaf4358636",
       "exit": 64,
       "stdout": "",
-      "stderr": "JSON parse error: Unespected control character while parsing string literal\n"
+      "stderr": "JSON parse error: Unexpected control character while parsing string literal\n"
     },
     "syntax-059#e2e:json": {
       "key": "c2d25fd9bac7ff9e",

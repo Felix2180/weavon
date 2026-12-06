@@ -226,7 +226,10 @@ impl<'a> Fetcher<'a> {
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
         {
-            headers.push(("User-Agent".into(), "pandoc/3.13".into()));
+            headers.push((
+                "User-Agent".into(),
+                format!("pandoc/{}", weavon_core::PANDOC_VERSION).into(),
+            ));
         }
         match self.host().fetch_url(request_url, &headers) {
             Ok((bytes, mime)) => self.finish(

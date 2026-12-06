@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "accent-01-01#read": {
       "key": "2d1f66a50413558d",
@@ -9641,25 +9641,25 @@
       "key": "a69b938a9c1d80bc",
       "exit": 64,
       "stdout": "",
-      "stderr": "Error at (line 1, column 9):\nunexpected Tok (line 1, column 9) Symbol \"}\"\nexpecting end of input\nabc\\\n        ^\n"
+      "stderr": "Error at (line 2, column 4):\nunexpected Tok (line 2, column 4) Symbol \"}\"\nexpecting end of input\nde }\n   ^\n"
     },
     "lines-01-02#read": {
       "key": "104df5f722813549",
       "exit": 64,
       "stdout": "",
-      "stderr": "Error at (line 3, column 9):\nunexpected Tok (line 3, column 9) Symbol \"}\"\nexpecting end of input\nabc\\\n        ^\n"
+      "stderr": "Error at (line 4, column 4):\nunexpected Tok (line 4, column 4) Symbol \"}\"\nexpecting end of input\nde }\n   ^\n"
     },
     "lines-02-01#read": {
       "key": "27d183cb859e189e",
       "exit": 64,
       "stdout": "",
-      "stderr": "Error at (line 2, column 3):\nunexpected Tok (line 2, column 3) Symbol \"}\"\nexpecting end of input\nde\n  ^\n"
+      "stderr": "Error at (line 3, column 3):\nunexpected Tok (line 3, column 3) Symbol \"}\"\nexpecting end of input\nf }\n  ^\n"
     },
     "lines-02-02#read": {
       "key": "48938c5a8ca47f8b",
       "exit": 64,
       "stdout": "",
-      "stderr": "Error at (line 4, column 3):\nunexpected Tok (line 4, column 3) Symbol \"}\"\nexpecting end of input\nde\n  ^\n"
+      "stderr": "Error at (line 5, column 3):\nunexpected Tok (line 5, column 3) Symbol \"}\"\nexpecting end of input\nf }\n  ^\n"
     },
     "lines-03-01#read": {
       "key": "3de38caec47a114f",
@@ -9677,25 +9677,25 @@
       "key": "d4f503240b3f83aa",
       "exit": 64,
       "stdout": "",
-      "stderr": "Error at (line 1, column 11):\nunexpected Tok (line 1, column 11) Symbol \"}\"\nexpecting end of input\nabc\\\n          ^\n"
+      "stderr": "Error at (line 2, column 6):\nunexpected Tok (line 2, column 6) Symbol \"}\"\nexpecting end of input\n  de }\n     ^\n"
     },
     "lines-04-02#read": {
       "key": "7dda549e0d604213",
       "exit": 64,
       "stdout": "",
-      "stderr": "Error at (line 3, column 11):\nunexpected Tok (line 3, column 11) Symbol \"}\"\nexpecting end of input\nabc\\\n          ^\n"
+      "stderr": "Error at (line 4, column 6):\nunexpected Tok (line 4, column 6) Symbol \"}\"\nexpecting end of input\n  de }\n     ^\n"
     },
     "lines-05-01#read": {
       "key": "7a135de2d5cfc7ae",
       "exit": 64,
       "stdout": "",
-      "stderr": "Error at (line 2, column 5):\nunexpected <\nb\\\n    ^\n"
+      "stderr": "Error at (line 4, column 5):\nunexpected <\n\\def<{x}\n    ^\n"
     },
     "lines-05-02#read": {
       "key": "af66c138ab1e2c01",
       "exit": 64,
       "stdout": "",
-      "stderr": "Error at (line 4, column 5):\nunexpected <\nb\\\n    ^\n"
+      "stderr": "Error at (line 6, column 5):\nunexpected <\n\\def<{x}\n    ^\n"
     },
     "lines-06-01#read": {
       "key": "f610f774e8290d19",

@@ -68,7 +68,7 @@ fn cgi_version_argument_prints_the_version_banner() -> io::Result<()> {
         .env("QUERY_STRING", "--version")
         .output()?;
     assert!(output.status.success());
-    assert!(output.stdout.starts_with(b"pandoc 3.13\n"));
+    assert!(output.stdout.starts_with(b"pandoc 3.14\n"));
     Ok(())
 }
 

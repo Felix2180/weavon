@@ -52,7 +52,6 @@ impl Parser<'_> {
             },
         };
         match rest.get(marker_len) {
-            None if self.is_last_line => return Start::None,
             None | Some(b' ' | b'\t') => {}
             _ => return Start::None,
         }

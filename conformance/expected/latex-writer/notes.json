@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "note-0#e2e:latex": {
       "key": "190c0f2b7eebccf6",
@@ -148,7 +148,7 @@
     "note-16#e2e:latex": {
       "key": "607222d600d0445c",
       "exit": 0,
-      "stdout": "\\begin{description}\n\\tightlist\n\\item[Term\\footnotemark{}]\ndef\n\\end{description}\n\\footnotetext{term note}\n",
+      "stdout": "\\begin{description}\n\\tightlist\n\\item[Term\\pandocfootnotemark{1}]\ndef\n\\end{description}\n\\pandocfootnotetext{1}{term note}\n",
       "stderr": ""
     },
     "note-16#read": {
@@ -160,7 +160,7 @@
     "note-16#write:latex": {
       "key": "9f6dd718f4b09ed4",
       "exit": 0,
-      "stdout": "\\begin{description}\n\\tightlist\n\\item[Term\\footnotemark{}]\ndef\n\\end{description}\n\\footnotetext{term note}\n",
+      "stdout": "\\begin{description}\n\\tightlist\n\\item[Term\\pandocfootnotemark{1}]\ndef\n\\end{description}\n\\pandocfootnotetext{1}{term note}\n",
       "stderr": ""
     },
     "note-17#e2e:latex": {

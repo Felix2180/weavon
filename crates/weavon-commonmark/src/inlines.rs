@@ -866,6 +866,7 @@ fn delims_match(open: &Run, close: &Run) -> bool {
     open.can_open
         && close.can_close
         && open.ch == close.ch
+        && (open.spec.single.is_some() || open.count.min(close.count) >= 2)
         && (!both || close.orig.is_multiple_of(3) || !(open.orig + close.orig).is_multiple_of(3))
 }
 

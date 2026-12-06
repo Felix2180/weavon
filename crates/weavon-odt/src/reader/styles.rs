@@ -41,6 +41,10 @@ pub struct TextProps {
 pub struct StyleDef {
     /// Parent style name (`style:parent-style-name`).
     pub parent: Option<String>,
+    /// Optional human-readable display name (`style:display-name`).
+    pub display_name: Option<String>,
+    /// True when defined under `<office:automatic-styles>`.
+    pub is_automatic: bool,
     /// The style names a list style. Its margin gives the list indentation.
     pub is_list_paragraph: bool,
     /// Direct text properties declared on this style.
@@ -102,8 +106,10 @@ impl StyleTable {
         let mut table = Self::default();
         for root in roots {
             for child in root.elements() {
-                if is_el(child, OFFICE, "styles") || is_el(child, OFFICE, "automatic-styles") {
-                    table.load_style_container(child);
+                if is_el(child, OFFICE, "styles") {
+                    table.load_style_container(child, false);
+                } else if is_el(child, OFFICE, "automatic-styles") {
+                    table.load_style_container(child, true);
                 }
             }
         }
@@ -120,11 +126,12 @@ impl StyleTable {
         table
     }
 
-    fn load_style_container(&mut self, container: &XmlElement) {
+    fn load_style_container(&mut self, container: &XmlElement, is_automatic: bool) {
         for child in container.elements() {
             if is_el(child, STYLE, "style") {
                 if let Some(name) = child.attr(STYLE, "name") {
-                    let def = parse_style_def(child);
+                    let mut def = parse_style_def(child);
+                    def.is_automatic = is_automatic;
                     self.styles.insert(name.to_owned(), def);
                 }
             } else if is_el(child, TEXT, "list-style")
@@ -146,6 +153,32 @@ impl StyleTable {
     /// Returns `true` if `name` is an inline code style (`Source_20_Text` or `Source_Text`).
     pub fn is_inline_code(&self, name: &str) -> bool {
         matches!(name, "Source_20_Text" | "Source_Text")
+    }
+
+    /// Returns the named style for `custom-style` under `+styles`, resolving
+    /// through automatic styles to the first named style (skipping `Standard`).
+    pub fn custom_style_name(&self, name: &str, max_depth: usize) -> Option<String> {
+        let mut seen = HashSet::new();
+        let mut current = name;
+        for _ in 0..=max_depth.max(1) {
+            if !seen.insert(current) {
+                return None;
+            }
+            let style = self.styles.get(current)?;
+            if !style.is_automatic {
+                if current == "Standard" || style.display_name.as_deref() == Some("Standard") {
+                    return None;
+                }
+                return Some(
+                    style
+                        .display_name
+                        .clone()
+                        .unwrap_or_else(|| current.replace("_20_", " ")),
+                );
+            }
+            current = style.parent.as_deref()?;
+        }
+        None
     }
 
     /// Returns the cached properties of a paragraph style.
@@ -212,6 +245,8 @@ fn is_preformatted(name: &str) -> bool {
 fn parse_style_def(el: &XmlElement) -> StyleDef {
     let mut def = StyleDef {
         parent: el.attr(STYLE, "parent-style-name").map(str::to_owned),
+        display_name: el.attr(STYLE, "display-name").map(str::to_owned),
+        is_automatic: false,
         is_list_paragraph: el
             .attr(STYLE, "list-style-name")
             .is_some_and(|name| !name.is_empty()),

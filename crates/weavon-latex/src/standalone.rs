@@ -54,6 +54,7 @@ pub(crate) struct Usage {
     /// Literate Haskell code, which also needs `listings`.
     pub(crate) lhs: bool,
     pub(crate) cancel: bool,
+    pub(crate) deferred_notes: bool,
 }
 
 /// The classes that have chapters.
@@ -323,6 +324,7 @@ impl LatexWriter<'_> {
             ("verbatim-in-note", self.usage.verbatim_in_note),
             ("csl-refs", self.usage.csl_refs),
             ("cancel", self.usage.cancel),
+            ("deferred-notes", self.usage.deferred_notes),
             ("zero-width-non-joiner", zero_width_non_joiner),
             ("section-titles", true),
         ] {

@@ -429,12 +429,27 @@ pub(super) fn abbreviations(
                 .map_err(|error| io_error(path, "withBinaryFile", &error))?;
             (path.as_str(), bytes)
         }
-        // Pandoc reads the file `abbreviations` of the user data folder, also
-        // under `--sandbox`; its UTF-8 error names the empty name.
-        None => match context.host().read_file(&data_abbreviations(data_dir)) {
-            Ok(bytes) => ("", bytes),
-            Err(_) => return Ok(Abbreviations::default()),
-        },
+        // Pandoc reads the file `abbreviations` of the user data folder or
+        // `PANDOC_DATA_DIRS`, also under `--sandbox`; its UTF-8 error names the empty name.
+        None => {
+            let extra: Vec<String> = context
+                .state
+                .data_dirs
+                .iter()
+                .map(|d| d.as_str().to_owned())
+                .collect();
+            let mut found = None;
+            for dir in std::iter::once(data_dir).chain(extra.iter().map(String::as_str)) {
+                if let Ok(bytes) = context.host().read_file(&data_abbreviations(dir)) {
+                    found = Some(bytes);
+                    break;
+                }
+            }
+            match found {
+                Some(bytes) => ("", bytes),
+                None => return Ok(Abbreviations::default()),
+            }
+        }
     };
     check_utf8(name, &bytes)?;
     let text = decode_owned(name, bytes, context);
@@ -557,15 +572,18 @@ impl SandboxHost {
         if settings.syntax_highlighting.ends_with(".theme") {
             permitted.insert(settings.syntax_highlighting.clone());
         }
-        // The sandbox does not limit the search of the user data folder.
-        permitted.extend(
-            settings
-                .metadata_files
-                .iter()
-                .filter(|path| stays_in_metadata_directory(path))
-                .map(|path| data_metadata_file(path, data_dir)),
-        );
-        permitted.insert(data_abbreviations(data_dir));
+        // The sandbox does not limit the search of the user data folder or PANDOC_DATA_DIRS.
+        let extra_data_dirs = crate::pandoc_data_dirs();
+        for dir in std::iter::once(data_dir).chain(extra_data_dirs.iter().map(String::as_str)) {
+            permitted.extend(
+                settings
+                    .metadata_files
+                    .iter()
+                    .filter(|path| stays_in_metadata_directory(path))
+                    .map(|path| data_metadata_file(path, dir)),
+            );
+            permitted.insert(data_abbreviations(dir));
+        }
         // `--resolve-citations` names the citation lockfile: `lockfile`
         // mode reads it with no network access.
         if settings.native.mode.is_native()
@@ -584,7 +602,12 @@ impl SandboxHost {
         let path_variable = std::env::var("PATH").unwrap_or_default();
         for filter in &settings.filters {
             if let Filter::Json(path) = filter {
-                permitted.extend(crate::filter::candidates(path, data_dir, &path_variable));
+                permitted.extend(crate::filter::candidates_with_extra(
+                    path,
+                    data_dir,
+                    &extra_data_dirs,
+                    &path_variable,
+                ));
             }
         }
         SandboxHost {

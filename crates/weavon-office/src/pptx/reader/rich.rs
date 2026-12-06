@@ -31,6 +31,7 @@ pub(super) struct RichText<'a> {
     pub slides: &'a HashMap<String, usize>,
     pub xml_limits: XmlLimits,
     pub max_depth: usize,
+    pub native: bool,
 }
 
 /// The formatting of one run.
@@ -91,7 +92,7 @@ impl RichText<'_> {
             let (kind, level) = paragraph_kind(para, list_default);
             if kind == Kind::Para {
                 close_lists(&mut open, 0, output);
-                if !inlines.is_empty() {
+                if !inlines.is_empty() || !self.native {
                     output.push(Block::Para(inlines));
                 }
                 continue;
@@ -125,7 +126,7 @@ impl RichText<'_> {
         let mut paragraphs: Vec<_> = body
             .children_ns(A, "p")
             .map(|para| self.paragraph(para))
-            .filter(|inlines| !inlines.is_empty())
+            .filter(|inlines| !self.native || !inlines.is_empty())
             .collect();
         match paragraphs.len() {
             0 => Vec::new(),
@@ -153,7 +154,7 @@ impl RichText<'_> {
 
     /// Returns the inlines of the paragraph `para`.
     fn paragraph(&self, para: &XmlElement) -> Vec<Inline> {
-        let mut pieces: Vec<(Option<Text>, Piece)> = Vec::new();
+        let mut pieces: Vec<(Option<(Text, Text)>, Piece)> = Vec::new();
         let mut stack = vec![para.elements()];
         while let Some(children) = stack.last_mut() {
             let Some(child) = children.next() else {
@@ -167,7 +168,10 @@ impl RichText<'_> {
                     if let Some(text) = text.filter(|text| !text.is_empty()) {
                         pieces.push((
                             props.and_then(|props| self.link(props)),
-                            Piece::Text(props.map(style).unwrap_or_default(), text.into()),
+                            Piece::Text(
+                                props.map(|p| style(p, self.native)).unwrap_or_default(),
+                                text.into(),
+                            ),
                         ));
                     }
                 }
@@ -187,10 +191,10 @@ impl RichText<'_> {
                 _ => {}
             }
         }
-        build_inlines(pieces)
+        build_inlines(pieces, self.native)
     }
 
-    fn math(&self, element: &XmlElement, pieces: &mut Vec<(Option<Text>, Piece)>) {
+    fn math(&self, element: &XmlElement, pieces: &mut Vec<(Option<(Text, Text)>, Piece)>) {
         if element.name.ns.as_deref() != Some(MATH) {
             return;
         }
@@ -224,19 +228,23 @@ impl RichText<'_> {
         weavon_docx::omml_xml_to_tex(&xml, &self.xml_limits, self.max_depth)
     }
 
-    /// Returns the target of the `a:hlinkClick` of a run.
-    fn link(&self, props: &XmlElement) -> Option<Text> {
+    /// Returns the relationship id and target of the `a:hlinkClick` of a run.
+    fn link(&self, props: &XmlElement) -> Option<(Text, Text)> {
         let click = props.child(A, "hlinkClick")?;
-        let rel = self.rels.get(rel_attr(click, "id")?)?;
-        if rel.external {
-            return Some(rel.target.clone());
+        let id = rel_attr(click, "id")?;
+        let rel = self.rels.get(id)?;
+        if rel.external || rel.target.starts_with('#') {
+            return Some((id.into(), rel.target.clone()));
+        }
+        if !self.native {
+            return None;
         }
         let action = click.attr_unqualified("action").unwrap_or_default();
         if !action.contains("hlinksldjump") {
             return None;
         }
         let number = self.slides.get(&internal_target(self.path, rel)?)?;
-        Some(format!("#slide-{number}").into())
+        Some((id.into(), format!("#slide-{number}").into()))
     }
 }
 
@@ -336,7 +344,7 @@ pub(super) fn chosen_shapes(element: &XmlElement) -> Option<&XmlElement> {
         .flatten()
 }
 
-fn style(props: &XmlElement) -> Style {
+fn style(props: &XmlElement, native: bool) -> Style {
     let on = |name| matches!(props.attr_unqualified(name), Some("1" | "true"));
     let typeface = props
         .child(A, "latin")
@@ -349,9 +357,10 @@ fn style(props: &XmlElement) -> Style {
     Style {
         bold: on("b"),
         italic: on("i"),
-        underline: props
-            .attr_unqualified("u")
-            .is_some_and(|value| value != "none"),
+        underline: native
+            && props
+                .attr_unqualified("u")
+                .is_some_and(|value| value != "none"),
         strike: props
             .attr_unqualified("strike")
             .is_some_and(|value| value != "noStrike"),
@@ -397,17 +406,23 @@ fn used_namespaces(element: &XmlElement) -> Vec<(Option<Arc<str>>, Arc<str>)> {
 
 /// Groups the pieces of a paragraph into inlines: runs with one link become
 /// one `Link`, and adjacent runs with one style become one formatted span.
-fn build_inlines(pieces: Vec<(Option<Text>, Piece)>) -> Vec<Inline> {
+fn build_inlines(pieces: Vec<(Option<(Text, Text)>, Piece)>, native: bool) -> Vec<Inline> {
     let mut output = Vec::new();
     let mut pieces = pieces.into_iter().peekable();
     while let Some((link, piece)) = pieces.next() {
         let mut group = vec![piece];
-        while let Some((_, next)) = pieces.next_if(|(next, _)| *next == link) {
+        while let Some((_, next)) = pieces.next_if(|(next, _)| {
+            if native {
+                next.as_ref().map(|(_, u)| u) == link.as_ref().map(|(_, u)| u)
+            } else {
+                *next == link
+            }
+        }) {
             group.push(next);
         }
         let content = styled_inlines(group);
         match link {
-            Some(url) => {
+            Some((_, url)) => {
                 let (before, inner, after) = split_spaces(content);
                 output.extend(before);
                 output.push(Inline::link(
@@ -420,7 +435,7 @@ fn build_inlines(pieces: Vec<(Option<Text>, Piece)>) -> Vec<Inline> {
             None => output.extend(content),
         }
     }
-    normalize_spaces(output)
+    normalize_spaces(output, native)
 }
 
 fn styled_inlines(pieces: Vec<Piece>) -> Vec<Inline> {
@@ -517,14 +532,18 @@ fn split_spaces(mut inlines: Vec<Inline>) -> (Vec<Inline>, Vec<Inline>, Vec<Inli
 }
 
 /// Removes repeated spaces and the spaces at the two ends of a paragraph.
-fn normalize_spaces(inlines: Vec<Inline>) -> Vec<Inline> {
+fn normalize_spaces(inlines: Vec<Inline>, native: bool) -> Vec<Inline> {
     let mut output: Vec<Inline> = Vec::with_capacity(inlines.len());
     for inline in inlines {
         let space = inline == Inline::Space;
-        let after_space = matches!(
-            output.last(),
-            None | Some(Inline::Space | Inline::LineBreak)
-        );
+        let after_space = if native {
+            matches!(
+                output.last(),
+                None | Some(Inline::Space | Inline::LineBreak)
+            )
+        } else {
+            matches!(output.last(), Some(Inline::Space | Inline::LineBreak))
+        };
         if space && after_space {
             continue;
         }

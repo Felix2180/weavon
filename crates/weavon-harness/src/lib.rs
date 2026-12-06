@@ -49,7 +49,7 @@ Options:
   --timeout SECONDS   The wall-time limit for one program run. Default: 600.
   --root DIR          The repository root. Default: the current directory.
 
-record and verify-oracle need the oracle: Pandoc 3.13.
+record and verify-oracle need the oracle: Pandoc 3.14.
 ";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -208,7 +208,7 @@ impl Session {
             match &self.config.oracle {
                 Some(path) => path.clone(),
                 None => PathBuf::from(std::env::var("WEAVON_ORACLE_PANDOC").map_err(
-                    |_| "set WEAVON_ORACLE_PANDOC or --oracle to the Pandoc 3.13 program",
+                    |_| "set WEAVON_ORACLE_PANDOC or --oracle to the Pandoc 3.14 program",
                 )?),
             };
         Ok(Program {

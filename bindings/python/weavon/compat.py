@@ -35,7 +35,7 @@ __all__ = [
     "get_pandoc_version",
 ]
 
-PANDOC_VERSION = "3.13"
+PANDOC_VERSION = "3.14"
 """The Pandoc version whose output the functions match."""
 
 SUPPORTED_EXTRA_ARGS = ("--pdf-engine=embedded", "-s", "--standalone")

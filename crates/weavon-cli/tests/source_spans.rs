@@ -266,16 +266,16 @@ mod filters {
         let out = run(&work, &["--filter", &filter, "-t", "plain"], "x\n");
         assert_eq!(
             text(&out.stdout),
-            "3.13/1.23.1.2\n",
+            "3.14/1.23.1.2\n",
             "{}",
             text(&out.stderr)
         );
         let out = run(
             &work,
-            &["--compat=pandoc-3.13", "--filter", &filter, "-t", "plain"],
+            &["--compat=pandoc-3.14", "--filter", &filter, "-t", "plain"],
             "x\n",
         );
-        assert_eq!(text(&out.stdout), "3.13/\n");
+        assert_eq!(text(&out.stdout), "3.14/\n");
     }
 }
 
@@ -285,7 +285,7 @@ fn lua_filters_see_and_compare_the_versions() {
     work.write(
         "v.lua",
         r#"
-assert(tostring(PANDOC_VERSION) == "3.13")
+assert(tostring(PANDOC_VERSION) == "3.14")
 assert(tostring(PANDOC_API_VERSION) == "1.23.1.2")
 assert(PANDOC_API_VERSION >= "1.23")
 assert(PANDOC_API_VERSION >= {1, 23, 1})
@@ -321,11 +321,11 @@ fn a_failed_lua_version_check_names_the_filter_and_the_versions() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("expected version 3.99 or newer, got 3.13"),
+        stderr.contains("expected version 3.99 or newer, got 3.14"),
         "{stderr}"
     );
     assert!(
-        stderr.contains("PANDOC_VERSION is 3.13 and PANDOC_API_VERSION is 1.23.1.2"),
+        stderr.contains("PANDOC_VERSION is 3.14 and PANDOC_API_VERSION is 1.23.1.2"),
         "{stderr}"
     );
     // Compat mode keeps the text of Pandoc.

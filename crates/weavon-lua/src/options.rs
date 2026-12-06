@@ -40,7 +40,9 @@ pub(crate) fn default_writer_options(format: &str) -> WriterOptions {
     let text = |value: &str| Val::Simple(weavon_layout::literal(value));
     options.variables.insert("curdir", text(&current));
     options.variables.insert("outputfile", text("-"));
-    options.variables.insert("pandoc-version", text("3.13"));
+    options
+        .variables
+        .insert("pandoc-version", text(weavon_core::PANDOC_VERSION));
     options
         .variables
         .insert("sourcefile", Val::List(vec![text("-")]));

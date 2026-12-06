@@ -46,7 +46,7 @@ pub struct ServerConfig {
     pub timeout_secs: u64,
     /// The local address on which to listen.
     pub bind_addr: String,
-    /// The server mode. [`CompatMode::Pandoc3_13`], the default, serves only
+    /// The server mode. [`CompatMode::Pandoc3_14`], the default, serves only
     /// the Pandoc 3.13 routes. [`CompatMode::Native`] also serves `/healthz`,
     /// `/metrics` and the `/v1/` routes.
     pub compat: CompatMode,
@@ -81,7 +81,7 @@ impl Default for ServerConfig {
             port: 3030,
             timeout_secs: 2,
             bind_addr: "0.0.0.0".into(),
-            compat: CompatMode::Pandoc3_13,
+            compat: CompatMode::Pandoc3_14,
             lua_filters: BTreeMap::new(),
             allow_inline_lua_filters: false,
         }

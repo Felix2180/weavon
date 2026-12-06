@@ -202,11 +202,28 @@ pub(super) fn styles(
         .map(|(index, source)| {
             let bytes = if defaults {
                 let limit = usize::try_from(context.limits.max_resource_size).unwrap_or(usize::MAX);
-                let from_data = context.state.user_data_dir.clone().map(|dir| {
-                    context
+                let dirs: Vec<String> = context
+                    .state
+                    .all_data_dirs()
+                    .map(ToOwned::to_owned)
+                    .collect();
+                let mut from_data = None;
+                for dir in dirs {
+                    match context
                         .host()
                         .read_file_limited(&path::join(&dir, &source), limit)
-                });
+                    {
+                        Ok(bytes) => {
+                            from_data = Some(Ok(bytes));
+                            break;
+                        }
+                        Err(error) if error.kind() == ErrorKind::FileTooLarge => {
+                            from_data = Some(Err(error));
+                            break;
+                        }
+                        Err(_) => {}
+                    }
+                }
                 match from_data {
                     Some(Ok(bytes)) => bytes,
                     Some(Err(error)) if error.kind() == ErrorKind::FileTooLarge => {

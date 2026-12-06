@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "cite-citeproc#e2e:latex": {
       "key": "d71dc38355928312",
@@ -598,7 +598,7 @@
     "note-in-note#e2e:latex": {
       "key": "d0a8f6016c572d16",
       "exit": 0,
-      "stdout": "a\\footnote{b\\footnotemark{}}\n\\footnotetext{c}\n",
+      "stdout": "a\\footnote{b\\pandocfootnotemark{1}}\n\\pandocfootnotetext{1}{c}\n",
       "stderr": ""
     },
     "note-in-note#read": {
@@ -610,7 +610,7 @@
     "note-in-note#write:latex": {
       "key": "55a3f4de256d8c4e",
       "exit": 0,
-      "stdout": "a\\footnote{b\\footnotemark{}}\n\\footnotetext{c}\n",
+      "stdout": "a\\footnote{b\\pandocfootnotemark{1}}\n\\pandocfootnotetext{1}{c}\n",
       "stderr": ""
     },
     "ol-decimal-default-delim#e2e:latex": {

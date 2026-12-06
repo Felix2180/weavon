@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "abbreviations-file#cmd": {
       "key": "d6a3baaa2be84a6a",
@@ -172,7 +172,7 @@
     "filter-environment#cmd": {
       "key": "efb0c9dc5343386f",
       "exit": 0,
-      "stdout": "[ Para\n    [ Str\n        \"3.13 {'extensions':['all_symbols_escapable','auto_identifiers','backtick_code_blocks','blank_before_blockquote','blank_before_header','bracketed_spans','citations','definition_lists','east_asian_line_breaks','escaped_line_breaks','example_lists','fancy_lists','fenced_code_attributes','fenced_code_blocks','fenced_divs','footnotes','grid_tables','header_attributes','table_attributes','implicit_figures','implicit_header_references','inline_code_attributes','inline_notes','intraword_underscores','latex_macros','line_blocks','link_attributes','markdown_in_html_blocks','multiline_tables','native_divs','native_spans','pandoc_title_block','pipe_tables','raw_attribute','raw_html','raw_tex','shortcut_reference_links','simple_tables','space_in_atx_header','startnum','strikeout','subscript','superscript','task_lists','table_captions','tex_math_dollars','yaml_metadata_block'],'standalone':false,'columns':50,'tab-stop':2,'indented-code-classes':['x'] :'png','track-changes':'all-changes','strip-comments':true,'typst-inputs':[]}\"\n    ]\n]\n",
+      "stdout": "[ Para\n    [ Str\n        \"3.14 {'extensions':['all_symbols_escapable','auto_identifiers','backtick_code_blocks','blank_before_blockquote','blank_before_header','bracketed_spans','citations','definition_lists','east_asian_line_breaks','escaped_line_breaks','example_lists','fancy_lists','fenced_code_attributes','fenced_code_blocks','fenced_divs','footnotes','grid_tables','header_attributes','table_attributes','implicit_figures','implicit_header_references','inline_code_attributes','inline_notes','intraword_underscores','latex_macros','line_blocks','link_attributes','markdown_in_html_blocks','multiline_tables','native_divs','native_spans','pandoc_title_block','pipe_tables','raw_attribute','raw_html','raw_tex','shortcut_reference_links','simple_tables','space_in_atx_header','startnum','strikeout','subscript','superscript','task_lists','table_captions','tex_math_dollars','yaml_metadata_block'],'standalone':false,'columns':50,'tab-stop':2,'indented-code-classes':['x'] :'png','track-changes':'all-changes','strip-comments':true,'typst-inputs':[]}\"\n    ]\n]\n",
       "stderr": ""
     },
     "filter-environment-stays-with-the-filter#cmd": {

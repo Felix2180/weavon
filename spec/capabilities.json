@@ -59,8 +59,8 @@
     "autolink_bare_uris": {
       "status": "passing",
       "units": {
-        "passing": 9,
-        "total": 9
+        "passing": 10,
+        "total": 10
       }
     },
     "backtick_code_blocks": {
@@ -269,8 +269,8 @@
     "intraword_underscores": {
       "status": "passing",
       "units": {
-        "passing": 4,
-        "total": 4
+        "passing": 5,
+        "total": 5
       }
     },
     "latex_macros": {
@@ -318,15 +318,15 @@
     "markdown_attribute": {
       "status": "passing",
       "units": {
-        "passing": 135,
-        "total": 135
+        "passing": 184,
+        "total": 184
       }
     },
     "markdown_in_html_blocks": {
       "status": "passing",
       "units": {
-        "passing": 14,
-        "total": 14
+        "passing": 16,
+        "total": 16
       }
     },
     "mmd_header_identifiers": {
@@ -465,8 +465,8 @@
     "smart": {
       "status": "passing",
       "units": {
-        "passing": 2475,
-        "total": 2475
+        "passing": 2476,
+        "total": 2476
       }
     },
     "smart_quotes": {
@@ -825,12 +825,12 @@
     },
     "markdown": {
       "end_to_end": {
-        "passing": 1847,
-        "total": 1847
+        "passing": 1851,
+        "total": 1851
       },
       "read": {
-        "passing": 2921,
-        "total": 2921
+        "passing": 3091,
+        "total": 3091
       },
       "status": "passing"
     },
@@ -843,15 +843,15 @@
     },
     "markdown_mmd": {
       "read": {
-        "passing": 16,
-        "total": 16
+        "passing": 19,
+        "total": 19
       },
       "status": "passing"
     },
     "markdown_phpextra": {
       "read": {
-        "passing": 19,
-        "total": 19
+        "passing": 20,
+        "total": 20
       },
       "status": "passing"
     },
@@ -1780,7 +1780,7 @@
       }
     }
   },
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "output_formats": {
     "ansi": {
       "end_to_end": {
@@ -2136,13 +2136,13 @@
     },
     "html": {
       "end_to_end": {
-        "passing": 970,
-        "total": 970
+        "passing": 974,
+        "total": 974
       },
       "status": "passing",
       "write": {
-        "passing": 970,
-        "total": 970
+        "passing": 974,
+        "total": 974
       }
     },
     "html4": {
@@ -2649,8 +2649,8 @@
       "passing": 75
     },
     "units": {
-      "passing": 65891,
-      "total": 65937
+      "passing": 66073,
+      "total": 66119
     }
   }
 }

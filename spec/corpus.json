@@ -1,9 +1,9 @@
 {
- "program": "pandoc 3.13",
- "oracle": "pandoc 3.13",
- "program_path": "target/debug/randoc",
- "program_sha256": "141355f8ca3f28fe8e11120907ac6cff3734be9beed6126477aacf32b8c9c3b2",
- "oracle_sha256": "8f17378a70e46eed7b63b5433fff6f5a0802f92659aa5782418548e0ca4a8e44",
+ "program": "pandoc 3.14",
+ "oracle": "pandoc 3.14",
+ "program_path": "target/debug/weavon",
+ "program_sha256": "9693b5f8507b7602843b6d8db4c5765e51639dc0f0f6c3250d90d5808105053d",
+ "oracle_sha256": "42ee145b4b12d449c6aa13cb3d7f8be31d6f3cc1637ef45d06fc68fa86b7fd98",
  "targets": [
   "json",
   "html",

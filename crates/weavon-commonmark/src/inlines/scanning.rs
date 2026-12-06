@@ -423,6 +423,14 @@ impl<'a, 'e> Parser<'a, 'e> {
                     }
                 }
                 Some(b'\\') => p += 1 + self.char_at(p + 1).map_or(0, char::len_utf8),
+                Some(b'%') => {
+                    while let Some(&b) = self.s.get(p) {
+                        p += 1;
+                        if b == b'\n' {
+                            break;
+                        }
+                    }
+                }
                 Some(b'{') => {
                     depth += 1;
                     if depth > 1000 {

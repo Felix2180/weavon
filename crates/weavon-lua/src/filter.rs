@@ -105,7 +105,7 @@ impl FilterEnvironment {
 
     /// Returns the environment of a conversion to `format` with the
     /// defaults of Pandoc: full mode, no input file, the resource path `.`,
-    /// the request header `User-Agent: pandoc/3.13`, the verbosity
+    /// the request header `User-Agent: pandoc/3.14`, the verbosity
     /// `WARNING`, the reader options of the input format `json` and the
     /// writer options of `format`.
     pub fn new(format: impl Into<Text>) -> Self {
@@ -119,7 +119,10 @@ impl FilterEnvironment {
             resource_path: vec![".".into()],
             source_url: None,
             user_data_dir: None,
-            request_headers: vec![("User-Agent".into(), "pandoc/3.13".into())],
+            request_headers: vec![(
+                "User-Agent".into(),
+                format!("pandoc/{}", weavon_core::PANDOC_VERSION).into(),
+            )],
             trace: false,
             verbosity: "WARNING".into(),
             mode: Mode::Full,

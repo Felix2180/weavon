@@ -87,15 +87,25 @@ fn load(context: &mut Context, tag: &str) -> Option<Table> {
 }
 
 fn user_table(context: &mut Context, tag: &str) -> Option<Table> {
-    let dir = context.state.user_data_dir.as_deref()?;
-    let path = if dir.is_empty() {
-        format!("translations/{tag}.yaml")
-    } else {
-        format!("{}/translations/{tag}.yaml", dir.trim_end_matches('/'))
-    };
+    let dirs: Vec<String> = context
+        .state
+        .all_data_dirs()
+        .map(ToOwned::to_owned)
+        .collect();
     let limit = usize::try_from(context.limits.max_resource_size).unwrap_or(usize::MAX);
-    let bytes = context.host().read_file_limited(&path, limit).ok()?;
-    parse_table(std::str::from_utf8(&bytes).ok()?)
+    for dir in dirs {
+        let path = if dir.is_empty() {
+            format!("translations/{tag}.yaml")
+        } else {
+            format!("{}/translations/{tag}.yaml", dir.trim_end_matches('/'))
+        };
+        if let Ok(bytes) = context.host().read_file_limited(&path, limit)
+            && let Some(table) = std::str::from_utf8(&bytes).ok().and_then(parse_table)
+        {
+            return Some(table);
+        }
+    }
+    None
 }
 
 /// Reads a flat map of single-line string labels.

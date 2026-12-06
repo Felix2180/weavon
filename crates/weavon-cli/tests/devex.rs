@@ -147,7 +147,10 @@ fn the_bash_script_completes_commands_options_and_values() {
             &["commonmark", "commonmark_x"],
         ),
         (&["weavon", "--pdf-engine", "emb"], &["embedded"]),
-        (&["weavon", "--compat", "=", "pan"], &["pandoc-3.13"]),
+        (
+            &["weavon", "--compat", "=", "pan"],
+            &["pandoc-3.14", "pandoc-3.13"],
+        ),
         (&["weavon", "completions", "p"], &["powershell"]),
         (&["weavon", "--math-s"], &["--math-svg"]),
     ];
@@ -509,7 +512,7 @@ fn setup_links_pandoc_and_unlinks_only_its_own_link() {
         .output()
         .expect("the link runs");
     assert!(
-        String::from_utf8_lossy(&version.stdout).starts_with("pandoc 3.13"),
+        String::from_utf8_lossy(&version.stdout).starts_with("pandoc 3.14"),
         "{version:?}"
     );
     let again = run(&work, &["setup", "--as-pandoc", "--dir", &dir], on_path);
@@ -762,7 +765,7 @@ fn version_fast_path_matches_worker_path_for_weavon_and_pandoc() {
         assert_eq!(pandoc_worker.code, 0, "{}", pandoc_worker.stderr);
         assert_eq!(pandoc_long.stdout, pandoc_short.stdout);
         assert_eq!(pandoc_long.stdout, pandoc_worker.stdout);
-        assert!(pandoc_long.stdout.starts_with("pandoc 3.13\n"));
+        assert!(pandoc_long.stdout.starts_with("pandoc 3.14\n"));
         assert_eq!(
             weavon_long.stdout.split_once('\n').map(|(_, rest)| rest),
             pandoc_long.stdout.split_once('\n').map(|(_, rest)| rest),

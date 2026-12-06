@@ -1878,7 +1878,7 @@ fn server_help_names_the_native_routes_only_in_native_mode() {
         "/healthz",
         "/metrics",
         "/v1/convert",
-        "--compat=pandoc-3.13",
+        "--compat=pandoc-3.14",
     ] {
         assert!(native.stdout.contains(text), "{text}");
     }

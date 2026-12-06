@@ -551,7 +551,7 @@ fn http_preserves_response_mime_and_resolves_css_from_the_request_url()
             headers,
             &[
                 ("X-Test".into(), "value".into()),
-                ("User-Agent".into(), "pandoc/3.13".into())
+                ("User-Agent".into(), "pandoc/3.14".into())
             ]
         );
     }

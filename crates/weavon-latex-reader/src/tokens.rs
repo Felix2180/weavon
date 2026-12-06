@@ -569,8 +569,6 @@ pub(crate) fn line_column_at(input: &str, byte_offset: usize) -> (u32, u32) {
 /// Result of tokenizing the primary document input.
 pub(crate) struct Tokenized {
     pub(crate) tokens: Vec<Tok>,
-    /// Byte offsets after escaped newlines that do not start a logical line.
-    pub(crate) skipped_line_starts: Vec<usize>,
     pub(crate) has_part: bool,
     pub(crate) has_chapter: bool,
     pub(crate) input_is_ascii: bool,
@@ -585,7 +583,6 @@ pub(crate) fn tokenize(
     let base_start = TextSpan::try_source(0, input.len())?.start;
     let input_is_ascii = input.is_ascii();
     let capacity = (input.len() * 2) / 5 + 32;
-    let mut skipped_line_starts = Vec::new();
     let mut tokenizer = Tokenizer {
         input,
         bytes: input.as_bytes(),
@@ -595,7 +592,6 @@ pub(crate) fn tokenize(
         literate_haskell,
         input_is_ascii,
         out: Vec::with_capacity(capacity),
-        skipped_line_starts: Some(&mut skipped_line_starts),
         line_end: 0,
         line_last: HashMap::new(),
         pool,
@@ -611,7 +607,6 @@ pub(crate) fn tokenize(
         tokens: tokenizer.out,
         has_part: tokenizer.has_part,
         has_chapter: tokenizer.has_chapter,
-        skipped_line_starts,
         input_is_ascii,
     })
 }
@@ -639,7 +634,6 @@ pub(crate) fn tokenize_into_arena(
         literate_haskell,
         input_is_ascii: text.is_ascii(),
         out: Vec::with_capacity(capacity),
-        skipped_line_starts: None,
         line_end: 0,
         line_last: HashMap::new(),
         pool,
@@ -678,7 +672,6 @@ pub(crate) fn tokenize_for_include(
         literate_haskell,
         input_is_ascii: text.is_ascii(),
         out: Vec::with_capacity(capacity),
-        skipped_line_starts: None,
         line_end: 0,
         line_last: HashMap::new(),
         pool,
@@ -792,7 +785,6 @@ struct Tokenizer<'a, 'p> {
     literate_haskell: bool,
     input_is_ascii: bool,
     out: Vec<Tok>,
-    skipped_line_starts: Option<&'p mut Vec<usize>>,
     /// The end byte offset of the line that `line_last` describes.
     line_end: usize,
     /// For the rest of the line before `line_end`: the last byte offset of
@@ -1218,12 +1210,6 @@ impl<'a> Tokenizer<'a, '_> {
             }
             let next_b = bytes[start + 1];
             if next_b == b'\n' {
-                let line_start = start + 2;
-                if bytes.get(self.skip_spaces_from(line_start)) != Some(&b'\n')
-                    && let Some(starts) = &mut self.skipped_line_starts
-                {
-                    starts.push(line_start);
-                }
                 self.push_ascii(Kind::Symbol('\n'), 2);
                 return;
             }

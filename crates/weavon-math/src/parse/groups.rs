@@ -336,8 +336,8 @@ impl Parser {
             row.push(cell);
             match self.peek() {
                 Some('&') if stop == Stop::Cell => self.pos += 1,
-                Some('\\') if self.peek_at(1) == Some('\\') => {
-                    self.pos += 2;
+                Some('\\') if self.row_end_len().is_some() => {
+                    self.pos += self.row_end_len().unwrap_or(2);
                     let after = self.pos;
                     loop {
                         match self.peek() {
@@ -381,7 +381,7 @@ impl Parser {
             match self.peek() {
                 None => return self.fail("unexpected eof"),
                 Some('}') => break,
-                Some('\\') if self.peek_at(1) == Some('\\') => break,
+                Some('\\') if self.row_end_len().is_some() => break,
                 Some('&') => return self.unexpected(),
                 Some('\\') if self.style_switch(Stop::Cell)? => {}
                 Some(_) => items.push(self.scripted()?),

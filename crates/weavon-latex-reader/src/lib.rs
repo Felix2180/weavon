@@ -936,8 +936,8 @@ mod tests {
         assert_eq!(
             context.log(),
             &[
-                LogMessage::MacroAlreadyDefined("\\foo".into(), SourcePos::new("t3.tex", 4, 8)),
-                LogMessage::MacroAlreadyDefined("\\foo".into(), SourcePos::new("t3.tex", 8, 1)),
+                LogMessage::MacroAlreadyDefined("\\foo".into(), SourcePos::new("t3.tex", 5, 8)),
+                LogMessage::MacroAlreadyDefined("\\foo".into(), SourcePos::new("t3.tex", 10, 1)),
             ]
         );
     }
@@ -1093,7 +1093,7 @@ mod tests {
             let (result, codes) = read_with(input, Some(0), CompatMode::Native);
             assert!(matches!(result, Err(Error::MacroLoop(_))), "{result:?}");
             assert_eq!(codes, ["E_LATEX_MACRO_LIMIT"]);
-            let (result, codes) = read_with(input, Some(0), CompatMode::Pandoc3_13);
+            let (result, codes) = read_with(input, Some(0), CompatMode::Pandoc3_14);
             assert!(matches!(result, Err(Error::MacroLoop(_))), "{result:?}");
             assert!(codes.is_empty());
         }

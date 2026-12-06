@@ -1368,7 +1368,7 @@ fn temporary_directory_template_must_be_a_plain_file_name() {
 #[test]
 fn a_new_context_is_in_compat_mode_with_empty_native_state() {
     let context = Context::pure();
-    assert_eq!(context.compat_mode(), crate::CompatMode::Pandoc3_13);
+    assert_eq!(context.compat_mode(), crate::CompatMode::Pandoc3_14);
     assert!(context.source_map().is_empty());
     assert!(context.span_table().is_empty());
     assert!(context.diagnostics().is_empty());
@@ -1376,7 +1376,7 @@ fn a_new_context_is_in_compat_mode_with_empty_native_state() {
     assert!(context.progress_sink().is_none());
     let mut context = context.with_compat(crate::CompatMode::Native);
     assert!(context.compat_mode().is_native());
-    context.set_compat_mode(crate::CompatMode::Pandoc3_13);
+    context.set_compat_mode(crate::CompatMode::Pandoc3_14);
     assert!(context.compat_mode().is_compat());
 }
 

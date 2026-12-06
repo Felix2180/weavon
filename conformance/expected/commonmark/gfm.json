@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "emoji-01#read": {
       "key": "f7d910b166416c02",
@@ -466,19 +466,19 @@
     "math-10#read": {
       "key": "5e7df94abbe42b36",
       "exit": 0,
-      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Math\",\"c\":[{\"t\":\"InlineMath\"},\"a%\"]},{\"t\":\"Space\"},{\"t\":\"Str\",\"c\":\"ignored\"},{\"t\":\"SoftBreak\"},{\"t\":\"Str\",\"c\":\"+b$\"}]}]}\n",
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Math\",\"c\":[{\"t\":\"InlineMath\"},\"a%$ ignored\\n+b\"]}]}]}\n",
       "stderr": ""
     },
     "math-11#read": {
       "key": "d988124585d2c677",
       "exit": 0,
-      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"${a%}\"},{\"t\":\"Space\"},{\"t\":\"Str\",\"c\":\"$\"},{\"t\":\"SoftBreak\"},{\"t\":\"Str\",\"c\":\"b}$\"}]}]}\n",
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Math\",\"c\":[{\"t\":\"InlineMath\"},\"{a%} $\\nb}\"]}]}]}\n",
       "stderr": ""
     },
     "math-12#read": {
       "key": "f32336be0e5c58db",
       "exit": 0,
-      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"${a%{\"},{\"t\":\"SoftBreak\"},{\"t\":\"Str\",\"c\":\"b}$\"}]}]}\n",
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Math\",\"c\":[{\"t\":\"InlineMath\"},\"{a%{\\nb}\"]}]}]}\n",
       "stderr": ""
     },
     "math-13#read": {
@@ -502,13 +502,13 @@
     "math-16#read": {
       "key": "b9facd4fdf13689e",
       "exit": 0,
-      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Math\",\"c\":[{\"t\":\"InlineMath\"},\"a\\\\\\\\%\"]},{\"t\":\"SoftBreak\"},{\"t\":\"Str\",\"c\":\"b$\"}]}]}\n",
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Math\",\"c\":[{\"t\":\"InlineMath\"},\"a\\\\\\\\%$\\nb\"]}]}]}\n",
       "stderr": ""
     },
     "math-17#read": {
       "key": "47804ffde825885b",
       "exit": 0,
-      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"${a\\\\%}\"},{\"t\":\"SoftBreak\"},{\"t\":\"Str\",\"c\":\"b}$\"}]}]}\n",
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Math\",\"c\":[{\"t\":\"InlineMath\"},\"{a\\\\\\\\%}\\nb}\"]}]}]}\n",
       "stderr": ""
     },
     "math-18#read": {
@@ -520,31 +520,31 @@
     "math-19#read": {
       "key": "82cb64ce2e131803",
       "exit": 0,
-      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"$a%\"},{\"t\":\"SoftBreak\"},{\"t\":\"Str\",\"c\":\"%\"},{\"t\":\"Space\"},{\"t\":\"Str\",\"c\":\"}\"},{\"t\":\"Space\"},{\"t\":\"Str\",\"c\":\"$\"},{\"t\":\"LineBreak\"},{\"t\":\"Str\",\"c\":\"b$\"}]}]}\n",
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Math\",\"c\":[{\"t\":\"InlineMath\"},\"a%\\n% } $ \\\\\\nb\"]}]}]}\n",
       "stderr": ""
     },
     "math-20#read": {
       "key": "3c857d78a08c72df",
       "exit": 0,
-      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Math\",\"c\":[{\"t\":\"InlineMath\"},\"a%\"]}]}]}\n",
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"$a%$\"}]}]}\n",
       "stderr": ""
     },
     "math-21#read": {
       "key": "acad2c6beaccbf9f",
       "exit": 0,
-      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Math\",\"c\":[{\"t\":\"DisplayMath\"},\"a%\"]},{\"t\":\"Space\"},{\"t\":\"Str\",\"c\":\"ignored\"},{\"t\":\"SoftBreak\"},{\"t\":\"Str\",\"c\":\"+b$$\"}]}]}\n",
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Math\",\"c\":[{\"t\":\"DisplayMath\"},\"a%$$ ignored\\n+b\"]}]}]}\n",
       "stderr": ""
     },
     "math-22#read": {
       "key": "75251e6710e20a20",
       "exit": 0,
-      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Math\",\"c\":[{\"t\":\"DisplayMath\"},\"{a%} \"]},{\"t\":\"SoftBreak\"},{\"t\":\"Str\",\"c\":\"b}$$\"}]}]}\n",
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Math\",\"c\":[{\"t\":\"DisplayMath\"},\"{a%} $$\\nb}\"]}]}]}\n",
       "stderr": ""
     },
     "math-23#read": {
       "key": "caab2e67c4771ff3",
       "exit": 0,
-      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"$${a%{\"},{\"t\":\"SoftBreak\"},{\"t\":\"Str\",\"c\":\"b}$$\"}]}]}\n",
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Math\",\"c\":[{\"t\":\"DisplayMath\"},\"{a%{\\nb}\"]}]}]}\n",
       "stderr": ""
     },
     "math-24#read": {
@@ -568,13 +568,13 @@
     "math-27#read": {
       "key": "1984b7830ff96823",
       "exit": 0,
-      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Math\",\"c\":[{\"t\":\"DisplayMath\"},\"a\\\\\\\\%\"]},{\"t\":\"SoftBreak\"},{\"t\":\"Str\",\"c\":\"b$$\"}]}]}\n",
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Math\",\"c\":[{\"t\":\"DisplayMath\"},\"a\\\\\\\\%$$\\nb\"]}]}]}\n",
       "stderr": ""
     },
     "math-28#read": {
       "key": "e623cfcec501fa4b",
       "exit": 0,
-      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"$${a\\\\%}\"},{\"t\":\"SoftBreak\"},{\"t\":\"Str\",\"c\":\"b}$$\"}]}]}\n",
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Math\",\"c\":[{\"t\":\"DisplayMath\"},\"{a\\\\\\\\%}\\nb}\"]}]}]}\n",
       "stderr": ""
     },
     "math-29#read": {
@@ -586,13 +586,13 @@
     "math-30#read": {
       "key": "8eb3f9d2a22164f0",
       "exit": 0,
-      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"$$a%\"},{\"t\":\"SoftBreak\"},{\"t\":\"Str\",\"c\":\"%\"},{\"t\":\"Space\"},{\"t\":\"Str\",\"c\":\"}\"},{\"t\":\"Space\"},{\"t\":\"Math\",\"c\":[{\"t\":\"DisplayMath\"},\" \\\\\\nb\"]}]}]}\n",
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Math\",\"c\":[{\"t\":\"DisplayMath\"},\"a%\\n% } $$ \\\\\\nb\"]}]}]}\n",
       "stderr": ""
     },
     "math-31#read": {
       "key": "be2d1b9925818b55",
       "exit": 0,
-      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Math\",\"c\":[{\"t\":\"DisplayMath\"},\"a%\"]}]}]}\n",
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"$$a%$$\"}]}]}\n",
       "stderr": ""
     },
     "strikethrough-01#read": {
@@ -634,13 +634,13 @@
     "strikethrough-07#read": {
       "key": "7487454d29a722d4",
       "exit": 0,
-      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"~4\"},{\"t\":\"Space\"},{\"t\":\"Str\",\"c\":\"**~75\"},{\"t\":\"Space\"},{\"t\":\"Str\",\"c\":\"GB.**\"}]}]}\n",
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"~4\"},{\"t\":\"Space\"},{\"t\":\"Strong\",\"c\":[{\"t\":\"Str\",\"c\":\"~75\"},{\"t\":\"Space\"},{\"t\":\"Str\",\"c\":\"GB.\"}]}]}]}\n",
       "stderr": ""
     },
     "strikethrough-08#read": {
       "key": "a9f4fcf613a2286f",
       "exit": 0,
-      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"~~a~\"},{\"t\":\"Space\"},{\"t\":\"Str\",\"c\":\"~b~~\"}]}]}\n",
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Strikeout\",\"c\":[{\"t\":\"Str\",\"c\":\"a~\"},{\"t\":\"Space\"},{\"t\":\"Str\",\"c\":\"~b\"}]}]}]}\n",
       "stderr": ""
     },
     "task-lists-01#read": {

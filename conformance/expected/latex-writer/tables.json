@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "table-0#e2e:latex": {
       "key": "60912e7c3bfa7109",
@@ -40,7 +40,7 @@
     "table-10#e2e:latex": {
       "key": "766eec3b3a55259f",
       "exit": 0,
-      "stdout": "{\\def\\LTcaptype{none} % do not increment counter\n\\begin{longtable}[]{@{}ll@{}}\n\\toprule\\noalign{}\np & q \\\\\n\\midrule\\noalign{}\n\\endhead\n\\bottomrule\\noalign{}\n\\endlastfoot\nx & y\\footnotemark{} \\\\\n\\end{longtable}\n}\n\\footnotetext{note}\n",
+      "stdout": "{\\def\\LTcaptype{none} % do not increment counter\n\\begin{longtable}[]{@{}ll@{}}\n\\toprule\\noalign{}\np & q \\\\\n\\midrule\\noalign{}\n\\endhead\n\\bottomrule\\noalign{}\n\\endlastfoot\nx & y\\pandocfootnotemark{1} \\\\\n\\end{longtable}\n}\n\\pandocfootnotetext{1}{note}\n",
       "stderr": ""
     },
     "table-10#read": {
@@ -52,7 +52,7 @@
     "table-10#write:latex": {
       "key": "0cc8ba97965b8389",
       "exit": 0,
-      "stdout": "{\\def\\LTcaptype{none} % do not increment counter\n\\begin{longtable}[]{@{}ll@{}}\n\\toprule\\noalign{}\np & q \\\\\n\\midrule\\noalign{}\n\\endhead\n\\bottomrule\\noalign{}\n\\endlastfoot\nx & y\\footnotemark{} \\\\\n\\end{longtable}\n}\n\\footnotetext{note}\n",
+      "stdout": "{\\def\\LTcaptype{none} % do not increment counter\n\\begin{longtable}[]{@{}ll@{}}\n\\toprule\\noalign{}\np & q \\\\\n\\midrule\\noalign{}\n\\endhead\n\\bottomrule\\noalign{}\n\\endlastfoot\nx & y\\pandocfootnotemark{1} \\\\\n\\end{longtable}\n}\n\\pandocfootnotetext{1}{note}\n",
       "stderr": ""
     },
     "table-11#e2e:latex": {
@@ -238,7 +238,7 @@
     "table-20#e2e:latex": {
       "key": "7b0501dcdca4fe49",
       "exit": 0,
-      "stdout": "\\begin{longtable}[]{@{}ll@{}}\n\\caption[Caption]{Caption\\footnotemark{}}\\tabularnewline\n\\toprule\\noalign{}\np & q \\\\\n\\midrule\\noalign{}\n\\endfirsthead\n\\toprule\\noalign{}\np & q \\\\\n\\midrule\\noalign{}\n\\endhead\n\\bottomrule\\noalign{}\n\\endlastfoot\nx & y \\\\\n\\end{longtable}\n\\footnotetext{cn}\n",
+      "stdout": "\\begin{longtable}[]{@{}ll@{}}\n\\caption[Caption]{Caption\\pandocfootnotemark{1}}\\tabularnewline\n\\toprule\\noalign{}\np & q \\\\\n\\midrule\\noalign{}\n\\endfirsthead\n\\toprule\\noalign{}\np & q \\\\\n\\midrule\\noalign{}\n\\endhead\n\\bottomrule\\noalign{}\n\\endlastfoot\nx & y \\\\\n\\end{longtable}\n\\pandocfootnotetext{1}{cn}\n",
       "stderr": ""
     },
     "table-20#read": {
@@ -250,7 +250,7 @@
     "table-20#write:latex": {
       "key": "53d790ed9f067020",
       "exit": 0,
-      "stdout": "\\begin{longtable}[]{@{}ll@{}}\n\\caption[Caption]{Caption\\footnotemark{}}\\tabularnewline\n\\toprule\\noalign{}\np & q \\\\\n\\midrule\\noalign{}\n\\endfirsthead\n\\toprule\\noalign{}\np & q \\\\\n\\midrule\\noalign{}\n\\endhead\n\\bottomrule\\noalign{}\n\\endlastfoot\nx & y \\\\\n\\end{longtable}\n\\footnotetext{cn}\n",
+      "stdout": "\\begin{longtable}[]{@{}ll@{}}\n\\caption[Caption]{Caption\\pandocfootnotemark{1}}\\tabularnewline\n\\toprule\\noalign{}\np & q \\\\\n\\midrule\\noalign{}\n\\endfirsthead\n\\toprule\\noalign{}\np & q \\\\\n\\midrule\\noalign{}\n\\endhead\n\\bottomrule\\noalign{}\n\\endlastfoot\nx & y \\\\\n\\end{longtable}\n\\pandocfootnotetext{1}{cn}\n",
       "stderr": ""
     },
     "table-21#e2e:latex": {

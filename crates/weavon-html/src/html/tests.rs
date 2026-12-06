@@ -882,7 +882,7 @@ fn native_tracked_changes_are_ins_and_del_elements() {
          <del class=\"deletion\" data-author=\"Bo\">w</del><mark>w</mark></p>"
     );
     assert_eq!(
-        render_mode(blocks(), weavon_core::CompatMode::Pandoc3_13),
+        render_mode(blocks(), weavon_core::CompatMode::Pandoc3_14),
         "<p><span class=\"insertion\" data-author=\"Ann\" data-date=\"2026-01-02\">w</span>\
          <span class=\"deletion\" data-author=\"Bo\">w</span><mark>w</mark></p>"
     );
@@ -896,7 +896,7 @@ fn compat_mode_keeps_the_pandoc_output_of_callouts() {
             vec![text_para("Body")],
         )
     };
-    let compat = render_mode(vec![block()], weavon_core::CompatMode::Pandoc3_13);
+    let compat = render_mode(vec![block()], weavon_core::CompatMode::Pandoc3_14);
     assert_eq!(compat, render(vec![block()], &unwrapped()).unwrap());
     assert_eq!(
         compat,

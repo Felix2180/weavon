@@ -1,4 +1,4 @@
-//! Differential checks against an external Pandoc 3.13 installation.
+//! Differential checks against an external Pandoc 3.14 installation.
 
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
@@ -85,7 +85,7 @@ fn version() {
     let version = oracle(&["--version"], b"");
     assert_eq!(
         String::from_utf8_lossy(&version).lines().next(),
-        Some("pandoc 3.13")
+        Some("pandoc 3.14")
     );
 }
 
@@ -178,7 +178,7 @@ fn verify_media(ast: &Value, bytes: &[u8], context: &Context) {
 }
 
 #[test]
-#[ignore = "requires the Pandoc 3.13 oracle, corpus, and test tree"]
+#[ignore = "requires the Pandoc 3.14 oracle, corpus, and test tree"]
 fn xlsx_reader() {
     readers(
         "xlsx",
@@ -192,7 +192,7 @@ fn xlsx_reader() {
 }
 
 #[test]
-#[ignore = "requires the Pandoc 3.13 oracle, corpus, and test tree"]
+#[ignore = "requires the Pandoc 3.14 oracle, corpus, and test tree"]
 fn pptx_reader() {
     readers(
         "pptx",
@@ -296,7 +296,7 @@ fn slide_structure(bytes: &[u8]) -> (String, Vec<(String, Vec<String>)>) {
 }
 
 #[test]
-#[ignore = "requires the Pandoc 3.13 oracle and test tree"]
+#[ignore = "requires the Pandoc 3.14 oracle and test tree"]
 fn pptx_writer() {
     version();
     let tree = env_path("WEAVON_PANDOC_SRC").join("test");
@@ -357,7 +357,7 @@ fn pptx_writer() {
 }
 
 #[test]
-#[ignore = "requires the Pandoc 3.13 oracle"]
+#[ignore = "requires the Pandoc 3.14 oracle"]
 fn pptx_adjacent_runs() {
     version();
     let deck = oracle(
@@ -377,7 +377,7 @@ fn pptx_adjacent_runs() {
 }
 
 #[test]
-#[ignore = "requires the Pandoc 3.13 oracle"]
+#[ignore = "requires the Pandoc 3.14 oracle"]
 fn xlsx_number_and_shared_string_lexemes() {
     version();
     const S: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -468,7 +468,7 @@ fn xlsx_number_and_shared_string_lexemes() {
 }
 
 #[test]
-#[ignore = "requires the Pandoc 3.13 oracle and the writer-baseline reference"]
+#[ignore = "requires the Pandoc 3.14 oracle and the writer-baseline reference"]
 fn pptx_reference_shape_id_parity() {
     version();
     let reference = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -523,7 +523,7 @@ fn pptx_reference_shape_id_parity() {
 }
 
 #[test]
-#[ignore = "requires the Pandoc 3.13 oracle, writer-baseline fixtures, and WEAVON_TEST_NATIVE_READER"]
+#[ignore = "requires the Pandoc 3.14 oracle, writer-baseline fixtures, and WEAVON_TEST_NATIVE_READER"]
 fn pptx_reference_writer_baseline() {
     version();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -624,7 +624,7 @@ fn compare_pptx_entries(id: &str, actual: &[u8], expected: &[u8]) {
 }
 
 #[test]
-#[ignore = "requires the Pandoc 3.13 oracle and the writer-baseline reference"]
+#[ignore = "requires the Pandoc 3.14 oracle and the writer-baseline reference"]
 fn pptx_shared_reference_matches_for_metadata_title_slide() {
     version();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -645,7 +645,7 @@ fn pptx_shared_reference_matches_for_metadata_title_slide() {
         ..weavon_core::PureHost::default()
     }));
     for mode in [
-        weavon_core::CompatMode::Pandoc3_13,
+        weavon_core::CompatMode::Pandoc3_14,
         weavon_core::CompatMode::Native,
     ] {
         context.set_compat_mode(mode);

@@ -505,12 +505,14 @@ impl Reference {
         let path = if let Some(name) = options.reference_doc.as_deref() {
             Some(resource_path(context, name).ok_or_else(|| Error::ResourceNotFound(name.into()))?)
         } else {
-            context
+            let dirs: Vec<String> = context
                 .state
-                .user_data_dir
-                .as_ref()
+                .all_data_dirs()
+                .map(ToOwned::to_owned)
+                .collect();
+            dirs.into_iter()
                 .map(|dir| format!("{dir}/reference.pptx"))
-                .filter(|name| context.host().path_kind(name, true).ok() == Some(PathKind::File))
+                .find(|name| context.host().path_kind(name, true).ok() == Some(PathKind::File))
         };
         let Some(path) = path else {
             return Self::default_package(context);

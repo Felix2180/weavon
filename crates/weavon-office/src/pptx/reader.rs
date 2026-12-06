@@ -24,7 +24,12 @@ const DGM: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
 pub(crate) struct PptxReader;
 
 impl BinaryReader for PptxReader {
-    fn read(&self, bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
+    fn read(
+        &self,
+        bytes: &[u8],
+        _options: &ReaderOptions,
+        context: &mut Context,
+    ) -> Result<Pandoc> {
         let native = context.compat_mode().is_native();
         let mut package = Package::open(bytes, &context.limits, "PPTX")?;
         let preserve_shadow = context.preserve_office_shadow();
@@ -81,7 +86,7 @@ impl BinaryReader for PptxReader {
             context,
             media: HashMap::new(),
             used_cells: 0,
-            groups: native || options.native_features,
+            groups: true,
             native,
             preserve_shadow,
             slide_numbers: Rc::new(slide_numbers),
@@ -133,6 +138,7 @@ impl SlideReader<'_, '_> {
             slides,
             xml_limits: xml_limits(&self.context.limits),
             max_depth: self.context.limits.max_nesting_depth,
+            native: self.native,
         }
     }
 
@@ -169,22 +175,32 @@ impl SlideReader<'_, '_> {
         let title_body = tree
             .and_then(|tree| tree.children_ns(P, "sp").find(|shape| is_title(shape)))
             .and_then(|shape| shape.child(P, "txBody"));
-        let title = if self.native {
-            title_body.map(|body| self.rich(path, &rels, &slides).line(body))
+        let title = title_body
+            .map(|body| self.rich(path, &rels, &slides).line(body))
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| {
+                if self.native {
+                    vec![Inline::Str(format!("Slide {number}").into())]
+                } else {
+                    vec![
+                        Inline::Str("Slide".into()),
+                        Inline::Space,
+                        Inline::Str(number.to_string().into()),
+                    ]
+                }
+            });
+        let hidden = xml.root.attr_unqualified("show") == Some("0");
+        let classes = if hidden {
+            vec!["hidden".into()]
         } else {
-            title_body
-                .map(body_text)
-                .filter(|title| !title.is_empty())
-                .map(|title| vec![Inline::Str(title.into())])
-        }
-        .filter(|title| !title.is_empty())
-        .unwrap_or_else(|| vec![Inline::Str(format!("Slide {number}").into())]);
+            Vec::new()
+        };
         let start = output.len();
         output.push(Block::header(
             2,
             Attr::new(
                 format!("slide-{number}"),
-                vec![],
+                classes,
                 layout_name
                     .into_iter()
                     .map(|name| ("layout".into(), name.into()))
@@ -194,9 +210,6 @@ impl SlideReader<'_, '_> {
         ));
         if let Some(tree) = tree {
             self.shapes(path, &rels, tree, output)?;
-        }
-        if !self.native {
-            return Ok(None);
         }
         let notes_path = related("notesSlide");
         if let Some(path) = &notes_path {
@@ -216,10 +229,18 @@ impl SlideReader<'_, '_> {
                     }
                 }
             }
-            output.push(Block::div(
-                Attr::new("", vec!["notes".into()], vec![]),
-                content,
-            ));
+            let has_nonempty_notes = content
+                .iter()
+                .any(|block| !matches!(block, Block::Para(inlines) if inlines.is_empty()));
+            if has_nonempty_notes || self.native {
+                output.push(Block::div(
+                    Attr::new("", vec!["notes".into()], vec![]),
+                    content,
+                ));
+            }
+        }
+        if !self.native {
+            return Ok(None);
         }
         Ok(self.preserve_shadow.then(|| SlideShadow {
             layout_name: layout_name.map(Into::into),
@@ -265,9 +286,7 @@ impl SlideReader<'_, '_> {
                 open.pop();
                 continue;
             };
-            // Pandoc and PowerPoint put a shape with math in
-            // `mc:AlternateContent`. Compat mode skips it, as Pandoc does.
-            if native && let Some(chosen) = rich::chosen_shapes(shape) {
+            if let Some(chosen) = rich::chosen_shapes(shape) {
                 open.push(chosen.elements());
                 continue;
             }
@@ -286,7 +305,6 @@ impl SlideReader<'_, '_> {
             };
             match shape.name.local.as_str() {
                 "grpSp" if groups => open.push(shape.elements()),
-                "sp" if !is_title(shape) && !native => shape_text(shape, target),
                 "sp" if !is_title(shape) && !is_auxiliary_placeholder(shape) => {
                     if let Some(body) = shape.child(P, "txBody") {
                         let list_default = is_body_placeholder(shape);
@@ -404,65 +422,49 @@ impl SlideReader<'_, '_> {
             .and_then(|padding| self.used_cells.checked_add(padding))
             .filter(|total| *total <= self.context.limits.max_table_cells)
             .ok_or_else(|| self.package.error("Table exceeds the cell limit"))?;
-        if self.native {
-            let rows = element.children_ns(A, "tr").map(|row| Row {
-                cells: row
-                    .children_ns(A, "tc")
-                    .filter(|cell| {
-                        !["hMerge", "vMerge"]
-                            .iter()
-                            .any(|attr| matches!(cell.attr_unqualified(attr), Some("1" | "true")))
-                    })
-                    .map(|cell| Cell {
-                        col_span: cell_span(cell, "gridSpan", width),
-                        row_span: cell_span(cell, "rowSpan", height),
-                        content: cell
-                            .child(A, "txBody")
-                            .map_or_else(Vec::new, |body| rich.cell(body)),
-                        ..Cell::default()
-                    })
-                    .collect(),
-                ..Row::default()
-            });
-            let mut block = table(width, rows);
-            if let Block::Table(value) = &mut block
-                && let Some(grid) = element.child(A, "tblGrid")
-            {
-                let sizes: Vec<_> = grid
-                    .children_ns(A, "gridCol")
-                    .map(|col| {
-                        col.attr_unqualified("w")
-                            .and_then(|w| w.parse::<u32>().ok())
-                            .unwrap_or_default()
-                    })
-                    .collect();
-                let total: f64 = sizes.iter().map(|w| f64::from(*w)).sum();
-                for (spec, size) in value
-                    .col_specs
-                    .iter_mut()
-                    .zip(sizes)
-                    .filter(|(_, size)| *size > 0)
-                {
-                    spec.width = ColWidth::ColWidth(f64::from(size) / total);
-                }
-            }
-            return Ok(block);
-        }
-        let rows = element.children_ns(A, "tr").map(|row| {
-            let mut cells: Vec<_> = row
+        let rows = element.children_ns(A, "tr").map(|row| Row {
+            cells: row
                 .children_ns(A, "tc")
-                .map(|cell| {
-                    let text = cell.child(A, "txBody").map_or_else(String::new, body_text);
-                    plain_cell(text)
+                .filter(|cell| {
+                    !["hMerge", "vMerge"]
+                        .iter()
+                        .any(|attr| matches!(cell.attr_unqualified(attr), Some("1" | "true")))
+                })
+                .map(|cell| Cell {
+                    col_span: cell_span(cell, "gridSpan", width),
+                    row_span: cell_span(cell, "rowSpan", height),
+                    content: cell
+                        .child(A, "txBody")
+                        .map_or_else(Vec::new, |body| rich.cell(body)),
+                    ..Cell::default()
+                })
+                .collect(),
+            ..Row::default()
+        });
+        let mut block = table(width, rows);
+        if self.native
+            && let Block::Table(value) = &mut block
+            && let Some(grid) = element.child(A, "tblGrid")
+        {
+            let sizes: Vec<_> = grid
+                .children_ns(A, "gridCol")
+                .map(|col| {
+                    col.attr_unqualified("w")
+                        .and_then(|w| w.parse::<u32>().ok())
+                        .unwrap_or_default()
                 })
                 .collect();
-            cells.resize_with(width, || plain_cell(String::new()));
-            Row {
-                cells,
-                ..Row::default()
+            let total: f64 = sizes.iter().map(|w| f64::from(*w)).sum();
+            for (spec, size) in value
+                .col_specs
+                .iter_mut()
+                .zip(sizes)
+                .filter(|(_, size)| *size > 0)
+            {
+                spec.width = ColWidth::ColWidth(f64::from(size) / total);
             }
-        });
-        Ok(table(width, rows))
+        }
+        Ok(block)
     }
 
     fn diagram(
@@ -520,7 +522,12 @@ impl SlideReader<'_, '_> {
             .into_iter()
             .flat_map(|list| list.children_ns(DGM, "cxn"))
         {
-            if edge.attr_unqualified("type").unwrap_or("parOf") == "parOf"
+            let is_parent_edge = if self.native {
+                edge.attr_unqualified("type").unwrap_or("parOf") == "parOf"
+            } else {
+                edge.attr_unqualified("type").is_none()
+            };
+            if is_parent_edge
                 && let (Some(from), Some(to)) = (
                     edge.attr_unqualified("srcId"),
                     edge.attr_unqualified("destId"),
@@ -535,11 +542,6 @@ impl SlideReader<'_, '_> {
             if !seen.insert(*id) {
                 continue;
             }
-            if let Some(title) = text.get(id) {
-                blocks.push(Block::Para(vec![Inline::Strong(vec![Inline::Str(
-                    title.clone().into(),
-                )])]));
-            }
             let items: Vec<_> = children
                 .get(id)
                 .into_iter()
@@ -553,6 +555,14 @@ impl SlideReader<'_, '_> {
                     )])])
                 })
                 .collect();
+            if !self.native && items.is_empty() {
+                continue;
+            }
+            if let Some(title) = text.get(id) {
+                blocks.push(Block::Para(vec![Inline::Strong(vec![Inline::Str(
+                    title.clone().into(),
+                )])]));
+            }
             if !items.is_empty() {
                 blocks.push(Block::BulletList(items));
             }
@@ -565,13 +575,6 @@ impl SlideReader<'_, '_> {
             ),
             blocks,
         )))
-    }
-}
-
-fn plain_cell(text: String) -> Cell {
-    Cell {
-        content: vec![Block::Plain(vec![Inline::Str(text.into())])],
-        ..Cell::default()
     }
 }
 
@@ -640,51 +643,4 @@ fn is_title(shape: &XmlElement) -> bool {
             .and_then(|ph| ph.attr_unqualified("type")),
         Some("title" | "ctrTitle")
     )
-}
-
-fn shape_text(shape: &XmlElement, output: &mut Vec<Block>) {
-    let Some(body) = shape.child(P, "txBody") else {
-        return;
-    };
-    let mut bullets = Vec::new();
-    let mut previous_level = None;
-    for para in body.children_ns(A, "p") {
-        let level = bullet_level(para);
-        if level != previous_level {
-            flush_bullets(&mut bullets, output);
-        }
-        previous_level = level;
-        let content = vec![Inline::Str(weavon_ast::Text::from(paragraph_text(para)))];
-        if level.is_some() {
-            bullets.push(vec![Block::Plain(content)]);
-        } else {
-            output.push(Block::Para(content));
-        }
-    }
-    flush_bullets(&mut bullets, output);
-}
-
-fn bullet_level(para: &XmlElement) -> Option<u8> {
-    let props = para.child(A, "pPr");
-    let explicit = props.is_some_and(|props| props.child(A, "buChar").is_some());
-    let symbol = para.children_ns(A, "r").any(|run| {
-        matches!(
-            run.child(A, "rPr")
-                .and_then(|props| props.child(A, "sym"))
-                .and_then(|sym| sym.attr_unqualified("typeface")),
-            Some("Wingdings" | "Wingdings 2" | "Wingdings 3")
-        )
-    });
-    (explicit || symbol).then(|| {
-        props
-            .and_then(|props| props.attr_unqualified("lvl"))
-            .and_then(|level| level.parse().ok())
-            .unwrap_or(0)
-    })
-}
-
-fn flush_bullets(bullets: &mut Vec<Vec<Block>>, output: &mut Vec<Block>) {
-    if !bullets.is_empty() {
-        output.push(Block::BulletList(std::mem::take(bullets)));
-    }
 }

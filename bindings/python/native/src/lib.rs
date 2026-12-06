@@ -282,7 +282,7 @@ fn extract_compat_arg(py: Python<'_>, obj: Option<&Bound<'_, PyAny>>) -> PyResul
     {
         return match code {
             0 => Ok(CompatMode::Native),
-            1 => Ok(CompatMode::Pandoc3_13),
+            1 => Ok(CompatMode::Pandoc3_14),
             other => Err(to_py_err(
                 py,
                 EngineError::InvalidArg(format!(

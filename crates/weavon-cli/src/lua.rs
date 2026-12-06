@@ -16,16 +16,20 @@ use crate::convert::data_file;
 use crate::settings::Settings;
 
 /// The file that Pandoc runs for the Lua filter `path`: the path itself,
-/// else `filters/PATH` of the user data folder. When neither exists, the
-/// path stays, so that the error names it.
+/// else `filters/PATH` of the user data folder or `PANDOC_DATA_DIRS`. When
+/// none exists, the path stays, so that the error names it.
 #[cfg(feature = "lua")]
-fn find(path: &str, data_dir: &str) -> String {
-    let in_data_dir = data_file(data_dir, "filters", path);
-    if !NativeHost.file_exists(path) && NativeHost.file_exists(&in_data_dir) {
-        in_data_dir
-    } else {
-        path.to_owned()
+fn find(path: &str, data_dir: &str, extra_data_dirs: &[weavon::Text]) -> String {
+    if NativeHost.file_exists(path) {
+        return path.to_owned();
     }
+    for dir in std::iter::once(data_dir).chain(extra_data_dirs.iter().map(weavon::Text::as_str)) {
+        let candidate = data_file(dir, "filters", path);
+        if NativeHost.file_exists(&candidate) {
+            return candidate;
+        }
+    }
+    path.to_owned()
 }
 
 /// The request headers that a filter sees: the first value of each header
@@ -150,7 +154,7 @@ pub fn run(
     options: Options<'_>,
     context: &mut Context,
 ) -> Result<()> {
-    let label = find(path, data_dir);
+    let label = find(path, data_dir, &context.state.data_dirs);
     crate::filter::report_progress(context, LogMessage::RunningFilter(label.as_str().into()));
     let started = std::time::Instant::now();
     let environment = environment(format, settings, data_dir, options, context);
@@ -169,16 +173,20 @@ pub fn is_script(format: &str) -> bool {
 }
 
 /// The script of a custom reader or writer: the path itself, else
-/// `custom/PATH` of the user data folder. When neither exists, the path
-/// stays, so that the error names it.
+/// `custom/PATH` of the user data folder or `PANDOC_DATA_DIRS`. When none
+/// exists, the path stays, so that the error names it.
 #[cfg(feature = "lua")]
-fn find_custom(path: &str, data_dir: &str) -> String {
-    let in_data_dir = data_file(data_dir, "custom", path);
-    if !NativeHost.file_exists(path) && NativeHost.file_exists(&in_data_dir) {
-        in_data_dir
-    } else {
-        path.to_owned()
+fn find_custom(path: &str, data_dir: &str, extra_data_dirs: &[weavon::Text]) -> String {
+    if NativeHost.file_exists(path) {
+        return path.to_owned();
     }
+    for dir in std::iter::once(data_dir).chain(extra_data_dirs.iter().map(weavon::Text::as_str)) {
+        let candidate = data_file(dir, "custom", path);
+        if NativeHost.file_exists(&candidate) {
+            return candidate;
+        }
+    }
+    path.to_owned()
 }
 
 /// The largest script file that the program reads: the input limit of the
@@ -207,7 +215,7 @@ pub fn load_custom(
     options: Options<'_>,
     context: &mut Context,
 ) -> Result<CustomScript> {
-    let file = find_custom(path, data_dir);
+    let file = find_custom(path, data_dir, &context.state.data_dirs);
     let source = weavon_lua::read_script(&file, max_script_bytes(context))?;
     let script = weavon_lua::LuaFilter {
         path: &file,
@@ -324,6 +332,10 @@ pub fn interpreter(program: &str, options: &[String], args: &[String]) -> Result
     let settings = Settings::default();
     let data_dir = crate::default_user_data_dir();
     context.state.user_data_dir = Some(data_dir.as_str().into());
+    context.state.data_dirs = crate::pandoc_data_dirs()
+        .into_iter()
+        .map(Into::into)
+        .collect();
     let reader = ReaderOptions::default();
     let writer = WriterOptions::default();
     let options = Options {
@@ -457,7 +469,7 @@ mod tests {
             request_headers(&settings),
             [
                 ("A".into(), "b".into()),
-                ("User-Agent".into(), "pandoc/3.13".into())
+                ("User-Agent".into(), "pandoc/3.14".into())
             ]
         );
         settings.request_headers = vec![("User-Agent".to_owned(), "me".to_owned())];
@@ -485,7 +497,7 @@ mod tests {
             .collect();
         assert_eq!(
             text.join(";"),
-            "A=1;B=2;user-agent=x;User-Agent=pandoc/3.13"
+            "A=1;B=2;user-agent=x;User-Agent=pandoc/3.14"
         );
     }
 }

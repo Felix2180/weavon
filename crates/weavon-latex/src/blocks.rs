@@ -1013,7 +1013,7 @@ impl LatexWriter<'_> {
             self.out.cr();
             self.out.text("\\tightlist");
         }
-        let mut notes: Vec<Vec<Tape>> = Vec::new();
+        let mut notes: Vec<Vec<(usize, Tape)>> = Vec::new();
         for (term, definitions) in items {
             let has_equals = term
                 .iter()
@@ -1360,6 +1360,18 @@ impl LatexWriter<'_> {
             let label = to_label(identifier);
             self.out.text_parts(&["\\label{", &label, "}"]);
         }
+        Ok(())
+    }
+
+    /// Renders a repeated longtable caption `\caption[]{long}` with notes omitted.
+    pub(crate) fn write_repeated_caption(&mut self, caption: &Caption) -> Result<()> {
+        let was_in_caption = std::mem::replace(&mut self.in_caption, true);
+        self.empty_line = true;
+        self.out.text("\\caption[]{");
+        let result = self.without_notes(|w| w.write_caption_text(&caption.long));
+        self.in_caption = was_in_caption;
+        result?;
+        self.out.text("}");
         Ok(())
     }
 

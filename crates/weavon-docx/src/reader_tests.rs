@@ -1470,7 +1470,7 @@ fn heading_edges_and_empty_headings_follow_pandoc_in_compat_mode() {
             weavon_ast::Target::new(target, ""),
         )])
     };
-    let compat = read_in_mode(&body, weavon_core::CompatMode::Pandoc3_13);
+    let compat = read_in_mode(&body, weavon_core::CompatMode::Pandoc3_14);
     assert_eq!(
         compat.blocks,
         vec![
@@ -1510,7 +1510,7 @@ fn empty_headings_with_a_bottom_border_stay_in_compat_mode() {
         paragraph(r#"<w:pStyle w:val="Heading1"/>"#, "Section"),
     ]
     .concat();
-    let compat = read_in_mode(&body, weavon_core::CompatMode::Pandoc3_13);
+    let compat = read_in_mode(&body, weavon_core::CompatMode::Pandoc3_14);
     assert_eq!(
         compat.blocks,
         vec![
@@ -1529,7 +1529,7 @@ fn empty_headings_with_a_bottom_border_stay_in_compat_mode() {
         paragraph("", "Body"),
     ]
     .concat();
-    let compat = read_in_mode(&body, weavon_core::CompatMode::Pandoc3_13);
+    let compat = read_in_mode(&body, weavon_core::CompatMode::Pandoc3_14);
     assert_eq!(
         compat.meta.0.get("title"),
         Some(&weavon_ast::MetaValue::MetaInlines(vec![]))
@@ -1551,7 +1551,7 @@ fn leading_metadata_paragraphs_keep_their_edges_in_compat_mode() {
         Some(weavon_ast::MetaValue::MetaInlines(inlines)) => Some(inlines.clone()),
         _ => None,
     };
-    let compat = read_in_mode(&body, weavon_core::CompatMode::Pandoc3_13);
+    let compat = read_in_mode(&body, weavon_core::CompatMode::Pandoc3_14);
     let mut title = text("My Title");
     title.push(Inline::Space);
     assert_eq!(inlines(&compat, "title"), Some(title));
@@ -1595,7 +1595,7 @@ fn native_headings_drop_bookmarks_that_no_field_uses() {
     .concat();
     for mode in [
         weavon_core::CompatMode::Native,
-        weavon_core::CompatMode::Pandoc3_13,
+        weavon_core::CompatMode::Pandoc3_14,
     ] {
         let doc = read_in_mode(&body, mode);
         assert_eq!(

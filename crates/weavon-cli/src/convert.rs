@@ -743,6 +743,10 @@ pub(crate) fn run_with(
     context.state.input_files = inputs.iter().map(|s| s.as_str().into()).collect();
     context.state.output_file = settings.output_file.as_deref().map(Into::into);
     context.state.user_data_dir = Some(data_dir.as_str().into());
+    context.state.data_dirs = crate::pandoc_data_dirs()
+        .into_iter()
+        .map(Into::into)
+        .collect();
     context.state.resource_path = settings
         .resource_path
         .iter()

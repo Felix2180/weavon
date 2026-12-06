@@ -536,8 +536,8 @@ fn compat_mode_reads_source_date_epoch_as_before() -> Result<()> {
 
     let doc = Pandoc::default();
     let options = WriterOptions::default();
-    let mut first = clock_context(CompatMode::Pandoc3_13, 1, Some("86400"));
-    let mut second = clock_context(CompatMode::Pandoc3_13, 2, Some("86400"));
+    let mut first = clock_context(CompatMode::Pandoc3_14, 1, Some("86400"));
+    let mut second = clock_context(CompatMode::Pandoc3_14, 2, Some("86400"));
     let odt = write_odt(&doc, &options, &mut first)?;
     assert_eq!(write_odt(&doc, &options, &mut second)?, odt);
     let mut zip = Archive::open(&odt, ArchiveLimits::default()).map_err(zip_error)?;

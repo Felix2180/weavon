@@ -791,6 +791,7 @@ impl LatexWriter<'_> {
             Some(std::mem::take(&mut self.table_notes))
         };
         if self.in_minipage || nested {
+            let saved_notes = std::mem::take(&mut self.table_notes);
             let tape = self.record(|w| {
                 w.out.open_nest(2);
                 let res = w.write_blocks(blocks);
@@ -798,11 +799,17 @@ impl LatexWriter<'_> {
                 res
             });
             self.in_note = nested;
+            let nested_notes = std::mem::replace(&mut self.table_notes, saved_notes);
             if let Some(outer) = outer_notes {
                 self.table_notes = outer;
             }
-            self.table_notes.push(tape?);
-            self.out.text("\\footnotemark{}");
+            let tape = tape?;
+            self.next_note_id += 1;
+            let id = self.next_note_id;
+            self.usage.deferred_notes = true;
+            self.table_notes.push((id, tape));
+            self.table_notes.extend(nested_notes);
+            self.out.text(&format!("\\pandocfootnotemark{{{id}}}"));
             return Ok(());
         }
         let open = if self.beamer && self.incremental {

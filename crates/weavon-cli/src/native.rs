@@ -397,7 +397,7 @@ pub fn resolve_mode(
 fn parse_mode(value: &str, origin: &str) -> Result<CompatMode> {
     CompatMode::parse(value).ok_or_else(|| {
         Error::Option(format!(
-            "Unknown {origin} value '{value}'. The values are pandoc-3.13, pandoc, native and weavon."
+            "Unknown {origin} value '{value}'. The values are pandoc-3.14, pandoc-3.13, pandoc, native and weavon."
         ).into())
     })
 }
@@ -695,12 +695,12 @@ mod tests {
             "weavon",
         )
         .unwrap();
-        assert_eq!(mode, CompatMode::Pandoc3_13);
+        assert_eq!(mode, CompatMode::Pandoc3_14);
         assert_eq!(rest, args(&["a.md", "-s"]));
         let (mode, _) = resolve_mode(&[], Some("pandoc-3.13"), "weavon").unwrap();
-        assert_eq!(mode, CompatMode::Pandoc3_13);
+        assert_eq!(mode, CompatMode::Pandoc3_14);
         let (mode, _) = resolve_mode(&[], Some(""), "pandoc").unwrap();
-        assert_eq!(mode, CompatMode::Pandoc3_13);
+        assert_eq!(mode, CompatMode::Pandoc3_14);
         let (mode, _) = resolve_mode(&[], None, "weavon").unwrap();
         assert_eq!(mode, CompatMode::Native);
     }
@@ -708,7 +708,7 @@ mod tests {
     #[test]
     fn a_compat_option_after_the_separator_is_a_file() {
         let (mode, rest) = resolve_mode(&args(&["--", "--compat=native"]), None, "pandoc").unwrap();
-        assert_eq!(mode, CompatMode::Pandoc3_13);
+        assert_eq!(mode, CompatMode::Pandoc3_14);
         assert_eq!(rest, args(&["--", "--compat=native"]));
     }
 

@@ -1527,7 +1527,7 @@ mod gdocs_integration_tests {
         assert!(!native_json.contains(r#""c0""#), "{native_json}");
 
         // Pandoc 3.13 compat mode: 100% untouched Pandoc output even when native_features is set.
-        let mut compat_ctx = Context::pure().with_compat(CompatMode::Pandoc3_13);
+        let mut compat_ctx = Context::pure().with_compat(CompatMode::Pandoc3_14);
         let compat_doc = read_html(gdocs, "", &native_opts, &mut compat_ctx)
             .ok()
             .unwrap_or_default();

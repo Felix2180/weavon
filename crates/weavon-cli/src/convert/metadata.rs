@@ -133,9 +133,20 @@ pub(super) fn read_metadata_file(
         .read_file(path)
         .or_else(|error| {
             if stays_in_metadata_directory(path) {
-                context
-                    .host()
-                    .read_file(&data_metadata_file(path, data_dir))
+                let extra: Vec<String> = context
+                    .state
+                    .data_dirs
+                    .iter()
+                    .map(|d| d.as_str().to_owned())
+                    .collect();
+                let mut last = error;
+                for dir in std::iter::once(data_dir).chain(extra.iter().map(String::as_str)) {
+                    match context.host().read_file(&data_metadata_file(path, dir)) {
+                        Ok(bytes) => return Ok(bytes),
+                        Err(err) => last = err,
+                    }
+                }
+                Err(last)
             } else {
                 Err(error)
             }
@@ -355,25 +366,35 @@ fn load_translation_table(
             tags.push(tag);
         }
     }
-    let directory = data_path(data_dir, "translations");
-    let mut names = None;
-    let table = tags.iter().find_map(|tag| {
-        let name = format!("{tag}.yaml");
-        read_translation_file(&data_path(&directory, &name), context).or_else(|| {
-            let files = names.get_or_insert_with(|| {
-                let mut files = context
-                    .host()
-                    .list_directory(&directory)
-                    .unwrap_or_default();
-                files.sort_cold();
-                files
-            });
-            let file = files
-                .iter()
-                .find(|file| file.as_str() != name.as_str() && file.eq_ignore_ascii_case(&name))?;
-            read_translation_file(&data_path(&directory, file), context)
-        })
-    });
+    let extra: Vec<String> = context
+        .state
+        .data_dirs
+        .iter()
+        .map(|d| d.as_str().to_owned())
+        .collect();
+    let table = std::iter::once(data_dir)
+        .chain(extra.iter().map(String::as_str))
+        .find_map(|dir| {
+            let directory = data_path(dir, "translations");
+            let mut names = None;
+            tags.iter().find_map(|tag| {
+                let name = format!("{tag}.yaml");
+                read_translation_file(&data_path(&directory, &name), context).or_else(|| {
+                    let files = names.get_or_insert_with(|| {
+                        let mut files = context
+                            .host()
+                            .list_directory(&directory)
+                            .unwrap_or_default();
+                        files.sort_cold();
+                        files
+                    });
+                    let file = files.iter().find(|file| {
+                        file.as_str() != name.as_str() && file.eq_ignore_ascii_case(&name)
+                    })?;
+                    read_translation_file(&data_path(&directory, file), context)
+                })
+            })
+        });
     let table = table.or_else(|| {
         let pairs = tags
             .iter()
@@ -547,9 +568,15 @@ fn report_citeproc_style(doc: &Pandoc, settings: &Settings, context: &mut Contex
         name.push_str(".csl");
     }
     let found = find_resource(&name, settings, context).or_else(|| {
-        let dir = context.state.user_data_dir.as_ref()?;
-        let path = format!("{dir}/csl/{name}");
-        context.host().file_exists(&path).then_some(path)
+        let dirs: Vec<String> = context
+            .state
+            .all_data_dirs()
+            .map(ToOwned::to_owned)
+            .collect();
+        dirs.into_iter().find_map(|dir| {
+            let path = format!("{dir}/csl/{name}");
+            context.host().file_exists(&path).then_some(path)
+        })
     });
     if let Some(found) = found {
         let found = if name.strip_prefix("./") == Some(found.as_str()) {
@@ -619,9 +646,15 @@ fn with_citation_hooks<T>(
                 if abbrev_name != Some(name) {
                     return None;
                 }
-                let dir = context.state.user_data_dir.as_ref()?;
-                let path = format!("{dir}/csl/{name}");
-                context.host().file_exists(&path).then_some(path)
+                let dirs: Vec<String> = context
+                    .state
+                    .all_data_dirs()
+                    .map(ToOwned::to_owned)
+                    .collect();
+                dirs.into_iter().find_map(|dir| {
+                    let path = format!("{dir}/csl/{name}");
+                    context.host().file_exists(&path).then_some(path)
+                })
             })
     };
     let mut yaml = |context: &mut Context, text: &str, path: &str| {

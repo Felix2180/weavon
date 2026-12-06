@@ -105,7 +105,7 @@ fn stdin_input_is_sniffed_in_native_mode() {
         assert_eq!(result.resolved_from, format);
         assert_eq!(text(result.output).trim(), expected, "{format}");
     }
-    let compat = PipelineOptions::new(CompatMode::Pandoc3_13, "markdown");
+    let compat = PipelineOptions::new(CompatMode::Pandoc3_14, "markdown");
     let result = convert_bytes(cases[0].0.as_bytes(), None, &compat, &mut context(&[])).unwrap();
     assert_eq!(result.resolved_from, "markdown");
 }
@@ -187,7 +187,7 @@ fn includes_and_crossrefs_reach_docx() {
 #[test]
 fn compat_mode_skips_native_steps() {
     let mut context = context(&[("book/chapters/one.md", CHAPTER)]);
-    let mut options = PipelineOptions::new(CompatMode::Pandoc3_13, "html");
+    let mut options = PipelineOptions::new(CompatMode::Pandoc3_14, "html");
     options.from = Some("markdown".into());
     options.enable_include = true;
     options.enable_crossref = true;
@@ -204,7 +204,7 @@ fn compat_mode_skips_native_steps() {
     assert!(html.contains("!include chapters/one.md"), "{html}");
     assert!(!html.contains("#fig:plot"), "{html}");
     assert!(context.source_map().is_empty());
-    let options = PipelineOptions::new(CompatMode::Pandoc3_13, "llm-markdown");
+    let options = PipelineOptions::new(CompatMode::Pandoc3_14, "llm-markdown");
     assert_eq!(
         convert_bytes(b"x", None, &options, &mut self::context(&[])).unwrap_err(),
         Error::UnknownWriter("llm-markdown".into())
@@ -336,7 +336,7 @@ fn an_unknown_reader_names_the_normalized_format() {
         ("Pdf-smart", pdf_message),
         ("NoSuch+smart", "Unknown input format 'nosuch'"),
     ] {
-        let mut options = PipelineOptions::new(CompatMode::Pandoc3_13, "html");
+        let mut options = PipelineOptions::new(CompatMode::Pandoc3_14, "html");
         options.from = Some(from.into());
         let error = convert_bytes(b"x", None, &options, &mut context(&[])).unwrap_err();
         assert_eq!(error.to_string(), message, "{from}");
@@ -386,7 +386,7 @@ fn diagrams_become_svg_in_native_mode_only() {
     assert_eq!(item.mime_type, "image/svg+xml");
     assert!(item.contents.starts_with(b"<svg "));
     // Compat mode keeps the code blocks.
-    let mut compat = PipelineOptions::new(CompatMode::Pandoc3_13, "html");
+    let mut compat = PipelineOptions::new(CompatMode::Pandoc3_14, "html");
     compat.enable_diagrams = true;
     let result = convert_bytes(DIAGRAM.as_bytes(), None, &compat, &mut context(&[])).unwrap();
     let out = text(result.output);
@@ -424,7 +424,7 @@ fn charts_become_svg_in_native_mode_only() {
     assert!(item.contents.starts_with(b"<svg "));
 
     // Compat mode ignores enable_charts and leaves the chart block untouched.
-    let mut compat = PipelineOptions::new(CompatMode::Pandoc3_13, "html");
+    let mut compat = PipelineOptions::new(CompatMode::Pandoc3_14, "html");
     compat.enable_charts = true;
     let result = convert_bytes(CHART.as_bytes(), None, &compat, &mut context(&[])).unwrap();
     let out = text(result.output);

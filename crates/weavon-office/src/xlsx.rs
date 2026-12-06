@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use weavon_archive::opc::Relationship;
 use weavon_archive::xml::XmlElement;
@@ -125,8 +125,8 @@ fn open_worksheet<'a>(
                 .map(|element| SharedText::from(shared_text(element, &ns, native)))
                 .collect();
         } else if load_styles && rel_kind(rel, "styles") {
-            let path = target(&package, &workbook, rel, native)?;
-            styles = font_styles(&package.xml(&path)?.root, &ns, native);
+            let path = target(&package, &workbook, rel, true)?;
+            styles = font_styles(&package.xml(&path)?.root, &ns);
         }
     }
 
@@ -646,21 +646,26 @@ impl BinaryReader for XlsxReader {
         };
         let doc = package.xml(&workbook)?;
         let ns = doc.root.name.ns.as_deref().unwrap_or_default();
+        let date1904 = doc
+            .root
+            .child(ns, "workbookPr")
+            .and_then(|pr| pr.attr_unqualified("date1904"))
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
         let rels = package.relationships(&workbook)?;
         let mut strings = Vec::new();
         let mut styles = Vec::new();
         for rel in &rels {
             if rel_kind(rel, "sharedStrings") {
-                let path = target(&package, &workbook, rel, native)?;
+                let path = target(&package, &workbook, rel, true)?;
                 let xml = package.xml(&path)?;
                 strings = xml
                     .root
                     .children_ns(ns, "si")
-                    .map(|element| SharedText::from(shared_text(element, ns, native)))
+                    .map(|element| SharedText::from(shared_text(element, ns, true)))
                     .collect();
             } else if rel_kind(rel, "styles") {
-                let path = target(&package, &workbook, rel, native)?;
-                styles = font_styles(&package.xml(&path)?.root, ns, native);
+                let path = target(&package, &workbook, rel, true)?;
+                styles = font_styles(&package.xml(&path)?.root, ns);
             }
         }
         let rels = rel_index(rels);
@@ -681,13 +686,14 @@ impl BinaryReader for XlsxReader {
             let rel = rel_attr(sheet, "id")
                 .and_then(|id| rels.get(id))
                 .ok_or_else(|| package.error("Missing sheet relationship"))?;
-            let path = target(&package, &workbook, rel, native)?;
+            let path = target(&package, &workbook, rel, true)?;
             let xml = package.xml(&path)?;
             blocks.push(Block::header(
                 2,
                 Attr::new(format!("sheet-{}", index + 1), vec![], vec![]),
                 text_inlines(sheet.attr_unqualified("name").unwrap_or_default()),
             ));
+            let merges = parse_merges(&xml.root, ns);
             if let Some(data) = xml.root.child(ns, "sheetData")
                 && let Some(table) = sheet_table(
                     &package,
@@ -695,6 +701,8 @@ impl BinaryReader for XlsxReader {
                     ns,
                     &strings,
                     &styles,
+                    &merges,
+                    date1904,
                     &mut remaining_cells,
                     &mut remaining_text,
                     native,
@@ -716,19 +724,9 @@ impl BinaryReader for XlsxReader {
 /// `/xl/worksheets/sheet1.xml`. Native mode resolves them from the package
 /// root. Compat mode gives the error of Pandoc, which joins the target to the
 /// folder of `owner`.
-fn target(package: &Package<'_>, owner: &str, rel: &Relationship, native: bool) -> Result<String> {
-    let resolved = internal_target(owner, rel)
-        .ok_or_else(|| package.error(format_args!("Invalid target: {}", rel.target)))?;
-    if !native && rel.target.starts_with('/') {
-        let dir = owner.rsplit_once('/').map_or("", |(dir, _)| dir);
-        let path = if dir.is_empty() {
-            rel.target.clone()
-        } else {
-            format!("{dir}/{}", rel.target).into()
-        };
-        return Err(package.error(format_args!("Entry not found: {path}")));
-    }
-    Ok(resolved)
+fn target(package: &Package<'_>, owner: &str, rel: &Relationship, _native: bool) -> Result<String> {
+    internal_target(owner, rel)
+        .ok_or_else(|| package.error(format_args!("Invalid target: {}", rel.target)))
 }
 
 /// Returns the text of a string item: `si` in the shared strings, or `is` in
@@ -738,56 +736,271 @@ fn target(package: &Package<'_>, owner: &str, rel: &Relationship, native: bool) 
 /// that `Hel` and `lo` give `Hello`, and ignores the phonetic runs `rPh`.
 /// Compat mode joins the text of all child elements with a space, as Pandoc
 /// does.
-fn shared_text(element: &XmlElement, ns: &str, native: bool) -> String {
+fn shared_text(element: &XmlElement, ns: &str, _native: bool) -> String {
     if let Some(text) = element.child(ns, "t") {
         return (text.text()).into_string();
     }
-    if native {
-        return element
-            .children_ns(ns, "r")
-            .filter_map(|run| run.child(ns, "t"))
-            .map(XmlElement::text)
-            .collect();
-    }
     element
-        .elements()
-        .filter(|item| item.name.ns.as_deref() == Some(ns))
-        .filter_map(|item| item.child(ns, "t"))
+        .children_ns(ns, "r")
+        .filter_map(|run| run.child(ns, "t"))
         .map(XmlElement::text)
-        .collect::<Vec<_>>()
-        .join(" ")
+        .collect()
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum NumFmtKind {
+    #[default]
+    General,
+    Date,
+    Time {
+        seconds: bool,
+    },
+    DateTime {
+        seconds: bool,
+    },
 }
 
 #[derive(Clone, Copy, Default)]
 struct Font {
     bold: bool,
     italic: bool,
+    num_fmt: NumFmtKind,
 }
 
-fn font_styles(root: &XmlElement, ns: &str, native: bool) -> Vec<Font> {
-    let fonts: Vec<_> = root
+fn classify_format_code(code: &str) -> NumFmtKind {
+    // Strip quoted text, escaped characters, and bracketed conditions/locales.
+    let mut cleaned = String::new();
+    let mut chars = code.chars().peekable();
+    let mut in_quotes = false;
+    let mut bracket_depth = 0usize;
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                in_quotes = false;
+            }
+            continue;
+        }
+        if bracket_depth > 0 {
+            if ch == ']' {
+                bracket_depth -= 1;
+            }
+            continue;
+        }
+        match ch {
+            ';' => break,
+            '"' => in_quotes = true,
+            '[' => bracket_depth += 1,
+            '\\' | '_' | '*' => {
+                let _ = chars.next();
+            }
+            other => cleaned.push(other.to_ascii_lowercase()),
+        }
+    }
+    let has_year = cleaned.contains('y');
+    let has_day = cleaned.contains('d');
+    let has_hour = cleaned.contains('h');
+    let has_sec = cleaned.contains('s');
+    let has_m = cleaned.contains('m');
+    let has_date = has_year || has_day || (has_m && !has_hour && !has_sec);
+    let has_time = has_hour || has_sec;
+    match (has_date, has_time) {
+        (true, true) => NumFmtKind::DateTime { seconds: has_sec },
+        (true, false) => NumFmtKind::Date,
+        (false, true) => NumFmtKind::Time { seconds: has_sec },
+        (false, false) => NumFmtKind::General,
+    }
+}
+
+fn classify_num_fmt_id(id: usize, custom: &HashMap<usize, String>) -> NumFmtKind {
+    if let Some(code) = custom.get(&id) {
+        return classify_format_code(code);
+    }
+    match id {
+        14..=17 => NumFmtKind::Date,
+        18 | 20 => NumFmtKind::Time { seconds: false },
+        19 | 21 | 45..=47 => NumFmtKind::Time { seconds: true },
+        22 => NumFmtKind::DateTime { seconds: false },
+        _ => NumFmtKind::General,
+    }
+}
+
+fn font_styles(root: &XmlElement, ns: &str) -> Vec<Font> {
+    let custom_fmts: HashMap<usize, String> = root
+        .child(ns, "numFmts")
+        .into_iter()
+        .flat_map(|fmts| fmts.children_ns(ns, "numFmt"))
+        .filter_map(|fmt| {
+            let id = index(fmt, "numFmtId")?;
+            let code = fmt.attr_unqualified("formatCode")?.to_owned();
+            Some((id, code))
+        })
+        .collect();
+    let fonts: Vec<(bool, bool)> = root
         .child(ns, "fonts")
         .into_iter()
         .flat_map(|fonts| fonts.children_ns(ns, "font"))
-        .map(|font| Font {
-            bold: font.child(ns, "b").is_some(),
-            italic: font.child(ns, "i").is_some(),
+        .map(|font| {
+            let bold = font.child(ns, "b").is_some_and(|b| {
+                b.attr_unqualified("val") != Some("0") && b.attr_unqualified("val") != Some("false")
+            });
+            let italic = font.child(ns, "i").is_some_and(|i| {
+                i.attr_unqualified("val") != Some("0") && i.attr_unqualified("val") != Some("false")
+            });
+            (bold, italic)
         })
         .collect();
-    if !native {
-        // Pandoc uses the cell's style number as an index into the font list.
-        return fonts;
-    }
-    root.child(ns, "cellXfs")
+    let xfs: Vec<Font> = root
+        .child(ns, "cellXfs")
         .into_iter()
-        .flat_map(|formats| formats.children_ns(ns, "xf"))
-        .map(|format| {
-            index(format, "fontId")
-                .and_then(|id| fonts.get(id))
-                .copied()
-                .unwrap_or_default()
+        .flat_map(|xfs| xfs.children_ns(ns, "xf"))
+        .map(|xf| {
+            let (bold, italic) = index(xf, "fontId")
+                .and_then(|id| fonts.get(id).copied())
+                .unwrap_or((false, false));
+            let num_fmt = index(xf, "numFmtId")
+                .map(|id| classify_num_fmt_id(id, &custom_fmts))
+                .unwrap_or(NumFmtKind::General);
+            Font {
+                bold,
+                italic,
+                num_fmt,
+            }
         })
-        .collect()
+        .collect();
+    if xfs.is_empty() {
+        fonts
+            .into_iter()
+            .map(|(bold, italic)| Font {
+                bold,
+                italic,
+                num_fmt: NumFmtKind::General,
+            })
+            .collect()
+    } else {
+        xfs
+    }
+}
+
+type CellPos = (usize, usize);
+type MergeMap = (HashMap<CellPos, CellPos>, HashSet<CellPos>);
+
+fn parse_merges(root: &XmlElement, ns: &str) -> MergeMap {
+    let mut spans = HashMap::new();
+    let mut covered = HashSet::new();
+    for merge in root
+        .child(ns, "mergeCells")
+        .into_iter()
+        .flat_map(|mc| mc.children_ns(ns, "mergeCell"))
+    {
+        let Some(range) = merge.attr_unqualified("ref") else {
+            continue;
+        };
+        let Some((start, end)) = range.split_once(':') else {
+            continue;
+        };
+        let (Some((r1, c1)), Some((r2, c2))) = (coordinate(start), coordinate(end)) else {
+            continue;
+        };
+        if r2 < r1 || c2 < c1 {
+            continue;
+        }
+        spans.insert((r1, c1), (r2 - r1 + 1, c2 - c1 + 1));
+        for r in r1..=r2 {
+            for c in c1..=c2 {
+                if (r, c) != (r1, c1) {
+                    covered.insert((r, c));
+                }
+            }
+        }
+    }
+    (spans, covered)
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + i64::from(m <= 2);
+    (y, m as u32, d as u32)
+}
+
+fn format_excel_date_time(serial: f64, kind: NumFmtKind, date1904: bool) -> Option<String> {
+    if matches!(kind, NumFmtKind::General)
+        || !serial.is_finite()
+        || !(0.0..=2_958_465.0).contains(&serial)
+    {
+        return None;
+    }
+    let whole_days = serial.floor() as i64;
+    let mut total_secs = ((serial - serial.floor()) * 86_400.0).round() as i64;
+    let extra_days = total_secs / 86_400;
+    total_secs %= 86_400;
+    let hh = total_secs / 3600;
+    let mm = (total_secs % 3600) / 60;
+    let ss = total_secs % 60;
+    let days = whole_days + extra_days;
+    // Unix epoch (1970-01-01) is serial 25569 in 1900 system and 24107 in 1904 system.
+    let unix_days = if date1904 {
+        days - 24_107
+    } else if days < 60 {
+        days - 25_568
+    } else {
+        days - 25_569
+    };
+    let (y, m, d) = if !date1904 && days == 60 {
+        (1900, 2, 29)
+    } else {
+        civil_from_days(unix_days)
+    };
+    Some(match kind {
+        NumFmtKind::Date => format!("{y:04}-{m:02}-{d:02}"),
+        NumFmtKind::Time { seconds: false } => format!("{hh:02}:{mm:02}"),
+        NumFmtKind::Time { seconds: true } => format!("{hh:02}:{mm:02}:{ss:02}"),
+        NumFmtKind::DateTime { seconds: false } => format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}"),
+        NumFmtKind::DateTime { seconds: true } => {
+            format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02}")
+        }
+        NumFmtKind::General => return None,
+    })
+}
+
+fn format_excel_general(number: f64) -> String {
+    if !number.is_finite() {
+        return show_double(number);
+    }
+    if number == 0.0 {
+        return "0".to_owned();
+    }
+    let abs = number.abs();
+    if !(1e-9..1e11).contains(&abs) {
+        let raw = format!("{number:.10E}");
+        if let Some((mantissa, exp)) = raw.split_once('E') {
+            let trimmed = mantissa.trim_end_matches('0').trim_end_matches('.');
+            let exp_val: i32 = exp.parse().unwrap_or(0);
+            let sign = if exp_val >= 0 { '+' } else { '-' };
+            return format!("{trimmed}E{sign}{:02}", exp_val.abs());
+        }
+        return raw;
+    }
+    if number.fract() == 0.0 {
+        return format!("{}", number as i64);
+    }
+    // Use plain decimal without scientific notation for values in [1e-9, 1e11).
+    let s = format!("{number}");
+    if !s.contains(['e', 'E']) {
+        return s;
+    }
+    let formatted = format!("{number:.15}");
+    formatted
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_owned()
 }
 
 fn index(element: &XmlElement, name: &str) -> Option<usize> {
@@ -816,9 +1029,11 @@ fn sheet_table(
     ns: &str,
     strings: &[SharedText],
     styles: &[Font],
+    merges: &MergeMap,
+    date1904: bool,
     remaining_cells: &mut usize,
     remaining_text: &mut u64,
-    native: bool,
+    _native: bool,
 ) -> Result<Option<Block>> {
     let mut occupied = HashMap::new();
     let (mut first_row, mut first_col, mut last_row, mut last_col) = (usize::MAX, usize::MAX, 0, 0);
@@ -852,13 +1067,23 @@ fn sheet_table(
             .child(ns, "v")
             .map(XmlElement::text)
             .unwrap_or_default();
-        let mut inlines = match (native, cell.attr_unqualified("t")) {
-            (true, Some("inlineStr")) => inline_string(package, cell, ns, remaining_text)?,
-            (true, Some("b")) => bool_inlines(&value),
-            (true, None | Some("n")) if let Some(number) = integral_number(&value) => {
-                vec![Inline::Str(number.into())]
+        let style = index(cell, "s").and_then(|id| styles.get(id)).copied();
+        let num_fmt = style.map_or(NumFmtKind::General, |s| s.num_fmt);
+        let mut inlines = match cell.attr_unqualified("t") {
+            Some("inlineStr") => inline_string(package, cell, ns, remaining_text)?,
+            Some("b") => bool_inlines(&value),
+            None | Some("n") => {
+                if let Some(number) = read_double(&value) {
+                    if let Some(dt) = format_excel_date_time(number, num_fmt, date1904) {
+                        text_inlines(&dt)
+                    } else {
+                        vec![Inline::Str(format_excel_general(number).into())]
+                    }
+                } else {
+                    text_inlines(&value)
+                }
             }
-            _ => read_value(package, cell, &value, strings, remaining_text, native)?,
+            _ => read_value(package, cell, &value, strings, remaining_text, true)?,
         };
         if inlines
             .iter()
@@ -866,7 +1091,7 @@ fn sheet_table(
         {
             last_nonempty = last_nonempty.max(row);
         }
-        if let Some(style) = index(cell, "s").and_then(|id| styles.get(id)) {
+        if let Some(style) = style {
             if style.bold {
                 inlines = vec![Inline::Strong(inlines)];
             }
@@ -878,13 +1103,22 @@ fn sheet_table(
             contents.insert((row, col), inlines);
         }
     }
+    let (merge_spans, covered_cells) = merges;
     let rows = (first_row..=last_nonempty).map(|row| Row {
         cells: (first_col..=last_col)
-            .map(|col| Cell {
-                content: vec![Block::Plain(
-                    contents.remove(&(row, col)).unwrap_or_default(),
-                )],
-                ..Cell::default()
+            .filter(|&col| !covered_cells.contains(&(row, col)))
+            .map(|col| {
+                let (row_span, col_span) = merge_spans.get(&(row, col)).copied().unwrap_or((1, 1));
+                let row_span = row_span.min(last_nonempty - row + 1);
+                let col_span = col_span.min(last_col - col + 1);
+                Cell {
+                    row_span: row_span as i64,
+                    col_span: col_span as i64,
+                    content: vec![Block::Plain(
+                        contents.remove(&(row, col)).unwrap_or_default(),
+                    )],
+                    ..Cell::default()
+                }
             })
             .collect(),
         ..Row::default()
@@ -918,16 +1152,6 @@ fn bool_inlines(value: &str) -> Vec<Inline> {
         Some(false) => vec![Inline::Str("FALSE".into())],
         None => text_inlines(value),
     }
-}
-
-/// Returns the text of a number cell with an integral value, without the
-/// `.0` of Pandoc (`10`, not `10.0`). Only native mode reads the sheet so.
-fn integral_number(value: &str) -> Option<String> {
-    // The largest integer that a double holds exactly.
-    const EXACT: f64 = 9_007_199_254_740_992.0;
-    let number = read_double(value)?;
-    (number.is_finite() && number.fract() == 0.0 && number.abs() <= EXACT)
-        .then(|| format!("{}", number as i64))
 }
 
 fn read_value(

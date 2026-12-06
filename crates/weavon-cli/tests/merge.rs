@@ -1089,7 +1089,7 @@ fn merge_escapes_fields_keeps_raw_fields_checks_css_and_names_the_generator() {
             "{template}: {html}"
         );
         assert!(
-            html.contains(r#"<meta name="generator" content="pandoc 3.13" />"#),
+            html.contains(r#"<meta name="generator" content="pandoc 3.14" />"#),
             "{template}: {html}"
         );
     }

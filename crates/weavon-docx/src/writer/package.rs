@@ -236,7 +236,11 @@ pub(super) struct Reference {
 
 impl Reference {
     pub(super) fn load(options: &WriterOptions, context: &mut Context) -> Result<Self> {
-        let data_dir = context.state.user_data_dir.clone();
+        let data_dirs: Vec<String> = context
+            .state
+            .all_data_dirs()
+            .map(ToOwned::to_owned)
+            .collect();
         let explicit = options.reference_doc.as_deref();
         let path = if let Some(path) = explicit {
             Some(if is_web_url(path) {
@@ -245,10 +249,10 @@ impl Reference {
                 resource_path(path, context).ok_or_else(|| Error::ResourceNotFound(path.into()))?
             })
         } else {
-            data_dir
-                .as_deref()
+            data_dirs
+                .iter()
                 .map(|dir| format!("{dir}/reference.docx"))
-                .filter(|path| is_file(context, path))
+                .find(|path| is_file(context, path))
         };
         let mut reference = Self {
             section: String::new(),
@@ -292,20 +296,21 @@ impl Reference {
                 |name, _| archive.read(name).map_err(zip_error),
                 names,
             )?;
-        } else if let Some(dir) = data_dir {
+        } else if !data_dirs.is_empty() {
             reference.read_parts(
                 context,
                 |name, context| {
-                    let path = format!("{dir}/docx/{name}");
-                    if is_file(context, &path) {
-                        let limit = context
-                            .limits
-                            .max_resource_size
-                            .min(context.limits.max_archive_size);
-                        context.read_file_limited(&path, to_usize(limit)).map(Some)
-                    } else {
-                        Ok(None)
+                    for dir in &data_dirs {
+                        let path = format!("{dir}/docx/{name}");
+                        if is_file(context, &path) {
+                            let limit = context
+                                .limits
+                                .max_resource_size
+                                .min(context.limits.max_archive_size);
+                            return context.read_file_limited(&path, to_usize(limit)).map(Some);
+                        }
                     }
+                    Ok(None)
                 },
                 Vec::new(),
             )?;

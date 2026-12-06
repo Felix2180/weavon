@@ -212,7 +212,19 @@ fn push_version_head(buf: &mut String, program: &str) {
 
 /// Returns the text of `--version` or `-v` as a separate argument.
 pub fn version_text(program: &str, user_data_dir: &str) -> String {
-    let mut text = String::with_capacity(256 + user_data_dir.len());
+    let data_dirs = crate::pandoc_data_dirs_raw();
+    version_text_with_data_dirs(program, user_data_dir, data_dirs.as_deref())
+}
+
+/// Returns the text of `--version` with an explicit `PANDOC_DATA_DIRS` value.
+pub fn version_text_with_data_dirs(
+    program: &str,
+    user_data_dir: &str,
+    pandoc_data_dirs: Option<&str>,
+) -> String {
+    let mut text = String::with_capacity(
+        256 + user_data_dir.len() + pandoc_data_dirs.map_or(0, |v| v.len() + 20),
+    );
     push_version_head(&mut text, program);
     text.push_str("Features: ");
     text.push_str(SERVER_FEATURE);
@@ -221,6 +233,11 @@ pub fn version_text(program: &str, user_data_dir: &str) -> String {
     text.push_str("\nUser data directory: ");
     text.push_str(user_data_dir);
     text.push('\n');
+    if let Some(dirs) = pandoc_data_dirs {
+        text.push_str("PANDOC_DATA_DIRS: ");
+        text.push_str(dirs);
+        text.push('\n');
+    }
     text.push_str(COPYRIGHT);
     text
 }
@@ -239,11 +256,28 @@ const LUA_FEATURE: &str = if cfg!(feature = "lua") {
 
 /// Returns the text of a version option that the parser finds, for example `-sv`.
 pub fn short_version_text(program: &str, user_data_dir: &str) -> String {
-    let mut text = String::with_capacity(240 + user_data_dir.len());
+    let data_dirs = crate::pandoc_data_dirs_raw();
+    short_version_text_with_data_dirs(program, user_data_dir, data_dirs.as_deref())
+}
+
+/// Returns the short version text with an explicit `PANDOC_DATA_DIRS` value.
+pub fn short_version_text_with_data_dirs(
+    program: &str,
+    user_data_dir: &str,
+    pandoc_data_dirs: Option<&str>,
+) -> String {
+    let mut text = String::with_capacity(
+        240 + user_data_dir.len() + pandoc_data_dirs.map_or(0, |v| v.len() + 20),
+    );
     push_version_head(&mut text, program);
     text.push_str("User data directory: ");
     text.push_str(user_data_dir);
     text.push('\n');
+    if let Some(dirs) = pandoc_data_dirs {
+        text.push_str("PANDOC_DATA_DIRS: ");
+        text.push_str(dirs);
+        text.push('\n');
+    }
     text.push_str(COPYRIGHT);
     text
 }
@@ -402,7 +436,7 @@ pub fn completion_script(shell: Shell) -> String {
 
 /// The start of `weavon --help`: the usage and the quick start examples.
 const NATIVE_HELP_START: &str = "\
-Weavon converts documents between formats. It accepts the options of Pandoc 3.13.
+Weavon converts documents between formats. It accepts the options of Pandoc 3.14.
 
 Usage:
   weavon [OPTIONS] [FILES]
@@ -417,7 +451,7 @@ Quick start:
   weavon notes.md -o notes.pdf --pdf-engine=embedded
   # Start a project with a weavon.yaml file and its profiles.
   weavon init
-  # Use Weavon as a drop-in pandoc. The name pandoc selects Pandoc 3.13 mode.
+  # Use Weavon as a drop-in pandoc. The name pandoc selects Pandoc 3.14 mode.
   weavon setup --as-pandoc
 
 Commands:
@@ -428,7 +462,7 @@ const NATIVE_OPTIONS_HELP: &str = "\
 Use weavon COMMAND --help for the options of a command.
 
 Native options:
-  --compat=native|pandoc-3.13
+  --compat=native|pandoc-3.14
   --diagnostics=human|json|sarif
   --loss-report[=human|json|sarif]
   --loss-report-file=PATH
@@ -548,7 +582,7 @@ mod tests {
     fn version_names_pandoc_first_when_the_program_name_is_pandoc() {
         let text = version_text("pandoc", "/h");
         let mut lines = text.lines();
-        assert_eq!(lines.next(), Some("pandoc 3.13"));
+        assert_eq!(lines.next(), Some("pandoc 3.14"));
         assert!(lines.next().is_some_and(|l| l.starts_with("Weavon ")));
         assert_eq!(
             lines.next().unwrap(),
@@ -576,7 +610,7 @@ mod tests {
     #[test]
     fn commands_print_the_lists_of_pandoc() {
         let text = |c: InfoCommand| {
-            String::from_utf8(run(&c, "pandoc", "/h", CompatMode::Pandoc3_13).unwrap_or_default())
+            String::from_utf8(run(&c, "pandoc", "/h", CompatMode::Pandoc3_14).unwrap_or_default())
                 .unwrap_or_default()
         };
         assert!(text(InfoCommand::Help).starts_with(
@@ -609,7 +643,7 @@ mod tests {
                 &InfoCommand::PrintDefaultTemplate("json".to_owned()),
                 "pandoc",
                 "/h",
-                CompatMode::Pandoc3_13
+                CompatMode::Pandoc3_14
             )
             .is_err()
         );
@@ -619,7 +653,7 @@ mod tests {
                 &InfoCommand::PrintHighlightStyle("a.theme".to_owned()),
                 "pandoc",
                 "/h",
-                CompatMode::Pandoc3_13
+                CompatMode::Pandoc3_14
             )
             .is_err()
         );
@@ -631,7 +665,7 @@ mod tests {
         let text = |c: InfoCommand, mode: CompatMode| {
             String::from_utf8(run(&c, "weavon", "/h", mode).unwrap_or_default()).unwrap_or_default()
         };
-        let compat = text(InfoCommand::Help, CompatMode::Pandoc3_13);
+        let compat = text(InfoCommand::Help, CompatMode::Pandoc3_14);
         let native = text(InfoCommand::Help, CompatMode::Native);
         assert_eq!(compat, crate::opts::help_text());
         assert!(native.starts_with("Weavon converts documents"), "{native}");
@@ -670,16 +704,16 @@ mod tests {
         let inputs = text(InfoCommand::ListInputFormats, CompatMode::Native);
         assert!(inputs.lines().any(|line| line == "obsidian"));
         assert_eq!(
-            text(InfoCommand::ListInputFormats, CompatMode::Pandoc3_13),
+            text(InfoCommand::ListInputFormats, CompatMode::Pandoc3_14),
             INPUT_FORMATS_TEXT
         );
         let outputs = text(InfoCommand::ListOutputFormats, CompatMode::Native);
         assert!(outputs.lines().any(|line| line == "llm-markdown"));
         assert_eq!(
-            text(InfoCommand::ListOutputFormats, CompatMode::Pandoc3_13),
+            text(InfoCommand::ListOutputFormats, CompatMode::Pandoc3_14),
             OUTPUT_FORMATS_TEXT
         );
-        let compat = text(InfoCommand::ListExtensions(None), CompatMode::Pandoc3_13);
+        let compat = text(InfoCommand::ListExtensions(None), CompatMode::Pandoc3_14);
         let native = text(InfoCommand::ListExtensions(None), CompatMode::Native);
         assert!(native.starts_with(&compat));
         assert!(native.lines().any(|line| line == "-x_include"), "{native}");

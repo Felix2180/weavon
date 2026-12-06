@@ -191,7 +191,7 @@ fn server_dispatch<'a>(
     match program {
         "weavon-server.cgi" | "pandoc-server.cgi" => Some(ServerDispatch::Cgi(arguments)),
         "pandoc-server" => Some(ServerDispatch::Http(
-            CompatMode::Pandoc3_13,
+            CompatMode::Pandoc3_14,
             arguments.to_vec(),
         )),
         "weavon-server" => Some(match native::resolve_mode(arguments, variable, program) {
@@ -229,7 +229,7 @@ port as the Pandoc routes:
   POST /v1/diff       semantic diff of two documents
   POST /v1/chunk      JSON Lines chunks for retrieval
   POST /v1/lint       lint findings as SARIF, JSON or text
-Use --compat=pandoc-3.13 to turn off the native routes.
+Use --compat=pandoc-3.14 to turn off the native routes.
 
 ";
 
@@ -376,6 +376,28 @@ pub fn default_user_data_dir() -> String {
     }
 }
 
+/// Returns the raw `PANDOC_DATA_DIRS` environment variable value when set.
+pub fn pandoc_data_dirs_raw() -> Option<String> {
+    std::env::var("PANDOC_DATA_DIRS").ok()
+}
+
+/// Returns the absolute directories listed in `PANDOC_DATA_DIRS`, in order.
+/// Empty entries and relative paths are ignored, matching Pandoc 3.14.
+pub fn pandoc_data_dirs() -> Vec<String> {
+    let Some(raw) = std::env::var_os("PANDOC_DATA_DIRS") else {
+        return Vec::new();
+    };
+    parse_pandoc_data_dirs(&raw)
+}
+
+/// Parses a `PANDOC_DATA_DIRS` value into its absolute directory paths.
+pub(crate) fn parse_pandoc_data_dirs(raw: &std::ffi::OsStr) -> Vec<String> {
+    std::env::split_paths(raw)
+        .filter(|path| path.is_absolute())
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect()
+}
+
 /// The system services of the option phase.
 struct NativeEnvironment {
     defaults_stack: Vec<String>,
@@ -401,6 +423,10 @@ impl defaults::Loader for NativeEnvironment {
 
     fn user_data_dir(&mut self, data_dir: Option<&str>) -> String {
         data_dir.map_or_else(default_user_data_dir, str::to_owned)
+    }
+
+    fn extra_data_dirs(&mut self) -> Vec<String> {
+        pandoc_data_dirs()
     }
 
     fn absolute(&mut self, path: &str) -> String {
@@ -446,7 +472,7 @@ pub fn settings_from_args(
     env: &mut dyn Environment,
 ) -> Result<(Settings, Vec<String>, Option<cli::InfoCommand>)> {
     let parsed = opts::parse(args);
-    check_parsed(&parsed, CompatMode::Pandoc3_13)?;
+    check_parsed(&parsed, CompatMode::Pandoc3_14)?;
     let (settings, command) = apply_actions(&parsed, Settings::default(), env)?;
     Ok((settings, parsed.positional, command))
 }
@@ -704,11 +730,11 @@ mod tests {
     #[cfg(feature = "server")]
     #[test]
     fn server_dispatch_uses_the_executable_name_first() {
-        use CompatMode::{Native, Pandoc3_13};
+        use CompatMode::{Native, Pandoc3_14};
 
         for (program, mode) in [
             ("/bin/weavon-server", Native),
-            ("/bin/pandoc-server", Pandoc3_13),
+            ("/bin/pandoc-server", Pandoc3_14),
         ] {
             let named = args(&[program, "server", "--help"]);
             assert_eq!(
@@ -729,7 +755,7 @@ mod tests {
             ("weavon", Native),
             ("", Native),
             ("..", Native),
-            ("pandoc", Pandoc3_13),
+            ("pandoc", Pandoc3_14),
         ] {
             assert_eq!(
                 server_dispatch(program, &subcommand, None),
@@ -749,18 +775,18 @@ mod tests {
     #[cfg(feature = "server")]
     #[test]
     fn server_mode_follows_the_compat_option_and_the_variable() {
-        use CompatMode::{Native, Pandoc3_13};
+        use CompatMode::{Native, Pandoc3_14};
 
         let http = |mode, rest: &[&str]| Some(ServerDispatch::Http(mode, args(rest)));
         let compat = args(&["--compat=pandoc-3.13", "server", "--port=0"]);
         assert_eq!(
             server_dispatch("weavon", &compat, None),
-            http(Pandoc3_13, &["--port=0"])
+            http(Pandoc3_14, &["--port=0"])
         );
         let subcommand = args(&["server"]);
         assert_eq!(
             server_dispatch("weavon", &subcommand, Some("pandoc-3.13")),
-            http(Pandoc3_13, &[])
+            http(Pandoc3_14, &[])
         );
         assert_eq!(
             server_dispatch("pandoc", &subcommand, Some("native")),
@@ -769,17 +795,17 @@ mod tests {
         let option = args(&["--compat", "pandoc-3.13"]);
         assert_eq!(
             server_dispatch("weavon-server", &option, None),
-            http(Pandoc3_13, &[])
+            http(Pandoc3_14, &[])
         );
         assert_eq!(
             server_dispatch("weavon-server", &[], Some("pandoc")),
-            http(Pandoc3_13, &[])
+            http(Pandoc3_14, &[])
         );
         // `pandoc-server` does not know `--compat` and stays in compat mode.
         let native = args(&["--compat=native"]);
         assert_eq!(
             server_dispatch("pandoc-server", &native, Some("native")),
-            http(Pandoc3_13, &["--compat=native"])
+            http(Pandoc3_14, &["--compat=native"])
         );
         assert!(matches!(
             server_dispatch("weavon-server", &args(&["--compat=x"]), None),

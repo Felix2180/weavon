@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "abnf-0#e2e:html": {
       "key": "b1e4137cfb263df3",
@@ -1354,13 +1354,13 @@
     "csv-0#e2e:html": {
       "key": "66e2506f55a0e9af",
       "exit": 0,
-      "stdout": "<div class=\"sourceCode\" id=\"cb1\"><pre\nclass=\"sourceCode csv\"><code class=\"sourceCode csv\"><span id=\"cb1-1\"><a href=\"#cb1-1\" aria-hidden=\"true\" tabindex=\"-1\"></a>name,age<span class=\"va\">,</span>city</span>\n<span id=\"cb1-2\"><a href=\"#cb1-2\" aria-hidden=\"true\" tabindex=\"-1\"></a>Ann,30<span class=\"va\">,</span>Paris</span>\n<span id=\"cb1-3\"><a href=\"#cb1-3\" aria-hidden=\"true\" tabindex=\"-1\"></a>Bob,25<span class=\"va\">,</span>Rome</span></code></pre></div>\n",
+      "stdout": "<div class=\"sourceCode\" id=\"cb1\"><pre\nclass=\"sourceCode csv\"><code class=\"sourceCode csv\"><span id=\"cb1-1\"><a href=\"#cb1-1\" aria-hidden=\"true\" tabindex=\"-1\"></a>name,<span class=\"va\">age,</span><span class=\"st\">city</span></span>\n<span id=\"cb1-2\"><a href=\"#cb1-2\" aria-hidden=\"true\" tabindex=\"-1\"></a>Ann,<span class=\"va\">30,</span><span class=\"st\">Paris</span></span>\n<span id=\"cb1-3\"><a href=\"#cb1-3\" aria-hidden=\"true\" tabindex=\"-1\"></a>Bob,<span class=\"va\">25,</span><span class=\"st\">Rome</span></span></code></pre></div>\n",
       "stderr": ""
     },
     "csv-0#e2e:latex": {
       "key": "c8e64bfab0d5f927",
       "exit": 0,
-      "stdout": "\\begin{Shaded}\n\\begin{Highlighting}[]\n\\NormalTok{name,age}\\VariableTok{,}\\NormalTok{city}\n\\NormalTok{Ann,30}\\VariableTok{,}\\NormalTok{Paris}\n\\NormalTok{Bob,25}\\VariableTok{,}\\NormalTok{Rome}\n\\end{Highlighting}\n\\end{Shaded}\n",
+      "stdout": "\\begin{Shaded}\n\\begin{Highlighting}[]\n\\NormalTok{name,}\\VariableTok{age,}\\StringTok{city}\n\\NormalTok{Ann,}\\VariableTok{30,}\\StringTok{Paris}\n\\NormalTok{Bob,}\\VariableTok{25,}\\StringTok{Rome}\n\\end{Highlighting}\n\\end{Shaded}\n",
       "stderr": ""
     },
     "csv-0#read": {
@@ -1372,25 +1372,25 @@
     "csv-0#write:html": {
       "key": "8df37d9438e5757d",
       "exit": 0,
-      "stdout": "<div class=\"sourceCode\" id=\"cb1\"><pre\nclass=\"sourceCode csv\"><code class=\"sourceCode csv\"><span id=\"cb1-1\"><a href=\"#cb1-1\" aria-hidden=\"true\" tabindex=\"-1\"></a>name,age<span class=\"va\">,</span>city</span>\n<span id=\"cb1-2\"><a href=\"#cb1-2\" aria-hidden=\"true\" tabindex=\"-1\"></a>Ann,30<span class=\"va\">,</span>Paris</span>\n<span id=\"cb1-3\"><a href=\"#cb1-3\" aria-hidden=\"true\" tabindex=\"-1\"></a>Bob,25<span class=\"va\">,</span>Rome</span></code></pre></div>\n",
+      "stdout": "<div class=\"sourceCode\" id=\"cb1\"><pre\nclass=\"sourceCode csv\"><code class=\"sourceCode csv\"><span id=\"cb1-1\"><a href=\"#cb1-1\" aria-hidden=\"true\" tabindex=\"-1\"></a>name,<span class=\"va\">age,</span><span class=\"st\">city</span></span>\n<span id=\"cb1-2\"><a href=\"#cb1-2\" aria-hidden=\"true\" tabindex=\"-1\"></a>Ann,<span class=\"va\">30,</span><span class=\"st\">Paris</span></span>\n<span id=\"cb1-3\"><a href=\"#cb1-3\" aria-hidden=\"true\" tabindex=\"-1\"></a>Bob,<span class=\"va\">25,</span><span class=\"st\">Rome</span></span></code></pre></div>\n",
       "stderr": ""
     },
     "csv-0#write:latex": {
       "key": "f1320f47e842a1e5",
       "exit": 0,
-      "stdout": "\\begin{Shaded}\n\\begin{Highlighting}[]\n\\NormalTok{name,age}\\VariableTok{,}\\NormalTok{city}\n\\NormalTok{Ann,30}\\VariableTok{,}\\NormalTok{Paris}\n\\NormalTok{Bob,25}\\VariableTok{,}\\NormalTok{Rome}\n\\end{Highlighting}\n\\end{Shaded}\n",
+      "stdout": "\\begin{Shaded}\n\\begin{Highlighting}[]\n\\NormalTok{name,}\\VariableTok{age,}\\StringTok{city}\n\\NormalTok{Ann,}\\VariableTok{30,}\\StringTok{Paris}\n\\NormalTok{Bob,}\\VariableTok{25,}\\StringTok{Rome}\n\\end{Highlighting}\n\\end{Shaded}\n",
       "stderr": ""
     },
     "csv-1#e2e:html": {
       "key": "46d3fc766d70ec4c",
       "exit": 0,
-      "stdout": "<div class=\"sourceCode\" id=\"cb1\"><pre\nclass=\"sourceCode csv\"><code class=\"sourceCode csv\"><span id=\"cb1-1\"><a href=\"#cb1-1\" aria-hidden=\"true\" tabindex=\"-1\"></a>a;b;c</span>\n<span id=\"cb1-2\"><a href=\"#cb1-2\" aria-hidden=\"true\" tabindex=\"-1\"></a>1;2;3</span></code></pre></div>\n",
+      "stdout": "<div class=\"sourceCode\" id=\"cb1\"><pre\nclass=\"sourceCode csv\"><code class=\"sourceCode csv\"><span id=\"cb1-1\"><a href=\"#cb1-1\" aria-hidden=\"true\" tabindex=\"-1\"></a>a;<span class=\"va\">b;</span><span class=\"st\">c</span></span>\n<span id=\"cb1-2\"><a href=\"#cb1-2\" aria-hidden=\"true\" tabindex=\"-1\"></a>1;<span class=\"va\">2;</span><span class=\"st\">3</span></span></code></pre></div>\n",
       "stderr": ""
     },
     "csv-1#e2e:latex": {
       "key": "60449717bcd177b4",
       "exit": 0,
-      "stdout": "\\begin{Shaded}\n\\begin{Highlighting}[]\n\\NormalTok{a;b;c}\n\\NormalTok{1;2;3}\n\\end{Highlighting}\n\\end{Shaded}\n",
+      "stdout": "\\begin{Shaded}\n\\begin{Highlighting}[]\n\\NormalTok{a;}\\VariableTok{b;}\\StringTok{c}\n\\NormalTok{1;}\\VariableTok{2;}\\StringTok{3}\n\\end{Highlighting}\n\\end{Shaded}\n",
       "stderr": ""
     },
     "csv-1#read": {
@@ -1402,13 +1402,13 @@
     "csv-1#write:html": {
       "key": "47e3850962517a4c",
       "exit": 0,
-      "stdout": "<div class=\"sourceCode\" id=\"cb1\"><pre\nclass=\"sourceCode csv\"><code class=\"sourceCode csv\"><span id=\"cb1-1\"><a href=\"#cb1-1\" aria-hidden=\"true\" tabindex=\"-1\"></a>a;b;c</span>\n<span id=\"cb1-2\"><a href=\"#cb1-2\" aria-hidden=\"true\" tabindex=\"-1\"></a>1;2;3</span></code></pre></div>\n",
+      "stdout": "<div class=\"sourceCode\" id=\"cb1\"><pre\nclass=\"sourceCode csv\"><code class=\"sourceCode csv\"><span id=\"cb1-1\"><a href=\"#cb1-1\" aria-hidden=\"true\" tabindex=\"-1\"></a>a;<span class=\"va\">b;</span><span class=\"st\">c</span></span>\n<span id=\"cb1-2\"><a href=\"#cb1-2\" aria-hidden=\"true\" tabindex=\"-1\"></a>1;<span class=\"va\">2;</span><span class=\"st\">3</span></span></code></pre></div>\n",
       "stderr": ""
     },
     "csv-1#write:latex": {
       "key": "4aea797959b022d4",
       "exit": 0,
-      "stdout": "\\begin{Shaded}\n\\begin{Highlighting}[]\n\\NormalTok{a;b;c}\n\\NormalTok{1;2;3}\n\\end{Highlighting}\n\\end{Shaded}\n",
+      "stdout": "\\begin{Shaded}\n\\begin{Highlighting}[]\n\\NormalTok{a;}\\VariableTok{b;}\\StringTok{c}\n\\NormalTok{1;}\\VariableTok{2;}\\StringTok{3}\n\\end{Highlighting}\n\\end{Shaded}\n",
       "stderr": ""
     },
     "csv-2#e2e:html": {
@@ -1444,13 +1444,13 @@
     "csv-3#e2e:html": {
       "key": "55852b6d59dc5a88",
       "exit": 0,
-      "stdout": "<div class=\"sourceCode\" id=\"cb1\"><pre\nclass=\"sourceCode csv\"><code class=\"sourceCode csv\"><span id=\"cb1-1\"><a href=\"#cb1-1\" aria-hidden=\"true\" tabindex=\"-1\"></a>col1|col2|col3</span>\n<span id=\"cb1-2\"><a href=\"#cb1-2\" aria-hidden=\"true\" tabindex=\"-1\"></a>v1|v2|v3</span></code></pre></div>\n",
+      "stdout": "<div class=\"sourceCode\" id=\"cb1\"><pre\nclass=\"sourceCode csv\"><code class=\"sourceCode csv\"><span id=\"cb1-1\"><a href=\"#cb1-1\" aria-hidden=\"true\" tabindex=\"-1\"></a>col1|<span class=\"va\">col2|</span><span class=\"st\">col3</span></span>\n<span id=\"cb1-2\"><a href=\"#cb1-2\" aria-hidden=\"true\" tabindex=\"-1\"></a>v1|<span class=\"va\">v2|</span><span class=\"st\">v3</span></span></code></pre></div>\n",
       "stderr": ""
     },
     "csv-3#e2e:latex": {
       "key": "3540c26fc81d5aa0",
       "exit": 0,
-      "stdout": "\\begin{Shaded}\n\\begin{Highlighting}[]\n\\NormalTok{col1|col2|col3}\n\\NormalTok{v1|v2|v3}\n\\end{Highlighting}\n\\end{Shaded}\n",
+      "stdout": "\\begin{Shaded}\n\\begin{Highlighting}[]\n\\NormalTok{col1|}\\VariableTok{col2|}\\StringTok{col3}\n\\NormalTok{v1|}\\VariableTok{v2|}\\StringTok{v3}\n\\end{Highlighting}\n\\end{Shaded}\n",
       "stderr": ""
     },
     "csv-3#read": {
@@ -1462,25 +1462,25 @@
     "csv-3#write:html": {
       "key": "3f593b632b608794",
       "exit": 0,
-      "stdout": "<div class=\"sourceCode\" id=\"cb1\"><pre\nclass=\"sourceCode csv\"><code class=\"sourceCode csv\"><span id=\"cb1-1\"><a href=\"#cb1-1\" aria-hidden=\"true\" tabindex=\"-1\"></a>col1|col2|col3</span>\n<span id=\"cb1-2\"><a href=\"#cb1-2\" aria-hidden=\"true\" tabindex=\"-1\"></a>v1|v2|v3</span></code></pre></div>\n",
+      "stdout": "<div class=\"sourceCode\" id=\"cb1\"><pre\nclass=\"sourceCode csv\"><code class=\"sourceCode csv\"><span id=\"cb1-1\"><a href=\"#cb1-1\" aria-hidden=\"true\" tabindex=\"-1\"></a>col1|<span class=\"va\">col2|</span><span class=\"st\">col3</span></span>\n<span id=\"cb1-2\"><a href=\"#cb1-2\" aria-hidden=\"true\" tabindex=\"-1\"></a>v1|<span class=\"va\">v2|</span><span class=\"st\">v3</span></span></code></pre></div>\n",
       "stderr": ""
     },
     "csv-3#write:latex": {
       "key": "648aaca0b01f0afc",
       "exit": 0,
-      "stdout": "\\begin{Shaded}\n\\begin{Highlighting}[]\n\\NormalTok{col1|col2|col3}\n\\NormalTok{v1|v2|v3}\n\\end{Highlighting}\n\\end{Shaded}\n",
+      "stdout": "\\begin{Shaded}\n\\begin{Highlighting}[]\n\\NormalTok{col1|}\\VariableTok{col2|}\\StringTok{col3}\n\\NormalTok{v1|}\\VariableTok{v2|}\\StringTok{v3}\n\\end{Highlighting}\n\\end{Shaded}\n",
       "stderr": ""
     },
     "csv-4#e2e:html": {
       "key": "c65e88396f7ada95",
       "exit": 0,
-      "stdout": "<div class=\"sourceCode\" id=\"cb1\"><pre\nclass=\"sourceCode csv\"><code class=\"sourceCode csv\"><span id=\"cb1-1\"><a href=\"#cb1-1\" aria-hidden=\"true\" tabindex=\"-1\"></a>one two three</span>\n<span id=\"cb1-2\"><a href=\"#cb1-2\" aria-hidden=\"true\" tabindex=\"-1\"></a>4 5 6</span></code></pre></div>\n",
+      "stdout": "<div class=\"sourceCode\" id=\"cb1\"><pre\nclass=\"sourceCode csv\"><code class=\"sourceCode csv\"><span id=\"cb1-1\"><a href=\"#cb1-1\" aria-hidden=\"true\" tabindex=\"-1\"></a>one <span class=\"va\">two </span><span class=\"st\">three</span></span>\n<span id=\"cb1-2\"><a href=\"#cb1-2\" aria-hidden=\"true\" tabindex=\"-1\"></a>4 <span class=\"va\">5 </span><span class=\"st\">6</span></span></code></pre></div>\n",
       "stderr": ""
     },
     "csv-4#e2e:latex": {
       "key": "fdd2fc8950a4c1ed",
       "exit": 0,
-      "stdout": "\\begin{Shaded}\n\\begin{Highlighting}[]\n\\NormalTok{one two three}\n\\NormalTok{4 5 6}\n\\end{Highlighting}\n\\end{Shaded}\n",
+      "stdout": "\\begin{Shaded}\n\\begin{Highlighting}[]\n\\NormalTok{one }\\VariableTok{two }\\StringTok{three}\n\\NormalTok{4 }\\VariableTok{5 }\\StringTok{6}\n\\end{Highlighting}\n\\end{Shaded}\n",
       "stderr": ""
     },
     "csv-4#read": {
@@ -1492,13 +1492,13 @@
     "csv-4#write:html": {
       "key": "e1758a0fca6de98f",
       "exit": 0,
-      "stdout": "<div class=\"sourceCode\" id=\"cb1\"><pre\nclass=\"sourceCode csv\"><code class=\"sourceCode csv\"><span id=\"cb1-1\"><a href=\"#cb1-1\" aria-hidden=\"true\" tabindex=\"-1\"></a>one two three</span>\n<span id=\"cb1-2\"><a href=\"#cb1-2\" aria-hidden=\"true\" tabindex=\"-1\"></a>4 5 6</span></code></pre></div>\n",
+      "stdout": "<div class=\"sourceCode\" id=\"cb1\"><pre\nclass=\"sourceCode csv\"><code class=\"sourceCode csv\"><span id=\"cb1-1\"><a href=\"#cb1-1\" aria-hidden=\"true\" tabindex=\"-1\"></a>one <span class=\"va\">two </span><span class=\"st\">three</span></span>\n<span id=\"cb1-2\"><a href=\"#cb1-2\" aria-hidden=\"true\" tabindex=\"-1\"></a>4 <span class=\"va\">5 </span><span class=\"st\">6</span></span></code></pre></div>\n",
       "stderr": ""
     },
     "csv-4#write:latex": {
       "key": "d0df550cb6fbd1e7",
       "exit": 0,
-      "stdout": "\\begin{Shaded}\n\\begin{Highlighting}[]\n\\NormalTok{one two three}\n\\NormalTok{4 5 6}\n\\end{Highlighting}\n\\end{Shaded}\n",
+      "stdout": "\\begin{Shaded}\n\\begin{Highlighting}[]\n\\NormalTok{one }\\VariableTok{two }\\StringTok{three}\n\\NormalTok{4 }\\VariableTok{5 }\\StringTok{6}\n\\end{Highlighting}\n\\end{Shaded}\n",
       "stderr": ""
     },
     "dart-0#e2e:html": {

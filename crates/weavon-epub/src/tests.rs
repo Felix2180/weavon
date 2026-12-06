@@ -124,7 +124,7 @@ fn uses_lang_for_the_package_language() {
         let package = String::from_utf8(zip.read("EPUB/content.opf").unwrap().unwrap()).unwrap();
         assert!(package.contains(&format!("<dc:language>{expected}</dc:language>")));
         assert!(package.contains(&format!("xml:lang=\"{expected}\"")));
-        assert!(package.contains("<dc:date id=\"epub-date\"></dc:date>"));
+        assert!(package.contains("<dc:date id=\"epub-date\">1970-01-01T00:00:00Z</dc:date>"));
     }
 }
 
@@ -625,7 +625,7 @@ fn source_date_epoch_gives_byte_identical_epubs() {
 
         // Compat mode reads the variable for the time, as Pandoc does, and
         // keeps a random identifier.
-        let mut compat = context(CompatMode::Pandoc3_13, 5, 1, Some("1700000000"));
+        let mut compat = context(CompatMode::Pandoc3_14, 5, 1, Some("1700000000"));
         let compat = package(&write(format, &mut compat));
         assert!(compat.contains("2023-11-14T22:13:20Z"), "{compat}");
         assert!(compat.contains("urn:uuid:02020202-0202-4202-8202-020202020202"));

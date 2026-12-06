@@ -799,12 +799,6 @@ impl<'c> Parser<'c> {
         if start != Start::None {
             return start;
         }
-        if config.fancy_lists {
-            let start = self.start_list_item(container);
-            if start != Start::None {
-                return start;
-            }
-        }
         let start = self.start_thematic_break();
         if start != Start::None {
             return start;

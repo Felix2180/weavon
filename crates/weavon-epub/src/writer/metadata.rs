@@ -98,16 +98,23 @@ impl Metadata {
         write_entries(&mut xml, "identifier", "epub-id", ids, modern);
         write_entries(&mut xml, "title", "epub-title", titles, modern);
 
-        let mut dates = entries("date", &["event"]);
+        let mut dates: Vec<Entry> = entries("date", &["event"])
+            .into_iter()
+            .filter_map(|mut date| {
+                let normalized = epub_date(&date.text);
+                if normalized.is_empty() {
+                    None
+                } else {
+                    date.text = normalized;
+                    Some(date)
+                }
+            })
+            .collect();
         if dates.is_empty() {
             dates.push(Entry {
                 text: iso_time(timestamp),
                 fields: Vec::new(),
             });
-        } else {
-            for date in &mut dates {
-                date.text = epub_date(&date.text);
-            }
         }
         if modern {
             if let Some(date) = dates.first() {

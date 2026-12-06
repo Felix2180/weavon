@@ -671,8 +671,8 @@ fn curly_quotes_in_two_strings() {
 #[test]
 fn note_text_after_the_paragraph() {
     let input = r###"{"pandoc-api-version": [1, 23, 1, 2], "meta": {}, "blocks": [{"t": "Para", "c": [{"t": "Str", "c": "a"}, {"t": "Note", "c": [{"t": "Para", "c": [{"t": "Str", "c": "x"}, {"t": "Note", "c": [{"t": "Para", "c": [{"t": "Str", "c": "in"}]}]}, {"t": "Str", "c": "y"}]}]}, {"t": "Str", "c": "after"}, {"t": "Space"}, {"t": "Str", "c": "more"}]}]}"###;
-    let expected = r###"a\footnote{x\footnotemark{}y}after more
-\footnotetext{in}"###;
+    let expected = r###"a\footnote{x\pandocfootnotemark{1}y}after more
+\pandocfootnotetext{1}{in}"###;
     assert_eq!(
         render(input, "latex", |options| {
             let _ = &options;
@@ -1217,8 +1217,8 @@ d
 fn beamer_note_in_note() {
     let input = r###"{"pandoc-api-version": [1, 23, 1, 2], "meta": {}, "blocks": [{"t": "Para", "c": [{"t": "Str", "c": "a"}, {"t": "Note", "c": [{"t": "Para", "c": [{"t": "Str", "c": "x"}, {"t": "Note", "c": [{"t": "Para", "c": [{"t": "Str", "c": "in"}]}]}]}]}]}]}"###;
     let expected = r###"\begin{frame}
-a\footnote<\value{beamerpauses}->[frame]{x\footnotemark{}}
-\footnotetext{in}
+a\footnote<\value{beamerpauses}->[frame]{x\pandocfootnotemark{1}}
+\pandocfootnotetext{1}{in}
 \end{frame}"###;
     assert_eq!(
         render(input, "beamer", |options| {
@@ -1362,11 +1362,9 @@ fn beamer_notes_div_has_no_anchor() {
 #[test]
 fn two_notes_in_a_note() {
     let input = r###"{"pandoc-api-version": [1, 23, 1, 2], "meta": {}, "blocks": [{"t": "Para", "c": [{"t": "Str", "c": "a"}, {"t": "Note", "c": [{"t": "Para", "c": [{"t": "Str", "c": "x"}, {"t": "Note", "c": [{"t": "Para", "c": [{"t": "Str", "c": "one"}]}]}, {"t": "Note", "c": [{"t": "Para", "c": [{"t": "Str", "c": "two"}]}]}]}]}]}]}"###;
-    let expected = r###"a\footnote{x\footnotemark{}\footnotemark{}}
-\addtocounter{footnote}{-1}
-\footnotetext{one}
-\addtocounter{footnote}{1}
-\footnotetext{two}"###;
+    let expected = r###"a\footnote{x\pandocfootnotemark{1}\pandocfootnotemark{2}}
+\pandocfootnotetext{1}{one}
+\pandocfootnotetext{2}{two}"###;
     assert_eq!(
         render(input, "latex", |options| {
             let _ = &options;
@@ -1384,13 +1382,11 @@ fn two_notes_in_a_table_cell() {
 \endhead
 \bottomrule\noalign{}
 \endlastfoot
-a\footnotemark{}\footnotemark{} \\
+a\pandocfootnotemark{1}\pandocfootnotemark{2} \\
 \end{longtable}
 }
-\addtocounter{footnote}{-1}
-\footnotetext{one}
-\addtocounter{footnote}{1}
-\footnotetext{two}"###;
+\pandocfootnotetext{1}{one}
+\pandocfootnotetext{2}{two}"###;
     assert_eq!(
         render(input, "latex", |options| {
             let _ = &options;
@@ -1456,7 +1452,7 @@ fn note_in_a_repeated_table_head() {
     let expected = r###"\begin{longtable}[]{@{}l@{}}
 \caption{cap}\tabularnewline
 \toprule\noalign{}
-h\footnotemark{} \\
+h\pandocfootnotemark{1} \\
 \midrule\noalign{}
 \endfirsthead
 \toprule\noalign{}
@@ -1467,7 +1463,7 @@ h{} \\
 \endlastfoot
 x \\
 \end{longtable}
-\footnotetext{n}"###;
+\pandocfootnotetext{1}{n}"###;
     assert_eq!(
         render(input, "latex", |options| {
             let _ = &options;
@@ -1561,7 +1557,7 @@ y
 fn short_caption_keeps_images() {
     let input = r###"{"pandoc-api-version": [1, 23, 1, 2], "meta": {}, "blocks": [{"t": "Table", "c": [["", [], []], [null, [{"t": "Plain", "c": [{"t": "Image", "c": [["", [], []], [{"t": "Str", "c": "i"}], ["a.png", ""]]}, {"t": "Str", "c": "c"}, {"t": "Note", "c": [{"t": "Para", "c": [{"t": "Str", "c": "n"}]}]}]}]], [[{"t": "AlignDefault"}, {"t": "ColWidthDefault"}]], [["", [], []], []], [[["", [], []], 0, [], [[["", [], []], [[["", [], []], {"t": "AlignDefault"}, 1, 1, [{"t": "Plain", "c": [{"t": "Str", "c": "x"}]}]]]]]]], [["", [], []], []]]}]}"###;
     let expected = r###"\begin{longtable}[]{@{}l@{}}
-\caption[\pandocbounded{\includegraphics[keepaspectratio,alt={i}]{a.png}}c]{\pandocbounded{\includegraphics[keepaspectratio,alt={i}]{a.png}}c\footnotemark{}}\tabularnewline
+\caption[\pandocbounded{\includegraphics[keepaspectratio,alt={i}]{a.png}}c]{\pandocbounded{\includegraphics[keepaspectratio,alt={i}]{a.png}}c\pandocfootnotemark{1}}\tabularnewline
 \toprule\noalign{}
 \endfirsthead
 \endhead
@@ -1569,7 +1565,7 @@ fn short_caption_keeps_images() {
 \endlastfoot
 x \\
 \end{longtable}
-\footnotetext{n}"###;
+\pandocfootnotetext{1}{n}"###;
     assert_eq!(
         render(input, "latex", |options| {
             let _ = &options;
@@ -1584,9 +1580,9 @@ fn caption_note_with_inner_figure() {
     let expected = r###"\begin{figure}
 \centering
 y
-\caption[Cap]{Cap\footnotemark{}}
+\caption[Cap]{Cap\pandocfootnotemark{1}}
 \end{figure}
-\footnotetext{t
+\pandocfootnotetext{1}{t
 
   \begin{figure}
   \centering
@@ -1661,10 +1657,10 @@ fn line_break_in_a_note_in_a_cell() {
 \endhead
 \bottomrule\noalign{}
 \endlastfoot
-\footnotemark{} \\
+\pandocfootnotemark{1} \\
 \end{longtable}
 }
-\footnotetext{\vtop{\hbox{\strut }\hbox{\strut x}}}"###;
+\pandocfootnotetext{1}{\vtop{\hbox{\strut }\hbox{\strut x}}}"###;
     assert_eq!(
         render(input, "latex", |options| {
             let _ = &options;
@@ -1684,11 +1680,11 @@ fn line_break_in_a_list_in_a_note_in_a_sized_cell() {
 \bottomrule\noalign{}
 \endlastfoot
 \begin{minipage}[t]{\linewidth}\raggedright
-\footnotemark{}\strut
+\pandocfootnotemark{1}\strut
 \end{minipage} \\
 \end{longtable}
 }
-\footnotetext{\begin{itemize}
+\pandocfootnotetext{1}{\begin{itemize}
   \tightlist
   \item
     x\\

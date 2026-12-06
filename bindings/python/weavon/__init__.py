@@ -171,9 +171,9 @@ def _resolve_compat_mode(mode: CompatMode, compat_arg: Optional[Union[str, int]]
     if isinstance(compat_arg, str):
         if compat_arg == "native":
             return CompatMode.NATIVE
-        if compat_arg == "pandoc-3.13":
+        if compat_arg in ("pandoc-3.14", "pandoc-3.13"):
             return CompatMode.PANDOC_3_13
-    raise WeavonInvalidArgError('compat must be "native" or "pandoc-3.13".', 1)
+    raise WeavonInvalidArgError('compat must be "native" or "pandoc-3.14".', 1)
 
 
 def _meta_value_plain(value: MetaValue) -> Any:

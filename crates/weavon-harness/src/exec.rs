@@ -311,7 +311,7 @@ impl Program {
             .env("TZ", "UTC")
             .env("SOURCE_DATE_EPOCH", SOURCE_DATE_EPOCH)
             // ADR 28: Weavon runs in Pandoc 3.13 compat mode. Pandoc ignores the variable.
-            .env("WEAVON_COMPAT", "pandoc-3.13")
+            .env("WEAVON_COMPAT", "pandoc-3.14")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -562,7 +562,7 @@ mod tests {
                 "PATH=/usr/bin:/bin:/usr/sbin:/sbin".to_owned(),
                 "SOURCE_DATE_EPOCH=1700000000".to_owned(),
                 "TZ=UTC".to_owned(),
-                "WEAVON_COMPAT=pandoc-3.13".to_owned(),
+                "WEAVON_COMPAT=pandoc-3.14".to_owned(),
             ]
         );
         assert!(outcome.stderr_bytes().is_empty());

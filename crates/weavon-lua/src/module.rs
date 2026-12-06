@@ -184,7 +184,7 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
     lua.set_named_registry_value(CALL_TRACED, native.get::<Function>("call_traced")?)?;
     lua.globals().set(
         "PANDOC_VERSION",
-        new_object(lua, Node::Version(vec![3, 13]))?,
+        new_object(lua, Node::Version(vec![3, 14]))?,
     )?;
     lua.globals().set(
         "PANDOC_API_VERSION",

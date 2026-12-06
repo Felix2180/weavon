@@ -222,7 +222,8 @@ fn read_text(host: &mut Context, path: &str, limit: usize) -> Peek<Option<String
 
 fn data_template(host: &mut Context, name: &str, limit: usize) -> Peek<String> {
     let path = format!("templates/{name}");
-    if let Some(directory) = host.state.user_data_dir.as_ref() {
+    let dirs: Vec<String> = host.state.all_data_dirs().map(ToOwned::to_owned).collect();
+    for directory in dirs {
         let file = format!("{directory}/{path}");
         if let Some(text) = read_text(host, &file, limit)? {
             return Ok(text);

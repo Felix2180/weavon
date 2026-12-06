@@ -67,4 +67,4 @@ pub use weavon_ast::Text;
 pub use weavon_templates as templates;
 
 /// The Pandoc version that Weavon is compatible with.
-pub const PANDOC_VERSION: &str = "3.13";
+pub const PANDOC_VERSION: &str = "3.14";

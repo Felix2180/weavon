@@ -85,11 +85,11 @@ pub fn check_no_nul(value: &str, name: &str) -> Result<(), EngineError> {
 pub fn parse_compat(value: Option<&str>) -> Result<CompatMode, EngineError> {
     match value {
         None | Some("native") => Ok(CompatMode::Native),
-        Some("pandoc-3.13") => Ok(CompatMode::Pandoc3_13),
+        Some("pandoc-3.14" | "pandoc-3.13") => Ok(CompatMode::Pandoc3_14),
         Some(other) => {
             check_no_nul(other, "compat")?;
             CompatMode::parse(other).ok_or_else(|| {
-                EngineError::InvalidArg("compat must be \"native\" or \"pandoc-3.13\".".to_owned())
+                EngineError::InvalidArg("compat must be \"native\" or \"pandoc-3.14\".".to_owned())
             })
         }
     }

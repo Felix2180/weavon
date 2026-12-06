@@ -436,6 +436,39 @@ impl<'a, 'c> Parser<'a, 'c> {
                     self.footnote_text[index] = Some(content);
                 }
             }
+            "pandocfootnotemark" => {
+                let key = self
+                    .argument_tokens()
+                    .map_or_else(Text::default, |tokens| self.tokens_text(&tokens));
+                if self.field.is_some() {
+                    out.push(Inline::Str(Text::default()));
+                } else {
+                    let index = if let Some(&existing) = self.footnote_marks.get(&key) {
+                        existing
+                    } else {
+                        let index = self.footnote_text.len();
+                        self.footnote_text.push(None);
+                        self.footnote_marks.insert(key, index);
+                        index
+                    };
+                    let mut idx_text = Text::default();
+                    let _ = std::fmt::Write::write_fmt(&mut idx_text, format_args!("{index}"));
+                    out.push(Inline::raw_inline(Format::new(FOOTNOTE_MARK), idx_text));
+                }
+            }
+            "pandocfootnotetext" => {
+                let key = self
+                    .argument_tokens()
+                    .map_or_else(Text::default, |tokens| self.tokens_text(&tokens));
+                let content = self.argument_blocks()?;
+                if let Some(&index) = self.footnote_marks.get(&key) {
+                    self.footnote_text[index] = Some(content);
+                } else {
+                    let index = self.footnote_text.len();
+                    self.footnote_text.push(Some(content));
+                    self.footnote_marks.insert(key, index);
+                }
+            }
             "c" | "v" | "u" | "H" | "r" | "k" | "d" | "b" | "t" => {
                 let accent = name.chars().next().unwrap_or('b');
                 self.accent(accent, out)?;
@@ -803,6 +836,8 @@ pub(crate) fn is_unknown_command(name: &str) -> bool {
                 | "ensuremath"
                 | "footnotemark"
                 | "footnotetext"
+                | "pandocfootnotemark"
+                | "pandocfootnotetext"
                 | "t"
                 | "lstinline"
                 | "mintinline"

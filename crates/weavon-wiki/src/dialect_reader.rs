@@ -1065,6 +1065,7 @@ fn todo(text: &str) -> (Option<Inline>, &str) {
         ("[o]", "done2"),
         ("[O]", "done3"),
         ("[X]", "done4"),
+        ("[-]", "rejected"),
     ] {
         if let Some(rest) = text.strip_prefix(marker)
             && (rest.is_empty() || rest.starts_with(char::is_whitespace))

@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "figure-0#e2e:latex": {
       "key": "c20d9ac35690b806",
@@ -328,7 +328,7 @@
     "figure-7#e2e:latex": {
       "key": "2a21dac0099263b6",
       "exit": 0,
-      "stdout": "\\begin{figure}\n\\centering\n\\pandocbounded{\\includegraphics[keepaspectratio,alt={Cap}]{f.png}}\n\\caption[Cap]{Cap\\footnotemark{}}\n\\end{figure}\n\\footnotetext{note}\n",
+      "stdout": "\\begin{figure}\n\\centering\n\\pandocbounded{\\includegraphics[keepaspectratio,alt={Cap}]{f.png}}\n\\caption[Cap]{Cap\\pandocfootnotemark{1}}\n\\end{figure}\n\\pandocfootnotetext{1}{note}\n",
       "stderr": ""
     },
     "figure-7#read": {
@@ -340,7 +340,7 @@
     "figure-7#write:latex": {
       "key": "c837fab100cc0fc1",
       "exit": 0,
-      "stdout": "\\begin{figure}\n\\centering\n\\pandocbounded{\\includegraphics[keepaspectratio,alt={Cap}]{f.png}}\n\\caption[Cap]{Cap\\footnotemark{}}\n\\end{figure}\n\\footnotetext{note}\n",
+      "stdout": "\\begin{figure}\n\\centering\n\\pandocbounded{\\includegraphics[keepaspectratio,alt={Cap}]{f.png}}\n\\caption[Cap]{Cap\\pandocfootnotemark{1}}\n\\end{figure}\n\\pandocfootnotetext{1}{note}\n",
       "stderr": ""
     },
     "figure-8#e2e:latex": {

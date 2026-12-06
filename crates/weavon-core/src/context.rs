@@ -700,6 +700,9 @@ pub struct CommonState {
     pub output_file: Option<Text>,
     /// The user data directory.
     pub user_data_dir: Option<Text>,
+    /// Additional absolute data directories from `PANDOC_DATA_DIRS`, searched
+    /// in order after `user_data_dir` and before built-in defaults.
+    pub data_dirs: Vec<Text>,
     /// The translations for the document language.
     pub translations: Option<BTreeMap<Text, Text>>,
     /// The URL of the source document, for relative resource URLs.
@@ -720,12 +723,24 @@ impl Default for CommonState {
             input_files: Vec::new(),
             output_file: None,
             user_data_dir: None,
+            data_dirs: Vec::new(),
             translations: None,
             source_url: None,
             request_headers: Vec::new(),
             no_check_certificate: false,
             trace: false,
         }
+    }
+}
+
+impl CommonState {
+    /// Returns all data directories in lookup order: `user_data_dir` first,
+    /// followed by each directory in `data_dirs`.
+    pub fn all_data_dirs(&self) -> impl Iterator<Item = &str> {
+        self.user_data_dir
+            .as_deref()
+            .into_iter()
+            .chain(self.data_dirs.iter().map(Text::as_str))
     }
 }
 
@@ -1016,7 +1031,7 @@ impl Context {
         self
     }
 
-    /// Sets the conversion mode. The default is [`CompatMode::Pandoc3_13`].
+    /// Sets the conversion mode. The default is [`CompatMode::Pandoc3_14`].
     pub fn set_compat_mode(&mut self, mode: CompatMode) {
         self.compat = mode;
     }

@@ -222,8 +222,6 @@ pub(crate) struct Parser<'a, 'c> {
     max_input_bytes: usize,
     included_bytes: usize,
     line_offsets: std::cell::OnceCell<Vec<usize>>,
-    skipped_line_starts: Vec<usize>,
-    logical_line_offsets: std::cell::OnceCell<Vec<usize>>,
     input_is_ascii: bool,
     last_line_idx: std::cell::Cell<usize>,
     /// Incremental monotonic `(byte_offset, 1_based_line, line_start_byte)` cursor
@@ -360,8 +358,6 @@ impl<'a, 'c> Parser<'a, 'c> {
             max_input_bytes,
             included_bytes: 0,
             line_offsets: std::cell::OnceCell::new(),
-            skipped_line_starts: tokenized.skipped_line_starts,
-            logical_line_offsets: std::cell::OnceCell::new(),
             input_is_ascii: tokenized.input_is_ascii,
             last_line_idx: std::cell::Cell::new(0),
             line_cursor: std::cell::Cell::new((0, 1, 0)),
@@ -472,31 +468,56 @@ impl<'a, 'c> Parser<'a, 'c> {
         self.math_mode = Some(false);
         let mut blocks = self.blocks(End::Input)?;
         if !self.footnote_text.is_empty() {
-            let mut attach = |inline: &mut Inline| {
-                if let Inline::RawInline(b) = inline
-                    && b.0 == FOOTNOTE_MARK
-                {
-                    let content =
-                        b.1.parse::<usize>()
-                            .ok()
-                            .and_then(|index| self.footnote_text.get_mut(index))
+            fn resolve_footnotes(
+                inlines: &mut [Inline],
+                footnote_text: &mut [Option<Vec<Block>>],
+                depth: usize,
+            ) {
+                for inline in inlines {
+                    if let Inline::RawInline(b) = inline
+                        && b.0 == FOOTNOTE_MARK
+                    {
+                        let content = (depth < 64)
+                            .then(|| b.1.parse::<usize>().ok())
+                            .flatten()
+                            .and_then(|index| footnote_text.get_mut(index))
                             .and_then(Option::take);
-                    *inline = content.map_or_else(
-                        || Inline::Str(Text::default()),
-                        |mut content| {
-                            walk_inlines_mut(&mut content, |inline| {
-                                if matches!(inline, Inline::RawInline(b) if b.0 == FOOTNOTE_MARK) {
-                                    *inline = Inline::Str(Text::default());
-                                }
-                            });
-                            Inline::Note(content)
-                        },
-                    );
+                        *inline = content.map_or_else(
+                            || Inline::Str(Text::default()),
+                            |mut content| {
+                                resolve_blocks(&mut content, footnote_text, depth + 1);
+                                Inline::Note(content)
+                            },
+                        );
+                    }
                 }
-            };
-            walk_inlines_mut(&mut blocks, &mut attach);
+            }
+            fn resolve_blocks(
+                blocks: &mut Vec<Block>,
+                footnote_text: &mut [Option<Vec<Block>>],
+                depth: usize,
+            ) {
+                walk_inlines_mut(blocks, |inline| {
+                    if let Inline::RawInline(b) = inline
+                        && b.0 == FOOTNOTE_MARK
+                    {
+                        let mut single = [std::mem::replace(inline, Inline::Str(Text::default()))];
+                        resolve_footnotes(&mut single, footnote_text, depth);
+                        *inline = std::mem::replace(&mut single[0], Inline::Str(Text::default()));
+                    }
+                });
+            }
+            resolve_blocks(&mut blocks, &mut self.footnote_text, 0);
             for value in self.meta.0.values_mut() {
-                walk_inlines_mut(value, &mut attach);
+                walk_inlines_mut(value, |inline| {
+                    if let Inline::RawInline(b) = inline
+                        && b.0 == FOOTNOTE_MARK
+                    {
+                        let mut single = [std::mem::replace(inline, Inline::Str(Text::default()))];
+                        resolve_footnotes(&mut single, &mut self.footnote_text, 0);
+                        *inline = std::mem::replace(&mut single[0], Inline::Str(Text::default()));
+                    }
+                });
             }
         }
         if self.has_section_refs && !self.section_numbers.is_empty() {

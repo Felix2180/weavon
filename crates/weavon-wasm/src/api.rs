@@ -262,7 +262,7 @@ struct ConvertRequest {
 ///
 /// The request fields are: `input` (text) or `input_base64` (bytes), `from`
 /// (`None` sniffs the bytes in native mode and uses `markdown` in compat
-/// mode), `to`, `standalone`, `compat` (`native` or `pandoc-3.13`), `math`
+/// mode), `to`, `standalone`, `compat` (`native` or `pandoc-3.14`), `math`
 /// (`mathml`, `plain` or `svg`), `source_date_epoch`, `pdf_engine`
 /// (`embedded`), `media` (a map from relative path to base64 bytes),
 /// `main_content`, `clean` and `base_url`. Compat mode refuses `math` `svg`,
@@ -333,7 +333,7 @@ fn compat_mode(value: Option<&str>) -> Result<CompatMode, Failure> {
     match value {
         None => Ok(CompatMode::Native),
         Some(value) => CompatMode::parse(value)
-            .ok_or_else(|| invalid("compat must be \"native\" or \"pandoc-3.13\".")),
+            .ok_or_else(|| invalid("compat must be \"native\" or \"pandoc-3.14\".")),
     }
 }
 

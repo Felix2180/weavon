@@ -356,7 +356,7 @@ fn convert(request: &Request, query: &str, scope: &Scope) -> Outcome {
     let mode = match query.get("compat") {
         None => CompatMode::Native,
         Some(value) => CompatMode::parse(value).ok_or_else(|| {
-            Failure::bad("The query parameter 'compat' must be native or pandoc-3.13.")
+            Failure::bad("The query parameter 'compat' must be native or pandoc-3.14.")
         })?,
     };
     let lua = lua::source(request, &query, scope, mode)?;

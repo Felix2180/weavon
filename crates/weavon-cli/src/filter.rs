@@ -35,10 +35,24 @@ fn interpreter(path: &str) -> Option<&'static str> {
 }
 
 /// The paths that the search for the filter `path` checks, in order: the
-/// path itself, `filters/PATH` of the user data folder, and for a name
-/// without `/` each folder of `path_variable`.
+/// path itself, `filters/PATH` of the user data folder and any
+/// `PANDOC_DATA_DIRS` folders, and for a name without `/` each folder of
+/// `path_variable`.
+#[cfg(test)]
 pub fn candidates(path: &str, data_dir: &str, path_variable: &str) -> Vec<String> {
+    candidates_with_extra(path, data_dir, &[], path_variable)
+}
+
+pub(crate) fn candidates_with_extra(
+    path: &str,
+    data_dir: &str,
+    extra_data_dirs: &[String],
+    path_variable: &str,
+) -> Vec<String> {
     let mut out = vec![path.to_owned(), data_file(data_dir, "filters", path)];
+    for dir in extra_data_dirs {
+        out.push(data_file(dir, "filters", path));
+    }
     if !path.contains('/') {
         out.extend(
             path_variable
@@ -66,12 +80,18 @@ fn find(path: &str, data_dir: &str, context: &mut Context) -> Option<Found> {
         .host()
         .environment_variable("PATH")
         .unwrap_or_default();
-    let list = candidates(path, data_dir, &path_variable);
+    let extra: Vec<String> = context
+        .state
+        .data_dirs
+        .iter()
+        .map(|d| d.as_str().to_owned())
+        .collect();
+    let list = candidates_with_extra(path, data_dir, &extra, &path_variable);
     let index = list
         .iter()
         .position(|candidate| context.host().file_exists(candidate))?;
     let candidate = list.get(index)?.clone();
-    Some(if index < 2 {
+    Some(if index < 2 + extra.len() {
         // A relative file path starts with `./`, so that the system does not
         // search the `PATH` for it.
         let program = if candidate.starts_with('/') {

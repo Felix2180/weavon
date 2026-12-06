@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "bad-json-stdin#cmd": {
       "key": "09a1043a24bdcc8f",
@@ -357,7 +357,7 @@
       "key": "a59a01e614d6e52c",
       "exit": 64,
       "stdout": "",
-      "stderr": "JSON parse error: Unespected control character while parsing string literal\n"
+      "stderr": "JSON parse error: Unexpected control character while parsing string literal\n"
     },
     "tab-in-json-tab-stop-8#cmd": {
       "key": "c046169531244de9",
