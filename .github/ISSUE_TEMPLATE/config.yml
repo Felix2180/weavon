@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Feature requests and ideas
+    url: https://github.com/weavon/weavon/discussions/new?category=ideas
+    about: Propose a new feature, format, or workflow improvement in GitHub Discussions.
+  - name: Questions and help
+    url: https://github.com/weavon/weavon/discussions/new?category=q-a
+    about: Ask usage questions or get help converting documents in GitHub Discussions.

@@ -1,5 +1,5 @@
-name: Difference from Pandoc 3.13
-description: Report a command that gives a different result in Weavon and Pandoc 3.13.
+name: Difference from Pandoc 3.14
+description: Report a command that gives a different result in Weavon and Pandoc 3.14.
 body:
   - type: textarea
     id: command
@@ -19,7 +19,7 @@ body:
   - type: textarea
     id: pandoc-output
     attributes:
-      label: Pandoc 3.13 output
+      label: Pandoc 3.14 output
       description: Include the output, any diagnostics, and the exit code.
     validations:
       required: true
