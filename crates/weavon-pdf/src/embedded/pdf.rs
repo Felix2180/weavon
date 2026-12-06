@@ -1479,12 +1479,14 @@ fn write_outlines(
     let mut prev: Vec<Option<usize>> = vec![None; count];
     let mut next: Vec<Option<usize>> = vec![None; count];
     for list in children.iter().chain(std::iter::once(&top)) {
-        for &[a, b] in list.array_windows::<2>() {
-            if let Some(slot) = next.get_mut(a) {
-                *slot = Some(b);
-            }
-            if let Some(slot) = prev.get_mut(b) {
-                *slot = Some(a);
+        for pair in list.windows(2) {
+            if let [a, b] = *pair {
+                if let Some(slot) = next.get_mut(a) {
+                    *slot = Some(b);
+                }
+                if let Some(slot) = prev.get_mut(b) {
+                    *slot = Some(a);
+                }
             }
         }
     }

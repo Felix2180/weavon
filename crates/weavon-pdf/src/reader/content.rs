@@ -203,6 +203,8 @@ struct Interpreter<'d, 'a> {
     cache: &'d mut ResourceCache,
     budget: &'d mut Budget,
     out: PageContent,
+    /// Per-run byte ranges whose text came from `/ActualText` rather than raw `/ToUnicode`.
+    run_actual_ranges: Vec<Vec<std::ops::Range<usize>>>,
     state: GraphicsState,
     stack: Vec<GraphicsState>,
     /// The `q` operators above the stack limit, so `Q` stays balanced.
@@ -232,6 +234,7 @@ pub(crate) fn interpret(
         cache,
         budget,
         out: PageContent::default(),
+        run_actual_ranges: Vec::new(),
         state: GraphicsState::default(),
         stack: Vec::new(),
         overflow: 0,
@@ -264,7 +267,7 @@ pub(crate) fn interpret(
         }
     }
     interpreter.run(&data, &page.resources, 0)?;
-    normalize_rtl_runs(&mut interpreter.out.runs);
+    normalize_rtl_runs(&mut interpreter.out.runs, &interpreter.run_actual_ranges);
     Ok(interpreter.out)
 }
 
@@ -673,7 +676,7 @@ impl Interpreter<'_, '_> {
             mcid: frame.mcid.or_else(|| self.mcid()),
             is_artifact: frame.artifact || self.is_artifact(),
         };
-        self.push_run(run);
+        self.push_run(run, true);
     }
 
     fn take_active_actual_text(&mut self) -> Option<Option<String>> {
@@ -791,7 +794,7 @@ impl Interpreter<'_, '_> {
             self.budget.exhausted = true;
             self.stop();
         }
-        if let Some(actual) = self.take_active_actual_text() {
+        let from_actual_text = if let Some(actual) = self.take_active_actual_text() {
             text.clear();
             if let Some(replacement) = actual {
                 for c in replacement
@@ -806,7 +809,10 @@ impl Interpreter<'_, '_> {
                     text.push(c);
                 }
             }
-        }
+            true
+        } else {
+            false
+        };
         if text.is_empty() {
             return;
         }
@@ -822,14 +828,14 @@ impl Interpreter<'_, '_> {
             mcid: self.mcid(),
             is_artifact: self.is_artifact(),
         };
-        self.push_run(run);
+        self.push_run(run, from_actual_text);
     }
 
     /// Adds a run. A run that continues the last run on the same line,
     /// with the same style and marks, joins it. A small gap becomes a
     /// space, so the number of runs stays small. The text and each new run
     /// take from the budget of the document.
-    fn push_run(&mut self, run: TextRun) {
+    fn push_run(&mut self, run: TextRun, from_actual_text: bool) {
         let source = self.document.source_bytes();
         if !self.budget.take_text(run.text.len() + 1, source) {
             self.stop();
@@ -852,7 +858,12 @@ impl Interpreter<'_, '_> {
                 {
                     last.text.push(' ');
                 }
+                let start = last.text.len();
                 last.text.push_str(&run.text);
+                let end = last.text.len();
+                if from_actual_text && let Some(ranges) = self.run_actual_ranges.last_mut() {
+                    ranges.push(start..end);
+                }
                 last.end_x = run.end_x;
                 return;
             }
@@ -861,7 +872,12 @@ impl Interpreter<'_, '_> {
             self.stop();
             return;
         }
+        let mut actual_ranges = Vec::new();
+        if from_actual_text {
+            actual_ranges.push(0..run.text.len());
+        }
         self.out.runs.push(run);
+        self.run_actual_ranges.push(actual_ranges);
     }
 
     fn push_rule(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, horizontal: bool) {
@@ -1170,7 +1186,12 @@ fn is_combining_mark(c: char) -> bool {
 }
 
 fn is_strong_rtl(c: char) -> bool {
-    if is_combining_mark(c) || matches!(c, '\u{0660}'..='\u{0669}' | '\u{06F0}'..='\u{06F9}') {
+    if is_combining_mark(c)
+        || matches!(
+            c,
+            '\u{0660}'..='\u{0669}' | '\u{066B}' | '\u{066C}' | '\u{06F0}'..='\u{06F9}'
+        )
+    {
         return false;
     }
     matches!(
@@ -1196,12 +1217,43 @@ fn is_strong_ltr(c: char) -> bool {
     c.is_alphabetic() && !is_strong_rtl(c) && !is_combining_mark(c)
 }
 
-fn is_number_separator(clusters: &[String]) -> bool {
+fn mirror_bidi_char(c: char) -> char {
+    match c {
+        '(' => ')',
+        ')' => '(',
+        '[' => ']',
+        ']' => '[',
+        '{' => '}',
+        '}' => '{',
+        '<' => '>',
+        '>' => '<',
+        '«' => '»',
+        '»' => '«',
+        _ => c,
+    }
+}
+
+fn is_number_separator(clusters: &[(String, bool)]) -> bool {
     clusters.len() == 1
         && matches!(
-            clusters[0].as_str(),
+            clusters[0].0.as_str(),
             "." | "," | ":" | "/" | "\u{066B}" | "\u{066C}"
         )
+}
+
+fn slice_actual_ranges(
+    ranges: &[std::ops::Range<usize>],
+    start: usize,
+    end: usize,
+) -> Vec<std::ops::Range<usize>> {
+    ranges
+        .iter()
+        .filter_map(|r| {
+            let s = r.start.max(start);
+            let e = r.end.min(end);
+            (s < e).then_some(s - start..e - start)
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1215,81 +1267,111 @@ enum BidiClass {
 /// Converts visual left-to-right RTL text extracted from a PDF content stream
 /// back into logical Unicode order while keeping combining marks attached to
 /// their base characters and preserving embedded LTR words and numbers.
+#[cfg(test)]
 fn visual_rtl_to_logical(text: &str) -> String {
+    visual_rtl_to_logical_with_actual(text, &[])
+}
+
+fn visual_rtl_to_logical_with_actual(
+    text: &str,
+    actual_ranges: &[std::ops::Range<usize>],
+) -> String {
     if !text.chars().any(is_strong_rtl) {
         return text.to_owned();
     }
-    let chars: Vec<char> = text.chars().collect();
-    let mut clusters: Vec<(String, BidiClass)> = Vec::with_capacity(chars.len());
+    let mut chars: Vec<(char, bool)> = Vec::new();
+    let mut range_idx = 0usize;
+    for (byte_idx, c) in text.char_indices() {
+        while range_idx < actual_ranges.len() && actual_ranges[range_idx].end <= byte_idx {
+            range_idx += 1;
+        }
+        let from_actual = actual_ranges
+            .get(range_idx)
+            .is_some_and(|r| r.start <= byte_idx && byte_idx < r.end);
+        chars.push((c, from_actual));
+    }
+    let mut clusters: Vec<(String, bool, BidiClass)> = Vec::with_capacity(chars.len());
     let mut idx = 0usize;
     while idx < chars.len() {
-        let c = chars[idx];
+        let (c, from_actual) = chars[idx];
         if is_combining_mark(c) {
             // In visual RTL streams, combining marks precede their RTL base in
             // reversed order. Attach the mark run to the following RTL base and
             // restore logical mark order after the base.
             let mark_start = idx;
-            while idx < chars.len() && is_combining_mark(chars[idx]) {
+            while idx < chars.len() && is_combining_mark(chars[idx].0) {
                 idx += 1;
             }
-            if idx < chars.len() && is_strong_rtl(chars[idx]) {
-                let base = chars[idx];
+            if idx < chars.len() && is_strong_rtl(chars[idx].0) {
+                let (base, base_actual) = chars[idx];
                 idx += 1;
                 let mut cluster = String::new();
                 cluster.push(base);
-                for &m in chars[mark_start..idx - 1].iter().rev() {
-                    cluster.push(m);
+                if let Some(marks) = chars.get(mark_start..idx - 1) {
+                    for &(m, _) in marks.iter().rev() {
+                        cluster.push(m);
+                    }
                 }
-                clusters.push((cluster, BidiClass::Rtl));
-            } else if let Some((prev, _)) = clusters.last_mut() {
-                for &m in &chars[mark_start..idx] {
-                    prev.push(m);
+                clusters.push((cluster, base_actual, BidiClass::Rtl));
+            } else if let Some((prev, _, _)) = clusters.last_mut() {
+                if let Some(marks) = chars.get(mark_start..idx) {
+                    for &(m, _) in marks {
+                        prev.push(m);
+                    }
                 }
             } else {
-                let s: String = chars[mark_start..idx].iter().collect();
-                clusters.push((s, BidiClass::Neutral));
+                let s: String = chars
+                    .get(mark_start..idx)
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|&(m, _)| m)
+                    .collect();
+                clusters.push((s, from_actual, BidiClass::Neutral));
             }
             continue;
         }
         idx += 1;
         if is_strong_rtl(c) {
-            clusters.push((c.to_string(), BidiClass::Rtl));
+            clusters.push((c.to_string(), from_actual, BidiClass::Rtl));
         } else if is_strong_ltr(c) {
             let mut cluster = c.to_string();
-            while idx < chars.len() && is_combining_mark(chars[idx]) {
+            if idx < chars.len() && is_combining_mark(chars[idx].0) {
                 let mut peek = idx;
-                while peek < chars.len() && is_combining_mark(chars[peek]) {
+                while peek < chars.len() && is_combining_mark(chars[peek].0) {
                     peek += 1;
                 }
-                if peek < chars.len() && is_strong_rtl(chars[peek]) {
-                    break;
+                if !(peek < chars.len() && is_strong_rtl(chars[peek].0)) {
+                    if let Some(marks) = chars.get(idx..peek) {
+                        for &(m, _) in marks {
+                            cluster.push(m);
+                        }
+                    }
+                    idx = peek;
                 }
-                cluster.push(chars[idx]);
-                idx += 1;
             }
-            clusters.push((cluster, BidiClass::Ltr));
+            clusters.push((cluster, from_actual, BidiClass::Ltr));
         } else if is_digit_char(c) {
-            clusters.push((c.to_string(), BidiClass::Digit));
+            clusters.push((c.to_string(), from_actual, BidiClass::Digit));
         } else {
-            clusters.push((c.to_string(), BidiClass::Neutral));
+            clusters.push((c.to_string(), from_actual, BidiClass::Neutral));
         }
     }
 
     // Group adjacent clusters of the same BidiClass into tokens.
-    let mut raw_tokens: Vec<(BidiClass, Vec<String>)> = Vec::new();
-    for (cluster, class) in clusters {
+    let mut raw_tokens: Vec<(BidiClass, Vec<(String, bool)>)> = Vec::new();
+    for (cluster, from_actual, class) in clusters {
         if let Some((last_class, list)) = raw_tokens.last_mut()
             && *last_class == class
         {
-            list.push(cluster);
+            list.push((cluster, from_actual));
             continue;
         }
-        raw_tokens.push((class, vec![cluster]));
+        raw_tokens.push((class, vec![(cluster, from_actual)]));
     }
 
     // Merge common numeric separators between digit runs (UAX #9 W4/W6) so
     // decimals, grouped numbers, and times such as `45.6` stay forward.
-    let mut tokens: Vec<(BidiClass, Vec<String>)> = Vec::with_capacity(raw_tokens.len());
+    let mut tokens: Vec<(BidiClass, Vec<(String, bool)>)> = Vec::with_capacity(raw_tokens.len());
     let mut ti = 0usize;
     while ti < raw_tokens.len() {
         let mut cur = std::mem::take(&mut raw_tokens[ti].1);
@@ -1328,9 +1410,13 @@ fn visual_rtl_to_logical(text: &str) -> String {
             if leading_ws > 0 || trailing_ws > 0 {
                 out.push_str(text.get(..leading_ws).unwrap_or(""));
                 if leading_ws < core_end {
-                    out.push_str(&visual_rtl_to_logical(
-                        text.get(leading_ws..core_end).unwrap_or(""),
-                    ));
+                    let core = text.get(leading_ws..core_end).unwrap_or("");
+                    if actual_ranges.is_empty() {
+                        out.push_str(&visual_rtl_to_logical_with_actual(core, &[]));
+                    } else {
+                        let shifted = slice_actual_ranges(actual_ranges, leading_ws, core_end);
+                        out.push_str(&visual_rtl_to_logical_with_actual(core, &shifted));
+                    }
                 }
                 out.push_str(text.get(core_end..).unwrap_or(""));
                 return out;
@@ -1356,7 +1442,7 @@ fn visual_rtl_to_logical(text: &str) -> String {
             i = end;
         } else {
             if let Some(tok) = tokens.get(i) {
-                for cluster in &tok.1 {
+                for (cluster, _) in &tok.1 {
                     out.push_str(cluster);
                 }
             }
@@ -1366,16 +1452,27 @@ fn visual_rtl_to_logical(text: &str) -> String {
     out
 }
 
-fn emit_reversed_rtl_span(tokens: &[(BidiClass, Vec<String>)], out: &mut String) {
+fn emit_reversed_rtl_span(tokens: &[(BidiClass, Vec<(String, bool)>)], out: &mut String) {
     for (class, list) in tokens.iter().rev() {
         match class {
-            BidiClass::Rtl | BidiClass::Neutral => {
-                for cluster in list.iter().rev() {
+            BidiClass::Rtl => {
+                for (cluster, _) in list.iter().rev() {
                     out.push_str(cluster);
                 }
             }
+            BidiClass::Neutral => {
+                for (cluster, from_actual) in list.iter().rev() {
+                    if *from_actual {
+                        out.push_str(cluster);
+                    } else {
+                        for c in cluster.chars() {
+                            out.push(mirror_bidi_char(c));
+                        }
+                    }
+                }
+            }
             BidiClass::Digit | BidiClass::Ltr => {
-                for cluster in list {
+                for (cluster, _) in list {
                     out.push_str(cluster);
                 }
             }
@@ -1386,7 +1483,7 @@ fn emit_reversed_rtl_span(tokens: &[(BidiClass, Vec<String>)], out: &mut String)
 /// Reorders visual-order RTL text runs extracted from PDF content streams back
 /// into logical Unicode order (both within each run and across adjacent RTL
 /// runs on the same baseline with the same marked-content context).
-fn normalize_rtl_runs(runs: &mut [TextRun]) {
+fn normalize_rtl_runs(runs: &mut [TextRun], actual_ranges: &[Vec<std::ops::Range<usize>>]) {
     if !runs.iter().any(|run| run.text.chars().any(is_strong_rtl)) {
         return;
     }
@@ -1409,6 +1506,7 @@ fn normalize_rtl_runs(runs: &mut [TextRun]) {
         let Some(line) = runs.get_mut(line_start..line_end) else {
             break;
         };
+        let line_actual = actual_ranges.get(line_start..line_end);
         let mut idx = 0usize;
         while idx < line.len() {
             if !line
@@ -1449,13 +1547,29 @@ fn normalize_rtl_runs(runs: &mut [TextRun]) {
                     let start_x = slice.first().map_or(0.0, |r| r.x);
                     let widths: Vec<f64> = slice.iter().map(|r| (r.end_x - r.x).max(0.0)).collect();
                     let gaps: Vec<f64> = slice
-                        .array_windows::<2>()
-                        .map(|[a, b]| (b.x - a.end_x).max(0.0))
+                        .windows(2)
+                        .filter_map(|pair| match pair {
+                            [a, b] => Some((b.x - a.end_x).max(0.0)),
+                            _ => None,
+                        })
                         .collect();
-                    for run in slice.iter_mut() {
+                    for (offset, run) in slice.iter_mut().enumerate() {
+                        let ranges = line_actual
+                            .and_then(|la| la.get(idx + offset))
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
                         let lead = run.text.starts_with(char::is_whitespace);
                         let trail = run.text.ends_with(char::is_whitespace);
-                        let core = visual_rtl_to_logical(run.text.trim());
+                        let trimmed_start = run.text.trim_start();
+                        let trim_left = run.text.len() - trimmed_start.len();
+                        let trimmed = trimmed_start.trim_end();
+                        let trim_right = trim_left + trimmed.len();
+                        let core = if ranges.is_empty() {
+                            visual_rtl_to_logical_with_actual(trimmed, &[])
+                        } else {
+                            let shifted = slice_actual_ranges(ranges, trim_left, trim_right);
+                            visual_rtl_to_logical_with_actual(trimmed, &shifted)
+                        };
                         let mut rebuilt = String::with_capacity(run.text.len());
                         if trail && !core.is_empty() {
                             rebuilt.push(' ');
@@ -1490,8 +1604,12 @@ fn normalize_rtl_runs(runs: &mut [TextRun]) {
                     }
                 }
             } else if let Some(slice) = line.get_mut(idx..end) {
-                for run in slice {
-                    run.text = visual_rtl_to_logical(&run.text);
+                for (offset, run) in slice.iter_mut().enumerate() {
+                    let ranges = line_actual
+                        .and_then(|la| la.get(idx + offset))
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    run.text = visual_rtl_to_logical_with_actual(&run.text, ranges);
                 }
             }
             idx = end;
@@ -1644,8 +1762,29 @@ mod tests {
             visual_rtl_to_logical("ملاعلاب 1,234.56 ابحرم"),
             "مرحبا 1,234.56 بالعالم"
         );
-        // Logical brackets carried by mirrored glyphs extract without double-mirroring.
-        assert_eq!(visual_rtl_to_logical(")نيسوق نيب صن("), "(نص بين قوسين)");
+        // External PDFs with raw visual-glyph `/ToUnicode` brackets mirror back to logical order.
+        assert_eq!(visual_rtl_to_logical("(نيسوق نيب صن)"), "(نص بين قوسين)");
+        assert_eq!(visual_rtl_to_logical("[عبرم]"), "[مربع]");
+        // Runs whose brackets came from `/ActualText` (such as Weavon's embedded PDF output)
+        // already carry logical brackets and must not be double-mirrored.
+        let actual_parens = ")نيسوق نيب صن(";
+        assert_eq!(
+            visual_rtl_to_logical_with_actual(
+                actual_parens,
+                &[0..1, actual_parens.len() - 1..actual_parens.len()]
+            ),
+            "(نص بين قوسين)"
+        );
+        // Arabic decimal (U+066B) and thousands (U+066C) separators stay numeric, not strong RTL.
+        assert_eq!(visual_rtl_to_logical("١٢\u{066B}٣"), "١٢\u{066B}٣");
+        assert_eq!(
+            visual_rtl_to_logical("ملاعلاب ١٢\u{066B}٣ ابحرم"),
+            "مرحبا ١٢\u{066B}٣ بالعالم"
+        );
+        assert_eq!(
+            visual_rtl_to_logical("ملاعلاب ١\u{066C}٢٣٤\u{066B}٥٦ ابحرم"),
+            "مرحبا ١\u{066C}٢٣٤\u{066B}٥٦ بالعالم"
+        );
         // Arabic harakat and Hebrew niqqud attach to the following RTL base in visual order.
         let visual_ar_harakat: String = "الأَلِفُ مَعَ".chars().rev().collect();
         assert_eq!(visual_rtl_to_logical(&visual_ar_harakat), "الأَلِفُ مَعَ");
@@ -1678,12 +1817,62 @@ mod tests {
                 is_artifact: false,
             },
         ];
-        normalize_rtl_runs(&mut runs);
+        normalize_rtl_runs(&mut runs, &[]);
         assert_eq!(runs[0].text, "مرحبا");
         assert!(runs[0].bold);
         assert_eq!(runs[1].text, "بالعالم");
         assert!(!runs[1].bold);
         assert!((runs[0].x - 72.0).abs() < 0.01);
         assert!((runs[1].end_x - 150.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn combining_mark_run_after_ltr_scans_linearly() {
+        let marks: String = std::iter::repeat_n('\u{0301}', 10_000).collect();
+        let input = format!("a{marks} תירבע");
+        let expected = format!("a{marks} עברית");
+        assert_eq!(visual_rtl_to_logical(&input), expected);
+
+        // Marks immediately preceding an RTL base still attach to the RTL base.
+        let rtl_marks: String = std::iter::repeat_n('\u{05B8}', 4).collect();
+        let mixed = format!("a{rtl_marks}תירבע");
+        let out = visual_rtl_to_logical(&mixed);
+        assert!(out.starts_with('a'), "{out:?}");
+        assert!(out.contains("ת\u{05B8}\u{05B8}\u{05B8}\u{05B8}"), "{out:?}");
+    }
+
+    #[test]
+    fn normalize_rtl_runs_distinguishes_raw_tounicode_from_actual_text_brackets() {
+        let mut raw_runs = vec![TextRun {
+            text: "(نيسوق نيب صن)".into(),
+            x: 72.0,
+            y: 700.0,
+            end_x: 150.0,
+            font_size: 11.0,
+            bold: false,
+            italic: false,
+            monospace: false,
+            mcid: Some(0),
+            is_artifact: false,
+        }];
+        normalize_rtl_runs(&mut raw_runs, &[Vec::new()]);
+        assert_eq!(raw_runs[0].text, "(نص بين قوسين)");
+
+        let actual_text = ")نيسوق نيب صن(";
+        let actual_ranges = vec![vec![0..1, actual_text.len() - 1..actual_text.len()]];
+        let mut actual_runs = vec![TextRun {
+            text: actual_text.into(),
+            x: 72.0,
+            y: 700.0,
+            end_x: 150.0,
+            font_size: 11.0,
+            bold: false,
+            italic: false,
+            monospace: false,
+            mcid: Some(0),
+            is_artifact: false,
+        }];
+        normalize_rtl_runs(&mut actual_runs, &actual_ranges);
+        assert_eq!(actual_runs[0].text, "(نص بين قوسين)");
     }
 }

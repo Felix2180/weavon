@@ -390,6 +390,15 @@ impl Typeset {
         let (font, size) = (style.font(), style.font_size());
         self.fonts.measure(text, font) * size
     }
+
+    #[inline(never)]
+    pub(super) fn measure_uncached(&self, text: &str, id: StyleId) -> f64 {
+        let Some(style) = self.styles.get(usize::from(id.0)) else {
+            return 0.0;
+        };
+        let (font, size) = (style.font(), style.font_size());
+        self.fonts.extent(text, font).width * size
+    }
 }
 
 /// One Unicode ballot box drawn natively as PDF vector graphics.
@@ -3599,6 +3608,18 @@ impl<'d> Layout<'d, '_> {
         align: Align,
     ) -> Vec<Line> {
         let base_dir = paragraph_base_direction(pieces, self.effective_dir());
+        self.wrap_prose_with_dir(pieces, x, w, base, align, base_dir)
+    }
+
+    fn wrap_prose_with_dir(
+        &mut self,
+        pieces: &[Piece],
+        x: f64,
+        w: f64,
+        base: f64,
+        align: Align,
+        base_dir: Direction,
+    ) -> Vec<Line> {
         let resolved_align = align.resolve(base_dir);
         let sx = self.shift_x(x);
         let page_w = self.page_geom(self.page).width;
@@ -3724,14 +3745,15 @@ impl<'d> Layout<'d, '_> {
         lh: f64,
         align: Align,
     ) -> Result<()> {
+        let base_dir = paragraph_base_direction(pieces, self.effective_dir());
         let mut cur_w = self.effective_width(x, w);
-        let mut lines = self.wrap_prose_at(pieces, x, cur_w, base, align);
+        let mut lines = self.wrap_prose_with_dir(pieces, x, cur_w, base, align, base_dir);
         if lines.len() >= 2 {
             self.ensure(2.0 * lh)?;
             let next_w = self.effective_width(x, w);
             if (next_w - cur_w).abs() >= 0.5 {
                 cur_w = next_w;
-                lines = self.wrap_prose_at(pieces, x, cur_w, base, align);
+                lines = self.wrap_prose_with_dir(pieces, x, cur_w, base, align, base_dir);
             }
         }
         let mut idx = 0;
@@ -3745,7 +3767,7 @@ impl<'d> Layout<'d, '_> {
                 if (next_w - cur_w).abs() >= 0.5 {
                     let remaining = self.lines_to_pieces(lines.get(idx..).unwrap_or(&[]));
                     cur_w = next_w;
-                    lines = self.wrap_prose_at(&remaining, x, cur_w, base, align);
+                    lines = self.wrap_prose_with_dir(&remaining, x, cur_w, base, align, base_dir);
                     idx = 0;
                     continue;
                 }
@@ -8782,6 +8804,8 @@ fn continues_grapheme_cluster(prev: char, c: char) -> bool {
             | 0x1DC0..=0x1DFF
             | 0x20D0..=0x20FF
             | 0xFE20..=0xFE2F
+            // Cyrillic combining marks.
+            | 0x0483..=0x0489
             // Hebrew niqqud and cantillation.
             | 0x0591..=0x05BD
             | 0x05BF
@@ -8928,18 +8952,26 @@ fn push_char_broken_segs(
         }
         let mut chunk = String::new();
         let mut chunk_width = 0.0f64;
+        let mut chunk_clusters = 0usize;
         for cluster in grapheme_clusters(&seg.text) {
-            let mut candidate = chunk.clone();
-            candidate.push_str(cluster);
-            let candidate_width = ts.measure(&candidate, seg.style);
+            let cluster_width = if cluster.len() <= 64 {
+                ts.measure(cluster, seg.style)
+            } else {
+                ts.measure_uncached(cluster, seg.style)
+            };
             if (!line.segs.is_empty() || !chunk.is_empty())
-                && line.width + candidate_width > width + 0.01
+                && line.width + chunk_width + cluster_width > width + 0.01
             {
                 if !chunk.is_empty() {
+                    let exact_width = if chunk_clusters > 1 {
+                        ts.measure_uncached(&chunk, seg.style)
+                    } else {
+                        chunk_width
+                    };
                     line.push(Seg {
                         text: std::mem::take(&mut chunk),
                         style: seg.style,
-                        width: chunk_width,
+                        width: exact_width,
                         extra_advance: 0.0,
                         expandable: seg.expandable,
                         boxed: None,
@@ -8949,17 +8981,24 @@ fn push_char_broken_segs(
                 line.join_without_space = true;
                 lines.push(std::mem::take(line));
                 chunk.push_str(cluster);
-                chunk_width = ts.measure(&chunk, seg.style);
+                chunk_width = cluster_width;
+                chunk_clusters = 1;
             } else {
-                chunk = candidate;
-                chunk_width = candidate_width;
+                chunk.push_str(cluster);
+                chunk_width += cluster_width;
+                chunk_clusters += 1;
             }
         }
         if !chunk.is_empty() {
+            let exact_width = if chunk_clusters > 1 {
+                ts.measure_uncached(&chunk, seg.style)
+            } else {
+                chunk_width
+            };
             line.push(Seg {
                 text: chunk,
                 style: seg.style,
-                width: chunk_width,
+                width: exact_width,
                 extra_advance: 0.0,
                 expandable: seg.expandable,
                 boxed: None,
@@ -10476,5 +10515,53 @@ mod tests {
         }
         assert!(checkbox_stroke_width(0.5, Checkbox::box_size(0.5)) < 0.1);
         assert!((checkbox_stroke_width(11.0, Checkbox::box_size(11.0)) - 0.88).abs() < 1e-6);
+    }
+
+    #[test]
+    fn grapheme_clusters_preserve_cyrillic_combining_marks() {
+        assert_eq!(grapheme_clusters("а\u{0483}б"), vec!["а\u{0483}", "б"]);
+        assert_eq!(
+            grapheme_clusters("в\u{0483}\u{0489}г"),
+            vec!["в\u{0483}\u{0489}", "г"]
+        );
+    }
+
+    #[test]
+    fn push_char_broken_segs_handles_thousands_of_zero_width_chars_linearly() {
+        let mut ctx = weavon_core::Context::pure();
+        let fonts = Fonts::load(&mut ctx, &[], "").expect("load bundled fonts");
+        let mut ts = Typeset::new(fonts);
+        let style = ts
+            .intern(&RunStyle {
+                size: 11.0,
+                bold: false,
+                italic: false,
+                mono: false,
+                caps: false,
+                color: TEXT,
+                underline: false,
+                strike: false,
+                bg: None,
+                scale: 1.0,
+                rise: 0.0,
+                link: None,
+            })
+            .expect("intern style");
+        let zws: String = std::iter::repeat_n('\u{2060}', 8_000).collect();
+        let text = format!("AAAA{zws}BBBBCCCCDDDD");
+        let seg = Seg::text(text.clone(), style, &mut ts);
+        let mut line = Line::default();
+        let mut lines = Vec::new();
+        push_char_broken_segs(vec![seg], &mut line, &mut lines, 40.0, &mut ts);
+        if !line.segs.is_empty() {
+            lines.push(line);
+        }
+        assert!(lines.len() >= 2, "expected wrapped lines: {}", lines.len());
+        let rebuilt: String = lines
+            .iter()
+            .flat_map(|l| l.segs.iter())
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(rebuilt, text);
     }
 }

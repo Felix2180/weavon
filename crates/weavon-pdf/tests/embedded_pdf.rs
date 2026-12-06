@@ -10156,3 +10156,85 @@ fn system_font_name_table_resolves_cjk_and_complex_families() {
         }
     }
 }
+
+#[test]
+fn rtl_paragraph_preserves_base_dir_across_page_width_rewrap() {
+    // When a paragraph auto-detects RTL from its opening Hebrew text and breaks
+    // onto a page with a different width where the remaining text begins with a
+    // Latin word, rewrapping must preserve the paragraph's RTL base direction
+    // instead of flipping the second page's lines to LTR.
+    let css = r#"
+        @page {
+            size: 4in 6in;
+            margin: 36pt;
+        }
+        @page :first {
+            size: 6in 2.3in;
+            margin: 36pt;
+        }
+    "#;
+    let hebrew_lead = "שלום עולם מילה ארוכה בעברית לתחילת הפסקה ".repeat(4);
+    let latin_tail = "English continuation words that rewrap onto the narrower second page after the page break and finish with one short final word TailEnd.";
+    let mixed_para = format!("{hebrew_lead}{latin_tail}");
+    let blocks = vec![
+        para("Lead line one on the first page."),
+        para("Lead line two on the first page."),
+        para(&mixed_para),
+    ];
+    let document = doc(&[("pdf-css", meta_text(css))], blocks);
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+    check_structure(&pdf);
+
+    let streams = content_streams(&pdf);
+    assert!(
+        streams.len() >= 2,
+        "expected paragraph to spill onto page 2, got {} pages",
+        streams.len()
+    );
+    let surface = weavon_pdf::extract_pdf_audit_surface(&pdf).unwrap();
+    assert!(
+        surface.page_texts[0].1.contains("שלום"),
+        "expected Hebrew opening on page 1, got: {:?}",
+        surface.page_texts[0].1
+    );
+    assert!(
+        surface.page_texts[1].1.contains("TailEnd"),
+        "expected Latin tail on page 2, got: {:?}",
+        surface.page_texts[1].1
+    );
+    assert!(
+        surface.page_texts[1]
+            .1
+            .trim_start()
+            .starts_with(|c: char| c.is_ascii_alphabetic()),
+        "expected page 2 continuation to begin with Latin text, got: {:?}",
+        surface.page_texts[1].1
+    );
+
+    // Filter out the footer page number (`y < 50.0`) so we inspect the short
+    // final body line of the rewrapped paragraph on page 2.
+    let mut page2_body_tds: Vec<(f64, f64)> = Vec::new();
+    let tokens: Vec<&str> = streams[1].split_whitespace().collect();
+    for win in tokens.windows(3) {
+        if win[2] == "Td"
+            && let (Ok(x), Ok(y)) = (win[0].parse::<f64>(), win[1].parse::<f64>())
+            && y > 50.0
+        {
+            page2_body_tds.push((x, y));
+        }
+    }
+    let min_y = page2_body_tds
+        .iter()
+        .map(|&(_, y)| y)
+        .fold(f64::INFINITY, f64::min);
+    let last_line_min_x = page2_body_tds
+        .iter()
+        .filter(|&&(_, y)| (y - min_y).abs() < 2.0)
+        .map(|&(x, _)| x)
+        .fold(f64::INFINITY, f64::min);
+    assert!(
+        last_line_min_x > 100.0,
+        "expected short final line on page 2 to stay right-aligned (RTL base_dir), got min_x={last_line_min_x}, tds={page2_body_tds:?}"
+    );
+}

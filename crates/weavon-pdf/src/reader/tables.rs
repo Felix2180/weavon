@@ -811,7 +811,10 @@ pub(crate) fn scan_whitespace_table(
     let Some(lookahead) = lines.get(anchor..(anchor + 16).min(lines.len())) else {
         return TableScan::None;
     };
-    for [prev, line] in lookahead.array_windows::<2>() {
+    for pair in lookahead.windows(2) {
+        let [prev, line] = pair else {
+            continue;
+        };
         if prev.y - line.y > 2.5 * line.size.max(prev.size)
             || line.size >= 1.18 * body
             || is_caption_text(&line.text())
@@ -868,13 +871,19 @@ pub(crate) fn scan_whitespace_table(
         }
     }
     // Verify tracks are strictly ordered and non-overlapping.
-    if tracks.array_windows::<2>().any(|&[a, b]| a.1 >= b.0) {
+    if tracks
+        .windows(2)
+        .any(|pair| matches!(*pair, [a, b] if a.1 >= b.0))
+    {
         // Fall back to seed spans if merged tracks overlapped.
         tracks = (0..target_cols)
             .map(|c| (seed.span_start(c), seed.span_end(c)))
             .collect();
     }
-    if tracks.array_windows::<2>().any(|&[a, b]| a.1 >= b.0) {
+    if tracks
+        .windows(2)
+        .any(|pair| matches!(*pair, [a, b] if a.1 >= b.0))
+    {
         return TableScan::None;
     }
 
@@ -884,8 +893,10 @@ pub(crate) fn scan_whitespace_table(
         return TableScan::None;
     };
     bounds.push(left);
-    for &[(_, prev_right), (next_left, _)] in tracks.array_windows::<2>() {
-        bounds.push((prev_right + next_left) * 0.5);
+    for pair in tracks.windows(2) {
+        if let [(_, prev_right), (next_left, _)] = *pair {
+            bounds.push((prev_right + next_left) * 0.5);
+        }
     }
     bounds.push(right);
 

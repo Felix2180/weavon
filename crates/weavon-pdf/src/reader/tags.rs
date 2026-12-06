@@ -1546,8 +1546,11 @@ fn code_text(runs: &[&TextRun]) -> String {
     }
     let first_size = lines.first().map_or(0.1, |l| l.1.max(0.1));
     let step = lines
-        .array_windows::<2>()
-        .map(|[a, b]| a.0 - b.0)
+        .windows(2)
+        .filter_map(|pair| match pair {
+            [a, b] => Some(a.0 - b.0),
+            _ => None,
+        })
         .filter(|delta| *delta > 0.5 * first_size)
         .fold(f64::INFINITY, f64::min);
     let mut out = String::new();

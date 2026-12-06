@@ -499,7 +499,10 @@ pub(crate) fn lines_of_refs<'r>(runs: &[&'r TextRun]) -> Vec<Line<'r>> {
         }
         line.x0 = line.runs.first().map_or(0.0, |r| r.x);
         let mut start = 0;
-        for (offset, &[prev, cur]) in line.runs.array_windows::<2>().enumerate() {
+        for (offset, pair) in line.runs.windows(2).enumerate() {
+            let [prev, cur] = *pair else {
+                continue;
+            };
             let index = offset + 1;
             let gap = cur.x - prev.end_x;
             if gap >= COLUMN_GAP * line.size {
@@ -515,8 +518,11 @@ pub(crate) fn lines_of_refs<'r>(runs: &[&'r TextRun]) -> Vec<Line<'r>> {
 /// Computes the median vertical pitch between consecutive lines.
 pub(crate) fn median_line_pitch(lines: &[Line<'_>], body: f64) -> f64 {
     let mut deltas: Vec<f64> = lines
-        .array_windows::<2>()
-        .map(|[a, b]| a.y - b.y)
+        .windows(2)
+        .filter_map(|pair| match pair {
+            [a, b] => Some(a.y - b.y),
+            _ => None,
+        })
         .filter(|delta| *delta > 0.2 * body && *delta < 3.0 * body)
         .collect();
     if deltas.is_empty() {
@@ -936,7 +942,10 @@ fn find_horizontal_cut(
     // Collect gaps >= min_gap and inspect the top 3 largest gaps, plus any
     // horizontal boundaries directly above/below an active ruled table.
     let mut gaps: Vec<(f64, usize)> = Vec::new();
-    for (offset, [prev, cur]) in lines.array_windows::<2>().enumerate() {
+    for (offset, pair) in lines.windows(2).enumerate() {
+        let [prev, cur] = pair else {
+            continue;
+        };
         let gap = prev.y - cur.y;
         if gap >= min_gap {
             gaps.push((gap, offset + 1));
@@ -1504,8 +1513,11 @@ pub(crate) fn page_blocks_content(
         let mut region_blocks: Vec<PositionedBlock> = Vec::new();
         if !body_lines.is_empty() {
             let mut deltas: Vec<f64> = body_lines
-                .array_windows::<2>()
-                .map(|[a, b]| a.y - b.y)
+                .windows(2)
+                .filter_map(|pair| match pair {
+                    [a, b] => Some(a.y - b.y),
+                    _ => None,
+                })
                 .filter(|delta| *delta > 0.0 && *delta < 3.0 * body)
                 .collect();
             deltas.sort_cold_by(f64::total_cmp);
