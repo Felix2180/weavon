@@ -613,7 +613,7 @@ fn pack_cold_tables(data: &std::path::Path, out: &std::path::Path) -> io::Result
             .file_name()
             .into_string()
             .map_err(|_| io::Error::other("non-UTF-8 cold table file name"))?;
-        if name.ends_with(".txt") {
+        if !name.starts_with('.') && name.ends_with(".txt") {
             println!("cargo:rerun-if-changed=data/cold/{name}");
             names.push(name);
         }

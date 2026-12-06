@@ -30,7 +30,7 @@ fn main() -> io::Result<()> {
             .file_name()
             .into_string()
             .map_err(|_| io::Error::other("non-UTF-8 cold_tables file name"))?;
-        if name.ends_with(".txt") {
+        if !name.starts_with('.') && name.ends_with(".txt") {
             println!("cargo:rerun-if-changed=cold_tables/{name}");
             names.push(name);
         }
