@@ -220,7 +220,7 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
         "art": "diff",
         "answer": "Weavon converts a 106 KB Word DOCX file in 54.65 ms and 35.9 MiB RSS, 33.0 times faster than Pandoc 3.13, with lossless round-trip and tracked changes support.",
         "body": f"""<section id="speed" aria-labelledby="speed-title">
-<h2 id="speed-title">Fast DOCX parsing without bloated memory</h2>
+<h2 id="speed-title">Fast DOCX parsing with low memory use</h2>
 {_tiles([
     ("gauge", "54.65 ms", "106 KB DOCX to JSON median, Pandoc needs 1,805.26 ms"),
     ("memory", "35.9 MiB", "Peak RSS, Pandoc needs 463.2 MiB"),
@@ -293,7 +293,7 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
 ])}
 </section>
 <section id="extract-cli" aria-labelledby="extract-cli-title">
-<h2 id="extract-cli-title">Extract PDFs, Office docs, and URLs with one verb</h2>
+<h2 id="extract-cli-title">Extract PDFs, Office docs, and URLs with one command</h2>
 <pre><code>weavon extract paper.pdf --format markdown -o paper.md
 weavon extract paper.pdf --format chunks --max-tokens 512 -o paper.jsonl
 weavon extract scan.pdf --ocr "tesseract stdin stdout" -o scan.md</code></pre>

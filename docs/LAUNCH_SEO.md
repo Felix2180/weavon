@@ -17,7 +17,7 @@ This runbook covers the DNS cutover to `https://weavon.org`, search engine verif
    - `2606:50c0:8002::153`
    - `2606:50c0:8003::153`
 3. Add a `CNAME` record for `www` pointing to `weavon.github.io.` so `www.weavon.org` redirects cleanly to `https://weavon.org`.
-4. Open GitHub repository Settings -> Pages, confirm the custom domain is `weavon.org`, wait for the Let's Encrypt certificate to provision, and enable **Enforce HTTPS**.
+4. Open GitHub repository Settings, then Pages, confirm the custom domain is `weavon.org`, wait for the Let's Encrypt certificate to provision, and enable **Enforce HTTPS**.
 5. Verify both redirects and installers live:
 
 ```sh
@@ -44,7 +44,7 @@ curl -fsSL https://weavon.org/a8d3f6c2e9417b50d4f8c1e3a6b9072d.txt
    - `https://weavon.org/markitdown-alternative.html`
    - `https://weavon.org/weavon-mcp.html`
    - `https://weavon.org/weavon-lsp.html`
-5. If `https://weavon.github.io/weavon/` was previously verified, open Settings -> Change of Address in GSC to notify Google of the domain move.
+5. If `https://weavon.github.io/weavon/` was previously verified, open Settings, then Change of Address in GSC to notify Google of the domain move.
 
 ## 3. Bing Webmaster Tools and IndexNow
 

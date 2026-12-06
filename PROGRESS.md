@@ -32,7 +32,7 @@ Windows uses `https://weavon.org/install.ps1`. See the
 
 ## Current state of `main`
 
-- **50 Rust crates** make up the workspace. Cargo can publish 49 crates.
+- **51 Rust crates** make up the workspace. Cargo can publish 50 crates.
   `weavon-harness` is the test tool. The command line, Lua, the server, the
   C ABI, and the WebAssembly crate share one format registry.
 - **Formats.** The command line supports all 52 Pandoc 3.13 input formats
@@ -42,8 +42,8 @@ Windows uses `https://weavon.org/install.ps1`. See the
   [known issues](docs/ISSUES.md) list the remaining differences.
 - **Math.** The math crate renders TeX as Typst, Office Math Markup Language
   (OMML), and eqn with `to_typst`, `to_omml`, and `to_eqn`.
-- **Clean-room highlighting.** 62 KDE language definitions (plus the shared
-  Alerts helper) and 132 clean-room Rust definitions embedded in
+- **Syntax highlighting.** 62 KDE language definitions (plus the shared
+  Alerts helper) and 132 original Rust definitions embedded in
   `clean-syntaxes.zlib` highlight all 194 of 194 Pandoc 3.13 built-in
   languages. The registry loads each definition on first use. It has 0
   unresolved embedded targets and no external keyword lists, and the highlight
@@ -179,7 +179,7 @@ The following results describe the recorded test suites.
   (100.0%), with 230 HTML, 230 JSON, and 230 Markdown units.
 - **Syntax highlighting.** All 194 of 194 Pandoc 3.13 built-in languages
   highlight, using 62 KDE language definitions (plus the shared Alerts helper)
-  and 132 clean-room Rust definitions embedded in `clean-syntaxes.zlib`. The
+  and 132 original Rust definitions embedded in `clean-syntaxes.zlib`. The
   registry has 0 unresolved embedded targets, and the replay has 0 differences
   in 13,986 cases.
 - **HTTP and CGI server (`weavon server`, `pandoc-server`).** 120 of 120
@@ -207,7 +207,7 @@ PDF engine still has limits on raw LaTeX and font coverage. See
 - **Copyleft data files (D1 to D4).** The GPL and CC-BY-SA Pandoc data files
   (`default.csl`, translations, reference documents, 98 copyleft and
   34 unlicensed syntax definitions) are not in this repository. Weavon ships
-  its own clean-room replacements for the CSL data, the labels, and 132 syntax
+  its own original MIT-licensed replacements for the CSL data, the labels, and 132 syntax
   definitions (covering all 194 built-in languages alongside 62 KDE language
   definitions and the shared Alerts helper). Users can load the Pandoc files at run time from a data
   directory (`--data-dir` or `WEAVON_DATA_DIR`).

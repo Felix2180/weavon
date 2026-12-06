@@ -22,18 +22,18 @@ This file records each notable change to Weavon. The version numbers follow
   embedded PDF engine. The glyphs go into the PDF by CID, from the charset
   of the font. The `/CIDSystemInfo` of the PDF gives the `ROS` of the font.
   A bold face comes only from the file of the selected `mainfont`.
-- Permit the font files that the command line names under `--sandbox`: a
-  `-V` or `-M` value (also from a defaults file) of `mainfont`, `monofont`,
-  `CJKmainfont` or `pdf-font`, and the font packs of the user data folder.
-  A font path in the metadata of the document stays blocked. Only the font
-  loader reads these files (the new `Host::read_font`): an image or an
-  include that names one stays blocked. A font pack reads only when it
-  stays in the font pack folder after all links.
-- Match Pandoc 3.13 in the DOCX reader: a heading and a leading metadata
-  paragraph keep their edge spaces and line breaks, and an empty heading
-  stays, also with a bottom border (with no horizontal rule). An empty
-  heading takes an identifier, so the identifiers of later
-  headings and the links to them now match. Native mode still trims them.
+- Permit the font files that the command line names under `--sandbox`,
+  including a `-V` or `-M` value (also from a defaults file) of `mainfont`,
+  `monofont`, `CJKmainfont`, or `pdf-font`, and the font packs of the user data
+  folder. A font path in the metadata of the document stays blocked. Only the
+  font loader reads these files through `Host::read_font`, so an image or an
+  include that names one stays blocked. A font pack reads only when it stays in
+  the font pack folder after resolving links.
+- Match Pandoc 3.13 in the DOCX reader so that a heading and a leading metadata
+  paragraph keep their edge spaces and line breaks, and an empty heading stays,
+  even with a bottom border (with no horizontal rule). An empty heading takes
+  an identifier, so the identifiers of later headings and the links to them now
+  match. Native mode still trims them.
 
 ### Source positions and filter API versions
 
@@ -44,11 +44,11 @@ This file records each notable change to Weavon. The version numbers follow
   use the spans for exact ranges of findings, the outline, definitions and
   hover, in each of these formats.
 - In native mode, read the output of a JSON filter that uses
-  pandoc-api-version 1.22: remove `Null` blocks and make implicit figures
-  `Figure` blocks. Give a clear error for another unsupported version, and
-  give a filter the `PANDOC_API_VERSION` variable. Explain a failed
-  `must_be_at_least` check of a Lua filter. Compat mode keeps the messages
-  of Pandoc 3.13.
+  `pandoc-api-version` 1.22 by removing `Null` blocks and converting implicit
+  figures into `Figure` blocks. Give a clear error for another unsupported
+  version, and give a filter the `PANDOC_API_VERSION` variable. Explain a
+  failed `must_be_at_least` check of a Lua filter. Compat mode keeps the
+  messages of Pandoc 3.13.
 - A `W005` or `W009` finding has the range of the link destination or the
   citation key, so the LSP quick fix replaces only that text.
 
@@ -207,7 +207,7 @@ configuration files, and the environment variables now use the names
 - `--embed-resources` and `--self-contained` embed resources in HTML output.
 - Code highlighting covers all 194 of 194 Pandoc 3.13 built-in languages,
   combining 62 KDE language definitions (plus the shared Alerts helper) and
-  132 clean-room Rust definitions embedded in `clean-syntaxes.zlib`, with 0
+  132 original Rust definitions embedded in `clean-syntaxes.zlib`, with 0
   differences across 13,986 replay cases.
 - The conversion server runs as `weavon server`, `weavon-server`, or
   `pandoc-server`, over HTTP or as a CGI program (`pandoc-server.cgi`).

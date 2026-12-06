@@ -6,7 +6,7 @@ Weavon converts a document in three steps, as Pandoc does:
 2. Filters and transformations change the tree.
 3. A **writer** renders the tree in the output format.
 
-## Workspace crates (47)
+## Workspace crates (51)
 
 The workspace members are in [`Cargo.toml`](../Cargo.toml). Each crate link opens its manifest and dependency list.
 
@@ -15,6 +15,7 @@ The workspace members are in [`Cargo.toml`](../Cargo.toml). Each crate link open
 | Crate | Role |
 | --- | --- |
 | [`weavon-ast`](../crates/weavon-ast/Cargo.toml) | Document tree, JSON codec, and tree traversal. |
+| [`weavon-buildutil`](../crates/weavon-buildutil/Cargo.toml) | Build-time compression helper for embedded data tables. |
 | [`weavon-core`](../crates/weavon-core/Cargo.toml) | Reader and writer interfaces, conversion context, host access, hosts, and limits. |
 | [`weavon-data`](../crates/weavon-data/Cargo.toml) | Embedded templates, document labels, language aliases, and citation data. |
 | [`weavon-layout`](../crates/weavon-layout/Cargo.toml) | Text layout, indentation, and line wrapping. |
@@ -61,13 +62,16 @@ The workspace members are in [`Cargo.toml`](../Cargo.toml). Each crate link open
 | [`weavon-c`](../crates/weavon-c/Cargo.toml) | C ABI (`cdylib` and `staticlib`) for sandboxed in-memory conversion, diff, chunks, and lint, with the header `include/weavon.h`. |
 | [`weavon-citeproc`](../crates/weavon-citeproc/Cargo.toml) | Citation Style Language (CSL) processing and CSL JSON reader and writer. |
 | [`weavon-embed`](../crates/weavon-embed/Cargo.toml) | HTML resource embedding. |
-| [`weavon-highlight`](../crates/weavon-highlight/Cargo.toml) | Syntax highlighting engine with clean-room Rust definitions and permissively licensed KDE definitions. |
+| [`weavon-font`](../crates/weavon-font/Cargo.toml) | Pure-Rust TrueType and OpenType font parser, subsetter, bidirectional layout, line breaking, and shaping. |
+| [`weavon-highlight`](../crates/weavon-highlight/Cargo.toml) | Syntax highlighting engine with original Rust definitions and permissively licensed KDE definitions. |
 | [`weavon-lua`](../crates/weavon-lua/Cargo.toml) | Lua 5.4 and LPeg, Lua filters, and custom readers and writers. |
 | [`weavon-math`](../crates/weavon-math/Cargo.toml) | Math conversion, including TeX math to MathML, convert-time SVG (`--math-svg`), and document inlines. |
 | [`weavon-pdf`](../crates/weavon-pdf/Cargo.toml) | PDF conversion through external engines, and the embedded AST-direct PDF 1.7 engine of ADR 31 (`--pdf-engine=embedded`). |
 | [`weavon-server`](../crates/weavon-server/Cargo.toml) | HTTP/1.1 document conversion service, with the Pandoc routes and the native `/healthz`, `/metrics`, and `/v1/` routes. |
 | [`weavon-tagsoup`](../crates/weavon-tagsoup/Cargo.toml) | HTML tag tokenizer and renderer. |
+| [`weavon-vector`](../crates/weavon-vector/Cargo.toml) | Pure-Rust SVG subset parser, vector scene IR, PDF operator emitter, anti-aliased rasterizer, and PNG encoder. |
 | [`weavon-wasm`](../crates/weavon-wasm/Cargo.toml) | WebAssembly module for browsers, with a linear-memory ABI, a sandboxed JSON API, and the ESM wrapper `js/weavon.mjs`. |
+| [`weavon-wasm-filter`](../crates/weavon-wasm-filter/Cargo.toml) | Sandboxed pure-Rust WebAssembly filter interpreter for `--filter FILE.wasm`. |
 | [`weavon-yaml`](../crates/weavon-yaml/Cargo.toml) | YAML parser for metadata and settings. |
 
 ### Program and test harness
@@ -149,7 +153,7 @@ the current pipeline across seven areas, tracked in ADRs 28 through 34:
   under 4 MB, while parallel batch, book-project, and watch modes share parsed
   `.bib` files, CSL styles, templates, and pre-warmed Lua states with
   content-hash incremental caching.
-- **Clean-room MIT assets and normalized archive checks (ADR 33).** Original
+- **Original MIT assets and normalized archive checks (ADR 33).** Original
   MIT templates and `reference.docx`, `reference.pptx`, and `reference.odt`
   files ship out of the box, and DOCX, PPTX, ODT, and EPUB verification
   compares normalized XML trees and archive entries instead of raw compressed

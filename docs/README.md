@@ -21,15 +21,15 @@ first.
 
 | Document | Purpose |
 | --- | --- |
-| [Architecture](ARCHITECTURE.md) | Conversion pipeline, all 46 workspace crates, shared interfaces, and reader and writer rules |
-| [`ADR.md`](ADR.md) | Architecture decision records through ADR 34 |
+| [Architecture](ARCHITECTURE.md) | Conversion pipeline, all 51 workspace crates, shared interfaces, and reader and writer rules |
+| [`ADR.md`](ADR.md) | Architecture decision records through ADR 35 |
 | [`ISSUES.md`](ISSUES.md) | Known divergences from Pandoc 3.13, deliberate safety limits, and open findings |
 
 ## Verification, testing, and benchmarks
 
 | Document | Purpose |
 | --- | --- |
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Clean-room rules, engineering standards, merge gate requirements, finding severity levels, reuse rules, and verification commands |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Provenance and licence rules, AI contribution policy, engineering standards, merge gate requirements, finding severity levels, reuse rules, and verification commands |
 | [`../conformance/README.md`](../conformance/README.md) | Differential conformance case format, file and ZIP snapshots, and harness commands |
 | [`PANDOC_TESTSUITE.md`](PANDOC_TESTSUITE.md) | Running Pandoc 3.13's external test suite against Weavon |
 | [`CORPUS.md`](CORPUS.md) | Real-world open-licence document corpus (`tools/corpus/`) |
@@ -52,7 +52,7 @@ first.
 
 | Path | Content |
 | --- | --- |
-| [`Cargo.toml`](../Cargo.toml) | Workspace manifest for the [46 crates](ARCHITECTURE.md#workspace-crates-46) |
+| [`Cargo.toml`](../Cargo.toml) | Workspace manifest for the [51 crates](ARCHITECTURE.md#workspace-crates-51) |
 | [`install.sh`](../install.sh), [`install.ps1`](../install.ps1) | One-line installers for macOS and Linux, and for Windows. They download a GitHub Release and check its SHA-256 checksum. |
 | [`init.sh`](../init.sh) | Installs the commit-msg hook, builds the workspace, and runs the tests and the baseline |
 | [`action.yml`](../action.yml) | The GitHub Action that installs `weavon` on a Linux, macOS, or Windows runner and can also put a `pandoc` command on the PATH that runs Weavon |
@@ -119,7 +119,7 @@ of Weavon with the output of Pandoc. Weavon itself never calls Pandoc.
 # Fast gate (rustfmt, clippy, rustdoc, cargo test, conformance baseline)
 scripts/gate.sh
 
-# Extended gate (adds the licence scan, the oracle SHA-256 check, clean-room checks, and Python tool tests)
+# Extended gate (adds the licence scan, the oracle SHA-256 check, provenance checks, and Python tool tests)
 python3 tools/measure/gate.py --quick
 
 # Run the differential conformance harness

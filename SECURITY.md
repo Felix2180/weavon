@@ -25,25 +25,24 @@ input. Sanitize the HTML before you serve it to other users, or show it in an
 isolated origin. A public conversion API needs request limits and a policy for
 the conversion options that clients can use.
 
-Weavon forbids Rust `unsafe` code outside two crates. The `weavon-lua` crate
+Weavon forbids Rust `unsafe` code outside three crates. The `weavon-lua` crate
 permits it at the audited Lua C foreign function interface, and ADRs 11 and 19
 in the [architecture decisions](docs/ADR.md) describe that interface. The C
 ABI crate, `weavon-c`, permits audited `unsafe` code only where it reads and
-writes C pointers.
+writes C pointers, and `weavon-wasm` permits audited `unsafe` code only at its
+linear-memory ABI boundary (ADR 29).
 
-## Planned multi-tenant hardening
+## Multi-tenant hardening
 
-The security work for version 1.0 extends these boundaries to untrusted
-multi-tenant services, edge workers and browser WebAssembly tabs.
 [ADR 30](docs/ADR.md#adr-30-sandboxed-lua-virtual-filesystem-and-multi-tenant-resource-caps)
-and [`docs/VISION.md`](docs/VISION.md) describe this work, which has three
-parts.
+and [`docs/VISION.md`](docs/VISION.md) define the multi-tenant security
+boundaries for services, edge workers, and browser WebAssembly tabs.
 
-- Route the Lua 5.4 and `lpeg` file, media and operating system operations
+- Route Lua 5.4 and `lpeg` file, media, and operating system operations
   (`io.open`, `io.lines`, `mediabag`, `os`, `package`) through the `Host`
   virtual filesystem, with host file and network access denied by default.
-- Enforce configurable Lua CPU instruction caps and custom allocator memory
-  limits for each conversion.
-- Enforce bounded step limits on LaTeX macro expansion and filter loops, so
-  that malicious macros cannot loop without end and break linear-time
-  conversion.
+- Enforce configurable Lua CPU instruction caps and allocator memory limits
+  for each conversion (active in native CLI and opt-in native server Lua
+  filters as of v0.2.0).
+- Enforce bounded step limits on LaTeX macro expansion (`Limits::max_macro_expansions`)
+  and filter loops so that hostile macros cannot loop without end.

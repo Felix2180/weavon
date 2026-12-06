@@ -88,9 +88,9 @@ sarif = weavon.lint(text, "markdown", format="sarif")       # a SARIF 2.1.0 log
 report = weavon.lint(text, "markdown", format="human")      # text
 ```
 
-## Filters in the process
+## In-process filters
 
-`parse` reads a document into a typed `Document`. `walk` applies your callbacks to the nodes. `render` writes the result. All three steps run in the process.
+`parse` reads a document into a typed `Document`. `walk` applies your callbacks to the nodes. `render` writes the result. All three steps run in process.
 
 ```python
 import weavon
@@ -125,7 +125,7 @@ Each node keeps the exact Pandoc JSON structure in `node.t` and `node.c`. A node
 
 ## Move from pypandoc
 
-Change one import line, and your pypandoc calls run in the process with no `pandoc` program.
+Change one import line, and your pypandoc calls run in process with no `pandoc` program.
 
 ```python
 from weavon import compat as pypandoc

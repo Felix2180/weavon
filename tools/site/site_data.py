@@ -95,34 +95,6 @@ DIFFERENCES = [
     ("Error messages", "Weavon does not print the Haskell call stack lines of Pandoc. Some JSON and YAML error texts differ.", "None."),
 ]
 
-# Honest known limits displayed on the homepage with the same visual weight as the proof.
-KNOWN_LIMITS = [
-    (
-        "46 deliberate conformance differences",
-        "46 of 65,937 conformance units and 15 of 67,828 server units differ on purpose because of GPL data files or Pandoc crashes. Default CSL, Office styles, EPUB CSS, and shell completions are independent replacements.",
-        "./dashboard.html#deliberate",
-        "Inspect all 46 units",
-    ),
-    (
-        "Highlighted JSON speed against Carta",
-        "Carta 0.0.16 is 1.2 to 3.0 ms faster on highlighted JSON to HTML and JSON to LaTeX because `weavon-highlight` compiles with `opt-level = \"z\"` for the 9.26 MB binary, and Carta skips MathML by default.",
-        "./weavon-vs-carta.html",
-        "See Carta comparison",
-    ),
-    (
-        "Non-Latin embedded PDF fonts",
-        "Bundled Croscore Arimo and Cousine subsets cover Latin text out of the box. CJK, Arabic, and extended math in `--pdf-engine=embedded` require `weavon setup --fonts` or an external TeX engine.",
-        "./embedded-pdf.html#limits",
-        "Embedded PDF limits",
-    ),
-    (
-        "Partial formats and options",
-        "2 of 52 input formats (`json`, `mdoc`), 1 of 77 output formats (`json`), and 9 of 109 options are partial, with 0 failures. Scanned PDF pages need `--ocr CMD` on `weavon extract`.",
-        "./dashboard.html",
-        "Full status table",
-    ),
-]
-
 # Quiet Apple Silicon ARM64 head-to-head medians for v0.2.0 (1 MB inputs, 106 KB DOCX).
 WALL_METHOD = {
     "date": "2026-12-04",
@@ -411,45 +383,3 @@ COMMANDS = [
     ("weavon setup", "Link Weavon as `pandoc` (`--as-pandoc`) or download SHA-256 verified font packs.", "./install.html"),
     ("weavon doctor", "Inspect the local environment, PDF engines, and installed font packs.", "./install.html"),
 ]
-
-# Real pre-rendered workbench sample produced by `weavon -f markdown -t html` so the
-# homepage workbench renders complete output with zero JavaScript and zero CLS.
-WORKBENCH_SAMPLE_MD = """# Quarterly report
-
-Revenue grew by 12% while peak memory dropped to 29.3 MiB.
-
-| Region | Q3  | Q4  |
-|--------|----:|----:|
-| North  | 410 | 452 |
-| South  | 388 | 437 |
-
-```rust
-let html = weavon::convert("# Hello", "markdown", "html")?;
-```
-"""
-
-WORKBENCH_SAMPLE_HTML = """<h1 id="quarterly-report">Quarterly report</h1>
-<p>Revenue grew by 12% while peak memory dropped to 29.3 MiB.</p>
-<table>
-<thead>
-<tr>
-<th>Region</th>
-<th style="text-align: right;">Q3</th>
-<th style="text-align: right;">Q4</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>North</td>
-<td style="text-align: right;">410</td>
-<td style="text-align: right;">452</td>
-</tr>
-<tr>
-<td>South</td>
-<td style="text-align: right;">388</td>
-<td style="text-align: right;">437</td>
-</tr>
-</tbody>
-</table>
-<div class="sourceCode" id="cb1"><pre class="sourceCode rust"><code class="sourceCode rust"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> html <span class="op">=</span> <span class="pp">weavon::</span>convert(<span class="st">&quot;# Hello&quot;</span><span class="op">,</span> <span class="st">&quot;markdown&quot;</span><span class="op">,</span> <span class="st">&quot;html&quot;</span>)<span class="op">?;</span></span></code></pre></div>
-"""

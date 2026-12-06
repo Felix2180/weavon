@@ -539,7 +539,7 @@ No record has the number 15. The next record after ADR 14 is ADR 16.
 
 ## ADR 17: The CSL processor is a port of `citeproc` 0.14.1.1 (2026-11-11)
 
-[ADR 27](#adr-27-clean-room-csl-data) updates the data requirements in this record.
+[ADR 27](#adr-27-original-csl-data) updates the data requirements in this record.
 
 - **Context.** `--citeproc` must give the bytes of Pandoc 3.13, which uses
   the Haskell library `citeproc` 0.14.1.1. The CSL test suite has no
@@ -708,7 +708,7 @@ maps Typst names to Unicode characters. Codex uses the Apache-2.0 licence.
 See the [upstream licence](https://github.com/typst/codex/blob/v0.1.1/LICENSE)
 and the [local licence](../third_party/licences/typst-codex.txt).
 
-## ADR 24: Clean-room document labels and LaTeX language aliases
+## ADR 24: Original document labels and LaTeX language aliases
 
 - **Context.** Writers need localized document labels. Readers need to
   map LaTeX language names to language tags.
@@ -729,7 +729,7 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   when the tag includes a region, then the language alone. Alias lookups
   are case-insensitive.
 
-## ADR 25: Clean-room highlighting definitions in Rust
+## ADR 25: Original Rust highlighting definitions
 
 - **Context.** The highlighter needs syntax rules that Weavon can
   distribute under its own licence.
@@ -740,15 +740,14 @@ and the [local licence](../third_party/licences/typst-codex.txt).
 - **Why.** The builder produces the same syntax model that the existing
   tokenizer accepts. This lets Weavon use the same tokenizer for these
   rules and for the permissively licensed definitions in the crate.
-- **Licence.** `MIT OR Apache-2.0` for the clean-room definitions.
+- **Licence.** `MIT OR Apache-2.0` for the original Rust definitions.
 - **Consequences.** Check token output against the oracle. The crate has
-  132 clean-room Rust definitions embedded in `clean-syntaxes.zlib`. With the
+  132 original Rust definitions embedded in `clean-syntaxes.zlib`. With the
   62 KDE language definitions (plus the shared Alerts helper), all 194 of 194
   Pandoc 3.13 built-in languages highlight, the registry has 0 unresolved
   embedded targets, and the replay has 0 differences across 13,986 cases. The
-  local
-  licence scan found zero reportable matches in the clean-room files
-  against the six available index parts. A separate check against KDE
+  local licence scan found zero reportable matches in the original definition
+  files against the six available index parts. A separate check against KDE
   copyleft definitions requires an index of those files.
 
 ## ADR 26: HTTP/1.1 transport with no HTTP dependency
@@ -773,7 +772,7 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   network input untrusted. Treat generated HTML as active content. See
   the [security policy](../SECURITY.md).
 
-## ADR 27: Clean-room CSL data
+## ADR 27: Original CSL data
 
 - **Context.** `--citeproc` needs a default style and locale data when
   the user has no files in the data directory.
@@ -956,7 +955,7 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   2.24 MB gzipped. Both bundles are below the 4 MB budget. `reader-pdf` is not in
   `all-formats` of `weavon`, so a caller turns it on explicitly.
 
-## ADR 33: Clean-room MIT assets and normalized archive verification
+## ADR 33: Original MIT assets and normalized archive verification
 
 - **Status.** Accepted target architecture (Phase 2 in [`VISION.md`](VISION.md)).
 - **Context.** Pandoc's reference documents (`reference.docx`, `reference.pptx`,
@@ -972,7 +971,7 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   raw compressed `zlib` byte identity. Keep runtime `--data-dir` override
   support so `--compat=pandoc-3.13` users can load upstream assets locally when
   they need exact legacy bytes.
-- **Why.** Clean-room MIT assets eliminate runtime data gaps on standalone `-s`
+- **Why.** Original MIT assets eliminate runtime data gaps on standalone `-s`
   and office builds while keeping the repository 100% permissive. Normalized
   archive comparison catches every real structural, style, and content bug
   without coupling to Haskell's `zlib` compressor framing.
@@ -1149,7 +1148,7 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   path of today. The `x_` prefix makes a name clash with Pandoc impossible.
   The rejected design adds span fields to each AST node. It changes the
   JSON form, the Lua objects, and the memory use of compat mode.
-- **Licence.** The design is clean-room. The wishlist reports used manuals,
+- **Licence.** The design is original. The wishlist reports used manuals,
   issue titles, forums, and third-party tool documentation. They read no
   Pandoc source. Each new data set (for example a journal abbreviation table
   or diagram fonts) needs a licence check, a [`PRIOR_ART.md`](PRIOR_ART.md)

@@ -126,22 +126,21 @@ The tool has three kinds of test:
 
 ## Results
 
-The numbers come from a run on 2026-11-09 with the oracle (Pandoc 3.13,
-arm64) and the source tree of tag 3.13. The oracle was also the reference
-program (`--oracle`).
+The numbers come from [`spec/pandoc-testsuite.json`](../spec/pandoc-testsuite.json)
+using the Pandoc 3.13 oracle (arm64) and the source tree of tag 3.13.
 
-The suite has 2231 tests that the tool supports and an estimated
-1939 tests that it cannot run.
+The suite has 2,231 tests that the tool supports and an estimated
+1,939 tests that it cannot run.
 
 | Program | Run | Pass | Fail | Excluded |
-|---|---:|---:|---:|---:|
-| Oracle | 2231 | 2231 | 0 | 0 |
-| Weavon | 2231 | 0 | 2231 | 0 |
+| --- | ---: | ---: | ---: | ---: |
+| Oracle | 2,231 | 2,231 | 0 | 0 |
+| Weavon | 2,231 | 2,228 | 3 | 0 |
 
-Weavon passes no test yet, because its program reads only JSON (see I-002 in
-`docs/ISSUES.md`). `spec/pandoc-testsuite.json` has the totals and the passing
-identifiers for each program. `spec/pandoc-testsuite-baseline.json` has the
-identifiers that pass with Weavon.
+The 3 failing tests are the shell completion tests, because Pandoc's completion
+scripts are GPL text that Weavon does not copy. `spec/pandoc-testsuite.json`
+records the totals and passing identifiers, and
+`spec/pandoc-testsuite-baseline.json` records the baseline identifiers.
 
 ### Supported tests and unsupported groups
 

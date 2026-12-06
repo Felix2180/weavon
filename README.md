@@ -292,7 +292,7 @@ one.
   `weavon-fmt-write` run the `weavon` program on your PATH, so pre-commit
   installs no Python or Node environment for them.
 - **Python and pypandoc.** Install with `pip install weavon` (prebuilt wheels
-  bundle `libweavon_c` for macOS, Linux `manylinux_2_35` / `GLIBC_2.35`, and
+  bundle `libweavon_c` for macOS, Linux `manylinux_2_35` with `GLIBC_2.35`, and
   Windows). Change one import line to
   `from weavon import compat as pypandoc` and the calls stay the same. The
   package workflow ships the C library and loads it through `ctypes`. You can
@@ -485,11 +485,12 @@ gives each difference that a user can see, and
 ## Safety
 
 Weavon treats each input as untrusted. Its readers stop at limits instead of
-stopping the program with a panic. The Rust code forbids `unsafe` code outside
-two crates. The `weavon-lua` crate permits two audited calls to
-the Lua C interface, and the unchanged C sources of Lua 5.4.8 and LPeg 1.1.0
-are compiled into the program. The C ABI crate, `weavon-c`, permits audited
-`unsafe` code only where it reads and writes C pointers.
+stopping the program with a panic. The Rust workspace forbids `unsafe` code
+outside three crates. The `weavon-lua` crate permits audited calls to the Lua
+C interface, and the unchanged C sources of Lua 5.4.8 and LPeg 1.1.0 are
+compiled into the program. The C ABI crate, `weavon-c`, permits audited
+`unsafe` code only where it reads and writes C pointers, and `weavon-wasm`
+permits audited `unsafe` code only at its linear-memory ABI boundary.
 
 `--sandbox` restricts file and network access, as in Pandoc. The HTML writer
 is not a sanitizer, so raw HTML in the input goes to the output, as in
@@ -503,7 +504,7 @@ heavy use of AI coding tools and written without Pandoc source code or test
 files.
 
 The repository contains no Pandoc Haskell source code and no Pandoc test files,
-and project rules forbid reading Pandoc's Haskell source. Behavior is developed
+and project rules forbid reading Pandoc's Haskell source. Behaviour is developed
 against the Pandoc manual, documented interfaces, and Pandoc 3.13 run as a
 black-box test oracle. Pandoc runs only in the test tools, and the `weavon`
 binary never calls it.
@@ -523,10 +524,11 @@ cargo build --release -p weavon-cli
 scripts/gate.sh
 ```
 
-[`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) gives the rules and the test
-tools. [`docs/README.md`](docs/README.md) is the index of the documentation
-and the repository, and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
-describes the workspace crates.
+[`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) covers provenance rules, AI
+contributions, engineering standards, and verification commands.
+[`docs/README.md`](docs/README.md) indexes the documentation and repository
+layout, and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) describes the
+workspace crates.
 
 ## Acknowledgements
 

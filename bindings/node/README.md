@@ -47,9 +47,9 @@ weavon.chunk({ input: text, maxTokens: 512 });                    // chunks with
 weavon.lint({ input: text, format: "sarif" });                    // a SARIF 2.1.0 log
 ```
 
-## Filters in the process
+## In-process filters
 
-`parse` reads a document into the Pandoc JSON AST. `walk` applies your visitors to the nodes. `render` writes the result. All three steps run in the process.
+`parse` reads a document into the Pandoc JSON AST. `walk` applies your visitors to the nodes. `render` writes the result. All three steps run in process.
 
 ```js
 import { loadWeavon, walk, header, strong, stringify } from "weavon";
