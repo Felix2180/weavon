@@ -51,9 +51,10 @@ class ImportTest(unittest.TestCase):
 class ConvertTextTest(CompatTestCase):
     def test_markdown_to_html_matches_pandoc_mode(self) -> None:
         html = pypandoc.convert_text("# Hello\n\nSome *text*.", "html", format="markdown")
-        # The pandoc program adds the final newline, so pypandoc returns it.
+        # Both weavon.convert and pypandoc end a text fragment with a final newline.
         body = weavon.convert("# Hello\n\nSome *text*.", "html", "markdown", mode=CompatMode.PANDOC_3_13)
-        self.assertEqual(html, body + "\n")
+        self.assertTrue(html.endswith("\n"))
+        self.assertEqual(html, body)
         self.assertIn('<h1 id="hello">Hello</h1>', html)
         self.assertIn("<em>text</em>", html)
 
