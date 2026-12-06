@@ -11,8 +11,8 @@ use weavon_ast::walk::{self, VisitorMut};
 use weavon_ast::{Attr, Block, Inline, MetaValue, Pandoc, Text};
 
 use crate::shared::{
-    IdentifierSet, auto_identifier, commonmark_auto_identifier, str_from, str_range, str_to,
-    stringify, stringify_blocks, text_from,
+    IdentifierSet, auto_identifier, commonmark_auto_identifier, nfc, nfc_with_spans, str_from,
+    str_range, str_to, stringify, stringify_blocks, text_from,
 };
 use crate::{Error, MediaBag, Result};
 
@@ -1285,7 +1285,9 @@ fn record(longest: &mut Vec<usize>, size: usize, start: usize, end: usize, is_pa
 }
 
 fn word(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
+    ch.is_ascii_alphanumeric()
+        || ch == '_'
+        || (matches!(ch, '\u{00C0}'..='\u{024F}' | '\u{1E00}'..='\u{1EFF}') && ch.is_alphabetic())
 }
 
 fn word_end(s: &str, end: usize) -> bool {
@@ -2117,12 +2119,13 @@ impl Terms {
             insensitive,
         };
         for term in terms {
+            let normalized = nfc(term);
             let folded;
             let term = if insensitive {
-                folded = term.chars().map(lowercase).collect::<String>();
+                folded = normalized.chars().map(lowercase).collect::<String>();
                 &folded
             } else {
-                term
+                normalized.as_ref()
             };
             let mut node = 0;
             for byte in term.bytes().rev() {
@@ -2201,6 +2204,23 @@ impl Terms {
         if self.nodes.len() == 1 {
             return;
         }
+        if let Some((normalized, starts, ends)) = nfc_with_spans(text) {
+            let mut nfc_longest = Vec::new();
+            self.matches_normalized(&normalized, &mut nfc_longest);
+            for (nfc_start, &slot) in nfc_longest.iter().enumerate() {
+                let nfc_end = slot >> 1;
+                if nfc_end > nfc_start {
+                    let orig_start = starts.get(nfc_start).copied().unwrap_or(0);
+                    let orig_end = ends.get(nfc_end).copied().unwrap_or(0);
+                    record(longest, text.len(), orig_start, orig_end, false);
+                }
+            }
+            return;
+        }
+        self.matches_normalized(text, longest);
+    }
+
+    fn matches_normalized(&self, text: &str, longest: &mut Vec<usize>) {
         let mut state = 0;
         if !self.insensitive {
             for (start, byte) in text.bytes().enumerate().rev() {
@@ -3033,7 +3053,7 @@ mod tests {
             ),
             (
                 "文AKIAABCDEFGHIJKLMNOP AKIAABCDEFGHIJKLMNOP文 é123-45-6789",
-                "文AKIAABCDEFGHIJKLMNOP AKIAABCDEFGHIJKLMNOP文 é123-45-6789",
+                "文[REDACTED:SECRET] [REDACTED:SECRET]文 é123-45-6789",
             ),
         ];
         for (source, expected) in cases {
@@ -3673,5 +3693,172 @@ mod tests {
             engine("version +1 202.234.2026 now", &pii).0,
             "version [REDACTED:PHONE] now"
         );
+    }
+
+    #[test]
+    fn multilingual_adjacent_pii_and_secrets_are_redacted_and_verified() -> Result<()> {
+        let cases = [
+            (
+                "请联系alice@example.com获取资料。",
+                "请联系[REDACTED:EMAIL]获取资料。",
+                "EMAIL",
+            ),
+            (
+                "alice@example.com으로 연락하고 전화202-555-0199확인하세요.",
+                "[REDACTED:EMAIL]으로 연락하고 전화[REDACTED:PHONE]확인하세요.",
+                "EMAIL",
+            ),
+            (
+                "マイナンバーは123-45-6789です。APIキーsk-proj-abcdefgh12345678を使用。",
+                "マイナンバーは[REDACTED:SSN]です。APIキー[REDACTED:SECRET]を使用。",
+                "SSN",
+            ),
+            (
+                "ติดต่อalice@example.comหรือโทร202-555-0199ด่วน",
+                "ติดต่อ[REDACTED:EMAIL]หรือโทร[REDACTED:PHONE]ด่วน",
+                "EMAIL",
+            ),
+            (
+                "تواصل معalice@example.comبخصوص المفتاحghp_abcdefghijklmnopqrstuvwxyz0123456789هنا.",
+                "تواصل مع[REDACTED:EMAIL]بخصوص المفتاح[REDACTED:SECRET]هنا.",
+                "SECRET",
+            ),
+            (
+                "कृपयाalice@example.comपर संपर्क करें और123-45-6789भेजें।",
+                "कृपया[REDACTED:EMAIL]पर संपर्क करें और[REDACTED:SSN]भेजें।",
+                "SSN",
+            ),
+            (
+                "服务器192.0.2.100和卡号4111 1111 1111 1111确认",
+                "服务器[REDACTED:IP]和卡号[REDACTED:CARD]确认",
+                "IP",
+            ),
+            (
+                "キーAKIAABCDEFGHIJKLMNOP確認",
+                "キー[REDACTED:SECRET]確認",
+                "SECRET",
+            ),
+        ];
+
+        let options = typed();
+        for (source, expected, expected_leak_cat) in cases {
+            assert_eq!(
+                engine(source, &options).0,
+                expected,
+                "failed to redact adjacent non-Latin PII/secret: {source}"
+            );
+
+            // Unredacted source must be flagged by RedactionVerifier.
+            let mut verifier = RedactionVerifier::new(&options, &[], &[])?;
+            let mut leaks = Vec::new();
+            verifier.scan_text("doc", source, &mut leaks);
+            assert!(
+                leaks.iter().any(|leak| leak.category == expected_leak_cat),
+                "verifier missed {expected_leak_cat} in {source}: {leaks:?}"
+            );
+
+            // Redacted output must pass verification with zero leaks.
+            let mut clean_leaks = Vec::new();
+            verifier.scan_text("doc", expected, &mut clean_leaks);
+            assert!(
+                clean_leaks.is_empty(),
+                "verifier reported false leak on {expected}: {clean_leaks:?}"
+            );
+        }
+
+        // Normal Latin words, identifiers, and version numbers stay unredacted.
+        for safe in [
+            "SKU123-45-6789",
+            "é123-45-6789",
+            "x1.2.3.4",
+            "v1.2.3.4",
+            "version 1.2.3.4",
+            "userAKIAABCDEFGHIJKLMNOP",
+        ] {
+            assert_eq!(engine(safe, &options).0, safe, "false positive on {safe}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn custom_terms_match_nfc_nfd_and_spaceless_scripts() -> Result<()> {
+        // NFD macOS Korean Hangul Jamo for "한국어 비밀프로젝트입니다"
+        let nfd_korean = "\u{1112}\u{1161}\u{11AB}\u{1100}\u{116E}\u{11A8}\u{110B}\u{1165} \u{1107}\u{1175}\u{1106}\u{1175}\u{11AF}\u{1111}\u{1173}\u{1105}\u{1169}\u{110C}\u{1166}\u{11A8}\u{1110}\u{1173}\u{110B}\u{1175}\u{11B8}\u{1102}\u{1175}\u{1103}\u{1161}";
+        let expected_nfd_korean = "\u{1112}\u{1161}\u{11AB}\u{1100}\u{116E}\u{11A8}\u{110B}\u{1165} [REDACTED:TERM]\u{110B}\u{1175}\u{11B8}\u{1102}\u{1175}\u{1103}\u{1161}";
+
+        // NFD Vietnamese for "Tài liệu mật quan trọng" (including reversed mark order on mật)
+        let nfd_vietnamese =
+            "Ta\u{0300}i lie\u{0323}\u{0302}u ma\u{0302}\u{0323}t quan tro\u{0323}ng";
+        let expected_nfd_vietnamese =
+            "Ta\u{0300}i lie\u{0323}\u{0302}u [REDACTED:TERM] quan tro\u{0323}ng";
+
+        let options = RedactOptions {
+            terms: vec![
+                "비밀프로젝트".into(),
+                "mật".into(),
+                "秘密项目".into(),
+                "極秘計画".into(),
+                "سري".into(),
+                "गोपनीय".into(),
+            ],
+            profile: RedactProfile::Metadata,
+            ..typed()
+        };
+
+        assert_eq!(engine(nfd_korean, &options).0, expected_nfd_korean);
+        assert_eq!(
+            engine("한국어 비밀프로젝트입니다", &options).0,
+            "한국어 [REDACTED:TERM]입니다"
+        );
+        assert_eq!(engine(nfd_vietnamese, &options).0, expected_nfd_vietnamese);
+        assert_eq!(
+            engine("Tài liệu mật quan trọng", &options).0,
+            "Tài liệu [REDACTED:TERM] quan trọng"
+        );
+        assert_eq!(
+            engine("请查看秘密项目文档和極秘計画資料", &options).0,
+            "请查看[REDACTED:TERM]文档和[REDACTED:TERM]資料"
+        );
+        assert_eq!(
+            engine("هذا ملف سري وهذا दस्तावेज़ गोपनीय है", &options).0,
+            "هذا ملف [REDACTED:TERM] وهذا दस्तावेज़ [REDACTED:TERM] है"
+        );
+
+        // NFD CLI term must also match NFC document text.
+        let nfd_term_options = RedactOptions {
+            terms: vec![
+                "\u{1107}\u{1175}\u{1106}\u{1175}\u{11AF}\u{1111}\u{1173}\u{1105}\u{1169}\u{110C}\u{1166}\u{11A8}\u{1110}\u{1173}".into(),
+                "ma\u{0323}\u{0302}t".into(),
+            ],
+            case_insensitive: true,
+            profile: RedactProfile::Metadata,
+            ..typed()
+        };
+        assert_eq!(
+            engine("비밀프로젝트와 MẬT", &nfd_term_options).0,
+            "[REDACTED:TERM]와 [REDACTED:TERM]"
+        );
+
+        // Verifier must catch both NFD and NFC leaks.
+        let mut verifier = RedactionVerifier::new(&options, &[], &[])?;
+        for leaked in [
+            nfd_korean,
+            "비밀프로젝트",
+            nfd_vietnamese,
+            "mật",
+            "请查看秘密项目文档",
+        ] {
+            let mut leaks = Vec::new();
+            verifier.scan_text("doc", leaked, &mut leaks);
+            assert!(
+                leaks.iter().any(|l| l.category == "TERM"),
+                "verifier failed to catch term leak in {leaked:?}: {leaks:?}"
+            );
+        }
+        let mut clean_leaks = Vec::new();
+        verifier.scan_text("doc", expected_nfd_korean, &mut clean_leaks);
+        verifier.scan_text("doc", expected_nfd_vietnamese, &mut clean_leaks);
+        assert!(clean_leaks.is_empty(), "unexpected leak: {clean_leaks:?}");
+        Ok(())
     }
 }

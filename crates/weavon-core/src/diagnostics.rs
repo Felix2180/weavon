@@ -365,7 +365,13 @@ fn render_snippet(
         line.chars()
             .skip(from)
             .take(to.saturating_sub(from))
-            .map(|c| if c == '\t' { 4 } else { 1 })
+            .map(|c| {
+                if c == '\t' {
+                    4
+                } else {
+                    weavon_layout::char_width(c)
+                }
+            })
             .sum()
     };
     let indent = width_of(0, start_char) + start_char.saturating_sub(line_chars);
@@ -970,5 +976,53 @@ error: m
         assert_eq!(osa_distance(&chars("kitten"), &chars("sitting")), 3);
         assert_eq!(osa_distance(&chars(""), &chars("abc")), 3);
         assert_eq!(osa_distance(&chars("ca"), &chars("abc")), 3);
+    }
+
+    #[test]
+    fn renders_cjk_display_width_caret_alignment() {
+        let cases = [
+            (
+                "ko.md",
+                "앞에 한국어 텍스트가 많이 있을 때 [깨진링크](#없는-앵커) 확인.\n",
+                "[깨진링크]",
+            ),
+            (
+                "zh.md",
+                "前面的中文说明文字在这里 [失效链接](#缺失) 结束。\n",
+                "[失效链接]",
+            ),
+            (
+                "ja.md",
+                "先頭の日本語テキストの後ろに [リンク切れ](#無し) があります。\n",
+                "[リンク切れ]",
+            ),
+        ];
+        for (name, source, needle) in cases {
+            let mut map = SourceMap::new();
+            let file = map.add_file(name, source);
+            let Some(start) = source.find(needle) else {
+                unreachable!("needle in source");
+            };
+            let end = start + needle.len();
+            let diag = Diagnostic::warning("broken-anchor", "missing anchor")
+                .with_span(ByteSpan::new(file, start as u32, end as u32));
+            let rendered = render_human(&[diag], &map, false);
+            let lines: Vec<&str> = rendered.lines().collect();
+            let Some(caret_line) = lines.iter().find(|l| l.contains('^')) else {
+                unreachable!("caret line present");
+            };
+            let Some((_, after_bar)) = caret_line.split_once("| ") else {
+                unreachable!("gutter separator");
+            };
+            let expected_indent: usize =
+                source[..start].chars().map(weavon_layout::char_width).sum();
+            let expected_len: usize = needle.chars().map(weavon_layout::char_width).sum();
+            let expected_marker = format!(
+                "{}^{}",
+                " ".repeat(expected_indent),
+                "~".repeat(expected_len - 1)
+            );
+            assert_eq!(after_bar, expected_marker, "misaligned caret for {name}");
+        }
     }
 }

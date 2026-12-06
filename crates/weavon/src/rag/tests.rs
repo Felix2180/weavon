@@ -802,3 +802,270 @@ fn oversized_table_row_preserves_header_and_row_structure() {
         );
     }
 }
+
+#[test]
+fn multilingual_grapheme_safety_for_thai_devanagari_emoji_and_combining_marks() -> Result<()> {
+    // 1. Thai spaceless text: no chunk may start with an orphan combining mark.
+    let thai = "การประมวลผลภาษาธรรมชาติด้วยปัญญาประดิษฐ์ช่วยให้การแบ่งส่วนเอกสารภาษาไทยที่ไม่มีช่องว่างมีประสิทธิภาพสูงขึ้นอย่างมาก"
+        .repeat(14);
+    let thai_chunks = chunk_document(
+        &read(&thai),
+        &ChunkOptions {
+            max_tokens: 60,
+            overlap_tokens: 10,
+            ..ChunkOptions::default()
+        },
+        &mut native(),
+    )?;
+    assert!(
+        thai_chunks.len() > 15,
+        "thai chunks too coarse: {}",
+        thai_chunks.len()
+    );
+    for chunk in &thai_chunks {
+        assert!(
+            chunk.token_estimate <= 60,
+            "thai chunk exceeded max_tokens=60: {}",
+            chunk.token_estimate
+        );
+        for segment in chunk.markdown.split("\n\n") {
+            if let Some(first) = segment.chars().next() {
+                assert!(
+                    !is_grapheme_extend(first) && first != '\u{200D}',
+                    "thai chunk started with orphan combining mark U+{:04X}: {segment}",
+                    first as u32
+                );
+            }
+        }
+    }
+    // Consecutive Thai chunks must have non-empty grapheme-safe overlap.
+    for pair in thai_chunks.windows(2) {
+        let prev_tail = pair[0].markdown.rsplit("\n\n").next().unwrap_or("");
+        let next_head = pair[1].markdown.split("\n\n").next().unwrap_or("");
+        assert!(
+            !next_head.is_empty() && prev_tail.ends_with(next_head),
+            "missing Thai overlap between chunks {} and {}: prev_tail={prev_tail:?}, next_head={next_head:?}",
+            pair[0].index,
+            pair[1].index
+        );
+    }
+
+    // 2. Devanagari conjuncts: never shear a virama (U+094D) from its following consonant.
+    let devanagari = "क्षत्रियज्ञानी".repeat(60);
+    let dev_chunks = chunk_document(
+        &read(&devanagari),
+        &ChunkOptions {
+            max_tokens: 20,
+            overlap_tokens: 0,
+            ..ChunkOptions::default()
+        },
+        &mut native(),
+    )?;
+    assert!(dev_chunks.len() > 2);
+    let mut dev_reconstructed = String::new();
+    for chunk in &dev_chunks {
+        assert!(
+            !chunk.markdown.ends_with('\u{094D}'),
+            "devanagari chunk ended with sheared virama: {}",
+            chunk.markdown
+        );
+        if let Some(first) = chunk.markdown.chars().next() {
+            assert!(
+                !is_grapheme_extend(first),
+                "devanagari chunk started with orphan mark U+{:04X}",
+                first as u32
+            );
+        }
+        dev_reconstructed.push_str(&chunk.markdown);
+    }
+    assert_eq!(dev_reconstructed, devanagari);
+
+    // 3. Emoji ZWJ, flags, and skin tone modifiers in prose, code blocks, and tables.
+    for (label, emoji) in [("zwj", "👨‍👩‍👧‍👦"), ("flag", "🇺🇸"), ("skin_tone", "👍🏽")]
+    {
+        let repeated = emoji.repeat(80);
+        let chunks = chunk_document(
+            &read(&repeated),
+            &ChunkOptions {
+                max_tokens: 20,
+                overlap_tokens: 0,
+                ..ChunkOptions::default()
+            },
+            &mut native(),
+        )?;
+        assert!(chunks.len() > 3, "{label} produced too few chunks");
+        let mut rebuilt = String::new();
+        for chunk in &chunks {
+            assert!(
+                chunk.token_estimate <= 20,
+                "{label} chunk exceeded budget: {}",
+                chunk.token_estimate
+            );
+            assert!(
+                !chunk.markdown.starts_with('\u{200D}') && !chunk.markdown.ends_with('\u{200D}'),
+                "{label} sheared ZWJ: {:?}",
+                chunk.markdown
+            );
+            assert_eq!(
+                chunk.markdown.len() % emoji.len(),
+                0,
+                "{label} split mid-emoji cluster: {:?}",
+                chunk.markdown
+            );
+            rebuilt.push_str(&chunk.markdown);
+        }
+        assert_eq!(rebuilt, repeated);
+    }
+
+    // Code block with Emoji ZWJ must also cut strictly on grapheme boundaries.
+    let zwj_code = format!("```\n{}\n```\n", "👨‍👩‍👧‍👦".repeat(60));
+    let code_chunks = chunk_document(
+        &read(&zwj_code),
+        &ChunkOptions {
+            max_tokens: 24,
+            overlap_tokens: 0,
+            ..ChunkOptions::default()
+        },
+        &mut native(),
+    )?;
+    assert!(code_chunks.len() > 3);
+    for chunk in &code_chunks {
+        assert!(chunk.token_estimate <= 24);
+        let body = chunk.markdown.lines().nth(1).unwrap_or("");
+        assert!(!body.starts_with('\u{200D}') && !body.ends_with('\u{200D}'));
+        assert_eq!(body.len() % "👨‍👩‍👧‍👦".len(), 0);
+    }
+
+    // Table cell with Emoji ZWJ must cut strictly on grapheme boundaries.
+    let zwj_table = format!("| Col |\n|---|\n| {} |\n", "👨‍👩‍👧‍👦".repeat(40));
+    let table_chunks = chunk_document(
+        &read(&zwj_table),
+        &ChunkOptions {
+            max_tokens: 24,
+            overlap_tokens: 0,
+            ..ChunkOptions::default()
+        },
+        &mut native(),
+    )?;
+    assert!(table_chunks.len() > 2);
+    for chunk in &table_chunks {
+        let row = chunk.markdown.lines().nth(2).unwrap_or("");
+        assert!(!row.contains("| \u{200D}") && !row.contains("\u{200D} |"));
+    }
+
+    // 4. Arabic harakat, Hebrew niqqud, Vietnamese NFD, and Korean NFD Jamo clusters stay intact.
+    assert_eq!(
+        grapheme_clusters("مَرْحَبًا").collect::<Vec<_>>(),
+        vec!["مَ", "رْ", "حَ", "بً", "ا"]
+    );
+    assert_eq!(
+        grapheme_clusters("שָׁלוֹם").collect::<Vec<_>>(),
+        vec!["שָׁ", "ל", "וֹ", "ם"]
+    );
+    assert_eq!(
+        grapheme_clusters("ma\u{0323}\u{0302}t").collect::<Vec<_>>(),
+        vec!["m", "a\u{0323}\u{0302}", "t"]
+    );
+    assert_eq!(
+        grapheme_clusters("\u{1112}\u{1161}\u{11AB}\u{1100}\u{116E}\u{11A8}").collect::<Vec<_>>(),
+        vec!["\u{1112}\u{1161}\u{11AB}", "\u{1100}\u{116E}\u{11A8}"]
+    );
+    Ok(())
+}
+
+#[test]
+fn cjk_japanese_korean_token_estimates_and_spaceless_overlap() -> Result<()> {
+    // 1. Chinese 1500-char document under max_tokens=60, overlap=10.
+    let zh_body: String = "人工智能技术近年来取得了突破性进展，自然语言处理模型能够理解复杂的多语言文档结构并生成高质量的摘要内容。"
+        .repeat(30)
+        .chars()
+        .take(1500)
+        .collect();
+    let zh_doc = read(&format!("# zh\n\n{zh_body}\n"));
+    let zh_chunks = chunk_document(
+        &zh_doc,
+        &ChunkOptions {
+            max_tokens: 60,
+            overlap_tokens: 10,
+            ..ChunkOptions::default()
+        },
+        &mut native(),
+    )?;
+    assert!(
+        zh_chunks.len() >= 25,
+        "expected ~30-45 Chinese chunks for 1500 chars at max_tokens=60, got {}",
+        zh_chunks.len()
+    );
+    for chunk in &zh_chunks {
+        assert!(
+            chunk.token_estimate <= 60,
+            "Chinese chunk exceeded max_tokens=60: {}",
+            chunk.token_estimate
+        );
+        assert!(
+            chunk.char_count <= 70,
+            "Chinese megachunk regression: {} chars in {:?}",
+            chunk.char_count,
+            chunk.markdown
+        );
+    }
+    for pair in zh_chunks.windows(2) {
+        let prev_tail = pair[0].markdown.rsplit("\n\n").next().unwrap_or("");
+        let next_head = pair[1].markdown.split("\n\n").next().unwrap_or("");
+        assert!(
+            !next_head.is_empty() && prev_tail.ends_with(next_head),
+            "missing Chinese overlap between chunks {} and {}",
+            pair[0].index,
+            pair[1].index
+        );
+    }
+
+    // 2. Japanese spaceless text under max_tokens=60, overlap=10.
+    let ja_body = "自然言語処理技術は近年大きく進歩しており、多言語の文書を正確に分割して検索精度を高めることが重要です。"
+        .repeat(12);
+    let ja_chunks = chunk_document(
+        &read(&ja_body),
+        &ChunkOptions {
+            max_tokens: 60,
+            overlap_tokens: 10,
+            ..ChunkOptions::default()
+        },
+        &mut native(),
+    )?;
+    assert!(ja_chunks.len() >= 10);
+    for chunk in &ja_chunks {
+        assert!(chunk.token_estimate <= 60);
+        assert!(chunk.char_count <= 70);
+    }
+    for pair in ja_chunks.windows(2) {
+        let prev_tail = pair[0].markdown.rsplit("\n\n").next().unwrap_or("");
+        let next_head = pair[1].markdown.split("\n\n").next().unwrap_or("");
+        assert!(!next_head.is_empty() && prev_tail.ends_with(next_head));
+    }
+
+    // 3. Korean prose (NFC and NFD) estimates realistic tokens (~1.25 per syllable).
+    let ko_nfc = "한국어 자연어 처리 기술은 문서 검색과 요약 성능을 크게 향상시킵니다. ".repeat(12);
+    let ko_chunks = chunk_document(
+        &read(&ko_nfc),
+        &ChunkOptions {
+            max_tokens: 60,
+            overlap_tokens: 10,
+            ..ChunkOptions::default()
+        },
+        &mut native(),
+    )?;
+    assert!(ko_chunks.len() >= 6);
+    for chunk in &ko_chunks {
+        assert!(chunk.token_estimate <= 60);
+        assert!(
+            chunk.char_count <= 90,
+            "Korean chunk packed too many chars: {}",
+            chunk.char_count
+        );
+    }
+    // NFC and NFD Korean must have identical token estimates.
+    let nfc_word = "한국어";
+    let nfd_word = "\u{1112}\u{1161}\u{11AB}\u{1100}\u{116E}\u{11A8}\u{110B}\u{1165}";
+    assert_eq!(estimate_tokens(nfc_word), estimate_tokens(nfd_word));
+    Ok(())
+}

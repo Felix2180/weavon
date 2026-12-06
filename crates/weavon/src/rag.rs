@@ -396,20 +396,445 @@ pub struct DocChunk {
     pub metadata: BTreeMap<String, String>,
 }
 
-/// Returns a deterministic token estimate for a text.
-///
-/// The estimate is the mean of a count by characters (`(chars + 3) / 4`)
-/// and a count by words (four tokens for each three words). An empty text
-/// gives 0.
-pub fn estimate_tokens(text: &str) -> usize {
-    let chars = text.chars().count();
-    if chars == 0 {
+/// Returns `true` if `ch` extends the preceding grapheme cluster (UAX #29
+/// `Extend` / `SpacingMark`), including combining marks for Latin, Cyrillic,
+/// Hebrew, Arabic, Indic scripts, Thai, Lao, Tibetan, Myanmar, Khmer, Kana,
+/// variation selectors, emoji skin tone modifiers, and tag characters.
+fn is_grapheme_extend(ch: char) -> bool {
+    let cp = ch as u32;
+    if cp < 0x0300 {
+        return false;
+    }
+    matches!(
+        cp,
+        0x0300..=0x036F
+            | 0x0483..=0x0489
+            | 0x0591..=0x05BD
+            | 0x05BF
+            | 0x05C1..=0x05C2
+            | 0x05C4..=0x05C5
+            | 0x05C7
+            | 0x0610..=0x061A
+            | 0x064B..=0x065F
+            | 0x0670
+            | 0x06D6..=0x06DC
+            | 0x06DF..=0x06E4
+            | 0x06E7..=0x06E8
+            | 0x06EA..=0x06ED
+            | 0x0711
+            | 0x0730..=0x074A
+            | 0x07A6..=0x07B0
+            | 0x07EB..=0x07F3
+            | 0x07FD
+            | 0x0816..=0x0819
+            | 0x081B..=0x0823
+            | 0x0825..=0x0827
+            | 0x0829..=0x082D
+            | 0x0859..=0x085B
+            | 0x0898..=0x089F
+            | 0x08CA..=0x08E1
+            | 0x08E3..=0x08FF
+            | 0x0900..=0x0903
+            | 0x093A..=0x094F
+            | 0x0951..=0x0957
+            | 0x0962..=0x0963
+            | 0x0981..=0x0983
+            | 0x09BC
+            | 0x09BE..=0x09C4
+            | 0x09C7..=0x09C8
+            | 0x09CB..=0x09CD
+            | 0x09D7
+            | 0x09E2..=0x09E3
+            | 0x09FE
+            | 0x0A01..=0x0A03
+            | 0x0A3C
+            | 0x0A3E..=0x0A42
+            | 0x0A47..=0x0A48
+            | 0x0A4B..=0x0A4D
+            | 0x0A51
+            | 0x0A70..=0x0A71
+            | 0x0A75
+            | 0x0A81..=0x0A83
+            | 0x0ABC
+            | 0x0ABE..=0x0AC5
+            | 0x0AC7..=0x0AC9
+            | 0x0ACB..=0x0ACD
+            | 0x0AE2..=0x0AE3
+            | 0x0AFA..=0x0AFF
+            | 0x0B01..=0x0B03
+            | 0x0B3C
+            | 0x0B3E..=0x0B44
+            | 0x0B47..=0x0B48
+            | 0x0B4B..=0x0B4D
+            | 0x0B55..=0x0B57
+            | 0x0B62..=0x0B63
+            | 0x0B82
+            | 0x0BBE..=0x0BC2
+            | 0x0BC6..=0x0BC8
+            | 0x0BCA..=0x0BCD
+            | 0x0BD7
+            | 0x0C00..=0x0C04
+            | 0x0C3C
+            | 0x0C3E..=0x0C44
+            | 0x0C46..=0x0C48
+            | 0x0C4A..=0x0C4D
+            | 0x0C55..=0x0C56
+            | 0x0C62..=0x0C63
+            | 0x0C81..=0x0C83
+            | 0x0CBC
+            | 0x0CBE..=0x0CC4
+            | 0x0CC6..=0x0CC8
+            | 0x0CCA..=0x0CCD
+            | 0x0CD5..=0x0CD6
+            | 0x0CE2..=0x0CE3
+            | 0x0D00..=0x0D03
+            | 0x0D3B..=0x0D3C
+            | 0x0D3E..=0x0D44
+            | 0x0D46..=0x0D48
+            | 0x0D4A..=0x0D4D
+            | 0x0D57
+            | 0x0D62..=0x0D63
+            | 0x0D81..=0x0D83
+            | 0x0DCA
+            | 0x0DCF..=0x0DD4
+            | 0x0DD6
+            | 0x0DD8..=0x0DDF
+            | 0x0DF2..=0x0DF3
+            | 0x0E31
+            | 0x0E33..=0x0E3A
+            | 0x0E47..=0x0E4E
+            | 0x0EB1
+            | 0x0EB3..=0x0EBC
+            | 0x0EC8..=0x0ECE
+            | 0x0F18..=0x0F19
+            | 0x0F35
+            | 0x0F37
+            | 0x0F39
+            | 0x0F3E..=0x0F3F
+            | 0x0F71..=0x0F84
+            | 0x0F86..=0x0F87
+            | 0x0F8D..=0x0F97
+            | 0x0F99..=0x0FBC
+            | 0x0FC6
+            | 0x102B..=0x103E
+            | 0x1056..=0x1059
+            | 0x105E..=0x1060
+            | 0x1062..=0x1064
+            | 0x1067..=0x106D
+            | 0x1071..=0x1074
+            | 0x1082..=0x108D
+            | 0x108F
+            | 0x109A..=0x109D
+            | 0x17B4..=0x17D3
+            | 0x17DD
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x200C
+            | 0x20D0..=0x20FF
+            | 0x2DE0..=0x2DFF
+            | 0x302A..=0x302F
+            | 0x3099..=0x309A
+            | 0xA66F..=0xA672
+            | 0xA674..=0xA67D
+            | 0xA69E..=0xA69F
+            | 0xFE00..=0xFE0F
+            | 0xFE20..=0xFE2F
+            | 0x1F3FB..=0x1F3FF
+            | 0xE0020..=0xE007F
+            | 0xE0100..=0xE01EF
+    )
+}
+
+fn is_indic_linker(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{094D}'
+            | '\u{09CD}'
+            | '\u{0A4D}'
+            | '\u{0ACD}'
+            | '\u{0B4D}'
+            | '\u{0BCD}'
+            | '\u{0C4D}'
+            | '\u{0CCD}'
+            | '\u{0D4D}'
+            | '\u{0DCA}'
+            | '\u{1039}'
+            | '\u{17D2}'
+    )
+}
+
+fn is_indic_consonant(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x0915..=0x0939
+            | 0x0958..=0x095F
+            | 0x0995..=0x09B9
+            | 0x09DC..=0x09DF
+            | 0x0A15..=0x0A39
+            | 0x0A59..=0x0A5E
+            | 0x0A95..=0x0AB9
+            | 0x0B15..=0x0B39
+            | 0x0B5C..=0x0B5F
+            | 0x0B95..=0x0BB9
+            | 0x0C15..=0x0C39
+            | 0x0C95..=0x0CB9
+            | 0x0D15..=0x0D3A
+            | 0x0D9A..=0x0DC6
+            | 0x1000..=0x1021
+            | 0x1780..=0x17A2
+    )
+}
+
+fn is_regional_indicator(ch: char) -> bool {
+    ('\u{1F1E6}'..='\u{1F1FF}').contains(&ch)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HangulClass {
+    None,
+    L,
+    V,
+    T,
+    Lv,
+    Lvt,
+}
+
+fn hangul_class(ch: char) -> HangulClass {
+    let cp = ch as u32;
+    if matches!(cp, 0x1100..=0x115F | 0xA960..=0xA97C) {
+        HangulClass::L
+    } else if matches!(cp, 0x1160..=0x11A7 | 0xD7B0..=0xD7C6) {
+        HangulClass::V
+    } else if matches!(cp, 0x11A8..=0x11FF | 0xD7CB..=0xD7FB) {
+        HangulClass::T
+    } else if (0xAC00..=0xD7A3).contains(&cp) {
+        if (cp - 0xAC00).is_multiple_of(28) {
+            HangulClass::Lv
+        } else {
+            HangulClass::Lvt
+        }
+    } else {
+        HangulClass::None
+    }
+}
+
+fn hangul_joins(prev: HangulClass, next: HangulClass) -> bool {
+    matches!(
+        (prev, next),
+        (
+            HangulClass::L,
+            HangulClass::L | HangulClass::V | HangulClass::Lv | HangulClass::Lvt
+        ) | (
+            HangulClass::Lv | HangulClass::V,
+            HangulClass::V | HangulClass::T
+        ) | (HangulClass::Lvt | HangulClass::T, HangulClass::T)
+    )
+}
+
+/// Iterator over extended-grapheme-safe slices of a UTF-8 string.
+struct Graphemes<'a> {
+    text: &'a str,
+    pos: usize,
+}
+
+impl<'a> Iterator for Graphemes<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let rest = self.text.get(self.pos..)?;
+        let first = rest.chars().next()?;
+        let start = self.pos;
+        let mut end = start + first.len_utf8();
+        let bytes = self.text.as_bytes();
+        if first.is_ascii() && first != '\r' {
+            if bytes.get(end).is_none_or(|&b| b < 0x80) {
+                self.pos = end;
+                return self.text.get(start..end);
+            }
+        } else if first == '\r' && bytes.get(end) == Some(&b'\n') {
+            end += 1;
+            self.pos = end;
+            return self.text.get(start..end);
+        }
+        let mut after_zwj = first == '\u{200D}';
+        let mut after_indic_linker = is_indic_linker(first);
+        let mut ri_odd = is_regional_indicator(first);
+        let mut last_hangul = hangul_class(first);
+        for next in self.text.get(end..).unwrap_or("").chars() {
+            if matches!(next, '\r' | '\n') {
+                break;
+            }
+            if next == '\u{200D}' {
+                end += next.len_utf8();
+                after_zwj = true;
+                ri_odd = false;
+                last_hangul = HangulClass::None;
+                continue;
+            }
+            if after_zwj {
+                end += next.len_utf8();
+                after_zwj = false;
+                after_indic_linker = is_indic_linker(next);
+                ri_odd = false;
+                last_hangul = HangulClass::None;
+                continue;
+            }
+            if is_grapheme_extend(next) {
+                end += next.len_utf8();
+                if is_indic_linker(next) {
+                    after_indic_linker = true;
+                }
+                ri_odd = false;
+                last_hangul = HangulClass::None;
+                continue;
+            }
+            if after_indic_linker && is_indic_consonant(next) {
+                end += next.len_utf8();
+                after_indic_linker = false;
+                ri_odd = false;
+                last_hangul = HangulClass::None;
+                continue;
+            }
+            if ri_odd && is_regional_indicator(next) {
+                end += next.len_utf8();
+                ri_odd = false;
+                after_indic_linker = false;
+                last_hangul = HangulClass::None;
+                continue;
+            }
+            let next_hangul = hangul_class(next);
+            if hangul_joins(last_hangul, next_hangul) {
+                end += next.len_utf8();
+                last_hangul = next_hangul;
+                after_indic_linker = false;
+                ri_odd = false;
+                continue;
+            }
+            break;
+        }
+        self.pos = end;
+        self.text.get(start..end)
+    }
+}
+
+fn grapheme_clusters(text: &str) -> Graphemes<'_> {
+    Graphemes { text, pos: 0 }
+}
+
+fn grapheme_offsets(text: &str) -> Vec<usize> {
+    let mut offsets = Vec::new();
+    let mut pos = 0;
+    for cluster in grapheme_clusters(text) {
+        offsets.push(pos);
+        pos += cluster.len();
+    }
+    offsets
+}
+
+/// Returns the token weight of a dense-script or emoji grapheme cluster
+/// (0 for Latin/Cyrillic/Arabic/Hebrew/Indic/ASCII text).
+fn dense_script_weight(cluster: &str) -> usize {
+    let Some(first) = cluster.chars().next() else {
+        return 0;
+    };
+    let cp = first as u32;
+    if cp < 0x0E00 {
         return 0;
     }
-    let words = text.split_whitespace().count();
-    let by_chars = chars.div_ceil(4);
-    let by_words = (words * 4).div_ceil(3);
-    (by_chars + by_words).div_ceil(2).max(1)
+    let is_dense = matches!(
+        cp,
+        0x0E00..=0x0EFF
+            | 0x1000..=0x109F
+            | 0x1100..=0x11FF
+            | 0x1780..=0x17FF
+            | 0x3000..=0x9FFF
+            | 0xA960..=0xA97F
+            | 0xAC00..=0xD7FF
+            | 0xF900..=0xFAFF
+            | 0xFF00..=0xFFEF
+            | 0x20000..=0x2FA1F
+    );
+    if is_dense {
+        return 1;
+    }
+    if matches!(cp, 0x2600..=0x27BF | 0x1F000..=0x1FAFF) {
+        if cluster.contains('\u{200D}') { 2 } else { 1 }
+    } else {
+        0
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct TokenCounter {
+    total_chars: usize,
+    dense_units: usize,
+    other_chars: usize,
+    other_non_ws_chars: usize,
+    other_words: usize,
+    in_other_word: bool,
+}
+
+impl TokenCounter {
+    fn push(&mut self, cluster: &str) {
+        let char_count = cluster.chars().count();
+        if char_count == 0 {
+            return;
+        }
+        self.total_chars += char_count;
+        let dense = dense_script_weight(cluster);
+        if dense > 0 {
+            self.dense_units += dense;
+            self.in_other_word = false;
+            return;
+        }
+        let is_ws = cluster.chars().all(char::is_whitespace);
+        self.other_chars += char_count;
+        if is_ws {
+            self.in_other_word = false;
+        } else {
+            self.other_non_ws_chars += char_count;
+            if !self.in_other_word {
+                self.other_words += 1;
+                self.in_other_word = true;
+            }
+        }
+    }
+
+    fn tokens(self) -> usize {
+        if self.total_chars == 0 {
+            return 0;
+        }
+        if self.dense_units == 0 {
+            let by_chars = self.other_chars.div_ceil(4);
+            let by_words = (self.other_words * 4).div_ceil(3);
+            return (by_chars + by_words).div_ceil(2).max(1);
+        }
+        let dense_tokens = (self.dense_units * 5).div_ceil(4);
+        let other_tokens = if self.other_non_ws_chars > 0 {
+            let by_chars = self.other_chars.div_ceil(4);
+            let by_words = (self.other_words * 4).div_ceil(3);
+            (by_chars + by_words).div_ceil(2)
+        } else {
+            0
+        };
+        (dense_tokens + other_tokens).max(1)
+    }
+}
+
+/// Returns a deterministic token estimate for a text.
+///
+/// For Latin and other space-delimited scripts, the estimate is the mean of
+/// a count by characters (`(chars + 3) / 4`) and a count by words (four tokens
+/// for each three words). CJK ideographs, Japanese kana, Korean Hangul,
+/// spaceless Southeast Asian scripts (Thai, Lao, Khmer, Myanmar), and emoji
+/// are counted per grapheme cluster at ~1.25 tokens per unit so chunk budgets
+/// match real tokenizers. An empty text gives 0.
+pub fn estimate_tokens(text: &str) -> usize {
+    let mut counter = TokenCounter::default();
+    for cluster in grapheme_clusters(text) {
+        counter.push(cluster);
+    }
+    counter.tokens()
 }
 
 /// One block for the chunker: its top-level index and its Markdown.
@@ -577,31 +1002,30 @@ fn overlap_limit(options: &ChunkOptions, max_tokens: usize) -> usize {
     options.overlap_tokens.min(max_tokens / 2)
 }
 
-/// Splits `text` between characters into parts with at most `max_tokens`
-/// each, for a word or a code line that is larger than `max_tokens`. Each
-/// part has at least one character, so a limit below the estimate of one
-/// character gives parts of one character.
+/// Splits `text` on grapheme-cluster boundaries into parts with at most
+/// `max_tokens` each, for a word, spaceless script run, or code line larger
+/// than `max_tokens`. Each part holds at least one grapheme cluster.
 fn split_chars(text: &str, max_tokens: usize) -> Vec<String> {
-    let estimate =
-        |chars: usize, words: usize| (chars.div_ceil(4) + (words * 4).div_ceil(3)).div_ceil(2);
     let mut parts = Vec::new();
     let mut current = String::new();
-    let (mut chars, mut words) = (0, 0);
-    let mut previous_space = true;
-    for ch in text.chars() {
-        let space = ch.is_whitespace();
-        let new_word = !space && previous_space;
-        let next_words = words + usize::from(new_word);
-        if chars > 0 && estimate(chars + 1, next_words) > max_tokens {
+    let mut counter = TokenCounter::default();
+    for cluster in grapheme_clusters(text) {
+        let mut next_counter = counter;
+        next_counter.push(cluster);
+        if !current.is_empty() && next_counter.tokens() > max_tokens {
             parts.push(std::mem::take(&mut current));
-            chars = 0;
-            words = usize::from(!space);
+            counter = TokenCounter::default();
+            counter.push(cluster);
         } else {
-            words = next_words;
+            counter = next_counter;
         }
-        current.push(ch);
-        chars += 1;
-        previous_space = space;
+        current.push_str(cluster);
+        if matches!(cluster, "。" | "！" | "？" | "；")
+            && counter.tokens().saturating_mul(3) >= max_tokens.saturating_mul(2)
+        {
+            parts.push(std::mem::take(&mut current));
+            counter = TokenCounter::default();
+        }
     }
     if !current.is_empty() {
         parts.push(current);
@@ -615,26 +1039,34 @@ fn split_code_line(
     render_code: &impl Fn(&str, &mut Context) -> Result<String>,
     context: &mut Context,
 ) -> Result<Vec<String>> {
-    let char_offsets: Vec<usize> = line.char_indices().map(|(i, _)| i).collect();
-    if char_offsets.is_empty() {
+    let cluster_offsets = grapheme_offsets(line);
+    if cluster_offsets.is_empty() {
         return Ok(vec![render_code("", context)?]);
     }
-    let total_chars = char_offsets.len();
-    let byte_end = |char_idx: usize| char_offsets.get(char_idx).copied().unwrap_or(line.len());
+    let total_clusters = cluster_offsets.len();
+    let byte_end = |cluster_idx: usize| {
+        cluster_offsets
+            .get(cluster_idx)
+            .copied()
+            .unwrap_or(line.len())
+    };
     let mut parts = Vec::new();
-    let mut start_char = 0;
-    // `estimate_tokens` is at least `chars / 8`, so capping the initial search
+    let mut start_cluster = 0;
+    // `estimate_tokens` is at least `clusters / 8`, so capping the initial search
     // window keeps splitting `O(N log B)` instead of `O(N^2)` on long lines.
     let initial_cap = max_tokens.saturating_mul(8).max(1);
-    while start_char < total_chars {
-        let start_byte = char_offsets[start_char];
-        let remaining = total_chars - start_char;
+    while start_cluster < total_clusters {
+        let start_byte = cluster_offsets
+            .get(start_cluster)
+            .copied()
+            .unwrap_or(line.len());
+        let remaining = total_clusters - start_cluster;
         let mut lo = 1usize;
         let mut hi = remaining.min(initial_cap);
         let mut best_len = 1usize;
         let mut best_rendered = None;
         while hi < remaining {
-            let end_byte = byte_end(start_char + hi);
+            let end_byte = byte_end(start_cluster + hi);
             let rendered = render_code(&line[start_byte..end_byte], context)?;
             if estimate_tokens(&rendered) <= max_tokens {
                 best_len = hi;
@@ -648,7 +1080,7 @@ fn split_code_line(
         }
         while lo <= hi {
             let mid = lo + (hi - lo) / 2;
-            let end_byte = byte_end(start_char + mid);
+            let end_byte = byte_end(start_cluster + mid);
             let rendered = render_code(&line[start_byte..end_byte], context)?;
             if estimate_tokens(&rendered) <= max_tokens {
                 best_len = mid;
@@ -661,12 +1093,12 @@ fn split_code_line(
         let rendered = match best_rendered {
             Some(rendered) => rendered,
             None => {
-                let end_byte = byte_end(start_char + 1);
+                let end_byte = byte_end(start_cluster + 1);
                 render_code(&line[start_byte..end_byte], context)?
             }
         };
         parts.push(rendered);
-        start_char += best_len;
+        start_cluster += best_len;
     }
     Ok(parts)
 }
@@ -958,10 +1390,11 @@ fn split_oversized_table_group(
                     continue;
                 }
                 current[col_idx].clear();
-                // Split a single oversized token across continuation pipe rows.
-                for ch in unit.chars() {
+                // Split a single oversized token across continuation pipe rows
+                // on grapheme-cluster boundaries.
+                for cluster in grapheme_clusters(unit) {
                     let before = current[col_idx].len();
-                    current[col_idx].push(ch);
+                    current[col_idx].push_str(cluster);
                     if before > 0 && estimate_tokens(&with_header(&current)) > max_tokens {
                         current[col_idx].truncate(before);
                         has_content = true;
@@ -972,7 +1405,7 @@ fn split_oversized_table_group(
                             &mut total_bytes,
                             context,
                         )?;
-                        current[col_idx].push(ch);
+                        current[col_idx].push_str(cluster);
                     }
                     has_content = true;
                 }
@@ -1091,6 +1524,33 @@ fn match_markdown_link(text: &str, open_bracket: usize) -> Option<usize> {
     None
 }
 
+fn is_atomic_markdown_link(unit: &str) -> bool {
+    let bracket = usize::from(unit.starts_with("!["));
+    match_markdown_link(unit, bracket).is_some_and(|end| end == unit.len())
+}
+
+fn grapheme_suffix_within_tokens(text: &str, max_tokens: usize) -> &str {
+    let offsets = grapheme_offsets(text);
+    if offsets.is_empty() || max_tokens == 0 {
+        return "";
+    }
+    let mut lo = 0usize;
+    let mut hi = offsets.len();
+    let mut best = None;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let byte_start = offsets.get(mid).copied().unwrap_or(text.len());
+        let suffix = text.get(byte_start..).unwrap_or("");
+        if estimate_tokens(suffix) <= max_tokens {
+            best = Some(byte_start);
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    best.and_then(|start| text.get(start..)).unwrap_or("")
+}
+
 fn split_words(text: &str, target_tokens: usize, unit_max_tokens: usize) -> Vec<String> {
     let target_tokens = target_tokens.max(MIN_TOKENS);
     let unit_max_tokens = unit_max_tokens.max(target_tokens);
@@ -1098,7 +1558,7 @@ fn split_words(text: &str, target_tokens: usize, unit_max_tokens: usize) -> Vec<
     let mut current = String::new();
     let words = markdown_units(text).into_iter().flat_map(|unit| {
         if estimate_tokens(unit) > unit_max_tokens {
-            split_chars(unit, unit_max_tokens)
+            split_chars(unit, target_tokens)
         } else {
             vec![unit.to_owned()]
         }
@@ -1290,6 +1750,19 @@ impl Builder {
                     markdown,
                     textual: true,
                 });
+            } else if let Some(&tail_unit) = words.last()
+                && !is_atomic_markdown_link(tail_unit)
+            {
+                let suffix = grapheme_suffix_within_tokens(tail_unit, limit);
+                if !suffix.is_empty() {
+                    let markdown = suffix.to_owned();
+                    taken.push(Piece {
+                        top: last.top,
+                        tokens: estimate_tokens(&markdown),
+                        markdown,
+                        textual: true,
+                    });
+                }
             }
         }
         taken.reverse();

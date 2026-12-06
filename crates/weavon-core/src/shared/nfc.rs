@@ -215,6 +215,63 @@ pub fn nfc(text: &str) -> Cow<'_, str> {
     Cow::Owned(compose(tables, &decomposed).into_iter().collect())
 }
 
+/// Normalizes `text` to Unicode Normalization Form C and returns byte-offset
+/// maps from the normalized string back to `text`.
+///
+/// Returns `None` when `text` is already in NFC (including the fast
+/// [`is_nfc_quick`] path). Otherwise returns `(normalized, starts, ends)`
+/// where `starts` and `ends` each have length `normalized.len() + 1`. For any
+/// character-aligned slice `normalized[s..e]` with `s < e`,
+/// `text[starts[s]..ends[e]]` is the corresponding character-aligned slice in
+/// `text`.
+pub fn nfc_with_spans(text: &str) -> Option<(String, Vec<usize>, Vec<usize>)> {
+    if is_nfc_quick(text) {
+        return None;
+    }
+    let tables = tables();
+    let mut decomposed: Vec<(char, u8, usize, usize)> = Vec::with_capacity(text.len());
+    for (byte_start, c) in text.char_indices() {
+        let byte_end = byte_start + c.len_utf8();
+        decompose_with_span(tables, c, byte_start, byte_end, &mut decomposed);
+    }
+    order_with_spans(&mut decomposed);
+    let mut composed = compose_with_spans(tables, &decomposed);
+    let normalized: String = composed.iter().map(|&(c, _, _)| c).collect();
+    if normalized == text {
+        return None;
+    }
+    for i in 1..composed.len() {
+        let prev_end = composed.get(i - 1).map_or(0, |&(_, _, end)| end);
+        if let Some((_, _, end)) = composed.get_mut(i)
+            && *end < prev_end
+        {
+            *end = prev_end;
+        }
+    }
+    for i in (1..composed.len()).rev() {
+        let next_start = composed.get(i).map_or(text.len(), |&(_, start, _)| start);
+        if let Some((_, start, _)) = composed.get_mut(i - 1)
+            && *start > next_start
+        {
+            *start = next_start;
+        }
+    }
+    let mut starts = vec![text.len(); normalized.len() + 1];
+    let mut ends = vec![0usize; normalized.len() + 1];
+    let mut offset = 0usize;
+    for (c, orig_start, orig_end) in composed {
+        let next_offset = offset + c.len_utf8();
+        if let Some(slot) = starts.get_mut(offset) {
+            *slot = orig_start;
+        }
+        if let Some(slot) = ends.get_mut(next_offset) {
+            *slot = orig_end;
+        }
+        offset = next_offset;
+    }
+    Some((normalized, starts, ends))
+}
+
 fn decompose(tables: &Tables, c: char, out: &mut Vec<(char, u8)>) {
     let code = u32::from(c);
     if let Some(index) = code.checked_sub(S_BASE).filter(|&index| index < S_COUNT) {
@@ -295,6 +352,72 @@ fn compose(tables: &Tables, chars: &[(char, u8)]) -> Vec<char> {
         }
         last_class = class;
         out.push(c);
+    }
+    out
+}
+
+fn decompose_with_span(
+    tables: &Tables,
+    c: char,
+    start: usize,
+    end: usize,
+    out: &mut Vec<(char, u8, usize, usize)>,
+) {
+    let code = u32::from(c);
+    if let Some(index) = code.checked_sub(S_BASE).filter(|&index| index < S_COUNT) {
+        let jamo = [
+            L_BASE + index / N_COUNT,
+            V_BASE + (index % N_COUNT) / T_COUNT,
+            T_BASE + index % T_COUNT,
+        ];
+        for code in jamo.into_iter().filter(|&code| code != T_BASE) {
+            if let Some(c) = char::from_u32(code) {
+                out.push((c, 0, start, end));
+            }
+        }
+        return;
+    }
+    match tables.decomposition(c) {
+        Some(parts) => out.extend(
+            parts
+                .iter()
+                .map(|&part| (part, combining_class(tables, part), start, end)),
+        ),
+        None => out.push((c, combining_class(tables, c), start, end)),
+    }
+}
+
+fn order_with_spans(chars: &mut [(char, u8, usize, usize)]) {
+    for run in chars.split_mut(|&(_, class, _, _)| class == 0) {
+        run.sort_cold_by_key(|&(_, class, _, _)| class);
+    }
+}
+
+fn compose_with_spans(
+    tables: &Tables,
+    chars: &[(char, u8, usize, usize)],
+) -> Vec<(char, usize, usize)> {
+    let mut out: Vec<(char, usize, usize)> = Vec::with_capacity(chars.len());
+    let mut starter: Option<usize> = None;
+    let mut last_class = 0;
+    for &(c, class, start, end) in chars {
+        if let Some(position) = starter {
+            let adjacent = position + 1 == out.len();
+            if (adjacent || (last_class != 0 && last_class < class))
+                && let Some(&(first, first_start, first_end)) = out.get(position)
+                && let Some(composite) = compose_pair(tables, first, c)
+            {
+                if let Some(slot) = out.get_mut(position) {
+                    *slot = (composite, first_start.min(start), first_end.max(end));
+                }
+                continue;
+            }
+        }
+        if class == 0 {
+            starter = Some(out.len());
+        }
+        last_class = class;
+        out.push((c, start, end));
     }
     out
 }
@@ -420,5 +543,38 @@ mod tests {
     #[test]
     fn normalized_text_is_borrowed() {
         assert!(matches!(nfc("plain \u{E9}t\u{E9}"), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn nfc_with_spans_maps_hangul_and_vietnamese_nfd() {
+        assert!(nfc_with_spans("plain \u{E9}t\u{E9}").is_none());
+
+        let nfd_ko = "\u{1112}\u{1161}\u{11AB}\u{1100}\u{116E}\u{11A8} \u{1107}\u{1175}\u{1106}\u{1175}\u{11AF}\u{1111}\u{1173}\u{1105}\u{1169}\u{110C}\u{1166}\u{11A8}\u{1110}\u{1173}\u{110B}\u{1175}\u{11B8}\u{1102}\u{1175}\u{1103}\u{1161}";
+        let Some((norm, starts, ends)) = nfc_with_spans(nfd_ko) else {
+            unreachable!("NFD Korean must normalize");
+        };
+        assert_eq!(norm, "한국 비밀프로젝트입니다");
+        let Some(pos) = norm.find("비밀프로젝트") else {
+            unreachable!("normalized term present");
+        };
+        let end = pos + "비밀프로젝트".len();
+        assert_eq!(
+            &nfd_ko[starts[pos]..ends[end]],
+            "\u{1107}\u{1175}\u{1106}\u{1175}\u{11AF}\u{1111}\u{1173}\u{1105}\u{1169}\u{110C}\u{1166}\u{11A8}\u{1110}\u{1173}"
+        );
+
+        let nfd_vi = "Ta\u{0300}i lie\u{0323}\u{0302}u ma\u{0302}\u{0323}t quan tro\u{0323}ng";
+        let Some((norm_vi, starts_vi, ends_vi)) = nfc_with_spans(nfd_vi) else {
+            unreachable!("NFD Vietnamese must normalize");
+        };
+        assert_eq!(norm_vi, "Tài liệu mật quan trọng");
+        let Some(pos_vi) = norm_vi.find("mật") else {
+            unreachable!("normalized Vietnamese term present");
+        };
+        let end_vi = pos_vi + "mật".len();
+        assert_eq!(
+            &nfd_vi[starts_vi[pos_vi]..ends_vi[end_vi]],
+            "ma\u{0302}\u{0323}t"
+        );
     }
 }

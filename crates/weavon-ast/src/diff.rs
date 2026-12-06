@@ -699,6 +699,169 @@ fn key<T: DiffHash>(value: &T) -> u64 {
 }
 
 // ---------------------------------------------------------------------------
+// Spaceless script tokenization (CJK & Southeast Asian scripts)
+
+fn is_spaceless_script_char(ch: char) -> bool {
+    let cp = ch as u32;
+    if cp < 0x0E00 {
+        return false;
+    }
+    matches!(
+        cp,
+        // Thai, Lao
+        0x0E00..=0x0EFF
+            // Myanmar
+            | 0x1000..=0x109F
+            // Khmer
+            | 0x1780..=0x17FF
+            // CJK Symbols & Punctuation, Hiragana, Katakana, Bopomofo, Kanbun, CJK Ext A, CJK Unified
+            | 0x3000..=0x312F
+            | 0x3190..=0x9FFF
+            // CJK Compatibility Ideographs
+            | 0xF900..=0xFAFF
+            // Fullwidth Forms
+            | 0xFF00..=0xFFEF
+            // CJK Extensions B..F & Compatibility Supplement
+            | 0x20000..=0x2FA1F
+    )
+}
+
+fn is_spaceless_combining(ch: char) -> bool {
+    let cp = ch as u32;
+    if cp < 0x0300 {
+        return false;
+    }
+    matches!(
+        cp,
+        0x0300..=0x036F
+            | 0x0E31
+            | 0x0E33..=0x0E3A
+            | 0x0E47..=0x0E4E
+            | 0x0EB1
+            | 0x0EB3..=0x0EBC
+            | 0x0EC8..=0x0ECE
+            | 0x102B..=0x103E
+            | 0x1056..=0x1059
+            | 0x105E..=0x1060
+            | 0x1062..=0x1064
+            | 0x1067..=0x106D
+            | 0x1071..=0x1074
+            | 0x1082..=0x108D
+            | 0x108F
+            | 0x109A..=0x109D
+            | 0x17B4..=0x17D3
+            | 0x17DD
+            | 0x200C..=0x200D
+            | 0x302A..=0x302F
+            | 0x3099..=0x309A
+            | 0xFE00..=0xFE0F
+            | 0xE0100..=0xE01EF
+    )
+}
+
+fn is_spaceless_virama(ch: char) -> bool {
+    matches!(ch, '\u{1039}' | '\u{17D2}')
+}
+
+fn is_spaceless_virama_consonant(ch: char) -> bool {
+    matches!(ch as u32, 0x1000..=0x1021 | 0x1780..=0x17A2)
+}
+
+fn contains_spaceless_script(text: &str) -> bool {
+    !text.is_ascii() && text.chars().any(is_spaceless_script_char)
+}
+
+struct SpacelessTokens<'a> {
+    text: &'a str,
+    pos: usize,
+}
+
+impl<'a> SpacelessTokens<'a> {
+    fn new(text: &'a str) -> Self {
+        Self { text, pos: 0 }
+    }
+}
+
+impl<'a> Iterator for SpacelessTokens<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let rest = self.text.get(self.pos..)?;
+        let first = rest.chars().next()?;
+        let start = self.pos;
+        let mut end = start + first.len_utf8();
+        if is_spaceless_script_char(first) {
+            let mut after_virama = is_spaceless_virama(first);
+            for next in self.text.get(end..).unwrap_or("").chars() {
+                if is_spaceless_combining(next) {
+                    end += next.len_utf8();
+                    if is_spaceless_virama(next) {
+                        after_virama = true;
+                    }
+                    continue;
+                }
+                if after_virama && is_spaceless_virama_consonant(next) {
+                    end += next.len_utf8();
+                    after_virama = false;
+                    continue;
+                }
+                break;
+            }
+        } else {
+            for next in self.text.get(end..).unwrap_or("").chars() {
+                if is_spaceless_script_char(next) {
+                    break;
+                }
+                end += next.len_utf8();
+            }
+        }
+        self.pos = end;
+        self.text.get(start..end)
+    }
+}
+
+fn has_spaceless_str(inlines: &[Inline]) -> bool {
+    inlines
+        .iter()
+        .any(|inline| matches!(inline, Inline::Str(text) if contains_spaceless_script(text)))
+}
+
+fn split_spaceless_inlines(inlines: &[Inline]) -> Vec<Inline> {
+    let mut out = Vec::with_capacity(inlines.len());
+    for inline in inlines {
+        if let Inline::Str(text) = inline
+            && contains_spaceless_script(text)
+        {
+            for token in SpacelessTokens::new(text) {
+                out.push(Inline::Str(token.into()));
+            }
+        } else {
+            out.push(inline.clone());
+        }
+    }
+    out
+}
+
+fn merge_adjacent_strs(inlines: &mut Vec<Inline>) {
+    let mut out: Vec<Inline> = Vec::with_capacity(inlines.len());
+    for inline in std::mem::take(inlines) {
+        if let Inline::Str(next) = inline {
+            if let Some(Inline::Str(prev)) = out.last_mut() {
+                let mut combined = String::with_capacity(prev.len() + next.len());
+                combined.push_str(prev);
+                combined.push_str(&next);
+                *prev = combined.into();
+            } else {
+                out.push(Inline::Str(next));
+            }
+        } else {
+            out.push(inline);
+        }
+    }
+    *inlines = out;
+}
+
+// ---------------------------------------------------------------------------
 // Words
 
 /// Counts the words, and optionally collects their hashes.
@@ -711,10 +874,41 @@ struct Words {
 impl Words {
     fn add(&mut self, text: &str) {
         for word in text.split_whitespace() {
-            self.count += 1;
-            if let Some(bag) = &mut self.bag {
+            if !contains_spaceless_script(word) {
+                self.count += 1;
+                if let Some(bag) = &mut self.bag {
+                    let mut hasher = DefaultHasher::new();
+                    hasher.write(word.as_bytes());
+                    bag.insert(hasher.finish());
+                }
+                continue;
+            }
+            let mut prev: Option<&str> = None;
+            let mut token_count = 0usize;
+            for token in SpacelessTokens::new(word) {
+                self.count += 1;
+                token_count += 1;
+                if let Some(bag) = &mut self.bag {
+                    if let Some(prev_tok) = prev {
+                        let mut hasher = DefaultHasher::new();
+                        hasher.write(prev_tok.as_bytes());
+                        hasher.write_u8(0);
+                        hasher.write(token.as_bytes());
+                        bag.insert(hasher.finish());
+                    }
+                    if !contains_spaceless_script(token) {
+                        let mut hasher = DefaultHasher::new();
+                        hasher.write(token.as_bytes());
+                        bag.insert(hasher.finish());
+                    }
+                }
+                prev = Some(token);
+            }
+            if token_count == 1
+                && let (Some(bag), Some(single)) = (&mut self.bag, prev)
+            {
                 let mut hasher = DefaultHasher::new();
-                hasher.write(word.as_bytes());
+                hasher.write(single.as_bytes());
                 bag.insert(hasher.finish());
             }
         }
@@ -975,6 +1169,18 @@ impl Differ<'_, '_> {
 
     /// Stage 2: aligns inline units and marks the changed runs.
     fn inlines(&mut self, old: &[Inline], new: &[Inline]) -> Vec<Inline> {
+        if has_spaceless_str(old) || has_spaceless_str(new) {
+            let old_split = split_spaceless_inlines(old);
+            let new_split = split_spaceless_inlines(new);
+            let mut out = self.inlines_aligned(&old_split, &new_split, true);
+            merge_adjacent_strs(&mut out);
+            out
+        } else {
+            self.inlines_aligned(old, new, false)
+        }
+    }
+
+    fn inlines_aligned(&mut self, old: &[Inline], new: &[Inline], merge_strs: bool) -> Vec<Inline> {
         let mut pair = |a: &Inline, b: &Inline, _: bool| same_inline_shape(a, b);
         let steps = absorb_spaces(align(old, new, &mut pair, &mut self.budget));
         let mut out = Vec::with_capacity(new.len());
@@ -988,16 +1194,16 @@ impl Differ<'_, '_> {
                 Step::Old(inline) => deleted.push(inline.clone()),
                 Step::New(inline) => inserted.push(inline.clone()),
                 Step::Same(inline) => {
-                    self.flush(&mut deleted, &mut inserted, &mut out);
+                    self.flush(&mut deleted, &mut inserted, &mut out, merge_strs);
                     out.push(inline.clone());
                 }
                 Step::Pair(a, b) => {
-                    self.flush(&mut deleted, &mut inserted, &mut out);
+                    self.flush(&mut deleted, &mut inserted, &mut out, merge_strs);
                     out.push(self.changed_inline(a, b));
                 }
             }
         }
-        self.flush(&mut deleted, &mut inserted, &mut out);
+        self.flush(&mut deleted, &mut inserted, &mut out, merge_strs);
         out
     }
 
@@ -1007,8 +1213,12 @@ impl Differ<'_, '_> {
         deleted: &mut Vec<Inline>,
         inserted: &mut Vec<Inline>,
         out: &mut Vec<Inline>,
+        merge_strs: bool,
     ) {
         if !deleted.is_empty() {
+            if merge_strs {
+                merge_adjacent_strs(deleted);
+            }
             self.changes += 1;
             self.words_removed += word_count(deleted.as_slice());
             out.push(Inline::span(
@@ -1017,6 +1227,9 @@ impl Differ<'_, '_> {
             ));
         }
         if !inserted.is_empty() {
+            if merge_strs {
+                merge_adjacent_strs(inserted);
+            }
             self.changes += 1;
             self.words_added += word_count(inserted.as_slice());
             out.push(Inline::span(
@@ -1363,3 +1576,122 @@ fn inline_text(inline: &Inline) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod multilingual_tests {
+    use super::*;
+
+    fn para_str(text: &str) -> Block {
+        let mut inlines = Vec::new();
+        for part in text.split(' ') {
+            if !inlines.is_empty() {
+                inlines.push(Inline::Space);
+            }
+            inlines.push(Inline::Str(part.into()));
+        }
+        Block::Para(inlines)
+    }
+
+    fn doc(blocks: Vec<Block>) -> Pandoc {
+        Pandoc {
+            meta: Default::default(),
+            blocks,
+        }
+    }
+
+    #[test]
+    fn chinese_single_char_edit_is_surgical() {
+        let old = doc(vec![para_str(
+            "人工智能技术近年来在自然语言处理领域取得了重大突破，本次报告分析了二零二五年至二零二六年期间全球主要市场的应用趋势。",
+        )]);
+        let new = doc(vec![para_str(
+            "人工智能技术近年来在自然语言处理领域取得了重大突破，本次报告分析了二零二五年至二零二七年期间全球主要市场的应用趋势。",
+        )]);
+        let result = diff_documents(&old, &new, &DiffOptions::default());
+        assert_eq!(result.stats.blocks_modified, 1);
+        assert_eq!(result.stats.words_removed, 1);
+        assert_eq!(result.stats.words_added, 1);
+        assert_eq!(
+            render_criticmarkup_diff(&result.document),
+            "人工智能技术近年来在自然语言处理领域取得了重大突破，本次报告分析了二零二五年至二零二{~~六~>七~~}年期间全球主要市场的应用趋势。"
+        );
+    }
+
+    #[test]
+    fn japanese_and_thai_single_char_edits_are_surgical_and_grapheme_safe() {
+        let old_ja = doc(vec![para_str(
+            "自然言語処理技術は近年大きく進歩しており、二〇二五年の報告書では高い精度が確認されました。",
+        )]);
+        let new_ja = doc(vec![para_str(
+            "自然言語処理技術は近年大きく進歩しており、二〇二六年の報告書では高い精度が確認されました。",
+        )]);
+        let ja_res = diff_documents(&old_ja, &new_ja, &DiffOptions::default());
+        assert_eq!(ja_res.stats.blocks_modified, 1);
+        assert_eq!(
+            render_criticmarkup_diff(&ja_res.document),
+            "自然言語処理技術は近年大きく進歩しており、二〇二{~~五~>六~~}年の報告書では高い精度が確認されました。"
+        );
+
+        let old_th = doc(vec![para_str(
+            "การประมวลผลภาษาธรรมชาติด้วยปัญญาประดิษฐ์ช่วยให้การแบ่งส่วนเอกสารภาษาไทยมีประสิทธิภาพสูงขึ้นมาก",
+        )]);
+        let new_th = doc(vec![para_str(
+            "การประมวลผลภาษาธรรมชาติด้วยปัญญาประดิษฐ์ช่วยให้การแบ่งส่วนเอกสารภาษาไทยมีประสิทธิภาพดีขึ้นมาก",
+        )]);
+        let th_res = diff_documents(&old_th, &new_th, &DiffOptions::default());
+        assert_eq!(th_res.stats.blocks_modified, 1);
+        assert_eq!(
+            render_criticmarkup_diff(&th_res.document),
+            "การประมวลผลภาษาธรรมชาติด้วยปัญญาประดิษฐ์ช่วยให้การแบ่งส่วนเอกสารภาษาไทยมีประสิทธิภาพ{~~สูง~>ดี~~}ขึ้นมาก"
+        );
+    }
+
+    #[test]
+    fn adjacent_modified_spaceless_paragraphs_pair_with_high_dice_similarity() {
+        let old = doc(vec![
+            para_str(
+                "人工智能技术近年来在自然语言处理领域取得了重大突破，本次报告分析了二零二六年市场趋势。",
+            ),
+            para_str("การประมวลผลภาษาธรรมชาติด้วยปัญญาประดิษฐ์ช่วยให้การวิเคราะห์เอกสารภาษาไทยแม่นยำขึ้นมาก"),
+        ]);
+        let new = doc(vec![
+            para_str(
+                "人工智能技术近年来在自然语言处理领域取得了重大突破，本次报告分析了二零二七年市场趋势。",
+            ),
+            para_str("การประมวลผลภาษาธรรมชาติด้วยปัญญาประดิษฐ์ช่วยให้การวิเคราะห์เอกสารภาษาไทยรวดเร็วขึ้นมาก"),
+        ]);
+        let result = diff_documents(&old, &new, &DiffOptions::default());
+        assert_eq!(result.stats.blocks_modified, 2);
+        assert_eq!(result.stats.blocks_added, 0);
+        assert_eq!(result.stats.blocks_removed, 0);
+        let critic = render_criticmarkup_diff(&result.document);
+        assert!(critic.contains("{~~六~>七~~}"), "{critic}");
+        assert!(critic.contains("{~~แม่นยำ~>รวดเร็ว~~}"), "{critic}");
+    }
+
+    #[test]
+    fn unrelated_thai_paragraphs_do_not_falsely_pair() {
+        let a = para_str("การประชุมประจำปีของบริษัทจัดขึ้นที่กรุงเทพมหานครเมื่อเดือนมกราคมที่ผ่านมา");
+        let b = para_str("สูตรอาหารพื้นบ้านภาคเหนือใช้สมุนไพรสดและเครื่องเทศหลายชนิดในการปรุงรส");
+        assert!(!similar(std::slice::from_ref(&a), std::slice::from_ref(&b)));
+    }
+
+    #[test]
+    fn space_delimited_korean_and_arabic_words_remain_word_level() {
+        let old_ko = doc(vec![para_str("한국어 문서를 빠르게 변환합니다")]);
+        let new_ko = doc(vec![para_str("한국어 문서를 정확하게 변환합니다")]);
+        let ko_res = diff_documents(&old_ko, &new_ko, &DiffOptions::default());
+        assert_eq!(
+            render_criticmarkup_diff(&ko_res.document),
+            "한국어 문서를 {~~빠르게~>정확하게~~} 변환합니다"
+        );
+
+        let old_ar = doc(vec![para_str("تقرير التحليل المالي السنوي")]);
+        let new_ar = doc(vec![para_str("تقرير التحليل التقني السنوي")]);
+        let ar_res = diff_documents(&old_ar, &new_ar, &DiffOptions::default());
+        assert_eq!(
+            render_criticmarkup_diff(&ar_res.document),
+            "تقرير التحليل {~~المالي~>التقني~~} السنوي"
+        );
+    }
+}

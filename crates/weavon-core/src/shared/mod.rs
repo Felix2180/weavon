@@ -55,7 +55,7 @@ pub use identifiers::{
 };
 
 pub use lang::Bcp47Lang;
-pub use nfc::{is_nfc_quick, nfc};
+pub use nfc::{is_nfc_quick, nfc, nfc_with_spans};
 pub use schemes::is_uri_scheme;
 pub use text::{parse_roman_numeral, stringify, stringify_blocks, stringify_meta};
 pub use weavon_ast::json::{show_char, show_string};
