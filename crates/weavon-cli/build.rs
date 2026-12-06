@@ -19,10 +19,7 @@ fn main() -> io::Result<()> {
             // table generated for LLVM's AArch64 machine-outlined stubs.
             println!("cargo:rustc-link-arg-bin=weavon=-Wl,-no_function_starts");
         }
-    } else if target_os == "linux"
-        && dist_link
-        && std::env::var("CARGO_CFG_PANIC").as_deref() == Ok("abort")
-    {
+    } else if target_os == "linux" && dist_link {
         let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
             .ok_or_else(|| io::Error::other("CARGO_MANIFEST_DIR is missing"))?;
         let script = PathBuf::from(manifest_dir)
@@ -32,27 +29,20 @@ fn main() -> io::Result<()> {
         let script = script
             .to_str()
             .ok_or_else(|| io::Error::other("link/elf-no-eh-frame.ld path is not valid UTF-8"))?;
-        // With panic = "abort" and lld (set by WEAVON_DIST_LINK=1 in release CI),
+        // With panic = "abort" and lld (opted in via WEAVON_DIST_LINK=1 in
+        // release CI; Cargo always reports CARGO_CFG_PANIC=unwind to build.rs),
         // Linux dist binaries do not unwind through ELF .eh_frame tables;
         // discarding them alongside ICF saves ~1.5-2.0 MB. Pass the script via
         // -Xlinker so commas in checkout paths do not split the argument.
         println!("cargo:rustc-link-arg-bin=weavon=-Wl,--icf=all");
         println!("cargo:rustc-link-arg-bin=weavon=-Wl,-O2");
+        println!("cargo:rustc-link-arg-bin=weavon=-Wl,--no-eh-frame-hdr");
         println!("cargo:rustc-link-arg-bin=weavon=-Xlinker");
         println!("cargo:rustc-link-arg-bin=weavon={script}");
         if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("musl") {
             // DT_RELR is supported by musl 1.2+; omit for gnu to keep glibc 2.35 compatibility.
             println!("cargo:rustc-link-arg-bin=weavon=-Wl,-z,pack-relative-relocs");
         }
-    } else if target_os == "windows"
-        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
-        && std::env::var("CARGO_CFG_PANIC").as_deref() == Ok("abort")
-    {
-        // Enable dead-code stripping and identical COMDAT folding on Windows MSVC dist builds.
-        println!("cargo:rustc-link-arg-bin=weavon=/OPT:REF");
-        println!("cargo:rustc-link-arg-bin=weavon=/OPT:ICF=5");
-        println!("cargo:rustc-link-arg-bin=weavon=/INCREMENTAL:NO");
-        println!("cargo:rustc-link-arg-bin=weavon=/DEBUG:NONE");
     }
 
     Ok(())
