@@ -81,7 +81,7 @@ impl Renderer<'_> {
         if width > 0.0 {
             attributes.push_str(&format!("width=\"{:.0}%\",", (width * 100.0).round()));
         }
-        attributes.push_str(&format!("cols=\"{columns}\","));
+        attributes.push_str(&weavon_data::concat3("cols=\"", &columns, "\","));
         let header = !table.head.rows.is_empty();
         let footer = !table.foot.rows.is_empty();
         if header || footer {
@@ -90,13 +90,13 @@ impl Renderer<'_> {
                 (true, false) => "header",
                 _ => "footer",
             };
-            attributes.push_str(&format!("options=\"{options}\","));
+            attributes.push_str(&weavon_data::concat3("options=\"", options, "\","));
         }
         let marker = if level == 0 { '|' } else { '!' };
         let fence = format!("{marker}===");
         let mut output = vec![
             self.caption(&table.caption, level),
-            literal(format!("[{attributes}]")),
+            literal(weavon_data::concat3("[", &attributes, "]")),
             literal(&fence),
         ];
         self.table_rows(

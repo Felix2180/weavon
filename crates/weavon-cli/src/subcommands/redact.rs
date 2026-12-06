@@ -2,11 +2,12 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use weavon::ast::SortCold as _;
 
 use weavon::ast::json::JsonWriter;
 use weavon::ast::{Block, Inline, MetaValue, Pandoc, walk};
@@ -27,47 +28,7 @@ use weavon_archive::zip::{Archive, ArchiveLimits, ArchiveWriter};
 use super::args::{Arg, Args};
 use super::document::{LoadOptions, load_bytes, note, read_bytes, write_output};
 
-pub(super) const USAGE: &str = "\
-Usage: weavon redact INPUT [OPTIONS]
-
-Deterministically redacts PII, secrets, custom terms, and metadata from a
-document, with optional audit reporting and leak verification.
-
-Options:
-  -f, --from FORMAT         The input format.
-  -t, --to FORMAT           The output format.
-  -o, --output PATH         Write the redacted document to PATH.
-      --profile PROFILE     Redaction profile: pii, secrets, metadata, or all (default: all).
-      --scrub-metadata      Remove document metadata with any profile.
-      --term WORD           Replace a literal term (repeatable).
-      --terms-file PATH     Read one literal term per line.
-      --ignore-case         Match literal terms case-insensitively.
-      --pattern PAT         Match a glob (*, ?, \\d, \\w, or ranges like [a-z]).
-      --replacement TEXT    Replacement text for each match.
-      --typed-placeholders  Include the category in each default placeholder.
-      --report FORMAT       Write the audit report as text or json.
-      --dry-run             Write only the audit report to standard output.
-      --verify              Independently re-read and verify zero leaks in written output.
-  -h, --help                Show this text.
-";
-
-const OPTIONS: &[&str] = &[
-    "from",
-    "to",
-    "output",
-    "profile",
-    "scrub-metadata",
-    "term",
-    "terms-file",
-    "ignore-case",
-    "case-insensitive",
-    "pattern",
-    "replacement",
-    "typed-placeholders",
-    "report",
-    "dry-run",
-    "verify",
-];
+const OPTIONS: &str = "from to output profile scrub-metadata term terms-file ignore-case case-insensitive pattern replacement typed-placeholders report dry-run verify";
 
 /// Structured result of an independent post-write redaction verification pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +66,7 @@ impl VerificationReport {
     }
 }
 
+#[inline(never)]
 pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let mut args = Args::new("redact", OPTIONS, arguments);
     let mut rule = RedactOptions::default();
@@ -131,8 +93,8 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                         "metadata" => RedactProfile::Metadata,
                         "all" | "full" => RedactProfile::All,
                         _ => {
-                            return Err(Error::Option(
-                                "Use pii, secrets, metadata or all with --profile.".into(),
+                            return Err(crate::opt_err(
+                                "Use pii, secrets, metadata or all with --profile.",
                             ));
                         }
                     };
@@ -141,13 +103,11 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                 "--terms-file" => {
                     let path = args.value(&name, value)?;
                     if path == "-" {
-                        return Err(Error::Option(
-                            "Specify a file path for --terms-file.".into(),
-                        ));
+                        return Err(crate::opt_err("Specify a file path for --terms-file."));
                     }
                     let bytes = read_bytes(Some(&path), &mut context)?;
                     let terms = std::str::from_utf8(&bytes)
-                        .map_err(|_| Error::Option("The terms file must use UTF-8.".into()))?;
+                        .map_err(|_| crate::opt_err("The terms file must use UTF-8."))?;
                     rule.terms.extend(
                         terms
                             .trim_start_matches('\u{feff}')
@@ -162,7 +122,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                     report_format = Some(match args.value(&name, value)?.as_str() {
                         "text" => false,
                         "json" => true,
-                        _ => return Err(Error::Option("Use text or json with --report.".into())),
+                        _ => return Err(crate::opt_err("Use text or json with --report.")),
                     });
                 }
                 "--ignore-case"
@@ -185,11 +145,11 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         }
     }
     if dry_run && verify {
-        return Err(Error::Option(
-            "--verify cannot be combined with --dry-run because no output is written.".into(),
+        return Err(crate::opt_err(
+            "--verify cannot be combined with --dry-run because no output is written.",
         ));
     }
-    let input = input.ok_or_else(|| Error::Option("Specify an input for redact.".into()))?;
+    let input = input.ok_or_else(|| crate::opt_err("Specify an input for redact."))?;
     let input_bytes = read_bytes(Some(&input), &mut context)?;
     let input_name = if input == "-" { "" } else { input.as_str() };
     let (extra_tokens, extra_metadata) = if verify {
@@ -268,7 +228,8 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                 Ok::<_, Error>(())
             })?;
             // JSON flow mappings are valid YAML and quote every key and string.
-            let mut front_matter = format!("---\n{}\n---\n\n", fields.as_str()).into_bytes();
+            let mut front_matter =
+                weavon_data::concat3("---\n", fields.as_str(), "\n---\n\n").into_bytes();
             front_matter.extend(body);
             front_matter
         } else {
@@ -403,8 +364,8 @@ fn write_staged_temp_file(dest: &str, bytes: &[u8]) -> Result<StagedOutput> {
             Err(err) => return Err(weavon::error::io_error(dest, "withFile", &err)),
         }
     }
-    Err(Error::App(
-        "Could not create a unique temporary staging file for redact --verify.".into(),
+    Err(crate::app_err(
+        "Could not create a unique temporary staging file for redact --verify.",
     ))
 }
 
@@ -453,7 +414,7 @@ fn write_metadata(
     };
     let bytes = writer.write(&doc, options, context)?.into_bytes();
     let text = std::str::from_utf8(&bytes)
-        .map_err(|_| Error::App("The Markdown writer returned invalid UTF-8.".into()))?;
+        .map_err(|_| crate::app_err("The Markdown writer returned invalid UTF-8."))?;
     out.str(if matches!(value, MetaValue::MetaInlines(_)) {
         text.trim_end_matches('\n')
     } else {
@@ -474,7 +435,7 @@ fn load_images(doc: &mut Pandoc, input: &str, context: &mut Context) {
         .iter()
         .map(|(_, item)| item.contents.len() as u64)
         .sum();
-    let mut names = BTreeMap::new();
+    let mut names = HashMap::new();
     let mut index = 0;
     walk::walk_inlines_mut(doc, |inline| {
         let Inline::Image(image) = inline else { return };
@@ -672,49 +633,19 @@ const CP_NS: &str = "http://schemas.openxmlformats.org/package/2006/metadata/cor
 const EP_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties";
 const EP_STRICT_NS: &str = "http://purl.oclc.org/ooxml/officeDocument/extendedProperties";
 
-const WML_STRIP_ELEMENTS: &[&str] = &[
-    "del",
-    "delText",
-    "moveFrom",
-    "rPrChange",
-    "pPrChange",
-    "tblPrChange",
-    "trPrChange",
-    "tcPrChange",
-    "sectPrChange",
-    "numberingChange",
-    "commentRangeStart",
-    "commentRangeEnd",
-    "commentReference",
-    "comment",
-];
+const WML_STRIP_ELEMENTS: &str = "del delText moveFrom rPrChange pPrChange tblPrChange trPrChange tcPrChange sectPrChange numberingChange commentRangeStart commentRangeEnd commentReference comment";
 
-const WML_UNWRAP_ELEMENTS: &[&str] = &["ins", "moveTo"];
+const WML_UNWRAP_ELEMENTS: &str = "ins moveTo";
 
-const WML_FORBIDDEN_REVISIONS: &[&str] = &[
-    "ins",
-    "del",
-    "delText",
-    "moveFrom",
-    "moveTo",
-    "rPrChange",
-    "pPrChange",
-    "tblPrChange",
-    "trPrChange",
-    "tcPrChange",
-    "sectPrChange",
-    "numberingChange",
-];
+const WML_FORBIDDEN_REVISIONS: &str = "ins del delText moveFrom moveTo rPrChange pPrChange tblPrChange trPrChange tcPrChange sectPrChange numberingChange";
 
-const WML_FORBIDDEN_COMMENTS: &[&str] = &[
-    "comment",
-    "commentRangeStart",
-    "commentRangeEnd",
-    "commentReference",
-];
+const WML_FORBIDDEN_COMMENTS: &str = "comment commentRangeStart commentRangeEnd commentReference";
 
-fn is_wml_element(elem: &XmlElement, locals: &[&str]) -> bool {
-    if !locals.contains(&elem.name.local.as_str()) {
+fn is_wml_element(elem: &XmlElement, locals: &str) -> bool {
+    if !locals
+        .split_ascii_whitespace()
+        .any(|n| n == elem.name.local)
+    {
         return false;
     }
     match elem.name.ns.as_deref() {
@@ -773,17 +704,19 @@ fn decode_utf16_bytes(bytes: &[u8], little_endian: bool) -> Option<String> {
             u16::from_be_bytes(pair)
         }
     });
-    char::decode_utf16(units)
-        .collect::<std::result::Result<String, _>>()
-        .ok()
+    let mut out = String::with_capacity(chunks.len());
+    for ch in char::decode_utf16(units) {
+        out.push(ch.ok()?);
+    }
+    Some(out)
 }
 
 /// Harvests sensitive deleted text, comments, and author/creator metadata from
 /// the raw input archive or PDF so `--verify` can prove none of it survived
 /// into the written output.
 fn harvest_input_sensitive_artifacts(bytes: &[u8]) -> (Vec<String>, Vec<String>) {
-    let mut tokens: BTreeSet<String> = BTreeSet::new();
-    let mut meta_vals: BTreeSet<String> = BTreeSet::new();
+    let mut tokens: HashSet<String> = HashSet::new();
+    let mut meta_vals: HashSet<String> = HashSet::new();
     if bytes.starts_with(b"PK\x03\x04")
         && let Ok(mut archive) = Archive::open(bytes, ArchiveLimits::default())
     {
@@ -810,7 +743,7 @@ fn harvest_input_sensitive_artifacts(bytes: &[u8]) -> (Vec<String>, Vec<String>)
                 || name == "word/endnotes.xml"
             {
                 walk_xml_elements(&doc.root, |elem| {
-                    if is_wml_element(elem, &["delText"]) {
+                    if is_wml_element(elem, "delText") {
                         let text = elem.all_text();
                         let trimmed = text.trim();
                         if trimmed.len() >= 3 {
@@ -820,7 +753,7 @@ fn harvest_input_sensitive_artifacts(bytes: &[u8]) -> (Vec<String>, Vec<String>)
                 });
             } else if name == "word/comments.xml" {
                 walk_xml_elements(&doc.root, |elem| {
-                    if is_wml_element(elem, &["comment"]) {
+                    if is_wml_element(elem, "comment") {
                         let text = elem.all_text();
                         let trimmed = text.trim();
                         if trimmed.len() >= 3 {
@@ -871,10 +804,11 @@ fn harvest_input_sensitive_artifacts(bytes: &[u8]) -> (Vec<String>, Vec<String>)
             }
         }
     }
-    (
-        tokens.into_iter().collect(),
-        meta_vals.into_iter().collect(),
-    )
+    let mut tokens: Vec<String> = tokens.into_iter().collect();
+    tokens.sort_cold();
+    let mut meta_vals: Vec<String> = meta_vals.into_iter().collect();
+    meta_vals.sort_cold();
+    (tokens, meta_vals)
 }
 
 /// Deep-scrubs a written DOCX ZIP archive in memory:
@@ -887,7 +821,9 @@ fn harvest_input_sensitive_artifacts(bytes: &[u8]) -> (Vec<String>, Vec<String>)
 /// - strips EXIF/XMP/comment metadata from every embedded JPEG/PNG/GIF under `word/media/`.
 pub fn deep_scrub_docx(bytes: &[u8], scrubs_metadata: bool) -> Result<Vec<u8>> {
     let mut archive = Archive::open(bytes, ArchiveLimits::default()).map_err(|err| {
-        Error::App(format!("Cannot open DOCX archive for deep scrub: {err}").into())
+        crate::app_err_fmt(format_args!(
+            "Cannot open DOCX archive for deep scrub: {err}"
+        ))
     })?;
     let names: Vec<String> = archive
         .entry_names()
@@ -902,9 +838,9 @@ pub fn deep_scrub_docx(bytes: &[u8], scrubs_metadata: bool) -> Result<Vec<u8>> {
         ) {
             continue;
         }
-        let Some(data) = archive
-            .read(&name)
-            .map_err(|err| Error::App(format!("Cannot read DOCX entry {name}: {err}").into()))?
+        let Some(data) = archive.read(&name).map_err(|err| {
+            crate::app_err_fmt(format_args!("Cannot read DOCX entry {name}: {err}"))
+        })?
         else {
             continue;
         };
@@ -947,7 +883,9 @@ pub fn deep_scrub_docx(bytes: &[u8], scrubs_metadata: bool) -> Result<Vec<u8>> {
             || name == "word/endnotes.xml"
         {
             let xml_text = decode_xml_bytes(&data).ok_or_else(|| {
-                Error::App(format!("DOCX XML part {name} is not valid UTF-8 or UTF-16.").into())
+                crate::app_err_fmt(format_args!(
+                    "DOCX XML part {name} is not valid UTF-8 or UTF-16."
+                ))
             })?;
             scrub_docx_body_xml(&xml_text)?.into_bytes()
         } else if name.starts_with("word/media/") {
@@ -955,19 +893,19 @@ pub fn deep_scrub_docx(bytes: &[u8], scrubs_metadata: bool) -> Result<Vec<u8>> {
         } else {
             data
         };
-        writer
-            .write_deflated(&name, &out_bytes)
-            .map_err(|err| Error::App(format!("Cannot write DOCX entry {name}: {err}").into()))?;
+        writer.write_deflated(&name, &out_bytes).map_err(|err| {
+            crate::app_err_fmt(format_args!("Cannot write DOCX entry {name}: {err}"))
+        })?;
     }
-    writer
-        .finish()
-        .map_err(|err| Error::App(format!("Cannot finalize scrubbed DOCX archive: {err}").into()))
+    writer.finish().map_err(|err| {
+        crate::app_err_fmt(format_args!("Cannot finalize scrubbed DOCX archive: {err}"))
+    })
 }
 
 fn scrub_docx_body_xml(xml_text: &str) -> Result<String> {
     let mut doc =
         xml::parse(xml_text, &XmlLimits::default(), XmlOptions::default()).map_err(|err| {
-            Error::App(format!("Cannot parse DOCX XML for scrubbing: {err:?}").into())
+            crate::app_err_fmt(format_args!("Cannot parse DOCX XML for scrubbing: {err}"))
         })?;
     scrub_wml_element_tree(&mut doc.root);
     let mut out = String::with_capacity(xml_text.len() + 64);
@@ -1143,7 +1081,7 @@ fn verify_pdf(
         verifier.scan_text(loc, val, leaks);
     }
     for (key, val) in &surface.info_entries {
-        let loc = format!("pdf:info:/{key}");
+        let loc = weavon_data::concat2("pdf:info:/", key);
         verifier.scan_metadata_text(&loc, val, leaks);
         if verifier.scrubs_metadata()
             && matches!(key.as_str(), "Title" | "Author" | "Subject" | "Keywords")
@@ -1187,7 +1125,7 @@ fn scan_xmp_metadata(
     let decoded = decode_html_and_xml_entities(&unwrap_cdata_markers(xmp));
     verifier.scan_metadata_text(loc, &decoded, leaks);
     for comment in extract_xml_comments(xmp) {
-        verifier.scan_metadata_text(&format!("{loc}:comment"), &comment, leaks);
+        verifier.scan_metadata_text(&weavon_data::concat2(loc, ":comment"), &comment, leaks);
     }
     if let Ok(doc) = xml::parse(xmp, &XmlLimits::default(), XmlOptions::default()) {
         let dom_text = collect_xml_dom_text_and_attrs(&doc.root);
@@ -1204,9 +1142,13 @@ fn scan_xmp_metadata(
                 });
                 if present {
                     leaks.push(RedactionLeak {
-                        location: format!("{loc}:dc:{name}"),
+                        location: weavon_data::concat3(loc, ":dc:", name),
                         category: "PDF_METADATA".to_owned(),
-                        detail: format!("XMP <dc:{name}> survived despite metadata scrubbing."),
+                        detail: weavon_data::concat3(
+                            "XMP <dc:",
+                            name,
+                            "> survived despite metadata scrubbing.",
+                        ),
                     });
                 }
             }
@@ -1227,9 +1169,11 @@ fn verify_zip_container(
     checks: &mut Vec<String>,
     leaks: &mut Vec<RedactionLeak>,
 ) -> Result<()> {
-    checks.push(format!("{format}.zip_parts"));
+    checks.push(weavon_data::concat2(format, ".zip_parts"));
     let mut archive = Archive::open(bytes, ArchiveLimits::default()).map_err(|err| {
-        Error::App(format!("Cannot re-open written {format} archive: {err}").into())
+        crate::app_err_fmt(format_args!(
+            "Cannot re-open written {format} archive: {err}"
+        ))
     })?;
     let names: Vec<String> = archive
         .entry_names()
@@ -1241,7 +1185,7 @@ fn verify_zip_container(
         checks.push("docx.revisions_and_comments".to_owned());
         checks.push("docx.docprops_metadata".to_owned());
     }
-    checks.push(format!("{format}.embedded_images"));
+    checks.push(weavon_data::concat2(format, ".embedded_images"));
 
     let xml_limits = XmlLimits::default();
     let xml_options = XmlOptions {
@@ -1251,7 +1195,7 @@ fn verify_zip_container(
 
     for name in names {
         let Some(data) = archive.read(&name).map_err(|err| {
-            Error::App(format!("Cannot read {format} entry {name}: {err}").into())
+            crate::app_err_fmt(format_args!("Cannot read {format} entry {name}: {err}"))
         })?
         else {
             continue;
@@ -1267,7 +1211,7 @@ fn verify_zip_container(
         if is_image {
             for finding in image_metadata_leaks(&data) {
                 leaks.push(RedactionLeak {
-                    location: format!("{format}:{name}"),
+                    location: weavon_data::concat3(format, ":", &name),
                     category: "IMAGE_METADATA".to_owned(),
                     detail: finding,
                 });
@@ -1290,7 +1234,7 @@ fn verify_zip_container(
         if !is_text_part {
             continue;
         }
-        let loc = format!("{format}:{name}");
+        let loc = weavon_data::concat3(format, ":", &name);
         let Some(text) = decode_xml_bytes(&data) else {
             leaks.push(RedactionLeak {
                 location: loc,
@@ -1314,17 +1258,22 @@ fn verify_zip_container(
 
         for comment in extract_xml_comments(&text) {
             let decoded_comment = decode_html_and_xml_entities(&comment);
-            scan_surface(verifier, &format!("{loc}:comment"), &decoded_comment, leaks);
+            scan_surface(
+                verifier,
+                &weavon_data::concat2(&loc, ":comment"),
+                &decoded_comment,
+                leaks,
+            );
         }
 
         if is_xml_part {
             match xml::parse(&text, &xml_limits, xml_options) {
                 Ok(doc) => {
                     if is_docx {
-                        let mut seen_rev: BTreeSet<String> = BTreeSet::new();
-                        let mut seen_comment: BTreeSet<String> = BTreeSet::new();
-                        let mut seen_core: BTreeSet<String> = BTreeSet::new();
-                        let mut seen_app: BTreeSet<String> = BTreeSet::new();
+                        let mut seen_rev: HashSet<String> = HashSet::new();
+                        let mut seen_comment: HashSet<String> = HashSet::new();
+                        let mut seen_core: HashSet<String> = HashSet::new();
+                        let mut seen_app: HashSet<String> = HashSet::new();
                         walk_xml_elements(&doc.root, |elem| {
                             if is_wml_element(elem, WML_FORBIDDEN_REVISIONS)
                                 && seen_rev.insert(elem.name.local.to_string())
@@ -1367,7 +1316,11 @@ fn verify_zip_container(
                                     && seen_core.insert(elem.name.local.to_string())
                                 {
                                     leaks.push(RedactionLeak {
-                                        location: format!("{loc}:{}", elem.name.local),
+                                        location: weavon_data::concat3(
+                                            &loc,
+                                            ":",
+                                            &(elem.name.local),
+                                        ),
                                         category: "DOCX_METADATA".to_owned(),
                                         detail: format!(
                                             "Non-empty <{}> survived in docProps/core.xml.",
@@ -1388,7 +1341,7 @@ fn verify_zip_container(
                                 && seen_app.insert(elem.name.local.to_string())
                             {
                                 leaks.push(RedactionLeak {
-                                    location: format!("{loc}:{}", elem.name.local),
+                                    location: weavon_data::concat3(&loc, ":", &(elem.name.local)),
                                     category: "DOCX_METADATA".to_owned(),
                                     detail: format!(
                                         "Non-empty <{}> survived in docProps/app.xml.",
@@ -1405,9 +1358,7 @@ fn verify_zip_container(
                     leaks.push(RedactionLeak {
                         location: loc.clone(),
                         category: "AUDIT_INCOMPLETE".to_owned(),
-                        detail: format!(
-                            "XML part failed bounded parse during verification: {err:?}"
-                        ),
+                        detail: format!("XML part failed bounded parse during verification: {err}"),
                     });
                     let fallback = extract_markup_text_and_attrs(&text);
                     scan_surface(verifier, &loc, &fallback, leaks);
@@ -1434,15 +1385,15 @@ fn verify_text_output(
     checks: &mut Vec<String>,
     leaks: &mut Vec<RedactionLeak>,
 ) {
-    checks.push(format!("{format}.text_scan"));
+    checks.push(weavon_data::concat2(format, ".text_scan"));
     let text =
         decode_xml_bytes(bytes).unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned());
-    let loc = format!("{format}:output");
+    let loc = weavon_data::concat2(format, ":output");
     verifier.scan_text(&loc, &text, leaks);
 
     let decoded = decode_html_and_xml_entities(&unwrap_cdata_markers(&text));
     if decoded != text {
-        verifier.scan_text(&format!("{loc}:decoded"), &decoded, leaks);
+        verifier.scan_text(&weavon_data::concat2(&loc, ":decoded"), &decoded, leaks);
     }
 
     let is_markup = matches!(
@@ -1463,14 +1414,18 @@ fn verify_text_output(
     );
     if is_markup {
         let markup_plain = extract_markup_text_and_attrs(&text);
-        verifier.scan_text(&format!("{loc}:markup"), &markup_plain, leaks);
+        verifier.scan_text(&weavon_data::concat2(&loc, ":markup"), &markup_plain, leaks);
         for comment in extract_xml_comments(&text) {
             let decoded_comment = decode_html_and_xml_entities(&comment);
-            verifier.scan_text(&format!("{loc}:comment"), &decoded_comment, leaks);
+            verifier.scan_text(
+                &weavon_data::concat2(&loc, ":comment"),
+                &decoded_comment,
+                leaks,
+            );
         }
     }
 
-    checks.push(format!("{format}.embedded_data_uris"));
+    checks.push(weavon_data::concat2(format, ".embedded_data_uris"));
     let mut cursor = 0usize;
     let mut uri_idx = 0usize;
     while let Some(rel) = text[cursor..].find("data:image/") {
@@ -1495,7 +1450,8 @@ fn verify_text_output(
 }
 
 /// Visits every element in an [`XmlElement`] tree iteratively without recursion.
-fn walk_xml_elements(root: &XmlElement, mut visit: impl FnMut(&XmlElement)) {
+#[inline(never)]
+fn walk_xml_elements_dyn(root: &XmlElement, visit: &mut dyn FnMut(&XmlElement)) {
     let mut stack = vec![root];
     while let Some(elem) = stack.pop() {
         visit(elem);
@@ -1505,6 +1461,10 @@ fn walk_xml_elements(root: &XmlElement, mut visit: impl FnMut(&XmlElement)) {
             }
         }
     }
+}
+
+fn walk_xml_elements(root: &XmlElement, mut visit: impl FnMut(&XmlElement)) {
+    walk_xml_elements_dyn(root, &mut visit);
 }
 
 /// Extracts all text nodes (including CDATA decoded by the XML parser) and
@@ -1730,7 +1690,8 @@ fn decode_html_and_xml_entities(text: &str) -> String {
                     .map(|ch| std::borrow::Cow::Owned(ch.to_string()))
             }
             _ if !entity.is_empty() && entity.bytes().all(|b| b.is_ascii_alphanumeric()) => {
-                weavon::shared::named_entity(&format!("{entity};")).map(std::borrow::Cow::Borrowed)
+                weavon::shared::named_entity(&weavon_data::concat2(entity, ";"))
+                    .map(std::borrow::Cow::Borrowed)
             }
             _ => None,
         };

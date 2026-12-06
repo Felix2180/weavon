@@ -34,8 +34,13 @@ fn list(value: &Value) -> Decoded<&[Value]> {
     }
 }
 
-fn list_of<T>(value: &Value, item: impl Fn(&Value) -> Decoded<T>) -> Decoded<Vec<T>> {
-    list(value)?.iter().map(item).collect()
+fn list_of<T>(value: &Value, item: fn(&Value) -> Decoded<T>) -> Decoded<Vec<T>> {
+    let items = list(value)?;
+    let mut out = Vec::with_capacity(items.len());
+    for v in items {
+        out.push(item(v)?);
+    }
+    Some(out)
 }
 
 fn tuple<const N: usize>(value: &Value) -> Decoded<&[Value; N]> {
@@ -69,13 +74,16 @@ fn record<'a, const N: usize>(
 fn string(value: &Value) -> Decoded<Text> {
     match value {
         Value::Str(text) => Some(text.clone()),
-        Value::List(items) => items
-            .iter()
-            .map(|item| match item {
-                Value::Char(c) => Some(*c),
-                _ => None,
-            })
-            .collect(),
+        Value::List(items) => {
+            let mut out = Text::default();
+            for item in items {
+                let Value::Char(c) = item else {
+                    return None;
+                };
+                out.push(*c);
+            }
+            Some(out)
+        }
         _ => None,
     }
 }

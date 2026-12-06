@@ -2,7 +2,7 @@
 //! cross-references, citation lockfiles, the clean tree for a language
 //! model and the structured diagnostics. Compat mode does not call them.
 
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, is_separator};
 use std::sync::{Mutex, PoisonError};
@@ -129,9 +129,9 @@ pub(super) fn alias_extracted_latex_svgs(dir: &str, context: &mut Context) {
         .map(|(key, item)| {
             let safe_key = weavon_archive::media::sanitize_media_path(key, &item.contents);
             let aliased = if clean_dir.is_empty() {
-                format!("/{safe_key}")
+                weavon_data::concat2("/", &safe_key)
             } else {
-                format!("{clean_dir}/{safe_key}")
+                weavon_data::concat3(&*clean_dir, "/", &safe_key)
             };
             (
                 aliased,
@@ -153,7 +153,7 @@ pub(super) fn alias_extracted_latex_svgs(dir: &str, context: &mut Context) {
 /// to disk (relative to `--extract-media` or the `-o` output directory) so
 /// emitted `\includegraphics{media/diagram-*.png}` paths do not dangle.
 pub(super) fn write_latex_media_pngs(
-    before_keys: &BTreeSet<String>,
+    before_keys: &HashSet<String>,
     settings: &Settings,
     output: Option<&str>,
     context: &mut Context,
@@ -181,7 +181,7 @@ pub(super) fn write_latex_media_pngs(
         let prefix = if clean_dir.is_empty() {
             "/".to_owned()
         } else {
-            format!("{clean_dir}/")
+            weavon_data::concat2(clean_dir, "/")
         };
         for (key, bytes) in pngs {
             let rel_path = key

@@ -74,19 +74,20 @@ impl Writer<'_> {
             Block::Plain(ils) | Block::Para(ils)
                 if ils.iter().any(|i| matches!(i, Inline::LineBreak)) =>
             {
-                vcat(
-                    ils.split(|i| matches!(i, Inline::LineBreak))
-                        .map(|line| self.inlines(line, depth).map(|doc| prefixed("| ", doc)))
-                        .collect::<Result<Vec<_>>>()?,
-                )
+                let mut out = Vec::new();
+                for line in ils.split(|i| matches!(i, Inline::LineBreak)) {
+                    out.push(prefixed("| ", self.inlines(line, depth)?));
+                }
+                vcat(out)
             }
             Block::Plain(ils) | Block::Para(ils) => self.inlines(ils, depth)?,
-            Block::LineBlock(lines) => vcat(
-                lines
-                    .iter()
-                    .map(|line| self.inlines(line, depth).map(|doc| prefixed("| ", doc)))
-                    .collect::<Result<Vec<_>>>()?,
-            ),
+            Block::LineBlock(lines) => {
+                let mut out = Vec::with_capacity(lines.len());
+                for line in lines {
+                    out.push(prefixed("| ", self.inlines(line, depth)?));
+                }
+                vcat(out)
+            }
             Block::Header(b) => {
                 let (level, attr, ils) = &**b;
                 if ils.is_empty() {
@@ -218,6 +219,16 @@ impl Writer<'_> {
         items: &[Vec<Block>],
         depth: usize,
         marker: impl Fn(usize) -> String,
+    ) -> Result<Doc> {
+        self.list_dyn(items, depth, &marker)
+    }
+
+    #[inline(never)]
+    fn list_dyn(
+        &mut self,
+        items: &[Vec<Block>],
+        depth: usize,
+        marker: &dyn Fn(usize) -> String,
     ) -> Result<Doc> {
         let markers: Vec<_> = (0..items.len()).map(marker).collect();
         let width = markers.iter().map(String::len).max().unwrap_or(0) + 1;

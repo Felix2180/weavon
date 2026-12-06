@@ -161,18 +161,17 @@ struct Notebook<'a> {
 
 impl Notebook<'_> {
     fn attrs(&mut self, metadata: Object<'_>, strings: bool) -> Result<Vec<(Text, Text)>> {
-        metadata
-            .into_iter()
-            .map(|(key, value)| {
-                let text = if let Some(text) = value.as_str().filter(|_| strings) {
-                    charge(&mut self.budget, 1 + text.len())?;
-                    Text::new(text)
-                } else {
-                    encode(value, NumberFormat::Compact, &mut self.budget)?.into()
-                };
-                Ok((key.into(), text))
-            })
-            .collect()
+        let mut out = Vec::new();
+        for (key, value) in metadata {
+            let text = if let Some(text) = value.as_str().filter(|_| strings) {
+                charge(&mut self.budget, 1 + text.len())?;
+                Text::new(text)
+            } else {
+                encode(value, NumberFormat::Compact, &mut self.budget)?.into()
+            };
+            out.push((key.into(), text));
+        }
+        Ok(out)
     }
 
     fn cell(&mut self, cell: &Object<'_>, language: &str, legacy: bool) -> Result<Block> {

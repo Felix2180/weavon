@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, is_separator};
 
 use weavon::ast::{Inline, MetaValue, Pandoc};
@@ -23,9 +23,9 @@ pub(super) fn load_highlight_theme(
         return Ok(None);
     }
     if !style.ends_with(".theme") {
-        return Err(Error::Option(
-            format!("Unknown highlight-style {style}").into(),
-        ));
+        return Err(crate::opt_err_fmt(format_args!(
+            "Unknown highlight-style {style}"
+        )));
     }
     let (bytes, _) = read_theme(style, read)?;
     Ok(Some(weavon::LoadedFile {
@@ -53,7 +53,7 @@ fn read_theme(
         .ok()
         .and_then(|text| weavon_highlight::Style::from_json(text).ok())
         .ok_or_else(|| {
-            Error::Option(format!("Could not read highlighting theme {style}").into())
+            crate::opt_err_fmt(format_args!("Could not read highlighting theme {style}"))
         })?;
     Ok((bytes, theme))
 }
@@ -70,8 +70,8 @@ pub(super) fn extract_media(
     settings: &Settings,
     context: &mut Context,
 ) -> Result<()> {
-    let mut url_to_key: BTreeMap<String, String> = BTreeMap::new();
-    let mut missing_urls: BTreeSet<String> = BTreeSet::new();
+    let mut url_to_key: HashMap<String, String> = HashMap::new();
+    let mut missing_urls: HashSet<String> = HashSet::new();
 
     // Step 1: Collect image URLs referenced in the document and populate
     // `context.media` for `data:` URIs and (outside `--sandbox`) local files.
@@ -97,7 +97,7 @@ pub(super) fn extract_media(
         .iter()
         .map(|(_, item)| item.contents.len() as u64)
         .sum();
-    let mut seen_urls: BTreeSet<String> = BTreeSet::new();
+    let mut seen_urls: HashSet<String> = HashSet::new();
 
     for url in doc_urls {
         if !seen_urls.insert(url.clone()) {
@@ -115,7 +115,7 @@ pub(super) fn extract_media(
                 fetched_total = fetched_total.saturating_add(bytes.len() as u64);
                 let digest = weavon_archive::media::sha1_hex(&bytes);
                 let key = match extension_for_mime(&mime) {
-                    Some(ext) => format!("{digest}.{ext}"),
+                    Some(ext) => weavon_data::concat3(&digest, ".", ext),
                     None => digest,
                 };
                 context.media.insert(
@@ -152,13 +152,13 @@ pub(super) fn extract_media(
             } else if let Some(ext) =
                 weavon_archive::media::mime_from_extension(&path).and_then(extension_for_mime)
             {
-                format!("{}.{ext}", weavon_archive::media::sha1_hex(&bytes))
+                weavon_data::concat3(&(weavon_archive::media::sha1_hex(&bytes)), ".", ext)
             } else {
                 let key = weavon_archive::media::hashed_media_path(&path, &bytes);
                 if key.contains('.') {
                     key.into_string()
                 } else {
-                    format!("{key}.so")
+                    weavon_data::concat2(&key, ".so")
                 }
             };
             context.media.insert(
@@ -185,14 +185,14 @@ pub(super) fn extract_media(
         .map(|(k, v)| (k.to_string(), v.contents.clone()))
         .collect();
     let clean_dir = dir.trim_end_matches(is_separator);
-    let mut rewrites: BTreeMap<String, String> = BTreeMap::new();
+    let mut rewrites: HashMap<String, String> = HashMap::new();
 
     for (key, bytes) in entries {
         let safe_key = weavon_archive::media::sanitize_media_path(&key, &bytes);
         let ast_target = if clean_dir.is_empty() {
-            format!("/{safe_key}")
+            weavon_data::concat2("/", &safe_key)
         } else {
-            format!("{clean_dir}/{safe_key}")
+            weavon_data::concat3(clean_dir, "/", &safe_key)
         };
         let log_target = ast_target.strip_prefix("./").unwrap_or(ast_target.as_str());
         context.report(LogMessage::Extracting(log_target.into()));
@@ -213,8 +213,8 @@ pub(super) fn extract_media(
     // Step 3: Rewrite extracted image URLs and replace missing local images.
     if !rewrites.is_empty() || !missing_urls.is_empty() {
         struct MediaRewriter<'a> {
-            rewrites: &'a BTreeMap<String, String>,
-            missing: &'a BTreeSet<String>,
+            rewrites: &'a HashMap<String, String>,
+            missing: &'a HashSet<String>,
         }
         impl weavon::ast::walk::VisitorMut for MediaRewriter<'_> {
             fn inline(&mut self, inline: &mut Inline) {
@@ -406,9 +406,9 @@ pub fn print_highlight_style(
         return Ok(builtin.to_json().into_bytes());
     }
     if !style.ends_with(".theme") {
-        return Err(Error::Option(
-            format!("Unknown highlight-style {style}").into(),
-        ));
+        return Err(crate::opt_err_fmt(format_args!(
+            "Unknown highlight-style {style}"
+        )));
     }
     let (_, theme) = read_theme(style, read)?;
     Ok(theme.to_json().into_bytes())
@@ -474,12 +474,12 @@ pub(super) fn abbreviations(
 /// one stays blocked.
 #[derive(Debug, Default)]
 pub struct SandboxHost {
-    permitted: BTreeSet<String>,
+    permitted: HashSet<String>,
     /// The font files that the caller names. Only regular files read.
-    fonts: BTreeSet<String>,
+    fonts: HashSet<String>,
     /// The font packs of the user data folder. A pack reads only when it is
     /// a regular file in the font pack folder after all links.
-    font_packs: BTreeSet<String>,
+    font_packs: HashSet<String>,
     extract_media: Option<String>,
 }
 
@@ -487,7 +487,7 @@ pub struct SandboxHost {
 /// the `-V` and `-M` values of [`weavon_pdf::EMBEDDED_FONT_FIELDS`] (also
 /// from a defaults file) that name font files. The document metadata is not
 /// in `settings`, so it never adds a file.
-fn caller_font_files(settings: &Settings) -> BTreeSet<String> {
+fn caller_font_files(settings: &Settings) -> HashSet<String> {
     fn json_texts(value: &VarJson, out: &mut Vec<String>) {
         match value {
             VarJson::String(text) => out.push(text.clone()),
@@ -545,7 +545,7 @@ impl SandboxHost {
     /// named file and a highlighting theme file. Templates are read past
     /// this host (`TemplateFiles`).
     pub fn new(settings: &Settings, inputs: &[String], data_dir: &str) -> Self {
-        let mut permitted: BTreeSet<String> = inputs
+        let mut permitted: HashSet<String> = inputs
             .iter()
             .chain(&settings.metadata_files)
             .chain(&settings.css)
@@ -687,7 +687,10 @@ impl weavon::Host for SandboxHost {
         } else {
             Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
-                format!("{root_dir}: media extraction path is not permitted in sandbox"),
+                weavon_data::concat2(
+                    root_dir,
+                    ": media extraction path is not permitted in sandbox",
+                ),
             ))
         }
     }
@@ -745,9 +748,9 @@ impl weavon::Host for SandboxHost {
 /// gets no second separator.
 pub fn data_path(data_dir: &str, rest: &str) -> String {
     if data_dir.is_empty() || data_dir.ends_with(is_separator) {
-        format!("{data_dir}{rest}")
+        weavon_data::concat2(data_dir, rest)
     } else {
-        format!("{data_dir}/{rest}")
+        weavon_data::concat3(data_dir, "/", rest)
     }
 }
 
@@ -758,7 +761,7 @@ pub fn data_file(data_dir: &str, folder: &str, name: &str) -> String {
     if keeps_own_root(name) {
         name.to_owned()
     } else {
-        data_path(data_dir, &format!("{folder}/{name}"))
+        data_path(data_dir, &weavon_data::concat3(folder, "/", name))
     }
 }
 
@@ -851,13 +854,13 @@ pub(super) fn read_pdf_file(path: &str, max_bytes: usize, flag_label: &str) -> R
             .open(path)
             .map_err(|err| {
                 if err.raw_os_error() == Some(nix::errno::Errno::ELOOP as i32) {
-                    Error::Pdf(
-                        format!("{path}: symbolic links are not permitted for {flag_label}").into(),
-                    )
+                    crate::pdf_err_fmt(format_args!(
+                        "{path}: symbolic links are not permitted for {flag_label}"
+                    ))
                 } else {
-                    Error::Pdf(
-                        format!("{path}: cannot open PDF file for {flag_label}: {err}").into(),
-                    )
+                    crate::pdf_err_fmt(format_args!(
+                        "{path}: cannot open PDF file for {flag_label}: {err}"
+                    ))
                 }
             })?
     };
@@ -865,35 +868,41 @@ pub(super) fn read_pdf_file(path: &str, max_bytes: usize, flag_label: &str) -> R
     #[cfg(not(unix))]
     let file = {
         let lmeta = std::fs::symlink_metadata(path).map_err(|err| {
-            Error::Pdf(format!("{path}: cannot stat PDF file for {flag_label}: {err}").into())
+            crate::pdf_err_fmt(format_args!(
+                "{path}: cannot stat PDF file for {flag_label}: {err}"
+            ))
         })?;
         if lmeta.file_type().is_symlink() {
-            return Err(Error::Pdf(
-                format!("{path}: symbolic links are not permitted for {flag_label}").into(),
-            ));
+            return Err(crate::pdf_err_fmt(format_args!(
+                "{path}: symbolic links are not permitted for {flag_label}"
+            )));
         }
         std::fs::File::open(path).map_err(|err| {
-            Error::Pdf(format!("{path}: cannot open PDF file for {flag_label}: {err}").into())
+            crate::pdf_err_fmt(format_args!(
+                "{path}: cannot open PDF file for {flag_label}: {err}"
+            ))
         })?
     };
 
     let meta = file.metadata().map_err(|err| {
-        Error::Pdf(format!("{path}: cannot inspect PDF file for {flag_label}: {err}").into())
+        crate::pdf_err_fmt(format_args!(
+            "{path}: cannot inspect PDF file for {flag_label}: {err}"
+        ))
     })?;
     if meta.is_dir() {
-        return Err(Error::Pdf(
-            format!("{path}: directories are not permitted for {flag_label}").into(),
-        ));
+        return Err(crate::pdf_err_fmt(format_args!(
+            "{path}: directories are not permitted for {flag_label}"
+        )));
     }
     if !meta.is_file() {
-        return Err(Error::Pdf(
-            format!("{path}: only regular files are permitted for {flag_label}").into(),
-        ));
+        return Err(crate::pdf_err_fmt(format_args!(
+            "{path}: only regular files are permitted for {flag_label}"
+        )));
     }
     if meta.len() > max_bytes as u64 {
-        return Err(Error::Pdf(
-            format!("{path}: PDF file exceeds the {max_bytes}-byte limit for {flag_label}").into(),
-        ));
+        return Err(crate::pdf_err_fmt(format_args!(
+            "{path}: PDF file exceeds the {max_bytes}-byte limit for {flag_label}"
+        )));
     }
 
     let limit = u64::try_from(max_bytes)
@@ -901,12 +910,14 @@ pub(super) fn read_pdf_file(path: &str, max_bytes: usize, flag_label: &str) -> R
         .saturating_add(1);
     let mut bytes = Vec::new();
     file.take(limit).read_to_end(&mut bytes).map_err(|err| {
-        Error::Pdf(format!("{path}: cannot read PDF file for {flag_label}: {err}").into())
+        crate::pdf_err_fmt(format_args!(
+            "{path}: cannot read PDF file for {flag_label}: {err}"
+        ))
     })?;
     if bytes.len() > max_bytes {
-        return Err(Error::Pdf(
-            format!("{path}: PDF file exceeds the {max_bytes}-byte limit for {flag_label}").into(),
-        ));
+        return Err(crate::pdf_err_fmt(format_args!(
+            "{path}: PDF file exceeds the {max_bytes}-byte limit for {flag_label}"
+        )));
     }
     Ok(bytes)
 }

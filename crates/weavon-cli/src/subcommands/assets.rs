@@ -15,7 +15,7 @@
 //! Strict image-dimension (`MAX_IMAGE_DIM`, `MAX_IMAGE_PIXELS`) and byte-size
 //! (`MAX_ASSET_INPUT_BYTES`) budgets protect against image bombs and OOMs.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
@@ -105,7 +105,7 @@ struct EmittedAsset {
 }
 
 struct OptimizerState {
-    by_hash: HashMap<String, EmittedAsset>,
+    by_hash: Vec<(String, EmittedAsset)>,
     stats: AssetOptStats,
 }
 
@@ -144,7 +144,7 @@ impl AssetOptimizer {
             read_policy,
             max_image_width: max_image_width.clamp(1, MAX_IMAGE_DIM),
             state: Mutex::new(OptimizerState {
-                by_hash: HashMap::new(),
+                by_hash: Vec::new(),
                 stats: AssetOptStats::default(),
             }),
         }
@@ -161,8 +161,8 @@ impl AssetOptimizer {
             .lock()
             .map(|s| {
                 s.by_hash
-                    .values()
-                    .map(|asset| format!("assets/{}", asset.file_name))
+                    .iter()
+                    .map(|(_, asset)| weavon_data::concat2("assets/", &(asset.file_name)))
                     .collect()
             })
             .unwrap_or_default()
@@ -248,7 +248,8 @@ impl AssetOptimizer {
             guard.stats.references += 1;
             guard.stats.bytes_before = guard.stats.bytes_before.saturating_add(before_len);
 
-            if let Some(existing) = guard.by_hash.get(&digest).cloned() {
+            if let Some((_, existing)) = guard.by_hash.iter().find(|(k, _)| *k == digest) {
+                let existing = existing.clone();
                 guard.stats.deduplicated += 1;
                 existing
             } else {
@@ -258,7 +259,7 @@ impl AssetOptimizer {
                     return Ok(None);
                 };
                 let short_hash = &digest[..16.min(digest.len())];
-                let file_name = format!("{short_hash}.{out_ext}");
+                let file_name = weavon_data::concat3(short_hash, ".", out_ext);
                 self.emit_asset_confined(&file_name, &optimized)?;
 
                 guard.stats.unique += 1;
@@ -275,7 +276,7 @@ impl AssetOptimizer {
                     mime,
                     bytes: optimized,
                 };
-                guard.by_hash.insert(digest, asset.clone());
+                guard.by_hash.push((digest, asset.clone()));
                 asset
             }
         };
@@ -304,9 +305,9 @@ impl AssetOptimizer {
             && name_comps.next().is_none()
             && !file_name.contains(['/', '\\', '\0']);
         if !valid_name {
-            return Err(Error::Option(
-                format!("weavon build: invalid optimized asset filename '{file_name}'").into(),
-            ));
+            return Err(crate::opt_err_fmt(format_args!(
+                "weavon build: invalid optimized asset filename '{file_name}'"
+            )));
         }
 
         let canonical_root = super::batch::resolve_real_path_pub(&self.approved_output_root)
@@ -333,14 +334,11 @@ impl AssetOptimizer {
             .strip_prefix(&self.approved_output_root)
             .or_else(|_| self.assets_dir.strip_prefix(&canonical_root))
             .map_err(|_| {
-                Error::Option(
-                    format!(
-                        "weavon build: assets directory '{}' escapes output directory '{}'",
-                        self.assets_dir.display(),
-                        canonical_root.display()
-                    )
-                    .into(),
-                )
+                crate::opt_err_fmt(format_args!(
+                    "weavon build: assets directory '{}' escapes output directory '{}'",
+                    self.assets_dir.display(),
+                    canonical_root.display()
+                ))
             })?;
         let mut probe = canonical_root.clone();
         for comp in rel_assets.components() {
@@ -350,25 +348,19 @@ impl AssetOptimizer {
                     if let Ok(meta) = std::fs::symlink_metadata(&probe)
                         && meta.file_type().is_symlink()
                     {
-                        return Err(Error::Option(
-                            format!(
-                                "weavon build: assets directory '{}' traverses symlink '{}'",
-                                self.assets_dir.display(),
-                                probe.display()
-                            )
-                            .into(),
-                        ));
+                        return Err(crate::opt_err_fmt(format_args!(
+                            "weavon build: assets directory '{}' traverses symlink '{}'",
+                            self.assets_dir.display(),
+                            probe.display()
+                        )));
                     }
                 }
                 Component::CurDir => {}
                 _ => {
-                    return Err(Error::Option(
-                        format!(
-                            "weavon build: assets directory '{}' escapes output directory",
-                            self.assets_dir.display()
-                        )
-                        .into(),
-                    ));
+                    return Err(crate::opt_err_fmt(format_args!(
+                        "weavon build: assets directory '{}' escapes output directory",
+                        self.assets_dir.display()
+                    )));
                 }
             }
         }
@@ -388,27 +380,21 @@ impl AssetOptimizer {
             weavon::error::io_error(&resolved_assets.to_string_lossy(), "canonicalize", &error)
         })?;
         if !canon_assets.starts_with(&canon_root_after) {
-            return Err(Error::Option(
-                format!(
-                    "weavon build: assets directory '{}' escapes output directory '{}'",
-                    canon_assets.display(),
-                    canon_root_after.display()
-                )
-                .into(),
-            ));
+            return Err(crate::opt_err_fmt(format_args!(
+                "weavon build: assets directory '{}' escapes output directory '{}'",
+                canon_assets.display(),
+                canon_root_after.display()
+            )));
         }
 
         let dest_path = canon_assets.join(file_name);
         if let Ok(meta) = std::fs::symlink_metadata(&dest_path)
             && meta.file_type().is_symlink()
         {
-            return Err(Error::Option(
-                format!(
-                    "weavon build: refusing to overwrite symlink asset '{}'",
-                    dest_path.display()
-                )
-                .into(),
-            ));
+            return Err(crate::opt_err_fmt(format_args!(
+                "weavon build: refusing to overwrite symlink asset '{}'",
+                dest_path.display()
+            )));
         }
         super::batch::ensure_within_root_pub(
             &canon_root_after,

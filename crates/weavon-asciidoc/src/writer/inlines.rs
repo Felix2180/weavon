@@ -80,7 +80,7 @@ impl Renderer<'_> {
                 } else {
                     body
                 };
-                literal(format!("{mark}{body}{mark}"))
+                literal(weavon_data::concat3(mark, &body, mark))
             }
             Inline::SmallCaps(body) => wrap("[smallcaps]#", body, "#"),
             Inline::Cite(b) => {
@@ -103,19 +103,25 @@ impl Renderer<'_> {
                 } else {
                     escape(code, false, in_table)
                 };
-                literal(format!("`{value}`"))
+                literal(weavon_data::concat3("`", &value, "`"))
             }
             Inline::Math(MathType::InlineMath, value) if self.dialect == Dialect::Legacy => {
-                literal(format!("latexmath:[${value}$]"))
+                literal(weavon_data::concat3("latexmath:[$", value, "$]"))
             }
-            Inline::Math(MathType::InlineMath, value) => literal(format!("latexmath:[{value}]")),
+            Inline::Math(MathType::InlineMath, value) => {
+                literal(weavon_data::concat3("latexmath:[", value, "]"))
+            }
             Inline::Math(MathType::DisplayMath, value) => {
                 let value = if self.dialect == Dialect::Legacy {
-                    format!("\\[{value}\\]")
+                    weavon_data::concat3("\\[", value, "\\]")
                 } else {
                     value.to_string()
                 };
-                literal(format!("[latexmath]\n++++\n{value}\n++++"))
+                literal(weavon_data::concat3(
+                    "[latexmath]\n++++\n",
+                    &value,
+                    "\n++++",
+                ))
             }
             Inline::RawInline(b) if b.0.0.eq_ignore_ascii_case("asciidoc") => {
                 let (_, value) = &**b;
@@ -141,18 +147,26 @@ impl Renderer<'_> {
                     return self.inlines(body, in_link, in_table);
                 }
                 if body.is_empty() && !attr.id.is_empty() && self.options.native_features {
-                    return literal(format!("[[{}]]", attr.id));
+                    return literal(weavon_data::concat3("[[", &(attr.id), "]]"));
                 }
                 let mut styles = Vec::new();
                 if !attr.id.is_empty() {
-                    styles.push(format!("#{}", attr.id));
+                    styles.push(weavon_data::concat2("#", &(attr.id)));
                 }
-                styles.extend(attr.classes.iter().map(|class| format!(".{class}")));
+                styles.extend(
+                    attr.classes
+                        .iter()
+                        .map(|class| weavon_data::concat2(".", class)),
+                );
                 let mark = if adjacent { "##" } else { "#" };
                 if attr.id.is_empty() && attr.classes == ["mark"] {
                     wrap(mark, body, mark)
                 } else {
-                    wrap(&format!("[{}]{mark}", styles.join(" ")), body, mark)
+                    wrap(
+                        &weavon_data::concat4("[", &(styles.join(" ")), "]", mark),
+                        body,
+                        mark,
+                    )
                 }
             }
         }
@@ -169,14 +183,14 @@ impl Renderer<'_> {
             return literal(url.strip_prefix("mailto:").unwrap_or(url));
         }
         let prefix = if explicit {
-            format!("link:++{url}++[")
+            weavon_data::concat3("link:++", url, "++[")
         } else if ["http://", "https://", "ftp://", "mailto:"]
             .iter()
             .any(|prefix| url.starts_with(prefix))
         {
-            format!("{url}[")
+            weavon_data::concat2(url, "[")
         } else {
-            format!("link:{url}[")
+            weavon_data::concat3("link:", url, "[")
         };
         hcat([
             literal(prefix),
@@ -215,9 +229,11 @@ impl Renderer<'_> {
         let options = if options.is_empty() {
             String::new()
         } else {
-            format!(",{}", options.join(","))
+            weavon_data::concat2(",", &(options.join(",")))
         };
-        literal(format!("{prefix}{}[", target.url)) + alt + literal(format!("{options}]"))
+        literal(weavon_data::concat3(prefix, &(target.url), "["))
+            + alt
+            + literal(format!("{options}]"))
     }
 }
 

@@ -53,7 +53,7 @@ pub(crate) fn write(
             .map(weavon_core::shared::stringify_meta)
         && !prefix.is_empty()
     {
-        state.vim_prefix = format!("{prefix}-");
+        state.vim_prefix = weavon_data::concat2(&prefix, "-");
     }
     state.top_level = true;
     let body = state.blocks(&doc.blocks)?;
@@ -229,7 +229,7 @@ fn textile_attributes(attr: &Attr) -> String {
         text.push_str(&format!("{{{style}}}"));
     }
     if let Some(lang) = attr.get("lang") {
-        text.push_str(&format!("[{lang}]"));
+        text.push_str(&weavon_data::concat3("[", lang, "]"));
     }
     text
 }

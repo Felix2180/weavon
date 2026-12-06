@@ -10,44 +10,13 @@ use super::document::write_output;
 use crate::convert::RunHooks;
 use crate::settings::Settings;
 
-pub(super) const USAGE: &str = "\
-Usage: weavon audit [INPUT] --to FORMAT [OPTIONS]
-
-Converts a document in memory and reports the content that the conversion
-to FORMAT drops, degrades or flattens, with the source line and column of
-each element. It writes no output file. With no input, it reads standard
-input.
-
-Options:
-  -t, --to FORMAT            The output format to audit, for example plain,
-                             docx or pdf. This option is necessary.
-  -f, --from FORMAT          The input format.
-      --format FORM          human, json or sarif (SARIF 2.1.0). The
-                             default is human.
-      --fail-on LEVEL        dropped, degraded, any or never. The default
-                             is dropped.
-      --track-changes MODE   accept, reject or all, for DOCX input. The
-                             default is accept.
-      --sandbox              Read no file other than the input.
-  -h, --help                 Show this text.
-
-The exit code is 1 when an event has the --fail-on level or higher.
-";
-
-const KNOWN: &[&str] = &[
-    "to",
-    "from",
-    "format",
-    "fail-on",
-    "track-changes",
-    "sandbox",
-    "help",
-];
+const KNOWN: &str = "to from format fail-on track-changes sandbox help";
 
 fn option_error(text: String) -> Error {
     Error::Option(text.into())
 }
 
+#[inline(never)]
 pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let mut args = Args::new("audit", KNOWN, arguments);
     let mut settings = Settings::default();

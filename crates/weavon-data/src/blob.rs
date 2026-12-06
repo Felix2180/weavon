@@ -21,13 +21,22 @@ pub fn inflate_zlib(bytes: &[u8]) -> io::Result<Vec<u8>> {
 /// Returns the text at `slot`, or an empty string if the slot is invalid.
 pub(crate) fn text(slot: usize) -> &'static str {
     static CACHE: OnceLock<Box<[OnceLock<String>]>> = OnceLock::new();
-    let Some(&(group, start, end)) = SLOTS.get(slot) else {
+    let Some(&end) = SLOTS.get(slot) else {
         return "";
+    };
+    let group = GROUPS.partition_point(|&(_, _, _, end_slot)| usize::from(end_slot) <= slot);
+    let group_first_slot = group
+        .checked_sub(1)
+        .and_then(|prev| GROUPS.get(prev))
+        .map_or(0, |&(_, _, _, end_slot)| usize::from(end_slot));
+    let start = if slot == group_first_slot {
+        0
+    } else {
+        SLOTS.get(slot - 1).copied().unwrap_or(0)
     };
     let cache = CACHE.get_or_init(|| (0..GROUPS.len()).map(|_| OnceLock::new()).collect());
     let load = || {
-        let group = usize::from(group);
-        let &(first, last, len) = GROUPS.get(group)?;
+        let &(first, last, len, _) = GROUPS.get(group)?;
         let cell = cache.get(group)?;
         let text = cell.get_or_init(|| {
             let mut text = String::with_capacity(len as usize);

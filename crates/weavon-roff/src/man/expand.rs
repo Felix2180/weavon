@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -15,7 +14,7 @@ pub(super) fn expand(lines: Vec<Line>, size: usize, ctx: &mut Context) -> Result
     let mut expander = Expander {
         depth: ctx.limits.max_nesting_depth.min(64),
         ctx,
-        macros: HashMap::new(),
+        macros: Vec::new(),
         strings: [("lq", "“"), ("rq", "”"), ("Tm", "™"), ("R", "®")]
             .into_iter()
             .map(|(name, text)| (name.into(), text.into()))
@@ -38,8 +37,8 @@ pub(super) fn expand(lines: Vec<Line>, size: usize, ctx: &mut Context) -> Result
 struct Expander<'a> {
     depth: usize,
     ctx: &'a mut Context,
-    macros: HashMap<String, Vec<Line>>,
-    strings: HashMap<String, String>,
+    macros: Vec<(String, Vec<Line>)>,
+    strings: Vec<(String, String)>,
     bytes: usize,
     operations: usize,
     // These limits cap total expansion even when includes add fuel.
@@ -103,7 +102,7 @@ impl Expander<'_> {
                 .and_then(|value| value.split_once('\''))
             {
                 out.push(
-                    if self.macros.contains_key(key) || self.strings.contains_key(key) {
+                    if self.get_macro(key).is_some() || self.get_string(key).is_some() {
                         '1'
                     } else {
                         '0'
@@ -132,13 +131,17 @@ impl Expander<'_> {
         }
     }
 
+    fn get_macro(&self, key: &str) -> Option<&Vec<Line>> {
+        self.macros.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    fn get_string(&self, key: &str) -> Option<&String> {
+        self.strings.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
     fn lookup_string(&mut self, key: &str, line: &Line, level: usize) -> Result<String> {
-        self.charge(
-            self.strings.get(key).map_or(0, String::len),
-            line,
-            level + 1,
-        )?;
-        if let Some(text) = self.strings.get(key).cloned() {
+        self.charge(self.get_string(key).map_or(0, String::len), line, level + 1)?;
+        if let Some(text) = self.get_string(key).cloned() {
             self.interpolate(&text, line, level + 1)
         } else {
             Ok(String::new())
@@ -177,12 +180,15 @@ impl Expander<'_> {
                         index += 1;
                     }
                     if mac == "am" {
-                        self.macros
-                            .entry(key.into())
-                            .or_default()
-                            .extend_from_slice(&lines[start..index]);
+                        if let Some((_, body)) = self.macros.iter_mut().find(|(k, _)| k == key) {
+                            body.extend_from_slice(&lines[start..index]);
+                        } else {
+                            self.macros.push((key.into(), lines[start..index].to_vec()));
+                        }
+                    } else if let Some((_, body)) = self.macros.iter_mut().find(|(k, _)| k == key) {
+                        *body = lines[start..index].to_vec();
                     } else {
-                        self.macros.insert(key.into(), lines[start..index].to_vec());
+                        self.macros.push((key.into(), lines[start..index].to_vec()));
                     }
                     index = index.saturating_add(1);
                 }
@@ -191,9 +197,16 @@ impl Expander<'_> {
                     let value = value.trim_start();
                     let value = value.strip_prefix('"').unwrap_or(value);
                     if mac == "as" {
-                        self.strings.entry(key.into()).or_default().push_str(value);
+                        if let Some((_, slot)) = self.strings.iter_mut().find(|(k, _)| k == key) {
+                            slot.push_str(value);
+                        } else {
+                            self.strings.push((key.into(), value.into()));
+                        }
+                    } else if let Some((_, slot)) = self.strings.iter_mut().find(|(k, _)| k == key)
+                    {
+                        *slot = value.into();
                     } else {
-                        self.strings.insert(key.into(), value.into());
+                        self.strings.push((key.into(), value.into()));
                     }
                 }
                 "if" | "ie" | "el" => {
@@ -256,14 +269,14 @@ impl Expander<'_> {
                     }
                 }
                 "so" => self.include(&line, rest, level)?,
-                _ if self.macros.contains_key(mac) => {
-                    let bytes = self.macros.get(mac).map_or(0, |lines| {
+                _ if self.get_macro(mac).is_some() => {
+                    let bytes = self.get_macro(mac).map_or(0, |lines| {
                         lines.iter().fold(0usize, |bytes, line| {
                             bytes.saturating_add(line.text.len() + 1)
                         })
                     });
                     self.charge(bytes, &line, level + 1)?;
-                    if let Some(body) = self.macros.get(mac).cloned() {
+                    if let Some(body) = self.get_macro(mac).cloned() {
                         let parameters = args(rest).iter().map(|arg| arg.text).collect::<Vec<_>>();
                         self.replay(&body, Some(&parameters), level + 1, true)?;
                     }
@@ -325,7 +338,11 @@ impl Expander<'_> {
         for path in paths {
             let name = path.to_string_lossy();
             if self.active_includes.contains(&path) {
-                return Err(line.error(&format!("The roff include cycle returns to {name}.")));
+                return Err(line.error(&weavon_data::concat3(
+                    "The roff include cycle returns to ",
+                    &name,
+                    ".",
+                )));
             }
             let bytes = match self
                 .ctx

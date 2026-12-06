@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use weavon_ast::SortCold as _;
 
 use weavon_archive::media::{image_size_and_mime, mime_from_extension};
 use weavon_archive::xml::{self, XmlElement, XmlError, XmlLimits, XmlOptions};
@@ -32,7 +32,7 @@ struct Item<'a> {
 }
 
 fn archive_error(error: ArchiveError) -> Error {
-    Error::Parse(format!("Couldn't extract ePub file: {error}").into())
+    crate::parse_err_fmt(format_args!("Couldn't extract ePub file: {error}"))
 }
 
 fn entry(archive: &mut Archive<'_>, name: &str) -> Result<Vec<u8>> {
@@ -43,7 +43,7 @@ fn entry(archive: &mut Archive<'_>, name: &str) -> Result<Vec<u8>> {
 }
 
 fn missing(name: &str) -> Error {
-    Error::Parse(format!("No entry on path: {name}").into())
+    crate::parse_err_fmt(format_args!("No entry on path: {name}"))
 }
 
 fn utf8(bytes: &[u8]) -> Result<&str> {
@@ -62,7 +62,7 @@ fn document(bytes: &[u8], name: &str, limits: &XmlLimits) -> Result<XmlElement> 
     xml::parse(utf8(bytes)?, limits, XmlOptions::default())
         .map(|doc| doc.root)
         .map_err(|err| Error::Xml {
-            file: format!("'{name}'").into(),
+            file: weavon_data::concat3("'", &*name, "'").into(),
             message: err.format_pandoc(),
         })
 }
@@ -100,19 +100,19 @@ fn read(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<
             properties: item.attr_unqualified("properties").unwrap_or_default(),
         })
         .collect();
-    let by_id: HashMap<_, _> = items.iter().map(|item| (item.id, item)).collect();
+    let mut by_id: Vec<(&str, &Item)> = items.iter().map(|item| (item.id, item)).collect();
+    by_id.sort_cold_by_key(|&(id, _)| id);
     let spine: Vec<_> = package
         .child_local("spine")
         .into_iter()
         .flat_map(|spine| spine.children_local("itemref"))
         .filter_map(|item| {
-            by_id
-                .get(item.attr_unqualified("idref")?)
-                .copied()
-                .map(|entry| (entry, item))
+            let idref = item.attr_unqualified("idref")?;
+            let idx = by_id.binary_search_by_key(&idref, |&(id, _)| id).ok()?;
+            Some((by_id[idx].1, item))
         })
         .collect();
-    let basenames: HashSet<_> = spine
+    let basenames: Vec<_> = spine
         .iter()
         .map(|(item, _)| path::basename(item.href).replace(' ', "%20"))
         .collect();
@@ -124,7 +124,7 @@ fn read(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<
             .filter(|item| !item.mime.is_empty())
             .map(|item| (path::decode(item.href), item.mime))
             .collect(),
-        loaded: HashSet::new(),
+        loaded: Vec::new(),
     };
     let mut blocks = Vec::new();
     if let Some(cover) = cover(&items, metadata) {
@@ -136,7 +136,7 @@ fn read(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<
         )]));
     }
     let Some(Reader::Text(html)) = weavon_html_reader::reader("html") else {
-        return Err(Error::App("The HTML reader is unavailable.".into()));
+        return Err(crate::app_err("The HTML reader is unavailable."));
     };
     let table_limit = context.limits.max_table_cells;
     let mut remaining = table_limit;
@@ -178,7 +178,7 @@ fn read(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<
         let chapter = html.read(&sources, options, context);
         context.limits = original;
         let mut chapter = chapter?.blocks;
-        let used = tree::inspect(&chapter, std::iter::empty(), original.max_nesting_depth)?;
+        let used = tree::inspect(&chapter, None, original.max_nesting_depth)?;
         remaining = remaining.checked_sub(used).ok_or_else(|| {
             Error::Parse(
                 format!(
@@ -192,7 +192,7 @@ fn read(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<
         }
         let rename = |attr: &mut Attr| {
             if !attr.id.is_empty() {
-                attr.id = format!("{chapter_id}_{}", attr.id).into();
+                attr.id = weavon_data::concat3(&chapter_id, "_", &(attr.id)).into();
             }
         };
         walk_blocks_mut(&mut chapter, |block| {
@@ -254,7 +254,7 @@ fn remove_title_pages(blocks: &mut Vec<Block>) {
 }
 
 fn read_metadata(metadata: Option<&XmlElement>) -> Meta {
-    let mut values: HashMap<Text, Vec<_>> = HashMap::new();
+    let mut values: Vec<(Text, Vec<MetaValue>)> = Vec::new();
     for element in metadata.into_iter().flat_map(XmlElement::elements) {
         if element.name.ns.as_deref() != Some(DC) {
             continue;
@@ -266,29 +266,26 @@ fn read_metadata(metadata: Option<&XmlElement>) -> Meta {
             | "subject" | "type" => &element.name.local,
             _ => continue,
         };
-        values
-            .entry(Text::new(name))
-            .or_default()
-            .push(MetaValue::MetaInlines(vec![Inline::Str(
-                element.all_text(),
-            )]));
+        let entry = MetaValue::MetaInlines(vec![Inline::Str(element.all_text())]);
+        if let Some((_, list)) = values.iter_mut().find(|(k, _)| k.as_str() == name) {
+            list.push(entry);
+        } else {
+            values.push((Text::new(name), vec![entry]));
+        }
     }
-    Meta(
-        values
-            .into_iter()
-            .map(|(key, mut entries)| {
-                let value = if entries.len() == 1 {
-                    entries
-                        .pop()
-                        .unwrap_or_else(|| MetaValue::MetaList(Vec::new()))
-                } else {
-                    entries.reverse();
-                    MetaValue::MetaList(entries)
-                };
-                (key, value)
-            })
-            .collect(),
-    )
+    let mut map = std::collections::BTreeMap::new();
+    for (key, mut entries) in values {
+        let value = if entries.len() == 1 {
+            entries
+                .pop()
+                .unwrap_or_else(|| MetaValue::MetaList(Vec::new()))
+        } else {
+            entries.reverse();
+            MetaValue::MetaList(entries)
+        };
+        map.insert(key, value);
+    }
+    Meta(map)
 }
 
 fn cover<'a>(items: &'a [Item<'a>], metadata: Option<&XmlElement>) -> Option<&'a Item<'a>> {
@@ -311,19 +308,23 @@ fn cover<'a>(items: &'a [Item<'a>], metadata: Option<&XmlElement>) -> Option<&'a
         })
 }
 
-fn rewrite_link(url: &mut Text, chapter: &str, basenames: &HashSet<String>) {
+fn rewrite_link(url: &mut Text, chapter: &str, basenames: &[String]) {
     if path::external(url) {
         return;
     }
     if url == "#" {
         url.clear();
     } else if let Some(fragment) = url.strip_prefix('#') {
-        *url = format!("#{chapter}_{fragment}").into();
+        *url = weavon_data::concat4("#", chapter, "_", fragment).into();
     } else if let Some((target, fragment)) = url.split_once('#') {
         let target = path::basename(target);
-        let prefix = if basenames.contains(target) { "#" } else { "" };
-        *url = format!("{prefix}{target}_{fragment}").into();
-    } else if basenames.contains(url.as_str()) {
+        let prefix = if basenames.iter().any(|b| b == target) {
+            "#"
+        } else {
+            ""
+        };
+        *url = weavon_data::concat4(prefix, target, "_", fragment).into();
+    } else if basenames.iter().any(|b| b == url.as_str()) {
         url.insert(0, '#');
     }
 }
@@ -331,8 +332,8 @@ fn rewrite_link(url: &mut Text, chapter: &str, basenames: &HashSet<String>) {
 struct Media<'a, 'b> {
     archive: &'a mut Archive<'b>,
     dir: &'a str,
-    mime: HashMap<String, &'a str>,
-    loaded: HashSet<String>,
+    mime: Vec<(String, &'a str)>,
+    loaded: Vec<String>,
 }
 
 impl Media<'_, '_> {
@@ -343,7 +344,7 @@ impl Media<'_, '_> {
             return Ok(display);
         };
         let full_path = path::join(self.dir, &relative);
-        if self.loaded.contains(&display) {
+        if self.loaded.iter().any(|p| p == &display) {
             return Ok(display);
         }
         let Some(contents) = self.archive.read(&full_path).map_err(archive_error)? else {
@@ -351,8 +352,9 @@ impl Media<'_, '_> {
         };
         let mime = self
             .mime
-            .get(&relative)
-            .copied()
+            .iter()
+            .rfind(|(k, _)| k == &relative)
+            .map(|&(_, v)| v)
             .or_else(|| image_size_and_mime(&contents, Some(&display)).1)
             .or_else(|| mime_from_extension(&display))
             .unwrap_or("application/octet-stream");
@@ -363,7 +365,7 @@ impl Media<'_, '_> {
                 contents,
             },
         );
-        self.loaded.insert(display.clone());
+        self.loaded.push(display.clone());
         Ok(display)
     }
 }

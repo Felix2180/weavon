@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use weavon_ast::{Meta, Pandoc};
 use weavon_core::shared::{IdentifierSet, auto_identifier};
-use weavon_core::{Context, Error, Extension, ReaderOptions, Result, Sources};
+use weavon_core::{Context, Extension, ReaderOptions, Result, Sources};
 
 use crate::shared::STACK_LIMIT;
 
@@ -19,14 +19,14 @@ struct Parser<'a> {
     settings: HashMap<String, String>,
     macros: HashMap<String, String>,
     abbreviations: HashMap<String, String>,
-    keywords: HashMap<String, bool>,
+    keywords: Vec<(String, bool)>,
     custom_keywords: bool,
     select: Vec<String>,
     exclude: Vec<String>,
     custom_exclude: bool,
     titles: Vec<String>,
     targets: HashSet<String>,
-    notes: HashMap<String, Footnote>,
+    notes: Vec<(String, Footnote)>,
     active_notes: Vec<String>,
     active_macros: Vec<String>,
     active_includes: Vec<String>,
@@ -74,14 +74,14 @@ pub(super) fn read(
         settings: HashMap::new(),
         macros: HashMap::new(),
         abbreviations: HashMap::new(),
-        keywords: HashMap::from([("TODO".into(), false), ("DONE".into(), true)]),
+        keywords: vec![("TODO".into(), false), ("DONE".into(), true)],
         custom_keywords: false,
         select: vec!["export".into()],
         exclude: vec!["noexport".into()],
         custom_exclude: false,
         titles: Vec::new(),
         targets: HashSet::new(),
-        notes: HashMap::new(),
+        notes: Vec::new(),
         active_notes: Vec::new(),
         active_macros: Vec::new(),
         active_includes: Vec::new(),
@@ -136,7 +136,7 @@ impl Parser<'_> {
 
     fn check_depth(&self, depth: usize) -> Result<()> {
         if depth >= self.context.limits.max_nesting_depth.min(STACK_LIMIT) {
-            return Err(Error::Parse("Org content is nested too deeply.".into()));
+            return Err(crate::parse_err("Org content is nested too deeply."));
         }
         Ok(())
     }
@@ -154,6 +154,6 @@ fn charge_bytes(used: &mut u64, bytes: u64, limit: u64) -> Result<()> {
     *used = used
         .checked_add(bytes)
         .filter(|&total| total <= limit)
-        .ok_or_else(|| Error::Parse("Org input exceeds the size limit.".into()))?;
+        .ok_or_else(|| crate::parse_err("Org input exceeds the size limit."))?;
     Ok(())
 }

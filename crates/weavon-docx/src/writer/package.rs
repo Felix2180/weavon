@@ -1,6 +1,6 @@
 mod source;
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write;
 use weavon_ast::SortCold as _;
 
@@ -11,7 +11,7 @@ use weavon_archive::zip::{Archive, ArchiveError, ArchiveLimits, ArchiveWriter};
 use weavon_ast::Meta;
 use weavon_core::{Context, Error, Result, SourcePackage, WriterOptions};
 
-pub(super) use source::{IdKind, word_ids, write_source};
+pub(super) use source::{IdKind, for_each_word_id, write_source};
 
 use super::Renderer;
 use super::media::{fetch_url, is_file, is_web_url, resource_path};
@@ -27,171 +27,44 @@ const STYLES: &str = "word/styles.xml";
 const NUMBERING: &str = "word/numbering.xml";
 const RELS_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 
-const STANDARD_RELS: [(&str, &str); 8] = [
-    ("comments", "comments.xml"),
-    ("footnotes", "footnotes.xml"),
-    ("theme", "theme/theme1.xml"),
-    ("fontTable", "fontTable.xml"),
-    ("webSettings", "webSettings.xml"),
-    ("settings", "settings.xml"),
-    ("styles", "styles.xml"),
-    ("numbering", "numbering.xml"),
-];
+const STANDARD_RELS_COUNT: usize = 8;
+const STANDARD_RELS: &str = concat!(
+    "comments\0comments.xml\0footnotes\0footnotes.xml\0theme\0theme/theme1.xml\0",
+    "fontTable\0fontTable.xml\0webSettings\0webSettings.xml\0settings\0settings.xml\0",
+    "styles\0styles.xml\0numbering\0numbering.xml",
+);
 
-const TYPE_OVERRIDES: [(&str, &str); 12] = [
-    (
-        "word/webSettings.xml",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.webSettings+xml",
-    ),
-    (
-        NUMBERING,
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml",
-    ),
-    (
-        "word/settings.xml",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml",
-    ),
-    (
-        "word/theme/theme1.xml",
-        "application/vnd.openxmlformats-officedocument.theme+xml",
-    ),
-    (
-        "word/fontTable.xml",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml",
-    ),
-    (
-        "docProps/app.xml",
-        "application/vnd.openxmlformats-officedocument.extended-properties+xml",
-    ),
-    (
-        "docProps/core.xml",
-        "application/vnd.openxmlformats-package.core-properties+xml",
-    ),
-    (
-        "docProps/custom.xml",
-        "application/vnd.openxmlformats-officedocument.custom-properties+xml",
-    ),
-    (
-        STYLES,
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
-    ),
-    (
-        DOC,
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
-    ),
-    (
-        "word/comments.xml",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml",
-    ),
-    (
-        "word/footnotes.xml",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml",
-    ),
-];
+const OOXML_DOC_PREFIX: &str = "application/vnd.openxmlformats-officedocument.";
+
+fn pairs(table: &'static str) -> impl Iterator<Item = (&'static str, &'static str)> {
+    let mut it = table.split('\0');
+    std::iter::from_fn(move || Some((it.next()?, it.next()?)))
+}
+
+pub(super) fn override_mime(part: &str) -> Option<String> {
+    pairs(weavon_data::cold::get(
+        weavon_data::cold::DOCX_TYPE_OVERRIDES,
+    ))
+    .find(|(name, _)| *name == part)
+    .map(|(_, mime)| expand_mime(mime))
+}
+
+fn expand_mime(mime: &str) -> String {
+    match mime.strip_prefix('!') {
+        Some(full) => full.to_owned(),
+        None => weavon_data::concat2(OOXML_DOC_PREFIX, mime),
+    }
+}
 
 const SETTINGS: &str = "word/settings.xml";
 
-/// The children of `w:settings` that Pandoc takes from the reference, in its
-/// order: the order of the schema without `footnotePr`, `endnotePr`, `mathPr`
-/// and `schemaLibrary`. Pandoc takes each missing child from its own
-/// reference document, a GPL data file (I-DATA-01); Weavon leaves it out,
-/// except `rsids`, which that file has as an element with only white space.
-const SETTINGS_CHILDREN: [&str; 94] = [
-    "writeProtection",
-    "view",
-    "zoom",
-    "removePersonalInformation",
-    "removeDateAndTime",
-    "doNotDisplayPageBoundaries",
-    "displayBackgroundShape",
-    "printPostScriptOverText",
-    "printFractionalCharacterWidth",
-    "printFormsData",
-    "embedTrueTypeFonts",
-    "embedSystemFonts",
-    "saveSubsetFonts",
-    "saveFormsData",
-    "mirrorMargins",
-    "alignBordersAndEdges",
-    "bordersDoNotSurroundHeader",
-    "bordersDoNotSurroundFooter",
-    "gutterAtTop",
-    "hideSpellingErrors",
-    "hideGrammaticalErrors",
-    "activeWritingStyle",
-    "proofState",
-    "formsDesign",
-    "attachedTemplate",
-    "linkStyles",
-    "stylePaneFormatFilter",
-    "stylePaneSortMethod",
-    "documentType",
-    "mailMerge",
-    "revisionView",
-    "trackRevisions",
-    "doNotTrackMoves",
-    "doNotTrackFormatting",
-    "documentProtection",
-    "autoFormatOverride",
-    "styleLockTheme",
-    "styleLockQFSet",
-    "defaultTabStop",
-    "autoHyphenation",
-    "consecutiveHyphenLimit",
-    "hyphenationZone",
-    "doNotHyphenateCaps",
-    "showEnvelope",
-    "summaryLength",
-    "clickAndTypeStyle",
-    "defaultTableStyle",
-    "evenAndOddHeaders",
-    "bookFoldRevPrinting",
-    "bookFoldPrinting",
-    "bookFoldPrintingSheets",
-    "drawingGridHorizontalSpacing",
-    "drawingGridVerticalSpacing",
-    "displayHorizontalDrawingGridEvery",
-    "displayVerticalDrawingGridEvery",
-    "doNotUseMarginsForDrawingGridOrigin",
-    "drawingGridHorizontalOrigin",
-    "drawingGridVerticalOrigin",
-    "doNotShadeFormData",
-    "noPunctuationKerning",
-    "characterSpacingControl",
-    "printTwoOnOne",
-    "strictFirstAndLastChars",
-    "noLineBreaksAfter",
-    "noLineBreaksBefore",
-    "savePreviewPicture",
-    "doNotValidateAgainstSchema",
-    "saveInvalidXml",
-    "ignoreMixedContent",
-    "alwaysShowPlaceholderText",
-    "doNotDemarcateInvalidXml",
-    "saveXmlDataOnly",
-    "useXSLTWhenSaving",
-    "saveThroughXslt",
-    "showXMLTags",
-    "alwaysMergeEmptyNamespace",
-    "updateFields",
-    "hdrShapeDefaults",
-    "compat",
-    "docVars",
-    "rsids",
-    "attachedSchema",
-    "themeFontLang",
-    "clrSchemeMapping",
-    "doNotIncludeSubdocsInStats",
-    "doNotAutoCompressPictures",
-    "forceUpgrade",
-    "captions",
-    "readModeInkLockDown",
-    "smartTagType",
-    "shapeDefaults",
-    "doNotEmbedSmartTags",
-    "decimalSymbol",
-    "listSeparator",
-];
+// The children of `w:settings` that Pandoc takes from the reference, in its
+// order: the order of the schema without `footnotePr`, `endnotePr`, `mathPr`
+// and `schemaLibrary`. Pandoc takes each missing child from its own
+// reference document, a GPL data file (I-DATA-01); Weavon leaves it out,
+// except `rsids`, which that file has as an element with only white space.
+
+type PartReader<'a> = dyn FnMut(&str, &mut Context) -> Result<Option<Vec<u8>>> + 'a;
 
 const SETTINGS_NAMESPACES: &str = concat!(
     r#"xmlns:o="urn:schemas-microsoft-com:office:office" "#,
@@ -220,12 +93,12 @@ pub(super) struct Reference {
     pub(super) styles: Option<XmlDoc>,
     pub(super) numbering: Option<XmlDoc>,
     settings: Option<XmlDoc>,
-    parts: BTreeMap<String, Vec<u8>>,
+    parts: Vec<(String, Vec<u8>)>,
     /// The names of `parts` in the order of discovery: Pandoc writes the
     /// parts of the reference in this order.
     order: Vec<String>,
     relations: Vec<Relationship>,
-    types: BTreeMap<String, String>,
+    types: HashMap<String, String>,
     width: i64,
     /// The text width in points that Pandoc 3.13 uses for images, from the
     /// first `w:sectPr` of the document.
@@ -259,10 +132,10 @@ impl Reference {
             styles: None,
             numbering: None,
             settings: None,
-            parts: BTreeMap::new(),
+            parts: Vec::new(),
             order: Vec::new(),
             relations: Vec::new(),
-            types: BTreeMap::new(),
+            types: HashMap::new(),
             width: 7920,
             page_points: None,
             used: 0,
@@ -270,8 +143,13 @@ impl Reference {
         };
         // Pandoc reads the section of its default reference document as it
         // reads the section of a given one.
-        let fallback =
-            format!("<w:document xmlns:w=\"{W}\"><w:body>{FALLBACK_SECTION}</w:body></w:document>");
+        let fallback = weavon_data::concat5(
+            "<w:document xmlns:w=\"",
+            W,
+            "\"><w:body>",
+            FALLBACK_SECTION,
+            "</w:body></w:document>",
+        );
         reference.read_section(&parse_part(fallback.as_bytes(), DOC, context)?, context)?;
         if let Some(path) = path {
             let mut limits = ArchiveLimits::from_limits(&context.limits);
@@ -283,7 +161,9 @@ impl Reference {
             };
             let mut archive = Archive::open(&bytes, limits).map_err(|error| {
                 let name = explicit.unwrap_or(&path);
-                Error::Parse(format!("Could not parse reference-doc {name:?}: {error}").into())
+                crate::writer::parse_err_fmt(format_args!(
+                    "Could not parse reference-doc {name:?}: {error}"
+                ))
             })?;
             let names = archive
                 .entry_names()
@@ -293,13 +173,13 @@ impl Reference {
                 .collect::<Vec<_>>();
             reference.read_parts(
                 context,
-                |name, _| archive.read(name).map_err(zip_error),
+                &mut |name, _| archive.read(name).map_err(zip_error),
                 names,
             )?;
         } else if !data_dirs.is_empty() {
             reference.read_parts(
                 context,
-                |name, context| {
+                &mut |name, context| {
                     for dir in &data_dirs {
                         let path = format!("{dir}/docx/{name}");
                         if is_file(context, &path) {
@@ -318,10 +198,11 @@ impl Reference {
         Ok(reference)
     }
 
+    #[inline(never)]
     fn read_parts(
         &mut self,
         context: &mut Context,
-        mut read: impl FnMut(&str, &mut Context) -> Result<Option<Vec<u8>>>,
+        read: &mut PartReader<'_>,
         media: Vec<String>,
     ) -> Result<()> {
         let input_budget = Budget::new(to_usize(context.limits.max_archive_size));
@@ -364,7 +245,7 @@ impl Reference {
                 self.numbering = xml;
             }
         }
-        let mut defaults = BTreeMap::new();
+        let mut defaults = HashMap::new();
         if let Some(types) = part(TYPES, context)? {
             for element in types.root.elements() {
                 if let Some(mime) = element.attr_unqualified("ContentType") {
@@ -380,10 +261,9 @@ impl Reference {
             }
         }
         for name in COPIED {
-            let kind = STANDARD_RELS
-                .iter()
+            let kind = pairs(STANDARD_RELS)
                 .find(|(_, target)| name.strip_prefix("word/") == Some(*target))
-                .map_or("", |(kind, _)| *kind);
+                .map_or("", |(kind, _)| kind);
             let path = self.part_path(&doc_path, name, kind);
             if let Some(bytes) = read(&path, context)? {
                 if name.ends_with(".xml") {
@@ -420,7 +300,10 @@ impl Reference {
         queue.extend(media);
         let mut seen = HashSet::new();
         while let Some(path) = queue.pop_front() {
-            if self.parts.contains_key(&path) || is_generated(&path) || !seen.insert(path.clone()) {
+            if self.parts.iter().any(|(k, _)| k == &path)
+                || is_generated(&path)
+                || !seen.insert(path.clone())
+            {
                 continue;
             }
             let Some(bytes) = read(&path, context)? else {
@@ -434,7 +317,7 @@ impl Reference {
                         queue.push_back(checked_target(&path, &rel.target)?);
                     }
                 }
-                if !is_generated(&rels_path) && !self.parts.contains_key(&rels_path) {
+                if !is_generated(&rels_path) && !self.parts.iter().any(|(k, _)| k == &rels_path) {
                     self.copy(rels_path, rels, context)?;
                 }
             }
@@ -499,15 +382,20 @@ impl Reference {
 
     fn copy(&mut self, name: String, bytes: Vec<u8>, context: &Context) -> Result<()> {
         if self.parts.len() >= context.limits.max_archive_entries {
-            return Err(Error::Parse("DOCX archive entry limit exceeded.".into()));
+            return Err(crate::writer::parse_err(
+                "DOCX archive entry limit exceeded.",
+            ));
         }
         self.used = self
             .used
             .checked_add(bytes.len())
             .filter(|size| *size as u64 <= context.limits.max_archive_size)
             .ok_or_else(size_error)?;
-        if self.parts.insert(name.clone(), bytes).is_none() {
-            self.order.push(name);
+        if let Some((_, existing)) = self.parts.iter_mut().find(|(k, _)| *k == name) {
+            *existing = bytes;
+        } else {
+            self.order.push(name.clone());
+            self.parts.push((name, bytes));
         }
         Ok(())
     }
@@ -543,7 +431,7 @@ impl Reference {
             .unwrap_or_default()
     }
 
-    pub(super) fn source_comments(&self) -> HashMap<u64, String> {
+    pub(super) fn source_comments(&self) -> Vec<(u64, String)> {
         self.source
             .as_ref()
             .map(|source| source.comments.clone())
@@ -574,7 +462,7 @@ impl Reference {
             return (self.relations.clone(), id);
         }
         let mut result = Vec::new();
-        for (kind, target) in STANDARD_RELS {
+        for (kind, target) in pairs(STANDARD_RELS) {
             result.push(relationship(id, kind, target, false));
             id += 1;
         }
@@ -585,7 +473,7 @@ impl Reference {
 
     pub(super) fn part_names(&self) -> HashSet<String> {
         self.source.as_ref().map_or_else(
-            || self.parts.keys().cloned().collect(),
+            || self.parts.iter().map(|(k, _)| k.clone()).collect(),
             |source| source.part_names.clone(),
         )
     }
@@ -638,7 +526,9 @@ fn to_usize(limit: u64) -> usize {
 fn checked_target(owner: &str, target: &str) -> Result<String> {
     resolve_target(owner, target)
         .filter(|path| is_safe_media_path(path))
-        .ok_or_else(|| Error::Parse(format!("Invalid DOCX relationship target: {target}").into()))
+        .ok_or_else(|| {
+            crate::writer::parse_err_fmt(format_args!("Invalid DOCX relationship target: {target}"))
+        })
 }
 
 fn is_generated(path: &str) -> bool {
@@ -660,7 +550,7 @@ fn is_generated(path: &str) -> bool {
 
 fn parse_part(bytes: &[u8], name: &str, context: &Context) -> Result<XmlDoc> {
     let error = |message| Error::Xml {
-        file: format!("'{name}'").into(),
+        file: weavon_data::concat3("'", &*name, "'").into(),
         message,
     };
     let source = xml::decode_utf8(bytes).map_err(|err| error(err.format_pandoc()))?;
@@ -669,7 +559,7 @@ fn parse_part(bytes: &[u8], name: &str, context: &Context) -> Result<XmlDoc> {
 }
 
 fn zip_error(error: ArchiveError) -> Error {
-    Error::Parse(format!("Could not process DOCX archive: {error}").into())
+    crate::writer::parse_err_fmt(format_args!("Could not process DOCX archive: {error}"))
 }
 
 fn is_kind(relation: &Relationship, kind: &str) -> bool {
@@ -683,7 +573,7 @@ fn is_kind(relation: &Relationship, kind: &str) -> bool {
 pub(super) fn relationship(id: u64, kind: &str, target: &str, external: bool) -> Relationship {
     Relationship {
         id: format!("rId{id}").into(),
-        kind: format!("{R}/{kind}").into(),
+        kind: weavon_data::concat3(R, "/", kind).into(),
         target: target.into(),
         external,
     }
@@ -697,16 +587,25 @@ fn relationships<'a>(
     relations: impl IntoIterator<Item = &'a Relationship>,
     type_first: impl Fn(&Relationship) -> bool,
 ) -> Result<String> {
+    let mut it = relations.into_iter();
+    relationships_dyn(budget, &mut it, &type_first)
+}
+
+#[inline(never)]
+fn relationships_dyn<'a>(
+    budget: &Budget,
+    relations: &mut dyn Iterator<Item = &'a Relationship>,
+    type_first: &dyn Fn(&Relationship) -> bool,
+) -> Result<String> {
     let mut out = budget.xml();
     out.raw(DECL);
     let _ = write!(out, "<Relationships xmlns=\"{RELS_NS}\"");
-    let mut relations = relations.into_iter().peekable();
-    if relations.peek().is_none() {
+    let Some(first_rel) = relations.next() else {
         out.raw(" />");
         return out.into_string();
-    }
+    };
     out.raw(">");
-    for rel in relations {
+    for rel in std::iter::once(first_rel).chain(relations) {
         let (first, second) = if type_first(rel) {
             (("Type", &rel.kind), ("Id", &rel.id))
         } else {
@@ -779,8 +678,8 @@ impl Renderer<'_> {
         if document.len() > remaining {
             return Err(size_error());
         }
-        let base_rel_count = STANDARD_RELS.len() + reference.relations.len();
-        let sources: BTreeMap<_, _> = self
+        let base_rel_count = STANDARD_RELS_COUNT + reference.relations.len();
+        let sources: Vec<(&str, &str)> = self
             .media
             .iter()
             .map(|(source, image)| (image.target.as_str(), source.as_str()))
@@ -790,18 +689,22 @@ impl Renderer<'_> {
                 // Image relationships precede hyperlinks.
                 (
                     usize::from(rel.external),
-                    sources.get(rel.target.as_str()).copied(),
+                    sources
+                        .iter()
+                        .find(|(target, _)| *target == rel.target.as_str())
+                        .map(|(_, source)| *source),
                 )
             };
             key(a).cmp(&key(b)).then_with(|| a.target.cmp(&b.target))
         });
         let budget = &self.budget;
-        let mut media = BTreeMap::new();
-        for image in self.media.into_values() {
-            let path = format!("word/{}", image.target);
+        let mut media: Vec<(String, Vec<u8>)> = Vec::with_capacity(self.media.len());
+        for (_, image) in self.media {
+            let path = weavon_data::concat2("word/", &(image.target));
             reference.types.insert(path.clone(), image.mime);
-            media.insert(path, image.bytes);
+            media.push((path, image.bytes));
         }
+        media.sort_cold_by(|a, b| a.0.cmp(&b.0));
         let root_rels = [
             relationship(1, "officeDocument", DOC, false),
             relationship(4, "extended-properties", "docProps/app.xml", false),
@@ -817,14 +720,16 @@ impl Renderer<'_> {
             .saturating_add(
                 reference
                     .parts
-                    .keys()
-                    .filter(|key| !COPIED.contains(&key.as_str()))
+                    .iter()
+                    .filter(|(key, _)| !COPIED.contains(&key.as_str()))
                     .count(),
             )
             .saturating_add(media.len())
             > max_entries
         {
-            return Err(Error::Parse("DOCX archive entry limit exceeded.".into()));
+            return Err(crate::writer::parse_err(
+                "DOCX archive entry limit exceeded.",
+            ));
         }
         let mut archive = ArchiveWriter::with_input_limit(total);
         let mut write = |name: &str, bytes: &[u8]| {
@@ -839,7 +744,7 @@ impl Renderer<'_> {
             relationships(budget, &root_rels, |_| false)?.as_bytes(),
         )?;
         write(DOC, document.as_bytes())?;
-        let inherited: HashSet<&str> = reference
+        let inherited: Vec<&str> = reference
             .relations
             .iter()
             .map(|rel| rel.id.as_str())
@@ -847,7 +752,7 @@ impl Renderer<'_> {
         write(
             DOC_RELS,
             relationships(budget, &self.relations, |rel| {
-                !inherited.contains(rel.id.as_str())
+                !inherited.contains(&rel.id.as_str())
             })?
             .as_bytes(),
         )?;
@@ -891,15 +796,19 @@ impl Renderer<'_> {
             super::metadata::custom(budget, meta)?.as_bytes(),
         )?;
 
+        let remove_part = |parts: &mut Vec<(String, Vec<u8>)>, key: &str| {
+            parts
+                .iter()
+                .position(|(k, _)| k == key)
+                .map(|idx| parts.swap_remove(idx).1)
+        };
         // Pandoc writes the media after the settings part.
         let settings = match reference.settings.take() {
             Some(settings) => {
-                reference.parts.remove(SETTINGS);
+                remove_part(&mut reference.parts, SETTINGS);
                 settings_part(budget, &settings)?.into_bytes()
             }
-            None => reference
-                .parts
-                .remove(SETTINGS)
+            None => remove_part(&mut reference.parts, SETTINGS)
                 .unwrap_or_else(|| fallback(SETTINGS).into_bytes()),
         };
         write(SETTINGS, &settings)?;
@@ -907,14 +816,12 @@ impl Renderer<'_> {
             write(name, bytes)?;
         }
         for name in COPIED.iter().filter(|name| **name != SETTINGS) {
-            let bytes = reference
-                .parts
-                .remove(*name)
+            let bytes = remove_part(&mut reference.parts, name)
                 .unwrap_or_else(|| fallback(name).into_bytes());
             write(name, &bytes)?;
         }
         for name in &reference.order {
-            if let Some(bytes) = reference.parts.get(name) {
+            if let Some((_, bytes)) = reference.parts.iter().find(|(k, _)| k == name) {
                 write(name, bytes)?;
             }
         }
@@ -932,7 +839,7 @@ fn settings_part(budget: &Budget, reference: &XmlDoc) -> Result<String> {
     out.raw("<w:settings ");
     out.raw(SETTINGS_NAMESPACES);
     out.raw(">");
-    for name in SETTINGS_CHILDREN {
+    for name in weavon_data::cold::get(weavon_data::cold::DOCX_SETTINGS_CHILDREN).split(' ') {
         let children: Vec<_> = reference.root.children_ns(W, name).collect();
         if name == "rsids" && children.is_empty() {
             out.raw("<w:rsids>\n  </w:rsids>");
@@ -946,19 +853,23 @@ fn settings_part(budget: &Budget, reference: &XmlDoc) -> Result<String> {
 fn content_types(
     budget: &Budget,
     reference: &Reference,
-    media: &BTreeMap<String, Vec<u8>>,
+    media: &[(String, Vec<u8>)],
 ) -> Result<String> {
     let mut out = budget.xml();
     out.raw(DECL);
-    out.raw(r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml" /><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml" /><Default Extension="odttf" ContentType="application/vnd.openxmlformats-officedocument.obfuscatedFont" />"#);
-    for (name, mime) in TYPE_OVERRIDES {
-        content_type(&mut out, name, mime);
+    out.raw(weavon_data::cold::get(
+        weavon_data::cold::DOCX_CONTENT_TYPES_HDR,
+    ));
+    for (name, mime) in pairs(weavon_data::cold::get(
+        weavon_data::cold::DOCX_TYPE_OVERRIDES,
+    )) {
+        content_type(&mut out, name, &expand_mime(mime));
     }
     let parts = reference
         .order
         .iter()
-        .filter(|name| reference.parts.contains_key(*name));
-    for name in parts.chain(media.keys()) {
+        .filter(|name| reference.parts.iter().any(|(k, _)| k == *name));
+    for name in parts.chain(media.iter().map(|(name, _)| name)) {
         if COPIED.contains(&name.as_str()) || name.ends_with(".rels") {
             continue;
         }

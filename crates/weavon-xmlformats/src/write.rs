@@ -108,27 +108,32 @@ impl TextWriter for XmlWriter {
                 "mathml",
                 matches!(opts.html_math_method, HtmlMathMethod::MathMl),
             );
-            let authors = doc
-                .meta
-                .get("author")
-                .into_iter()
-                .flat_map(meta_items)
-                .map(|value| {
+            let mut authors = Vec::new();
+            if let Some(author_meta) = doc.meta.get("author") {
+                for value in meta_items(author_meta) {
                     let text = stringify_meta(value);
                     let (first, last) = text.rsplit_once(' ').unwrap_or(("", &text));
-                    Val::Simple(vcat([
+                    authors.push(Val::Simple(vcat([
                         literal("<personname>"),
                         nest(
                             2,
                             vcat([
-                                literal(format!("<firstname>{}</firstname>", escape(first, false))),
-                                literal(format!("<surname>{}</surname>", escape(last, false))),
+                                literal(weavon_data::concat3(
+                                    "<firstname>",
+                                    &(escape(first, false)),
+                                    "</firstname>",
+                                )),
+                                literal(weavon_data::concat3(
+                                    "<surname>",
+                                    &(escape(last, false)),
+                                    "</surname>",
+                                )),
                             ]),
                         ),
                         literal("</personname>"),
-                    ]))
-                })
-                .collect::<Vec<_>>();
+                    ])));
+                }
+            }
             if !authors.is_empty() {
                 vars.insert("author", Val::List(authors));
             }
@@ -209,23 +214,23 @@ fn escape(value: &str, fb2: bool) -> String {
 }
 
 fn attribute(name: &str, value: &str, fb2: bool) -> String {
-    format!(" {name}=\"{}\"", escape(value, fb2))
+    weavon_data::concat5(" ", name, "=\"", &(escape(value, fb2)), "\"")
 }
 
 fn tagged(tag: &str, attrs: &str, contents: Doc) -> Doc {
-    literal(format!("<{tag}{attrs}>")) + contents + literal(format!("</{tag}>"))
+    literal(weavon_data::concat4("<", tag, attrs, ">")) + contents + literal(format!("</{tag}>"))
 }
 
 fn container(tag: &str, attrs: &str, contents: Doc) -> Doc {
     vcat([
-        literal(format!("<{tag}{attrs}>")),
+        literal(weavon_data::concat4("<", tag, attrs, ">")),
         nest(2, contents),
-        literal(format!("</{tag}>")),
+        literal(weavon_data::concat3("</", tag, ">")),
     ])
 }
 
 fn empty_tag(tag: &str, attrs: &str) -> Doc {
-    literal(format!("<{tag}{attrs} />"))
+    literal(weavon_data::concat4("<", tag, attrs, " />"))
 }
 
 fn compact_tag(tag: &str, attrs: &str, contents: Doc) -> Doc {
@@ -286,7 +291,7 @@ impl Write<'_> {
         let id = if self.fb() {
             id.to_owned()
         } else {
-            format!("{}{id}", self.opts.identifier_prefix)
+            weavon_data::concat2(&(self.opts.identifier_prefix), id)
         };
         if self.dialect.jats() {
             jats::xml_id(&id)
@@ -891,8 +896,8 @@ fn marker(number: i64, attr: ListAttributes) -> String {
         _ => number.to_string(),
     };
     match attr.delim {
-        ListNumberDelim::OneParen => format!("{label})"),
-        ListNumberDelim::TwoParens => format!("({label})"),
-        _ => format!("{label}."),
+        ListNumberDelim::OneParen => weavon_data::concat2(&label, ")"),
+        ListNumberDelim::TwoParens => weavon_data::concat3("(", &label, ")"),
+        _ => weavon_data::concat2(&label, "."),
     }
 }

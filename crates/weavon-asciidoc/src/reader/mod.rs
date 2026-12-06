@@ -43,9 +43,9 @@ pub(super) fn read(
         context,
         options,
         attributes: HashMap::new(),
-        labels: HashMap::new(),
-        notes: HashMap::new(),
-        includes: HashSet::new(),
+        labels: Vec::new(),
+        notes: Vec::new(),
+        includes: Vec::new(),
         ids: HashSet::new(),
         suffixes: HashMap::new(),
         sections: Vec::new(),
@@ -57,7 +57,7 @@ pub(super) fn read(
         state.source_name = &source.name;
         let path = Path::new(&source.name);
         let key = include_key(path);
-        state.includes.insert(key.clone());
+        state.includes.push(key);
         let mut lines: Vec<_> = source.text.lines().collect();
         if let Some(first) = lines.first_mut() {
             *first = first.trim_start_matches('\u{feff}');
@@ -70,7 +70,7 @@ pub(super) fn read(
         document
             .blocks
             .extend(state.blocks(&lines[start..], path, 0, blocks::Sections::Top)?);
-        state.includes.remove(&key);
+        state.includes.pop();
     }
     document.meta = std::mem::take(&mut state.meta);
     state.resolve(&mut document)?;
@@ -81,9 +81,9 @@ struct State<'a> {
     context: &'a mut Context,
     options: &'a ReaderOptions,
     attributes: HashMap<String, String>,
-    labels: HashMap<Text, (Vec<Inline>, u64)>,
-    notes: HashMap<Text, (Vec<Inline>, u64)>,
-    includes: HashSet<PathBuf>,
+    labels: Vec<(Text, (Vec<Inline>, u64))>,
+    notes: Vec<(Text, (Vec<Inline>, u64))>,
+    includes: Vec<PathBuf>,
     ids: HashSet<String>,
     suffixes: HashMap<String, usize>,
     sections: Vec<usize>,

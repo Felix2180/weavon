@@ -8,30 +8,7 @@ use weavon::{Error, Result, did_you_mean};
 
 use super::args::{Arg, Args};
 
-pub(super) const USAGE: &str = "\
-Usage: weavon init [--dir DIR] [--force]
-       weavon init --template NAME [--dir DIR] [--force]
-
-Writes a starter weavon.yaml in the current folder, or scaffolds a complete
-buildable project from a built-in template. Existing files stay unchanged
-unless you give --force.
-
-Templates:
-  paper     Academic paper with abstract, math, crossrefs and BibTeX refs
-  resume    Clean single-page resume using the embedded PDF resume preset
-  book      Multi-target book (PDF, EPUB, DOCX, HTML + search.json) with CSV data
-  slides    Presentation slides with 2-column layout, diagram, math and notes
-  invoice   Client invoice with a live CSV line-items table
-  report    Executive report with callouts, tables and the report PDF preset
-
-Options:
-      --template NAME  Scaffold a starter project template.
-      --dir DIR        Write files in DIR. Weavon makes DIR when it is missing.
-      --force          Replace existing files.
-  -h, --help           Show this text.
-";
-
-const KNOWN: &[&str] = &["dir", "force", "help", "template"];
+const KNOWN: &str = "dir force help template";
 
 /// The name of the file that `weavon init` writes.
 const FILE_NAME: &str = "weavon.yaml";
@@ -42,373 +19,98 @@ const TEMPLATE_NAMES: &[&str] = &["paper", "resume", "book", "slides", "invoice"
 /// One file emitted by a project template.
 struct TemplateFile {
     path: &'static str,
-    contents: &'static str,
+    text_id: usize,
 }
 
-/// The starter project file. Each key is one that the project file applies
-/// (see `weavon::config`), so each line has an effect.
-pub(super) const STARTER: &str = "\
-# Weavon project settings.
-#
-# Weavon reads this file when it converts a file in this folder or in a
-# subfolder. An option on the command line wins over a value here.
-# Run weavon --print-config to see each setting and where it comes from.
+impl TemplateFile {
+    fn contents(&self) -> &'static str {
+        crate::cold_text::get(self.text_id)
+    }
+}
 
-to: html
-standalone: true
-metadata:
-  lang: en
-
-# Pick a profile with --profile NAME.
-profiles:
-  # A complete web page.
-  #   weavon notes.md --profile web -o notes.html
-  web:
-    to: html
-    standalone: true
-
-  # A PDF from the built-in engine, so TeX is not necessary.
-  #   weavon notes.md --profile pdf -o notes.pdf
-  pdf:
-    to: pdf
-    pdf-engine: embedded
-
-  # Clean Markdown for language models and retrieval.
-  #   weavon page.html --profile llm -o page.md
-  llm:
-    to: llm-markdown
-    standalone: false
-    clean: true
-";
+pub(super) fn starter() -> &'static str {
+    crate::cold_text::get(crate::cold_text::INIT_STARTER)
+}
 
 const PAPER_FILES: &[TemplateFile] = &[
     TemplateFile {
         path: "weavon.yaml",
-        contents: "\
-title: \"Deterministic Single-Binary Document Pipelines\"
-author: [\"A. Researcher\", \"B. Engineer\"]
-from: markdown+x_include+x_crossref+x_diagrams
-output-dir: dist
-chapters: [paper.md]
-bibliography: refs.bib
-citeproc: true
-number-sections: true
-targets:
-  pdf:
-    preset: article
-    standard: \"a-2u,ua-1\"
-  html: {}
-",
+        text_id: crate::cold_text::INIT_PAPER_0,
     },
     TemplateFile {
         path: "paper.md",
-        contents: "\
----
-abstract: |
-  We describe a deterministic document pipeline that compiles Markdown,
-  math, cross-references and citations into archival PDF and HTML.
----
-
-# Introduction {#sec:intro}
-
-Reproducible publishing benefits from compact, self-contained toolchains
-[@vance2021]. As detailed in @sec:method, throughput scales linearly with
-document size.
-
-# Methodology {#sec:method}
-
-Let $n$ denote input blocks and $t$ denote render time. The effective rate
-satisfies @eq:rate:
-
-$$R = \\frac{n}{t} \\times 10^3$$ {#eq:rate}
-
-Prior studies confirm that single-binary pipelines reduce setup drift
-[@lee2025].
-
-# References {.unnumbered}
-
-::: {#refs}
-:::
-",
+        text_id: crate::cold_text::INIT_PAPER_1,
     },
     TemplateFile {
         path: "refs.bib",
-        contents: "\
-@book{vance2021,
-  author = {Vance, Clara},
-  title = {Structured Document Compilers},
-  publisher = {Harbor Technical Press},
-  year = {2021}
-}
-
-@article{lee2025,
-  author = {Lee, Morgan},
-  title = {Reproducible Single-Binary Publishing},
-  journal = {Journal of Document Engineering},
-  year = {2025},
-  volume = {12},
-  pages = {1--14}
-}
-",
+        text_id: crate::cold_text::INIT_PAPER_2,
     },
 ];
 
 const RESUME_FILES: &[TemplateFile] = &[
     TemplateFile {
         path: "weavon.yaml",
-        contents: "\
-title: \"Jordan Taylor\"
-author: \"Jordan Taylor\"
-from: markdown+x_include+x_crossref
-output-dir: dist
-chapters: [resume.md]
-targets:
-  pdf:
-    preset: resume
-    css: \"body { font-size: 10pt; line-height: 1.3; } h1 { font-size: 18pt; }\"
-  html: {}
-",
+        text_id: crate::cold_text::INIT_RESUME_0,
     },
     TemplateFile {
         path: "resume.md",
-        contents: "\
-# Jordan Taylor
-
-San Francisco, CA | jordan@example.com | github.com/jtaylor
-
-## Summary
-
-Systems engineer focused on fast Rust compilers, document tooling and
-reliable developer infrastructure.
-
-## Experience
-
-**Senior Systems Engineer — Northwind Labs** *(2023–Present)*
-
-- Designed a zero-dependency PDF layout engine cutting build times by 8x.
-- Led multi-target publishing pipelines producing PDF, EPUB and HTML.
-
-**Software Engineer — Harbor Data** *(2020–2023)*
-
-- Built incremental static documentation builds for 400+ engineering docs.
-- Reduced CI artifact sizes by 45% through size-focused profiling.
-
-## Education
-
-**B.S. Computer Science** — State University *(2016–2020)*
-
-## Skills
-
-Rust, TypeScript, WebAssembly, PDF/UA, Typography, Distributed Systems
-",
+        text_id: crate::cold_text::INIT_RESUME_1,
     },
 ];
 
 const BOOK_FILES: &[TemplateFile] = &[
     TemplateFile {
         path: "weavon.yaml",
-        contents: "\
-title: \"Field Guide to Modern Documentation\"
-author: [\"Ada Writer\", \"Sam Editor\"]
-from: markdown+x_include+x_crossref+x_diagrams
-output-dir: dist
-chapters:
-  - ch01.md
-  - ch02.md
-targets: [pdf, epub, docx, html]
-search: true
-number-sections: true
-",
+        text_id: crate::cold_text::INIT_BOOK_0,
     },
     TemplateFile {
         path: "ch01.md",
-        contents: "\
-# Foundations {#sec:foundations}
-
-Modern technical books compile once from plain source into print and web
-formats. See @sec:metrics for benchmark methodology and @tbl:metrics for
-live build measurements.
-
-```mermaid
-flowchart LR
-  Source[Markdown + Data] --> Build[Weavon Build]
-  Build --> Outputs[PDF + EPUB + DOCX + HTML]
-```
-
-Cross-chapter references stay synchronized across every generated target.
-",
+        text_id: crate::cold_text::INIT_BOOK_1,
     },
     TemplateFile {
         path: "ch02.md",
-        contents: "\
-# Benchmarks and Metrics {#sec:metrics}
-
-Building on @sec:foundations, this chapter pulls live tabular data directly
-from CSV so figures never drift from source measurements.
-
-::: {#tbl:metrics .include file=\"data/metrics.csv\" caption=\"Multi-target build timings\"}
-:::
-
-All targets listed in @tbl:metrics are produced in a single parallel pass.
-",
+        text_id: crate::cold_text::INIT_BOOK_2,
     },
     TemplateFile {
         path: "data/metrics.csv",
-        contents: "\
-Target,Format,BuildMs,Status
-Print,PDF 1.7,18,Ready
-Reader,EPUB 3,12,Ready
-Office,DOCX,14,Ready
-Web,HTML5,9,Ready
-",
+        text_id: crate::cold_text::INIT_BOOK_3,
     },
 ];
 
 const SLIDES_FILES: &[TemplateFile] = &[
     TemplateFile {
         path: "weavon.yaml",
-        contents: "\
-title: \"Quarterly Architecture Review\"
-author: \"Engineering Team\"
-from: markdown+x_include+x_crossref+x_diagrams
-output-dir: dist
-chapters: [slides.md]
-targets:
-  pdf:
-    preset: slides
-  html:
-    css: \"div.notes { display: none; }\"
-",
+        text_id: crate::cold_text::INIT_SLIDES_0,
     },
     TemplateFile {
         path: "slides.md",
-        contents: "\
-# Quarterly Architecture Review
-
-Platform milestones, pipeline throughput and next-quarter roadmap.
-
-::: {.notes}
-Welcome everyone. Keep this intro slide to one minute.
-:::
-
-## Pipeline Overview
-
-::: {.columns}
-::: {.column width=\"50%\"}
-- Unified AST for all readers
-- Embedded PDF with zero TeX setup
-- Parallel multi-target builds
-:::
-::: {.column width=\"50%\"}
-```mermaid
-flowchart TD
-  In[Sources] --> AST[Unified AST]
-  AST --> Out[PDF / HTML]
-```
-:::
-:::
-
-## Scaling Model
-
-Throughput scales with worker threads $p$:
-
-$$T(p) = T_s + \\frac{T_p}{p}$$
-
-::: {.notes}
-Highlight shared BatchCache reuse across worker threads.
-:::
-",
+        text_id: crate::cold_text::INIT_SLIDES_1,
     },
 ];
 
 const INVOICE_FILES: &[TemplateFile] = &[
     TemplateFile {
         path: "weavon.yaml",
-        contents: "\
-title: \"Invoice #2026-042\"
-author: \"Northwind Studio LLC\"
-from: markdown+x_include+x_crossref
-output-dir: dist
-chapters: [invoice.md]
-targets:
-  pdf:
-    preset: letter
-  html: {}
-",
+        text_id: crate::cold_text::INIT_INVOICE_0,
     },
     TemplateFile {
         path: "invoice.md",
-        contents: "\
-# Invoice #2026-042
-
-**From:** Northwind Studio LLC, 100 Harbor Way  
-**Bill To:** Acme Publishing Corp, 42 Market St  
-**Invoice Date:** 2026-12-01 | **Due Date:** 2026-12-31
-
-## Line Items
-
-::: {.include file=\"items.csv\" caption=\"Services Rendered\"}
-:::
-
-**Subtotal:** $6,150.00 | **Tax (0%):** $0.00 | **Total Due:** **$6,150.00**
-
-Please remit payment via ACH within 30 days referencing Invoice #2026-042.
-",
+        text_id: crate::cold_text::INIT_INVOICE_1,
     },
     TemplateFile {
         path: "items.csv",
-        contents: "\
-Item,Hours,Rate,Amount
-Architecture Design,12,$150,$1800
-Rust Implementation,24,$150,$3600
-Documentation and QA,6,$125,$750
-",
+        text_id: crate::cold_text::INIT_INVOICE_2,
     },
 ];
 
 const REPORT_FILES: &[TemplateFile] = &[
     TemplateFile {
         path: "weavon.yaml",
-        contents: "\
-title: \"Annual Systems Reliability Report\"
-author: \"Platform Reliability Group\"
-from: markdown+x_alerts+x_include+x_crossref+x_diagrams
-output-dir: dist
-chapters: [report.md]
-number-sections: true
-targets:
-  pdf:
-    preset: report
-    standard: \"a-2u,ua-1\"
-  html: {}
-",
+        text_id: crate::cold_text::INIT_REPORT_0,
     },
     TemplateFile {
         path: "report.md",
-        contents: "\
-# Executive Summary {#sec:summary}
-
-Core document services maintained 99.98% availability across all regions.
-Key service level objectives appear in @tbl:slo.
-
-> [!NOTE]
-> All metrics reflect production traffic measured over the full calendar year.
-
-# Service Level Objectives {#sec:slo}
-
-| Service | Target | Observed | Status |
-| ---- | ---- | ---- | ---- |
-| Conversion API | 99.90% | 99.98% | Met |
-| Embedded PDF | 99.90% | 99.96% | Met |
-| Batch Builder | 99.50% | 99.91% | Met |
-
-: Annual SLO attainment {#tbl:slo}
-
-# Recommendations {#sec:next}
-
-1. Expand automated archival PDF/A-2u checks in continuous integration.
-2. Enable shared `BatchCache` warming for multi-target book pipelines.
-",
+        text_id: crate::cold_text::INIT_REPORT_1,
     },
 ];
 
@@ -427,13 +129,14 @@ fn template_files(name: &str) -> Result<(&'static str, &'static [TemplateFile])>
                 TEMPLATE_NAMES.join(", ")
             );
             if let Some(near) = did_you_mean(&lower, TEMPLATE_NAMES.iter().copied()) {
-                msg.push_str(&format!("\nDid you mean '{near}'?"));
+                msg.push_str(&weavon_data::concat3("\nDid you mean '", near, "'?"));
             }
             Err(Error::Option(msg.into()))
         }
     }
 }
 
+#[inline(never)]
 pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let mut args = Args::new("init", KNOWN, arguments);
     let mut dir = None;
@@ -527,36 +230,27 @@ fn preflight_descendant(base: &Path, rel: &Path, force: bool) -> Result<()> {
         match std::fs::symlink_metadata(&cur) {
             Ok(meta) => {
                 if meta.file_type().is_symlink() {
-                    return Err(Error::App(
-                        format!(
-                            "weavon init: refuses to write through symlink '{}'",
-                            cur.display()
-                        )
-                        .into(),
-                    ));
+                    return Err(crate::app_err_fmt(format_args!(
+                        "weavon init: refuses to write through symlink '{}'",
+                        cur.display()
+                    )));
                 }
                 if !is_last {
                     if !meta.is_dir() {
-                        return Err(Error::App(
-                            format!(
-                                "weavon init: '{}' exists and is not a directory",
-                                cur.display()
-                            )
-                            .into(),
-                        ));
+                        return Err(crate::app_err_fmt(format_args!(
+                            "weavon init: '{}' exists and is not a directory",
+                            cur.display()
+                        )));
                     }
                 } else if meta.is_dir() {
-                    return Err(Error::App(
-                        format!("weavon init: {shown} is an existing directory").into(),
-                    ));
+                    return Err(crate::app_err_fmt(format_args!(
+                        "weavon init: {shown} is an existing directory"
+                    )));
                 } else if !force {
-                    return Err(Error::App(
-                        format!(
-                            "weavon init: {shown} already exists, so weavon init left it unchanged.\n\
+                    return Err(crate::app_err_fmt(format_args!(
+                        "weavon init: {shown} already exists, so weavon init left it unchanged.\n\
                              Use --force to replace it."
-                        )
-                        .into(),
-                    ));
+                    )));
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
@@ -617,13 +311,10 @@ fn create_dirs_tracked(
         match std::fs::symlink_metadata(&cur) {
             Ok(meta) => {
                 if meta.file_type().is_symlink() || !meta.is_dir() {
-                    return Err(Error::App(
-                        format!(
-                            "weavon init: refuses to use '{}' as a directory",
-                            cur.display()
-                        )
-                        .into(),
-                    ));
+                    return Err(crate::app_err_fmt(format_args!(
+                        "weavon init: refuses to use '{}' as a directory",
+                        cur.display()
+                    )));
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -663,7 +354,7 @@ fn write_template_files(base: &Path, files: &[TemplateFile], force: bool) -> Res
             create_dirs_tracked(base, rel_parent, &mut created_dirs)?;
             let dest = base.join(rel);
             let existed_before = std::fs::symlink_metadata(&dest).is_ok();
-            write_file_checked(&dest, file.contents.as_bytes(), force)?;
+            write_file_checked(&dest, file.contents().as_bytes(), force)?;
             if !existed_before {
                 created_files.push(dest);
             }
@@ -682,22 +373,19 @@ fn write_template_files(base: &Path, files: &[TemplateFile], force: bool) -> Res
     result
 }
 
-/// Writes [`STARTER`] to `path`. Without `force`, an existing file stops
+/// Writes [`starter`] to `path`. Without `force`, an existing file stops
 /// the command, and the check and the write are one step, so a file that
 /// appears in between is not replaced.
 fn write_starter(path: &Path, force: bool) -> Result<()> {
     if let Ok(meta) = std::fs::symlink_metadata(path)
         && meta.file_type().is_symlink()
     {
-        return Err(Error::App(
-            format!(
-                "weavon init: refuses to write through symlink '{}'",
-                path.display()
-            )
-            .into(),
-        ));
+        return Err(crate::app_err_fmt(format_args!(
+            "weavon init: refuses to write through symlink '{}'",
+            path.display()
+        )));
     }
-    write_file_checked(path, STARTER.as_bytes(), force)
+    write_file_checked(path, starter().as_bytes(), force)
 }
 
 fn write_file_checked(path: &Path, contents: &[u8], force: bool) -> Result<()> {
@@ -709,13 +397,10 @@ fn write_file_checked(path: &Path, contents: &[u8], force: bool) -> Result<()> {
             .open(path)
             .map_err(|error| {
                 if error.kind() == std::io::ErrorKind::AlreadyExists {
-                    Error::App(
-                        format!(
-                            "weavon init: {shown} already exists, so weavon init left it unchanged.\n\
+                    crate::app_err_fmt(format_args!(
+                        "weavon init: {shown} already exists, so weavon init left it unchanged.\n\
                              Use --force to replace it."
-                        )
-                        .into(),
-                    )
+                    ))
                 } else {
                     weavon::error::io_error(&shown, "withFile", &error)
                 }
@@ -778,7 +463,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("weavon-init-unit-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap_or_default();
         let path = dir.join(FILE_NAME);
-        std::fs::write(&path, STARTER).unwrap_or_default();
+        std::fs::write(&path, starter()).unwrap_or_default();
         let config =
             weavon::config::load_project_config(&path.to_string_lossy(), Some("llm"), &mut host);
         let _ = std::fs::remove_dir_all(&dir);
@@ -800,7 +485,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("weavon-init-pdf-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap_or_default();
         let path = dir.join(FILE_NAME);
-        std::fs::write(&path, STARTER).unwrap_or_default();
+        std::fs::write(&path, starter()).unwrap_or_default();
         let config =
             weavon::config::load_project_config(&path.to_string_lossy(), Some("pdf"), &mut host);
         let _ = std::fs::remove_dir_all(&dir);
@@ -813,7 +498,7 @@ mod tests {
     fn the_starter_uses_no_key_that_needs_trust() {
         for key in weavon::config::UNSAFE_KEYS {
             assert!(
-                !STARTER.contains(&format!("{key}:")),
+                !starter().contains(&format!("{key}:")),
                 "{key} needs --trust-config"
             );
         }
@@ -833,7 +518,7 @@ mod tests {
         assert!(matches!(refused, Err(Error::App(_))), "{refused:?}");
         assert_eq!(kept, "to: docx\n");
         assert!(replaced.is_ok());
-        assert_eq!(after, STARTER);
+        assert_eq!(after, starter());
     }
 
     #[test]
@@ -842,7 +527,7 @@ mod tests {
         for name in TEMPLATE_NAMES {
             let (canonical, files) = template_files(name).unwrap();
             assert_eq!(canonical, *name);
-            let total_bytes: usize = files.iter().map(|f| f.contents.len()).sum();
+            let total_bytes: usize = files.iter().map(|f| f.contents().len()).sum();
             assert!(
                 total_bytes < 2048,
                 "template {name} is {total_bytes} bytes (must be < 2048)"
@@ -914,11 +599,11 @@ mod tests {
         let files = &[
             TemplateFile {
                 path: "sub/first.txt",
-                contents: "hello",
+                text_id: crate::cold_text::INIT_STARTER,
             },
             TemplateFile {
                 path: "sub",
-                contents: "cannot overwrite dir",
+                text_id: crate::cold_text::INIT_STARTER,
             },
         ];
         assert!(write_template_files(&dir, files, false).is_err());

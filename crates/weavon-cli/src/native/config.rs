@@ -8,14 +8,13 @@
 //! or read and write files ([`weavon::config::UNSAFE_KEYS`]). `--config
 //! PATH` and `--trust-config` trust the file.
 
-use std::collections::BTreeSet;
 use std::io::Write;
 
 use weavon::config::{
     ConfigOrigin, EMBEDDED_PDF_ENGINE, RAW_TEMPLATE_KEYS, ResolvedConfig, UNSAFE_KEYS,
     discover_config_path, format_resolved_config, load_project_config, strip_charts, strip_include,
 };
-use weavon::{DiagnosticFormat, Error, Host, Result, WrapOption};
+use weavon::{DiagnosticFormat, Host, Result, WrapOption};
 use weavon_yaml::{Kind, Limits, Node, Value};
 
 use crate::cli::{filter_for, metadata_value};
@@ -93,9 +92,9 @@ pub fn load(
     });
     let Some(path) = found else {
         if let Some(profile) = &native.profile {
-            return Err(Error::Option(format!(
+            return Err(crate::opt_err_fmt(format_args!(
                 "--profile {profile} needs a weavon.yaml file, and none was found from '{start}' up to the folder with .git."
-            ).into()));
+            )));
         }
         return Ok(None);
     };
@@ -113,8 +112,8 @@ fn load_extra_native_keys(
 ) -> Result<()> {
     config.unknown_key_warnings.retain(|warning| {
         !EXTRA_NATIVE_KEYS.iter().any(|key| {
-            warning.contains(&format!("unknown key `{key}`"))
-                || warning.contains(&format!("unknown key '{key}'"))
+            warning.contains(&weavon_data::concat3("unknown key `", key, "`"))
+                || warning.contains(&weavon_data::concat3("unknown key '", key, "'"))
         })
     });
     let Ok(bytes) = host.read_file_limited(path, MAX_CONFIG_BYTES) else {
@@ -172,7 +171,7 @@ fn apply_extra_native_key(
     match key {
         "docx-live-fields" => {
             let flag = value.as_bool().ok_or_else(|| {
-                Error::Option(format!("{path}: '{key}' must be true or false").into())
+                crate::opt_err_fmt(format_args!("{path}: '{key}' must be true or false"))
             })?;
             config.metadata.insert(
                 key.to_owned(),
@@ -180,7 +179,7 @@ fn apply_extra_native_key(
             );
             config
                 .origins
-                .insert(format!("metadata.{key}"), origin.clone());
+                .insert(weavon_data::concat2("metadata.", key), origin.clone());
         }
         "pdf-preset" => {
             let raw = yaml_string_value(path, key, value)?;
@@ -188,7 +187,7 @@ fn apply_extra_native_key(
             config.metadata.insert(key.to_owned(), normalized);
             config
                 .origins
-                .insert(format!("metadata.{key}"), origin.clone());
+                .insert(weavon_data::concat2("metadata.", key), origin.clone());
         }
         "pdf-standard" => {
             let raw = match value.resolve() {
@@ -205,7 +204,7 @@ fn apply_extra_native_key(
             config.metadata.insert(key.to_owned(), normalized);
             config
                 .origins
-                .insert(format!("metadata.{key}"), origin.clone());
+                .insert(weavon_data::concat2("metadata.", key), origin.clone());
         }
         "pdf-fallback" => {
             let raw = yaml_string_value(path, key, value)?;
@@ -213,7 +212,7 @@ fn apply_extra_native_key(
             config.metadata.insert(key.to_owned(), normalized);
             config
                 .origins
-                .insert(format!("metadata.{key}"), origin.clone());
+                .insert(weavon_data::concat2("metadata.", key), origin.clone());
         }
         _ => {}
     }
@@ -223,9 +222,9 @@ fn apply_extra_native_key(
 fn yaml_string_value(path: &str, key: &str, value: &Node) -> Result<String> {
     match value.resolve() {
         Value::String(text) => Ok(text.to_owned()),
-        _ => Err(Error::Option(
-            format!("{path}: '{key}' must be a string").into(),
-        )),
+        _ => Err(crate::opt_err_fmt(format_args!(
+            "{path}: '{key}' must be a string"
+        ))),
     }
 }
 
@@ -285,7 +284,9 @@ pub fn restrict(mut config: ResolvedConfig) -> ResolvedConfig {
     }
     for key in RAW_TEMPLATE_KEYS {
         if config.variables.remove(*key).is_some() {
-            config.origins.remove(&format!("variables.{key}"));
+            config
+                .origins
+                .remove(&weavon_data::concat2("variables.", key));
         }
     }
     if config.variables.remove("pdf-max-pages").is_some() {
@@ -471,7 +472,7 @@ fn parse_wrap(value: &str) -> Option<WrapOption> {
 pub fn print(config: Option<ResolvedConfig>, parsed: &Parsed, settings: &Settings) -> String {
     let mut config = config.unwrap_or_default();
     let typed: Vec<Opt> = parsed.actions.iter().map(|action| action.opt).collect();
-    let native: BTreeSet<&str> = parsed.native.iter().map(|action| action.name).collect();
+    let native: Vec<&str> = parsed.native.iter().map(|action| action.name).collect();
     let mut cli = |key: &str| {
         config.origins.insert(key.to_owned(), ConfigOrigin::Cli);
     };
@@ -507,7 +508,7 @@ pub fn print(config: Option<ResolvedConfig>, parsed: &Parsed, settings: &Setting
         "optimize-assets",
         "max-image-width",
     ] {
-        if native.contains(key) {
+        if native.contains(&key) {
             changed.push(key);
         }
     }
@@ -516,7 +517,7 @@ pub fn print(config: Option<ResolvedConfig>, parsed: &Parsed, settings: &Setting
     }
     let native_opts = native;
     let native = &settings.native;
-    if native_opts.contains("docx-live-fields") {
+    if native_opts.contains(&"docx-live-fields") {
         config
             .metadata
             .insert("docx-live-fields".to_owned(), "true".to_owned());
@@ -524,7 +525,7 @@ pub fn print(config: Option<ResolvedConfig>, parsed: &Parsed, settings: &Setting
             .origins
             .insert("metadata.docx-live-fields".to_owned(), ConfigOrigin::Cli);
     }
-    if native_opts.contains("pdf-preset")
+    if native_opts.contains(&"pdf-preset")
         && let Some(preset) = &native.pdf_preset
     {
         config
@@ -534,7 +535,7 @@ pub fn print(config: Option<ResolvedConfig>, parsed: &Parsed, settings: &Setting
             .origins
             .insert("metadata.pdf-preset".to_owned(), ConfigOrigin::Cli);
     }
-    if native_opts.contains("pdf-standard")
+    if native_opts.contains(&"pdf-standard")
         && let Some(standard) = &native.pdf_standard
     {
         config
@@ -544,7 +545,7 @@ pub fn print(config: Option<ResolvedConfig>, parsed: &Parsed, settings: &Setting
             .origins
             .insert("metadata.pdf-standard".to_owned(), ConfigOrigin::Cli);
     }
-    if native_opts.contains("pdf-fallback")
+    if native_opts.contains(&"pdf-fallback")
         && let Some(fallback) = &native.pdf_fallback
     {
         config

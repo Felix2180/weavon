@@ -183,7 +183,7 @@ impl Parser {
                             label,
                             Target::new(
                                 if mac == "MT" {
-                                    format!("mailto:{url}")
+                                    weavon_data::concat2("mailto:", &url)
                                 } else {
                                     url
                                 },

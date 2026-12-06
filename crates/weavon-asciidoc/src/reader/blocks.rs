@@ -72,14 +72,14 @@ impl State<'_> {
             let depth = scope.0 + 1;
             self.depth(depth)?;
             let key = include_key(&path);
-            self.includes.insert(key.clone());
+            self.includes.push(key);
             let result = self.blocks(
                 &content.lines().collect::<Vec<_>>(),
                 &path,
                 depth,
                 Sections::Include(&content),
             );
-            self.includes.remove(&key);
+            self.includes.pop();
             output.push(Block::div(
                 Attr::new(
                     "",
@@ -196,7 +196,10 @@ impl State<'_> {
                             .iter()
                             .map(|line| line.chars().count() + 1)
                             .sum::<usize>();
-                    (offset, format!("{}\n\n", lines[*i..].join("\n")))
+                    (
+                        offset,
+                        weavon_data::concat2(&(lines[*i..].join("\n")), "\n\n"),
+                    )
                 };
                 return Err(Error::Parse(
                     format!(
@@ -478,7 +481,7 @@ impl State<'_> {
             .join(", ");
         if !attribution.is_empty() {
             body.push(Block::Para(
-                self.inlines(&format!("— {attribution}"), depth + 1)?,
+                self.inlines(&weavon_data::concat2("— ", &attribution), depth + 1)?,
             ));
         }
         Ok(())
@@ -547,10 +550,10 @@ impl State<'_> {
                 };
                 self.depth(depth + 1)?;
                 let key = include_key(&path);
-                self.includes.insert(key.clone());
+                self.includes.push(key);
                 let result =
                     self.listing_text(&value.lines().collect::<Vec<_>>(), &path, depth + 1);
-                self.includes.remove(&key);
+                self.includes.pop();
                 included = result?;
                 &included
             } else {
@@ -636,7 +639,7 @@ impl State<'_> {
             }
             for (task, mark) in [("[x] ", "☒ "), ("[*] ", "☒ "), ("[ ] ", "☐ ")] {
                 if let Some(rest) = text.strip_prefix(task) {
-                    text = format!("{mark}{rest}");
+                    text = weavon_data::concat2(mark, rest);
                     break;
                 }
             }

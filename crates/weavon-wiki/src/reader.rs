@@ -21,7 +21,7 @@ pub(crate) fn read(
         total.checked_add(u64::try_from(source.text.len()).ok()?)
     });
     if size.is_none_or(|size| size > context.limits.max_input_size) {
-        return Err(Error::Parse("Wiki input size limit exceeded".into()));
+        return Err(crate::parse_err("Wiki input size limit exceeded"));
     }
     let mut parser = Parser {
         wiki,

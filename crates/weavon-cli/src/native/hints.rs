@@ -10,7 +10,7 @@ use weavon::{CompatMode, Error, did_you_mean, formats, supported_extensions_for_
 use crate::info::{input_formats, output_formats};
 use crate::opts::OPTIONS;
 
-use super::NATIVE_OPTIONS;
+use super::native_options;
 
 /// Suggests a close native subcommand name for a mistyped word.
 pub fn subcommand_hint(typed: &str) -> Option<&'static str> {
@@ -91,9 +91,9 @@ pub fn option_hint(typed: &str) -> Option<String> {
     let known = OPTIONS
         .iter()
         .flat_map(crate::opts::OptDef::long_names)
-        .chain(NATIVE_OPTIONS.iter().map(|def| def.long))
+        .chain(native_options().iter().map(|def| def.long))
         .chain(["compat"]);
-    did_you_mean(name, known).map(|near| format!("Did you mean '--{near}'?"))
+    did_you_mean(name, known).map(|near| weavon_data::concat3("Did you mean '--", near, "'?"))
 }
 
 /// The hint for a missing PDF program, for example `pdflatex`.
@@ -135,7 +135,7 @@ pub fn error_hint(error: &Error, args: &[String]) -> Option<String> {
         }
         _ => return None,
     };
-    Some(format!("Did you mean '{near}'?"))
+    Some(weavon_data::concat3("Did you mean '", &near, "'?"))
 }
 
 /// Returns the text in an argument from the extension name up to the next
@@ -144,7 +144,7 @@ fn typed_extension(args: &[String], extension: &str) -> Option<String> {
     args.iter().find_map(|arg| {
         let lower = arg.to_lowercase();
         ["+", "-"].iter().find_map(|sign| {
-            let start = lower.find(&format!("{sign}{extension}"))? + 1;
+            let start = lower.find(&weavon_data::concat2(sign, &*extension))? + 1;
             let tail = &lower[start..];
             let end = tail.find('+').unwrap_or(tail.len());
             (end > extension.len()).then(|| tail[..end].to_owned())

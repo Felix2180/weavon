@@ -86,8 +86,8 @@ pub trait Environment {
     fn apply_defaults(&mut self, settings: &mut Settings, name: &str) -> Result<()>;
 }
 
-fn option_error(text: impl Into<weavon::ast::Text>) -> Error {
-    Error::Option(text.into())
+fn option_error(text: impl AsRef<str>) -> Error {
+    crate::opt_err(text.as_ref())
 }
 
 fn bool_arg(opt: Opt, value: Option<&str>) -> Result<bool> {
@@ -377,12 +377,16 @@ pub fn apply(settings: &mut Settings, action: &Action, env: &mut dyn Environment
         Opt::NumberSections => s.number_sections = bool_arg(opt, value)?,
         Opt::NumberOffset => {
             // Pandoc reads `[ARG]` as a list, so an empty argument is an empty list.
-            s.number_offset = arg
-                .split(',')
-                .filter(|_| !arg.trim().is_empty())
-                .map(read_int)
-                .collect::<Option<Vec<i64>>>()
-                .ok_or_else(|| option_error("could not parse argument of --number-offset"))?;
+            let mut offsets = Vec::new();
+            if !arg.trim().is_empty() {
+                for part in arg.split(',') {
+                    let n = read_int(part).ok_or_else(|| {
+                        option_error("could not parse argument of --number-offset")
+                    })?;
+                    offsets.push(n);
+                }
+            }
+            s.number_offset = offsets;
             // The option turns on numbering; the defaults key `number-offset` does not.
             s.number_sections = true;
         }

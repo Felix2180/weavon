@@ -19,17 +19,13 @@ pub(super) struct Args<'a> {
     rest: std::slice::Iter<'a, String>,
     only_inputs: bool,
     command: &'static str,
-    known: &'static [&'static str],
+    known: &'static str,
 }
 
 impl<'a> Args<'a> {
-    /// `known` holds the long option names of the subcommand, for the
+    /// `known` holds space-separated long option names of the subcommand, for the
     /// "did you mean?" hint.
-    pub(super) fn new(
-        command: &'static str,
-        known: &'static [&'static str],
-        args: &'a [String],
-    ) -> Self {
+    pub(super) fn new(command: &'static str, known: &'static str, args: &'a [String]) -> Self {
         Args {
             rest: args.iter(),
             only_inputs: false,
@@ -50,7 +46,9 @@ impl<'a> Args<'a> {
         }
         if let Some(long) = arg.strip_prefix("--") {
             return Some(match long.split_once('=') {
-                Some((name, value)) => Arg::Option(format!("--{name}"), Some(value.to_owned())),
+                Some((name, value)) => {
+                    Arg::Option(weavon_data::concat2("--", name), Some(value.to_owned()))
+                }
                 None => Arg::Option(arg.clone(), None),
             });
         }
@@ -58,7 +56,7 @@ impl<'a> Args<'a> {
         let short = chars.next().map(String::from).unwrap_or_default();
         let tail = chars.as_str();
         Some(Arg::Option(
-            format!("-{short}"),
+            weavon_data::concat2("-", &short),
             (!tail.is_empty()).then(|| tail.to_owned()),
         ))
     }
@@ -69,13 +67,10 @@ impl<'a> Args<'a> {
         match inline {
             Some(value) => Ok(value),
             None => self.rest.next().cloned().ok_or_else(|| {
-                Error::Option(
-                    format!(
-                        "weavon {}: option `{name}' requires an argument",
-                        self.command
-                    )
-                    .into(),
-                )
+                crate::opt_err_fmt(format_args!(
+                    "weavon {}: option `{name}' requires an argument",
+                    self.command
+                ))
             }),
         }
     }
@@ -84,13 +79,10 @@ impl<'a> Args<'a> {
     pub(super) fn number(&mut self, name: &str, inline: Option<String>) -> Result<usize> {
         let value = self.value(name, inline)?;
         value.parse().map_err(|_| {
-            Error::Option(
-                format!(
-                    "weavon {}: option `{name}' needs a whole number, not '{value}'",
-                    self.command
-                )
-                .into(),
-            )
+            crate::opt_err_fmt(format_args!(
+                "weavon {}: option `{name}' needs a whole number, not '{value}'",
+                self.command
+            ))
         })
     }
 
@@ -98,24 +90,22 @@ impl<'a> Args<'a> {
     pub(super) fn flag(&self, name: &str, inline: Option<String>) -> Result<()> {
         match inline {
             None => Ok(()),
-            Some(_) => Err(Error::Option(
-                format!(
-                    "weavon {}: option `{name}' doesn't allow an argument",
-                    self.command
-                )
-                .into(),
-            )),
+            Some(_) => Err(crate::opt_err_fmt(format_args!(
+                "weavon {}: option `{name}' doesn't allow an argument",
+                self.command
+            ))),
         }
     }
 
     /// Returns the error for an unknown option, with a "did you mean?" hint.
     pub(super) fn unknown(&self, name: &str) -> Error {
-        let mut message = format!("weavon {}: unknown option {name}.", self.command);
+        let mut message =
+            weavon_data::concat5("weavon ", self.command, ": unknown option ", name, ".");
         if let Some(near) = name
             .strip_prefix("--")
-            .and_then(|long| did_you_mean(long, self.known.iter().copied()))
+            .and_then(|long| did_you_mean(long, self.known.split_ascii_whitespace()))
         {
-            message.push_str(&format!("\nDid you mean '--{near}'?"));
+            message.push_str(&weavon_data::concat3("\nDid you mean '--", near, "'?"));
         }
         message.push_str(&format!(
             "\nTry weavon {} --help for more information.",
@@ -126,9 +116,9 @@ impl<'a> Args<'a> {
 
     /// Returns the error for an extra input.
     pub(super) fn extra(&self, input: &str) -> Error {
-        Error::Option(format!(
+        crate::opt_err_fmt(format_args!(
             "weavon {}: unexpected argument '{input}'.\nTry weavon {} --help for more information.",
             self.command, self.command
-        ).into())
+        ))
     }
 }

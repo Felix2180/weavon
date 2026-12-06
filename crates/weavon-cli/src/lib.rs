@@ -12,6 +12,7 @@
 //! [`subcommands`].
 
 pub mod cli;
+mod cold_text;
 pub mod convert;
 mod data_files;
 pub mod defaults;
@@ -41,6 +42,72 @@ pub(crate) const CONVERSION_STACK_BYTES: usize = 1 << 30;
 /// The nesting limit for the conversion thread. A debug build uses less than
 /// 32 KB of stack for one level, so this depth fits in the stack.
 pub const CLI_MAX_NESTING_DEPTH: usize = 16_384;
+
+#[cold]
+#[inline(never)]
+pub(crate) fn opt_err(msg: &str) -> Error {
+    Error::Option(msg.into())
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn opt_err_fmt(args: std::fmt::Arguments<'_>) -> Error {
+    Error::Option(std::fmt::format(args).into())
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn app_err(msg: &str) -> Error {
+    Error::App(msg.into())
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn app_err_fmt(args: std::fmt::Arguments<'_>) -> Error {
+    Error::App(std::fmt::format(args).into())
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn parse_err_fmt(args: std::fmt::Arguments<'_>) -> Error {
+    Error::Parse(std::fmt::format(args).into())
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn io_err(msg: &str) -> Error {
+    Error::Io(msg.into())
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn io_err_fmt(args: std::fmt::Arguments<'_>) -> Error {
+    Error::Io(std::fmt::format(args).into())
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn pdf_err_fmt(args: std::fmt::Arguments<'_>) -> Error {
+    Error::Pdf(std::fmt::format(args).into())
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn unknown_writer_err(name: &str) -> Error {
+    Error::UnknownWriter(name.into())
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn unknown_reader_err(name: &str) -> Error {
+    Error::UnknownReader(name.into())
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn data_file_err(name: &str) -> Error {
+    Error::CouldNotFindDataFile(name.into())
+}
 
 /// Fast path for `weavon --version` / `weavon -v` (and `pandoc --version` /
 /// `pandoc -v`) invoked directly from `main` before panic-hook setup or
@@ -216,40 +283,13 @@ fn server_program(program: &str) -> &str {
     }
 }
 
-/// Standardized native-mode help text for `weavon server --help`.
-/// Compat mode (`pandoc server --help`, `pandoc-server --help`) keeps
-/// Pandoc's exact getopt help text untouched.
-#[cfg(feature = "server")]
-const NATIVE_SERVER_HELP: &str = "\
-Usage: weavon server [OPTIONS]
-
-Runs the HTTP conversion server. Native mode listens on 127.0.0.1 and serves
-both the Pandoc server endpoints and the Weavon /v1 API routes.
-
-Options:
-      --host ADDR          Listen address (default: 127.0.0.1; alias --bind; use 0.0.0.0 in containers).
-  -p, --port NUMBER        Port number (default: 3030).
-  -t, --timeout NUMBER     Request timeout in seconds (default: 2).
-  -v, --version            Show version information.
-  -h, --help               Show this text.
-
-Native routes:
-  GET  /healthz         Health check
-  GET  /metrics         Prometheus metrics
-  POST /v1/convert      Raw input bytes in, raw output bytes out (PDF too)
-  POST /v1/diff         Semantic diff of two documents
-  POST /v1/chunk        JSON Lines chunks for retrieval
-  POST /v1/lint         Lint findings as SARIF, JSON or text
-
-Use --compat=pandoc-3.14 to turn off the native routes.
-";
-
 #[cfg(feature = "server")]
 fn native_server_help(program: &str) -> String {
+    let text = cold_text::get(cold_text::LIB_NATIVE_SERVER_HELP);
     if program == "weavon-server" {
-        NATIVE_SERVER_HELP.replacen("weavon server", "weavon-server", 1)
+        text.replacen("weavon server", "weavon-server", 1)
     } else {
-        NATIVE_SERVER_HELP.to_owned()
+        text.to_owned()
     }
 }
 
@@ -338,7 +378,7 @@ fn exit_code(result: Result<i32>, native_args: Option<&[String]>) -> i32 {
         }
         _ => native_args
             .and_then(|args| native::hints::error_hint(&error, args))
-            .map_or_else(String::new, |hint| format!("\n{hint}")),
+            .map_or_else(String::new, |hint| weavon_data::concat2("\n", &hint)),
     };
     // `--diagnostics=json` and `sarif` keep standard error one document,
     // also for an error before the conversion, such as a bad option.
@@ -504,18 +544,18 @@ fn check_parsed(parsed: &opts::Parsed, mode: CompatMode) -> Result<()> {
     }
     let mut message = parsed.errors.concat();
     for name in &parsed.unknown {
-        message.push_str(&format!("Unknown option {name}.\n"));
+        message.push_str(&weavon_data::concat3("Unknown option ", name, ".\n"));
         if let Some(hint) = mode
             .is_native()
             .then(|| native::hints::option_hint(name))
             .flatten()
         {
-            message.push_str(&format!("{hint}\n"));
+            message.push_str(&weavon_data::concat2(&hint, "\n"));
         }
     }
     let program = if mode.is_native() { "weavon" } else { "pandoc" };
     Err(Error::Option(
-        format!("{message}Try {program} --help for more information.").into(),
+        weavon_data::concat4(&message, "Try ", program, " --help for more information.").into(),
     ))
 }
 
@@ -533,25 +573,6 @@ fn apply_actions(
     Ok((settings, None))
 }
 
-const CONVERT_HELP: &str = "\
-Usage: weavon [convert] [OPTIONS] [FILES...]
-
-Converts files (or standard input) between document formats.
-
-Common options:
-  -f, --from FORMAT     Input format (default: inferred from file extension or content)
-  -t, --to FORMAT       Output format (default: inferred from -o extension, or html)
-  -o, --output FILE     Write output to FILE (.pdf uses built-in engine, no TeX needed)
-  -s, --standalone      Produce a complete document with the default template
-      --toc             Include a table of contents
-      --pdf-engine=ENG  PDF engine: embedded (default), typst, xelatex, lualatex, pdflatex
-      --clean           Clean markup for LLM and retrieval output
-      --profile=NAME    Apply a profile from weavon.yaml
-      --compat=MODE     Select native or pandoc-3.14 compatibility mode
-
-Run 'weavon --help-all' for the complete list of native and Pandoc options.
-";
-
 fn run_help_subcommand(arguments: &[String]) -> Result<i32> {
     let Some(topic) = arguments.first().map(String::as_str) else {
         write_stdout(info::native_help().as_bytes())?;
@@ -567,7 +588,7 @@ fn run_help_subcommand(arguments: &[String]) -> Result<i32> {
         return Ok(0);
     }
     if topic == "convert" {
-        write_stdout(CONVERT_HELP.as_bytes())?;
+        write_stdout(cold_text::get(cold_text::LIB_CONVERT_HELP).as_bytes())?;
         return Ok(0);
     }
     #[cfg(feature = "server")]
@@ -580,10 +601,10 @@ fn run_help_subcommand(arguments: &[String]) -> Result<i32> {
         return Ok(0);
     }
     let hint = native::hints::subcommand_hint(topic)
-        .map(|near| format!("\nhint: did you mean 'weavon help {near}'?"))
+        .map(|near| weavon_data::concat3("\nhint: did you mean 'weavon help ", near, "'?"))
         .unwrap_or_else(|| "\nhint: run 'weavon --help' to list available commands".to_owned());
     Err(Error::Option(
-        format!("error: unknown command '{topic}'{hint}").into(),
+        weavon_data::concat4("error: unknown command '", topic, "'", &hint).into(),
     ))
 }
 
@@ -600,8 +621,14 @@ fn check_mistyped_subcommand(positional: &[String]) -> Result<()> {
     }
     if let Some(near) = native::hints::subcommand_hint(first) {
         return Err(Error::Option(
-            format!("error: no file or command '{first}'\nhint: did you mean 'weavon {near}'?")
-                .into(),
+            weavon_data::concat5(
+                "error: no file or command '",
+                first,
+                "'\nhint: did you mean 'weavon ",
+                near,
+                "'?",
+            )
+            .into(),
         ));
     }
     Ok(())
@@ -715,7 +742,7 @@ fn native_settings_with_origin(
     compat_explicit: bool,
     host: &mut dyn weavon::Host,
 ) -> Result<(NativeRun, bool)> {
-    let parsed = opts::parse_with_native(rest, native::NATIVE_OPTIONS);
+    let parsed = opts::parse_with_native(rest, native::native_options());
     check_parsed(&parsed, CompatMode::Native)?;
     let mut base = Settings::default();
     base.native.mode = CompatMode::Native;
@@ -750,7 +777,7 @@ fn native_settings_with_origin(
             native::config::restrict(config)
         }
     });
-    let plain = base.clone();
+    let plain = config.as_ref().map(|_| base.clone());
     if let Some(config) = &config {
         native::config::apply(config, &mut base);
         // Clear repeatable CLI attachment lists before re-applying CLI native
@@ -769,7 +796,9 @@ fn native_settings_with_origin(
     // A defaults file can turn on the sandbox. The project file then does
     // not apply.
     let config = if settings.sandbox && config.is_some() {
-        (settings, command) = apply_actions(&parsed, plain, &mut env)?;
+        if let Some(plain) = plain {
+            (settings, command) = apply_actions(&parsed, plain, &mut env)?;
+        }
         None
     } else {
         config
@@ -833,7 +862,12 @@ fn lua_interpreter(program: &str, arguments: &[String]) -> Result<()> {
         Some((first, _)) if first == "--" => arguments.split_at(1),
         Some((first, _)) if first.len() > 1 && first.starts_with('-') => {
             return Err(Error::App(
-                format!("Weavon does not support the option {first} of pandoc lua yet.").into(),
+                weavon_data::concat3(
+                    "Weavon does not support the option ",
+                    first,
+                    " of pandoc lua yet.",
+                )
+                .into(),
             ));
         }
         _ => (&[][..], arguments),

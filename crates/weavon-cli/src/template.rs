@@ -85,7 +85,7 @@ pub fn default_template(
     let name = crate::info::template_name(template_format);
     // Pandoc names the template by the output format for partial paths and
     // syntax errors: `-t html` reads `default.html5` as `default.html`.
-    let path = format!("templates/default.{format}");
+    let path = weavon_data::concat2("templates/default.", format);
     // Pandoc does not look in the user data folder for a format that has no
     // default template.
     if weavon_data::default_template(template_format).is_none() {
@@ -245,7 +245,7 @@ pub(crate) fn compile_with_refs(
     scan_template_refs(&template.text, &mut refs);
     let mut load = |path: &str| -> Result<String> {
         let file = path.rsplit('/').next().unwrap_or(path);
-        let data_path = format!("templates/{file}");
+        let data_path = weavon_data::concat2("templates/", file);
         let mut candidates: Vec<(String, bool)> = if template.is_file {
             crate::convert::resource_candidates(path, files.resource_path)
                 .into_iter()
@@ -282,10 +282,17 @@ pub(crate) fn compile_with_refs(
     };
     let compiled = Template::compile(&template.path, &template.text, max_depth, &mut load)
         .map_err(|error| match error {
-            CompileError::Syntax(text) => Error::Template(format!("'{text}'").into()),
+            CompileError::Syntax(text) => {
+                Error::Template(weavon_data::concat3("'", &text, "'").into())
+            }
             CompileError::Partial(error) => error,
             CompileError::TooDeep => Error::Template(
-                format!("'{}': the template is nested too deeply", template.path).into(),
+                weavon_data::concat3(
+                    "'",
+                    &(template.path),
+                    "': the template is nested too deeply",
+                )
+                .into(),
             ),
         })?;
     Ok((compiled, refs))
@@ -335,12 +342,9 @@ pub fn variables(
             VarValue::Text(text) => add(&mut vars, name, Val::text(text.as_str())),
             VarValue::Json(json) => {
                 let value = json_val(json, max_depth).ok_or_else(|| {
-                    Error::App(
-                        format!(
+                    crate::app_err_fmt(format_args!(
                             "The value of the template variable '{name}' has more than {max_depth} levels."
-                        )
-                        .into(),
-                    )
+                        ))
                 })?;
                 vars.insert(name.as_str(), value);
             }
@@ -414,12 +418,11 @@ fn json_val(json: &VarJson, depth: usize) -> Option<Val> {
         VarJson::String(s) => Val::text(s.as_str()),
         VarJson::Array(items) => {
             let depth = depth.checked_sub(1)?;
-            Val::List(
-                items
-                    .iter()
-                    .map(|item| json_val(item, depth))
-                    .collect::<Option<_>>()?,
-            )
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(json_val(item, depth)?);
+            }
+            Val::List(out)
         }
         VarJson::Object(map) => {
             let depth = depth.checked_sub(1)?;
@@ -451,7 +454,7 @@ pub fn number_display(token: &str) -> Option<String> {
         None => (unsigned, 0),
     };
     let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    let digits = format!("{whole}{fraction}");
+    let digits = weavon_data::concat2(whole, fraction);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -465,7 +468,7 @@ pub fn number_display(token: &str) -> Option<String> {
         let integer = integer.trim_start_matches('0');
         return Some(match (integer.is_empty(), negative) {
             (true, _) => "0".to_owned(),
-            (false, true) => format!("-{integer}"),
+            (false, true) => weavon_data::concat2("-", integer),
             (false, false) => integer.to_owned(),
         });
     }
@@ -487,13 +490,13 @@ fn haskell_double(value: f64) -> String {
         return format!("{sign}{first}.{rest}e{exponent}");
     }
     if exponent < 0 {
-        return format!("{sign}0.{digits}");
+        return weavon_data::concat3(sign, "0.", &digits);
     }
     let whole = usize::try_from(exponent).unwrap_or(0) + 1;
     let padded = format!("{digits:0<whole$}");
     let (integer, fraction) = padded.split_at(whole);
     let fraction = if fraction.is_empty() { "0" } else { fraction };
-    format!("{sign}{integer}.{fraction}")
+    weavon_data::concat4(sign, integer, ".", fraction)
 }
 
 /// Replaces each number of the JSON text `text` with a string that holds its
@@ -694,7 +697,7 @@ pub(crate) fn find_template(
     }
     let last = candidates.last().map_or(name, |c| c.name.as_str());
     Err(Error::CouldNotFindDataFile(
-        format!("templates/{}", file_name(last)).into(),
+        weavon_data::concat2("templates/", file_name(last)).into(),
     ))
 }
 
@@ -767,7 +770,7 @@ fn template_candidates_with_extra(
 ) -> Vec<TemplateCandidate> {
     let mut names = vec![name.to_owned()];
     if !has_extension(name) {
-        names.push(format!("{name}.{format}"));
+        names.push(weavon_data::concat3(name, ".", format));
     }
     let mut candidates = Vec::new();
     for name in names {
@@ -780,7 +783,7 @@ fn template_candidates_with_extra(
         }
         for dir in std::iter::once(data_dir).chain(extra_data_dirs.iter().map(String::as_str)) {
             candidates.push(TemplateCandidate {
-                path: data_path(dir, &format!("templates/{}", file_name(&name))),
+                path: data_path(dir, &weavon_data::concat2("templates/", file_name(&name))),
                 name: name.clone(),
                 in_data_dir: true,
             });

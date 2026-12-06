@@ -77,7 +77,7 @@ pub fn sha1(data: &[u8]) -> [u8; 20] {
 
 /// Returns the `Sec-WebSocket-Accept` value for a `Sec-WebSocket-Key`.
 pub fn accept_key(key: &str) -> String {
-    base64_encode(&sha1(format!("{}{GUID}", key.trim()).as_bytes()))
+    base64_encode(&sha1(weavon_data::concat2(key.trim(), GUID).as_bytes()))
 }
 
 /// Returns the `Sec-WebSocket-Key` of a valid opening handshake

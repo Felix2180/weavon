@@ -110,6 +110,16 @@ impl Writer<'_> {
         ils: impl IntoIterator<Item = &'i Inline>,
         depth: usize,
     ) -> Result<Doc> {
+        let mut iter = ils.into_iter();
+        self.inline_sequence_dyn(&mut iter, depth)
+    }
+
+    #[inline(never)]
+    fn inline_sequence_dyn(
+        &mut self,
+        ils: &mut dyn Iterator<Item = &Inline>,
+        depth: usize,
+    ) -> Result<Doc> {
         self.check_depth(depth)?;
         let mut docs = Vec::new();
         let mut previous = None;
@@ -328,14 +338,12 @@ impl Writer<'_> {
             && !plain.is_empty()
             && self
                 .link_urls
-                .get(plain.as_str())
-                .is_none_or(|old| old == url.as_str())
+                .iter()
+                .find(|(k, _)| k == plain.as_str())
+                .is_none_or(|(_, old)| old == url.as_str())
         {
-            if self
-                .link_urls
-                .insert(plain.into_string(), url.to_string())
-                .is_none()
-            {
+            if !self.link_urls.iter().any(|(k, _)| k == plain.as_str()) {
+                self.link_urls.push((plain.into_string(), url.to_string()));
                 self.links
                     .push(literal(".. _") + text.clone() + literal(format!(": {url}")));
             }
@@ -354,17 +362,22 @@ impl Writer<'_> {
         let generated = name.is_empty()
             || self
                 .image_ids
-                .get(name.as_str())
-                .is_some_and(|old| *old != image);
+                .iter()
+                .find(|(k, _)| k == name.as_str())
+                .is_some_and(|(_, old)| *old != image);
         if generated {
             self.image_number += 1;
             name = format!("image{}", self.image_number).into();
         }
-        if generated || !self.image_ids.contains_key(name.as_str()) {
+        if generated || !self.image_ids.iter().any(|(k, _)| k == name.as_str()) {
             let definition = literal(format!(".. |{name}| image:: {}", target.url));
             let options = image_options(a, None, None, link);
             self.images.push(definition.above(vcat(options)));
-            self.image_ids.insert(name.to_string(), image);
+            if let Some((_, slot)) = self.image_ids.iter_mut().find(|(k, _)| k == name.as_str()) {
+                *slot = image;
+            } else {
+                self.image_ids.push((name.to_string(), image));
+            }
         }
         wrap("|", literal(name), "|")
     }

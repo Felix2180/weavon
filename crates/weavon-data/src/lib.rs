@@ -9,6 +9,7 @@
 //! each group when a caller first asks for a file in that group.
 
 mod blob;
+pub mod cold;
 pub mod csl;
 pub mod fonts;
 pub mod terms;
@@ -153,6 +154,48 @@ pub fn default_template(format: &str) -> Option<&'static str> {
         .ok()?;
     let &(_, path) = DEFAULT_TEMPLATES.get(index)?;
     file(template_text(path))
+}
+
+/// Concatenates two string slices without invoking `core::fmt`.
+#[inline(never)]
+pub fn concat2(a: &str, b: &str) -> String {
+    let mut out = String::with_capacity(a.len() + b.len());
+    out.push_str(a);
+    out.push_str(b);
+    out
+}
+
+/// Concatenates three string slices without invoking `core::fmt`.
+#[inline(never)]
+pub fn concat3(a: &str, b: &str, c: &str) -> String {
+    let mut out = String::with_capacity(a.len() + b.len() + c.len());
+    out.push_str(a);
+    out.push_str(b);
+    out.push_str(c);
+    out
+}
+
+/// Concatenates four string slices without invoking `core::fmt`.
+#[inline(never)]
+pub fn concat4(a: &str, b: &str, c: &str, d: &str) -> String {
+    let mut out = String::with_capacity(a.len() + b.len() + c.len() + d.len());
+    out.push_str(a);
+    out.push_str(b);
+    out.push_str(c);
+    out.push_str(d);
+    out
+}
+
+/// Concatenates five string slices without invoking `core::fmt`.
+#[inline(never)]
+pub fn concat5(a: &str, b: &str, c: &str, d: &str, e: &str) -> String {
+    let mut out = String::with_capacity(a.len() + b.len() + c.len() + d.len() + e.len());
+    out.push_str(a);
+    out.push_str(b);
+    out.push_str(c);
+    out.push_str(d);
+    out.push_str(e);
+    out
 }
 
 #[cfg(test)]

@@ -5,44 +5,14 @@ use weavon_core::{Context, Error, PureHost, ReaderOptions, Result, Sources};
 
 use crate::convert::find_resource;
 
-// The default style and locale of Pandoc are separately licensed data.
-// This service uses a short author-date style and English locale of its own.
-const DEFAULT_STYLE: &[u8] = br#"<style xmlns="http://purl.org/net/xbiblio/csl" version="1.0" class="in-text">
-  <info><title>Weavon author-date</title><id>urn:weavon:author-date</id><updated>2026-01-01T00:00:00Z</updated></info>
-  <citation>
-    <layout prefix="(" suffix=")" delimiter="; ">
-      <group delimiter=" ">
-        <names variable="author"><name form="short" and="text"/><substitute><text variable="title"/></substitute></names>
-        <date variable="issued"><date-part name="year"/></date>
-      </group>
-    </layout>
-  </citation>
-  <bibliography>
-    <sort><key variable="author"/><key variable="issued"/><key variable="title"/></sort>
-    <layout suffix=".">
-      <group delimiter=". ">
-        <names variable="author"><name name-as-sort-order="first" and="text"/></names>
-        <date variable="issued"><date-part name="year"/></date>
-        <text variable="title" font-style="italic"/>
-      </group>
-    </layout>
-  </bibliography>
-</style>"#;
-const ENGLISH: &[u8] = br#"<locale xmlns="http://purl.org/net/xbiblio/csl" xml:lang="en-US">
-  <terms>
-    <term name="and">and</term>
-    <term name="et-al">et al.</term>
-    <term name="page"><single>page</single><multiple>pages</multiple></term>
-    <term name="page" form="short"><single>p.</single><multiple>pp.</multiple></term>
-    <term name="no date" form="short">n.d.</term>
-  </terms>
-</locale>"#;
 const DATA_DIR: &str = "/.weavon-server-csl";
 
 pub(crate) fn seed(host: &mut PureHost) {
+    let default_style = crate::cold_text::get(crate::cold_text::CSL_DEFAULT_STYLE).as_bytes();
+    let english = crate::cold_text::get(crate::cold_text::CSL_ENGLISH).as_bytes();
     for (path, data) in [
-        ("default.csl", DEFAULT_STYLE),
-        ("csl/locales/locales-en-US.xml", ENGLISH),
+        ("default.csl", default_style),
+        ("csl/locales/locales-en-US.xml", english),
     ] {
         let internal_path: weavon::ast::Text = format!("{DATA_DIR}/{path}").into();
         let bytes = host
@@ -84,9 +54,9 @@ pub(crate) fn apply(
         let body = yaml.strip_prefix("---\n").unwrap_or(yaml);
         let last_line = body.lines().next_back();
         let source = if matches!(last_line, Some("---" | "...")) {
-            format!("---\n{body}\n")
+            weavon_data::concat3("---\n", body, "\n")
         } else {
-            format!("---\n{body}\n---\n")
+            weavon_data::concat3("---\n", body, "\n---\n")
         };
         let mut doc = reader.read(&Sources::from_text(source), &options, context)?;
         Ok(match doc.meta.0.remove("references") {

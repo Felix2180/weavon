@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::sync::Arc;
 use weavon_ast::SortCold as _;
@@ -129,9 +129,9 @@ struct LayoutPart {
     path: String,
     name: String,
     body_slots: Vec<usize>,
-    slots: HashMap<usize, Bounds>,
-    placeholders: HashMap<usize, Placeholder>,
-    shape_ids: HashSet<usize>,
+    slots: Vec<(usize, Bounds)>,
+    placeholders: Vec<(usize, Placeholder)>,
+    shape_ids: Vec<usize>,
     group: String,
     namespaces: Vec<(Arc<str>, Arc<str>)>,
 }
@@ -145,9 +145,9 @@ impl LayoutPart {
                 .unwrap_or_default()
                 .to_owned(),
             body_slots: Vec::new(),
-            slots: HashMap::new(),
-            placeholders: HashMap::new(),
-            shape_ids: HashSet::new(),
+            slots: Vec::new(),
+            placeholders: Vec::new(),
+            shape_ids: Vec::new(),
             group: String::new(),
             namespaces: Vec::new(),
         };
@@ -168,7 +168,7 @@ impl LayoutPart {
                 }
             }
         }
-        let mut seen_slots = HashSet::new();
+        let mut seen_slots: Vec<usize> = Vec::new();
         let mut has_title = false;
         for shape in tree.children_ns(P, "sp") {
             let Some(props) = shape.child(P, "nvSpPr") else {
@@ -192,12 +192,14 @@ impl LayoutPart {
                 });
             let is_title =
                 slot == 0 && matches!(ph.attr_unqualified("type"), Some("title" | "ctrTitle"));
-            if !seen_slots.insert(slot) {
+            if seen_slots.contains(&slot) {
                 if !is_title || has_title {
                     continue;
                 }
-                part.slots.remove(&slot);
-                part.placeholders.remove(&slot);
+                part.slots.retain(|&(k, _)| k != slot);
+                part.placeholders.retain(|&(k, _)| k != slot);
+            } else {
+                seen_slots.push(slot);
             }
             has_title |= is_title;
             if slot != 0
@@ -209,7 +211,7 @@ impl LayoutPart {
                 part.body_slots.push(slot);
             }
             if let Some(bounds) = Bounds::read(shape) {
-                part.slots.insert(slot, bounds);
+                part.slots.push((slot, bounds));
             }
             if let Some(id) = props
                 .child(P, "cNvPr")
@@ -218,11 +220,14 @@ impl LayoutPart {
                 && can_copy(shape, true)
             {
                 part.placeholders
-                    .insert(slot, Placeholder::read(shape, id as usize));
+                    .push((slot, Placeholder::read(shape, id as usize)));
             }
         }
-        part.shape_ids
-            .extend(part.placeholders.values().map(|placeholder| placeholder.id));
+        for (_, placeholder) in &part.placeholders {
+            if !part.shape_ids.contains(&placeholder.id) {
+                part.shape_ids.push(placeholder.id);
+            }
+        }
         let mut declared = HashSet::new();
         for (prefix, uri) in tree
             .ns_decls
@@ -255,8 +260,8 @@ impl Placeholder {
             .name
             .prefix
             .as_deref()
-            .map_or(String::new(), |p| format!("{p}:"));
-        let tag = format!("{prefix}{}", shape.name.local);
+            .map_or(String::new(), |p| weavon_data::concat2(p, ":"));
+        let tag = weavon_data::concat2(&prefix, &(shape.name.local));
         let mut before_properties = String::new();
         let mut properties = String::new();
         let mut before_body = String::new();
@@ -296,7 +301,7 @@ impl Placeholder {
 
     pub fn draw(&self, text: &str, bounds: Option<Bounds>, inherit_bounds: bool) -> String {
         let properties = match bounds {
-            Some(bounds) => format!("<p:spPr>{}</p:spPr>", bounds.transform("a")),
+            Some(bounds) => weavon_data::concat3("<p:spPr>", &(bounds.transform("a")), "</p:spPr>"),
             None if inherit_bounds || self.properties.is_empty() => "<p:spPr />".to_owned(),
             None => self.properties.clone(),
         };
@@ -457,17 +462,24 @@ fn reads_the_title_slot_and_supplies_missing_shape_properties() {
         PartXml::from_bytes(source.as_bytes(), &xml_limits(&Context::pure().limits)).unwrap();
     let slide = parsed.root.child(P, "cSld").unwrap();
     let layout = LayoutPart::read("layout.xml".into(), &parsed.root, slide);
-    let title = layout.placeholders.get(&0).unwrap();
+    let title = &layout
+        .placeholders
+        .iter()
+        .find(|&&(k, _)| k == 0)
+        .unwrap()
+        .1;
     assert_eq!(title.id, 2);
     assert!(title.draw("", None, false).contains("<p:spPr />"));
     assert!(layout.group.is_empty());
-    assert_eq!(layout.shape_ids, HashSet::from([2, 6]));
+    let mut ids = layout.shape_ids;
+    ids.sort_cold();
+    assert_eq!(ids, vec![2, 6]);
 }
 
 pub(super) struct Reference {
-    pub parts: BTreeMap<String, Vec<u8>>,
-    pub overrides: BTreeMap<String, String>,
-    pub defaults: BTreeMap<String, String>,
+    pub parts: HashMap<String, Vec<u8>>,
+    pub overrides: HashMap<String, String>,
+    pub defaults: HashMap<String, String>,
     pub main: PartXml,
     pub main_path: String,
     pub main_rels: Vec<Relationship>,
@@ -477,7 +489,7 @@ pub(super) struct Reference {
     pub notes_master_used: bool,
     pub table_style: String,
     entry_order: HashMap<String, usize>,
-    next_part_number: HashMap<(String, String), usize>,
+    next_part_number: Vec<((String, String), usize)>,
     layouts: Vec<LayoutPart>,
     selected_layout: Option<usize>,
     pub(super) native: bool,
@@ -523,7 +535,9 @@ impl Reference {
         limits.max_input_size = limits.max_resource_size;
         let name = options.reference_doc.as_deref().unwrap_or(&path);
         let mut package = Package::open_with_error(&data, &limits, "PPTX reference", |error| {
-            Error::Parse(format!("Could not parse reference-doc {name:?}: {error}").into())
+            crate::parse_err_fmt(format_args!(
+                "Could not parse reference-doc {name:?}: {error}"
+            ))
         })?;
         Self::import(&mut package, context, false)
     }
@@ -554,7 +568,11 @@ impl Reference {
     }
 
     pub fn placeholder(&self, layout: Layout, slot: usize) -> Option<&Placeholder> {
-        self.layout(layout).placeholders.get(&slot)
+        self.layout(layout)
+            .placeholders
+            .iter()
+            .find(|&&(k, _)| k == slot)
+            .map(|(_, v)| v)
     }
 
     pub fn layout_has_shape_id(&self, layout: Layout, id: usize) -> bool {
@@ -633,8 +651,9 @@ impl Reference {
     pub fn bounds(&self, layout: Layout, slot: usize) -> Bounds {
         self.layout(layout)
             .slots
-            .get(&slot)
-            .copied()
+            .iter()
+            .find(|&&(k, _)| k == slot)
+            .map(|&(_, b)| b)
             .unwrap_or_else(|| default_bounds(layout, slot, self.width, self.height, self.native))
     }
 
@@ -644,7 +663,7 @@ impl Reference {
 
     pub fn add_xml(&mut self, path: String, kind: &str, xml: String) {
         self.overrides
-            .insert(path.clone(), format!("{MIME}{kind}+xml"));
+            .insert(path.clone(), weavon_data::concat3(MIME, kind, "+xml"));
         self.parts.insert(path, with_declaration(xml).into_bytes());
     }
 
@@ -704,7 +723,11 @@ impl Reference {
         if let Some(bytes) = package.get(path) {
             self.overrides.insert(
                 path.into(),
-                format!("application/vnd.openxmlformats-officedocument.{kind}+xml"),
+                weavon_data::concat3(
+                    "application/vnd.openxmlformats-officedocument.",
+                    kind,
+                    "+xml",
+                ),
             );
             self.parts.insert(path.into(), bytes.to_vec());
         }
@@ -724,13 +747,21 @@ impl Reference {
     }
 
     pub fn unused_path(&mut self, prefix: &str, ext: &str) -> String {
-        let number = self
+        let idx = if let Some(idx) = self
             .next_part_number
-            .entry((prefix.to_owned(), ext.to_owned()))
-            .or_insert(1);
+            .iter()
+            .position(|((p, e), _)| p == prefix && e == ext)
+        {
+            idx
+        } else {
+            self.next_part_number
+                .push(((prefix.to_owned(), ext.to_owned()), 1));
+            self.next_part_number.len() - 1
+        };
         loop {
+            let number = self.next_part_number[idx].1;
+            self.next_part_number[idx].1 += 1;
             let path = format!("{prefix}{number}.{ext}");
-            *number += 1;
             if !self.parts.contains_key(&path) {
                 return path;
             }
@@ -772,8 +803,8 @@ impl Reference {
             height = positive_size(size, "cy", height);
         }
         let types = package.xml("[Content_Types].xml")?;
-        let mut defaults = BTreeMap::new();
-        let mut overrides = BTreeMap::<String, String>::new();
+        let mut defaults = HashMap::new();
+        let mut overrides = HashMap::<String, String>::new();
         for child in types
             .root
             .elements()
@@ -791,7 +822,7 @@ impl Reference {
                 overrides.insert(path.into(), mime.into());
             }
         }
-        let mut parts = BTreeMap::new();
+        let mut parts = HashMap::new();
         let mut seen = HashSet::from([main_path.clone()]);
         let mut queue: Vec<_> = roots
             .iter()
@@ -802,7 +833,7 @@ impl Reference {
                 .iter()
                 .filter_map(|rel| internal_target(&main_path, rel)),
         );
-        let mut layouts = HashMap::new();
+        let mut layouts: Vec<(String, LayoutPart)> = Vec::new();
         let mut table_style = DEFAULT_TABLE_STYLE.to_owned();
         let table_styles_path = main_rels
             .iter()
@@ -845,9 +876,12 @@ impl Reference {
                     .map_err(|error| package.error(error.format_pandoc()))?;
                 if let Some(slide) = document.root.child(P, "cSld") {
                     let name = slide.attr_unqualified("name").unwrap_or_default();
-                    layouts
-                        .entry(name.to_owned())
-                        .or_insert_with(|| LayoutPart::read(path.clone(), &document.root, slide));
+                    if !layouts.iter().any(|(k, _)| k == name) {
+                        layouts.push((
+                            name.to_owned(),
+                            LayoutPart::read(path.clone(), &document.root, slide),
+                        ));
+                    }
                 }
             }
             if table_styles_path.as_deref() == Some(&path)
@@ -919,7 +953,7 @@ impl Reference {
             notes_master_used: false,
             table_style,
             entry_order,
-            next_part_number: HashMap::new(),
+            next_part_number: Vec::new(),
             layouts: Vec::new(),
             selected_layout: None,
             native,
@@ -929,10 +963,12 @@ impl Reference {
             width,
             height,
         };
-        let missing: Vec<_> = Layout::ALL
-            .into_iter()
-            .filter(|layout| !layouts.contains_key(layout.name()))
-            .collect();
+        let mut missing = Vec::new();
+        for layout in Layout::ALL {
+            if !layouts.iter().any(|(k, _)| k == layout.name()) {
+                missing.push(layout);
+            }
+        }
         if !missing.is_empty() {
             let master = reference.unused_path("ppt/slideMasters/weavonMaster", "xml");
             let theme = reference.unused_path("ppt/theme/weavonTheme", "xml");
@@ -943,15 +979,24 @@ impl Reference {
                     "Couldn't find layout named {:?} in provided reference doc. Falling back to the default included with pandoc.",
                     layout.name()
                 ).into()));
-                layouts.insert(layout.name().into(), part);
+                let key = layout.name();
+                if let Some((_, existing)) = layouts.iter_mut().find(|(k, _)| k == key) {
+                    *existing = part;
+                } else {
+                    layouts.push((key.into(), part));
+                }
             }
         }
-        reference.layouts = Layout::ALL
-            .into_iter()
-            .filter_map(|layout| layouts.remove(layout.name()))
-            .collect();
+        for layout in Layout::ALL {
+            if let Some(idx) = layouts.iter().position(|(k, _)| k == layout.name()) {
+                reference.layouts.push(layouts.remove(idx).1);
+            }
+        }
         if native {
-            let mut custom: Vec<_> = layouts.into_values().collect();
+            let mut custom = Vec::with_capacity(layouts.len());
+            for (_, v) in layouts {
+                custom.push(v);
+            }
             custom.sort_cold_by(|a, b| a.name.cmp(&b.name).then(a.path.cmp(&b.path)));
             reference.layouts.extend(custom);
         }
@@ -973,13 +1018,13 @@ impl Reference {
         let id = (2_147_483_648..=u32::MAX)
             .rev()
             .find(|id| !ids.contains(id))
-            .ok_or_else(|| Error::App("No slide master ID is available".into()))?;
+            .ok_or_else(|| crate::app_err("No slide master ID is available"))?;
         let used: HashSet<_> = self.main_rels.iter().map(|rel| rel.id.as_str()).collect();
         let target = relative_target(&self.main_path, master);
         let rel = (1..)
             .map(|number| relationship(number, "slideMaster", target.clone(), false))
             .find(|rel| !used.contains(rel.id.as_str()))
-            .ok_or_else(|| Error::App("No slide master relationship ID is available".into()))?;
+            .ok_or_else(|| crate::app_err("No slide master relationship ID is available"))?;
         let rel_id = &rel.id;
         let entry =
             format!(r#"<p:sldMasterId xmlns:p="{P}" xmlns:r="{R}" id="{id}" r:id="{rel_id}" />"#);
@@ -1010,12 +1055,12 @@ impl Reference {
         let main = PartXml::parse(&main, &xml_limits(&context.limits))
             .map_err(|error| Error::App(error.format_pandoc()))?;
         let mut reference = Self {
-            parts: BTreeMap::new(),
-            overrides: BTreeMap::from([(
+            parts: HashMap::new(),
+            overrides: HashMap::from([(
                 main_path.clone(),
-                format!("{MIME}presentationml.presentation.main+xml"),
+                weavon_data::concat2(MIME, "presentationml.presentation.main+xml"),
             )]),
-            defaults: BTreeMap::from([
+            defaults: HashMap::from([
                 (
                     "rels".into(),
                     "application/vnd.openxmlformats-package.relationships+xml".into(),
@@ -1041,7 +1086,7 @@ impl Reference {
             notes_master_used: false,
             table_style: DEFAULT_TABLE_STYLE.to_owned(),
             entry_order: HashMap::new(),
-            next_part_number: HashMap::new(),
+            next_part_number: Vec::new(),
             layouts: Vec::new(),
             selected_layout: None,
             native: context.compat_mode().is_native(),
@@ -1072,7 +1117,7 @@ impl Reference {
                 r#" def="{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}""#,
             ),
         ] {
-            let file = format!("{kind}.xml");
+            let file = weavon_data::concat2(kind, ".xml");
             reference.main_rels.push(relationship(
                 reference.main_rels.len() + 1,
                 kind,
@@ -1080,7 +1125,7 @@ impl Reference {
                 false,
             ));
             reference.add_xml(
-                format!("ppt/{file}"),
+                weavon_data::concat2("ppt/", &file),
                 name,
                 format!("<{root} {NAMESPACES}{attributes} />"),
             );
@@ -1105,7 +1150,7 @@ impl Reference {
         let mut layout_ids = String::new();
         for (index, &layout) in kinds.iter().enumerate() {
             let number = index + 1;
-            let path = self.unused_path(&format!("ppt/slideLayouts/{prefix}"), "xml");
+            let path = self.unused_path(&weavon_data::concat2("ppt/slideLayouts/", prefix), "xml");
             let target = relative_target(master, &path);
             master_rels.push(relationship(number + 1, "slideLayout", target, false));
             let _ = write!(
@@ -1147,9 +1192,9 @@ impl Reference {
                     })
                     .map(|(_, slot)| *slot)
                     .collect(),
-                slots: HashMap::new(),
-                placeholders: HashMap::new(),
-                shape_ids: HashSet::new(),
+                slots: Vec::new(),
+                placeholders: Vec::new(),
+                shape_ids: Vec::new(),
                 group: String::new(),
                 namespaces: Vec::new(),
             });
@@ -1243,7 +1288,7 @@ fn theme_xml(native: bool) -> String {
     let font = r#"<a:latin typeface="Arial" /><a:ea typeface="" /><a:cs typeface="" />"#;
     let fill = r#"<a:solidFill><a:schemeClr val="phClr" /></a:solidFill>"#;
     let fills = fill.repeat(3);
-    let lines = format!("<a:ln>{fill}</a:ln>").repeat(3);
+    let lines = weavon_data::concat3("<a:ln>", fill, "</a:ln>").repeat(3);
     let effects = "<a:effectStyle><a:effectLst /></a:effectStyle>".repeat(3);
     format!(
         r#"<a:theme xmlns:a="{A}" name="Weavon"><a:themeElements><a:clrScheme name="Weavon">{palette}</a:clrScheme><a:fontScheme name="Arial"><a:majorFont>{font}</a:majorFont><a:minorFont>{font}</a:minorFont></a:fontScheme><a:fmtScheme name="Weavon"><a:fillStyleLst>{fills}</a:fillStyleLst><a:lnStyleLst>{lines}</a:lnStyleLst><a:effectStyleLst>{effects}</a:effectStyleLst><a:bgFillStyleLst>{fills}</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>"#
@@ -1273,10 +1318,15 @@ pub(super) fn relationship(
     target: impl Into<Text>,
     external: bool,
 ) -> Relationship {
+    relationship_inner(id, kind, target.into(), external)
+}
+
+#[inline(never)]
+fn relationship_inner(id: usize, kind: &str, target: Text, external: bool) -> Relationship {
     Relationship {
         id: format!("rId{id}").into(),
-        kind: format!("{R}/{kind}").into(),
-        target: target.into(),
+        kind: weavon_data::concat3(R, "/", kind).into(),
+        target,
         external,
     }
 }
@@ -1286,7 +1336,7 @@ pub(super) fn with_declaration(xml: String) -> String {
     if xml.starts_with("<?xml") {
         xml
     } else {
-        format!("{DECLARATION}{xml}")
+        weavon_data::concat2(DECLARATION, &xml)
     }
 }
 
@@ -1321,32 +1371,46 @@ fn canonical_xml(document: &PartXml) -> Vec<u8> {
     xml.into_bytes()
 }
 
-pub(super) fn prune_section_slides(root: &mut XmlElement, retained_ids: &HashSet<u32>) {
+pub(super) fn prune_section_slides(root: &mut XmlElement, retained_ids: &[u32]) {
     const P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
-    fn children<'a>(
-        root: &'a mut XmlElement,
-        ns: &'static str,
-        local: &'static str,
-    ) -> impl Iterator<Item = &'a mut XmlElement> {
-        root.children.iter_mut().filter_map(move |node| match node {
+    fn elem_match<'a>(node: &'a mut XmlNode, ns: &str, local: &str) -> Option<&'a mut XmlElement> {
+        match node {
             XmlNode::Element(el) if el.name.ns.as_deref() == Some(ns) && el.name.local == local => {
                 Some(el)
             }
             _ => None,
-        })
+        }
     }
-    for list in children(root, P, "extLst")
-        .flat_map(|list| children(list, P, "ext"))
-        .flat_map(|ext| children(ext, P14, "sectionLst"))
-        .flat_map(|list| children(list, P14, "section"))
-        .flat_map(|section| children(section, P14, "sldIdLst"))
-    {
-        list.children.retain(|node| {
-            !matches!(node, XmlNode::Element(el)
-                if el.name.ns.as_deref() == Some(P14) && el.name.local == "sldId"
-                    && el.attr_unqualified("id").and_then(|id| id.parse().ok())
-                        .is_none_or(|id| !retained_ids.contains(&id)))
-        });
+    for n1 in &mut root.children {
+        let Some(ext_lst) = elem_match(n1, P, "extLst") else {
+            continue;
+        };
+        for n2 in &mut ext_lst.children {
+            let Some(ext) = elem_match(n2, P, "ext") else {
+                continue;
+            };
+            for n3 in &mut ext.children {
+                let Some(sec_lst) = elem_match(n3, P14, "sectionLst") else {
+                    continue;
+                };
+                for n4 in &mut sec_lst.children {
+                    let Some(sec) = elem_match(n4, P14, "section") else {
+                        continue;
+                    };
+                    for n5 in &mut sec.children {
+                        let Some(list) = elem_match(n5, P14, "sldIdLst") else {
+                            continue;
+                        };
+                        list.children.retain(|node| {
+                            !matches!(node, XmlNode::Element(el)
+                                if el.name.ns.as_deref() == Some(P14) && el.name.local == "sldId"
+                                    && el.attr_unqualified("id").and_then(|id| id.parse().ok())
+                                        .is_none_or(|id| !retained_ids.contains(&id)))
+                        });
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -7,7 +7,7 @@ mod metadata;
 use blocks::code_block;
 use inlines::{is_inline_element, jats_nested_block};
 
-use std::collections::{HashMap, HashSet};
+use weavon_ast::SortCold as _;
 
 use weavon_archive::{
     mathml::mathml_to_tex,
@@ -43,7 +43,7 @@ impl TextReader for XmlReader {
         }
         let input = input.strip_prefix('\u{feff}').unwrap_or(&input);
         let limits = XmlLimits::from_limits(&context.limits);
-        let mut raw_table_widths: HashMap<usize, f64> = HashMap::new();
+        let mut raw_table_widths: Vec<(usize, f64)> = Vec::new();
         let nodes = if self.0 == Dialect::Fb2 {
             vec![Node::Element(
                 xml::parse(input, &limits, XmlOptions::default())
@@ -59,10 +59,10 @@ impl TextReader for XmlReader {
                 xml::parse_fragment_with_pi(input, &limits, options, |parent, target, content| {
                     if let Some(parent) = parent
                         && target == "dbfo"
-                        && !raw_table_widths.contains_key(&parent)
+                        && !raw_table_widths.iter().any(|&(k, _)| k == parent)
                         && let Some(width) = docbook::parse_table_width(content)
                     {
-                        raw_table_widths.insert(parent, width);
+                        raw_table_widths.push((parent, width));
                     }
                 })
                 .map_err(xml_error)?
@@ -75,8 +75,8 @@ impl TextReader for XmlReader {
         };
         let mut state = Read {
             dialect: self.0,
-            ids: HashMap::new(),
-            active: HashSet::new(),
+            ids: Vec::new(),
+            active: Vec::new(),
             quote_depth: 0,
             section_base: 0,
             call_depth: 0,
@@ -84,10 +84,10 @@ impl TextReader for XmlReader {
             work_limit: limits.max_nodes,
             literal_layout: false,
             expansions_left: limits.max_dom_bytes,
-            note_costs: HashMap::new(),
+            note_costs: Vec::new(),
             table_cells_left: context.limits.max_table_cells,
-            table_widths: HashMap::new(),
-            reference_labels: HashMap::new(),
+            table_widths: Vec::new(),
+            reference_labels: Vec::new(),
             depth: limits.max_depth,
             context,
             meta: Meta::default(),
@@ -106,8 +106,8 @@ impl TextReader for XmlReader {
 
 pub(crate) struct Read<'a, 'c> {
     pub(crate) dialect: Dialect,
-    ids: HashMap<&'a str, &'a Element>,
-    active: HashSet<&'a str>,
+    ids: Vec<(&'a str, &'a Element)>,
+    active: Vec<&'a str>,
     quote_depth: usize,
     section_base: i64,
     call_depth: usize,
@@ -115,10 +115,10 @@ pub(crate) struct Read<'a, 'c> {
     work_limit: usize,
     literal_layout: bool,
     expansions_left: usize,
-    note_costs: HashMap<&'a str, usize>,
+    note_costs: Vec<(&'a str, usize)>,
     pub(crate) table_cells_left: usize,
-    pub(crate) table_widths: HashMap<*const Element, f64>,
-    reference_labels: HashMap<(&'a str, bool), String>,
+    pub(crate) table_widths: Vec<(*const Element, f64)>,
+    reference_labels: Vec<((&'a str, bool), String)>,
     depth: usize,
     pub(crate) context: &'c mut Context,
     meta: Meta,
@@ -235,6 +235,12 @@ fn trim(items: &mut Vec<Inline>) {
 }
 
 fn append(items: &mut Vec<Inline>, part: impl IntoIterator<Item = Inline>) {
+    let mut iter = part.into_iter();
+    append_dyn(items, &mut iter);
+}
+
+#[inline(never)]
+fn append_dyn(items: &mut Vec<Inline>, part: &mut dyn Iterator<Item = Inline>) {
     for item in part {
         match (items.last_mut(), item) {
             (Some(Inline::Str(left)), Inline::Str(right)) => left.push_str(&right),
@@ -314,19 +320,22 @@ fn docbook_code(tag: &str) -> bool {
 }
 
 impl<'a> Read<'a, '_> {
-    fn index(&mut self, nodes: &'a [Node], raw_table_widths: &HashMap<usize, f64>) {
+    fn index(&mut self, nodes: &'a [Node], raw_table_widths: &[(usize, f64)]) {
         let mut elem_index = 0usize;
+        let mut raw_ids: Vec<(&'a str, usize, &'a Element)> = Vec::new();
         let mut pending = vec![nodes.iter()];
         while let Some(children) = pending.last_mut() {
             match children.next() {
                 Some(Node::Element(el)) => {
-                    if let Some(&width) = raw_table_widths.get(&elem_index) {
-                        self.table_widths.insert(std::ptr::from_ref(el), width);
+                    if let Some(&(_, width)) =
+                        raw_table_widths.iter().find(|&&(idx, _)| idx == elem_index)
+                    {
+                        self.table_widths.push((std::ptr::from_ref(el), width));
+                    }
+                    if let Some(key) = el.attr_local("id") {
+                        raw_ids.push((key, elem_index, el));
                     }
                     elem_index += 1;
-                    if let Some(key) = el.attr_local("id") {
-                        self.ids.entry(key).or_insert(el);
-                    }
                     pending.push(el.children.iter());
                 }
                 Some(Node::Text(_)) => {}
@@ -335,6 +344,16 @@ impl<'a> Read<'a, '_> {
                 }
             }
         }
+        raw_ids.sort_cold_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(&b.1)));
+        raw_ids.dedup_by(|a, b| a.0 == b.0);
+        self.ids = raw_ids.into_iter().map(|(k, _, el)| (k, el)).collect();
+    }
+
+    pub(crate) fn id_element(&self, key: &str) -> Option<&'a Element> {
+        self.ids
+            .binary_search_by_key(&key, |&(k, _)| k)
+            .ok()
+            .map(|i| self.ids[i].1)
     }
 
     fn check(&mut self, depth: usize) -> Result<()> {

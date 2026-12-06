@@ -122,7 +122,12 @@ impl Shape {
     }
 }
 
-fn shapes(items: impl Iterator<Item = Shape>) -> Shape {
+fn shapes(mut items: impl Iterator<Item = Shape>) -> Shape {
+    shapes_dyn(&mut items)
+}
+
+#[inline(never)]
+fn shapes_dyn(items: &mut dyn Iterator<Item = Shape>) -> Shape {
     let mut shape = Shape::default();
     for item in items {
         shape.add(item);
@@ -374,6 +379,11 @@ fn normalize(inlines: Vec<Inline>, trim: bool) -> Vec<Inline> {
 }
 
 pub(super) fn wrap(flow: Flow, mut wrapper: impl FnMut(Vec<Inline>) -> Inline) -> Flow {
+    wrap_dyn(flow, &mut wrapper)
+}
+
+#[inline(never)]
+fn wrap_dyn(flow: Flow, wrapper: &mut dyn FnMut(Vec<Inline>) -> Inline) -> Flow {
     let mut out = Flow {
         items: Vec::new(),
         shape: flow.shape,
@@ -480,7 +490,7 @@ pub(super) fn citation(id: &str, mode: CitationMode, _supplement: Vec<Inline>) -
             note_num: 0,
             hash: 0,
         }],
-        vec![Inline::Str(format!("[{id}]").into())],
+        vec![Inline::Str(weavon_data::concat3("[", id, "]").into())],
     )
 }
 
@@ -488,7 +498,7 @@ pub(super) fn reference(id: &str, supplement: Vec<Inline>) -> Inline {
     Inline::link(
         Attr::new("", vec!["typst-ref".into()], vec![]),
         supplement,
-        Target::new(format!("#{id}"), ""),
+        Target::new(weavon_data::concat2("#", id), ""),
     )
 }
 
@@ -709,15 +719,15 @@ impl<'a> Evaluator<'a, '_> {
             "bibliography" => {
                 let path = first();
                 let value = match path {
-                    Value::Array(paths) => MetaValue::MetaList(
-                        paths
-                            .iter()
-                            .map(|path| {
-                                self.text(path, pos)
-                                    .map(|t| MetaValue::MetaString(weavon_ast::Text::from(t)))
-                            })
-                            .collect::<Result<Vec<_>>>()?,
-                    ),
+                    Value::Array(paths) => {
+                        let mut out = Vec::with_capacity(paths.len());
+                        for path in paths.iter() {
+                            out.push(MetaValue::MetaString(weavon_ast::Text::from(
+                                self.text(path, pos)?,
+                            )));
+                        }
+                        MetaValue::MetaList(out)
+                    }
                     path => MetaValue::MetaString(weavon_ast::Text::from(self.text(&path, pos)?)),
                 };
                 self.meta.0.insert("bibliography".into(), value);
@@ -1108,7 +1118,10 @@ impl<'a> Evaluator<'a, '_> {
             {
                 Ok(Some(*n as usize))
             }
-            _ => Err(self.fail(origin, &format!("Invalid Typst cell {key}."))),
+            _ => Err(self.fail(
+                origin,
+                &weavon_data::concat3("Invalid Typst cell ", key, "."),
+            )),
         };
         Ok(TableCell {
             x: integer("x", false)?,
@@ -1137,10 +1150,10 @@ impl<'a> Evaluator<'a, '_> {
         const COVERED: usize = usize::MAX;
         let max_rows = remaining.saturating_add(items.len()) / cols;
         let mut slots = Vec::new();
-        let mut cells = items
-            .into_iter()
-            .map(|value| self.table_cell(value, pos))
-            .collect::<Result<Vec<_>>>()?;
+        let mut cells = Vec::with_capacity(items.len());
+        for value in items {
+            cells.push(self.table_cell(value, pos)?);
+        }
         let mut next = 0;
         // Reserve exact positions, then cells with one coordinate, then automatic cells.
         for coordinates in [2, 1, 0] {

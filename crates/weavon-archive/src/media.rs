@@ -146,35 +146,13 @@ fn safe_extension(path: &str) -> Option<&str> {
 /// Guesses the MIME type from a filename or path extension.
 pub fn mime_from_extension(path: &str) -> Option<&'static str> {
     let ext = safe_extension(path)?.to_ascii_lowercase();
-    match ext.as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" | "jpe" => Some("image/jpeg"),
-        "gif" => Some("image/gif"),
-        "svg" | "svgz" => Some("image/svg+xml"),
-        "webp" => Some("image/webp"),
-        "bmp" => Some("image/bmp"),
-        "tif" | "tiff" => Some("image/tiff"),
-        "ico" => Some("image/x-icon"),
-        "emf" => Some("image/x-emf"),
-        "wmf" => Some("image/x-wmf"),
-        "eps" => Some("application/postscript"),
-        "pdf" => Some("application/pdf"),
-        "mp3" => Some("audio/mpeg"),
-        "mp4" => Some("video/mp4"),
-        "ogg" | "oga" => Some("audio/ogg"),
-        "ogv" => Some("video/ogg"),
-        "wav" => Some("audio/wav"),
-        "webm" => Some("video/webm"),
-        "ttf" => Some("font/ttf"),
-        "otf" => Some("font/otf"),
-        "woff" => Some("font/woff"),
-        "woff2" => Some("font/woff2"),
-        "css" => Some("text/css"),
-        "xml" => Some("application/xml"),
-        "xhtml" => Some("application/xhtml+xml"),
-        "html" | "htm" => Some("text/html"),
-        _ => None,
+    let mut parts = crate::cold_tables::get(crate::cold_tables::MEDIA_MIMES).split('\0');
+    while let (Some(k), Some(v)) = (parts.next(), parts.next()) {
+        if k == ext {
+            return Some(v);
+        }
     }
+    None
 }
 
 /// Returns the preferred filename extension for a MIME type.
@@ -501,7 +479,15 @@ pub(crate) fn base64_decode_percent_lenient(input: &str, max_bytes: usize) -> Op
     )
 }
 
-fn decode_lenient_bytes(input: impl Iterator<Item = u8>, max_bytes: usize) -> Option<Vec<u8>> {
+fn decode_lenient_bytes(mut input: impl Iterator<Item = u8>, max_bytes: usize) -> Option<Vec<u8>> {
+    decode_lenient_bytes_dyn(&mut input, max_bytes)
+}
+
+#[inline(never)]
+fn decode_lenient_bytes_dyn(
+    input: &mut dyn Iterator<Item = u8>,
+    max_bytes: usize,
+) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut bits = 0;
     let mut pending = 0u16;
@@ -526,7 +512,12 @@ pub fn base64_decode(input: &str) -> Option<Vec<u8>> {
     decode_base64_bytes(input.bytes(), usize::MAX)
 }
 
-fn decode_base64_bytes(input: impl Iterator<Item = u8>, limit: usize) -> Option<Vec<u8>> {
+fn decode_base64_bytes(mut input: impl Iterator<Item = u8>, limit: usize) -> Option<Vec<u8>> {
+    decode_base64_bytes_dyn(&mut input, limit)
+}
+
+#[inline(never)]
+fn decode_base64_bytes_dyn(input: &mut dyn Iterator<Item = u8>, limit: usize) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut buf = [0u8; 4];
     let mut count = 0usize;

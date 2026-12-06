@@ -4,7 +4,7 @@ mod inlines;
 mod postprocess;
 mod tables;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -111,25 +111,45 @@ struct IncludeFrame {
     pos: SourcePos,
 }
 
+struct VecMap<V>(Vec<(String, V)>);
+
+impl<V> VecMap<V> {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    fn insert(&mut self, key: String, value: V) {
+        if let Some((_, existing)) = self.0.iter_mut().find(|(k, _)| *k == key) {
+            *existing = value;
+        } else {
+            self.0.push((key, value));
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&V> {
+        self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+}
+
 struct Parser<'a> {
     options: &'a ReaderOptions,
     context: &'a mut Context,
     adornments: Vec<(char, bool)>,
     ids: IdentifierSet,
-    targets: HashMap<String, TargetDef>,
+    targets: VecMap<TargetDef>,
     anonymous: VecDeque<TargetDef>,
-    substitutions: HashMap<String, Vec<Block>>,
-    notes: HashMap<String, Vec<Block>>,
-    auto_notes: HashMap<String, VecDeque<Vec<Block>>>,
+    substitutions: VecMap<Vec<Block>>,
+    notes: VecMap<Vec<Block>>,
+    auto_notes: [VecDeque<Vec<Block>>; 2],
     citations: Vec<(String, Vec<Block>)>,
-    roles: HashMap<String, Role>,
+    roles: Vec<(String, Role)>,
     default_role: String,
     highlight: Option<String>,
     end_pos: SourcePos,
     references: Vec<(Option<Reference>, SourcePos)>,
     include_stack: Vec<IncludeFrame>,
     working_dir: PathBuf,
-    file_cache: HashMap<PathBuf, (Rc<str>, usize)>,
+    file_cache: Vec<(PathBuf, (Rc<str>, usize))>,
     cached_bytes: usize,
     bytes: u64,
     cells: usize,
@@ -143,6 +163,11 @@ fn key(text: &str) -> String {
 }
 
 fn attr(id: impl Into<weavon_ast::Text>, classes: &[&str]) -> weavon_ast::Attr {
+    attr_inner(id.into(), classes)
+}
+
+#[inline(never)]
+fn attr_inner(id: weavon_ast::Text, classes: &[&str]) -> weavon_ast::Attr {
     weavon_ast::Attr::new(
         id,
         classes.iter().map(|&c| weavon_ast::Text::new(c)).collect(),
@@ -155,7 +180,7 @@ fn str_inline(text: impl Into<weavon_ast::Text>) -> Inline {
 }
 
 fn too_large() -> Error {
-    Error::Parse("The reStructuredText input exceeds the byte limit.".into())
+    crate::parse_err("The reStructuredText input exceeds the byte limit.")
 }
 
 impl Parser<'_> {
@@ -223,20 +248,20 @@ pub(super) fn read(
         cells: 0,
         adornments: Vec::new(),
         ids: IdentifierSet::new(),
-        targets: HashMap::new(),
+        targets: VecMap::new(),
         anonymous: VecDeque::new(),
-        substitutions: HashMap::new(),
-        notes: HashMap::new(),
-        auto_notes: HashMap::new(),
+        substitutions: VecMap::new(),
+        notes: VecMap::new(),
+        auto_notes: [VecDeque::new(), VecDeque::new()],
         citations: Vec::new(),
-        roles: HashMap::new(),
+        roles: Vec::new(),
         highlight: None,
         end_pos,
         default_role: "title-reference".into(),
         references: Vec::new(),
         include_stack: Vec::new(),
         working_dir,
-        file_cache: HashMap::new(),
+        file_cache: Vec::new(),
         cached_bytes: 0,
     };
     let blocks = parser.blocks(&input, 0)?;

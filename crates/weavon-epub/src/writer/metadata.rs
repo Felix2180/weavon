@@ -38,15 +38,15 @@ impl Metadata {
             extra.get(start..end).into_iter().flatten()
         };
         let entries = |key, fields: &[&'static str]| {
-            let mut entries: Vec<_> = extra(key)
-                .map(|element| Entry::from_xml(element, fields))
-                .collect();
-            entries.extend(
-                meta.get(key)
-                    .into_iter()
-                    .flat_map(values)
-                    .map(|value| Entry::from_meta(value, fields)),
-            );
+            let mut entries = Vec::new();
+            for element in extra(key) {
+                entries.push(Entry::from_xml(element, fields));
+            }
+            if let Some(mv) = meta.get(key) {
+                for value in values(mv) {
+                    entries.push(Entry::from_meta(value, fields));
+                }
+            }
             entries
         };
         let title_inlines = match meta
@@ -279,45 +279,48 @@ struct Entry {
 }
 
 impl Entry {
+    #[inline(never)]
     fn from_meta(value: &MetaValue, fields: &[&'static str]) -> Self {
+        let mut out = Vec::new();
+        for &name in fields {
+            if let Some(val) = field(value, input_field(name)) {
+                let val = if name == "role" {
+                    match val.as_str() {
+                        "author" => "aut".into(),
+                        "editor" => "edt".into(),
+                        "translator" => "trl".into(),
+                        "illustrator" => "ill".into(),
+                        "contributor" => "ctb".into(),
+                        "compiler" => "com".into(),
+                        _ => val,
+                    }
+                } else {
+                    val
+                };
+                out.push((name, val));
+            }
+        }
         Self {
             text: stringify_meta(plain_value(value)).into_string(),
-            fields: fields
-                .iter()
-                .filter_map(|&name| {
-                    field(value, input_field(name)).map(|value| {
-                        let value = if name == "role" {
-                            match value.as_str() {
-                                "author" => "aut".into(),
-                                "editor" => "edt".into(),
-                                "translator" => "trl".into(),
-                                "illustrator" => "ill".into(),
-                                "contributor" => "ctb".into(),
-                                "compiler" => "com".into(),
-                                _ => value,
-                            }
-                        } else {
-                            value
-                        };
-                        (name, value)
-                    })
-                })
-                .collect(),
+            fields: out,
         }
     }
 
+    #[inline(never)]
     fn from_xml(element: &XmlElement, fields: &[&'static str]) -> Self {
+        let mut out = Vec::new();
+        for &name in fields {
+            let target = input_field(name);
+            for (attr, value) in &element.attrs {
+                if attr.prefix.as_deref() == Some("opf") && attr.local == target {
+                    out.push((name, value.to_string()));
+                    break;
+                }
+            }
+        }
         Self {
             text: element_text(element),
-            fields: fields
-                .iter()
-                .filter_map(|&name| {
-                    element.attrs.iter().find_map(|(attr, value)| {
-                        (attr.prefix.as_deref() == Some("opf") && attr.local == input_field(name))
-                            .then(|| (name, value.to_string()))
-                    })
-                })
-                .collect(),
+            fields: out,
         }
     }
 }
@@ -331,14 +334,7 @@ fn input_field(name: &str) -> &str {
 }
 
 fn element_text(element: &XmlElement) -> String {
-    element
-        .children
-        .iter()
-        .filter_map(|node| match node {
-            XmlNode::Text(text) => Some(text.as_str()),
-            XmlNode::Element(_) => None,
-        })
-        .collect()
+    element.text().into_string()
 }
 
 fn title_text(value: &MetaValue) -> String {
@@ -372,7 +368,19 @@ fn write_entries(
     entries: impl IntoIterator<Item = Entry>,
     modern: bool,
 ) {
-    for (index, entry) in entries.into_iter().enumerate() {
+    let mut iter = entries.into_iter();
+    write_entries_dyn(xml, key, id, &mut iter, modern);
+}
+
+#[inline(never)]
+fn write_entries_dyn(
+    xml: &mut String,
+    key: &str,
+    id: &str,
+    entries: &mut dyn Iterator<Item = Entry>,
+    modern: bool,
+) {
+    for (index, entry) in entries.enumerate() {
         dc(
             xml,
             key,
@@ -486,7 +494,13 @@ fn uuid(context: &mut Context) -> String {
 /// Returns a version 5 style UUID from the SHA-1 digest of the fixed time
 /// and the metadata, so that the same input always gives the same UUID.
 fn stable_uuid(seconds: i64, meta: &Meta) -> String {
-    let digest = weavon_archive::media::sha1_hex(format!("{seconds}\0{meta:?}").as_bytes());
+    let mut payload = seconds.to_string();
+    payload.push('\0');
+    payload.push_str(&weavon_ast::json::to_json(&weavon_ast::Pandoc {
+        meta: meta.clone(),
+        blocks: Vec::new(),
+    }));
+    let digest = weavon_archive::media::sha1_hex(payload.as_bytes());
     let mut bytes = [0u8; 16];
     for (index, out) in bytes.iter_mut().enumerate() {
         *out = u8::from_str_radix(&digest[index * 2..index * 2 + 2], 16).unwrap_or(0);

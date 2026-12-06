@@ -1,9 +1,8 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use weavon_archive::media::{image_size_and_mime, sanitize_media_path};
-use weavon_archive::opc::Relationship;
 use weavon_archive::xml::XmlElement;
 use weavon_ast::{Attr, Block, Cell, ColWidth, Inline, Pandoc, Row, Target};
 use weavon_core::{
@@ -12,7 +11,7 @@ use weavon_core::{
 };
 
 use crate::package::{
-    A, P, Package, internal_target, rel_attr, rel_index, rel_kind, table, xml_limits,
+    A, P, Package, RelIndex, internal_target, rel_attr, rel_index, rel_kind, table, xml_limits,
 };
 
 mod rich;
@@ -64,19 +63,17 @@ impl BinaryReader for PptxReader {
             .unwrap_or_else(|| "ppt/presentation.xml".into());
         let presentation = package.xml(&part)?;
         let rels = rel_index(package.relationships(&part)?);
-        let paths = presentation
-            .root
-            .child(P, "sldIdLst")
-            .into_iter()
-            .flat_map(|list| list.children_ns(P, "sldId"))
-            .map(|slide| {
-                rel_attr(slide, "id")
+        let mut paths = Vec::new();
+        if let Some(list) = presentation.root.child(P, "sldIdLst") {
+            for slide in list.children_ns(P, "sldId") {
+                let target = rel_attr(slide, "id")
                     .and_then(|id| rels.get(id))
                     .and_then(|rel| internal_target(&part, rel))
-                    .ok_or_else(|| package.error("Invalid slide relationship"))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let slide_numbers = paths
+                    .ok_or_else(|| package.error("Invalid slide relationship"))?;
+                paths.push(target);
+            }
+        }
+        let slide_numbers: Vec<(String, usize)> = paths
             .iter()
             .enumerate()
             .map(|(index, path)| (path.clone(), index + 1))
@@ -84,7 +81,7 @@ impl BinaryReader for PptxReader {
         let mut reader = SlideReader {
             package,
             context,
-            media: HashMap::new(),
+            media: Vec::new(),
             used_cells: 0,
             groups: true,
             native,
@@ -114,14 +111,14 @@ impl BinaryReader for PptxReader {
 struct SlideReader<'a, 'b> {
     package: Package<'a>,
     context: &'b mut Context,
-    media: HashMap<String, String>,
+    media: Vec<(String, String)>,
     used_cells: usize,
     /// Native mode reads the shapes of a group (`p:grpSp`).
     groups: bool,
     native: bool,
     preserve_shadow: bool,
     /// The slide number for each slide part, for slide-jump links.
-    slide_numbers: Rc<HashMap<String, usize>>,
+    slide_numbers: Rc<Vec<(String, usize)>>,
 }
 
 impl SlideReader<'_, '_> {
@@ -129,8 +126,8 @@ impl SlideReader<'_, '_> {
     fn rich<'r>(
         &self,
         path: &'r str,
-        rels: &'r HashMap<String, Relationship>,
-        slides: &'r HashMap<String, usize>,
+        rels: &'r RelIndex,
+        slides: &'r [(String, usize)],
     ) -> RichText<'r> {
         RichText {
             path,
@@ -259,26 +256,44 @@ impl SlideReader<'_, '_> {
     fn shapes(
         &mut self,
         path: &str,
-        rels: &HashMap<String, Relationship>,
+        rels: &RelIndex,
         tree: &XmlElement,
         output: &mut Vec<Block>,
     ) -> Result<()> {
         let groups = self.groups;
         let native = self.native;
         let slides = Rc::clone(&self.slide_numbers);
-        let multi_column = native
-            && tree
-                .elements()
-                .flat_map(|shape| match rich::chosen_shapes(shape) {
-                    Some(chosen) => chosen.elements().collect(),
-                    None => vec![shape],
-                })
-                .filter_map(body_slot)
-                .collect::<HashSet<_>>()
-                .len()
-                >= 2;
+        let mut multi_column = false;
+        if native {
+            let mut first_slot: Option<&str> = None;
+            'slots: for shape in tree.elements() {
+                if let Some(chosen) = rich::chosen_shapes(shape) {
+                    for el in chosen.elements() {
+                        if let Some(s) = body_slot(el) {
+                            if let Some(prev) = first_slot {
+                                if prev != s {
+                                    multi_column = true;
+                                    break 'slots;
+                                }
+                            } else {
+                                first_slot = Some(s);
+                            }
+                        }
+                    }
+                } else if let Some(s) = body_slot(shape) {
+                    if let Some(prev) = first_slot {
+                        if prev != s {
+                            multi_column = true;
+                            break 'slots;
+                        }
+                    } else {
+                        first_slot = Some(s);
+                    }
+                }
+            }
+        }
         let mut columns: Vec<Vec<Block>> = Vec::new();
-        let mut column_indices = HashMap::new();
+        let mut column_indices: Vec<(&str, usize)> = Vec::new();
         let mut column_position = None;
         let mut open = vec![tree.elements()];
         while let Some(children) = open.last_mut() {
@@ -295,10 +310,15 @@ impl SlideReader<'_, '_> {
             }
             let target = if let Some(slot) = multi_column.then(|| body_slot(shape)).flatten() {
                 column_position.get_or_insert(output.len());
-                let index = *column_indices.entry(slot).or_insert_with(|| {
-                    columns.push(Vec::new());
-                    columns.len() - 1
-                });
+                let index =
+                    if let Some(&(_, idx)) = column_indices.iter().find(|&&(s, _)| s == slot) {
+                        idx
+                    } else {
+                        let idx = columns.len();
+                        columns.push(Vec::new());
+                        column_indices.push((slot, idx));
+                        idx
+                    };
                 &mut columns[index]
             } else {
                 &mut *output
@@ -354,12 +374,7 @@ impl SlideReader<'_, '_> {
         Ok(())
     }
 
-    fn image(
-        &mut self,
-        path: &str,
-        rels: &HashMap<String, Relationship>,
-        shape: &XmlElement,
-    ) -> Result<Option<Inline>> {
+    fn image(&mut self, path: &str, rels: &RelIndex, shape: &XmlElement) -> Result<Option<Inline>> {
         let Some(rel) = shape
             .child(P, "blipFill")
             .and_then(|fill| fill.child(A, "blip"))
@@ -371,7 +386,7 @@ impl SlideReader<'_, '_> {
         let Some(part) = internal_target(path, rel) else {
             return Ok(None);
         };
-        let url = if let Some(name) = self.media.get(&part) {
+        let url = if let Some((_, name)) = self.media.iter().find(|(k, _)| k == &part) {
             name.clone()
         } else {
             let contents = self.package.read(&part)?;
@@ -387,7 +402,7 @@ impl SlideReader<'_, '_> {
                     contents,
                 },
             );
-            self.media.insert(part, name.to_string());
+            self.media.push((part, name.to_string()));
             name.into_string()
         };
         let title = shape
@@ -422,25 +437,29 @@ impl SlideReader<'_, '_> {
             .and_then(|padding| self.used_cells.checked_add(padding))
             .filter(|total| *total <= self.context.limits.max_table_cells)
             .ok_or_else(|| self.package.error("Table exceeds the cell limit"))?;
-        let rows = element.children_ns(A, "tr").map(|row| Row {
-            cells: row
-                .children_ns(A, "tc")
-                .filter(|cell| {
-                    !["hMerge", "vMerge"]
-                        .iter()
-                        .any(|attr| matches!(cell.attr_unqualified(attr), Some("1" | "true")))
-                })
-                .map(|cell| Cell {
+        let mut rows = Vec::new();
+        for row in element.children_ns(A, "tr") {
+            let mut cells = Vec::new();
+            for cell in row.children_ns(A, "tc") {
+                if matches!(cell.attr_unqualified("hMerge"), Some("1" | "true"))
+                    || matches!(cell.attr_unqualified("vMerge"), Some("1" | "true"))
+                {
+                    continue;
+                }
+                cells.push(Cell {
                     col_span: cell_span(cell, "gridSpan", width),
                     row_span: cell_span(cell, "rowSpan", height),
                     content: cell
                         .child(A, "txBody")
                         .map_or_else(Vec::new, |body| rich.cell(body)),
                     ..Cell::default()
-                })
-                .collect(),
-            ..Row::default()
-        });
+                });
+            }
+            rows.push(Row {
+                cells,
+                ..Row::default()
+            });
+        }
         let mut block = table(width, rows);
         if self.native
             && let Block::Table(value) = &mut block
@@ -467,12 +486,7 @@ impl SlideReader<'_, '_> {
         Ok(block)
     }
 
-    fn diagram(
-        &mut self,
-        path: &str,
-        rels: &HashMap<String, Relationship>,
-        ids: &XmlElement,
-    ) -> Result<Option<Block>> {
+    fn diagram(&mut self, path: &str, rels: &RelIndex, ids: &XmlElement) -> Result<Option<Block>> {
         let part = |name| {
             rel_attr(ids, name)
                 .and_then(|id| rels.get(id))
@@ -493,78 +507,85 @@ impl SlideReader<'_, '_> {
                 .to_owned(),
             None => String::new(),
         };
-        let mut text = HashMap::new();
+        let mut text: Vec<(&str, String)> = Vec::new();
         let mut root = None;
-        for pt in doc
-            .root
-            .child(DGM, "ptLst")
-            .into_iter()
-            .flat_map(|list| list.children_ns(DGM, "pt"))
-        {
-            let Some(id) = pt.attr_unqualified("modelId") else {
-                continue;
-            };
-            match pt.attr_unqualified("type").unwrap_or("node") {
-                "doc" => root = Some(id),
-                "node" => {
-                    if let Some(body) = pt.child(DGM, "t") {
-                        text.insert(id, body_text(body));
+        if let Some(list) = doc.root.child(DGM, "ptLst") {
+            for pt in list.children_ns(DGM, "pt") {
+                let Some(id) = pt.attr_unqualified("modelId") else {
+                    continue;
+                };
+                match pt.attr_unqualified("type").unwrap_or("node") {
+                    "doc" => root = Some(id),
+                    "node" => {
+                        if let Some(body) = pt.child(DGM, "t") {
+                            let val = body_text(body);
+                            if let Some((_, slot)) = text.iter_mut().find(|(k, _)| *k == id) {
+                                *slot = val;
+                            } else {
+                                text.push((id, val));
+                            }
+                        }
                     }
+                    _ => {}
                 }
-                _ => {}
             }
         }
         let Some(root) = root else { return Ok(None) };
-        let mut children: HashMap<_, Vec<_>> = HashMap::new();
-        for edge in doc
-            .root
-            .child(DGM, "cxnLst")
-            .into_iter()
-            .flat_map(|list| list.children_ns(DGM, "cxn"))
-        {
-            let is_parent_edge = if self.native {
-                edge.attr_unqualified("type").unwrap_or("parOf") == "parOf"
-            } else {
-                edge.attr_unqualified("type").is_none()
-            };
-            if is_parent_edge
-                && let (Some(from), Some(to)) = (
-                    edge.attr_unqualified("srcId"),
-                    edge.attr_unqualified("destId"),
-                )
-            {
-                children.entry(from).or_default().push(to);
+        let mut children: Vec<(&str, Vec<&str>)> = Vec::new();
+        if let Some(list) = doc.root.child(DGM, "cxnLst") {
+            for edge in list.children_ns(DGM, "cxn") {
+                let is_parent_edge = if self.native {
+                    edge.attr_unqualified("type").unwrap_or("parOf") == "parOf"
+                } else {
+                    edge.attr_unqualified("type").is_none()
+                };
+                if is_parent_edge
+                    && let (Some(from), Some(to)) = (
+                        edge.attr_unqualified("srcId"),
+                        edge.attr_unqualified("destId"),
+                    )
+                {
+                    if let Some((_, list)) = children.iter_mut().find(|(k, _)| *k == from) {
+                        list.push(to);
+                    } else {
+                        children.push((from, vec![to]));
+                    }
+                }
             }
         }
         let mut blocks = Vec::new();
-        let mut seen = HashSet::new();
-        for id in children.get(root).into_iter().flatten() {
-            if !seen.insert(*id) {
-                continue;
-            }
-            let items: Vec<_> = children
-                .get(id)
-                .into_iter()
-                .flatten()
-                .filter_map(|id| {
-                    if !seen.insert(*id) {
-                        return None;
+        let mut seen: Vec<&str> = Vec::new();
+        if let Some((_, root_children)) = children.iter().find(|&&(k, _)| k == root) {
+            for &id in root_children {
+                if seen.contains(&id) {
+                    continue;
+                }
+                seen.push(id);
+                let mut items = Vec::new();
+                if let Some((_, sub_children)) = children.iter().find(|&&(k, _)| k == id) {
+                    for &child_id in sub_children {
+                        if seen.contains(&child_id) {
+                            continue;
+                        }
+                        seen.push(child_id);
+                        if let Some((_, val)) = text.iter().find(|&&(k, _)| k == child_id) {
+                            items.push(vec![Block::Plain(vec![Inline::Str(
+                                weavon_ast::Text::from(val.clone()),
+                            )])]);
+                        }
                     }
-                    Some(vec![Block::Plain(vec![Inline::Str(
-                        weavon_ast::Text::from(text.get(id)?.clone()),
-                    )])])
-                })
-                .collect();
-            if !self.native && items.is_empty() {
-                continue;
-            }
-            if let Some(title) = text.get(id) {
-                blocks.push(Block::Para(vec![Inline::Strong(vec![Inline::Str(
-                    title.clone().into(),
-                )])]));
-            }
-            if !items.is_empty() {
-                blocks.push(Block::BulletList(items));
+                }
+                if !self.native && items.is_empty() {
+                    continue;
+                }
+                if let Some((_, title)) = text.iter().find(|&&(k, _)| k == id) {
+                    blocks.push(Block::Para(vec![Inline::Strong(vec![Inline::Str(
+                        title.clone().into(),
+                    )])]));
+                }
+                if !items.is_empty() {
+                    blocks.push(Block::BulletList(items));
+                }
             }
         }
         Ok(Some(Block::div(

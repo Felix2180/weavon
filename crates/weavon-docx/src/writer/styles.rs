@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt::Write;
 
 use weavon_archive::xml::XmlDoc;
@@ -8,7 +8,7 @@ use weavon_highlight::{Color, Registry, Style, TokenType};
 
 use super::xml::{Budget, DECL, W, Xml, end_tag, start_tag, write_nodes};
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
     Paragraph,
     Character,
@@ -26,7 +26,7 @@ impl Kind {
 }
 
 pub(super) struct Styles {
-    names: HashMap<(Kind, String), String>,
+    names: Vec<((Kind, String), String)>,
     ids: HashSet<String>,
     native: bool,
     used_highlighting: bool,
@@ -43,7 +43,7 @@ impl Styles {
         native: bool,
     ) -> Result<Self> {
         let mut styles = Self {
-            names: HashMap::new(),
+            names: Vec::new(),
             ids: HashSet::new(),
             native,
             used_highlighting: false,
@@ -62,37 +62,34 @@ impl Styles {
                 if let Some(id) = element.attr(W, "styleId") {
                     styles.ids.insert(id.to_owned());
                     if native {
-                        styles
-                            .names
-                            .insert((kind, id.to_lowercase()), id.to_owned());
+                        styles.set_name(kind, id.to_lowercase(), id.to_owned());
                     }
                     if let Some(name) = element
                         .child(W, "name")
                         .and_then(|name| name.attr(W, "val"))
                     {
-                        styles
-                            .names
-                            .insert((kind, name.to_lowercase()), id.to_owned());
+                        styles.set_name(kind, name.to_lowercase(), id.to_owned());
                     }
                 }
             }
         }
         let builtin_native = native && reference.is_none();
-        for (id, name, properties) in PARAGRAPH {
+        for (id, name, properties) in
+            triples(weavon_data::cold::get(weavon_data::cold::DOCX_STYLES_PARA))
+        {
             let properties = if builtin_native {
                 native_paragraph(id).unwrap_or(properties)
             } else {
                 properties
             };
             if !builtin_native
-                && *id == "SourceCode"
+                && id == "SourceCode"
                 && let Some(theme) = &styles.theme
             {
                 // Pandoc adds the highlighting paragraph style that a
                 // reference lacks, linked to the verbatim character style.
                 let link = styles
-                    .names
-                    .get(&(Kind::Character, "verbatim char".to_owned()))
+                    .get_name(Kind::Character, "verbatim char")
                     .map_or("VerbatimChar", String::as_str);
                 let mut properties = budget.xml();
                 properties.raw(r#"<w:link w:val=""#);
@@ -138,7 +135,9 @@ impl Styles {
                 reference.is_none(),
             );
         }
-        for (id, name, properties) in CHARACTER {
+        for (id, name, properties) in
+            triples(weavon_data::cold::get(weavon_data::cold::DOCX_STYLES_CHAR))
+        {
             styles.standard(Kind::Character, id, name, properties, reference.is_none());
         }
         styles.standard(
@@ -149,7 +148,7 @@ impl Styles {
             reference.is_none(),
         );
         let table = if builtin_native {
-            r#"<w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4" w:color="A8BAC7" /><w:bottom w:val="single" w:sz="4" w:color="A8BAC7" /><w:insideH w:val="single" w:sz="4" w:color="DCE5EB" /></w:tblBorders><w:tblCellMar><w:top w:w="85" w:type="dxa" /><w:left w:w="125" w:type="dxa" /><w:bottom w:w="85" w:type="dxa" /><w:right w:w="125" w:type="dxa" /></w:tblCellMar></w:tblPr><w:tblStylePr w:type="firstRow"><w:rPr><w:b /><w:color w:val="17344A" /></w:rPr><w:tcPr><w:shd w:val="clear" w:fill="E8F0F4" /></w:tcPr></w:tblStylePr>"#
+            weavon_data::cold::get(weavon_data::cold::DOCX_STYLES_TABLE)
         } else {
             r#"<w:tblPr><w:tblBorders><w:top w:val="single" /><w:bottom w:val="single" /></w:tblBorders></w:tblPr>"#
         };
@@ -171,10 +170,9 @@ impl Styles {
         properties: &str,
         fallback: bool,
     ) {
-        let key = (kind, name.to_lowercase());
+        let lower = name.to_lowercase();
         let resolved = self
-            .names
-            .get(&key)
+            .get_name(kind, &lower)
             .cloned()
             .unwrap_or_else(|| id.to_owned());
         if fallback && self.ids.insert(resolved.clone()) {
@@ -188,19 +186,37 @@ impl Styles {
                 id == "Normal",
             );
         }
+        self.set_name(kind, id.to_lowercase(), resolved.clone());
+        self.set_name(kind, lower, resolved);
+    }
+
+    fn get_name(&self, kind: Kind, lower: &str) -> Option<&String> {
         self.names
-            .insert((kind, id.to_lowercase()), resolved.clone());
-        self.names.insert(key, resolved);
+            .iter()
+            .find(|((k, n), _)| *k == kind && n == lower)
+            .map(|(_, v)| v)
+    }
+
+    fn set_name(&mut self, kind: Kind, lower: String, value: String) {
+        if let Some((_, existing)) = self
+            .names
+            .iter_mut()
+            .find(|((k, n), _)| *k == kind && n == &lower)
+        {
+            *existing = value;
+        } else {
+            self.names.push(((kind, lower), value));
+        }
     }
 
     pub(super) fn id<'a>(&'a self, kind: Kind, name: &'a str) -> &'a str {
-        self.names
-            .get(&(kind, name.to_lowercase()))
-            .map_or(name, String::as_str)
+        let lower = name.to_lowercase();
+        self.get_name(kind, &lower).map_or(name, String::as_str)
     }
 
     pub(super) fn custom(&mut self, kind: Kind, name: &str, budget: &Budget) -> Result<String> {
-        if let Some(id) = self.names.get(&(kind, name.to_lowercase())) {
+        let lower = name.to_lowercase();
+        if let Some(id) = self.get_name(kind, &lower) {
             return Ok(id.clone());
         }
         budget.charge(name.len())?;
@@ -231,7 +247,7 @@ impl Styles {
             properties,
             false,
         );
-        self.names.insert((kind, name.to_lowercase()), id.clone());
+        self.set_name(kind, lower, id.clone());
         Ok(id)
     }
 
@@ -264,7 +280,7 @@ impl Styles {
     }
 
     pub(super) fn token(token: TokenType) -> String {
-        format!("{}Tok", token.name())
+        weavon_data::concat2(token.name(), "Tok")
     }
 
     /// Adds a character style for each token type that the reference lacks.
@@ -342,24 +358,17 @@ impl Styles {
 }
 
 fn native_paragraph(id: &str) -> Option<&'static str> {
-    Some(match id {
-        "Normal" | "BodyText" | "FirstParagraph" => {
-            r#"<w:pPr><w:spacing w:after="135" w:line="282" w:lineRule="auto" /></w:pPr><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" /><w:color w:val="233546" /><w:sz w:val="22" /></w:rPr>"#
-        }
-        "Title" => {
-            r#"<w:pPr><w:keepNext /><w:spacing w:after="210" /></w:pPr><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" /><w:b /><w:color w:val="17344A" /><w:sz w:val="62" /></w:rPr>"#
-        }
-        "Subtitle" => {
-            r#"<w:pPr><w:keepNext /><w:spacing w:after="210" /></w:pPr><w:rPr><w:color w:val="4E6577" /><w:sz w:val="32" /></w:rPr>"#
-        }
-        "SourceCode" => {
-            r#"<w:pPr><w:keepLines /><w:shd w:val="clear" w:fill="F0F4F7" /><w:spacing w:before="100" w:after="100" w:line="260" /><w:ind w:left="160" w:right="160" /></w:pPr><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" /><w:color w:val="233546" /><w:sz w:val="19" /></w:rPr>"#
-        }
-        "FootnoteText" | "ImageCaption" | "TableCaption" => {
-            r#"<w:pPr><w:spacing w:before="75" w:after="100" w:line="260" /></w:pPr><w:rPr><w:color w:val="465D6E" /><w:sz w:val="19" /></w:rPr>"#
-        }
+    let idx = match id {
+        "Normal" | "BodyText" | "FirstParagraph" => 0,
+        "Title" => 1,
+        "Subtitle" => 2,
+        "SourceCode" => 3,
+        "FootnoteText" | "ImageCaption" | "TableCaption" => 4,
         _ => return None,
-    })
+    };
+    weavon_data::cold::get(weavon_data::cold::DOCX_NATIVE_PARA)
+        .lines()
+        .nth(idx)
 }
 
 fn color(color: Color) -> String {
@@ -427,96 +436,9 @@ fn highlight_theme(options: &WriterOptions) -> Result<Option<Style>> {
     Ok(options.highlight_style.as_deref().and_then(Style::builtin))
 }
 
-const PARAGRAPH: &[(&str, &str, &str)] = &[
-    ("Normal", "Normal", ""),
-    ("BodyText", "Body Text", ""),
-    ("FirstParagraph", "First Paragraph", ""),
-    (
-        "Compact",
-        "Compact",
-        r#"<w:pPr><w:spacing w:after="0" /></w:pPr>"#,
-    ),
-    (
-        "BlockText",
-        "Block Text",
-        r#"<w:pPr><w:ind w:left="360" w:right="360" /></w:pPr>"#,
-    ),
-    (
-        "Title",
-        "Title",
-        r#"<w:rPr><w:b /><w:sz w:val="48" /></w:rPr>"#,
-    ),
-    (
-        "Subtitle",
-        "Subtitle",
-        r#"<w:rPr><w:sz w:val="32" /></w:rPr>"#,
-    ),
-    ("Author", "Author", ""),
-    ("Date", "Date", ""),
-    ("Abstract", "Abstract", ""),
-    (
-        "AbstractTitle",
-        "Abstract Title",
-        r#"<w:rPr><w:b /></w:rPr>"#,
-    ),
-    (
-        "TOCHeading",
-        "TOC Heading",
-        r#"<w:basedOn w:val="Heading1" /><w:pPr><w:keepNext /><w:outlineLvl w:val="9" /></w:pPr><w:rPr><w:b /></w:rPr>"#,
-    ),
-    (
-        "DefinitionTerm",
-        "Definition Term",
-        r#"<w:rPr><w:b /></w:rPr>"#,
-    ),
-    (
-        "Definition",
-        "Definition",
-        r#"<w:pPr><w:ind w:left="360" /></w:pPr>"#,
-    ),
-    (
-        "FootnoteText",
-        "Footnote Text",
-        r#"<w:rPr><w:sz w:val="20" /></w:rPr>"#,
-    ),
-    ("CommentText", "Comment Text", ""),
-    ("SourceCode", "Source Code", ""),
-    (
-        "CaptionedFigure",
-        "Captioned Figure",
-        r#"<w:pPr><w:keepNext /><w:jc w:val="center" /></w:pPr>"#,
-    ),
-    (
-        "Figure",
-        "Figure",
-        r#"<w:pPr><w:jc w:val="center" /></w:pPr>"#,
-    ),
-    ("ImageCaption", "Image Caption", ""),
-    ("TableCaption", "Table Caption", ""),
-];
-
-const CHARACTER: &[(&str, &str, &str)] = &[
-    ("BodyTextChar", "Body Text Char", ""),
-    (
-        "VerbatimChar",
-        "Verbatim Char",
-        r#"<w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" /></w:rPr>"#,
-    ),
-    (
-        "Hyperlink",
-        "Hyperlink",
-        r#"<w:rPr><w:color w:val="0563C1" /><w:u w:val="single" /></w:rPr>"#,
-    ),
-    (
-        "FootnoteReference",
-        "Footnote Reference",
-        r#"<w:rPr><w:vertAlign w:val="superscript" /></w:rPr>"#,
-    ),
-    ("CommentReference", "Comment Reference", ""),
-    ("SectionNumber", "Section Number", ""),
-    (
-        "Mark",
-        "Mark",
-        r#"<w:rPr><w:highlight w:val="yellow" /></w:rPr>"#,
-    ),
-];
+fn triples(
+    table: &'static str,
+) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    let mut it = table.split('\0');
+    std::iter::from_fn(move || Some((it.next()?, it.next()?, it.next()?)))
+}

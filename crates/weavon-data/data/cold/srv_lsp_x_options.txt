@@ -1,0 +1,10 @@
+x_include	Transclude a file: `!include part.md` or `::: {.include file="part.md"}`.
+x_crossref	Number figures, tables, equations and sections; cite them as `@fig:id`.
+x_diagrams	Render Mermaid, Graphviz and other diagram code blocks.
+x_callouts	Callout boxes: `::: {.callout-note}`.
+x_alerts	GitHub alerts: `> [!NOTE]`.
+x_criticmarkup	CriticMarkup changes: `{++add++}`, `{--remove--}`.
+x_embeds	Embed media and documents.
+x_block_refs	Block references: `^id` anchors.
+x_tags	Hashtags as tags.
+x_mdx_safe	Keep MDX components as raw blocks.

@@ -32,8 +32,6 @@ impl fmt::Display for ServerArgError {
 
 impl std::error::Error for ServerArgError {}
 
-const HELP: &str = "Usage: pandoc [OPTION...]\n  -p NUMBER  --port=NUMBER     port number\n  -t NUMBER  --timeout=NUMBER  timeout (seconds)\n  -h         --help            help message\n  -v         --version         version info\n\n";
-const NATIVE_HELP: &str = "Usage: weavon server [OPTION...]\n  -p NUMBER  --port=NUMBER     port number\n  -t NUMBER  --timeout=NUMBER  timeout (seconds)\n             --host=ADDR       local address to listen on (default 127.0.0.1)\n             --bind=ADDR       same as --host\n  -h         --help            help message\n  -v         --version         version info\n\n";
 const TRY_HELP: &str = "Try --help for more information.\n";
 
 /// The local address of a native server with no `--host`. Only this
@@ -62,11 +60,12 @@ fn long_option(name: &str, native: bool) -> Option<&'static str> {
     matches.next().is_none().then_some(first)
 }
 
+#[inline(never)]
 fn push_option<'a>(
     name: &str,
     spelling: &str,
     attached: Option<&'a str>,
-    args: &mut impl Iterator<Item = &'a str>,
+    args: &mut dyn Iterator<Item = &'a str>,
     options: &mut Vec<OptionValue<'a>>,
     errors: &mut String,
 ) {
@@ -91,7 +90,11 @@ fn push_option<'a>(
         }
         _ => {
             if attached.is_some() {
-                errors.push_str(&format!("option `{spelling}' doesn't allow an argument\n"));
+                errors.push_str(&weavon_data::concat3(
+                    "option `",
+                    spelling,
+                    "' doesn't allow an argument\n",
+                ));
                 return;
             }
             if name == "help" {
@@ -141,14 +144,14 @@ fn parse(args: &[String], native: bool) -> Result<ServerCliAction, ServerArgErro
             if let Some(option) = long_option(name, native) {
                 push_option(
                     option,
-                    &format!("--{name}"),
+                    &weavon_data::concat2("--", name),
                     attached,
                     &mut args,
                     &mut options,
                     &mut errors,
                 );
             } else {
-                errors.push_str(&format!("Unknown option: {arg}\n"));
+                errors.push_str(&weavon_data::concat3("Unknown option: ", arg, "\n"));
             }
         } else if let Some(short) = arg.strip_prefix('-').filter(|short| !short.is_empty()) {
             for (index, key) in short.char_indices() {
@@ -201,7 +204,12 @@ fn parse(args: &[String], native: bool) -> Result<ServerCliAction, ServerArgErro
         match option {
             OptionValue::Help => {
                 return Ok(ServerCliAction::Help(
-                    if native { NATIVE_HELP } else { HELP }.into(),
+                    weavon_data::cold::get(if native {
+                        weavon_data::cold::SRV_CLI_NATIVE_HELP
+                    } else {
+                        weavon_data::cold::SRV_CLI_HELP
+                    })
+                    .into(),
                 ));
             }
             OptionValue::Version => {
@@ -232,7 +240,7 @@ fn number<T: std::str::FromStr>(value: &str) -> Result<T, ServerArgError> {
     value
         .trim()
         .parse()
-        .map_err(|_| ServerArgError(format!("{value} is not a number\n")))
+        .map_err(|_| ServerArgError(weavon_data::concat2(&*value, " is not a number\n")))
 }
 
 #[cfg(test)]

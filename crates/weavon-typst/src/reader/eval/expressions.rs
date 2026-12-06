@@ -278,7 +278,13 @@ impl<'a> Evaluator<'a, '_> {
         {
             let base = self.fields(base, fields, depth, pos)?;
             if let Value::Builtin(module) = base {
-                self.call_builtin(&format!("{module}.{key}"), values, named, depth, pos)
+                self.call_builtin(
+                    &weavon_data::concat3(&module, ".", key),
+                    values,
+                    named,
+                    depth,
+                    pos,
+                )
             } else {
                 self.method(base, key, values, named, depth, pos)
             }
@@ -335,29 +341,19 @@ impl<'a> Evaluator<'a, '_> {
                     .ok_or_else(|| self.fail(pos, &format!("Field {key:?} not found")))?,
                 Value::Builtin(module) if module == "sys" && key == "inputs" => {
                     self.work(self.options.typst_inputs.len(), pos)?;
-                    let items = self
-                        .options
-                        .typst_inputs
-                        .iter()
-                        .map(|(key, value)| {
-                            (
-                                Rc::from(key.as_str()),
-                                Value::Text(Rc::from(value.as_str())),
-                            )
-                        })
-                        .collect();
-                    let order = self
-                        .options
-                        .typst_inputs
-                        .iter()
-                        .map(|(key, _)| Rc::from(key.as_str()))
-                        .collect();
+                    let mut items = Scope::new();
+                    let mut order = Vec::with_capacity(self.options.typst_inputs.len());
+                    for (key, value) in &self.options.typst_inputs {
+                        let k: Rc<str> = Rc::from(key.as_str());
+                        items.insert(Rc::clone(&k), Value::Text(Rc::from(value.as_str())));
+                        order.push(k);
+                    }
                     Value::dict(items, order)
                 }
                 Value::Builtin(name) => {
                     let len = name.len().saturating_add(key.len()).saturating_add(1);
                     self.spend(len, pos)?;
-                    Value::Builtin(format!("{name}.{key}"))
+                    Value::Builtin(weavon_data::concat3(&name, ".", key))
                 }
                 Value::Content(content) if key == "body" => match content.as_slice() {
                     [Item::Block(Block::Header(b))] => {
@@ -536,7 +532,7 @@ impl<'a> Evaluator<'a, '_> {
                                 items
                                     .order
                                     .iter()
-                                    .filter(|key| !named.contains_key(*key))
+                                    .filter(|key| !named.contains_key(key))
                                     .cloned(),
                             );
                         }

@@ -99,11 +99,11 @@ fn has_name(element: &XmlElement, name: &str) -> bool {
     element.name.local == name
 }
 
-fn children<'a>(element: &'a XmlElement, name: &'a str) -> impl Iterator<Item = &'a XmlElement> {
-    element.children.iter().filter_map(move |node| match node {
-        XmlNode::Element(child) if has_name(child, name) => Some(child),
-        _ => None,
-    })
+fn children<'a, 'b>(
+    element: &'a XmlElement,
+    name: &'b str,
+) -> weavon_archive::xml::FilteredElements<'a, 'b> {
+    element.children_local(name)
 }
 
 fn text(element: &XmlElement) -> String {

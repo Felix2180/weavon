@@ -7,7 +7,7 @@ use weavon_core::shared::stringify;
 use weavon_core::{Context, Result, WrapOption, WriterOptions};
 use weavon_layout::literal;
 
-use super::{append_output, charge_output, check_output, join_output};
+use super::{append_output, charge_output, check_output, join_two, push_joined};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Dialect {
@@ -134,26 +134,26 @@ struct Renderer<'a> {
 
 impl Renderer<'_> {
     fn blocks(&mut self, blocks: &[Block]) -> Result<String> {
-        let limit = self.limit;
-        join_output(
-            blocks.iter().map(|block| self.block(block)),
-            "\n\n",
-            limit,
-            true,
-        )
+        let mut out = String::new();
+        let mut first = true;
+        for block in blocks {
+            let part = self.block(block)?;
+            push_joined(&mut out, &mut first, &part, "\n\n", self.limit, true)?;
+        }
+        Ok(out)
     }
 
     fn block(&mut self, block: &Block) -> Result<String> {
         let output = match block {
             Block::Plain(items) | Block::Para(items) => return self.inlines(items),
             Block::LineBlock(lines) => {
-                let limit = self.limit;
-                return join_output(
-                    lines.iter().map(|line| self.inlines(line)),
-                    "\n",
-                    limit,
-                    false,
-                );
+                let mut out = String::new();
+                let mut first = true;
+                for line in lines {
+                    let part = self.inlines(line)?;
+                    push_joined(&mut out, &mut first, &part, "\n", self.limit, false)?;
+                }
+                return Ok(out);
             }
             Block::Header(b) => {
                 let (level, _, items) = &**b;
@@ -170,11 +170,15 @@ impl Renderer<'_> {
                         .saturating_add(language.map_or(0, weavon_ast::Text::len)),
                     self.limit,
                 )?;
-                let open = language.map_or_else(|| "code".into(), |lang| format!("code={lang}"));
+                let open = language
+                    .map_or_else(|| "code".into(), |lang| weavon_data::concat2("code=", lang));
                 let code = code.strip_suffix('\n').unwrap_or(code);
-                pair(&open, "code", &format!("{code}\n"))
+                pair(&open, "code", &weavon_data::concat2(code, "\n"))
             }
-            Block::BlockQuote(blocks) => tag("quote", &format!("\n{}\n", self.blocks(blocks)?)),
+            Block::BlockQuote(blocks) => tag(
+                "quote",
+                &weavon_data::concat3("\n", &(self.blocks(blocks)?), "\n"),
+            ),
             Block::BulletList(items) => return self.list(None, items),
             Block::OrderedList(b) => {
                 let (attr, items) = &**b;
@@ -188,12 +192,9 @@ impl Renderer<'_> {
             }
             Block::Figure(b) => {
                 let (_, caption, blocks) = &**b;
-                return join_output(
-                    [self.blocks(blocks), self.blocks(&caption.long)],
-                    "\n",
-                    self.limit,
-                    true,
-                );
+                let a = self.blocks(blocks)?;
+                let b = self.blocks(&caption.long)?;
+                return join_two(&a, &b, "\n", self.limit, true);
             }
             Block::Table(table) => return self.table(table),
             Block::RawBlock(b) if b.0 == "bbcode" => {
@@ -213,7 +214,11 @@ impl Renderer<'_> {
             append_output(&mut output, "[dl terms=\"b\"]\n", self.limit)?;
             for (term, definitions) in items {
                 let term = self.inlines(term)?;
-                append_output(&mut output, &format!("[*= {term}]\n"), self.limit)?;
+                append_output(
+                    &mut output,
+                    &weavon_data::concat3("[*= ", &term, "]\n"),
+                    self.limit,
+                )?;
                 for definition in definitions {
                     let definition = self.blocks(definition)?;
                     append_output(&mut output, &definition, self.limit)?;
@@ -238,25 +243,25 @@ impl Renderer<'_> {
 
     fn list(&mut self, ordered: Option<ListNumberStyle>, items: &[Vec<Block>]) -> Result<String> {
         let (open, close) = self.dialect.list(ordered);
-        let mut body = format!("[{open}]\n");
+        let mut body = weavon_data::concat3("[", open, "]\n");
         for item in items {
             append_output(&mut body, "[*]", self.limit)?;
             let text = self.blocks(item)?;
             append_output(&mut body, &text, self.limit)?;
             append_output(&mut body, "\n", self.limit)?;
         }
-        append_output(&mut body, &format!("[/{close}]"), self.limit)?;
+        append_output(
+            &mut body,
+            &weavon_data::concat3("[/", close, "]"),
+            self.limit,
+        )?;
         Ok(body)
     }
 
     fn table(&mut self, table: &Table) -> Result<String> {
         if matches!(self.dialect, Dialect::Fluxbb | Dialect::Phpbb) {
-            return join_output(
-                [self.blocks(&table.caption.long), Ok("(TABLE)".into())],
-                "\n",
-                self.limit,
-                true,
-            );
+            let caption = self.blocks(&table.caption.long)?;
+            return join_two(&caption, "(TABLE)", "\n", self.limit, true);
         }
         let mut body = String::from("[table]\n");
         for (head, row) in super::rows(table) {
@@ -269,17 +274,17 @@ impl Renderer<'_> {
             append_output(&mut body, "[/tr]\n", self.limit)?;
         }
         append_output(&mut body, "[/table]", self.limit)?;
-        join_output(
-            [self.blocks(&table.caption.long), Ok(body)],
-            "\n",
-            self.limit,
-            true,
-        )
+        let caption = self.blocks(&table.caption.long)?;
+        join_two(&caption, &body, "\n", self.limit, true)
     }
 
     fn inlines(&mut self, items: &[Inline]) -> Result<String> {
-        let limit = self.limit;
-        join_output(items.iter().map(|item| self.inline(item)), "", limit, false)
+        let mut out = String::new();
+        for item in items {
+            let part = self.inline(item)?;
+            append_output(&mut out, &part, self.limit)?;
+        }
+        Ok(out)
     }
 
     fn inline(&mut self, item: &Inline) -> Result<String> {
@@ -335,11 +340,12 @@ impl Renderer<'_> {
                 } else {
                     "code=latex"
                 };
-                pair(open, "code", &format!("$${text}$$\n"))
+                pair(open, "code", &weavon_data::concat3("$$", text, "$$\n"))
             }
             Inline::Math(MathType::InlineMath, text) => {
                 check_output(text.len(), self.limit)?;
-                self.dialect.inline_code(&format!("${text}$"))
+                self.dialect
+                    .inline_code(&weavon_data::concat3("$", text, "$"))
             }
             Inline::Link(b) => {
                 let (_, items, target) = &**b;
@@ -379,13 +385,13 @@ impl Renderer<'_> {
                 tag("email", &label)
             } else {
                 check_output(address.len(), self.limit)?;
-                pair(&format!("email={address}"), "email", &label)
+                pair(&weavon_data::concat2("email=", address), "email", &label)
             }
         } else if label == target.url || target.url.is_empty() {
             tag("url", &label)
         } else {
             check_output(target.url.len(), self.limit)?;
-            pair(&format!("url={}", target.url), "url", &label)
+            pair(&weavon_data::concat2("url=", &(target.url)), "url", &label)
         };
         check_output(output.len(), self.limit)?;
         Ok(output)
@@ -400,14 +406,18 @@ impl Renderer<'_> {
         let open = match self.dialect {
             Dialect::Phpbb => "img".into(),
             Dialect::Fluxbb if !alt.is_empty() => {
-                format!("img={}", self.inlines(items)?.replace(['[', ']'], ""))
+                weavon_data::concat2("img=", &(self.inlines(items)?.replace(['[', ']'], "")))
             }
             _ => {
                 let mut open = String::from("img");
                 for (key, value) in [("alt", alt.as_str()), ("title", target.title.as_str())] {
                     if !value.is_empty() {
                         check_output(value.len(), self.limit)?;
-                        append_output(&mut open, &format!(" {key}=\"{value}\""), self.limit)?;
+                        append_output(
+                            &mut open,
+                            &weavon_data::concat5(" ", key, "=\"", value, "\""),
+                            self.limit,
+                        )?;
                     }
                 }
                 open

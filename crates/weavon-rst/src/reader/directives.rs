@@ -163,15 +163,12 @@ fn image(arg: &str, fields: &Options, alt: Vec<Inline>, figure: bool) -> Inline 
             s.parse::<f64>().ok()
         }
     });
-    let sizes = ["width", "height"]
-        .into_iter()
-        .filter_map(|k| {
-            Some((
-                Text::new(k),
-                Text::from(image_size(field(fields, k)?, scale)?),
-            ))
-        })
-        .collect();
+    let mut sizes = Vec::new();
+    for k in ["width", "height"] {
+        if let Some(val) = field(fields, k).and_then(|v| image_size(v, scale)) {
+            sizes.push((Text::new(k), Text::from(val)));
+        }
+    }
     let img = Inline::image(
         Attr::new(field(fields, "name").unwrap_or_default(), classes, sizes),
         alt,
@@ -301,10 +298,7 @@ impl Parser<'_> {
             if !is_note(label) {
                 self.citations.push((label.to_owned(), content));
             } else if label == "#" || label == "*" {
-                self.auto_notes
-                    .entry(label.into())
-                    .or_default()
-                    .push_back(content);
+                self.auto_notes[usize::from(label == "*")].push_back(content);
             } else {
                 self.notes.insert(key(label), content);
             }
@@ -532,27 +526,31 @@ impl Parser<'_> {
                     .min()
                     .unwrap_or(0);
                 let argument = arg.lines().map(str::trim).collect::<Vec<_>>().join("\n");
-                let inlines = std::iter::once(argument)
-                    .chain(
-                        body.split(|line| line.blank())
-                            .filter(|part| !part.is_empty())
-                            .map(|part| {
-                                part.iter()
-                                    .map(|line| line.cut(margin.min(line.indent())).text.trim_end())
-                                    .collect::<Vec<_>>()
-                                    .join("\n")
-                            }),
-                    )
-                    .filter(|s| !s.is_empty())
-                    .map(|eq| {
-                        let text = if eq.contains("\\\\\n") && !eq.starts_with("\\begin{") {
-                            format!("\\begin{{aligned}}\n{eq}\n\\end{{aligned}}")
-                        } else {
-                            eq
-                        };
-                        Inline::Math(MathType::DisplayMath, text.into())
-                    })
-                    .collect();
+                let mut eqs = Vec::new();
+                if !argument.is_empty() {
+                    eqs.push(argument);
+                }
+                for part in body.split(|line| line.blank()) {
+                    if !part.is_empty() {
+                        let s = part
+                            .iter()
+                            .map(|line| line.cut(margin.min(line.indent())).text.trim_end())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        if !s.is_empty() {
+                            eqs.push(s);
+                        }
+                    }
+                }
+                let mut inlines = Vec::with_capacity(eqs.len());
+                for eq in eqs {
+                    let text = if eq.contains("\\\\\n") && !eq.starts_with("\\begin{") {
+                        format!("\\begin{{aligned}}\n{eq}\n\\end{{aligned}}")
+                    } else {
+                        eq
+                    };
+                    inlines.push(Inline::Math(MathType::DisplayMath, text.into()));
+                }
                 let a = attributes(None, fields);
                 Block::Para(if a.is_empty() {
                     inlines
@@ -565,13 +563,15 @@ impl Parser<'_> {
                     .strip_suffix(')')
                     .and_then(|s| s.split_once('('))
                     .unwrap_or((arg, ""));
-                self.roles.insert(
-                    name.to_owned(),
-                    Role {
-                        base: base.to_owned(),
-                        fields: fields.clone(),
-                    },
-                );
+                let role = Role {
+                    base: base.to_owned(),
+                    fields: fields.clone(),
+                };
+                if let Some((_, slot)) = self.roles.iter_mut().find(|(k, _)| k == name) {
+                    *slot = role;
+                } else {
+                    self.roles.push((name.to_owned(), role));
+                }
                 return Ok(Vec::new());
             }
             "default-role" => {
@@ -759,7 +759,9 @@ impl Parser<'_> {
         for path in paths {
             let path = normalize_path(&path);
             let cache_key = normalize_path(&self.working_dir.join(&path));
-            let (text, size) = if let Some((text, size)) = self.file_cache.get(&cache_key) {
+            let (text, size) = if let Some((_, (text, size))) =
+                self.file_cache.iter().find(|(k, _)| k == &cache_key)
+            {
                 (Rc::clone(text), *size)
             } else {
                 let bytes = match self
@@ -780,7 +782,7 @@ impl Parser<'_> {
                 let cached_bytes = self.cached_bytes.saturating_add(text.len());
                 if self.file_cache.len() < 256 && cached_bytes <= 8 * 1024 * 1024 {
                     self.file_cache
-                        .insert(cache_key.clone(), (Rc::clone(&text), bytes.len()));
+                        .push((cache_key.clone(), (Rc::clone(&text), bytes.len())));
                     self.cached_bytes = cached_bytes;
                 }
                 (text, bytes.len())

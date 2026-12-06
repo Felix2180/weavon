@@ -1,4 +1,4 @@
-use weavon_ast::{Block, MetaValue, Row, Table};
+use weavon_ast::{Block, Meta, Row, Table};
 use weavon_core::Result;
 use weavon_core::shared::chunks::inspect_tree;
 
@@ -7,13 +7,11 @@ pub(crate) use weavon_core::shared::chunks::{block_attrs, inline_attr};
 /// Bounds recursive calls to shared tree and HTML functions on a 2 MiB stack.
 pub(crate) const STACK_DEPTH: usize = 128;
 
-pub(crate) fn inspect<'a>(
-    blocks: &'a [Block],
-    meta: impl Iterator<Item = &'a MetaValue>,
-    max_depth: usize,
-) -> Result<usize> {
+#[inline(never)]
+pub(crate) fn inspect(blocks: &[Block], meta: Option<&Meta>, max_depth: usize) -> Result<usize> {
     let mut cells = 0usize;
-    inspect_tree(blocks, meta, max_depth.min(STACK_DEPTH), |table| {
+    let meta_iter = meta.into_iter().flat_map(|m| m.0.values());
+    inspect_tree(blocks, meta_iter, max_depth.min(STACK_DEPTH), |table| {
         let width = table.col_specs.len();
         cells = cells.saturating_add(width);
         for row in rows(table) {

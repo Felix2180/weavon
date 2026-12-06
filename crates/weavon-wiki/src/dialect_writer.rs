@@ -98,25 +98,26 @@ struct Piece {
 }
 
 impl Piece {
-    fn text(text: impl Into<String>) -> Self {
+    #[inline(never)]
+    fn from_string(text: String, before: usize, after: usize) -> Self {
         Self {
-            text: text.into(),
-            ..Self::default()
+            text,
+            before,
+            after,
+            final_break: None,
         }
+    }
+
+    fn text(text: impl Into<String>) -> Self {
+        Self::from_string(text.into(), 0, 0)
     }
 
     fn block(text: impl Into<String>, after: usize) -> Self {
-        Self {
-            after,
-            ..Self::text(text)
-        }
+        Self::from_string(text.into(), 0, after)
     }
 
     fn section(text: impl Into<String>, after: usize) -> Self {
-        Self {
-            before: 1,
-            ..Self::block(text, after)
-        }
+        Self::from_string(text.into(), 1, after)
     }
 }
 
@@ -244,7 +245,13 @@ impl Renderer<'_> {
                     let label: Piece = values.pop().unwrap_or_default();
                     self.push(
                         &mut values,
-                        Piece::text(format!("[[{}>>{target}]]", label.text)),
+                        Piece::text(weavon_data::concat5(
+                            "[[",
+                            &(label.text),
+                            ">>",
+                            target,
+                            "]]",
+                        )),
                     )?;
                 }
                 Task::ZimLink(items, target) => {
@@ -252,9 +259,9 @@ impl Renderer<'_> {
                     let label = stringify(items);
                     let target = target.strip_prefix('/').unwrap_or(target);
                     let link = if self.table_depth > 0 {
-                        format!("[[{target}]]")
+                        weavon_data::concat3("[[", target, "]]")
                     } else {
-                        format!("[[{target}|{label}]]")
+                        weavon_data::concat5("[[", target, "|", &label, "]]")
                     };
                     self.push(&mut values, Piece::text(link))?;
                 }
@@ -324,7 +331,12 @@ impl Renderer<'_> {
         Ok(values.pop().unwrap_or_default())
     }
 
-    fn join(&self, pieces: impl Iterator<Item = Piece>, mode: Join) -> Result<Piece> {
+    fn join(&self, mut pieces: impl Iterator<Item = Piece>, mode: Join) -> Result<Piece> {
+        self.join_dyn(&mut pieces, mode)
+    }
+
+    #[inline(never)]
+    fn join_dyn(&self, pieces: &mut dyn Iterator<Item = Piece>, mode: Join) -> Result<Piece> {
         let mut result = Piece::default();
         let mut seen = false;
         for mut piece in pieces {
@@ -399,11 +411,15 @@ impl Renderer<'_> {
                 let marker = "=".repeat(count);
                 let id = if x { anchor(attr) } else { String::new() };
                 let suffix = if id.is_empty() {
-                    format!(" {marker}")
+                    weavon_data::concat2(" ", &marker)
                 } else {
-                    format!(" {id}{marker}")
+                    weavon_data::concat3(" ", &id, &marker)
                 };
-                tasks.push(Task::Decorate(format!("{marker} "), suffix, 2));
+                tasks.push(Task::Decorate(
+                    weavon_data::concat2(&marker, " "),
+                    suffix,
+                    2,
+                ));
                 tasks.push(Task::Inlines(items, depth));
                 return Ok(());
             }
@@ -416,8 +432,9 @@ impl Renderer<'_> {
                     .find(|class| !matches!(class.as_str(), "numberLines" | "number-lines"));
                 self.output_size(code.len())?;
                 if x {
-                    let language =
-                        lang.map_or_else(String::new, |lang| format!(" language=\"{lang}\""));
+                    let language = lang.map_or_else(String::new, |lang| {
+                        weavon_data::concat3(" language=\"", lang, "\"")
+                    });
                     Piece::section(format!("{{{{code{language}}}}}\n{code}\n{{{{/code}}}}"), 2)
                 } else if let Some(lang) = lang {
                     let lang = if lang == "bash" { "sh" } else { lang };
@@ -426,7 +443,7 @@ impl Renderer<'_> {
                         2,
                     )
                 } else {
-                    Piece::block(format!("'''\n{code}\n'''"), 2)
+                    Piece::block(weavon_data::concat3("'''\n", code, "\n'''"), 2)
                 }
             }
             Block::BlockQuote(blocks) => {
@@ -587,13 +604,19 @@ impl Renderer<'_> {
                     self.depth(depth + 1)?;
                     if let [Inline::Str(label)] = items.as_slice() {
                         let out = if url.starts_with("mailto:") {
-                            format!("<{label}>")
+                            weavon_data::concat3("<", label, ">")
                         } else if label == url {
                             label.to_string()
                         } else if self.table_depth > 0 {
-                            format!("[[{}]]", url.strip_prefix('/').unwrap_or(url))
+                            weavon_data::concat3("[[", url.strip_prefix('/').unwrap_or(url), "]]")
                         } else {
-                            format!("[[{}|{label}]]", url.strip_prefix('/').unwrap_or(url))
+                            weavon_data::concat5(
+                                "[[",
+                                url.strip_prefix('/').unwrap_or(url),
+                                "|",
+                                label,
+                                "]]",
+                            )
                         };
                         tasks.push(Task::Emit(Piece::text(out)));
                     } else {
@@ -644,11 +667,12 @@ impl Renderer<'_> {
                                 .classes
                                 .iter()
                                 .find(|class| crate::writer::is_highlight_language(class));
-                            let language = lang
-                                .map_or_else(String::new, |lang| format!(" language=\"{lang}\""));
+                            let language = lang.map_or_else(String::new, |lang| {
+                                weavon_data::concat3(" language=\"", lang, "\"")
+                            });
                             format!("{{{{code{language}}}}}{text}{{{{/code}}}}")
                         } else {
-                            format!("''{text}''")
+                            weavon_data::concat3("''", text, "''")
                         }
                     }
                     Inline::Math(kind, text) => {
@@ -661,7 +685,7 @@ impl Renderer<'_> {
                             } else {
                                 "$"
                             };
-                            format!("{mark}{text}{mark}")
+                            weavon_data::concat3(mark, &text, mark)
                         }
                     }
                     Inline::RawInline(b) if b.0.as_str() == if x { "xwiki" } else { "zimwiki" } => {
@@ -692,17 +716,17 @@ impl Renderer<'_> {
         let next_prefix = if x {
             format!("{prefix}{level_marker}")
         } else {
-            format!("{prefix}\t")
+            weavon_data::concat2(prefix, "\t")
         };
         tasks.push(Task::Decorate(String::new(), String::new(), 2));
         tasks.push(Task::Join(items.len(), Join::Block));
         for (index, blocks) in items.iter().enumerate().rev() {
             let marker = if x {
-                format!("{next_prefix}. ")
+                weavon_data::concat2(&next_prefix, ". ")
             } else if ordered {
                 format!("{prefix}{}. ", index + 1)
             } else {
-                format!("{prefix}* ")
+                weavon_data::concat2(prefix, "* ")
             };
             let para = matches!(blocks.last(), Some(Block::Para(_)));
             let nested_first = matches!(
@@ -803,17 +827,17 @@ impl Renderer<'_> {
         if self.dialect == Dialect::XWiki {
             let mut options = Vec::new();
             if !label.is_empty() {
-                options.push(format!("alt=\"{label}\""));
+                options.push(weavon_data::concat3("alt=\"", &label, "\""));
             }
             if !title.is_empty() {
-                options.push(format!("title=\"{title}\""));
+                options.push(weavon_data::concat3("title=\"", title, "\""));
             }
             let options = if options.is_empty() {
                 String::new()
             } else {
-                format!("||{}", options.join(" "))
+                weavon_data::concat2("||", &(options.join(" ")))
             };
-            format!("[[image:{target}{options}]]")
+            weavon_data::concat4("[[image:", target, &options, "]]")
         } else {
             let width = dimensions(attr.get("width"), self.options.dpi);
             let height = dimensions(attr.get("height"), self.options.dpi);
@@ -834,11 +858,14 @@ impl Renderer<'_> {
     fn figure(&self, attr: &Attr, caption: Piece, body: Piece) -> Piece {
         if self.dialect == Dialect::XWiki {
             let text = if body.after > 1 {
-                format!("{}\n\n", body.text)
+                weavon_data::concat2(&(body.text), "\n\n")
             } else {
-                format!("{}\n", body.text)
+                weavon_data::concat2(&(body.text), "\n")
             };
-            Piece::block(format!("(((\n{}{text})))", anchor(attr)), 1)
+            Piece::block(
+                weavon_data::concat4("(((\n", &(anchor(attr)), &text, ")))"),
+                1,
+            )
         } else if caption.text.is_empty() {
             Piece {
                 final_break: Some(body.after),
@@ -846,7 +873,7 @@ impl Renderer<'_> {
             }
         } else {
             let gap = "\n".repeat(body.after.max(1));
-            let text = format!("{}{gap}{}", body.text, caption.text);
+            let text = weavon_data::concat3(&(body.text), &gap, &(caption.text));
             Piece {
                 final_break: Some(caption.after + 1),
                 ..Piece::block(text, caption.after + 2)
@@ -857,14 +884,24 @@ impl Renderer<'_> {
     fn definition(
         &mut self,
         term: String,
-        defs: impl Iterator<Item = Piece>,
+        mut defs: impl Iterator<Item = Piece>,
+        loose: bool,
+    ) -> Result<Piece> {
+        self.definition_dyn(term, &mut defs, loose)
+    }
+
+    #[inline(never)]
+    fn definition_dyn(
+        &mut self,
+        term: String,
+        defs: &mut dyn Iterator<Item = Piece>,
         loose: bool,
     ) -> Result<Piece> {
         let x = self.dialect == Dialect::XWiki;
         let mut out = if x {
-            format!("; {term}")
+            weavon_data::concat2("; ", &term)
         } else {
-            format!("* **{term}** ")
+            weavon_data::concat3("* **", &term, "** ")
         };
         let mut after = 1;
         for (i, body) in defs.enumerate() {
@@ -934,7 +971,7 @@ impl Renderer<'_> {
                 occupied_until[column..column + span]
                     .fill(r + span_length(cell.row_span, group_end - r));
                 let text = if x && (cell.content.len() > 1 || piece.text.contains('\n')) {
-                    format!("((({}\n)))", piece.text.trim())
+                    weavon_data::concat3("(((", piece.text.trim(), "\n)))")
                 } else if !x && cell.content.len() > 1 {
                     let mut text = piece.text;
                     if piece.after > 1 {
@@ -1089,5 +1126,5 @@ fn dimensions(value: Option<&str>, dpi: i64) -> Option<u64> {
 }
 
 fn output_error() -> Error {
-    Error::Parse("Wiki output size limit exceeded".into())
+    crate::parse_err("Wiki output size limit exceeded")
 }

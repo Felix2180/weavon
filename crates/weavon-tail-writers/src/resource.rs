@@ -23,7 +23,7 @@ pub(super) fn fetch(source: &str, context: &mut Context) -> Result<Vec<u8>> {
                 .source_url
                 .as_ref()
                 .is_some_and(|url| url.starts_with("https:"));
-            format!("{}:{source}", if https { "https" } else { "http" })
+            weavon_data::concat3(if https { "https" } else { "http" }, ":", source)
         } else {
             source.to_owned()
         };
@@ -69,5 +69,7 @@ pub(super) fn fetch(source: &str, context: &mut Context) -> Result<Vec<u8>> {
 }
 
 fn oversize(source: &str) -> Error {
-    Error::App(format!("The resource '{source}' exceeds the size limit.").into())
+    crate::app_err_fmt(format_args!(
+        "The resource '{source}' exceeds the size limit."
+    ))
 }

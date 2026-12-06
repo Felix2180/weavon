@@ -1,5 +1,3 @@
-use std::collections::{HashMap, HashSet};
-
 use weavon_ast::walk::{query_blocks, walk_blocks_mut};
 use weavon_ast::{Attr, Block, Inline, Text};
 use weavon_core::shared::{
@@ -35,16 +33,17 @@ pub(super) fn split(
     max_depth: usize,
 ) -> Result<(Vec<Chapter>, Vec<Heading>)> {
     let sections = make_sections(blocks, options.number_sections, None, max_depth)?;
-    tree::inspect(&sections, std::iter::empty(), max_depth)?;
+    tree::inspect(&sections, None, max_depth)?;
     let mut blocks = Vec::new();
     flatten(sections, &mut blocks);
-    let mut used = HashSet::new();
-    let mut suffixes = HashMap::new();
+    let mut used: Vec<Text> = Vec::new();
+    let mut suffixes: Vec<(Text, usize)> = Vec::new();
     query_blocks(&blocks, |block| {
         if let Block::Header(b) = block
             && !b.1.id.is_empty()
+            && !used.contains(&b.1.id)
         {
-            used.insert(b.1.id.clone());
+            used.push(b.1.id.clone());
         }
     });
     walk_blocks_mut(&mut blocks, |block| {
@@ -149,8 +148,8 @@ fn flatten(sections: Vec<Block>, output: &mut Vec<Block>) {
 
 fn unique_id(
     text: &[Inline],
-    used: &mut HashSet<Text>,
-    suffixes: &mut HashMap<Text, usize>,
+    used: &mut Vec<Text>,
+    suffixes: &mut Vec<(Text, usize)>,
     options: &WriterOptions,
 ) -> Text {
     let base = auto_identifier(text, options.extensions);
@@ -159,14 +158,21 @@ fn unique_id(
     } else {
         base
     };
-    if used.insert(base.clone()) {
+    if !used.contains(&base) {
+        used.push(base.clone());
         return base;
     }
-    let number = suffixes.entry(base.clone()).or_insert(0);
+    let idx = if let Some(idx) = suffixes.iter().position(|(k, _)| *k == base) {
+        idx
+    } else {
+        suffixes.push((base.clone(), 0));
+        suffixes.len() - 1
+    };
     loop {
-        *number += 1;
-        let id = Text::from(format!("{base}-{number}"));
-        if used.insert(id.clone()) {
+        suffixes[idx].1 += 1;
+        let id = Text::from(format!("{base}-{}", suffixes[idx].1));
+        if !used.contains(&id) {
+            used.push(id.clone());
             return id;
         }
     }

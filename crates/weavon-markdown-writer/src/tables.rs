@@ -280,11 +280,10 @@ pub fn render_grid_table<'t>(
         return Err(crate::table_size_error());
     }
     let placed = layout(table, column_count);
-    let docs = placed
-        .cells
-        .iter()
-        .map(|cell| render_cell(cell.cell))
-        .collect::<Result<Vec<_>>>()?;
+    let mut docs = Vec::with_capacity(placed.cells.len());
+    for cell in &placed.cells {
+        docs.push(render_cell(cell.cell)?);
+    }
     grid_span_lines(
         &grid(table),
         &placed,

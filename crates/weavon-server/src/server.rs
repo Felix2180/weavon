@@ -2,12 +2,13 @@ use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use weavon_core::{CancelToken, CompatMode, Error, Result};
+
+use crate::channel::{self, Receiver, RecvTimeoutError, Sender as SyncSender, TrySendError};
 
 use crate::http::{Deadline, ReadError, Request, RequestReader, Response, write_response};
 use crate::metrics::{self, ActiveJobs, ServerMetrics};
@@ -290,7 +291,7 @@ impl Preparation {
         if timeout.is_zero() {
             return Ok(None);
         }
-        let (done, result) = mpsc::sync_channel(1);
+        let (done, result) = channel::bounded(1);
         let task = thread::Builder::new()
             .name("weavon-prepare".into())
             .stack_size(8 << 20)
@@ -303,8 +304,8 @@ impl Preparation {
         let wait = timeout.saturating_mul(2).min(MAX_PREPARATION_WAIT);
         match result.recv_timeout(wait) {
             Ok(result) => result.map_err(io::Error::other)?,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
                 return Err(io::Error::other(
                     "The preparation thread stopped unexpectedly.",
                 ));
@@ -526,7 +527,7 @@ fn serve_request<'a>(
     }
     let cancel = CancelToken::new();
     let _registration = shared.jobs.register(&cancel);
-    let (response, result) = mpsc::sync_channel(1);
+    let (response, result) = channel::bounded(1);
     let job = ConversionJob {
         request,
         deadline,
@@ -704,7 +705,7 @@ impl<T: Send + 'static> Workers<T> {
         stack_size: usize,
         run: impl Fn(T) + Send + Sync + 'static,
     ) -> io::Result<Self> {
-        let (sender, receiver) = mpsc::sync_channel(count);
+        let (sender, receiver) = channel::bounded(count);
         let receiver = Arc::new(Mutex::new(receiver));
         let run = Arc::new(run);
         let mut pool = Self {
@@ -735,7 +736,7 @@ impl<T: Send + 'static> Workers<T> {
 }
 
 fn receive<T>(receiver: &Mutex<Receiver<T>>) -> Option<T> {
-    receiver.lock().ok()?.recv().ok()
+    receiver.lock().ok()?.recv()
 }
 
 impl<T> Drop for Workers<T> {
@@ -758,17 +759,19 @@ mod tests {
         target: &str,
         deadline: Deadline,
     ) -> Receiver<Response> {
-        let (response, result) = mpsc::sync_channel(1);
+        let (response, result) = channel::bounded(1);
         let request = Request::test_get(target);
-        pool.sender()
-            .unwrap()
-            .send(ConversionJob {
-                request,
-                deadline,
-                cancel: CancelToken::new(),
-                response,
-            })
-            .unwrap();
+        assert!(
+            pool.sender()
+                .unwrap()
+                .send(ConversionJob {
+                    request,
+                    deadline,
+                    cancel: CancelToken::new(),
+                    response,
+                })
+                .is_ok()
+        );
         result
     }
 
@@ -790,7 +793,7 @@ mod tests {
 
     #[test]
     fn connection_worker_continues_after_a_panic() {
-        let (finished, outcome) = mpsc::sync_channel(1);
+        let (finished, outcome) = channel::bounded(1);
         let pool = Workers::start("test-connection", 1, 256 << 10, move |job| {
             assert_ne!(job, 0);
             finished.send(job).unwrap();
@@ -803,7 +806,7 @@ mod tests {
 
     #[test]
     fn a_conversion_that_checks_its_deadline_frees_the_worker() {
-        let (entered, started) = mpsc::sync_channel(1);
+        let (entered, started) = channel::bounded(1);
         let pool = Workers::start("test-conversion", 1, 256 << 10, move |job| {
             run_conversion(job, |request, deadline, _| {
                 if request.target == "/slow" {
@@ -882,7 +885,7 @@ mod tests {
     /// that the conversion worker stops at its next check.
     #[test]
     fn a_request_timeout_cancels_the_job_token() {
-        let (observed, cancelled) = mpsc::sync_channel(1);
+        let (observed, cancelled) = channel::bounded(1);
         let pool = Workers::start("test-conversion", 1, 256 << 10, move |job| {
             run_conversion(job, |_, _, cancel| {
                 let wait = std::time::Instant::now();

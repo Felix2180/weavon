@@ -221,7 +221,11 @@ impl Renderer<'_> {
                 let title = chomp(self.blocks(&caption.long));
                 let mut args = Vec::new();
                 if !attr.id.is_empty() {
-                    args.push(text(format!("reference={},", reference(&attr.id))));
+                    args.push(text(weavon_data::concat3(
+                        "reference=",
+                        &(reference(&attr.id)),
+                        ",",
+                    )));
                 }
                 args.push(inside(text("title={"), text("}"), title));
                 let content = chomp(self.blocks(blocks));
@@ -299,7 +303,11 @@ impl Renderer<'_> {
             }
         }
         let code = code.strip_suffix('\n').unwrap_or(code);
-        flush(literal(format!("\\starttyping\n{code}\n\\stoptyping"))) + blankline()
+        flush(literal(weavon_data::concat3(
+            "\\starttyping\n",
+            code,
+            "\n\\stoptyping",
+        ))) + blankline()
     }
 
     fn section(&mut self, level: i64, attr: &Attr, title: &[Inline], blocks: &[Block]) -> Doc {
@@ -343,7 +351,7 @@ impl Renderer<'_> {
             + blankline()
             + self.blocks(blocks)
             + end
-            + text(format!("\\stop{command}"))
+            + text(weavon_data::concat2("\\stop", command))
             + blankline()
     }
 
@@ -351,11 +359,23 @@ impl Renderer<'_> {
         let mut start = Vec::new();
         let mut end = Vec::new();
         if let Some(lang) = attr.get("lang") {
-            start.push(text(format!("\\start\\language[{}]", lang_name(lang))) + cr());
+            start.push(
+                text(weavon_data::concat3(
+                    "\\start\\language[",
+                    &(lang_name(lang)),
+                    "]",
+                )) + cr(),
+            );
             end.push(text("\\stop") + blankline());
         }
         if let Some(dir) = attr.get("dir") {
-            start.push(text(format!("\\startalignment[{}]", direction(dir))) + cr());
+            start.push(
+                text(weavon_data::concat3(
+                    "\\startalignment[",
+                    direction(dir),
+                    "]",
+                )) + cr(),
+            );
             let spacing = if attr.get("lang").is_some() {
                 cr()
             } else {
@@ -393,9 +413,9 @@ impl Renderer<'_> {
             "itemize"
         };
         let open = if flags.is_empty() {
-            format!("\\start{command}")
+            weavon_data::concat2("\\start", command)
         } else {
-            format!("\\start{command}[{}]", flags.join(","))
+            weavon_data::concat5("\\start", command, "[", &(flags.join(",")), "]")
         };
         let extras = attrs.map_or_else(String::new, |attr| {
             let mut fields = Vec::new();
@@ -411,7 +431,7 @@ impl Renderer<'_> {
             if fields.is_empty() {
                 String::new()
             } else {
-                format!("[{}]", fields.join(","))
+                weavon_data::concat3("[", &(fields.join(",")), "]")
             }
         });
         self.list_depth += usize::from(attrs.is_some());
@@ -421,7 +441,11 @@ impl Renderer<'_> {
                 .map(|item| text("\\item") + cr() + nest(2, chomp(self.blocks(item))) + cr()),
         );
         self.list_depth -= usize::from(attrs.is_some());
-        text(open + &extras) + cr() + body + text(format!("\\stop{command}")) + blankline()
+        text(open + &extras)
+            + cr()
+            + body
+            + text(weavon_data::concat2("\\stop", command))
+            + blankline()
     }
 
     fn table(&mut self, table: &Table) -> Doc {
@@ -433,7 +457,11 @@ impl Renderer<'_> {
             format!(",reference={{{}}}", reference(name))
         };
         let place = if title.is_empty() {
-            text(format!("\\startplacetable[location=none{reference}]"))
+            text(weavon_data::concat3(
+                "\\startplacetable[location=none",
+                &reference,
+                "]",
+            ))
         } else {
             text("\\startplacetable[title={") + title + text(format!("}}{reference}]"))
         };
@@ -492,10 +520,10 @@ impl Renderer<'_> {
     }
 
     fn natural_rows(&mut self, group: &str, rows: &[Row], header: bool) -> Doc {
-        text(format!("\\bTABLE{group}"))
+        text(weavon_data::concat2("\\bTABLE", group))
             + cr()
             + self.natural_rows_content(rows, header)
-            + text(format!("\\eTABLE{group}"))
+            + text(weavon_data::concat2("\\eTABLE", group))
             + cr()
     }
 
@@ -513,16 +541,16 @@ impl Renderer<'_> {
                         props.push(format!("ny={}", cell.row_span));
                     }
                     if let Some(align) = table_alignment(cell.align) {
-                        props.push(format!("align={align}"));
+                        props.push(weavon_data::concat2("align=", align));
                     }
                     let attrs = if props.is_empty() {
                         String::new()
                     } else {
-                        format!("[{}]", props.join(","))
+                        weavon_data::concat3("[", &(props.join(",")), "]")
                     };
-                    text(format!("\\b{tag}{attrs} "))
+                    text(weavon_data::concat4("\\b", &*tag, &attrs, " "))
                         + self.table_content(&cell.content)
-                        + text(format!("\\e{tag}"))
+                        + text(weavon_data::concat2("\\e", &*tag))
                         + cr()
                 }))
                 + text("\\eTR")
@@ -531,7 +559,10 @@ impl Renderer<'_> {
     }
 
     fn row_group(&mut self, name: &str, rows: &[Row], table: &Table) -> Doc {
-        let mut out = vec![text(format!("\\startxtable{name}[{name}]")), cr()];
+        let mut out = vec![
+            text(weavon_data::concat5("\\startxtable", name, "[", name, "]")),
+            cr(),
+        ];
         let mut occupancy = vec![0; table.col_specs.len()];
         for (index, row) in rows.iter().enumerate() {
             let last = index + 1 == rows.len();
@@ -561,7 +592,7 @@ impl Renderer<'_> {
                 out.extend([text("\\stopxrowgroup"), cr()]);
             }
         }
-        out.extend([text(format!("\\stopxtable{name}")), cr()]);
+        out.extend([text(weavon_data::concat2("\\stopxtable", name)), cr()]);
         hcat(out)
     }
 
@@ -575,7 +606,7 @@ impl Renderer<'_> {
             cell.align
         };
         if let Some(align) = table_alignment(alignment) {
-            props.push(format!("align={align}"));
+            props.push(weavon_data::concat2("align=", align));
         }
         let mut widths = specs
             .iter()
@@ -598,9 +629,9 @@ impl Renderer<'_> {
         let suffix = if props.is_empty() {
             String::new()
         } else {
-            format!("[{}]", props.join(","))
+            weavon_data::concat3("[", &(props.join(",")), "]")
         };
-        text(format!("\\startxcell{suffix} ")) + body + text(" \\stopxcell")
+        text(weavon_data::concat3("\\startxcell", &suffix, " ")) + body + text(" \\stopxcell")
     }
 
     fn inlines(&mut self, items: &[Inline]) -> Doc {
@@ -716,11 +747,11 @@ impl Renderer<'_> {
                         self.url_counter, url, self.url_counter
                     ));
                 }
-                let dest = target
-                    .url
-                    .strip_prefix('#')
-                    .map_or_else(|| format!("url({url})"), |id| reference(&escape(id)));
-                argument("goto", label) + text(format!("[{dest}]"))
+                let dest = target.url.strip_prefix('#').map_or_else(
+                    || weavon_data::concat3("url(", &url, ")"),
+                    |id| reference(&escape(id)),
+                );
+                argument("goto", label) + text(weavon_data::concat3("[", &dest, "]"))
             }
             Inline::Image(b) => {
                 let (attr, _, target) = &**b;
@@ -729,13 +760,13 @@ impl Renderer<'_> {
                     .filter_map(|name| {
                         attr.get(name)
                             .and_then(|value| dimension(value, self.options.dpi))
-                            .map(|value| format!("{name}={value}"))
+                            .map(|value| weavon_data::concat3(&*name, "=", &value))
                     })
                     .collect();
                 let suffix = if dims.is_empty() {
                     String::new()
                 } else {
-                    format!("[{}]", dims.join(","))
+                    weavon_data::concat3("[", &(dims.join(",")), "]")
                 };
                 text(format!("{{\\externalfigure[{}]{suffix}}}", target.url))
             }

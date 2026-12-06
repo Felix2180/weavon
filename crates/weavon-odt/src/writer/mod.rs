@@ -11,7 +11,6 @@ mod tables;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use weavon_archive::xml::escape_xml_attr;
@@ -88,15 +87,15 @@ struct Renderer<'a> {
     format: Format,
     resources: Resources,
     text_styles: Vec<String>,
-    text_style_index: HashMap<(u8, BTreeSet<Lang>), usize>,
+    text_style_index: Vec<((u8, Vec<Lang>), usize)>,
     /// The languages of the enclosing divs and spans. The greatest one
     /// gives the language of the text.
-    languages: BTreeSet<Lang>,
+    languages: Vec<Lang>,
     direction: Option<&'static str>,
     paragraph_styles: Vec<String>,
-    paragraph_style_index: HashMap<(String, String), String>,
-    list_styles: BTreeMap<(u8, u8), String>,
-    list_index: HashMap<(ListNumberStyle, ListNumberDelim), usize>,
+    paragraph_style_index: Vec<((String, String), String)>,
+    list_styles: Vec<((u8, u8), String)>,
+    list_index: Vec<((ListNumberStyle, ListNumberDelim), usize)>,
     table_styles: Vec<String>,
     table_count: usize,
     table_cells: usize,
@@ -104,7 +103,7 @@ struct Renderer<'a> {
     image_count: usize,
     figure_count: usize,
     quote_depth: usize,
-    references: HashMap<String, &'static str>,
+    references: Vec<(String, &'static str)>,
     registry: Option<weavon_highlight::Registry>,
 }
 
@@ -143,13 +142,13 @@ fn render(
         format,
         resources,
         text_styles: Vec::new(),
-        text_style_index: HashMap::new(),
-        languages: BTreeSet::new(),
+        text_style_index: Vec::new(),
+        languages: Vec::new(),
         direction,
         paragraph_styles: Vec::new(),
-        paragraph_style_index: HashMap::new(),
-        list_styles: BTreeMap::new(),
-        list_index: HashMap::new(),
+        paragraph_style_index: Vec::new(),
+        list_styles: Vec::new(),
+        list_index: Vec::new(),
         table_styles: Vec::new(),
         table_count: 0,
         table_cells: 0,
@@ -157,7 +156,7 @@ fn render(
         image_count: 0,
         figure_count: 0,
         quote_depth: 0,
-        references: HashMap::new(),
+        references: Vec::new(),
         registry: highlight_registry(options),
     };
     if renderer.has(Extension::XrefsName) || renderer.has(Extension::XrefsNumber) {
@@ -208,7 +207,7 @@ fn render(
                         .paragraph_styles
                         .iter()
                         .chain(&renderer.table_styles)
-                        .chain(renderer.list_styles.values())
+                        .chain(renderer.list_styles.iter().map(|(_, v)| v))
                         .map(text),
                 ),
         );
@@ -348,23 +347,30 @@ impl Renderer<'_> {
         Ok(())
     }
 
+    fn set_reference(&mut self, id: &str, kind: &'static str) {
+        if let Some((_, existing)) = self.references.iter_mut().find(|(k, _)| k == id) {
+            *existing = kind;
+        } else {
+            self.references.push((id.to_owned(), kind));
+        }
+    }
+
     fn collect_references(&mut self, blocks: &[Block], depth: usize) -> Result<()> {
         self.check_depth(depth)?;
         for block in blocks {
             match block {
                 Block::Header(b) => {
                     let (_, attr, _) = &**b;
-                    self.references.insert(attr.id.to_string(), "bookmark");
+                    self.set_reference(&attr.id, "bookmark");
                 }
                 Block::Figure(b) => {
                     let (attr, caption, children) = &**b;
-                    self.references.insert(attr.id.to_string(), "sequence");
+                    self.set_reference(&attr.id, "sequence");
                     self.collect_references(children, depth + 1)?;
                     self.collect_references(&caption.long, depth + 1)?;
                 }
                 Block::Table(table) => {
-                    self.references
-                        .insert(table.attr.id.to_string(), "sequence");
+                    self.set_reference(&table.attr.id, "sequence");
                 }
                 Block::BlockQuote(children) => self.collect_references(children, depth + 1)?,
                 Block::Div(b) => {
@@ -589,12 +595,16 @@ impl Renderer<'_> {
     }
 
     fn paragraph_style(&mut self, parent: &str, properties: &str) -> String {
-        let key = (parent.to_owned(), properties.to_owned());
-        if let Some(name) = self.paragraph_style_index.get(&key) {
+        if let Some((_, name)) = self
+            .paragraph_style_index
+            .iter()
+            .find(|((p, props), _)| p == parent && props == properties)
+        {
             return name.clone();
         }
         let name = self.add_paragraph_style(parent, properties);
-        self.paragraph_style_index.insert(key, name.clone());
+        self.paragraph_style_index
+            .push(((parent.to_owned(), properties.to_owned()), name.clone()));
         name
     }
 
@@ -658,10 +668,13 @@ impl Renderer<'_> {
             return "Numbering_20_1".into();
         }
         let next = self.list_index.len() + 1;
-        let index = *self
-            .list_index
-            .entry((attrs.style, attrs.delim))
-            .or_insert(next);
+        let key = (attrs.style, attrs.delim);
+        let index = if let Some(&(_, idx)) = self.list_index.iter().find(|(k, _)| *k == key) {
+            idx
+        } else {
+            self.list_index.push((key, next));
+            next
+        };
         let name = format!("Pandoc_5f_Numbering_5f_{index}");
         if index == next {
             let number = match attrs.style {
@@ -695,15 +708,17 @@ impl Renderer<'_> {
                     properties,
                 ));
             }
-            self.list_styles.insert(
-                (attrs.style as u8, attrs.delim as u8),
-                structure(
-                    "text:list-style",
-                    &attribute("style:name", &name),
-                    vcat(levels),
-                )
-                .render(None),
-            );
+            let key = (attrs.style as u8, attrs.delim as u8);
+            let xml = structure(
+                "text:list-style",
+                &attribute("style:name", &name),
+                vcat(levels),
+            )
+            .render(None);
+            match self.list_styles.binary_search_by_key(&key, |(k, _)| *k) {
+                Ok(idx) => self.list_styles[idx].1 = xml,
+                Err(idx) => self.list_styles.insert(idx, (key, xml)),
+            }
         }
         name
     }
@@ -729,12 +744,22 @@ impl Renderer<'_> {
             };
             out.push(para(term_style, self.inlines(term, depth)?));
             self.quote_depth += 1;
-            let rendered = definitions
-                .iter()
-                .map(|definition| self.blocks(definition, Some(def_style), depth, false))
-                .collect::<Result<Vec<_>>>();
+            let mut rendered = Vec::with_capacity(definitions.len());
+            let mut err = None;
+            for definition in definitions {
+                match self.blocks(definition, Some(def_style), depth, false) {
+                    Ok(v) => rendered.push(v),
+                    Err(e) => {
+                        err = Some(e);
+                        break;
+                    }
+                }
+            }
             self.quote_depth -= 1;
-            out.extend(rendered?);
+            if let Some(e) = err {
+                return Err(e);
+            }
+            out.extend(rendered);
         }
         Ok(vcat(out))
     }

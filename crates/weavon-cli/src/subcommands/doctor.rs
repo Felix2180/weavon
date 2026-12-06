@@ -1,9 +1,9 @@
 //! `weavon doctor`: the environment checks (ADR 34 item 5).
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use weavon::ast::SortCold as _;
 use weavon::ast::json::JsonWriter;
 use weavon::config::discover_config_path;
 use weavon::{NativeHost, Result, WEAVON_VERSION};
@@ -11,19 +11,7 @@ use weavon::{NativeHost, Result, WEAVON_VERSION};
 use super::args::{Arg, Args};
 use super::document::write_output;
 
-pub(super) const USAGE: &str = "\
-Usage: weavon doctor [--json]
-
-Reports the version, the mode, the Lua and server support, the highlight
-syntaxes, the user data folder, the project file, the pandoc program on
-the PATH, the built-in PDF engine and the PDF engines on the PATH.
-
-Options:
-      --json    Print a JSON object.
-  -h, --help    Show this text.
-";
-
-const KNOWN: &[&str] = &["json", "help"];
+const KNOWN: &str = "json help";
 
 /// The status of the embedded engine. It is part of the program, so it is
 /// always present.
@@ -142,6 +130,7 @@ pub(super) fn is_this_program(path: &Path) -> bool {
         )
 }
 
+#[inline(never)]
 pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let mut args = Args::new("doctor", KNOWN, arguments);
     let mut json = false;
@@ -260,17 +249,20 @@ fn report_text(report: &Report) -> String {
 }
 
 fn report_json(report: &Report) -> String {
-    let mut engines: BTreeMap<&str, Option<String>> = BTreeMap::new();
-    engines.insert(
+    let mut engines: Vec<(&str, Option<String>)> = Vec::with_capacity(report.engines.len() + 1);
+    engines.push((
         weavon_pdf::EMBEDDED_ENGINE,
         Some(EMBEDDED_STATUS.to_owned()),
-    );
+    ));
     for (engine, found) in &report.engines {
-        engines.insert(
-            engine,
-            found.as_ref().map(|path| path.display().to_string()),
-        );
+        let val = found.as_ref().map(|path| path.display().to_string());
+        if let Some(entry) = engines.iter_mut().find(|(k, _)| k == engine) {
+            entry.1 = val;
+        } else {
+            engines.push((engine, val));
+        }
     }
+    engines.sort_cold_by_key(|(k, _)| *k);
     let pandoc_path = report.pandoc.path().map(|path| path.display().to_string());
     let mut writer = JsonWriter::pretty(2);
     writer.object(|w| {

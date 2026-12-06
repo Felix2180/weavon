@@ -1,10 +1,11 @@
 use std::env;
 use std::io::{self, Read, Write};
-use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
 use weavon_core::CancelToken;
+
+use crate::channel::{self, RecvTimeoutError};
 
 use crate::http::{Deadline, Request, Response};
 use crate::routes::{self, Scope};
@@ -26,7 +27,7 @@ pub fn run_cgi() -> io::Result<()> {
     let response = if timeout == 0 {
         Response::empty(503)
     } else {
-        let (send, receive) = mpsc::sync_channel(1);
+        let (send, receive) = channel::bounded(1);
         thread::Builder::new()
             .name("weavon-cgi".into())
             .stack_size(8 << 20)
@@ -62,7 +63,7 @@ fn handle(method: String, deadline: Deadline) -> Response {
         return Response::empty(400);
     }
     let path = env::var("PATH_INFO").unwrap_or_default();
-    let path = format!("/{}", path.strip_prefix('/').unwrap_or(&path));
+    let path = weavon_data::concat2("/", path.strip_prefix('/').unwrap_or(&path));
     let query = env::var("QUERY_STRING").unwrap_or_default();
     let headers = [
         ("accept", "HTTP_ACCEPT"),

@@ -1,5 +1,4 @@
 use std::cell::Cell;
-use std::collections::HashMap;
 
 use weavon_ast::MathType;
 
@@ -7,15 +6,22 @@ const PATTERNS: [&str; 11] = [
     ">>", ">", "@@", "\\)", "\\]", "$$", "$", "]", "[", "\n", "}",
 ];
 
+fn lookup_pos(entries: &[(usize, usize)], pos: usize) -> Option<usize> {
+    entries
+        .binary_search_by_key(&pos, |&(k, _)| k)
+        .ok()
+        .map(|i| entries[i].1)
+}
+
 pub(super) struct Index {
-    markup: HashMap<usize, usize>,
-    quotes: HashMap<usize, usize>,
-    citations: HashMap<usize, usize>,
-    groups: HashMap<usize, usize>,
-    macros: HashMap<usize, usize>,
+    markup: Vec<(usize, usize)>,
+    quotes: Vec<(usize, usize)>,
+    citations: Vec<(usize, usize)>,
+    groups: Vec<(usize, usize)>,
+    macros: Vec<(usize, usize)>,
     matches: [Vec<usize>; PATTERNS.len()],
-    math_close: HashMap<usize, usize>,
-    environment_ends: HashMap<String, Vec<usize>>,
+    math_close: Vec<(usize, usize)>,
+    environment_ends: Vec<(String, Vec<usize>)>,
     offsets: [Cell<usize>; PATTERNS.len()],
     word: Cell<(usize, usize)>,
 }
@@ -23,14 +29,14 @@ pub(super) struct Index {
 impl Index {
     pub fn new(text: &str, following: Option<char>) -> Self {
         let mut result = Self {
-            markup: HashMap::new(),
-            quotes: HashMap::new(),
-            citations: HashMap::new(),
-            groups: HashMap::new(),
-            macros: HashMap::new(),
+            markup: Vec::new(),
+            quotes: Vec::new(),
+            citations: Vec::new(),
+            groups: Vec::new(),
+            macros: Vec::new(),
             matches: std::array::from_fn(|_| Vec::new()),
-            math_close: HashMap::new(),
-            environment_ends: HashMap::new(),
+            math_close: Vec::new(),
+            environment_ends: Vec::new(),
             offsets: std::array::from_fn(|_| Cell::new(0)),
             word: Cell::new((0, 0)),
         };
@@ -58,7 +64,7 @@ impl Index {
                     && end > pos + 1
                     && line - close_line <= 1
                 {
-                    result.markup.insert(pos, end);
+                    result.markup.push((pos, end));
                     if !code && before.is_none_or(pre_char) {
                         closing[k].pop();
                     }
@@ -76,7 +82,7 @@ impl Index {
                     && let Some(end) = quote_end[k]
                     && end > pos + 1
                 {
-                    result.quotes.insert(pos, end);
+                    result.quotes.push((pos, end));
                 }
                 if before.is_some_and(|c| !c.is_whitespace())
                     && (c == '"' || next.is_none_or(post_char))
@@ -86,7 +92,7 @@ impl Index {
             }
             if c == '$' {
                 if let Some(end) = math_end {
-                    result.math_close.insert(pos, end);
+                    result.math_close.push((pos, end));
                 }
                 if before.is_some_and(|c| !c.is_whitespace())
                     && next.is_none_or(|c| c.is_whitespace() || ",.;:?-\'\")".contains(c))
@@ -111,13 +117,13 @@ impl Index {
                 if let Some(k) = "[{(".find(c)
                     && let Some(end) = stacks[k].pop()
                 {
-                    result.groups.insert(pos, end);
+                    result.groups.push((pos, end));
                     if (tail.starts_with("[cite:") || tail.starts_with("[cite/"))
                         && let Some((at, true)) = citation_at
                         && at < end
                         && invalid_at.is_none_or(|bad| bad >= end)
                     {
-                        result.citations.insert(pos, end);
+                        result.citations.push((pos, end));
                     }
                 }
             }
@@ -132,17 +138,21 @@ impl Index {
                 && before != Some('{')
                 && let Some(end) = macros.pop()
             {
-                result.macros.insert(pos, end);
+                result.macros.push((pos, end));
             }
             if let Some(name) = tail
                 .strip_prefix("\\end{")
                 .and_then(crate::reader::blocks::latex_name)
             {
-                result
-                    .environment_ends
-                    .entry(name.to_owned())
-                    .or_default()
-                    .push(pos + 6 + name.len());
+                let end_pos = pos + 6 + name.len();
+                if let Some((_, list)) = result.environment_ends.iter_mut().find(|(k, _)| k == name)
+                {
+                    list.push(end_pos);
+                } else {
+                    result
+                        .environment_ends
+                        .push((name.to_owned(), vec![end_pos]));
+                }
             }
             for (pattern, matches) in PATTERNS.iter().zip(&mut result.matches) {
                 if tail.starts_with(pattern) {
@@ -151,6 +161,12 @@ impl Index {
             }
             next = Some(c);
         }
+        result.markup.reverse();
+        result.quotes.reverse();
+        result.citations.reverse();
+        result.groups.reverse();
+        result.macros.reverse();
+        result.math_close.reverse();
         for (positions, offset) in result.matches.iter().zip(&result.offsets) {
             offset.set(positions.len());
         }
@@ -222,14 +238,18 @@ impl Index {
 
     /// Returns the end of the first `\\end{NAME}` after `pos`.
     pub fn environment_end(&self, name: &str, pos: usize) -> Option<usize> {
-        let ends = self.environment_ends.get(name)?;
+        let ends = self
+            .environment_ends
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v)?;
         // The positions are in falling order.
         let count = ends.partition_point(|&end| end > pos);
         ends.get(count.checked_sub(1)?).copied()
     }
 
     pub fn citation(&self, pos: usize) -> Option<usize> {
-        self.citations.get(&pos).copied()
+        lookup_pos(&self.citations, pos)
     }
 
     pub fn code_end(&self, char: char, pos: usize, can_open: bool) -> Option<usize> {
@@ -239,19 +259,19 @@ impl Index {
     }
 
     pub fn markup(&self, pos: usize) -> Option<usize> {
-        self.markup.get(&pos).copied()
+        lookup_pos(&self.markup, pos)
     }
 
     pub fn group(&self, pos: usize) -> Option<usize> {
-        self.groups.get(&pos).copied()
+        lookup_pos(&self.groups, pos)
     }
 
     pub fn macro_end(&self, pos: usize) -> Option<usize> {
-        self.macros.get(&pos).copied()
+        lookup_pos(&self.macros, pos)
     }
 
     pub fn quote(&self, pos: usize) -> Option<usize> {
-        self.quotes.get(&pos).copied()
+        lookup_pos(&self.quotes, pos)
     }
 
     pub fn script<'a>(&self, text: &'a str, pos: usize, setting: &str) -> Option<(usize, &'a str)> {
@@ -293,7 +313,7 @@ impl Index {
         if tail[1..].starts_with(|c: char| c.is_whitespace() || matches!(c, '.' | ',')) {
             return None;
         }
-        let end = *self.math_close.get(&pos)?;
+        let end = lookup_pos(&self.math_close, pos)?;
         (end > pos + 1).then(|| (end + 1, &text[pos + 1..end], MathType::InlineMath))
     }
 }

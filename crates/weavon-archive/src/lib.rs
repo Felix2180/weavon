@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+mod cold_tables;
 pub mod fetch;
 pub mod image;
 pub mod mathml;

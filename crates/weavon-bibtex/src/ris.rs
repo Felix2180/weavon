@@ -99,19 +99,27 @@ fn reference(
             .find(|(tag, _)| tags.contains(tag))
             .map(|(_, value)| *value)
     };
-    let authors: Vec<_> = fields
-        .iter()
-        .filter(|(tag, _)| matches!(*tag, "AU" | "A1"))
-        .map(|(_, value)| *value)
-        .collect();
+    let mut authors = Vec::new();
+    let mut editors = Vec::new();
+    for &(tag, value) in fields {
+        if matches!(tag, "AU" | "A1") {
+            authors.push(value);
+        } else if matches!(tag, "A2" | "ED") {
+            editors.push(names::ris(value));
+        }
+    }
     let mut map = Fields::new();
     let date = first(&["PY", "Y1"]);
     let base = first(&["ID"]).map(str::to_owned).unwrap_or_else(|| {
-        let mut id = authors
-            .iter()
-            .filter_map(|author| author.split([',', ' ']).next())
-            .collect::<Vec<_>>()
-            .join("_");
+        let mut id = String::new();
+        for author in &authors {
+            if let Some(part) = author.split([',', ' ']).next() {
+                if !id.is_empty() {
+                    id.push('_');
+                }
+                id.push_str(part);
+            }
+        }
         if let Some(date) = date {
             id.push('_');
             id.push_str(date);
@@ -134,20 +142,11 @@ fn reference(
     if let Some(date) = date {
         string(&mut map, "issued", date);
     }
-    for (key, values) in [
-        (
-            "author",
-            authors.into_iter().map(names::ris).collect::<Vec<_>>(),
-        ),
-        (
-            "editor",
-            fields
-                .iter()
-                .filter(|(tag, _)| matches!(*tag, "A2" | "ED"))
-                .map(|(_, value)| names::ris(value))
-                .collect(),
-        ),
-    ] {
+    let mut author_vals = Vec::with_capacity(authors.len());
+    for author in authors {
+        author_vals.push(names::ris(author));
+    }
+    for (key, values) in [("author", author_vals), ("editor", editors)] {
         if !values.is_empty() {
             map.insert(key.into(), MetaValue::MetaList(values));
         }
@@ -198,35 +197,11 @@ fn suffix(index: usize) -> String {
 }
 
 fn kind(code: &str) -> &'static str {
-    match code {
-        "JOUR" | "JFULL" | "INPR" => "article-journal",
-        "EJOUR" | "ABST" | "SER" => "article",
-        "BOOK" | "EBOOK" | "DICT" | "EDBOOK" | "CLSWK" => "book",
-        "CHAP" | "ECHAP" => "chapter",
-        "CONF" | "CPAPER" => "paper-conference",
-        "ENCYC" => "entry-encyclopedia",
-        "THES" => "thesis",
-        "PAT" => "patent",
-        "WEB" | "MULTI" => "webpage",
-        "BLOG" => "post-weblog",
-        "NEWS" => "article-newspaper",
-        "MGZN" => "article-magazine",
-        "COMP" => "program",
-        "ADVS" | "MPCT" => "motion-picture",
-        "VIDEO" | "ART" | "CHART" | "SLIDE" => "graphic",
-        "EQUA" | "FIGURE" => "figure",
-        "UNPB" => "unpublished",
-        "RPRT" | "GOVDOC" | "GRANT" | "HEAR" | "STAND" => "report",
-        "BILL" | "UNBILL" => "bill",
-        "CASE" | "LEGAL" => "legal_case",
-        "STAT" => "legislation",
-        "DATA" | "DBASE" | "AGGR" => "dataset",
-        "SOUND" | "MUSIC" => "musical_score",
-        "ICOMM" | "PCOMM" => "personal_communication",
-        "MAP" => "map",
-        "PAMP" => "pamphlet",
-        "CTLG" => "catalog",
-        "GEN" => "entry",
-        _ => "misc",
+    let mut parts = weavon_data::cold::get(weavon_data::cold::BIBTEX_RIS).split('\0');
+    while let (Some(k), Some(v)) = (parts.next(), parts.next()) {
+        if k == code {
+            return v;
+        }
     }
+    "misc"
 }

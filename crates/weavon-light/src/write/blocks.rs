@@ -30,7 +30,7 @@ impl<'a, 'd> State<'a, 'd> {
                     raw.push_str(extra.trim_end_matches('\n'));
                     blocks.next();
                 }
-                literal(format!("\"\"\"\n{raw}\n\"\"\""))
+                literal(weavon_data::concat3("\"\"\"\n", &raw, "\n\"\"\""))
             } else {
                 self.block(block)?
             };
@@ -251,7 +251,7 @@ impl<'a, 'd> State<'a, 'd> {
                     if weavon_html::shared::is_html5_attribute(name) {
                         html_attribute(&mut opening, name, value);
                     } else {
-                        html_attribute(&mut opening, &format!("data-{name}"), value);
+                        html_attribute(&mut opening, &weavon_data::concat2("data-", name), value);
                     }
                 }
                 opening.push('>');
@@ -284,20 +284,20 @@ impl<'a, 'd> State<'a, 'd> {
             Format::Textile => format!("h{level}{}. {title}", textile_attributes(attr)),
             Format::Muse => {
                 let default = weavon_core::shared::auto_identifier(xs, self.options.extensions);
-                let mut title = format!("{} {title}", "*".repeat(marker_count));
+                let mut title = weavon_data::concat3(&("*".repeat(marker_count)), " ", &title);
                 if !id.is_empty() && *id != default {
-                    title.insert_str(0, &format!("#{id}\n"));
+                    title.insert_str(0, &weavon_data::concat3("#", id, "\n"));
                 }
                 title
             }
             Format::T2t => {
                 let markers = "=".repeat(marker_count.min(5));
-                format!("{markers} {} {markers}", stringify(xs))
+                weavon_data::concat5(&markers, " ", &(stringify(xs)), " ", &markers)
             }
             Format::Haddock => {
-                let mut title = format!("{} {title}", "=".repeat(marker_count));
+                let mut title = weavon_data::concat3(&("=".repeat(marker_count)), " ", &title);
                 if !id.is_empty() {
-                    title.push_str(&format!("\n#{id}#"));
+                    title.push_str(&weavon_data::concat3("\n#", id, "#"));
                 }
                 title
             }
@@ -317,7 +317,7 @@ impl<'a, 'd> State<'a, 'd> {
                                     let doc = self.inlines(label)?;
                                     vim_heading_case(&self.render_unwrapped(&doc)?)
                                 };
-                                literal(format!("{label} {}", target.url))
+                                literal(weavon_data::concat3(&label, " ", &(target.url)))
                             }
                             Inline::Space | Inline::SoftBreak | Inline::LineBreak => part,
                             _ => literal(vim_heading_case(&self.render_unwrapped(&part)?)),
@@ -330,8 +330,8 @@ impl<'a, 'd> State<'a, 'd> {
                 };
                 let body = self.vim_tag(&title, id, false);
                 match level {
-                    1 => format!("{}\n{body}", "=".repeat(self.columns)),
-                    2 => format!("{}\n{body}", "-".repeat(self.columns)),
+                    1 => weavon_data::concat3(&("=".repeat(self.columns)), "\n", &body),
+                    2 => weavon_data::concat3(&("-".repeat(self.columns)), "\n", &body),
                     _ => body,
                 }
             }
@@ -352,15 +352,15 @@ impl<'a, 'd> State<'a, 'd> {
                     )
                 };
                 let body = weavon_html::shared::escape_attribute(code, false);
-                format!("<pre{class}>\n{body}\n</pre>")
+                weavon_data::concat5("<pre", &class, ">\n", &body, "\n</pre>")
             }
             Format::Textile => {
                 let class = if lang.is_empty() {
                     String::new()
                 } else {
-                    format!("({})", attr.classes.join(" "))
+                    weavon_data::concat3("(", &(attr.classes.join(" ")), ")")
                 };
-                format!("bc{class}. {code}")
+                weavon_data::concat4("bc", &class, ". ", code)
             }
             Format::Muse | Format::T2t => {
                 let (open, close) = if self.format == Format::Muse {
@@ -369,7 +369,7 @@ impl<'a, 'd> State<'a, 'd> {
                     ("```", "```")
                 };
                 let newline = if code.ends_with('\n') { "" } else { "\n" };
-                format!("{open}\n{code}{newline}{close}")
+                weavon_data::concat5(open, "\n", code, newline, close)
             }
             Format::Haddock => code
                 .lines()
@@ -377,7 +377,7 @@ impl<'a, 'd> State<'a, 'd> {
                     if s.is_empty() {
                         ">".into()
                     } else {
-                        format!("> {s}")
+                        weavon_data::concat2("> ", s)
                     }
                 })
                 .collect::<Vec<_>>()
@@ -409,7 +409,7 @@ impl<'a, 'd> State<'a, 'd> {
                     Some(attr) if index == 0 && attr.start > 1 => {
                         format!("{}{} ", self.list.concat(), attr.start)
                     }
-                    _ => format!("{} ", self.list.concat()),
+                    _ => weavon_data::concat2(&(self.list.concat()), " "),
                 },
                 Muse | Haddock | Vimdoc => {
                     let pad = if self.format == Muse && self.list.len() == 1 {
@@ -423,12 +423,12 @@ impl<'a, 'd> State<'a, 'd> {
                         if self.format == Haddock {
                             format!("{marker:4}")
                         } else {
-                            format!("{pad}{marker} ")
+                            weavon_data::concat3(pad, &marker, " ")
                         }
                     } else if self.format == Haddock {
                         "-   ".into()
                     } else {
-                        format!("{pad}- ")
+                        weavon_data::concat2(pad, "- ")
                     }
                 }
                 T2t => {
@@ -677,8 +677,10 @@ impl<'a, 'd> State<'a, 'd> {
             {
                 let (attr, code) = &**b;
                 let raw = self.code_block(attr, code).render(None);
-                *block =
-                    Block::raw_block(weavon_ast::Format::new("html"), format!("{raw}\n\n").into());
+                *block = Block::raw_block(
+                    weavon_ast::Format::new("html"),
+                    weavon_data::concat2(&raw, "\n\n").into(),
+                );
             }
         });
         let doc = self.html(&block)?;
@@ -813,10 +815,10 @@ fn list_marker(attr: weavon_ast::ListAttributes, value: i64, format: Format) -> 
         _ => value.to_string(),
     };
     match (format, attr.delim) {
-        (Format::Muse, _) => format!("{label}."),
-        (_, Delim::TwoParens) => format!("({label})"),
-        (_, Delim::OneParen) => format!("{label})"),
-        _ => format!("{label}."),
+        (Format::Muse, _) => weavon_data::concat2(&label, "."),
+        (_, Delim::TwoParens) => weavon_data::concat3("(", &label, ")"),
+        (_, Delim::OneParen) => weavon_data::concat2(&label, ")"),
+        _ => weavon_data::concat2(&label, "."),
     }
 }
 

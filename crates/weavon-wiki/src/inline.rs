@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use weavon_ast::{Attr, Block, Format, Inline, MathType, QuoteType, Target, Text};
 use weavon_core::Extension;
 use weavon_core::Result;
@@ -46,9 +44,8 @@ impl Parser<'_> {
             && let Some(tail) = scan.text.get(at..end)
         {
             let delimiter = delimiters
-                .pairs
-                .get(&at)
-                .map(|&(mark, close)| close + mark.len());
+                .get_pair(at)
+                .map(|(mark, close)| close + mark.len());
             let region = scan.region(at, end);
             if let Some(next) = delimiter.or(region.map(|region| region.end)) {
                 if let Some(plain) = scan.text.get(plain_start..at) {
@@ -154,7 +151,7 @@ impl Parser<'_> {
                         .take_while(u8::is_ascii_whitespace)
                         .count();
                 }
-            } else if let Some(&(mark, close)) = delimiters.pairs.get(&at)
+            } else if let Some((mark, close)) = delimiters.get_pair(at)
                 && close <= end
             {
                 let body = at + mark.len();
@@ -400,7 +397,7 @@ impl Parser<'_> {
                 Some(link(
                     Attr::default(),
                     vec![Inline::Str(address.into())],
-                    &format!("mailto:{address}"),
+                    &weavon_data::concat2("mailto:", address),
                     "",
                 )),
             )));
@@ -869,7 +866,7 @@ impl Parser<'_> {
         if !query.is_empty() {
             dimensions(&mut attr, query.split('&').next().unwrap_or(""));
             attr.attributes
-                .push(("query".into(), format!("?{query}").into()));
+                .push(("query".into(), weavon_data::concat2("?", query).into()));
         }
         let caption = if label.is_empty() {
             let name = path.rsplit([':', '/']).next().unwrap_or(path);
@@ -1020,7 +1017,7 @@ pub(crate) fn code_runs(items: Vec<Inline>, attr: &Attr) -> Vec<Inline> {
 
 /// Wraps DokuWiki PHP content for HTML output.
 pub(super) fn php(body: &str) -> String {
-    format!("<?php {body} ?>")
+    weavon_data::concat3("<?php ", body, " ?>")
 }
 
 fn doku_target(path: &str) -> String {
@@ -1029,9 +1026,9 @@ fn doku_target(path: &str) -> String {
     } else if let Some(path) = path.strip_prefix(".:") {
         path.replace(':', "/")
     } else if let Some(path) = path.strip_prefix(':') {
-        format!("/{}", path.replace(':', "/"))
+        weavon_data::concat2("/", &(path.replace(':', "/")))
     } else {
-        format!("/{}", path.replace(':', "/"))
+        weavon_data::concat2("/", &(path.replace(':', "/")))
     }
 }
 
@@ -1264,13 +1261,25 @@ impl InlineBuffer {
 
 #[derive(Default)]
 struct Delimiters {
-    pairs: HashMap<usize, (&'static str, usize)>,
+    pairs: Vec<(usize, (&'static str, usize))>,
 }
 
 impl Delimiters {
+    fn get_pair(&self, at: usize) -> Option<(&'static str, usize)> {
+        let idx = self.pairs.binary_search_by_key(&at, |&(k, _)| k).ok()?;
+        Some(self.pairs[idx].1)
+    }
+
+    fn insert_pair(&mut self, at: usize, value: (&'static str, usize)) {
+        match self.pairs.binary_search_by_key(&at, |&(k, _)| k) {
+            Ok(idx) => self.pairs[idx].1 = value,
+            Err(idx) => self.pairs.insert(idx, (at, value)),
+        }
+    }
+
     fn new(scan: &Scan<'_>, start: usize, end: usize, wiki: Wiki, smart: bool, math: bool) -> Self {
         let mut result = Self::default();
-        let mut open = HashMap::new();
+        let mut open: Vec<(&'static str, usize)> = Vec::new();
         if wiki == Wiki::Media {
             result.media_apostrophes(scan, start, end);
         }
@@ -1299,8 +1308,11 @@ impl Delimiters {
                 at += url_end(tail);
                 continue;
             }
-            if wiki == Wiki::Doku && tail.starts_with('\n') {
-                open.remove("%%");
+            if wiki == Wiki::Doku
+                && tail.starts_with('\n')
+                && let Some(pos) = open.iter().position(|&(k, _)| k == "%%")
+            {
+                open.swap_remove(pos);
             }
             let marks: &[&str] = match wiki {
                 Wiki::Media => &[],
@@ -1333,12 +1345,17 @@ impl Delimiters {
                 let can_close = !word_bounds
                     || (wiki == Wiki::Doku || !after.starts_with(char::is_alphanumeric))
                         && !before.ends_with(char::is_whitespace);
-                if can_close && let Some(first) = open.remove(mark) {
+                if can_close && let Some(pos) = open.iter().position(|&(k, _)| k == mark) {
+                    let (_, first) = open.swap_remove(pos);
                     if first + mark.len() < at {
-                        result.pairs.insert(first, (mark, at));
+                        result.insert_pair(first, (mark, at));
                     }
                 } else if can_open {
-                    open.insert(mark, at);
+                    if let Some(slot) = open.iter_mut().find(|(k, _)| *k == mark) {
+                        slot.1 = at;
+                    } else {
+                        open.push((mark, at));
+                    }
                 }
                 at += mark.len();
             } else {
@@ -1347,7 +1364,7 @@ impl Delimiters {
         }
         if wiki == Wiki::Creole {
             for (mark, first) in open {
-                result.pairs.insert(first, (mark, end));
+                result.insert_pair(first, (mark, end));
             }
         }
         result
@@ -1402,7 +1419,7 @@ impl Delimiters {
     fn apostrophe(&mut self, open: &mut Option<usize>, mark: &'static str, at: usize) {
         if let Some(first) = open.take() {
             if first + mark.len() < at {
-                self.pairs.insert(first, (mark, at));
+                self.insert_pair(first, (mark, at));
             }
         } else {
             *open = Some(at);

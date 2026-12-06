@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use weavon_ast::MetaValue;
 use weavon_ast::json::{JsonKind, JsonValue};
+use weavon_ast::{MetaValue, Text};
 use weavon_core::{
     CaptionPosition, CiteMethod, HighlightMethod, HtmlMathMethod, ObfuscationMethod, ReaderOptions,
     ReferenceLocation, TopLevelDivision, TrackChanges, WrapOption, WriterOptions,
@@ -13,8 +13,8 @@ pub(crate) struct Params<'a> {
     pub to: &'a str,
     pub template: Option<&'a str>,
     pub variables: Option<JsonValue<'a>>,
-    pub metadata: BTreeMap<String, MetaValue>,
-    pub files: BTreeMap<&'a str, &'a str>,
+    pub metadata: BTreeMap<Text, MetaValue>,
+    pub files: Vec<(&'a str, &'a str)>,
     pub resource_path: Option<Vec<String>>,
     pub abbreviations: Option<&'a str>,
     pub preserve_tabs: bool,
@@ -33,7 +33,7 @@ impl<'a> Params<'a> {
             template: None,
             variables: None,
             metadata: BTreeMap::new(),
-            files: BTreeMap::new(),
+            files: Vec::new(),
             resource_path: None,
             abbreviations: None,
             preserve_tabs: false,
@@ -51,17 +51,22 @@ impl<'a> Params<'a> {
                 value.type_name()
             )
         })?;
-        let mut values = BTreeMap::new();
+        let mut values: Vec<(&'a str, JsonValue<'a>)> = Vec::new();
         for (key, item) in entries {
-            values.insert(key, item);
+            if let Some(slot) = values.iter_mut().find(|(k, _)| *k == key) {
+                slot.1 = item;
+            } else {
+                values.push((key, item));
+            }
         }
         let fields = Fields {
             values: &values,
             path,
         };
         let text = values
-            .get("text")
-            .copied()
+            .iter()
+            .find(|(k, _)| *k == "text")
+            .map(|(_, v)| *v)
             .ok_or_else(|| format!("Error in {path}: key \"text\" not found"))?;
         let text = text.as_str().ok_or_else(|| {
             format!(
@@ -96,7 +101,7 @@ impl<'a> Params<'a> {
 }
 
 struct Fields<'a, 'm, 'p> {
-    values: &'m BTreeMap<&'a str, JsonValue<'a>>,
+    values: &'m [(&'a str, JsonValue<'a>)],
     path: &'p str,
 }
 
@@ -107,8 +112,9 @@ impl<'a> Fields<'a, '_, '_> {
 
     fn value(&self, key: &str) -> Option<JsonValue<'a>> {
         self.values
-            .get(key)
-            .copied()
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| *v)
             .filter(|value| !value.is_null())
     }
 
@@ -144,11 +150,11 @@ impl<'a> Fields<'a, '_, '_> {
             .transpose()
     }
 
-    fn list<T>(
+    #[inline(never)]
+    fn array_entries(
         &self,
         key: &str,
-        parse: impl Fn(JsonValue<'a>, &str) -> Result<T, String>,
-    ) -> Result<Option<Vec<T>>, String> {
+    ) -> Result<Option<(String, weavon_ast::json::JsonItems<'a>)>, String> {
         let Some(value) = self.value(key) else {
             return Ok(None);
         };
@@ -159,11 +165,22 @@ impl<'a> Fields<'a, '_, '_> {
                 value.type_name()
             )
         })?;
-        values
-            .enumerate()
-            .map(|(i, value)| parse(value, &format!("{path}[{i}]")))
-            .collect::<Result<_, _>>()
-            .map(Some)
+        Ok(Some((path, values)))
+    }
+
+    fn list<T>(
+        &self,
+        key: &str,
+        parse: impl Fn(JsonValue<'a>, &str) -> Result<T, String>,
+    ) -> Result<Option<Vec<T>>, String> {
+        let Some((path, values)) = self.array_entries(key)? else {
+            return Ok(None);
+        };
+        let mut out = Vec::new();
+        for (i, value) in values.enumerate() {
+            out.push(parse(value, &format!("{path}[{i}]"))?);
+        }
+        Ok(Some(out))
     }
 
     fn type_error(&self, key: &str, expected: &str, value: JsonValue<'_>) -> String {
@@ -251,12 +268,12 @@ impl<'a> Fields<'a, '_, '_> {
         Ok(())
     }
 
-    fn files(&self) -> Result<BTreeMap<&'a str, &'a str>, String> {
+    fn files(&self) -> Result<Vec<(&'a str, &'a str)>, String> {
         let path = self.path("files");
         let Some(object) = self.object("files", "parsing Map failed")? else {
-            return Ok(BTreeMap::new());
+            return Ok(Vec::new());
         };
-        let mut out = BTreeMap::new();
+        let mut out: Vec<(&'a str, &'a str)> = Vec::new();
         for (name, value) in object.entries() {
             let text = value.as_str().ok_or_else(|| {
                 format!(
@@ -265,12 +282,16 @@ impl<'a> Fields<'a, '_, '_> {
                     value.type_name()
                 )
             })?;
-            out.insert(name, text);
+            if let Some(slot) = out.iter_mut().find(|(k, _)| *k == name) {
+                slot.1 = text;
+            } else {
+                out.push((name, text));
+            }
         }
         Ok(out)
     }
 
-    fn metadata(&self) -> Result<BTreeMap<String, MetaValue>, String> {
+    fn metadata(&self) -> Result<BTreeMap<Text, MetaValue>, String> {
         let path = self.path("metadata");
         let Some(object) = self.object("metadata", "parsing Map ~Text failed")? else {
             return Ok(BTreeMap::new());
@@ -293,9 +314,19 @@ impl<'a> Fields<'a, '_, '_> {
                             |rest| format!("Error in {path}{rest}"),
                         )
                     })?;
-            out.insert(name.to_owned(), decoded);
+            out.insert(name.into(), decoded);
         }
         Ok(out)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn choice_error(&self, key: &str, error: &str, value: JsonValue<'_>) -> String {
+        format!(
+            "Error in {}: {error} {}",
+            self.path(key),
+            value.to_compact_json()
+        )
     }
 
     fn choice<T: Copy + Default>(
@@ -310,13 +341,7 @@ impl<'a> Fields<'a, '_, '_> {
         choices
             .iter()
             .find_map(|(name, option)| (Some(*name) == value.as_str()).then_some(*option))
-            .ok_or_else(|| {
-                format!(
-                    "Error in {}: {error} {}",
-                    self.path(key),
-                    value.to_compact_json()
-                )
-            })
+            .ok_or_else(|| self.choice_error(key, error, value))
     }
 
     fn reader(&self) -> Result<ReaderOptions, String> {

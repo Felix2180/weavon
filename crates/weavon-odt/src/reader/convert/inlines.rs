@@ -154,7 +154,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     Attr::default(),
                     inner,
                     Target {
-                        url: format!("#{id}").into(),
+                        url: weavon_data::concat2("#", id).into(),
                         title: weavon_ast::Text::default(),
                     },
                 ));
@@ -175,7 +175,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     Attr::default(),
                     inner,
                     Target {
-                        url: format!("#{ref_name}").into(),
+                        url: weavon_data::concat2("#", ref_name).into(),
                         title: weavon_ast::Text::default(),
                     },
                 ));
@@ -310,7 +310,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         if !is_safe_media_path(clean) {
             return Ok(FrameFormula::Fallback);
         }
-        let entry_path = format!("{clean}/content.xml");
+        let entry_path = weavon_data::concat2(clean, "/content.xml");
         let bytes = match archive.read(&entry_path) {
             Ok(Some(b)) => b,
             Ok(None) => return Ok(FrameFormula::Fallback),
@@ -555,8 +555,11 @@ pub(super) fn strip_leading_caption_separator(inlines: Vec<Inline>) -> Vec<Inlin
 }
 
 fn decode_inline_image(mut encoded: String, max_bytes: usize) -> Result<Option<Vec<u8>>> {
-    let too_large =
-        || Error::Parse(format!("ODT inline image exceeds limit of {max_bytes} bytes").into());
+    let too_large = || {
+        crate::parse_err_fmt(format_args!(
+            "ODT inline image exceeds limit of {max_bytes} bytes"
+        ))
+    };
     encoded.retain(|ch| !ch.is_ascii_whitespace());
     if (encoded.len() / 4).saturating_mul(3) > max_bytes.saturating_add(2) {
         return Err(too_large());

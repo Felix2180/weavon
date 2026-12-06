@@ -130,20 +130,18 @@ impl<'a> Render<'a> {
         let next = depth + 1;
         Ok(match block {
             Block::Plain(nodes) | Block::Para(nodes) => self.inlines(nodes, next)?,
-            Block::LineBlock(lines) => layout::vcat(
-                lines
-                    .iter()
-                    .enumerate()
-                    .map(|(index, line)| {
-                        let doc = self.inlines(line, next)?;
-                        Ok(if index + 1 < lines.len() {
-                            doc + layout::literal("\\")
-                        } else {
-                            doc
-                        })
-                    })
-                    .collect::<Result<Vec<_>>>()?,
-            ),
+            Block::LineBlock(lines) => {
+                let mut out = Vec::with_capacity(lines.len());
+                for (index, line) in lines.iter().enumerate() {
+                    let doc = self.inlines(line, next)?;
+                    out.push(if index + 1 < lines.len() {
+                        doc + layout::literal("\\")
+                    } else {
+                        doc
+                    });
+                }
+                layout::vcat(out)
+            }
             Block::CodeBlock(b) => {
                 let (attr, content) = &**b;
                 block_attr(attr).above(code_block(content, ""))
@@ -171,11 +169,11 @@ impl<'a> Render<'a> {
                 let mut out = Vec::new();
                 for (term, defs) in items {
                     let term = layout::hang(2, layout::literal(": "), self.inlines(term, next)?);
-                    let defs = defs
-                        .iter()
-                        .map(|def| self.blocks(def, next))
-                        .collect::<Result<Vec<_>>>()?;
-                    out.push(term.above_blank(layout::nest(2, layout::vsep(defs))));
+                    let mut defs_out = Vec::with_capacity(defs.len());
+                    for def in defs {
+                        defs_out.push(self.blocks(def, next)?);
+                    }
+                    out.push(term.above_blank(layout::nest(2, layout::vsep(defs_out))));
                 }
                 if tight {
                     layout::vcat(out)

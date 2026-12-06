@@ -88,7 +88,13 @@ impl Writer<'_> {
         rows: impl Iterator<Item = &'b Row> + Clone,
         depth: usize,
     ) -> Result<Layout> {
-        let count = rows.clone().count();
+        let rows: Vec<&Row> = rows.collect();
+        self.layout_rows(table, &rows, depth)
+    }
+
+    #[inline(never)]
+    fn layout_rows(&mut self, table: &Table, rows: &[&Row], depth: usize) -> Result<Layout> {
+        let count = rows.len();
         let cols = table.col_specs.len();
         if cols.saturating_mul(count.max(1)) > self.context.limits.max_table_cells {
             return Err(Error::Parse(
@@ -99,7 +105,7 @@ impl Writer<'_> {
         let mut widths = vec![1; cols];
         let mut cells = Vec::new();
         let mut has_blocks = false;
-        for (r, row) in rows.enumerate() {
+        for (r, row) in rows.iter().enumerate() {
             let mut col = 0;
             for cell in &row.cells {
                 while col < cols && slots[r][col].is_some() {

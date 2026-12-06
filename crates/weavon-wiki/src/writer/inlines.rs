@@ -43,7 +43,7 @@ impl Writer<'_> {
         Ok(match item {
             Inline::Str(text) => match self.wiki {
                 Wiki::Media if text.contains("://") => {
-                    format!("<nowiki>{}</nowiki>", escape_html(text))
+                    weavon_data::concat3("<nowiki>", &(escape_html(text)), "</nowiki>")
                 }
                 Wiki::Media => escape_html(text),
                 Wiki::Doku => escape_doku(text),
@@ -79,17 +79,21 @@ impl Writer<'_> {
             Inline::Quoted(kind, items) => {
                 let body = self.inlines(items, depth + 1)?;
                 match kind {
-                    QuoteType::DoubleQuote if self.wiki == Wiki::Jira => format!("\"{body}\""),
-                    QuoteType::SingleQuote if self.wiki == Wiki::Jira => format!("'{body}'"),
-                    QuoteType::DoubleQuote => format!("“{body}”"),
-                    QuoteType::SingleQuote => format!("‘{body}’"),
+                    QuoteType::DoubleQuote if self.wiki == Wiki::Jira => {
+                        weavon_data::concat3("\"", &body, "\"")
+                    }
+                    QuoteType::SingleQuote if self.wiki == Wiki::Jira => {
+                        weavon_data::concat3("'", &body, "'")
+                    }
+                    QuoteType::DoubleQuote => weavon_data::concat3("“", &body, "”"),
+                    QuoteType::SingleQuote => weavon_data::concat3("‘", &body, "’"),
                 }
             }
             Inline::Code(b) => {
                 let (_, text) = &**b;
                 match self.wiki {
-                    Wiki::Media => format!("<code>{}</code>", escape_html(text)),
-                    Wiki::Doku => format!("''%%{text}%%''"),
+                    Wiki::Media => weavon_data::concat3("<code>", &(escape_html(text)), "</code>"),
+                    Wiki::Doku => weavon_data::concat3("''%%", text, "%%''"),
                     Wiki::Jira => format!("{{{{{}}}}}", escape_jira(text, false)),
                     Wiki::Creole => text.to_string(),
                 }
@@ -109,7 +113,7 @@ impl Writer<'_> {
                     } else {
                         "$"
                     };
-                    format!("{delim}{text}{delim}")
+                    weavon_data::concat3(delim, text, delim)
                 }
                 Wiki::Jira => self.jira_math(*kind, text, depth)?,
                 Wiki::Creole => text.to_string(),
@@ -125,7 +129,7 @@ impl Writer<'_> {
                     && self.options.extensions.contains(Extension::RawHtml) =>
             {
                 let (_, text) = &**b;
-                format!("<html>{text}</html>")
+                weavon_data::concat3("<html>", text, "</html>")
             }
             Inline::RawInline(_) => String::new(),
             Inline::Link(b) => {
@@ -164,7 +168,7 @@ impl Writer<'_> {
                     content.truncate(content.trim_end_matches('\n').len());
                     let newlines = self.doku_note_newlines(blocks);
                     content.extend(std::iter::repeat_n('\n', newlines));
-                    format!("(({content}))")
+                    weavon_data::concat3("((", &content, "))")
                 }
                 Wiki::Jira => {
                     let index = self.notes.len();
@@ -186,7 +190,7 @@ impl Writer<'_> {
                                 *key = "data-key".into();
                             }
                         }
-                        format!("<span{}>{body}</span>", html_attr(&attr))
+                        weavon_data::concat5("<span", &(html_attr(&attr)), ">", &body, "</span>")
                     }
                     Wiki::Jira if !attr.id.is_empty() => format!("{{anchor:{}}}{body}", attr.id),
                     Wiki::Jira if let Some(color) = attr.get("color") => {
@@ -259,11 +263,11 @@ impl Writer<'_> {
             _ => marks[2],
         };
         Ok(if let Some(tag) = mark.strip_prefix('<') {
-            format!("{mark}{body}</{tag}")
+            weavon_data::concat4(mark, &body, "</", tag)
         } else if adjacent {
             format!("{{{mark}}}{body}{{{mark}}}")
         } else {
-            format!("{mark}{body}{mark}")
+            weavon_data::concat3(mark, &body, mark)
         })
     }
 
@@ -290,14 +294,14 @@ impl Writer<'_> {
         };
         let matching = matches!(items, [Inline::Str(text)] if text == label_target);
         Ok(match self.wiki {
-            Wiki::Media if nested => format!("<span>{body}</span>"),
+            Wiki::Media if nested => weavon_data::concat3("<span>", &body, "</span>"),
             Wiki::Media if url_start(url) => {
                 if matching {
                     url.to_owned()
                 } else if body.is_empty() {
-                    format!("[{url}]")
+                    weavon_data::concat3("[", url, "]")
                 } else {
-                    format!("[{url} {body}]")
+                    weavon_data::concat5("[", url, " ", &body, "]")
                 }
             }
             Wiki::Media
@@ -306,22 +310,22 @@ impl Writer<'_> {
                         && !body.is_empty()
                         && body.replace(' ', "_") == url =>
             {
-                format!("[[{url}]]")
+                weavon_data::concat3("[[", url, "]]")
             }
-            Wiki::Media => format!("[[{url}|{body}]]"),
+            Wiki::Media => weavon_data::concat5("[[", url, "|", &body, "]]"),
             Wiki::Doku
                 if url.starts_with("mailto:")
                     && let [Inline::Str(text)] = items =>
             {
-                format!("<{text}>")
+                weavon_data::concat3("<", text, ">")
             }
             Wiki::Doku if matching => target.url.to_string(),
-            Wiki::Doku => format!("[[{url}|{body}]]"),
-            Wiki::Jira if attr.has_class("attachment") => format!("[^{url}]"),
+            Wiki::Doku => weavon_data::concat5("[[", url, "|", &body, "]]"),
+            Wiki::Jira if attr.has_class("attachment") => weavon_data::concat3("[^", url, "]"),
             Wiki::Jira if matching || url.strip_prefix("mailto:") == Some(body.as_str()) => {
-                format!("[{url}]")
+                weavon_data::concat3("[", url, "]")
             }
-            Wiki::Jira => format!("[{body}|{url}]"),
+            Wiki::Jira => weavon_data::concat5("[", &body, "|", url, "]"),
             Wiki::Creole => body,
         })
     }
@@ -338,10 +342,14 @@ impl Writer<'_> {
                 ));
                 let delim = if display { "$$" } else { "$" };
                 let escaped = escape_jira_math(tex);
-                format!("{delim}{escaped}{delim}")
+                weavon_data::concat3(delim, &escaped, delim)
             }
         };
-        Ok(if display { format!("\n{body}\n") } else { body })
+        Ok(if display {
+            weavon_data::concat3("\n", &body, "\n")
+        } else {
+            body
+        })
     }
 
     pub(super) fn image(
@@ -371,10 +379,10 @@ impl Writer<'_> {
         };
         Ok(match self.wiki {
             Wiki::Media if url_start(url) || url.starts_with("data:") => {
-                format!("<nowiki></nowiki>{url}<nowiki></nowiki>")
+                weavon_data::concat3("<nowiki></nowiki>", url, "<nowiki></nowiki>")
             }
             Wiki::Media => {
-                let mut out = format!("[[File:{url}");
+                let mut out = weavon_data::concat2("[[File:", url);
                 let thumb_title = thumb.then(|| target.title.strip_prefix("fig:")).flatten();
                 if thumb_title.is_some() {
                     out.push_str("|thumb|none");
@@ -425,28 +433,30 @@ impl Writer<'_> {
                 let label = if label.is_empty() {
                     String::new()
                 } else {
-                    format!("|{label}")
+                    weavon_data::concat2("|", label)
                 };
                 format!("{{{{{url}{query}{label}}}}}")
             }
-            Wiki::Jira if attr.has_class("thumbnail") => format!("!{url}|thumbnail!"),
+            Wiki::Jira if attr.has_class("thumbnail") => {
+                weavon_data::concat3("!", url, "|thumbnail!")
+            }
             Wiki::Jira => {
                 let mut args = Vec::new();
                 if !target.title.is_empty() {
-                    args.push(format!("title={}", target.title));
+                    args.push(weavon_data::concat2("title=", &(target.title)));
                 }
                 if !alt.is_empty() {
-                    args.push(format!("alt={}", stringify(alt)));
+                    args.push(weavon_data::concat2("alt=", &(stringify(alt))));
                 }
                 args.extend(
                     attr.attributes
                         .iter()
-                        .map(|(key, value)| format!("{key}={value}")),
+                        .map(|(key, value)| weavon_data::concat3(key, "=", value)),
                 );
                 if args.is_empty() {
-                    format!("!{url}!")
+                    weavon_data::concat3("!", url, "!")
                 } else {
-                    format!("!{url}|{}!", args.join(", "))
+                    weavon_data::concat5("!", url, "|", &(args.join(", ")), "!")
                 }
             }
             Wiki::Creole => body,
@@ -490,9 +500,9 @@ pub(super) fn jira_args(attr: &Attr) -> String {
     let args: Vec<_> = attr
         .attributes
         .iter()
-        .map(|(key, value)| format!("{key}={value}"))
+        .map(|(key, value)| weavon_data::concat3(key, "=", value))
         .collect();
-    format!(":{}", args.join("|"))
+    weavon_data::concat2(":", &(args.join("|")))
 }
 
 pub(super) fn escape_html(text: &str) -> String {

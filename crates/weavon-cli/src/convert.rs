@@ -15,6 +15,7 @@ pub use crate::template::{TemplateCandidate, clean_template, template_candidates
 pub(crate) use clipper::is_http_url;
 pub(crate) use input::{check_utf8, native_format_spec, read_stdin_limited};
 pub use input::{decode, expand_tabs, format_from_extension};
+pub(crate) use metadata::yaml_references;
 #[cfg(feature = "lua")]
 pub(crate) use metadata::{run_lua_citeproc, with_lua_citation_hooks};
 pub use resources::{
@@ -1185,9 +1186,12 @@ pub(crate) fn finalize_recorded_deps(
     if recorded.untrackable {
         return None;
     }
-    let mut dep_paths = std::collections::BTreeSet::new();
+    let mut dep_paths: Vec<String> =
+        Vec::with_capacity(recorded.paths.len() + included_files.len());
     dep_paths.extend(recorded.paths.iter().cloned());
     dep_paths.extend(included_files.iter().cloned());
+    dep_paths.sort_cold();
+    dep_paths.dedup();
     let mut deps = Vec::with_capacity(dep_paths.len());
     for dep_path in dep_paths {
         match recorded.read_digests.get(&dep_path) {
@@ -1536,10 +1540,9 @@ fn ast_cache_key(
     for dir in &settings.resource_path {
         builder = builder.field_str("resource_path", dir);
     }
-    builder = builder.field_str(
-        "abbreviations",
-        &format!("{:?}", reader_options.abbreviations),
-    );
+    for abbr in reader_options.abbreviations.iter() {
+        builder = builder.field_str("abbreviations", abbr);
+    }
     if let Some(dep_hash) = build_dep_hash {
         builder = builder.field_str("build_deps", dep_hash);
     }
@@ -1653,17 +1656,8 @@ fn convert_with_cache(
         || (pdf_output
             && mode.is_native()
             && settings.pdf_engine.as_deref() == Some(weavon_pdf::EMBEDDED_ENGINE));
-    if mode.is_native()
-        && (!settings.native.pdf_prepend.is_empty()
-            || !settings.native.pdf_append.is_empty()
-            || settings.native.pdf_watermark.is_some()
-            || settings.native.pdf_bates.is_some())
-        && !embedded_pdf_selected
-    {
-        return Err(Error::Option(
-            "--pdf-prepend, --pdf-append, --pdf-watermark, and --pdf-bates require PDF output with --pdf-engine=embedded."
-                .into(),
-        ));
+    if mode.is_native() && has_pdf_assembly_options(&settings.native) && !embedded_pdf_selected {
+        return Err(pdf_assembly_requires_embedded_err(true));
     }
     // Native mode clips a single http(s) URL with no `-f`, and reads standard
     // input with no `-f` first to sniff the format from its bytes (ADR 34 item 6).
@@ -1722,16 +1716,8 @@ fn convert_with_cache(
         }
         (format_spec("latex")?, None)
     } else if pdf_output {
-        if mode.is_native()
-            && (!settings.native.pdf_prepend.is_empty()
-                || !settings.native.pdf_append.is_empty()
-                || settings.native.pdf_watermark.is_some()
-                || settings.native.pdf_bates.is_some())
-        {
-            return Err(Error::Option(
-                "--pdf-prepend, --pdf-append, --pdf-watermark, and --pdf-bates require --pdf-engine=embedded."
-                    .into(),
-            ));
+        if mode.is_native() && has_pdf_assembly_options(&settings.native) {
+            return Err(pdf_assembly_requires_embedded_err(false));
         }
         let plan =
             weavon_pdf::resolve_pdf_plan(settings.to.as_deref(), settings.pdf_engine.as_deref())?;
@@ -1938,94 +1924,22 @@ fn convert_with_cache(
         }
         parsed
     } else if let Some(pc) = active_cache.filter(|_| stdin_bytes.is_none() && reader.is_builtin()) {
-        let raw = read_inputs(inputs, None, context)?;
-        let file_meta_json = weavon::ast::json::to_json(&Pandoc {
-            meta: file_metadata.clone().unwrap_or_default(),
-            blocks: Vec::new(),
-        });
-        let mut cli_meta_doc = Pandoc::default();
-        apply_metadata(&mut cli_meta_doc, weavon::ast::Meta::default(), settings);
-        add_citation_metadata(&mut cli_meta_doc, settings);
-        native_steps::apply_native_metadata(&mut cli_meta_doc, &settings.native);
-        let cli_meta_json = weavon::ast::json::to_json(&cli_meta_doc);
-        let ast_key = ast_cache_key(
+        read_cached_document(
+            pc,
+            inputs,
             &from_spec.name,
-            &reader_options,
             settings,
             data_dir,
+            &mut reader,
+            &reader_options,
             apply_east_asian,
-            &file_meta_json,
-            &cli_meta_json,
-            &raw,
+            &mut file_metadata,
             build_dep_hash,
-        );
-        if let Some(cached) = pc.get_ast(&ast_key) {
-            already_expanded_include = true;
-            already_applied_metadata = true;
-            include_deps = cached.deps;
-            cached.document
-        } else {
-            read_sandbox_named_files(settings, context)?;
-            let log_len_before = context.log().len();
-            let diag_len_before = context.diagnostics().len();
-            let (parsed_and_included, recorded) = record_host_reads(context, |ctx| {
-                load_translations(
-                    reader_language(settings).as_deref(),
-                    Phase::Reader,
-                    data_dir,
-                    ctx,
-                );
-                let mut parsed =
-                    reader.read(&from_spec.name, settings, raw, &reader_options, ctx)?;
-                if apply_east_asian {
-                    remove_east_asian_line_breaks(&mut parsed);
-                }
-                // Apply metadata BEFORE `x_include` expansion so `--metadata-file`
-                // and `-M` precedence matches the `--no-cache` pipeline identically.
-                apply_metadata(
-                    &mut parsed,
-                    file_metadata.take().unwrap_or_default(),
-                    settings,
-                );
-                add_citation_metadata(&mut parsed, settings);
-                native_steps::apply_native_metadata(&mut parsed, &settings.native);
-                let mut included_files = Vec::new();
-                if reader_options.extensions.contains(Extension::XInclude) {
-                    let include = weavon::include::IncludeOptions {
-                        source_file: inputs.first().filter(|input| *input != "-").cloned(),
-                        reader_options: reader_options.clone(),
-                        root: settings.native.include_root.clone(),
-                        allow_outside_root: settings.native.allow_include_outside,
-                        ..weavon::include::IncludeOptions::default()
-                    };
-                    included_files = weavon::include::expand_includes(&mut parsed, &include, ctx)?;
-                }
-                Ok::<_, weavon::Error>((parsed, included_files))
-            });
-            let (parsed, included_files) = parsed_and_included?;
-            already_applied_metadata = true;
-            if reader_options.extensions.contains(Extension::XInclude) {
-                already_expanded_include = true;
-            }
-            let deps_opt = finalize_recorded_deps(&recorded, &included_files);
-            let has_media_or_shadow = !context.media.is_empty() || context.office_shadow.is_some();
-            let has_warning_or_error = context.log()[log_len_before..]
-                .iter()
-                .any(|message| message.level() <= Verbosity::Warning)
-                || context.diagnostics()[diag_len_before..].iter().any(|d| {
-                    matches!(
-                        d.severity,
-                        weavon::Severity::Warning | weavon::Severity::Error
-                    )
-                });
-            if let Some(deps) = deps_opt {
-                if !has_media_or_shadow && !has_warning_or_error {
-                    let _ = pc.put_ast_borrowed(&ast_key, &parsed, &included_files, &deps);
-                }
-                include_deps = deps;
-            }
-            parsed
-        }
+            &mut already_expanded_include,
+            &mut already_applied_metadata,
+            &mut include_deps,
+            context,
+        )?
     } else {
         let raw = read_inputs(inputs, stdin_bytes, context)?;
         if loss.is_some() {
@@ -2325,86 +2239,24 @@ fn convert_with_cache(
         }
     };
     if embedded_pdf {
-        let max_attach = usize::try_from(context.limits.max_input_size)
-            .unwrap_or(weavon_pdf::MAX_ASSEMBLY_BYTES)
-            .min(weavon_pdf::MAX_ASSEMBLY_BYTES);
-        let mut remaining_bytes = max_attach;
-        let mut prepend_pdfs = Vec::with_capacity(settings.native.pdf_prepend.len());
-        for path in &settings.native.pdf_prepend {
-            let bytes = resources::read_pdf_attachment(path, remaining_bytes)?;
-            remaining_bytes = remaining_bytes.saturating_sub(bytes.len());
-            prepend_pdfs.push(bytes);
-        }
-        let mut append_pdfs = Vec::with_capacity(settings.native.pdf_append.len());
-        for path in &settings.native.pdf_append {
-            let bytes = resources::read_pdf_attachment(path, remaining_bytes)?;
-            remaining_bytes = remaining_bytes.saturating_sub(bytes.len());
-            append_pdfs.push(bytes);
-        }
-        let result = weavon_pdf::write_embedded_pdf_from_writer_options_with_assembly(
+        return write_embedded_pdf_output(
             &doc,
             &writer_options,
-            prepend_pdfs,
-            append_pdfs,
+            settings,
+            &mut template_messages,
             context,
         );
-        report_template_messages(context);
-        let pdf_bytes = result?;
-        if let Some(standard) = effective_pdf_check_standard(&settings.native) {
-            run_pdf_compliance_gate(&pdf_bytes, standard, settings, context)?;
-        }
-        return Ok(Converted::Bytes(pdf_bytes));
     }
     if let Some(plan) = pdf_plan {
-        if !settings.native.pdf_prepend.is_empty()
-            || !settings.native.pdf_append.is_empty()
-            || settings.native.pdf_watermark.is_some()
-            || settings.native.pdf_bates.is_some()
-        {
-            return Err(Error::Option(
-                "--pdf-prepend, --pdf-append, --pdf-watermark, and --pdf-bates require --pdf-engine=embedded."
-                    .into(),
-            ));
-        }
-        let variables = writer_options
-            .variables
-            .0
-            .iter()
-            .filter_map(|(name, value)| match value {
-                weavon_templates::Val::Simple(text) => {
-                    Some((name.as_str().into(), text.render(None).into()))
-                }
-                _ => None,
-            })
-            .collect();
-        let engine_arguments: Vec<weavon::ast::Text> = settings
-            .pdf_engine_opts
-            .iter()
-            .map(|s| s.as_str().into())
-            .collect();
-        let result = weavon_pdf::make_pdf(
+        return write_external_pdf_output(
             &plan,
             &doc,
+            &mut writer,
             &writer_options,
+            settings,
+            &mut template_messages,
             context,
-            &mut weavon::NativeHost,
-            weavon_pdf::PdfOptions {
-                engine_arguments: &engine_arguments,
-                variables,
-                stderr: Some(&mut std::io::stderr()),
-            },
-            |doc, options, context| {
-                let output = writer.write(doc, options, context);
-                report_template_messages(context);
-                output
-            },
         );
-        report_template_messages(context);
-        let pdf_bytes = result?;
-        if let Some(standard) = effective_pdf_check_standard(&settings.native) {
-            run_pdf_compliance_gate(&pdf_bytes, standard, settings, context)?;
-        }
-        return Ok(Converted::Bytes(pdf_bytes));
     }
     // Stream built-in `-t json` directly into a 64 KiB BufWriter so peak RSS
     // does not double while the Pandoc AST is still live.
@@ -2425,11 +2277,13 @@ fn convert_with_cache(
     if process_exits && matches!(writer, OutputWriter::Builtin(_)) {
         weavon_layout::set_skip_drop_on_exit(true);
     }
-    let before_latex_media: std::collections::BTreeSet<String> = if latex_media_output {
-        context.media.iter().map(|(k, _)| k.to_string()).collect()
-    } else {
-        std::collections::BTreeSet::new()
-    };
+    let mut before_latex_media: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    if latex_media_output {
+        for (k, _) in context.media.iter() {
+            before_latex_media.insert(k.to_string());
+        }
+    }
     let written = writer.write(&doc, &writer_options, context);
     report_template_messages(context);
     let written = written?;
@@ -2466,6 +2320,224 @@ fn convert_with_cache(
         return Ok(Converted::ChunkedHtml(bytes));
     }
     Ok(Converted::Bytes(bytes))
+}
+
+fn has_pdf_assembly_options(native: &crate::native::NativeSettings) -> bool {
+    !native.pdf_prepend.is_empty()
+        || !native.pdf_append.is_empty()
+        || native.pdf_watermark.is_some()
+        || native.pdf_bates.is_some()
+}
+
+#[cold]
+#[inline(never)]
+fn pdf_assembly_requires_embedded_err(mention_pdf_output: bool) -> Error {
+    crate::opt_err(if mention_pdf_output {
+        "--pdf-prepend, --pdf-append, --pdf-watermark, and --pdf-bates require PDF output with --pdf-engine=embedded."
+    } else {
+        "--pdf-prepend, --pdf-append, --pdf-watermark, and --pdf-bates require --pdf-engine=embedded."
+    })
+}
+
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn read_cached_document(
+    pc: &weavon::cache::PersistentCache,
+    inputs: &[String],
+    from_name: &str,
+    settings: &Settings,
+    data_dir: &str,
+    reader: &mut InputReader,
+    reader_options: &ReaderOptions,
+    apply_east_asian: bool,
+    file_metadata: &mut Option<weavon::ast::Meta>,
+    build_dep_hash: Option<&str>,
+    already_expanded_include: &mut bool,
+    already_applied_metadata: &mut bool,
+    include_deps: &mut Vec<weavon::cache::DepDigest>,
+    context: &mut Context,
+) -> Result<Pandoc> {
+    let raw = read_inputs(inputs, None, context)?;
+    let file_meta_json = weavon::ast::json::to_json(&Pandoc {
+        meta: file_metadata.clone().unwrap_or_default(),
+        blocks: Vec::new(),
+    });
+    let mut cli_meta_doc = Pandoc::default();
+    apply_metadata(&mut cli_meta_doc, weavon::ast::Meta::default(), settings);
+    add_citation_metadata(&mut cli_meta_doc, settings);
+    native_steps::apply_native_metadata(&mut cli_meta_doc, &settings.native);
+    let cli_meta_json = weavon::ast::json::to_json(&cli_meta_doc);
+    let ast_key = ast_cache_key(
+        from_name,
+        reader_options,
+        settings,
+        data_dir,
+        apply_east_asian,
+        &file_meta_json,
+        &cli_meta_json,
+        &raw,
+        build_dep_hash,
+    );
+    if let Some(cached) = pc.get_ast(&ast_key) {
+        *already_expanded_include = true;
+        *already_applied_metadata = true;
+        *include_deps = cached.deps;
+        return Ok(cached.document);
+    }
+    read_sandbox_named_files(settings, context)?;
+    let log_len_before = context.log().len();
+    let diag_len_before = context.diagnostics().len();
+    let (parsed_and_included, recorded) = record_host_reads(context, |ctx| {
+        load_translations(
+            reader_language(settings).as_deref(),
+            Phase::Reader,
+            data_dir,
+            ctx,
+        );
+        let mut parsed = reader.read(from_name, settings, raw, reader_options, ctx)?;
+        if apply_east_asian {
+            remove_east_asian_line_breaks(&mut parsed);
+        }
+        apply_metadata(
+            &mut parsed,
+            file_metadata.take().unwrap_or_default(),
+            settings,
+        );
+        add_citation_metadata(&mut parsed, settings);
+        native_steps::apply_native_metadata(&mut parsed, &settings.native);
+        let mut included_files = Vec::new();
+        if reader_options.extensions.contains(Extension::XInclude) {
+            let include = weavon::include::IncludeOptions {
+                source_file: inputs.first().filter(|input| *input != "-").cloned(),
+                reader_options: reader_options.clone(),
+                root: settings.native.include_root.clone(),
+                allow_outside_root: settings.native.allow_include_outside,
+                ..weavon::include::IncludeOptions::default()
+            };
+            included_files = weavon::include::expand_includes(&mut parsed, &include, ctx)?;
+        }
+        Ok::<_, weavon::Error>((parsed, included_files))
+    });
+    let (parsed, included_files) = parsed_and_included?;
+    *already_applied_metadata = true;
+    if reader_options.extensions.contains(Extension::XInclude) {
+        *already_expanded_include = true;
+    }
+    let deps_opt = finalize_recorded_deps(&recorded, &included_files);
+    let has_media_or_shadow = !context.media.is_empty() || context.office_shadow.is_some();
+    let has_warning_or_error = context.log()[log_len_before..]
+        .iter()
+        .any(|message| message.level() <= Verbosity::Warning)
+        || context.diagnostics()[diag_len_before..].iter().any(|d| {
+            matches!(
+                d.severity,
+                weavon::Severity::Warning | weavon::Severity::Error
+            )
+        });
+    if let Some(deps) = deps_opt {
+        if !has_media_or_shadow && !has_warning_or_error {
+            let _ = pc.put_ast_borrowed(&ast_key, &parsed, &included_files, &deps);
+        }
+        *include_deps = deps;
+    }
+    Ok(parsed)
+}
+
+#[cold]
+#[inline(never)]
+fn write_embedded_pdf_output(
+    doc: &Pandoc,
+    writer_options: &WriterOptions,
+    settings: &Settings,
+    template_messages: &mut Vec<LogMessage>,
+    context: &mut Context,
+) -> Result<Converted> {
+    let max_attach = usize::try_from(context.limits.max_input_size)
+        .unwrap_or(weavon_pdf::MAX_ASSEMBLY_BYTES)
+        .min(weavon_pdf::MAX_ASSEMBLY_BYTES);
+    let mut remaining_bytes = max_attach;
+    let mut prepend_pdfs = Vec::with_capacity(settings.native.pdf_prepend.len());
+    for path in &settings.native.pdf_prepend {
+        let bytes = resources::read_pdf_attachment(path, remaining_bytes)?;
+        remaining_bytes = remaining_bytes.saturating_sub(bytes.len());
+        prepend_pdfs.push(bytes);
+    }
+    let mut append_pdfs = Vec::with_capacity(settings.native.pdf_append.len());
+    for path in &settings.native.pdf_append {
+        let bytes = resources::read_pdf_attachment(path, remaining_bytes)?;
+        remaining_bytes = remaining_bytes.saturating_sub(bytes.len());
+        append_pdfs.push(bytes);
+    }
+    let result = weavon_pdf::write_embedded_pdf_from_writer_options_with_assembly(
+        doc,
+        writer_options,
+        prepend_pdfs,
+        append_pdfs,
+        context,
+    );
+    for message in template_messages.drain(..) {
+        context.report(message);
+    }
+    let pdf_bytes = result?;
+    if let Some(standard) = effective_pdf_check_standard(&settings.native) {
+        run_pdf_compliance_gate(&pdf_bytes, standard, settings, context)?;
+    }
+    Ok(Converted::Bytes(pdf_bytes))
+}
+
+#[cold]
+#[inline(never)]
+fn write_external_pdf_output(
+    plan: &weavon_pdf::PdfPlan,
+    doc: &Pandoc,
+    writer: &mut OutputWriter,
+    writer_options: &WriterOptions,
+    settings: &Settings,
+    template_messages: &mut Vec<LogMessage>,
+    context: &mut Context,
+) -> Result<Converted> {
+    if has_pdf_assembly_options(&settings.native) {
+        return Err(pdf_assembly_requires_embedded_err(false));
+    }
+    let mut variables = std::collections::BTreeMap::new();
+    for (name, value) in &writer_options.variables.0 {
+        if let weavon_templates::Val::Simple(text) = value {
+            variables.insert(name.as_str().into(), text.render(None).into());
+        }
+    }
+    let engine_arguments: Vec<weavon::ast::Text> = settings
+        .pdf_engine_opts
+        .iter()
+        .map(|s| s.as_str().into())
+        .collect();
+    let result = weavon_pdf::make_pdf(
+        plan,
+        doc,
+        writer_options,
+        context,
+        &mut weavon::NativeHost,
+        weavon_pdf::PdfOptions {
+            engine_arguments: &engine_arguments,
+            variables,
+            stderr: Some(&mut std::io::stderr()),
+        },
+        |doc, options, context| {
+            let output = writer.write(doc, options, context);
+            for message in template_messages.drain(..) {
+                context.report(message);
+            }
+            output
+        },
+    );
+    for message in template_messages.drain(..) {
+        context.report(message);
+    }
+    let pdf_bytes = result?;
+    if let Some(standard) = effective_pdf_check_standard(&settings.native) {
+        run_pdf_compliance_gate(&pdf_bytes, standard, settings, context)?;
+    }
+    Ok(Converted::Bytes(pdf_bytes))
 }
 
 fn effective_pdf_check_standard(

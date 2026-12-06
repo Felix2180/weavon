@@ -655,7 +655,16 @@ impl<'a> Read<'a, '_> {
 
     pub(super) fn join_inlines(
         &mut self,
-        elements: impl Iterator<Item = &'a Element>,
+        mut elements: impl Iterator<Item = &'a Element>,
+        depth: usize,
+    ) -> Result<Vec<Inline>> {
+        self.join_inlines_dyn(&mut elements, depth)
+    }
+
+    #[inline(never)]
+    fn join_inlines_dyn(
+        &mut self,
+        elements: &mut dyn Iterator<Item = &'a Element>,
         depth: usize,
     ) -> Result<Vec<Inline>> {
         let mut lines = Vec::new();

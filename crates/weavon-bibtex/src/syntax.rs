@@ -1,11 +1,56 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use weavon_core::{Error, Limits, Result};
 
 use crate::{EndOfInput, Locations, charge, depth_error, diagnostic};
 
-type Values = BTreeMap<String, Arc<str>>;
+#[derive(Clone, Default)]
+pub(crate) struct Values(Vec<(String, Arc<str>)>);
+
+impl Values {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    pub(crate) fn get(&self, key: &str) -> Option<&Arc<str>> {
+        self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    fn insert(&mut self, key: String, value: Arc<str>) {
+        if let Some((_, existing)) = self.0.iter_mut().find(|(k, _)| k == &key) {
+            *existing = value;
+        } else {
+            self.0.push((key, value));
+        }
+    }
+
+    fn insert_if_absent(&mut self, key: &str, value: Arc<str>) {
+        if !self.0.iter().any(|(k, _)| k == key) {
+            self.0.push((key.into(), value));
+        }
+    }
+
+    pub(crate) fn values(&self) -> impl Iterator<Item = &Arc<str>> {
+        self.0.iter().map(|(_, v)| v)
+    }
+
+    fn extend_from(&mut self, other: Self) {
+        for (k, v) in other.0 {
+            self.insert(k, v);
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a Values {
+    type Item = (&'a String, &'a Arc<str>);
+    type IntoIter = std::iter::Map<
+        std::slice::Iter<'a, (String, Arc<str>)>,
+        fn(&'a (String, Arc<str>)) -> (&'a String, &'a Arc<str>),
+    >;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter().map(|(k, v)| (k, v))
+    }
+}
 
 pub(crate) struct Entry {
     pub kind: String,
@@ -16,7 +61,7 @@ pub(crate) struct Entry {
 struct Parser<'a> {
     text: &'a str,
     offset: usize,
-    bindings: HashMap<String, Arc<str>>,
+    bindings: Values,
     budget: u64,
     max_depth: usize,
     locations: &'a Locations<'a>,
@@ -35,7 +80,7 @@ pub(crate) fn parse(
     let mut parser = Parser {
         text,
         offset: text.len() - text.trim_start_matches('\u{feff}').len(),
-        bindings: HashMap::new(),
+        bindings: Values::new(),
         budget,
         max_depth: limits.max_nesting_depth,
         locations,
@@ -273,11 +318,14 @@ struct Frame {
 }
 
 fn inherit(entries: &mut [Entry], latex: bool, max_depth: usize, budget: &mut u64) -> Result<()> {
-    let by_id: HashMap<_, _> = entries
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| (entry.id.as_str(), index))
-        .collect();
+    let mut by_id: Vec<(&str, usize)> = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.iter().enumerate() {
+        let key = entry.id.as_str();
+        match by_id.binary_search_by_key(&key, |&(k, _)| k) {
+            Ok(slot) => by_id[slot].1 = index,
+            Err(slot) => by_id.insert(slot, (key, index)),
+        }
+    }
     let frame = |index: usize, budget: &mut u64| -> Result<Frame> {
         let fields = &entries[index].fields;
         let mut parents = Vec::new();
@@ -285,8 +333,9 @@ fn inherit(entries: &mut [Entry], latex: bool, max_depth: usize, budget: &mut u6
             if let Some(ids) = fields.get(key) {
                 for id in ids.split(',') {
                     charge(budget, id.len().saturating_add(1))?;
-                    if let Some(&parent) = by_id.get(id.trim()) {
-                        parents.push((parent, key == "crossref"));
+                    let target = id.trim();
+                    if let Ok(slot) = by_id.binary_search_by_key(&target, |&(k, _)| k) {
+                        parents.push((by_id[slot].1, key == "crossref"));
                     }
                 }
             }
@@ -299,12 +348,12 @@ fn inherit(entries: &mut [Entry], latex: bool, max_depth: usize, budget: &mut u6
         })
     };
     let mut completed: Vec<Option<(Values, usize)>> = (0..entries.len()).map(|_| None).collect();
-    let mut active = HashSet::new();
+    let mut active = vec![false; entries.len()];
     for index in 0..entries.len() {
         if completed[index].is_some() {
             continue;
         }
-        active.insert(index);
+        active[index] = true;
         let mut path = vec![frame(index, budget)?];
         while let Some(current) = path.last_mut() {
             if let Some(&(parent, crossref)) = current.parents.as_slice().first() {
@@ -339,8 +388,7 @@ fn inherit(entries: &mut [Entry], latex: bool, max_depth: usize, budget: &mut u6
                             charge(budget, "bookauthor".len().saturating_add(value.len()))?;
                             current
                                 .fields
-                                .entry("bookauthor".into())
-                                .or_insert_with(|| Arc::clone(value));
+                                .insert_if_absent("bookauthor", Arc::clone(value));
                         }
                         let key = if latex && crossref {
                             inherited_key(&entries[current.index].kind, &entries[parent].kind, key)
@@ -351,11 +399,12 @@ fn inherit(entries: &mut [Entry], latex: bool, max_depth: usize, budget: &mut u6
                         current.fields.insert(key.into(), Arc::clone(value));
                     }
                 } else {
-                    if !active.insert(parent) {
+                    if active[parent] {
                         return Err(Error::App(
                             "the bibliography has an inheritance cycle".into(),
                         ));
                     }
+                    active[parent] = true;
                     if path.len() >= max_depth {
                         return Err(depth_error());
                     }
@@ -364,8 +413,8 @@ fn inherit(entries: &mut [Entry], latex: bool, max_depth: usize, budget: &mut u6
             } else if let Some(mut finished) = path.pop() {
                 finished
                     .fields
-                    .extend(entries[finished.index].fields.clone());
-                active.remove(&finished.index);
+                    .extend_from(entries[finished.index].fields.clone());
+                active[finished.index] = false;
                 completed[finished.index] = Some((finished.fields, finished.height));
             }
         }

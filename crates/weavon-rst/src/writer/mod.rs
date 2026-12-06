@@ -3,8 +3,6 @@ mod inlines;
 mod standalone;
 mod tables;
 
-use std::collections::HashMap;
-
 use weavon_ast::{Attr, Block, Pandoc, Text};
 use weavon_core::{Context, Error, Result, WrapOption, WriterOptions};
 use weavon_layout::{Doc, literal, nest, vcat, vsep};
@@ -14,10 +12,10 @@ struct Writer<'a> {
     context: &'a mut Context,
     notes: Vec<(Vec<Block>, usize)>,
     links: Vec<Doc>,
-    link_urls: HashMap<String, String>,
+    link_urls: Vec<(String, String)>,
     images: Vec<Doc>,
     image_number: usize,
-    image_ids: HashMap<String, Image>,
+    image_ids: Vec<(String, Image)>,
     raw_tex: bool,
     in_citation: bool,
 }
@@ -69,10 +67,10 @@ pub(super) fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context
         context,
         notes: Vec::new(),
         links: Vec::new(),
-        link_urls: HashMap::new(),
+        link_urls: Vec::new(),
         images: Vec::new(),
         image_number: 0,
-        image_ids: HashMap::new(),
+        image_ids: Vec::new(),
         raw_tex: false,
         in_citation: false,
     };

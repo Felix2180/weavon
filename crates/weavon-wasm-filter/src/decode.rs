@@ -19,14 +19,20 @@ pub(crate) const MAX_ELEM_ITEMS: usize = 262_144;
 /// The largest number of parameters or results of a function type.
 const MAX_ARITY: usize = 1_000;
 
+#[cold]
+#[inline(never)]
 pub(crate) fn malformed(message: &str) -> WasmError {
     WasmError::Malformed(message.into())
 }
 
+#[cold]
+#[inline(never)]
 pub(crate) fn invalid(message: &str) -> WasmError {
     WasmError::Invalid(message.into())
 }
 
+#[cold]
+#[inline(never)]
 pub(crate) fn unsupported(feature: &str) -> WasmError {
     WasmError::UnsupportedFeature(feature.into())
 }

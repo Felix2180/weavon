@@ -3,8 +3,6 @@
 //! Resolves `style:parent-style-name` chains with explicit cycle detection and
 //! depth bounds so hostile style graphs cannot loop or overflow the stack.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-
 use weavon_archive::xml::XmlElement;
 use weavon_ast::{ListNumberDelim, ListNumberStyle};
 
@@ -74,18 +72,27 @@ pub enum ListLevelKind {
 /// A `<text:list-style>` mapping 1-based `text:level` to its level kind.
 #[derive(Debug, Clone, Default)]
 pub struct ListStyle {
-    /// Level definitions keyed by 1-based level.
-    pub levels: BTreeMap<usize, ListLevelKind>,
+    /// Level definitions keyed by 1-based level (kept sorted by level).
+    pub levels: Vec<(usize, ListLevelKind)>,
+}
+
+impl ListStyle {
+    fn set_level(&mut self, level: usize, kind: ListLevelKind) {
+        match self.levels.binary_search_by_key(&level, |(l, _)| *l) {
+            Ok(idx) => self.levels[idx].1 = kind,
+            Err(idx) => self.levels.insert(idx, (level, kind)),
+        }
+    }
 }
 
 /// Collected named and automatic styles for an ODF document.
 #[derive(Debug, Clone, Default)]
 pub struct StyleTable {
     /// Paragraph and text styles keyed by `style:name`.
-    styles: HashMap<String, StyleDef>,
+    styles: Vec<(String, StyleDef)>,
     /// List styles keyed by `style:name`.
-    list_styles: HashMap<String, ListStyle>,
-    paragraph_flags: HashMap<String, ParagraphFlags>,
+    list_styles: Vec<(String, ListStyle)>,
+    paragraph_flags: Vec<(String, ParagraphFlags)>,
 }
 
 /// Left margin threshold in millimeters for BlockQuote detection (oracle-verified: 5.5 mm).
@@ -113,17 +120,19 @@ impl StyleTable {
                 }
             }
         }
-        table.paragraph_flags = table
-            .styles
-            .keys()
+        let names: Vec<String> = table.styles.iter().map(|(k, _)| k.clone()).collect();
+        table.paragraph_flags = names
+            .into_iter()
             .map(|name| {
-                (
-                    name.clone(),
-                    table.resolve_paragraph_flags(name, max_depth.max(1)),
-                )
+                let flags = table.resolve_paragraph_flags(&name, max_depth.max(1));
+                (name, flags)
             })
             .collect();
         table
+    }
+
+    fn style_def(&self, name: &str) -> Option<&StyleDef> {
+        self.styles.iter().find(|(k, _)| k == name).map(|(_, v)| v)
     }
 
     fn load_style_container(&mut self, container: &XmlElement, is_automatic: bool) {
@@ -132,13 +141,21 @@ impl StyleTable {
                 if let Some(name) = child.attr(STYLE, "name") {
                     let mut def = parse_style_def(child);
                     def.is_automatic = is_automatic;
-                    self.styles.insert(name.to_owned(), def);
+                    if let Some((_, slot)) = self.styles.iter_mut().find(|(k, _)| k == name) {
+                        *slot = def;
+                    } else {
+                        self.styles.push((name.to_owned(), def));
+                    }
                 }
             } else if is_el(child, TEXT, "list-style")
                 && let Some(name) = child.attr(STYLE, "name")
             {
                 let ls = parse_list_style(child);
-                self.list_styles.insert(name.to_owned(), ls);
+                if let Some((_, slot)) = self.list_styles.iter_mut().find(|(k, _)| k == name) {
+                    *slot = ls;
+                } else {
+                    self.list_styles.push((name.to_owned(), ls));
+                }
             }
         }
     }
@@ -147,7 +164,7 @@ impl StyleTable {
     /// reader does not inherit `style:text-properties` across parent styles,
     /// except when checking paragraph/span direct properties).
     pub fn direct_text_props(&self, name: &str) -> TextProps {
-        self.styles.get(name).map(|s| s.text).unwrap_or_default()
+        self.style_def(name).map(|s| s.text).unwrap_or_default()
     }
 
     /// Returns `true` if `name` is an inline code style (`Source_20_Text` or `Source_Text`).
@@ -158,13 +175,14 @@ impl StyleTable {
     /// Returns the named style for `custom-style` under `+styles`, resolving
     /// through automatic styles to the first named style (skipping `Standard`).
     pub fn custom_style_name(&self, name: &str, max_depth: usize) -> Option<String> {
-        let mut seen = HashSet::new();
+        let mut seen = Vec::new();
         let mut current = name;
         for _ in 0..=max_depth.max(1) {
-            if !seen.insert(current) {
+            if seen.contains(&current) {
                 return None;
             }
-            let style = self.styles.get(current)?;
+            seen.push(current);
+            let style = self.style_def(current)?;
             if !style.is_automatic {
                 if current == "Standard" || style.display_name.as_deref() == Some("Standard") {
                     return None;
@@ -184,8 +202,9 @@ impl StyleTable {
     /// Returns the cached properties of a paragraph style.
     pub fn paragraph_flags(&self, name: &str) -> ParagraphFlags {
         self.paragraph_flags
-            .get(name)
-            .copied()
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|&(_, flags)| flags)
             .unwrap_or_else(|| ParagraphFlags {
                 preformatted: is_preformatted(name),
                 blockquote: false,
@@ -195,14 +214,15 @@ impl StyleTable {
     fn resolve_paragraph_flags(&self, name: &str, max_depth: usize) -> ParagraphFlags {
         let mut flags = ParagraphFlags::default();
         let mut blockquote = None;
-        let mut seen = HashSet::new();
+        let mut seen = Vec::new();
         let mut current = name;
         for _ in 0..=max_depth {
             flags.preformatted |= is_preformatted(current);
-            if !seen.insert(current) {
+            if seen.contains(&current) {
                 break;
             }
-            let Some(style) = self.styles.get(current) else {
+            seen.push(current);
+            let Some(style) = self.style_def(current) else {
                 break;
             };
             if blockquote.is_none() {
@@ -225,16 +245,22 @@ impl StyleTable {
 
     /// Looks up the list level definition for `list_style_name` at 1-based `level`.
     pub fn list_level(&self, list_style_name: &str, level: usize) -> Option<ListLevelKind> {
-        let ls = self.list_styles.get(list_style_name)?;
-        if let Some(kind) = ls.levels.get(&level) {
-            return Some(*kind);
+        let ls = self
+            .list_styles
+            .iter()
+            .find(|(k, _)| k == list_style_name)
+            .map(|(_, v)| v)?;
+        match ls.levels.binary_search_by_key(&level, |(l, _)| *l) {
+            Ok(idx) => Some(ls.levels[idx].1),
+            Err(idx) => {
+                // Fallback: use the nearest defined level <= level, or level 1.
+                if idx > 0 {
+                    Some(ls.levels[idx - 1].1)
+                } else {
+                    ls.levels.first().map(|(_, k)| *k)
+                }
+            }
         }
-        // Fallback: use the nearest defined level <= level, or level 1.
-        ls.levels
-            .range(..=level)
-            .next_back()
-            .or_else(|| ls.levels.iter().next())
-            .map(|(_, k)| *k)
     }
 }
 
@@ -337,7 +363,7 @@ fn parse_list_style(el: &XmlElement) -> ListStyle {
         if is_el(child, TEXT, "list-level-style-bullet")
             || is_el(child, TEXT, "list-level-style-image")
         {
-            ls.levels.insert(level, ListLevelKind::Bullet);
+            ls.set_level(level, ListLevelKind::Bullet);
         } else if is_el(child, TEXT, "list-level-style-number") {
             let start = child
                 .attr(TEXT, "start-value")
@@ -359,7 +385,7 @@ fn parse_list_style(el: &XmlElement) -> ListStyle {
                 ("(", ")") => ListNumberDelim::TwoParens,
                 _ => ListNumberDelim::DefaultDelim,
             };
-            ls.levels.insert(
+            ls.set_level(
                 level,
                 ListLevelKind::Number {
                     start,

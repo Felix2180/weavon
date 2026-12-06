@@ -174,7 +174,7 @@ impl Write<'_> {
         for (id, fields) in &self.bibliography {
             refs.push(container(
                 "ref",
-                &self.id(&format!("ref-{id}")),
+                &self.id(&weavon_data::concat2("ref-", id)),
                 self.citation(fields),
             ));
         }
@@ -353,13 +353,18 @@ pub(super) fn reference_index(doc: &Pandoc) -> Vec<(weavon_ast::Text, &Fields)> 
     let Some(MetaValue::MetaList(references)) = doc.meta.get("references") else {
         return Vec::new();
     };
-    let mut cited = std::collections::HashSet::new();
+    let mut cited: Vec<weavon_ast::Text> = Vec::new();
     weavon_ast::walk::query_inlines(doc, |inline| {
         if let Inline::Cite(b) = inline {
             let (citations, _) = &**b;
-            cited.extend(citations.iter().map(|citation| citation.id.clone()));
+            for citation in citations {
+                if !cited.contains(&citation.id) {
+                    cited.push(citation.id.clone());
+                }
+            }
         }
     });
+    let has_star = cited.iter().any(|c| c == "*");
     references
         .iter()
         .filter_map(|reference| {
@@ -367,7 +372,7 @@ pub(super) fn reference_index(doc: &Pandoc) -> Vec<(weavon_ast::Text, &Fields)> 
                 return None;
             };
             let id = stringify_meta(fields.get("id")?);
-            (cited.contains(&id) || cited.contains("*")).then_some((id, fields))
+            (has_star || cited.contains(&id)).then_some((id, fields))
         })
         .collect()
 }

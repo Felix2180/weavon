@@ -229,7 +229,10 @@ impl Renderer<'_> {
                             "]",
                         )
                     } else {
-                        hcat([literal(format!("{} ", "=".repeat(level as usize))), title])
+                        hcat([
+                            literal(weavon_data::concat2(&("=".repeat(level as usize)), " ")),
+                            title,
+                        ])
                     };
                 heading.above(literal(block_label(attr)))
             }
@@ -295,10 +298,10 @@ impl Renderer<'_> {
                         );
                     }
                     let term = self.inlines(term, depth)?;
-                    let bodies = definitions
-                        .iter()
-                        .map(|b| self.blocks(b, depth))
-                        .collect::<Result<Vec<_>>>()?;
+                    let mut bodies = Vec::with_capacity(definitions.len());
+                    for b in definitions {
+                        bodies.push(self.blocks(b, depth)?);
+                    }
                     let body = weavon_layout::vsep(bodies);
                     let wrapped = if let [definition] = definitions.as_slice() {
                         !matches!(definition.as_slice(), [Block::Plain(_)])
@@ -329,7 +332,7 @@ impl Renderer<'_> {
                 let head = if params.is_empty() {
                     "#block[\n".into()
                 } else {
-                    format!("#block({})[\n", params.join(", "))
+                    weavon_data::concat3("#block(", &(params.join(", ")), ")[\n")
                 };
                 let tail = block_label(attr);
                 let body = self.blocks(blocks, depth)?;
@@ -358,14 +361,14 @@ impl Renderer<'_> {
                         if settings.is_empty() {
                             settings
                         } else {
-                            format!("{settings}\n")
+                            weavon_data::concat2(&settings, "\n")
                         }
                     ),
                     body,
                     if tail.is_empty() {
-                        format!("{separator}]")
+                        weavon_data::concat2(separator, "]")
                     } else {
-                        format!("{separator}] {tail}")
+                        weavon_data::concat3(separator, "] ", &tail)
                     },
                 )
             }
@@ -507,9 +510,9 @@ impl Renderer<'_> {
             Inline::Math(kind, tex) => match weavon_math::to_typst(*kind, tex, self.depth) {
                 Ok(text) if *kind == MathType::DisplayMath => {
                     let anchor = equation_label(tex).map_or_else(String::new, |id| label(id, true));
-                    literal(format!("$ {text} ${anchor}"))
+                    literal(weavon_data::concat4("$ ", &text, " $", &anchor))
                 }
-                Ok(text) => literal(format!("${text}$")),
+                Ok(text) => literal(weavon_data::concat3("$", &text, "$")),
                 Err(error) => {
                     self.context.report(LogMessage::CouldNotConvertTexMath(
                         tex.clone(),
@@ -520,7 +523,11 @@ impl Renderer<'_> {
                     } else {
                         "$"
                     };
-                    markup(&format!("{marker}{tex}{marker}"), smart, line_start)
+                    markup(
+                        &weavon_data::concat3(marker, tex, marker),
+                        smart,
+                        line_start,
+                    )
                 }
             },
             Inline::Link(b) => {
@@ -529,7 +536,11 @@ impl Renderer<'_> {
             }
             Inline::Image(b) => {
                 let (attr, alt, target) = &**b;
-                literal(format!("#box({})", self.image(attr, alt, target)))
+                literal(weavon_data::concat3(
+                    "#box(",
+                    &(self.image(attr, alt, target)),
+                    ")",
+                ))
             }
             Inline::Note(blocks) => surround("#footnote[", self.blocks(blocks, depth)?, "]"),
             Inline::Span(b) => {
@@ -552,17 +563,21 @@ impl Renderer<'_> {
         Ok(if let Some(id) = url.strip_prefix('#') {
             let id = decode_percent(id, false).unwrap_or_default();
             surround(
-                format!("#link({})[", label(&String::from_utf8_lossy(&id), false)),
+                weavon_data::concat3(
+                    "#link(",
+                    &(label(&String::from_utf8_lossy(&id), false)),
+                    ")[",
+                ),
                 weavon_layout::nowrap(self.inlines(inlines, depth)?),
                 "]",
             )
         } else if url.split_once(':').is_some()
             && matches!(inlines, [Inline::Str(text)] if text == url)
         {
-            literal(format!("#link({})", quoted(url)))
+            literal(weavon_data::concat3("#link(", &(quoted(url)), ")"))
         } else {
             surround(
-                format!("#link({})[", quoted(url)),
+                weavon_data::concat3("#link(", &(quoted(url)), ")["),
                 weavon_layout::nowrap(self.inlines(inlines, depth)?),
                 "]",
             )
@@ -588,7 +603,7 @@ impl Renderer<'_> {
             .collect::<Vec<_>>()
             .join(", ");
         if !args.is_empty() {
-            body = surround(format!("#text({args})["), body, "]");
+            body = surround(weavon_data::concat3("#text(", &args, ")["), body, "]");
         }
         Ok(if attr.id.is_empty() {
             body
@@ -619,16 +634,16 @@ impl Renderer<'_> {
             };
             let doc = if mode.is_empty() && valid_label(id) {
                 if body.is_empty() {
-                    literal(format!("@{id}"))
+                    literal(weavon_data::concat2("@", id))
                 } else {
-                    surround(format!("@{id}["), body, "]")
+                    surround(weavon_data::concat3("@", id, "["), body, "]")
                 }
             } else {
-                let head = format!("#cite({}{mode}", label(id, false));
+                let head = weavon_data::concat3("#cite(", &(label(id, false)), mode);
                 let doc = if body.is_empty() {
-                    literal(format!("{head})"))
+                    literal(weavon_data::concat2(&head, ")"))
                 } else {
-                    surround(format!("{head}, supplement: ["), body, "])")
+                    surround(weavon_data::concat2(&head, ", supplement: ["), body, "])")
                 };
                 if cite.mode == CitationMode::SuppressAuthor {
                     surround("(", doc, ")")
@@ -645,7 +660,7 @@ impl Renderer<'_> {
         let mut args = vec![image_source(&target.url)];
         for name in ["height", "width"] {
             if let Some(value) = attr.get(name).and_then(|s| dimension(s, self.options.dpi)) {
-                args.push(format!("{name}: {value}"));
+                args.push(weavon_data::concat3(name, ": ", &value));
             }
         }
         let alt = attr
@@ -653,9 +668,9 @@ impl Renderer<'_> {
             .map(str::to_owned)
             .unwrap_or_else(|| (stringify(alt)).into_string());
         if !alt.is_empty() {
-            args.push(format!("alt: {}", quoted(&alt)));
+            args.push(weavon_data::concat2("alt: ", &(quoted(&alt))));
         }
-        format!("image({})", args.join(", "))
+        weavon_data::concat3("image(", &(args.join(", ")), ")")
     }
 }
 
@@ -690,7 +705,12 @@ fn check_depth(depth: usize) -> Result<()> {
 }
 
 fn surround(start: impl Into<String>, doc: Doc, end: impl Into<String>) -> Doc {
-    hcat([literal(start.into()), doc, literal(end.into())])
+    surround_inner(start.into(), doc, end.into())
+}
+
+#[inline(never)]
+fn surround_inner(start: String, doc: Doc, end: String) -> Doc {
+    hcat([literal(start), doc, literal(end)])
 }
 
 fn valid_label(text: &str) -> bool {
@@ -704,9 +724,9 @@ fn label(id: &str, markup: bool) -> String {
     if id.is_empty() && markup {
         String::new()
     } else if valid_label(id) {
-        format!("<{id}>")
+        weavon_data::concat3("<", id, ">")
     } else {
-        format!("{}label({})", if markup { "#" } else { "" }, quoted(id))
+        weavon_data::concat4(if markup { "#" } else { "" }, "label(", &(quoted(id)), ")")
     }
 }
 
@@ -722,7 +742,11 @@ fn equation_label(tex: &str) -> Option<&str> {
 }
 
 fn quoted(text: &str) -> String {
-    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+    weavon_data::concat3(
+        "\"",
+        &(text.replace('\\', "\\\\").replace('"', "\\\"")),
+        "\"",
+    )
 }
 
 fn markup(text: &str, smart: bool, line_start: bool) -> Doc {
@@ -757,7 +781,7 @@ fn markup(text: &str, smart: bool, line_start: bool) -> Doc {
     let start = text.chars().next();
     let escape_after_break = starts_list_number || start.is_some_and(|c| "+-/=".contains(c));
     if start == Some(';') || line_start && (escape_after_break || start == Some('(')) {
-        literal(format!("\\{out}"))
+        literal(weavon_data::concat2("\\", &out))
     } else if escape_after_break {
         hcat([after_break("\\"), literal(out)])
     } else {
@@ -772,15 +796,15 @@ fn properties(attr: &Attr, lang: Option<&str>) -> (Vec<String>, String) {
         .and_then(|lang| lang.split('-').next())
         .filter(|lang| !lang.is_empty())
     {
-        text.push(format!("lang: {}", quoted(lang)));
+        text.push(weavon_data::concat2("lang: ", &(quoted(lang))));
     }
     for (key, value) in &attr.attributes {
         if let Some(name) = key.strip_prefix("typst:text:") {
-            text.push(format!("{name}: {value}"));
+            text.push(weavon_data::concat3(name, ": ", value));
         } else if !key.starts_with("typst:figure:")
             && let Some(name) = key.strip_prefix("typst:")
         {
-            params.push(format!("{name}: {value}"));
+            params.push(weavon_data::concat3(name, ": ", value));
         }
     }
     (
@@ -788,7 +812,7 @@ fn properties(attr: &Attr, lang: Option<&str>) -> (Vec<String>, String) {
         if text.is_empty() {
             String::new()
         } else {
-            format!("#set text({});", text.join(", "))
+            weavon_data::concat3("#set text(", &(text.join(", ")), ");")
         },
     )
 }
@@ -849,7 +873,7 @@ fn image_source(url: &str) -> String {
     if header.starts_with("image/svg+xml")
         && let Ok(svg) = std::str::from_utf8(&bytes)
     {
-        return format!("bytes({})", quoted(svg));
+        return weavon_data::concat3("bytes(", &(quoted(svg)), ")");
     }
     let numbers = bytes
         .iter()
@@ -857,7 +881,7 @@ fn image_source(url: &str) -> String {
         .collect::<Vec<_>>()
         .join(",");
     let comma = if bytes.len() == 1 { "," } else { "" };
-    format!("bytes(({numbers}{comma}))")
+    weavon_data::concat4("bytes((", &numbers, comma, "))")
 }
 
 fn decode_percent(input: &str, strict: bool) -> Option<Vec<u8>> {

@@ -1,5 +1,3 @@
-use std::collections::{HashMap, HashSet};
-
 use weavon_archive::media::sha1_hex;
 use weavon_ast::{
     Attr, Block, Inline, ListAttributes, ListNumberDelim, ListNumberStyle, MetaValue, Pandoc,
@@ -275,26 +273,39 @@ fn format_enabled(name: &str, value: i64) -> bool {
 
 #[derive(Default)]
 struct Definitions {
-    fonts: HashSet<i64>,
-    styles: HashMap<i64, Style>,
-    resolved: HashMap<i64, Style>,
-    lists: HashMap<i64, Vec<Level>>,
-    overrides: HashMap<i64, (i64, Option<i64>)>,
-    legacy: HashMap<i64, Level>,
+    fonts: Vec<i64>,
+    styles: Vec<(i64, Style)>,
+    resolved: Vec<(i64, Style)>,
+    lists: Vec<(i64, Vec<Level>)>,
+    overrides: Vec<(i64, (i64, Option<i64>))>,
+    legacy: Vec<(i64, Level)>,
+}
+
+fn vec_map_set<K: PartialEq, V>(map: &mut Vec<(K, V)>, key: K, val: V) {
+    if let Some((_, existing)) = map.iter_mut().find(|(k, _)| *k == key) {
+        *existing = val;
+    } else {
+        map.push((key, val));
+    }
+}
+
+fn vec_map_get<'a, K: PartialEq, V>(map: &'a [(K, V)], key: &K) -> Option<&'a V> {
+    map.iter().find(|(k, _)| k == key).map(|(_, v)| v)
 }
 
 impl Definitions {
     fn style(&mut self, mut id: i64) -> Style {
         let mut path = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen = Vec::new();
         let mut result = loop {
-            if let Some(style) = self.resolved.get(&id) {
+            if let Some(style) = vec_map_get(&self.resolved, &id) {
                 break *style;
             }
-            if !seen.insert(id) {
+            if seen.contains(&id) {
                 break Style::default();
             }
-            let Some(style) = self.styles.get(&id) else {
+            seen.push(id);
+            let Some(style) = vec_map_get(&self.styles, &id) else {
                 break Style::default();
             };
             path.push((id, *style));
@@ -312,20 +323,20 @@ impl Definitions {
             result.uppercase = style.uppercase.or(result.uppercase);
             result.hidden = style.hidden.or(result.hidden);
             result.prefix = style.prefix.or(result.prefix);
-            self.resolved.insert(id, result);
+            vec_map_set(&mut self.resolved, id, result);
         }
         result
     }
 
     fn list(&self, id: i64, level: usize) -> Option<Level> {
-        if let Some(&(list, start)) = self.overrides.get(&id) {
-            let mut properties = *self.lists.get(&list)?.get(level)?;
+        if let Some(&(list, start)) = vec_map_get(&self.overrides, &id) {
+            let mut properties = *vec_map_get(&self.lists, &list)?.get(level)?;
             if level == 0 {
                 properties.start = start.unwrap_or(properties.start);
             }
             Some(properties)
         } else {
-            self.legacy.get(&id).copied()
+            vec_map_get(&self.legacy, &id).copied()
         }
     }
 }
@@ -335,7 +346,7 @@ struct Parser<'a> {
     budget: Budget,
     definitions: Definitions,
     meta: weavon_ast::Meta,
-    media: HashMap<String, MediaItem>,
+    media: Vec<(String, MediaItem)>,
     default_font: i64,
 }
 
@@ -344,7 +355,7 @@ pub(crate) fn read(sources: &Sources, _: &ReaderOptions, context: &mut Context) 
         sum.checked_add(source.text.len() as u64)
     });
     if size.is_none_or(|size| size > context.limits.max_input_size) {
-        return Err(Error::App("The RTF input size limit was exceeded.".into()));
+        return Err(crate::app_err("The RTF input size limit was exceeded."));
     }
     let input = sources.concat();
     let tokens = lexer::tokenize(&input, context.limits.max_nesting_depth)?;
@@ -356,7 +367,7 @@ pub(crate) fn read(sources: &Sources, _: &ReaderOptions, context: &mut Context) 
         context,
         definitions: Definitions::default(),
         meta: Default::default(),
-        media: HashMap::new(),
+        media: Vec::new(),
         default_font: 0,
     };
     let (blocks, _) = parser.blocks(&tokens, 0, tokens.len(), State::default(), true)?;
@@ -411,7 +422,7 @@ impl Parser<'_> {
             self.definitions.list(id, level).map(|props| ListItem {
                 id,
                 level,
-                marker: marker || self.definitions.legacy.contains_key(&id),
+                marker: marker || self.definitions.legacy.iter().any(|(k, _)| *k == id),
                 ordered: props.attributes(),
             })
         });
@@ -695,7 +706,7 @@ impl Parser<'_> {
                     state.para.table.max(2)
                 };
                 if depth > self.budget.depth {
-                    return Err(Error::App("RTF tables are nested too deeply.".into()));
+                    return Err(crate::app_err("RTF tables are nested too deeply."));
                 }
                 output.flow.cell(depth, &mut self.budget)?;
             }
@@ -709,7 +720,7 @@ impl Parser<'_> {
                     state.para.table.max(2)
                 };
                 if depth > self.budget.depth {
-                    return Err(Error::App("RTF tables are nested too deeply.".into()));
+                    return Err(crate::app_err("RTF tables are nested too deeply."));
                 }
                 output.flow.row(depth, &mut self.budget)?;
             }
@@ -730,7 +741,7 @@ impl Parser<'_> {
     fn depth(&self, value: i64) -> Result<usize> {
         let depth = usize::try_from(value).unwrap_or_default();
         if depth > self.budget.depth {
-            return Err(Error::App("The RTF nesting limit was exceeded.".into()));
+            return Err(crate::app_err("The RTF nesting limit was exceeded."));
         }
         Ok(depth)
     }
@@ -761,7 +772,7 @@ impl Parser<'_> {
                                 start: number(tokens, start, end, "levelstartat").unwrap_or(1),
                             })
                             .collect();
-                        self.definitions.lists.insert(id, levels);
+                        vec_map_set(&mut self.definitions.lists, id, levels);
                     }
                 }
             }
@@ -777,7 +788,7 @@ impl Parser<'_> {
                             groups(tokens, start, end).find(|(name, _, _)| *name == "lfolevel");
                         let start = first
                             .and_then(|(_, start, end)| number(tokens, start, end, "levelstartat"));
-                        self.definitions.overrides.insert(id, (list, start));
+                        vec_map_set(&mut self.definitions.overrides, id, (list, start));
                     }
                 }
             }
@@ -795,7 +806,7 @@ impl Parser<'_> {
                         };
                     }
                     let start = number(tokens, start, end, "pnstart").unwrap_or(1);
-                    self.definitions.legacy.insert(id, Level { kind, start });
+                    vec_map_set(&mut self.definitions.legacy, id, Level { kind, start });
                 }
             }
             "listtext" | "pntext" => {
@@ -830,7 +841,7 @@ impl Parser<'_> {
                 let depth = self.budget.depth;
                 self.budget.depth = depth
                     .checked_sub(1)
-                    .ok_or_else(|| Error::App("RTF notes are nested too deeply.".into()))?;
+                    .ok_or_else(|| crate::app_err("RTF notes are nested too deeply."))?;
                 let result = self.blocks(tokens, start, end, state_in_note, false);
                 self.budget.depth = depth;
                 let (blocks, note_depth) = result?;
@@ -932,7 +943,7 @@ impl Parser<'_> {
                     style.prefix = Some((prefix, prefix_end));
                 }
             }
-            self.definitions.styles.insert(id, style);
+            vec_map_set(&mut self.definitions.styles, id, style);
         }
         self.definitions.resolved.clear();
     }
@@ -973,8 +984,10 @@ impl Parser<'_> {
                 match token {
                     Token::Word("f", font) => id = font,
                     Token::Word("fmodern", _) => {
-                        if let Some(id) = id {
-                            self.definitions.fonts.insert(id);
+                        if let Some(id) = id
+                            && !self.definitions.fonts.contains(&id)
+                        {
+                            self.definitions.fonts.push(id);
                         }
                     }
                     _ => {}
@@ -1117,7 +1130,8 @@ impl Parser<'_> {
             }
         }
         let path = format!("{}.{ext}", sha1_hex(&media));
-        self.media.insert(
+        vec_map_set(
+            &mut self.media,
             path.clone(),
             MediaItem {
                 mime_type: mime.into(),

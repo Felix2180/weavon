@@ -79,7 +79,7 @@ pub(crate) fn convert(
         formats::reader(&from.name).ok_or_else(|| Error::UnknownReader(from.name.clone()))?;
     let writer = formats::writer(&to.name).ok_or_else(|| {
         if to.name == "pdf" {
-            Error::App(format!("Unknown output format 'pdf'{PDF_HINT}").into())
+            crate::app_err_fmt(format_args!("Unknown output format 'pdf'{PDF_HINT}"))
         } else {
             Error::UnknownWriter(to.name.clone())
         }
@@ -133,7 +133,7 @@ pub(crate) fn convert(
 
     let max_input = usize::try_from(context.limits.max_input_size).unwrap_or(usize::MAX);
     if params.text.len() > max_input {
-        return Err(Error::App("The input exceeds the conversion limit.".into()));
+        return Err(crate::app_err("The input exceeds the conversion limit."));
     }
     let mut doc = match reader {
         Reader::Text(_) if from.name == "csljson" => {
@@ -168,9 +168,7 @@ pub(crate) fn convert(
     if markdown_reader(&from.name) {
         image_extension(&mut doc, &params.reader.default_image_extension);
     }
-    doc.meta
-        .0
-        .extend(params.metadata.into_iter().map(|(k, v)| (k.into(), v)));
+    doc.meta.0.extend(params.metadata);
     if params.citeproc {
         crate::citations::apply(&mut doc, &params.reader, &mut context)?;
     }
@@ -338,10 +336,11 @@ fn set_language(language: Option<&MetaValue>, context: &mut Context) {
                 .find_map(weavon_data::terms::term_table)
         });
     context.set_translations(table.map(|table| {
-        table
-            .iter()
-            .map(|&(term, value)| (term.into(), value.into()))
-            .collect()
+        let mut map = std::collections::BTreeMap::new();
+        for &(term, value) in table {
+            map.insert(term.into(), value.into());
+        }
+        map
     }));
 }
 
@@ -565,12 +564,12 @@ mod tests {
     fn virtual_file_budget_is_shared_across_members() -> Result<()> {
         let mut budget = 1;
         let mut params = Params::new("hi");
-        params.files.insert("x", "eA==");
+        params.files.push(("x", "eA=="));
         let deadline = Deadline::new(std::time::Duration::from_secs(5));
         convert(params, &mut budget, 500, 500, deadline, None)?;
         assert_eq!(budget, 0);
         let mut params = Params::new("bye");
-        params.files.insert("y", "eA==");
+        params.files.push(("y", "eA=="));
         assert!(convert(params, &mut budget, 500, 500, deadline, None).is_err());
         Ok(())
     }
@@ -588,7 +587,7 @@ mod tests {
             let mut params = Params::new("hi");
             params.reader.standalone = true;
             params.template = Some("[${p()}]");
-            params.files.insert("p.html", "eA==");
+            params.files.push(("p.html", "eA=="));
             params
         };
         let mut budget = 2;

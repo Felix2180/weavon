@@ -5,8 +5,10 @@
 use std::collections::BTreeMap;
 
 mod cgi;
+mod channel;
 mod citations;
 mod cli;
+mod cold_text;
 mod convert;
 mod http;
 pub mod lsp;
@@ -116,4 +118,16 @@ impl Default for ServerLimits {
             max_lua_filter_bytes: MAX_LUA_FILTER_BYTES,
         }
     }
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn app_err(msg: &str) -> weavon_core::Error {
+    weavon_core::Error::App(msg.into())
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn app_err_fmt(args: std::fmt::Arguments<'_>) -> weavon_core::Error {
+    weavon_core::Error::App(args.to_string().into())
 }

@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::fmt::Write;
 
 use weavon_archive::xml::XmlDoc;
@@ -7,7 +6,7 @@ use weavon_core::Result;
 
 use super::xml::{Budget, DECL, W, Xml, end_tag, start_tag, write_elements};
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Marker {
     None,
     Bullet,
@@ -17,7 +16,7 @@ pub(super) enum Marker {
 
 pub(super) struct Numbering {
     definitions: Vec<(i64, Marker)>,
-    index: HashMap<Marker, i64>,
+    index: Vec<(Marker, i64)>,
     instances: Vec<(i64, i64, Option<i64>)>,
     native_offsets: Option<(i64, i64)>,
 }
@@ -37,7 +36,7 @@ impl Numbering {
         });
         let mut numbering = Self {
             definitions: Vec::new(),
-            index: HashMap::new(),
+            index: Vec::new(),
             instances: Vec::new(),
             native_offsets,
         };
@@ -55,7 +54,9 @@ impl Numbering {
     }
 
     fn insert(&mut self, marker: Marker) -> i64 {
-        let abstract_id = *self.index.entry(marker).or_insert_with(|| {
+        let abstract_id = if let Some(&(_, id)) = self.index.iter().find(|(m, _)| *m == marker) {
+            id
+        } else {
             let id = if let Some((base, _)) = self.native_offsets {
                 base + self.definitions.len() as i64
             } else {
@@ -68,8 +69,9 @@ impl Numbering {
                 }
             };
             self.definitions.push((id, marker));
+            self.index.push((marker, id));
             id
-        });
+        };
         let id = self.native_offsets.map_or(1000, |(_, base)| base) + self.instances.len() as i64;
         let start = match marker {
             Marker::Ordered(attr) => Some(attr.start),

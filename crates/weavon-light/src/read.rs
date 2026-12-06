@@ -319,14 +319,14 @@ impl State<'_> {
                     MuseRegion::Example => {
                         Block::code_block(Attr::default(), strip_shared_margin(text).into())
                     }
-                    MuseRegion::Verse => Block::LineBlock(
-                        text.lines()
-                            .map(|line| {
-                                let text = verse_line(line);
-                                self.inline.parse(&text, depth + 1)
-                            })
-                            .collect::<Result<_>>()?,
-                    ),
+                    MuseRegion::Verse => {
+                        let mut verse = Vec::new();
+                        for line in text.lines() {
+                            let text = verse_line(line);
+                            verse.push(self.inline.parse(&text, depth + 1)?);
+                        }
+                        Block::LineBlock(verse)
+                    }
                 };
                 out.push(block);
                 i = end.unwrap_or(lines.len());
@@ -468,7 +468,7 @@ impl State<'_> {
                     out.push(if has_markup {
                         Block::Para(xs)
                     } else {
-                        Block::code_block(Attr::default(), format!("{text}\n").into())
+                        Block::code_block(Attr::default(), weavon_data::concat2(text, "\n").into())
                     });
                     i = end;
                     continue;
@@ -562,7 +562,7 @@ fn joined(first: &str, other: &[&str]) -> String {
     } else if first.is_empty() {
         other.join("\n")
     } else {
-        format!("{first}\n{}", other.join("\n"))
+        weavon_data::concat3(first, "\n", &(other.join("\n")))
     }
 }
 

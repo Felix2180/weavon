@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
 
 use weavon_ast::{Block, Inline, ListNumberStyle, MathType, MetaValue, Pandoc, QuoteType, Table};
 use weavon_core::shared::sections::make_sections;
@@ -16,7 +15,7 @@ pub(super) fn write(
     let sections = make_sections(doc.blocks.clone(), false, None, depth)?;
     let mut render = Renderer {
         options,
-        names: HashMap::new(),
+        names: Vec::new(),
         strikeout: false,
         link_label: false,
     };
@@ -55,7 +54,7 @@ pub(super) fn write(
         }
     }
 
-    let mut counters = HashMap::new();
+    let mut counters: Vec<(String, usize)> = Vec::new();
     let mut pending: Vec<_> = roots.iter().rev().copied().collect();
     let mut order = Vec::new();
     while let Some(index) = pending.pop() {
@@ -65,14 +64,23 @@ pub(super) fn write(
         if !(1..=4).contains(&node.level) {
             continue;
         }
-        let count = counters.entry(node.base.clone()).or_insert(0usize);
-        *count += 1;
-        node.name = if *count == 1 {
+        let count = if let Some((_, c)) = counters.iter_mut().find(|(k, _)| *k == node.base) {
+            *c += 1;
+            *c
+        } else {
+            counters.push((node.base.clone(), 1));
+            1
+        };
+        node.name = if count == 1 {
             node.base.clone()
         } else {
             format!("{} {count}", node.base)
         };
-        render.names.insert(node.id.to_owned(), node.name.clone());
+        if let Some((_, existing)) = render.names.iter_mut().find(|(k, _)| k == node.id) {
+            *existing = node.name.clone();
+        } else {
+            render.names.push((node.id.to_owned(), node.name.clone()));
+        }
     }
 
     // Pandoc 3.13 writes the title inlines with the Texinfo writer, for
@@ -115,7 +123,15 @@ pub(super) fn write(
         let command = ["chapter", "section", "subsection", "subsubsection"]
             [usize::try_from(node.level - 1).unwrap_or_default()];
         parts.push(blankline());
-        parts.push(literal(format!("@node {}\n@{command} ", node.name)) + node.title.clone());
+        parts.push(
+            literal(weavon_data::concat5(
+                "@node ",
+                &(node.name),
+                "\n@",
+                command,
+                " ",
+            )) + node.title.clone(),
+        );
         parts.push(cr());
         let (body, line) = render.document_blocks(node.content);
         final_line = line;
@@ -197,23 +213,28 @@ fn node_name(title: &str) -> String {
 }
 
 fn menu(nodes: &[Node<'_>], entries: &[usize], level: i64) -> Doc {
-    let entries: Vec<_> = entries
-        .iter()
-        .filter_map(|&i| {
-            let item = &nodes[i];
-            (level <= 4 && item.level == level).then(|| {
-                if item.name == item.base {
-                    format!("* {}::", item.base)
-                } else {
-                    format!("* {}: {}.", item.base, item.name)
-                }
-            })
-        })
-        .collect();
-    if entries.is_empty() {
+    let mut out = String::new();
+    for &i in entries {
+        let item = &nodes[i];
+        if level <= 4 && item.level == level {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str("* ");
+            out.push_str(&item.base);
+            if item.name == item.base {
+                out.push_str("::");
+            } else {
+                out.push_str(": ");
+                out.push_str(&item.name);
+                out.push('.');
+            }
+        }
+    }
+    if out.is_empty() {
         Doc::default()
     } else {
-        blankline() + literal(format!("@menu\n{}\n@end menu", entries.join("\n"))) + blankline()
+        blankline() + literal(weavon_data::concat3("@menu\n", &out, "\n@end menu")) + blankline()
     }
 }
 
@@ -254,7 +275,7 @@ fn argument(text: &str) -> String {
 
 struct Renderer<'a> {
     options: &'a WriterOptions,
-    names: HashMap<String, String>,
+    names: Vec<(String, String)>,
     strikeout: bool,
     link_label: bool,
 }
@@ -313,7 +334,8 @@ impl Renderer<'_> {
                 let (_, code) = &**b;
                 let code = code.strip_suffix('\n').unwrap_or(code);
                 return (
-                    literal(format!("@verbatim\n{code}\n@end verbatim")) + blankline(),
+                    literal(weavon_data::concat3("@verbatim\n", code, "\n@end verbatim"))
+                        + blankline(),
                     true,
                 );
             }
@@ -416,17 +438,14 @@ impl Renderer<'_> {
     /// end after it. Pandoc 3.13 ends a document at the `@end float` of a
     /// captioned table.
     fn table_with_caption(&mut self, table: &Table, caption: Option<Doc>) -> (Doc, bool) {
-        let rows: Vec<_> = super::rows(table)
-            .map(|(head, row)| {
-                (
-                    head,
-                    row.cells
-                        .iter()
-                        .map(|cell| chomp(self.blocks(&cell.content)))
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .collect();
+        let mut rows = Vec::new();
+        for (head, row) in super::rows(table) {
+            let mut cells = Vec::with_capacity(row.cells.len());
+            for cell in &row.cells {
+                cells.push(chomp(self.blocks(&cell.content)));
+            }
+            rows.push((head, cells));
+        }
         let mut prototypes = vec![""; table.col_specs.len()];
         let rendered: Vec<Vec<_>> = rows
             .iter()
@@ -563,12 +582,16 @@ impl Renderer<'_> {
                 self.link_label = previous;
                 let url = escape(&target.url);
                 if let Some(id) = target.url.strip_prefix('#') {
-                    let name = self.names.get(id).map_or(url.as_str(), String::as_str);
-                    command("ref", text(format!("{name},,")) + label)
+                    let name = self
+                        .names
+                        .iter()
+                        .rfind(|(k, _)| k == id)
+                        .map_or(url.as_str(), |(_, v)| v.as_str());
+                    command("ref", text(weavon_data::concat2(name, ",,")) + label)
                 } else if label.render(None) == url {
                     command("url", text(url))
                 } else {
-                    command("uref", text(format!("{url},")) + label)
+                    command("uref", text(weavon_data::concat2(&url, ",")) + label)
                 }
             }
             Inline::Image(b) => {
@@ -602,7 +625,7 @@ impl Renderer<'_> {
                     "image",
                     text(format!("{},{width},{height},", escape(base)))
                         + alt
-                        + text(format!(",{}", escape(ext))),
+                        + text(weavon_data::concat2(",", &(escape(ext)))),
                 )
             }
         }
@@ -621,7 +644,7 @@ fn is_example(items: &[Inline]) -> bool {
 }
 
 fn tex(raw: &str) -> Doc {
-    literal(format!("@tex\n{raw}\n@end tex"))
+    literal(weavon_data::concat3("@tex\n", raw, "\n@end tex"))
 }
 
 fn command(name: &str, body: Doc) -> Doc {

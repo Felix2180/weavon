@@ -73,7 +73,7 @@ fn columns(options: &WriterOptions) -> Option<usize> {
 }
 
 fn output_limit_error() -> Error {
-    Error::App("The output exceeds the size limit.".into())
+    crate::app_err("The output exceeds the size limit.")
 }
 
 fn charge_output(remaining: &mut u64, bytes: usize) -> Result<()> {
@@ -93,26 +93,33 @@ fn append_output(output: &mut String, text: &str, limit: u64) -> Result<()> {
     Ok(())
 }
 
-fn join_output(
-    parts: impl IntoIterator<Item = Result<String>>,
+#[inline(never)]
+fn push_joined(
+    output: &mut String,
+    first: &mut bool,
+    part: &str,
     separator: &str,
     limit: u64,
     skip_empty: bool,
-) -> Result<String> {
-    let mut output = String::new();
-    let mut first = true;
-    for part in parts {
-        let part = part?;
-        if skip_empty && part.is_empty() {
-            continue;
-        }
-        if !first {
-            append_output(&mut output, separator, limit)?;
-        }
-        append_output(&mut output, &part, limit)?;
-        first = false;
+) -> Result<()> {
+    if skip_empty && part.is_empty() {
+        return Ok(());
     }
-    Ok(output)
+    if !*first {
+        append_output(output, separator, limit)?;
+    }
+    append_output(output, part, limit)?;
+    *first = false;
+    Ok(())
+}
+
+#[inline(never)]
+fn join_two(a: &str, b: &str, separator: &str, limit: u64, skip_empty: bool) -> Result<String> {
+    let mut out = String::new();
+    let mut first = true;
+    push_joined(&mut out, &mut first, a, separator, limit, skip_empty)?;
+    push_joined(&mut out, &mut first, b, separator, limit, skip_empty)?;
+    Ok(out)
 }
 
 fn check_layout(doc: &Doc, limit: u64) -> Result<()> {
@@ -175,30 +182,50 @@ fn render_template_with(
 }
 
 fn default_template(format: &str, depth: usize) -> Result<Template> {
-    let source = weavon_data::default_template(format)
-        .ok_or_else(|| Error::Template(format!("No template is available for {format}.").into()))?;
+    let source = weavon_data::default_template(format).ok_or_else(|| {
+        Error::Template(weavon_data::concat3("No template is available for ", &*format, ".").into())
+    })?;
     Template::compile(format, source, depth, &mut |name: &str| {
-        weavon_data::data_file(&format!("templates/{name}"))
+        weavon_data::data_file(&weavon_data::concat2("templates/", name))
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
             .map(str::to_owned)
-            .ok_or_else(|| format!("The template partial {name} is unavailable."))
+            .ok_or_else(|| {
+                weavon_data::concat3("The template partial ", &*name, " is unavailable.")
+            })
     })
     .map_err(|error| Error::Template(error.to_string().into()))
 }
 
-fn rows(table: &weavon_ast::Table) -> impl Iterator<Item = (bool, &weavon_ast::Row)> {
-    table
-        .head
-        .rows
-        .iter()
-        .map(|row| (true, row))
-        .chain(table.bodies.iter().flat_map(|body| {
-            body.head
-                .iter()
-                .map(|row| (true, row))
-                .chain(body.body.iter().map(|row| (false, row)))
-        }))
-        .chain(table.foot.rows.iter().map(|row| (false, row)))
+#[inline(never)]
+fn rows(table: &weavon_ast::Table) -> Vec<(bool, &weavon_ast::Row)> {
+    let mut out = Vec::new();
+    for row in &table.head.rows {
+        out.push((true, row));
+    }
+    for body in &table.bodies {
+        for row in &body.head {
+            out.push((true, row));
+        }
+        for row in &body.body {
+            out.push((false, row));
+        }
+    }
+    for row in &table.foot.rows {
+        out.push((false, row));
+    }
+    out
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn app_err(msg: &str) -> weavon_core::Error {
+    weavon_core::Error::App(msg.into())
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn app_err_fmt(args: std::fmt::Arguments<'_>) -> weavon_core::Error {
+    weavon_core::Error::App(args.to_string().into())
 }
 
 #[cfg(test)]

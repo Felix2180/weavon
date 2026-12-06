@@ -1,102 +1,36 @@
-// These Org entity mappings have no identical HTML entity.
-const ENTITIES: &[(&str, &str)] = &[
-    ("DotDot", " \u{20dc}"),
-    ("DownBreve", " \u{311}"),
-    ("TripleDot", " \u{20db}"),
-    ("backslash", "\u{2216}"),
-    ("cdots", "\u{22ef}"),
-    ("dag", "\u{2020}"),
-    ("ddag", "\u{2021}"),
-    ("dots", "\u{2026}"),
-    ("dotsb", "\u{22ef}"),
-    ("dotsc", "\u{2026}"),
-    ("dotso", "\u{2026}"),
-    ("epsilon", "\u{3f5}"),
-    ("exists", "\u{2203}"),
-    ("hdots", "\u{2026}"),
-    ("iint", "\u{222c}"),
-    ("infty", "\u{221e}"),
-    ("land", "\u{2227}"),
-    ("ldots", "\u{2026}"),
-    ("lnot", "\u{ac}"),
-    ("lor", "\u{2228}"),
-    ("neg", "\u{ac}"),
-    ("oe", "\u{153}"),
-    ("partial", "\u{2202}"),
-    ("slash", "/"),
-    ("smileface", "\u{263a}"),
-    ("smiley", "\u{263a}"),
-    ("sphericalangle", "\u{2222}"),
-    ("tdot", " \u{20db}"),
-    ("textasciicircum", "^"),
-    ("textasciitilde", "~"),
-    ("textbackslash", "\u{5c}"),
-    ("varepsilon", "\u{3b5}"),
-    ("vdots", "\u{22ee}"),
-];
+// These Org entity mappings have no identical HTML entity, packed as `key\0val\0`.
+
+fn lookup_pair(table: &'static str, name: &str) -> Option<&'static str> {
+    let mut it = table.split('\0');
+    while let (Some(k), Some(v)) = (it.next(), it.next()) {
+        if k == name {
+            return Some(v);
+        }
+    }
+    None
+}
 
 pub(super) fn get(name: &str) -> Option<&'static str> {
-    let index = ENTITIES.binary_search_by_key(&name, |&(key, _)| key);
-    match index {
-        Ok(index) => Some(ENTITIES[index].1),
-        Err(_) if name.len() <= 32 => weavon_core::shared::named_entity(&format!("{name};")),
-        Err(_) => None,
+    if let Some(val) = lookup_pair(
+        weavon_data::cold::get(weavon_data::cold::ORG_ENTITIES),
+        name,
+    ) {
+        Some(val)
+    } else if name.len() <= 32 {
+        weavon_core::shared::named_entity(&format!("{name};"))
+    } else {
+        None
     }
 }
 
 pub(super) fn latex_function(name: &str) -> bool {
-    matches!(
-        name,
-        "arccos"
-            | "arcsin"
-            | "arctan"
-            | "arg"
-            | "cos"
-            | "cosh"
-            | "cot"
-            | "coth"
-            | "csc"
-            | "deg"
-            | "det"
-            | "dim"
-            | "exp"
-            | "gcd"
-            | "hom"
-            | "inf"
-            | "ker"
-            | "lg"
-            | "lim"
-            | "liminf"
-            | "limsup"
-            | "ln"
-            | "log"
-            | "max"
-            | "min"
-            | "Pr"
-            | "sec"
-            | "sin"
-            | "sinh"
-            | "sup"
-            | "tan"
-            | "tanh"
-    )
+    const FUNCS: &str = "arccos arcsin arctan arg cos cosh cot coth csc deg det dim exp gcd hom inf ker lg lim liminf limsup ln log max min Pr sec sin sinh sup tan tanh";
+    !name.is_empty() && FUNCS.split(' ').any(|f| f == name)
 }
 
 pub(super) fn latex_relation(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "iff" => "⇔",
-        "implies" => "⟹",
-        "impliedby" => "⟸",
-        "in" => "∈",
-        "le" | "leq" => "≤",
-        "ge" | "geq" => "≥",
-        "neq" | "ne" => "≠",
-        "to" | "rightarrow" => "→",
-        "leftarrow" => "←",
-        "longrightarrow" => "⟶",
-        "longleftarrow" => "⟵",
-        _ => return None,
-    })
+    const RELS: &str = "iff\0⇔\0implies\0⟹\0impliedby\0⟸\0in\0∈\0le\0≤\0leq\0≤\0ge\0≥\0geq\0≥\0neq\0≠\0ne\0≠\0to\0→\0rightarrow\0→\0leftarrow\0←\0longrightarrow\0⟶\0longleftarrow\0⟵";
+    lookup_pair(RELS, name)
 }
 
 pub(super) fn latex_digit_entity(name: &str) -> Option<(&'static str, bool)> {

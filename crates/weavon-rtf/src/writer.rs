@@ -157,7 +157,7 @@ impl Renderer<'_> {
 
     fn check_depth(&self, depth: usize) -> Result<()> {
         if depth >= self.context.limits.max_nesting_depth {
-            return Err(Error::App("The RTF document is nested too deeply.".into()));
+            return Err(crate::app_err("The RTF document is nested too deeply."));
         }
         Ok(())
     }
@@ -386,7 +386,7 @@ impl Renderer<'_> {
             .checked_mul(rows)
             .and_then(|cells| cells.checked_add(cols))
             .and_then(|cells| self.cells_left.checked_sub(cells))
-            .ok_or_else(|| Error::App("The RTF table cell limit was exceeded.".into()))?;
+            .ok_or_else(|| crate::app_err("The RTF table cell limit was exceeded."))?;
         let all_default = table
             .col_specs
             .iter()
@@ -752,9 +752,9 @@ impl Renderer<'_> {
         let hex_size = bytes
             .len()
             .checked_mul(2)
-            .ok_or_else(|| Error::App("The RTF picture size limit was exceeded.".into()))?;
+            .ok_or_else(|| crate::app_err("The RTF picture size limit was exceeded."))?;
         out.try_reserve(hex_size)
-            .map_err(|_| Error::App("Cannot allocate the RTF picture.".into()))?;
+            .map_err(|_| crate::app_err("Cannot allocate the RTF picture."))?;
         let _ = write!(
             out,
             "{{\\pict\\{blip}\\picw{w}\\pich{h}\\picwgoal{}\\pichgoal{} ",

@@ -482,9 +482,8 @@ impl W<'_> {
         // content, so they stay valid only while the content is written.
         let mark = self.edge_keys.len();
         let result = self.delimited_content(content, open, close);
-        for key in self.edge_keys.drain(mark..) {
-            self.edge_memo.remove(&key);
-        }
+        self.edge_keys.truncate(mark);
+        self.edge_memo.truncate(mark);
         result
     }
 
@@ -576,7 +575,7 @@ impl W<'_> {
         let mut list = start;
         let result = loop {
             let key = (list.as_ptr() as usize, list.len(), first);
-            if let Some(&known) = self.edge_memo.get(&key) {
+            if let Some(&(_, known)) = self.edge_memo.iter().find(|&&(k, _)| k == key) {
                 break known;
             }
             // A chain deeper than the nesting limit fails later.
@@ -601,7 +600,10 @@ impl W<'_> {
             }
         };
         for key in walked {
-            if self.edge_memo.insert(key, result).is_none() {
+            if let Some((_, val)) = self.edge_memo.iter_mut().find(|(k, _)| *k == key) {
+                *val = result;
+            } else {
+                self.edge_memo.push((key, result));
                 self.edge_keys.push(key);
             }
         }
@@ -694,16 +696,21 @@ impl W<'_> {
         let text = self.inline_list(content, false)?.render(None);
         // Pandoc maps the text of other inlines with the superscript
         // characters, also in a subscript.
-        let mapped = text
-            .chars()
-            .map(|c| {
+        let mapped = {
+            let mut out = Text::default();
+            let mut ok = true;
+            for c in text.chars() {
                 if is_haskell_space(c) {
-                    Some(c)
+                    out.push(c);
+                } else if let Some(m) = superscript_char(c) {
+                    out.push(m);
                 } else {
-                    superscript_char(c)
+                    ok = false;
+                    break;
                 }
-            })
-            .collect::<Option<Text>>();
+            }
+            ok.then_some(out)
+        };
         let mark = if superscript { "^(" } else { "_(" };
         // In Markdown a space of the text is `\ `, which stays.
         let text = if self.variant == Variant::Markdown {
@@ -729,23 +736,32 @@ impl W<'_> {
         if depth > self.max_depth {
             return None;
         }
-        content
-            .iter()
-            .map(|inline| match inline {
-                Inline::Str(text) => text
-                    .chars()
-                    .map(|c| if is_haskell_space(c) { Some(c) } else { map(c) })
-                    .collect::<Option<Text>>()
-                    .map(Inline::Str),
-                Inline::Space | Inline::SoftBreak | Inline::LineBreak => Some(inline.clone()),
+        let mut out = Vec::with_capacity(content.len());
+        for inline in content {
+            match inline {
+                Inline::Str(text) => {
+                    let mut s = Text::default();
+                    for c in text.chars() {
+                        if is_haskell_space(c) {
+                            s.push(c);
+                        } else {
+                            s.push(map(c)?);
+                        }
+                    }
+                    out.push(Inline::Str(s));
+                }
+                Inline::Space | Inline::SoftBreak | Inline::LineBreak => out.push(inline.clone()),
                 Inline::Span(b) => {
                     let (attr, inner) = &**b;
-                    self.unicode_script(inner, map, depth + 1)
-                        .map(|inner| Inline::span(attr.clone(), inner))
+                    out.push(Inline::span(
+                        attr.clone(),
+                        self.unicode_script(inner, map, depth + 1)?,
+                    ));
                 }
-                _ => None,
-            })
-            .collect()
+                _ => return None,
+            }
+        }
+        Some(out)
     }
 
     /// Renders lines of inlines joined with hard line breaks.
@@ -1125,33 +1141,45 @@ impl W<'_> {
             attr_text(attr)
         };
         let key = (target.url.clone(), target.title.clone(), attr_key);
-        if let Some(label) = self.pending_targets.get(&key) {
+        if let Some((_, label)) = self.pending_targets.iter().find(|(k, _)| k == &key) {
             return label.clone();
         }
         let normalized = reference_key(text);
         // A label with a bracket would not read back as a label.
         let text_label = !numbered && valid_label(text);
-        let known = self
-            .ref_index
-            .get(&normalized)
-            .filter(|_| text_label)
-            .map(|targets| targets.get(&key).copied());
+        let known = if text_label {
+            self.ref_index
+                .iter()
+                .find(|(k, _)| k == normalized)
+                .map(|(_, targets)| targets.iter().find(|(k, _)| k == &key).map(|&(_, n)| n))
+        } else {
+            None
+        };
         let label: Text = match known {
             Some(Some(0)) => Text::new(text),
             Some(Some(number)) => format!("{text}{number}").into(),
             Some(None) => {
                 let number = self.next_free_number();
-                self.ref_index
-                    .entry(normalized)
-                    .or_default()
-                    .insert(key.clone(), number);
+                if let Some((_, targets)) = self.ref_index.iter_mut().find(|(k, _)| k == normalized)
+                {
+                    targets.push((key.clone(), number));
+                } else {
+                    self.ref_index
+                        .push((normalized, vec![(key.clone(), number)]));
+                }
                 number.to_string().into()
             }
             None if text_label => {
-                self.ref_index
-                    .entry(normalized)
-                    .or_default()
-                    .insert(key.clone(), 0);
+                if let Some((_, targets)) = self.ref_index.iter_mut().find(|(k, _)| k == normalized)
+                {
+                    if let Some((_, slot)) = targets.iter_mut().find(|(k, _)| k == &key) {
+                        *slot = 0;
+                    } else {
+                        targets.push((key.clone(), 0));
+                    }
+                } else {
+                    self.ref_index.push((normalized, vec![(key.clone(), 0)]));
+                }
                 Text::new(text)
             }
             // Numbered labels are not in the index: Pandoc can give a later
@@ -1163,16 +1191,21 @@ impl W<'_> {
             target: target.clone(),
             attrs: Text::new(attrs),
         });
-        self.pending_targets.insert(key, label.clone());
+        if let Some((_, slot)) = self.pending_targets.iter_mut().find(|(k, _)| k == &key) {
+            *slot = label.clone();
+        } else {
+            self.pending_targets.push((key, label.clone()));
+        }
         label
     }
 
     /// The next number that no text label has, for a numbered label.
     fn next_free_number(&mut self) -> u64 {
-        while self
-            .ref_index
-            .contains_key(self.next_ref_number.to_string().as_str())
-        {
+        loop {
+            let s = self.next_ref_number.to_string();
+            if !self.ref_index.iter().any(|(k, _)| k.as_str() == s.as_str()) {
+                break;
+            }
             self.next_ref_number += 1;
         }
         let number = self.next_ref_number;

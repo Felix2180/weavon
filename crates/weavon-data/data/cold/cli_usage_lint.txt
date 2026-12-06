@@ -1,0 +1,16 @@
+Usage: weavon lint [INPUT...] [OPTIONS]
+
+Checks documents for heading order, alternative text, link text, duplicate
+identifiers, broken anchors and files, table headers, cross-references and
+YAML front matter. With no input, it reads standard input.
+
+Options:
+  -f, --from FORMAT          The input format.
+      --diagnostics FORM     human, json or sarif (SARIF 2.1.0). The
+                             default is human.
+      --disable RULE,...     Skip rules, for example W003,W007.
+      --no-check-files       Do not check that linked files exist.
+      --fail-on LEVEL        error, warning or never. The default is warning.
+  -h, --help                 Show this text.
+
+The exit code is 1 when a finding has the --fail-on level or higher.

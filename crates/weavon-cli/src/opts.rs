@@ -334,7 +334,10 @@ impl Opt {
     /// message about the value, for example `--toc/--table-of-contents`.
     pub fn spellings(self) -> String {
         let def = self.def();
-        let mut names: Vec<String> = def.long_names().map(|name| format!("--{name}")).collect();
+        let mut names: Vec<String> = def
+            .long_names()
+            .map(|name| weavon_data::concat2("--", name))
+            .collect();
         names.extend(def.short().chars().map(|c| format!("-{c}")));
         names.join("/")
     }
@@ -446,9 +449,10 @@ pub fn parse_with_native(args: &[String], native: &[NativeDef]) -> Parsed {
     parsed
 }
 
+#[inline(never)]
 fn parse_long<'a>(
     long: &str,
-    rest: &mut impl Iterator<Item = &'a String>,
+    rest: &mut std::slice::Iter<'a, String>,
     parsed: &mut Parsed,
     native: &[NativeDef],
 ) {
@@ -456,13 +460,15 @@ fn parse_long<'a>(
         Some((name, value)) => (name, Some(value.to_owned())),
         None => (long, None),
     };
-    let typed = format!("--{name}");
+    let typed = weavon_data::concat2("--", name);
     if let Some(def) = native.iter().find(|def| def.long == name) {
         let value = match (def.value, def.optional, inline) {
             (None, _, Some(_)) => {
-                parsed
-                    .errors
-                    .push(format!("option `{typed}' doesn't allow an argument\n"));
+                parsed.errors.push(weavon_data::concat3(
+                    "option `",
+                    &typed,
+                    "' doesn't allow an argument\n",
+                ));
                 return;
             }
             (None, _, None) => None,
@@ -489,7 +495,8 @@ fn parse_long<'a>(
             return;
         }
         Err(candidates) => {
-            let mut message = format!("option `{typed}' is ambiguous; could be one of:\n");
+            let mut message =
+                weavon_data::concat3("option `", &typed, "' is ambiguous; could be one of:\n");
             for line in usage_lines(&candidates) {
                 message.push_str(&line);
                 message.push('\n');
@@ -500,9 +507,11 @@ fn parse_long<'a>(
     };
     let value = match (def.arg(), inline) {
         (Arg::None, Some(_)) => {
-            parsed
-                .errors
-                .push(format!("option `{typed}' doesn't allow an argument\n"));
+            parsed.errors.push(weavon_data::concat3(
+                "option `",
+                &typed,
+                "' doesn't allow an argument\n",
+            ));
             return;
         }
         (Arg::None, None) => None,
@@ -520,12 +529,19 @@ fn parse_long<'a>(
 }
 
 fn missing(typed: &str, placeholder: &str) -> String {
-    format!("option `{typed}' requires an argument {placeholder}\n")
+    weavon_data::concat5(
+        "option `",
+        typed,
+        "' requires an argument ",
+        placeholder,
+        "\n",
+    )
 }
 
+#[inline(never)]
 fn parse_short<'a>(
     cluster: &str,
-    rest: &mut impl Iterator<Item = &'a String>,
+    rest: &mut std::slice::Iter<'a, String>,
     parsed: &mut Parsed,
     native: &[NativeDef],
 ) {
@@ -632,9 +648,9 @@ pub fn usage_lines(defs: &[&OptDef]) -> Vec<String> {
             let longs: Vec<String> = def
                 .long_names()
                 .map(|name| match arg {
-                    Arg::None => format!("--{name}"),
-                    Arg::Required(a) => format!("--{name}={a}"),
-                    Arg::Optional(a) => format!("--{name}[={a}]"),
+                    Arg::None => weavon_data::concat2("--", name),
+                    Arg::Required(a) => weavon_data::concat4("--", name, "=", a),
+                    Arg::Optional(a) => weavon_data::concat5("--", name, "[=", a, "]"),
                 })
                 .collect();
             (shorts.join(", "), longs.join(", "))

@@ -1,17 +1,17 @@
 use std::cell::RefCell;
-use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use weavon_archive::{media::image_size_and_mime, xml::escape_xml_attr};
 use weavon_ast::{
-    Alignment, Attr, Block, Inline, ListAttributes, ListNumberStyle, Pandoc, QuoteType, Table,
+    Alignment, Attr, Block, Inline, ListAttributes, ListNumberStyle, Pandoc, QuoteType,
+    SortCold as _, Table,
 };
 use weavon_core::shared::{meta_context::meta_to_context, sections::make_sections};
 use weavon_core::{Context, LogMessage, Result, WriterOptions};
 use weavon_layout::literal;
 use weavon_templates::Val;
 
-use super::{append_output, charge_output, check_output, join_output};
+use super::{append_output, charge_output, check_output, join_two, push_joined};
 
 const NORMAL: &str = "$ID/NormalCharacterStyle";
 const BASE: &str = "$ID/NormalParagraphStyle";
@@ -57,40 +57,64 @@ pub(super) fn write(
     let mut state = Renderer {
         context,
         options,
-        paragraphs: BTreeSet::new(),
-        characters: BTreeSet::new(),
+        paragraphs: Vec::new(),
+        characters: Vec::new(),
         links: Vec::new(),
         link_budget: limits.max_input_size,
-        objects: BTreeSet::new(),
+        objects: Vec::new(),
     };
     let body = state.blocks(&sections, "")?;
     let Some(template) = options.template.as_ref() else {
         return Ok(body);
     };
     let limit = limits.max_input_size;
-    let paragraph_styles = join_output(
-        state
-            .paragraphs
-            .iter()
-            .map(|style| Ok(paragraph_style(style))),
-        "\n",
-        limit,
-        false,
-    )?;
-    let character_styles = join_output(
-        state
-            .characters
-            .iter()
-            .map(|style| Ok(character_style(style))),
-        "\n",
-        limit,
-        false,
-    )?;
+    let mut par_list: Vec<&str> = state.paragraphs.iter().map(String::as_str).collect();
+    par_list.sort_cold();
+    par_list.dedup();
+    let mut paragraph_styles = String::new();
+    let mut first = true;
+    for style in par_list {
+        push_joined(
+            &mut paragraph_styles,
+            &mut first,
+            &paragraph_style(style),
+            "\n",
+            limit,
+            false,
+        )?;
+    }
+    let mut char_list: Vec<&str> = state.characters.iter().map(String::as_str).collect();
+    char_list.sort_cold();
+    char_list.dedup();
+    let mut character_styles = String::new();
+    let mut first = true;
+    for style in char_list {
+        push_joined(
+            &mut character_styles,
+            &mut first,
+            &character_style(style),
+            "\n",
+            limit,
+            false,
+        )?;
+    }
     let hyperlinks = state.hyperlinks()?;
-    let objects = join_output(state.objects.iter().map(|style| {
+    let mut obj_list: Vec<&str> = state.objects.iter().map(String::as_str).collect();
+    obj_list.sort_cold();
+    obj_list.dedup();
+    let mut objects = String::new();
+    let mut first = true;
+    for style in obj_list {
         let name = xml(style);
-        Ok(format!("<ObjectStyle Self=\"ObjectStyle/{name}\" Name=\"{name}\">\n  <Properties>\n    <BasedOn type=\"string\">$ID/None</BasedOn>\n  </Properties>\n</ObjectStyle>"))
-    }), "\n", limit, false)?;
+        let entry = weavon_data::concat5(
+            "<ObjectStyle Self=\"ObjectStyle/",
+            &name,
+            "\" Name=\"",
+            &name,
+            "\">\n  <Properties>\n    <BasedOn type=\"string\">$ID/None</BasedOn>\n  </Properties>\n</ObjectStyle>",
+        );
+        push_joined(&mut objects, &mut first, &entry, "\n", limit, false)?;
+    }
     let state = RefCell::new(state);
     let mut scope = meta_to_context(
         &doc.meta,
@@ -154,18 +178,18 @@ fn combine(prefix: &str, style: &str) -> String {
     } else if style.is_empty() {
         prefix.into()
     } else {
-        format!("{prefix} > {style}")
+        weavon_data::concat3(prefix, " > ", style)
     }
 }
 
 struct Renderer<'a> {
     context: &'a mut Context,
     options: &'a WriterOptions,
-    paragraphs: BTreeSet<String>,
-    characters: BTreeSet<String>,
+    paragraphs: Vec<String>,
+    characters: Vec<String>,
     links: Vec<String>,
     link_budget: u64,
-    objects: BTreeSet<String>,
+    objects: Vec<String>,
 }
 
 impl Renderer<'_> {
@@ -175,7 +199,12 @@ impl Renderer<'_> {
 
     fn blocks(&mut self, blocks: &[Block], prefix: &str) -> Result<String> {
         let limit = self.limit();
-        join_paragraphs(blocks.iter().map(|block| self.block(block, prefix)), limit)
+        let mut out = String::new();
+        for block in blocks {
+            let part = self.block(block, prefix)?;
+            append_paragraph(&mut out, &part, limit)?;
+        }
+        Ok(out)
     }
 
     fn block(&mut self, block: &Block, prefix: &str) -> Result<String> {
@@ -197,7 +226,7 @@ impl Renderer<'_> {
             Block::CodeBlock(b) => {
                 let (_, code) = &**b;
                 let payload = if code.ends_with('\n') {
-                    format!("{code}    ")
+                    weavon_data::concat2(code, "    ")
                 } else {
                     code.to_string()
                 };
@@ -224,9 +253,9 @@ impl Renderer<'_> {
                         items,
                         "",
                         None,
-                    );
-                    let rest = self.blocks(rest, prefix);
-                    return join_paragraphs([heading, rest], self.limit());
+                    )?;
+                    let rest = self.blocks(rest, prefix)?;
+                    return join_two(&heading, &rest, PARAGRAPH_BREAK, self.limit(), true);
                 }
                 self.blocks(blocks, prefix)
             }
@@ -241,25 +270,25 @@ impl Renderer<'_> {
             }
             Block::DefinitionList(items) => {
                 let limit = self.limit();
-                join_paragraphs(
-                    items.iter().map(|(term, defs)| {
-                        let title =
-                            self.paragraph(&combine(prefix, "DefListTerm"), "", term, "", None)?;
-                        let defs = join_paragraphs(
-                            defs.iter()
-                                .map(|def| self.blocks(def, &combine(prefix, "DefListDef"))),
-                            limit,
-                        )?;
-                        join_paragraphs([Ok(title), Ok(defs)], limit)
-                    }),
-                    limit,
-                )
+                let mut out = String::new();
+                for (term, defs) in items {
+                    let title =
+                        self.paragraph(&combine(prefix, "DefListTerm"), "", term, "", None)?;
+                    let mut defs_out = String::new();
+                    for def in defs {
+                        let part = self.blocks(def, &combine(prefix, "DefListDef"))?;
+                        append_paragraph(&mut defs_out, &part, limit)?;
+                    }
+                    let entry = join_two(&title, &defs_out, PARAGRAPH_BREAK, limit, true)?;
+                    append_paragraph(&mut out, &entry, limit)?;
+                }
+                Ok(out)
             }
             Block::Figure(b) => {
                 let (_, caption, blocks) = &**b;
                 let body = self.blocks_as(blocks, &combine(prefix, "Figure"))?;
                 let caption = self.blocks_as(&caption.long, &combine(prefix, "Caption"))?;
-                join_paragraphs([Ok(body), Ok(caption)], self.limit())
+                join_two(&body, &caption, PARAGRAPH_BREAK, self.limit(), true)
             }
             Block::Table(table) => self.table(table, prefix),
             Block::RawBlock(b) if b.0 == "icml" => {
@@ -273,15 +302,17 @@ impl Renderer<'_> {
 
     fn blocks_as(&mut self, blocks: &[Block], style: &str) -> Result<String> {
         let limit = self.limit();
-        join_paragraphs(
-            blocks.iter().map(|block| match block {
+        let mut out = String::new();
+        for block in blocks {
+            let part = match block {
                 Block::Plain(items) | Block::Para(items) => {
-                    self.paragraph(style, "", items, "", None)
+                    self.paragraph(style, "", items, "", None)?
                 }
-                _ => self.block(block, style),
-            }),
-            limit,
-        )
+                _ => self.block(block, style)?,
+            };
+            append_paragraph(&mut out, &part, limit)?;
+        }
+        Ok(out)
     }
 
     fn list(
@@ -307,48 +338,42 @@ impl Renderer<'_> {
             _ => "",
         };
         let limit = self.limit();
-        join_paragraphs(
-            items.iter().enumerate().map(|(index, blocks)| {
-                let mut label = if index == 0 {
-                    combine(&base, "first")
-                } else {
-                    base.clone()
+        let mut out = String::new();
+        for (index, blocks) in items.iter().enumerate() {
+            let mut label = if index == 0 {
+                combine(&base, "first")
+            } else {
+                base.clone()
+            };
+            if start != 1 {
+                label = combine(&label, &format!("beginsWith-{start}"));
+            }
+            label = combine(&label, number_style);
+            let mut rendered = String::new();
+            let mut first = true;
+            for block in blocks {
+                let text = match block {
+                    Block::Plain(items) | Block::Para(items) if first => {
+                        let style = if matches!(block, Block::Para(_)) {
+                            combine(&label, "Paragraph")
+                        } else {
+                            label.clone()
+                        };
+                        let text =
+                            self.paragraph(&style, "", items, "", (index == 0).then_some(start))?;
+                        first = false;
+                        text
+                    }
+                    Block::Plain(_) | Block::Para(_) => {
+                        self.block(block, &combine(&base, "subParagraph"))?
+                    }
+                    _ => self.block(block, &base)?,
                 };
-                if start != 1 {
-                    label = combine(&label, &format!("beginsWith-{start}"));
-                }
-                label = combine(&label, number_style);
-                let mut rendered = String::new();
-                let mut first = true;
-                for block in blocks {
-                    let text = match block {
-                        Block::Plain(items) | Block::Para(items) if first => {
-                            let style = if matches!(block, Block::Para(_)) {
-                                combine(&label, "Paragraph")
-                            } else {
-                                label.clone()
-                            };
-                            let text = self.paragraph(
-                                &style,
-                                "",
-                                items,
-                                "",
-                                (index == 0).then_some(start),
-                            )?;
-                            first = false;
-                            text
-                        }
-                        Block::Plain(_) | Block::Para(_) => {
-                            self.block(block, &combine(&base, "subParagraph"))?
-                        }
-                        _ => self.block(block, &base)?,
-                    };
-                    append_paragraph(&mut rendered, &text, limit)?;
-                }
-                Ok(rendered)
-            }),
-            limit,
-        )
+                append_paragraph(&mut rendered, &text, limit)?;
+            }
+            append_paragraph(&mut out, &rendered, limit)?;
+        }
+        Ok(out)
     }
 
     fn paragraph(
@@ -361,7 +386,9 @@ impl Renderer<'_> {
     ) -> Result<String> {
         let limit = self.limit();
         check_output(style.len().saturating_add(id.len()), limit)?;
-        self.paragraphs.insert(style.into());
+        if !self.paragraphs.iter().any(|p| p == style) {
+            self.paragraphs.push(style.into());
+        }
         let mut runs = Runs::new(limit);
         if (style.contains("subParagraph")
             || style.contains("Footnote") && style.ends_with("Paragraph"))
@@ -378,7 +405,7 @@ impl Renderer<'_> {
         let mut attrs = if style.is_empty() {
             String::from("AppliedParagraphStyle=\"\"")
         } else {
-            format!("AppliedParagraphStyle=\"ParagraphStyle/{style}\"")
+            weavon_data::concat3("AppliedParagraphStyle=\"ParagraphStyle/", &style, "\"")
         };
         if let Some(start) = start {
             attrs.push_str(" NumberingContinue=\"false\"");
@@ -388,9 +415,15 @@ impl Renderer<'_> {
         }
         let body = self.runs(runs, id)?;
         let output = if body.is_empty() {
-            format!("<ParagraphStyleRange {attrs}>\n</ParagraphStyleRange>")
+            weavon_data::concat3("<ParagraphStyleRange ", &attrs, ">\n</ParagraphStyleRange>")
         } else {
-            format!("<ParagraphStyleRange {attrs}>\n{body}\n</ParagraphStyleRange>")
+            weavon_data::concat5(
+                "<ParagraphStyleRange ",
+                &attrs,
+                ">\n",
+                &body,
+                "\n</ParagraphStyleRange>",
+            )
         };
         check_output(output.len(), limit)?;
         Ok(output)
@@ -524,7 +557,7 @@ impl Renderer<'_> {
                 };
                 runs.push(Run::Text(
                     style,
-                    xml(&format!("{delimiter}{tex}{delimiter}")),
+                    xml(&weavon_data::concat3(delimiter, tex, delimiter)),
                 ))?;
                 runs.push(Run::Boundary)?;
             }
@@ -594,8 +627,10 @@ impl Renderer<'_> {
                         NORMAL.into()
                     } else {
                         let name = style.name();
-                        self.characters.insert(name.clone());
-                        format!("CharacterStyle/{name}")
+                        if !self.characters.contains(&name) {
+                            self.characters.push(name.clone());
+                        }
+                        weavon_data::concat2("CharacterStyle/", &name)
                     };
                     let rendered = format!(
                         "  <CharacterStyleRange AppliedCharacterStyle=\"{name}\">\n{anchor}{destination}    <Content>{text}</Content>\n  </CharacterStyleRange>"
@@ -632,22 +667,42 @@ impl Renderer<'_> {
     }
 
     fn hyperlinks(&self) -> Result<String> {
-        join_output(self.links.iter().enumerate().rev().map(|(index, url)| {
+        let mut out = String::new();
+        let mut first = true;
+        let limit = self.limit();
+        for (index, url) in self.links.iter().enumerate().rev() {
             let i = index + 1;
             let name = xml(url);
             let (declaration, target) = if url.starts_with('#') {
-                (String::new(), format!("HyperlinkTextDestination/{name}"))
+                (
+                    String::new(),
+                    weavon_data::concat2("HyperlinkTextDestination/", &name),
+                )
             } else {
-                let target = format!("HyperlinkURLDestination/{}", name.replace(':', "%3a"));
-                (format!("<HyperlinkURLDestination Self=\"{target}\" Name=\"link\" DestinationURL=\"{name}\" DestinationUniqueKey=\"1\" />\n"), target)
+                let target =
+                    weavon_data::concat2("HyperlinkURLDestination/", &(name.replace(':', "%3a")));
+                (
+                    weavon_data::concat5(
+                        "<HyperlinkURLDestination Self=\"",
+                        &target,
+                        "\" Name=\"link\" DestinationURL=\"",
+                        &name,
+                        "\" DestinationUniqueKey=\"1\" />\n",
+                    ),
+                    target,
+                )
             };
-            Ok(format!("{declaration}<Hyperlink Self=\"uf-{i}\" Name=\"{name}\" Source=\"htss-{i}\" Visible=\"false\" DestinationUniqueKey=\"1\">\n  <Properties>\n    <BorderColor type=\"enumeration\">Black</BorderColor>\n    <Destination type=\"object\">{target}</Destination>\n  </Properties>\n</Hyperlink>"))
-        }), "\n", self.limit(), false)
+            let entry = format!(
+                "{declaration}<Hyperlink Self=\"uf-{i}\" Name=\"{name}\" Source=\"htss-{i}\" Visible=\"false\" DestinationUniqueKey=\"1\">\n  <Properties>\n    <BorderColor type=\"enumeration\">Black</BorderColor>\n    <Destination type=\"object\">{target}</Destination>\n  </Properties>\n</Hyperlink>"
+            );
+            push_joined(&mut out, &mut first, &entry, "\n", limit, false)?;
+        }
+        Ok(out)
     }
 
     fn table(&mut self, table: &Table, prefix: &str) -> Result<String> {
         let head = table.head.rows.len();
-        let rows: Vec<_> = super::rows(table).collect();
+        let rows = super::rows(table);
         let columns = table.col_specs.len();
         let table_style = xml(table.attr.get("custom-style").unwrap_or("Table"));
         let mut output = format!(
@@ -719,10 +774,14 @@ impl Renderer<'_> {
     }
 
     fn image(&mut self, attr: &Attr, url: &str) -> String {
-        self.characters.insert(String::new());
+        if !self.characters.iter().any(String::is_empty) {
+            self.characters.push(String::new());
+        }
         let object = attr.get("object-style").map_or_else(String::new, |style| {
-            self.objects.insert(style.to_owned());
-            format!(" AppliedObjectStyle=\"ObjectStyle/{}\"", xml(style))
+            if !self.objects.iter().any(|o| o == style) {
+                self.objects.push(style.to_owned());
+            }
+            weavon_data::concat3(" AppliedObjectStyle=\"ObjectStyle/", &(xml(style)), "\"")
         });
         let (width, height) = match super::resource::fetch(url, self.context) {
             Ok(bytes) => {
@@ -812,11 +871,15 @@ impl Renderer<'_> {
             let uri = if url.contains("://") {
                 xml(url)
             } else {
-                format!("file:{}", xml(url))
+                weavon_data::concat2("file:", &(xml(url)))
             };
             (
                 String::new(),
-                format!("\n        <Link Self=\"ueb\" LinkResourceURI=\"{uri}\" />"),
+                weavon_data::concat3(
+                    "\n        <Link Self=\"ueb\" LinkResourceURI=\"",
+                    &uri,
+                    "\" />",
+                ),
             )
         };
         let _ = write!(
@@ -918,10 +981,7 @@ fn math_text_runs(text: &str, style: Style, runs: &mut Runs) -> Result<()> {
     Ok(())
 }
 
-fn join_paragraphs(parts: impl IntoIterator<Item = Result<String>>, limit: u64) -> Result<String> {
-    join_output(parts, PARAGRAPH_BREAK, limit, true)
-}
-
+#[inline(never)]
 fn append_paragraph(output: &mut String, text: &str, limit: u64) -> Result<()> {
     if !text.is_empty() {
         if !output.is_empty() {
@@ -1108,7 +1168,11 @@ fn paragraph_style(style: &str) -> String {
     .into_iter()
     .find(|(name, _)| style.split(" > ").any(|part| part == *name))
     .map_or_else(String::new, |(_, format)| {
-        format!("\n    <NumberingFormat type=\"string\">{format}</NumberingFormat>")
+        weavon_data::concat3(
+            "\n    <NumberingFormat type=\"string\">",
+            format,
+            "</NumberingFormat>",
+        )
     });
     format!(
         "<ParagraphStyle Self=\"ParagraphStyle/{name}\" Name=\"{name}\"{props}>\n  <Properties>\n    <BasedOn type=\"object\">{BASE}</BasedOn>{font}{tabs}{numbers}\n  </Properties>\n</ParagraphStyle>"

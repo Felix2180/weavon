@@ -5,16 +5,14 @@
 //! formatting, so that a PPTX file round-trips the inline content that the
 //! writer emits.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use weavon_archive::opc::Relationship;
 use weavon_archive::xml::{XmlElement, XmlLimits, XmlNode};
 use weavon_ast::{
     Attr, Block, Inline, ListAttributes, ListNumberDelim, ListNumberStyle, MathType, Target, Text,
 };
 
-use crate::package::{A, internal_target, rel_attr};
+use crate::package::{A, RelIndex, internal_target, rel_attr};
 
 const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const MATH: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
@@ -26,9 +24,9 @@ const KNOWN_REQUIREMENTS: [&str; 2] = ["a14", "m"];
 pub(super) struct RichText<'a> {
     /// The slide part, for internal relationship targets.
     pub path: &'a str,
-    pub rels: &'a HashMap<String, Relationship>,
+    pub rels: &'a RelIndex,
     /// The slide number for each slide part, for slide-jump links.
-    pub slides: &'a HashMap<String, usize>,
+    pub slides: &'a [(String, usize)],
     pub xml_limits: XmlLimits,
     pub max_depth: usize,
     pub native: bool,
@@ -243,7 +241,12 @@ impl RichText<'_> {
         if !action.contains("hlinksldjump") {
             return None;
         }
-        let number = self.slides.get(&internal_target(self.path, rel)?)?;
+        let target = internal_target(self.path, rel)?;
+        let number = self
+            .slides
+            .iter()
+            .find(|(k, _)| k == &target)
+            .map(|(_, n)| n)?;
         Some((id.into(), format!("#slide-{number}").into()))
     }
 }

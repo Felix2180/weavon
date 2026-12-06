@@ -1,16 +1,14 @@
-use std::collections::{HashMap, HashSet};
-
 use weavon_ast::{Attr, Block, Inline, Meta, MetaValue, Pandoc, Row, Target};
 use weavon_core::shared::stringify;
-use weavon_core::{Error, LogMessage, Result, SourcePos};
+use weavon_core::{LogMessage, Result, SourcePos};
 
 use super::inlines::words;
 use super::{Parser, Reference, TargetDef, attr, key, str_inline, too_large};
 
 #[derive(Default)]
 struct Active {
-    substitutions: HashSet<String>,
-    notes: HashSet<String>,
+    substitutions: Vec<String>,
+    notes: Vec<String>,
 }
 
 fn reference_index(inline: &Inline) -> Option<usize> {
@@ -106,7 +104,7 @@ struct Resolver<'p, 'a> {
     parser: &'p mut Parser<'a>,
     active: Active,
     in_block_substitution: bool,
-    citation_names: HashMap<String, String>,
+    citation_names: Vec<(String, String)>,
     remaining: usize,
 }
 
@@ -261,17 +259,18 @@ impl Resolver<'_, '_> {
                             } else {
                                 format!("{:?} ", pos.source)
                             };
-                            return Err(Error::Parse(format!(
+                            return Err(crate::parse_err_fmt(format_args!(
                                 "Error at {location}(line {}, column 1):\nunexpected end of input\nexpecting end of input\n\n^",
                                 pos.line
-                            ).into()));
+                            )));
                         };
                         let url = self.url(None, Some(target), &pos);
                         inline = Inline::link(Attr::default(), label, Target::new(url, ""));
                     }
                     Reference::Note(label) => {
                         let name = key(&label);
-                        if let Some(id) = self.citation_names.get(&name) {
+                        if let Some((_, id)) = self.citation_names.iter().rfind(|(k, _)| *k == name)
+                        {
                             inline = Inline::link(
                                 attr("", &["citation"]),
                                 vec![str_inline(format!("[{label}]"))],
@@ -285,17 +284,14 @@ impl Resolver<'_, '_> {
                             let note = if repeated {
                                 None
                             } else if name == "#" || name == "*" {
-                                self.parser
-                                    .auto_notes
-                                    .get_mut(&name)
-                                    .and_then(|notes| notes.pop_front())
+                                self.parser.auto_notes[usize::from(name == "*")].pop_front()
                             } else {
                                 self.parser.notes.get(&name).cloned()
                             };
                             inline = if let Some(mut note) = note {
-                                self.active.notes.insert(name.clone());
+                                self.active.notes.push(name.clone());
                                 self.blocks(&mut note, depth + 1)?;
-                                self.active.notes.remove(&name);
+                                self.active.notes.pop();
                                 Inline::Note(note)
                             } else {
                                 if !repeated {
@@ -396,7 +392,7 @@ impl Resolver<'_, '_> {
         depth: usize,
     ) -> Result<Option<Vec<Block>>> {
         let key = key(name);
-        if !self.active.substitutions.insert(key.clone()) {
+        if self.active.substitutions.contains(&key) {
             self.parser
                 .context
                 .report(LogMessage::CircularReference(name.into(), pos.clone()));
@@ -405,6 +401,7 @@ impl Resolver<'_, '_> {
                 vec![str_inline(format!("|{name}|"))],
             )])]));
         }
+        self.active.substitutions.push(key.clone());
         let content = if let Some(mut blocks) = self.parser.substitutions.get(&key).cloned() {
             if let [Block::Para(inlines) | Block::Plain(inlines)] = blocks.as_mut_slice()
                 && !matches!(inlines.as_slice(), [inline] if reference_index(inline).is_some())
@@ -419,22 +416,23 @@ impl Resolver<'_, '_> {
         } else {
             None
         };
-        self.active.substitutions.remove(&key);
+        self.active.substitutions.pop();
         Ok(content)
     }
 
     fn url(&mut self, name: Option<&str>, first: Option<TargetDef>, pos: &SourcePos) -> String {
-        let mut seen = HashSet::new();
+        let mut seen: Vec<String> = Vec::new();
         let mut next = name.map(str::to_owned);
         let mut target = first;
         for _ in 0..self.parser.context.limits.max_nesting_depth.min(128) {
             if let Some(key) = next.take() {
-                if !seen.insert(key.clone()) {
+                if seen.contains(&key) {
                     self.parser
                         .context
                         .report(LogMessage::CircularReference(key.into(), pos.clone()));
                     return String::new();
                 }
+                seen.push(key.clone());
                 target = self.parser.targets.get(&key).cloned();
             }
             match target.take() {
@@ -450,16 +448,14 @@ impl Resolver<'_, '_> {
 
 fn promote(blocks: &mut Vec<Block>) -> Meta {
     let mut meta = Meta::default();
-    let mut counts = HashMap::new();
-    for block in blocks.iter() {
-        if let Block::Header(b) = block {
-            *counts.entry(b.0).or_insert(0) += 1;
-        }
-    }
     let mut promoted = 0;
     for name in ["title", "subtitle"] {
         if let Some(Block::Header(b)) = blocks.first()
-            && counts.get(&b.0) == Some(&1)
+            && blocks
+                .iter()
+                .filter(|block| matches!(block, Block::Header(h) if h.0 == b.0))
+                .count()
+                == 1
             && let Block::Header(b) = blocks.remove(0)
         {
             let (_, _, inlines) = *b;

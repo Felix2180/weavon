@@ -55,9 +55,9 @@ pub fn convert_office_text(
         spaces_emitted: 0,
         max_spaces,
         fodt_image_count: 0,
-        list_next_by_style: HashMap::new(),
-        list_next_by_id: HashMap::new(),
-        last_list_next: HashMap::new(),
+        list_next_by_style: Vec::new(),
+        list_next_by_id: Vec::new(),
+        last_list_next: Vec::new(),
     };
 
     conv.collect_bookmarks(office_text)?;
@@ -86,11 +86,11 @@ struct Converter<'a, 'b> {
     max_spaces: usize,
     fodt_image_count: usize,
     /// Tracks next item number for `(list_style_name, level)` for `continue-numbering`.
-    list_next_by_style: HashMap<(String, usize), i64>,
+    list_next_by_style: Vec<((String, usize), i64)>,
     /// Tracks next item number by list `xml:id` for `continue-list`.
-    list_next_by_id: HashMap<String, i64>,
+    list_next_by_id: Vec<(String, i64)>,
     /// Fallback last list next number by level.
-    last_list_next: HashMap<usize, i64>,
+    last_list_next: Vec<(usize, i64)>,
 }
 
 enum RawBlock {

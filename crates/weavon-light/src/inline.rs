@@ -1,5 +1,3 @@
-use std::collections::{BTreeMap, BTreeSet};
-
 use weavon_ast::{Attr, Block, Format as RawFormat, Inline, MathType, QuoteType, Target};
 use weavon_core::{Extension, ReaderOptions, Result, shared};
 
@@ -67,12 +65,31 @@ struct Opener {
 
 #[derive(Default)]
 struct Matches {
-    positions: BTreeMap<char, (Vec<usize>, usize)>,
+    positions: [(Vec<usize>, usize); 18],
     equals: (Vec<usize>, usize),
     underscores: (Vec<usize>, usize),
     math_closers: [(Vec<usize>, usize); 2],
-    raw_closers: BTreeMap<char, (Vec<usize>, usize)>,
+    raw_closers: [(Vec<usize>, usize); 3],
     muse_literal_closers: (Vec<usize>, usize),
+}
+
+fn pos_slot(ch: char) -> Option<usize> {
+    const CHARS: &[u8; 18] = b"<({[\n)}]>!@;'`\"#=\x7e";
+    if ch.is_ascii() {
+        let b = ch as u8;
+        CHARS.iter().position(|&c| c == b)
+    } else {
+        None
+    }
+}
+
+fn raw_closer_slot(ch: char) -> Option<usize> {
+    match ch {
+        '`' => Some(0),
+        '\'' => Some(1),
+        '"' => Some(2),
+        _ => None,
+    }
 }
 
 impl Matches {
@@ -88,8 +105,8 @@ impl Matches {
             if ch == '_' && tail.starts_with('_') {
                 matches.underscores.0.push(offset);
             }
-            if "<({[\n)}]>!@;'`\"#=\u{7e}".contains(ch) {
-                matches.positions.entry(ch).or_default().0.push(offset);
+            if let Some(slot) = pos_slot(ch) {
+                matches.positions[slot].0.push(offset);
             }
             if format == Format::Muse && ch == '<' && tail.starts_with("/literal>") {
                 matches.muse_literal_closers.0.push(offset);
@@ -101,15 +118,13 @@ impl Matches {
                     _ => {}
                 }
             }
-            if format == Format::T2t && matches!(ch, '`' | '\'' | '"') && previous != Some(ch) {
+            if format == Format::T2t
+                && let Some(slot) = raw_closer_slot(ch)
+                && previous != Some(ch)
+            {
                 let length = 1 + tail.bytes().take_while(|&byte| byte == ch as u8).count();
                 if length > 2 || length == 2 && previous.is_some_and(|c| !markup_space(c)) {
-                    matches
-                        .raw_closers
-                        .entry(ch)
-                        .or_default()
-                        .0
-                        .push(offset + length - 2);
+                    matches.raw_closers[slot].0.push(offset + length - 2);
                 }
             }
             previous = Some(ch);
@@ -118,7 +133,7 @@ impl Matches {
     }
 
     fn next(&mut self, ch: char, start: usize) -> Option<usize> {
-        let (positions, cursor) = self.positions.get_mut(&ch)?;
+        let (positions, cursor) = &mut self.positions[pos_slot(ch)?];
         advance(positions, cursor, start)
     }
 
@@ -131,7 +146,7 @@ impl Matches {
     }
 
     fn raw_close(&mut self, ch: char, start: usize) -> Option<usize> {
-        let (positions, cursor) = self.raw_closers.get_mut(&ch)?;
+        let (positions, cursor) = &mut self.raw_closers[raw_closer_slot(ch)?];
         advance(positions, cursor, start)
     }
 }
@@ -143,13 +158,38 @@ fn advance(positions: &[usize], cursor: &mut usize, start: usize) -> Option<usiz
     positions.get(*cursor).copied()
 }
 
+#[derive(Default)]
+pub(crate) struct StrMap<'a>(Vec<(&'a str, &'a str)>);
+
+impl<'a> StrMap<'a> {
+    pub(crate) fn insert(&mut self, key: &'a str, value: &'a str) {
+        if let Some((_, existing)) = self.0.iter_mut().find(|(k, _)| *k == key) {
+            *existing = value;
+        } else {
+            self.0.push((key, value));
+        }
+    }
+
+    pub(crate) fn get(&self, key: &str) -> Option<&&'a str> {
+        self.0.iter().find(|(k, _)| *k == key).map(|(_, v)| v)
+    }
+
+    pub(crate) fn get_key_value(&self, key: &str) -> Option<(&&'a str, &&'a str)> {
+        self.0.iter().find(|(k, _)| *k == key).map(|(k, v)| (k, v))
+    }
+
+    pub(crate) fn contains_key(&self, key: &str) -> bool {
+        self.0.iter().any(|(k, _)| *k == key)
+    }
+}
+
 pub(crate) struct Parser<'a> {
     pub(crate) format: Format,
     pub(crate) options: &'a ReaderOptions,
     pub(crate) limit: usize,
-    pub(crate) notes: BTreeMap<&'a str, &'a str>,
-    pub(crate) links: BTreeMap<&'a str, &'a str>,
-    pub(crate) active: BTreeSet<&'a str>,
+    pub(crate) notes: StrMap<'a>,
+    pub(crate) links: StrMap<'a>,
+    pub(crate) active: Vec<&'a str>,
     pub(crate) budget: usize,
     pub(crate) decode_entities: bool,
     pub(crate) t2t_macros: Option<&'a T2tMacros>,
@@ -253,8 +293,10 @@ pub(crate) fn attributes(mut text: &str) -> (Attr, &str) {
                         1,
                     )
                 };
-                attr.attributes
-                    .push(("style".into(), format!("text-align:{align};").into()));
+                attr.attributes.push((
+                    "style".into(),
+                    weavon_data::concat3("text-align:", align, ";").into(),
+                ));
                 text = &text[width..];
                 continue;
             }
@@ -622,7 +664,9 @@ impl Parser<'_> {
         while let Some(event) = work.pop() {
             let (x, depth) = match event {
                 Work::Leave(id) => {
-                    self.active.remove(id);
+                    if let Some(pos) = self.active.iter().position(|&item| item == id) {
+                        self.active.swap_remove(pos);
+                    }
                     continue;
                 }
                 Work::Inline(x, depth) => (x, depth),
@@ -639,19 +683,21 @@ impl Parser<'_> {
                 None
             };
             if let Some((id, body)) = note {
-                if !self.active.insert(id) {
+                if self.active.contains(&id) {
                     *x = Inline::Str(if self.format == Format::Muse {
                         id.into()
                     } else {
-                        format!("[{id}]").into()
+                        weavon_data::concat3("[", id, "]").into()
                     });
                     continue;
                 }
+                self.active.push(id);
                 let next = depth + 1;
                 check_depth(next, self.limit)?;
-                self.budget = self.budget.checked_sub(body.len().max(1)).ok_or_else(|| {
-                    weavon_core::Error::App("Expanded notes are too large.".into())
-                })?;
+                self.budget = self
+                    .budget
+                    .checked_sub(body.len().max(1))
+                    .ok_or_else(|| crate::app_err("Expanded notes are too large."))?;
                 let mut paragraphs = Vec::new();
                 if self.format == Format::Muse {
                     let mut start = 0;
@@ -911,7 +957,9 @@ impl Parser<'_> {
                 {
                     return Ok(Some((
                         end + 1,
-                        Inline::Str(format!("{} {}", &rest[..len], &text[pos + len..=end]).into()),
+                        Inline::Str(
+                            weavon_data::concat3(&rest[..len], " ", &text[pos + len..=end]).into(),
+                        ),
                     )));
                 }
             }
@@ -1042,9 +1090,10 @@ impl Parser<'_> {
                 "mtime" => &values.mtime,
                 _ => return Ok(None),
             };
-            self.budget = self.budget.checked_sub(value.len()).ok_or_else(|| {
-                weavon_core::Error::App("The input expands to too much text.".into())
-            })?;
+            self.budget = self
+                .budget
+                .checked_sub(value.len())
+                .ok_or_else(|| crate::app_err("The input expands to too much text."))?;
             return Ok(Some((pos + len, Inline::Str(weavon_ast::Text::new(value)))));
         }
         if t2t
@@ -1278,7 +1327,7 @@ impl Parser<'_> {
                     pos + url.len(),
                     Inline::link(
                         Attr::default(),
-                        vec![Inline::Str(format!("mailto:{url}").into())],
+                        vec![Inline::Str(weavon_data::concat2("mailto:", url).into())],
                         Target::new(url, ""),
                     ),
                 )));

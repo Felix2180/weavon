@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::rc::Rc;
@@ -33,7 +32,7 @@ pub(crate) struct Resource {
 pub(crate) struct Fetcher<'a> {
     context: &'a mut Context,
     host: Option<&'a mut dyn Host>,
-    cache: HashMap<(Option<Text>, Text), Fetched>,
+    cache: Vec<((Option<Text>, Text), Fetched)>,
     remaining: u64,
     cache_remaining: u64,
     css_bytes_remaining: u64,
@@ -49,7 +48,7 @@ impl<'a> Fetcher<'a> {
             css_expansions_remaining: MAX_CSS_EXPANSIONS,
             context,
             host,
-            cache: HashMap::new(),
+            cache: Vec::new(),
         }
     }
 
@@ -67,7 +66,7 @@ impl<'a> Fetcher<'a> {
         }
         let hint = hint.filter(|value| !value.is_empty());
         let key = (hint.map(Text::new), Text::new(url));
-        if let Some(result) = self.cache.get(&key) {
+        if let Some((_, result)) = self.cache.iter().find(|(k, _)| k == &key) {
             return Ok(result.clone());
         }
         let result = self.load(url, hint)?;
@@ -77,7 +76,7 @@ impl<'a> Fetcher<'a> {
                 .checked_sub(item.bytes.len() as u64)
                 .ok_or_else(embed_size_error)?;
         }
-        self.cache.insert(key, result.clone());
+        self.cache.push((key, result.clone()));
         Ok(result)
     }
 

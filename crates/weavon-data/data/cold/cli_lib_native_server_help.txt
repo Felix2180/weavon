@@ -1,0 +1,21 @@
+Usage: weavon server [OPTIONS]
+
+Runs the HTTP conversion server. Native mode listens on 127.0.0.1 and serves
+both the Pandoc server endpoints and the Weavon /v1 API routes.
+
+Options:
+      --host ADDR          Listen address (default: 127.0.0.1; alias --bind; use 0.0.0.0 in containers).
+  -p, --port NUMBER        Port number (default: 3030).
+  -t, --timeout NUMBER     Request timeout in seconds (default: 2).
+  -v, --version            Show version information.
+  -h, --help               Show this text.
+
+Native routes:
+  GET  /healthz         Health check
+  GET  /metrics         Prometheus metrics
+  POST /v1/convert      Raw input bytes in, raw output bytes out (PDF too)
+  POST /v1/diff         Semantic diff of two documents
+  POST /v1/chunk        JSON Lines chunks for retrieval
+  POST /v1/lint         Lint findings as SARIF, JSON or text
+
+Use --compat=pandoc-3.14 to turn off the native routes.

@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::io::Read;
 
 use weavon::ast::walk::{VisitorMut, walk_mut};
@@ -278,11 +277,11 @@ pub(crate) fn read_reader_limited(
     reader
         .take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|error| Error::Io(format!("{label}: {error}").into()))?;
+        .map_err(|error| crate::io_err_fmt(format_args!("{label}: {error}")))?;
     if bytes.len() as u64 > max_bytes {
-        return Err(Error::Io(
-            format!("{label}: the input is larger than {max_bytes} bytes").into(),
-        ));
+        return Err(crate::io_err_fmt(format_args!(
+            "{label}: the input is larger than {max_bytes} bytes"
+        )));
     }
     Ok(bytes)
 }
@@ -311,8 +310,8 @@ pub(super) fn read_inputs(
     for path in names {
         if path == "-" {
             if stdin_used {
-                return Err(Error::Io(
-                    "<stdin>: hGetBuf: illegal operation (handle is closed)".into(),
+                return Err(crate::io_err(
+                    "<stdin>: hGetBuf: illegal operation (handle is closed)",
                 ));
             }
             stdin_used = true;
@@ -427,7 +426,7 @@ fn file_scope_prefix(path: &str) -> Text {
 
 struct FileScope<'a> {
     prefix: &'a str,
-    paths: &'a BTreeMap<Text, Text>,
+    paths: &'a [(Text, Text)],
 }
 
 impl FileScope<'_> {
@@ -439,12 +438,16 @@ impl FileScope<'_> {
 
     fn rewrite_target(&self, url: &mut Text) {
         let (path, id) = url.split_once('#').unwrap_or((url, ""));
+        let decoded;
         let prefix = if path.is_empty() {
             self.prefix
-        } else if let Some(prefix) = self.paths.get(percent_decode(path).as_str()) {
-            prefix
         } else {
-            return;
+            decoded = percent_decode(path);
+            if let Some((_, prefix)) = self.paths.iter().rfind(|(k, _)| k.as_str() == decoded) {
+                prefix
+            } else {
+                return;
+            }
         };
         let id = percent_decode(id);
         *url = match (prefix.is_empty(), id.is_empty()) {
@@ -620,14 +623,11 @@ impl InputReader {
                         text.push('\n');
                     }
                     let text = expand_tabs_owned(text, tab_stop, max_len).ok_or_else(|| {
-                        Error::App(
-                            format!(
+                        crate::app_err_fmt(format_args!(
                                 "The tab expansion of {} with --tab-stop={} is larger than {max_len} bytes.",
                                 if name.is_empty() { "<stdin>" } else { name.as_str() },
                                 settings.tab_stop
-                            )
-                            .into(),
-                        )
+                            ))
                     })?;
                     sources.push(Source {
                         name: name.into(),
@@ -640,13 +640,12 @@ impl InputReader {
                 }
                 let sources = sources.0;
                 if settings.file_scope && sources.len() > 1 {
-                    let paths: BTreeMap<_, _> = sources
+                    let paths: Vec<(Text, Text)> = sources
                         .iter()
                         .map(|source| (source.name.clone(), file_scope_prefix(&source.name)))
                         .collect();
                     let mut combined = Pandoc::default();
-                    for source in sources {
-                        let prefix = &paths[&source.name];
+                    for (source, (_, prefix)) in sources.into_iter().zip(&paths) {
                         let mut part =
                             reader.read_text(&Sources(vec![source]), options, context)?;
                         if !matches!(format, "json" | "native") {

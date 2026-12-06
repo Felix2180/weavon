@@ -151,6 +151,18 @@ impl Renderer<'_> {
         out: &mut Xml,
         write: impl FnOnce(&mut Self, &mut Xml) -> Result<()>,
     ) -> Result<()> {
+        let mut write = Some(write);
+        self.tracked_dyn(out, &mut |this, out| {
+            write.take().map_or(Ok(()), |f| f(this, out))
+        })
+    }
+
+    #[inline(never)]
+    fn tracked_dyn(
+        &mut self,
+        out: &mut Xml,
+        write: &mut dyn FnMut(&mut Self, &mut Xml) -> Result<()>,
+    ) -> Result<()> {
         let Some(change) = self.collab.change.take() else {
             return write(self, out);
         };
@@ -530,7 +542,7 @@ fn xsd_date_time(value: &str) -> Option<String> {
         return None;
     }
     let Some(time) = time else {
-        return Some(format!("{date}T00:00:00Z"));
+        return Some(weavon_data::concat2(date, "T00:00:00Z"));
     };
     let (clock, zone) = match time.find(['Z', '+', '-']) {
         Some(index) => time.split_at(index),

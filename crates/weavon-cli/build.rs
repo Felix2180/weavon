@@ -1,8 +1,9 @@
 //! Platform linker flags for the `weavon` CLI binary.
 
+use std::io;
 use std::path::PathBuf;
 
-fn main() -> std::io::Result<()> {
+fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=link/elf-no-eh-frame.ld");
 
@@ -17,14 +18,14 @@ fn main() -> std::io::Result<()> {
         }
     } else if target_os == "linux" && std::env::var("CARGO_CFG_PANIC").as_deref() == Ok("abort") {
         let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
-            .ok_or_else(|| std::io::Error::other("CARGO_MANIFEST_DIR is missing"))?;
+            .ok_or_else(|| io::Error::other("CARGO_MANIFEST_DIR is missing"))?;
         let script = PathBuf::from(manifest_dir)
             .join("link")
             .join("elf-no-eh-frame.ld")
             .canonicalize()?;
-        let script = script.to_str().ok_or_else(|| {
-            std::io::Error::other("link/elf-no-eh-frame.ld path is not valid UTF-8")
-        })?;
+        let script = script
+            .to_str()
+            .ok_or_else(|| io::Error::other("link/elf-no-eh-frame.ld path is not valid UTF-8"))?;
         // With panic = "abort", Linux dist binaries do not unwind through ELF
         // .eh_frame tables; discarding them alongside ICF saves ~1.5-2.0 MB.
         println!("cargo:rustc-link-arg-bin=weavon=-Wl,--icf=all");
@@ -34,6 +35,15 @@ fn main() -> std::io::Result<()> {
             // DT_RELR is supported by musl 1.2+; omit for gnu to keep glibc 2.35 compatibility.
             println!("cargo:rustc-link-arg-bin=weavon=-Wl,-z,pack-relative-relocs");
         }
+    } else if target_os == "windows"
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+        && std::env::var("CARGO_CFG_PANIC").as_deref() == Ok("abort")
+    {
+        // Enable dead-code stripping and identical COMDAT folding on Windows MSVC dist builds.
+        println!("cargo:rustc-link-arg-bin=weavon=/OPT:REF");
+        println!("cargo:rustc-link-arg-bin=weavon=/OPT:ICF=5");
+        println!("cargo:rustc-link-arg-bin=weavon=/INCREMENTAL:NO");
+        println!("cargo:rustc-link-arg-bin=weavon=/DEBUG:NONE");
     }
 
     Ok(())

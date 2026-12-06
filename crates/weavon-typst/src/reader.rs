@@ -5,8 +5,6 @@ mod parser;
 mod spans;
 mod symbols;
 
-use std::collections::BTreeSet;
-
 use weavon_ast::*;
 use weavon_core::shared::{
     CommonmarkIdentifierSet, IdentifierSet, auto_identifier, commonmark_auto_identifier,
@@ -42,7 +40,7 @@ pub(super) fn read(
     let recorder = context
         .span_recorder()
         .map(|recorder| spans::record(&text, &marks, recorder));
-    let mut labels = BTreeSet::new();
+    let mut labels: Vec<weavon_ast::Text> = Vec::new();
     weavon_ast::walk::query_blocks(&doc, |block| {
         let id = match block {
             Block::Header(b) => &b.1.id,
@@ -50,17 +48,19 @@ pub(super) fn read(
             Block::Div(b) => &b.0.id,
             _ => return,
         };
-        if !id.is_empty() {
-            labels.insert(id.clone());
+        if !id.is_empty() && !labels.contains(id) {
+            labels.push(id.clone());
         }
     });
     weavon_ast::walk::query_inlines(&doc, |inline| {
         if let Inline::Span(b) = inline
             && !b.0.id.is_empty()
+            && !labels.contains(&b.0.id)
         {
-            labels.insert(b.0.id.clone());
+            labels.push(b.0.id.clone());
         }
     });
+    labels.sort_cold();
     weavon_ast::walk::walk_mut(&mut doc, &mut References(&labels));
     if options.extensions.contains(Extension::AutoIdentifiers) {
         let mut pandoc = IdentifierSet::new();
@@ -85,7 +85,7 @@ pub(super) fn read(
     Ok(doc)
 }
 
-struct References<'a>(&'a BTreeSet<weavon_ast::Text>);
+struct References<'a>(&'a [weavon_ast::Text]);
 
 impl weavon_ast::walk::VisitorMut for References<'_> {
     fn inline(&mut self, inline: &mut Inline) {
@@ -94,7 +94,7 @@ impl weavon_ast::walk::VisitorMut for References<'_> {
         {
             let (attr, _, target) = &mut **b;
             let id = target.url.trim_start_matches('#');
-            if self.0.contains(id) {
+            if self.0.binary_search_by(|k| k.as_str().cmp(id)).is_ok() {
                 attr.classes[0] = "ref".into();
             } else {
                 *inline = lower::citation(id, CitationMode::NormalCitation, vec![]);

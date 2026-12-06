@@ -20,8 +20,9 @@ impl Highlight {
         let theme = if let Some(file) = &options.highlight_theme {
             Style::from_json(decode(&file.bytes)?).map_err(|e| Error::App(e.into()))?
         } else {
-            Style::builtin(name)
-                .ok_or_else(|| Error::App(format!("Unknown highlight style {name}.").into()))?
+            Style::builtin(name).ok_or_else(|| {
+                crate::app_err_fmt(format_args!("Unknown highlight style {name}."))
+            })?
         };
         let mut registry = Cow::Borrowed(Registry::embedded());
         if !options.syntax_definitions.is_empty() {

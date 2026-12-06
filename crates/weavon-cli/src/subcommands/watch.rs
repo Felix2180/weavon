@@ -12,47 +12,18 @@
 //! A run with `--sandbox` tracks the input files and `weavon.yaml` only,
 //! because the sandbox host reads the other files.
 
-use std::collections::BTreeSet;
 use std::hash::{BuildHasher, DefaultHasher, Hasher, RandomState};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
+use weavon::ast::SortCold as _;
 use weavon::{ConfiguredNativeHost, Error, RecordingHost, Result};
 
 use super::document::note;
 use crate::NativeRun;
 use crate::convert::RunHooks;
-
-pub(super) const USAGE: &str = "\
-Usage: weavon watch INPUT -o OUTPUT [OPTIONS]
-
-Converts INPUT to OUTPUT, and converts it again after each change of a
-file that the conversion read: the input, the x_include files,
-weavon.yaml, the templates, the bibliographies and the other files. A
-failed conversion keeps the last good OUTPUT. Each conversion option of
-weavon applies. With --sandbox, only the input files and weavon.yaml are
-watched.
-
-Options:
-  -o, --output FILE        The output file.
-  -f, --from FORMAT        The input format.
-  -t, --to FORMAT          The output format.
-      --interval MS        The time between two checks for changes. The
-                           default is 250. The smallest value is 50.
-      --once               Convert one time and stop.
-      --max-rebuilds N     Stop after N conversions that follow a change.
-  -s, --standalone         Write a complete document.
-      --clean              Remove raw HTML, attributes and wrappers.
-      --main-content       Keep only the main article of HTML input.
-      --base-url URL       Resolve relative links and images against URL.
-      --profile NAME       Use a profile of weavon.yaml.
-      --trust-config       Trust the paths and filters of weavon.yaml.
-      --diagnostics=human|json|sarif
-                           The form of the diagnostics.
-  -h, --help               Show this text.
-";
 
 /// The default time between two checks for changes.
 const DEFAULT_INTERVAL: Duration = Duration::from_millis(250);
@@ -104,21 +75,29 @@ fn parse(arguments: &[String]) -> Result<WatchOptions> {
             inline
                 .clone()
                 .or_else(|| iter.next().cloned())
-                .ok_or_else(|| option_error(&format!("{name} needs a value.")))
+                .ok_or_else(|| option_error(&weavon_data::concat2(&*name, " needs a value.")))
         };
         match name {
             "--once" => options.once = true,
             "--interval" => {
                 let text = value(name)?;
                 let millis: u64 = text.parse().map_err(|_| {
-                    option_error(&format!("--interval needs milliseconds, not '{text}'."))
+                    option_error(&weavon_data::concat3(
+                        "--interval needs milliseconds, not '",
+                        &text,
+                        "'.",
+                    ))
                 })?;
                 options.interval = Duration::from_millis(millis).max(MIN_INTERVAL);
             }
             "--max-rebuilds" => {
                 let text = value(name)?;
                 let count = text.parse().map_err(|_| {
-                    option_error(&format!("--max-rebuilds needs a number, not '{text}'."))
+                    option_error(&weavon_data::concat3(
+                        "--max-rebuilds needs a number, not '",
+                        &text,
+                        "'.",
+                    ))
                 })?;
                 options.max_rebuilds = Some(count);
             }
@@ -129,9 +108,9 @@ fn parse(arguments: &[String]) -> Result<WatchOptions> {
 }
 
 fn option_error(message: &str) -> Error {
-    Error::Option(
-        format!("weavon watch: {message}\nTry weavon watch --help for more information.").into(),
-    )
+    crate::opt_err_fmt(format_args!(
+        "weavon watch: {message}\nTry weavon watch --help for more information."
+    ))
 }
 
 /// The state of one tracked file or folder.
@@ -269,6 +248,7 @@ struct Prepared {
     inputs: Vec<String>,
 }
 
+#[inline(never)]
 pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let options = parse(arguments)?;
     let mut tracked = Snapshot::new();
@@ -317,7 +297,7 @@ fn report(output: &str, first: bool, started: Instant, tracked: usize, error: Op
         )),
         Some(error) => {
             let kept = if !output.is_empty() && Path::new(output).exists() {
-                format!("kept previous {output}")
+                weavon_data::concat2("kept previous ", output)
             } else {
                 "no output written".to_owned()
             };
@@ -358,7 +338,7 @@ fn build(rest: &[String], previous: &Snapshot) -> Step {
         let skip: Vec<PathBuf> = output
             .map(|output| vec![absolute(Path::new(output))])
             .unwrap_or_default();
-        let mut paths: BTreeSet<PathBuf> = log
+        let mut paths: Vec<PathBuf> = log
             .paths()
             .iter()
             .chain(inputs)
@@ -368,6 +348,8 @@ fn build(rest: &[String], previous: &Snapshot) -> Step {
         if failed {
             paths.extend(previous.iter().map(|(path, _)| path.clone()));
         }
+        paths.sort_cold();
+        paths.dedup();
         snapshot(&paths)
     };
     let prepared = match prepare(rest, &mut host) {
@@ -557,7 +539,7 @@ mod tests {
         let file = dir.join("a.md");
         let missing = dir.join("b.md");
         std::fs::write(&file, "one").unwrap();
-        let paths: BTreeSet<PathBuf> = [file.clone(), missing.clone()].into();
+        let paths: Vec<PathBuf> = vec![file.clone(), missing.clone()];
         let first = snapshot(&paths);
         assert_eq!(first, snapshot(&paths));
         std::fs::write(&file, "two").unwrap();

@@ -72,7 +72,7 @@ pub(super) fn parse<'a>(source: &'a str, name: &str, depth: usize) -> Result<Vec
 pub(super) fn with_source_name(error: Error, name: &str) -> Error {
     match error {
         Error::Parse(message) if !name.is_empty() => {
-            Error::Parse(format!("{name:?} {message}").into())
+            crate::parse_err_fmt(format_args!("{name:?} {message}"))
         }
         error => error,
     }
@@ -85,7 +85,7 @@ pub(super) fn error(source: &str, pos: usize, message: &str) -> Error {
         .rsplit('\n')
         .next()
         .map_or(1, |tail| tail.chars().count() + 1);
-    Error::Parse(format!("(line {line}, column {column}):\n{message}").into())
+    crate::parse_err_fmt(format_args!("(line {line}, column {column}):\n{message}"))
 }
 
 struct Parser<'a> {
@@ -115,8 +115,12 @@ impl<'a> Parser<'a> {
         }
     }
     fn scan(&mut self, predicate: impl Fn(char) -> bool) -> &'a str {
+        self.scan_dyn(&predicate)
+    }
+    #[inline(never)]
+    fn scan_dyn(&mut self, predicate: &dyn Fn(char) -> bool) -> &'a str {
         let start = self.pos;
-        while self.peek().is_some_and(&predicate) {
+        while self.peek().is_some_and(predicate) {
             self.step();
         }
         &self.source[start..self.pos]
@@ -124,7 +128,7 @@ impl<'a> Parser<'a> {
     fn fail(&self, message: &str) -> Error {
         if self.pos == self.source.len() {
             let line = self.source.lines().count() + 2;
-            Error::Parse(format!("(line {line}, column 1):\n{message}").into())
+            crate::parse_err_fmt(format_args!("(line {line}, column 1):\n{message}"))
         } else {
             error(self.source, self.pos, message)
         }

@@ -147,23 +147,25 @@ impl<'a, 'd> State<'a, 'd> {
             Inline::Code(b) => {
                 let (attr, s) = &**b;
                 literal(match f {
-                    Vimdoc if vim_help(s).is_some() => format!("|{}|", vim_help(s).unwrap_or("")),
-                    Textile => format!("@{s}@"),
+                    Vimdoc if vim_help(s).is_some() => {
+                        weavon_data::concat3("|", vim_help(s).unwrap_or(""), "|")
+                    }
+                    Textile => weavon_data::concat3("@", s, "@"),
                     Muse => {
                         if s.contains('=')
                             || s.starts_with(char::is_whitespace)
                             || s.ends_with(char::is_whitespace)
                         {
-                            format!("<code>{s}</code>")
+                            weavon_data::concat3("<code>", s, "</code>")
                         } else {
-                            format!("={s}=")
+                            weavon_data::concat3("=", s, "=")
                         }
                     }
-                    T2t => format!("``{s}``"),
-                    Haddock if attr.has_class("identifier") => format!("'{s}'"),
-                    Haddock if attr.has_class("module") => format!("\"{s}\""),
-                    Haddock => format!("@{}@", escape(f, s)),
-                    Vimdoc => format!("`{s}`"),
+                    T2t => weavon_data::concat3("``", s, "``"),
+                    Haddock if attr.has_class("identifier") => weavon_data::concat3("'", s, "'"),
+                    Haddock if attr.has_class("module") => weavon_data::concat3("\"", s, "\""),
+                    Haddock => weavon_data::concat3("@", &(escape(f, s)), "@"),
+                    Vimdoc => weavon_data::concat3("`", s, "`"),
                     _ => s.to_string(),
                 })
             }
@@ -175,14 +177,14 @@ impl<'a, 'd> State<'a, 'd> {
                 ),
                 Haddock => {
                     if *kind == MathType::DisplayMath {
-                        format!("\\[{s}\\]")
+                        weavon_data::concat3("\\[", s, "\\]")
                     } else {
-                        format!("\\({s}\\)")
+                        weavon_data::concat3("\\(", s, "\\)")
                     }
                 }
-                Vimdoc => format!("`${s}$`"),
-                T2t if *kind == MathType::DisplayMath => format!("$${s}$$"),
-                T2t => format!("${s}$"),
+                Vimdoc => weavon_data::concat3("`$", s, "$`"),
+                T2t if *kind == MathType::DisplayMath => weavon_data::concat3("$$", s, "$$"),
+                T2t => weavon_data::concat3("$", s, "$"),
                 _ => s.to_string(),
             }),
             Inline::RawInline(b) => {
@@ -232,7 +234,7 @@ impl<'a, 'd> State<'a, 'd> {
                 let (attr, xs) = &**b;
                 let mut span = Doc::default();
                 if !attr.id.is_empty() {
-                    span += literal(format!("#{}", attr.id));
+                    span += literal(weavon_data::concat2("#", &(attr.id)));
                     if !xs.is_empty() {
                         span += literal(" ");
                     }
@@ -240,7 +242,7 @@ impl<'a, 'd> State<'a, 'd> {
                 if attr.id.is_empty() || !xs.is_empty() {
                     let open = attr.classes.first().map_or_else(
                         || "<class>".into(),
-                        |class| format!("<class name=\"{class}\">"),
+                        |class| weavon_data::concat3("<class name=\"", class, "\">"),
                     );
                     span += literal(open) + self.inlines(xs)? + literal("</class>");
                 }
@@ -253,7 +255,7 @@ impl<'a, 'd> State<'a, 'd> {
             }
             Inline::Span(b) if f == Haddock && !b.0.id.is_empty() && b.1.is_empty() => {
                 let (attr, _) = &**b;
-                literal(format!("#{}#", attr.id))
+                literal(weavon_data::concat3("#", &(attr.id), "#"))
             }
             Inline::Span(b) => {
                 let (_, xs) = &**b;
@@ -315,7 +317,7 @@ impl<'a, 'd> State<'a, 'd> {
                 None => out += literal(close),
                 Some(XmlNode::Text(text)) => {
                     if self.format == Format::Muse && text.contains(['=', '*', '[', ']']) {
-                        out += literal(format!("<verbatim>{text}</verbatim>"));
+                        out += literal(weavon_data::concat3("<verbatim>", text, "</verbatim>"));
                     } else {
                         out += literal(text);
                     }
@@ -358,7 +360,7 @@ impl<'a, 'd> State<'a, 'd> {
                 if let Inline::Str(text) = x
                     && text.contains(['[', ']'])
                 {
-                    label += literal(format!("<verbatim>{text}</verbatim>"));
+                    label += literal(weavon_data::concat3("<verbatim>", text, "</verbatim>"));
                 } else {
                     label += self.inline(x)?;
                 }
@@ -374,26 +376,34 @@ impl<'a, 'd> State<'a, 'd> {
                 {
                     String::new()
                 } else {
-                    format!("({})", attr.classes.join(" "))
+                    weavon_data::concat3("(", &(attr.classes.join(" ")), ")")
                 };
                 layout::nowrap(
-                    literal(format!("\"{classes}")) + label + literal(format!("\":{url}")),
+                    literal(weavon_data::concat2("\"", &classes))
+                        + label
+                        + literal(format!("\":{url}")),
                 )
             }
             Format::Muse if auto && !url.starts_with("mailto:") || xs.is_empty() => {
-                literal(format!("[[{url}]]"))
+                literal(weavon_data::concat3("[[", url, "]]"))
             }
-            Format::Muse => literal(format!("[[{url}][")) + label + literal("]]"),
-            Format::T2t if auto && url.starts_with("mailto:") => literal(format!("<{plain}>")),
+            Format::Muse => literal(weavon_data::concat3("[[", url, "][")) + label + literal("]]"),
+            Format::T2t if auto && url.starts_with("mailto:") => {
+                literal(weavon_data::concat3("<", &plain, ">"))
+            }
             Format::T2t if auto => literal(&plain),
             Format::T2t => {
                 let url = url.strip_prefix('/').unwrap_or(url);
-                layout::nowrap(literal("[") + label + literal(format!(" {url}]")))
+                layout::nowrap(literal("[") + label + literal(weavon_data::concat3(" ", url, "]")))
             }
-            Format::Haddock if auto && !url.starts_with("mailto:") => literal(format!("<{url}>")),
-            Format::Haddock => layout::nowrap(literal(format!("<{url} ")) + label + literal(">")),
+            Format::Haddock if auto && !url.starts_with("mailto:") => {
+                literal(weavon_data::concat3("<", url, ">"))
+            }
+            Format::Haddock => {
+                layout::nowrap(literal(weavon_data::concat3("<", url, " ")) + label + literal(">"))
+            }
             Format::Vimdoc if let Some(tag) = vim_url(url) => {
-                let help = literal(format!("|{tag}|"));
+                let help = literal(weavon_data::concat3("|", &tag, "|"));
                 if auto || xs.is_empty() {
                     help
                 } else {
@@ -441,24 +451,26 @@ impl<'a, 'd> State<'a, 'd> {
                         value.map_or_else(
                             || "auto".into(),
                             |value| {
-                                dimension_pixels(&value, self.options.dpi)
-                                    .map_or_else(|| value.css(), |pixels| format!("{pixels}px"))
+                                dimension_pixels(&value, self.options.dpi).map_or_else(
+                                    || value.css(),
+                                    |pixels| weavon_data::concat2(&pixels, "px"),
+                                )
                             },
                         )
                     };
                     format!("{{width:{};height:{};}}", css(width), css(height))
                 };
                 if title.is_empty() {
-                    format!("!{style}{url}!")
+                    weavon_data::concat4("!", &style, url, "!")
                 } else {
                     format!("!{style}{url}({title})!")
                 }
             }
             Format::Muse => {
                 if title.is_empty() {
-                    format!("[[{url}]]")
+                    weavon_data::concat3("[[", url, "]]")
                 } else {
-                    format!("[[{url}][{title}]]")
+                    weavon_data::concat5("[[", url, "][", title, "]]")
                 }
             }
             Format::T2t => {
@@ -480,9 +492,9 @@ impl<'a, 'd> State<'a, 'd> {
             }
             Format::Haddock => {
                 if title.is_empty() {
-                    format!("<<{url}>>")
+                    weavon_data::concat3("<<", url, ">>")
                 } else {
-                    format!("<<{url} {title}>>")
+                    weavon_data::concat5("<<", url, " ", title, ">>")
                 }
             }
             _ => String::new(),
@@ -504,7 +516,7 @@ fn muse_verbatim(text: &str) -> bool {
 fn escape(format: Format, s: &str) -> String {
     if format == Format::Muse && muse_verbatim(s) {
         let text = s.replace("</verbatim>", "<</verbatim><verbatim>/verbatim>");
-        return format!("<verbatim>{text}</verbatim>");
+        return weavon_data::concat3("<verbatim>", &text, "</verbatim>");
     }
     let mut out = String::new();
     for c in s.chars() {

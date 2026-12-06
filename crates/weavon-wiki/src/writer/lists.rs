@@ -138,9 +138,15 @@ impl Writer<'_> {
             _ => "*",
         };
         let (line_prefix, nested_prefix) = if self.wiki == Wiki::Doku {
-            (format!("{prefix}  {marker} "), format!("{prefix}  "))
+            (
+                weavon_data::concat4(prefix, "  ", marker, " "),
+                format!("{prefix}  "),
+            )
         } else {
-            (format!("{prefix}{marker} "), format!("{prefix}{marker}"))
+            (
+                weavon_data::concat3(prefix, marker, " "),
+                format!("{prefix}{marker}"),
+            )
         };
         let mut out = String::new();
         for item in items {
@@ -203,7 +209,7 @@ impl Writer<'_> {
         self.depth(depth)?;
         let items = list.items;
         let tag = if list.ordered.is_some() { "ol" } else { "ul" };
-        let mut out = format!("<{tag}");
+        let mut out = weavon_data::concat2("<", tag);
         if let Some(attr) = list.ordered {
             if attr.start != 1 {
                 let _ = write!(out, " start=\"{}\"", attr.start);

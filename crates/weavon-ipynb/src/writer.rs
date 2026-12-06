@@ -1,7 +1,4 @@
-use std::{
-    collections::{BTreeMap, HashMap, hash_map},
-    path::Path,
-};
+use std::{collections::HashSet, path::Path};
 
 use weavon_archive::media::{
     base64_encode, decode_data_uri, decode_percent_bytes, mime_from_extension,
@@ -47,7 +44,7 @@ enum Cell {
     Markdown {
         metadata: Map,
         source: Vec<String>,
-        attachments: BTreeMap<String, Map>,
+        attachments: Vec<(String, Map)>,
         id: String,
     },
     Code {
@@ -99,7 +96,7 @@ pub(crate) fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context
         context,
         options,
         budget: work_limit,
-        emitted_ids: doc
+        reserved_ids: doc
             .blocks
             .iter()
             .filter_map(|block| {
@@ -107,11 +104,12 @@ pub(crate) fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context
                     && cell_kind(block).is_some()
                     && valid_id(&b.0.id)
                 {
-                    return Some((b.0.id.to_string(), false));
+                    return Some(b.0.id.to_string());
                 }
                 None
             })
             .collect(),
+        written_ids: HashSet::new(),
         next_id: 0,
     };
     let mut cells = Vec::new();
@@ -227,96 +225,84 @@ impl BoundedWriter {
         self.push_str(": ")
     }
 
-    fn write_object(
-        &mut self,
-        body: impl FnOnce(&mut Self, &mut bool) -> Result<()>,
-    ) -> Result<()> {
-        self.push('{')?;
-        self.depth += 1;
-        let mut first = true;
-        body(self, &mut first)?;
-        self.depth -= 1;
-        if !first {
-            self.newline_indent(self.depth)?;
+    #[inline(never)]
+    fn begin_elem(&mut self, first: &mut bool) -> Result<()> {
+        if !*first {
+            self.push(',')?;
         }
-        self.push('}')
+        *first = false;
+        self.newline_indent(self.depth)
     }
 
-    fn write_array(&mut self, body: impl FnOnce(&mut Self, &mut bool) -> Result<()>) -> Result<()> {
-        self.push('[')?;
+    #[inline(never)]
+    fn open_container(&mut self, open: char) -> Result<bool> {
+        self.push(open)?;
         self.depth += 1;
-        let mut first = true;
-        body(self, &mut first)?;
+        Ok(true)
+    }
+
+    #[inline(never)]
+    fn close_container(&mut self, close: char, first: bool) -> Result<()> {
         self.depth -= 1;
         if !first {
             self.newline_indent(self.depth)?;
         }
-        self.push(']')
+        self.push(close)
     }
 
     fn write_string_array(&mut self, items: &[String]) -> Result<()> {
-        self.write_array(|w, first| {
-            for item in items {
-                if !*first {
-                    w.push(',')?;
-                }
-                *first = false;
-                w.newline_indent(w.depth)?;
-                w.write_string(item)?;
-            }
-            Ok(())
-        })
+        let mut first = self.open_container('[')?;
+        for item in items {
+            self.begin_elem(&mut first)?;
+            self.write_string(item)?;
+        }
+        self.close_container(']', first)
     }
 
     fn write_notebook(&mut self, notebook: &Notebook) -> Result<()> {
-        self.write_object(|w, first| {
-            w.begin_field(first, "cells")?;
-            w.write_array(|w, first| {
-                for cell in &notebook.cells {
-                    if !*first {
-                        w.push(',')?;
-                    }
-                    *first = false;
-                    w.newline_indent(w.depth)?;
-                    w.write_cell(cell)?;
-                }
-                Ok(())
-            })?;
-            w.begin_field(first, "nbformat")?;
-            w.write_i64(i64::from(notebook.nbformat))?;
-            w.begin_field(first, "nbformat_minor")?;
-            w.write_i64(i64::from(notebook.nbformat_minor))?;
-            w.begin_field(first, "metadata")?;
-            w.write_map(&notebook.metadata)
-        })
+        let mut first = self.open_container('{')?;
+        self.begin_field(&mut first, "cells")?;
+        let mut cell_first = self.open_container('[')?;
+        for cell in &notebook.cells {
+            self.begin_elem(&mut cell_first)?;
+            self.write_cell(cell)?;
+        }
+        self.close_container(']', cell_first)?;
+        self.begin_field(&mut first, "nbformat")?;
+        self.write_i64(i64::from(notebook.nbformat))?;
+        self.begin_field(&mut first, "nbformat_minor")?;
+        self.write_i64(i64::from(notebook.nbformat_minor))?;
+        self.begin_field(&mut first, "metadata")?;
+        self.write_map(&notebook.metadata)?;
+        self.close_container('}', first)
     }
 
     fn write_cell(&mut self, cell: &Cell) -> Result<()> {
-        self.write_object(|w, first| match cell {
+        let mut first = self.open_container('{')?;
+        match cell {
             Cell::Markdown {
                 metadata,
                 source,
                 attachments,
                 id,
             } => {
-                w.begin_field(first, "cell_type")?;
-                w.write_string("markdown")?;
-                w.begin_field(first, "metadata")?;
-                w.write_map(metadata)?;
-                w.begin_field(first, "source")?;
-                w.write_string_array(source)?;
+                self.begin_field(&mut first, "cell_type")?;
+                self.write_string("markdown")?;
+                self.begin_field(&mut first, "metadata")?;
+                self.write_map(metadata)?;
+                self.begin_field(&mut first, "source")?;
+                self.write_string_array(source)?;
                 if !attachments.is_empty() {
-                    w.begin_field(first, "attachments")?;
-                    w.write_object(|w, first| {
-                        for (name, bundle) in attachments {
-                            w.begin_field(first, name)?;
-                            w.write_map(bundle)?;
-                        }
-                        Ok(())
-                    })?;
+                    self.begin_field(&mut first, "attachments")?;
+                    let mut att_first = self.open_container('{')?;
+                    for (name, bundle) in attachments {
+                        self.begin_field(&mut att_first, name)?;
+                        self.write_map(bundle)?;
+                    }
+                    self.close_container('}', att_first)?;
                 }
-                w.begin_field(first, "id")?;
-                w.write_string(id)
+                self.begin_field(&mut first, "id")?;
+                self.write_string(id)?;
             }
             Cell::Code {
                 execution_count,
@@ -325,96 +311,94 @@ impl BoundedWriter {
                 source,
                 id,
             } => {
-                w.begin_field(first, "cell_type")?;
-                w.write_string("code")?;
-                w.begin_field(first, "execution_count")?;
+                self.begin_field(&mut first, "cell_type")?;
+                self.write_string("code")?;
+                self.begin_field(&mut first, "execution_count")?;
                 match execution_count {
-                    Some(n) => w.write_i64(*n)?,
-                    None => w.push_str("null")?,
+                    Some(n) => self.write_i64(*n)?,
+                    None => self.push_str("null")?,
                 }
-                w.begin_field(first, "metadata")?;
-                w.write_map(metadata)?;
-                w.begin_field(first, "outputs")?;
-                w.write_array(|w, first| {
-                    for output in outputs {
-                        if !*first {
-                            w.push(',')?;
-                        }
-                        *first = false;
-                        w.newline_indent(w.depth)?;
-                        w.write_output(output)?;
-                    }
-                    Ok(())
-                })?;
-                w.begin_field(first, "source")?;
-                w.write_string_array(source)?;
-                w.begin_field(first, "id")?;
-                w.write_string(id)
+                self.begin_field(&mut first, "metadata")?;
+                self.write_map(metadata)?;
+                self.begin_field(&mut first, "outputs")?;
+                let mut out_first = self.open_container('[')?;
+                for output in outputs {
+                    self.begin_elem(&mut out_first)?;
+                    self.write_output(output)?;
+                }
+                self.close_container(']', out_first)?;
+                self.begin_field(&mut first, "source")?;
+                self.write_string_array(source)?;
+                self.begin_field(&mut first, "id")?;
+                self.write_string(id)?;
             }
             Cell::Raw {
                 metadata,
                 source,
                 id,
             } => {
-                w.begin_field(first, "cell_type")?;
-                w.write_string("raw")?;
-                w.begin_field(first, "metadata")?;
-                w.write_map(metadata)?;
-                w.begin_field(first, "source")?;
-                w.write_string_array(source)?;
-                w.begin_field(first, "id")?;
-                w.write_string(id)
+                self.begin_field(&mut first, "cell_type")?;
+                self.write_string("raw")?;
+                self.begin_field(&mut first, "metadata")?;
+                self.write_map(metadata)?;
+                self.begin_field(&mut first, "source")?;
+                self.write_string_array(source)?;
+                self.begin_field(&mut first, "id")?;
+                self.write_string(id)?;
             }
-        })
+        }
+        self.close_container('}', first)
     }
 
     fn write_output(&mut self, output: &CellOutput) -> Result<()> {
-        self.write_object(|w, first| match output {
+        let mut first = self.open_container('{')?;
+        match output {
             CellOutput::Stream { name, text } => {
-                w.begin_field(first, "output_type")?;
-                w.write_string("stream")?;
-                w.begin_field(first, "name")?;
-                w.write_string(name)?;
-                w.begin_field(first, "text")?;
-                w.write_string_array(text)
+                self.begin_field(&mut first, "output_type")?;
+                self.write_string("stream")?;
+                self.begin_field(&mut first, "name")?;
+                self.write_string(name)?;
+                self.begin_field(&mut first, "text")?;
+                self.write_string_array(text)?;
             }
             CellOutput::Error {
                 ename,
                 evalue,
                 traceback,
             } => {
-                w.begin_field(first, "output_type")?;
-                w.write_string("error")?;
-                w.begin_field(first, "ename")?;
-                w.write_string(ename)?;
-                w.begin_field(first, "evalue")?;
-                w.write_string(evalue)?;
-                w.begin_field(first, "traceback")?;
-                w.write_string_array(traceback)
+                self.begin_field(&mut first, "output_type")?;
+                self.write_string("error")?;
+                self.begin_field(&mut first, "ename")?;
+                self.write_string(ename)?;
+                self.begin_field(&mut first, "evalue")?;
+                self.write_string(evalue)?;
+                self.begin_field(&mut first, "traceback")?;
+                self.write_string_array(traceback)?;
             }
             CellOutput::ExecuteResult {
                 execution_count,
                 metadata,
                 data,
             } => {
-                w.begin_field(first, "output_type")?;
-                w.write_string("execute_result")?;
-                w.begin_field(first, "execution_count")?;
-                w.write_i64(*execution_count)?;
-                w.begin_field(first, "metadata")?;
-                w.write_map(metadata)?;
-                w.begin_field(first, "data")?;
-                w.write_map(data)
+                self.begin_field(&mut first, "output_type")?;
+                self.write_string("execute_result")?;
+                self.begin_field(&mut first, "execution_count")?;
+                self.write_i64(*execution_count)?;
+                self.begin_field(&mut first, "metadata")?;
+                self.write_map(metadata)?;
+                self.begin_field(&mut first, "data")?;
+                self.write_map(data)?;
             }
             CellOutput::DisplayData { metadata, data } => {
-                w.begin_field(first, "output_type")?;
-                w.write_string("display_data")?;
-                w.begin_field(first, "metadata")?;
-                w.write_map(metadata)?;
-                w.begin_field(first, "data")?;
-                w.write_map(data)
+                self.begin_field(&mut first, "output_type")?;
+                self.write_string("display_data")?;
+                self.begin_field(&mut first, "metadata")?;
+                self.write_map(metadata)?;
+                self.begin_field(&mut first, "data")?;
+                self.write_map(data)?;
             }
-        })
+        }
+        self.close_container('}', first)
     }
 
     fn write_map(&mut self, map: &Map) -> Result<()> {
@@ -582,17 +566,18 @@ struct NotebookWriter<'a> {
     context: &'a mut Context,
     options: &'a WriterOptions,
     budget: usize,
-    // Reserve explicit IDs before generating any. Each value tracks whether the ID was written.
-    emitted_ids: HashMap<String, bool>,
+    // Reserve explicit IDs before generating any; `written_ids` tracks which were emitted.
+    reserved_ids: HashSet<String>,
+    written_ids: HashSet<String>,
     next_id: u64,
 }
 
 impl NotebookWriter<'_> {
     fn id(&mut self, id: &str) -> String {
-        if let Some(emitted) = self.emitted_ids.get_mut(id)
-            && (!*emitted || !self.options.native_features)
+        if self.reserved_ids.contains(id)
+            && (!self.written_ids.contains(id) || !self.options.native_features)
         {
-            *emitted = true;
+            self.written_ids.insert(id.into());
             return id.into();
         }
         let mut bytes = [0; 16];
@@ -603,8 +588,7 @@ impl NotebookWriter<'_> {
         bytes[8] = (bytes[8] & 0x3f) | 0x80;
         loop {
             let id = uuid_text(&bytes);
-            if let hash_map::Entry::Vacant(entry) = self.emitted_ids.entry(id.clone()) {
-                entry.insert(true);
+            if !self.reserved_ids.contains(&id) && self.written_ids.insert(id.clone()) {
                 return id;
             }
             // A deterministic host can return the same bytes on each call.
@@ -668,14 +652,15 @@ impl NotebookWriter<'_> {
     }
 
     fn attrs(&mut self, attr: &Attr, skip_count: bool) -> Result<Map> {
-        attr.attributes
-            .iter()
-            .filter(|(key, _)| !skip_count || key != "execution_count")
-            .map(|(key, value)| {
-                charge(&mut self.budget, key.len())?;
-                Ok((key.to_string(), self.attr_value(value)?))
-            })
-            .collect()
+        let mut out = Vec::with_capacity(attr.attributes.len());
+        for (key, value) in &attr.attributes {
+            if skip_count && key == "execution_count" {
+                continue;
+            }
+            charge(&mut self.budget, key.len())?;
+            out.push((key.to_string(), self.attr_value(value)?));
+        }
+        Ok(out)
     }
 
     fn parse_json(&mut self, source: &str) -> Result<Option<Json>> {
@@ -700,7 +685,7 @@ impl NotebookWriter<'_> {
             meta: Meta::default(),
             blocks: blocks.to_vec(),
         };
-        let mut attachments = BTreeMap::new();
+        let mut attachments: Vec<(String, Map)> = Vec::new();
         let mut status = Ok(());
         walk_inlines_mut(&mut doc, |inline| {
             if let Inline::Image(b) = inline
@@ -708,15 +693,16 @@ impl NotebookWriter<'_> {
                 && !b.2.url.starts_with("data:")
             {
                 let (_, _, target) = &mut **b;
-                if !attachments.contains_key(target.url.as_str()) {
+                if !attachments.iter().any(|(k, _)| k == target.url.as_str()) {
                     status = self.image(&target.url).map(|(mime, data)| {
-                        attachments.insert(target.url.to_string(), vec![(mime, data)]);
+                        attachments.push((target.url.to_string(), vec![(mime, data)]));
                     });
                 }
                 target.url.insert_str(0, "attachment:");
             }
         });
         status?;
+        attachments.sort_cold_by(|a, b| a.0.cmp(&b.0));
         let writer = weavon_markdown_writer::writer("markdown").ok_or_else(budget_error)?;
         let mut options = self.options.clone();
         options.template = None;
@@ -916,12 +902,13 @@ fn meta_json(value: &MetaValue, depth: usize, max_depth: usize) -> Result<Json> 
             }
             Json::Object(fields)
         }
-        MetaValue::MetaList(values) => Json::Array(
-            values
-                .iter()
-                .map(|value| meta_json(value, depth + 1, max_depth))
-                .collect::<Result<_>>()?,
-        ),
+        MetaValue::MetaList(values) => {
+            let mut out = Vec::with_capacity(values.len());
+            for value in values {
+                out.push(meta_json(value, depth + 1, max_depth)?);
+            }
+            Json::Array(out)
+        }
         MetaValue::MetaBool(value) => Json::Bool(*value),
         _ => Json::String(stringify_meta(value).into_string()),
     })

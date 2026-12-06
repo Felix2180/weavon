@@ -561,7 +561,9 @@ impl State<'_> {
                 if !target.is_empty() && !value.is_empty() && name == "footnote:" {
                     let note = self.inline_range(text, index, open + 1, close, depth + 1, false)?;
                     let cost = inline_cost(&note);
-                    self.notes.entry(key.into()).or_insert((note, cost));
+                    if !self.notes.iter().any(|(k, _)| k.as_str() == key) {
+                        self.notes.push((key.into(), (note, cost)));
+                    }
                 }
                 Inline::raw_inline(Format(NOTE.into()), key.into())
             }
@@ -581,7 +583,7 @@ impl State<'_> {
                 }
                 return Ok(Some((close + 1, nodes)));
             }
-            "btn:" => strong_span("button", format!("[{value}]")),
+            "btn:" => strong_span("button", weavon_data::concat3("[", value, "]")),
             "menu:" => strong_span(
                 "menu",
                 std::iter::once(target)
@@ -597,7 +599,7 @@ impl State<'_> {
                 Inline::image(
                     parsed.attr,
                     vec![],
-                    Target::new(format!("./images/icons/{url}.png"), ""),
+                    Target::new(weavon_data::concat3("./images/icons/", &url, ".png"), ""),
                 )
             }
             _ => {
@@ -745,11 +747,12 @@ impl State<'_> {
         let (format, key) = &mut **b;
         if format.0 == REFERENCE {
             let key = std::mem::take(key);
-            let label = if let Some((label, cost)) = self.labels.remove(&key) {
+            let label = if let Some(pos) = self.labels.iter().position(|(k, _)| k == key) {
+                let (k, (label, cost)) = self.labels.swap_remove(pos);
                 self.charge(cost)?;
                 let mut copy = label.clone();
                 self.resolve_copy(&mut copy, depth + 1)?;
-                self.labels.insert(key.clone(), (label, cost));
+                self.labels.push((k, (label, cost)));
                 copy
             } else {
                 vec![Inline::Str(key.clone())]
@@ -757,11 +760,12 @@ impl State<'_> {
             *inline = link(&key, label);
         } else if format.0 == NOTE {
             let key = std::mem::take(key);
-            let mut contents = if let Some((note, cost)) = self.notes.remove(&key) {
+            let mut contents = if let Some(pos) = self.notes.iter().position(|(k, _)| k == key) {
+                let (k, (note, cost)) = self.notes.swap_remove(pos);
                 self.charge(cost)?;
                 let mut copy = note.clone();
                 self.resolve_copy(&mut copy, depth + 1)?;
-                self.notes.insert(key, (note, cost));
+                self.notes.push((k, (note, cost)));
                 copy
             } else {
                 self.charge(128)?;
@@ -784,7 +788,11 @@ impl State<'_> {
 
     pub(super) fn define_label(&mut self, id: &str, label: Vec<Inline>) {
         let cost = inline_cost(&label);
-        self.labels.insert(id.into(), (label, cost));
+        if let Some((_, slot)) = self.labels.iter_mut().find(|(k, _)| k.as_str() == id) {
+            *slot = (label, cost);
+        } else {
+            self.labels.push((id.into(), (label, cost)));
+        }
     }
 
     fn unique_id(&mut self, base: &str, separator: &str) -> String {
@@ -806,7 +814,7 @@ fn link(key: &str, label: Vec<Inline>) -> Inline {
     Inline::link(
         Attr::new("", vec!["cross-reference".into()], vec![]),
         label,
-        Target::new(format!("#{key}"), ""),
+        Target::new(weavon_data::concat2("#", key), ""),
     )
 }
 
@@ -918,110 +926,111 @@ pub(super) fn block_cost(blocks: &[Block]) -> u64 {
     clone_cost(blocks)
 }
 
+struct CloneCost(u64);
+
+impl CloneCost {
+    fn add(&mut self, bytes: usize) {
+        self.0 = self.0.saturating_add(bytes as u64);
+    }
+
+    fn attr(&mut self, attr: &Attr) {
+        self.add(attr.id.len());
+        for class in &attr.classes {
+            self.add(std::mem::size_of::<String>() + class.len());
+        }
+        for (key, value) in &attr.attributes {
+            self.add(std::mem::size_of::<(String, String)>() + key.len() + value.len());
+        }
+    }
+
+    fn rows(&mut self, rows: &[weavon_ast::Row]) {
+        self.add(std::mem::size_of_val(rows));
+        for row in rows {
+            self.attr(&row.attr);
+            self.add(row.cells.len() * std::mem::size_of::<weavon_ast::Cell>());
+            for cell in &row.cells {
+                self.attr(&cell.attr);
+            }
+        }
+    }
+}
+
+impl Visitor for CloneCost {
+    fn inline(&mut self, inline: &Inline) {
+        use std::mem::size_of;
+        self.add(size_of::<Inline>());
+        match inline {
+            Inline::Str(text) | Inline::Math(_, text) => self.add(text.len()),
+            Inline::RawInline(b) => {
+                let (format, text) = &**b;
+                self.add(format.0.len() + text.len())
+            }
+            Inline::Code(b) => {
+                let (attr, text) = &**b;
+                self.attr(attr);
+                self.add(text.len());
+            }
+            Inline::Span(b) => {
+                let (attr, _) = &**b;
+                self.attr(attr)
+            }
+            Inline::Link(b) | Inline::Image(b) => {
+                let (attr, _, target) = &**b;
+                self.attr(attr);
+                self.add(target.url.len() + target.title.len());
+            }
+            _ => {}
+        }
+    }
+
+    fn block(&mut self, block: &Block) {
+        use std::mem::size_of;
+        use weavon_ast::{ColSpec, Table, TableBody};
+        self.add(size_of::<Block>());
+        match block {
+            Block::CodeBlock(b) => {
+                let (attr, text) = &**b;
+                self.attr(attr);
+                self.add(text.len());
+            }
+            Block::RawBlock(b) => {
+                let (format, text) = &**b;
+                self.add(format.0.len() + text.len())
+            }
+            Block::Header(b) => {
+                let (_, attr, _) = &**b;
+                self.attr(attr);
+            }
+            Block::Figure(b) => {
+                let (attr, ..) = &**b;
+                self.attr(attr);
+            }
+            Block::Div(b) => {
+                let (attr, _) = &**b;
+                self.attr(attr);
+            }
+            Block::Table(table) => {
+                self.add(size_of::<Table>());
+                self.attr(&table.attr);
+                self.add(table.col_specs.len() * size_of::<ColSpec>());
+                self.attr(&table.head.attr);
+                self.rows(&table.head.rows);
+                self.add(table.bodies.len() * size_of::<TableBody>());
+                for body in &table.bodies {
+                    self.attr(&body.attr);
+                    self.rows(&body.head);
+                    self.rows(&body.body);
+                }
+                self.attr(&table.foot.attr);
+                self.rows(&table.foot.rows);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn clone_cost(nodes: &[impl Walkable]) -> u64 {
-    use std::mem::size_of;
-    use weavon_ast::{Cell, ColSpec, Row, Table, TableBody};
-
-    struct Cost(u64);
-
-    impl Cost {
-        fn add(&mut self, bytes: usize) {
-            self.0 = self.0.saturating_add(bytes as u64);
-        }
-
-        fn attr(&mut self, attr: &Attr) {
-            self.add(attr.id.len());
-            for class in &attr.classes {
-                self.add(size_of::<String>() + class.len());
-            }
-            for (key, value) in &attr.attributes {
-                self.add(size_of::<(String, String)>() + key.len() + value.len());
-            }
-        }
-
-        fn rows(&mut self, rows: &[Row]) {
-            self.add(std::mem::size_of_val(rows));
-            for row in rows {
-                self.attr(&row.attr);
-                self.add(row.cells.len() * size_of::<Cell>());
-                for cell in &row.cells {
-                    self.attr(&cell.attr);
-                }
-            }
-        }
-    }
-
-    impl Visitor for Cost {
-        fn inline(&mut self, inline: &Inline) {
-            self.add(size_of::<Inline>());
-            match inline {
-                Inline::Str(text) | Inline::Math(_, text) => self.add(text.len()),
-                Inline::RawInline(b) => {
-                    let (format, text) = &**b;
-                    self.add(format.0.len() + text.len())
-                }
-                Inline::Code(b) => {
-                    let (attr, text) = &**b;
-                    self.attr(attr);
-                    self.add(text.len());
-                }
-                Inline::Span(b) => {
-                    let (attr, _) = &**b;
-                    self.attr(attr)
-                }
-                Inline::Link(b) | Inline::Image(b) => {
-                    let (attr, _, target) = &**b;
-                    self.attr(attr);
-                    self.add(target.url.len() + target.title.len());
-                }
-                _ => {}
-            }
-        }
-
-        fn block(&mut self, block: &Block) {
-            self.add(size_of::<Block>());
-            match block {
-                Block::CodeBlock(b) => {
-                    let (attr, text) = &**b;
-                    self.attr(attr);
-                    self.add(text.len());
-                }
-                Block::RawBlock(b) => {
-                    let (format, text) = &**b;
-                    self.add(format.0.len() + text.len())
-                }
-                Block::Header(b) => {
-                    let (_, attr, _) = &**b;
-                    self.attr(attr);
-                }
-                Block::Figure(b) => {
-                    let (attr, ..) = &**b;
-                    self.attr(attr);
-                }
-                Block::Div(b) => {
-                    let (attr, _) = &**b;
-                    self.attr(attr);
-                }
-                Block::Table(table) => {
-                    self.add(size_of::<Table>());
-                    self.attr(&table.attr);
-                    self.add(table.col_specs.len() * size_of::<ColSpec>());
-                    self.attr(&table.head.attr);
-                    self.rows(&table.head.rows);
-                    self.add(table.bodies.len() * size_of::<TableBody>());
-                    for body in &table.bodies {
-                        self.attr(&body.attr);
-                        self.rows(&body.head);
-                        self.rows(&body.body);
-                    }
-                    self.attr(&table.foot.attr);
-                    self.rows(&table.foot.rows);
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut cost = Cost(128);
+    let mut cost = CloneCost(128);
     for node in nodes {
         node.query(&mut cost);
     }

@@ -48,8 +48,8 @@ struct State<'a, 's> {
     ids: HashSet<String>,
     suffixes: HashMap<String, usize>,
     headings: HashMap<String, String>,
-    references: HashMap<String, (Attr, String)>,
-    notes: HashMap<String, Vec<Line<'s>>>,
+    references: Vec<(String, (Attr, String))>,
+    notes: Vec<(String, Vec<Line<'s>>)>,
     budget: usize,
     table_cells: usize,
 }
@@ -96,8 +96,8 @@ pub(crate) fn read(
         ids: HashSet::new(),
         suffixes: HashMap::new(),
         headings: HashMap::new(),
-        references: HashMap::new(),
-        notes: HashMap::new(),
+        references: Vec::new(),
+        notes: Vec::new(),
     };
     let mut blocks = state.blocks(&lines, 0)?;
     state.resolve(&mut blocks, 0)?;
@@ -335,7 +335,11 @@ impl<'s> State<'_, 's> {
                     while note.last().is_some_and(|line| line.text.trim().is_empty()) {
                         note.pop();
                     }
-                    self.notes.insert(key.into(), note);
+                    if let Some((_, slot)) = self.notes.iter_mut().find(|(k, _)| k == key) {
+                        *slot = note;
+                    } else {
+                        self.notes.push((key.into(), note));
+                    }
                 } else {
                     let mut url = body.split_whitespace().collect::<String>();
                     while let Some(next) = lines.get(cursor).filter(|line| {
@@ -344,8 +348,12 @@ impl<'s> State<'_, 's> {
                         url.push_str(next.text.trim());
                         cursor += 1;
                     }
-                    self.references
-                        .insert(key.into(), (std::mem::take(&mut frame.pending), url));
+                    let val = (std::mem::take(&mut frame.pending), url);
+                    if let Some((_, slot)) = self.references.iter_mut().find(|(k, _)| k == key) {
+                        *slot = val;
+                    } else {
+                        self.references.push((key.into(), val));
+                    }
                 }
                 continue;
             }
@@ -854,10 +862,16 @@ impl<'s> State<'_, 's> {
                 .table_cells
                 .checked_sub(parts.len())
                 .ok_or_else(size_error)?;
-            let alignments = parts
-                .iter()
-                .map(|(_, part)| alignment(part.trim()))
-                .collect::<Option<Vec<_>>>();
+            let mut alignments = Some(Vec::with_capacity(parts.len()));
+            for (_, part) in &parts {
+                let Some(a) = alignment(part.trim()) else {
+                    alignments = None;
+                    break;
+                };
+                if let Some(vec) = &mut alignments {
+                    vec.push(a);
+                }
+            }
             if let Some(alignments) = alignments {
                 if table.col_specs.is_empty()
                     || table
@@ -898,30 +912,27 @@ impl<'s> State<'_, 's> {
                 }
                 let mut previous = 0;
                 let mut column = line.column;
-                let cells = parts
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, (start, part))| {
-                        let trimmed = part.trim_start();
-                        let offset = start + part.len() - trimmed.len();
-                        column += line.text[previous..offset].chars().count();
-                        previous = offset;
-                        let cell = Line {
-                            text: trimmed,
-                            column,
-                            ..line
-                        };
-                        Ok(Cell {
-                            align: table.col_specs[index].align,
-                            content: vec![Block::Plain(self.inline_content(
-                                &[cell],
-                                depth + 1,
-                                true,
-                            )?)],
-                            ..Cell::default()
-                        })
-                    })
-                    .collect::<Result<_>>()?;
+                let mut cells = Vec::with_capacity(parts.len());
+                for (index, (start, part)) in parts.into_iter().enumerate() {
+                    let trimmed = part.trim_start();
+                    let offset = start + part.len() - trimmed.len();
+                    column += line.text[previous..offset].chars().count();
+                    previous = offset;
+                    let cell = Line {
+                        text: trimmed,
+                        column,
+                        ..line
+                    };
+                    cells.push(Cell {
+                        align: table.col_specs[index].align,
+                        content: vec![Block::Plain(self.inline_content(
+                            &[cell],
+                            depth + 1,
+                            true,
+                        )?)],
+                        ..Cell::default()
+                    });
+                }
                 rows.push(Row {
                     cells,
                     ..Row::default()
@@ -977,7 +988,7 @@ impl<'s> State<'_, 's> {
                 break;
             };
             if let Some((key, next_depth)) = frame.references.next() {
-                if let Some(lines) = self.notes.get(&key)
+                if let Some((_, lines)) = self.notes.iter().find(|(k, _)| k == &key)
                     && !active.contains(&key)
                 {
                     let bytes = lines.iter().fold(EXPANSION_OVERHEAD, |size, line| {
@@ -1050,7 +1061,9 @@ impl<'s> State<'_, 's> {
                     .position(|(key, _)| key == inlines::REFERENCE)
                 {
                     let (_, label) = attr.attributes.remove(index);
-                    if let Some((ref_attr, url)) = self.references.get(label.as_str()) {
+                    if let Some((_, (ref_attr, url))) =
+                        self.references.iter().find(|(k, _)| k == label.as_str())
+                    {
                         let size = url
                             .len()
                             .saturating_add(ref_attr.id.len())

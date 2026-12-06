@@ -38,13 +38,19 @@ impl Renderer<'_> {
                 } else {
                     r#"fo:border="none""#.to_owned()
                 };
-                self.table_styles.push(format!("<style:style style:name=\"{cell}\" style:family=\"table-cell\">\n  <style:table-cell-properties {properties} />\n</style:style>"));
+                self.table_styles.push(weavon_data::concat5(
+                    "<style:style style:name=\"",
+                    cell,
+                    "\" style:family=\"table-cell\">\n  <style:table-cell-properties ",
+                    &properties,
+                    " />\n</style:style>",
+                ));
             }
         }
         self.table_styles.push(format!("<style:style style:name=\"{name}\" style:family=\"table\">\n  <style:table-properties table:align=\"center\"{width} />\n</style:style>"));
         let mut content = Vec::new();
         for (index, col) in table.col_specs.iter().enumerate() {
-            let column = format!("{name}.{}", column_name(index));
+            let column = weavon_data::concat3(&name, ".", &(column_name(index)));
             let start =
                 format!("<style:style style:name=\"{column}\" style:family=\"table-column\"");
             let style = match col.width {

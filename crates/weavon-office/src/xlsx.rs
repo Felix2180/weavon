@@ -1,8 +1,6 @@
-use std::collections::HashMap;
-
 use weavon_archive::opc::Relationship;
 use weavon_archive::xml::XmlElement;
-use weavon_ast::{Attr, Block, Cell, Inline, Pandoc, Row, json::show_double};
+use weavon_ast::{Attr, Block, Cell, Inline, Pandoc, Row, SortCold as _, json::show_double};
 use weavon_core::{BinaryReader, Context, Error, ReaderOptions, Result};
 
 use crate::package::{Package, PartXml, internal_target, rel_attr, rel_index, rel_kind, table};
@@ -42,12 +40,30 @@ struct OpenedWorksheet<'a> {
 }
 
 struct SheetWindow<'a> {
-    occupied: HashMap<(usize, usize), &'a XmlElement>,
+    occupied: Vec<((usize, usize), &'a XmlElement)>,
     start_row: usize,
     start_col: usize,
     end_row: usize,
     end_col: usize,
     truncated: bool,
+}
+
+impl<'a> SheetWindow<'a> {
+    fn get(&self, key: (usize, usize)) -> Option<&'a XmlElement> {
+        self.occupied
+            .binary_search_by_key(&key, |&(k, _)| k)
+            .ok()
+            .map(|i| self.occupied[i].1)
+    }
+}
+
+fn finalize_occupied(
+    mut raw: Vec<((usize, usize), usize, &XmlElement)>,
+) -> Vec<((usize, usize), &XmlElement)> {
+    // Keep the last cell for duplicate coordinates, matching HashMap::insert.
+    raw.sort_cold_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+    raw.dedup_by(|a, b| a.0 == b.0);
+    raw.into_iter().map(|(k, _, v)| (k, v)).collect()
 }
 
 fn open_worksheet<'a>(
@@ -199,7 +215,7 @@ fn collect_sheet_window<'a>(
             }
         }
         return truncated.then(|| SheetWindow {
-            occupied: HashMap::new(),
+            occupied: Vec::new(),
             start_row: 1,
             start_col: 1,
             end_row: 0,
@@ -212,7 +228,7 @@ fn collect_sheet_window<'a>(
         max_rows.map(|m| r2.min(r1.saturating_add(m.saturating_sub(1))))
     });
 
-    let mut occupied: HashMap<(usize, usize), &'a XmlElement> = HashMap::new();
+    let mut raw_occupied: Vec<((usize, usize), usize, &'a XmlElement)> = Vec::new();
     let (mut min_r, mut min_c, mut max_r, mut max_c) = (usize::MAX, usize::MAX, 0usize, 0usize);
     let mut truncated = false;
 
@@ -238,9 +254,11 @@ fn collect_sheet_window<'a>(
             min_c = min_c.min(c);
             max_r = max_r.max(r);
             max_c = max_c.max(c);
-            occupied.insert((r, c), cell);
+            let seq = raw_occupied.len();
+            raw_occupied.push(((r, c), seq, cell));
         }
     }
+    let occupied = finalize_occupied(raw_occupied);
 
     if occupied.is_empty() {
         return truncated.then_some(SheetWindow {
@@ -263,7 +281,7 @@ fn collect_sheet_window<'a>(
             if !truncated
                 && occupied
                     .iter()
-                    .any(|(&(r, _), cell)| r > capped_end && cell_has_value(cell, ns, strings))
+                    .any(|&((r, _), cell)| r > capped_end && cell_has_value(cell, ns, strings))
             {
                 truncated = true;
             }
@@ -272,7 +290,7 @@ fn collect_sheet_window<'a>(
     }
     if start_row > end_row || start_col > end_col {
         return truncated.then(|| SheetWindow {
-            occupied: HashMap::new(),
+            occupied: Vec::new(),
             start_row,
             start_col,
             end_row: 0,
@@ -346,7 +364,7 @@ where
     // Decode only the first row in the selected window to resolve column selection.
     let mut first_row_cells = Vec::with_capacity(width);
     for col in window.start_col..=window.end_col {
-        let cell = match window.occupied.get(&(window.start_row, col)) {
+        let cell = match window.get((window.start_row, col)) {
             Some(el) => decode_cell(
                 &opened.package,
                 el,
@@ -387,7 +405,7 @@ where
         let mut cells = Vec::with_capacity(num_cols);
         for &offset in &selected {
             let col = window.start_col + offset;
-            let cell = match window.occupied.get(&(row_idx, col)) {
+            let cell = match window.get((row_idx, col)) {
                 Some(el) => decode_cell(
                     &opened.package,
                     el,
@@ -487,7 +505,7 @@ pub fn extract_sheet_values(
     for row_idx in window.start_row..=window.end_row {
         let mut cells = Vec::with_capacity(width);
         for col in window.start_col..=window.end_col {
-            let value = match window.occupied.get(&(row_idx, col)) {
+            let value = match window.get((row_idx, col)) {
                 Some(el) => decode_sheet_value(
                     &opened.package,
                     el,
@@ -812,8 +830,8 @@ fn classify_format_code(code: &str) -> NumFmtKind {
     }
 }
 
-fn classify_num_fmt_id(id: usize, custom: &HashMap<usize, String>) -> NumFmtKind {
-    if let Some(code) = custom.get(&id) {
+fn classify_num_fmt_id(id: usize, custom: &[(usize, String)]) -> NumFmtKind {
+    if let Some((_, code)) = custom.iter().find(|&&(k, _)| k == id) {
         return classify_format_code(code);
     }
     match id {
@@ -826,48 +844,48 @@ fn classify_num_fmt_id(id: usize, custom: &HashMap<usize, String>) -> NumFmtKind
 }
 
 fn font_styles(root: &XmlElement, ns: &str) -> Vec<Font> {
-    let custom_fmts: HashMap<usize, String> = root
-        .child(ns, "numFmts")
-        .into_iter()
-        .flat_map(|fmts| fmts.children_ns(ns, "numFmt"))
-        .filter_map(|fmt| {
-            let id = index(fmt, "numFmtId")?;
-            let code = fmt.attr_unqualified("formatCode")?.to_owned();
-            Some((id, code))
-        })
-        .collect();
-    let fonts: Vec<(bool, bool)> = root
-        .child(ns, "fonts")
-        .into_iter()
-        .flat_map(|fonts| fonts.children_ns(ns, "font"))
-        .map(|font| {
+    let mut custom_fmts: Vec<(usize, String)> = Vec::new();
+    if let Some(fmts) = root.child(ns, "numFmts") {
+        for fmt in fmts.children_ns(ns, "numFmt") {
+            if let (Some(id), Some(code)) =
+                (index(fmt, "numFmtId"), fmt.attr_unqualified("formatCode"))
+            {
+                if let Some((_, slot)) = custom_fmts.iter_mut().find(|(k, _)| *k == id) {
+                    *slot = code.to_owned();
+                } else {
+                    custom_fmts.push((id, code.to_owned()));
+                }
+            }
+        }
+    }
+    let mut fonts: Vec<(bool, bool)> = Vec::new();
+    if let Some(font_list) = root.child(ns, "fonts") {
+        for font in font_list.children_ns(ns, "font") {
             let bold = font.child(ns, "b").is_some_and(|b| {
                 b.attr_unqualified("val") != Some("0") && b.attr_unqualified("val") != Some("false")
             });
             let italic = font.child(ns, "i").is_some_and(|i| {
                 i.attr_unqualified("val") != Some("0") && i.attr_unqualified("val") != Some("false")
             });
-            (bold, italic)
-        })
-        .collect();
-    let xfs: Vec<Font> = root
-        .child(ns, "cellXfs")
-        .into_iter()
-        .flat_map(|xfs| xfs.children_ns(ns, "xf"))
-        .map(|xf| {
+            fonts.push((bold, italic));
+        }
+    }
+    let mut xfs: Vec<Font> = Vec::new();
+    if let Some(xf_list) = root.child(ns, "cellXfs") {
+        for xf in xf_list.children_ns(ns, "xf") {
             let (bold, italic) = index(xf, "fontId")
                 .and_then(|id| fonts.get(id).copied())
                 .unwrap_or((false, false));
             let num_fmt = index(xf, "numFmtId")
                 .map(|id| classify_num_fmt_id(id, &custom_fmts))
                 .unwrap_or(NumFmtKind::General);
-            Font {
+            xfs.push(Font {
                 bold,
                 italic,
                 num_fmt,
-            }
-        })
-        .collect();
+            });
+        }
+    }
     if xfs.is_empty() {
         fonts
             .into_iter()
@@ -894,7 +912,7 @@ struct MergeRect {
 }
 
 struct ClippedMerges {
-    spans: HashMap<CellPos, (usize, usize)>,
+    spans: Vec<(CellPos, (usize, usize))>,
     rects: Vec<MergeRect>,
 }
 
@@ -906,47 +924,51 @@ fn parse_clipped_merges(
     first_col: usize,
     last_col: usize,
 ) -> ClippedMerges {
-    let mut spans = HashMap::new();
+    let mut spans: Vec<(CellPos, (usize, usize))> = Vec::new();
     let mut rects = Vec::new();
-    for merge in root
-        .child(ns, "mergeCells")
-        .into_iter()
-        .flat_map(|mc| mc.children_ns(ns, "mergeCell"))
-    {
-        let Some(range) = merge.attr_unqualified("ref") else {
-            continue;
-        };
-        let Some((start, end)) = range.split_once(':') else {
-            continue;
-        };
-        let (Some((r1, c1)), Some((r2, c2))) = (coordinate(start), coordinate(end)) else {
-            continue;
-        };
-        if r2 < r1 || c2 < c1 {
-            continue;
-        }
-        if r2 < first_row || r1 > last_row || c2 < first_col || c1 > last_col {
-            continue;
-        }
-        let row_start = r1.max(first_row);
-        let row_end = r2.min(last_row);
-        let col_start = c1.max(first_col);
-        let col_end = c2.min(last_col);
-        let has_anchor_at_start = r1 == row_start && c1 == col_start;
-        if has_anchor_at_start {
-            spans.insert((r1, c1), (row_end - row_start + 1, col_end - col_start + 1));
-        }
-        if !has_anchor_at_start || row_start < row_end || col_start < col_end {
-            rects.push(MergeRect {
-                row_start,
-                col_start,
-                row_end,
-                col_end,
-                has_anchor_at_start,
-            });
+    if let Some(mc) = root.child(ns, "mergeCells") {
+        for merge in mc.children_ns(ns, "mergeCell") {
+            let Some(range) = merge.attr_unqualified("ref") else {
+                continue;
+            };
+            let Some((start, end)) = range.split_once(':') else {
+                continue;
+            };
+            let (Some((r1, c1)), Some((r2, c2))) = (coordinate(start), coordinate(end)) else {
+                continue;
+            };
+            if r2 < r1 || c2 < c1 {
+                continue;
+            }
+            if r2 < first_row || r1 > last_row || c2 < first_col || c1 > last_col {
+                continue;
+            }
+            let row_start = r1.max(first_row);
+            let row_end = r2.min(last_row);
+            let col_start = c1.max(first_col);
+            let col_end = c2.min(last_col);
+            let has_anchor_at_start = r1 == row_start && c1 == col_start;
+            if has_anchor_at_start {
+                let val = (row_end - row_start + 1, col_end - col_start + 1);
+                if let Some((_, slot)) = spans.iter_mut().find(|(k, _)| *k == (r1, c1)) {
+                    *slot = val;
+                } else {
+                    spans.push(((r1, c1), val));
+                }
+            }
+            if !has_anchor_at_start || row_start < row_end || col_start < col_end {
+                rects.push(MergeRect {
+                    row_start,
+                    col_start,
+                    row_end,
+                    col_end,
+                    has_anchor_at_start,
+                });
+            }
         }
     }
-    rects.sort_unstable();
+    spans.sort_cold_by_key(|&(pos, _)| pos);
+    rects.sort_cold();
     rects.dedup();
     ClippedMerges { spans, rects }
 }
@@ -1070,7 +1092,7 @@ fn sheet_table(
     remaining_text: &mut u64,
     _native: bool,
 ) -> Result<Option<Block>> {
-    let mut occupied = HashMap::new();
+    let mut raw_occupied = Vec::new();
     let (mut first_row, mut first_col, mut last_row, mut last_col) = (usize::MAX, usize::MAX, 0, 0);
     for row in data.children_ns(ns, "row") {
         for cell in row.children_ns(ns, "c") {
@@ -1081,9 +1103,11 @@ fn sheet_table(
             first_col = first_col.min(c);
             last_row = last_row.max(r);
             last_col = last_col.max(c);
-            occupied.insert((r, c), cell);
+            let seq = raw_occupied.len();
+            raw_occupied.push(((r, c), seq, cell));
         }
     }
+    let occupied = finalize_occupied(raw_occupied);
     if occupied.is_empty() {
         return Ok(None);
     }
@@ -1103,7 +1127,7 @@ fn sheet_table(
         .checked_sub(padding)
         .ok_or_else(|| package.error("Table exceeds the cell limit"))?;
     let mut last_nonempty = first_row;
-    let mut contents = HashMap::new();
+    let mut contents: Vec<((usize, usize), Vec<Inline>)> = Vec::new();
     for ((row, col), cell) in occupied {
         let value = cell
             .child(ns, "v")
@@ -1142,7 +1166,7 @@ fn sheet_table(
             }
         }
         if !inlines.is_empty() {
-            contents.insert((row, col), inlines);
+            contents.push(((row, col), inlines));
         }
     }
     let merges = parse_clipped_merges(root, ns, first_row, last_nonempty, first_col, last_col);
@@ -1170,7 +1194,7 @@ fn sheet_table(
                 raw_intervals.push((rect.col_start, rect.col_end));
             }
         }
-        raw_intervals.sort_unstable();
+        raw_intervals.sort_cold();
         covered.clear();
         for &(start, end) in &raw_intervals {
             if let Some(last) = covered.last_mut()
@@ -1199,12 +1223,20 @@ fn sheet_table(
                     None => break,
                 }
             }
-            let (row_span, col_span) = merges.spans.get(&(row, col)).copied().unwrap_or((1, 1));
+            let (row_span, col_span) = merges
+                .spans
+                .binary_search_by_key(&(row, col), |&(pos, _)| pos)
+                .ok()
+                .map_or((1, 1), |idx| merges.spans[idx].1);
             cells.push(Cell {
                 row_span: row_span as i64,
                 col_span: col_span as i64,
                 content: vec![Block::Plain(
-                    contents.remove(&(row, col)).unwrap_or_default(),
+                    contents
+                        .binary_search_by_key(&(row, col), |&(k, _)| k)
+                        .ok()
+                        .map(|idx| std::mem::take(&mut contents[idx].1))
+                        .unwrap_or_default(),
                 )],
                 ..Cell::default()
             });

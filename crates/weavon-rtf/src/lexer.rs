@@ -23,7 +23,7 @@ pub(crate) fn tokenize(input: &str, max_depth: usize) -> Result<Vec<Token<'_>>> 
         let token = match byte {
             b'{' => {
                 if groups.len() >= max_depth {
-                    return Err(Error::App("RTF groups are nested too deeply.".into()));
+                    return Err(crate::app_err("RTF groups are nested too deeply."));
                 }
                 groups.push(tokens.len());
                 Token::Open(0)

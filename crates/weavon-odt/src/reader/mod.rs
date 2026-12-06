@@ -16,16 +16,16 @@ use crate::reader::styles::StyleTable;
 pub fn read_odt(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
     let limits = ArchiveLimits::from_limits(&context.limits);
     let mut archive = Archive::open(bytes, limits)
-        .map_err(|err| Error::Parse(format!("Could not unzip ODT: {err}").into()))?;
+        .map_err(|err| crate::parse_err_fmt(format_args!("Could not unzip ODT: {err}")))?;
 
     let content_bytes = archive
         .read("content.xml")
-        .map_err(|err| Error::Parse(format!("Could not unzip ODT: {err}").into()))?
-        .ok_or_else(|| Error::Parse("Could not find content.xml".into()))?;
+        .map_err(|err| crate::parse_err_fmt(format_args!("Could not unzip ODT: {err}")))?
+        .ok_or_else(|| crate::parse_err("Could not find content.xml"))?;
     let styles_bytes = archive
         .read("styles.xml")
-        .map_err(|err| Error::Parse(format!("Could not unzip ODT: {err}").into()))?
-        .ok_or_else(|| Error::Parse("Could not find styles.xml".into()))?;
+        .map_err(|err| crate::parse_err_fmt(format_args!("Could not unzip ODT: {err}")))?
+        .ok_or_else(|| crate::parse_err("Could not find styles.xml"))?;
 
     let content_str = decode_part(&content_bytes)?;
     let styles_str = decode_part(&styles_bytes)?;
@@ -37,17 +37,17 @@ pub fn read_odt(bytes: &[u8], options: &ReaderOptions, context: &mut Context) ->
     let content_doc = parse_part("content.xml", content_str, &xml_limits, xml_opts)?;
 
     if !is_el(&styles_doc.root, OFFICE, "document-styles") {
-        return Err(Error::Parse("Could not convert opendocument".into()));
+        return Err(crate::parse_err("Could not convert opendocument"));
     }
     if !is_el(&content_doc.root, OFFICE, "document-content") {
-        return Err(Error::Parse("Could not convert opendocument".into()));
+        return Err(crate::parse_err("Could not convert opendocument"));
     }
 
     let office_text = content_doc
         .root
         .child(OFFICE, "body")
         .and_then(|body| body.child(OFFICE, "text"))
-        .ok_or_else(|| Error::Parse("Could not convert opendocument".into()))?;
+        .ok_or_else(|| crate::parse_err("Could not convert opendocument"))?;
 
     let style_table = StyleTable::from_roots(
         [&styles_doc.root, &content_doc.root],
@@ -103,13 +103,13 @@ pub fn read_fodt(
     if doc.root.child(OFFICE, "styles").is_none()
         && doc.root.child(OFFICE, "automatic-styles").is_none()
     {
-        return Err(Error::Parse("Could not read styles".into()));
+        return Err(crate::parse_err("Could not read styles"));
     }
     let office_text = doc
         .root
         .child(OFFICE, "body")
         .and_then(|body| body.child(OFFICE, "text"))
-        .ok_or_else(|| Error::Parse("Could not convert opendocument".into()))?;
+        .ok_or_else(|| crate::parse_err("Could not convert opendocument"))?;
 
     let style_table = StyleTable::from_roots([&doc.root], context.limits.max_nesting_depth);
 
@@ -125,7 +125,7 @@ fn decode_part(bytes: &[u8]) -> Result<&str> {
 
 fn parse_part(name: &str, text: &str, limits: &XmlLimits, opts: XmlOptions) -> Result<xml::XmlDoc> {
     xml::parse(text, limits, opts).map_err(|err| Error::Xml {
-        file: format!("'{name}'").into(),
+        file: weavon_data::concat3("'", &*name, "'").into(),
         message: err.format_pandoc(),
     })
 }

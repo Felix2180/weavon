@@ -42,7 +42,7 @@ pub(super) fn theme(options: &WriterOptions) -> Result<Style> {
     } else {
         let name = options.highlight_style.as_deref().unwrap_or("pygments");
         Style::builtin(name)
-            .ok_or_else(|| Error::App(format!("Unknown highlight style {name}.").into()))
+            .ok_or_else(|| crate::app_err_fmt(format_args!("Unknown highlight style {name}.")))
     }
 }
 
@@ -58,61 +58,61 @@ pub(super) fn html(code: &str) -> Vec<weavon_highlight::SourceLine> {
         Comment,
     }
     let mut state = State::Text;
-    code.lines()
-        .map(|line| {
-            let mut tokens: weavon_highlight::SourceLine = Vec::new();
-            let mut text = line;
-            while !text.is_empty() {
-                let (kind, end, next) = match state {
-                    State::Text if text.starts_with("<!--") => match text.find("-->") {
-                        Some(end) => (Comment, end + 3, State::Text),
-                        None => (Comment, text.len(), State::Comment),
-                    },
-                    State::Comment => match text.find("-->") {
-                        Some(end) => (Comment, end + 3, State::Text),
-                        None => (Comment, text.len(), State::Comment),
-                    },
-                    State::Text if text.starts_with('<') => (
-                        DataType,
-                        if text.starts_with("</") { 2 } else { 1 },
-                        State::TagName,
-                    ),
-                    State::Text => (Normal, text.find('<').unwrap_or(text.len()), State::Text),
-                    State::TagName | State::Attribute if text.starts_with('>') => {
-                        (DataType, 1, State::Text)
-                    }
-                    State::TagName | State::Attribute if text.starts_with("/>") => {
-                        (DataType, 2, State::Text)
-                    }
-                    State::TagName => (Keyword, word_end(text), State::Attribute),
-                    State::Attribute if text.starts_with('=') => (Operator, 1, State::Attribute),
-                    State::Attribute if text.starts_with(['"', '\'']) => {
-                        let quote = if text.starts_with('"') { '"' } else { '\'' };
-                        match text[1..].find(quote) {
-                            Some(end) => (String, end + 2, State::Attribute),
-                            None => (String, text.len(), State::String(quote)),
-                        }
-                    }
-                    State::String(quote) => match text.find(quote) {
-                        Some(end) => (String, end + 1, State::Attribute),
-                        None => (String, text.len(), State::String(quote)),
-                    },
-                    State::Attribute => (BuiltIn, word_end(text), State::Attribute),
-                };
-                let (piece, rest) = text.split_at(end);
-                if let Some((previous, source)) = tokens.last_mut()
-                    && *previous == kind
-                {
-                    source.push_str(piece);
-                } else {
-                    tokens.push((kind, piece.into()));
+    let mut lines = Vec::new();
+    for line in code.lines() {
+        let mut tokens: weavon_highlight::SourceLine = Vec::new();
+        let mut text = line;
+        while !text.is_empty() {
+            let (kind, end, next) = match state {
+                State::Text if text.starts_with("<!--") => match text.find("-->") {
+                    Some(end) => (Comment, end + 3, State::Text),
+                    None => (Comment, text.len(), State::Comment),
+                },
+                State::Comment => match text.find("-->") {
+                    Some(end) => (Comment, end + 3, State::Text),
+                    None => (Comment, text.len(), State::Comment),
+                },
+                State::Text if text.starts_with('<') => (
+                    DataType,
+                    if text.starts_with("</") { 2 } else { 1 },
+                    State::TagName,
+                ),
+                State::Text => (Normal, text.find('<').unwrap_or(text.len()), State::Text),
+                State::TagName | State::Attribute if text.starts_with('>') => {
+                    (DataType, 1, State::Text)
                 }
-                state = next;
-                text = rest;
+                State::TagName | State::Attribute if text.starts_with("/>") => {
+                    (DataType, 2, State::Text)
+                }
+                State::TagName => (Keyword, word_end(text), State::Attribute),
+                State::Attribute if text.starts_with('=') => (Operator, 1, State::Attribute),
+                State::Attribute if text.starts_with(['"', '\'']) => {
+                    let quote = if text.starts_with('"') { '"' } else { '\'' };
+                    match text[1..].find(quote) {
+                        Some(end) => (String, end + 2, State::Attribute),
+                        None => (String, text.len(), State::String(quote)),
+                    }
+                }
+                State::String(quote) => match text.find(quote) {
+                    Some(end) => (String, end + 1, State::Attribute),
+                    None => (String, text.len(), State::String(quote)),
+                },
+                State::Attribute => (BuiltIn, word_end(text), State::Attribute),
+            };
+            let (piece, rest) = text.split_at(end);
+            if let Some((previous, source)) = tokens.last_mut()
+                && *previous == kind
+            {
+                source.push_str(piece);
+            } else {
+                tokens.push((kind, piece.into()));
             }
-            tokens
-        })
-        .collect()
+            state = next;
+            text = rest;
+        }
+        lines.push(tokens);
+    }
+    lines
 }
 
 fn word_end(text: &str) -> usize {

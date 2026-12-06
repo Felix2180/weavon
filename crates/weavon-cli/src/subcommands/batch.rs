@@ -14,7 +14,7 @@
 //! cannot stop it. Two inputs with one output path stop the batch before
 //! any conversion starts.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -42,49 +42,11 @@ use weavon::{
     default_extensions, formats,
     shared::{stringify, stringify_blocks, stringify_meta},
 };
-use weavon_yaml::{
-    Entrance, Kind as YamlKind, Limits as YamlLimits, Node as YamlNode, ResolveOptions,
-    Value as YamlValue,
-};
+use weavon_yaml::Entrance;
 
 use super::assets::{self, AssetOptimizer, AssetReadPolicy};
 use super::document::{native_context, note};
-use crate::node::NodeExt;
 use crate::settings::Settings;
-
-pub(super) const USAGE: &str = "\
-Usage: weavon build [INPUTS...] [--output-dir DIR] [OPTIONS]
-       weavon build [--target all|pdf,epub,docx,html] [--output-dir DIR] [OPTIONS]
-
-Converts files, folders and glob patterns (*, ?, **) in parallel, or builds a
-multi-target book/project from weavon.yaml (`chapters` and `targets`). The
-output folder mirrors the input tree for file batches, or receives each target
-output (PDF, EPUB, DOCX, HTML + search.json) for multi-target projects.
-
-Options:
-      --output-dir DIR     The output folder (default: output-dir in weavon.yaml or dist).
-      --target TARGETS     Targets to build for a weavon.yaml project (all or comma list).
-      --config PATH        Use a specific weavon.yaml project file.
-      --trust-config       Trust paths, styles, templates and filters of weavon.yaml.
-  -f, --from FORMAT        The input format. The default comes from each
-                           file extension.
-  -t, --to FORMAT          The output format. The default is html.
-  -j, --jobs N             The number of threads. The default is the number
-                           of processors, up to 8.
-      --keep-going         Convert the other files after a failure.
-      --emit-llms-txt      Write llms.txt and llms-full.txt in DIR.
-      --optimize-assets    Deduplicate and optimize images into DIR/assets/.
-      --max-image-width N  Max width in pixels for image downscaling (default: 1600).
-      --profile NAME       Use a profile of weavon.yaml.
-      --clean              Clean previous outputs (book mode) or clean Markdown (batch).
-      --main-content       Keep only the main article of HTML input.
-      --base-url URL       Resolve relative links and images against URL.
-      --cache-dir DIR      Persistent build cache folder (default: .weavon-cache).
-      --no-cache           Disable reading and writing the persistent build cache.
-  -s, --standalone         Write complete documents.
-      --verbose            Print cache hit/miss statistics and build details.
-  -h, --help               Show this text.
-";
 
 /// The largest default number of threads.
 const MAX_DEFAULT_JOBS: usize = 8;
@@ -220,9 +182,9 @@ fn scan_build_args(arguments: &[String]) -> Result<BookCli> {
             match inline {
                 Some(v) => Ok(v.to_owned()),
                 None => it.next().cloned().ok_or_else(|| {
-                    Error::Option(
-                        format!("weavon build: option `{name}' requires an argument").into(),
-                    )
+                    crate::opt_err_fmt(format_args!(
+                        "weavon build: option `{name}' requires an argument"
+                    ))
                 }),
             }
         };
@@ -272,7 +234,11 @@ fn scan_build_args(arguments: &[String]) -> Result<BookCli> {
                 }
                 "from" | "read" => {
                     cli.has_legacy_flags = true;
-                    cli.from = Some(next_val(&format!("--{name}"), inline, &mut iter)?);
+                    cli.from = Some(next_val(
+                        &weavon_data::concat2("--", name),
+                        inline,
+                        &mut iter,
+                    )?);
                 }
                 "metadata" => {
                     cli.has_legacy_flags = true;
@@ -307,7 +273,10 @@ fn scan_build_args(arguments: &[String]) -> Result<BookCli> {
                 }
                 "toc" | "table-of-contents" => {
                     cli.has_legacy_flags = true;
-                    cli.toc = Some(parse_inline_bool(&format!("--{name}"), inline)?);
+                    cli.toc = Some(parse_inline_bool(
+                        &weavon_data::concat2("--", name),
+                        inline,
+                    )?);
                 }
                 "no-toc" => {
                     cli.has_legacy_flags = true;
@@ -321,7 +290,7 @@ fn scan_build_args(arguments: &[String]) -> Result<BookCli> {
                 | "citations-lockfile" | "resolve-citations" | "pdf-fallback" => {
                     cli.has_legacy_flags = true;
                     if cli.unsupported_book_option.is_none() {
-                        cli.unsupported_book_option = Some(format!("--{name}"));
+                        cli.unsupported_book_option = Some(weavon_data::concat2("--", name));
                     }
                     if inline.is_none() {
                         let _ = iter.next();
@@ -336,13 +305,13 @@ fn scan_build_args(arguments: &[String]) -> Result<BookCli> {
                 | "print-config" => {
                     cli.has_legacy_flags = true;
                     if cli.unsupported_book_option.is_none() {
-                        cli.unsupported_book_option = Some(format!("--{name}"));
+                        cli.unsupported_book_option = Some(weavon_data::concat2("--", name));
                     }
                 }
                 _ => {
                     cli.has_legacy_flags = true;
                     if cli.unknown_option.is_none() {
-                        cli.unknown_option = Some(format!("--{name}"));
+                        cli.unknown_option = Some(weavon_data::concat2("--", name));
                     }
                 }
             }
@@ -453,9 +422,9 @@ fn parse_inline_bool(flag: &str, inline: Option<&str>) -> Result<bool> {
         Some(v) if v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no") || v == "0" => {
             Ok(false)
         }
-        Some(v) => Err(Error::Option(
-            format!("weavon build: invalid value '{v}' for {flag} (use true or false).").into(),
-        )),
+        Some(v) => Err(crate::opt_err_fmt(format_args!(
+            "weavon build: invalid value '{v}' for {flag} (use true or false)."
+        ))),
     }
 }
 
@@ -569,25 +538,20 @@ fn apply_book_cli_overrides(config: &mut ResolvedConfig, cli: &BookCli) {
     }
 }
 
+#[inline(never)]
 pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let cli = scan_build_args(arguments)?;
     let wants_target = !cli.targets.is_empty();
     if wants_target {
         if let Some(unknown) = &cli.unknown_option {
-            return Err(Error::Option(
-                format!(
-                    "weavon build: unknown option {unknown}.\nTry weavon build --help for more information."
-                )
-                .into(),
-            ));
+            return Err(crate::opt_err_fmt(format_args!(
+                "weavon build: unknown option {unknown}.\nTry weavon build --help for more information."
+            )));
         }
         if let Some(unsupported) = &cli.unsupported_book_option {
-            return Err(Error::Option(
-                format!(
-                    "weavon build: option {unsupported} cannot be used with --target.\nTry omitting --target for batch conversion, or set the option in weavon.yaml."
-                )
-                .into(),
-            ));
+            return Err(crate::opt_err_fmt(format_args!(
+                "weavon build: option {unsupported} cannot be used with --target.\nTry omitting --target for batch conversion, or set the option in weavon.yaml."
+            )));
         }
         return run_project_build(&cli);
     }
@@ -640,15 +604,33 @@ fn run_project_build(cli: &BookCli) -> Result<i32> {
         }
         None => {
             if let Some(profile) = &cli.profile {
-                return Err(Error::Option(
-                    format!("--profile {profile} needs a weavon.yaml file.").into(),
-                ));
+                return Err(crate::opt_err_fmt(format_args!(
+                    "--profile {profile} needs a weavon.yaml file."
+                )));
             }
             (ResolvedConfig::default(), true)
         }
     };
     apply_book_cli_overrides(&mut config, cli);
     run_multi_target_book(cli, config, trusted)
+}
+
+#[inline(never)]
+fn run_workers(threads: usize, worker: &(dyn Fn() + Sync)) {
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(threads);
+        for _ in 0..threads {
+            if let Ok(handle) = std::thread::Builder::new()
+                .stack_size(crate::CONVERSION_STACK_BYTES)
+                .spawn_scoped(scope, worker)
+            {
+                handles.push(handle);
+            }
+        }
+        for handle in handles {
+            let _ = handle.join();
+        }
+    });
 }
 
 fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -> Result<i32> {
@@ -663,20 +645,17 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
 
     let chapters: Vec<String> = if !config.chapters.is_empty() {
         if !cli.positionals.is_empty() {
-            return Err(Error::Option(
-                format!(
-                    "weavon build: unexpected input '{}' when 'chapters' is already set in weavon.yaml.\nhint: edit 'chapters' in weavon.yaml, or pass --no-config to build explicit files.",
-                    cli.positionals[0]
-                )
-                .into(),
-            ));
+            return Err(crate::opt_err_fmt(format_args!(
+                "weavon build: unexpected input '{}' when 'chapters' is already set in weavon.yaml.\nhint: edit 'chapters' in weavon.yaml, or pass --no-config to build explicit files.",
+                cli.positionals[0]
+            )));
         }
         config.chapters.clone()
     } else if !cli.positionals.is_empty() {
         cli.positionals.clone()
     } else {
-        return Err(Error::Option(
-            "weavon build: no chapters or input files declared in weavon.yaml.".into(),
+        return Err(crate::opt_err(
+            "weavon build: no chapters or input files declared in weavon.yaml.",
         ));
     };
     let targets = resolve_targets(cli, &config)?;
@@ -850,19 +829,7 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
         }
     };
 
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..threads)
-            .filter_map(|_| {
-                std::thread::Builder::new()
-                    .stack_size(crate::CONVERSION_STACK_BYTES)
-                    .spawn_scoped(scope, worker)
-                    .ok()
-            })
-            .collect();
-        for handle in handles {
-            let _ = handle.join();
-        }
-    });
+    run_workers(threads, &worker);
 
     let mut built = 0usize;
     let mut failed = 0usize;
@@ -908,7 +875,7 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
             &output_dir,
             persistent_cache.as_deref(),
         );
-        crate::write_stdout(format!("{json}\n").as_bytes())?;
+        crate::write_stdout(weavon_data::concat2(&json, "\n").as_bytes())?;
     }
     Ok(i32::from(failed > 0 || built < plans.len()))
 }
@@ -916,8 +883,8 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
 fn hash_dep_path(builder: CacheKeyBuilder, label: &str, path: &str) -> CacheKeyBuilder {
     let builder = builder.field_str(label, path);
     match hash_file_content(Path::new(path)) {
-        Some(digest) => builder.field_str(&format!("{label}_sha256"), &digest),
-        None => builder.field_str(&format!("{label}_sha256"), "<missing>"),
+        Some(digest) => builder.field_str(&weavon_data::concat2(label, "_sha256"), &digest),
+        None => builder.field_str(&weavon_data::concat2(label, "_sha256"), "<missing>"),
     }
 }
 
@@ -1043,16 +1010,55 @@ fn build_dep_hash_for_batch(settings: &Settings) -> String {
         builder = hash_dep_path(builder, "include_fragment", path);
     }
     for (k, v) in &settings.metadata {
-        builder = builder
-            .field_str("meta_k", k)
-            .field_str("meta_v", &format!("{v:?}"));
+        builder = hash_meta_value(builder.field_str("meta_k", k), v);
     }
     for (k, v) in &settings.variables {
-        builder = builder
-            .field_str("var_k", k)
-            .field_str("var_v", &format!("{v:?}"));
+        builder = hash_var_value(builder.field_str("var_k", k), v);
     }
     builder.finish()
+}
+
+fn hash_meta_value(builder: CacheKeyBuilder, v: &MetaValue) -> CacheKeyBuilder {
+    let mut map = BTreeMap::new();
+    map.insert("_".into(), v.clone());
+    builder.field_str(
+        "meta_v",
+        &weavon::ast::json::to_json(&Pandoc {
+            meta: weavon::ast::Meta(map),
+            blocks: Vec::new(),
+        }),
+    )
+}
+
+fn hash_var_value(builder: CacheKeyBuilder, v: &crate::settings::VarValue) -> CacheKeyBuilder {
+    match v {
+        crate::settings::VarValue::Text(t) => builder.field_str("var_t", t),
+        crate::settings::VarValue::Json(j) => hash_var_json(builder, j),
+    }
+}
+
+fn hash_var_json(mut builder: CacheKeyBuilder, v: &crate::settings::VarJson) -> CacheKeyBuilder {
+    use crate::settings::VarJson;
+    match v {
+        VarJson::Null => builder.field_str("vj", "null"),
+        VarJson::Bool(b) => builder.field_bool("vb", *b),
+        VarJson::Number(n) => builder.field_str("vn", n),
+        VarJson::String(s) => builder.field_str("vs", s),
+        VarJson::Array(items) => {
+            builder = builder.field_u64("va", items.len() as u64);
+            for item in items {
+                builder = hash_var_json(builder, item);
+            }
+            builder
+        }
+        VarJson::Object(entries) => {
+            builder = builder.field_u64("vo", entries.len() as u64);
+            for (k, item) in entries {
+                builder = hash_var_json(builder.field_str("vk", k), item);
+            }
+            builder
+        }
+    }
 }
 
 fn build_summary_json(
@@ -1087,9 +1093,7 @@ fn resolve_targets(cli: &BookCli, config: &ResolvedConfig) -> Result<Vec<TargetC
         for part in raw.split(',') {
             let token = part.trim().to_ascii_lowercase();
             if token.is_empty() {
-                return Err(Error::Option(
-                    "weavon build: empty target in --target.".into(),
-                ));
+                return Err(crate::opt_err("weavon build: empty target in --target."));
             }
             requested.push(token);
         }
@@ -1098,9 +1102,9 @@ fn resolve_targets(cli: &BookCli, config: &ResolvedConfig) -> Result<Vec<TargetC
     let normalize_target = |mut target: TargetConfig| -> Result<TargetConfig> {
         let norm = target.format.trim().to_ascii_lowercase();
         if norm != "pdf" && formats::writer_with_mode(&norm, CompatMode::Native).is_none() {
-            return Err(Error::Option(
-                format!("weavon build: unknown target format '{norm}'.").into(),
-            ));
+            return Err(crate::opt_err_fmt(format_args!(
+                "weavon build: unknown target format '{norm}'."
+            )));
         }
         target.format = norm.clone();
         if norm == "pdf" {
@@ -1127,7 +1131,7 @@ fn resolve_targets(cli: &BookCli, config: &ResolvedConfig) -> Result<Vec<TargetC
             }
         }
     } else {
-        let mut used_config: HashSet<usize> = HashSet::new();
+        let mut used_config: Vec<usize> = Vec::new();
         let mut seen_cli_ad_hoc: HashSet<String> = HashSet::new();
         for req in requested {
             if req == "all" {
@@ -1141,7 +1145,8 @@ fn resolve_targets(cli: &BookCli, config: &ResolvedConfig) -> Result<Vec<TargetC
                     }
                 } else {
                     for (idx, target) in config.targets.iter().enumerate() {
-                        if used_config.insert(idx) {
+                        if !used_config.contains(&idx) {
+                            used_config.push(idx);
                             selected.push(normalize_target(target.clone())?);
                         }
                     }
@@ -1152,7 +1157,8 @@ fn resolve_targets(cli: &BookCli, config: &ResolvedConfig) -> Result<Vec<TargetC
             for (idx, target) in config.targets.iter().enumerate() {
                 if target.format.eq_ignore_ascii_case(&req) {
                     matched_any = true;
-                    if used_config.insert(idx) {
+                    if !used_config.contains(&idx) {
+                        used_config.push(idx);
                         selected.push(normalize_target(target.clone())?);
                     }
                 }
@@ -1166,7 +1172,7 @@ fn resolve_targets(cli: &BookCli, config: &ResolvedConfig) -> Result<Vec<TargetC
         }
     }
     if selected.is_empty() {
-        return Err(Error::Option("weavon build: no targets selected.".into()));
+        return Err(crate::opt_err("weavon build: no targets selected."));
     }
     Ok(selected)
 }
@@ -1289,20 +1295,17 @@ fn ensure_within_root(
     display: &str,
 ) -> Result<PathBuf> {
     if candidate.as_os_str().is_empty() {
-        return Err(Error::Option(
-            format!("weavon build: empty path for {label}.").into(),
-        ));
+        return Err(crate::opt_err_fmt(format_args!(
+            "weavon build: empty path for {label}."
+        )));
     }
     let resolved = resolve_real_path(candidate)
         .map_err(|error| weavon::error::io_error(display, "canonicalize", &error))?;
     if !resolved.starts_with(canonical_root) {
-        return Err(Error::Option(
-            format!(
-                "weavon build: {label} '{display}' resolves outside allowed root '{}'",
-                canonical_root.display()
-            )
-            .into(),
-        ));
+        return Err(crate::opt_err_fmt(format_args!(
+            "weavon build: {label} '{display}' resolves outside allowed root '{}'",
+            canonical_root.display()
+        )));
     }
     Ok(resolved)
 }
@@ -1409,7 +1412,7 @@ fn validate_book_input_paths(
             canonical_inputs.push(ensure_within_root(
                 canonical_project_root,
                 Path::new(tpl),
-                &format!("targets.{}.template", target.format),
+                &weavon_data::concat3("targets.", &(target.format), ".template"),
                 tpl,
             )?);
         }
@@ -1417,7 +1420,7 @@ fn validate_book_input_paths(
             canonical_inputs.push(ensure_within_root(
                 canonical_project_root,
                 Path::new(ref_doc),
-                &format!("targets.{}.reference-doc", target.format),
+                &weavon_data::concat3("targets.", &(target.format), ".reference-doc"),
                 ref_doc,
             )?);
         }
@@ -1426,7 +1429,7 @@ fn validate_book_input_paths(
                 canonical_inputs.push(ensure_within_root(
                     canonical_project_root,
                     Path::new(css),
-                    &format!("targets.{}.css", target.format),
+                    &weavon_data::concat3("targets.", &(target.format), ".css"),
                     css,
                 )?);
             }
@@ -1461,21 +1464,24 @@ fn file_identity(_path: &Path) -> Option<FileIdentity> {
 /// before any worker starts or any file is written.
 #[derive(Default)]
 struct OutputPlanner {
-    inputs_by_path: HashMap<String, (String, PathBuf)>,
-    inputs_by_id: HashMap<FileIdentity, (String, PathBuf)>,
-    outputs_by_path: HashMap<String, String>,
-    outputs_by_id: HashMap<FileIdentity, String>,
+    inputs_by_path: Vec<(String, String, PathBuf)>,
+    inputs_by_id: Vec<(FileIdentity, String, PathBuf)>,
+    outputs_by_path: Vec<(String, String)>,
+    outputs_by_id: Vec<(FileIdentity, String)>,
 }
 
 impl OutputPlanner {
     fn register_input(&mut self, role: String, path: &Path) {
         let resolved = resolve_real_path(path).unwrap_or_else(|_| path.to_path_buf());
         let key = resolved.to_string_lossy().to_lowercase();
-        self.inputs_by_path
-            .entry(key)
-            .or_insert_with(|| (role.clone(), resolved.clone()));
-        if let Some(id) = file_identity(&resolved).or_else(|| file_identity(path)) {
-            self.inputs_by_id.entry(id).or_insert((role, resolved));
+        if !self.inputs_by_path.iter().any(|(k, _, _)| *k == key) {
+            self.inputs_by_path
+                .push((key, role.clone(), resolved.clone()));
+        }
+        if let Some(id) = file_identity(&resolved).or_else(|| file_identity(path))
+            && !self.inputs_by_id.iter().any(|(fid, _, _)| *fid == id)
+        {
+            self.inputs_by_id.push((id, role, resolved));
         }
     }
 
@@ -1488,46 +1494,63 @@ impl OutputPlanner {
     ) -> Result<PathBuf> {
         let resolved = ensure_within_root(approved_root, path, label, &path.to_string_lossy())?;
         if resolved == approved_root {
-            return Err(Error::Option(
-                format!(
-                    "weavon build: {role} '{}' cannot overwrite output-dir itself",
-                    path.display()
-                )
-                .into(),
-            ));
+            return Err(crate::opt_err_fmt(format_args!(
+                "weavon build: {role} '{}' cannot overwrite output-dir itself",
+                path.display()
+            )));
         }
         let key = resolved.to_string_lossy().to_lowercase();
         let id = file_identity(&resolved).or_else(|| file_identity(path));
         if let Some((in_role, in_path)) = self
             .inputs_by_path
-            .get(&key)
-            .or_else(|| id.and_then(|fid| self.inputs_by_id.get(&fid)))
+            .iter()
+            .find(|(k, _, _)| *k == key)
+            .map(|(_, r, p)| (r, p))
+            .or_else(|| {
+                id.and_then(|fid| {
+                    self.inputs_by_id
+                        .iter()
+                        .find(|(i, _, _)| *i == fid)
+                        .map(|(_, r, p)| (r, p))
+                })
+            })
         {
-            return Err(Error::Option(
-                format!(
-                    "weavon build: {role} '{}' would overwrite {in_role} '{}'",
-                    resolved.display(),
-                    in_path.display()
-                )
-                .into(),
-            ));
+            return Err(crate::opt_err_fmt(format_args!(
+                "weavon build: {role} '{}' would overwrite {in_role} '{}'",
+                resolved.display(),
+                in_path.display()
+            )));
         }
         if let Some(prev) = self
             .outputs_by_path
-            .get(&key)
-            .or_else(|| id.and_then(|fid| self.outputs_by_id.get(&fid)))
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, r)| r)
+            .or_else(|| {
+                id.and_then(|fid| {
+                    self.outputs_by_id
+                        .iter()
+                        .find(|(i, _)| *i == fid)
+                        .map(|(_, r)| r)
+                })
+            })
         {
-            return Err(Error::Option(
-                format!(
-                    "weavon build: colliding outputs — {prev} and {role} both write to '{}'. Rename an input or set distinct `output-file` values.",
-                    resolved.display()
-                )
-                .into(),
-            ));
+            return Err(crate::opt_err_fmt(format_args!(
+                "weavon build: colliding outputs — {prev} and {role} both write to '{}'. Rename an input or set distinct `output-file` values.",
+                resolved.display()
+            )));
         }
-        self.outputs_by_path.insert(key, role.clone());
+        if let Some((_, existing)) = self.outputs_by_path.iter_mut().find(|(k, _)| *k == key) {
+            *existing = role.clone();
+        } else {
+            self.outputs_by_path.push((key, role.clone()));
+        }
         if let Some(fid) = id {
-            self.outputs_by_id.insert(fid, role);
+            if let Some((_, existing)) = self.outputs_by_id.iter_mut().find(|(i, _)| *i == fid) {
+                *existing = role;
+            } else {
+                self.outputs_by_id.push((fid, role));
+            }
         }
         Ok(resolved)
     }
@@ -1565,13 +1588,10 @@ fn plan_target_outputs(
                 || custom.starts_with('/')
                 || custom.starts_with('\\')
             {
-                return Err(Error::Option(
-                    format!(
-                        "weavon build: target '{}' output-file '{custom}' must be a relative path inside output-dir",
-                        target.format
-                    )
-                    .into(),
-                ));
+                return Err(crate::opt_err_fmt(format_args!(
+                    "weavon build: target '{}' output-file '{custom}' must be a relative path inside output-dir",
+                    target.format
+                )));
             }
             Path::new(output_dir).join(custom)
         } else {
@@ -1579,10 +1599,10 @@ fn plan_target_outputs(
         };
 
         let resolved_out = planner.register_output(
-            format!("target '{}' output", target.format),
+            weavon_data::concat3("target '", &(target.format), "' output"),
             &dest,
             approved_output_root,
-            &format!("target '{}' output-file", target.format),
+            &weavon_data::concat3("target '", &(target.format), "' output-file"),
         )?;
 
         let enable_search = is_html_target(&target.format)
@@ -1596,7 +1616,7 @@ fn plan_target_outputs(
                     .and_then(|s| s.to_str())
                     .filter(|s| !s.is_empty())
                     .unwrap_or("index");
-                format!("{stem}.search.json")
+                weavon_data::concat2(stem, ".search.json")
             };
             let search_dest = dest
                 .parent()
@@ -1604,10 +1624,10 @@ fn plan_target_outputs(
                 .unwrap_or_else(|| Path::new(output_dir))
                 .join(&fetch_name);
             let resolved_search = planner.register_output(
-                format!("target '{}' search index", target.format),
+                weavon_data::concat3("target '", &(target.format), "' search index"),
                 &search_dest,
                 approved_output_root,
-                &format!("target '{}' search index", target.format),
+                &weavon_data::concat3("target '", &(target.format), "' search index"),
             )?;
             (Some(resolved_search), Some(fetch_name))
         } else {
@@ -1752,7 +1772,7 @@ fn assemble_book(
                 .to_owned()
         };
         let reader = formats::reader_with_mode(&fmt, CompatMode::Native)
-            .ok_or_else(|| Error::UnknownReader(fmt.as_str().into()))?;
+            .ok_or_else(|| crate::unknown_reader_err(fmt.as_str()))?;
         let mut reader_opts = ReaderOptions::default();
         reader_opts.extensions = if fmt == from_spec.name.as_str() {
             extensions
@@ -1762,12 +1782,14 @@ fn assemble_book(
         reader_opts.native_features = true;
 
         let chapter_key = persistent_cache.map(|_| {
-            CacheKeyBuilder::new("ast")
+            let mut b = CacheKeyBuilder::new("ast")
                 .field_str("mode", "book-chapter")
                 .field_str("chapter_path", chapter_path)
-                .field_str("from", &fmt)
-                .field_str("extensions", &format!("{:?}", reader_opts.extensions))
-                .field_bool("x_include", extensions.contains(Extension::XInclude))
+                .field_str("from", &fmt);
+            for ext in reader_opts.extensions.iter() {
+                b = b.field_str("ext", ext.name());
+            }
+            b.field_bool("x_include", extensions.contains(Extension::XInclude))
                 .field_str("book_deps", book_dep_hash)
                 .field("bytes", &bytes)
                 .finish()
@@ -1942,9 +1964,13 @@ fn run_cached_citeproc(
     md_opts.extensions = default_extensions("markdown");
     md_opts.extensions.enable(Extension::YamlMetadataBlock);
     let mut yaml = |ctx: &mut Context, text: &str, path: &str| {
+        let mode_str = if ctx.compat_mode().is_compat() {
+            "compat"
+        } else {
+            "native"
+        };
         let settings = format!(
-            "yaml-bib:compat={:?}:depth={}",
-            ctx.compat_mode(),
+            "yaml-bib:compat={mode_str}:depth={}",
             ctx.limits.max_nesting_depth
         );
         if Path::new(path).is_file() {
@@ -1953,11 +1979,11 @@ fn run_cached_citeproc(
                     let decoded = crate::node::decode_text(bytes).map_err(|error| {
                         Error::Parse(error.report(Entrance::MetadataFile { name: path }).into())
                     })?;
-                    parse_csl_yaml_references(&decoded, path, &md_opts, ctx)
+                    crate::convert::yaml_references(&decoded, path, &md_opts, ctx)
                 })
                 .map(|arc| (*arc).clone())
         } else {
-            parse_csl_yaml_references(text, path, &md_opts, ctx)
+            crate::convert::yaml_references(text, path, &md_opts, ctx)
         }
     };
     let mut bib =
@@ -1976,103 +2002,6 @@ fn run_cached_citeproc(
         bib_references: Some(&mut bib),
     };
     weavon_citeproc::filter::process_citations(context, doc, hooks)
-}
-
-/// Reads the `references` list of a CSL YAML bibliography, parsing string
-/// scalars as Markdown identically to `convert::metadata::yaml_references`.
-fn parse_csl_yaml_references(
-    text: &str,
-    path: &str,
-    options: &ReaderOptions,
-    context: &mut Context,
-) -> Result<Vec<MetaValue>> {
-    let limits = YamlLimits {
-        max_depth: context.limits.max_nesting_depth,
-        ..YamlLimits::default()
-    };
-    let entrance = Entrance::MetadataFile { name: path };
-    let root = weavon_yaml::parse(text, limits)
-        .map_err(|error| Error::Parse(error.report(entrance).into()))?;
-    if let YamlKind::Mapping(entries) = &root.kind {
-        for (key, value) in entries {
-            if key.as_str() == Some("references")
-                && let MetaValue::MetaList(items) = yaml_node_to_meta(value, options, context)?
-            {
-                return Ok(items);
-            }
-        }
-    }
-    Ok(Vec::new())
-}
-
-fn yaml_node_to_meta(
-    node: &YamlNode,
-    options: &ReaderOptions,
-    context: &mut Context,
-) -> Result<MetaValue> {
-    Ok(match node.resolve() {
-        YamlValue::Sequence(items) => MetaValue::MetaList(
-            items
-                .iter()
-                .map(|item| yaml_node_to_meta(item, options, context))
-                .collect::<Result<_>>()?,
-        ),
-        YamlValue::Mapping(entries) => {
-            let mut map = BTreeMap::new();
-            for (key, value) in entries {
-                map.insert(
-                    key.as_str().unwrap_or_default().into(),
-                    yaml_node_to_meta(value, options, context)?,
-                );
-            }
-            MetaValue::MetaMap(map)
-        }
-        YamlValue::Bool(b) => MetaValue::MetaBool(b),
-        YamlValue::Null => MetaValue::MetaString(Default::default()),
-        _ => {
-            let preserve = ResolveOptions {
-                preserve_scalar_lexemes: true,
-            };
-            let text = match node.value_with(preserve) {
-                Ok(YamlValue::String(text)) if options.preserve_yaml_types => text.to_owned(),
-                _ => node.text_form().unwrap_or_default(),
-            };
-            markdown_yaml_meta(&text, options, context)?
-        }
-    })
-}
-
-fn markdown_yaml_meta(
-    text: &str,
-    options: &ReaderOptions,
-    context: &mut Context,
-) -> Result<MetaValue> {
-    if let Some(reader) = formats::text_reader("markdown") {
-        let mut quoted = String::with_capacity(text.len() + 2);
-        quoted.push('"');
-        for c in text.chars() {
-            match c {
-                '"' => quoted.push_str("\\\""),
-                '\\' => quoted.push_str("\\\\"),
-                '\n' => quoted.push_str("\\n"),
-                '\r' => quoted.push_str("\\r"),
-                '\t' => quoted.push_str("\\t"),
-                c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}') => {
-                    let _ = write!(quoted, "\\u{:04x}", u32::from(c));
-                }
-                c => quoted.push(c),
-            }
-        }
-        quoted.push('"');
-        let source = format!("---\nx: {quoted}\n---\n");
-        let mut doc = reader.read(&Sources::from_text(&source), options, context)?;
-        return Ok(doc
-            .meta
-            .0
-            .remove("x")
-            .unwrap_or(MetaValue::MetaInlines(Vec::new())));
-    }
-    Ok(MetaValue::MetaInlines(text_words(text)))
 }
 
 /// Removes speaker notes divs (`::: {.notes}`) recursively from a slide deck
@@ -2231,7 +2160,7 @@ fn emit_book_target(
         "epub" | "epub3" | "epub2" => {
             let epub_fmt = if format == "epub2" { "epub2" } else { "epub3" };
             let writer = formats::writer_with_mode(epub_fmt, CompatMode::Native)
-                .ok_or_else(|| Error::UnknownWriter(epub_fmt.into()))?;
+                .ok_or_else(|| crate::unknown_writer_err(epub_fmt))?;
             let mut opts = WriterOptions::default();
             opts.native_features = true;
             opts.extensions = default_extensions(epub_fmt);
@@ -2253,7 +2182,7 @@ fn emit_book_target(
         }
         other => {
             let writer = formats::writer_with_mode(other, CompatMode::Native)
-                .ok_or_else(|| Error::UnknownWriter(other.into()))?;
+                .ok_or_else(|| crate::unknown_writer_err(other))?;
             let mut opts = WriterOptions::default();
             opts.native_features = true;
             opts.extensions = default_extensions(other);
@@ -2303,7 +2232,7 @@ fn target_output_path(
         "book"
     };
     let ext = output_extension(&target.format);
-    join(output_dir, &format!("{stem}.{ext}"))
+    join(output_dir, &weavon_data::concat3(stem, ".", ext))
 }
 
 fn load_cached_template(
@@ -2313,10 +2242,10 @@ fn load_cached_template(
     max_depth: usize,
 ) -> Result<weavon_templates::Template> {
     let mut no_partials = |name: &str| -> Result<String> {
-        let data_key = format!("templates/{}", name.rsplit('/').next().unwrap_or(name));
+        let data_key = weavon_data::concat2("templates/", name.rsplit('/').next().unwrap_or(name));
         weavon_data::data_file(&data_key)
             .map(|b| String::from_utf8_lossy(b).into_owned())
-            .ok_or_else(|| Error::CouldNotFindDataFile(data_key.into()))
+            .ok_or_else(|| crate::data_file_err(&data_key))
     };
     if let Some(path) = custom_path {
         let arc = cache.get_or_compile_template(path, max_depth, &mut no_partials)?;
@@ -2352,94 +2281,6 @@ fn apply_writer_css(opts: &mut WriterOptions, target: &TargetConfig, config: &Re
             .insert("css", weavon_templates::Val::List(vals));
     }
 }
-
-/// Compact responsive HTML book shell with sidebar TOC and inline vanilla JS
-/// search filter (`< 35` lines JS, zero external dependencies).
-const HTML_BOOK_TEMPLATE: &str = r##"<!DOCTYPE html>
-<html lang="$lang$">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>$title$</title>
-<style>
-:root{--bg:#fff;--fg:#1a1a1a;--muted:#5c6370;--line:#e2e8f0;--accent:#2563eb;--side:#f8fafc}
-@media(prefers-color-scheme:dark){:root{--bg:#0f172a;--fg:#e2e8f0;--muted:#94a3b8;--line:#1e293b;--accent:#60a5fa;--side:#111827}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.65 system-ui,-apple-system,sans-serif;display:grid;grid-template-columns:260px minmax(0,1fr);min-height:100vh}
-aside.sidebar{position:sticky;top:0;height:100vh;overflow-y:auto;padding:1.25rem 1rem;background:var(--side);border-right:1px solid var(--line)}
-.book-title{font-size:1.05rem;font-weight:700;margin:0 0 .25rem}
-.book-author{font-size:.85rem;color:var(--muted);margin:0 0 1rem}
-#book-search{width:100%;padding:.45rem .6rem;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit;font-size:.9rem}
-#search-results{margin:.5rem 0 1rem;border:1px solid var(--line);border-radius:6px;max-height:240px;overflow-y:auto;background:var(--bg)}
-#search-results a{display:block;padding:.45rem .6rem;text-decoration:none;color:var(--fg);border-bottom:1px solid var(--line);font-size:.85rem}
-#search-results a:hover{background:var(--side)}
-#search-results span{display:block;color:var(--muted);font-size:.78rem}
-#search-results .empty{margin:0;padding:.5rem .6rem;color:var(--muted);font-size:.85rem}
-nav#book-toc ul{list-style:none;margin:.75rem 0 0;padding:0}
-nav#book-toc li{margin:.2rem 0}
-nav#book-toc li.lvl-2{padding-left:.85rem;font-size:.92rem}
-nav#book-toc li.lvl-3{padding-left:1.7rem;font-size:.86rem}
-nav#book-toc a{color:var(--fg);text-decoration:none}
-nav#book-toc a:hover{color:var(--accent)}
-main.content{max-width:74ch;width:100%;margin:0 auto;padding:2rem 1.75rem 4rem}
-section.chapter{margin-bottom:3rem}
-table{border-collapse:collapse;width:100%;margin:1.25rem 0;font-size:.94rem}
-th,td{border:1px solid var(--line);padding:.45rem .65rem;text-align:left}
-th{background:var(--side);font-weight:600}
-pre{background:var(--side);border:1px solid var(--line);border-radius:6px;padding:.85rem;overflow-x:auto}
-.callout{border-left:4px solid var(--accent);background:var(--side);padding:.75rem 1rem;margin:1rem 0;border-radius:4px}
-.callout-title{font-weight:700;margin:0 0 .35rem}
-a{color:var(--accent)}
-@media(max-width:800px){body{grid-template-columns:1fr}aside.sidebar{position:static;height:auto;border-right:none;border-bottom:1px solid var(--line)}}
-$custom-css$
-</style>
-</head>
-<body>
-<aside class="sidebar">
-  <p class="book-title">$title$</p>
-$if(author)$  <p class="book-author">$author$</p>$endif$
-$if(search)$  <input id="book-search" type="search" placeholder="Search..." aria-label="Search book">
-  <div id="search-results" hidden></div>$endif$
-$if(toc)$  <nav id="book-toc" aria-label="Table of contents">$toc$</nav>$endif$
-</aside>
-<main class="content">
-$body$
-</main>
-$if(search)$<script>
-(function(){
-  var q=document.getElementById('book-search'),res=document.getElementById('search-results');
-  if(!q||!res)return;
-  var idx=null;
-  function domIndex(){
-    return Array.from(document.querySelectorAll('section.chapter')).map(function(s){
-      var h=s.querySelector('h1,h2,h3');
-      return {id:(h&&h.id)||s.id,title:(h&&h.textContent)||s.id,body:s.textContent||''};
-    });
-  }
-  function load(){
-    if(idx)return Promise.resolve(idx);
-    return fetch('$search-index$').then(function(r){if(!r.ok)throw 0;return r.json();})
-      .catch(domIndex).then(function(d){idx=d;return d;});
-  }
-  function esc(s){return s.replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
-  q.addEventListener('input',function(){
-    var term=q.value.trim().toLowerCase();
-    if(!term){res.innerHTML='';res.hidden=true;return;}
-    load().then(function(items){
-      var hits=items.filter(function(x){
-        return (x.title+' '+(x.chapter||'')+' '+x.body).toLowerCase().indexOf(term)!==-1;
-      }).slice(0,12);
-      res.hidden=false;
-      res.innerHTML=hits.length?hits.map(function(x){
-        return '<a href="#'+esc(x.id)+'"><strong>'+esc(x.title)+'</strong><span>'+esc((x.body||'').slice(0,120))+'</span></a>';
-      }).join(''):'<p class="empty">No matches</p>';
-    });
-  });
-})();
-</script>$endif$
-</body>
-</html>
-"##;
 
 fn render_html_book(
     doc: &mut Pandoc,
@@ -2483,7 +2324,7 @@ fn render_html_book(
         "html5"
     };
     let writer = formats::writer_with_mode(html_format, CompatMode::Native)
-        .ok_or_else(|| Error::UnknownWriter(html_format.into()))?;
+        .ok_or_else(|| crate::unknown_writer_err(html_format))?;
     let mut opts = WriterOptions::default();
     opts.native_features = true;
     opts.extensions = default_extensions(html_format);
@@ -2519,8 +2360,8 @@ fn render_html_book(
         Output::Binary(b) => String::from_utf8_lossy(&b).into_owned(),
     };
     if body_html.len() as u64 > ctx.limits.max_output_size {
-        return Err(Error::App(
-            "The HTML book body exceeds the output limit.".into(),
+        return Err(crate::app_err(
+            "The HTML book body exceeds the output limit.",
         ));
     }
 
@@ -2574,11 +2415,10 @@ fn render_html_book(
             ctx.limits.max_nesting_depth,
         )?
     } else {
-        let mut no_partials =
-            |name: &str| -> Result<String> { Err(Error::CouldNotFindDataFile(name.into())) };
+        let mut no_partials = |name: &str| -> Result<String> { Err(crate::data_file_err(name)) };
         let arc = cache.get_or_compile_template_source(
             "weavon-book.html",
-            HTML_BOOK_TEMPLATE,
+            crate::cold_text::get(crate::cold_text::BATCH_BOOK_HTML),
             ctx.limits.max_nesting_depth,
             &mut no_partials,
         )?;
@@ -2898,9 +2738,8 @@ pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i
     // The workers run at the same time, so each would overwrite the one
     // report file of the others.
     if settings.native.loss_report_file.is_some() {
-        return Err(Error::Option(
-            "weavon: --loss-report-file needs one output file, not --output-dir. Use --loss-report to write the report of each file to standard error."
-                .into(),
+        return Err(crate::opt_err(
+            "weavon: --loss-report-file needs one output file, not --output-dir. Use --loss-report to write the report of each file to standard error.",
         ));
     }
     let started = Instant::now();
@@ -2913,8 +2752,8 @@ pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i
     }
     let jobs = expand_inputs(&inputs, Path::new(&output_dir))?;
     if jobs.is_empty() {
-        return Err(Error::Option(
-            "weavon: the batch has no input files.\nhint: pass a file, folder, or glob, for example: weavon build .".into(),
+        return Err(crate::opt_err(
+            "weavon: the batch has no input files.\nhint: pass a file, folder, or glob, for example: weavon build .",
         ));
     }
     let to = settings.to.clone().unwrap_or_else(|| "html".to_owned());
@@ -2928,11 +2767,14 @@ pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i
         .collect();
     let mut planner = OutputPlanner::default();
     for job in &jobs {
-        planner.register_input(format!("input '{}'", job.input), Path::new(&job.input));
+        planner.register_input(
+            weavon_data::concat3("input '", &(job.input), "'"),
+            Path::new(&job.input),
+        );
     }
     for (job, out) in jobs.iter().zip(&outputs) {
         planner.register_output(
-            format!("output for '{}'", job.input),
+            weavon_data::concat3("output for '", &(job.input), "'"),
             Path::new(out),
             &approved_output_root,
             "output",
@@ -2942,7 +2784,7 @@ pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i
         for index_name in ["llms.txt", "llms-full.txt"] {
             let index_path = Path::new(&output_dir).join(index_name);
             planner.register_output(
-                format!("generated index '{index_name}'"),
+                weavon_data::concat3("generated index '", index_name, "'"),
                 &index_path,
                 &approved_output_root,
                 index_name,
@@ -3018,19 +2860,7 @@ pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i
             }
         }
     };
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..threads)
-            .filter_map(|_| {
-                std::thread::Builder::new()
-                    .stack_size(crate::CONVERSION_STACK_BYTES)
-                    .spawn_scoped(scope, worker)
-                    .ok()
-            })
-            .collect();
-        for handle in handles {
-            let _ = handle.join();
-        }
-    });
+    run_workers(threads, &worker);
     let mut converted = 0;
     let mut failed = 0;
     let mut entries = Vec::new();
@@ -3044,7 +2874,7 @@ pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i
                 error: Some(error), ..
             }) => {
                 failed += 1;
-                note(&format!("{}: {}", job.input, error.trim_end()));
+                note(&weavon_data::concat3(&(job.input), ": ", error.trim_end()));
             }
             None => {}
         }
@@ -3078,7 +2908,7 @@ pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i
             &output_dir,
             persistent_cache.as_deref(),
         );
-        crate::write_stdout(format!("{json}\n").as_bytes())?;
+        crate::write_stdout(weavon_data::concat2(&json, "\n").as_bytes())?;
     }
     Ok(i32::from(failed > 0 || converted < jobs.len()))
 }
@@ -3208,7 +3038,7 @@ fn llms_entry(
 ) -> Result<LlmsEntry> {
     clean_ast_for_llm(&mut document, settings.native.base_url.as_deref());
     let writer = formats::writer_with_mode("llm-markdown", CompatMode::Native)
-        .ok_or_else(|| Error::UnknownWriter("llm-markdown".into()))?;
+        .ok_or_else(|| crate::unknown_writer_err("llm-markdown"))?;
     let mut options = WriterOptions::default();
     options.extensions = default_extensions("llm-markdown");
     options.native_features = true;
@@ -3275,7 +3105,7 @@ fn output_path(output_dir: &str, relative: &str, extension: &str) -> String {
         Some((stem, _)) if !stem.ends_with('/') && !stem.is_empty() => stem,
         _ => relative,
     };
-    join(output_dir, &format!("{stem}.{extension}"))
+    join(output_dir, &weavon_data::concat3(stem, ".", extension))
 }
 
 /// Returns the file extension for an output format.
@@ -3351,9 +3181,9 @@ fn expand_inputs(inputs: &[String], output_dir: &Path) -> Result<Vec<Job>> {
                 relative: String::new(),
             });
         } else {
-            return Err(Error::Option(format!(
+            return Err(crate::opt_err_fmt(format_args!(
                 "weavon: the input '{input}' is not a file, a folder or a glob pattern that matches files."
-            ).into()));
+            )));
         }
     }
     for ((index, _), relative) in files.iter().zip(relative_paths(&files)) {
@@ -3411,7 +3241,7 @@ fn join(base: &str, relative: &str) -> String {
     if base.is_empty() || base == "." {
         relative.to_owned()
     } else {
-        format!("{}/{relative}", base.trim_end_matches('/'))
+        weavon_data::concat3(base.trim_end_matches('/'), "/", relative)
     }
 }
 
@@ -3466,29 +3296,27 @@ fn mark_weavon_output_dir(output_root: &Path, project_root: Option<&Path>) {
 /// `node_modules`), folders marked as earlier Weavon output directories, and
 /// links to folders are skipped.
 fn walk(dir: &Path, prefix: &str, skip: Option<&Path>, found: &mut Vec<String>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(read_dir) = std::fs::read_dir(dir) else {
         return;
     };
-    let mut entries: Vec<(String, PathBuf, std::fs::FileType)> = entries
-        .filter_map(std::result::Result::ok)
-        .filter_map(|entry| {
-            // `file_type` does not follow a symbolic link.
-            let kind = entry.file_type().ok()?;
-            Some((
-                entry.file_name().to_string_lossy().into_owned(),
-                entry.path(),
-                kind,
-            ))
-        })
-        .filter(|(name, _, _)| !name.starts_with('.'))
-        .collect();
+    let mut entries: Vec<(String, PathBuf, std::fs::FileType)> = Vec::new();
+    for entry in read_dir {
+        let Ok(entry) = entry else { continue };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with('.') {
+            entries.push((name, entry.path(), kind));
+        }
+    }
     entries.sort_cold_by(|a, b| a.0.cmp(&b.0));
     for (name, path, kind) in entries {
         let is_default_build_dir = matches!(name.as_str(), "dist" | "target" | "node_modules");
         let relative = if prefix.is_empty() {
             name
         } else {
-            format!("{prefix}/{name}")
+            weavon_data::concat3(prefix, "/", &name)
         };
         if kind.is_symlink() {
             // A link to a file counts. A link to a folder is skipped, so a

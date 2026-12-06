@@ -30,7 +30,6 @@
 //! it.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::time::Instant;
 
 use weavon::ast::diff::{DiffOptions, diff_documents_with_check, render_criticmarkup_diff};
@@ -147,15 +146,18 @@ struct Failure {
 }
 
 impl Failure {
+    #[cold]
+    #[inline(never)]
+    fn from_cow(status: u16, message: Cow<'static, str>) -> Self {
+        Self { status, message }
+    }
+
     fn new(status: u16, message: impl Into<Cow<'static, str>>) -> Self {
-        Self {
-            status,
-            message: message.into(),
-        }
+        Self::from_cow(status, message.into())
     }
 
     fn bad(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(400, message)
+        Self::from_cow(400, message.into())
     }
 
     /// Maps a conversion error. A timeout or a cancel gives 503. An error of
@@ -221,13 +223,13 @@ fn running<'a>(scope: &'a Scope<'_>) -> impl FnMut() -> bool + 'a {
 }
 
 /// The decoded query parameters of a request.
-struct Query(BTreeMap<String, String>);
+struct Query(Vec<(String, String)>);
 
 impl Query {
     /// Decodes `query`. An unknown name, a repeated name, or an invalid
     /// percent-encoding gives 400. A name with no `=` has an empty value.
     fn parse(query: &str, known: &[&str]) -> Result<Self, Failure> {
-        let mut values = BTreeMap::new();
+        let mut values: Vec<(String, String)> = Vec::new();
         for pair in query.split('&').filter(|pair| !pair.is_empty()) {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
             let name = form_decode(name)?;
@@ -238,17 +240,21 @@ impl Query {
                 )));
             }
             let value = form_decode(value)?;
-            if values.insert(name.clone(), value).is_some() {
+            if values.iter().any(|(k, _)| k == &name) {
                 return Err(Failure::bad(format!(
                     "The query parameter '{name}' occurs more than once."
                 )));
             }
+            values.push((name, value));
         }
         Ok(Self(values))
     }
 
     fn get(&self, name: &str) -> Option<&str> {
-        self.0.get(name).map(String::as_str)
+        self.0
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
     }
 
     /// Reads a Boolean value. A name with no value is `true`.
@@ -308,7 +314,11 @@ fn check_reader(from: Option<&str>, mode: CompatMode) -> Result<(), Failure> {
     };
     let name = formats::format_spec_with_mode(from, mode).name;
     if formats::reader_with_mode(&name, mode).is_none() {
-        return Err(Failure::bad(format!("Unknown input format '{name}'.")));
+        return Err(Failure::bad(weavon_data::concat3(
+            "Unknown input format '",
+            &name,
+            "'.",
+        )));
     }
     Ok(())
 }
@@ -317,7 +327,11 @@ fn check_reader(from: Option<&str>, mode: CompatMode) -> Result<(), Failure> {
 fn writer_name(to: &str, mode: CompatMode) -> Result<String, Failure> {
     let name = formats::format_spec_with_mode(to, mode).name;
     if formats::writer_with_mode(&name, mode).is_none() {
-        return Err(Failure::bad(format!("Unknown output format '{name}'.")));
+        return Err(Failure::bad(weavon_data::concat3(
+            "Unknown output format '",
+            &name,
+            "'.",
+        )));
     }
     Ok(name.into_string())
 }
@@ -447,9 +461,10 @@ fn native_text_bytes<'a>(bytes: &'a [u8], from: Option<&str>) -> Result<Cow<'a, 
     } else {
         u16::from_be_bytes
     };
-    let text = char::decode_utf16(pairs.iter().copied().map(read_unit))
-        .collect::<Result<String, _>>()
-        .map_err(|_| invalid())?;
+    let mut text = String::with_capacity(pairs.len());
+    for c in char::decode_utf16(pairs.iter().copied().map(read_unit)) {
+        text.push(c.map_err(|_| invalid())?);
+    }
     Ok(Cow::Owned(text.into_bytes()))
 }
 
@@ -549,13 +564,18 @@ struct DiffRequest {
 
 impl DiffRequest {
     fn parse(bytes: &[u8]) -> Result<Self, Failure> {
-        let invalid = |detail: &str| Failure::bad(format!("The JSON body is not valid: {detail}"));
+        let invalid = |detail: &str| {
+            Failure::bad(weavon_data::concat2("The JSON body is not valid: ", detail))
+        };
         let text = std::str::from_utf8(bytes).map_err(|error| invalid(&error.to_string()))?;
         let tape = parse_value(text, 128).map_err(|error| invalid(&error.to_string()))?;
         let root = tape.root();
-        let entries = root
-            .as_object()
-            .ok_or_else(|| invalid(&format!("expected Object, got {}", root.type_name())))?;
+        let entries = root.as_object().ok_or_else(|| {
+            invalid(&weavon_data::concat2(
+                "expected Object, got ",
+                root.type_name(),
+            ))
+        })?;
         let mut old: Option<String> = None;
         let mut new: Option<String> = None;
         let mut old_from: Option<Option<String>> = None;
@@ -576,7 +596,11 @@ impl DiffRequest {
                        value: weavon::ast::json::JsonValue<'_>|
          -> Result<(), Failure> {
             if slot.is_some() {
-                return Err(invalid(&format!("duplicate field `{key}`")));
+                return Err(invalid(&weavon_data::concat3(
+                    "duplicate field `",
+                    key,
+                    "`",
+                )));
             }
             *slot = Some(opt_str(key, value)?);
             Ok(())
@@ -620,7 +644,13 @@ impl DiffRequest {
                 "to" => set_opt(&mut to, key, value)?,
                 "author" => set_opt(&mut author, key, value)?,
                 "date" => set_opt(&mut date, key, value)?,
-                other => return Err(invalid(&format!("unknown field `{other}`"))),
+                other => {
+                    return Err(invalid(&weavon_data::concat3(
+                        "unknown field `",
+                        other,
+                        "`",
+                    )));
+                }
             }
         }
         Ok(Self {

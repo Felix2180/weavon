@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use weavon_core::{Error, Result};
+use weavon_core::Result;
 
 const MATHML: &str = "http://www.w3.org/1998/Math/MathML";
 
@@ -62,7 +62,7 @@ pub(crate) fn select_switches(input: &str, max_depth: usize) -> Result<Cow<'_, s
         let name = name.strip_prefix("epub:").unwrap_or(name);
         if name == "switch" && !closed && !tag.ends_with('/') {
             if switches.len() >= max_depth {
-                return Err(Error::Parse("the document is nested too deeply".into()));
+                return Err(crate::parse_err("the document is nested too deeply"));
             }
             switches.push(Switch {
                 edit: edits.len(),

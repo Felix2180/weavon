@@ -97,7 +97,7 @@ impl<'a> Evaluator<'a, '_> {
                     lower::inlines(self.markup(body, depth - 1)?, true)
                 };
                 if body.is_empty() {
-                    body.push(Inline::Str(format!("[{id}]").into()));
+                    body.push(Inline::Str(weavon_data::concat3("[", id, "]").into()));
                 }
                 out.push(Item::Inline(lower::reference(id, body)));
             }

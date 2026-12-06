@@ -7,28 +7,14 @@ use std::io::Write;
 use std::path::Path;
 
 use weavon::fmt::{FmtOptions, format_markdown};
-use weavon::{Error, Result, WrapOption};
+use weavon::{Result, WrapOption};
 
 use super::args::{Arg, Args};
 use super::document::{is_stdin, native_context, read_bytes, write_output};
 
-pub(super) const USAGE: &str = "\
-Usage: weavon fmt [INPUT...] [OPTIONS]
+const KNOWN: &str = "check write columns wrap help";
 
-Formats Pandoc Markdown in one canonical form. With no input or -, it
-formats standard input to standard output.
-
-Options:
-      --check            Print the files that need formatting. The exit
-                         code is 1 when a file would change.
-  -w, --write            Write the formatted text back to each file.
-      --columns N        The line width for --wrap=auto (80).
-      --wrap MODE        preserve, auto or none. The default is preserve.
-  -h, --help             Show this text.
-";
-
-const KNOWN: &[&str] = &["check", "write", "columns", "wrap", "help"];
-
+#[inline(never)]
 pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let mut args = Args::new("fmt", KNOWN, arguments);
     let mut options = FmtOptions::default();
@@ -53,9 +39,9 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                         "auto" => WrapOption::WrapAuto,
                         "none" => WrapOption::WrapNone,
                         _ => {
-                            return Err(Error::Option(format!(
+                            return Err(crate::opt_err_fmt(format_args!(
                                 "weavon fmt: unknown --wrap value '{value}'. The values are preserve, auto and none."
-                            ).into()));
+                            )));
                         }
                     };
                 }
@@ -72,14 +58,17 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     for input in &inputs {
         let path = Some(input.as_str());
         let source = String::from_utf8(read_bytes(path, &mut native_context())?).map_err(|_| {
-            Error::Option(format!("weavon fmt: {input} is not valid UTF-8 text").into())
+            crate::opt_err_fmt(format_args!("weavon fmt: {input} is not valid UTF-8 text"))
         })?;
         let result = format_markdown(&source, &options, &mut native_context())?;
         let name = if is_stdin(path) { "<stdin>" } else { input };
         if check {
             if result.changed {
                 needs_change = true;
-                write_output(None, format!("would reformat {name}\n").as_bytes())?;
+                write_output(
+                    None,
+                    weavon_data::concat3("would reformat ", name, "\n").as_bytes(),
+                )?;
             }
         } else if write && !is_stdin(path) {
             if result.changed {

@@ -2,14 +2,12 @@ mod inlines;
 mod lists;
 
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::sync::OnceLock;
 
 use weavon_ast::{Alignment, Attr, Block, Inline, Pandoc, Row, Table, Text};
 use weavon_core::shared::meta_context::meta_to_context;
 use weavon_core::shared::stringify;
-use weavon_core::{Context, Error, Extension, LogMessage, Result, WriterOptions};
+use weavon_core::{Context, Extension, LogMessage, Result, WriterOptions};
 use weavon_html::shared::is_html5_attribute;
 use weavon_layout::literal;
 use weavon_templates::Val;
@@ -56,7 +54,7 @@ pub(crate) fn write(
         context.report(message);
     }
     if writer.media_notes {
-        body = format!("{}\n\n<references />", body.trim_end_matches('\n'));
+        body = weavon_data::concat2(body.trim_end_matches('\n'), "\n\n<references />");
     }
     if !writer.notes.is_empty() {
         for (index, note) in writer.notes.iter().enumerate() {
@@ -159,7 +157,7 @@ impl Writer<'_> {
 
     fn output_size(&self, bytes: usize) -> Result<()> {
         if bytes as u64 > self.output_limit {
-            return Err(Error::Parse("Wiki output size limit exceeded".into()));
+            return Err(crate::parse_err("Wiki output size limit exceeded"));
         }
         Ok(())
     }
@@ -255,7 +253,11 @@ impl Writer<'_> {
                         let id = if attr.id == implicit || attr.id.is_empty() {
                             String::new()
                         } else {
-                            format!("<span id=\"{}\"></span>\n", escape_html(&attr.id))
+                            weavon_data::concat3(
+                                "<span id=\"",
+                                &(escape_html(&attr.id)),
+                                "\"></span>\n",
+                            )
                         };
                         format!("{id}{marks} {body} {marks}\n\n")
                     }
@@ -281,18 +283,18 @@ impl Writer<'_> {
                 if text.is_empty() {
                     String::new()
                 } else {
-                    format!("{text}\n\n")
+                    weavon_data::concat2(text, "\n\n")
                 }
             }
             Block::RawBlock(b)
                 if self.wiki == Wiki::Media && matches!(b.0.as_str(), "mediawiki" | "html") =>
             {
                 let (_, text) = &**b;
-                format!("{}\n", text.strip_suffix('\n').unwrap_or(text))
+                weavon_data::concat2(text.strip_suffix('\n').unwrap_or(text), "\n")
             }
             Block::RawBlock(b) if b.0.0 == self.wiki.name() => {
                 let (_, text) = &**b;
-                format!("{}\n", text.trim_end_matches('\n'))
+                weavon_data::concat2(text.trim_end_matches('\n'), "\n")
             }
             Block::RawBlock(b)
                 if self.wiki == Wiki::Doku
@@ -300,7 +302,7 @@ impl Writer<'_> {
                     && self.options.extensions.contains(Extension::RawHtml) =>
             {
                 let (_, text) = &**b;
-                format!("<HTML>{text}</HTML>\n\n")
+                weavon_data::concat3("<HTML>", text, "</HTML>\n\n")
             }
             Block::RawBlock(_) => String::new(),
             Block::BulletList(items) => self.list_block(
@@ -349,11 +351,11 @@ impl Writer<'_> {
                 }
             }
             Block::LineBlock(lines) => {
-                let lines = lines
-                    .iter()
-                    .map(|line| self.inlines(line, depth + 1))
-                    .collect::<Result<Vec<_>>>()?;
-                format!("{}\n\n", lines.join(self.line_break()))
+                let mut rendered = Vec::with_capacity(lines.len());
+                for line in lines {
+                    rendered.push(self.inlines(line, depth + 1)?);
+                }
+                weavon_data::concat2(&(rendered.join(self.line_break())), "\n\n")
             }
         })
     }
@@ -412,7 +414,7 @@ impl Writer<'_> {
                         ""
                     };
                     let start = attr.get("startFrom").map_or_else(String::new, |start| {
-                        format!(" start=\"{}\"", escape_html(start))
+                        weavon_data::concat3(" start=\"", &(escape_html(start)), "\"")
                     });
                     format!(
                         "<syntaxhighlight lang=\"{}\"{line}{start}>{code}</syntaxhighlight>\n",
@@ -422,14 +424,24 @@ impl Writer<'_> {
                     let class = if attr.classes.is_empty() {
                         String::new()
                     } else {
-                        format!(" class=\"{}\"", escape_html(&attr.classes.join(" ")))
+                        weavon_data::concat3(
+                            " class=\"",
+                            &(escape_html(&attr.classes.join(" "))),
+                            "\"",
+                        )
                     };
-                    format!("<pre{class}>{}</pre>\n", escape_html(code))
+                    weavon_data::concat5("<pre", &class, ">", &(escape_html(code)), "</pre>\n")
                 }
             }
             Wiki::Doku => {
-                let lang = lang.map_or_else(String::new, |lang| format!(" {lang}"));
-                format!("<code{lang}>\n{}</code>\n\n", ensure_newline(code.into()))
+                let lang = lang.map_or_else(String::new, |lang| weavon_data::concat2(" ", lang));
+                weavon_data::concat5(
+                    "<code",
+                    &lang,
+                    ">\n",
+                    &(ensure_newline(code.into())),
+                    "</code>\n\n",
+                )
             }
             Wiki::Jira => {
                 let anchor = if attr.id.is_empty() {
@@ -456,9 +468,9 @@ impl Writer<'_> {
         };
         let body = content.trim_end_matches('\n');
         Ok(match self.wiki {
-            Wiki::Media => format!("<blockquote>{body}\n</blockquote>\n"),
+            Wiki::Media => weavon_data::concat3("<blockquote>", body, "\n</blockquote>\n"),
             Wiki::Jira if matches!(blocks, [Block::Para(_) | Block::Plain(_)]) => {
-                format!("bq. {body}\n")
+                weavon_data::concat3("bq. ", body, "\n")
             }
             Wiki::Jira
                 if matches!(
@@ -663,8 +675,10 @@ impl Writer<'_> {
                     .push(("colspan".into(), cell.col_span.to_string().into()));
             }
             if let Some(align) = alignment_name(align) {
-                attr.attributes
-                    .push(("style".into(), format!("text-align: {align};").into()));
+                attr.attributes.push((
+                    "style".into(),
+                    weavon_data::concat3("text-align: ", align, ";").into(),
+                ));
             }
             let body = self.blocks(&cell.content, depth)?;
             let body = body.trim_end_matches('\n');
@@ -789,14 +803,9 @@ impl Writer<'_> {
 
 /// Checks the language names that the Wiki writers support.
 pub(crate) fn is_highlight_language(name: &str) -> bool {
-    static LANGUAGES: OnceLock<HashSet<&str>> = OnceLock::new();
-    LANGUAGES
-        .get_or_init(|| {
-            include_str!("mediawiki-highlight-languages.txt")
-                .lines()
-                .collect()
-        })
-        .contains(name)
+    weavon_data::cold::get(weavon_data::cold::WIKI_HIGHLIGHT_LANGUAGES)
+        .lines()
+        .any(|line| line == name)
 }
 
 fn ensure_newline(mut text: String) -> String {

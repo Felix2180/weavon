@@ -48,7 +48,7 @@ fn request_headers(settings: &Settings) -> Vec<(weavon::ast::Text, weavon::ast::
     if !seen.contains("User-Agent") {
         headers.push((
             "User-Agent".into(),
-            format!("pandoc/{}", weavon::PANDOC_VERSION).into(),
+            weavon_data::concat2("pandoc/", weavon::PANDOC_VERSION).into(),
         ));
     }
     headers
@@ -310,7 +310,7 @@ pub fn interpreter(program: &str, options: &[String], args: &[String]) -> Result
                 &mut std::io::Read::take(std::io::stdin(), limit),
                 &mut bytes,
             )
-            .map_err(|error| weavon::Error::Io(format!("<stdin>: {error}").into()))?;
+            .map_err(|error| crate::io_err_fmt(format_args!("<stdin>: {error}")))?;
             if bytes.len() > max_bytes {
                 return Err(weavon::Error::Lua(
                     format!("cannot read stdin: the file is larger than {max_bytes} bytes").into(),

@@ -12,41 +12,8 @@ use weavon::{
 use super::args::{Arg, Args};
 use super::document::{LoadOptions, load, native_context, note, write_output};
 
-pub(super) const USAGE: &str = "\
-Usage: weavon diff OLD NEW [OPTIONS]
-
-Compares two documents block by block and word by word. The inputs can
-have any input format.
-
-Options:
-  -f, --from FORMAT       The input format of both documents.
-      --from-old FORMAT   The input format of OLD.
-      --from-new FORMAT   The input format of NEW.
-  -t, --to FORMAT         criticmarkup, html, markdown, docx, json or pdf.
-                          The default comes from the extension of -o, else
-                          criticmarkup. The built-in engine writes the PDF.
-      --author NAME       The author of each change.
-      --date ISO          The date of each change.
-      --no-word-level     Compare whole blocks only.
-      --stats             Write the counts of the changes to standard error.
-  -s, --standalone        Write a complete HTML page.
-  -o, --output FILE       Write to FILE instead of standard output.
-  -h, --help              Show this text.
-";
-
-const KNOWN: &[&str] = &[
-    "from",
-    "from-old",
-    "from-new",
-    "to",
-    "author",
-    "date",
-    "no-word-level",
-    "stats",
-    "standalone",
-    "output",
-    "help",
-];
+const KNOWN: &str =
+    "from from-old from-new to author date no-word-level stats standalone output help";
 
 /// The output forms of a diff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +54,7 @@ impl DiffFormat {
     }
 }
 
+#[inline(never)]
 pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let mut args = Args::new("diff", KNOWN, arguments);
     let (mut from, mut from_old, mut from_new) = (None, None, None);
@@ -104,9 +72,9 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                 "-t" | "--to" => {
                     let format = args.value(&name, value)?;
                     to = Some(DiffFormat::parse(&format).ok_or_else(|| {
-                        Error::Option(format!(
+                        crate::opt_err_fmt(format_args!(
                             "weavon diff: unknown output format '{format}'. The formats are criticmarkup, html, markdown, docx, json and pdf."
-                        ).into())
+                        ))
                     })?);
                 }
                 "--author" => options.author = Some(args.value(&name, value)?.into()),
@@ -131,9 +99,8 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         }
     }
     let [old_path, new_path] = inputs.as_slice() else {
-        return Err(Error::Option(
-            "weavon diff: give two inputs, OLD and NEW.\nTry weavon diff --help for more information."
-                .into(),
+        return Err(crate::opt_err(
+            "weavon diff: give two inputs, OLD and NEW.\nTry weavon diff --help for more information.",
         ));
     };
     let read = |path: &str, format: Option<String>| -> Result<Pandoc> {
@@ -154,9 +121,9 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         && output.is_none()
         && std::io::stdout().is_terminal()
     {
-        return Err(Error::App(format!(
+        return Err(crate::app_err_fmt(format_args!(
             "Cannot write {name} output to terminal.\nSpecify an output file using the -o option."
-        ).into()));
+        )));
     }
     let old = read(old_path, from_old.or_else(|| from.clone()))?;
     let new = read(new_path, from_new.or(from))?;

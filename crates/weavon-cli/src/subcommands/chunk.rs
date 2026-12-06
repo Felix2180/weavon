@@ -1,41 +1,14 @@
 //! `weavon chunk`: JSON Lines chunks for retrieval (ADR 34 item 6).
 
+use weavon::Result;
 use weavon::rag::{ChunkOptions, chunk_document, chunks_to_jsonl};
-use weavon::{Error, Result};
 
 use super::args::{Arg, Args};
 use super::document::{LoadOptions, load, native_context, write_output};
 
-pub(super) const USAGE: &str = "\
-Usage: weavon chunk [INPUT] [OPTIONS]
+const KNOWN: &str = "from max-tokens overlap main-content clean base-url output help";
 
-Splits a document into chunks for retrieval and writes one JSON object per
-line. Each chunk has its heading path and a token estimate.
-
-Options:
-  -f, --from FORMAT     The input format. The default comes from the file
-                        extension or from the content.
-      --max-tokens N    The largest token estimate of a chunk (512).
-      --overlap N       The tokens that a chunk repeats from the previous
-                        chunk (64).
-      --main-content    Keep only the main article of HTML input.
-      --clean           Remove raw HTML, attributes and wrappers.
-      --base-url URL    Resolve relative links and images against URL.
-  -o, --output FILE     Write to FILE instead of standard output.
-  -h, --help            Show this text.
-";
-
-const KNOWN: &[&str] = &[
-    "from",
-    "max-tokens",
-    "overlap",
-    "main-content",
-    "clean",
-    "base-url",
-    "output",
-    "help",
-];
-
+#[inline(never)]
 pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let mut args = Args::new("chunk", KNOWN, arguments);
     let mut load_options = LoadOptions::default();
@@ -69,20 +42,17 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         }
     }
     if chunk_options.max_tokens == 0 {
-        return Err(Error::Option(
-            "weavon chunk: --max-tokens must be 1 or more.".into(),
+        return Err(crate::opt_err(
+            "weavon chunk: --max-tokens must be 1 or more.",
         ));
     }
     // The default overlap (64) is at most half of a smaller chunk, so only
     // an explicit --overlap must be less than --max-tokens.
     if overlap_given && chunk_options.overlap_tokens >= chunk_options.max_tokens {
-        return Err(Error::Option(
-            format!(
-                "weavon chunk: --overlap ({}) must be less than --max-tokens ({}).",
-                chunk_options.overlap_tokens, chunk_options.max_tokens
-            )
-            .into(),
-        ));
+        return Err(crate::opt_err_fmt(format_args!(
+            "weavon chunk: --overlap ({}) must be less than --max-tokens ({}).",
+            chunk_options.overlap_tokens, chunk_options.max_tokens
+        )));
     }
     let mut context = native_context();
     let loaded = load(input.as_deref(), &load_options, &mut context)?;

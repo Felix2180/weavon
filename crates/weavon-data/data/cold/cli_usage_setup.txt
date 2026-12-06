@@ -1,0 +1,28 @@
+Usage: weavon setup [--as-pandoc | --unlink | --fonts PACK] [--from DIR] [--dir DIR] [--force]
+
+Without an option, prints whether drop-in mode is on and the commands that
+turn it on and install the shell completions. In drop-in mode a program
+named pandoc runs Weavon, and the name pandoc selects Pandoc 3.14 mode.
+
+Options:
+      --as-pandoc  Make a pandoc link to weavon. The default folder is the
+                   folder of weavon, or ~/.local/bin when that folder is
+                   not writable.
+      --unlink     Remove the pandoc link when it points to weavon. Another
+                   pandoc program stays in place.
+      --fonts PACK Download SHA-256 verified font packs into the Weavon data
+                   folder (<data-dir>/fonts). PACK is a pack name (japanese,
+                   chinese, korean, arabic, math), cjk (japanese, chinese and
+                   korean), hangul (korean), all, list, or a comma-separated
+                   list of names.
+                   The download uses the proxy of HTTPS_PROXY or ALL_PROXY.
+      --from DIR   With --fonts, copy the pack files from DIR instead of
+                   downloading them. Each file keeps its name from --fonts
+                   list and must have the pinned SHA-256 digest.
+      --dir DIR    Use DIR for the link or font pack folder instead of the
+                   default folder.
+      --force      With --as-pandoc, replace a pandoc that is another
+                   program. With --fonts, install the packs again from the
+                   selected source (the download or --from DIR), also when
+                   they are installed.
+  -h, --help       Show this text.

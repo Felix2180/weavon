@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use weavon_archive::media::sha1_hex;
@@ -58,16 +57,21 @@ impl Inliner {
         if self.images.is_empty() {
             return Ok(document);
         }
-        let mut definitions = HashMap::<String, Attributes>::new();
-        let mut digests = HashMap::new();
+        let mut definitions: Vec<(String, Attributes)> = Vec::new();
+        let mut digests: Vec<(*const crate::fetch::Resource, String)> = Vec::new();
         let mut replacements = Vec::with_capacity(self.images.len());
         // Keep the last copy of each SVG. Earlier copies refer to its ID.
         for image in self.images.into_iter().rev() {
             let bytes = &image.resource.bytes;
-            let digest = digests
-                .entry(Rc::as_ptr(&image.resource))
-                .or_insert_with(|| sha1_hex(bytes));
-            let tokens = if let Some(root) = definitions.get(digest.as_str()) {
+            let ptr = Rc::as_ptr(&image.resource);
+            let digest_idx = if let Some(idx) = digests.iter().position(|&(p, _)| p == ptr) {
+                idx
+            } else {
+                digests.push((ptr, sha1_hex(bytes)));
+                digests.len() - 1
+            };
+            let digest = digests[digest_idx].1.as_str();
+            let tokens = if let Some((_, root)) = definitions.iter().find(|(k, _)| k == digest) {
                 duplicate(image.attributes, root)
             } else if let Some((svg_attributes, mut body)) = parse(bytes) {
                 let id = attribute(&image.attributes, "id")
@@ -81,7 +85,7 @@ impl Inliner {
                         prefix_references(attributes, &id);
                     }
                 }
-                definitions.insert(digest.clone(), root.clone());
+                definitions.push((digest.to_owned(), root.clone()));
                 svg(root, body)
             } else {
                 let mut attributes = image.attributes;

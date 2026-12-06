@@ -356,7 +356,7 @@ impl Parser<'_> {
             let size = tag_bytes
                 .and_then(|size| size.checked_add(before.len()))
                 .and_then(|size| size.checked_add(after.len()))
-                .ok_or_else(|| Error::Parse("Org link expansion exceeds the size limit.".into()))?;
+                .ok_or_else(|| crate::parse_err("Org link expansion exceeds the size limit."))?;
             charge_bytes(
                 &mut self.used_bytes,
                 size as u64,
@@ -466,8 +466,13 @@ impl Parser<'_> {
                 if label_end > 0
                     && let Some(content) = body[label_end..].strip_prefix(':')
                 {
-                    self.notes
-                        .insert(body[..label_end].into(), Footnote::Inline(content.into()));
+                    let key = &body[..label_end];
+                    let val = Footnote::Inline(content.into());
+                    if let Some((_, slot)) = self.notes.iter_mut().find(|(k, _)| k == key) {
+                        *slot = val;
+                    } else {
+                        self.notes.push((key.into(), val));
+                    }
                 }
                 end + 1
             } else if tail.starts_with("<<")
@@ -513,7 +518,12 @@ impl Parser<'_> {
         if valid_label(label) && !self.active_notes.iter().any(|key| key == label) {
             let explicit = definition.map(|body| Footnote::Inline(body.into()));
             let reference = explicit.is_none();
-            if let Some(body) = explicit.or_else(|| self.notes.get(label).cloned()) {
+            if let Some(body) = explicit.or_else(|| {
+                self.notes
+                    .iter()
+                    .find(|(k, _)| k == label)
+                    .map(|(_, v)| v.clone())
+            }) {
                 if reference {
                     self.charge(body.text().len() as u64)?;
                 }

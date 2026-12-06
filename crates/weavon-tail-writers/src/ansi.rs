@@ -7,7 +7,7 @@ use weavon_ast::{
     Pandoc, QuoteType, Table,
 };
 use weavon_core::shared::meta_context::meta_to_context;
-use weavon_core::{Context, Error, LogMessage, Result, WrapOption, WriterOptions};
+use weavon_core::{Context, LogMessage, Result, WrapOption, WriterOptions};
 use weavon_layout::{
     Color, Doc, bg, blankline, bold, cblock, chomp, cr, fg, hang, hcat, hsep, italic, lblock, link,
     literal, nest, nowrap, prefixed, rblock, space, strikeout, text, underlined, vcat, vfill, vsep,
@@ -94,10 +94,10 @@ pub(super) fn write(
         body
     };
     if render.table_limit_exceeded {
-        return Err(Error::App("The table needs too many padding cells.".into()));
+        return Err(crate::app_err("The table needs too many padding cells."));
     }
     if output.estimated_size() > limit {
-        return Err(Error::App("The ANSI output exceeds the size limit.".into()));
+        return Err(crate::app_err("The ANSI output exceeds the size limit."));
     }
     let output = if options.template.is_none() && !has_notes && ends_with_line_break(&doc.blocks) {
         output + literal("\n")
@@ -521,7 +521,10 @@ impl Renderer<'_> {
                 let (_, code) = &**b;
                 bg(
                     Color::White,
-                    fg(Color::Red, nowrap(text(format!(" {code} ")))),
+                    fg(
+                        Color::Red,
+                        nowrap(text(weavon_data::concat3(" ", code, " "))),
+                    ),
                 )
             }
             Inline::Link(b) => {
@@ -551,7 +554,7 @@ impl Renderer<'_> {
                         } else {
                             "$"
                         };
-                        return text(format!("{delimiter}{tex}{delimiter}"));
+                        return text(weavon_data::concat3(delimiter, tex, delimiter));
                     }
                 };
                 if *kind == MathType::DisplayMath {
@@ -602,7 +605,7 @@ fn highlighted(lines: &[weavon_highlight::SourceLine], attr: &weavon_ast::Attr) 
         .get("startFrom")
         .and_then(|n| n.parse().ok())
         .unwrap_or(1);
-    let mut out = format!("{RESET}{RESET}{BASE}");
+    let mut out = weavon_data::concat3(RESET, RESET, BASE);
     for (i, line) in lines.iter().enumerate() {
         if i > 0 {
             out.push('\n');

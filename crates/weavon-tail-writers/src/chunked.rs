@@ -1,4 +1,3 @@
-use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 
 use weavon_archive::{
@@ -63,16 +62,16 @@ impl BinaryWriter for ChunkedHtml {
             true,
             depth.min(128),
         )?;
-        let mut path_changes = HashMap::new();
+        let mut path_changes: Vec<(weavon_ast::Text, String)> = Vec::new();
         for chunk in &mut chunks {
             let path = if chunk.level == 0 {
                 preamble_path(&options.chunk_template, &title_slug, &title)
             } else {
                 safe_path(&chunk.path)
             };
-            path_changes
-                .entry(chunk.path.clone())
-                .or_insert_with(|| path.clone());
+            if !path_changes.iter().any(|(k, _)| *k == chunk.path) {
+                path_changes.push((chunk.path.clone(), path.clone()));
+            }
             chunk.path = path.into();
         }
 
@@ -94,7 +93,7 @@ impl BinaryWriter for ChunkedHtml {
         let mut ancestors = vec![0];
         let mut chunk_ancestors: Vec<(i64, usize)> = Vec::new();
         let mut preamble = 0;
-        let mut media_seen = BTreeSet::new();
+        let mut media_seen: Vec<weavon_ast::Text> = Vec::new();
         let mut media_order = Vec::new();
 
         for mut chunk in chunks {
@@ -103,18 +102,21 @@ impl BinaryWriter for ChunkedHtml {
                 if let Inline::Image(b) = inline
                     && !b.2.url.contains(':')
                     && is_safe_media_path(&b.2.url)
-                    && media_seen.insert(b.2.url.clone())
+                    && !media_seen.contains(&b.2.url)
                 {
                     let (_, _, target) = &**b;
+                    media_seen.push(target.url.clone());
                     media_order.push(target.url.clone());
                 }
             });
             walk_inlines_mut(&mut chunk.blocks, |inline| {
                 if let Inline::Link(b) = inline
                     && let Some((path, id)) = b.2.url.rsplit_once('#')
-                    && let Some(replacement) = path_changes.get(path)
+                    && let Some((_, replacement)) = path_changes.iter().find(|(k, _)| k == path)
                 {
-                    let new_url = format!("{replacement}#{}{id}", options.identifier_prefix).into();
+                    let new_url =
+                        weavon_data::concat4(replacement, "#", &(options.identifier_prefix), id)
+                            .into();
                     b.2.url = new_url;
                 }
             });
@@ -165,7 +167,7 @@ impl BinaryWriter for ChunkedHtml {
             .saturating_add(media_order.len())
             > limits.max_archive_entries
         {
-            return Err(Error::App("The ZIP archive has too many entries.".into()));
+            return Err(crate::app_err("The ZIP archive has too many entries."));
         }
         let sitemap = sitemap(&sections);
         let mut remaining = limits.max_input_size;
@@ -176,7 +178,7 @@ impl BinaryWriter for ChunkedHtml {
             .and_then(|time| time.parse().ok())
             .unwrap_or_else(|| context.host().current_time().unix_seconds);
         let mut archive = ArchiveWriter::with_input_limit(limits.max_archive_size);
-        let mut used = BTreeSet::new();
+        let mut used: Vec<String> = Vec::new();
         add(
             &mut archive,
             &mut used,
@@ -201,7 +203,7 @@ impl BinaryWriter for ChunkedHtml {
             media_bytes = media_bytes
                 .checked_add(bytes.len() as u64)
                 .filter(|&total| total <= limits.max_archive_size)
-                .ok_or_else(|| Error::App("The ZIP resources exceed the size limit.".into()))?;
+                .ok_or_else(|| crate::app_err("The ZIP resources exceed the size limit."))?;
             media.push((source, bytes));
         }
         let mut bodies = Vec::new();
@@ -274,7 +276,7 @@ impl BinaryWriter for ChunkedHtml {
             .finish()
             .map_err(|error| Error::App(error.to_string().into()))?;
         if result.len() as u64 > limits.max_archive_size {
-            return Err(Error::App("The ZIP archive exceeds the size limit.".into()));
+            return Err(crate::app_err("The ZIP archive exceeds the size limit."));
         }
         Ok(result)
     }
@@ -282,22 +284,22 @@ impl BinaryWriter for ChunkedHtml {
 
 fn add(
     archive: &mut ArchiveWriter,
-    paths: &mut BTreeSet<String>,
+    paths: &mut Vec<String>,
     path: &str,
     bytes: &[u8],
     time: i64,
     max: usize,
 ) -> Result<()> {
-    if paths.contains(path) {
+    if paths.iter().any(|p| p == path) {
         return Ok(());
     }
     if paths.len() >= max {
-        return Err(Error::App("The ZIP archive has too many entries.".into()));
+        return Err(crate::app_err("The ZIP archive has too many entries."));
     }
     archive
         .write_deflated_with_time(path, bytes, Some(time))
         .map_err(|error| Error::App(error.to_string().into()))?;
-    paths.insert(path.into());
+    paths.push(path.into());
     Ok(())
 }
 

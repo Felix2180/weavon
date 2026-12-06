@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use weavon_archive::xml::XmlElement;
 use weavon_ast::*;
 use weavon_core::Result;
@@ -129,10 +127,12 @@ pub(crate) fn read<'a>(
         100.0
     };
     let scale = if cal {
+        let ptr = std::ptr::from_ref(el);
         state
             .table_widths
-            .get(&std::ptr::from_ref(el))
-            .map_or(1.0, |&width| width / 100.0)
+            .iter()
+            .find(|&&(k, _)| k == ptr)
+            .map_or(1.0, |&(_, width)| width / 100.0)
     } else {
         1.0
     };
@@ -178,11 +178,12 @@ pub(crate) fn read<'a>(
             state.blocks(&caption.children, level, depth)?
         };
     }
-    let names: HashMap<_, _> = columns
+    let names: Vec<(&str, usize)> = columns
         .iter()
         .enumerate()
         .filter_map(|(i, el)| Some((el.attr_local("colname")?, i)))
         .collect();
+    let find_col = |name: &str| names.iter().rfind(|&&(k, _)| k == name).map(|&(_, i)| i);
     let mut convert = |rows: &[&'a XmlElement]| -> Result<Vec<Row>> {
         let mut occupied = vec![0usize; cols];
         let mut result = Vec::new();
@@ -203,10 +204,10 @@ pub(crate) fn read<'a>(
                         .unwrap_or_default()
                         .saturating_add(1);
                     if let (Some(start), Some(end)) = (
-                        names.get(attr(cell, "namest")),
-                        names.get(attr(cell, "nameend")),
+                        find_col(attr(cell, "namest")),
+                        find_col(attr(cell, "nameend")),
                     ) {
-                        colspan = end.saturating_sub(*start).saturating_add(1);
+                        colspan = end.saturating_sub(start).saturating_add(1);
                     }
                 } else if !docbook && !cal {
                     rowspan = attr(cell, "rowspan").parse().unwrap_or(1).max(1);

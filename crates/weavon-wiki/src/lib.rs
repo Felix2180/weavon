@@ -84,11 +84,17 @@ pub fn writer(format: &str) -> Option<Writer> {
 }
 
 fn depth_error() -> weavon_core::Error {
-    weavon_core::Error::Parse("Wiki nesting depth limit exceeded".into())
+    crate::parse_err("Wiki nesting depth limit exceeded")
 }
 
 fn cell_error() -> weavon_core::Error {
-    weavon_core::Error::Parse("Wiki table cell limit exceeded".into())
+    crate::parse_err("Wiki table cell limit exceeded")
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn parse_err(msg: &str) -> weavon_core::Error {
+    weavon_core::Error::Parse(msg.into())
 }
 
 #[cfg(test)]

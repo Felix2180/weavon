@@ -36,7 +36,7 @@ struct Builder<'a, 'b, 'c> {
     next_shape: usize,
     animations: Vec<(usize, usize)>,
     suppress_notes: bool,
-    used_placeholders: std::collections::HashSet<usize>,
+    used_placeholders: Vec<usize>,
 }
 
 pub(super) fn draw_slide<'d>(
@@ -117,7 +117,7 @@ pub(super) fn draw_slide<'d>(
             let level = level.saturating_sub(1).clamp(0, 8);
             let _ = write!(paras, r#"<a:p><a:pPr lvl="{level}" />{run}</a:p>"#);
             if paras.len() as u64 > super::output_limit(builder.state.context) {
-                return Err(Error::App("PPTX exceeds the output limit".into()));
+                return Err(crate::app_err("PPTX exceeds the output limit"));
             }
         }
         if !builder.state.endnotes.is_empty() && builder.state.options.toc_depth >= 1 {
@@ -392,7 +392,16 @@ fn flatten_from<'a>(
         incremental,
         quote: false,
     };
-    let mut work: Vec<_> = blocks.rev().map(|block| Work::Block(block, base)).collect();
+    let work: Vec<_> = blocks.rev().map(|block| Work::Block(block, base)).collect();
+    flatten_work(work, max_depth, notes)
+}
+
+#[inline(never)]
+fn flatten_work<'a>(
+    mut work: Vec<Work<'a>>,
+    max_depth: usize,
+    notes: &mut Notes<'a>,
+) -> Result<Vec<Item<'a>>> {
     let mut output = Vec::new();
     while let Some(task) = work.pop() {
         let (block, style) = match task {
@@ -561,7 +570,7 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
             next_shape: 2,
             animations: Vec::new(),
             suppress_notes: false,
-            used_placeholders: std::collections::HashSet::new(),
+            used_placeholders: Vec::new(),
         }
     }
 
@@ -650,10 +659,10 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
         };
         self.state
             .media_hashes
-            .insert(sha1_hex(&svg_bytes), png_media.clone());
+            .push((sha1_hex(&svg_bytes), png_media.clone()));
         self.state
             .media_sources
-            .insert(source.to_owned(), png_media.clone());
+            .push((source.to_owned(), png_media.clone()));
         Ok(png_media)
     }
 
@@ -793,7 +802,7 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
             }
             parts = parts.saturating_add(shapes.len() - initial);
             if parts as u64 > super::output_limit(self.state.context) {
-                return Err(Error::App("PPTX exceeds the output limit".into()));
+                return Err(crate::app_err("PPTX exceeds the output limit"));
             }
             shape += 1;
         }
@@ -925,7 +934,7 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
                 }
             }
         };
-        Ok(format!("<a:p>{properties}{body}</a:p>"))
+        Ok(weavon_data::concat4("<a:p>", &properties, &body, "</a:p>"))
     }
 
     fn plain_paragraph(
@@ -963,7 +972,14 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
         animate: &[usize],
     ) -> String {
         if let Some(placeholder) = self.reference.placeholder(self.layout, slot)
-            && (!self.reference.native || self.used_placeholders.insert(slot))
+            && (!self.reference.native || {
+                if self.used_placeholders.contains(&slot) {
+                    false
+                } else {
+                    self.used_placeholders.push(slot);
+                    true
+                }
+            })
         {
             // Pandoc 3.13 reuses the layout ID for each text shape in the slot.
             let id = placeholder.id;
@@ -1036,7 +1052,7 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
             .try_fold(table.col_specs.len(), |max, value| {
                 value.map(|value| max.max(value))
             })
-            .ok_or_else(|| Error::App("Table exceeds the cell limit".into()))?;
+            .ok_or_else(|| crate::app_err("Table exceeds the cell limit"))?;
         if width == 0 || height == 0 {
             return Ok(String::new());
         }
@@ -1193,7 +1209,7 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
             }
             xml.push_str("</a:tr>");
             if xml.len() as u64 > super::output_limit(self.state.context) {
-                return Err(Error::App("PPTX exceeds the output limit".into()));
+                return Err(crate::app_err("PPTX exceeds the output limit"));
             }
         }
         xml.push_str("</a:tbl></a:graphicData></a:graphic></p:graphicFrame>");
@@ -1338,13 +1354,13 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
     fn raw(&self, raw: &str) -> Result<()> {
         let limits = xml_limits(&self.state.context.limits);
         if raw.len() as u64 > super::output_limit(self.state.context) {
-            return Err(Error::App("PPTX exceeds the output limit".into()));
+            return Err(crate::app_err("PPTX exceeds the output limit"));
         }
-        let input = format!("<root {NAMESPACES}>{raw}</root>");
+        let input = weavon_data::concat5("<root ", NAMESPACES, ">", raw, "</root>");
         PartXml::parse(&input, &limits)
             .map(|_| ())
             .map_err(|error| {
-                Error::App(format!("Invalid Open XML: {}", error.format_pandoc()).into())
+                crate::app_err_fmt(format_args!("Invalid Open XML: {}", error.format_pandoc()))
             })
     }
 }
@@ -1375,7 +1391,7 @@ impl Merge {
 }
 
 fn table_limit() -> Error {
-    Error::App("Table exceeds the cell limit".into())
+    crate::app_err("Table exceeds the cell limit")
 }
 
 fn math_shape(xml: String, has_math: bool) -> String {
@@ -1420,7 +1436,7 @@ fn number_style(list: ListAttributes) -> String {
         ListNumberDelim::TwoParens => "ParenBoth",
         _ => "Period",
     };
-    format!("{style}{delim}")
+    weavon_data::concat2(style, delim)
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -1467,7 +1483,7 @@ impl<'c> Builder<'_, '_, 'c> {
         let max_depth = self.state.context.limits.max_nesting_depth;
         while let Some(item) = work.pop() {
             if xml.len().saturating_add(run.len()) as u64 > limit {
-                return Err(Error::App("PPTX exceeds the output limit".into()));
+                return Err(crate::app_err("PPTX exceeds the output limit"));
             }
             let (text, style) = match item {
                 Run::Text(text, style) => (text, style),
@@ -1537,11 +1553,13 @@ impl<'c> Builder<'_, '_, 'c> {
                             let (_, children, target) = &**b;
                             if !self.suppress_notes {
                                 style.link = if let Some(name) = target.url.strip_prefix('#') {
-                                    self.state
+                                    let slide = self
+                                        .state
                                         .heading_slides
-                                        .get(name)
-                                        .copied()
-                                        .map(|slide| self.slide_link(slide))
+                                        .iter()
+                                        .rfind(|&&(k, _)| k == name)
+                                        .map(|&(_, slide)| slide);
+                                    slide.map(|slide| self.slide_link(slide))
                                 } else {
                                     Some((
                                         self.add_rel("hyperlink", target.url.to_string(), true),
@@ -1596,7 +1614,7 @@ impl<'c> Builder<'_, '_, 'c> {
                                         &mut xml,
                                         &mut run,
                                         &mut previous,
-                                        &format!("{delimiter}{text}{delimiter}"),
+                                        &weavon_data::concat3(delimiter, text, delimiter),
                                         style,
                                     );
                                 }
@@ -1636,7 +1654,7 @@ impl<'c> Builder<'_, '_, 'c> {
         }
         flush_run(&mut xml, &mut run, previous);
         if xml.len() as u64 > limit {
-            return Err(Error::App("PPTX exceeds the output limit".into()));
+            return Err(crate::app_err("PPTX exceeds the output limit"));
         }
         Ok(xml)
     }

@@ -34,7 +34,7 @@ impl<'a, 'd> State<'a, 'd> {
             return format!("{:>width$}\n{label}", tag, width = self.columns + 2);
         }
         let gap = if label.is_empty() { gap } else { gap.max(1) };
-        format!("{label}{}{tag}", " ".repeat(gap))
+        weavon_data::concat3(label, &(" ".repeat(gap)), &tag)
     }
 
     pub(super) fn vim_rule(&self) -> String {
@@ -156,7 +156,7 @@ pub(super) fn vim_variables(
     };
     let title = text("title");
     let title = if !title.is_empty() && !author.is_empty() {
-        format!("{title} by {author}")
+        weavon_data::concat3(&title, " by ", &author)
     } else {
         title.into_string()
     };
@@ -234,8 +234,8 @@ pub(super) fn vim_variables(
             } else {
                 indent
             };
-            let label = format!("{prefix}{label}");
-            let target = format!("|{}{}|", state.vim_prefix, id);
+            let label = weavon_data::concat2(&prefix, &label);
+            let target = weavon_data::concat4("|", &(state.vim_prefix), id, "|");
             let available = state
                 .columns
                 .saturating_add(1)
@@ -247,7 +247,7 @@ pub(super) fn vim_variables(
                     short.pop();
                     short.push('.');
                 }
-                format!("{short}... {target}")
+                weavon_data::concat3(&short, "... ", &target)
             } else {
                 format!(
                     "{label} {} {target}",
@@ -304,7 +304,7 @@ pub(super) fn vim_url(url: &str) -> Option<String> {
     } else if file.ends_with(".txt") {
         Some(file.into())
     } else {
-        Some(format!("{file}.txt"))
+        Some(weavon_data::concat2(file, ".txt"))
     }
 }
 

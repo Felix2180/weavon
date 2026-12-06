@@ -91,6 +91,10 @@ impl<'a> Math<'a, '_> {
         }
     }
     fn scan(&mut self, predicate: impl Fn(char) -> bool) -> &'a str {
+        self.scan_dyn(&predicate)
+    }
+    #[inline(never)]
+    fn scan_dyn(&mut self, predicate: &dyn Fn(char) -> bool) -> &'a str {
         let end = self.rest.find(|c| !predicate(c)).unwrap_or(self.rest.len());
         let word = &self.rest[..end];
         self.rest = &self.rest[end..];
@@ -157,7 +161,7 @@ impl<'a> Math<'a, '_> {
                     } else {
                         ""
                     };
-                    left.tex = format!("{before}{}{after}{tail}", text.trim());
+                    left.tex = weavon_data::concat4(before, text.trim(), after, tail);
                 } else {
                     left.tex = format!("\\text{{{space_before}{text}{space_after}}}{tail}");
                 }
@@ -266,11 +270,11 @@ impl<'a> Math<'a, '_> {
                     '{' if inner.is_empty() => "\\left\\{ \\right\\}".into(),
                     '{' => format!("\\left\\{{ {inner} \\right\\}}"),
                     '[' if inner.is_empty() => "\\lbrack\\rbrack".into(),
-                    '[' => format!("\\left\\lbrack {inner} \\right\\rbrack"),
+                    '[' => weavon_data::concat3("\\left\\lbrack ", &inner, " \\right\\rbrack"),
                     _ if inner.contains("\\frac") || inner.contains(['^', '_', '(']) => {
-                        format!("\\left( {inner} \\right)")
+                        weavon_data::concat3("\\left( ", &inner, " \\right)")
                     }
-                    _ => format!("({inner})"),
+                    _ => weavon_data::concat3("(", &inner, ")"),
                 };
                 return Ok(Atom {
                     tex,
@@ -345,8 +349,14 @@ impl<'a> Math<'a, '_> {
                         )
                     {
                         let group = self.atom(depth - 1, script)?;
-                        let op = symbol(&name).map_or_else(|| format!("\\{name}"), str::to_owned);
-                        return Ok(Atom::ordinary(format!("{op}({})", group.inner())));
+                        let op = symbol(&name)
+                            .map_or_else(|| weavon_data::concat2("\\", &name), str::to_owned);
+                        return Ok(Atom::ordinary(weavon_data::concat4(
+                            &op,
+                            "(",
+                            group.inner(),
+                            ")",
+                        )));
                     }
                     self.pop();
                     return self.function(&name, depth - 1);
@@ -357,13 +367,15 @@ impl<'a> Math<'a, '_> {
                     } else if let Some(tex) = symbol(&name) {
                         tex.into()
                     } else if is_operator(&name) {
-                        format!("\\{name}")
+                        weavon_data::concat2("\\", &name)
                     } else if name.len() == 2
                         && name.as_bytes()[0].is_ascii_uppercase()
                         && name.as_bytes()[0] == name.as_bytes()[1]
                     {
                         format!("\\mathbb{{{c}}}")
-                    } else if let Some(symbol) = symbols::lookup(&format!("sym.{name}")) {
+                    } else if let Some(symbol) =
+                        symbols::lookup(&weavon_data::concat2("sym.", &name))
+                    {
                         symbol.into()
                     } else {
                         name
@@ -411,7 +423,7 @@ impl<'a> Math<'a, '_> {
         }
         let mut rows = Vec::new();
         let mut args = Vec::new();
-        let mut named = std::collections::BTreeMap::new();
+        let mut named: Vec<(String, String)> = Vec::new();
         self.trim();
         while !self.take(")") {
             if self.rest.is_empty() {
@@ -421,7 +433,12 @@ impl<'a> Math<'a, '_> {
             let key = self.scan(|c| c.is_alphabetic() || c == '-').to_owned();
             self.trim();
             if !key.is_empty() && self.take(":") {
-                named.insert(key, self.sequence(depth, &[',', ';', ')'])?);
+                let val = self.sequence(depth, &[',', ';', ')'])?;
+                if let Some((_, slot)) = named.iter_mut().find(|(k, _)| *k == key) {
+                    *slot = val;
+                } else {
+                    named.push((key, val));
+                }
             } else {
                 self.rest = save;
                 args.push(self.sequence(depth, &[',', ';', ')'])?);
@@ -475,7 +492,7 @@ impl<'a> Math<'a, '_> {
                         _ => ("|", "|"),
                     };
                     if name == "abs" && !a.is_empty() {
-                        format!("|{a}|")
+                        weavon_data::concat3("|", a, "|")
                     } else {
                         format!(
                             "\\left{l} {} \\right{r}",
@@ -483,12 +500,12 @@ impl<'a> Math<'a, '_> {
                         )
                     }
                 }
-                "limits" => format!("{a}\\limits"),
+                "limits" => weavon_data::concat2(a, "\\limits"),
                 "scripts" => a.into(),
                 "op" => format!(
                     "\\operatorname{{{}}}{}",
                     a.trim_start_matches("\\text{").trim_end_matches('}'),
-                    if named.contains_key("limits") {
+                    if named.iter().any(|(k, _)| k == "limits") {
                         "\\limits"
                     } else {
                         ""
@@ -512,25 +529,25 @@ impl<'a> Math<'a, '_> {
                         .strip_prefix("\\langle")
                         .and_then(|s| s.strip_suffix("\\rangle"))
                     {
-                        format!("\\left\\langle {} \\right\\rangle", rest.trim())
+                        weavon_data::concat3("\\left\\langle ", rest.trim(), " \\right\\rangle")
                     } else if let Some(rest) = body.strip_suffix('|') {
-                        format!("\\left. {} \\right|", rest.trim())
+                        weavon_data::concat3("\\left. ", rest.trim(), " \\right|")
                     } else {
-                        format!("\\left. {body} \\right.")
+                        weavon_data::concat3("\\left. ", &body, " \\right.")
                     }
                 }
                 "attach" => {
                     let mut left = String::new();
                     let mut right = String::new();
                     for (key, mark, dest) in [("bl", '_', &mut left), ("br", '_', &mut right)] {
-                        if let Some(v) = named.get(key) {
+                        if let Some((_, v)) = named.iter().find(|(k, _)| k == key) {
                             dest.push_str(&format!("{mark}{{{v}}}"));
                         }
                     }
-                    if let Some(v) = named.get("tl") {
+                    if let Some((_, v)) = named.iter().find(|(k, _)| k == "tl") {
                         left.push_str(&format!("^{{{v}}}"));
                     }
-                    if let Some(v) = named.get("tr") {
+                    if let Some((_, v)) = named.iter().find(|(k, _)| k == "tr") {
                         right.push_str(&format!("^{{{v}}}"));
                     }
                     format!(
@@ -541,13 +558,18 @@ impl<'a> Math<'a, '_> {
                 "mat" => {
                     rows.push(args);
                     let delim = named
-                        .get("delim")
-                        .map(String::as_str)
+                        .iter()
+                        .find(|(k, _)| k == "delim")
+                        .map(|(_, v)| v.as_str())
                         .unwrap_or("\\text{(}");
                     match delim {
                         "\\text{[}" => environment("bmatrix", rows),
                         "\\text{{}" => environment("Bmatrix", rows),
-                        "\\text{|}" => format!("\\left| {} \\right|", environment("matrix", rows)),
+                        "\\text{|}" => weavon_data::concat3(
+                            "\\left| ",
+                            &(environment("matrix", rows)),
+                            " \\right|",
+                        ),
                         _ => environment("pmatrix", rows),
                     }
                 }
@@ -558,7 +580,7 @@ impl<'a> Math<'a, '_> {
                         .collect();
                     environment(if name == "cases" { "cases" } else { "pmatrix" }, rows)
                 }
-                _ => format!("{name}({})", args.join(",")),
+                _ => weavon_data::concat4(name, "(", &(args.join(",")), ")"),
             }
         };
         Ok(Atom::ordinary(tex))
@@ -635,144 +657,11 @@ fn unicode(c: char) -> Option<&'static str> {
 }
 
 fn symbol(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "alpha" => "\\alpha",
-        "beta" => "\\beta",
-        "gamma" => "\\gamma",
-        "Gamma" => "\\Gamma",
-        "delta" => "\\delta",
-        "Delta" => "\\Delta",
-        "epsilon" => "\\varepsilon",
-        "epsilon.alt" => "\\epsilon",
-        "zeta" => "\\zeta",
-        "eta" => "\\eta",
-        "theta" => "\\theta",
-        "Theta" => "\\Theta",
-        "theta.alt" => "\\vartheta",
-        "iota" => "\\iota",
-        "kappa" => "\\kappa",
-        "lambda" => "\\lambda",
-        "Lambda" => "\\Lambda",
-        "mu" => "\\mu",
-        "nu" => "\\nu",
-        "xi" => "\\xi",
-        "Xi" => "\\Xi",
-        "pi" => "\\pi",
-        "Pi" => "\\Pi",
-        "pi.alt" => "\\varpi",
-        "rho" => "\\rho",
-        "rho.alt" => "\\varrho",
-        "sigma" => "\\sigma",
-        "Sigma" => "\\Sigma",
-        "tau" => "\\tau",
-        "upsilon" => "\\upsilon",
-        "Upsilon" => "\\Upsilon",
-        "phi" => "\\varphi",
-        "Phi" => "\\Phi",
-        "phi.alt" => "\\phi",
-        "chi" => "\\chi",
-        "psi" => "\\psi",
-        "Psi" => "\\Psi",
-        "omega" => "\\omega",
-        "Omega" => "\\Omega",
-        "nabla" => "\\nabla",
-        "partial" => "\\partial",
-        "ell" => "\\ell",
-        "oo" | "infinity" => "\\infty",
-        "emptyset" | "diameter" | "nothing" => "\\varnothing",
-        "union" => "\\cup",
-        "inter" => "\\cap",
-        "forall" => "\\forall",
-        "exists" => "\\exists",
-        "subset" => "\\subset",
-        "subset.not" => "⊄",
-        "planck" => "ħ",
-        "subset.eq" => "\\subseteq",
-        "supset" => "\\supset",
-        "supset.eq" => "\\supseteq",
-        "in" => "\\in",
-        "in.not" => "\\notin",
-        "not" => "\\neg",
-        "and" => "\\land",
-        "or" => "\\vee",
-        "models" => "\\models",
-        "tack.r" => "\\vdash",
-        "without" => "\\smallsetminus",
-        "complement" => "\\complement",
-        "dot" | "dot.op" => "\\cdot",
-        "times" => "\\times",
-        "div" => "\\div",
-        "ast" => "\\ast",
-        "plus.minus" => "\\pm",
-        "minus.plus" => "\\mp",
-        "lt.eq" => "\\leq",
-        "gt.eq" => "\\geq",
-        "lt.double" => "\\ll",
-        "gt.double" => "\\gg",
-        "eq.not" => "\\neq",
-        "approx" => "\\approx",
-        "equiv" => "\\equiv",
-        "mod" => "\\operatorname{mod}",
-        "prec" => "\\prec",
-        "prec.eq" => "\\preceq",
-        "succ" => "\\succ",
-        "succ.eq" => "\\succeq",
-        "angle" => "\\angle",
-        "angle.arc" => "\\measuredangle",
-        "parallel" => "\\parallel",
-        "tilde" => "\\sim",
-        "tilde.eq" => "\\simeq",
-        "tilde.not" => "\\nsim",
-        "tilde.equiv" => "\\cong",
-        "tilde.equiv.not" => "\\ncong",
-        "divides" => "\\mid",
-        "divides.not" => "\\nmid",
-        "plus.o" => "\\oplus",
-        "minus.o" => "\\ominus",
-        "times.o" => "\\otimes",
-        "dot.o" => "\\odot",
-        "circle.stroked.tiny" => "\\circ",
-        "degree" => "{^\\circ}",
-        "star" => "\\star",
-        "prop" => "\\propto",
-        "harpoon.tr" => "\\upharpoonright",
-        "arrow.r" => "\\rightarrow",
-        "arrow.l" => "\\leftarrow",
-        "arrow.t" => "\\uparrow",
-        "arrow.b" => "\\downarrow",
-        "arrow.r.not" => "\\nrightarrow",
-        "arrow.r.long" => "\\longrightarrow",
-        "arrow.r.bar" => "\\mapsto",
-        "arrow.r.long.bar" => "\\longmapsto",
-        "arrow.l.r.long" => "\\longleftrightarrow",
-        "arrow.r.double" => "\\Rightarrow",
-        "arrow.r.double.not" => "\\nRightarrow",
-        "arrow.r.double.long" => "\\Longrightarrow",
-        "arrow.squiggly" => "\\rightsquigarrow",
-        "arrow.t.b" => "\\updownarrow",
-        "sum" => "\\sum",
-        "integral" => "\\int",
-        "integral.double" => "\\iint",
-        "integral.triple" => "\\iiint",
-        "integral.cont" => "\\oint",
-        "union.big" => "\\bigcup",
-        "inter.big" => "\\bigcap",
-        "chevron.l" => "\\langle",
-        "chevron.r" => "\\rangle",
-        "paren.l" => "(",
-        "paren.r" => ")",
-        "dots.h" => "\\ldots",
-        "dots.h.c" => "\\cdots",
-        "dots.v" => "\\vdots",
-        "dots.down" => "\\ddots",
-        "thin" => "\\, ",
-        "med" | "medium" => "\\: ",
-        "thick" => "\\; ",
-        "quad" => "\\quad",
-        "qquad" => "\\qquad",
-        "prime" => "'",
-        "prime.double" => "''",
-        "dif" => "d",
-        _ => return None,
-    })
+    let mut parts = weavon_data::cold::get(weavon_data::cold::TYPST_MATH).split('\0');
+    while let (Some(k), Some(v)) = (parts.next(), parts.next()) {
+        if k == name {
+            return Some(v);
+        }
+    }
+    None
 }

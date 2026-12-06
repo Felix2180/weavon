@@ -1,5 +1,6 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::fmt::Write;
+use weavon_ast::SortCold as _;
 
 use weavon_archive::xml::{self, XmlElement, XmlNode};
 use weavon_ast::{Meta, MetaValue};
@@ -38,18 +39,22 @@ pub(super) fn meta_xml(meta: &Meta, stamp: i64) -> String {
 /// the order of their names. The sections of `content.xml` come first in
 /// each section, then the elements of the same section in `styles.xml`.
 pub(super) fn flat_document(content: XmlElement, styles: &XmlElement, meta: XmlElement) -> String {
-    let mut attributes = BTreeMap::new();
+    let mut attributes: Vec<(String, String)> = Vec::new();
+    let mut put_if_absent = |k: String, v: String| {
+        if !attributes.iter().any(|(existing, _)| existing == &k) {
+            attributes.push((k, v));
+        }
+    };
     for root in [&content, styles, &meta] {
         for (prefix, uri) in &root.ns_decls {
-            let name = prefix
-                .as_ref()
-                .map_or_else(|| "xmlns".to_owned(), |prefix| format!("xmlns:{prefix}"));
-            attributes.entry(name).or_insert_with(|| uri.to_string());
+            let name = prefix.as_ref().map_or_else(
+                || "xmlns".to_owned(),
+                |prefix| weavon_data::concat2("xmlns:", prefix),
+            );
+            put_if_absent(name, uri.to_string());
         }
         for (name, value) in &root.attrs {
-            attributes
-                .entry(qualified_name(name))
-                .or_insert_with(|| value.to_string());
+            put_if_absent(qualified_name(name), value.to_string());
         }
     }
     let office = content
@@ -65,14 +70,18 @@ pub(super) fn flat_document(content: XmlElement, styles: &XmlElement, meta: XmlE
             })
         })
         .unwrap_or_else(|| {
-            attributes.insert("xmlns:odf".into(), OFFICE.into());
+            if !attributes.iter().any(|(k, _)| k == "xmlns:odf") {
+                attributes.push(("xmlns:odf".into(), OFFICE.into()));
+            }
             "odf".into()
         });
-    attributes
-        .entry(format!("{office}:mimetype"))
-        .or_insert_with(|| MIME.into());
+    let mime_key = weavon_data::concat2(&office, ":mimetype");
+    if !attributes.iter().any(|(k, _)| k == &mime_key) {
+        attributes.push((mime_key, MIME.into()));
+    }
+    attributes.sort_cold_by(|a, b| a.0.cmp(&b.0));
     let root = match &content.name.prefix {
-        Some(prefix) => format!("{prefix}:document"),
+        Some(prefix) => weavon_data::concat2(prefix, ":document"),
         None => "document".into(),
     };
 
@@ -128,7 +137,7 @@ pub(super) fn flat_document(content: XmlElement, styles: &XmlElement, meta: XmlE
         .cloned()
         .map(Some);
 
-    let mut out = format!("{}<{root}", show::DECLARATION);
+    let mut out = weavon_data::concat3(show::DECLARATION, "<", &root);
     for (name, value) in &attributes {
         let _ = write!(out, " {name}=\"");
         show::escape(&mut out, value);
@@ -144,7 +153,7 @@ pub(super) fn flat_document(content: XmlElement, styles: &XmlElement, meta: XmlE
 
 fn qualified_name(name: &xml::QName) -> String {
     match &name.prefix {
-        Some(prefix) => format!("{prefix}:{}", name.local),
+        Some(prefix) => weavon_data::concat3(prefix, ":", &(name.local)),
         None => name.local.to_string(),
     }
 }
@@ -204,7 +213,8 @@ pub(super) fn styles_xml(
             ) {
                 Some(index) => index,
                 None => {
-                    let root_xml = format!("<office:styles xmlns:office=\"{OFFICE}\" />");
+                    let root_xml =
+                        weavon_data::concat3("<office:styles xmlns:office=\"", OFFICE, "\" />");
                     root.children.insert(
                         0,
                         XmlNode::Element(parse_xml(&root_xml, "styles.xml", context)?.root),
@@ -240,34 +250,26 @@ pub(super) fn styles_xml(
     for style in additions {
         out.push_str(&style);
     }
-    out.push_str("</office:styles><office:automatic-styles><style:page-layout style:name=\"PageLayout\"><style:page-layout-properties fo:page-width=\"21cm\" fo:page-height=\"29.7cm\" fo:margin=\"2cm\" style:print-orientation=\"portrait\" /></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name=\"Standard\" style:page-layout-name=\"PageLayout\" /></office:master-styles></office:document-styles>");
+    out.push_str(weavon_data::cold::get(weavon_data::cold::ODT_STYLES_TAIL));
     Ok(out)
 }
 
 fn native_paragraph(name: &str) -> &'static str {
-    match name {
-        "Title" => {
-            r##"<style:paragraph-properties fo:keep-with-next="always" fo:margin-bottom="0.18in" /><style:text-properties fo:font-size="32pt" fo:font-weight="bold" fo:color="#17344a" />"##
-        }
-        "Subtitle" => r##"<style:text-properties fo:font-size="16pt" fo:color="#4e6577" />"##,
-        "Quotations" => {
-            r##"<style:paragraph-properties fo:margin-left="0.25in" fo:border-left="1.5pt solid #7497a6" fo:padding-left="0.12in" />"##
-        }
-        "Preformatted_20_Text" => {
-            r##"<style:paragraph-properties fo:background-color="#f0f4f7" fo:padding="0.10in" fo:line-height="120%" /><style:text-properties style:font-name="Courier New" fo:font-size="10pt" />"##
-        }
-        "Table_20_Heading" => {
-            r##"<style:paragraph-properties fo:margin-bottom="0in" /><style:text-properties fo:font-weight="bold" fo:color="#17344a" />"##
-        }
-        "Table_20_Contents" => r#"<style:paragraph-properties fo:margin-bottom="0in" />"#,
-        "Footnote" | "Caption" | "TableCaption" => {
-            r##"<style:text-properties fo:font-size="9pt" fo:color="#465d6e" />"##
-        }
-        "Horizontal_20_Line" => {
-            r##"<style:paragraph-properties fo:border-bottom="0.5pt solid #a8bac7" />"##
-        }
-        _ => "",
-    }
+    let idx = match name {
+        "Title" => 0,
+        "Subtitle" => 1,
+        "Quotations" => 2,
+        "Preformatted_20_Text" => 3,
+        "Table_20_Heading" => 4,
+        "Table_20_Contents" => 5,
+        "Footnote" | "Caption" | "TableCaption" => 6,
+        "Horizontal_20_Line" => 7,
+        _ => return "",
+    };
+    weavon_data::cold::get(weavon_data::cold::ODT_NATIVE_PARA)
+        .lines()
+        .nth(idx)
+        .unwrap_or("")
 }
 
 fn default_styles(lang: Option<&Lang>, native: bool) -> String {
@@ -282,7 +284,7 @@ fn default_styles(lang: Option<&Lang>, native: bool) -> String {
         let country = lang.map_or_else(String::new, |lang| {
             attribute("fo:country", lang.region.as_deref().unwrap_or(""))
         });
-        let locale = format!("{language}{country}");
+        let locale = weavon_data::concat2(&language, &country);
         let (paragraph, typography) = if native {
             (
                 r#"<style:paragraph-properties fo:line-height="128%" fo:margin-bottom="0.16in" />"#,
@@ -424,7 +426,7 @@ fn extra_styles(options: &WriterOptions) -> Vec<String> {
         .or_else(|| options.highlight_style.as_deref().and_then(Style::builtin));
     if let Some(palette) = palette {
         for kind in TokenType::ALL {
-            let name = format!("{}Tok", kind.name());
+            let name = weavon_data::concat2(kind.name(), "Tok");
             let style = palette.token_styles.get(&kind).copied().unwrap_or_default();
             let mut props = String::new();
             if let Some(color) = style.color.or(palette.default_color) {
@@ -442,7 +444,13 @@ fn extra_styles(options: &WriterOptions) -> Vec<String> {
             if style.underline {
                 props.push_str(" style:text-underline-style=\"solid\"");
             }
-            styles.push(format!("<style:style style:name=\"{name}\" style:family=\"text\"><style:text-properties{props} /></style:style>"));
+            styles.push(weavon_data::concat5(
+                "<style:style style:name=\"",
+                &name,
+                "\" style:family=\"text\"><style:text-properties",
+                &props,
+                " /></style:style>",
+            ));
         }
     }
     styles
@@ -518,8 +526,12 @@ fn metadata(meta: &Meta, timestamp: i64) -> Vec<String> {
         }
     }
     let date = iso_time(timestamp);
-    out.push(format!("<meta:creation-date>{date}</meta:creation-date>"));
-    out.push(format!("<dc:date>{date}</dc:date>"));
+    out.push(weavon_data::concat3(
+        "<meta:creation-date>",
+        &date,
+        "</meta:creation-date>",
+    ));
+    out.push(weavon_data::concat3("<dc:date>", &date, "</dc:date>"));
     for (name, value) in &meta.0 {
         if matches!(
             name.as_str(),

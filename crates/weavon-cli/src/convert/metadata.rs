@@ -17,12 +17,13 @@ use crate::settings::Settings;
 /// `version: 3.10` stays `3.10`.
 fn yaml_to_meta(node: &Node, options: &ReaderOptions, context: &mut Context) -> Result<MetaValue> {
     Ok(match node.resolve() {
-        Value::Sequence(items) => MetaValue::MetaList(
-            items
-                .iter()
-                .map(|item| yaml_to_meta(item, options, context))
-                .collect::<Result<_>>()?,
-        ),
+        Value::Sequence(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(yaml_to_meta(item, options, context)?);
+            }
+            MetaValue::MetaList(out)
+        }
         Value::Mapping(entries) => {
             let mut map = BTreeMap::new();
             for (key, value) in entries {
@@ -88,7 +89,7 @@ fn yaml_quoted(text: &str) -> String {
 /// Without a Markdown reader the text becomes words and spaces.
 fn markdown_meta(text: &str, options: &ReaderOptions, context: &mut Context) -> Result<MetaValue> {
     if let Some(reader) = formats::text_reader("markdown") {
-        let source = format!("---\nx: {}\n---\n", yaml_quoted(text));
+        let source = weavon_data::concat3("---\nx: ", &(yaml_quoted(text)), "\n---\n");
         let mut doc = reader.read(&Sources::from_text(&source), options, context)?;
         return Ok(doc
             .meta
@@ -172,13 +173,10 @@ pub(super) fn read_metadata_file(
         _ if root.is_null() => {}
         _ => {
             let mark = root.mark;
-            return Err(Error::Parse(
-                format!(
-                    "Error at \"{path}\" (line {}, column {}):\nexpected YAML object",
-                    mark.line, mark.column
-                )
-                .into(),
-            ));
+            return Err(crate::parse_err_fmt(format_args!(
+                "Error at \"{path}\" (line {}, column {}):\nexpected YAML object",
+                mark.line, mark.column
+            )));
         }
     }
     Ok(meta)
@@ -359,7 +357,7 @@ fn load_translation_table(
         .script
         .as_ref()
         .filter(|_| lang.region.is_some())
-        .map(|script| format!("{base}-{script}"));
+        .map(|script| weavon_data::concat3(&*base, "-", script));
     let mut tags = vec![full.as_str()];
     for tag in [script.as_deref(), Some(base)].into_iter().flatten() {
         if !tags.contains(&tag) {
@@ -372,13 +370,18 @@ fn load_translation_table(
         .iter()
         .map(|d| d.as_str().to_owned())
         .collect();
-    let table = std::iter::once(data_dir)
-        .chain(extra.iter().map(String::as_str))
-        .find_map(|dir| {
-            let directory = data_path(dir, "translations");
-            let mut names = None;
-            tags.iter().find_map(|tag| {
-                let name = format!("{tag}.yaml");
+    let mut table = None;
+    let mut dirs = Vec::with_capacity(1 + extra.len());
+    dirs.push(data_dir);
+    for dir in &extra {
+        dirs.push(dir.as_str());
+    }
+    'dirs: for dir in dirs {
+        let directory = data_path(dir, "translations");
+        let mut names = None;
+        for tag in &tags {
+            let name = weavon_data::concat2(tag, ".yaml");
+            let found =
                 read_translation_file(&data_path(&directory, &name), context).or_else(|| {
                     let files = names.get_or_insert_with(|| {
                         let mut files = context
@@ -392,25 +395,29 @@ fn load_translation_table(
                         file.as_str() != name.as_str() && file.eq_ignore_ascii_case(&name)
                     })?;
                     read_translation_file(&data_path(&directory, file), context)
-                })
-            })
-        });
+                });
+            if found.is_some() {
+                table = found;
+                break 'dirs;
+            }
+        }
+    }
     let table = table.or_else(|| {
         let pairs = tags
             .iter()
             .find_map(|tag| weavon_data::terms::term_table(tag))?;
-        Some(
-            pairs
-                .iter()
-                .map(|&(key, value)| (key.into(), value.into()))
-                .collect(),
-        )
+        let mut map = BTreeMap::new();
+        for &(key, value) in pairs {
+            map.insert(key.into(), value.into());
+        }
+        Some(map)
     });
     match table {
         Some(table) => context.set_translations(Some(table)),
-        None => {
-            context.set_translation_missing(full.into(), format!("translations/{base}.yaml").into())
-        }
+        None => context.set_translation_missing(
+            full.into(),
+            weavon_data::concat3("translations/", base, ".yaml").into(),
+        ),
     }
 }
 
@@ -425,17 +432,13 @@ fn read_translation_file(path: &str, context: &mut Context) -> Option<BTreeMap<T
     let Kind::Mapping(entries) = root.kind else {
         return None;
     };
-    Some(
-        entries
-            .into_iter()
-            .filter_map(
-                |(key, value)| match (key.value().ok()?, value.value().ok()?) {
-                    (Value::String(key), Value::String(value)) => Some((key.into(), value.into())),
-                    _ => None,
-                },
-            )
-            .collect(),
-    )
+    let mut map = BTreeMap::new();
+    for (key, value) in entries {
+        if let (Ok(Value::String(key)), Ok(Value::String(value))) = (key.value(), value.value()) {
+            map.insert(key.into(), value.into());
+        }
+    }
+    Some(map)
 }
 
 /// Runs the citation filter of `weavon-citeproc` with the resource path
@@ -514,7 +517,7 @@ impl<'a> CitationAbbrevGuard<'a> {
                 let normalized = if text.contains('.') {
                     text
                 } else {
-                    format!("{text}.json")
+                    weavon_data::concat2(&text, ".json")
                 };
                 let needs_replace = is_list
                     || !matches!(
@@ -630,6 +633,36 @@ pub(crate) fn with_lua_citation_hooks<T>(
     with_citation_hooks(&resource_path, &options, bypass_sandbox, None, context, run)
 }
 
+#[inline(never)]
+fn find_citation_resource(
+    context: &mut Context,
+    name: &str,
+    resource_path: &VecDeque<String>,
+    abbrev_name: Option<&str>,
+) -> Option<String> {
+    if let Some(found) = resource_candidates(name, resource_path)
+        .into_iter()
+        .find(|candidate| context.host().file_exists(candidate))
+    {
+        return Some(found);
+    }
+    if abbrev_name != Some(name) {
+        return None;
+    }
+    let dirs: Vec<String> = context
+        .state
+        .all_data_dirs()
+        .map(ToOwned::to_owned)
+        .collect();
+    for dir in dirs {
+        let path = format!("{dir}/csl/{name}");
+        if context.host().file_exists(&path) {
+            return Some(path);
+        }
+    }
+    None
+}
+
 fn with_citation_hooks<T>(
     resource_path: &VecDeque<String>,
     options: &ReaderOptions,
@@ -639,23 +672,7 @@ fn with_citation_hooks<T>(
     run: impl FnOnce(&mut Context, weavon_citeproc::filter::Hooks<'_>) -> Result<T>,
 ) -> Result<T> {
     let mut find = |context: &mut Context, name: &str| {
-        resource_candidates(name, resource_path)
-            .into_iter()
-            .find(|candidate| context.host().file_exists(candidate))
-            .or_else(|| {
-                if abbrev_name != Some(name) {
-                    return None;
-                }
-                let dirs: Vec<String> = context
-                    .state
-                    .all_data_dirs()
-                    .map(ToOwned::to_owned)
-                    .collect();
-                dirs.into_iter().find_map(|dir| {
-                    let path = format!("{dir}/csl/{name}");
-                    context.host().file_exists(&path).then_some(path)
-                })
-            })
+        find_citation_resource(context, name, resource_path, abbrev_name)
     };
     let mut yaml = |context: &mut Context, text: &str, path: &str| {
         yaml_references(text, path, options, context)
@@ -689,7 +706,8 @@ impl Drop for RestoreHost<'_> {
 
 /// The `references` of a CSL YAML bibliography, with the strings read as
 /// Markdown, as in a metadata file.
-fn yaml_references(
+#[inline(never)]
+pub(crate) fn yaml_references(
     text: &str,
     path: &str,
     options: &ReaderOptions,

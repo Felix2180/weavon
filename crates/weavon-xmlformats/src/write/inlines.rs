@@ -10,7 +10,7 @@ impl Write<'_> {
             if let Some(class) = a.classes.iter().find(|c| *c != "numberLines") {
                 attrs.push_str(&self.attr("language", class));
             }
-            literal(format!("<programlisting{attrs}>"))
+            literal(weavon_data::concat3("<programlisting", &attrs, ">"))
                 + flush(literal("\n") + contents + literal("\n</programlisting>"))
         } else if self.dialect.jats() {
             let (tag, attrs) = a
@@ -20,30 +20,26 @@ impl Write<'_> {
                     ("code", self.attr("language", lang))
                 });
             let attrs = self.id(&a.id) + &attrs;
-            literal(format!("<{tag}{attrs}>")) + flush(contents + literal(format!("</{tag}>")))
+            literal(weavon_data::concat4("<", tag, &attrs, ">"))
+                + flush(contents + literal(format!("</{tag}>")))
         } else if self.fb() {
-            empty_tag("empty-line", "")
-                + hcat(
-                    value
-                        .split_terminator('\n')
-                        .map(|line| {
-                            Ok(tagged(
-                                "p",
-                                "",
-                                tagged(
-                                    "code",
-                                    "",
-                                    self.fb2_prefix(self.fb2_indent)? + self.esc(line),
-                                ),
-                            ))
-                        })
-                        .collect::<Result<Vec<_>>>()?,
-                )
-                + empty_tag("empty-line", "")
+            let mut lines_out = Vec::new();
+            for line in value.split_terminator('\n') {
+                lines_out.push(tagged(
+                    "p",
+                    "",
+                    tagged(
+                        "code",
+                        "",
+                        self.fb2_prefix(self.fb2_indent)? + self.esc(line),
+                    ),
+                ));
+            }
+            empty_tag("empty-line", "") + hcat(lines_out) + empty_tag("empty-line", "")
         } else {
             let classes =
                 escape(languages::tei_language(&a.classes), false).replace('\'', "&apos;");
-            literal(format!("<ab type='codeblock {classes}'>"))
+            literal(weavon_data::concat3("<ab type='codeblock ", &classes, "'>"))
                 + flush(literal("\n") + contents + literal("\n</ab>"))
         })
     }
@@ -276,7 +272,7 @@ impl Write<'_> {
             let url = target
                 .url
                 .strip_prefix('#')
-                .map(|id| format!("#{}", self.prefixed_id(id)));
+                .map(|id| weavon_data::concat2("#", &(self.prefixed_id(id))));
             attrs.push_str(&self.attr("target", url.as_deref().unwrap_or(&target.url)));
             "ref"
         };

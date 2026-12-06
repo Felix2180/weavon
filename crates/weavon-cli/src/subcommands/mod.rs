@@ -127,27 +127,10 @@ impl Subcommand {
     /// Returns the one-line summary of the subcommand for `--help` and the
     /// completion scripts.
     pub fn summary(self) -> &'static str {
-        match self {
-            Subcommand::Init => "Write a starter weavon.yaml or project template",
-            Subcommand::Setup => "Set up drop-in mode (weavon as pandoc) or fonts",
-            Subcommand::Build => "Convert many files or multi-target books in parallel",
-            Subcommand::Watch => "Convert again after each change of a dependency",
-            Subcommand::Chunk => "Split a document into JSON Lines chunks for retrieval",
-            Subcommand::Diff => "Show a semantic diff of two documents",
-            Subcommand::Lint => "Check a document for problems",
-            Subcommand::Fmt => "Format Markdown",
-            Subcommand::Inspect => "Show the format, extensions and tree of a document",
-            Subcommand::Doctor => "Check the environment",
-            Subcommand::Completions => "Print a shell completion script",
-            Subcommand::Mcp => "Run the Model Context Protocol (MCP) server",
-            Subcommand::Lsp => "Run the Language Server Protocol (LSP) server",
-            Subcommand::Preview => "Start a live preview server with hot reload",
-            Subcommand::Extract => "Extract documents or URLs to Markdown, JSON or chunks",
-            Subcommand::Redact => "Redact PII, secrets and metadata deterministically",
-            Subcommand::GitSetup => "Configure Git textconv diffs for Office and PDF files",
-            Subcommand::Merge => "Generate documents in parallel from a template and dataset",
-            Subcommand::Audit => "Report what a conversion drops, degrades or flattens",
-        }
+        crate::cold_text::get(crate::cold_text::SUBCOMMAND_SUMMARIES)
+            .lines()
+            .nth(self as usize)
+            .unwrap_or_default()
     }
 
     /// Returns the subcommand for a word.
@@ -156,27 +139,29 @@ impl Subcommand {
     }
 
     pub(crate) fn usage(self) -> &'static str {
-        match self {
-            Subcommand::Init => init::USAGE,
-            Subcommand::Setup => setup::USAGE,
-            Subcommand::Chunk => chunk::USAGE,
-            Subcommand::Diff => diff::USAGE,
-            Subcommand::Lint => lint::USAGE,
-            Subcommand::Fmt => fmt::USAGE,
-            Subcommand::Inspect => inspect::USAGE,
-            Subcommand::Doctor => doctor::USAGE,
-            Subcommand::Build => batch::USAGE,
-            Subcommand::Watch => watch::USAGE,
-            Subcommand::Completions => completions::USAGE,
-            Subcommand::Mcp => mcp::USAGE,
-            Subcommand::Lsp => lsp::USAGE,
-            Subcommand::Preview => preview::USAGE,
-            Subcommand::Extract => extract::USAGE,
-            Subcommand::Redact => redact::USAGE,
-            Subcommand::GitSetup => git_setup::USAGE,
-            Subcommand::Merge => merge::USAGE,
-            Subcommand::Audit => audit::USAGE,
-        }
+        use crate::cold_text as ct;
+        let id = match self {
+            Subcommand::Init => ct::USAGE_INIT,
+            Subcommand::Setup => ct::USAGE_SETUP,
+            Subcommand::Chunk => ct::USAGE_CHUNK,
+            Subcommand::Diff => ct::USAGE_DIFF,
+            Subcommand::Lint => ct::USAGE_LINT,
+            Subcommand::Fmt => ct::USAGE_FMT,
+            Subcommand::Inspect => ct::USAGE_INSPECT,
+            Subcommand::Doctor => ct::USAGE_DOCTOR,
+            Subcommand::Build => ct::USAGE_BATCH,
+            Subcommand::Watch => ct::USAGE_WATCH,
+            Subcommand::Completions => ct::USAGE_COMPLETIONS,
+            Subcommand::Mcp => ct::USAGE_MCP,
+            Subcommand::Lsp => ct::USAGE_LSP,
+            Subcommand::Preview => ct::USAGE_PREVIEW,
+            Subcommand::Extract => ct::USAGE_EXTRACT,
+            Subcommand::Redact => ct::USAGE_REDACT,
+            Subcommand::GitSetup => ct::USAGE_GIT_SETUP,
+            Subcommand::Merge => ct::USAGE_MERGE,
+            Subcommand::Audit => ct::USAGE_AUDIT,
+        };
+        ct::get(id)
     }
 }
 

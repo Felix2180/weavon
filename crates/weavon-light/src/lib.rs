@@ -52,7 +52,7 @@ pub fn reader(name: &str) -> Option<Reader> {
                 .map(|source| source.text.len() as u64)
                 .fold(0, u64::saturating_add);
             if size > context.limits.max_input_size {
-                return Err(Error::App("The input is too large.".into()));
+                return Err(crate::app_err("The input is too large."));
             }
             let input = sources.concat();
             if format == Format::Opml {
@@ -126,7 +126,7 @@ fn iso_date(seconds: i64) -> String {
 
 fn check_depth(depth: usize, limit: usize) -> Result<()> {
     if depth > limit {
-        return Err(Error::App("The document is nested too deeply.".into()));
+        return Err(crate::app_err("The document is nested too deeply."));
     }
     Ok(())
 }
@@ -138,7 +138,7 @@ fn expansion_budget(size: usize, limit: u64) -> usize {
 }
 
 fn output_limit() -> Error {
-    Error::App("The output is too large.".into())
+    crate::app_err("The output is too large.")
 }
 
 enum Content<'a> {
@@ -343,10 +343,16 @@ pub(crate) fn document_budget(doc: &Pandoc, context: &Context) -> Result<usize> 
             },
         });
         if size as u64 > context.limits.max_input_size {
-            return Err(Error::App("The input is too large.".into()));
+            return Err(crate::app_err("The input is too large."));
         }
     }
     Ok(expansion_budget(size, context.limits.max_input_size))
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn app_err(msg: &str) -> weavon_core::Error {
+    weavon_core::Error::App(msg.into())
 }
 
 #[cfg(test)]

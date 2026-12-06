@@ -1028,7 +1028,7 @@ pub(crate) fn validate_url(url: &str, page_url: &str) -> std::result::Result<(),
         return Err("URL has an empty host".to_owned());
     }
     if is_blocked_metadata_hostname(&normalized) {
-        return Err(format!("blocked metadata host '{host}'"));
+        return Err(weavon_data::concat3("blocked metadata host '", host, "'"));
     }
     let page_authority = strip_http_scheme(page_url)
         .and_then(|rest| rest.split(['/', '?', '#']).next())
@@ -1037,7 +1037,7 @@ pub(crate) fn validate_url(url: &str, page_url: &str) -> std::result::Result<(),
     let same_authority = page_authority.as_deref() == Some(authority.to_ascii_lowercase().as_str());
 
     if is_loopback_hostname(&normalized) {
-        return Err(format!("blocked loopback host '{host}'"));
+        return Err(weavon_data::concat3("blocked loopback host '", host, "'"));
     }
 
     if let Ok(ip) = normalized.parse::<IpAddr>() {
@@ -1046,7 +1046,7 @@ pub(crate) fn validate_url(url: &str, page_url: &str) -> std::result::Result<(),
     // Reject non-standard integer/octal/hex IPv4 encodings such as 0x7f000001
     // or 2130706433 that curl/getaddrinfo could resolve to private IPs.
     if looks_like_numeric_ipv4(&normalized) {
-        return Err(format!("blocked numeric IP host '{host}'"));
+        return Err(weavon_data::concat3("blocked numeric IP host '", host, "'"));
     }
     Ok(())
 }
@@ -1129,7 +1129,7 @@ fn check_ipv4(ip: Ipv4Addr, host: &str, same_authority: bool) -> std::result::Re
         return if same_authority {
             Ok(())
         } else {
-            Err(format!("blocked loopback IP '{host}'"))
+            Err(weavon_data::concat3("blocked loopback IP '", host, "'"))
         };
     }
     let blocked = ip.is_private()
@@ -1144,7 +1144,7 @@ fn check_ipv4(ip: Ipv4Addr, host: &str, same_authority: bool) -> std::result::Re
         || (a == 198 && (b == 18 || b == 19))
         || a >= 240;
     if blocked {
-        Err(format!("blocked non-public IP '{host}'"))
+        Err(weavon_data::concat3("blocked non-public IP '", host, "'"))
     } else {
         Ok(())
     }
@@ -1155,7 +1155,7 @@ fn check_ipv6(ip: Ipv6Addr, host: &str, same_authority: bool) -> std::result::Re
         return if same_authority {
             Ok(())
         } else {
-            Err(format!("blocked loopback IP '{host}'"))
+            Err(weavon_data::concat3("blocked loopback IP '", host, "'"))
         };
     }
     let segments = ip.segments();
@@ -1168,7 +1168,7 @@ fn check_ipv6(ip: Ipv6Addr, host: &str, same_authority: bool) -> std::result::Re
         || is_link_local
         || is_documentation
     {
-        Err(format!("blocked non-public IP '{host}'"))
+        Err(weavon_data::concat3("blocked non-public IP '", host, "'"))
     } else {
         Ok(())
     }

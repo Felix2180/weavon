@@ -157,11 +157,11 @@ impl Builder {
                 Value::con("MetaMap", vec![self.meta_map(map.iter(), depth)?])
             }
             MetaValue::MetaList(items) => {
-                let items = items
-                    .iter()
-                    .map(|item| self.meta_value(item, depth))
-                    .collect::<Result<_, _>>()?;
-                Value::con("MetaList", vec![Value::List(items)])
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    out.push(self.meta_value(item, depth)?);
+                }
+                Value::con("MetaList", vec![Value::List(out)])
             }
             MetaValue::MetaBool(flag) => Value::con("MetaBool", vec![bool_value(*flag)]),
             MetaValue::MetaString(text) => Value::con("MetaString", vec![Value::Str(text.clone())]),
@@ -175,19 +175,19 @@ impl Builder {
     }
 
     pub(crate) fn blocks(&self, blocks: &[Block], depth: usize) -> Built {
-        blocks
-            .iter()
-            .map(|block| self.block(block, depth))
-            .collect::<Result<_, _>>()
-            .map(Value::List)
+        let mut out = Vec::with_capacity(blocks.len());
+        for block in blocks {
+            out.push(self.block(block, depth)?);
+        }
+        Ok(Value::List(out))
     }
 
     fn block_lists(&self, items: &[Vec<Block>], depth: usize) -> Built {
-        items
-            .iter()
-            .map(|item| self.blocks(item, depth))
-            .collect::<Result<_, _>>()
-            .map(Value::List)
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            out.push(self.blocks(item, depth)?);
+        }
+        Ok(Value::List(out))
     }
 
     pub(crate) fn block(&self, block: &Block, depth: usize) -> Built {
@@ -196,11 +196,11 @@ impl Builder {
             Block::Plain(inlines) => Value::con("Plain", vec![self.inlines(inlines, depth)?]),
             Block::Para(inlines) => Value::con("Para", vec![self.inlines(inlines, depth)?]),
             Block::LineBlock(lines) => {
-                let lines = lines
-                    .iter()
-                    .map(|line| self.inlines(line, depth))
-                    .collect::<Result<_, _>>()?;
-                Value::con("LineBlock", vec![Value::List(lines)])
+                let mut out = Vec::with_capacity(lines.len());
+                for line in lines {
+                    out.push(self.inlines(line, depth)?);
+                }
+                Value::con("LineBlock", vec![Value::List(out)])
             }
             Block::CodeBlock(b) => {
                 let (attr, text) = &**b;
@@ -370,11 +370,11 @@ impl Builder {
     }
 
     pub(crate) fn inlines(&self, inlines: &[Inline], depth: usize) -> Built {
-        inlines
-            .iter()
-            .map(|inline| self.inline(inline, depth))
-            .collect::<Result<_, _>>()
-            .map(Value::List)
+        let mut out = Vec::with_capacity(inlines.len());
+        for inline in inlines {
+            out.push(self.inline(inline, depth)?);
+        }
+        Ok(Value::List(out))
     }
 
     pub(crate) fn inline(&self, inline: &Inline, depth: usize) -> Built {
@@ -400,13 +400,13 @@ impl Builder {
             ),
             Inline::Cite(b) => {
                 let (citations, inlines) = &**b;
-                let citations = citations
-                    .iter()
-                    .map(|citation| self.citation(citation, depth))
-                    .collect::<Result<_, _>>()?;
+                let mut out = Vec::with_capacity(citations.len());
+                for citation in citations {
+                    out.push(self.citation(citation, depth)?);
+                }
                 Value::con(
                     "Cite",
-                    vec![Value::List(citations), self.inlines(inlines, depth)?],
+                    vec![Value::List(out), self.inlines(inlines, depth)?],
                 )
             }
             Inline::Code(b) => {

@@ -1,5 +1,5 @@
 use weavon_ast::{Row, Table};
-use weavon_core::{Error, Result};
+use weavon_core::Result;
 use weavon_layout::{Doc, chomp, cr, literal, real_length};
 
 use super::Render;
@@ -34,7 +34,7 @@ impl Render<'_> {
             }
             rendered.push(row);
         }
-        let size_error = || Error::Parse("Org tables exceed the output size limit.".into());
+        let size_error = || crate::parse_err("Org tables exceed the output size limit.");
         let line_width = widths
             .iter()
             .try_fold(2usize, |bytes, width| {
@@ -102,7 +102,7 @@ impl Render<'_> {
     fn charge_cells(&mut self, cells: usize) -> Result<()> {
         self.table_cells = self.table_cells.saturating_add(cells);
         if self.table_cells > self.context.limits.max_table_cells {
-            return Err(Error::Parse("Org tables exceed the cell limit.".into()));
+            return Err(crate::parse_err("Org tables exceed the cell limit."));
         }
         Ok(())
     }

@@ -3,7 +3,7 @@ use std::io::ErrorKind;
 use std::path::{Component, Path};
 
 use weavon_ast::{Attr, Block, Format, Inline, MetaValue, Text};
-use weavon_core::{Error, LogMessage, Result, SourcePos};
+use weavon_core::{LogMessage, Result, SourcePos};
 
 use super::blocks::{
     Boundaries, block_mark, comment, fixed, heading, heading_tags, note_definition,
@@ -47,20 +47,29 @@ pub(super) fn document_directive(key: &str) -> bool {
     )
 }
 
-pub(super) fn words(mut input: &str) -> impl Iterator<Item = &str> {
-    std::iter::from_fn(move || {
-        input = input.trim_start();
-        let first = input.chars().next()?;
+pub(super) struct Words<'a>(&'a str);
+
+impl<'a> Iterator for Words<'a> {
+    type Item = &'a str;
+
+    #[inline(never)]
+    fn next(&mut self) -> Option<&'a str> {
+        self.0 = self.0.trim_start();
+        let first = self.0.chars().next()?;
         let end = match first {
-            '"' => input[1..].find('"').map(|i| i + 2),
-            '(' => input.find(')').map(|i| i + 1),
-            _ => input.find(char::is_whitespace),
+            '"' => self.0[1..].find('"').map(|i| i + 2),
+            '(' => self.0.find(')').map(|i| i + 1),
+            _ => self.0.find(char::is_whitespace),
         }
-        .unwrap_or(input.len());
-        let (word, rest) = input.split_at(end);
-        input = rest;
+        .unwrap_or(self.0.len());
+        let (word, rest) = self.0.split_at(end);
+        self.0 = rest;
         Some(word)
-    })
+    }
+}
+
+pub(super) fn words(input: &str) -> Words<'_> {
+    Words(input)
 }
 
 pub(super) fn attributes(input: &str) -> Vec<(Text, Text)> {
@@ -178,12 +187,15 @@ fn org_parameters(args: &str) -> Option<Vec<(Text, Text)>> {
 }
 
 fn python_parameters(args: &str) -> Option<Vec<(Text, Text)>> {
-    args.split_whitespace()
-        .map(|word| {
-            let (key, value) = word.split_once('=')?;
-            (parameter_name(key) && parameter_name(value)).then(|| (key.into(), value.into()))
-        })
-        .collect()
+    let mut out = Vec::new();
+    for word in args.split_whitespace() {
+        let (key, value) = word.split_once('=')?;
+        if !parameter_name(key) || !parameter_name(value) {
+            return None;
+        }
+        out.push((key.into(), value.into()));
+    }
+    Some(out)
 }
 
 #[derive(Default)]
@@ -273,7 +285,11 @@ impl Parser<'_> {
                     }
                     index += 1;
                 }
-                self.notes.insert(label.into(), Footnote::Blocks(body));
+                if let Some((_, slot)) = self.notes.iter_mut().find(|(k, _)| k == label) {
+                    *slot = Footnote::Blocks(body);
+                } else {
+                    self.notes.push((label.into(), Footnote::Blocks(body)));
+                }
                 continue;
             } else if let Some((_, title)) = heading(line) {
                 self.collect_inline_definitions(heading_tags(title).0, depth + 1);
@@ -377,8 +393,12 @@ impl Parser<'_> {
                 done = true;
             } else {
                 let word = word.split('(').next().unwrap_or(word);
-                self.keywords
-                    .insert(word.into(), done || (!explicit && words.peek().is_none()));
+                let val = done || (!explicit && words.peek().is_none());
+                if let Some((_, slot)) = self.keywords.iter_mut().find(|(k, _)| k == word) {
+                    *slot = val;
+                } else {
+                    self.keywords.push((word.into(), val));
+                }
             }
         }
     }
@@ -581,7 +601,10 @@ impl Parser<'_> {
                     continue;
                 }
                 Err(error) => {
-                    return Err(Error::App(format!("{}: {error}", path.display()).into()));
+                    return Err(crate::app_err_fmt(format_args!(
+                        "{}: {error}",
+                        path.display()
+                    )));
                 }
             };
             self.charge(bytes.len() as u64)?;

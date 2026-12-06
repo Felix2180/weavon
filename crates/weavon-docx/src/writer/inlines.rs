@@ -421,12 +421,17 @@ impl Renderer<'_> {
             return None;
         }
         let id = target.url.strip_prefix('#')?;
-        let bookmark = match self.cross_refs.get(id)? {
+        let bookmark = match self
+            .cross_refs
+            .iter()
+            .find(|(k, _)| k == id)
+            .map(|(_, v)| v)?
+        {
             CrossRef::Caption => self.bookmark_target(self.caption_bookmarks.get(id)?),
             CrossRef::Heading(text) if *text == stringify(children) => self.bookmark_target(id),
             CrossRef::Heading(_) => return None,
         };
-        Some(format!("REF {bookmark} \\h"))
+        Some(weavon_data::concat3("REF ", &bookmark, " \\h"))
     }
 
     /// Returns `instruction` with the bookmark of a `REF` or `PAGEREF`
@@ -437,7 +442,7 @@ impl Renderer<'_> {
         let Some((command, name, after)) = ref_target(instruction) else {
             return instruction.to_owned();
         };
-        let mut out = format!("{command} {}", self.bookmark_target(name));
+        let mut out = weavon_data::concat3(command, " ", &(self.bookmark_target(name)));
         for word in after.split_whitespace() {
             out.push(' ');
             out.push_str(word);
@@ -458,7 +463,7 @@ impl Renderer<'_> {
             }
             _ => return None,
         };
-        Some(format!("{command} {target}"))
+        Some(weavon_data::concat3(&command, " ", &target))
     }
 
     fn field(
@@ -652,7 +657,7 @@ impl Renderer<'_> {
                 } else {
                     "$"
                 };
-                run.text(out, &format!("{delimiter}{tex}{delimiter}"));
+                run.text(out, &weavon_data::concat3(delimiter, tex, delimiter));
             }
         }
         Ok(())

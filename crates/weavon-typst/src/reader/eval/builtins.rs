@@ -175,7 +175,10 @@ impl<'a> Evaluator<'a, '_> {
         Ok(match name {
             "regex" | "json" | "csv" | "yaml" | "toml" | "xml" => {
                 return Err(self
-                    .fail(pos, &format!("The Typst function {name} is not supported."))
+                    .fail(
+                        pos,
+                        &weavon_data::concat3("The Typst function ", name, " is not supported."),
+                    )
                     .into());
             }
             "panic" => {
@@ -257,7 +260,7 @@ impl<'a> Evaluator<'a, '_> {
                 Value::element("label", pos, vec![Value::Text(text.into())], named)
             }
             "heading.where" => Value::Builtin(if let Some(level) = named.get("level") {
-                format!("heading:{}", self.text(level, pos)?)
+                weavon_data::concat2("heading:", &(self.text(level, pos)?))
             } else {
                 "heading".into()
             }),

@@ -108,7 +108,10 @@ impl Renderer<'_> {
         ] {
             let mut id = self.budget.xml();
             id.escaped(self.styles.id(Kind::Paragraph, name));
-            fields.insert(format!("{field}-style-id"), Val::text(id.into_string()?));
+            fields.insert(
+                weavon_data::concat2(field, "-style-id"),
+                Val::text(id.into_string()?),
+            );
         }
         if self.options.table_of_contents {
             let gallery = "Table of Contents";

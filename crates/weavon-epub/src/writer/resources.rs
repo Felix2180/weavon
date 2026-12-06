@@ -10,8 +10,6 @@ use weavon_templates::Val;
 
 use crate::path;
 
-const DEFAULT_CSS: &str = "body { line-height: 1.4; margin: 5%; }\nimg, svg { max-width: 100%; }\npre { white-space: pre-wrap; }\ntable { border-collapse: collapse; }\nth, td { padding: .25em; }\n.titlepage, #cover-image { text-align: center; }\nol.toc { list-style-type: none; padding-left: 1.25em; }\n";
-
 pub(super) struct Resource {
     pub id: String,
     pub href: String,
@@ -41,7 +39,7 @@ impl Resources {
         let url = match fetch(source, context) {
             Ok(item) => {
                 self.add_media(source, item)?;
-                format!("../{}", self.media.last().map_or("", |file| &file.href))
+                weavon_data::concat2("../", self.media.last().map_or("", |file| &file.href))
             }
             Err(error @ (Error::ResourceNotFound(_) | Error::Http { .. })) => {
                 let reason = match error {
@@ -52,7 +50,7 @@ impl Resources {
                     source.into(),
                     reason.into(),
                 ));
-                format!("../{source}")
+                weavon_data::concat2("../", source)
             }
             Err(error) => return Err(error),
         };
@@ -86,7 +84,7 @@ impl Resources {
         self.remaining = self
             .remaining
             .checked_sub(size as u64)
-            .ok_or_else(|| Error::App("The EPUB exceeds the archive size limit.".into()))?;
+            .ok_or_else(|| crate::app_err("The EPUB exceeds the archive size limit."))?;
         Ok(())
     }
 }
@@ -116,7 +114,7 @@ pub(super) fn fetch(source: &str, context: &mut Context) -> Result<MediaItem> {
             } else {
                 "http"
             };
-            format!("{scheme}:{source}")
+            weavon_data::concat3(scheme, ":", source)
         } else {
             source.into()
         };
@@ -146,7 +144,7 @@ pub(super) fn fetch(source: &str, context: &mut Context) -> Result<MediaItem> {
 fn check_size(source: &str, size: usize, limit: u64) -> Result<()> {
     if size as u64 > limit {
         return Err(Error::App(
-            format!("The resource '{source}' exceeds the size limit.").into(),
+            weavon_data::concat3("The resource '", source, "' exceeds the size limit.").into(),
         ));
     }
     Ok(())
@@ -196,61 +194,59 @@ pub(super) fn styles(
     if defaults {
         paths.push("epub.css".into());
     }
-    paths
-        .into_iter()
-        .enumerate()
-        .map(|(index, source)| {
-            let bytes = if defaults {
-                let limit = usize::try_from(context.limits.max_resource_size).unwrap_or(usize::MAX);
-                let dirs: Vec<String> = context
-                    .state
-                    .all_data_dirs()
-                    .map(ToOwned::to_owned)
-                    .collect();
-                let mut from_data = None;
-                for dir in dirs {
-                    match context
-                        .host()
-                        .read_file_limited(&path::join(&dir, &source), limit)
-                    {
-                        Ok(bytes) => {
-                            from_data = Some(Ok(bytes));
-                            break;
-                        }
-                        Err(error) if error.kind() == ErrorKind::FileTooLarge => {
-                            from_data = Some(Err(error));
-                            break;
-                        }
-                        Err(_) => {}
+    let mut out = Vec::with_capacity(paths.len());
+    for (index, source) in paths.into_iter().enumerate() {
+        let bytes = if defaults {
+            let limit = usize::try_from(context.limits.max_resource_size).unwrap_or(usize::MAX);
+            let dirs: Vec<String> = context
+                .state
+                .all_data_dirs()
+                .map(ToOwned::to_owned)
+                .collect();
+            let mut from_data = None;
+            for dir in dirs {
+                match context
+                    .host()
+                    .read_file_limited(&path::join(&dir, &source), limit)
+                {
+                    Ok(bytes) => {
+                        from_data = Some(Ok(bytes));
+                        break;
                     }
+                    Err(error) if error.kind() == ErrorKind::FileTooLarge => {
+                        from_data = Some(Err(error));
+                        break;
+                    }
+                    Err(_) => {}
                 }
-                match from_data {
-                    Some(Ok(bytes)) => bytes,
-                    Some(Err(error)) if error.kind() == ErrorKind::FileTooLarge => {
-                        return Err(Error::App(error.to_string().into()));
-                    }
-                    _ => {
-                        let css = if context.compat_mode().is_native() {
-                            include_str!("epub.css")
-                        } else {
-                            DEFAULT_CSS
-                        };
-                        css.as_bytes().to_vec()
-                    }
+            }
+            match from_data {
+                Some(Ok(bytes)) => bytes,
+                Some(Err(error)) if error.kind() == ErrorKind::FileTooLarge => {
+                    return Err(Error::App(error.to_string().into()));
                 }
-            } else {
-                stylesheet(&source, context)?
-            };
-            resources.charge(bytes.len())?;
-            let id = format!("stylesheet{}", index + 1);
-            Ok(Resource {
-                href: format!("styles/{id}.css"),
-                id,
-                mime: "text/css".into(),
-                bytes,
-            })
-        })
-        .collect()
+                _ => {
+                    let css = if context.compat_mode().is_native() {
+                        weavon_data::cold::get(weavon_data::cold::EPUB_CSS)
+                    } else {
+                        weavon_data::cold::get(weavon_data::cold::EPUB_DEFAULT_CSS)
+                    };
+                    css.as_bytes().to_vec()
+                }
+            }
+        } else {
+            stylesheet(&source, context)?
+        };
+        resources.charge(bytes.len())?;
+        let id = format!("stylesheet{}", index + 1);
+        out.push(Resource {
+            href: weavon_data::concat3("styles/", &id, ".css"),
+            id,
+            mime: "text/css".into(),
+            bytes,
+        });
+    }
+    Ok(out)
 }
 
 /// Reads a stylesheet as Pandoc does: a plain file path, without the resource
@@ -290,7 +286,7 @@ pub(super) fn font(source: &str, context: &mut Context) -> Result<Resource> {
     };
     Ok(Resource {
         id,
-        href: format!("fonts/{name}"),
+        href: weavon_data::concat2("fonts/", name),
         mime: mime.into(),
         bytes: item.contents,
     })

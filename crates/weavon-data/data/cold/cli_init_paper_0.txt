@@ -1,0 +1,13 @@
+title: "Deterministic Single-Binary Document Pipelines"
+author: ["A. Researcher", "B. Engineer"]
+from: markdown+x_include+x_crossref+x_diagrams
+output-dir: dist
+chapters: [paper.md]
+bibliography: refs.bib
+citeproc: true
+number-sections: true
+targets:
+  pdf:
+    preset: article
+    standard: "a-2u,ua-1"
+  html: {}

@@ -1,11 +1,11 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::fmt::Write;
 use std::path::Path;
 
 use weavon_archive::media::{decode_percent_bytes, is_safe_media_path, mime_from_extension};
 use weavon_archive::xml::{self, XmlDoc, XmlLimits, XmlOptions};
 use weavon_archive::zip::{Archive, ArchiveError, ArchiveLimits, ArchiveWriter};
-use weavon_ast::Pandoc;
+use weavon_ast::{Pandoc, SortCold as _};
 use weavon_core::{Context, Error, Result, WriterOptions};
 
 use super::document_parts::{
@@ -22,7 +22,7 @@ pub(super) const MANIFEST_FILE: &str = "META-INF/manifest.xml";
 
 #[derive(Default)]
 pub(super) struct Resources {
-    parts: BTreeMap<String, Part>,
+    parts: Vec<(String, Part)>,
     /// The parts that the conversion adds, in order. Pandoc puts each new
     /// part in front of the others, so the archive holds them in reverse.
     added: Vec<String>,
@@ -48,23 +48,32 @@ struct Part {
 
 impl Resources {
     pub(super) fn contains(&self, path: &str) -> bool {
-        self.parts.contains_key(path)
+        self.parts.iter().any(|(k, _)| k == path)
     }
 
     /// Adds a part that the conversion makes, such as a picture or a formula.
     pub(super) fn add(&mut self, path: String, media_type: impl Into<String>, bytes: Vec<u8>) {
+        self.add_inner(path, media_type.into(), bytes);
+    }
+
+    #[inline(never)]
+    fn add_inner(&mut self, path: String, media_type: String, bytes: Vec<u8>) {
         self.added.push(path.clone());
-        self.insert(path, media_type, bytes);
+        self.insert_inner(path, media_type, bytes);
     }
 
     fn insert(&mut self, path: String, media_type: impl Into<String>, bytes: Vec<u8>) {
-        self.parts.insert(
-            path,
-            Part {
-                media_type: media_type.into(),
-                bytes,
-            },
-        );
+        self.insert_inner(path, media_type.into(), bytes);
+    }
+
+    #[inline(never)]
+    fn insert_inner(&mut self, path: String, media_type: String, bytes: Vec<u8>) {
+        let part = Part { media_type, bytes };
+        if let Some((_, existing)) = self.parts.iter_mut().find(|(k, _)| k == &path) {
+            *existing = part;
+        } else {
+            self.parts.push((path, part));
+        }
     }
 
     fn ordered_entry_names(&self) -> impl Iterator<Item = &str> {
@@ -120,22 +129,26 @@ pub(super) fn write_odt(
         .write_stored_with_time("mimetype", MIME.as_bytes(), Some(stamp))
         .map_err(zip_error)?;
     let mut parts = std::mem::take(&mut resources.parts);
+    let mut take_part = |name: &str| -> Option<Part> {
+        let idx = parts.iter().position(|(k, _)| k == name)?;
+        Some(parts.swap_remove(idx).1)
+    };
     let mut write = |name: &str, bytes: &[u8]| {
         archive
             .write_deflated_with_time(name, bytes, Some(stamp))
             .map_err(zip_error)
     };
-    let meta = parts
-        .remove("meta.xml")
+    let meta = take_part("meta.xml")
         .map(|part| part.bytes)
         .unwrap_or_default();
     write("meta.xml", &meta)?;
     write(MANIFEST_FILE, manifest.as_bytes())?;
     for name in resources.ordered_entry_names() {
-        if let Some(part) = parts.remove(name) {
+        if let Some(part) = take_part(name) {
             write(name, &part.bytes)?;
         }
     }
+    parts.sort_cold_by(|a, b| a.0.cmp(&b.0));
     for (name, part) in parts {
         write(&name, &part.bytes)?;
     }
@@ -164,7 +177,7 @@ pub(super) fn write_fodt(
 }
 
 pub(super) fn zip_error(error: ArchiveError) -> Error {
-    Error::App(format!("Could not write ODT: {error}").into())
+    crate::app_err_fmt(format_args!("Could not write ODT: {error}"))
 }
 
 pub(super) fn parse_xml(value: &str, name: &str, context: &Context) -> Result<XmlDoc> {
@@ -174,7 +187,7 @@ pub(super) fn parse_xml(value: &str, name: &str, context: &Context) -> Result<Xm
         XmlOptions::default(),
     )
     .map_err(|error| Error::Xml {
-        file: format!("'{name}'").into(),
+        file: weavon_data::concat3("'", &*name, "'").into(),
         message: error.format_pandoc(),
     })
 }
@@ -205,7 +218,9 @@ fn reference(
         let mut limits = ArchiveLimits::from_limits(&context.limits);
         limits.max_input = context.limits.max_resource_size;
         let mut archive = Archive::open(&input, limits).map_err(|error| {
-            Error::Parse(format!("Could not parse reference-doc {path:?}: {error}").into())
+            crate::parse_err_fmt(format_args!(
+                "Could not parse reference-doc {path:?}: {error}"
+            ))
         })?;
         let styles = archive.read("styles.xml").map_err(zip_error)?;
         resources.text_width = styles
@@ -245,7 +260,7 @@ fn reference(
         }
         if copy_parts {
             for name in ["manifest.rdf", "settings.xml"] {
-                if !resources.parts.contains_key(name) {
+                if !resources.contains(name) {
                     let path = format!("{dir}/odt/{name}");
                     if is_file(context, &path) {
                         let bytes = context.read_file_limited(&path, limit)?;
@@ -259,7 +274,7 @@ fn reference(
             }
         }
     }
-    if copy_parts && !resources.parts.contains_key("manifest.rdf") {
+    if copy_parts && !resources.contains("manifest.rdf") {
         let rdf = concat!(
             "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" ",
             "xmlns:pkg=\"http://docs.oasis-open.org/ns/office/1.2/meta/pkg#\">",
@@ -343,22 +358,27 @@ fn manifest(resources: &Resources) -> String {
         "{XML}<manifest:manifest xmlns:manifest=\"{}\" manifest:version=\"1.3\">\n  <manifest:file-entry manifest:media-type=\"{MIME}\" manifest:full-path=\"/\" manifest:version=\"1.3\" />\n",
         ns::MANIFEST
     );
+    let mut extra_keys: Vec<&str> = resources.parts.iter().map(|(k, _)| k.as_str()).collect();
+    extra_keys.sort_cold();
     let mut seen = HashSet::new();
     let listed: Vec<&str> = resources
         .ordered_entry_names()
-        .chain(resources.parts.keys().map(String::as_str))
+        .chain(extra_keys)
         .filter(|path| {
             *path != "mimetype"
                 && *path != MANIFEST_FILE
-                && resources.parts.contains_key(*path)
+                && resources.contains(path)
                 && seen.insert(*path)
         })
         .collect();
     for path in &listed {
+        let Some((_, part)) = resources.parts.iter().find(|(k, _)| k == path) else {
+            continue;
+        };
         let _ = writeln!(
             out,
             "  <manifest:file-entry manifest:media-type=\"{}\" manifest:full-path=\"{}\" />",
-            escaped(&resources.parts[*path].media_type),
+            escaped(&part.media_type),
             escaped(path)
         );
     }

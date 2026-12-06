@@ -12,20 +12,6 @@ use weavon::{Error, Result};
 use super::args::{Arg, Args};
 use super::document::write_output;
 
-pub(super) const USAGE: &str = "\
-Usage: weavon git-setup [OPTIONS]
-
-Configures Git textconv diffs for Office and PDF documents so `git diff`
-renders readable text changes, and optionally installs a Markdown check hook.
-
-Options:
-      --global        Write configuration to the global Git config and attributes.
-      --pre-commit    Install a pre-commit hook that checks staged Markdown with `weavon fmt --check`.
-      --dry-run       Print the planned Git config and hook changes without writing files.
-      --dir PATH      Target Git repository directory (default: current directory).
-  -h, --help          Show this text.
-";
-
 const START: &str = "# weavon git-setup";
 const END: &str = "# end weavon git-setup";
 const PATTERNS: &[&str] = &["*.docx", "*.pptx", "*.xlsx", "*.pdf", "*.odt", "*.epub"];
@@ -36,37 +22,14 @@ const SETTINGS: &[(&str, &str)] = &[
     ),
     ("diff.weavon.cachetextconv", "true"),
 ];
-const CHECK: &str = r#"# weavon git-setup
-if command -v weavon >/dev/null 2>&1; then
-    (
-        tmp=$(mktemp -d) || exit 1
-        trap 'rm -rf -- "$tmp"' EXIT
-        git diff --cached --name-only --diff-filter=ACMR -z -- '*.md' > "$tmp/paths" || exit 1
-        xargs -0 sh -c '
-            tmp=$1
-            shift
-            for path do
-                git cat-file blob ":$path" > "$tmp/content" || exit 1
-                if ! weavon fmt --check < "$tmp/content" > /dev/null; then
-                    printf "Check failed for staged Markdown: %s\n" "$path" >&2
-                    exit 1
-                fi
-            done
-        ' sh "$tmp" < "$tmp/paths"
-    ) || exit 1
-else
-    echo "weavon not found on PATH; skipping markdown lint" >&2
-fi
-# end weavon git-setup
-"#;
+fn check_script() -> &'static str {
+    crate::cold_text::get(crate::cold_text::GIT_SETUP_CHECK)
+}
 const ORIGINAL: &str = "pre-commit.weavon-original";
 
+#[inline(never)]
 pub(super) fn run(arguments: &[String]) -> Result<i32> {
-    let mut args = Args::new(
-        "git-setup",
-        &["global", "pre-commit", "dry-run", "dir"],
-        arguments,
-    );
+    let mut args = Args::new("git-setup", "global pre-commit dry-run dir", arguments);
     let (mut global, mut hook, mut dry) = (false, false, false);
     let mut dir = PathBuf::from(".");
     while let Some(arg) = args.next_arg() {
@@ -140,7 +103,7 @@ fn git_text(dir: &Path, args: &[&str], optional: bool) -> Result<Option<String>>
     if status.success() {
         return String::from_utf8(stdout)
             .map(|text| Some(text.trim_end_matches(['\r', '\n']).to_owned()))
-            .map_err(|_| Error::App("Git returned a path or setting that is not UTF-8.".into()));
+            .map_err(|_| crate::app_err("Git returned a path or setting that is not UTF-8."));
     }
     if optional && status.code() == Some(1) {
         return Ok(None);
@@ -174,7 +137,7 @@ fn global_attributes(dir: &Path) -> Result<PathBuf> {
         });
     config
         .map(|p| p.join("git/attributes"))
-        .ok_or_else(|| Error::App("Git's global attributes directory is unavailable.".into()))
+        .ok_or_else(|| crate::app_err("Git's global attributes directory is unavailable."))
 }
 
 fn read_existing(path: &Path) -> Result<String> {
@@ -190,12 +153,12 @@ fn attributes_file(path: &Path, dry: bool) -> Result<()> {
     let missing = PATTERNS
         .iter()
         .filter(|&&pattern| !text.lines().any(|line| diff_attr(line, pattern).is_some()))
-        .map(|p| format!("{p} diff=weavon\n"))
+        .map(|p| weavon_data::concat2(p, " diff=weavon\n"))
         .collect::<String>();
     if missing.is_empty() {
         return Ok(());
     }
-    let block = format!("{START}\n{missing}{END}\n");
+    let block = weavon_data::concat5(START, "\n", &missing, END, "\n");
     if dry {
         return report(&format!(
             "Add default rules at the start of {}\n{block}",
@@ -252,18 +215,19 @@ fn hook_metadata(path: &Path) -> Result<Option<fs::Metadata>> {
 
 fn install_hook(path: &Path, dry: bool) -> Result<()> {
     let original = hook_metadata(path)?;
+    let script = check_script();
     let mut updated = String::from("#!/bin/sh\n");
-    updated.push_str(CHECK);
+    updated.push_str(script);
     let mut backup = None;
     if let Some(meta) = &original {
         if meta.is_file() {
             let bytes = fs::read(path).map_err(|err| path_error(path, &err))?;
             if let Ok(text) = std::str::from_utf8(&bytes)
-                && let Some((before, check)) = text.split_once(&format!("{START}\n"))
-                && let Some((_, after)) = check.split_once(&format!("{END}\n"))
+                && let Some((before, check)) = text.split_once(&weavon_data::concat2(START, "\n"))
+                && let Some((_, after)) = check.split_once(&weavon_data::concat2(END, "\n"))
                 && before.starts_with("#!")
             {
-                updated = format!("{before}{CHECK}{after}");
+                updated = weavon_data::concat3(before, script, after);
                 if updated == text {
                     return Ok(());
                 }
@@ -273,24 +237,18 @@ fn install_hook(path: &Path, dry: bool) -> Result<()> {
         } else if meta.is_symlink() {
             backup = Some(path.with_file_name(ORIGINAL));
         } else {
-            return Err(Error::App(
-                format!(
-                    "The hook at {} must be a file or a symbolic link.",
-                    path.display()
-                )
-                .into(),
-            ));
+            return Err(crate::app_err_fmt(format_args!(
+                "The hook at {} must be a file or a symbolic link.",
+                path.display()
+            )));
         }
     }
     if let Some(backup) = &backup {
         if hook_metadata(backup)?.is_some() {
-            return Err(Error::App(
-                format!(
-                    "Cannot preserve the hook because {} already exists.",
-                    backup.display()
-                )
-                .into(),
-            ));
+            return Err(crate::app_err_fmt(format_args!(
+                "Cannot preserve the hook because {} already exists.",
+                backup.display()
+            )));
         }
         updated.push_str("exec \"$(dirname -- \"$0\")/pre-commit.weavon-original\" \"$@\"\n");
         if dry {
@@ -302,7 +260,7 @@ fn install_hook(path: &Path, dry: bool) -> Result<()> {
         }
     }
     if dry {
-        return report(&format!("Install check in {}\n{CHECK}", path.display()));
+        return report(&format!("Install check in {}\n{script}", path.display()));
     }
     let permissions = match original {
         Some(meta) if meta.is_symlink() => {

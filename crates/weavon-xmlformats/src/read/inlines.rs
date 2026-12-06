@@ -115,7 +115,7 @@ impl<'a> Read<'a, '_> {
                 Inline::link(
                     Attr::default(),
                     words(&addr),
-                    Target::new(format!("mailto:{addr}"), ""),
+                    Target::new(weavon_data::concat2("mailto:", &addr), ""),
                 )
             }
             "equation" | "informalequation" if docbook => {
@@ -195,7 +195,10 @@ impl<'a> Read<'a, '_> {
                     .child_local("manvolnum")
                     .map(Element::all_text)
                     .unwrap_or_default();
-                Inline::code(class("citerefentry"), format!("{title}({volume})").into())
+                Inline::code(
+                    class("citerefentry"),
+                    weavon_data::concat4(&title, "(", &volume, ")").into(),
+                )
             }
             _ if docbook && docbook_code(tag) => {
                 Inline::code(Attr::default(), weavon_ast::Text::from(docbook_literal(el)))
@@ -265,7 +268,7 @@ impl<'a> Read<'a, '_> {
             _ => None,
         };
         if let Some((href, fragment, title)) = destination {
-            let target = href.map_or_else(|| format!("#{fragment}"), str::to_owned);
+            let target = href.map_or_else(|| weavon_data::concat2("#", &*fragment), str::to_owned);
             if label.is_empty() {
                 label.push(Inline::Str(target.clone().into()));
             }
@@ -280,7 +283,7 @@ impl<'a> Read<'a, '_> {
             if label.is_empty() {
                 label = self.docbook_label(el, linkend)?;
             }
-            format!("#{linkend}")
+            weavon_data::concat2("#", linkend)
         } else {
             if self.dialect == Dialect::Fb2
                 && attr(el, "type") == "note"
@@ -311,7 +314,7 @@ impl<'a> Read<'a, '_> {
             return Ok(Inline::link(
                 Attr::default(),
                 self.docbook_label(el, key)?,
-                Target::new(format!("#{key}"), ""),
+                Target::new(weavon_data::concat2("#", key), ""),
             ));
         }
         let typ = attr(el, "ref-type");
@@ -335,7 +338,7 @@ impl<'a> Read<'a, '_> {
         {
             return Ok(note);
         }
-        if label.is_empty() && !self.ids.contains_key(key) {
+        if label.is_empty() && self.id_element(key).is_none() {
             label.push(Inline::Str("???".into()));
         }
         let mut attributes = id(el);
@@ -345,60 +348,77 @@ impl<'a> Read<'a, '_> {
         Ok(Inline::link(
             attributes,
             label,
-            Target::new(format!("#{key}"), ""),
+            Target::new(weavon_data::concat2("#", key), ""),
         ))
     }
 
     fn docbook_label(&mut self, el: &'a Element, key: &'a str) -> Result<Vec<Inline>> {
         let label_key = el.attr_local("endterm").unwrap_or(key);
         let explicit = el.attr_local("endterm").is_some();
-        let label = self
+        let idx = if let Some(idx) = self
             .reference_labels
-            .entry((label_key, explicit))
-            .or_insert_with(|| {
-                let Some(target) = self.ids.get(label_key) else {
-                    return "???".into();
-                };
+            .iter()
+            .position(|&(k, _)| k == (label_key, explicit))
+        {
+            idx
+        } else {
+            let computed = if let Some(target) = self.id_element(label_key) {
                 if explicit {
-                    return (target.all_text()).into_string();
+                    target.all_text().into_string()
+                } else if let Some(label) = target.attr_local("xreflabel") {
+                    label.into()
+                } else {
+                    let tag = name(target);
+                    match tag {
+                        "book" | "chapter" | "part" | "figure" | "table" | "section" | "sect1"
+                        | "sect2" | "sect3" | "sect4" | "sect5" => target
+                            .child_local("title")
+                            .or_else(|| target.child_local("info")?.child_local("title"))
+                            .map_or_else(|| "???".into(), Element::all_text)
+                            .into_string(),
+                        "cmdsynopsis" => target
+                            .child_local("command")
+                            .map_or_else(|| "???".into(), Element::all_text)
+                            .into_string(),
+                        "funcsynopsis" => descendant(target, "function")
+                            .map_or_else(|| "???".into(), Element::all_text)
+                            .into_string(),
+                        _ => weavon_data::concat2(tag, "_title"),
+                    }
                 }
-                if let Some(label) = target.attr_local("xreflabel") {
-                    return label.into();
-                }
-                let tag = name(target);
-                let label = match tag {
-                    "book" | "chapter" | "part" | "figure" | "table" | "section" | "sect1"
-                    | "sect2" | "sect3" | "sect4" | "sect5" => target
-                        .child_local("title")
-                        .or_else(|| target.child_local("info")?.child_local("title")),
-                    "cmdsynopsis" => target.child_local("command"),
-                    "funcsynopsis" => descendant(target, "function"),
-                    _ => return format!("{tag}_title"),
-                };
-                (label.map_or_else(|| "???".into(), Element::all_text)).into_string()
-            });
+            } else {
+                "???".into()
+            };
+            self.reference_labels
+                .push(((label_key, explicit), computed));
+            self.reference_labels.len() - 1
+        };
+        let label = self.reference_labels[idx].1.as_str();
         consume_expansion(&mut self.expansions_left, label.len())?;
         Ok(words(label))
     }
 
     fn note(&mut self, key: &'a str, depth: usize) -> Result<Option<Inline>> {
-        let Some(&el) = self
-            .ids
-            .get(key)
+        let Some(el) = self
+            .id_element(key)
             .filter(|el| matches!(name(el), "fn" | "section"))
         else {
             return Ok(None);
         };
-        if !self.active.insert(key) {
+        if self.active.contains(&key) {
             return Ok(None);
         }
-        let cost = *self
-            .note_costs
-            .entry(key)
-            .or_insert_with(|| subtree_cost(&el.children));
+        self.active.push(key);
+        let cost = if let Some(&(_, cost)) = self.note_costs.iter().find(|&&(k, _)| k == key) {
+            cost
+        } else {
+            let cost = subtree_cost(&el.children);
+            self.note_costs.push((key, cost));
+            cost
+        };
         consume_expansion(&mut self.expansions_left, cost)?;
         let result = self.blocks_skipping(&el.children, 1, depth, &["label", "title"]);
-        self.active.remove(key);
+        self.active.pop();
         Ok(Some(Inline::Note(result?)))
     }
 

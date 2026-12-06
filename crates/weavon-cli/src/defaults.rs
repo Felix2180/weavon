@@ -73,7 +73,7 @@ fn apply_file(
     // Pandoc reads NAME, then NAME.yaml, also when NAME has an extension,
     // first in the working directory, then in the `defaults` folder of the
     // user data directory, then in each directory of `PANDOC_DATA_DIRS`.
-    let names = [name.to_owned(), format!("{name}.yaml")];
+    let names = [name.to_owned(), weavon_data::concat2(name, ".yaml")];
     let data_dir = loader.user_data_dir(data_dir);
     let mut data_dirs = vec![data_dir];
     data_dirs.extend(loader.extra_data_dirs());
@@ -124,7 +124,12 @@ fn apply_file(
     if stack.contains(&path) {
         let referrer = stack.last().unwrap_or(&path);
         return Err(Error::Some(
-            format!("Error: Circular defaults file reference in '{referrer}'").into(),
+            weavon_data::concat3(
+                "Error: Circular defaults file reference in '",
+                referrer,
+                "'",
+            )
+            .into(),
         ));
     }
     // Pandoc picks JSON vs YAML on the raw bytes before stripping any UTF-8
@@ -141,9 +146,9 @@ fn apply_file(
         match parse_json(&text) {
             Ok(node) => node,
             Err(message) => {
-                return Err(Error::Parse(
-                    format!("Error parsing {file}:\n{message}").into(),
-                ));
+                return Err(crate::parse_err_fmt(format_args!(
+                    "Error parsing {file}:\n{message}"
+                )));
             }
         }
     } else {
@@ -180,7 +185,11 @@ fn apply_file(
         .min_by_key(|(key, _)| key.as_str().unwrap_or_default().to_owned())
     {
         let key = key.as_str().unwrap_or_default();
-        return Err(source.error(key, &format!("Unknown option \"{key}\""), value.mark()));
+        return Err(source.error(
+            key,
+            &weavon_data::concat3("Unknown option \"", key, "\""),
+            value.mark(),
+        ));
     }
     // The files of the `defaults` key, and `${USERDATA}` in their names, use
     // the data folder of the `data-dir` key of this file, not the folder of
@@ -375,18 +384,18 @@ impl Source<'_> {
             let key = if key.is_empty() {
                 String::new()
             } else if key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                format!(".{key}")
+                weavon_data::concat2(".", key)
             } else {
-                format!("['{key}']")
+                weavon_data::concat3("['", key, "']")
             };
-            return Error::Parse(
-                format!("Error parsing {file}:\nError in ${key}{item}: {message}").into(),
-            );
+            return crate::parse_err_fmt(format_args!(
+                "Error parsing {file}:\nError in ${key}{item}: {message}"
+            ));
         }
         let message = if key.is_empty() {
             message.to_owned()
         } else {
-            format!("{key}{item}: {message}")
+            weavon_data::concat4(key, &item, ": ", message)
         };
         Error::Parse(
             YamlError::at(self.text, mark, message)
@@ -481,7 +490,7 @@ pub fn normalize(path: &str) -> String {
     }
     let joined = parts.join("/");
     match (absolute, joined.is_empty()) {
-        (true, _) => format!("/{joined}"),
+        (true, _) => weavon_data::concat2("/", &joined),
         (false, true) => ".".to_owned(),
         (false, false) => joined,
     }
@@ -509,7 +518,7 @@ fn text(node: &Node) -> std::result::Result<String, KeyError> {
 fn boolean(node: &Node) -> std::result::Result<bool, KeyError> {
     node.as_bool().ok_or_else(|| {
         (
-            format!("expected Bool, but encountered {}", node.type_name()),
+            weavon_data::concat2("expected Bool, but encountered ", node.type_name()),
             node.mark(),
         )
     })
@@ -686,107 +695,47 @@ enum Decoded {
 ///
 /// The types come from the oracle matrix in `conformance/cases/cli/defaults-types.toml`.
 pub fn value_type(key: &str) -> Option<ValueType> {
-    Some(match key {
-        "from"
-        | "reader"
-        | "to"
-        | "writer"
-        | "output-file"
-        | "template"
-        | "extract-media"
-        | "pdf-engine"
-        | "reference-doc"
-        | "abbreviations"
-        | "title-prefix"
-        | "epub-cover-image"
-        | "epub-metadata"
-        | "csl"
-        | "citation-abbreviations"
-        | "log-file" => ValueType::OptText,
-        "input-file" => ValueType::OptTextOrList,
-        "input-files" => ValueType::OptTextList,
-        "data-dir"
-        | "syntax-highlighting"
-        | "highlight-style"
-        | "default-image-extension"
-        | "markdown-headings"
-        | "identifier-prefix"
-        | "epub-subdirectory"
-        | "chunk-template" => ValueType::Text,
-        "defaults"
-        | "metadata-file"
-        | "include-in-header"
-        | "include-before-body"
-        | "include-after-body"
-        | "syntax-definition"
-        | "pdf-engine-opt"
-        | "css"
-        | "bibliography" => ValueType::TextOrList,
-        "metadata" | "variables" | "request-headers" | "filters" | "html-math-method"
-        | "math-method" | "verbosity" => ValueType::Special,
-        "metadata-files"
-        | "resource-path"
-        | "syntax-definitions"
-        | "pdf-engine-opts"
-        | "indented-code-classes"
-        | "epub-fonts" => ValueType::TextList,
-        "file-scope"
-        | "sandbox"
-        | "standalone"
-        | "ascii"
-        | "toc"
-        | "table-of-contents"
-        | "lof"
-        | "list-of-figures"
-        | "lot"
-        | "list-of-tables"
-        | "number-sections"
-        | "preserve-tabs"
-        | "self-contained"
-        | "embed-resources"
-        | "link-images"
-        | "no-check-certificate"
-        | "citeproc"
-        | "strip-comments"
-        | "reference-links"
-        | "list-tables"
-        | "listings"
-        | "incremental"
-        | "section-divs"
-        | "html-q-tags"
-        | "epub-title-page"
-        | "trace"
-        | "dump-args"
-        | "ignore-args"
-        | "fail-if-warnings" => ValueType::Bool,
-        "toc-depth"
-        | "dpi"
-        | "columns"
-        | "tab-stop"
-        | "shift-heading-level-by"
-        | "split-level"
-        | "epub-chapter-level" => ValueType::Int,
-        "slide-level" => ValueType::OptInt,
-        "number-offset" => ValueType::IntList,
-        "wrap" => ValueType::Enum(EnumKind::Wrap),
-        "top-level-division" => ValueType::Enum(EnumKind::Division),
-        "eol" => ValueType::Constructor(ConstructorKind::LineEnding),
-        "track-changes" => ValueType::Enum(EnumKind::Changes),
-        "reference-location" => ValueType::Enum(EnumKind::Location),
-        "figure-caption-position" | "table-caption-position" => ValueType::Enum(EnumKind::Caption),
-        "email-obfuscation" => ValueType::Enum(EnumKind::Obfuscation),
-        "ipynb-output" => ValueType::Constructor(ConstructorKind::IpynbOutput),
-        "cite-method" => ValueType::Enum(EnumKind::Cite),
-        _ => return None,
+    // Packed as `key\0<tag>\0` where `<tag>` is a single ASCII byte.
+    let mut it = weavon_data::cold::get(weavon_data::cold::CLI_DEFAULTS_TYPES).split('\0');
+    let tag = loop {
+        let (Some(k), Some(t)) = (it.next(), it.next()) else {
+            return None;
+        };
+        if k == key {
+            break t.as_bytes()[0];
+        }
+    };
+    Some(match tag {
+        b'a' => ValueType::OptText,
+        b'b' => ValueType::OptTextOrList,
+        b'c' => ValueType::OptTextList,
+        b'd' => ValueType::Text,
+        b'e' => ValueType::TextOrList,
+        b'f' => ValueType::Special,
+        b'g' => ValueType::TextList,
+        b'h' => ValueType::Bool,
+        b'i' => ValueType::Int,
+        b'j' => ValueType::OptInt,
+        b'k' => ValueType::IntList,
+        b'l' => ValueType::Enum(EnumKind::Wrap),
+        b'm' => ValueType::Enum(EnumKind::Division),
+        b'n' => ValueType::Constructor(ConstructorKind::LineEnding),
+        b'o' => ValueType::Enum(EnumKind::Changes),
+        b'p' => ValueType::Enum(EnumKind::Location),
+        b'q' => ValueType::Enum(EnumKind::Caption),
+        b'r' => ValueType::Enum(EnumKind::Obfuscation),
+        b's' => ValueType::Constructor(ConstructorKind::IpynbOutput),
+        _ => ValueType::Enum(EnumKind::Cite),
     })
 }
 
 fn text_list(node: &Node) -> std::result::Result<Vec<String>, KeyError> {
-    list(node)?
-        .iter()
-        .enumerate()
-        .map(|(index, item)| text(item).map_err(|e| at(index, e)))
-        .collect()
+    let items = list(node)?;
+    let mut out = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        out.push(text(item).map_err(|e| at(index, e))?);
+    }
+    Ok(out)
 }
 
 /// Decodes a value by its type, as Aeson does for the field of Pandoc.
@@ -820,19 +769,20 @@ fn decode(node: &Node, kind: ValueType) -> std::result::Result<Decoded, KeyError
         ValueType::Int => Decoded::Int(int(node)?),
         ValueType::OptInt if null => Decoded::OptInt(None),
         ValueType::OptInt => Decoded::OptInt(Some(int(node)?)),
-        ValueType::IntList => Decoded::Ints(
-            list(node)?
-                .iter()
-                .enumerate()
-                .map(|(index, item)| int(item).map_err(|e| at(index, e)))
-                .collect::<std::result::Result<_, _>>()?,
-        ),
+        ValueType::IntList => {
+            let items = list(node)?;
+            let mut out = Vec::with_capacity(items.len());
+            for (index, item) in items.iter().enumerate() {
+                out.push(int(item).map_err(|e| at(index, e))?);
+            }
+            Decoded::Ints(out)
+        }
         ValueType::Enum(kind) => match node.resolve() {
             Value::String(name) if kind.accepts(name) => Decoded::Name(name.to_owned()),
             // The JSON text of a string is the string in quotes, as Pandoc prints it.
             _ => {
                 return Err((
-                    format!("{} {}", kind.error_prefix(), json_text(node)),
+                    weavon_data::concat3(kind.error_prefix(), " ", &(json_text(node))),
                     node.mark(),
                 ));
             }
@@ -873,12 +823,13 @@ fn key_text(key: &Node) -> String {
 fn meta_value(node: &Node) -> MetaValue {
     match &node.kind {
         Kind::Sequence(items) => MetaValue::MetaList(items.iter().map(meta_value).collect()),
-        Kind::Mapping(entries) => MetaValue::MetaMap(
-            entries
-                .iter()
-                .map(|(k, v)| (key_text(k).into(), meta_value(v)))
-                .collect(),
-        ),
+        Kind::Mapping(entries) => {
+            let mut map = std::collections::BTreeMap::new();
+            for (k, v) in entries {
+                map.insert(key_text(k).into(), meta_value(v));
+            }
+            MetaValue::MetaMap(map)
+        }
         Kind::Scalar { .. } => match node.as_bool() {
             Some(b) => MetaValue::MetaBool(b),
             None => MetaValue::MetaString(node.text_form().unwrap_or_default().into()),
@@ -948,7 +899,10 @@ fn apply_key(
     c: &mut FileContext,
 ) -> std::result::Result<(), KeyError> {
     let Some(kind) = value_type(key) else {
-        return Err((format!("Unknown option \"{key}\""), v.mark()));
+        return Err((
+            weavon_data::concat3("Unknown option \"", key, "\""),
+            v.mark(),
+        ));
     };
     let decoded = decode(v, kind)?;
     // Only the data folder of the settings affects a path, so no copy of the
@@ -1260,7 +1214,12 @@ fn set(
         }
         "fail-if-warnings" => s.fail_if_warnings = flag(&decoded),
         "log-file" => s.log_file = opt_path(decoded, path),
-        _ => return Err((format!("Unknown option \"{key}\""), v.mark())),
+        _ => {
+            return Err((
+                weavon_data::concat3("Unknown option \"", key, "\""),
+                v.mark(),
+            ));
+        }
     }
     Ok(())
 }
@@ -1273,7 +1232,7 @@ fn html_math_method(v: &Node, native: bool) -> std::result::Result<HtmlMathMetho
             format!(
                 "Unknown HTML math method {}",
                 match v.resolve() {
-                    Value::String(name) => format!("\"{name}\""),
+                    Value::String(name) => weavon_data::concat3("\"", name, "\""),
                     _ => json_text(v),
                 }
             ),
@@ -1315,7 +1274,7 @@ fn html_math_method(v: &Node, native: bool) -> std::result::Result<HtmlMathMetho
     }
     // Without a URL the method gets its default URL; an empty URL stays.
     let spec = match url {
-        Some(url) => format!("{method}:{url}"),
+        Some(url) => weavon_data::concat3(&method, ":", &url),
         None => method,
     };
     math_method(&spec).map_err(|_| unknown())

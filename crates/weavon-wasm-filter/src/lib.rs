@@ -156,6 +156,8 @@ impl fmt::Display for WasmError {
 impl std::error::Error for WasmError {}
 
 /// A limit error: `what` exceeds `limit`.
+#[cold]
+#[inline(never)]
 pub(crate) fn limit_error(what: &str, limit: u64) -> WasmError {
     WasmError::Limit(format!("{what} exceeds the limit of {limit}"))
 }

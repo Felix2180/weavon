@@ -127,23 +127,21 @@ impl<'a> Render<'a> {
         for (index, row) in rows.iter().enumerate() {
             let bullet = if index == 0 && head > 0 { '-' } else { '+' };
             let marker = if bullet == '-' { "- " } else { "+ " };
-            let cells = row
-                .iter()
-                .map(|cell| {
-                    let blocks = cell.map_or(&[][..], |cell| cell.content.as_slice());
-                    let content = if let [first @ Block::BulletList(_), rest @ ..] = blocks {
-                        self.block(first, depth, bullet)?
-                            .above_blank(self.blocks(rest, depth)?)
-                    } else {
-                        self.blocks(blocks, depth)?
-                    };
-                    Ok(if content.is_empty() {
-                        layout::literal(marker.trim_end())
-                    } else {
-                        layout::hang(2, layout::literal(marker), content)
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
+            let mut cells = Vec::with_capacity(row.len());
+            for cell in row {
+                let blocks = cell.map_or(&[][..], |cell| cell.content.as_slice());
+                let content = if let [first @ Block::BulletList(_), rest @ ..] = blocks {
+                    self.block(first, depth, bullet)?
+                        .above_blank(self.blocks(rest, depth)?)
+                } else {
+                    self.blocks(blocks, depth)?
+                };
+                cells.push(if content.is_empty() {
+                    layout::literal(marker.trim_end())
+                } else {
+                    layout::hang(2, layout::literal(marker), content)
+                });
+            }
             rendered.push(layout::hang(2, layout::literal("- "), layout::vsep(cells)));
         }
         Ok(layout::literal("{.table}").above(layout::vsep(rendered)))

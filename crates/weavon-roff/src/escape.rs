@@ -16,7 +16,7 @@ impl Line {
     }
 
     pub fn error(&self, message: &str) -> Error {
-        Error::Parse(format!("{}: {message}", self.pos(1)).into())
+        crate::parse_err_fmt(format_args!("{}: {message}", self.pos(1)))
     }
 
     pub fn request(&self, man: bool) -> (&str, &str) {
@@ -186,56 +186,19 @@ fn glyph(name: &str) -> char {
     {
         return ch;
     }
-    match name {
-        "em" => '—',
-        "en" => '–',
-        "hy" => '-',
-        "mi" => '−',
-        "bu" => '·',
-        "lq" => '“',
-        "rq" => '”',
-        "oq" => '‘',
-        "cq" => '’',
-        "aq" => '\'',
-        "at" => '@',
-        "dq" => '"',
-        "rs" => '\\',
-        "ti" => '~',
-        "ha" => '^',
-        "co" => '©',
-        "rg" => '®',
-        "tm" => '™',
-        "de" => '°',
-        "pl" => '+',
-        "+-" => '±',
-        "mu" => '×',
-        "di" => '÷',
-        "lt" => '<',
-        "gt" => '>',
-        "le" => '≤',
-        "ge" => '≥',
-        "ne" => '≠',
-        "la" => '⟨',
-        "ra" => '⟩',
-        "ul" => '_',
-        "ba" => '|',
-        "ua" => '↑',
-        "da" => '↓',
-        "->" => '→',
-        "<-" => '←',
-        "el" => '…',
-        "Fo" => '«',
-        "Fc" => '»',
-        "sc" => '§',
-        "sq" => '□',
-        "14" => '¼',
-        "12" => '½',
-        "34" => '¾',
-        "Eu" => '€',
-        "Po" => '£',
-        "ct" => '¢',
-        _ => '�',
+    const TABLE: &str = concat!(
+        "em\0—\0en\0–\0hy\0-\0mi\0−\0bu\0·\0lq\0“\0rq\0”\0oq\0‘\0cq\0’\0aq\0'\0at\0@\0dq\0\"\0rs\0",
+        "\\\0ti\0~\0ha\0^\0co\0©\0rg\0®\0tm\0™\0de\0°\0pl\0+\0+-\0±\0mu\0×\0di\0÷\0lt\0<\0gt\0>\0",
+        "le\0≤\0ge\0≥\0ne\0≠\0la\0⟨\0ra\0⟩\0ul\0_\0ba\0|\0ua\0↑\0da\0↓\0->\0→\0<-\0←\0el\0…\0Fo\0",
+        "«\0Fc\0»\0sc\0§\0sq\0□\014\0¼\012\0½\034\0¾\0Eu\0€\0Po\0£\0ct\0¢",
+    );
+    let mut parts = TABLE.split('\0');
+    while let (Some(k), Some(v)) = (parts.next(), parts.next()) {
+        if k == name {
+            return v.chars().next().unwrap_or('\u{fffd}');
+        }
     }
+    '\u{fffd}'
 }
 
 pub(crate) fn words(text: &str) -> Vec<Inline> {
@@ -346,7 +309,7 @@ pub(crate) fn depth(depth: usize, limit: usize) -> Result<()> {
 pub(crate) fn charge_cells(count: usize, remaining: &mut usize) -> Result<()> {
     *remaining = remaining
         .checked_sub(count)
-        .ok_or_else(|| Error::Parse("The roff table exceeds the cell limit.".into()))?;
+        .ok_or_else(|| crate::parse_err("The roff table exceeds the cell limit."))?;
     Ok(())
 }
 

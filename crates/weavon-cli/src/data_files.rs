@@ -1,36 +1,43 @@
 //! The names of the data files of Pandoc 3.13, grouped by shared prefix and
 //! suffix so the static table stays compact.
 
+fn group(index: usize) -> &'static str {
+    weavon_data::cold::get(weavon_data::cold::CLI_DATA_FILES)
+        .lines()
+        .nth(index)
+        .unwrap_or_default()
+}
+
 /// Returns `true` when `path` is one of the default data files of Pandoc 3.13.
 pub(crate) fn contains(path: &str) -> bool {
     if let Some(tag) = path
         .strip_prefix("translations/")
         .and_then(|rest| rest.strip_suffix(".yaml"))
     {
-        return has_word(TRANSLATION_TAGS, tag);
+        return has_word(group(8), tag);
     }
     if let Some(rest) = path.strip_prefix("templates/") {
         return match rest.strip_prefix("default.") {
-            Some(name) => has_word(DEFAULT_TEMPLATES, name),
-            None => has_word(OTHER_TEMPLATES, rest),
+            Some(name) => has_word(group(7), name),
+            None => has_word(group(6), rest),
         };
     }
     if let Some(rest) = path.strip_prefix("pptx/") {
         return match rest.strip_prefix("ppt/") {
             Some(ppt) => contains_pptx_ppt(ppt),
-            None => has_word(PPTX_ROOT, rest),
+            None => has_word(group(4), rest),
         };
     }
     if let Some(rest) = path.strip_prefix("docx/") {
         return match rest.strip_prefix("word/") {
-            Some(word) => has_word(DOCX_WORD, word),
-            None => has_word(DOCX_ROOT, rest),
+            Some(word) => has_word(group(2), word),
+            None => has_word(group(1), rest),
         };
     }
     if let Some(rest) = path.strip_prefix("odt/") {
-        return has_word(ODT_FILES, rest);
+        return has_word(group(3), rest);
     }
-    has_word(ROOT_FILES, path)
+    has_word(group(0), path)
 }
 
 fn contains_pptx_ppt(ppt: &str) -> bool {
@@ -57,52 +64,12 @@ fn contains_pptx_ppt(ppt: &str) -> bool {
     {
         return matches!(num, "1" | "2" | "3" | "4");
     }
-    has_word(PPTX_PPT, ppt)
+    has_word(group(5), ppt)
 }
 
 fn has_word(list: &str, needle: &str) -> bool {
     !needle.is_empty() && list.split(' ').any(|entry| entry == needle)
 }
-
-const ROOT_FILES: &str = "abbreviations creole.lua default.csl docbook-entities.txt \
-dzslides/template.html epub.css init.lua";
-
-const DOCX_ROOT: &str =
-    "[Content_Types].xml _rels/.rels docProps/app.xml docProps/core.xml docProps/custom.xml";
-
-const DOCX_WORD: &str = "_rels/document.xml.rels _rels/footnotes.xml.rels comments.xml \
-document.xml fontTable.xml footnotes.xml numbering.xml settings.xml styles.xml \
-theme/theme1.xml webSettings.xml";
-
-const ODT_FILES: &str =
-    "META-INF/manifest.xml content.xml manifest.rdf meta.xml mimetype styles.xml";
-
-const PPTX_ROOT: &str = "[Content_Types].xml _rels/.rels docProps/app.xml docProps/core.xml";
-
-const PPTX_PPT: &str = "_rels/presentation.xml.rels \
-notesMasters/_rels/notesMaster1.xml.rels notesMasters/notesMaster1.xml \
-notesSlides/_rels/notesSlide1.xml.rels notesSlides/_rels/notesSlide2.xml.rels \
-notesSlides/notesSlide1.xml notesSlides/notesSlide2.xml \
-presProps.xml presentation.xml \
-slideMasters/_rels/slideMaster1.xml.rels slideMasters/slideMaster1.xml \
-tableStyles.xml theme/theme1.xml theme/theme2.xml viewProps.xml";
-
-const OTHER_TEMPLATES: &str = "affiliations.jats after-header-includes.latex \
-article.jats_publishing common.latex document-metadata.latex font-settings.latex \
-fonts.latex hypersetup.latex passoptions.latex styles.citations.html styles.html \
-template.typst";
-
-const DEFAULT_TEMPLATES: &str = "ansi asciidoc bbcode beamer biblatex bibtex chunkedhtml \
-commonmark context djot docbook4 docbook5 dokuwiki dzslides epub2 epub3 haddock html4 \
-html5 icml jats_archiving jats_articleauthoring jats_publishing jira latex man markdown \
-markua mediawiki ms muse opendocument openxml opml org plain revealjs rst rtf s5 \
-slideous slidy t2t tei texinfo textile typst vimdoc xwiki zimwiki";
-
-const TRANSLATION_TAGS: &str = "af alt am ar as ast az be bg bn bo br bs bua ca ckb-Arab \
-ckb-Latn cs cu cy cz da de dsb el en eo es-ES es-MX es et eu fa fi fil fr fur ga gd gl \
-grc gu ha he hi hr hsb hu hy ia id is it ja ka km kmr-Arab kmr-Latn kn ko la lb lo lt lv \
-mk ml mn mr ms nb nko nl nn no oc or pa pl pms pt-BR pt-PT pt rm ro ru se si sk sl sq \
-sr-Cyrl sr-Latn sr sv ta te th tk tr ua ug uk ur vi zh-Hans zh-Hant";
 
 #[cfg(test)]
 mod tests {
@@ -112,22 +79,22 @@ mod tests {
 
     fn all_paths() -> Vec<String> {
         let mut paths = Vec::new();
-        for item in ROOT_FILES.split(' ') {
+        for item in group(0).split(' ') {
             paths.push(item.to_owned());
         }
-        for item in DOCX_ROOT.split(' ') {
+        for item in group(1).split(' ') {
             paths.push(format!("docx/{item}"));
         }
-        for item in DOCX_WORD.split(' ') {
+        for item in group(2).split(' ') {
             paths.push(format!("docx/word/{item}"));
         }
-        for item in ODT_FILES.split(' ') {
+        for item in group(3).split(' ') {
             paths.push(format!("odt/{item}"));
         }
-        for item in PPTX_ROOT.split(' ') {
+        for item in group(4).split(' ') {
             paths.push(format!("pptx/{item}"));
         }
-        for item in PPTX_PPT.split(' ') {
+        for item in group(5).split(' ') {
             paths.push(format!("pptx/ppt/{item}"));
         }
         for n in 1..=11 {
@@ -140,13 +107,13 @@ mod tests {
             paths.push(format!("pptx/ppt/slides/_rels/slide{n}.xml.rels"));
             paths.push(format!("pptx/ppt/slides/slide{n}.xml"));
         }
-        for item in OTHER_TEMPLATES.split(' ') {
+        for item in group(6).split(' ') {
             paths.push(format!("templates/{item}"));
         }
-        for item in DEFAULT_TEMPLATES.split(' ') {
+        for item in group(7).split(' ') {
             paths.push(format!("templates/default.{item}"));
         }
-        for tag in TRANSLATION_TAGS.split(' ') {
+        for tag in group(8).split(' ') {
             paths.push(format!("translations/{tag}.yaml"));
         }
         paths.sort_cold();
@@ -155,7 +122,7 @@ mod tests {
 
     #[test]
     fn every_translation_file_has_an_embedded_table() {
-        let tags: Vec<_> = TRANSLATION_TAGS.split(' ').collect();
+        let tags: Vec<_> = group(8).split(' ').collect();
         assert_eq!(tags.len(), 107);
         for tag in tags {
             assert!(weavon_data::terms::term_table(tag).is_some(), "{tag}");

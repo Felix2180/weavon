@@ -4,8 +4,6 @@
 
 use weavon::ast::sort::SortCold;
 
-use std::collections::BTreeMap;
-
 use weavon::ast::json::JsonWriter;
 use weavon_yaml::{Kind, Mark, Node, Style, Value, YamlError};
 
@@ -153,10 +151,16 @@ fn write_node_json(node: &Node, writer: &mut JsonWriter) {
             });
         }
         Value::Mapping(entries) => {
-            let mut sorted: BTreeMap<String, &Node> = BTreeMap::new();
+            let mut sorted: Vec<(String, &Node)> = Vec::with_capacity(entries.len());
             for (k, v) in entries {
-                sorted.insert(k.text_form().unwrap_or_default(), v);
+                let key = k.text_form().unwrap_or_default();
+                if let Some(slot) = sorted.iter_mut().find(|(existing, _)| *existing == key) {
+                    slot.1 = v;
+                } else {
+                    sorted.push((key, v));
+                }
             }
+            sorted.sort_cold_by(|a, b| a.0.cmp(&b.0));
             writer.object(|w| {
                 for (k, v) in sorted {
                     w.field(&k, |w| write_node_json(v, w));

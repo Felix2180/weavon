@@ -15,17 +15,18 @@ pub(crate) fn read(
     locations: &Locations<'_>,
 ) -> Result<Vec<MetaValue>> {
     let (entries, mut budget) = syntax::parse(text, limits, latex, locations)?;
-    entries
-        .iter()
-        .filter(|entry| entry.kind != "xdata")
-        .map(|entry| {
-            // Count each use of an inherited field before conversion.
-            for value in entry.fields.values() {
-                charge(&mut budget, value.len())?;
-            }
-            convert(entry, latex, limits)
-        })
-        .collect()
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in &entries {
+        if entry.kind == "xdata" {
+            continue;
+        }
+        // Count each use of an inherited field before conversion.
+        for value in entry.fields.values() {
+            charge(&mut budget, value.len())?;
+        }
+        out.push(convert(entry, latex, limits)?);
+    }
+    Ok(out)
 }
 
 struct Record<'a> {

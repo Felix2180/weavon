@@ -1,5 +1,5 @@
 use weavon_ast::{Alignment, Block, Cell, ColSpec, ColWidth, Row, Table, TableBody, TableHead};
-use weavon_core::{Error, Result};
+use weavon_core::Result;
 
 use super::Parser;
 use super::directives::Affiliated;
@@ -235,7 +235,7 @@ impl Parser<'_> {
             .table_cells
             .checked_add(columns)
             .filter(|&cells| cells <= self.context.limits.max_table_cells)
-            .ok_or_else(|| Error::Parse("Org tables exceed the cell limit.".into()))?;
+            .ok_or_else(|| crate::parse_err("Org tables exceed the cell limit."))?;
         Ok(())
     }
 }

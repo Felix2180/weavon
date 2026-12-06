@@ -62,7 +62,7 @@ impl Renderer<'_> {
                 vcat([
                     anchor(if attr.id != id { &attr.id } else { "" }),
                     nowrap(hcat([
-                        literal(format!("{markers} ")),
+                        literal(weavon_data::concat2(&markers, " ")),
                         self.inlines(title, false, table > 0),
                     ])),
                 ])
@@ -94,11 +94,11 @@ impl Renderer<'_> {
                     let languages = if classes.is_empty() {
                         String::new()
                     } else {
-                        format!(",{}", classes.join(","))
+                        weavon_data::concat2(",", &(classes.join(",")))
                     };
-                    output.push_str(&format!("[source{numbers}{languages}]\n"));
+                    output.push_str(&weavon_data::concat4("[source", numbers, &languages, "]\n"));
                 }
-                output.push_str(&format!("{marker}\n{code}\n{marker}"));
+                output.push_str(&weavon_data::concat5(marker, "\n", code, "\n", marker));
                 literal(output)
             }
             Block::BlockQuote(blocks) => {
@@ -155,7 +155,7 @@ impl Renderer<'_> {
                     let id = if attr.id.is_empty() {
                         empty()
                     } else {
-                        literal(format!("[#{}]", attr.id))
+                        literal(weavon_data::concat3("[#", &(attr.id), "]"))
                     };
                     vcat([caption, id, image])
                 } else {
@@ -187,7 +187,10 @@ impl Renderer<'_> {
         if lines.is_empty() {
             empty()
         } else {
-            literal(format!(".{}", lines.join(" ").replace('\n', " ")))
+            literal(weavon_data::concat2(
+                ".",
+                &(lines.join(" ").replace('\n', " ")),
+            ))
         }
     }
 
@@ -210,14 +213,18 @@ impl Renderer<'_> {
             body = rest;
             let value = shared::stringify_blocks(title_blocks);
             if !value.eq_ignore_ascii_case(style) {
-                title = literal(format!(".{value}"));
+                title = literal(weavon_data::concat2(".", &value));
             }
         }
         let marker = if style == "sidebar" { "****" } else { "====" };
         let style = if style == "example" {
             empty()
         } else {
-            literal(format!("[{}]", style.to_ascii_uppercase()))
+            literal(weavon_data::concat3(
+                "[",
+                &(style.to_ascii_uppercase()),
+                "]",
+            ))
         };
         vcat([
             anchor(&attr.id),
@@ -243,7 +250,7 @@ impl Renderer<'_> {
             depth.bullet += 1;
             ("*", depth.bullet)
         };
-        let mark = format!("{} ", marker.repeat(level));
+        let mark = weavon_data::concat2(&(marker.repeat(level)), " ");
         let style = options.map_or_else(empty, |options| {
             let style = match options.style {
                 ListNumberStyle::LowerAlpha => "loweralpha",
@@ -260,7 +267,7 @@ impl Renderer<'_> {
                 _ => "arabic",
             };
             literal(if options.start == 1 {
-                format!("[{style}]")
+                weavon_data::concat3("[", style, "]")
             } else {
                 format!("[{style}, start={}]", options.start)
             })
@@ -375,7 +382,7 @@ fn anchor(id: &str) -> Doc {
     if id.is_empty() {
         empty()
     } else {
-        literal(format!("[[{id}]]"))
+        literal(weavon_data::concat3("[[", id, "]]"))
     }
 }
 

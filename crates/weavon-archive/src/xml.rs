@@ -3,7 +3,7 @@
 //! Designed for strict OOXML (DOCX/PPTX/XLSX), ODF (ODT/FODT), EPUB (OPF/NCX),
 //! and future XML readers without recursion on document depth.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
@@ -238,6 +238,49 @@ impl fmt::Display for XmlError {
 
 impl std::error::Error for XmlError {}
 
+/// Iterator over direct child elements of an [`XmlElement`].
+#[derive(Clone)]
+pub struct Elements<'a>(std::slice::Iter<'a, XmlNode>);
+
+impl<'a> Iterator for Elements<'a> {
+    type Item = &'a XmlElement;
+
+    #[inline(never)]
+    fn next(&mut self) -> Option<Self::Item> {
+        for node in self.0.by_ref() {
+            if let XmlNode::Element(el) = node {
+                return Some(el);
+            }
+        }
+        None
+    }
+}
+
+/// Iterator over direct child elements matching a local name and optional namespace.
+#[derive(Clone)]
+pub struct FilteredElements<'a, 'b> {
+    inner: std::slice::Iter<'a, XmlNode>,
+    ns: Option<&'b str>,
+    local: &'b str,
+}
+
+impl<'a> Iterator for FilteredElements<'a, '_> {
+    type Item = &'a XmlElement;
+
+    #[inline(never)]
+    fn next(&mut self) -> Option<Self::Item> {
+        for node in self.inner.by_ref() {
+            if let XmlNode::Element(el) = node
+                && el.name.local == self.local
+                && (self.ns.is_none() || el.name.ns.as_deref() == self.ns)
+            {
+                return Some(el);
+            }
+        }
+        None
+    }
+}
+
 impl XmlElement {
     /// Returns the value of the first attribute with matching namespace URI and local name.
     pub fn attr(&self, ns: &str, local: &str) -> Option<&str> {
@@ -265,36 +308,35 @@ impl XmlElement {
 
     /// Returns the first child element with matching namespace URI and local name.
     pub fn child(&self, ns: &str, local: &str) -> Option<&XmlElement> {
-        self.elements()
-            .find(|el| el.name.local == local && el.name.ns.as_deref() == Some(ns))
+        self.children_ns(ns, local).next()
     }
 
     /// Returns the first child element with matching local name.
     pub fn child_local(&self, local: &str) -> Option<&XmlElement> {
-        self.elements().find(|el| el.name.local == local)
+        self.children_local(local).next()
     }
 
     /// Iterates over all child elements with matching namespace URI and local name.
-    pub fn children_ns<'a>(
-        &'a self,
-        ns: &'a str,
-        local: &'a str,
-    ) -> impl Iterator<Item = &'a XmlElement> {
-        self.elements()
-            .filter(move |el| el.name.local == local && el.name.ns.as_deref() == Some(ns))
+    pub fn children_ns<'a, 'b>(&'a self, ns: &'b str, local: &'b str) -> FilteredElements<'a, 'b> {
+        FilteredElements {
+            inner: self.children.iter(),
+            ns: Some(ns),
+            local,
+        }
     }
 
     /// Iterates over all child elements with matching local name.
-    pub fn children_local<'a>(&'a self, local: &'a str) -> impl Iterator<Item = &'a XmlElement> {
-        self.elements().filter(move |el| el.name.local == local)
+    pub fn children_local<'a, 'b>(&'a self, local: &'b str) -> FilteredElements<'a, 'b> {
+        FilteredElements {
+            inner: self.children.iter(),
+            ns: None,
+            local,
+        }
     }
 
     /// Iterates over all direct child elements.
-    pub fn elements(&self) -> impl Iterator<Item = &XmlElement> {
-        self.children.iter().filter_map(|node| match node {
-            XmlNode::Element(el) => Some(el),
-            XmlNode::Text(_) => None,
-        })
+    pub fn elements(&self) -> Elements<'_> {
+        Elements(self.children.iter())
     }
 
     /// Concatenates all direct text children of this element.
@@ -592,6 +634,8 @@ struct OpenElement {
     element_id: usize,
 }
 
+type NsBindings = Vec<(Option<Arc<str>>, Vec<Arc<str>>)>;
+
 struct Parser<'a, 'pi> {
     root_input: &'a str,
     limits: XmlLimits,
@@ -605,13 +649,13 @@ struct Parser<'a, 'pi> {
     fragment: bool,
     element_count: usize,
     on_pi: Option<PiCallback<'pi>>,
-    namespaces: BTreeMap<Option<Arc<str>>, Vec<Arc<str>>>,
-    interned: HashSet<Arc<str>>,
+    namespaces: NsBindings,
+    interned: Vec<Arc<str>>,
     entities: BTreeMap<Text, Text>,
     entity_bytes: usize,
     dom_nodes: usize,
     dom_bytes: usize,
-    expanding: BTreeSet<Text>,
+    expanding: Vec<Text>,
     seen_doctype: bool,
     /// Changes each time a namespace binding starts or ends.
     ns_generation: u64,
@@ -638,23 +682,31 @@ impl<'a, 'pi> Parser<'a, 'pi> {
             fragment,
             element_count: 0,
             on_pi,
-            namespaces: BTreeMap::new(),
-            interned: HashSet::new(),
+            namespaces: Vec::new(),
+            interned: Vec::new(),
             entities: BTreeMap::new(),
             entity_bytes: 0,
             dom_nodes: 0,
             dom_bytes: 0,
-            expanding: BTreeSet::new(),
+            expanding: Vec::new(),
             seen_doctype: false,
             ns_generation: 0,
             prefix_cache: None,
         };
         let xml_prefix: Arc<str> = Arc::from("xml");
         let xml_uri: Arc<str> = Arc::from(XML_NS_URI);
-        parser.interned.insert(Arc::clone(&xml_prefix));
-        parser.interned.insert(Arc::clone(&xml_uri));
-        parser.namespaces.insert(Some(xml_prefix), vec![xml_uri]);
+        parser.interned.push(Arc::clone(&xml_uri));
+        parser.interned.push(Arc::clone(&xml_prefix));
+        parser.namespaces.push((Some(xml_prefix), vec![xml_uri]));
         parser
+    }
+
+    fn push_ns(&mut self, prefix: Option<Arc<str>>, uri: Arc<str>) {
+        if let Some((_, uris)) = self.namespaces.iter_mut().find(|(k, _)| *k == prefix) {
+            uris.push(uri);
+        } else {
+            self.namespaces.push((prefix, vec![uri]));
+        }
     }
 
     fn charge_dom(&mut self, nodes: usize, bytes: usize) -> Result<(), XmlError> {
@@ -667,16 +719,24 @@ impl<'a, 'pi> Parser<'a, 'pi> {
     }
 
     fn intern(&mut self, s: &str) -> Result<Arc<str>, XmlError> {
-        if let Some(existing) = self.interned.get(s) {
-            return Ok(Arc::clone(existing));
+        match self.interned.binary_search_by(|a| a.as_ref().cmp(s)) {
+            Ok(i) => Ok(Arc::clone(&self.interned[i])),
+            Err(i) => {
+                self.charge_dom(0, s.len())?;
+                let arc: Arc<str> = Arc::from(s);
+                self.interned.insert(i, Arc::clone(&arc));
+                Ok(arc)
+            }
         }
-        self.charge_dom(0, s.len())?;
-        let arc: Arc<str> = Arc::from(s);
-        self.interned.insert(Arc::clone(&arc));
-        Ok(arc)
     }
 
-    fn syntax_span(&self, span: Range<usize>, detail: impl Into<Text>) -> XmlError {
+    fn syntax_span(&self, span: Range<usize>, detail: impl AsRef<str>) -> XmlError {
+        self.syntax_span_str(span, detail.as_ref())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn syntax_span_str(&self, span: Range<usize>, detail: &str) -> XmlError {
         syntax_at(self.root_input, span, detail)
     }
 
@@ -858,10 +918,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
                 }
                 let uri = self.intern(&value)?;
                 self.charge_dom(1, 0)?;
-                self.namespaces
-                    .entry(None)
-                    .or_default()
-                    .push(Arc::clone(&uri));
+                self.push_ns(None, Arc::clone(&uri));
                 bound_prefixes.push(None);
                 self.ns_generation += 1;
                 ns_decls.push((None, uri));
@@ -872,10 +929,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
                 let p = self.intern(prefix)?;
                 let uri = self.intern(&value)?;
                 self.charge_dom(1, 0)?;
-                self.namespaces
-                    .entry(Some(Arc::clone(&p)))
-                    .or_default()
-                    .push(Arc::clone(&uri));
+                self.push_ns(Some(Arc::clone(&p)), Arc::clone(&uri));
                 bound_prefixes.push(Some(Arc::clone(&p)));
                 self.ns_generation += 1;
                 ns_decls.push((Some(p), uri));
@@ -943,7 +997,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
     fn pop_element(&mut self) {
         if let Some(open) = self.stack.pop() {
             for prefix in &open.bound_prefixes {
-                if let Some(uris) = self.namespaces.get_mut(prefix) {
+                if let Some((_, uris)) = self.namespaces.iter_mut().find(|(k, _)| k == prefix) {
                     uris.pop();
                 }
             }
@@ -1009,18 +1063,18 @@ impl<'a, 'pi> Parser<'a, 'pi> {
             return Ok(());
         }
         if let Some(replacement) = self.entities.get(name).cloned() {
-            if self.expanding.contains(name) {
+            if self.expanding.iter().any(|k| k.as_str() == name) {
                 return Err(self.syntax_span(span.clone(), format!("recursive entity &{name};")));
             }
             self.charge_entity_bytes(replacement.len())?;
             let key = Text::from(name);
-            self.expanding.insert(key.clone());
+            self.expanding.push(key);
             let res = if replacement.contains('<') || replacement.contains('&') {
                 self.parse_stream(&replacement, entity_depth + 1, Some(span))
             } else {
                 self.push_text(&replacement, &span)
             };
-            self.expanding.remove(&key);
+            self.expanding.pop();
             return res;
         }
         if let Some(val) = self.lookup_entity(name)? {
@@ -1067,7 +1121,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
                 let s = resolved.map_err(|msg| self.syntax_span(span.clone(), msg))?;
                 out.push_str(&s);
             } else if let Some(replacement) = self.entities.get(name).cloned() {
-                if self.expanding.contains(name) {
+                if self.expanding.iter().any(|k| k.as_str() == name) {
                     return Err(
                         self.syntax_span(span.clone(), format!("recursive entity &{name};"))
                     );
@@ -1077,9 +1131,9 @@ impl<'a, 'pi> Parser<'a, 'pi> {
                     return Err(XmlError::EntityBudget);
                 }
                 let key = Text::from(name);
-                self.expanding.insert(key.clone());
+                self.expanding.push(key);
                 let r = self.expand_attr_into(&replacement, span, depth + 1, out);
-                self.expanding.remove(&key);
+                self.expanding.pop();
                 r?;
             } else if let Some(val) = self.lookup_entity(name)? {
                 if out.len().saturating_add(val.len()) > self.limits.max_attr_bytes {
@@ -1136,16 +1190,20 @@ impl<'a, 'pi> Parser<'a, 'pi> {
                 }
             }
         } else {
-            let mut seen: HashSet<(&str, &str)> = HashSet::with_capacity(attrs.len());
+            let mut seen: Vec<(&str, &str)> = Vec::with_capacity(attrs.len());
             for (name, _) in attrs {
                 let Some(ns) = name.ns.as_deref() else {
                     continue;
                 };
-                if !seen.insert((ns, name.local.as_str())) {
-                    return Err(self.syntax_span(
-                        span.clone(),
-                        format!("duplicated attribute {}", name.local),
-                    ));
+                let key = (ns, name.local.as_str());
+                match seen.binary_search(&key) {
+                    Ok(_) => {
+                        return Err(self.syntax_span(
+                            span.clone(),
+                            format!("duplicated attribute {}", name.local),
+                        ));
+                    }
+                    Err(pos) => seen.insert(pos, key),
                 }
             }
         }
@@ -1202,8 +1260,9 @@ impl<'a, 'pi> Parser<'a, 'pi> {
         let p = self.intern(prefix)?;
         let ns = self
             .namespaces
-            .get(&Some(Arc::clone(&p)))
-            .and_then(|v| v.last())
+            .iter()
+            .find(|(k, _)| k.as_deref() == Some(p.as_ref()))
+            .and_then(|(_, v)| v.last())
             .filter(|u| !u.is_empty())
             .cloned();
         if !self.fragment && ns.is_none() {
@@ -1242,8 +1301,9 @@ impl<'a, 'pi> Parser<'a, 'pi> {
             None => {
                 let ns = self
                     .namespaces
-                    .get(&None)
-                    .and_then(|v| v.last())
+                    .iter()
+                    .find(|(k, _)| k.is_none())
+                    .and_then(|(_, v)| v.last())
                     .filter(|u| !u.is_empty())
                     .cloned();
                 (None, ns, raw)

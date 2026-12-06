@@ -39,12 +39,13 @@ impl<'a> Read<'a, '_> {
         for child in el.elements() {
             let value = match name(child) {
                 "author" => self.docbook_author(child, depth)?,
-                "authorgroup" => MetaValue::MetaList(
-                    child
-                        .children_local("author")
-                        .map(|author| self.docbook_author(author, depth))
-                        .collect::<Result<_>>()?,
-                ),
+                "authorgroup" => {
+                    let mut authors = Vec::new();
+                    for author in child.children_local("author") {
+                        authors.push(self.docbook_author(author, depth)?);
+                    }
+                    MetaValue::MetaList(authors)
+                }
                 _ => continue,
             };
             self.meta.insert("author", value);
@@ -304,8 +305,15 @@ pub(super) fn name_parts(el: &Element, fields: &[&str]) -> String {
 }
 
 fn date_parts(el: &Element) -> Vec<u32> {
-    ["year", "month", "day"]
-        .into_iter()
-        .map_while(|key| el.child_local(key)?.all_text().trim().parse().ok())
-        .collect()
+    let mut out = Vec::new();
+    for key in ["year", "month", "day"] {
+        let Some(v) = el
+            .child_local(key)
+            .and_then(|c| c.all_text().trim().parse().ok())
+        else {
+            break;
+        };
+        out.push(v);
+    }
+    out
 }

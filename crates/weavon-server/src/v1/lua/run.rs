@@ -88,7 +88,7 @@ pub(in crate::v1) fn convert(
     // Apply cross-references after includes and diagrams have expanded.
     let input_without_crossref;
     let read_format = if extensions.contains(Extension::XCrossref) {
-        input_without_crossref = format!("{input}-x_crossref");
+        input_without_crossref = weavon_data::concat2(input, "-x_crossref");
         &input_without_crossref
     } else {
         input

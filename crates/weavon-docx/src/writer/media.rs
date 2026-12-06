@@ -56,7 +56,7 @@ impl Renderer<'_> {
         let first = self.id();
         let second = self.id();
         let bookmark = self.bookmark(out, &attr.id);
-        if let Some(image) = self.media.get(target.url.as_str()) {
+        if let Some((_, image)) = self.media.iter().find(|(k, _)| k == target.url.as_str()) {
             let (cx, cy) = if self.native {
                 dimensions(image.size, attr, self.options.dpi, self.width)
             } else {
@@ -102,7 +102,7 @@ impl Renderer<'_> {
     }
 
     pub(super) fn ensure_image(&mut self, source: &str) -> Result<bool> {
-        if self.media.contains_key(source) {
+        if self.media.iter().any(|(k, _)| k == source) {
             return Ok(true);
         }
         let limit = self
@@ -154,7 +154,10 @@ impl Renderer<'_> {
             .charge(bytes.len().saturating_add(source.len()))?;
         let id = self.id();
         let mut target = format!("media/rId{id}.{extension}");
-        while self.inherited_parts.contains(&format!("word/{target}")) {
+        while self
+            .inherited_parts
+            .contains(&weavon_data::concat2("word/", &target))
+        {
             let suffix = self.id();
             target = format!("media/rId{suffix}.{extension}");
         }
@@ -166,7 +169,7 @@ impl Renderer<'_> {
             }
             _ => intrinsic_size(&bytes, pixels),
         };
-        self.media.insert(
+        self.media.push((
             source.to_owned(),
             Image {
                 pandoc: pandoc_size(&bytes, self.options.dpi),
@@ -176,7 +179,7 @@ impl Renderer<'_> {
                 id,
                 size,
             },
-        );
+        ));
         Ok(true)
     }
 }

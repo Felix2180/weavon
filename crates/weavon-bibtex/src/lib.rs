@@ -136,12 +136,12 @@ fn document(references: Vec<MetaValue>) -> Pandoc {
 fn charge(remaining: &mut u64, amount: usize) -> Result<()> {
     *remaining = remaining
         .checked_sub(amount as u64)
-        .ok_or_else(|| Error::App("the bibliography exceeds the input size limit".into()))?;
+        .ok_or_else(|| crate::app_err("the bibliography exceeds the input size limit"))?;
     Ok(())
 }
 
 fn depth_error() -> Error {
-    Error::App("the bibliography is nested too deeply".into())
+    crate::app_err("the bibliography is nested too deeply")
 }
 
 fn parse_field(text: &str, options: FieldOptions, limits: &Limits) -> Result<Option<Vec<Inline>>> {
@@ -172,7 +172,12 @@ fn words(text: &str) -> Vec<Inline> {
 }
 
 fn string(map: &mut Fields, key: &str, value: impl Into<Text>) {
-    map.insert(key.into(), MetaValue::MetaString(value.into()));
+    string_inner(map, key, value.into());
+}
+
+#[inline(never)]
+fn string_inner(map: &mut Fields, key: &str, value: Text) {
+    map.insert(key.into(), MetaValue::MetaString(value));
 }
 
 enum Locations<'a> {
@@ -247,6 +252,12 @@ enum EndOfInput {
     Actual,
     Bib,
     Ris,
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn app_err(msg: &str) -> weavon_core::Error {
+    weavon_core::Error::App(msg.into())
 }
 
 #[cfg(test)]

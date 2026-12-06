@@ -23,7 +23,7 @@ impl Font {
     }
 
     fn switch(self) -> Doc {
-        literal(format!("\\f[{}]", self.name()))
+        literal(weavon_data::concat3("\\f[", self.name(), "]"))
     }
 }
 
@@ -210,19 +210,25 @@ impl<'doc> Renderer<'_, 'doc> {
                     if self.format == Format::Ms {
                         match weavon_math::to_eqn(*kind, tex, self.limit) {
                             Ok(eq) if *kind == MathType::DisplayMath => {
-                                out.extend([cr(), literal(format!(".EQ\n{eq}\n.EN")), cr()]);
+                                out.extend([
+                                    cr(),
+                                    literal(weavon_data::concat3(".EQ\n", &eq, "\n.EN")),
+                                    cr(),
+                                ]);
                                 after_display = true;
                             }
                             Ok(eq) => {
                                 self.inline_math = true;
-                                out.push(literal(format!("@{eq}@")));
+                                out.push(literal(weavon_data::concat3("@", &eq, "@")));
                             }
                             Err(err) => {
                                 self.ctx.report(LogMessage::CouldNotConvertTexMath(
                                     tex.clone(),
                                     err.detail(tex).into(),
                                 ));
-                                out.push(literal(self.escape(&format!("${tex}$"))));
+                                out.push(literal(
+                                    self.escape(&weavon_data::concat3("$", tex, "$")),
+                                ));
                             }
                         }
                     } else {
@@ -238,11 +244,14 @@ impl<'doc> Renderer<'_, 'doc> {
                                 } else {
                                     "$"
                                 };
-                                self.escape(&format!("{delimiter}{tex}{delimiter}"))
+                                self.escape(&weavon_data::concat3(delimiter, tex, delimiter))
                             }
                         };
                         if *kind == MathType::DisplayMath {
-                            out.extend([cr(), literal(format!(".RS\n{eq}\n.RE"))]);
+                            out.extend([
+                                cr(),
+                                literal(weavon_data::concat3(".RS\n", &eq, "\n.RE")),
+                            ]);
                             after_display = true;
                         } else {
                             out.push(literal(eq));
@@ -296,7 +305,7 @@ impl<'doc> Renderer<'_, 'doc> {
                             let (start, end, _) = man_link(src);
                             format!("[IMAGE: \\c\n{start}\n{text}\n{end} \\c\n]")
                         } else {
-                            format!("[IMAGE: {text}]")
+                            weavon_data::concat3("[IMAGE: ", &text, "]")
                         };
                         out.push(literal(image));
                     } else {
@@ -337,7 +346,7 @@ impl<'doc> Renderer<'_, 'doc> {
                         let mut note = String::new();
                         self.blocks(blocks, &mut note, Lead::Bare, level + 1)?;
                         super::line(&mut note, ".FE");
-                        out.extend([cr(), literal(format!(".FS\n{note}")), cr()]);
+                        out.extend([cr(), literal(weavon_data::concat2(".FS\n", &note)), cr()]);
                         if iter
                             .peek()
                             .is_some_and(|item| matches!(item, Inline::SoftBreak | Inline::Space))
@@ -442,9 +451,9 @@ fn simple_math(renderer: &Renderer<'_, '_>, inlines: &[Inline], font: Font) -> S
                     Font::BOLD
                 };
                 let next = font.with(style);
-                out.push_str(&format!("\\f[{}]", next.name()));
+                out.push_str(&weavon_data::concat3("\\f[", next.name(), "]"));
                 out.push_str(&simple_math(renderer, contents, next));
-                out.push_str(&format!("\\f[{}]", font.name()));
+                out.push_str(&weavon_data::concat3("\\f[", font.name(), "]"));
             }
             Inline::Subscript(contents) | Inline::Superscript(contents) => {
                 let (open, close) =

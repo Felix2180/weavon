@@ -40,52 +40,13 @@ struct Parser<'a> {
 }
 
 fn standard_name(key: &str) -> &'static str {
-    match key {
-        "-ansiC" | "-ansiC-89" => "ANSI X3.159-1989 (“ANSI C89”)",
-        "-isoC" | "-isoC-90" => "ISO/IEC 9899:1990 (“ISO C90”)",
-        "-isoC-amd1" => "ISO/IEC 9899/AMD1:1995 (“ISO C90, Amendment 1”)",
-        "-isoC-tcor1" => "ISO/IEC 9899/TCOR1:1994 (“ISO C90, Technical Corrigendum 1”)",
-        "-isoC-tcor2" => "ISO/IEC 9899/TCOR2:1995 (“ISO C90, Technical Corrigendum 2”)",
-        "-isoC-2023" => "ISO/IEC 9899:2024 (“ISO C23”)",
-        "-ieee1275-94" => "IEEE Std 1275-1994 (“Open Firmware”)",
-        "-isoC-99" => "ISO/IEC 9899:1999 (“ISO C99”)",
-        "-isoC-2011" => "ISO/IEC 9899:2011 (“ISO C11”)",
-        "-iso9945-1-90" => "ISO/IEC 9945-1:1990 (“POSIX.1”)",
-        "-iso9945-1-96" | "-p1003.1-96" => "ISO/IEC 9945-1:1996 (“POSIX.1”)",
-        "-iso9945-2-93" => "ISO/IEC 9945-2:1993 (“POSIX.2”)",
-        "-ieee754" => "IEEE Std 754-1985",
-        "-iso8802-3" => "ISO 8802-3: 1989",
-        "-iso8601" => "ISO 8601",
-        "-svid4" => "System V Interface Definition, Fourth Edition (“SVID4”)",
-        "-xbd5" => "X/Open Base Definitions Issue 5 (“XBD5”)",
-        "-xcu5" => "X/Open Commands and Utilities Issue 5 (“XCU5”)",
-        "-xsh5" => "X/Open System Interfaces and Headers Issue 5 (“XSH5”)",
-        "-xns5" => "X/Open Networking Services Issue 5 (“XNS5”)",
-        "-xns5.2" => "X/Open Networking Services Issue 5.2 (“XNS5.2”)",
-        "-xpg3" => "X/Open Portability Guide Issue 3 (“XPG3”)",
-        "-xpg4" => "X/Open Portability Guide Issue 4 (“XPG4”)",
-        "-xpg4.2" => "X/Open Portability Guide Issue 4, Version 2 (“XPG4.2”)",
-        "-p1003.1" => "IEEE Std 1003.1 (“POSIX.1”)",
-        "-p1003.1-88" => "IEEE Std 1003.1-1988 (“POSIX.1”)",
-        "-p1003.1-90" => "IEEE Std 1003.1-1990 (“POSIX.1”)",
-        "-p1003.1-2001" => "IEEE Std 1003.1-2001 (“POSIX.1”)",
-        "-p1003.1-2004" => "IEEE Std 1003.1-2004 (“POSIX.1”)",
-        "-p1003.1-2008" => "IEEE Std 1003.1-2008 (“POSIX.1”)",
-        "-p1003.1-2024" => "IEEE Std 1003.1-2024 (“POSIX.1”)",
-        "-p1003.1b" => "IEEE Std 1003.1b (“POSIX.1b”)",
-        "-p1003.1b-93" => "IEEE Std 1003.1b-1993 (“POSIX.1b”)",
-        "-p1003.1c-95" => "IEEE Std 1003.1c-1995 (“POSIX.1c”)",
-        "-p1003.1g-2000" => "IEEE Std 1003.1g-2000 (“POSIX.1g”)",
-        "-p1003.1i-95" => "IEEE Std 1003.1i-1995 (“POSIX.1i”)",
-        "-p1003.2" => "IEEE Std 1003.2 (“POSIX.2”)",
-        "-p1003.2-92" => "IEEE Std 1003.2-1992 (“POSIX.2”)",
-        "-p1003.2a-92" => "IEEE Std 1003.2a-1992 (“POSIX.2”)",
-        "-susv1" => "Version 1 of the Single UNIX Specification (“SUSv1”)",
-        "-susv2" => "Version 2 of the Single UNIX Specification (“SUSv2”)",
-        "-susv3" => "Version 3 of the Single UNIX Specification (“SUSv3”)",
-        "-susv4" => "Version 4 of the Single UNIX Specification (“SUSv4”)",
-        _ => "",
+    let mut parts = weavon_data::cold::get(weavon_data::cold::ROFF_MDOC).split('\0');
+    while let (Some(k), Some(v)) = (parts.next(), parts.next()) {
+        if k == key {
+            return v;
+        }
     }
+    ""
 }
 
 fn diagnostic(line: &Line, byte: usize, description: &str, expected: &str) -> Error {
@@ -96,11 +57,11 @@ fn diagnostic(line: &Line, byte: usize, description: &str, expected: &str) -> Er
     } else {
         format!("{:?} ", line.source)
     };
-    Error::Parse(format!(
+    crate::parse_err_fmt(format_args!(
         "Error at {source}{location}:\nunexpected {description} {source}{location}\n{expected}{}\n{}^",
         line.text,
         " ".repeat(column - 1)
-    ).into())
+    ))
 }
 
 fn macro_error(line: &Line, byte: usize, name: &str) -> Error {
@@ -632,16 +593,20 @@ impl<'a> Parser<'a> {
                     },
                 )]
             }
-            "Nd" if self.section == "NAME" => words(&format!("— {text}")),
+            "Nd" if self.section == "NAME" => words(&weavon_data::concat2("— ", &text)),
             "Nd" => Vec::new(),
             "Fl" if values.is_empty() => vec![code("Fl", "-".into())],
-            "Fl" => spaced(values.iter().map(|v| code("Fl", format!("-{v}")))),
+            "Fl" => spaced(
+                values
+                    .iter()
+                    .map(|v| code("Fl", weavon_data::concat2("-", v))),
+            ),
             "Ar" | "Fa" | "Ft" | "Va" if !values.is_empty() => vec![code("variable", text)],
             "Ar" | "Fa" | "Ft" | "Va" => Vec::new(),
             "Cm" | "Ic" | "Ev" | "Li" | "Ql" | "Dv" | "Er" | "Ad" | "Cd" | "Vt" | "Ms" => {
                 vec![code(name, text)]
             }
-            "In" => vec![code(name, format!("<{text}>"))],
+            "In" => vec![code(name, weavon_data::concat3("<", &text, ">"))],
             "Fn" => {
                 let mut out = vec![code("Fn", arg.into()), Inline::Str("(".into())];
                 for (i, value) in values.iter().skip(1).enumerate() {
@@ -679,7 +644,7 @@ impl<'a> Parser<'a> {
             "Xr" => {
                 let label = values
                     .get(1)
-                    .map_or_else(|| arg.into(), |s| format!("{arg}({s})"));
+                    .map_or_else(|| arg.into(), |s| weavon_data::concat4(&*arg, "(", s, ")"));
                 vec![Inline::span(attr(name), vec![Inline::Str(label.into())])]
             }
             "Lk" | "Mt" => {
@@ -689,7 +654,7 @@ impl<'a> Parser<'a> {
                     arg.into()
                 };
                 let url = if name == "Mt" {
-                    format!("mailto:{arg}")
+                    weavon_data::concat2("mailto:", arg)
                 } else {
                     arg.into()
                 };
@@ -710,9 +675,9 @@ impl<'a> Parser<'a> {
                     _ => "BSD",
                 };
                 if name == "Bx" && !text.is_empty() {
-                    words(&format!("{text}BSD"))
+                    words(&weavon_data::concat2(&text, "BSD"))
                 } else {
-                    words(&format!("{system} {text}"))
+                    words(&weavon_data::concat3(system, " ", &text))
                 }
             }
             "Ex" => {
@@ -978,7 +943,7 @@ impl<'a> Parser<'a> {
                 text.push(*value);
             }
         }
-        Block::Para(printed(&format!("{}.", text.join(", "))))
+        Block::Para(printed(&weavon_data::concat2(&(text.join(", ")), ".")))
     }
 }
 
@@ -1006,6 +971,12 @@ fn surround(left: &str, value: Vec<Inline>, right: &str) -> Vec<Inline> {
 }
 
 fn spaced(iter: impl IntoIterator<Item = Inline>) -> Vec<Inline> {
+    let mut iter = iter.into_iter();
+    spaced_dyn(&mut iter)
+}
+
+#[inline(never)]
+fn spaced_dyn(iter: &mut dyn Iterator<Item = Inline>) -> Vec<Inline> {
     let mut out = Vec::new();
     for inline in iter {
         if !out.is_empty() {

@@ -108,96 +108,21 @@ impl<'t> Args<'t> {
     }
     fn need(self, key: &str) -> Result<&'t str, String> {
         self.str(key)
-            .ok_or_else(|| format!("missing argument `{key}`"))
+            .ok_or_else(|| weavon_data::concat3("missing argument `", &*key, "`"))
     }
 }
 
-/// (name, description, properties as (name, JSON type), required).
-type ToolSpec = (
-    &'static str,
-    &'static str,
-    &'static [(&'static str, &'static str)],
-    &'static [&'static str],
-);
-
-const SOURCE: [(&str, &str); 3] = [("input", "string"), ("path", "string"), ("from", "string")];
-
-const MCP_INSTRUCTIONS: &str = "Use `path` for files inside the configured root and `input` for inline text (Base64 for binary `from` formats); binary outputs (`docx`, `odt`, `epub`, `pdf`) return Base64 resource blobs; call `inspect` first when the input format is unknown.";
-
-const TOOLS: &[ToolSpec] = &[
-    (
-        "convert",
-        "Convert a document. Provide either `input` (inline text; Base64 for binary `from`) or `path` (inside the root). `to` accepts any output format from `weavon --list-output-formats` (default html); pdf uses the built-in embedded engine; docx, odt, epub and pdf return Base64.",
-        &[
-            SOURCE[0],
-            SOURCE[1],
-            SOURCE[2],
-            ("to", "string"),
-            ("standalone", "boolean"),
-            ("clean", "boolean"),
-            ("math", "string"),
-        ],
-        &[],
-    ),
-    (
-        "extract",
-        "Extract clean text from a document. Provide either `input` or `path` (inside the root). `format` is markdown (default), json or chunks.",
-        &[SOURCE[0], SOURCE[1], SOURCE[2], ("format", "string")],
-        &[],
-    ),
-    (
-        "chunk",
-        "Split a document into JSON Lines chunks for retrieval. Provide either `input` or `path` (inside the root).",
-        &[
-            SOURCE[0],
-            SOURCE[1],
-            SOURCE[2],
-            ("max_tokens", "integer"),
-            ("overlap", "integer"),
-            ("clean", "boolean"),
-        ],
-        &[],
-    ),
-    (
-        "diff",
-        "Semantic diff of two documents (`old` and `new` inline strings). `to` is criticmarkup (default) or a writer format.",
-        &[
-            ("old", "string"),
-            ("new", "string"),
-            ("from", "string"),
-            ("to", "string"),
-        ],
-        &["old", "new"],
-    ),
-    (
-        "lint",
-        "Check a document and return diagnostics as JSON. Provide either `input` or `path` (inside the root).",
-        &SOURCE,
-        &[],
-    ),
-    (
-        "inspect",
-        "Show the format, outline and metadata keys of a document. Provide either `input` or `path` (inside the root).",
-        &SOURCE,
-        &[],
-    ),
-    (
-        "fmt",
-        "Format Markdown in canonical form. `input` is required; `width` wraps lines.",
-        &[("input", "string"), ("width", "integer")],
-        &["input"],
-    ),
-    (
-        "resolve_citations",
-        "Check the citation keys of Markdown `input` against BibTeX `bibliography` text or path (mode verify), or resolve DOI, arXiv, PMID and ISBN keys into the lockfile (mode update).",
-        &[
-            ("input", "string"),
-            ("bibliography", "string"),
-            ("mode", "string"),
-        ],
-        &["input"],
-    ),
-];
+/// Parsed tool row from `cold_text::MCP_TOOLS`:
+/// `name\tdescription\tprop:type,...\treq,...`.
+fn mcp_tool_rows() -> impl Iterator<Item = (&'static str, &'static str, &'static str, &'static str)>
+{
+    crate::cold_text::get(crate::cold_text::MCP_TOOLS)
+        .lines()
+        .filter_map(|line| {
+            let mut it = line.split('\t');
+            Some((it.next()?, it.next()?, it.next()?, it.next()?))
+        })
+}
 
 impl McpServer {
     /// Makes a server. The root becomes its canonical path.
@@ -236,7 +161,10 @@ impl McpServer {
                 "ping" => Ok("{}".to_owned()),
                 "tools/list" => Ok(tools_list()),
                 "tools/call" => self.tools_call(call, deadline),
-                method => Err((METHOD_NOT_FOUND, format!("unknown method {method}"))),
+                method => Err((
+                    METHOD_NOT_FOUND,
+                    weavon_data::concat2("unknown method ", method),
+                )),
             };
             call.id?;
             initialized |= call.method == "initialize" && result.is_ok();
@@ -279,12 +207,16 @@ impl McpServer {
             .param("name")
             .and_then(|name| name.as_str())
             .ok_or((INVALID_PARAMS, "missing tool name".to_owned()))?;
-        let spec = TOOLS
-            .iter()
+        let (_, _, props_spec, req_spec) = mcp_tool_rows()
             .find(|(tool_name, ..)| *tool_name == name)
-            .ok_or_else(|| (INVALID_PARAMS, format!("unknown tool: {name}")))?;
+            .ok_or_else(|| {
+                (
+                    INVALID_PARAMS,
+                    weavon_data::concat2("unknown tool: ", &*name),
+                )
+            })?;
         let raw_args = call.param("arguments");
-        validate_tool_args(spec, raw_args)?;
+        validate_tool_args(props_spec, req_spec, raw_args)?;
         let a = Args(raw_args);
         let mut cx = self.context(deadline);
         let cx = &mut cx;
@@ -297,7 +229,7 @@ impl McpServer {
             "inspect" => self.inspect(a, cx),
             "fmt" => fmt(a, cx),
             "resolve_citations" => self.citations(a, cx),
-            _ => return Err((INVALID_PARAMS, format!("unknown tool: {name}"))),
+            _ => return Err((INVALID_PARAMS, weavon_data::concat2("unknown tool: ", name))),
         };
         Ok(tool_result(out))
     }
@@ -385,7 +317,7 @@ impl McpServer {
             "chunks" => return self.chunk(a, cx),
             "markdown" => "llm-markdown",
             "json" => "json",
-            other => return Err(format!("unknown extract format `{other}`")),
+            other => return Err(weavon_data::concat3("unknown extract format `", other, "`")),
         };
         let (bytes, name) = self.source(a, cx)?;
         let result =
@@ -415,20 +347,21 @@ impl McpServer {
 
     fn inspect(&self, a: Args<'_>, cx: &mut Context) -> Result<Out, String> {
         let (doc, _, format) = self.read(a, cx)?;
-        let keys: Vec<String> = doc.meta.0.keys().map(|key| q(key)).collect();
-        let outline: Vec<String> = doc
-            .blocks
-            .iter()
-            .filter_map(|block| match block {
-                Block::Header(b) => Some(format!(
+        let mut keys = Vec::with_capacity(doc.meta.0.len());
+        for key in doc.meta.0.keys() {
+            keys.push(q(key));
+        }
+        let mut outline = Vec::new();
+        for block in &doc.blocks {
+            if let Block::Header(b) = block {
+                outline.push(format!(
                     r#"{{"level":{},"id":{},"text":{}}}"#,
                     b.0,
                     q(&b.1.id),
                     q(&plain(&b.2))
-                )),
-                _ => None,
-            })
-            .collect();
+                ));
+            }
+        }
         Ok(Out::Text(format!(
             r#"{{"format":{},"blocks":{},"metadata":[{}],"outline":[{}]}}"#,
             q(&format),
@@ -538,7 +471,7 @@ fn math_method(name: &str) -> Result<HtmlMathMethod, String> {
         "svg" => HtmlMathMethod::MathSvg,
         "mathjax" => HtmlMathMethod::MathJax(url("")),
         "katex" => HtmlMathMethod::KaTex(url("")),
-        _ => return Err(format!("unknown math method `{name}`")),
+        _ => return Err(weavon_data::concat3("unknown math method `", name, "`")),
     })
 }
 
@@ -672,11 +605,18 @@ fn tool_result(out: Result<Out, String>) -> String {
     format!(r#"{{"content":[{content}],"isError":{}}}"#, out.is_err())
 }
 
-fn validate_tool_args(spec: &ToolSpec, raw_args: Option<JsonValue<'_>>) -> Result<(), Fail> {
-    let (_, _, properties, required) = spec;
+fn validate_tool_args(
+    props_spec: &str,
+    req_spec: &str,
+    raw_args: Option<JsonValue<'_>>,
+) -> Result<(), Fail> {
+    let required: Vec<&str> = req_spec.split(',').filter(|s| !s.is_empty()).collect();
     let Some(args) = raw_args else {
         if let Some(&key) = required.first() {
-            return Err((INVALID_PARAMS, format!("missing required argument `{key}`")));
+            return Err((
+                INVALID_PARAMS,
+                weavon_data::concat3("missing required argument `", key, "`"),
+            ));
         }
         return Ok(());
     };
@@ -686,14 +626,18 @@ fn validate_tool_args(spec: &ToolSpec, raw_args: Option<JsonValue<'_>>) -> Resul
             "tool `arguments` must be a JSON object".to_owned(),
         ));
     }
+    let properties: Vec<(&str, &str)> = props_spec
+        .split(',')
+        .filter_map(|p| p.split_once(':'))
+        .collect();
     for (key, value) in args.entries() {
         let Some(&(_, expected)) = properties.iter().find(|&&(k, _)| k == key) else {
             let suggestion = weavon::did_you_mean(key, properties.iter().map(|&(k, _)| k))
-                .map(|near| format!("; did you mean `{near}`?"))
+                .map(|near| weavon_data::concat3("; did you mean `", near, "`?"))
                 .unwrap_or_default();
             return Err((
                 INVALID_PARAMS,
-                format!("unknown argument `{key}`{suggestion}"),
+                weavon_data::concat4("unknown argument `", key, "`", &suggestion),
             ));
         };
         let valid = match expected {
@@ -713,9 +657,12 @@ fn validate_tool_args(spec: &ToolSpec, raw_args: Option<JsonValue<'_>>) -> Resul
             ));
         }
     }
-    for &key in *required {
+    for key in required {
         if args.lookup(key).is_none() {
-            return Err((INVALID_PARAMS, format!("missing required argument `{key}`")));
+            return Err((
+                INVALID_PARAMS,
+                weavon_data::concat3("missing required argument `", key, "`"),
+            ));
         }
     }
     Ok(())
@@ -729,24 +676,30 @@ fn initialize(call: Call<'_>) -> String {
     format!(
         r#"{{"protocolVersion":"{version}","capabilities":{{"tools":{{"listChanged":false}}}},"serverInfo":{{"name":"weavon","version":"{}"}},"instructions":{}}}"#,
         weavon::WEAVON_VERSION,
-        q(MCP_INSTRUCTIONS),
+        q(crate::cold_text::get(crate::cold_text::MCP_INSTRUCTIONS)),
     )
 }
 
 fn tools_list() -> String {
-    let tools: Vec<String> = TOOLS
-        .iter()
-        .map(|(name, description, properties, required)| {
-            let props: Vec<String> = properties.iter().map(|(key, kind)| format!(r#""{key}":{{"type":"{kind}"}}"#)).collect();
-            let required: Vec<String> = required.iter().map(|key| format!(r#""{key}""#)).collect();
-            format!(
-                r#"{{"name":"{name}","description":{},"inputSchema":{{"type":"object","properties":{{{}}},"required":[{}],"additionalProperties":false}}}}"#,
-                q(description),
-                props.join(","),
-                required.join(",")
-            )
-        })
-        .collect();
+    let mut tools = Vec::new();
+    for (name, description, props_spec, req_spec) in mcp_tool_rows() {
+        let mut props = Vec::new();
+        for pair in props_spec.split(',') {
+            if let Some((key, kind)) = pair.split_once(':') {
+                props.push(format!(r#""{key}":{{"type":"{kind}"}}"#));
+            }
+        }
+        let mut required = Vec::new();
+        for key in req_spec.split(',').filter(|s| !s.is_empty()) {
+            required.push(format!(r#""{key}""#));
+        }
+        tools.push(format!(
+            r#"{{"name":"{name}","description":{},"inputSchema":{{"type":"object","properties":{{{}}},"required":[{}],"additionalProperties":false}}}}"#,
+            q(description),
+            props.join(","),
+            required.join(",")
+        ));
+    }
     format!(r#"{{"tools":[{}]}}"#, tools.join(","))
 }
 

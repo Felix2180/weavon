@@ -1,27 +1,6 @@
 //! `weavon preview`: the live preview server.
 
-use weavon::{Error, Result};
-
-pub(super) const USAGE: &str = "\
-Usage: weavon preview FILE [OPTIONS]
-
-Serves a live preview of FILE on 127.0.0.1 with bidirectional scroll sync.
-The page updates after each change of FILE or of a file that it includes.
-
-Sync endpoints:
-  GET  /sourcemap       JSON mapping of rendered HTML blocks to source lines.
-  POST /sync, /scroll   Jump preview to a source line ({\"line\": N, \"file\": \"...\"}).
-  POST /cursor          Report visible preview line range to editors.
-  GET  /cursor          Read the latest preview cursor position.
-  GET  /events          SSE stream of reload, scroll, and cursor events.
-
-Options:
-  -f, --from FORMAT     The input format. The default comes from the file or content.
-      --format FORMAT   The preview: html, slides or pdf (html).
-      --port N          The port (0: any free port).
-      --open            Open the page in the default browser.
-  -h, --help            Show this text.
-";
+use weavon::Result;
 
 /// The `--format` value of `preview` and `lsp`.
 #[cfg(feature = "server")]
@@ -41,18 +20,17 @@ impl Format {
         weavon_server::PreviewFormat::parse(value)
             .map(Format)
             .ok_or_else(|| {
-                Error::Option(
-                    format!("unknown preview format '{value}': use html, slides or pdf").into(),
-                )
+                crate::opt_err_fmt(format_args!(
+                    "unknown preview format '{value}': use html, slides or pdf"
+                ))
             })
     }
 }
 
 #[cfg(not(feature = "server"))]
+#[inline(never)]
 pub(super) fn run(_arguments: &[String]) -> Result<i32> {
-    Err(Error::App(
-        "weavon preview needs the `server` feature".into(),
-    ))
+    Err(crate::app_err("weavon preview needs the `server` feature"))
 }
 
 #[cfg(feature = "server")]
@@ -61,7 +39,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
 
     use super::args::{Arg, Args};
 
-    const KNOWN: &[&str] = &["from", "format", "port", "open", "help"];
+    const KNOWN: &str = "from format port open help";
     let mut args = Args::new("preview", KNOWN, arguments);
     let (mut input, mut from, mut format, mut port, mut open) =
         (None, None, Format::default(), 0, false);
@@ -82,8 +60,8 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         }
     }
     let Some(input) = input else {
-        return Err(Error::Option(
-            "weavon preview: give a FILE.\nTry weavon preview --help for more information.".into(),
+        return Err(crate::opt_err(
+            "weavon preview: give a FILE.\nTry weavon preview --help for more information.",
         ));
     };
     if !std::path::Path::new(&input).is_file() {
@@ -99,9 +77,14 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         format: format.0,
         addr: format!("127.0.0.1:{port}"),
     })
-    .map_err(|error| Error::App(format!("weavon preview: {error}").into()))?;
+    .map_err(|error| crate::app_err_fmt(format_args!("weavon preview: {error}")))?;
     let url = handle.url();
-    super::document::note(&format!("weavon preview: {input} at {url}"));
+    super::document::note(&weavon_data::concat4(
+        "weavon preview: ",
+        &input,
+        " at ",
+        &url,
+    ));
     if open {
         let opener = if cfg!(target_os = "macos") {
             "open"

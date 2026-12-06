@@ -6,7 +6,7 @@ use std::cell::RefCell;
 
 use weavon_ast::{Pandoc, Text};
 use weavon_core::shared::meta_context::meta_to_context;
-use weavon_core::{Context, Error, Extension, Result, WrapOption, WriterOptions};
+use weavon_core::{Context, Extension, Result, WrapOption, WriterOptions};
 use weavon_layout::{Doc, chomp, literal, vsep};
 use weavon_templates::Val;
 
@@ -67,7 +67,7 @@ pub(super) fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context
 impl Render<'_> {
     fn depth(&self, depth: usize) -> Result<()> {
         if depth >= self.context.limits.max_nesting_depth.min(STACK_LIMIT) {
-            return Err(Error::Parse("Org content is nested too deeply.".into()));
+            return Err(crate::parse_err("Org content is nested too deeply."));
         }
         Ok(())
     }

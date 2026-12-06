@@ -46,44 +46,8 @@ fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '\''
 }
 
-/// The names of the ASCII control characters in escapes, longest first where
-/// one name is a prefix of another.
-const ASCII_ESCAPES: [(&str, u32); 34] = [
-    ("NUL", 0),
-    ("SOH", 1),
-    ("STX", 2),
-    ("ETX", 3),
-    ("EOT", 4),
-    ("ENQ", 5),
-    ("ACK", 6),
-    ("BEL", 7),
-    ("BS", 8),
-    ("HT", 9),
-    ("LF", 10),
-    ("VT", 11),
-    ("FF", 12),
-    ("CR", 13),
-    ("SO", 14),
-    ("SI", 15),
-    ("DLE", 16),
-    ("DC1", 17),
-    ("DC2", 18),
-    ("DC3", 19),
-    ("DC4", 20),
-    ("NAK", 21),
-    ("SYN", 22),
-    ("ETB", 23),
-    ("CAN", 24),
-    ("EM", 25),
-    ("SUB", 26),
-    ("ESC", 27),
-    ("FS", 28),
-    ("GS", 29),
-    ("RS", 30),
-    ("US", 31),
-    ("SP", 32),
-    ("DEL", 127),
-];
+/// The names of the ASCII control characters 0..=32 in order, followed by DEL (127).
+const ASCII_ESCAPES: &str = "NUL SOH STX ETX EOT ENQ ACK BEL BS HT LF VT FF CR SO SI DLE DC1 DC2 DC3 DC4 NAK SYN ETB CAN EM SUB ESC FS GS RS US SP DEL";
 
 struct Lexer<'a> {
     rest: &'a str,
@@ -91,6 +55,11 @@ struct Lexer<'a> {
 
 impl<'a> Lexer<'a> {
     fn take_while(&mut self, keep: impl Fn(char) -> bool) -> &'a str {
+        self.take_while_dyn(&keep)
+    }
+
+    #[inline(never)]
+    fn take_while_dyn(&mut self, keep: &dyn Fn(char) -> bool) -> &'a str {
         let end = self
             .rest
             .char_indices()
@@ -249,12 +218,18 @@ impl<'a> Lexer<'a> {
             'x' | 'X' => code_point(self.take_while(|d| d.is_ascii_hexdigit()), 16)?,
             'o' | 'O' => code_point(self.take_while(|d| ('0'..='7').contains(&d)), 8)?,
             _ => {
-                let (tail, code) = ASCII_ESCAPES
-                    .iter()
-                    .filter_map(|(name, code)| Some((name.strip_prefix(c)?, *code)))
-                    .filter(|(tail, _)| self.rest.starts_with(tail))
-                    .max_by_key(|(tail, _)| tail.len())
-                    .ok_or(ParseError)?;
+                let mut best: Option<(&str, u32)> = None;
+                for (index, name) in ASCII_ESCAPES.split(' ').enumerate() {
+                    let Some(tail) = name.strip_prefix(c) else {
+                        continue;
+                    };
+                    if self.rest.starts_with(tail) && best.is_none_or(|(b, _)| tail.len() > b.len())
+                    {
+                        let code = if index == 33 { 127 } else { index as u32 };
+                        best = Some((tail, code));
+                    }
+                }
+                let (tail, code) = best.ok_or(ParseError)?;
                 self.rest = self.rest.get(tail.len()..).ok_or(ParseError)?;
                 code
             }

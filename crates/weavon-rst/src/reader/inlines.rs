@@ -599,10 +599,9 @@ impl Parser<'_> {
     fn role(&self, role: &str, value: &str) -> Inline {
         let mut base = role;
         let mut format = None;
-        let mut assigned = std::collections::HashSet::new();
         let mut classes: Vec<weavon_ast::Text> = Vec::new();
         for _ in 0..self.context.limits.max_nesting_depth.min(128) {
-            let Some(custom) = self.roles.get(base) else {
+            let Some((_, custom)) = self.roles.iter().find(|(k, _)| k == base) else {
                 break;
             };
             for class in field(&custom.fields, "class")
@@ -610,7 +609,7 @@ impl Parser<'_> {
                 .split_whitespace()
                 .chain(field(&custom.fields, "language"))
             {
-                if assigned.insert(class) {
+                if !classes.iter().any(|c| c.as_str() == class) {
                     classes.push(class.into());
                 }
             }

@@ -81,34 +81,39 @@ fn labels(table: &str) -> io::Result<Labels> {
     Ok((values, first))
 }
 
-/// Writes the compressed groups and the ranges of their texts.
+/// Writes the compressed groups and the end offsets of their texts.
 fn compress(texts: &[(String, bool)]) -> io::Result<(Vec<u8>, String, String)> {
-    const MAX_ITEMS: usize = 64;
-    const MAX_BYTES: usize = 64 * 1024;
+    const MAX_ITEMS: usize = 512;
+    const MAX_BYTES: usize = 256 * 1024;
     let mut texts = texts.iter().peekable();
     let mut blob = Vec::new();
     let mut groups = String::new();
     let mut slots = String::new();
-    let mut group = 0;
+    let mut slot_count = 0usize;
     while let Some((text, standalone)) = texts.next() {
         let start = blob.len();
         let mut raw = text.as_bytes().to_vec();
         let mut end = raw.len();
-        writeln!(slots, "    ({group}, 0, {end}),").map_err(io::Error::other)?;
+        writeln!(slots, "    {end},").map_err(io::Error::other)?;
+        slot_count += 1;
         for _ in 1..MAX_ITEMS {
             let Some((next, _)) = texts.next_if(|(next, separate)| {
                 !standalone && !separate && end + next.len() <= MAX_BYTES
             }) else {
                 break;
             };
-            let offset = end;
             end += next.len();
             raw.extend_from_slice(next.as_bytes());
-            writeln!(slots, "    ({group}, {offset}, {end}),").map_err(io::Error::other)?;
+            writeln!(slots, "    {end},").map_err(io::Error::other)?;
+            slot_count += 1;
         }
         blob.extend(weavon_buildutil::zlib(&raw)?);
-        writeln!(groups, "    ({start}, {}, {end}),", blob.len()).map_err(io::Error::other)?;
-        group += 1;
+        writeln!(
+            groups,
+            "    ({start}, {}, {end}, {slot_count}),",
+            blob.len()
+        )
+        .map_err(io::Error::other)?;
     }
     Ok((blob, groups, slots))
 }
@@ -399,8 +404,6 @@ fn main() -> io::Result<()> {
         }
     }
     public.sort();
-    let private = PRIVATE.iter().map(|(path, _)| (*path).to_string());
-    let paths: Vec<String> = public.iter().cloned().chain(private).collect();
     let aliases = fs::read_to_string(data.join("babel_aliases.tsv"))?;
     let keys = aliases
         .lines()
@@ -409,13 +412,70 @@ fn main() -> io::Result<()> {
     if !keys.is_sorted() {
         return Err(io::Error::other("Babel aliases are out of order"));
     }
+    // Group files by format family before packing into zlib streams so sibling
+    // templates share 32 KiB LZ77 dictionary matches.
+    fn family_key(path: &str) -> (u8, &str) {
+        let group = if path.ends_with(".html")
+            || path.ends_with(".html4")
+            || path.ends_with(".html5")
+            || path.ends_with(".epub2")
+            || path.ends_with(".epub3")
+            || path.ends_with(".chunkedhtml")
+            || path.ends_with(".revealjs")
+            || path.ends_with(".slidy")
+            || path.ends_with(".slideous")
+            || path.ends_with(".s5")
+            || path.ends_with(".dzslides")
+        {
+            0
+        } else if path.ends_with(".latex")
+            || path.ends_with(".beamer")
+            || path.ends_with(".context")
+        {
+            1
+        } else if path.ends_with(".jats")
+            || path.ends_with(".jats_archiving")
+            || path.ends_with(".jats_articleauthoring")
+            || path.ends_with(".jats_publishing")
+            || path.ends_with(".docbook4")
+            || path.ends_with(".docbook5")
+            || path.ends_with(".tei")
+            || path.ends_with(".opml")
+            || path.ends_with(".icml")
+            || path.ends_with(".opendocument")
+            || path.ends_with(".openxml")
+            || path.ends_with(".csl")
+        {
+            2
+        } else if path.ends_with(".tsv") {
+            4
+        } else {
+            3
+        };
+        (group, path)
+    }
+    let mut ordered: Vec<(String, bool)> = public
+        .iter()
+        .map(|p| (p.clone(), true))
+        .chain(PRIVATE.iter().map(|(p, _)| ((*p).to_string(), false)))
+        .collect();
+    ordered.sort_by(|a, b| family_key(&a.0).cmp(&family_key(&b.0)));
+
     let mut texts = Vec::new();
-    for path in &paths {
+    let mut public_slots: Vec<(String, usize)> = Vec::with_capacity(public.len());
+    let mut private_slots: Vec<(String, usize)> = Vec::with_capacity(PRIVATE.len());
+    for (path, is_public) in &ordered {
         println!("cargo:rerun-if-changed=data/{path}");
-        // Only large citation tables stay standalone; templates share boilerplate well.
-        let standalone = PRIVATE.iter().any(|(name, _)| name == path);
+        let slot = texts.len();
+        if *is_public {
+            public_slots.push((path.clone(), slot));
+        } else {
+            private_slots.push((path.clone(), slot));
+        }
+        let standalone = path == "csl/terms.tsv";
         texts.push((fs::read_to_string(data.join(path))?, standalone));
     }
+    public_slots.sort_by(|a, b| a.0.cmp(&b.0));
     println!("cargo:rerun-if-changed=data/{TERMS}");
     let (values, terms) = labels(&fs::read_to_string(data.join(TERMS))?)?;
     let mut tags = Vec::new();
@@ -444,10 +504,9 @@ fn main() -> io::Result<()> {
         .iter()
         .map(|(tag, slot)| Ok((intern(tag)?, *slot)))
         .collect::<io::Result<_>>()?;
-    let file_spans: Vec<((u16, u16), usize)> = public
+    let file_spans: Vec<((u16, u16), usize)> = public_slots
         .iter()
-        .enumerate()
-        .map(|(slot, path)| Ok((intern(path)?, slot)))
+        .map(|(path, slot)| Ok((intern(path)?, *slot)))
         .collect::<io::Result<_>>()?;
     writeln!(index, "/// The number of texts.").map_err(fmt)?;
     writeln!(index, "const COUNT: usize = {};", texts.len()).map_err(fmt)?;
@@ -514,31 +573,68 @@ fn main() -> io::Result<()> {
         writeln!(index, "    (({start}, {end}), {slot}),").map_err(fmt)?;
     }
     writeln!(index, "];").map_err(fmt)?;
-    for (offset, (path, name)) in PRIVATE.iter().enumerate() {
+    for (path, name) in PRIVATE {
+        let slot = private_slots
+            .iter()
+            .find(|(p, _)| p == path)
+            .map(|(_, slot)| *slot)
+            .ok_or_else(|| io::Error::other(format!("missing private slot for {path}")))?;
         writeln!(index, "/// The slot of `data/{path}`.").map_err(fmt)?;
-        writeln!(
-            index,
-            "pub(crate) const {name}: usize = {};",
-            public.len() + offset
-        )
-        .map_err(fmt)?;
+        writeln!(index, "pub(crate) const {name}: usize = {slot};").map_err(fmt)?;
     }
-    writeln!(index, "/// The group and the start and end of each text.").map_err(fmt)?;
+    writeln!(index, "/// The end offset of each text within its group.").map_err(fmt)?;
+    writeln!(index, "static SLOTS: [u32; COUNT] = [\n{slots}];").map_err(fmt)?;
     writeln!(
         index,
-        "static SLOTS: [(u8, u32, u32); COUNT] = [\n{slots}];"
+        "/// The compressed start and end of each group, its uncompressed length, and its exclusive end slot."
     )
     .map_err(fmt)?;
     writeln!(
         index,
-        "/// The compressed start and end of each group and its uncompressed length."
+        "static GROUPS: &[(u32, u32, u32, u16)] = &[\n{groups}];"
     )
     .map_err(fmt)?;
-    writeln!(index, "static GROUPS: &[(u32, u32, u32)] = &[\n{groups}];").map_err(fmt)?;
     let out = PathBuf::from(
         env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("OUT_DIR is missing"))?,
     );
     compress_binaries(&data, &out)?;
+    pack_cold_tables(&data, &out)?;
     fs::write(out.join("data.zlib"), &blob)?;
     fs::write(out.join("data-index.rs"), index)
+}
+
+fn pack_cold_tables(data: &std::path::Path, out: &std::path::Path) -> io::Result<()> {
+    let dir = data.join("cold");
+    println!("cargo:rerun-if-changed=data/cold");
+    let mut names: Vec<String> = Vec::new();
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| io::Error::other("non-UTF-8 cold table file name"))?;
+        if name.ends_with(".txt") {
+            println!("cargo:rerun-if-changed=data/cold/{name}");
+            names.push(name);
+        }
+    }
+    names.sort();
+    let mut raw = Vec::new();
+    let mut index = String::new();
+    let mut slots = String::from("    0,\n");
+    for (id, name) in names.iter().enumerate() {
+        let stem = name.strip_suffix(".txt").unwrap_or(name);
+        let const_name = stem.to_ascii_uppercase();
+        let bytes = fs::read(dir.join(name))?;
+        raw.extend_from_slice(&bytes);
+        let end = raw.len();
+        writeln!(index, "pub const {const_name}: usize = {id};").map_err(io::Error::other)?;
+        writeln!(slots, "    {end},").map_err(io::Error::other)?;
+    }
+    writeln!(index, "const UNCOMPRESSED_LEN: usize = {};", raw.len()).map_err(io::Error::other)?;
+    writeln!(index, "static SLOTS: &[u32] = &[\n{slots}];").map_err(io::Error::other)?;
+    let compressed = weavon_buildutil::zlib(&raw)?;
+    fs::write(out.join("cold-tables.zlib"), &compressed)?;
+    fs::write(out.join("cold-tables.rs"), &index)?;
+    Ok(())
 }

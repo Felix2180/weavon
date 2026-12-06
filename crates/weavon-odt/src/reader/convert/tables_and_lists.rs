@@ -53,14 +53,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     continue_list,
                 );
                 let next_num = start.saturating_add(item_count);
-                if let Some(sn) = style_name {
-                    self.list_next_by_style
-                        .insert((sn.to_owned(), level), next_num);
-                }
-                if let Some(id) = xml_id {
-                    self.list_next_by_id.insert(id.to_owned(), next_num);
-                }
-                self.last_list_next.insert(level, next_num);
+                self.record_list_next(style_name, xml_id, level, next_num);
                 Ok(Block::ordered_list(
                     ListAttributes {
                         start,
@@ -79,14 +72,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     continue_list,
                 );
                 let next_num = start.saturating_add(item_count);
-                if let Some(sn) = style_name {
-                    self.list_next_by_style
-                        .insert((sn.to_owned(), level), next_num);
-                }
-                if let Some(id) = xml_id {
-                    self.list_next_by_id.insert(id.to_owned(), next_num);
-                }
-                self.last_list_next.insert(level, next_num);
+                self.record_list_next(style_name, xml_id, level, next_num);
                 Ok(Block::ordered_list(
                     ListAttributes {
                         start,
@@ -99,6 +85,39 @@ impl<'a, 'b> Converter<'a, 'b> {
         }
     }
 
+    fn record_list_next(
+        &mut self,
+        style_name: Option<&str>,
+        xml_id: Option<&str>,
+        level: usize,
+        next_num: i64,
+    ) {
+        if let Some(sn) = style_name {
+            if let Some((_, val)) = self
+                .list_next_by_style
+                .iter_mut()
+                .find(|((s, l), _)| s == sn && *l == level)
+            {
+                *val = next_num;
+            } else {
+                self.list_next_by_style
+                    .push(((sn.to_owned(), level), next_num));
+            }
+        }
+        if let Some(id) = xml_id {
+            if let Some((_, val)) = self.list_next_by_id.iter_mut().find(|(k, _)| k == id) {
+                *val = next_num;
+            } else {
+                self.list_next_by_id.push((id.to_owned(), next_num));
+            }
+        }
+        if let Some((_, val)) = self.last_list_next.iter_mut().find(|(l, _)| *l == level) {
+            *val = next_num;
+        } else {
+            self.last_list_next.push((level, next_num));
+        }
+    }
+
     fn resolve_list_start(
         &self,
         style_start: i64,
@@ -108,18 +127,21 @@ impl<'a, 'b> Converter<'a, 'b> {
         continue_list: Option<&str>,
     ) -> i64 {
         if let Some(target_id) = continue_list
-            && let Some(&next) = self.list_next_by_id.get(target_id)
+            && let Some(&(_, next)) = self.list_next_by_id.iter().find(|(k, _)| k == target_id)
         {
             return next;
         }
         if continue_numbering {
             if let Some(sn) = style_name
-                && let Some(&next) = self.list_next_by_style.get(&(sn.to_owned(), level))
+                && let Some(&(_, next)) = self
+                    .list_next_by_style
+                    .iter()
+                    .find(|((s, l), _)| s == sn && *l == level)
             {
                 return next;
             }
             if style_name.is_none()
-                && let Some(&next) = self.last_list_next.get(&level)
+                && let Some(&(_, next)) = self.last_list_next.iter().find(|(l, _)| *l == level)
             {
                 return next;
             }

@@ -1,8 +1,55 @@
-use std::collections::HashMap;
-
-use weavon_ast::Attr;
+use weavon_ast::{Attr, SortCold};
 
 use crate::Wiki;
+
+pub(crate) struct PosMap<V>(Vec<(usize, V)>);
+
+impl<V> PosMap<V> {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    fn push_raw(&mut self, key: usize, value: V) {
+        self.0.push((key, value));
+    }
+
+    fn finish(&mut self) {
+        self.0.sort_cold_by(|a, b| a.0.cmp(&b.0));
+        // Keep the last value for duplicate keys, matching HashMap::insert.
+        let mut write = 0;
+        let len = self.0.len();
+        for read in 0..len {
+            if read + 1 < len && self.0[read].0 == self.0[read + 1].0 {
+                continue;
+            }
+            if write != read {
+                self.0.swap(write, read);
+            }
+            write += 1;
+        }
+        self.0.truncate(write);
+    }
+
+    fn insert(&mut self, key: usize, value: V) {
+        if self.0.last().is_none_or(|(k, _)| *k < key) {
+            self.0.push((key, value));
+        } else {
+            match self.0.binary_search_by_key(&key, |(k, _)| *k) {
+                Ok(idx) => self.0[idx].1 = value,
+                Err(idx) => self.0.insert(idx, (key, value)),
+            }
+        }
+    }
+
+    pub(crate) fn get(&self, key: &usize) -> Option<&V> {
+        let idx = self.0.binary_search_by_key(key, |(k, _)| *k).ok()?;
+        Some(&self.0[idx].1)
+    }
+
+    pub(crate) fn contains_key(&self, key: &usize) -> bool {
+        self.0.binary_search_by_key(key, |(k, _)| *k).is_ok()
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Region {
@@ -22,20 +69,20 @@ pub(crate) struct Tag<'a> {
 
 pub(crate) struct Scan<'a> {
     pub(crate) text: &'a str,
-    pub(crate) tags: HashMap<usize, Tag<'a>>,
-    pub(crate) tables: HashMap<usize, usize>,
-    pub(crate) ref_definition_lines: HashMap<usize, (usize, usize)>,
-    regions: HashMap<usize, Region>,
+    pub(crate) tags: PosMap<Tag<'a>>,
+    pub(crate) tables: PosMap<usize>,
+    pub(crate) ref_definition_lines: PosMap<(usize, usize)>,
+    regions: PosMap<Region>,
 }
 
 impl<'a> Scan<'a> {
     pub(crate) fn new(text: &'a str, wiki: Wiki) -> Self {
         let mut scan = Self {
             text,
-            tags: HashMap::new(),
-            tables: HashMap::new(),
-            ref_definition_lines: HashMap::new(),
-            regions: HashMap::new(),
+            tags: PosMap::new(),
+            tables: PosMap::new(),
+            ref_definition_lines: PosMap::new(),
+            regions: PosMap::new(),
         };
         scan.pairs(wiki);
         if wiki == Wiki::Media {
@@ -73,7 +120,7 @@ impl<'a> Scan<'a> {
     }
 
     fn pair(&mut self, at: usize, body: usize, close: usize, end: usize) {
-        self.regions.insert(at, Region { body, close, end });
+        self.regions.push_raw(at, Region { body, close, end });
     }
 
     fn pairs(&mut self, wiki: Wiki) {
@@ -84,15 +131,15 @@ impl<'a> Scan<'a> {
         let mut last_blank = None;
         let mut notes = Vec::new();
         let mut references = Vec::new();
-        let mut tags = HashMap::<String, Vec<(usize, usize)>>::new();
-        let mut macros = HashMap::<&str, Vec<(usize, usize)>>::new();
+        let mut tags: Vec<(String, Vec<(usize, usize)>)> = Vec::new();
+        let mut macros: [Vec<(usize, usize)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
         let last_comment_end = text.rfind("-->");
         let last_creole_code_end = text.rfind("}}}");
         let last_creole_plugin_end = (wiki == Wiki::Creole).then(|| text.rfind(">>>")).flatten();
         let last_literal_end = if matches!(wiki, Wiki::Media | Wiki::Doku) {
             last_literal_ends(text)
         } else {
-            HashMap::new()
+            Vec::new()
         };
         let last_code = (wiki == Wiki::Jira).then(|| text.rfind("{code}")).flatten();
         let last_noformat = (wiki == Wiki::Jira)
@@ -164,14 +211,19 @@ impl<'a> Scan<'a> {
                         references.push((at, tag));
                     }
                 } else if tag.close {
-                    if let Some((start, body)) = tags.get_mut(&name).and_then(Vec::pop) {
+                    if let Some((start, body)) = tags
+                        .iter_mut()
+                        .find(|(k, _)| *k == name)
+                        .and_then(|(_, v)| v.pop())
+                    {
                         self.pair(start, body, at, tag.end);
                     }
                 } else if !tag.single {
                     if is_literal_tag(&name, wiki) {
                         if last_literal_end
-                            .get(&name)
-                            .is_some_and(|&end| end >= tag.end)
+                            .iter()
+                            .find(|(k, _)| *k == name)
+                            .is_some_and(|&(_, end)| end >= tag.end)
                         {
                             literal = Some((tag.name, at, tag.end));
                         }
@@ -199,7 +251,11 @@ impl<'a> Scan<'a> {
                             | "var"
                             | "mark"
                     ) {
-                        tags.entry(name).or_default().push((at, tag.end));
+                        if let Some((_, stack)) = tags.iter_mut().find(|(k, _)| *k == name) {
+                            stack.push((at, tag.end));
+                        } else {
+                            tags.push((name, vec![(at, tag.end)]));
+                        }
                     }
                 }
                 tag.end - at
@@ -238,8 +294,14 @@ impl<'a> Scan<'a> {
                         at = after;
                         continue;
                     }
-                    if matches!(name, "quote" | "panel" | "color") {
-                        let stack = macros.entry(name).or_default();
+                    let macro_slot = match name {
+                        "quote" => Some(0),
+                        "panel" => Some(1),
+                        "color" => Some(2),
+                        _ => None,
+                    };
+                    if let Some(slot) = macro_slot {
+                        let stack = &mut macros[slot];
                         if args.is_empty()
                             && let Some((start, body)) = stack.pop()
                         {
@@ -323,7 +385,10 @@ impl<'a> Scan<'a> {
             }
             at += advance;
         }
+        self.regions.finish();
         self.reference_pairs(references);
+        self.regions.finish();
+        self.ref_definition_lines.finish();
     }
 
     fn reference_pairs(&mut self, references: Vec<(usize, Tag<'_>)>) {
@@ -356,7 +421,7 @@ impl<'a> Scan<'a> {
                     closes.pop();
                 }
                 self.ref_definition_lines
-                    .insert(tag.end, (first_close, next_line));
+                    .push_raw(tag.end, (first_close, next_line));
             }
             if let Some((close, end)) = closes.pop() {
                 self.pair(at, tag.end, close, end);
@@ -418,7 +483,7 @@ impl<'a> Scan<'a> {
             } else if trimmed.starts_with("|}")
                 && let Some(open) = opens.pop()
             {
-                self.tables.insert(open, at);
+                self.tables.push_raw(open, at);
             }
             let mut at = line;
             let mut end = next;
@@ -442,6 +507,7 @@ impl<'a> Scan<'a> {
             }
             line = end.saturating_add(1);
         }
+        self.tables.finish();
     }
 
     pub(crate) fn table_skip(&self, at: usize, end: usize) -> usize {
@@ -461,13 +527,17 @@ fn is_literal_tag(name: &str, wiki: Wiki) -> bool {
     ) || wiki == Wiki::Doku && matches!(name, "code" | "php")
 }
 
-fn last_literal_ends(text: &str) -> HashMap<String, usize> {
-    let mut ends = HashMap::new();
+fn last_literal_ends(text: &str) -> Vec<(String, usize)> {
+    let mut ends: Vec<(String, usize)> = Vec::new();
     for (at, _) in text.match_indices("</") {
         if let Some(tag) = tag_at(text, at) {
             let name = tag.name.to_ascii_lowercase();
             if is_literal_tag(&name, Wiki::Doku) {
-                ends.insert(name, at);
+                if let Some(entry) = ends.iter_mut().find(|(k, _)| *k == name) {
+                    entry.1 = at;
+                } else {
+                    ends.push((name, at));
+                }
             }
         }
     }

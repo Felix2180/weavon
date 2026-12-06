@@ -39,30 +39,11 @@ const MAX_BIB_BYTES: usize = 4 << 20;
 const MAX_QUEUED: usize = 64;
 const MAX_QUEUED_BYTES: usize = 16 << 20;
 const CROSSREF_PREFIXES: &[&str] = &["fig:", "sec:", "tbl:", "eq:", "lst:"];
-const X_OPTIONS: &[(&str, &str)] = &[
-    (
-        "x_include",
-        "Transclude a file: `!include part.md` or `::: {.include file=\"part.md\"}`.",
-    ),
-    (
-        "x_crossref",
-        "Number figures, tables, equations and sections; cite them as `@fig:id`.",
-    ),
-    (
-        "x_diagrams",
-        "Render Mermaid, Graphviz and other diagram code blocks.",
-    ),
-    ("x_callouts", "Callout boxes: `::: {.callout-note}`."),
-    ("x_alerts", "GitHub alerts: `> [!NOTE]`."),
-    (
-        "x_criticmarkup",
-        "CriticMarkup changes: `{++add++}`, `{--remove--}`.",
-    ),
-    ("x_embeds", "Embed media and documents."),
-    ("x_block_refs", "Block references: `^id` anchors."),
-    ("x_tags", "Hashtags as tags."),
-    ("x_mdx_safe", "Keep MDX components as raw blocks."),
-];
+fn x_options() -> impl Iterator<Item = (&'static str, &'static str)> {
+    crate::cold_text::get(crate::cold_text::LSP_X_OPTIONS)
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+}
 const DIV_CLASSES: &[&str] = &[
     ".callout-note",
     ".callout-tip",
@@ -902,22 +883,32 @@ impl Lsp<'_> {
                         .lookup("positionEncodings")
                 })
                 .is_some_and(|list| list.items().any(|e| e.as_str() == Some("utf-8")));
-            let folders = call.param("workspaceFolders");
-            let uris = folders
-                .iter()
-                .flat_map(|list| list.items())
-                .filter_map(|folder| folder.lookup("uri")?.as_str())
-                .chain(call.param("rootUri").and_then(|u| u.as_str()));
-            self.roots = uris
-                .filter_map(uri_path)
-                .chain(
-                    call.param("rootPath")
-                        .and_then(|p| p.as_str())
-                        .map(PathBuf::from),
-                )
-                .filter_map(|root| std::fs::canonicalize(root).ok())
-                .filter(|root| root.is_dir())
-                .collect();
+            let mut roots = Vec::new();
+            let mut push_root = |path: PathBuf| {
+                if let Ok(canon) = std::fs::canonicalize(path)
+                    && canon.is_dir()
+                {
+                    roots.push(canon);
+                }
+            };
+            if let Some(folders) = call.param("workspaceFolders") {
+                for folder in folders.items() {
+                    if let Some(uri) = folder.lookup("uri").and_then(|u| u.as_str())
+                        && let Some(path) = uri_path(uri)
+                    {
+                        push_root(path);
+                    }
+                }
+            }
+            if let Some(uri) = call.param("rootUri").and_then(|u| u.as_str())
+                && let Some(path) = uri_path(uri)
+            {
+                push_root(path);
+            }
+            if let Some(path) = call.param("rootPath").and_then(|p| p.as_str()) {
+                push_root(PathBuf::from(path));
+            }
+            self.roots = roots;
             let encoding = if self.utf8 { "utf-8" } else { "utf-16" };
             return Ok(format!(
                 r#"{{"capabilities":{{"positionEncoding":"{encoding}","textDocumentSync":{{"openClose":true,"change":1,"save":true}},"documentSymbolProvider":true,"definitionProvider":true,"referencesProvider":true,"hoverProvider":true,"completionProvider":{{"triggerCharacters":["@",":","_","."]}},"documentFormattingProvider":true,"codeActionProvider":{{"codeActionKinds":["quickfix"]}}}},"serverInfo":{{"name":"weavon","version":"{}"}}}}"#,
@@ -929,9 +920,10 @@ impl Lsp<'_> {
             return Ok("null".to_owned());
         }
         let uri = str_at(call.params, &["textDocument", "uri"]).unwrap_or_default();
-        let doc = self
-            .doc(uri)
-            .ok_or((rpc::INVALID_PARAMS, format!("unknown document {uri}")))?;
+        let doc = self.doc(uri).ok_or((
+            rpc::INVALID_PARAMS,
+            weavon_data::concat2("unknown document ", uri),
+        ))?;
         let lines = doc.lines(self.utf8);
         let text = lines.text;
         let at = lines.offset(
@@ -950,16 +942,16 @@ impl Lsp<'_> {
                 return Ok(symbols(&heads, &lines, text.len()));
             }
             "textDocument/completion" => return Ok(self.completion(uri, &lines, at, cancel)),
-            "textDocument/definition" => self
-                .definition(uri, &lines, at, cancel)
-                .into_iter()
-                .map(|(target, (l1, c1, l2, c2))| {
-                    format!(
+            "textDocument/definition" => {
+                let mut out = Vec::new();
+                for (target, (l1, c1, l2, c2)) in self.definition(uri, &lines, at, cancel) {
+                    out.push(format!(
                         r#"{{"uri":{},"range":{{"start":{{"line":{l1},"character":{c1}}},"end":{{"line":{l2},"character":{c2}}}}}}}"#,
                         json_str(&target)
-                    )
-                })
-                .collect(),
+                    ));
+                }
+                out
+            }
             "textDocument/references" => {
                 let (start, end) = token(text, at);
                 let key = key_of(&text[start..end]).unwrap_or(&text[start..end]);
@@ -968,19 +960,26 @@ impl Lsp<'_> {
                     .and_then(|c| c.lookup("includeDeclaration")?.as_bool())
                     .unwrap_or(false);
                 let marks: &[char] = if declaration { &['@', '#'] } else { &['@'] };
-                text.match_indices(key)
-                    .take_while(|_| !cancel.is_cancelled())
-                    .filter(|(found, _)| {
-                        let before = text[..*found].chars().next_back();
+                let mut out = Vec::new();
+                if !key.is_empty() {
+                    for (found, _) in text.match_indices(key) {
+                        if cancel.is_cancelled() {
+                            break;
+                        }
+                        let before = text[..found].chars().next_back();
                         let after = text[found + key.len()..].chars().next();
-                        !key.is_empty()
-                            && before.is_some_and(|c| marks.contains(&c))
+                        if before.is_some_and(|c| marks.contains(&c))
                             && !after.is_some_and(|c| key_char(c) && !".:,".contains(c))
-                    })
-                    .map(|(found, _)| {
-                        format!(r#"{{"uri":{},"range":{}}}"#, json_str(uri), lines.range(found - 1, found + key.len()))
-                    })
-                    .collect()
+                        {
+                            out.push(format!(
+                                r#"{{"uri":{},"range":{}}}"#,
+                                json_str(uri),
+                                lines.range(found - 1, found + key.len())
+                            ));
+                        }
+                    }
+                }
+                out
             }
             "textDocument/hover" => {
                 let (start, end) = token(text, at);
@@ -1007,28 +1006,39 @@ impl Lsp<'_> {
             }
             "textDocument/codeAction" => {
                 let range = call.param("range");
-                let point = |key| lines.offset(num_at(range, &[key, "line"]), num_at(range, &[key, "character"]));
+                let point = |key| {
+                    lines.offset(
+                        num_at(range, &[key, "line"]),
+                        num_at(range, &[key, "character"]),
+                    )
+                };
                 let (from, to) = (point("start"), point("end"));
-                doc.diagnostics
-                    .iter()
-                    .filter_map(|d| {
-                        let (span, fix) = (d.primary?, d.suggestion.as_deref()?);
-                        let (start, end) = (span.start as usize, span.end as usize);
-                        (start <= to && end >= from).then(|| {
-                            format!(
-                                r#"{{"title":{},"kind":"quickfix","isPreferred":true,"diagnostics":[{}],"edit":{{"changes":{{{}:[{}]}}}}}}"#,
-                                json_str(&format!("Replace with {fix}")),
-                                diagnostic(d, &lines),
-                                json_str(uri),
-                                lines.edit(start, end, fix)
-                            )
-                        })
-                    })
-                    .collect()
+                let mut out = Vec::new();
+                for d in &doc.diagnostics {
+                    let (Some(span), Some(fix)) = (d.primary, d.suggestion.as_deref()) else {
+                        continue;
+                    };
+                    let (start, end) = (span.start as usize, span.end as usize);
+                    if start <= to && end >= from {
+                        out.push(format!(
+                            r#"{{"title":{},"kind":"quickfix","isPreferred":true,"diagnostics":[{}],"edit":{{"changes":{{{}:[{}]}}}}}}"#,
+                            json_str(&weavon_data::concat2("Replace with ", fix)),
+                            diagnostic(d, &lines),
+                            json_str(uri),
+                            lines.edit(start, end, fix)
+                        ));
+                    }
+                }
+                out
             }
-            method => return Err((METHOD_NOT_FOUND, format!("unknown method {method}"))),
+            method => {
+                return Err((
+                    METHOD_NOT_FOUND,
+                    weavon_data::concat2("unknown method ", method),
+                ));
+            }
         };
-        Ok(format!("[{}]", items.join(",")))
+        Ok(weavon_data::concat3("[", &(items.join(",")), "]"))
     }
 
     fn definition(
@@ -1089,11 +1099,10 @@ impl Lsp<'_> {
     }
 
     fn hover(&self, uri: &str, token: &str, cancel: &CancelToken) -> Option<String> {
-        if let Some((name, summary)) = X_OPTIONS
-            .iter()
-            .find(|(name, _)| token.trim_start_matches(['+', '-']) == *name)
+        if let Some((name, summary)) =
+            x_options().find(|(name, _)| token.trim_start_matches(['+', '-']) == *name)
         {
-            return Some(format!("**{name}**: {summary}"));
+            return Some(weavon_data::concat4("**", name, "**: ", summary));
         }
         let doc = self.doc(uri)?;
         let key = key_of(token).or_else(|| doc.parsed.anchor(token).map(|_| token))?;
@@ -1105,12 +1114,17 @@ impl Lsp<'_> {
                 .lines()
                 .next()
                 .unwrap_or("");
-            return Some(format!("**{key}**\n\n{}", first.trim()));
+            return Some(weavon_data::concat4("**", key, "**\n\n", first.trim()));
         }
         if let Some(&(_, found)) = labels(text).iter().find(|(label, _)| *label == key) {
             let start = text[..found].rfind('\n').map_or(0, |i| i + 1);
             let end = text[found..].find('\n').map_or(text.len(), |i| found + i);
-            return Some(format!("**{key}**\n\n{}", text[start..end].trim()));
+            return Some(weavon_data::concat4(
+                "**",
+                key,
+                "**\n\n",
+                text[start..end].trim(),
+            ));
         }
         self.bibliography(uri, Some(cancel))
             .into_iter()
@@ -1145,18 +1159,15 @@ impl Lsp<'_> {
             if prefix.is_none() {
                 for (_, entries) in self.bibliography(uri, Some(cancel)) {
                     for e in entries {
-                        let detail = format!("{} ({}) {}", e.author, e.year, e.title);
+                        let detail =
+                            weavon_data::concat5(&(e.author), " (", &(e.year), ") ", &(e.title));
                         items.push((e.key, 18, detail));
                     }
                 }
             }
         } else if word.trim_start_matches(['+', '-']).starts_with("x_") {
             replace = word.trim_start_matches(['+', '-']).len();
-            items.extend(
-                X_OPTIONS
-                    .iter()
-                    .map(|(name, s)| ((*name).to_owned(), 10, (*s).to_owned())),
-            );
+            items.extend(x_options().map(|(name, s)| (name.to_owned(), 10, s.to_owned())));
         } else if before.trim_start().starts_with(":::") && word.starts_with('.') {
             items.extend(
                 DIV_CLASSES
@@ -1222,7 +1233,7 @@ fn symbols(heads: &[Heading], lines: &Lines<'_>, end: usize) -> String {
         ));
         i = next;
     }
-    format!("[{}]", items.join(","))
+    weavon_data::concat3("[", &(items.join(",")), "]")
 }
 
 /// Extracts bibliography file names from YAML front matter, supporting scalars,

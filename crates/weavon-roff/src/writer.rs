@@ -65,7 +65,7 @@ pub(crate) fn write(
         let max = usize::try_from(renderer.ctx.limits.max_input_size).unwrap_or(usize::MAX);
         template
             .render_limited(&vars, max.saturating_mul(4), max)
-            .ok_or_else(|| Error::App("The roff template exceeds the output limit.".into()))
+            .ok_or_else(|| crate::app_err("The roff template exceeds the output limit."))
     } else {
         if format == Format::Man {
             out.truncate(out.trim_end_matches('\n').len());
@@ -149,7 +149,10 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
                         let label =
                             self.render_inlines(label, inline::Font::ROMAN, level, false)?;
                         let separator = if trailing_space { " " } else { "" };
-                        line(out, &format!(".IP \"{label}{separator}\" 5"));
+                        line(
+                            out,
+                            &weavon_data::concat4(".IP \"", &label, separator, "\" 5"),
+                        );
                         self.paragraph(&text[1..], level)?
                     } else {
                         line(out, ".CSLP");
@@ -179,7 +182,7 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
                 let text_layout = self.render_inlines(text, font, level, false)?;
                 if self.format == Format::Man {
                     let request = if *n == 1 { ".SH" } else { ".SS" };
-                    line(out, &format!("{request} {text_layout}"));
+                    line(out, &weavon_data::concat3(request, " ", &text_layout));
                 } else {
                     let request = if self.options.number_sections
                         && !attr.classes.iter().any(|c| c == "unnumbered")
@@ -252,7 +255,13 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
                     if self.format == Format::Ms {
                         tag.insert(0, ' ');
                     }
-                    self.list_item(item, &format!("\"{tag}\""), width + extra, out, level + 1)?;
+                    self.list_item(
+                        item,
+                        &weavon_data::concat3("\"", &tag, "\""),
+                        width + extra,
+                        out,
+                        level + 1,
+                    )?;
                 }
                 self.first_para = true;
             }
@@ -266,7 +275,10 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
                     };
                     let term = self.render_inlines(term, font, level + 1, false)?;
                     if ms {
-                        line(out, &format!(".IP \"\\f[B]{term}\\f[R]\" 3"));
+                        line(
+                            out,
+                            &weavon_data::concat3(".IP \"\\f[B]", &term, "\\f[R]\" 3"),
+                        );
                         for definition in definitions {
                             if let Some((first, rest)) = definition.split_first() {
                                 self.block(first, out, Lead::Bare, level + 1)?;
@@ -352,13 +364,17 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
                     if self.format == Format::Ms {
                         line(
                             out,
-                            &format!("\\\" .IMAGE \"{}\"", self.escape(&target.url)),
+                            &weavon_data::concat3(
+                                "\\\" .IMAGE \"",
+                                &(self.escape(&target.url)),
+                                "\"",
+                            ),
                         );
                         line(out, ".ce 1");
                     } else {
                         let alt =
                             self.render_inlines(label, inline::Font::ROMAN, level + 1, false)?;
-                        line(out, &format!("[IMAGE: {alt}]"));
+                        line(out, &weavon_data::concat3("[IMAGE: ", &alt, "]"));
                     }
                     self.blocks(&caption.long, out, Lead::Bare, level + 1)?;
                     if self.format == Format::Ms {
@@ -574,15 +590,15 @@ fn marker(
         text.make_ascii_uppercase();
     }
     match delim {
-        ListNumberDelim::TwoParens => format!("({text})"),
-        ListNumberDelim::OneParen => format!("{text})"),
-        _ => format!("{text}."),
+        ListNumberDelim::TwoParens => weavon_data::concat3("(", &text, ")"),
+        ListNumberDelim::OneParen => weavon_data::concat2(&text, ")"),
+        _ => weavon_data::concat2(&text, "."),
     }
 }
 
 fn protect(text: &str) -> String {
     if text.starts_with('.') {
-        format!("\\&{text}")
+        weavon_data::concat2("\\&", text)
     } else {
         text.into()
     }

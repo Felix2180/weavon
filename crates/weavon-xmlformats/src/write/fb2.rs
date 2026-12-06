@@ -23,7 +23,7 @@ impl Write<'_> {
             let candidates = std::iter::once(target.url.to_string()).chain(
                 paths
                     .into_iter()
-                    .map(|base| format!("{base}/{}", target.url)),
+                    .map(|base| weavon_data::concat3(&base, "/", &(target.url))),
             );
             candidates
                 .filter_map(|path| self.context.read_file_limited(&path, limit).ok())
@@ -40,7 +40,7 @@ impl Write<'_> {
         let Some((mime, bytes)) = resource else {
             self.context.report(LogMessage::CouldNotFetchResource(
                 target.url.clone(),
-                format!("PandocResourceNotFound {}", show_string(&target.url)).into(),
+                weavon_data::concat2("PandocResourceNotFound ", &(show_string(&target.url))).into(),
             ));
             return Ok(if block {
                 compact_tag("p", "", self.esc(alt))
@@ -63,7 +63,7 @@ impl Write<'_> {
             &binary_attrs,
             literal(base64_encode(&bytes)),
         ));
-        let mut attrs = self.attr("l:href", &format!("#{key}"))
+        let mut attrs = self.attr("l:href", &weavon_data::concat2("#", &key))
             + &self.attr(
                 "l:type",
                 if block {

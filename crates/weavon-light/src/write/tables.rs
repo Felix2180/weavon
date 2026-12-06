@@ -43,7 +43,8 @@ impl<'a, 'd> State<'a, 'd> {
             }))
             .chain(table.foot.rows.iter().map(|row| (row, false)));
         let mut cells = Vec::new();
-        let mut muse_docs = (mode == TableMode::Muse).then(std::collections::HashMap::new);
+        let mut muse_docs: Option<Vec<(*const Cell, Doc)>> =
+            (mode == TableMode::Muse).then(Vec::new);
         let mut headers = Vec::new();
         let mut generated = 0usize;
         let mut remaining = self.budget;
@@ -58,7 +59,7 @@ impl<'a, 'd> State<'a, 'd> {
                 let content = doc.render_limited(remaining).ok_or_else(output_limit)?;
                 remaining -= content.len();
                 if let Some(docs) = &mut muse_docs {
-                    docs.insert(std::ptr::from_ref(cell), doc);
+                    docs.push((std::ptr::from_ref(cell), doc));
                 }
                 rendered.push(content);
             }
@@ -163,10 +164,10 @@ impl<'a, 'd> State<'a, 'd> {
                         } else {
                             " | "
                         });
-                    lines.push(format!(" {rendered}"));
+                    lines.push(weavon_data::concat2(" ", &rendered));
                 }
                 if !caption.is_empty() {
-                    lines.push(format!(" |+ {caption} +|"));
+                    lines.push(weavon_data::concat3(" |+ ", &caption, " +|"));
                 }
                 lines.join("\n")
             }
@@ -182,7 +183,7 @@ impl<'a, 'd> State<'a, 'd> {
         &mut self,
         table: &'d Table,
         haddock: bool,
-        mut prepared: Option<std::collections::HashMap<*const Cell, Doc>>,
+        mut prepared: Option<Vec<(*const Cell, Doc)>>,
     ) -> Result<Doc> {
         let mut remaining = self.budget;
         let mut result = weavon_markdown_writer::render_grid_table(
@@ -193,9 +194,13 @@ impl<'a, 'd> State<'a, 'd> {
             self.budget,
             |cell| {
                 if let Some(prepared) = &mut prepared {
-                    return Ok(prepared
-                        .remove(&std::ptr::from_ref(cell))
-                        .unwrap_or_default());
+                    let key = std::ptr::from_ref(cell);
+                    let doc = prepared
+                        .iter()
+                        .position(|&(k, _)| k == key)
+                        .map(|idx| prepared.swap_remove(idx).1)
+                        .unwrap_or_default();
+                    return Ok(doc);
                 }
                 let doc = self.blocks(&cell.content)?;
                 let text = doc.render_limited(remaining).ok_or_else(output_limit)?;
@@ -325,9 +330,9 @@ impl<'a, 'd> State<'a, 'd> {
             }
             spans[column] = spans[column].saturating_sub(1).max(0);
             out = out.above(
-                literal(format!("<{tag} align=\"{align}\">"))
+                literal(weavon_data::concat5("<", tag, " align=\"", align, "\">"))
                     + content
-                    + literal(format!("</{tag}>")),
+                    + literal(weavon_data::concat3("</", tag, ">")),
             );
         }
         Ok(out.above(literal("</tr>")))
@@ -355,7 +360,7 @@ pub(super) fn pad(text: &str, width: usize, align: Alignment) -> String {
         Alignment::AlignCenter => gap / 2,
         _ => 0,
     };
-    format!("{}{text}{}", " ".repeat(left), " ".repeat(gap - left))
+    weavon_data::concat3(&(" ".repeat(left)), text, &(" ".repeat(gap - left)))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

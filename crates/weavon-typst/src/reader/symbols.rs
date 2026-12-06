@@ -14,7 +14,7 @@ pub(super) fn lookup(path: &str) -> Option<&'static str> {
     let key = if let Some(modifiers) = parts.next() {
         let mut modifiers: Vec<_> = modifiers.split('.').collect();
         modifiers.sort_cold();
-        normalized = format!("{module}.{name}.{}", modifiers.join("."));
+        normalized = weavon_data::concat5(module, ".", name, ".", &(modifiers.join(".")));
         normalized.as_str()
     } else {
         path

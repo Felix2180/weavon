@@ -2,43 +2,18 @@
 
 use std::collections::BTreeSet;
 use std::io::IsTerminal;
+use weavon::ast::SortCold as _;
 
 use weavon::lint::{LintOptions, lint_document};
 use weavon::{
-    ByteSpan, Diagnostic, DiagnosticFormat, Error, FileId, Result, Severity, SourceMap,
-    WEAVON_VERSION, render_human, render_json, render_sarif,
+    ByteSpan, Diagnostic, DiagnosticFormat, FileId, Result, Severity, SourceMap, WEAVON_VERSION,
+    render_human, render_json, render_sarif,
 };
 
 use super::args::{Arg, Args};
 use super::document::{LoadOptions, load, native_context, write_output};
 
-pub(super) const USAGE: &str = "\
-Usage: weavon lint [INPUT...] [OPTIONS]
-
-Checks documents for heading order, alternative text, link text, duplicate
-identifiers, broken anchors and files, table headers, cross-references and
-YAML front matter. With no input, it reads standard input.
-
-Options:
-  -f, --from FORMAT          The input format.
-      --diagnostics FORM     human, json or sarif (SARIF 2.1.0). The
-                             default is human.
-      --disable RULE,...     Skip rules, for example W003,W007.
-      --no-check-files       Do not check that linked files exist.
-      --fail-on LEVEL        error, warning or never. The default is warning.
-  -h, --help                 Show this text.
-
-The exit code is 1 when a finding has the --fail-on level or higher.
-";
-
-const KNOWN: &[&str] = &[
-    "from",
-    "diagnostics",
-    "disable",
-    "no-check-files",
-    "fail-on",
-    "help",
-];
+const KNOWN: &str = "from diagnostics disable no-check-files fail-on help";
 
 /// The lowest severity that gives exit code 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +33,7 @@ impl FailOn {
     }
 }
 
+#[inline(never)]
 pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let mut args = Args::new("lint", KNOWN, arguments);
     let mut from = None;
@@ -73,9 +49,9 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                 "--diagnostics" => {
                     let value = args.value(&name, value)?;
                     format = DiagnosticFormat::parse(&value).ok_or_else(|| {
-                        Error::Option(format!(
+                        crate::opt_err_fmt(format_args!(
                             "weavon lint: unknown --diagnostics value '{value}'. The values are human, json and sarif."
-                        ).into())
+                        ))
                     })?;
                 }
                 "--disable" => {
@@ -99,9 +75,9 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                         "warning" => FailOn::Warning,
                         "never" => FailOn::Never,
                         _ => {
-                            return Err(Error::Option(format!(
+                            return Err(crate::opt_err_fmt(format_args!(
                                 "weavon lint: unknown --fail-on value '{value}'. The values are error, warning and never."
-                            ).into()));
+                            )));
                         }
                     };
                 }
@@ -143,7 +119,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         }));
     }
     // Sort findings deterministically by (file, start byte / line+col, end byte, code).
-    findings.sort_by(|a, b| {
+    findings.sort_cold_by(|a, b| {
         let loc_a = a
             .primary
             .map(|span| (span.file.0, span.start, span.end))

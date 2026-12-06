@@ -55,22 +55,36 @@ impl Renderer<'_> {
         attr: &Attr,
         body: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
-        let Some(value) = attr.get("lang") else {
-            return body(self);
-        };
+        let pushed = self.push_language(attr);
+        let result = body(self);
+        self.pop_language(pushed);
+        result
+    }
+
+    #[inline(never)]
+    fn push_language(&mut self, attr: &Attr) -> Option<weavon_citeproc::lang::Lang> {
+        let value = attr.get("lang")?;
         let lang = match parse_lang(value) {
             Ok(lang) => lang,
             Err(_) => {
                 self.context.report(LogMessage::InvalidLang(value.into()));
-                return body(self);
+                return None;
             }
         };
-        if !self.languages.insert(lang.clone()) {
-            return body(self);
+        let Err(idx) = self.languages.binary_search(&lang) else {
+            return None;
+        };
+        self.languages.insert(idx, lang.clone());
+        Some(lang)
+    }
+
+    #[inline(never)]
+    fn pop_language(&mut self, pushed: Option<weavon_citeproc::lang::Lang>) {
+        if let Some(lang) = pushed
+            && let Ok(idx) = self.languages.binary_search(&lang)
+        {
+            self.languages.remove(idx);
         }
-        let result = body(self);
-        self.languages.remove(&lang);
-        result
     }
 
     fn styled_run(&mut self, styles: u8, run: Doc) -> Doc {
@@ -94,10 +108,17 @@ impl Renderer<'_> {
 
     fn text_style(&mut self, styles: u8) -> String {
         let next = self.text_styles.len() + 1;
-        let index = *self
+        let index = if let Some(&(_, idx)) = self
             .text_style_index
-            .entry((styles, self.languages.clone()))
-            .or_insert(next);
+            .iter()
+            .find(|((s, langs), _)| *s == styles && langs == &self.languages)
+        {
+            idx
+        } else {
+            self.text_style_index
+                .push(((styles, self.languages.clone()), next));
+            next
+        };
         let name = format!("T{index}");
         if index == next {
             // Pandoc writes the properties in the order of their names.
@@ -136,7 +157,13 @@ impl Renderer<'_> {
                     properties.push_str(attrs);
                 }
             }
-            self.text_styles.push(format!("<style:style style:name=\"{name}\" style:family=\"text\"><style:text-properties{properties} /></style:style>"));
+            self.text_styles.push(weavon_data::concat5(
+                "<style:style style:name=\"",
+                &name,
+                "\" style:family=\"text\"><style:text-properties",
+                &properties,
+                " /></style:style>",
+            ));
         }
         name
     }
@@ -202,14 +229,19 @@ impl Renderer<'_> {
                     .url
                     .strip_prefix('#')
                     .filter(|_| numbered || named)
-                    .and_then(|id| self.references.get(id).map(|kind| (id, *kind)))
+                    .and_then(|id| {
+                        self.references
+                            .iter()
+                            .find(|(k, _)| k == id)
+                            .map(|(_, kind)| (id, *kind))
+                    })
                 {
                     let (number_format, name_format) = if kind == "bookmark" {
                         ("number", "text")
                     } else {
                         ("value", "caption")
                     };
-                    let element = format!("text:{kind}-ref");
+                    let element = weavon_data::concat3("text:", kind, "-ref");
                     let reference = |format, content| {
                         let attrs = attribute("text:reference-format", format)
                             + &attribute("text:ref-name", id);
@@ -310,5 +342,5 @@ fn literal_math(kind: MathType, tex: &str) -> Doc {
     } else {
         "$"
     };
-    text(format!("{delim}{}{delim}", escaped(tex)))
+    text(weavon_data::concat3(delim, &(escaped(tex)), delim))
 }

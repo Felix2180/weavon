@@ -22,7 +22,7 @@ impl Renderer<'_> {
         let style = if is_inline { "fr1" } else { "fr2" };
         let anchor = if is_inline { "as-char" } else { "paragraph" };
         let object = if self.format == Format::Fodt {
-            format!("<draw:object>{math}</draw:object>")
+            weavon_data::concat3("<draw:object>", &math, "</draw:object>")
         } else {
             let mut index = self.resources.next_index;
             let path = loop {
@@ -34,7 +34,7 @@ impl Renderer<'_> {
                 }
                 index += 1;
             };
-            let content = format!("<?xml version='1.0' ?>\n{math}\n");
+            let content = weavon_data::concat3("<?xml version='1.0' ?>\n", &math, "\n");
             let settings = format!(
                 "{XML}<office:document-settings xmlns:office=\"{OFFICE}\" xmlns:xlink=\"{XLINK}\" xmlns:config=\"{}\" xmlns:ooo=\"{OOO}\" office:version=\"1.3\">\n  <office:settings><config:config-item-set config:name=\"ooo:configuration-settings\"><config:config-item config:name=\"IsTextMode\" config:type=\"boolean\">{is_inline}</config:config-item></config:config-item-set></office:settings>\n</office:document-settings>",
                 ns::CONFIG
@@ -85,7 +85,7 @@ impl Renderer<'_> {
             return Cow::Borrowed(url);
         }
         let (authority, rest) = url.split_at(prefix);
-        Cow::Owned(format!("{authority}../{rest}"))
+        Cow::Owned(weavon_data::concat3(authority, "../", rest))
     }
 
     pub(super) fn image(
@@ -196,7 +196,13 @@ impl Renderer<'_> {
                 }
             }
         }
-        let image = embedded.unwrap_or_else(|| format!("<draw:image xlink:href=\"{}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\" />", escaped(&reference)));
+        let image = embedded.unwrap_or_else(|| {
+            weavon_data::concat3(
+                "<draw:image xlink:href=\"",
+                &(escaped(&reference)),
+                "\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\" />",
+            )
+        });
         let mut attrs = format!(
             "draw:name=\"img{}\" text:anchor-type=\"as-char\"",
             self.image_count
@@ -211,7 +217,13 @@ impl Renderer<'_> {
         if let Some(height) = height {
             attrs.push_str(&attribute("svg:height", &height));
         }
-        Ok(text(format!("<draw:frame {attrs}>{image}</draw:frame>")))
+        Ok(text(weavon_data::concat5(
+            "<draw:frame ",
+            &attrs,
+            ">",
+            &image,
+            "</draw:frame>",
+        )))
     }
 }
 
@@ -324,9 +336,9 @@ fn frame_size(
     let width = width.and_then(|text| Length::parse(text, dpi));
     let height = height.and_then(|text| Length::parse(text, dpi));
     let ratio = natural.0 / natural.1;
-    let points = |value: f64| Some(format!("{}pt", show_double(value)));
-    let given = |inches: f64| Some(format!("{}in", show_fixed(inches)));
-    let derived = |inches: f64| Some(format!("{}in", show_double(inches)));
+    let points = |value: f64| Some(weavon_data::concat2(&(show_double(value)), "pt"));
+    let given = |inches: f64| Some(weavon_data::concat2(&(show_fixed(inches)), "in"));
+    let derived = |inches: f64| Some(weavon_data::concat2(&(show_double(inches)), "in"));
     // A length that the aspect ratio gives must stay a finite number:
     // Pandoc writes `Infinity` for an overflow, which is not a valid
     // length. Such an image keeps its natural size.
@@ -340,12 +352,18 @@ fn frame_size(
         (Some(Length::Percent(percent)), None) => (
             points(natural.0),
             points(natural.1),
-            Some((format!("{}%", show_double(percent)), "scale".into())),
+            Some((
+                weavon_data::concat2(&(show_double(percent)), "%"),
+                "scale".into(),
+            )),
         ),
         (None, Some(Length::Percent(percent))) => (
             points(natural.0),
             points(natural.1),
-            Some(("scale".into(), format!("{}%", show_double(percent)))),
+            Some((
+                "scale".into(),
+                weavon_data::concat2(&(show_double(percent)), "%"),
+            )),
         ),
         (Some(Length::Inches(w)), Some(Length::Inches(h))) => (given(w), given(h), None),
         (Some(w), _) => {

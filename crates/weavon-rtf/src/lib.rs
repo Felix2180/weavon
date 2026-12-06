@@ -29,3 +29,9 @@ pub fn writer(format: &str) -> Option<Writer> {
         )))
     })
 }
+
+#[cold]
+#[inline(never)]
+pub(crate) fn app_err(msg: &str) -> weavon_core::Error {
+    weavon_core::Error::App(msg.into())
+}

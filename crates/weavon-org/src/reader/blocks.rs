@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use weavon_ast::SortCold as _;
 
 use weavon_ast::{Attr, Block, Caption, Format, Inline, ListAttributes, MetaValue};
@@ -164,22 +163,29 @@ fn planning_entries(mut line: &str) -> Vec<(&str, &str)> {
     entries
 }
 
+fn lookup_pos(entries: &[(usize, usize)], pos: usize) -> Option<usize> {
+    entries
+        .binary_search_by_key(&pos, |&(k, _)| k)
+        .ok()
+        .map(|i| entries[i].1)
+}
+
 pub(super) struct Boundaries {
-    ends: HashMap<usize, usize>,
+    ends: Vec<(usize, usize)>,
     drawers: Vec<Option<usize>>,
-    latex: HashMap<usize, usize>,
-    dynamic: HashMap<usize, usize>,
+    latex: Vec<(usize, usize)>,
+    dynamic: Vec<(usize, usize)>,
 }
 
 impl Boundaries {
     pub(super) fn new(lines: &[&str]) -> Self {
-        let mut next_end = HashMap::new();
-        let mut ends = HashMap::new();
+        let mut next_end: Vec<(String, usize)> = Vec::new();
+        let mut ends = Vec::new();
         let mut drawers = vec![None; lines.len()];
         let mut end_drawer = None;
-        let mut latex = HashMap::new();
-        let mut latex_ends = HashMap::new();
-        let mut dynamic = HashMap::new();
+        let mut latex = Vec::new();
+        let mut latex_ends: Vec<(&str, usize)> = Vec::new();
+        let mut dynamic = Vec::new();
         let mut dynamic_close = None;
         for (index, line) in lines.iter().enumerate().rev() {
             if dynamic_end(line) {
@@ -187,15 +193,20 @@ impl Boundaries {
             } else if dynamic_block(line).is_some()
                 && let Some(end) = dynamic_close
             {
-                dynamic.insert(index, end);
+                dynamic.push((index, end));
             }
             if let Some((name, _)) = block_mark(line, "#+end_") {
-                next_end.insert(name.to_ascii_lowercase(), index);
+                let lower = name.to_ascii_lowercase();
+                if let Some((_, existing)) = next_end.iter_mut().find(|(k, _)| *k == lower) {
+                    *existing = index;
+                } else {
+                    next_end.push((lower, index));
+                }
             } else if let Some((name, args)) = block_mark(line, "#+begin_")
                 && (!name.eq_ignore_ascii_case("export") || !args.is_empty())
-                && let Some(&end) = next_end.get(&name.to_ascii_lowercase())
+                && let Some(&(_, end)) = next_end.iter().find(|(k, _)| k.eq_ignore_ascii_case(name))
             {
-                ends.insert(index, end);
+                ends.push((index, end));
             }
             // A LaTeX block ends with a line whose `\\end{NAME}` has no text after it.
             let content = line.trim_end();
@@ -203,12 +214,16 @@ impl Boundaries {
                 && let Some(env) = latex_name(&content[offset + 5..])
                 && offset + 5 + env.len() + 1 == content.len()
             {
-                latex_ends.insert(env, index);
+                if let Some((_, existing)) = latex_ends.iter_mut().find(|(k, _)| *k == env) {
+                    *existing = index;
+                } else {
+                    latex_ends.push((env, index));
+                }
             }
             if let Some(env) = latex_env(line)
-                && let Some(&end) = latex_ends.get(env)
+                && let Some(&(_, end)) = latex_ends.iter().find(|(k, _)| *k == env)
             {
-                latex.insert(index, end);
+                latex.push((index, end));
             }
             if let Some(name) = drawer(line) {
                 if name.eq_ignore_ascii_case("end") {
@@ -221,6 +236,9 @@ impl Boundaries {
                 end_drawer = None;
             }
         }
+        ends.reverse();
+        latex.reverse();
+        dynamic.reverse();
         Self {
             ends,
             drawers,
@@ -230,14 +248,14 @@ impl Boundaries {
     }
 
     pub(super) fn block_end(&self, index: usize) -> Option<usize> {
-        self.ends.get(&index).copied()
+        lookup_pos(&self.ends, index)
     }
 
     pub(super) fn opaque_end(&self, index: usize) -> Option<usize> {
         self.block_end(index)
             .or(self.drawers[index])
-            .or_else(|| self.latex.get(&index).copied())
-            .or_else(|| self.dynamic.get(&index).copied())
+            .or_else(|| lookup_pos(&self.latex, index))
+            .or_else(|| lookup_pos(&self.dynamic, index))
     }
 
     pub(super) fn headings<'a>(
@@ -417,7 +435,7 @@ impl Parser<'_> {
                 continue;
             }
             if let Some((name, args)) = dynamic_block(line)
-                && let Some(&end) = boundaries.dynamic.get(&index)
+                && let Some(end) = lookup_pos(&boundaries.dynamic, index)
             {
                 let body = self.blocks(&lines[index + 1..end], depth + 1)?;
                 let mut attr = Attr::new("", vec![name.into()], vec![]);
@@ -509,7 +527,7 @@ impl Parser<'_> {
                 continue;
             }
             if self.setting("tex", "t") != "verbatim"
-                && let Some(&end) = boundaries.latex.get(&index)
+                && let Some(end) = lookup_pos(&boundaries.latex, index)
                 && latex_env(line).is_some_and(|env| !math_environment(env))
             {
                 if self.setting("tex", "t") != "nil" {
@@ -575,10 +593,7 @@ impl Parser<'_> {
         let verbatim = self.setting("tex", "t") == "verbatim";
         // A LaTeX math environment is inline text: the paragraph goes on after it.
         let inline_end = |index: usize| {
-            boundaries
-                .latex
-                .get(&index)
-                .copied()
+            lookup_pos(&boundaries.latex, index)
                 .filter(|_| !verbatim && latex_env(lines[index]).is_some_and(math_environment))
         };
         let mut index = inline_end(start).unwrap_or(start) + 1;
@@ -598,7 +613,7 @@ impl Parser<'_> {
                 || fixed(line).is_some()
                 || rule(line)
                 || boundaries.drawers[index].is_some()
-                || (!verbatim && boundaries.latex.contains_key(&index))
+                || (!verbatim && lookup_pos(&boundaries.latex, index).is_some())
             {
                 break;
             }
@@ -675,8 +690,9 @@ impl Parser<'_> {
         let (word, rest) = title.split_once(char::is_whitespace).unwrap_or((title, ""));
         let keyword = self
             .keywords
-            .get(word)
-            .copied()
+            .iter()
+            .find(|(k, _)| k == word)
+            .map(|&(_, done)| done)
             .filter(|_| !rest.is_empty() || !tags.is_empty());
         let title = if keyword.is_some() {
             rest.trim_start()
@@ -939,7 +955,7 @@ fn result_end(lines: &[&str], boundaries: &Boundaries, start: usize, fancy: bool
                 .iter()
                 .take_while(|line| line.trim_start().starts_with('|'))
                 .count()
-    } else if let Some(end) = boundaries.ends.get(&element) {
+    } else if let Some(end) = lookup_pos(&boundaries.ends, element) {
         end + 1
     } else if keywords > 0 {
         start + 1

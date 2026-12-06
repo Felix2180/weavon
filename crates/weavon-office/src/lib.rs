@@ -27,5 +27,23 @@ pub fn writer(format: &str) -> Option<Writer> {
     }
 }
 
+#[cold]
+#[inline(never)]
+pub(crate) fn app_err(msg: &str) -> weavon_core::Error {
+    weavon_core::Error::App(msg.into())
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn app_err_fmt(args: std::fmt::Arguments<'_>) -> weavon_core::Error {
+    weavon_core::Error::App(args.to_string().into())
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn parse_err_fmt(args: std::fmt::Arguments<'_>) -> weavon_core::Error {
+    weavon_core::Error::Parse(args.to_string().into())
+}
+
 #[cfg(test)]
 mod tests;

@@ -2,7 +2,6 @@ mod drawing;
 mod highlight;
 mod properties;
 
-use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use weavon_ast::SortCold as _;
 
@@ -91,7 +90,7 @@ impl BinaryWriter for PptxWriter {
             );
         }
         if slides.len() > context.limits.max_archive_entries {
-            return Err(Error::App("PPTX exceeds the archive entry limit".into()));
+            return Err(crate::app_err("PPTX exceeds the archive entry limit"));
         }
         if let Some(shadow) = source_shadow(options, context)
             && !toc
@@ -108,7 +107,7 @@ impl BinaryWriter for PptxWriter {
             if let Some(bytes) = &shadow.archive {
                 context.check_deadline()?;
                 if shadow.package.entries.len() > context.limits.max_archive_entries {
-                    return Err(Error::App("PPTX exceeds the archive entry limit".into()));
+                    return Err(crate::app_err("PPTX exceeds the archive entry limit"));
                 }
                 let limit = output_limit(context);
                 if bytes.len() as u64 > limit
@@ -120,13 +119,18 @@ impl BinaryWriter for PptxWriter {
                         .sum::<u64>()
                         > limit
                 {
-                    return Err(Error::App("PPTX exceeds the output limit".into()));
+                    return Err(crate::app_err("PPTX exceeds the output limit"));
                 }
                 return Ok(bytes.to_vec());
             }
             let package = std::sync::Arc::clone(&shadow.package);
             let stamp = timestamp(context);
-            return write_entries(&package.entries, stamp, context);
+            let entries: Vec<(&str, &[u8])> = package
+                .entries
+                .iter()
+                .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+                .collect();
+            return write_entries(&entries, stamp, context);
         }
         let headings = index_headings(&slides, depth)?;
         let mut reference = Reference::load(options, context)?;
@@ -137,14 +141,22 @@ impl BinaryWriter for PptxWriter {
             )
         });
         let mut paths = slide_paths(&reference, slides.len() + 1).into_iter();
-        let mut assigned = HashSet::new();
+        let mut assigned: Vec<&str> = Vec::new();
         let mut slide_paths: Vec<_> = slides
             .iter()
             .map(|slide| {
                 slide
                     .source_index()
                     .and_then(|index| reference.source_slides.get(index))
-                    .filter(|path| assigned.insert(path.as_str()))
+                    .filter(|path| {
+                        let s = path.as_str();
+                        if assigned.contains(&s) {
+                            false
+                        } else {
+                            assigned.push(s);
+                            true
+                        }
+                    })
                     .cloned()
                     .or_else(|| paths.next())
                     .unwrap_or_default()
@@ -161,8 +173,8 @@ impl BinaryWriter for PptxWriter {
                 .map(|(id, _, _, number)| (*id, *number))
                 .filter(|(id, _)| !id.is_empty())
                 .collect(),
-            media_sources: HashMap::new(),
-            media_hashes: HashMap::new(),
+            media_sources: Vec::new(),
+            media_hashes: Vec::new(),
             endnotes: Vec::new(),
             highlight: None,
             table_cells: 0,
@@ -497,9 +509,9 @@ struct DocumentState<'a, 'b> {
     context: &'a mut Context,
     options: &'a WriterOptions,
     slide_paths: Vec<String>,
-    heading_slides: HashMap<&'b str, usize>,
-    media_sources: HashMap<String, Media>,
-    media_hashes: HashMap<String, Media>,
+    heading_slides: Vec<(&'b str, usize)>,
+    media_sources: Vec<(String, Media)>,
+    media_hashes: Vec<(String, Media)>,
     endnotes: Vec<&'b [Block]>,
     table_cells: usize,
     highlight: Option<highlight::Highlight>,
@@ -513,18 +525,18 @@ impl DocumentState<'_, '_> {
             .assembly_bytes
             .checked_add(bytes as u64)
             .filter(|total| *total <= output_limit(self.context))
-            .ok_or_else(|| Error::App("PPTX exceeds the output limit".into()))?;
+            .ok_or_else(|| crate::app_err("PPTX exceeds the output limit"))?;
         Ok(())
     }
 
     fn media(&mut self, reference: &mut Reference, source: &str) -> Result<Media> {
-        if let Some(media) = self.media_sources.get(source) {
+        if let Some((_, media)) = self.media_sources.iter().find(|(k, _)| k == source) {
             return Ok(media.clone());
         }
         let limit = self.context.limits.max_resource_size;
         let (bytes, declared) = if let Some(item) = self.context.media.get(source) {
             if item.contents.len() as u64 > limit {
-                return Err(Error::App("Image exceeds the resource limit".into()));
+                return Err(crate::app_err("Image exceeds the resource limit"));
             }
             (item.contents.clone(), Some(item.mime_type.clone()))
         } else if source.starts_with("data:") {
@@ -544,12 +556,13 @@ impl DocumentState<'_, '_> {
             )
         };
         if bytes.len() as u64 > limit {
-            return Err(Error::App("Image exceeds the resource limit".into()));
+            return Err(crate::app_err("Image exceeds the resource limit"));
         }
         let hash = sha1_hex(&bytes);
-        if let Some(media) = self.media_hashes.get(&hash) {
-            self.media_sources.insert(source.into(), media.clone());
-            return Ok(media.clone());
+        if let Some((_, media)) = self.media_hashes.iter().find(|(k, _)| k == &hash) {
+            let media = media.clone();
+            self.media_sources.push((source.into(), media.clone()));
+            return Ok(media);
         }
         let (size, detected) = image_size_and_mime(&bytes, Some(source));
         let mime = detected
@@ -564,8 +577,8 @@ impl DocumentState<'_, '_> {
             path,
             size: size.unwrap_or((4, 3)),
         };
-        self.media_hashes.insert(hash, media.clone());
-        self.media_sources.insert(source.into(), media.clone());
+        self.media_hashes.push((hash, media.clone()));
+        self.media_sources.push((source.into(), media.clone()));
         Ok(media)
     }
 }
@@ -648,7 +661,7 @@ fn finish(
         1
     };
     let mut trailing = Vec::new();
-    let mut used = HashSet::new();
+    let mut used: Vec<weavon_ast::Text> = Vec::new();
     for (index, rel) in reference.main_rels.iter().enumerate() {
         if reference.imported
             && (["presProps", "viewProps", "tableStyles"]
@@ -662,15 +675,17 @@ fn finish(
             && number >= next
         {
             trailing.push((index, number));
-        } else {
-            used.insert(rel.id.clone());
+        } else if !used.contains(&rel.id) {
+            used.push(rel.id.clone());
         }
     }
     let mut allocate = || {
         loop {
             let number = next;
             next = next.checked_add(1).unwrap_or(1);
-            if used.insert(format!("rId{number}").into()) {
+            let candidate: weavon_ast::Text = format!("rId{number}").into();
+            if !used.contains(&candidate) {
+                used.push(candidate);
                 return number;
             }
         }
@@ -711,23 +726,29 @@ fn finish(
             r#"<p:notesMasterIdLst xmlns:p="{P}" xmlns:r="{R}"><p:notesMasterId r:id="{id}" /></p:notesMasterIdLst>"#
         );
     }
-    let source_ids: HashMap<_, u32> = reference
-        .source_slides
+    let mut source_ids: Vec<(&str, u32)> = Vec::new();
+    if let Some(list) = reference.main.root.child(P, "sldIdLst") {
+        for (path, slide) in reference
+            .source_slides
+            .iter()
+            .zip(list.children_ns(P, "sldId"))
+        {
+            if let Some(id) = slide.attr_unqualified("id").and_then(|s| s.parse().ok()) {
+                if let Some((_, slot)) = source_ids.iter_mut().find(|(k, _)| *k == path.as_str()) {
+                    *slot = id;
+                } else {
+                    source_ids.push((path.as_str(), id));
+                }
+            }
+        }
+    }
+    let mut max_slide_id = source_ids
         .iter()
-        .zip(
-            reference
-                .main
-                .root
-                .child(P, "sldIdLst")
-                .into_iter()
-                .flat_map(|list| list.children_ns(P, "sldId")),
-        )
-        .filter_map(|(path, slide)| {
-            Some((path.as_str(), slide.attr_unqualified("id")?.parse().ok()?))
-        })
-        .collect();
-    let mut max_slide_id = source_ids.values().copied().max().unwrap_or(255).max(255);
-    let mut retained_ids = HashSet::new();
+        .map(|&(_, id)| id)
+        .max()
+        .unwrap_or(255)
+        .max(255);
+    let mut retained_ids: Vec<u32> = Vec::new();
     let mut slide_xml = format!(r#"<p:sldIdLst xmlns:p="{P}" xmlns:r="{R}">"#);
     for (index, path) in slides.iter().enumerate() {
         let rel = if let Some(rel) = slide_rels.get(index) {
@@ -735,14 +756,16 @@ fn finish(
         } else {
             make_rel("slide", relative_target(&reference.main_path, path))
         };
-        let id = if let Some(&id) = source_ids.get(path.as_str()) {
-            retained_ids.insert(id);
+        let id = if let Some(&(_, id)) = source_ids.iter().find(|&&(k, _)| k == path.as_str()) {
+            if !retained_ids.contains(&id) {
+                retained_ids.push(id);
+            }
             id
         } else {
             max_slide_id = max_slide_id
                 .checked_add(1)
                 .filter(|&id| id < (1 << 31))
-                .ok_or_else(|| Error::App("PPTX slide ID limit exceeded".into()))?;
+                .ok_or_else(|| crate::app_err("PPTX slide ID limit exceeded"))?;
             max_slide_id
         };
         let _ = write!(slide_xml, r#"<p:sldId id="{id}" r:id="{}" />"#, rel.id);
@@ -786,6 +809,9 @@ fn finish(
             _ => 2,
         });
         overrides.sort_cold_by_key(|(path, mime)| reference.manifest_order(path, mime));
+    } else {
+        defaults.sort_cold_by(|a, b| a.0.cmp(b.0));
+        overrides.sort_cold_by(|a, b| a.0.cmp(b.0));
     }
     for (ext, mime) in defaults {
         let _ = write!(
@@ -807,20 +833,22 @@ fn finish(
     reference
         .parts
         .insert("[Content_Types].xml".into(), types.into_bytes());
-    write_entries(&reference.parts, stamp, context)
+    let mut entries: Vec<(&str, &[u8])> = reference
+        .parts
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    entries.sort_cold_by(|a, b| a.0.cmp(b.0));
+    write_entries(&entries, stamp, context)
 }
 
-fn write_entries(
-    parts: &std::collections::BTreeMap<String, Vec<u8>>,
-    stamp: i64,
-    context: &Context,
-) -> Result<Vec<u8>> {
-    if parts.len() > context.limits.max_archive_entries {
-        return Err(Error::App("PPTX exceeds the archive entry limit".into()));
+fn write_entries(entries: &[(&str, &[u8])], stamp: i64, context: &Context) -> Result<Vec<u8>> {
+    if entries.len() > context.limits.max_archive_entries {
+        return Err(crate::app_err("PPTX exceeds the archive entry limit"));
     }
     let mut archive = ArchiveWriter::with_input_limit(output_limit(context));
-    let error = |error| Error::App(format!("Could not write PPTX: {error}").into());
-    for (name, bytes) in parts {
+    let error = |error| crate::app_err_fmt(format_args!("Could not write PPTX: {error}"));
+    for &(name, bytes) in entries {
         context.check_deadline()?;
         archive
             .write_deflated_with_time(name, bytes, Some(stamp))

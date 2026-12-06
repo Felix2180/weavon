@@ -3,7 +3,7 @@ use weavon_ast::{
     MetaValue, Pandoc, Row, Table, TableBody,
 };
 use weavon_core::shared::{IdentifierSet, auto_identifier, stringify};
-use weavon_core::{Context, Error, Extension, Extensions, ReaderOptions, Result, Sources};
+use weavon_core::{Context, Extension, Extensions, ReaderOptions, Result, Sources};
 
 use crate::dialect_inline::{class, parse, pipe_fields};
 use crate::scan::{attrs, tag_at};
@@ -27,7 +27,7 @@ pub(super) fn read(
         total.checked_add(source.text.len() as u64)
     });
     if size.is_none_or(|size| size > limits.max_input_size) {
-        return Err(Error::Parse("Wiki input size limit exceeded".into()));
+        return Err(crate::parse_err("Wiki input size limit exceeded"));
     }
     let mut parser = Parser {
         dialect,
@@ -537,7 +537,7 @@ impl Parser {
                         let first = if first.is_empty() {
                             String::new()
                         } else {
-                            format!("{first}\n")
+                            weavon_data::concat2(first, "\n")
                         };
                         format!("\\begin{{{env}}}\n{first}{content}\n\\end{{{env}}}")
                     } else {
@@ -568,7 +568,17 @@ impl Parser {
 
     fn table<'a>(
         &mut self,
-        lines: impl Iterator<Item = &'a str>,
+        mut lines: impl Iterator<Item = &'a str>,
+        centered: bool,
+        depth: usize,
+    ) -> Result<Block> {
+        self.table_dyn(&mut lines, centered, depth)
+    }
+
+    #[inline(never)]
+    fn table_dyn(
+        &mut self,
+        lines: &mut dyn Iterator<Item = &str>,
         centered: bool,
         depth: usize,
     ) -> Result<Block> {

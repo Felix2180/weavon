@@ -12,23 +12,7 @@ use weavon::{CompatMode, NativeHost, Result, SniffConfidence, shared::stringify}
 use super::args::{Arg, Args};
 use super::document::{LoadOptions, Loaded, load, native_context, write_output};
 
-pub(super) const USAGE: &str = "\
-Usage: weavon inspect [INPUT] [OPTIONS]
-
-Prints the input format, the mode, the project file, the extensions, the
-metadata keys, the element counts and the heading outline of a document.
-
-Options:
-  -f, --from FORMAT    The input format. The default comes from the file
-                       extension or from the content.
-      --extensions     Print only the extensions.
-      --meta           Print only the metadata keys.
-      --ast            Print the block tree.
-      --json           Print a JSON object.
-  -h, --help           Show this text.
-";
-
-const KNOWN: &[&str] = &["from", "extensions", "meta", "ast", "json", "help"];
+const KNOWN: &str = "from extensions meta ast json help";
 
 /// The counts of the elements of a document.
 #[derive(Debug, Default)]
@@ -71,6 +55,7 @@ struct Sections {
     ast: bool,
 }
 
+#[inline(never)]
 pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let mut args = Args::new("inspect", KNOWN, arguments);
     let mut load_options = LoadOptions::default();

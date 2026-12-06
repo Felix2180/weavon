@@ -18,10 +18,14 @@ const POLL: u64 = crate::POLL;
 /// and the deadline.
 const CHUNK: usize = 1 << 20;
 
+#[cold]
+#[inline(never)]
 pub(crate) fn trap(message: &str) -> WasmError {
     WasmError::Trap(message.into())
 }
 
+#[cold]
+#[inline(never)]
 fn out_of_bounds() -> WasmError {
     trap("out of bounds memory access")
 }

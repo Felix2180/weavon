@@ -1,7 +1,8 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::ops::Range;
 use std::sync::Arc;
+use weavon_ast::SortCold as _;
 
 use weavon_archive::opc::{parse_relationships, rels_part_for, resolve_target};
 use weavon_archive::xml::{XmlDoc, XmlElement, XmlNode, decode_utf8, escape_xml_attr};
@@ -9,7 +10,7 @@ use weavon_archive::zip::ArchiveWriter;
 use weavon_core::{Context, Error, OfficeShadow, Result, SourcePackage};
 
 use super::{
-    DOC, NUMBERING, Reference, Renderer, STYLES, TYPE_OVERRIDES, TYPES, W, content_type, is_kind,
+    DOC, NUMBERING, Reference, Renderer, STYLES, TYPES, W, content_type, is_kind, override_mime,
     parse_part, relationships, size_error, to_usize, wrapped, zip_error,
 };
 use crate::ns::DocxNs;
@@ -24,7 +25,7 @@ pub(super) struct Binding {
     pub(super) first_id: u64,
     pub(super) colliding_ids: Vec<(IdKind, u64)>,
     pub(super) bookmarks: HashSet<String>,
-    pub(super) comments: HashMap<u64, String>,
+    pub(super) comments: Vec<(u64, String)>,
     pub(super) next_link_ids: [u64; 2],
 }
 
@@ -50,21 +51,23 @@ pub(super) fn load(package: &SourcePackage, context: &Context) -> Result<Referen
             .and_then(|rel| resolve_target(&main, &rel.target))
             .unwrap_or_else(|| fallback.to_owned())
     };
-    let document =
-        part(&main)?.ok_or_else(|| Error::Parse("The DOCX document part is missing.".into()))?;
+    let document = part(&main)?
+        .ok_or_else(|| crate::writer::parse_err("The DOCX document part is missing."))?;
     let styles = part(&path("styles", STYLES))?;
     let numbering = part(&path("numbering", NUMBERING))?;
-    let comments = part(&path("comments", "word/comments.xml"))?
-        .map(|doc| {
-            doc.root
-                .children_ns(W, "comment")
-                .filter_map(|comment| {
-                    let id = comment.attr(W, "id")?.parse().ok()?;
-                    Some((id, comment.all_text().into_string()))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut comments: Vec<(u64, String)> = Vec::new();
+    if let Some(doc) = part(&path("comments", "word/comments.xml"))? {
+        for comment in doc.root.children_ns(W, "comment") {
+            if let Some(id) = comment.attr(W, "id").and_then(|s| s.parse().ok()) {
+                let text = comment.all_text().into_string();
+                if let Some((_, existing)) = comments.iter_mut().find(|(k, _)| *k == id) {
+                    *existing = text;
+                } else {
+                    comments.push((id, text));
+                }
+            }
+        }
+    }
     let next_link_id = |kind, fallback| -> Result<u64> {
         let rels_path = rels_part_for(&path(kind, fallback));
         Ok(part(&rels_path)?
@@ -105,34 +108,52 @@ pub(super) fn load(package: &SourcePackage, context: &Context) -> Result<Referen
             .last()?
             .raw_xml()
     });
-    let mut kinds = BTreeMap::new();
+    let mut sorted_kinds: Vec<(u64, u8)> = Vec::new();
     let mut colliding_ids = Vec::new();
     if let Some(xml) = package
         .get(&main)
         .and_then(|bytes| std::str::from_utf8(bytes).ok())
     {
-        for (kind, id, _) in word_ids(xml) {
+        for_each_word_id(xml, &mut |kind, id, _| {
             if let Some(kind) = kind {
-                kinds.entry(id).or_insert_with(HashSet::new).insert(kind);
+                let bit = match kind {
+                    IdKind::Comment => 1u8,
+                    IdKind::Bookmark => 2u8,
+                    IdKind::Revision => 4u8,
+                };
+                if let Some((_, mask)) = sorted_kinds.iter_mut().find(|(k, _)| *k == id) {
+                    *mask |= bit;
+                } else {
+                    sorted_kinds.push((id, bit));
+                }
             }
-        }
+        });
     }
-    for (id, kinds) in kinds {
-        let keep = [IdKind::Comment, IdKind::Bookmark, IdKind::Revision]
-            .into_iter()
-            .filter(|kind| kinds.contains(kind));
+    sorted_kinds.sort_cold_by_key(|&(id, _)| id);
+    for (id, mask) in sorted_kinds {
+        let keep = [
+            (IdKind::Comment, 1u8),
+            (IdKind::Bookmark, 2u8),
+            (IdKind::Revision, 4u8),
+        ]
+        .into_iter()
+        .filter(|&(_, bit)| mask & bit != 0)
+        .map(|(kind, _)| kind);
         colliding_ids.extend(keep.skip(1).map(|kind| (kind, id)));
     }
-    let first_id = package
-        .entries
-        .iter()
-        .filter(|(path, _)| path.ends_with(".xml"))
-        .filter_map(|(_, bytes)| std::str::from_utf8(bytes).ok())
-        .flat_map(word_ids)
-        .map(|(_, id, _)| id)
-        .max()
-        .unwrap_or_default()
-        + 1;
+    let mut max_id = 0u64;
+    for (path, bytes) in &package.entries {
+        if path.ends_with(".xml")
+            && let Ok(xml) = std::str::from_utf8(bytes)
+        {
+            for_each_word_id(xml, &mut |_, id, _| {
+                if id > max_id {
+                    max_id = id;
+                }
+            });
+        }
+    }
+    let first_id = max_id + 1;
     let mut reference = Reference {
         section: String::new(),
         width: 7920,
@@ -141,9 +162,9 @@ pub(super) fn load(package: &SourcePackage, context: &Context) -> Result<Referen
         numbering,
         relations: rels,
         settings: None,
-        parts: BTreeMap::new(),
+        parts: Vec::new(),
         order: Vec::new(),
-        types: BTreeMap::new(),
+        types: HashMap::new(),
         used: 0,
         source: None,
     };
@@ -173,63 +194,62 @@ pub(in crate::writer) enum IdKind {
     Revision,
 }
 
-pub(in crate::writer) fn word_ids(
+#[inline(never)]
+pub(in crate::writer) fn for_each_word_id(
     xml: &str,
-) -> impl Iterator<Item = (Option<IdKind>, u64, Range<usize>)> {
+    visit: &mut dyn FnMut(Option<IdKind>, u64, Range<usize>),
+) {
     let mut remaining = xml;
-    std::iter::from_fn(move || {
-        while let Some(start) = remaining.find('<') {
-            let tag = &remaining[start + 1..];
-            if let Some((_, close)) = [("!--", "-->"), ("![CDATA[", "]]>"), ("?", "?>")]
-                .into_iter()
-                .find(|(prefix, _)| tag.starts_with(prefix))
-            {
-                let end = tag.find(close)?;
-                remaining = &tag[end + close.len()..];
-                continue;
+    while let Some(start) = remaining.find('<') {
+        let tag = &remaining[start + 1..];
+        if let Some((_, close)) = [("!--", "-->"), ("![CDATA[", "]]>"), ("?", "?>")]
+            .into_iter()
+            .find(|(prefix, _)| tag.starts_with(prefix))
+        {
+            let Some(end) = tag.find(close) else { return };
+            remaining = &tag[end + close.len()..];
+            continue;
+        }
+        let Some(end) = opening_end(tag) else { return };
+        let offset = xml.len() - tag.len();
+        let attributes = &tag[..end];
+        remaining = &tag[end + 1..];
+        let Some(name_end) = attributes.find(char::is_whitespace) else {
+            continue;
+        };
+        let name = &attributes[..name_end];
+        let kind = match name {
+            "w:comment" | "w:commentRangeStart" | "w:commentRangeEnd" | "w:commentReference" => {
+                Some(IdKind::Comment)
             }
-            let end = opening_end(tag)?;
-            let offset = xml.len() - tag.len();
-            let attributes = &tag[..end];
-            remaining = &tag[end + 1..];
-            let Some(name_end) = attributes.find(char::is_whitespace) else {
-                continue;
+            "w:bookmarkStart" | "w:bookmarkEnd" => Some(IdKind::Bookmark),
+            "w:ins" | "w:del" | "w:moveFrom" | "w:moveTo" => Some(IdKind::Revision),
+            _ => None,
+        };
+        let mut attrs = &attributes[name_end..];
+        while !attrs.trim().is_empty() {
+            attrs = attrs.trim_start();
+            let Some((key, value)) = attrs.split_once('=') else {
+                break;
             };
-            let name = &attributes[..name_end];
-            let kind = match name {
-                "w:comment"
-                | "w:commentRangeStart"
-                | "w:commentRangeEnd"
-                | "w:commentReference" => Some(IdKind::Comment),
-                "w:bookmarkStart" | "w:bookmarkEnd" => Some(IdKind::Bookmark),
-                "w:ins" | "w:del" | "w:moveFrom" | "w:moveTo" => Some(IdKind::Revision),
-                _ => None,
+            let value = value.trim_start();
+            let Some(quote @ ('"' | '\'')) = value.chars().next() else {
+                break;
             };
-            let mut attrs = &attributes[name_end..];
-            while !attrs.trim().is_empty() {
-                attrs = attrs.trim_start();
-                let Some((key, value)) = attrs.split_once('=') else {
-                    break;
-                };
-                let value = value.trim_start();
-                let Some(quote @ ('"' | '\'')) = value.chars().next() else {
-                    break;
-                };
-                let value = &value[1..];
-                let Some(value_end) = value.find(quote) else {
-                    break;
-                };
-                attrs = &value[value_end + 1..];
-                if key.trim_end() == "w:id"
-                    && let Ok(id) = value[..value_end].parse::<u32>()
-                {
-                    let start = offset + attributes.len() - value.len();
-                    return Some((kind, u64::from(id), start..start + value_end));
-                }
+            let value = &value[1..];
+            let Some(value_end) = value.find(quote) else {
+                break;
+            };
+            attrs = &value[value_end + 1..];
+            if key.trim_end() == "w:id"
+                && let Ok(id) = value[..value_end].parse::<u32>()
+            {
+                let start = offset + attributes.len() - value.len();
+                visit(kind, u64::from(id), start..start + value_end);
+                break;
             }
         }
-        None
-    })
+    }
 }
 
 fn opening_end(tag: &str) -> Option<usize> {
@@ -251,7 +271,7 @@ fn opening_end(tag: &str) -> Option<usize> {
 fn qualified_name(element: &XmlElement) -> String {
     element.name.prefix.as_ref().map_or_else(
         || element.name.local.to_string(),
-        |prefix| format!("{prefix}:{}", element.name.local),
+        |prefix| weavon_data::concat3(prefix, ":", &(element.name.local)),
     )
 }
 
@@ -261,10 +281,12 @@ fn append_children(original: &[u8], root: &XmlElement, children: &str) -> Result
     }
     let xml = decode_utf8(original).map_err(|error| Error::Parse(error.format_pandoc()))?;
     let name = qualified_name(root);
-    if let Some(end) = xml.rfind(&format!("</{name}")) {
-        return Ok(format!("{}{children}{}", &xml[..end], &xml[end..]).into_bytes());
+    if let Some(end) = xml.rfind(&weavon_data::concat2("</", &name)) {
+        return Ok(weavon_data::concat3(&xml[..end], children, &xml[end..]).into_bytes());
     }
-    let start = xml.find(&format!("<{name}")).ok_or_else(size_error)?;
+    let start = xml
+        .find(&weavon_data::concat2("<", &name))
+        .ok_or_else(size_error)?;
     let end = start + opening_end(&xml[start..]).ok_or_else(size_error)?;
     let empty = xml[..end].strip_suffix('/').ok_or_else(size_error)?;
     Ok(format!("{empty}>{children}</{name}>{}", &xml[end + 1..]).into_bytes())
@@ -279,10 +301,11 @@ fn merge_namespaces(target: &mut String, tag: &str, source: &XmlElement) {
     };
     let mut extra = String::new();
     for (prefix, uri) in &source.ns_decls {
-        let name = prefix
-            .as_ref()
-            .map_or_else(|| "xmlns".into(), |prefix| format!("xmlns:{prefix}"));
-        if !target[start..end].contains(&format!("{name}=")) {
+        let name = prefix.as_ref().map_or_else(
+            || "xmlns".into(),
+            |prefix| weavon_data::concat2("xmlns:", prefix),
+        );
+        if !target[start..end].contains(&weavon_data::concat2(&name, "=")) {
             let _ = write!(extra, " {name}=\"");
             escape_xml_attr(uri, &mut extra);
             extra.push('"');
@@ -291,9 +314,9 @@ fn merge_namespaces(target: &mut String, tag: &str, source: &XmlElement) {
     for (name, value) in &source.attrs {
         let name = name.prefix.as_ref().map_or_else(
             || name.local.to_string(),
-            |prefix| format!("{prefix}:{}", name.local),
+            |prefix| weavon_data::concat3(prefix, ":", &(name.local)),
         );
-        if !target[start..end].contains(&format!("{name}=")) {
+        if !target[start..end].contains(&weavon_data::concat2(&name, "=")) {
             let _ = write!(extra, " {name}=\"");
             escape_xml_attr(value, &mut extra);
             extra.push('"');
@@ -318,7 +341,14 @@ pub(super) fn finish(
     if let Some(body) = binding.document.root.child(W, "body") {
         merge_namespaces(&mut document, "<w:body", body);
     }
-    let mut updates = BTreeMap::from([(binding.main.clone(), document.into_bytes())]);
+    let mut updates: Vec<(String, Vec<u8>)> = vec![(binding.main.clone(), document.into_bytes())];
+    let set_update = |updates: &mut Vec<(String, Vec<u8>)>, key: String, val: Vec<u8>| {
+        if let Some((_, existing)) = updates.iter_mut().find(|(k, _)| *k == key) {
+            *existing = val;
+        } else {
+            updates.push((key, val));
+        }
+    };
     let mut types = renderer.budget.xml();
     let new_styles = reference
         .styles
@@ -368,16 +398,22 @@ pub(super) fn finish(
         if let (Some(original), Some(root)) = (package.get(&styles), reference.styles.take())
             && !additions.is_empty()
         {
-            updates.insert(styles, append_children(original, &root.root, &additions)?);
+            set_update(
+                &mut updates,
+                styles,
+                append_children(original, &root.root, &additions)?,
+            );
         }
     } else if let Some(path) = new_styles {
-        updates.insert(
+        set_update(
+            &mut updates,
             path,
             renderer.styles.finish(None, &renderer.budget)?.into_bytes(),
         );
     }
     if let Some(path) = new_numbering {
-        updates.insert(
+        set_update(
+            &mut updates,
             path,
             renderer
                 .numbering
@@ -439,16 +475,16 @@ pub(super) fn finish(
             } else {
                 xml.into_bytes()
             };
-            updates.insert(rels_path, bytes);
+            set_update(&mut updates, rels_path, bytes);
         }
-        updates.insert(path, bytes);
+        set_update(&mut updates, path, bytes);
     }
-    for image in renderer.media.into_values() {
-        let path = format!("word/{}", image.target);
+    for (_, image) in renderer.media {
+        let path = weavon_data::concat2("word/", &(image.target));
         if !package.entries.contains_key(&path) {
             content_type(&mut types, &path, &image.mime);
         }
-        updates.insert(path, image.bytes);
+        set_update(&mut updates, path, image.bytes);
     }
 
     let rels_path = rels_part_for(&binding.main);
@@ -458,7 +494,7 @@ pub(super) fn finish(
             .iter_mut()
             .filter(|rel| is_kind(rel, "image") && !rel.external)
         {
-            rel.target = format!("/word/{}", rel.target).into();
+            rel.target = weavon_data::concat2("/word/", &(rel.target)).into();
         }
     }
     if !additions.is_empty() {
@@ -471,7 +507,7 @@ pub(super) fn finish(
         } else {
             xml.into_bytes()
         };
-        updates.insert(rels_path, bytes);
+        set_update(&mut updates, rels_path, bytes);
     }
 
     let types = types.into_string()?;
@@ -484,7 +520,11 @@ pub(super) fn finish(
                 ));
             }
         };
-        updates.insert(TYPES.into(), append_children(original, &root.root, &types)?);
+        set_update(
+            &mut updates,
+            TYPES.into(),
+            append_children(original, &root.root, &types)?,
+        );
     }
     write_package(&package, &updates, renderer.context, stamp)
 }
@@ -505,9 +545,9 @@ fn reserve_part(
         return Ok(path);
     }
     let id = renderer.id();
-    renderer.relation(id, kind, &format!("/{fallback}"), false)?;
-    if let Some((_, mime)) = TYPE_OVERRIDES.iter().find(|(part, _)| *part == fallback) {
-        content_type(types, fallback, mime);
+    renderer.relation(id, kind, &weavon_data::concat2("/", fallback), false)?;
+    if let Some(mime) = override_mime(fallback) {
+        content_type(types, fallback, &mime);
     }
     Ok(fallback.to_owned())
 }
@@ -525,7 +565,9 @@ pub(in crate::writer) fn write_source(
     if let Some(bytes) = &shadow.archive {
         context.check_deadline()?;
         if shadow.package.entries.len() > context.limits.max_archive_entries {
-            return Err(Error::Parse("DOCX archive entry limit exceeded.".into()));
+            return Err(crate::writer::parse_err(
+                "DOCX archive entry limit exceeded.",
+            ));
         }
         let limit = to_usize(context.limits.max_archive_size);
         if bytes.len() > limit
@@ -535,29 +577,34 @@ pub(in crate::writer) fn write_source(
         }
         return Ok(bytes.to_vec());
     }
-    write_package(&shadow.package, &BTreeMap::new(), context, stamp)
+    write_package(&shadow.package, &[], context, stamp)
 }
 
 fn write_package(
     package: &SourcePackage,
-    changed: &BTreeMap<String, Vec<u8>>,
+    changed: &[(String, Vec<u8>)],
     context: &Context,
     stamp: i64,
 ) -> Result<Vec<u8>> {
     let limit = context.limits.max_archive_size;
     let mut writer = ArchiveWriter::with_input_limit(limit);
-    for (index, (name, bytes)) in changed
-        .iter()
+    let mut changed_sorted: Vec<(&String, &Vec<u8>)> =
+        changed.iter().map(|(k, v)| (k, v)).collect();
+    changed_sorted.sort_cold_by(|a, b| a.0.cmp(b.0));
+    for (index, (name, bytes)) in changed_sorted
+        .into_iter()
         .chain(
             package
                 .entries
                 .iter()
-                .filter(|(name, _)| !changed.contains_key(*name)),
+                .filter(|(name, _)| !changed.iter().any(|(k, _)| k == *name)),
         )
         .enumerate()
     {
         if index >= context.limits.max_archive_entries {
-            return Err(Error::Parse("DOCX archive entry limit exceeded.".into()));
+            return Err(crate::writer::parse_err(
+                "DOCX archive entry limit exceeded.",
+            ));
         }
         context.check_deadline()?;
         writer

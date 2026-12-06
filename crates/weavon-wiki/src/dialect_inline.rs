@@ -414,9 +414,7 @@ pub(super) fn parse(
                     let suffix = " :END ";
                     *copied = copied
                         .checked_sub((prefix.len() + suffix.len()) as u64)
-                        .ok_or_else(|| {
-                            weavon_core::Error::Parse("Wiki inline output limit exceeded".into())
-                        })?;
+                        .ok_or_else(|| crate::parse_err("Wiki inline output limit exceeded"))?;
                     plain.push_str(prefix);
                     plain.push_str(&text[at..resume]);
                     plain.push_str(suffix);
@@ -457,7 +455,7 @@ pub(super) fn parse(
             } else if dialect == Dialect::TWiki {
                 words.get(text, at, frame.end).map(|(word, email)| {
                     if email {
-                        (word, Attr::default(), format!("mailto:{word}"))
+                        (word, Attr::default(), weavon_data::concat2("mailto:", word))
                     } else {
                         (word, class("wikilink"), word.to_owned())
                     }
@@ -520,9 +518,9 @@ fn finish(
             Mark::Strong => {
                 if dialect == Dialect::Vim {
                     let id = stringify(&items);
-                    *copied = copied.checked_sub(id.len() as u64).ok_or_else(|| {
-                        weavon_core::Error::Parse("Wiki inline output limit exceeded".into())
-                    })?;
+                    *copied = copied
+                        .checked_sub(id.len() as u64)
+                        .ok_or_else(|| crate::parse_err("Wiki inline output limit exceeded"))?;
                     parent.items.push(Inline::span(
                         Attr {
                             id,
@@ -590,9 +588,9 @@ fn link_parts(dialect: Dialect, content: &str) -> Option<(Attr, &str, Option<&st
 
 fn vim_target(text: &str) -> String {
     if let Some(rest) = text.strip_prefix("local:") {
-        format!("file:{rest}")
+        weavon_data::concat2("file:", rest)
     } else if let Some(rest) = text.strip_prefix("diary:") {
-        format!("diary/{rest}")
+        weavon_data::concat2("diary/", rest)
     } else {
         text.into()
     }
@@ -715,7 +713,7 @@ fn tag_inlines(text: &str, tag_at_end: bool) -> Option<(usize, Vec<Inline>)> {
         }
         items.push(Inline::span(
             Attr {
-                id: format!("-{tag}").into(),
+                id: weavon_data::concat2("-", tag).into(),
                 ..Attr::default()
             },
             vec![Inline::Str(Default::default())],

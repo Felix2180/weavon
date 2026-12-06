@@ -446,7 +446,7 @@ impl Renderer<'_> {
         } else if attr.id.is_empty() {
             vec![format!("{}{number}", field_name.to_lowercase())]
         } else {
-            vec![format!("ref_{}", attr.id)]
+            vec![weavon_data::concat2("ref_", &(attr.id))]
         };
         self.open_paragraph(out, &mut flow, None);
         let bookmarks: Vec<_> = names.iter().map(|name| self.bookmark(out, name)).collect();
@@ -635,5 +635,5 @@ fn pandoc_grid_width(fraction: f64) -> f64 {
 }
 
 fn table_limit() -> Error {
-    Error::Parse("DOCX table exceeds the cell limit.".into())
+    crate::writer::parse_err("DOCX table exceeds the cell limit.")
 }

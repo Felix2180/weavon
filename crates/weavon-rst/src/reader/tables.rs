@@ -226,22 +226,19 @@ impl Parser<'_> {
                     cell.push(line.with(if text.trim() == "\\" { "" } else { text }));
                 }
             }
-            let cells = contents
-                .into_iter()
-                .zip(spans)
-                .map(|(content, (left, right))| {
-                    let margin = content
-                        .iter()
-                        .filter(|line| !line.blank())
-                        .map(|line| line.indent())
-                        .min()
-                        .unwrap_or(0);
-                    let content: Vec<_> = content.iter().map(|line| line.cut(margin)).collect();
-                    let mut cell = self.parse_cell(&content, depth + 1)?;
-                    cell.col_span = (right - left) as i64;
-                    Ok(cell)
-                })
-                .collect::<Result<_>>()?;
+            let mut cells = Vec::with_capacity(contents.len());
+            for (content, (left, right)) in contents.into_iter().zip(spans) {
+                let margin = content
+                    .iter()
+                    .filter(|line| !line.blank())
+                    .map(|line| line.indent())
+                    .min()
+                    .unwrap_or(0);
+                let content: Vec<_> = content.iter().map(|line| line.cut(margin)).collect();
+                let mut cell = self.parse_cell(&content, depth + 1)?;
+                cell.col_span = (right - left) as i64;
+                cells.push(cell);
+            }
             rows.push(Row {
                 cells,
                 ..Row::default()

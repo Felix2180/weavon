@@ -1,5 +1,5 @@
 use weavon_ast::{Block, Cell, ColSpec, ListAttributes, Row, Table, TableBody};
-use weavon_core::{Error, Result};
+use weavon_core::Result;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ListItem {
@@ -109,14 +109,14 @@ impl Budget {
         parents
             .checked_add(child)
             .filter(|&depth| depth <= self.depth)
-            .ok_or_else(|| Error::App("The RTF nesting limit was exceeded.".into()))
+            .ok_or_else(|| crate::app_err("The RTF nesting limit was exceeded."))
     }
 
     fn cells(&mut self, count: usize) -> Result<()> {
         self.cells_left = self
             .cells_left
             .checked_sub(count)
-            .ok_or_else(|| Error::App("The RTF table cell limit was exceeded.".into()))?;
+            .ok_or_else(|| crate::app_err("The RTF table cell limit was exceeded."))?;
         Ok(())
     }
 }
@@ -135,7 +135,7 @@ impl Flow {
 
     fn enter(&mut self, level: usize, budget: &mut Budget) -> Result<()> {
         if level > budget.depth {
-            return Err(Error::App("RTF tables are nested too deeply.".into()));
+            return Err(crate::app_err("RTF tables are nested too deeply."));
         }
         while self.tables.last().is_some_and(|table| table.level > level) {
             self.close_table(budget)?;
@@ -222,7 +222,7 @@ impl Flow {
             .columns
             .checked_mul(table.rows.len())
             .and_then(|total| total.checked_sub(table.counted_cells))
-            .ok_or_else(|| Error::App("The RTF table cell limit was exceeded.".into()))?;
+            .ok_or_else(|| crate::app_err("The RTF table cell limit was exceeded."))?;
         budget.cells(padding.saturating_add(table.columns))?;
         for row in &mut table.rows {
             row.cells.resize_with(table.columns, Cell::default);

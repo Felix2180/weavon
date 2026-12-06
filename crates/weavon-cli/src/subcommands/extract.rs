@@ -20,42 +20,10 @@ use crate::convert::is_http_url;
 use super::args::{Arg, Args};
 use super::document::{LoadOptions, load_bytes, note, read_bytes, write_output};
 
-pub(super) const USAGE: &str = "\
-Usage: weavon extract INPUT [OPTIONS]
+const OPTIONS: &str =
+    "from output to format max-tokens overlap clean main-content ocr allow-network timeout";
 
-Extracts clean Markdown, JSON, or RAG chunks from a document or URL.
-
-Options:
-  -f, --from FORMAT       The input format.
-  -o, --output PATH       Write the result to PATH.
-  -t, --to FORMAT         Output format: markdown (default), llm-markdown, json, or chunks
-                          (--format is accepted as an alias).
-      --max-tokens N      Largest chunk size estimate for chunks output.
-      --overlap N         Number of tokens that each chunk repeats.
-      --clean             Remove markup from the document.
-      --main-content      Extract the main article of an HTML page.
-      --allow-network     Permit HTTP and HTTPS input.
-      --timeout SECS      Time limit in seconds (default: 30).
-      --ocr CMD           Run CMD for scanned PDF pages (reads PDF from stdin with
-                          WEAVON_OCR_PAGE, WEAVON_OCR_WIDTH_PT, WEAVON_OCR_HEIGHT_PT,
-                          and WEAVON_OCR_IMAGE_COUNT).
-  -h, --help              Show this text.
-";
-
-const OPTIONS: &[&str] = &[
-    "from",
-    "output",
-    "to",
-    "format",
-    "max-tokens",
-    "overlap",
-    "clean",
-    "main-content",
-    "ocr",
-    "allow-network",
-    "timeout",
-];
-
+#[inline(never)]
 pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let mut args = Args::new("extract", OPTIONS, arguments);
     let mut load = LoadOptions::default();
@@ -91,15 +59,15 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         format.as_str(),
         "markdown" | "llm-markdown" | "json" | "chunks"
     ) {
-        return Err(Error::Option(
-            "Use markdown, llm-markdown, json or chunks with --format.".into(),
+        return Err(crate::opt_err(
+            "Use markdown, llm-markdown, json or chunks with --format.",
         ));
     }
-    let input = input.ok_or_else(|| Error::Option("Specify an input for extract.".into()))?;
+    let input = input.ok_or_else(|| crate::opt_err("Specify an input for extract."))?;
     let deadline = Instant::now()
         .checked_add(Duration::from_secs(timeout as u64))
         .filter(|_| timeout != 0)
-        .ok_or_else(|| Error::Option("Specify a positive timeout in seconds.".into()))?;
+        .ok_or_else(|| crate::opt_err("Specify a positive timeout in seconds."))?;
     let host: Box<dyn Host> = if is_http_url(&input) {
         if !allow_network
             || crate::native::offline_env_enabled(
@@ -108,8 +76,8 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                     .as_deref(),
             )
         {
-            return Err(Error::Option(
-                "Use --allow-network and disable offline mode for URL input.".into(),
+            return Err(crate::opt_err(
+                "Use --allow-network and disable offline mode for URL input.",
             ));
         }
         Box::new(RemoteHost(deadline))
@@ -194,7 +162,7 @@ fn read_document(
         });
         let spec = formats::format_spec_with_mode(format, CompatMode::Native);
         if spec.name != "pdf" {
-            return Err(Error::Option("Use --ocr with PDF input.".into()));
+            return Err(crate::opt_err("Use --ocr with PDF input."));
         }
         let mut options = ReaderOptions::default();
         options.extensions = spec.extensions_with_mode(CompatMode::Native)?;
@@ -321,8 +289,7 @@ fn command_words(command: &str) -> Result<Vec<Text>> {
     let mut quote = None;
     let mut started = false;
     let mut chars = command.chars();
-    let invalid =
-        || Error::Option("Specify an OCR executable and correctly quoted arguments.".into());
+    let invalid = || crate::opt_err("Specify an OCR executable and correctly quoted arguments.");
     while let Some(ch) = chars.next() {
         match (ch, quote) {
             ('\\', None | Some('"')) => word.push(chars.next().ok_or_else(invalid)?),
@@ -366,7 +333,7 @@ fn markdown(doc: &Pandoc, writer_name: &str, clean: bool, context: &mut Context)
     options.wrap_text = weavon::WrapOption::WrapNone;
     let bytes = writer.write(doc, &options, context)?.into_bytes();
     String::from_utf8(bytes)
-        .map_err(|_| Error::App("The Markdown writer returned invalid UTF-8.".into()))
+        .map_err(|_| crate::app_err("The Markdown writer returned invalid UTF-8."))
 }
 
 fn extraction_json(doc: &Pandoc, format: &str, markdown: &str, context: &Context) -> String {
@@ -477,7 +444,12 @@ fn extraction_json(doc: &Pandoc, format: &str, markdown: &str, context: &Context
     result
 }
 
-fn rows<'a>(w: &mut JsonWriter, rows: impl Iterator<Item = &'a Row>) {
+fn rows<'a>(w: &mut JsonWriter, mut rows: impl Iterator<Item = &'a Row>) {
+    rows_dyn(w, &mut rows);
+}
+
+#[inline(never)]
+fn rows_dyn(w: &mut JsonWriter, rows: &mut dyn Iterator<Item = &Row>) {
     w.array(|w| {
         for row in rows {
             w.item(|w| {

@@ -75,7 +75,7 @@ impl<'doc> Renderer<'_, 'doc> {
                 "tab(@);"
             },
         );
-        line(out, &format!("{columns}."));
+        line(out, &weavon_data::concat2(&columns, "."));
         let mut occupancy = vec![0; widths.len()];
         for (index, row) in head.iter().chain(rows).enumerate() {
             self.row(

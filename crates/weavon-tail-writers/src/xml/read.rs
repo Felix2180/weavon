@@ -90,11 +90,17 @@ fn drop_nodes(mut nodes: Vec<XmlNode>) {
     }
 }
 
-fn error(message: impl AsRef<str>) -> Error {
+#[cold]
+#[inline(never)]
+fn error_str(message: &str) -> Error {
     Error::Xml {
         file: Text::default(),
-        message: message.as_ref().into(),
+        message: message.into(),
     }
+}
+
+fn error(message: impl AsRef<str>) -> Error {
+    error_str(message.as_ref())
 }
 
 fn decode(nodes: &[XmlNode], max_depth: usize, budget: &mut usize) -> Result<Vec<Value>> {
@@ -281,7 +287,7 @@ fn attrs(element: &XmlElement, fields: &[&str]) -> Attr {
                 (
                     name.prefix.as_ref().map_or_else(
                         || name.local.clone(),
-                        |p| format!("{p}:{}", name.local).into(),
+                        |p| weavon_data::concat3(p, ":", &(name.local)).into(),
                     ),
                     value.clone(),
                 )
@@ -328,15 +334,25 @@ fn list_attrs(element: &XmlElement) -> ListAttributes {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn expected_err(kind: &str) -> Error {
+    error_str(&weavon_data::concat2("expected ", kind))
+}
+
 fn collect<T>(
     values: Vec<Value>,
     kind: &str,
     extract: impl Fn(Value) -> Option<T>,
 ) -> Result<Vec<T>> {
-    values
-        .into_iter()
-        .map(|value| extract(value).ok_or_else(|| error(format!("expected {kind}"))))
-        .collect()
+    let mut out = Vec::with_capacity(values.len());
+    for value in values {
+        match extract(value) {
+            Some(item) => out.push(item),
+            None => return Err(expected_err(kind)),
+        }
+    }
+    Ok(out)
 }
 
 fn blocks(values: Vec<Value>) -> Result<Vec<Block>> {
@@ -372,21 +388,24 @@ fn text(values: Vec<Value>) -> Result<Text> {
 }
 
 fn entries_map(values: Vec<Value>) -> Result<BTreeMap<Text, MetaValue>> {
-    Ok(collect(values, "metadata entries", |value| {
+    let pairs = collect(values, "metadata entries", |value| {
         if let Value::Entry(key, meta) = value {
             Some((key, meta))
         } else {
             None
         }
-    })?
-    .into_iter()
-    .collect())
+    })?;
+    let mut map = BTreeMap::new();
+    for (key, meta) in pairs {
+        map.insert(key, meta);
+    }
+    Ok(map)
 }
 
 fn part(value: Value, name: &str) -> Result<Vec<Value>> {
     match value {
         Value::Part(tag, children) if tag == name => Ok(children),
-        _ => Err(error(format!("expected {name}"))),
+        _ => Err(error(weavon_data::concat2("expected ", name))),
     }
 }
 
@@ -417,17 +436,18 @@ fn build(element: &XmlElement, mut children: Vec<Value>, budget: &mut usize) -> 
         "Div" => Value::Block(Block::div(attrs(element, &[]), blocks(children)?)),
         "BlockQuote" => Value::Block(Block::BlockQuote(blocks(children)?)),
         "HorizontalRule" => Value::Block(Block::HorizontalRule),
-        "LineBlock" => Value::Block(Block::LineBlock(
-            children
-                .into_iter()
-                .map(|value| inlines(part(value, "line")?))
-                .collect::<Result<_>>()?,
-        )),
+        "LineBlock" => {
+            let mut lines = Vec::with_capacity(children.len());
+            for value in children {
+                lines.push(inlines(part(value, "line")?)?);
+            }
+            Value::Block(Block::LineBlock(lines))
+        }
         "BulletList" | "OrderedList" => {
-            let items = children
-                .into_iter()
-                .map(|value| blocks(part(value, "item")?))
-                .collect::<Result<_>>()?;
+            let mut items = Vec::with_capacity(children.len());
+            for value in children {
+                items.push(blocks(part(value, "item")?)?);
+            }
             Value::Block(if name == "BulletList" {
                 Block::BulletList(items)
             } else {
@@ -435,19 +455,18 @@ fn build(element: &XmlElement, mut children: Vec<Value>, budget: &mut usize) -> 
             })
         }
         "DefinitionList" => {
-            let items = children
-                .into_iter()
-                .map(|value| {
-                    let mut item = part(value, "item")?.into_iter();
-                    let term = item
-                        .next()
-                        .map_or_else(|| Ok(Vec::new()), |value| inlines(part(value, "term")?))?;
-                    let defs = item
-                        .map(|value| blocks(part(value, "def")?))
-                        .collect::<Result<_>>()?;
-                    Ok((term, defs))
-                })
-                .collect::<Result<_>>()?;
+            let mut items = Vec::with_capacity(children.len());
+            for value in children {
+                let mut item = part(value, "item")?.into_iter();
+                let term = item
+                    .next()
+                    .map_or_else(|| Ok(Vec::new()), |value| inlines(part(value, "term")?))?;
+                let mut defs = Vec::new();
+                for value in item {
+                    defs.push(blocks(part(value, "def")?)?);
+                }
+                items.push((term, defs));
+            }
             Value::Block(Block::DefinitionList(items))
         }
         "Figure" => {

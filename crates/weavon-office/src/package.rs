@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 
 use weavon_archive::opc::{self, Relationship};
@@ -26,7 +25,7 @@ enum PackageSource<'a> {
 impl<'a> Package<'a> {
     pub fn open(bytes: &'a [u8], limits: &Limits, format: &'static str) -> Result<Self> {
         Self::open_with_error(bytes, limits, format, |error| {
-            Error::Parse(format!("Failed to parse {format}: {error}").into())
+            crate::parse_err_fmt(format_args!("Failed to parse {format}: {error}"))
         })
     }
 
@@ -67,7 +66,13 @@ impl<'a> Package<'a> {
     }
 
     pub fn error(&self, message: impl std::fmt::Display) -> Error {
-        Error::Parse(format!("Failed to parse {}: {message}", self.format).into())
+        self.error_fmt(format_args!("{message}"))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn error_fmt(&self, message: std::fmt::Arguments<'_>) -> Error {
+        crate::parse_err_fmt(format_args!("Failed to parse {}: {message}", self.format))
     }
 
     pub fn read(&mut self, name: &str) -> Result<Vec<u8>> {
@@ -135,11 +140,29 @@ impl Drop for PartXml {
     }
 }
 
-pub(crate) fn rel_index(relationships: Vec<Relationship>) -> HashMap<String, Relationship> {
-    relationships
-        .into_iter()
-        .map(|rel| (rel.id.to_string(), rel))
-        .collect()
+pub(crate) struct RelIndex(Vec<(String, Relationship)>);
+
+impl RelIndex {
+    pub(crate) fn get(&self, id: &str) -> Option<&Relationship> {
+        self.0.iter().find(|(k, _)| k == id).map(|(_, v)| v)
+    }
+
+    pub(crate) fn values(&self) -> impl Iterator<Item = &Relationship> {
+        self.0.iter().map(|(_, v)| v)
+    }
+}
+
+pub(crate) fn rel_index(relationships: Vec<Relationship>) -> RelIndex {
+    let mut entries: Vec<(String, Relationship)> = Vec::with_capacity(relationships.len());
+    for rel in relationships {
+        let key = rel.id.to_string();
+        if let Some((_, slot)) = entries.iter_mut().find(|(k, _)| k == &key) {
+            *slot = rel;
+        } else {
+            entries.push((key, rel));
+        }
+    }
+    RelIndex(entries)
 }
 
 pub(crate) fn rel_kind(rel: &Relationship, kind: &str) -> bool {
@@ -164,6 +187,11 @@ pub(crate) fn rel_attr<'a>(element: &'a XmlElement, name: &str) -> Option<&'a st
 
 pub(crate) fn table(columns: usize, rows: impl IntoIterator<Item = Row>) -> Block {
     let mut rows = rows.into_iter();
+    table_dyn(columns, &mut rows)
+}
+
+#[inline(never)]
+fn table_dyn(columns: usize, rows: &mut dyn Iterator<Item = Row>) -> Block {
     Block::Table(Box::new(Table {
         col_specs: vec![ColSpec::default(); columns],
         head: TableHead {

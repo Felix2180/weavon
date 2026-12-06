@@ -26,7 +26,7 @@ pub(super) fn documents(
     let mut nav = format!("<{nav_tag}{toc_attrs} id=\"toc\"><h1 id=\"toc-title\">{title}</h1>");
     let cover_meta = cover.map_or_else(String::new, |source| {
         let id = escape(&file_id(crate::path::basename(source)));
-        format!("    <meta name=\"cover\" content=\"{id}\" />\n")
+        weavon_data::concat3("    <meta name=\"cover\" content=\"", &id, "\" />\n")
     });
     let mut ncx = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ncx version=\"2005-1\" xmlns=\"http://www.daisy.org/z3986/2005/ncx/\">\n  <head>\n    <meta name=\"dtb:uid\" content=\"{uid}\" />\n    <meta name=\"dtb:depth\" content=\"1\" />\n    <meta name=\"dtb:totalPageCount\" content=\"0\" />\n    <meta name=\"dtb:maxPageNumber\" content=\"0\" />\n{cover_meta}  </head>\n  <docTitle>\n    <text>{title}</text>\n  </docTitle>\n  <navMap>\n"

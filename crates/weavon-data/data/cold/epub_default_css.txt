@@ -1,0 +1,7 @@
+body { line-height: 1.4; margin: 5%; }
+img, svg { max-width: 100%; }
+pre { white-space: pre-wrap; }
+table { border-collapse: collapse; }
+th, td { padding: .25em; }
+.titlepage, #cover-image { text-align: center; }
+ol.toc { list-style-type: none; padding-left: 1.25em; }

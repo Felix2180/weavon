@@ -28,7 +28,11 @@ enum Kind {
 }
 
 fn text(content: impl Into<String>) -> Doc {
-    let content = content.into();
+    text_inner(content.into())
+}
+
+#[inline(never)]
+fn text_inner(content: String) -> Doc {
     Doc {
         width: content.len(),
         kind: Kind::Text(content),

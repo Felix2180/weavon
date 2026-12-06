@@ -29,7 +29,7 @@ impl Renderer<'_> {
             if table.col_specs.len() == 1 {
                 widths.push(',');
             }
-            format!("({widths})")
+            weavon_data::concat3("(", &widths, ")")
         };
         let align = table
             .col_specs
@@ -38,12 +38,12 @@ impl Renderer<'_> {
             .collect::<Vec<_>>()
             .join(",");
         let mut rows = vec![
-            literal(format!("columns: {columns},")),
+            literal(weavon_data::concat3("columns: ", &columns, ",")),
             cr(),
-            literal(format!("align: ({align},),")),
+            literal(weavon_data::concat3("align: (", &align, ",),")),
         ];
         for param in params {
-            rows.extend([cr(), literal(format!("{param},"))]);
+            rows.extend([cr(), literal(weavon_data::concat2(&param, ","))]);
         }
         if !table.head.rows.is_empty() {
             rows.extend([
@@ -90,7 +90,7 @@ impl Renderer<'_> {
             let table_doc = nest(
                 2,
                 hcat([
-                    literal(format!("align(center)[{rules}#")),
+                    literal(weavon_data::concat3("align(center)[", &rules, "#")),
                     content,
                     literal("]"),
                 ]),
@@ -111,7 +111,7 @@ impl Renderer<'_> {
                 table_doc,
                 cr(),
                 caption,
-                literal(format!("  , kind: {kind}\n  )")),
+                literal(weavon_data::concat3("  , kind: ", kind, "\n  )")),
             ])
         } else if rules.is_empty() {
             surround("#", content, "")
@@ -145,9 +145,9 @@ impl Renderer<'_> {
                 if cell.align != Alignment::AlignDefault {
                     let align = alignment(cell.align);
                     if let Some(arg) = args.iter_mut().find(|arg| arg.starts_with("align: ")) {
-                        arg.push_str(&format!(" + {align}"));
+                        arg.push_str(&weavon_data::concat2(" + ", align));
                     } else {
-                        args.push(format!("align: {align}"));
+                        args.push(weavon_data::concat2("align: ", align));
                     }
                 }
                 let mut body = if let [Block::Plain(xs)] = cell.content.as_slice() {
@@ -161,7 +161,7 @@ impl Renderer<'_> {
                 let head = if args.is_empty() {
                     "[".into()
                 } else {
-                    format!("table.cell({})[", args.join(", "))
+                    weavon_data::concat3("table.cell(", &(args.join(", ")), ")[")
                 };
                 docs.push(surround(head, body, "],"));
             }

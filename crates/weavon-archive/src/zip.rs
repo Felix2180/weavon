@@ -197,14 +197,26 @@ impl fmt::Display for ArchiveError {
 
 impl std::error::Error for ArchiveError {}
 
-fn corrupt(name: &str, detail: impl Into<Text>) -> ArchiveError {
+fn corrupt(name: &str, detail: impl AsRef<str>) -> ArchiveError {
+    corrupt_str(name, detail.as_ref())
+}
+
+#[cold]
+#[inline(never)]
+fn corrupt_str(name: &str, detail: &str) -> ArchiveError {
     ArchiveError::Corrupt {
         name: name.into(),
         detail: detail.into(),
     }
 }
 
-fn write_error(detail: impl Into<Text>) -> ArchiveError {
+fn write_error(detail: impl AsRef<str>) -> ArchiveError {
+    write_error_str(detail.as_ref())
+}
+
+#[cold]
+#[inline(never)]
+fn write_error_str(detail: &str) -> ArchiveError {
     ArchiveError::Write {
         detail: detail.into(),
     }
@@ -302,18 +314,22 @@ fn extra_field(extra: &[u8], id: u16) -> Option<&[u8]> {
 
 /// Yields each end-of-central-directory signature position in the last
 /// 65,535 + 22 bytes whose comment length fits the input, from the end.
-fn eocd_candidates(bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
+fn next_eocd(bytes: &[u8], cursor: &mut Option<usize>, first: usize) -> Option<usize> {
+    while let Some(pos) = *cursor {
+        *cursor = (pos > first).then(|| pos - 1);
+        if le_u32(bytes, pos) == Some(EOCD_SIG)
+            && le_u16(bytes, pos + 20)
+                .is_some_and(|len| usize::from(len) <= bytes.len() - pos - EOCD_LEN)
+        {
+            return Some(pos);
+        }
+    }
+    None
+}
+
+fn eocd_start(bytes: &[u8]) -> (Option<usize>, usize) {
     let first = bytes.len().saturating_sub(EOCD_LEN + MAX_COMMENT_LEN);
-    bytes
-        .len()
-        .checked_sub(EOCD_LEN)
-        .into_iter()
-        .flat_map(move |last| (first..=last).rev())
-        .filter(move |&pos| {
-            le_u32(bytes, pos) == Some(EOCD_SIG)
-                && le_u16(bytes, pos + 20)
-                    .is_some_and(|len| usize::from(len) <= bytes.len() - pos - EOCD_LEN)
-        })
+    (bytes.len().checked_sub(EOCD_LEN), first)
 }
 
 /// Returns the position of the ZIP64 end-of-central-directory record that the
@@ -334,7 +350,8 @@ fn zip64_eocd(bytes: &[u8], eocd: usize) -> Option<usize> {
 /// entry count of every candidate before the central directory is parsed,
 /// preventing unbounded allocation on crafted archives.
 fn precheck_eocd_entry_count(bytes: &[u8], max_entries: usize) -> Result<(), ArchiveError> {
-    for eocd in eocd_candidates(bytes) {
+    let (mut cursor, first) = eocd_start(bytes);
+    while let Some(eocd) = next_eocd(bytes, &mut cursor, first) {
         let declared = match zip64_eocd(bytes, eocd) {
             Some(record) => le_u64(bytes, record + 24)
                 .unwrap_or(0)
@@ -539,10 +556,18 @@ impl<'a> Archive<'a> {
                 .min(size.saturating_mul(ratio).max(RATIO_CHECK_MIN_BYTES));
         }
         precheck_eocd_entry_count(bytes, limits.max_entries)?;
-        let Directory { mut entries, start } = eocd_candidates(bytes)
-            .take(MAX_EOCD_ATTEMPTS)
-            .find_map(|eocd| parse_directory(bytes, eocd))
-            .ok_or(ArchiveError::NoCentralDirectory)?;
+        let (mut cursor, first) = eocd_start(bytes);
+        let mut directory = None;
+        for _ in 0..MAX_EOCD_ATTEMPTS {
+            let Some(eocd) = next_eocd(bytes, &mut cursor, first) else {
+                break;
+            };
+            if let Some(dir) = parse_directory(bytes, eocd) {
+                directory = Some(dir);
+                break;
+            }
+        }
+        let Directory { mut entries, start } = directory.ok_or(ArchiveError::NoCentralDirectory)?;
         let count = entries.len();
         if count > limits.max_entries {
             return Err(ArchiveError::TooManyEntries {

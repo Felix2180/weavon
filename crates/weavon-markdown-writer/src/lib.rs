@@ -226,7 +226,7 @@ pub(crate) struct W<'a> {
     pub note_count: usize,
     /// The [`note_key`] of each note directly inside the notes that are
     /// being written.
-    pub note_keys: std::collections::HashSet<usize>,
+    pub note_keys: Vec<usize>,
     /// The link references that wait for output.
     pub refs: Vec<LinkRef>,
     pub depth: usize,
@@ -257,9 +257,9 @@ pub(crate) struct W<'a> {
     /// The text labels of the link references, as [`reference_key`] gives
     /// them, with each target of the label and its number: 0 for the
     /// target of the text label, else the number of its numbered label.
-    pub ref_index: std::collections::HashMap<Text, std::collections::HashMap<RefKey, u64>>,
+    pub ref_index: Vec<(Text, Vec<(RefKey, u64)>)>,
     /// The label of each target in `refs`.
-    pub pending_targets: std::collections::HashMap<RefKey, Text>,
+    pub pending_targets: Vec<(RefKey, Text)>,
     /// The first number that can be free for a numbered reference label.
     pub next_ref_number: u64,
     /// The number of enclosing list items.
@@ -273,7 +273,7 @@ pub(crate) struct W<'a> {
     pub heading_ids: weavon_core::shared::IdentifierSet,
     /// The edge-space results of lists inside the delimited elements that
     /// are being written, by address, length and side of the list.
-    pub edge_memo: std::collections::HashMap<(usize, usize, bool), bool>,
+    pub edge_memo: Vec<((usize, usize, bool), bool)>,
     /// The keys of `edge_memo` in the order of insertion, so that each
     /// delimited element removes its own keys at its end.
     pub edge_keys: Vec<(usize, usize, bool)>,
@@ -301,7 +301,7 @@ impl<'a> W<'a> {
             ext: opts.extensions,
             notes: Vec::new(),
             note_count: 0,
-            note_keys: std::collections::HashSet::new(),
+            note_keys: Vec::new(),
             refs: Vec::new(),
             depth: 0,
             max_depth,
@@ -318,13 +318,13 @@ impl<'a> W<'a> {
             upper: false,
             in_script: false,
             breaks_as_spaces: false,
-            ref_index: std::collections::HashMap::new(),
-            pending_targets: std::collections::HashMap::new(),
+            ref_index: Vec::new(),
+            pending_targets: Vec::new(),
             next_ref_number: 1,
             cut_list: (false, false),
             cut_edges: (false, false),
             heading_ids: weavon_core::shared::IdentifierSet::new(),
-            edge_memo: std::collections::HashMap::new(),
+            edge_memo: Vec::new(),
             edge_keys: Vec::new(),
             in_critic_highlight: false,
             round_trip: false,
@@ -426,7 +426,7 @@ impl<'a> W<'a> {
     fn pending_notes_and_refs(&mut self) -> Result<Doc> {
         let mut notes_doc = empty();
         let first: Vec<PendingNote> = std::mem::take(&mut self.notes);
-        self.note_generation(&std::collections::HashMap::new(), first, &mut notes_doc)?;
+        self.note_generation(&[], first, &mut notes_doc)?;
         let refs = std::mem::take(&mut self.refs);
         self.pending_targets.clear();
         let mut refs_doc = empty();
@@ -451,7 +451,7 @@ impl<'a> W<'a> {
     /// generation, and each generation is at least one level deeper.
     fn note_generation(
         &mut self,
-        outer: &std::collections::HashMap<usize, &[Block]>,
+        outer: &[(usize, &[Block])],
         notes: Vec<PendingNote>,
         out: &mut Doc,
     ) -> Result<()> {
@@ -474,16 +474,22 @@ impl<'a> W<'a> {
         for (key, state) in sources {
             let blocks = match key {
                 None => copy.next().map(Vec::as_slice),
-                Some(key) => outer.get(&key).copied(),
+                Some(key) => outer.iter().rev().find(|(k, _)| *k == key).map(|(_, b)| *b),
             };
             let blocks = blocks.ok_or_else(|| Error::App(Text::from("A waiting note is lost")))?;
             items.push((blocks, state));
         }
-        let inner: std::collections::HashMap<usize, &[Block]> = items
-            .iter()
-            .flat_map(|(blocks, _)| outer_notes(blocks))
-            .collect();
-        let saved_keys = std::mem::replace(&mut self.note_keys, inner.keys().copied().collect());
+        let mut inner: Vec<(usize, &[Block])> = Vec::new();
+        let mut next_keys = Vec::new();
+        for (blocks, _) in &items {
+            for (k, b) in outer_notes(blocks) {
+                if !next_keys.contains(&k) {
+                    next_keys.push(k);
+                }
+                inner.push((k, b));
+            }
+        }
+        let saved_keys = std::mem::replace(&mut self.note_keys, next_keys);
         let mut result = Ok(());
         for (blocks, state) in &items {
             match self.note_item(blocks, state) {

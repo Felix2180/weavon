@@ -205,34 +205,46 @@ struct Accept<'a> {
 }
 
 fn accept_fields(request: &Request) -> Vec<Accept<'_>> {
-    request
-        .headers("accept")
-        .flat_map(|value| value.split(','))
-        .filter_map(|item| {
+    let mut out = Vec::new();
+    for value in request.headers("accept") {
+        for item in value.split(',') {
             let mut parts = item.split(';');
-            let media = parts.next()?.trim();
+            let Some(media) = parts.next().map(str::trim) else {
+                continue;
+            };
             let mut quality = 1.0;
             let mut utf8 = false;
+            let mut ok = true;
             for parameter in parts {
-                let (name, value) = parameter.trim().split_once('=')?;
+                let Some((name, value)) = parameter.trim().split_once('=') else {
+                    ok = false;
+                    break;
+                };
                 if name.trim().eq_ignore_ascii_case("q") {
-                    quality = value.trim().parse().ok()?;
+                    match value.trim().parse() {
+                        Ok(q) => quality = q,
+                        Err(_) => ok = false,
+                    }
                     break;
                 }
                 if !name.trim().eq_ignore_ascii_case("charset")
                     || !value.trim().trim_matches('"').eq_ignore_ascii_case("utf-8")
                 {
-                    return None;
+                    ok = false;
+                    break;
                 }
                 utf8 = true;
             }
-            (0.0..=1.0).contains(&quality).then_some(Accept {
-                media,
-                quality,
-                utf8,
-            })
-        })
-        .collect()
+            if ok && (0.0..=1.0).contains(&quality) {
+                out.push(Accept {
+                    media,
+                    quality,
+                    utf8,
+                });
+            }
+        }
+    }
+    out
 }
 
 fn specificity(media: &str, offer: &str) -> Option<u8> {
@@ -483,28 +495,38 @@ fn batch_response(body: &[u8], item_ranges: &[(usize, usize)], scope: &Scope) ->
 
 fn babelmark(query: &str, scope: &Scope) -> Response {
     let limit = scope.limits.max_response_bytes;
-    let mut known = std::collections::BTreeMap::new();
+    let mut text_val: Option<Option<String>> = None;
+    let mut from_val: Option<Option<String>> = None;
+    let mut to_val: Option<Option<String>> = None;
+    let mut standalone_val: Option<Option<String>> = None;
     for pair in query.split('&') {
         let (key, value) = pair
             .split_once('=')
             .map_or((pair, None), |(key, value)| (key, Some(value)));
         let key = form_decode(key);
-        if matches!(key.as_str(), "text" | "from" | "to" | "standalone") {
-            known.entry(key).or_insert_with(|| value.map(form_decode));
+        let slot = match key.as_str() {
+            "text" => &mut text_val,
+            "from" => &mut from_val,
+            "to" => &mut to_val,
+            "standalone" => &mut standalone_val,
+            _ => continue,
+        };
+        if slot.is_none() {
+            *slot = Some(value.map(form_decode));
         }
     }
-    let Some(text) = known.get("text").and_then(Option::as_deref) else {
+    let Some(text) = text_val.as_ref().and_then(Option::as_deref) else {
         return error_response(400, "Query parameter text is required");
     };
     let mut params = Params::new(text);
-    if let Some(Some(from)) = known.get("from") {
+    if let Some(from) = from_val.as_ref().and_then(Option::as_deref) {
         params.from = from;
     }
-    if let Some(Some(to)) = known.get("to") {
+    if let Some(to) = to_val.as_ref().and_then(Option::as_deref) {
         params.to = to;
     }
-    params.reader.standalone = known
-        .get("standalone")
+    params.reader.standalone = standalone_val
+        .as_ref()
         .is_some_and(|value| matches!(value.as_deref(), None | Some("" | "1" | "true")));
     match convert::convert(
         params,
@@ -647,6 +669,16 @@ fn error_response(status: u16, body: impl Into<Vec<u8>>) -> Response {
 }
 
 fn json_response(limit: usize, write: impl FnOnce(&mut JsonWriter)) -> Response {
+    let mut write = Some(write);
+    json_response_dyn(limit, &mut |w| {
+        if let Some(f) = write.take() {
+            f(w);
+        }
+    })
+}
+
+#[inline(never)]
+fn json_response_dyn(limit: usize, write: &mut dyn FnMut(&mut JsonWriter)) -> Response {
     let mut writer = JsonWriter::new();
     write(&mut writer);
     let body = writer.into_string();

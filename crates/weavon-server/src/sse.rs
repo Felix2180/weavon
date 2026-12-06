@@ -19,7 +19,7 @@ pub fn event(name: Option<&str>, id: Option<&str>, data: &str) -> String {
     let mut out = String::with_capacity(data.len() + 32);
     for (field, value) in [("event", name), ("id", id)] {
         if let Some(value) = value.filter(|v| !v.contains(['\r', '\n'])) {
-            out.push_str(&format!("{field}: {value}\n"));
+            out.push_str(&weavon_data::concat4(field, ": ", value, "\n"));
         }
     }
     let normalized = data.replace("\r\n", "\n");
@@ -70,7 +70,7 @@ pub fn write_response(
     );
     for (name, value) in headers {
         if !value.contains(['\r', '\n']) {
-            head.push_str(&format!("{name}: {value}\r\n"));
+            head.push_str(&weavon_data::concat4(name, ": ", value, "\r\n"));
         }
     }
     head.push_str("\r\n");
@@ -90,7 +90,7 @@ pub fn write_stream_head(out: &mut dyn Write, headers: &[(&str, &str)]) -> io::R
     );
     for (name, value) in headers {
         if !value.contains(['\r', '\n']) {
-            head.push_str(&format!("{name}: {value}\r\n"));
+            head.push_str(&weavon_data::concat4(name, ": ", value, "\r\n"));
         }
     }
     head.push_str("\r\n");
@@ -151,6 +151,11 @@ pub fn is_loopback_origin(origin: &str) -> bool {
 /// is not a browser) passes. More than one `Origin` fails. An `Origin` must
 /// pass [`is_loopback_origin`].
 pub fn local_request<'a>(host: Option<&str>, mut origins: impl Iterator<Item = &'a str>) -> bool {
+    local_request_dyn(host, &mut origins)
+}
+
+#[inline(never)]
+fn local_request_dyn(host: Option<&str>, origins: &mut dyn Iterator<Item = &str>) -> bool {
     let origin = origins.next();
     host.is_some_and(is_loopback_authority)
         && origins.next().is_none()

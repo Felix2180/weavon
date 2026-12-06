@@ -3,7 +3,6 @@ mod metadata;
 mod nav;
 mod resources;
 
-use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use weavon_archive::media::image_size_and_mime;
@@ -49,7 +48,7 @@ fn write(
         return Err(Error::EpubSubdirectory(subdir.clone()));
     }
     let depth = context.limits.max_nesting_depth.min(tree::STACK_DEPTH);
-    tree::inspect(&doc.blocks, doc.meta.0.values(), depth)?;
+    tree::inspect(&doc.blocks, Some(&doc.meta), depth)?;
     let modern = version == EpubVersion::Epub3;
     let mut metadata = Metadata::new(&doc.meta, options, context, modern)?;
     let custom_template = options.template.is_some();
@@ -291,13 +290,11 @@ fn write(
     for (entry, _) in rendered {
         add(&entry.href, &entry.bytes)?;
     }
-    let last_font: HashMap<_, _> = fonts
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| (&entry.href, index))
-        .collect();
     for (index, entry) in fonts.iter().enumerate() {
-        if last_font.get(&entry.href) == Some(&index) {
+        if !fonts[index + 1..]
+            .iter()
+            .any(|other| other.href == entry.href)
+        {
             add(&entry.href, &entry.bytes)?;
         }
     }
@@ -314,12 +311,17 @@ fn default_template(version: EpubVersion, depth: usize) -> Result<Template> {
     };
     let source =
         weavon_data::default_template(format).ok_or_else(|| Error::NoTemplate(format.into()))?;
-    Template::compile(&format!("default.{format}"), source, depth, &mut |name| {
-        weavon_data::data_file(&format!("templates/{name}"))
-            .and_then(|data| std::str::from_utf8(data).ok())
-            .map(str::to_owned)
-            .ok_or_else(|| Error::CouldNotFindDataFile(name.into()))
-    })
+    Template::compile(
+        &weavon_data::concat2("default.", format),
+        source,
+        depth,
+        &mut |name| {
+            weavon_data::data_file(&weavon_data::concat2("templates/", name))
+                .and_then(|data| std::str::from_utf8(data).ok())
+                .map(str::to_owned)
+                .ok_or_else(|| Error::CouldNotFindDataFile(name.into()))
+        },
+    )
     .map_err(|error| Error::Template(error.to_string().into()))
 }
 
@@ -343,7 +345,7 @@ impl Pages<'_> {
             Val::List(
                 self.styles
                     .iter()
-                    .map(|style| Val::text(format!("{prefix}{}", style.href)))
+                    .map(|style| Val::text(weavon_data::concat2(&*prefix, &(style.href))))
                     .collect(),
             ),
         );
@@ -359,7 +361,7 @@ impl Pages<'_> {
                 }
                 page
             })
-            .ok_or_else(|| Error::App("The EPUB page exceeds the size limit.".into()))
+            .ok_or_else(|| crate::app_err("The EPUB page exceeds the size limit."))
     }
 }
 
@@ -399,23 +401,23 @@ fn metadata_value(
     Ok(match value {
         MetaString(value) => Val::text(path::escape(value)),
         MetaBool(value) => Val::Bool(*value),
-        MetaList(items) => Val::List(
-            items
-                .iter()
-                .map(|item| metadata_value(item, options, context, version))
-                .collect::<Result<_>>()?,
-        ),
-        MetaMap(items) => Val::Map(TemplateContext(
-            items
-                .iter()
-                .map(|(key, item)| {
-                    Ok((
-                        key.to_string(),
-                        metadata_value(item, options, context, version)?,
-                    ))
-                })
-                .collect::<Result<_>>()?,
-        )),
+        MetaList(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(metadata_value(item, options, context, version)?);
+            }
+            Val::List(out)
+        }
+        MetaMap(items) => {
+            let mut map = std::collections::BTreeMap::new();
+            for (key, item) in items {
+                map.insert(
+                    key.to_string(),
+                    metadata_value(item, options, context, version)?,
+                );
+            }
+            Val::Map(TemplateContext(map))
+        }
         MetaInlines(inlines) => Val::text(
             write_epub_chapter(&[Block::Plain(inlines.clone())], options, context, version)?.body,
         ),
@@ -429,7 +431,7 @@ fn chapter_resource(index: usize, page: String) -> Resource {
     let name = chapters::name(index);
     Resource {
         id: name.replace('.', "_"),
-        href: format!("text/{name}"),
+        href: weavon_data::concat2("text/", &name),
         mime: XHTML.into(),
         bytes: page.into_bytes(),
     }
@@ -460,7 +462,7 @@ impl PackageZip {
             .limits
             .max_archive_entries
             .checked_sub(1)
-            .ok_or_else(|| Error::App("The EPUB exceeds the archive entry limit.".into()))?;
+            .ok_or_else(|| crate::app_err("The EPUB exceeds the archive entry limit."))?;
         let mut archive = ArchiveWriter::with_input_limit(context.limits.max_archive_size);
         let timestamp = Some(timestamp);
         archive
@@ -477,7 +479,7 @@ impl PackageZip {
         self.remaining = self
             .remaining
             .checked_sub(1)
-            .ok_or_else(|| Error::App("The EPUB exceeds the archive entry limit.".into()))?;
+            .ok_or_else(|| crate::app_err("The EPUB exceeds the archive entry limit."))?;
         self.archive
             .write_deflated_with_time(name, bytes, self.timestamp)
             .map_err(|error| Error::App(error.to_string().into()))
@@ -539,7 +541,11 @@ impl<'a> PackageDocument<'a> {
             ""
         };
         let language = if self.modern {
-            format!(" xml:lang=\"{}\"", escape_package(&self.metadata.language))
+            weavon_data::concat3(
+                " xml:lang=\"",
+                &(escape_package(&self.metadata.language)),
+                "\"",
+            )
         } else {
             String::new()
         };

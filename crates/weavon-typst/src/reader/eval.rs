@@ -4,7 +4,6 @@ mod markup;
 
 pub(super) use expressions::decode_string;
 
-use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::rc::Rc;
 
@@ -13,7 +12,122 @@ use super::parser;
 use super::parser::{Expr, Kind, Mark};
 use super::*;
 
-pub(super) type Scope<'a> = BTreeMap<Rc<str>, Value<'a>>;
+#[derive(Clone)]
+pub(super) struct VecMap<V>(Vec<(Rc<str>, V)>);
+
+impl<V> Default for VecMap<V> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<V> VecMap<V> {
+    pub(super) fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(super) fn get(&self, key: &str) -> Option<&V> {
+        self.0
+            .iter()
+            .find(|(k, _)| k.as_ref() == key)
+            .map(|(_, v)| v)
+    }
+
+    pub(super) fn insert(&mut self, key: Rc<str>, val: V) -> Option<V> {
+        if let Some((_, existing)) = self.0.iter_mut().find(|(k, _)| *k == key) {
+            Some(std::mem::replace(existing, val))
+        } else {
+            self.0.push((key, val));
+            None
+        }
+    }
+
+    pub(super) fn remove(&mut self, key: &str) -> Option<V> {
+        let pos = self.0.iter().position(|(k, _)| k.as_ref() == key)?;
+        Some(self.0.swap_remove(pos).1)
+    }
+
+    pub(super) fn contains_key(&self, key: &str) -> bool {
+        self.0.iter().any(|(k, _)| k.as_ref() == key)
+    }
+
+    pub(super) fn values(&self) -> impl Iterator<Item = &V> {
+        self.0.iter().map(|(_, v)| v)
+    }
+
+    pub(super) fn into_values(self) -> impl Iterator<Item = V> {
+        self.0.into_iter().map(|(_, v)| v)
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&Rc<str>, &V)> {
+        self.0.iter().map(|(k, v)| (k, v))
+    }
+
+    pub(super) fn entry_or_default(&mut self, key: Rc<str>) -> &mut V
+    where
+        V: Default,
+    {
+        if let Some(pos) = self.0.iter().position(|(k, _)| *k == key) {
+            &mut self.0[pos].1
+        } else {
+            self.0.push((key, V::default()));
+            let last = self.0.len() - 1;
+            &mut self.0[last].1
+        }
+    }
+}
+
+impl<V, const N: usize> From<[(Rc<str>, V); N]> for VecMap<V> {
+    fn from(arr: [(Rc<str>, V); N]) -> Self {
+        let mut map = Self(Vec::with_capacity(N));
+        for (k, v) in arr {
+            map.insert(k, v);
+        }
+        map
+    }
+}
+
+impl<V> Extend<(Rc<str>, V)> for VecMap<V> {
+    fn extend<T: IntoIterator<Item = (Rc<str>, V)>>(&mut self, iter: T) {
+        for (k, v) in iter {
+            self.insert(k, v);
+        }
+    }
+}
+
+impl<V> IntoIterator for VecMap<V> {
+    type Item = (Rc<str>, V);
+    type IntoIter = std::vec::IntoIter<(Rc<str>, V)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+impl<'a, V> IntoIterator for &'a VecMap<V> {
+    type Item = (&'a Rc<str>, &'a V);
+    type IntoIter = std::iter::Map<
+        std::slice::Iter<'a, (Rc<str>, V)>,
+        fn(&'a (Rc<str>, V)) -> (&'a Rc<str>, &'a V),
+    >;
+
+    fn into_iter(self) -> Self::IntoIter {
+        fn pair<V>(item: &(Rc<str>, V)) -> (&Rc<str>, &V) {
+            (&item.0, &item.1)
+        }
+        self.0.iter().map(pair)
+    }
+}
+
+pub(super) type Scope<'a> = VecMap<Value<'a>>;
 type Args<'a> = (Vec<Value<'a>>, Scope<'a>);
 type EvalResult<'a, T> = std::result::Result<T, Interrupt<'a>>;
 
@@ -195,7 +309,7 @@ pub(super) struct Evaluator<'a, 'c> {
     options: &'c ReaderOptions,
     pub context: &'c mut Context,
     pub meta: Meta,
-    pub settings: Rc<BTreeMap<Rc<str>, Rc<Scope<'a>>>>,
+    pub settings: Rc<VecMap<Rc<Scope<'a>>>>,
     scopes: Vec<Bindings<'a>>,
     rules: Vec<Rule<'a>>,
     max_depth: usize,
@@ -203,7 +317,7 @@ pub(super) struct Evaluator<'a, 'c> {
 
 struct EvaluationScope<'e, 'a, 'c> {
     evaluator: &'e mut Evaluator<'a, 'c>,
-    settings: Rc<BTreeMap<Rc<str>, Rc<Scope<'a>>>>,
+    settings: Rc<VecMap<Rc<Scope<'a>>>>,
     rule_count: usize,
     scope_count: usize,
 }
@@ -473,9 +587,7 @@ impl<'a> Evaluator<'a, '_> {
         {
             self.work(settings.len(), pos)?;
         }
-        let settings = Rc::make_mut(&mut self.settings)
-            .entry(name.into())
-            .or_default();
+        let settings = Rc::make_mut(&mut self.settings).entry_or_default(name.into());
         Rc::make_mut(settings).extend(named);
         Ok(())
     }

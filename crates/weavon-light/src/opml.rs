@@ -54,7 +54,7 @@ pub(crate) fn read(input: &str, options: &ReaderOptions, context: &mut Context) 
             let note = element.attr_unqualified("_note").unwrap_or("");
             remaining = remaining
                 .checked_sub(text.len().saturating_add(note.len()))
-                .ok_or_else(|| Error::App("The outline attributes are too large.".into()))?;
+                .ok_or_else(|| crate::app_err("The outline attributes are too large."))?;
             let mut label_limits = limits;
             label_limits.max_depth = label_limits.max_depth.saturating_sub(depth);
             let mut xs = read_label(
@@ -123,7 +123,7 @@ fn read_label(text: &str, limits: &XmlLimits, smart: bool) -> Result<Vec<Inline>
     let mut xs = match parsed {
         Ok(fragment) => label_nodes(&fragment.nodes, 0, limits.max_depth, smart)?,
         Err(xml::XmlError::Depth(_)) => {
-            return Err(Error::App("The outline label is nested too deeply.".into()));
+            return Err(crate::app_err("The outline label is nested too deeply."));
         }
         Err(xml::XmlError::Syntax { .. } | xml::XmlError::UnknownEntity { .. }) => {
             let trimmed = text.trim();
@@ -151,7 +151,7 @@ fn read_label(text: &str, limits: &XmlLimits, smart: bool) -> Result<Vec<Inline>
         .count();
     xs.drain(..start);
     for tag in ["meta", "link"] {
-        let closing = format!("</{tag}>");
+        let closing = weavon_data::concat3("</", tag, ">");
         let text = text.trim_end();
         let self_closing = text.ends_with("/>")
             && text
@@ -206,7 +206,7 @@ fn recover_label(mut text: &str, limits: &XmlLimits) -> Result<Vec<XmlNode>> {
     while !text.is_empty() {
         nodes_left = nodes_left
             .checked_sub(1)
-            .ok_or_else(|| Error::App("The outline label has too many nodes.".into()))?;
+            .ok_or_else(|| crate::app_err("The outline label has too many nodes."))?;
         if let Some((tag, closing, token)) = label_tag(text) {
             text = &text[token.len()..];
             let tag = tag.to_ascii_lowercase();
@@ -543,7 +543,7 @@ pub(crate) fn write(
     let mut output = String::new();
     let mut stack = Vec::new();
     let mut blocks = doc.blocks.iter().collect::<Vec<_>>();
-    let mut heading_divs = std::collections::BTreeSet::new();
+    let mut heading_divs: Vec<*const Block> = Vec::new();
     let mut scan = vec![(None, &doc.blocks[..])];
     let mut parents = Vec::new();
     while let Some((parent, children)) = scan.pop() {
@@ -559,9 +559,10 @@ pub(crate) fn write(
                     let mut current = parent;
                     while let Some(index) = current {
                         let (parent, ptr) = parents[index];
-                        if !heading_divs.insert(ptr) {
+                        if heading_divs.contains(&ptr) {
                             break;
                         }
+                        heading_divs.push(ptr);
                         current = parent;
                     }
                 }
@@ -602,7 +603,7 @@ pub(crate) fn write(
             _ => {}
         }
         if output.len() > budget {
-            return Err(Error::App("The outline output is too large.".into()));
+            return Err(crate::app_err("The outline output is too large."));
         }
     }
     if let Some(label) = heading {
@@ -612,7 +613,7 @@ pub(crate) fn write(
         close_outline(&mut output, stack.len());
     }
     if output.len() > budget {
-        return Err(Error::App("The outline output is too large.".into()));
+        return Err(crate::app_err("The outline output is too large."));
     }
     output.pop();
     let Some(template) = &options.template else {
@@ -648,7 +649,7 @@ pub(crate) fn write(
     template
         .render_limited(&vars, budget, budget)
         .map(weavon_ast::Text::from)
-        .ok_or_else(|| Error::App("The outline output is too large.".into()))
+        .ok_or_else(|| crate::app_err("The outline output is too large."))
 }
 
 fn open_outline(
@@ -679,7 +680,7 @@ fn open_outline(
             blocks: note.into_iter().cloned().collect(),
         };
         let note = String::from_utf8(markdown.write(&doc, &fragment, context)?.into_bytes())
-            .map_err(|_| Error::App("The note is not valid UTF-8.".into()))?;
+            .map_err(|_| crate::app_err("The note is not valid UTF-8."))?;
         if !note.trim().is_empty() {
             output.push_str(" _note=\"");
             let mut escaped = String::new();
@@ -724,7 +725,7 @@ fn opml_date(date: &str) -> Option<String> {
 }
 
 fn label_tags(element: &XmlElement) -> (String, Option<String>) {
-    let mut opening = format!("<{}", element.name.local);
+    let mut opening = weavon_data::concat2("<", &(element.name.local));
     for (name, value) in &element.attrs {
         opening.push(' ');
         opening.push_str(&name.local);
@@ -737,7 +738,7 @@ fn label_tags(element: &XmlElement) -> (String, Option<String>) {
         element.name.local.as_str(),
         "meta" | "link" | "hr" | "input"
     ))
-    .then(|| format!("</{}>", element.name.local));
+    .then(|| weavon_data::concat3("</", &(element.name.local), ">"));
     (opening, closing)
 }
 

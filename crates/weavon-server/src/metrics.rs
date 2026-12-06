@@ -1,7 +1,6 @@
 //! Server counters, the cancel tokens of running jobs, and the native
 //! observability routes `/healthz` and `/metrics`.
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -132,7 +131,7 @@ pub(crate) struct ActiveJobs {
 struct Jobs {
     next: u64,
     stopped: bool,
-    tokens: BTreeMap<u64, CancelToken>,
+    tokens: Vec<(u64, CancelToken)>,
 }
 
 impl ActiveJobs {
@@ -144,7 +143,7 @@ impl ActiveJobs {
         }
         let id = jobs.next;
         jobs.next += 1;
-        jobs.tokens.insert(id, token.clone());
+        jobs.tokens.push((id, token.clone()));
         Registration { jobs: self, id }
     }
 
@@ -152,7 +151,7 @@ impl ActiveJobs {
     pub fn cancel_all(&self) {
         let mut jobs = self.state.lock().unwrap_or_else(|error| error.into_inner());
         jobs.stopped = true;
-        for token in jobs.tokens.values() {
+        for (_, token) in &jobs.tokens {
             token.cancel();
         }
     }
@@ -171,7 +170,9 @@ impl Drop for Registration<'_> {
             .state
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        jobs.tokens.remove(&self.id);
+        if let Some(pos) = jobs.tokens.iter().position(|(id, _)| *id == self.id) {
+            jobs.tokens.swap_remove(pos);
+        }
     }
 }
 

@@ -4,7 +4,7 @@ use weavon_citeproc::reference::{Date, DateParts, raw_date_edtf};
 use weavon_citeproc::types::TextCase;
 use weavon_core::shared::meta_context::meta_to_context;
 use weavon_core::shared::stringify_meta;
-use weavon_core::{Context, Error, Extension, Result, WrapOption, WriterOptions};
+use weavon_core::{Context, Extension, Result, WrapOption, WriterOptions};
 use weavon_layout::{Doc, braces, hang, literal, space};
 use weavon_templates::Val;
 
@@ -399,7 +399,7 @@ impl EntryWriter<'_> {
                 .template_budget
                 .checked_sub(text.len() as u64)
                 .ok_or_else(|| {
-                    Error::App("the standalone fields exceed the input size limit".into())
+                    crate::app_err("the standalone fields exceed the input size limit")
                 })?;
             let mut words = text.split_whitespace().map(literal);
             let first = words.next().unwrap_or_default();
@@ -462,18 +462,20 @@ impl EntryWriter<'_> {
                 })
                 .collect::<Vec<_>>();
             self.field("year", literal(years.join("--")));
-            let months = date
-                .parts
-                .iter()
-                .map(|p| {
-                    let &month = p.0.get(1)?;
-                    let name = usize::try_from(month)
-                        .ok()
-                        .and_then(|month| month.checked_sub(1))
-                        .and_then(|index| MONTHS.get(index));
-                    Some(name.map_or_else(|| month.to_string(), |name| (*name).to_owned()))
-                })
-                .collect::<Option<Vec<_>>>();
+            let mut months = Some(Vec::with_capacity(date.parts.len()));
+            for p in &date.parts {
+                let Some(&month) = p.0.get(1) else {
+                    months = None;
+                    break;
+                };
+                let name = usize::try_from(month)
+                    .ok()
+                    .and_then(|month| month.checked_sub(1))
+                    .and_then(|index| MONTHS.get(index));
+                if let Some(vec) = &mut months {
+                    vec.push(name.map_or_else(|| month.to_string(), |name| (*name).to_owned()));
+                }
+            }
             if let Some(months) = months {
                 self.field("month", literal(months.join("--")));
             }

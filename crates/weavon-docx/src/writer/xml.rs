@@ -22,7 +22,7 @@ pub(super) const WORD_NAMESPACES: &str = concat!(
 );
 
 pub(super) fn size_error() -> Error {
-    Error::Parse("DOCX output exceeds the byte limit.".into())
+    crate::writer::parse_err("DOCX output exceeds the byte limit.")
 }
 
 #[derive(Clone)]

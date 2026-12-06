@@ -2,7 +2,7 @@
 //!
 //! The table comes from the black-box probe results in `embed-mime.tsv`.
 
-use std::{io::Read, sync::OnceLock};
+use std::sync::OnceLock;
 
 /// Returns the MIME type for an extension without its leading dot.
 ///
@@ -33,58 +33,26 @@ pub fn by_path(path: &str) -> Option<&'static str> {
 // come from the file names that the oracle assigns to data URIs.
 pub(crate) fn preferred_extension(mime: &str) -> Option<&'static str> {
     let mime = mime.split(';').next()?;
-    let extension = match mime {
-        "application/java-archive" => "war",
-        "application/octet-stream" => "so",
-        "application/ogg" => "ogg",
-        "application/vnd.ms-excel" => "xlb",
-        "application/vnd.stardivision.math" => "sdf",
-        "application/x-cbr" => "cbz",
-        "application/x-gtar" => "taz",
-        "application/x-httpd-php" => "phtml",
-        "application/x-lzh-compressed" => "lzh",
-        "application/x-maker" => "frm",
-        "application/x-msmediaview" => "mvb",
-        "application/x-msmetafile" => "wmz",
-        "application/x-perl" => "pm",
-        "application/x-pkcs7-certificates" => "spc",
-        "application/x-shockwave-flash" => "swfl",
-        "application/x-tcl" => "tk",
-        "application/x-x509-ca-cert" => "pem",
-        "application/xml" => "xml",
-        "audio/mpeg" => "mpega",
-        "chemical/x-csml" => "csm",
-        "chemical/x-gamess-input" => "inp",
-        "chemical/x-macromodel-input" => "mmod",
-        "chemical/x-mopac-input" => "zmt",
-        "chemical/x-ncbi-asn1-binary" => "val",
-        "image/svg+xml" => "svg",
-        "text/calendar" => "icz",
-        "text/css" => "less",
-        "text/x-c" => "hh",
-        "text/x-c++hdr" => "hxx",
-        "video/mpeg" => "mpeg",
-        "video/quicktime" => "mov",
-        _ => {
-            let table = table();
-            return table
-                .rows
-                .iter()
-                .rfind(|&&(_, kind)| table.text(kind) == mime)
-                .map(|&(ext, _)| table.text(ext));
+    let mut parts = crate::cold_tables::get(crate::cold_tables::MIME_EXCEPTIONS).split('\0');
+    while let (Some(k), Some(v)) = (parts.next(), parts.next()) {
+        if k == mime {
+            return Some(v);
         }
-    };
-    Some(extension)
+    }
+    let table = table();
+    table
+        .rows
+        .iter()
+        .rfind(|&&(_, kind)| table.text(kind) == mime)
+        .map(|&(ext, _)| table.text(ext))
 }
 
 /// Start and end byte offsets in the packed text.
 type Span = (u16, u16);
 
-static BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mime.zlib"));
-
 #[derive(Default)]
 struct Table {
-    text: String,
+    text: &'static str,
     rows: Vec<(Span, Span)>,
 }
 
@@ -95,8 +63,7 @@ fn table() -> &'static Table {
 
 impl Table {
     fn load() -> Option<Self> {
-        let bytes = inflate()?;
-        let text = String::from_utf8(bytes).ok()?;
+        let text = crate::cold_tables::get(crate::cold_tables::MIME_TYPES);
         let mut rows = Vec::new();
         let mut offset = 0usize;
         for line in text.split('\n') {
@@ -115,19 +82,11 @@ impl Table {
         Some(Self { text, rows })
     }
 
-    fn text(&self, (start, end): Span) -> &str {
+    fn text(&self, (start, end): Span) -> &'static str {
         self.text
             .get(usize::from(start)..usize::from(end))
             .unwrap_or_default()
     }
-}
-
-fn inflate() -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
-    flate2::read::ZlibDecoder::new(BLOB)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    Some(bytes)
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use weavon_archive::xml::{escape_xml_attr, escape_xml_text_quot};
 use weavon_ast::*;
-use weavon_core::{Context, Error, Result, WriterOptions};
+use weavon_core::{Context, Result, WriterOptions};
 
 type Attributes<'a> = Vec<(&'a str, String)>;
 
@@ -92,7 +92,7 @@ fn attributes<'a>(attr: &'a Attr, properties: Attributes<'a>) -> Attributes<'a> 
 impl<'a> XmlWriter<'a> {
     fn check(&self, bytes: usize) -> Result<()> {
         if self.output.len().saturating_add(bytes) as u64 > self.limit {
-            return Err(Error::App("The XML output exceeds the size limit.".into()));
+            return Err(crate::app_err("The XML output exceeds the size limit."));
         }
         Ok(())
     }
@@ -188,6 +188,17 @@ impl<'a> XmlWriter<'a> {
         attrs: Attributes<'_>,
         events: impl IntoIterator<Item = Event<'a>>,
     ) -> Result<()> {
+        let mut iter = events.into_iter();
+        self.elements_dyn(name, attrs, &mut iter)
+    }
+
+    #[inline(never)]
+    fn elements_dyn(
+        &mut self,
+        name: &'static str,
+        attrs: Attributes<'_>,
+        events: &mut dyn Iterator<Item = Event<'a>>,
+    ) -> Result<()> {
         let start = self.stack.len();
         self.stack.push(Event::EndElements(name));
         for event in events {
@@ -278,7 +289,7 @@ impl<'a> XmlWriter<'a> {
                 Event::Column(col) => self.leaf(
                     "ColSpec",
                     vec![
-                        ("alignment", format!("{:?}", col.align)),
+                        ("alignment", align_name(col.align).to_owned()),
                         (
                             "col-width",
                             match col.width {
@@ -318,7 +329,7 @@ impl<'a> XmlWriter<'a> {
                     if cell.row_span != 1 {
                         properties.push(("row-span", cell.row_span.to_string()));
                     }
-                    properties.push(("alignment", format!("{:?}", cell.align)));
+                    properties.push(("alignment", align_name(cell.align).to_owned()));
                     self.blocks("Cell", attributes(&cell.attr, properties), &cell.content)?;
                 }
                 Event::Citations(citations) => {
@@ -327,7 +338,7 @@ impl<'a> XmlWriter<'a> {
                 Event::Citation(citation) => {
                     let properties = vec![
                         ("id", citation.id.to_string()),
-                        ("mode", format!("{:?}", citation.mode)),
+                        ("mode", citation_mode_name(citation.mode).to_owned()),
                         ("note-num", citation.note_num.to_string()),
                         ("hash", citation.hash.to_string()),
                     ];
@@ -394,8 +405,8 @@ impl<'a> XmlWriter<'a> {
                     "OrderedList",
                     vec![
                         ("start", attr.start.to_string()),
-                        ("number-style", format!("{:?}", attr.style)),
-                        ("number-delim", format!("{:?}", attr.delim)),
+                        ("number-style", list_style_name(attr.style).to_owned()),
+                        ("number-delim", list_delim_name(attr.delim).to_owned()),
                     ],
                     items.iter().map(|item| Event::ListItem(item)),
                 )
@@ -490,16 +501,20 @@ impl<'a> XmlWriter<'a> {
             Inline::Superscript(items) => self.mixed("Superscript", vec![], items),
             Inline::Subscript(items) => self.mixed("Subscript", vec![], items),
             Inline::SmallCaps(items) => self.mixed("SmallCaps", vec![], items),
-            Inline::Quoted(kind, items) => {
-                self.mixed("Quoted", vec![("quote-type", format!("{kind:?}"))], items)
-            }
+            Inline::Quoted(kind, items) => self.mixed(
+                "Quoted",
+                vec![("quote-type", quote_name(*kind).to_owned())],
+                items,
+            ),
             Inline::Code(b) => {
                 let (attr, text) = &**b;
                 self.leaf("Code", attributes(attr, vec![]), text)
             }
-            Inline::Math(kind, text) => {
-                self.leaf("Math", vec![("math-type", format!("{kind:?}"))], text)
-            }
+            Inline::Math(kind, text) => self.leaf(
+                "Math",
+                vec![("math-type", math_name(*kind).to_owned())],
+                text,
+            ),
             Inline::RawInline(b) => {
                 let (format, text) = &**b;
                 self.leaf("RawInline", vec![("format", format.0.to_string())], text)
@@ -553,5 +568,61 @@ impl<'a> XmlWriter<'a> {
             }
             MetaValue::MetaMap(entries) => self.entries("MetaMap", entries),
         }
+    }
+}
+
+fn align_name(align: weavon_ast::Alignment) -> &'static str {
+    use weavon_ast::Alignment::*;
+    match align {
+        AlignLeft => "AlignLeft",
+        AlignRight => "AlignRight",
+        AlignCenter => "AlignCenter",
+        AlignDefault => "AlignDefault",
+    }
+}
+
+fn citation_mode_name(mode: weavon_ast::CitationMode) -> &'static str {
+    use weavon_ast::CitationMode::*;
+    match mode {
+        AuthorInText => "AuthorInText",
+        SuppressAuthor => "SuppressAuthor",
+        NormalCitation => "NormalCitation",
+    }
+}
+
+fn list_style_name(style: weavon_ast::ListNumberStyle) -> &'static str {
+    use weavon_ast::ListNumberStyle::*;
+    match style {
+        DefaultStyle => "DefaultStyle",
+        Example => "Example",
+        Decimal => "Decimal",
+        LowerRoman => "LowerRoman",
+        UpperRoman => "UpperRoman",
+        LowerAlpha => "LowerAlpha",
+        UpperAlpha => "UpperAlpha",
+    }
+}
+
+fn list_delim_name(delim: weavon_ast::ListNumberDelim) -> &'static str {
+    use weavon_ast::ListNumberDelim::*;
+    match delim {
+        DefaultDelim => "DefaultDelim",
+        Period => "Period",
+        OneParen => "OneParen",
+        TwoParens => "TwoParens",
+    }
+}
+
+fn quote_name(kind: weavon_ast::QuoteType) -> &'static str {
+    match kind {
+        weavon_ast::QuoteType::SingleQuote => "SingleQuote",
+        weavon_ast::QuoteType::DoubleQuote => "DoubleQuote",
+    }
+}
+
+fn math_name(kind: weavon_ast::MathType) -> &'static str {
+    match kind {
+        weavon_ast::MathType::DisplayMath => "DisplayMath",
+        weavon_ast::MathType::InlineMath => "InlineMath",
     }
 }

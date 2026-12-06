@@ -132,9 +132,7 @@ impl State<'_> {
             self.padding = self
                 .padding
                 .checked_sub(width - row.cells.len())
-                .ok_or_else(|| {
-                    weavon_core::Error::App("The table needs too many padding cells.".into())
-                })?;
+                .ok_or_else(|| crate::app_err("The table needs too many padding cells."))?;
             row.cells.resize_with(width, Cell::default);
         }
         if rows.is_empty() && caption.is_none() {

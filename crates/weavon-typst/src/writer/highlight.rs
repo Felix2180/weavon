@@ -119,9 +119,9 @@ impl Renderer<'_> {
                 raw_string(source)
             ))
         } else if source.contains('`') {
-            literal(format!("#raw({})", raw_string(source)))
+            literal(weavon_data::concat3("#raw(", &(raw_string(source)), ")"))
         } else {
-            literal(format!("`{source}`"))
+            literal(weavon_data::concat3("`", source, "`"))
         })
     }
 }
@@ -171,9 +171,9 @@ pub(super) fn definitions(style: &Style) -> String {
         if let Some(color) = token.and_then(|t| t.color).or(style.default_color) {
             let _ = write!(args, "fill: {},", rgb(color));
         }
-        let text = format!("text({args}raw(s))");
+        let text = weavon_data::concat3("text(", &args, "raw(s))");
         let value = if token.is_some_and(|t| t.underline) {
-            format!("underline({text})")
+            weavon_data::concat3("underline(", &text, ")")
         } else {
             text
         };

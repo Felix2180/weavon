@@ -1,0 +1,9 @@
+init.lua epub.css dzslides/template.html docbook-entities.txt default.csl creole.lua abbreviations
+docProps/custom.xml docProps/core.xml docProps/app.xml _rels/.rels [Content_Types].xml
+webSettings.xml theme/theme1.xml styles.xml settings.xml numbering.xml footnotes.xml fontTable.xml document.xml comments.xml _rels/footnotes.xml.rels _rels/document.xml.rels
+styles.xml mimetype meta.xml manifest.rdf content.xml META-INF/manifest.xml
+docProps/core.xml docProps/app.xml _rels/.rels [Content_Types].xml
+viewProps.xml theme/theme2.xml theme/theme1.xml tableStyles.xml slideMasters/slideMaster1.xml slideMasters/_rels/slideMaster1.xml.rels presentation.xml presProps.xml notesSlides/notesSlide2.xml notesSlides/notesSlide1.xml notesSlides/_rels/notesSlide2.xml.rels notesSlides/_rels/notesSlide1.xml.rels notesMasters/notesMaster1.xml notesMasters/_rels/notesMaster1.xml.rels _rels/presentation.xml.rels
+template.typst styles.html styles.citations.html passoptions.latex hypersetup.latex fonts.latex font-settings.latex document-metadata.latex common.latex article.jats_publishing after-header-includes.latex affiliations.jats
+zimwiki xwiki vimdoc typst textile texinfo tei t2t slidy slideous s5 rtf rst revealjs plain org opml openxml opendocument muse ms mediawiki markua markdown man latex jira jats_publishing jats_articleauthoring jats_archiving icml html5 html4 haddock epub3 epub2 dzslides dokuwiki docbook5 docbook4 djot context commonmark chunkedhtml bibtex biblatex beamer bbcode asciidoc ansi
+zh-Hant zh-Hans vi ur uk ug ua tr tk th te ta sv sr sr-Latn sr-Cyrl sq sl sk si se ru ro rm pt pt-PT pt-BR pms pl pa or oc no nn nl nko nb ms mr mn ml mk lv lt lo lb la ko kn kmr-Latn kmr-Arab km ka ja it is id ia hy hu hsb hr hi he ha gu grc gl gd ga fur fr fil fi fa eu et es es-MX es-ES eo en el dsb de da cz cy cu cs ckb-Latn ckb-Arab ca bua bs br bo bn bg be az ast as ar am alt af

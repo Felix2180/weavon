@@ -66,11 +66,16 @@ impl Renderer<'_> {
         let original = key
             .parse::<u64>()
             .ok()
-            .filter(|id| self.source_comments.contains_key(id));
+            .filter(|id| self.source_comments.iter().any(|(k, _)| k == id));
         if attr.has_class("comment-start") {
             self.budget.charge(key.len().saturating_add(32))?;
             let retained = original.filter(|id| {
-                self.source_comments[id] == weavon_core::shared::stringify(content).as_str()
+                self.source_comments
+                    .iter()
+                    .find(|(k, _)| k == id)
+                    .is_some_and(|(_, text)| {
+                        text == weavon_core::shared::stringify(content).as_str()
+                    })
             });
             let id = if let Some(id) = original {
                 id
@@ -79,26 +84,43 @@ impl Renderer<'_> {
             } else {
                 key.parse::<u64>()
                     .ok()
-                    .filter(|id| u32::try_from(*id).is_ok() && self.used_comment_ids.insert(*id))
+                    .filter(|id| {
+                        if u32::try_from(*id).is_ok() && !self.used_comment_ids.contains(id) {
+                            self.used_comment_ids.push(*id);
+                            true
+                        } else {
+                            false
+                        }
+                    })
                     .unwrap_or_else(|| {
                         loop {
                             let id = self.word_id();
-                            if self.used_comment_ids.insert(id) {
+                            if !self.used_comment_ids.contains(&id) {
+                                self.used_comment_ids.push(id);
                                 break id;
                             }
                         }
                     })
             };
-            self.comment_ids.insert(key.to_owned(), id);
+            if let Some((_, existing)) = self.comment_ids.iter_mut().find(|(k, _)| k == key) {
+                *existing = id;
+            } else {
+                self.comment_ids.push((key.to_owned(), id));
+            }
             if retained.is_none() {
-                if original.is_some() {
-                    self.updated_comment_ids.insert(id);
+                if original.is_some() && !self.updated_comment_ids.contains(&id) {
+                    self.updated_comment_ids.push(id);
                 }
                 self.comment_text(id, attr, content, depth)?;
             }
             let _ = write!(out, "<w:commentRangeStart w:id=\"{id}\" />");
         } else {
-            if let Some(id) = self.comment_ids.remove(key).or(original) {
+            let existing = self
+                .comment_ids
+                .iter()
+                .position(|(k, _)| k == key)
+                .map(|idx| self.comment_ids.swap_remove(idx).1);
+            if let Some(id) = existing.or(original) {
                 let _ = write!(out, "<w:commentRangeEnd w:id=\"{id}\" />");
                 self.comment_reference(out, id, run);
             }

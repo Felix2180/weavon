@@ -11,11 +11,23 @@ mod styles;
 mod tables;
 mod xml;
 
+#[cold]
+#[inline(never)]
+pub(crate) fn parse_err(msg: &str) -> weavon_core::Error {
+    weavon_core::Error::Parse(msg.into())
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn parse_err_fmt(args: std::fmt::Arguments<'_>) -> weavon_core::Error {
+    weavon_core::Error::Parse(args.to_string().into())
+}
+
 #[cfg(test)]
 mod tests;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::sync::Arc;
 
@@ -53,7 +65,7 @@ impl BinaryWriter for DocxWriter {
                 .filter(|shadow| shadow.family == OfficeFamily::Docx)
                 .map(|shadow| Replay {
                     shadow: shadow.clone(),
-                    used: HashMap::new(),
+                    used: Vec::new(),
                 })
         } else {
             None
@@ -118,13 +130,13 @@ impl BinaryWriter for DocxWriter {
             budget,
             relations,
             next_id,
-            links: HashMap::new(),
+            links: Vec::new(),
             part_links,
             link_part: LinkPart::Document,
-            updated_comment_ids: HashSet::new(),
-            comment_ids: HashMap::new(),
-            used_comment_ids: HashSet::new(),
-            media: BTreeMap::new(),
+            updated_comment_ids: Vec::new(),
+            comment_ids: Vec::new(),
+            used_comment_ids: Vec::new(),
+            media: Vec::new(),
             inherited_parts: reference.part_names(),
             source_bookmarks: reference.source_bookmarks(),
             source_comments: reference.source_comments(),
@@ -146,7 +158,7 @@ impl BinaryWriter for DocxWriter {
             cross_refs: if live_citations {
                 cross_refs(&doc.blocks)
             } else {
-                HashMap::new()
+                Vec::new()
             },
             caption_bookmarks: HashMap::new(),
             used_bookmarks: HashSet::new(),
@@ -169,7 +181,7 @@ enum LinkPart {
 
 struct PartLinks {
     next_id: u64,
-    ids: HashMap<String, u64>,
+    ids: Vec<(String, u64)>,
     relations: Vec<Relationship>,
 }
 
@@ -177,7 +189,7 @@ impl PartLinks {
     fn new(next_id: u64) -> Self {
         Self {
             next_id,
-            ids: HashMap::new(),
+            ids: Vec::new(),
             relations: Vec::new(),
         }
     }
@@ -194,16 +206,16 @@ struct Renderer<'a> {
     comments: Xml,
     relations: Vec<Relationship>,
     next_id: u64,
-    links: HashMap<String, u64>,
+    links: Vec<(String, u64)>,
     part_links: Option<[PartLinks; 2]>,
     link_part: LinkPart,
-    updated_comment_ids: HashSet<u64>,
-    comment_ids: HashMap<String, u64>,
-    used_comment_ids: HashSet<u64>,
-    media: BTreeMap<String, media::Image>,
+    updated_comment_ids: Vec<u64>,
+    comment_ids: Vec<(String, u64)>,
+    used_comment_ids: Vec<u64>,
+    media: Vec<(String, media::Image)>,
     inherited_parts: HashSet<String>,
     source_bookmarks: HashSet<String>,
-    source_comments: HashMap<u64, String>,
+    source_comments: Vec<(u64, String)>,
     first: bool,
     table_cells: usize,
     headings: [i64; 10],
@@ -229,7 +241,7 @@ struct Renderer<'a> {
     citation_count: usize,
     /// With live fields: the identifiers that an internal link can refer to
     /// with a `REF` field.
-    cross_refs: HashMap<String, CrossRef>,
+    cross_refs: Vec<(String, CrossRef)>,
     /// Native mode: the name of the bookmark around the caption label of
     /// each figure or table, by identifier. A `REF` field to the figure or
     /// table uses this bookmark.
@@ -255,8 +267,8 @@ enum CrossRef {
 
 /// Returns the figures and tables with a caption, and the headings, by
 /// identifier.
-fn cross_refs(blocks: &[Block]) -> HashMap<String, CrossRef> {
-    struct Finder(HashMap<String, CrossRef>);
+fn cross_refs(blocks: &[Block]) -> Vec<(String, CrossRef)> {
+    struct Finder(Vec<(String, CrossRef)>);
     impl weavon_ast::walk::Visitor for Finder {
         fn block(&mut self, block: &Block) {
             let (id, target) = match block {
@@ -270,12 +282,12 @@ fn cross_refs(blocks: &[Block]) -> HashMap<String, CrossRef> {
                 ),
                 _ => return,
             };
-            if !id.is_empty() {
-                self.0.entry(id.to_string()).or_insert(target);
+            if !id.is_empty() && !self.0.iter().any(|(k, _)| k == id.as_str()) {
+                self.0.push((id.to_string(), target));
             }
         }
     }
-    let mut finder = Finder(HashMap::new());
+    let mut finder = Finder(Vec::new());
     for block in blocks {
         weavon_ast::walk::Walkable::query(block, &mut finder);
     }
@@ -320,7 +332,7 @@ impl Renderer<'_> {
             .as_mut()
             .and_then(|parts| parts.get_mut(self.link_part as usize))
         {
-            if let Some(&id) = links.ids.get(target) {
+            if let Some(&(_, id)) = links.ids.iter().find(|(k, _)| k == target) {
                 return Ok(id);
             }
             if links.relations.len() >= self.context.limits.max_archive_entries {
@@ -334,16 +346,16 @@ impl Renderer<'_> {
             links
                 .relations
                 .push(package::relationship(id, "hyperlink", target, true));
-            links.ids.insert(target.to_owned(), id);
+            links.ids.push((target.to_owned(), id));
             return Ok(id);
         }
 
-        if let Some(&id) = self.links.get(target) {
+        if let Some(&(_, id)) = self.links.iter().find(|(k, _)| k == target) {
             return Ok(id);
         }
         let id = self.id();
         self.relation(id, "hyperlink", target, true)?;
-        self.links.insert(target.to_owned(), id);
+        self.links.push((target.to_owned(), id));
         Ok(id)
     }
 
@@ -464,16 +476,20 @@ impl Renderer<'_> {
 
 struct IdAllocator {
     next: u64,
-    remapped: HashMap<(package::IdKind, u64), u64>,
+    remapped: Vec<((package::IdKind, u64), u64)>,
 }
 
 impl IdAllocator {
     fn new(first: u64, collisions: &[(package::IdKind, u64)]) -> Self {
-        let remapped = collisions
-            .iter()
-            .enumerate()
-            .map(|(index, &key)| (key, first + index as u64))
-            .collect();
+        let mut remapped = Vec::with_capacity(collisions.len());
+        for (index, &key) in collisions.iter().enumerate() {
+            let new_id = first + index as u64;
+            if let Some(slot) = remapped.iter_mut().find(|(k, _)| *k == key) {
+                slot.1 = new_id;
+            } else {
+                remapped.push((key, new_id));
+            }
+        }
         Self {
             next: first + collisions.len() as u64,
             remapped,
@@ -492,13 +508,17 @@ impl IdAllocator {
         }
         let mut updated = String::new();
         let mut end = 0;
-        for (kind, id, value) in package::word_ids(xml) {
-            if let Some(new) = kind.and_then(|kind| self.remapped.get(&(kind, id))) {
+        package::for_each_word_id(xml, &mut |kind, id, value| {
+            if let Some((_, new)) = kind.and_then(|kind| {
+                self.remapped
+                    .iter()
+                    .find(|&&((k, old), _)| k == kind && old == id)
+            }) {
                 updated.push_str(&xml[end..value.start]);
                 let _ = write!(updated, "{new}");
                 end = value.end;
             }
-        }
+        });
         if end == 0 {
             Cow::Borrowed(xml)
         } else {
@@ -510,16 +530,22 @@ impl IdAllocator {
 
 struct Replay {
     shadow: OfficeShadow,
-    used: HashMap<BlockHash, usize>,
+    used: Vec<(BlockHash, usize)>,
 }
 
 impl Replay {
     fn block(&mut self, block: &Block) -> Option<Arc<str>> {
         let hash = hash_block(block);
         let originals = self.shadow.blocks.get(&hash)?;
-        let index = self.used.entry(hash).or_default();
-        let xml = Arc::clone(originals.get(*index)?);
-        *index += 1;
+        let index = if let Some((_, count)) = self.used.iter_mut().find(|(h, _)| *h == hash) {
+            let i = *count;
+            *count += 1;
+            i
+        } else {
+            self.used.push((hash, 1));
+            0
+        };
+        let xml = Arc::clone(originals.get(index)?);
         Some(xml)
     }
 }

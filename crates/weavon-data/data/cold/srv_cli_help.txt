@@ -1,0 +1,6 @@
+Usage: pandoc [OPTION...]
+  -p NUMBER  --port=NUMBER     port number
+  -t NUMBER  --timeout=NUMBER  timeout (seconds)
+  -h         --help            help message
+  -v         --version         version info
+

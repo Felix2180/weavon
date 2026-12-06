@@ -1,0 +1,22 @@
+# weavon git-setup
+if command -v weavon >/dev/null 2>&1; then
+    (
+        tmp=$(mktemp -d) || exit 1
+        trap 'rm -rf -- "$tmp"' EXIT
+        git diff --cached --name-only --diff-filter=ACMR -z -- '*.md' > "$tmp/paths" || exit 1
+        xargs -0 sh -c '
+            tmp=$1
+            shift
+            for path do
+                git cat-file blob ":$path" > "$tmp/content" || exit 1
+                if ! weavon fmt --check < "$tmp/content" > /dev/null; then
+                    printf "Check failed for staged Markdown: %s\n" "$path" >&2
+                    exit 1
+                fi
+            done
+        ' sh "$tmp" < "$tmp/paths"
+    ) || exit 1
+else
+    echo "weavon not found on PATH; skipping markdown lint" >&2
+fi
+# end weavon git-setup

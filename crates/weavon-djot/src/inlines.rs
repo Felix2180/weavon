@@ -1,6 +1,4 @@
-use std::collections::HashMap;
-
-use weavon_ast::{Attr, Format, Inline, MathType, QuoteType, Target};
+use weavon_ast::{Attr, Format, Inline, MathType, QuoteType, SortCold as _, Target};
 use weavon_core::{
     Result,
     shared::{emoji_from_alias, stringify},
@@ -39,6 +37,12 @@ impl<'a> Positions<'a> {
         source: &'a str,
         lines: impl IntoIterator<Item = (usize, usize, bool)>,
     ) -> Self {
+        let mut iter = lines.into_iter();
+        Self::new_dyn(source, &mut iter)
+    }
+
+    #[inline(never)]
+    fn new_dyn(source: &'a str, lines: &mut dyn Iterator<Item = (usize, usize, bool)>) -> Self {
         let mut checkpoints = Vec::new();
         let mut offset = 0;
         for (text, (line, column, quoted)) in source.split('\n').zip(lines) {
@@ -113,9 +117,14 @@ struct Scan<'a> {
     cursor: usize,
     open: Vec<Opening>,
     tops: [Option<usize>; 20],
-    ticks: HashMap<usize, usize>,
-    parens: HashMap<usize, usize>,
+    ticks: Vec<(usize, usize)>,
+    parens: Vec<(usize, usize)>,
     limit: usize,
+}
+
+fn pos_get(map: &[(usize, usize)], key: usize) -> Option<usize> {
+    let idx = map.binary_search_by_key(&key, |&(k, _)| k).ok()?;
+    Some(map[idx].1)
 }
 
 pub(crate) fn parse(
@@ -123,24 +132,29 @@ pub(crate) fn parse(
     limit: usize,
     positions: Option<&Positions<'_>>,
 ) -> Result<Vec<Inline>> {
-    let mut last = HashMap::new();
-    let mut ticks = HashMap::new();
+    let mut last: Vec<(usize, usize)> = Vec::new();
+    let mut ticks: Vec<(usize, usize)> = Vec::new();
     let mut run_end = None;
     for (index, c) in source.char_indices().rev() {
         if c == '`' {
             run_end.get_or_insert(index + 1);
         } else if let Some(end) = run_end.take() {
             let start = index + c.len_utf8();
-            if let Some(next) = last.insert(end - start, start) {
-                ticks.insert(start, next);
+            let len = end - start;
+            if let Some((_, prev)) = last.iter_mut().find(|(k, _)| *k == len) {
+                ticks.push((start, *prev));
+                *prev = start;
+            } else {
+                last.push((len, start));
             }
         }
     }
     if let Some(end) = run_end
-        && let Some(next) = last.insert(end, 0)
+        && let Some((_, prev)) = last.iter_mut().find(|(k, _)| *k == end)
     {
-        ticks.insert(0, next);
+        ticks.push((0, *prev));
     }
+    ticks.reverse();
     let mut scan = Scan {
         source,
         positions,
@@ -157,8 +171,13 @@ pub(crate) fn parse(
 }
 
 impl Scan<'_> {
-    fn literal(&mut self, text: impl Into<String>) {
-        self.emit(Inline::Str(text.into().into()), self.cursor);
+    fn literal(&mut self, text: impl AsRef<str>) {
+        self.literal_str(text.as_ref());
+    }
+
+    #[inline(never)]
+    fn literal_str(&mut self, text: &str) {
+        self.emit(Inline::Str(text.into()), self.cursor);
     }
 
     fn emit(&mut self, node: Inline, start: usize) {
@@ -249,7 +268,7 @@ impl Scan<'_> {
                     .bytes()
                     .take_while(|b| *b == b'`')
                     .count();
-                let close = self.ticks.get(&start).copied();
+                let close = pos_get(&self.ticks, start);
                 let end = close.unwrap_or(self.source.len());
                 let payload = &self.source[start + width..end];
                 let payload = if payload.starts_with(' ')
@@ -306,11 +325,9 @@ impl Scan<'_> {
                         Inline::raw_inline(Format(NOTE.into()), label[1..].into()),
                         opening.start,
                     );
-                } else if let Some((url, end)) = self
-                    .parens
-                    .get(&(pos + 1))
+                } else if let Some((url, end)) = pos_get(&self.parens, pos + 1)
                     .filter(|_| after.starts_with('('))
-                    .map(|&end| (destination(&self.source[pos + 2..end]), end))
+                    .map(|end| (destination(&self.source[pos + 2..end]), end))
                 {
                     if let Some((_, children)) = self.pop(index) {
                         self.link(opening, children, url, None);
@@ -690,8 +707,8 @@ fn bounded_suffix(text: &str, close: char, invalid: impl Fn(char) -> bool) -> Op
 }
 
 // Index matching link destinations once so unmatched openings do not rescan the input.
-fn parentheses(source: &str) -> HashMap<usize, usize> {
-    let mut pairs = HashMap::new();
+fn parentheses(source: &str) -> Vec<(usize, usize)> {
+    let mut pairs = Vec::new();
     let mut stack = Vec::new();
     let mut escaped = false;
     for (index, c) in source.char_indices() {
@@ -704,9 +721,10 @@ fn parentheses(source: &str) -> HashMap<usize, usize> {
         } else if c == ')'
             && let Some(start) = stack.pop()
         {
-            pairs.insert(start, index);
+            pairs.push((start, index));
         }
     }
+    pairs.sort_cold_by_key(|&(k, _)| k);
     pairs
 }
 

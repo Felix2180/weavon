@@ -1,0 +1,1 @@
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml" /><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml" /><Default Extension="odttf" ContentType="application/vnd.openxmlformats-officedocument.obfuscatedFont" />

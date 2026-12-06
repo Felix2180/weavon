@@ -19,46 +19,7 @@ use weavon_data::fonts::{FONT_PACK_GROUPS, FONT_PACKS, FontPackSpec};
 use super::args::{Arg, Args};
 use super::doctor::{Pandoc, find_program, folder_of, is_this_program};
 
-pub(super) const USAGE: &str = "\
-Usage: weavon setup [--as-pandoc | --unlink | --fonts PACK] [--from DIR] [--dir DIR] [--force]
-
-Without an option, prints whether drop-in mode is on and the commands that
-turn it on and install the shell completions. In drop-in mode a program
-named pandoc runs Weavon, and the name pandoc selects Pandoc 3.14 mode.
-
-Options:
-      --as-pandoc  Make a pandoc link to weavon. The default folder is the
-                   folder of weavon, or ~/.local/bin when that folder is
-                   not writable.
-      --unlink     Remove the pandoc link when it points to weavon. Another
-                   pandoc program stays in place.
-      --fonts PACK Download SHA-256 verified font packs into the Weavon data
-                   folder (<data-dir>/fonts). PACK is a pack name (japanese,
-                   chinese, korean, arabic, math), cjk (japanese, chinese and
-                   korean), hangul (korean), all, list, or a comma-separated
-                   list of names.
-                   The download uses the proxy of HTTPS_PROXY or ALL_PROXY.
-      --from DIR   With --fonts, copy the pack files from DIR instead of
-                   downloading them. Each file keeps its name from --fonts
-                   list and must have the pinned SHA-256 digest.
-      --dir DIR    Use DIR for the link or font pack folder instead of the
-                   default folder.
-      --force      With --as-pandoc, replace a pandoc that is another
-                   program. With --fonts, install the packs again from the
-                   selected source (the download or --from DIR), also when
-                   they are installed.
-  -h, --help       Show this text.
-";
-
-const KNOWN: &[&str] = &[
-    "as-pandoc",
-    "unlink",
-    "fonts",
-    "from",
-    "dir",
-    "force",
-    "help",
-];
+const KNOWN: &str = "as-pandoc unlink fonts from dir force help";
 
 /// Maximum allowed size of a downloaded font pack file (64 MiB).
 const MAX_FONT_PACK_BYTES: u64 = 64 << 20;
@@ -92,6 +53,7 @@ enum Existing {
     Other,
 }
 
+#[inline(never)]
 pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let mut args = Args::new("setup", KNOWN, arguments);
     let mut action = Action::Status;
@@ -217,7 +179,7 @@ fn font_pack_choices() -> String {
     let mut names: Vec<&str> = FONT_PACKS.iter().map(|pack| pack.id).collect();
     names.extend(FONT_PACK_GROUPS.iter().map(|(group, _)| *group));
     names.push("all");
-    format!("{}, or list", names.join(", "))
+    weavon_data::concat2(&(names.join(", ")), ", or list")
 }
 
 /// Returns the packs that `spec` names: pack names, group names such as
@@ -340,13 +302,10 @@ fn install_packs(
         };
         let actual = sha256_hex(&body);
         if actual != pack.sha256 {
-            return Err(Error::App(
-                format!(
-                    "weavon setup --fonts {}: SHA-256 mismatch (expected {}, got {})",
-                    pack.id, pack.sha256, actual
-                )
-                .into(),
-            ));
+            return Err(crate::app_err_fmt(format_args!(
+                "weavon setup --fonts {}: SHA-256 mismatch (expected {}, got {})",
+                pack.id, pack.sha256, actual
+            )));
         }
         let tmp = write_private_temp(fonts_dir, pack.filename, &body).map_err(|error| {
             weavon::error::io_error(&fonts_dir.to_string_lossy(), "writeFile", &error)
@@ -529,9 +488,9 @@ fn write_private_temp(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<P
 }
 
 fn usage_error(message: &str) -> Error {
-    Error::Option(
-        format!("weavon setup: {message}.\nTry weavon setup --help for more information.").into(),
-    )
+    crate::opt_err_fmt(format_args!(
+        "weavon setup: {message}.\nTry weavon setup --help for more information."
+    ))
 }
 
 /// Returns the `weavon` program that a link points to. A `weavon` on the
@@ -572,14 +531,11 @@ fn default_dir(program: &Path) -> Result<PathBuf> {
         return Ok(own.to_path_buf());
     }
     let fallback = user_bin_dir().ok_or_else(|| {
-        Error::App(
-            format!(
-                "weavon setup: {} is not writable and the home folder is not known.\n\
+        crate::app_err_fmt(format_args!(
+            "weavon setup: {} is not writable and the home folder is not known.\n\
              Use --dir DIR to choose the folder of the link.",
-                own.display()
-            )
-            .into(),
-        )
+            own.display()
+        ))
     })?;
     std::fs::create_dir_all(&fallback).map_err(|error| {
         weavon::error::io_error(&fallback.to_string_lossy(), "createDirectory", &error)
@@ -825,15 +781,16 @@ fn link(program: &Path, dir: &Path, force: bool, path_var: &OsStr) -> Result<Str
         }
         existing => {
             if existing == Existing::Other && !force {
-                return Err(Error::App(format!(
+                return Err(crate::app_err_fmt(format_args!(
                     "weavon setup: {shown} is another program, so weavon setup left it in place.\n\
                      Use --force to replace it, or --dir DIR to make the link in another folder."
-                ).into()));
+                )));
             }
             if !dir.is_dir() {
-                return Err(Error::App(
-                    format!("weavon setup: {} is not a folder.", dir.display()).into(),
-                ));
+                return Err(crate::app_err_fmt(format_args!(
+                    "weavon setup: {} is not a folder.",
+                    dir.display()
+                )));
             }
             if existing != Existing::Missing {
                 std::fs::remove_file(&link).map_err(|error| io("removeFile", error))?;
@@ -890,10 +847,9 @@ fn unlink(dir: &Path) -> Result<String> {
                 dir.display()
             ))
         }
-        Existing::Other => Err(Error::App(
-            format!("weavon setup: {shown} is another program, so weavon setup left it in place.")
-                .into(),
-        )),
+        Existing::Other => Err(crate::app_err_fmt(format_args!(
+            "weavon setup: {shown} is another program, so weavon setup left it in place."
+        ))),
     }
 }
 
@@ -911,7 +867,7 @@ fn status(program: &Path, path_var: &OsStr) -> String {
             row(
                 &mut out,
                 "Turn it off",
-                &format!("weavon setup --unlink --dir {}", quote(folder_of(&found))),
+                &weavon_data::concat2("weavon setup --unlink --dir ", &(quote(folder_of(&found)))),
             );
         }
         Pandoc::Other(found) => {
@@ -967,9 +923,9 @@ pub(super) fn quote(path: &Path) -> String {
     if plain {
         text
     } else if cfg!(windows) {
-        format!("\"{text}\"")
+        weavon_data::concat3("\"", &text, "\"")
     } else {
-        format!("'{}'", text.replace('\'', "'\\''"))
+        weavon_data::concat3("'", &(text.replace('\'', "'\\''")), "'")
     }
 }
 
