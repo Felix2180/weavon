@@ -165,6 +165,12 @@ features. Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weav
 - Close gaps in `weavon redact`, configuration trust, server binding,
   diagnostics, and `weavon merge` that a security review found.
 
+### Contributors
+
+Thanks to @MedicV2 (PRs #9 to #19), @Felix2180 (PR #20), and @tomscytale
+(PR #1) for their pull requests in this release, and thanks to everyone who
+reported issues.
+
 ## [0.2.0] - 2026-12-04
 
 ### Wave 2. Compatibility and shared code
