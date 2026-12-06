@@ -473,7 +473,8 @@ fn main() -> io::Result<()> {
             private_slots.push((path.clone(), slot));
         }
         let standalone = path == "csl/terms.tsv";
-        texts.push((fs::read_to_string(data.join(path))?, standalone));
+        let text = fs::read_to_string(data.join(path))?.replace("\r\n", "\n");
+        texts.push((text, standalone));
     }
     public_slots.sort_by(|a, b| a.0.cmp(&b.0));
     println!("cargo:rerun-if-changed=data/{TERMS}");
@@ -625,8 +626,8 @@ fn pack_cold_tables(data: &std::path::Path, out: &std::path::Path) -> io::Result
     for (id, name) in names.iter().enumerate() {
         let stem = name.strip_suffix(".txt").unwrap_or(name);
         let const_name = stem.to_ascii_uppercase();
-        let bytes = fs::read(dir.join(name))?;
-        raw.extend_from_slice(&bytes);
+        let text = fs::read_to_string(dir.join(name))?.replace("\r\n", "\n");
+        raw.extend_from_slice(text.as_bytes());
         let end = raw.len();
         writeln!(index, "pub const {const_name}: usize = {id};").map_err(io::Error::other)?;
         writeln!(slots, "    {end},").map_err(io::Error::other)?;

@@ -45,9 +45,9 @@ fn main() -> io::Result<()> {
     for name in &names {
         let stem = name.strip_suffix(".txt").unwrap_or(name);
         let const_name = stem.to_ascii_uppercase();
-        let bytes = fs::read(dir.join(name))?;
+        let text = fs::read_to_string(dir.join(name))?.replace("\r\n", "\n");
         let start = raw.len();
-        raw.extend_from_slice(&bytes);
+        raw.extend_from_slice(text.as_bytes());
         let end = raw.len();
         let _ = writeln!(index, "pub(crate) const {const_name}: usize = {next_id};");
         let _ = writeln!(slots, "    ({start}, {end}),");
