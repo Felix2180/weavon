@@ -160,7 +160,7 @@
           "name": "How do native /v1 routes differ from pandoc-server?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "POST /v1/convert, /v1/chunk, and /v1/lint take raw bytes with no JSON or Base64 wrapper, while POST /v1/diff takes a JSON body (old, new, to). All routes support in-process PDF."
+            "text": "POST /v1/convert, /v1/chunk, and /v1/lint take raw bytes, while POST /v1/diff takes JSON (old, new, optional to). /v1/convert and /v1/diff return PDF, /v1/chunk returns JSON Lines, and /v1/lint returns diagnostics."
           }
         },
         {
@@ -210,7 +210,7 @@
 <section id="routes" aria-labelledby="routes-title">
 <h2 id="routes-title">Compatible routes plus fast native endpoints</h2>
 <p class="prose">Start the server as <code>pandoc-server</code> for strict compat mode, or run <code>weavon server</code> for raw-byte native routes and sandboxed Lua 5.4 filter execution.</p>
-<dl class="cmds"><div style="--i:0"><dt><code>POST / and /batch</code></dt><dd>Full <code>pandoc-server</code> JSON API over HTTP and <code>pandoc-server.cgi</code>.</dd></div><div style="--i:1"><dt><code>POST /v1/convert</code></dt><dd>Takes raw document bytes and returns raw output, including <code>to=pdf</code> and sandboxed Lua.</dd></div><div style="--i:2"><dt><code>POST /v1/diff</code></dt><dd>Accepts a JSON body with <code>old</code>, <code>new</code>, and <code>to</code> and returns semantic diffs or tracked-changes redlines.</dd></div><div style="--i:3"><dt><code>POST /v1/chunk</code></dt><dd>Returns JSON Lines RAG chunks for uploaded documents.</dd></div><div style="--i:4"><dt><code>POST /v1/lint</code></dt><dd>Runs DocOps and accessibility checks and returns JSON or SARIF.</dd></div><div style="--i:5"><dt><code>GET /healthz and /metrics</code></dt><dd>Readiness probe and Prometheus counters on the same port.</dd></div></dl>
+<dl class="cmds"><div style="--i:0"><dt><code>POST / and /batch</code></dt><dd>Full <code>pandoc-server</code> JSON API over HTTP and <code>pandoc-server.cgi</code>.</dd></div><div style="--i:1"><dt><code>POST /v1/convert</code></dt><dd>Takes raw document bytes and returns raw output, including <code>to=pdf</code> and sandboxed Lua.</dd></div><div style="--i:2"><dt><code>POST /v1/diff</code></dt><dd>Accepts a JSON body with <code>old</code>, <code>new</code>, and an optional <code>to</code> format, and returns semantic diffs or tracked-changes redlines.</dd></div><div style="--i:3"><dt><code>POST /v1/chunk</code></dt><dd>Returns JSON Lines RAG chunks for uploaded documents.</dd></div><div style="--i:4"><dt><code>POST /v1/lint</code></dt><dd>Runs DocOps and accessibility checks and returns JSON or SARIF.</dd></div><div style="--i:5"><dt><code>GET /healthz and /metrics</code></dt><dd>Readiness probe and Prometheus counters on the same port.</dd></div></dl>
 </section>
 <section id="curl" aria-labelledby="curl-title">
 <h2 id="curl-title">Convert raw bytes to PDF over HTTP</h2>
@@ -233,7 +233,7 @@ curl -s http://localhost:3030/metrics | head</code></pre></li>
 <div class="faq-list faq">
 <details class="faq-item"><summary>Is weavon server compatible with pandoc-server?</summary><div class="faq-answer"><div class="faq-inner"><p>Yes. 25 of 25 parity groups match over both HTTP and CGI, and 67,813 of 67,828 server matrix units matched Pandoc 3.13 (99.98%) when this was recorded for v0.2.0.</p></div></div></details>
 <details class="faq-item"><summary>Does weavon server support Lua filters safely?</summary><div class="faq-answer"><div class="faq-inner"><p>Yes. The server runs Lua 5.4 filters inside a sandboxed virtual environment with memory and execution bounds on <code>POST /v1/convert</code>.</p></div></div></details>
-<details class="faq-item"><summary>How do native <code>/v1</code> routes differ from pandoc-server?</summary><div class="faq-answer"><div class="faq-inner"><p><code>POST /v1/convert</code>, <code>/v1/chunk</code>, and <code>/v1/lint</code> take raw bytes with no JSON or Base64 wrapper, while <code>POST /v1/diff</code> takes a JSON body (<code>old</code>, <code>new</code>, <code>to</code>). All routes support in-process PDF.</p></div></div></details>
+<details class="faq-item"><summary>How do native <code>/v1</code> routes differ from pandoc-server?</summary><div class="faq-answer"><div class="faq-inner"><p><code>POST /v1/convert</code>, <code>/v1/chunk</code>, and <code>/v1/lint</code> take raw bytes, while <code>POST /v1/diff</code> takes JSON (<code>old</code>, <code>new</code>, optional <code>to</code>). <code>/v1/convert</code> and <code>/v1/diff</code> return PDF, <code>/v1/chunk</code> returns JSON Lines, and <code>/v1/lint</code> returns diagnostics.</p></div></div></details>
 <details class="faq-item"><summary>How do I turn off native routes for strict Pandoc parity?</summary><div class="faq-answer"><div class="faq-inner"><p>Pass <code>--compat=pandoc-3.14</code> or invoke the binary as <code>pandoc-server</code>, which disables all native routes.</p></div></div></details>
 </div>
 </section>

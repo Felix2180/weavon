@@ -68,7 +68,7 @@ def harness_trees():
         if not case_ids:
             continue
         saved = json.loads((ROOT / "conformance/expected" / relative.with_suffix(".json")).read_bytes())
-        if saved["oracle"] != "pandoc 3.13":
+        if saved["oracle"] not in ("pandoc 3.13", "pandoc 3.14"):
             raise ValueError(f"{group}: the saved result has a different oracle")
         for case_id in sorted(case_ids):
             result = saved["units"].get(case_id)

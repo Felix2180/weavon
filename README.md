@@ -10,7 +10,7 @@
 
 <p align="center">Drop-in Pandoc 3.14 in one 8.68 MB Rust binary, with a built-in PDF engine that needs no TeX.</p>
 
-<p align="center"><a href="https://github.com/weavon/weavon/releases/tag/v0.3.0"><img alt="Release v0.3.0" src="https://img.shields.io/badge/release-v0.3.0-0b0b0b"></a> <a href="https://weavon.org/dashboard.html"><img alt="Pandoc 3.14 parity 99.93%" src="https://img.shields.io/badge/Pandoc%203.14%20parity-99.93%25-0b0b0b"></a> <a href="#licence"><img alt="Licence MIT or Apache-2.0" src="https://img.shields.io/badge/licence-MIT%20or%20Apache--2.0-262626"></a></p>
+<p align="center"><a href="https://github.com/weavon/weavon/releases/tag/v0.3.0"><img alt="Release v0.3.0" src="https://img.shields.io/badge/release-v0.3.0-0b0b0b"></a> <a href="https://weavon.org/dashboard.html"><img alt="Pandoc 3.14 parity 99.93%" src="https://img.shields.io/badge/Pandoc%203.14%20parity-99.93%25-0b0b0b"></a> <a href="#license"><img alt="License MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-262626"></a></p>
 
 ```sh
 # Convert Markdown to HTML, Word, and PDF. The PDF needs no TeX installation.
@@ -29,7 +29,7 @@ mode. Weavon matches 66,073 of 66,119 baseline test units of Pandoc 3.14
 (99.93%), and 65,958 of these units are byte-identical. The count leaves out
 the units that the test harness skips. The
 [known differences](#differences-from-pandoc) list the limits. Weavon is an
-independent project under the MIT or Apache 2.0 licence.
+independent project under the MIT or Apache 2.0 license.
 
 ## New in v0.3.0
 
@@ -243,7 +243,7 @@ select the mode.
 | | Native mode | Pandoc compatibility mode |
 | --- | --- | --- |
 | How to start it | Run `weavon`. | Run the program as `pandoc`, or pass `--compat=pandoc-3.14`. |
-| Behaviour | Accepts the Pandoc command line and adds the native commands and `x_` extensions. | Behaves as Pandoc 3.14. Native features are off. |
+| Behavior | Accepts the Pandoc command line and adds the native commands and `x_` extensions. | Behaves as Pandoc 3.14. Native features are off. |
 | Configuration | Reads `weavon.yaml` from the input folder or a parent folder. | Reads no configuration file. |
 | PDF output | Uses the embedded engine when you give no `--pdf-engine`. | Uses `pdflatex` when you give no `--pdf-engine`, as Pandoc does. |
 | HTML math | MathML by default. | MathML by default, as in Pandoc 3.14. |
@@ -265,7 +265,7 @@ We compare Weavon with Pandoc 3.14. The table gives the v0.3.0 results.
 | Output formats | 75 of 77 pass, 1 partial, 0 fail (`pdf` has no oracle comparison) | [`spec/capabilities.json`](spec/capabilities.json) |
 | Extensions | 90 of 90 pass | [`spec/capabilities.json`](spec/capabilities.json) |
 | Options | 99 of 109 pass, 9 partial, 0 fail | [`spec/capabilities.json`](spec/capabilities.json) |
-| Real documents (230 open-licence documents, 3 output formats) | 690 of 690 equal | [`spec/corpus.json`](spec/corpus.json) |
+| Real documents (230 open-license documents, 3 output formats) | 690 of 690 equal | [`spec/corpus.json`](spec/corpus.json) |
 | Pandoc 3.13 test suite (run outside this repository, recorded for v0.2.0) | 2,228 of 2,231 pass. The 3 failures are the shell completion tests, because Pandoc's scripts are GPL text. | [`spec/pandoc-testsuite.json`](spec/pandoc-testsuite.json) |
 | Server mode over HTTP and CGI (recorded for v0.2.0) | 67,813 of 67,828 units equal (99.98%). 15 units differ on purpose. 25 of 25 parity groups equal over both transports. | [`tools/server/`](tools/server/) |
 | Lua 5.4 API names | 468 of 468 equal (100%) | [`PROGRESS.md`](PROGRESS.md) |
@@ -391,12 +391,14 @@ one.
 - **Python and pypandoc.** Install with `pip install weavon`. The prebuilt
   wheels bundle `libweavon_c` for macOS, Windows, and Linux
   (`manylinux_2_35`, which needs glibc 2.35 or newer). The `weavon.compat`
-  module provides pypandoc-style `convert_text`, `convert_file`, and
-  `get_pandoc_version`, supporting `--pdf-engine=embedded` plus `-s` or
-  `--standalone` for binary outputs such as DOCX. CLI-only Pandoc flags such
-  as `--citeproc`, templates, or custom Lua filters raise `CompatError` and
-  should use the `weavon` CLI (or `weavon.parse` and `weavon.render` for
-  Python AST filters). `timeout_ms` sets a time limit, and the package raises
+  module provides pypandoc-style `convert_text`, `convert_file`,
+  `get_pandoc_version`, `get_pandoc_formats`, and `get_pandoc_path`. Its
+  `extra_args` accepts `-s` or `--standalone` (for HTML and binary outputs
+  such as DOCX), `--toc`, `--mathml`, `--mathjax`, `--katex`, `--math-svg`,
+  and `--pdf-engine=embedded`. CLI-only Pandoc flags such as `--citeproc`,
+  templates, or custom Lua filters raise `CompatError` and should use the
+  `weavon` CLI (or `weavon.parse` and `weavon.render` for Python AST
+  filters). `timeout_ms` sets a time limit, and the package raises
   `WeavonCancelledError` or `WeavonTimeoutError` when a conversion stops
   early. You can also build the optional PyO3 extension in
   [`bindings/python/native`](bindings/python/native/).
@@ -404,13 +406,12 @@ one.
   or later. The default WebAssembly build covers Markdown (including
   CommonMark and GFM), HTML, JSON, plain text, and embedded PDF in the process
   with no npm dependency and no subprocess, with TypeScript types and the
-  `weavon/ast` AST builders. All 56 input and 83 output formats are available
-  through the CLI or the optional Node-API addon in `bindings/node/native`.
-  Mid-flight cancellation during a conversion uses the Node-API addon or a
-  Worker thread (the WebAssembly backend checks the cancel token before and
-  after the call). The `weavon/vite` plugin turns each Markdown or HTML file
-  that you import into an ES module with the HTML, the front matter, and the
-  source text. See [`bindings/node`](bindings/node/README.md) for details.
+  `weavon/ast` AST builders. A Worker thread can terminate a WebAssembly job,
+  while the optional Node-API addon in `bindings/node/native` supplies all 56
+  input and 83 output formats and in-flight cancellation. The `weavon/vite`
+  plugin turns each Markdown or HTML file that you import into an ES module
+  with the HTML, the front matter, and the source text. See
+  [`bindings/node`](bindings/node/README.md) for details.
 - **WebAssembly.** The `weavon-wasm` crate builds a browser module with an
   ESM wrapper (`crates/weavon-wasm/js/weavon.mjs`). It converts, diffs,
   chunks and checks documents in a sandbox. Build with the `pdf` feature
@@ -582,7 +583,7 @@ weavon fmt --check docs/*.md
 
 ## Differences from Pandoc
 
-Some data files of Pandoc have a licence that does not permit their
+Some data files of Pandoc have a license that does not permit their
 distribution with Weavon, and some features are not complete yet. The table
 gives each difference that a user can see, and
 [`docs/ISSUES.md`](docs/ISSUES.md) gives all known differences.
@@ -621,22 +622,22 @@ not a sanitizer, so raw HTML in the input goes to the output, as in Pandoc.
 
 ## Implementation and provenance
 
-Weavon is an independent Rust implementation of Pandoc's behaviour, built with
+Weavon is an independent Rust implementation of Pandoc's behavior, built with
 heavy use of AI coding tools and written without Pandoc source code or test
 files.
 
 The repository contains no Pandoc Haskell source code and no Pandoc test files,
-and project rules forbid reading Pandoc's Haskell source. Behaviour is developed
+and project rules forbid reading Pandoc's Haskell source. Behavior is developed
 against the Pandoc manual, documented interfaces, and Pandoc 3.14 run as a
 black-box test oracle. Pandoc runs only in the test tools, and the `weavon`
 binary never calls it.
 
-Several companion libraries that Pandoc uses have permissive licences, and
+Several companion libraries that Pandoc uses have permissive licenses, and
 Weavon ports parts of them, including `pandoc-types`, `doclayout`,
 `doctemplates`, `commonmark-hs`, `citeproc`, `skylighting-core`, `tagsoup`,
 `hslua`, and Pandoc's BSD-3-Clause default templates.
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) lists each item and its
-licence. GPL-licensed Pandoc assets, such as reference Office documents and
+license. GPL-licensed Pandoc assets, such as reference Office documents and
 shell completion scripts, are excluded.
 
 ## Build and test
@@ -659,7 +660,7 @@ We would like to hear what you need. Share an idea or a feature request in
 [GitHub Discussions](https://github.com/weavon/weavon/discussions/new?category=ideas).
 Report a bug in [GitHub Issues](https://github.com/weavon/weavon/issues).
 
-## Acknowledgements
+## Acknowledgments
 
 Weavon owes its design to John MacFarlane and the Pandoc contributors. They
 created Pandoc, designed the document model, format behavior, and command-line
@@ -668,7 +669,7 @@ libraries (`pandoc-types`, `doclayout`, `doctemplates`, `commonmark-hs`,
 `citeproc`, `skylighting`, and `emojis`) as well as Pandoc's BSD-3-Clause
 default templates.
 
-All upstream copyright notices and licence texts are preserved in
+All upstream copyright notices and license texts are preserved in
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md),
 [`third_party/licences/`](third_party/licences/), and per-crate `NOTICE.md`
 files.
@@ -676,9 +677,9 @@ files.
 Weavon is an independent project and is not affiliated with or endorsed by John
 MacFarlane or the Pandoc project.
 
-## Licence
+## License
 
-Weavon is available under the [MIT licence](LICENSE-MIT) or the
+Weavon is available under the [MIT license](LICENSE-MIT) or the
 [Apache License 2.0](LICENSE-APACHE), at your option. Third-party material
-keeps its own licence, and
+keeps its own license, and
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) lists each item.

@@ -29,6 +29,19 @@ Weavon is an independent Rust document converter licensed under `MIT OR Apache-2
 - **Explain every performance number.** Before claiming a speedup or size win, measure on a stripped `dist` build with repeated interleaved runs against the frozen baseline, verify identical output and zero errors, and identify what limits the result.
 - **Build reusable checks and encode lessons.** Turn non-trivial checks into scripts, and encode recurring mistakes into types, lints, or tests instead of adding more prose rules.
 
+## Structural enforcement
+
+| Invariant | Enforcement rule |
+| --- | --- |
+| `-o` vs `weavon.yaml` | Command-line `-o` and `-t` override project config (`weavon.yaml`) and never silently inherit stale config outputs. |
+| Native DOCX comments | Round-trip Word comments and tracked changes through native `<w:comment*>` and `<w:ins>`/`<w:del>` XML parts, never prose fallbacks. |
+| macOS `@rpath` | Set `@rpath/libweavon_c.dylib` install name on macOS artifacts so wheels and release archives stay relocatable. |
+| Compliance and redaction tests | Pair every `--pdf-check` and `weavon redact --verify` test with a positive passing case and a negative failing fixture. |
+| `weavon fmt` on repo docs | Keep Markdown formatting clean and verify round-trip AST preservation before committing doc changes. |
+| Cargo feature isolation | Test minimal `--no-default-features` combinations so optional readers, writers, and `weavon-pdf` never leak unconditional deps. |
+| Shared regular-file opens | Open user-supplied local files through `weavon-core` regular-file helpers to reject FIFOs, device nodes, and symlink escapes. |
+| Release and publish C ABI flags | Keep `weavon-c` feature flags and linker profiles aligned across `release.yml`, `publish.yml`, and wheel builds. |
+
 ## Standard checks before committing
 
 ```sh

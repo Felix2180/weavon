@@ -9,19 +9,19 @@ reliable developer infrastructure.
 
 ## Experience
 
-**Senior Systems Engineer — Northwind Labs** *(2023–Present)*
+**Senior Systems Engineer, Northwind Labs** *(2023-Present)*
 
 - Designed a zero-dependency PDF layout engine cutting build times by 8x.
 - Led multi-target publishing pipelines producing PDF, EPUB and HTML.
 
-**Software Engineer — Harbor Data** *(2020–2023)*
+**Software Engineer, Harbor Data** *(2020-2023)*
 
 - Built incremental static documentation builds for 400+ engineering docs.
 - Reduced CI artifact sizes by 45% through size-focused profiling.
 
 ## Education
 
-**B.S. Computer Science** — State University *(2016–2020)*
+**B.S. Computer Science**, State University *(2016-2020)*
 
 ## Skills
 

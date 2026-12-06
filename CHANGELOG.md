@@ -339,7 +339,7 @@ configuration files, and the environment variables now use the names
 These features follow [ADR 34](docs/ADR.md#adr-34-developer-wishlist-native-extensions-spanned-diagnostics-llmrag-ingestion-and-semantic-diff).
 Each feature that a user can see is active only in native mode. Compat mode,
 which `--compat=pandoc-3.13` or the program name `pandoc` selects, keeps the
-behaviour of Pandoc 3.13.
+behavior of Pandoc 3.13.
 
 - Weavon has two modes. `CompatMode` selects compat mode or native mode
   before Weavon reads a defaults file, and each extension that exists only
@@ -472,9 +472,9 @@ These features continue Phase 4 of [`docs/VISION.md`](docs/VISION.md).
   Page numbers, rules, and repeated table headers are artifacts.
 - In native mode, HTML conversion can turn TeX math into SVG, so the HTML
   needs no MathJax. You can ask for it with `--math-svg`,
-  `--math-method=mathsvg`, `html-math-method: mathsvg` in a defaults
-  file, `math=svg` on the server, or `"math": "svg"` in WASM.
-  `--compat=pandoc-3.13` refuses these options.
+  `--math-method=svg` (with `mathsvg` as an alias), `html-math-method: svg`
+  (or `mathsvg`) in a defaults file, `math=svg` on the server, or
+  `"math": "svg"` in WASM. `--compat=pandoc-3.13` refuses these options.
 - The WebAssembly crate `weavon-wasm` comes with an ESM wrapper
   (`crates/weavon-wasm/js/weavon.mjs`, with TypeScript types) that gives
   `convert`, `convertBytes`, `diff`, `chunk`, `lint`, and `sniffFormat`.

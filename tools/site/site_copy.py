@@ -855,7 +855,7 @@ SERVER_RUST = {
 {_cmds([
     ("POST / and /batch", "Full `pandoc-server` JSON API over HTTP and `pandoc-server.cgi`."),
     ("POST /v1/convert", "Takes raw document bytes and returns raw output, including `to=pdf` and sandboxed Lua."),
-    ("POST /v1/diff", "Accepts a JSON body with `old`, `new`, and `to` and returns semantic diffs or tracked-changes redlines."),
+    ("POST /v1/diff", "Accepts a JSON body with `old`, `new`, and an optional `to` format, and returns semantic diffs or tracked-changes redlines."),
     ("POST /v1/chunk", "Returns JSON Lines RAG chunks for uploaded documents."),
     ("POST /v1/lint", "Runs DocOps and accessibility checks and returns JSON or SARIF."),
     ("GET /healthz and /metrics", "Readiness probe and Prometheus counters on the same port."),
@@ -890,7 +890,7 @@ curl --data-binary @paper.md "http://localhost:3030/v1/convert?to=pdf" -o paper.
     "faqs": [
         ("Is weavon server compatible with pandoc-server?", "Yes. 25 of 25 parity groups match over both HTTP and CGI, and 67,813 of 67,828 server matrix units matched Pandoc 3.13 (99.98%) when this was recorded for v0.2.0."),
         ("Does weavon server support Lua filters safely?", "Yes. The server runs Lua 5.4 filters inside a sandboxed virtual environment with memory and execution bounds on `POST /v1/convert`."),
-        ("How do native `/v1` routes differ from pandoc-server?", "`POST /v1/convert`, `/v1/chunk`, and `/v1/lint` take raw bytes with no JSON or Base64 wrapper, while `POST /v1/diff` takes a JSON body (`old`, `new`, `to`). All routes support in-process PDF."),
+        ("How do native `/v1` routes differ from pandoc-server?", "`POST /v1/convert`, `/v1/chunk`, and `/v1/lint` take raw bytes, while `POST /v1/diff` takes JSON (`old`, `new`, optional `to`). `/v1/convert` and `/v1/diff` return PDF, `/v1/chunk` returns JSON Lines, and `/v1/lint` returns diagnostics."),
         ("How do I turn off native routes for strict Pandoc parity?", f"Pass `--compat=pandoc-{P}` or invoke the binary as `pandoc-server`, which disables all native routes."),
     ],
 }
@@ -1020,9 +1020,9 @@ export default {{ plugins: [weavonPlugin()] }};</code></pre>
         ],
     },
     "faqs": [
-        ("How does Weavon replace pypandoc?", "Import `from weavon import compat as pypandoc` for `convert_text`, `convert_file`, and `get_pandoc_version` in process with no `pandoc` binary. CLI-only flags such as `--citeproc` or Lua filters need the `weavon` CLI."),
+        ("How does Weavon replace pypandoc?", "`weavon.compat` provides `convert_text`, `convert_file`, `get_pandoc_version`, `get_pandoc_formats`, and `get_pandoc_path` with no `pandoc` binary. `extra_args` accepts `-s`/`--standalone` (HTML and binary outputs), `--toc`, `--mathml`, `--mathjax`, `--katex`, `--math-svg`, and `--pdf-engine=embedded`."),
         ("How do the Python native bindings work?", "The PyPI package ships `libweavon_c` via `ctypes`. When you build the optional PyO3 extension from source (`bindings/python/native`), Weavon loads it automatically with zero-copy AST traversal."),
-        ("How do the Node.js bindings work?", "The npm package ships bundled WebAssembly (Markdown, HTML, JSON, plain text, and PDF) on Node.js 22 or later with TypeScript types. Use the optional N-API addon (`bindings/node/native`) or a Worker thread for full formats and mid-flight cancellation."),
+        ("How do the Node.js bindings work?", "The npm package bundles WebAssembly (Markdown, HTML, JSON, plain text, and PDF) for Node.js 22+ with TypeScript types. A Worker can terminate a WebAssembly job, while the optional Node-API addon (`bindings/node/native`) supplies all formats and in-flight cancellation."),
         ("Can I write Pandoc AST filters in Python or TypeScript?", "Yes. Both bindings provide `parse`, bottom-up `walk`, node constructors, and `render` inside your host process."),
     ],
 }

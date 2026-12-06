@@ -140,7 +140,7 @@
           "name": "How does Weavon replace pypandoc?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Import from weavon import compat as pypandoc for convert_text, convert_file, and get_pandoc_version in process with no pandoc binary. CLI-only flags such as --citeproc or Lua filters need the weavon CLI."
+            "text": "weavon.compat provides convert_text, convert_file, get_pandoc_version, get_pandoc_formats, and get_pandoc_path with no pandoc binary. extra_args accepts -s/--standalone (HTML and binary outputs), --toc, --mathml, --mathjax, --katex, --math-svg, and --pdf-engine=embedded."
           }
         },
         {
@@ -156,7 +156,7 @@
           "name": "How do the Node.js bindings work?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "The npm package ships bundled WebAssembly (Markdown, HTML, JSON, plain text, and PDF) on Node.js 22 or later with TypeScript types. Use the optional N-API addon (bindings/node/native) or a Worker thread for full formats and mid-flight cancellation."
+            "text": "The npm package bundles WebAssembly (Markdown, HTML, JSON, plain text, and PDF) for Node.js 22+ with TypeScript types. A Worker can terminate a WebAssembly job, while the optional Node-API addon (bindings/node/native) supplies all formats and in-flight cancellation."
           }
         },
         {
@@ -236,9 +236,9 @@ export default { plugins: [weavonPlugin()] };</code></pre>
 <section class="band" id="faq" aria-labelledby="faq-title">
 <h2 class="band-title" id="faq-title">Questions</h2>
 <div class="faq-list faq">
-<details class="faq-item"><summary>How does Weavon replace pypandoc?</summary><div class="faq-answer"><div class="faq-inner"><p>Import <code class="long">from weavon import compat as pypandoc</code> for <code>convert_text</code>, <code>convert_file</code>, and <code>get_pandoc_version</code> in process with no <code>pandoc</code> binary. CLI-only flags such as <code>--citeproc</code> or Lua filters need the <code>weavon</code> CLI.</p></div></div></details>
+<details class="faq-item"><summary>How does Weavon replace pypandoc?</summary><div class="faq-answer"><div class="faq-inner"><p><code>weavon.compat</code> provides <code>convert_text</code>, <code>convert_file</code>, <code>get_pandoc_version</code>, <code>get_pandoc_formats</code>, and <code>get_pandoc_path</code> with no <code>pandoc</code> binary. <code>extra_args</code> accepts <code>-s</code>/<code>--standalone</code> (HTML and binary outputs), <code>--toc</code>, <code>--mathml</code>, <code>--mathjax</code>, <code>--katex</code>, <code>--math-svg</code>, and <code>--pdf-engine=embedded</code>.</p></div></div></details>
 <details class="faq-item"><summary>How do the Python native bindings work?</summary><div class="faq-answer"><div class="faq-inner"><p>The PyPI package ships <code>libweavon_c</code> via <code>ctypes</code>. When you build the optional PyO3 extension from source (<code>bindings/python/native</code>), Weavon loads it automatically with zero-copy AST traversal.</p></div></div></details>
-<details class="faq-item"><summary>How do the Node.js bindings work?</summary><div class="faq-answer"><div class="faq-inner"><p>The npm package ships bundled WebAssembly (Markdown, HTML, JSON, plain text, and PDF) on Node.js 22 or later with TypeScript types. Use the optional N-API addon (<code>bindings/node/native</code>) or a Worker thread for full formats and mid-flight cancellation.</p></div></div></details>
+<details class="faq-item"><summary>How do the Node.js bindings work?</summary><div class="faq-answer"><div class="faq-inner"><p>The npm package bundles WebAssembly (Markdown, HTML, JSON, plain text, and PDF) for Node.js 22+ with TypeScript types. A Worker can terminate a WebAssembly job, while the optional Node-API addon (<code>bindings/node/native</code>) supplies all formats and in-flight cancellation.</p></div></div></details>
 <details class="faq-item"><summary>Can I write Pandoc AST filters in Python or TypeScript?</summary><div class="faq-answer"><div class="faq-inner"><p>Yes. Both bindings provide <code>parse</code>, bottom-up <code>walk</code>, node constructors, and <code>render</code> inside your host process.</p></div></div></details>
 </div>
 </section>

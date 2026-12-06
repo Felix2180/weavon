@@ -156,10 +156,10 @@ weavon -f markdown+x_criticmarkup draft.md -t docx+x_criticmarkup -o review.docx
 weavon review.docx --track-changes=all -t markdown+x_criticmarkup -o draft-reviewed.md
 ```
 
-To preserve citations and cross-references as updatable Word fields (`REF`, `SEQ`, and Zotero citation fields), add `--docx-live-fields`.
+To preserve citations and cross-references as updatable Word fields (`REF`, `SEQ`, and Zotero citation fields), enable `+x_crossref` alongside `--docx-live-fields` so `--citeproc` does not treat `@sec:intro` or `@fig:chart` as a citation.
 
 ```sh
-weavon paper.md --docx-live-fields --citeproc -o paper.docx
+weavon -f markdown+x_crossref paper.md --docx-live-fields --citeproc -o paper.docx
 ```
 
 ## Embedded PDF and CSS Paged Media
@@ -168,7 +168,7 @@ In native mode, writing a `.pdf` output file uses Weavon's built-in PDF 1.7 engi
 
 ### Styling with `--css` and `-V pdf-css`
 
-Style the embedded PDF with CSS Paged Media rules. You can pass a `.css` file or inline CSS via `-V pdf-css`, pass `--css` in project builds (`weavon build`), mail merges (`weavon merge`), or the command line, put `pdf-css` in YAML front matter, or include a raw HTML `<style>` block. Under `--sandbox` or an untrusted `weavon.yaml`, file paths from document metadata or untrusted configuration are blocked.
+Style the embedded PDF with CSS Paged Media rules. You can pass a `.css` file or inline CSS with `-V pdf-css`, pass `--css` on the command line or in `weavon build` and `weavon merge`, put `pdf-css` in YAML front matter, or include a raw HTML `<style>` block. Under `--sandbox`, external `.css` file paths in `pdf-css` cannot be read and `weavon.yaml` is ignored. In an auto-discovered `weavon.yaml` without `--trust-config`, the `css` key is skipped everywhere and `pdf-css` is stripped in book builds (`weavon build`). Ordinary single-file conversions do not strip `metadata.pdf-css` or `variables.pdf-css` from an auto-discovered `weavon.yaml`, so pass `--sandbox` or `--no-config` when converting untrusted folders.
 
 Create `print.css`.
 
@@ -247,7 +247,7 @@ Select a layout preset with `--pdf-preset` (or `-V pdf-preset`).
 | `resume` | `cv` | US Letter, narrow margins (40 pt), 10 pt, left aligned, no page numbers. |
 | `slides` | `beamer` | 16 by 9 landscape (720 by 405 pt), 20 pt, page break before H1 and H2. |
 
-Bundled Croscore Arimo and Cousine subsets cover Latin text out of the box. Install optional SHA-256 verified font packs or pass local `.ttf`, `.otf`, `.ttc`, `.otc` (with optional `#N` face index), or CID-keyed CFF fonts.
+Bundled Croscore Arimo and Cousine subsets cover Latin text with no extra setup. Install optional SHA-256 verified font packs or pass local `.ttf`, `.otf`, `.ttc`, `.otc` (with an optional `#N` face index), or CID-keyed CFF fonts.
 
 ```sh
 # Install optional font packs into your Weavon user data folder
@@ -268,9 +268,9 @@ weavon brief.md \
 
 ### PDF standards and `--pdf-check`
 
-By default, the embedded engine writes tagged PDF claiming both PDF/A-2u and PDF/UA-1. Change the target standard with `--pdf-standard` (`a-2u`, `a-2b`, `ua-1`, `a-2u,ua-1`, or `none`). Note that `ua-1` cannot be combined with `--pdf-prepend` or `--pdf-append` because imported PDF pages do not preserve full structure-tree remapping.
+By default, the embedded engine writes tagged PDF claiming both PDF/A-2u and PDF/UA-1. Change the target standard with `--pdf-standard` (`a-2u`, `a-2b`, `ua-1`, `a-2u,ua-1`, or `none`). PDF assembly (`--pdf-prepend` or `--pdf-append`) automatically drops the default PDF/UA-1 claim (keeping PDF/A-2u and emitting `W_PDF_ASSEMBLY_UNTAGGED`), and explicitly combining `ua-1` with `--pdf-prepend` or `--pdf-append` returns an error because imported PDF pages do not preserve full structure-tree remapping.
 
-Run built-in structural compliance checks during generation or against an existing PDF file with `--pdf-check` (accepting `pdfa-2u`, `pdfua-1`, or `all`, defaulting to `all`).
+Run built-in structural compliance checks during generation or against an existing PDF file with `--pdf-check` (`pdfa-2u`, `pdfa-2b`, `pdfua-1`, `a-2u`, `a-2b`, `ua-1`, or `all`). Bare `--pdf-check` checks `all`, except when `--pdf-standard` selects a single standard (`a-2u`, `a-2b`, or `ua-1`), in which case bare `--pdf-check` checks only that requested standard.
 
 ```sh
 # Generate a PDF and run built-in PDF/A-2u and PDF/UA-1 checks
@@ -280,7 +280,7 @@ weavon report.md --pdf-check -o report.pdf
 weavon --pdf-check=all --diagnostics=json report.pdf
 ```
 
-`--pdf-check` runs Weavon's built-in structural checks (verifying items such as PDF/A output intents, embedded fonts, Unicode maps, forbidden actions, PDF/UA structure trees, document language, and figure alt text). It is a fast CI gate and does not replace external certification validators such as veraPDF.
+`--pdf-check` runs Weavon's built-in structural checks (verifying items such as PDF/A output intents, embedded fonts, Unicode maps, forbidden actions, PDF/UA structure trees, document language, and figure alt text). Use it for quick structural checks in CI, and keep external validators such as veraPDF when you need formal certification.
 
 ## Notion, Confluence, and Google Docs import
 
@@ -288,7 +288,7 @@ Use the dedicated native readers for Notion and Confluence exports, and `-f html
 
 ### Notion exports with `-f notion`
 
-`-f notion` reads Notion Markdown+CSV or HTML ZIP exports (including nested `Export-*.zip` archives) as well as single exported `.md` and `.html` files. It strips trailing 32-character Notion UUID suffixes from titles, filenames, internal links, and media paths, converts `<aside>` callouts and `<details><summary>` toggles, preserves task lists, and deduplicates embedded media.
+`-f notion` reads Markdown and HTML pages from Notion ZIP exports (including nested `Export-*.zip` archives, while skipping CSV database entries) as well as single exported `.md` and `.html` files. It strips trailing 32-character Notion UUID suffixes from paths, internal links, media references, and filename-derived titles (an existing heading inside a page can retain its UUID). It also converts `<aside>` callouts and `<details><summary>` toggles, preserves task lists, and deduplicates embedded media.
 
 ```sh
 weavon -f notion notion-export.zip -o handbook.docx
@@ -363,7 +363,14 @@ The `compat` key is rejected in `weavon.yaml` because Weavon chooses native or c
 
 ### Trust boundary and `--trust-config`
 
-Auto-discovered `weavon.yaml` files do not run programs or read and write external paths unless you pass `--trust-config` (or load the file explicitly with `--config PATH`). The restricted keys are `filters`, `lua-filters`, `output-file`, `output-dir`, `reference-doc`, `csl`, `bibliography`, `template`, `css`, `include-in-header`, any `pdf-engine` other than `embedded`, `from` when it enables `x_include` or `x_charts`, raw template variables (`variables.header-includes`, `variables.include-before`, `variables.include-after`), and `pdf-css` in book builds.
+Auto-discovered `weavon.yaml` files do not run programs or read and write external paths unless you pass `--trust-config` (or load the file explicitly with `--config PATH`). Without trust, Weavon skips these settings.
+
+- Filters and engines (`filters`, `lua-filters`, and any `pdf-engine` other than `embedded`).
+- File and output paths (`output-file`, `output-dir`, `reference-doc`, `csl`, `bibliography`, `template`, `css`, and `include-in-header`).
+- Reader extensions and raw injection (`x_include` and `x_charts` in `from`, plus `variables.header-includes`, `variables.include-before`, and `variables.include-after`).
+- Book and PDF limits (`pdf-css` in book builds, `variables.pdf-max-pages`, and `pdf-fallback` set to `fragment`).
+
+In ordinary single-file conversions, `metadata.pdf-css` and `variables.pdf-css` are not stripped from an auto-discovered `weavon.yaml`, so pass `--sandbox` or `--no-config` when converting untrusted folders.
 
 ## Native workflow subcommands
 
@@ -391,21 +398,48 @@ Thank you for keeping your account current.
 {{/each}}
 ```
 
-Run the merge to generate one PDF per row.
+Create `customers.json` with one object per recipient (including a nested `items` array for `{{#each items}}`).
+
+```json
+[
+  {
+    "customer": "Northwind Labs",
+    "overdue": true,
+    "amount": 420,
+    "items": [
+      { "name": "Annual plan", "qty": 1 },
+      { "name": "Extra seats", "qty": 4 }
+    ]
+  }
+]
+```
+
+Run the merge to generate one PDF per record.
 
 ```sh
 weavon merge letter.md \
-  --data customers.csv \
+  --data customers.json \
   --output-dir out/ \
   --filename "{{customer | slug}}-{{@row}}.pdf" \
   --pdf-preset=letter
 ```
 
-Template expressions support dot paths (`{{customer.name}}`), raw unescaped output (`{{{raw_html}}}`), parent hops (`{{../field}}`), loop metadata (`{{@index}}`, `{{@row}}`, `{{@first}}`, `{{@last}}`, `{{@count}}`, `{{@key}}`, `{{slug}}`), pipe filters (`slug`, `upper`, `lower`, `trim`), conditionals (`{{#if}}`, `{{#unless}}`, `{{else}}`), repeating sections (`{{#each}}`), and comments (`{{! note }}`). Common CLI flags include `--data-format`, `--sheet`, `--range`, `-f`, `-t`, `--pdf-engine`, `--pdf-preset`, `--pdf-standard`, `--template`, `--css`, `-s`, `-j`, `--keep-going`, `--dry-run`, `--sandbox`, and `--json`.
+Supported template expressions cover four groups.
+
+- Values and paths, including dot paths (`{{customer.name}}`), raw unescaped output (`{{{raw_html}}}`), parent hops (`{{../field}}`), and comments (`{{! note }}`).
+- Loop helpers (`{{@index}}`, `{{@row}}`, `{{@first}}`, `{{@last}}`, `{{@count}}`, `{{@key}}`, and `{{slug}}`).
+- Pipe filters (`slug`, `upper`, `lower`, and `trim`).
+- Control flow with conditionals (`{{#if}}`, `{{#unless}}`, `{{else}}`) and repeating sections (`{{#each}}`).
+
+Common CLI flags fall into three groups.
+
+- Data selection (`--data-format`, `--sheet`, and `--range`).
+- Conversion and PDF styling (`-f`, `-t`, `--pdf-engine`, `--pdf-preset`, `--pdf-standard`, `--template`, `--css`, and `-s`).
+- Execution and reporting (`-j`, `--keep-going`, `--dry-run`, `--sandbox`, and `--json`).
 
 ### `weavon audit`
 
-`weavon audit` reports elements that a target format drops, degrades, or flattens, with source line and column spans. You can also emit the same report during a normal conversion with `--loss-report` (`human`, `json`, or `sarif`) and `--loss-report-file=PATH`.
+`weavon audit` reports elements that a target format drops, degrades, or flattens, with optional source locations (exact when the input reader records spans, approximate when inferred, or absent when no span is available). You can also emit the same report during a normal conversion with `--loss-report` (`human`, `json`, or `sarif`) and `--loss-report-file=PATH`.
 
 ```sh
 # Print a human-readable loss report for converting Markdown to DOCX
@@ -422,7 +456,7 @@ Options are `-t` (`--to`, required), `-f` (`--from`), `--format` (`human`, `json
 `weavon redact` removes personally identifiable information, API secrets, custom terms, regular expressions, document metadata, and embedded image metadata (EXIF, PNG text chunks, GIF comments).
 
 ```sh
-# Scrub PII, secrets, and metadata, then verify the rendered PDF contains no leaks
+# Scrub PII, secrets, and metadata, then re-check the emitted PDF for redacted tokens, profile matches, and metadata
 weavon redact contract.docx \
   --profile all \
   --typed-placeholders \
@@ -433,7 +467,7 @@ weavon redact contract.docx \
 weavon redact notes.md --profile pii --term "Project Falcon" --dry-run --report json
 ```
 
-Options include `-f`, `-t`, `-o`, `--profile` (`pii`, `secrets`, `metadata`, `all`), `--scrub-metadata`, `--term`, `--terms-file`, `--pattern`, `--replacement`, `--ignore-case`, `--typed-placeholders`, `--report` (`text`, `json`), `--dry-run`, and `--verify`. `--verify` reads back the written output bytes to confirm no redacted tokens or scrubbed metadata survived, so it cannot be combined with `--dry-run`.
+Options include `-f`, `-t`, `-o`, `--profile` (`pii`, `secrets`, `metadata`, `all`), `--scrub-metadata`, `--term`, `--terms-file`, `--pattern`, `--replacement`, `--ignore-case` (alias `--case-insensitive`), `--typed-placeholders`, `--report` (`text`, `json`), `--dry-run`, and `--verify`. `--verify` reads back the emitted output bytes and re-checks them for recognized redacted tokens, active profile detectors, and scrubbed metadata (including Word revisions and comments, PDF text and metadata surfaces, and image metadata chunks), so it cannot be combined with `--dry-run`.
 
 ### `weavon diff`
 
@@ -468,7 +502,7 @@ Options are `--check`, `-w` (`--write`, refuses symlinks), `--columns N`, and `-
 
 ### `weavon lint`
 
-`weavon lint` checks 10 accessibility and documentation quality rules on the document tree across all input formats, with exact source ranges for Markdown, CommonMark, LaTeX, HTML, and Typst.
+`weavon lint` checks accessibility and documentation quality rules on the document tree across all input formats, with exact source ranges for Markdown, CommonMark, LaTeX, HTML, and Typst. Nine rules (`W001` through `W008` and `W010`) run in the standalone CLI, and `W009` runs when known citation keys are supplied through the library API or `weavon lsp`.
 
 | Rule | Check |
 | --- | --- |
@@ -480,7 +514,7 @@ Options are `--check`, `-w` (`--write`, refuses symlinks), `--columns N`, and `-
 | `W006` | Relative link or image pointing to a missing local file. |
 | `W007` | Table with no header row. |
 | `W008` | Unresolved cross-reference (`@fig:x`). |
-| `W009` | Citation key missing from the bibliography. |
+| `W009` | Citation key missing from supplied bibliography keys (runs when known citations are supplied through the Rust API or `weavon lsp`, not the standalone CLI). |
 | `W010` | Unquoted YAML front matter number such as `3.10` that YAML parses as `3.1`. |
 
 ```sh

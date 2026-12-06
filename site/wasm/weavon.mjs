@@ -22,8 +22,14 @@ export const ResultCode = Object.freeze({
   TIMEOUT: 6,
 });
 
-/** The largest buffer in bytes that the module accepts (32 MiB). */
-export const MAX_REQUEST_BYTES = 32 * 1024 * 1024;
+/** The largest single input document plus media in bytes (16 MiB). */
+export const MAX_INPUT_BYTES = 16 * 1024 * 1024;
+
+/**
+ * The largest serialized request buffer in bytes that the module allocates
+ * (32 MiB, covering base64 expansion or two 16 MiB diff inputs).
+ */
+export const MAX_REQUEST_BYTES = MAX_INPUT_BYTES * 2;
 
 /** An error of the module. `code` is one of the `ResultCode` values. */
 export class WeavonError extends Error {
@@ -232,9 +238,19 @@ export class WeavonWasm {
     return JSON.parse(textDecoder.decode(this.#call("weavon_wasm_version")));
   }
 
-  /** Returns the input format of the bytes, or `null` when no signature matches. */
+  /**
+   * Returns the detected input format of the bytes, or `null` when no format
+   * signature matches (plain text and Markdown return `null`; `convert` defaults
+   * to `"markdown"`).
+   */
   sniffFormat(input) {
     const bytes = toBytes(input, "input");
+    if (bytes.length > MAX_INPUT_BYTES) {
+      throw new WeavonError(
+        `input is larger than the limit of ${MAX_INPUT_BYTES} bytes.`,
+        ResultCode.INVALID_ARG,
+      );
+    }
     return JSON.parse(textDecoder.decode(this.#call("weavon_wasm_sniff_format", bytes))).format;
   }
 
