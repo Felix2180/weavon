@@ -362,8 +362,10 @@ fn parse_rels_body(
     if root_name.is_empty() {
         return false;
     }
-    // Skip root attributes to `>` or `/>`.
+    // Validate root attributes (duplicate names and `max_attr_bytes`) up to `>` or `/>`.
     let mut root_empty = false;
+    let mut root_attrs: [&[u8]; 8] = [b""; 8];
+    let mut root_attr_count = 0usize;
     loop {
         p = rels_skip_ws(bytes, p);
         if p >= len {
@@ -393,6 +395,13 @@ fn parse_rels_body(
         if p == ks {
             return false;
         }
+        let attr_name = &bytes[ks..p];
+        if root_attrs[..root_attr_count].contains(&attr_name) || root_attr_count == root_attrs.len()
+        {
+            return false;
+        }
+        root_attrs[root_attr_count] = attr_name;
+        root_attr_count += 1;
         p = rels_skip_ws(bytes, p);
         if p >= len || bytes[p] != b'=' {
             return false;
@@ -403,13 +412,14 @@ fn parse_rels_body(
         }
         let quote = bytes[p];
         p += 1;
+        let vs = p;
         while p < len && bytes[p] != quote {
             if bytes[p] == b'<' || bytes[p] == b'&' {
                 return false;
             }
             p += 1;
         }
-        if p >= len {
+        if p >= len || p - vs > max_attr_bytes {
             return false;
         }
         p += 1;
@@ -1320,5 +1330,20 @@ mod tests {
             fb2.find_internal_target("word/document.xml", "/styles"),
             Some("word/new_styles.xml".to_string())
         );
+    }
+
+    #[test]
+    fn rels_root_rejects_duplicate_and_oversized_attributes() {
+        let dup_xml = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships" a="1" a="2"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/" TargetMode="External"/></Relationships>"#;
+        let idx = RelsIndex::parse_bytes(dup_xml.as_bytes().to_vec(), &XmlLimits::default());
+        assert!(idx.get("rId1").is_none());
+
+        let tight = XmlLimits {
+            max_attr_bytes: 16,
+            ..XmlLimits::default()
+        };
+        let oversized_xml = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/" TargetMode="External"/></Relationships>"#;
+        let idx2 = RelsIndex::parse_bytes(oversized_xml.as_bytes().to_vec(), &tight);
+        assert!(idx2.get("rId1").is_none());
     }
 }

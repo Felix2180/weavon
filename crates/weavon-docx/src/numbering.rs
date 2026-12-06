@@ -835,17 +835,26 @@ fn find_close_w_num(bytes: &[u8], mut pos: usize) -> Option<usize> {
 }
 
 /// Skips an arbitrary balanced element whose opening tag has already been consumed.
-fn skip_balanced_element(
-    bytes: &[u8],
+fn skip_balanced_element<'a>(
+    bytes: &'a [u8],
     mut pos: usize,
-    open_name: &[u8],
+    open_name: &'a [u8],
     max_depth: usize,
 ) -> Option<usize> {
+    let limit = max_depth.min(32);
+    if limit == 0 {
+        return None;
+    }
+    let mut stack: [&'a [u8]; 32] = [b""; 32];
+    stack[0] = open_name;
     let mut depth = 1usize;
     let len = bytes.len();
     while pos < len {
-        // Advance to next '<'.
+        // Advance to next '<'. Bail out on '&' so malformed entity references fall back.
         while pos < len && bytes[pos] != b'<' {
+            if bytes[pos] == b'&' {
+                return None;
+            }
             pos += 1;
         }
         if pos + 1 >= len {
@@ -857,20 +866,24 @@ fn skip_balanced_element(
             if after_ws >= len || bytes[after_ws] != b'>' {
                 return None;
             }
-            pos = after_ws + 1;
             depth -= 1;
+            if close_name != stack[depth] {
+                return None;
+            }
+            pos = after_ws + 1;
             if depth == 0 {
-                return (close_name == open_name).then_some(pos);
+                return Some(pos);
             }
         } else {
-            let (_, after_name) = read_tag_name(bytes, pos + 1)?;
+            let (child_name, after_name) = read_tag_name(bytes, pos + 1)?;
             let (after_tag, empty) = scan_tag_attrs(bytes, after_name, false, |_, _, _| true)?;
             pos = after_tag;
             if !empty {
-                depth += 1;
-                if depth > max_depth {
+                if depth >= limit {
                     return None;
                 }
+                stack[depth] = child_name;
+                depth += 1;
             }
         }
     }
@@ -1520,8 +1533,10 @@ fn parse_overrides_slice(slice: &str) -> ParsedOverrides {
 
             if !empty {
                 loop {
-                    pos = skip_ws(bytes, pos);
-                    if pos + 1 >= len || bytes[pos] != b'<' {
+                    while pos < len && bytes[pos] != b'<' {
+                        pos += 1;
+                    }
+                    if pos + 1 >= len {
                         return out;
                     }
                     if bytes[pos + 1] == b'/' {
@@ -1824,6 +1839,63 @@ mod tests {
             assert!(
                 Numbering::parse_bytes(xml.as_bytes().to_vec(), &limits).is_none(),
                 "Numbering::parse_bytes should reject duplicate attributes"
+            );
+        }
+    }
+
+    #[test]
+    fn lazy_numbering_preserves_overrides_with_text_or_deep_siblings_and_rejects_mismatched_tags() {
+        let limits = XmlLimits::default();
+        let make_xml = |num_body: &str| {
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:abstractNum w:abstractNumId="0">
+    <w:lvl w:ilvl="0">
+      <w:start w:val="1"/>
+      <w:numFmt w:val="decimal"/>
+      <w:lvlText w:val="%1."/>
+    </w:lvl>
+  </w:abstractNum>
+  <w:num w:numId="2">{num_body}</w:num>
+</w:numbering>"#
+            )
+        };
+
+        // Text before w:lvlOverride, text inside w:lvlOverride, and >32-deep sibling element must preserve startOverride=5.
+        let deep_sibling = format!("{}{}", "<a>".repeat(35), "</a>".repeat(35));
+        let valid_bodies = [
+            r#"<w:abstractNumId w:val="0"/>x<w:lvlOverride w:ilvl="0"><w:startOverride w:val="5"/></w:lvlOverride>"#.to_string(),
+            r#"<w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0">x<w:startOverride w:val="5"/></w:lvlOverride>"#.to_string(),
+            format!(
+                r#"<w:abstractNumId w:val="0"/>{deep_sibling}<w:lvlOverride w:ilvl="0"><w:startOverride w:val="5"/></w:lvlOverride>"#
+            ),
+        ];
+        for body in valid_bodies {
+            let xml = make_xml(&body);
+            let parsed = Numbering::parse_bytes(xml.into_bytes(), &limits).expect("valid xml");
+            assert_eq!(
+                parsed.resolve("2", 0),
+                Some(ListKind::Ordered {
+                    start: 5,
+                    style: ListNumberStyle::Decimal,
+                    delim: ListNumberDelim::Period,
+                }),
+                "startOverride lost for body: {body}"
+            );
+            assert!(parsed.has_start_override("2", 0));
+        }
+
+        // Mismatched nested closing tags must be rejected (not silently accepted).
+        let invalid_bodies = [
+            r#"<w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><broken></w:lvlOverride>"#,
+            r#"<w:abstractNumId w:val="0"/><w:ext><a></b></w:ext><w:lvlOverride w:ilvl="0"><w:startOverride w:val="5"/></w:lvlOverride>"#,
+        ];
+        for body in invalid_bodies {
+            let xml = make_xml(body);
+            assert!(
+                Numbering::parse_bytes(xml.into_bytes(), &limits).is_none(),
+                "malformed XML should be rejected for body: {body}"
             );
         }
     }
