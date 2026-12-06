@@ -879,7 +879,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             return true;
         }
         let bytes = word.as_bytes();
-        if bytes.len() < 5 {
+        if bytes.len() < 2 {
             return false;
         }
         match (bytes[0], bytes[1]) {
@@ -1108,4 +1108,47 @@ pub(super) fn parameter_count(text: &str) -> Option<usize> {
         return None;
     }
     Some(text.parse().unwrap_or(usize::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use weavon_ast::{Block, Inline};
+    use weavon_core::{Context, Extension, ReaderOptions, Sources};
+
+    #[test]
+    fn short_newif_conditionals_expand_in_lookahead() {
+        let mut options = ReaderOptions::default();
+        options.extensions.enable(Extension::LatexMacros);
+        let mut ctx = Context::pure();
+        let doc = crate::read(
+            &Sources::from_text(r"\newif\ifa\atrue\def\foo{X\xspace}\foo\ifa A\else B\fi"),
+            &options,
+            &mut ctx,
+        )
+        .expect("short \\newif with \\xspace should parse");
+        assert_eq!(
+            doc.blocks,
+            vec![Block::Para(vec![
+                Inline::Str("X".into()),
+                Inline::Space,
+                Inline::Str("A".into()),
+            ])]
+        );
+
+        let mut ctx = Context::pure();
+        let short_heading = crate::read(
+            &Sources::from_text(r"\newif\ifa\atrue\section\ifa{Title}\else{Other}\fi"),
+            &options,
+            &mut ctx,
+        )
+        .expect("short \\newif before section argument should expand");
+        let mut ctx = Context::pure();
+        let long_heading = crate::read(
+            &Sources::from_text(r"\newif\ifabc\abctrue\section\ifabc{Title}\else{Other}\fi"),
+            &options,
+            &mut ctx,
+        )
+        .expect("long \\newif before section argument should expand");
+        assert_eq!(short_heading.blocks, long_heading.blocks);
+    }
 }
