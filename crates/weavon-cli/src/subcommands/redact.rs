@@ -1685,6 +1685,14 @@ fn extract_markup_text_and_attrs(src: &str) -> String {
     text_out
 }
 
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
 /// Decodes XML predefined entities, decimal/hex numeric character references
 /// (`&#...;`, `&#x...;`), and HTML5 named character references (`&commat;`, etc.).
 fn decode_html_and_xml_entities(text: &str) -> String {
@@ -1696,7 +1704,7 @@ fn decode_html_and_xml_entities(text: &str) -> String {
     while let Some(amp) = rest.find('&') {
         out.push_str(&rest[..amp]);
         let after_amp = &rest[amp + 1..];
-        let search_end = after_amp.floor_char_boundary(after_amp.len().min(36));
+        let search_end = floor_char_boundary(after_amp, 36);
         let semi = after_amp[..search_end].find(';');
         let Some(semi) = semi else {
             out.push('&');

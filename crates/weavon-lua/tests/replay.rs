@@ -687,6 +687,22 @@ fn compare_probes(result: &(i32, String), record: &(i32, String), known: &[&str]
     failures
 }
 
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn ceil_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx < s.len() && !s.is_char_boundary(idx) {
+        idx += 1;
+    }
+    idx
+}
+
 /// Returns the part of `text` near its first difference from `other`, so
 /// that a failure stays short.
 fn excerpt(text: &str, other: &str) -> String {
@@ -695,8 +711,8 @@ fn excerpt(text: &str, other: &str) -> String {
         .zip(other.chars())
         .find(|((_, a), b)| a != b)
         .map_or(text.len().min(other.len()), |((index, _), _)| index);
-    let from = text.floor_char_boundary(start.saturating_sub(80));
-    let to = text.ceil_char_boundary((start + 160).min(text.len()));
+    let from = floor_char_boundary(text, start.saturating_sub(80));
+    let to = ceil_char_boundary(text, start + 160);
     format!("[at {start}] {}", text[from..to].trim_end())
 }
 

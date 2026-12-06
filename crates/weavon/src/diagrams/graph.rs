@@ -516,7 +516,10 @@ pub(crate) fn compute_layout(
         .collect();
     let mut neighbours_down = neighbours_up.clone();
     for chain in &chains {
-        for &[(upper_layer, upper), (lower_layer, lower)] in chain.array_windows::<2>() {
+        for pair in chain.windows(2) {
+            let &[(upper_layer, upper), (lower_layer, lower)] = pair else {
+                continue;
+            };
             if upper_layer + 1 == lower_layer {
                 if let Some(list) = neighbours_down
                     .get_mut(upper_layer)

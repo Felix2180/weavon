@@ -402,22 +402,23 @@ impl<'a, 'd> State<'a, 'd> {
             Format::Haddock => {
                 layout::nowrap(literal(weavon_data::concat3("<", url, " ")) + label + literal(">"))
             }
-            Format::Vimdoc if let Some(tag) = vim_url(url) => {
-                let help = literal(weavon_data::concat3("|", &tag, "|"));
-                if auto || xs.is_empty() {
-                    help
-                } else {
-                    label + self.breaking_space() + help
-                }
-            }
-            Format::Vimdoc if url.starts_with('#') && url[1..] == plain => {
-                literal(format!("|{}|", &url[1..]))
-            }
-            Format::Vimdoc if auto || xs.is_empty() => {
-                literal(url.strip_prefix("mailto:").unwrap_or(url))
-            }
             Format::Vimdoc => {
-                label + self.breaking_space() + literal(url.strip_prefix("mailto:").unwrap_or(url))
+                if let Some(tag) = vim_url(url) {
+                    let help = literal(weavon_data::concat3("|", &tag, "|"));
+                    if auto || xs.is_empty() {
+                        help
+                    } else {
+                        label + self.breaking_space() + help
+                    }
+                } else if url.starts_with('#') && url[1..] == plain {
+                    literal(format!("|{}|", &url[1..]))
+                } else if auto || xs.is_empty() {
+                    literal(url.strip_prefix("mailto:").unwrap_or(url))
+                } else {
+                    label
+                        + self.breaking_space()
+                        + literal(url.strip_prefix("mailto:").unwrap_or(url))
+                }
             }
             Format::Opml => label,
         })

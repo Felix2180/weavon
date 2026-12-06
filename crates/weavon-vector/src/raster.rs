@@ -718,7 +718,8 @@ fn flatten_to_edges(
         if sp.pts.len() < 2 {
             continue;
         }
-        for &[a, b] in sp.pts.array_windows::<2>() {
+        for w in sp.pts.windows(2) {
+            let &[a, b] = w else { continue };
             push_edge(&mut edges, a, b);
         }
         if (sp.closed || close_open)
@@ -989,7 +990,8 @@ fn apply_dash_pattern(
         let mut drawing = idx.is_multiple_of(2);
         let mut cur_dash: Vec<(f64, f64)> = Vec::new();
 
-        for &[p0, p1] in pts.array_windows::<2>() {
+        for w in pts.windows(2) {
+            let &[p0, p1] = w else { continue };
             if !(p0.0.is_finite() && p0.1.is_finite() && p1.0.is_finite() && p1.1.is_finite()) {
                 continue;
             }

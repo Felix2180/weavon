@@ -318,8 +318,11 @@ fn layout(diagram: &Diagram, ids: &str) -> crate::StrResult<String> {
         .collect();
     // The space that each gap between two columns needs.
     let mut gaps: Vec<f64> = widths
-        .array_windows::<2>()
-        .map(|&[a, b]| a / 2.0 + b / 2.0 + MIN_GAP / 2.0)
+        .windows(2)
+        .filter_map(|w| match w {
+            &[a, b] => Some(a / 2.0 + b / 2.0 + MIN_GAP / 2.0),
+            _ => None,
+        })
         .collect();
     for event in &diagram.events {
         match event {

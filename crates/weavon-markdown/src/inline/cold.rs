@@ -215,19 +215,21 @@ impl<'a, 's> ColdInl<'_, 'a, 's> {
         let mut rest = raw;
         while let Some(c) = rest.chars().next() {
             let next = rest.get(c.len_utf8()..).and_then(|r| r.chars().next());
-            match (c, next) {
-                ('\\', Some(e)) if e != ' ' && self.escapable(e) => {
-                    out.push(e);
-                    rest = rest.get(1 + e.len_utf8()..).unwrap_or("");
-                }
-                ('&', _) if let Some((text, len)) = entity_at(rest) => {
-                    out.push_str(&text);
-                    rest = rest.get(len..).unwrap_or("");
-                }
-                _ => {
-                    out.push(c);
-                    rest = rest.get(c.len_utf8()..).unwrap_or("");
-                }
+            if c == '\\'
+                && let Some(e) = next
+                && e != ' '
+                && self.escapable(e)
+            {
+                out.push(e);
+                rest = rest.get(1 + e.len_utf8()..).unwrap_or("");
+            } else if c == '&'
+                && let Some((text, len)) = entity_at(rest)
+            {
+                out.push_str(&text);
+                rest = rest.get(len..).unwrap_or("");
+            } else {
+                out.push(c);
+                rest = rest.get(c.len_utf8()..).unwrap_or("");
             }
         }
         Some(out)

@@ -551,62 +551,60 @@ fn parse_points_seq(
     let mut points = Vec::with_capacity(items.len());
     let mut derived_labels = Vec::new();
     for (idx, item) in items.iter().enumerate() {
-        match item {
-            Val::Seq(pair) if let [p0, p1, ..] = pair.as_slice() => {
-                let y = p1
-                    .as_f64()
-                    .ok_or_else(|| format!("non-numeric y value at point {idx}"))?;
-                if kind == ChartKind::Bar {
-                    let lbl = p0.as_str().unwrap_or_else(|| (idx + 1).to_string());
-                    check_text_len(&lbl)?;
-                    while derived_labels.len() < idx {
-                        derived_labels.push((derived_labels.len() + 1).to_string());
-                    }
-                    derived_labels.push(lbl);
-                    points.push((idx as f64, y));
-                } else {
-                    let x = p0
-                        .as_f64()
-                        .ok_or_else(|| format!("non-numeric x value at point {idx}"))?;
-                    points.push((x, y));
+        if let Val::Seq(pair) = item
+            && let [p0, p1, ..] = pair.as_slice()
+        {
+            let y = p1
+                .as_f64()
+                .ok_or_else(|| format!("non-numeric y value at point {idx}"))?;
+            if kind == ChartKind::Bar {
+                let lbl = p0.as_str().unwrap_or_else(|| (idx + 1).to_string());
+                check_text_len(&lbl)?;
+                while derived_labels.len() < idx {
+                    derived_labels.push((derived_labels.len() + 1).to_string());
                 }
-            }
-            Val::Map(_) => {
-                let y = item
-                    .get("y")
-                    .and_then(Val::as_f64)
-                    .ok_or_else(|| format!("point {idx} is missing numeric `y`"))?;
-                if kind == ChartKind::Bar {
-                    let lbl = item
-                        .get("x")
-                        .and_then(Val::as_str)
-                        .ok_or_else(|| format!("point {idx} is missing `x`"))?;
-                    check_text_len(&lbl)?;
-                    while derived_labels.len() < idx {
-                        derived_labels.push((derived_labels.len() + 1).to_string());
-                    }
-                    derived_labels.push(lbl);
-                    points.push((idx as f64, y));
-                } else {
-                    let x = item
-                        .get("x")
-                        .and_then(Val::as_f64)
-                        .ok_or_else(|| format!("point {idx} is missing numeric `x`"))?;
-                    points.push((x, y));
-                }
-            }
-            _ => {
-                if kind == ChartKind::Scatter {
-                    return Err(format!(
-                        "scatter point {idx} must be an [x, y] pair or {{x, y}} object"
-                    )
-                    .into());
-                }
-                let y = item
-                    .as_f64()
-                    .ok_or_else(|| format!("non-numeric value at index {idx}"))?;
+                derived_labels.push(lbl);
                 points.push((idx as f64, y));
+            } else {
+                let x = p0
+                    .as_f64()
+                    .ok_or_else(|| format!("non-numeric x value at point {idx}"))?;
+                points.push((x, y));
             }
+        } else if matches!(item, Val::Map(_)) {
+            let y = item
+                .get("y")
+                .and_then(Val::as_f64)
+                .ok_or_else(|| format!("point {idx} is missing numeric `y`"))?;
+            if kind == ChartKind::Bar {
+                let lbl = item
+                    .get("x")
+                    .and_then(Val::as_str)
+                    .ok_or_else(|| format!("point {idx} is missing `x`"))?;
+                check_text_len(&lbl)?;
+                while derived_labels.len() < idx {
+                    derived_labels.push((derived_labels.len() + 1).to_string());
+                }
+                derived_labels.push(lbl);
+                points.push((idx as f64, y));
+            } else {
+                let x = item
+                    .get("x")
+                    .and_then(Val::as_f64)
+                    .ok_or_else(|| format!("point {idx} is missing numeric `x`"))?;
+                points.push((x, y));
+            }
+        } else {
+            if kind == ChartKind::Scatter {
+                return Err(format!(
+                    "scatter point {idx} must be an [x, y] pair or {{x, y}} object"
+                )
+                .into());
+            }
+            let y = item
+                .as_f64()
+                .ok_or_else(|| format!("non-numeric value at index {idx}"))?;
+            points.push((idx as f64, y));
         }
     }
     Ok((points, derived_labels))

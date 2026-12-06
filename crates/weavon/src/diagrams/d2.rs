@@ -316,7 +316,8 @@ impl Parser {
             }
         }
         let label = value.map(unquote).filter(|text| !text.is_empty());
-        for (&[from, to], &(_, _, head, tail)) in nodes.array_windows::<2>().zip(arrows) {
+        for (pair, &(_, _, head, tail)) in nodes.windows(2).zip(arrows) {
+            let &[from, to] = pair else { continue };
             self.graph.edge(Edge {
                 from,
                 to,

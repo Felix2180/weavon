@@ -192,9 +192,14 @@ impl Writer<'_> {
                         }
                         weavon_data::concat5("<span", &(html_attr(&attr)), ">", &body, "</span>")
                     }
-                    Wiki::Jira if !attr.id.is_empty() => format!("{{anchor:{}}}{body}", attr.id),
-                    Wiki::Jira if let Some(color) = attr.get("color") => {
-                        format!("{{color:{color}}}{body}{{color}}")
+                    Wiki::Jira => {
+                        if !attr.id.is_empty() {
+                            format!("{{anchor:{}}}{body}", attr.id)
+                        } else if let Some(color) = attr.get("color") {
+                            format!("{{color:{color}}}{body}{{color}}")
+                        } else {
+                            body
+                        }
                     }
                     _ => body,
                 }
@@ -313,14 +318,17 @@ impl Writer<'_> {
                 weavon_data::concat3("[[", url, "]]")
             }
             Wiki::Media => weavon_data::concat5("[[", url, "|", &body, "]]"),
-            Wiki::Doku
+            Wiki::Doku => {
                 if url.starts_with("mailto:")
-                    && let [Inline::Str(text)] = items =>
-            {
-                weavon_data::concat3("<", text, ">")
+                    && let [Inline::Str(text)] = items
+                {
+                    weavon_data::concat3("<", text, ">")
+                } else if matching {
+                    target.url.to_string()
+                } else {
+                    weavon_data::concat5("[[", url, "|", &body, "]]")
+                }
             }
-            Wiki::Doku if matching => target.url.to_string(),
-            Wiki::Doku => weavon_data::concat5("[[", url, "|", &body, "]]"),
             Wiki::Jira if attr.has_class("attachment") => weavon_data::concat3("[^", url, "]"),
             Wiki::Jira if matching || url.strip_prefix("mailto:") == Some(body.as_str()) => {
                 weavon_data::concat3("[", url, "]")

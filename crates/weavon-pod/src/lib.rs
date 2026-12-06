@@ -505,7 +505,7 @@ impl<'a> Parser<'a> {
 
     fn unexpected(&self, line: usize, offset: usize, expected: Option<&str>) -> Error {
         let text = self.lines.get(line).copied().unwrap_or("");
-        let character = text[text.floor_char_boundary(offset.min(text.len()))..]
+        let character = text[floor_char_boundary(text, offset)..]
             .chars()
             .next()
             .unwrap_or('\n');
@@ -520,7 +520,7 @@ impl<'a> Parser<'a> {
         expected: Option<&str>,
     ) -> Error {
         let text = self.lines.get(line).copied().unwrap_or("");
-        let offset = text.floor_char_boundary(offset.min(text.len()));
+        let offset = floor_char_boundary(text, offset);
         let column = text[..offset].chars().count() + 1;
         let start = self
             .lines
@@ -552,6 +552,14 @@ impl<'a> Parser<'a> {
         message.push_str(&format!("\n{text}\n{:>column$}", "^"));
         Error::Parse(message.into())
     }
+}
+
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
 }
 
 fn command_length(line: &str, tail: &str) -> usize {

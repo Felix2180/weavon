@@ -158,15 +158,14 @@ impl Omml {
             Exp::Frac { num, den, line } => {
                 self.fraction(num, den, if *line { "bar" } else { "noBar" })
             }
-            Exp::Display(false, body)
-                if let Exp::Frac {
+            Exp::Display(false, body) => match body.as_ref() {
+                Exp::Frac {
                     num,
                     den,
                     line: true,
-                } = body.as_ref() =>
-            {
-                self.fraction(num, den, "lin");
-            }
+                } => self.fraction(num, den, "lin"),
+                _ => self.expression(body),
+            },
             Exp::Sqrt(body) => {
                 self.open("rad");
                 self.open("radPr");
@@ -212,7 +211,7 @@ impl Omml {
                 }
                 self.style = previous;
             }
-            Exp::Limits(body) | Exp::Display(_, body) | Exp::Sized(_, body) => {
+            Exp::Limits(body) | Exp::Display(true, body) | Exp::Sized(_, body) => {
                 self.expression(body)
             }
             Exp::Enclose(notation, body) => self.border_box(notation, body),
@@ -521,9 +520,12 @@ enum Sized<'a> {
 }
 
 fn sized_text(exp: &Exp) -> Option<&str> {
-    match exp {
-        Exp::Sized(_, body) if let Exp::Sym(_, text) = body.as_ref() => Some(text),
-        _ => None,
+    if let Exp::Sized(_, body) = exp
+        && let Exp::Sym(_, text) = body.as_ref()
+    {
+        Some(text)
+    } else {
+        None
     }
 }
 

@@ -69,18 +69,20 @@ pub(crate) fn write(
         {
             2
         }
-        Format::Textile
+        Format::Textile => {
             if state.notes.is_empty()
                 && let Some(Block::CodeBlock(b)) = doc.blocks.last()
-                && textile_native_code(&b.1) =>
-        {
-            let (_, code) = &**b;
-            1 + usize::from(code.ends_with('\n')) + usize::from(options.template.is_none())
+                && textile_native_code(&b.1)
+            {
+                let (_, code) = &**b;
+                1 + usize::from(code.ends_with('\n')) + usize::from(options.template.is_none())
+            } else {
+                state.notes.last().map_or(0, |note| {
+                    textile_note_spacing(note.blocks.last(), note.compact)
+                        + usize::from(options.template.is_none())
+                })
+            }
         }
-        Format::Textile => state.notes.last().map_or(0, |note| {
-            textile_note_spacing(note.blocks.last(), note.compact)
-                + usize::from(options.template.is_none())
-        }),
         _ => 0,
     };
     if body.len().saturating_add(trailing_lines) > budget {
