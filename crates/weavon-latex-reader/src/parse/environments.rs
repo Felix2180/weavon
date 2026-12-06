@@ -218,7 +218,11 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
     }
 
     pub(super) fn classify_environment(&self, name: &str) -> Environment {
-        let class = environment_class(name, self.extensions.contains(Extension::LiterateHaskell));
+        let class = environment_class(
+            name,
+            self.extensions.contains(Extension::LiterateHaskell),
+            self.native_features,
+        );
         if class.kind != EnvironmentKind::Math && self.theorems.contains(name) {
             Environment::new(EnvironmentKind::Theorem, EnvironmentPolicy::Semantic)
         } else {
@@ -298,7 +302,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             EnvironmentKind::Sloppy => blocks.extend(self.blocks(End::Environment(name))?),
             EnvironmentKind::OtherLanguage => {
                 self.skip_options()?;
-                let language = babel_language(&self.argument_text()?);
+                let language = babel_language(&self.argument_text()?, self.native_features);
                 let content = self.blocks(End::Environment(name))?;
                 if let Some(language) = language {
                     blocks.push(Block::div(language_attr(language), content));
@@ -811,15 +815,15 @@ pub(crate) const ENVIRONMENTS: &[(&str, Environment)] = {
     ]
 };
 
-pub(crate) fn environment_class(name: &str, literate_haskell: bool) -> Environment {
+pub(crate) fn environment_class(name: &str, literate_haskell: bool, native: bool) -> Environment {
     use EnvironmentKind::*;
     use EnvironmentPolicy::*;
     if name == "code" && literate_haskell {
         return Environment::new(Verbatim, Semantic);
     }
     match name {
-        "LTR" => return Environment::new(Direction("ltr"), Semantic),
-        "RTL" => return Environment::new(Direction("rtl"), Semantic),
+        "LTR" if native => return Environment::new(Direction("ltr"), Semantic),
+        "RTL" if native => return Environment::new(Direction("rtl"), Semantic),
         "Verbatim" | "comment" | "lstlisting" | "minted" | "verbatim" => {
             return Environment::new(Verbatim, Semantic);
         }
@@ -846,14 +850,14 @@ pub(crate) fn environment_class(name: &str, literate_haskell: bool) -> Environme
         "tikzpicture" => return Environment::new(Tikz, RawRetry),
         _ => {}
     }
-    if let Some(language) = babel_language(name) {
+    if let Some(language) = babel_language(name, native) {
         return Environment::new(Language(language), Retry);
     }
     Environment::new(Div, RawRetry)
 }
 
 pub(crate) fn is_inline_environment(name: &str) -> bool {
-    environment_class(name, false).kind == EnvironmentKind::Math
+    environment_class(name, false, false).kind == EnvironmentKind::Math
 }
 
 impl<'a, 'c> ColdRef<'_, 'a, 'c> {

@@ -168,7 +168,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
     pub(super) fn quoted_argument(&mut self, name: &str, out: &mut Inlines) -> R<()> {
         let starred = self.star();
         let language = if matches!(name, "foreignquote" | "hyphenquote") {
-            babel_language(&self.argument_text()?)
+            babel_language(&self.argument_text()?, self.native_features)
         } else {
             None
         };

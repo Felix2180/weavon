@@ -26,7 +26,7 @@ impl Renderer<'_> {
             .is_some_and(|value| stringify_meta(value) == "rtl");
         let run = Run::default()
             .with_language(lang.as_deref())
-            .with_rtl(self.native && bidi)
+            .with_inherited_rtl(self.native && bidi)
             .with_native_lang(self.native);
         let flow = Flow {
             run,

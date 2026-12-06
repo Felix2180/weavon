@@ -2806,6 +2806,7 @@ fn build_search_index(doc: &Pandoc) -> String {
                 entry.body_chars += 1;
             }
             if entry.body_chars < MAX_SEARCH_BODY_CHARS {
+                const MAX_TRAILING_MARKS: usize = 8;
                 let remaining = MAX_SEARCH_BODY_CHARS - entry.body_chars;
                 let mut added = 0usize;
                 let mut chars = text.chars().peekable();
@@ -2815,10 +2816,17 @@ fn build_search_index(doc: &Pandoc) -> String {
                     }
                     entry.body.push(ch);
                     added += 1;
+                    let mut overflow_marks = 0usize;
                     while let Some(&next) = chars.peek() {
                         if !next.is_ascii()
                             && weavon::ast::ucd::general_category_15_1(next).is_mark()
                         {
+                            if added >= remaining {
+                                if overflow_marks >= MAX_TRAILING_MARKS {
+                                    break;
+                                }
+                                overflow_marks += 1;
+                            }
                             entry.body.push(next);
                             chars.next();
                             added += 1;
@@ -2901,7 +2909,63 @@ fn resolve_book_dir(meta: &weavon::ast::Meta, lang: &str) -> Option<String> {
     is_rtl_language(lang).then(|| "rtl".to_owned())
 }
 
+fn bcp47_script(lang: &str) -> Option<&str> {
+    for subtag in lang.split(['-', '_']).skip(1) {
+        if subtag.len() == 1 {
+            break;
+        }
+        if subtag.len() == 4 && subtag.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return Some(subtag);
+        }
+    }
+    None
+}
+
+fn is_rtl_script(script: &str) -> bool {
+    matches!(
+        script.to_ascii_lowercase().as_str(),
+        "arab"
+            | "aran"
+            | "hebr"
+            | "syrc"
+            | "thaa"
+            | "nkoo"
+            | "adlm"
+            | "mand"
+            | "samr"
+            | "mend"
+            | "rohg"
+            | "yezi"
+            | "gara"
+            | "armi"
+            | "avst"
+            | "chrs"
+            | "cprt"
+            | "elym"
+            | "hatr"
+            | "khar"
+            | "lydi"
+            | "mani"
+            | "merc"
+            | "mero"
+            | "narb"
+            | "nbat"
+            | "orkh"
+            | "palm"
+            | "phli"
+            | "phlp"
+            | "phnx"
+            | "prti"
+            | "sarb"
+            | "sogd"
+            | "sogo"
+    )
+}
+
 fn is_rtl_language(lang: &str) -> bool {
+    if let Some(script) = bcp47_script(lang) {
+        return is_rtl_script(script);
+    }
     let primary = lang.split(['-', '_']).next().unwrap_or("");
     matches!(
         primary.to_ascii_lowercase().as_str(),
@@ -4741,6 +4805,26 @@ mod tests {
             json.contains("绝密量子算法"),
             "second paragraph should fit well within 400 characters: {json}"
         );
+
+        // Hostile base letter + 10,000 combining marks must stay bounded.
+        let flood = format!("a{}", "\u{0301}".repeat(10_000));
+        let flood_doc = Pandoc {
+            meta: Default::default(),
+            blocks: vec![
+                Block::header(
+                    1,
+                    weavon::ast::Attr::new("flood", vec![], vec![]),
+                    vec![Inline::Str("Flood".into())],
+                ),
+                Block::Para(vec![Inline::Str(flood.into())]),
+            ],
+        };
+        let flood_json = build_search_index(&flood_doc);
+        assert!(
+            flood_json.chars().count() < 550,
+            "combining mark flood bypassed search.json body cap: {} chars",
+            flood_json.chars().count()
+        );
     }
 
     #[test]
@@ -4751,6 +4835,15 @@ mod tests {
         assert_eq!(resolve_book_dir(&meta, "he-IL").as_deref(), Some("rtl"));
         assert_eq!(resolve_book_dir(&meta, "fa").as_deref(), Some("rtl"));
         assert_eq!(resolve_book_dir(&meta, "ur-PK").as_deref(), Some("rtl"));
+        // BCP-47 script subtags take precedence over primary language tags.
+        assert_eq!(resolve_book_dir(&meta, "he-Latn"), None);
+        assert_eq!(resolve_book_dir(&meta, "ar-Latn-EG"), None);
+        assert_eq!(resolve_book_dir(&meta, "ug-Cyrl"), None);
+        assert_eq!(resolve_book_dir(&meta, "pa-Guru"), None);
+        assert_eq!(resolve_book_dir(&meta, "az-Arab").as_deref(), Some("rtl"));
+        assert_eq!(resolve_book_dir(&meta, "ku-Arab").as_deref(), Some("rtl"));
+        assert_eq!(resolve_book_dir(&meta, "pa-Arab").as_deref(), Some("rtl"));
+        assert_eq!(resolve_book_dir(&meta, "ff-Adlm").as_deref(), Some("rtl"));
 
         meta.0
             .insert("dir".into(), MetaValue::MetaString("ltr".into()));

@@ -1053,5 +1053,34 @@ fn writer_propagates_dir_rtl_in_native_mode_and_preserves_compat_mode() -> Resul
         weavon_core::compile_default_template("typst", compat_ctx.limits.max_nesting_depth)?;
     let compat_out = super::writer::write(&doc, &compat_opts, &mut compat_ctx)?;
     assert!(!compat_out.contains("dir: rtl"), "{compat_out}");
+
+    // Native fragment mode (no template) also emits document-level dir at top.
+    let mut frag_opts = WriterOptions::default();
+    frag_opts.extensions = default_extensions("typst");
+    frag_opts.native_features = true;
+    let frag_doc = Pandoc {
+        meta: doc.meta.clone(),
+        blocks: vec![Block::Para(vec![Inline::Str("مرحبا".into())])],
+    };
+    let frag_out = super::writer::write(
+        &frag_doc,
+        &frag_opts,
+        &mut Context::pure().with_compat(weavon_core::CompatMode::Native),
+    )?;
+    assert!(
+        frag_out.starts_with("#set text(dir: rtl)\n"),
+        "native fragment must emit top-level dir rule: {frag_out}"
+    );
+    assert!(frag_out.contains("مرحبا"), "{frag_out}");
+
+    // Compat fragment mode does not emit #set text(dir: ...).
+    let mut compat_frag_opts = WriterOptions::default();
+    compat_frag_opts.extensions = default_extensions("typst");
+    let compat_frag = super::writer::write(
+        &frag_doc,
+        &compat_frag_opts,
+        &mut Context::pure().with_compat(weavon_core::CompatMode::Pandoc3_14),
+    )?;
+    assert!(!compat_frag.contains("dir: rtl"), "{compat_frag}");
     Ok(())
 }

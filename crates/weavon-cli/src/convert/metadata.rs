@@ -358,7 +358,10 @@ fn load_translation_table(
         .as_ref()
         .filter(|_| lang.region.is_some())
         .map(|script| weavon_data::concat3(&*base, "-", script));
-    let likely_script = if base.eq_ignore_ascii_case("zh") && lang.script.is_none() {
+    let likely_script = if context.compat_mode().is_native()
+        && base.eq_ignore_ascii_case("zh")
+        && lang.script.is_none()
+    {
         match lang.region.as_deref() {
             Some(region)
                 if region.eq_ignore_ascii_case("TW")
@@ -789,7 +792,7 @@ mod tests {
             ("zh-MO", "圖", "摘要"),
         ];
         for (tag, expected_figure, expected_abstract) in cases {
-            let mut context = Context::pure();
+            let mut context = Context::pure().with_compat(weavon::CompatMode::Native);
             load_translations(Some(tag), Phase::Reader, "/nonexistent", &mut context);
             assert_eq!(
                 context.term(weavon::Term::Figure).as_str(),
@@ -805,6 +808,27 @@ mod tests {
                 context.log().is_empty(),
                 "unexpected warnings for {tag}: {:?}",
                 context.log()
+            );
+        }
+
+        // Compat mode preserves Pandoc 3.14 behavior: zh/zh-CN/zh-TW do not
+        // fall back to zh-Hans/zh-Hant and emit the missing-translations log.
+        for tag in ["zh", "zh-CN", "zh-TW"] {
+            let mut compat = Context::pure().with_compat(weavon::CompatMode::Pandoc3_14);
+            load_translations(Some(tag), Phase::Reader, "/nonexistent", &mut compat);
+            assert_eq!(
+                compat.term(weavon::Term::Figure).as_str(),
+                "",
+                "compat mode must not load zh-Hans/zh-Hant fallback for {tag}"
+            );
+            assert!(
+                compat.log().iter().any(|msg| matches!(
+                    msg,
+                    LogMessage::CouldNotLoadTranslations(_, path)
+                        if path.as_str() == "translations/zh.yaml"
+                )),
+                "compat mode must preserve Pandoc 3.14 translation warning for {tag}: {:?}",
+                compat.log()
             );
         }
     }

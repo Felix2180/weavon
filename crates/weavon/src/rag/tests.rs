@@ -1069,3 +1069,129 @@ fn cjk_japanese_korean_token_estimates_and_spaceless_overlap() -> Result<()> {
     assert_eq!(estimate_tokens(nfc_word), estimate_tokens(nfd_word));
     Ok(())
 }
+
+#[test]
+fn zwj_clustering_dos_and_vedic_combining_marks() -> Result<()> {
+    // 1. Repeated non-emoji ZWJ must not collapse into a single megacluster.
+    let cjk_zwj = "漢\u{200D}".repeat(200);
+    let clusters: Vec<_> = grapheme_clusters(&cjk_zwj).collect();
+    assert_eq!(clusters.len(), 200);
+    assert!(
+        estimate_tokens(&cjk_zwj) >= 200,
+        "expected >= 200 tokens for 200 CJK+ZWJ units, got {}",
+        estimate_tokens(&cjk_zwj)
+    );
+
+    // 2. Adversarial long emoji ZWJ chain is capped at MAX_GRAPHEME_SCALARS scalars.
+    let emoji_chain = "👨\u{200D}".repeat(200);
+    let emoji_clusters: Vec<_> = grapheme_clusters(&emoji_chain).collect();
+    assert!(emoji_clusters.len() >= 6);
+    for cluster in &emoji_clusters {
+        assert!(cluster.chars().count() <= MAX_GRAPHEME_SCALARS);
+    }
+
+    // 3. Valid emoji ZWJ and Indic virama+ZWJ conjuncts remain intact.
+    assert_eq!(
+        grapheme_clusters("👩🏽\u{200D}💻").collect::<Vec<_>>(),
+        vec!["👩🏽\u{200D}💻"]
+    );
+    assert_eq!(
+        grapheme_clusters("क\u{094D}\u{200D}ष").collect::<Vec<_>>(),
+        vec!["क\u{094D}\u{200D}ष"]
+    );
+
+    // 4. Vedic combining marks (0x1CD0..=0x1CFF) attach to their base consonant.
+    assert_eq!(
+        grapheme_clusters("क\u{1CD0}ख").collect::<Vec<_>>(),
+        vec!["क\u{1CD0}", "ख"]
+    );
+    let vedic_repeated = "क\u{1CD0}".repeat(60);
+    let vedic_chunks = chunk_document(
+        &read(&vedic_repeated),
+        &ChunkOptions {
+            max_tokens: 16,
+            overlap_tokens: 0,
+            ..ChunkOptions::default()
+        },
+        &mut native(),
+    )?;
+    for chunk in &vedic_chunks {
+        assert!(
+            !chunk.markdown.starts_with('\u{1CD0}'),
+            "split Vedic mark from its base: {:?}",
+            chunk.markdown
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn cjk_punctuation_rejoin_has_no_artificial_space_and_overlap_preserves_embedded_links()
+-> Result<()> {
+    // 1. Rejoining fragments split at CJK punctuation must not insert an ASCII space.
+    let cjk_input = format!("{}甲甲甲甲甲甲甲甲。乙", "甲".repeat(12));
+    let parts = split_words(&cjk_input, 16, 16);
+    assert_eq!(
+        parts.len(),
+        2,
+        "expected rejoin of trailing fragment: {parts:?}"
+    );
+    assert!(
+        parts[1].ends_with("。乙") && !parts[1].contains("。 乙"),
+        "artificial ASCII space inserted after CJK punctuation: {parts:?}"
+    );
+    assert_eq!(parts.concat(), cjk_input);
+
+    // 2. Overlap on a spaceless unit with an embedded Markdown link must never slice inside the link.
+    let link = "[说明](https://example.com)";
+    let suffix_large = grapheme_suffix_within_tokens(
+        "这是一段很长的中文说明文档内容见[说明](https://example.com)。",
+        20,
+    );
+    assert!(
+        suffix_large.contains(link),
+        "expected intact embedded link in overlap suffix, got {suffix_large:?}"
+    );
+    let suffix_small = grapheme_suffix_within_tokens(
+        "这是一段很长的中文说明文档内容见[说明](https://example.com)。",
+        4,
+    );
+    assert_eq!(suffix_small, "。");
+    let suffix_trailing_link = grapheme_suffix_within_tokens(
+        "这是一段很长的中文说明文档内容见[说明](https://example.com)",
+        4,
+    );
+    assert_eq!(suffix_trailing_link, "");
+
+    let doc = read(
+        "这是一段非常长的中文介绍段落用于触发重叠切片行为详细内容见[说明](https://example.com)。\n\n第二段中文内容也足够长以确保文档产生多个分块并测试重叠片段中的链接完整性。",
+    );
+    let chunks = chunk_document(
+        &doc,
+        &ChunkOptions {
+            max_tokens: 30,
+            overlap_tokens: 10,
+            ..ChunkOptions::default()
+        },
+        &mut native(),
+    )?;
+    assert!(chunks.len() >= 2);
+    for chunk in &chunks {
+        let open_brackets = chunk.markdown.matches('[').count();
+        let close_links = chunk.markdown.matches("](").count();
+        assert_eq!(
+            open_brackets, close_links,
+            "sliced inside Markdown link in chunk {}: {:?}",
+            chunk.index, chunk.markdown
+        );
+        if chunk.markdown.contains("example.com") {
+            assert!(
+                chunk.markdown.contains(link),
+                "broken embedded link in chunk {}: {:?}",
+                chunk.index,
+                chunk.markdown
+            );
+        }
+    }
+    Ok(())
+}

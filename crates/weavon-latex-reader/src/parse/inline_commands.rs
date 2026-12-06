@@ -16,7 +16,10 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             let star_is_a_mode = citation_mode(name).is_some()
                 || multi_citation_mode(name).is_some()
                 || matches!(name, "enquote" | "foreignquote" | "hyphenquote");
-            if !is_latex_unknown_command(name) && !star_is_a_mode && name != "verb" {
+            if !is_latex_unknown_command(name, self.native_features)
+                && !star_is_a_mode
+                && name != "verb"
+            {
                 self.bump();
                 self.skip_word_spaces();
             }
@@ -109,7 +112,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             }
             "enquote" | "foreignquote" | "hyphenquote" => self.quoted_argument(name, out),
             "foreignlanguage" => {
-                let language = babel_language(&self.argument_text()?);
+                let language = babel_language(&self.argument_text()?, self.native_features);
                 let text = self.argument_inlines_untrimmed()?;
                 if let Some(language) = language {
                     out.push(Inline::span(language_attr(language), text));
@@ -118,7 +121,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 }
                 Ok(())
             }
-            "RL" | "LR" => {
+            "RL" | "LR" if self.native_features => {
                 let dir = if name == "RL" { "rtl" } else { "ltr" };
                 let text = self.argument_inlines_untrimmed()?;
                 out.push(Inline::span(dir_attr(dir), text));
@@ -137,8 +140,10 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                     out.push_str(&self.context.term(term));
                     return Ok(());
                 }
-                if let Some(language) = language_command(name) {
-                    self.skip_options()?;
+                if let Some(language) = language_command(name, self.native_features) {
+                    if self.native_features {
+                        self.skip_options()?;
+                    }
                     let text = self.argument_inlines_untrimmed()?;
                     out.push(Inline::span(language_attr(language), text));
                     return Ok(());
@@ -686,8 +691,8 @@ pub(super) fn is_latex_block_only(name: &str) -> bool {
     is_block_only(name) || matches!(name, "minisec" | "endinput" | "subfile" | "epigraph")
 }
 
-pub(super) fn is_latex_unknown_command(name: &str) -> bool {
-    is_unknown_command(name)
+pub(super) fn is_latex_unknown_command(name: &str, native: bool) -> bool {
+    is_unknown_command_for_mode(name, native)
         && !is_latex_block_only(name)
         && !matches!(
             name,
@@ -760,12 +765,17 @@ fn is_size_or_fill(name: &str) -> bool {
     )
 }
 
-pub(super) fn babel_language(name: &str) -> Option<&'static str> {
+pub(super) fn babel_language(name: &str, native: bool) -> Option<&'static str> {
     match name {
+        "french" => Some("fr"),
         "german" => Some("de-DE-1901"),
         "ngerman" => Some("de-DE"),
         "swissgerman" => Some("de-CH-1901"),
         "nswissgerman" => Some("de-CH"),
+        "italian" => Some("it"),
+        "english" => Some("en"),
+        "spanish" => Some("es"),
+        _ if !native => None,
         "persian" | "farsi" => Some("fa"),
         "urdu" => Some("ur"),
         "bengali" => Some("bn"),
@@ -801,14 +811,14 @@ pub(super) fn babel_language(name: &str) -> Option<&'static str> {
 }
 
 #[inline]
-fn language_command(name: &str) -> Option<&'static str> {
+fn language_command(name: &str, native: bool) -> Option<&'static str> {
     let rest = name.strip_prefix("text")?;
     if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_lowercase()) {
         return None;
     }
     match rest {
         "german" => Some("de"),
-        language => babel_language(language),
+        language => babel_language(language, native),
     }
 }
 
@@ -822,9 +832,14 @@ pub(super) fn dir_attr(dir: &str) -> Attr {
 
 /// A command that the reader does not know. With `raw_tex`, it is raw TeX.
 pub(crate) fn is_unknown_command(name: &str) -> bool {
+    is_unknown_command_for_mode(name, false)
+}
+
+fn is_unknown_command_for_mode(name: &str, native: bool) -> bool {
     acronym_form(name).is_none()
-        && language_command(name).is_none()
+        && language_command(name, native).is_none()
         && caption_term(name).is_none()
+        && !(native && matches!(name, "RL" | "LR"))
         && !matches!(
             name,
             "emph"
@@ -872,8 +887,6 @@ pub(crate) fn is_unknown_command(name: &str) -> bool {
                 | "foreignquote"
                 | "hyphenquote"
                 | "foreignlanguage"
-                | "RL"
-                | "LR"
                 | "vref"
                 | "MakeUppercase"
                 | "MakeLowercase"

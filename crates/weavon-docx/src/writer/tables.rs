@@ -34,8 +34,25 @@ impl Renderer<'_> {
         self.table_count += 1;
         let above = self.options.table_caption_position == CaptionPosition::CaptionAbove;
         let bookmark = self.block_bookmark(out, &table.attr.id);
+        let table_bidi = self.native && table.attr.get("dir").map_or(flow.bidi, |dir| dir == "rtl");
+        let table_flow = if self.native && table.attr.get("dir").is_some() {
+            Flow {
+                bidi: table_bidi,
+                run: flow.run.with_container_attr(&table.attr),
+                ..flow
+            }
+        } else {
+            flow
+        };
         if above {
-            self.caption(out, &table.attr, &table.caption, false, flow, depth + 1)?;
+            self.caption(
+                out,
+                &table.attr,
+                &table.caption,
+                false,
+                table_flow,
+                depth + 1,
+            )?;
         }
         let fixed = table
             .col_specs
@@ -62,7 +79,6 @@ impl Renderer<'_> {
             .map(|name| self.styles.custom(Kind::Table, &name, &self.budget))
             .transpose()?;
         let mut tbl = self.budget.xml();
-        let table_bidi = self.native && table.attr.get("dir").map_or(flow.bidi, |dir| dir == "rtl");
         tbl.raw(r#"<w:tbl><w:tblPr><w:tblStyle w:val=""#);
         tbl.escaped(
             style
@@ -138,15 +154,6 @@ impl Renderer<'_> {
                 ]
             }))
             .chain(std::iter::once((table.foot.rows.as_slice(), false, 0)));
-        let row_flow = if self.native && table.attr.get("dir").is_some() {
-            Flow {
-                bidi: table_bidi,
-                run: flow.run.with_attr(&table.attr),
-                ..flow
-            }
-        } else {
-            flow
-        };
         let mut remaining_rows = num_rows;
         for (rows, header, row_head) in sections {
             for (index, row) in rows.iter().enumerate() {
@@ -162,7 +169,7 @@ impl Renderer<'_> {
                     } else {
                         rows.len() - index
                     },
-                    row_flow,
+                    table_flow,
                     depth + 1,
                 )?;
                 remaining_rows -= 1;
@@ -171,7 +178,14 @@ impl Renderer<'_> {
         tbl.raw("</w:tbl>");
         out.append(tbl);
         if !above {
-            self.caption(out, &table.attr, &table.caption, false, flow, depth + 1)?;
+            self.caption(
+                out,
+                &table.attr,
+                &table.caption,
+                false,
+                table_flow,
+                depth + 1,
+            )?;
         }
         block_bookmark_end(out, bookmark);
         self.first = true;

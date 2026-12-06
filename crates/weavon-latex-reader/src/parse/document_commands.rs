@@ -288,7 +288,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 self.bump();
                 self.skip_word_spaces();
                 let language = if name == "foreignblockquote" {
-                    babel_language(&self.argument_text()?)
+                    babel_language(&self.argument_text()?, self.native_features)
                 } else {
                     None
                 };
@@ -357,7 +357,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 Ok(true)
             }
             _ if self.raw_tex()
-                && is_latex_unknown_command(name)
+                && is_latex_unknown_command(name, self.native_features)
                 && !self.is_active_definition(name) =>
             {
                 self.start_record();
@@ -565,7 +565,8 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 }
                 if name == "begin"
                     && let Some(environment) = self.environment_name_ahead()
-                    && environment_class(&environment, false).kind == EnvironmentKind::FileContents
+                    && environment_class(&environment, false, self.native_features).kind
+                        == EnvironmentKind::FileContents
                 {
                     self.known_environment(
                         &environment,

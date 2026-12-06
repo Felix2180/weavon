@@ -1284,10 +1284,27 @@ fn record(longest: &mut Vec<usize>, size: usize, start: usize, end: usize, is_pa
     }
 }
 
+fn is_latin_letter(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00C0}'..='\u{02AF}'
+            | '\u{1D00}'..='\u{1DBF}'
+            | '\u{1E00}'..='\u{1EFF}'
+            | '\u{2C60}'..='\u{2C7F}'
+            | '\u{A720}'..='\u{A7FF}'
+            | '\u{AB30}'..='\u{AB6F}'
+            | '\u{FF21}'..='\u{FF3A}'
+            | '\u{FF41}'..='\u{FF5A}'
+            | '\u{10780}'..='\u{107BF}'
+            | '\u{1DF00}'..='\u{1DFFF}'
+    )
+}
+
 fn word(ch: char) -> bool {
     ch.is_ascii_alphanumeric()
         || ch == '_'
-        || (matches!(ch, '\u{00C0}'..='\u{024F}' | '\u{1E00}'..='\u{1EFF}') && ch.is_alphabetic())
+        || ch.is_numeric()
+        || (is_latin_letter(ch) && ch.is_alphabetic())
 }
 
 fn word_end(s: &str, end: usize) -> bool {
@@ -2204,14 +2221,14 @@ impl Terms {
         if self.nodes.len() == 1 {
             return;
         }
-        if let Some((normalized, starts, ends)) = nfc_with_spans(text) {
+        if let Some((normalized, spans)) = nfc_with_spans(text) {
             let mut nfc_longest = Vec::new();
             self.matches_normalized(&normalized, &mut nfc_longest);
             for (nfc_start, &slot) in nfc_longest.iter().enumerate() {
                 let nfc_end = slot >> 1;
                 if nfc_end > nfc_start {
-                    let orig_start = starts.get(nfc_start).copied().unwrap_or(0);
-                    let orig_end = ends.get(nfc_end).copied().unwrap_or(0);
+                    let orig_start = spans.source_start(nfc_start);
+                    let orig_end = spans.source_end(nfc_end);
                     record(longest, text.len(), orig_start, orig_end, false);
                 }
             }
@@ -3766,10 +3783,14 @@ mod tests {
             );
         }
 
-        // Normal Latin words, identifiers, and version numbers stay unredacted.
+        // Normal Latin words, identifiers, non-ASCII digits, and version numbers stay unredacted.
         for safe in [
             "SKU123-45-6789",
             "é123-45-6789",
+            "ə123-45-6789",
+            "９123-45-6789",
+            "٩123-45-6789",
+            "123-45-6789０",
             "x1.2.3.4",
             "v1.2.3.4",
             "version 1.2.3.4",

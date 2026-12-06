@@ -37,7 +37,9 @@ pub fn reader(format: &str) -> Option<Reader> {
 
 fn read(sources: &Sources, options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
     let input = sources.as_cow();
+    let native = options.native_features || context.compat_mode().is_native();
     let mut parser = new_parser(&input, options.extensions, context).map_err(parse_error)?;
+    parser.native_features = native;
     if let [source] = sources.0.as_slice() {
         parser.source_name.clone_from(&source.name);
     }
@@ -218,6 +220,13 @@ mod tests {
     fn convert(input: &str, format: &str) -> Result<Pandoc> {
         let mut context = Context::pure();
         read(&Sources::from_text(input), &options(format), &mut context)
+    }
+
+    fn convert_native(input: &str, format: &str) -> Result<Pandoc> {
+        let mut opts = options(format);
+        opts.native_features = true;
+        let mut context = Context::pure().with_compat(weavon_core::CompatMode::Native);
+        read(&Sources::from_text(input), &opts, &mut context)
     }
 
     #[test]
@@ -1411,7 +1420,7 @@ mod tests {
 
     #[test]
     fn bidi_commands_and_environments_preserve_text_and_direction() {
-        let doc = convert(r"\RL{مرحبا} عالم \LR{hello} world", "latex").expect("parse");
+        let doc = convert_native(r"\RL{مرحبا} عالم \LR{hello} world", "latex").expect("parse");
         assert_eq!(
             doc.blocks,
             vec![Block::Para(vec![
@@ -1431,7 +1440,7 @@ mod tests {
             ])]
         );
 
-        let envs = convert(
+        let envs = convert_native(
             "\\begin{RTL}\nمرحبا\n\\end{RTL}\n\n\\begin{LTR}\nhello\n\\end{LTR}\n",
             "latex",
         )
@@ -1469,7 +1478,7 @@ mod tests {
             (r"\foreignlanguage{arabic}{مرحبا}", "ar", "مرحبا"),
         ];
         for (input, lang, expected_text) in cases {
-            let doc = convert(input, "latex").expect("parse");
+            let doc = convert_native(input, "latex").expect("parse");
             assert_eq!(
                 doc.blocks,
                 vec![Block::Para(vec![Inline::span(
@@ -1479,5 +1488,77 @@ mod tests {
                 "failed for {input}"
             );
         }
+    }
+
+    #[test]
+    fn compat_mode_preserves_pandoc_314_parity_for_bidi_and_extended_languages() {
+        // \foreignlanguage{chinese}{中文} emits plain text in Pandoc 3.14 compat mode.
+        let fl = convert(r"\foreignlanguage{chinese}{中文}", "latex").expect("parse");
+        assert_eq!(
+            fl.blocks,
+            vec![Block::Para(vec![Inline::Str("中文".into())])]
+        );
+
+        // Compat languages like french continue to emit lang spans in compat mode.
+        let fr = convert(r"\foreignlanguage{french}{bonjour}", "latex").expect("parse");
+        assert_eq!(
+            fr.blocks,
+            vec![Block::Para(vec![Inline::span(
+                Attr::new("", vec![], vec![("lang".into(), "fr".into())]),
+                vec![Inline::Str("bonjour".into())],
+            )])]
+        );
+
+        // Under +raw_tex in compat mode, \RL, \LR, \textarabic, and RTL/LTR
+        // stay unknown/raw just as Pandoc 3.14 produces.
+        let raw_rl = convert(r"a \RL{مرحبا} b", "latex+raw_tex").expect("parse");
+        assert_eq!(
+            raw_rl.blocks,
+            vec![Block::Para(vec![
+                Inline::Str("a".into()),
+                Inline::Space,
+                Inline::raw_inline(weavon_ast::Format::new("latex"), r"\RL{مرحبا}".into()),
+                Inline::Space,
+                Inline::Str("b".into()),
+            ])]
+        );
+
+        let raw_block_rl = convert(r"\RL{مرحبا}", "latex+raw_tex").expect("parse");
+        assert_eq!(
+            raw_block_rl.blocks,
+            vec![Block::raw_block(
+                weavon_ast::Format::new("latex"),
+                r"\RL{مرحبا}".into(),
+            )]
+        );
+
+        let raw_arabic = convert(r"a \textarabic{مرحبا} b", "latex+raw_tex").expect("parse");
+        assert_eq!(
+            raw_arabic.blocks,
+            vec![Block::Para(vec![
+                Inline::Str("a".into()),
+                Inline::Space,
+                Inline::raw_inline(
+                    weavon_ast::Format::new("latex"),
+                    r"\textarabic{مرحبا}".into(),
+                ),
+                Inline::Space,
+                Inline::Str("b".into()),
+            ])]
+        );
+
+        let rtl_env = convert("\\begin{RTL}\nمرحبا\n\\end{RTL}\n", "latex").expect("parse");
+        assert_eq!(
+            rtl_env.blocks,
+            vec![Block::div(
+                Attr::new("", vec!["RTL".into()], vec![]),
+                vec![Block::Para(vec![Inline::Str("مرحبا".into())])],
+            )]
+        );
+
+        // Markdown raw_tex command_class keeps RL/LR/textarabic as Unknown for Pandoc 3.14.
+        assert_eq!(command_class("RL"), CommandClass::Unknown);
+        assert_eq!(command_class("LR"), CommandClass::Unknown);
+        assert_eq!(command_class("textarabic"), CommandClass::Unknown);
     }
 }

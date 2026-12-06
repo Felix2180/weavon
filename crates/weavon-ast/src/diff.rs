@@ -843,21 +843,40 @@ fn split_spaceless_inlines(inlines: &[Inline]) -> Vec<Inline> {
 }
 
 fn merge_adjacent_strs(inlines: &mut Vec<Inline>) {
+    enum StrRun {
+        Empty,
+        Single(Text),
+        Merged(String),
+    }
+
+    fn flush_run(run: &mut StrRun, out: &mut Vec<Inline>) {
+        match std::mem::replace(run, StrRun::Empty) {
+            StrRun::Empty => {}
+            StrRun::Single(text) => out.push(Inline::Str(text)),
+            StrRun::Merged(buf) => out.push(Inline::Str(buf.into())),
+        }
+    }
+
     let mut out: Vec<Inline> = Vec::with_capacity(inlines.len());
+    let mut run = StrRun::Empty;
     for inline in std::mem::take(inlines) {
         if let Inline::Str(next) = inline {
-            if let Some(Inline::Str(prev)) = out.last_mut() {
-                let mut combined = String::with_capacity(prev.len() + next.len());
-                combined.push_str(prev);
-                combined.push_str(&next);
-                *prev = combined.into();
-            } else {
-                out.push(Inline::Str(next));
+            match &mut run {
+                StrRun::Empty => run = StrRun::Single(next),
+                StrRun::Single(prev) => {
+                    let mut buf = String::with_capacity(prev.len() + next.len());
+                    buf.push_str(prev);
+                    buf.push_str(&next);
+                    run = StrRun::Merged(buf);
+                }
+                StrRun::Merged(buf) => buf.push_str(&next),
             }
         } else {
+            flush_run(&mut run, &mut out);
             out.push(inline);
         }
     }
+    flush_run(&mut run, &mut out);
     *inlines = out;
 }
 
@@ -1693,5 +1712,22 @@ mod multilingual_tests {
             render_criticmarkup_diff(&ar_res.document),
             "تقرير التحليل {~~المالي~>التقني~~} السنوي"
         );
+    }
+
+    #[test]
+    fn merge_adjacent_strs_merges_long_cjk_run_linearly() {
+        let mut inlines: Vec<Inline> = (0..10_000).map(|_| Inline::Str("漢".into())).collect();
+        inlines.push(Inline::Space);
+        inlines.push(Inline::Str("".into()));
+        inlines.push(Inline::Str("".into()));
+        inlines.push(Inline::Space);
+        inlines.push(Inline::Str("字".into()));
+        merge_adjacent_strs(&mut inlines);
+        assert_eq!(inlines.len(), 5);
+        assert_eq!(inlines[0], Inline::Str("漢".repeat(10_000).into()));
+        assert_eq!(inlines[1], Inline::Space);
+        assert_eq!(inlines[2], Inline::Str("".into()));
+        assert_eq!(inlines[3], Inline::Space);
+        assert_eq!(inlines[4], Inline::Str("字".into()));
     }
 }

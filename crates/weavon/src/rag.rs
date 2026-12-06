@@ -528,6 +528,7 @@ fn is_grapheme_extend(ch: char) -> bool {
             | 0x17B4..=0x17D3
             | 0x17DD
             | 0x1AB0..=0x1AFF
+            | 0x1CD0..=0x1CFF
             | 0x1DC0..=0x1DFF
             | 0x200C
             | 0x20D0..=0x20FF
@@ -588,6 +589,45 @@ fn is_indic_consonant(ch: char) -> bool {
 fn is_regional_indicator(ch: char) -> bool {
     ('\u{1F1E6}'..='\u{1F1FF}').contains(&ch)
 }
+
+fn is_extended_pictographic(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x00A9
+            | 0x00AE
+            | 0x203C
+            | 0x2049
+            | 0x2122
+            | 0x2139
+            | 0x2194..=0x2199
+            | 0x21A9..=0x21AA
+            | 0x231A..=0x231B
+            | 0x2328
+            | 0x23CF
+            | 0x23E9..=0x23F3
+            | 0x23F8..=0x23FA
+            | 0x24C2
+            | 0x25AA..=0x25AB
+            | 0x25B6
+            | 0x25C0
+            | 0x25FB..=0x25FE
+            | 0x2600..=0x27BF
+            | 0x2934..=0x2935
+            | 0x2B05..=0x2B07
+            | 0x2B1B..=0x2B1C
+            | 0x2B50
+            | 0x2B55
+            | 0x3030
+            | 0x303D
+            | 0x3297
+            | 0x3299
+            | 0x1F000..=0x1FAFF
+    )
+}
+
+/// Upper bound on Unicode scalar values in a single grapheme cluster so
+/// adversarial ZWJ or combining-mark chains cannot collapse into one cluster.
+const MAX_GRAPHEME_SCALARS: usize = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HangulClass {
@@ -656,31 +696,40 @@ impl<'a> Iterator for Graphemes<'a> {
             self.pos = end;
             return self.text.get(start..end);
         }
-        let mut after_zwj = first == '\u{200D}';
+        let mut emoji_ext = is_extended_pictographic(first);
+        let mut after_emoji_zwj = false;
         let mut after_indic_linker = is_indic_linker(first);
         let mut ri_odd = is_regional_indicator(first);
         let mut last_hangul = hangul_class(first);
+        let mut scalars = 1usize;
         for next in self.text.get(end..).unwrap_or("").chars() {
-            if matches!(next, '\r' | '\n') {
+            if scalars >= MAX_GRAPHEME_SCALARS || matches!(next, '\r' | '\n') {
                 break;
             }
             if next == '\u{200D}' {
                 end += next.len_utf8();
-                after_zwj = true;
+                scalars += 1;
+                after_emoji_zwj = emoji_ext;
+                emoji_ext = false;
                 ri_odd = false;
                 last_hangul = HangulClass::None;
                 continue;
             }
-            if after_zwj {
-                end += next.len_utf8();
-                after_zwj = false;
-                after_indic_linker = is_indic_linker(next);
-                ri_odd = false;
-                last_hangul = HangulClass::None;
-                continue;
+            if after_emoji_zwj {
+                after_emoji_zwj = false;
+                if is_extended_pictographic(next) {
+                    end += next.len_utf8();
+                    scalars += 1;
+                    emoji_ext = true;
+                    after_indic_linker = false;
+                    ri_odd = false;
+                    last_hangul = HangulClass::None;
+                    continue;
+                }
             }
             if is_grapheme_extend(next) {
                 end += next.len_utf8();
+                scalars += 1;
                 if is_indic_linker(next) {
                     after_indic_linker = true;
                 }
@@ -690,14 +739,18 @@ impl<'a> Iterator for Graphemes<'a> {
             }
             if after_indic_linker && is_indic_consonant(next) {
                 end += next.len_utf8();
+                scalars += 1;
                 after_indic_linker = false;
+                emoji_ext = false;
                 ri_odd = false;
                 last_hangul = HangulClass::None;
                 continue;
             }
             if ri_odd && is_regional_indicator(next) {
                 end += next.len_utf8();
+                scalars += 1;
                 ri_odd = false;
+                emoji_ext = false;
                 after_indic_linker = false;
                 last_hangul = HangulClass::None;
                 continue;
@@ -705,7 +758,9 @@ impl<'a> Iterator for Graphemes<'a> {
             let next_hangul = hangul_class(next);
             if hangul_joins(last_hangul, next_hangul) {
                 end += next.len_utf8();
+                scalars += 1;
                 last_hangul = next_hangul;
+                emoji_ext = false;
                 after_indic_linker = false;
                 ri_odd = false;
                 continue;
@@ -1004,27 +1059,57 @@ fn overlap_limit(options: &ChunkOptions, max_tokens: usize) -> usize {
 
 /// Splits `text` on grapheme-cluster boundaries into parts with at most
 /// `max_tokens` each, for a word, spaceless script run, or code line larger
-/// than `max_tokens`. Each part holds at least one grapheme cluster.
+/// than `max_tokens`. Complete inline Markdown links/images that fit within
+/// `max_tokens` are kept intact rather than sliced mid-link.
+#[cfg(test)]
 fn split_chars(text: &str, max_tokens: usize) -> Vec<String> {
+    split_chars_with_atomic(text, max_tokens, max_tokens)
+}
+
+fn split_chars_with_atomic(text: &str, max_tokens: usize, atomic_max_tokens: usize) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = String::new();
     let mut counter = TokenCounter::default();
-    for cluster in grapheme_clusters(text) {
-        let mut next_counter = counter;
-        next_counter.push(cluster);
-        if !current.is_empty() && next_counter.tokens() > max_tokens {
-            parts.push(std::mem::take(&mut current));
-            counter = TokenCounter::default();
-            counter.push(cluster);
-        } else {
-            counter = next_counter;
+    let offsets = markdown_safe_grapheme_offsets(text);
+    for (idx, &start) in offsets.iter().enumerate() {
+        let end = offsets.get(idx + 1).copied().unwrap_or(text.len());
+        let Some(unit) = text.get(start..end) else {
+            continue;
+        };
+        if is_atomic_markdown_link(unit) && estimate_tokens(unit) <= atomic_max_tokens {
+            let mut next_counter = counter;
+            for cluster in grapheme_clusters(unit) {
+                next_counter.push(cluster);
+            }
+            if !current.is_empty() && next_counter.tokens() > max_tokens {
+                parts.push(std::mem::take(&mut current));
+                counter = TokenCounter::default();
+                for cluster in grapheme_clusters(unit) {
+                    counter.push(cluster);
+                }
+            } else {
+                counter = next_counter;
+            }
+            current.push_str(unit);
+            continue;
         }
-        current.push_str(cluster);
-        if matches!(cluster, "。" | "！" | "？" | "；")
-            && counter.tokens().saturating_mul(3) >= max_tokens.saturating_mul(2)
-        {
-            parts.push(std::mem::take(&mut current));
-            counter = TokenCounter::default();
+        for cluster in grapheme_clusters(unit) {
+            let mut next_counter = counter;
+            next_counter.push(cluster);
+            if !current.is_empty() && next_counter.tokens() > max_tokens {
+                parts.push(std::mem::take(&mut current));
+                counter = TokenCounter::default();
+                counter.push(cluster);
+            } else {
+                counter = next_counter;
+            }
+            current.push_str(cluster);
+            if matches!(cluster, "。" | "！" | "？" | "；")
+                && counter.tokens().saturating_mul(3) >= max_tokens.saturating_mul(2)
+            {
+                parts.push(std::mem::take(&mut current));
+                counter = TokenCounter::default();
+            }
         }
     }
     if !current.is_empty() {
@@ -1529,8 +1614,36 @@ fn is_atomic_markdown_link(unit: &str) -> bool {
     match_markdown_link(unit, bracket).is_some_and(|end| end == unit.len())
 }
 
+fn markdown_safe_grapheme_offsets(text: &str) -> Vec<usize> {
+    let mut offsets = Vec::new();
+    let bytes = text.as_bytes();
+    let mut pos = 0;
+    while pos < bytes.len() {
+        offsets.push(pos);
+        if bytes[pos] == b'!'
+            && bytes.get(pos + 1) == Some(&b'[')
+            && let Some(link_end) = match_markdown_link(text, pos + 1)
+        {
+            pos = link_end;
+            continue;
+        }
+        if bytes[pos] == b'['
+            && let Some(link_end) = match_markdown_link(text, pos)
+        {
+            pos = link_end;
+            continue;
+        }
+        if let Some(cluster) = grapheme_clusters(&text[pos..]).next() {
+            pos += cluster.len();
+        } else {
+            break;
+        }
+    }
+    offsets
+}
+
 fn grapheme_suffix_within_tokens(text: &str, max_tokens: usize) -> &str {
-    let offsets = grapheme_offsets(text);
+    let offsets = markdown_safe_grapheme_offsets(text);
     if offsets.is_empty() || max_tokens == 0 {
         return "";
     }
@@ -1558,17 +1671,23 @@ fn split_words(text: &str, target_tokens: usize, unit_max_tokens: usize) -> Vec<
     let mut current = String::new();
     let words = markdown_units(text).into_iter().flat_map(|unit| {
         if estimate_tokens(unit) > unit_max_tokens {
-            split_chars(unit, target_tokens)
+            split_chars_with_atomic(unit, target_tokens, unit_max_tokens)
+                .into_iter()
+                .enumerate()
+                .map(|(idx, fragment)| (idx == 0, fragment))
+                .collect()
         } else {
-            vec![unit.to_owned()]
+            vec![(true, unit.to_owned())]
         }
     });
-    for word in words {
+    for (spaced, word) in words {
         let word = word.as_str();
         let candidate = if current.is_empty() {
             word.to_owned()
-        } else {
+        } else if spaced {
             format!("{current} {word}")
+        } else {
+            format!("{current}{word}")
         };
         if !current.is_empty() && estimate_tokens(&candidate) > target_tokens {
             parts.push(std::mem::take(&mut current));

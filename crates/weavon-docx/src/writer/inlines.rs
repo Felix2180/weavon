@@ -9,11 +9,19 @@ use super::xml::{Xml, bookmark_end, size_error};
 use super::{CrossRef, Renderer};
 use crate::csl;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum RtlMode {
+    #[default]
+    Off,
+    Inherited,
+    Explicit,
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Run<'a> {
     style: Option<&'a str>,
     lang: Option<&'a str>,
-    rtl: bool,
+    rtl: RtlMode,
     native_lang: bool,
     marks: u8,
     bold: usize,
@@ -41,8 +49,15 @@ impl<'a> Run<'a> {
         Self { lang, ..self }
     }
 
-    pub(super) fn with_rtl(self, rtl: bool) -> Self {
-        Self { rtl, ..self }
+    pub(super) fn with_inherited_rtl(self, rtl: bool) -> Self {
+        Self {
+            rtl: if rtl {
+                RtlMode::Inherited
+            } else {
+                RtlMode::Off
+            },
+            ..self
+        }
     }
 
     pub(super) fn with_native_lang(self, native_lang: bool) -> Self {
@@ -62,17 +77,37 @@ impl<'a> Run<'a> {
 
     pub(super) fn with_attr(self, attr: &'a Attr) -> Self {
         Self {
-            rtl: attr.get("dir").map_or(self.rtl, |dir| dir == "rtl"),
+            rtl: attr.get("dir").map_or(self.rtl, |dir| {
+                if dir == "rtl" {
+                    RtlMode::Explicit
+                } else {
+                    RtlMode::Off
+                }
+            }),
             lang: attr.get("lang").or(self.lang),
             ..self
         }
     }
 
-    fn start(self, out: &mut Xml, east_asia: bool) {
+    pub(super) fn with_container_attr(self, attr: &'a Attr) -> Self {
+        Self {
+            rtl: attr.get("dir").map_or(self.rtl, |dir| {
+                if dir == "rtl" {
+                    RtlMode::Inherited
+                } else {
+                    RtlMode::Off
+                }
+            }),
+            lang: attr.get("lang").or(self.lang),
+            ..self
+        }
+    }
+
+    fn start(self, out: &mut Xml, east_asia: bool, rtl: bool) {
         out.raw("<w:r>");
         if self.style.is_none()
             && self.lang.is_none()
-            && !self.rtl
+            && !rtl
             && !east_asia
             && self.marks == 0
             && self.bold == 0
@@ -115,7 +150,7 @@ impl<'a> Run<'a> {
         if let Some(vertical) = self.vertical {
             let _ = write!(out, "<w:vertAlign w:val=\"{vertical}\" />");
         }
-        if self.rtl {
+        if rtl {
             out.raw("<w:rtl />");
         }
         if let Some(lang) = self.lang {
@@ -128,7 +163,7 @@ impl<'a> Run<'a> {
                     out.escaped(lang);
                     out.raw("\"");
                 }
-                if self.rtl || is_bidi_or_cs_lang(lang) {
+                if rtl || is_bidi_or_cs_lang(lang) {
                     out.raw(r#" w:bidi=""#);
                     out.escaped(lang);
                     out.raw("\"");
@@ -140,7 +175,7 @@ impl<'a> Run<'a> {
     }
 
     pub(super) fn markup(self, out: &mut Xml, xml: &str) {
-        self.start(out, false);
+        self.start(out, false, self.rtl == RtlMode::Explicit);
         out.raw(xml);
         out.raw("</w:r>");
     }
@@ -148,8 +183,41 @@ impl<'a> Run<'a> {
     /// Writes text in runs as Pandoc does: a word with an East Asian
     /// character gets its own run with the East Asian font hint; the other
     /// words and the white space between words share runs.
+    ///
+    /// In native RTL mode, strongly LTR words do not carry `<w:rtl />` so
+    /// WordprocessingML bidi rules are respected while RTL words keep `<w:rtl />`.
     pub(super) fn text(self, out: &mut Xml, value: &str) {
-        let mut start = 0;
+        if !self.native_lang || self.rtl == RtlMode::Off {
+            let emit_rtl = self.rtl != RtlMode::Off;
+            let mut start = 0;
+            let mut index = 0;
+            while index < value.len() {
+                let rest = &value[index..];
+                let end = rest
+                    .char_indices()
+                    .find(|(_, ch)| is_space(*ch) != rest.starts_with(is_space))
+                    .map_or(value.len(), |(offset, _)| index + offset);
+                if value[index..end]
+                    .chars()
+                    .any(|ch| is_east_asian(ch, self.native_lang))
+                {
+                    if start < index {
+                        self.text_run(out, &value[start..index], false, emit_rtl);
+                    }
+                    self.text_run(out, &value[index..end], true, emit_rtl);
+                    start = end;
+                }
+                index = end;
+            }
+            if start < value.len() || value.is_empty() {
+                self.text_run(out, &value[start..], false, emit_rtl);
+            }
+            return;
+        }
+
+        let default_rtl = self.rtl == RtlMode::Explicit;
+        let mut run_start = 0;
+        let mut run_rtl: Option<bool> = None;
         let mut index = 0;
         while index < value.len() {
             let rest = &value[index..];
@@ -157,22 +225,55 @@ impl<'a> Run<'a> {
                 .char_indices()
                 .find(|(_, ch)| is_space(*ch) != rest.starts_with(is_space))
                 .map_or(value.len(), |(offset, _)| index + offset);
-            if value[index..end].chars().any(is_east_asian) {
-                if start < index {
-                    self.text_run(out, &value[start..index], false);
+            let token = &value[index..end];
+            if token.chars().any(|ch| is_east_asian(ch, true)) {
+                if run_start < index {
+                    self.text_run(
+                        out,
+                        &value[run_start..index],
+                        false,
+                        run_rtl.unwrap_or(default_rtl),
+                    );
                 }
-                self.text_run(out, &value[index..end], true);
-                start = end;
+                self.text_run(out, token, true, token.chars().any(is_rtl_char));
+                run_start = end;
+                run_rtl = None;
+            } else {
+                let token_rtl = if token.chars().any(is_rtl_char) {
+                    Some(true)
+                } else if token.chars().any(is_strongly_ltr_char) {
+                    Some(false)
+                } else {
+                    None
+                };
+                if let Some(dir) = token_rtl {
+                    if let Some(cur) = run_rtl {
+                        if cur != dir {
+                            if run_start < index {
+                                self.text_run(out, &value[run_start..index], false, cur);
+                            }
+                            run_start = index;
+                            run_rtl = Some(dir);
+                        }
+                    } else {
+                        run_rtl = Some(dir);
+                    }
+                }
             }
             index = end;
         }
-        if start < value.len() || value.is_empty() {
-            self.text_run(out, &value[start..], false);
+        if run_start < value.len() || value.is_empty() {
+            self.text_run(
+                out,
+                &value[run_start..],
+                false,
+                run_rtl.unwrap_or(default_rtl),
+            );
         }
     }
 
-    fn text_run(self, out: &mut Xml, value: &str, east_asia: bool) {
-        self.start(out, east_asia);
+    fn text_run(self, out: &mut Xml, value: &str, east_asia: bool, rtl: bool) {
+        self.start(out, east_asia, rtl);
         out.raw(r#"<w:t xml:space="preserve">"#);
         out.escaped(value);
         out.raw("</w:t></w:r>");
@@ -800,17 +901,42 @@ fn is_bidi_or_cs_lang(lang: &str) -> bool {
     )
 }
 
-fn is_east_asian(ch: char) -> bool {
+fn is_rtl_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x0590..=0x05FF
+            | 0x0600..=0x06FF
+            | 0x0700..=0x074F
+            | 0x0750..=0x077F
+            | 0x0780..=0x07BF
+            | 0x07C0..=0x07FF
+            | 0x0800..=0x085F
+            | 0x0860..=0x08FF
+            | 0xFB1D..=0xFDFF
+            | 0xFE70..=0xFEFF
+            | 0x10800..=0x10FFF
+            | 0x1E800..=0x1E95F
+            | 0x1EE00..=0x1EEFF
+    )
+}
+
+fn is_strongly_ltr_char(ch: char) -> bool {
+    ch.is_alphabetic() && !is_rtl_char(ch)
+}
+
+fn is_east_asian(ch: char, native: bool) -> bool {
     matches!(
         ch,
-        '\u{1100}'..='\u{11FF}'
-            | '\u{2E80}'..='\u{A4CF}'
-            | '\u{A960}'..='\u{A97F}'
-            | '\u{AC00}'..='\u{D7FF}'
+        '\u{2E80}'..='\u{A4CF}'
+            | '\u{AC00}'..='\u{D7AF}'
             | '\u{F900}'..='\u{FAFF}'
             | '\u{FF00}'..='\u{FFEE}'
             | '\u{20000}'..='\u{323AF}'
-    )
+    ) || (native
+        && matches!(
+            ch,
+            '\u{1100}'..='\u{11FF}' | '\u{A960}'..='\u{A97F}' | '\u{D7B0}'..='\u{D7FF}'
+        ))
 }
 
 fn is_parenthesized_equation_label(tag: &str) -> bool {

@@ -5,7 +5,7 @@ use std::cell::RefCell;
 
 use weavon_ast::*;
 use weavon_core::Term;
-use weavon_core::shared::{meta_context::meta_to_context, stringify};
+use weavon_core::shared::{meta_context::meta_to_context, stringify, stringify_meta};
 use weavon_core::{
     CaptionPosition, Context, Error, Extension, HighlightMethod, LogMessage, Result, WrapOption,
     WriterOptions,
@@ -36,6 +36,31 @@ pub(super) fn write(
         let mut text = body.render(width);
         if last.is_some_and(fragment_has_line) && !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
+        }
+        if native
+            && let Some(dir) = options
+                .variables
+                .0
+                .get("dir")
+                .and_then(|val| match val {
+                    Val::Simple(doc) => Some(doc.render(None)),
+                    _ => None,
+                })
+                .or_else(|| {
+                    doc.meta
+                        .0
+                        .get("dir")
+                        .map(|v| stringify_meta(v).into_string())
+                })
+                .as_deref()
+                .and_then(typst_direction)
+        {
+            let mut out = weavon_data::concat3("#set text(dir: ", dir, ")\n");
+            if !text.is_empty() {
+                out.push('\n');
+                out.push_str(&text);
+            }
+            return Ok(out);
         }
         return Ok(text);
     };
