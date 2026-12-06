@@ -14,21 +14,27 @@ milliseconds and the peak resident set size (RSS) in mebibytes. `-nohl`
 disables syntax highlighting. `N/A` indicates that the comparison has no
 result.
 
-<!-- V030_BENCH_MACOS_TABLE -->
 | Workload | Input | Weavon v0.3.0 | Weavon v0.2.0 | Pandoc 3.14 | Speedup vs Pandoc |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `cm-json` | 1 MB | TBD_V030_BENCH | 28.51 / 27.1 | TBD_V030_BENCH | TBD_V030_BENCH |
-| `html-json` | 1 MB | TBD_V030_BENCH | 19.53 / 20.0 | TBD_V030_BENCH | TBD_V030_BENCH |
-| `json-json` | 1 MB | TBD_V030_BENCH | 7.87 / 9.3 | TBD_V030_BENCH | TBD_V030_BENCH |
-| `json-html` | 1 MB | TBD_V030_BENCH | 13.95 / 11.1 | TBD_V030_BENCH | TBD_V030_BENCH |
-| `json-html-nohl` | 1 MB | TBD_V030_BENCH | 9.52 / 10.2 | TBD_V030_BENCH | TBD_V030_BENCH |
-| `json-latex` | 1 MB | TBD_V030_BENCH | 14.41 / 10.7 | TBD_V030_BENCH | TBD_V030_BENCH |
-| `json-latex-nohl` | 1 MB | TBD_V030_BENCH | 9.89 / 9.9 | TBD_V030_BENCH | TBD_V030_BENCH |
-| `md-html` | 1 MB | TBD_V030_BENCH | 62.61 / 29.3 | TBD_V030_BENCH | TBD_V030_BENCH |
-| `md-html-nohl` | 1 MB | TBD_V030_BENCH | 44.82 / 28.2 | TBD_V030_BENCH | TBD_V030_BENCH |
-| `latex-json` | 1 MB | TBD_V030_BENCH | 26.06 / 27.3 | TBD_V030_BENCH | TBD_V030_BENCH |
-| `docx-json` | 106 KB | TBD_V030_BENCH | 54.65 / 35.9 | TBD_V030_BENCH | TBD_V030_BENCH |
-<!-- /V030_BENCH_MACOS_TABLE -->
+| `cm-json` | 1 MB | 17.89 / 22.8 | 28.51 / 27.1 | 662.56 / 229.0 | 37.0x |
+| `html-json` | 1 MB | 10.53 / 18.8 | 19.53 / 20.0 | 747.39 / 370.9 | 71.0x |
+| `json-json` | 1 MB | 5.15 / 5.0 | 7.87 / 9.3 | 120.22 / 141.1 | 23.3x |
+| `json-html` | 1 MB | 7.87 / 9.3 | 13.95 / 11.1 | 253.35 / 154.8 | 32.2x |
+| `json-html-nohl` | 1 MB | 6.93 / 8.4 | 9.52 / 10.2 | 205.69 / 149.1 | 29.7x |
+| `json-latex` | 1 MB | 8.32 / 9.1 | 14.41 / 10.7 | 234.11 / 153.4 | 28.1x |
+| `json-latex-nohl` | 1 MB | 7.19 / 8.2 | 9.89 / 9.9 | 193.66 / 151.7 | 26.9x |
+| `md-html` | 1 MB | 23.17 / 29.4 | 62.61 / 29.3 | 2,421.90 / 261.1 | 104.5x |
+| `md-html-nohl` | 1 MB | 21.29 / 28.3 | 44.82 / 28.2 | 2,229.93 / 249.4 | 104.7x |
+| `latex-json` | 1 MB | 17.26 / 21.9 | 26.06 / 27.3 | 584.84 / 152.2 | 33.9x |
+| `docx-json` | 106 KB | 22.76 / 22.9 | 54.65 / 35.9 | 1,833.91 / 463.1 | 80.6x |
+
+Weavon v0.3.0 runs 23.3x to 104.7x as fast as Pandoc 3.14 on these 11 workloads
+and uses 6.9x to 28.2x lower peak RSS, with 11 of 11 outputs byte-identical to
+Pandoc 3.14 under `--compat=pandoc-3.14`. Measured on 2026-12-06 on Apple M1
+(Darwin 27.0.0, arm64, 1m load 5.33 to 4.17, 21 timed Weavon runs and 7
+interleaved Pandoc 3.14 runs after 2 warm-ups, with `md-html-nohl` rechecked at
+load 4.16 to 3.84). Cold start (`--version`) takes 4.60 ms and 2.6 MiB RSS for
+Weavon against 32.66 ms and 36.7 MiB for Pandoc 3.14.
 
 The v0.3.0 speed work changed the hot paths of the Markdown, CommonMark,
 HTML, and LaTeX readers and writers, the Pandoc JSON codec, the syntax
@@ -39,11 +45,13 @@ harness shows 0 regressions.
 
 | Build | Size |
 | --- | ---: |
-| Weavon v0.3.0, stripped macOS ARM64 `dist` binary | 8,680,832 B (8.68 MB, 8.28 MiB) |
+| Weavon v0.3.0, stripped macOS ARM64 `dist` binary | 8,680,800 B (8.68 MB, 8.28 MiB) |
 | Weavon v0.2.0, stripped macOS ARM64 `dist` binary | 9,256,784 B (9.26 MB, 8.83 MiB) |
-| Weavon v0.3.0, `weavon_wasm.wasm` with `--features pdf` | 5.80 MB (2.53 MB with gzip) |
+| Weavon v0.3.0, `weavon_wasm.wasm` core (`dist`) | 4,550,959 B (4.55 MB, 1.91 MB with gzip) |
+| Weavon v0.3.0, `weavon_wasm.wasm` with `--features pdf` (`dist`) | 5,798,975 B (5.80 MB, 2.53 MB with gzip) |
+| Weavon v0.3.0, `weavon_wasm.wasm` core (`dist-wasm`) | 4,297,284 B (4.30 MB, 1.82 MB with gzip) |
 
-The v0.3.0 binary is 575,952 bytes (6.2%) smaller than the v0.2.0 binary.
+The v0.3.0 binary is 575,984 bytes (6.2%) smaller than the v0.2.0 binary.
 Three changes give most of the reduction.
 
 - Ten internal crates split hot code from cold code, so that each part
@@ -55,17 +63,27 @@ Three changes give most of the reduction.
 - Linux release builds discard unused unwind data, and Windows release
   builds use smaller linker settings.
 
-The published release binaries for the other platforms are in the release
-assets. TBD_V030_BENCH (platform table for the v0.3.0 release binaries)
+The published release binaries for all seven targets are published in the
+GitHub Release assets for `v0.3.0`, alongside the five C ABI shared library
+archives.
 
 ### Embedded PDF engine
 
-<!-- V030_BENCH_PDF_TABLE -->
-The most recent five-engine PDF measurement is in
-[Embedded PDF vs Typst and Tectonic](#embedded-pdf-vs-typst-and-tectonic).
-It used a pre-v0.3.0 `dist` build (commit `b8fc1f9`) and Pandoc 3.13.
-TBD_V030_BENCH
-<!-- /V030_BENCH_PDF_TABLE -->
+Measured on 2026-12-06 on Apple M1 (Darwin 27.0.0, arm64, 1m load 4.17 to 3.47,
+11 interleaved rounds after 2 warm-ups, median single-process RSS across 3
+`/usr/bin/time -l` runs) with the stripped v0.3.0 `dist` binary (8,680,800 B),
+Tectonic 0.17.0 with a warm TeX bundle cache, and Pandoc 3.14. Typst was not
+installed on this host.
+
+| Workload | Weavon v0.3.0 (`embedded`) | Tectonic 0.17.0 | Pandoc 3.14 with Tectonic |
+| --- | ---: | ---: | ---: |
+| Cold start (`--version`) | 4.55 ms / 2.6 MiB | 10.90 ms / 8.5 MiB | 33.26 ms / 36.6 MiB |
+| Short note (1 page) | 29.72 ms / 11.5 MiB (30,034 B) | 233.52 ms / 228.2 MiB (27,164 B) | 1,267.32 ms / 251.5 MiB (28,307 B) |
+| Technical report (8 sections) | 40.92 ms / 12.5 MiB (130,312 B, 10p) | 275.45 ms / 229.6 MiB (64,485 B, 9p) | 1,433.46 ms / 252.8 MiB (71,407 B, 10p) |
+
+The earlier five-engine comparison that also included Typst 0.15.1 is in
+[Embedded PDF vs Typst and Tectonic](#embedded-pdf-vs-typst-and-tectonic)
+(measured on 2026-12-05 with pre-v0.3.0 build `b8fc1f9` and Pandoc 3.13).
 
 ## Weavon v0.2.0
 

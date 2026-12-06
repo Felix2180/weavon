@@ -39,7 +39,7 @@ features. Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weav
   the DOCX reader. JSON input that is already canonical passes through with
   one validation pass.
 - Reduce the stripped macOS ARM64 `dist` binary from 9,256,784 bytes
-  (9.26 MB) in v0.2.0 to 8,680,832 bytes (8.68 MB). The binaries for the
+  (9.26 MB) in v0.2.0 to 8,680,800 bytes (8.68 MB). The binaries for the
   other release platforms are also smaller than in v0.2.0.
 - Split hot code and cold code into 10 internal crates, so that the hot code
   compiles for speed and the cold code compiles for size. The
