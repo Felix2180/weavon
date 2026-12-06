@@ -26,8 +26,10 @@ export const ResultCode = Object.freeze({
 export const MAX_INPUT_BYTES = 16 * 1024 * 1024;
 
 /**
- * The largest serialized request buffer in bytes that the module allocates
- * (32 MiB, covering base64 expansion or two 16 MiB diff inputs).
+ * The largest serialized JSON request buffer in bytes that the module allocates
+ * (32 MiB). This leaves headroom for base64 expansion or two diff inputs, but
+ * two 16 MiB diff inputs exceed 32 MiB once JSON-encoded, so the combined
+ * encoded request must stay within 32 MiB.
  */
 export const MAX_REQUEST_BYTES = MAX_INPUT_BYTES * 2;
 

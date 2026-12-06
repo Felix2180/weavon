@@ -68,9 +68,9 @@ fn restricted_mode_has_no_system_function_with_access() {
     );
 }
 
-/// Decision (a) of the session 4 brief, row I-CONTRACTS-03: in full mode
-/// the system functions use a native host of their own, also when the
-/// conversion has a restricted host, as `--sandbox` gives one.
+/// Row I-CONTRACTS-03 check for full mode, where system functions use a native
+/// host of their own even when the conversion has a restricted host like
+/// `--sandbox`.
 #[test]
 fn full_mode_system_functions_do_not_use_the_host_of_the_conversion() {
     let folder = scratch_folder("own-host");
@@ -124,10 +124,9 @@ fn lua_steps(setup: &str, operation: &str, size: usize) -> u64 {
     crate::steps::take()
 }
 
-/// Standing order 21a, with a count of steps in place of time, so that a
-/// loaded machine cannot fail it. Reviews lua-R2-04 and lua-R2-05 found
-/// quadratic time in these functions. A linear algorithm needs at most
-/// twice the size factor in steps; a quadratic one needs its square.
+/// Uses a step count in place of wall-clock time so a loaded machine cannot
+/// fail the test. A linear algorithm needs at most twice the size factor in
+/// steps; a quadratic one needs its square.
 #[test]
 fn path_and_table_functions_need_linear_steps() {
     let cases = [
@@ -227,8 +226,7 @@ fn scratch_folder(name: &str) -> std::path::PathBuf {
     folder
 }
 
-/// Codex lua-R2-06: GHC writes `Is` for a write and `is` for a read
-/// (oracle probe of session 4).
+/// GHC writes `Is` for a write and `is` for a read when opening a directory.
 #[test]
 fn a_directory_gives_the_error_texts_of_ghc() {
     let folder = scratch_folder("directory-errors");
@@ -251,8 +249,8 @@ fn a_directory_gives_the_error_texts_of_ghc() {
     }
 }
 
-/// Decision (b) of the session 4 brief: restricted mode refuses each
-/// function with file, directory, environment or process access.
+/// Restricted mode refuses each function with file, directory, environment or
+/// process access.
 #[test]
 fn restricted_mode_refuses_each_system_function() {
     for name in SYSTEM_ACCESS {
@@ -276,8 +274,7 @@ fn restricted_mode_refuses_each_system_function() {
     );
 }
 
-/// Item 5 of the session 4 brief: the entrance of `--lua-filter`. The
-/// expected texts are the results of
+/// Verifies `--lua-filter` execution against expected outputs from
 /// `pandoc -f json -t json --lua-filter FILE ... d.json` of Pandoc 3.13.
 #[test]
 fn filter_files_give_the_results_and_errors_of_pandoc() {
@@ -397,9 +394,9 @@ fn child_reads_an_environment_that_is_not_utf8() {
     }
 }
 
-/// Codex lua-R3-03: a variable that is not UTF-8 gave a panic. Oracle probe
-/// of session 5: `environment()` gives one U+FFFD for the byte FF, and
-/// `os.getenv` gives the byte itself.
+/// A non-UTF-8 environment variable must not panic. Matches Pandoc behavior
+/// where `environment()` gives one U+FFFD for the byte FF and `os.getenv`
+/// returns the raw byte.
 #[cfg(unix)]
 #[test]
 fn an_environment_that_is_not_utf8_gives_the_text_of_pandoc() {
@@ -428,10 +425,9 @@ fn child_runs_pipe_and_warn() {
     }
 }
 
-/// Opus lua-R3-06 and lua-R3-07, with the standard error of
-/// `pandoc --lua-filter` (oracle probe of session 5): `pandoc.pipe` lets the
-/// child write to the standard error, `command` captures it, and `warn`
-/// gives a scripting warning at the position of the caller.
+/// Checks `pandoc --lua-filter` standard error behavior where `pandoc.pipe`
+/// lets the child write to stderr, `command` captures it, and `warn` emits a
+/// scripting warning at the caller position.
 #[test]
 fn pipe_and_warn_write_the_standard_error_of_pandoc() {
     let output = run_child_test("tests::host::child_runs_pipe_and_warn", &[]);
@@ -443,8 +439,8 @@ fn pipe_and_warn_write_the_standard_error_of_pandoc() {
     assert!(!stderr.contains("column 1: held"), "{stderr}");
 }
 
-/// Opus lua-R3-03: Pandoc gives one U+FFFD for each byte that is not part
-/// of a valid sequence (oracle matrix group `lua-text-decoding`).
+/// Pandoc gives one U+FFFD for each byte that is not part of a valid sequence
+/// (oracle matrix group `lua-text-decoding`).
 #[test]
 fn each_invalid_byte_gives_one_replacement_character() {
     use crate::peek::text_from_bytes;
@@ -460,10 +456,9 @@ fn each_invalid_byte_gives_one_replacement_character() {
     }
 }
 
-/// Codex lua-R3-04: each call of `with_environment` with a new name made
-/// each later call slower. The steps of N calls must grow linearly: 4
-/// times the calls need at most 8 times the steps. A state that keeps an
-/// old environment after each call gives the square.
+/// Repeated `with_environment` calls with new names must grow linearly in
+/// steps (4 times the calls need at most 8 times the steps). Keeping prior
+/// environments after each call would produce quadratic growth.
 #[test]
 fn with_environment_needs_linear_steps() {
     let steps = |count: usize| {

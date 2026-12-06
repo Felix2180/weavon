@@ -1074,7 +1074,7 @@ mod tests {
 
     #[test]
     fn nested_notes_read_in_linear_steps() {
-        // Codex citeproc-R2-08: each level once copied and searched the rest.
+        // Nested notes should not copy and rescan the rest of the input at each level.
         let forms: [fn(usize) -> String; 3] = [
             |n| format!("{}x", "note: ".repeat(n)),
             |n| format!("{}x{}", "{:note:".repeat(n), "}".repeat(n)),

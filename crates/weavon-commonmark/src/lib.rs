@@ -374,8 +374,8 @@ mod tests {
         read(&sources, &options, &mut Context::pure()).unwrap()
     }
 
-    /// Codex review round 7, R7-05: each block looked for its source with a scan of the
-    /// source list, so the time grew with the square of the number of sources.
+    /// Regression check ensuring source lookup stays linear rather than
+    /// scanning the full source list for every block.
     #[test]
     fn the_work_grows_linearly_with_the_number_of_sources() {
         let steps_for = |count: usize| {

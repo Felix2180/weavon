@@ -42,67 +42,67 @@ def OL(start, style, delim, items):
     return {"t": "OrderedList", "c": [[start, {"t": style}, {"t": delim}], items]}
 
 CASES = [
-    # Codex R04, Opus M2
+    # Unicode spaces, Spanish ligatures, and nonbreaking spaces in code.
     ("unicode_spaces_and_spanish_ligatures", [Pa(S("x​y­z w!`e?`f"))], "latex", []),
     ("unicode_spaces_without_smart", [Pa(S("x​y­z w!`e"))], "latex-smart", []),
     ("nonbreaking_space_in_code", [Pa(Code("a b​c"))], "latex", []),
-    # Codex R05
+    # Image dimension edge cases.
     ("dimension_without_integer_part", [Pa(Img(A("", [], [["width", ".5cm"]]), [], "a.png"))], "latex", []),
     ("dimension_without_fraction_digits", [Pa(Img(A("", [], [["width", "5.in"]]), [], "a.png"))], "latex", []),
     ("dimension_with_leading_space", [Pa(Img(A("", [], [["width", " 3cm"]]), [], "a.png"))], "latex", []),
     ("dimension_with_fractional_pixels", [Pa(Img(A("", [], [["width", "100.7px"]]), [], "a.png"))], "latex", []),
-    # Codex R06, Opus M4
+    # Code blocks containing `\end{verbatim}`.
     ("code_with_end_verbatim", [CodeBlock("\\end{verbatim}")], "latex", []),
     ("code_with_end_verbatim_no_highlighting", [CodeBlock("x\n\\end{verbatim}")], "latex", ["--syntax-highlighting=none"]),
-    # Codex R07
+    # Tight and loose nested bullet lists.
     ("item_with_only_a_list_is_tight", [{"t": "BulletList", "c": [[{"t": "BulletList", "c": [[Pl(S("x"))]]}]]}], "latex", []),
     ("item_with_a_loose_list_is_loose", [{"t": "BulletList", "c": [[{"t": "BulletList", "c": [[Pa(S("x"))]]}]]}], "latex", []),
-    # Codex R08
+    # Empty sized table header cell.
     ("empty_sized_header_cell", [table([spec(width=W(1))], [row(cell([]))], [row(cell([Pl(S("x"))]))])], "latex", []),
-    # Codex R09
+    # Cell overflowing past the last column.
     ("cell_after_the_last_column", [table([spec(), spec()], [], [row(cell([Pl(S("x"))], cs=2), cell([{"t": "BulletList", "c": [[Pl(S("hidden"))]]}]))])], "latex", []),
-    # Codex R10
+    # Inline code with numberLines class.
     ("inline_code_with_number_lines", [Pa(Code("a", A("", ["numberLines"])))], "latex", []),
-    # Codex R11
+    # Code block ending with a trailing newline.
     ("code_with_final_newline", [CodeBlock("a\n", A("", ["unknown"]))], "latex", []),
-    # Codex R12
+    # Narrow column wrap at row end.
     ("row_end_at_narrow_width", [table([spec()], [], [row(cell([Pl(S("x"))]))], caption=[Pl(S("cap"))])], "latex", ["--columns=1"]),
-    # Codex R13
+    # Beamer table caption positioned below the table.
     ("beamer_table_caption_below", [table([spec()], [], [row(cell([Pl(S("x"))]))], caption=[Pl(S("cap"))])], "beamer", ["--table-caption-position=below"]),
-    # Codex R14, Opus M10
+    # Listings language mapping for Fortran and Lisp.
     ("listings_fortran", [CodeBlock("", A("", ["fortran"]))], "latex", ["--listings"]),
     ("listings_lisp_inline", [Pa(Code("x", A("", ["lisp"])))], "latex", ["--listings"]),
-    # Opus M3
+    # Inline code inside figure and table captions.
     ("code_in_figure_caption", [{"t": "Figure", "c": [A(), [None, [Pl(Code("c"))]], [Pl(Img(A(), [], "a.png"))]]}], "latex", []),
     ("code_in_table_caption", [table([spec()], [], [row(cell([Pl(S("x"))]))], caption=[Pl(Code("c"))])], "latex", []),
-    # Opus M5
+    # Sized table cells with embedded or trailing line breaks.
     ("sized_cell_with_line_break", [table([spec("AlignLeft", W(0.5)), spec("AlignLeft", W(0.5))], [], [row(cell([Pl(S("a"), LB, S("b"))]), cell([Pl(S("x"))]))])], "latex", []),
     ("sized_cell_ends_with_line_break", [table([spec("AlignLeft", W(0.5))], [], [row(cell([Pl(S("a"), LB)]))])], "latex", []),
-    # Opus M6
+    # Table with identifier and no caption.
     ("table_with_identifier_and_no_caption", [table([spec()], [], [row(cell([Pl(S("1"))]))], attr=A("tid", ["c"], [["k", "v"]]))], "latex", []),
-    # Opus M7
+    # Beamer section frame options and fragile attributes.
     ("beamer_section_frame_options", [H(1, "A", A("", ["allowframebreaks"])), Pa(S("x"))], "beamer", ["--slide-level=2"]),
     ("beamer_section_frame_fragile", [H(1, "A", A("", ["shrink"])), Pa(Code("c"))], "beamer", ["--slide-level=3"]),
     ("beamer_fragile_attribute", [H(1, "A", A("", [], [["fragile", "singleslide"]])), Pa(S("x"))], "beamer", []),
-    # Opus M8
+    # Beamer columns and column alignment attributes.
     ("beamer_column_align", [H(1, "A"), Div(A("", ["columns"], [["align", "top"]]), [Div(A("", ["column"], [["align", "top"]]), [Pa(S("l"))]), Div(A("", ["column"], [["align", "bottom"], ["width", "3cm"]]), [Pa(S("r"))])])], "beamer", []),
     ("beamer_columns_unknown_align", [H(1, "A"), Div(A("", ["columns"], [["align", "weird"]]), [Div(A("", ["column"], [["align", "center"]]), [Pa(S("l"))])])], "beamer", []),
-    # Opus M9
+    # Beamer heading inside a plain div.
     ("beamer_heading_in_div", [Div(A("", ["x"]), [H(1, "A"), Pa(S("x"))])], "beamer", []),
-    # Opus M11
+    # Empty paragraphs and literate Haskell extensions.
     ("empty_paragraphs_extension", [Pa(), Pa(S("x")), Pa()], "latex+empty_paragraphs", []),
     ("literate_haskell_extension", [CodeBlock("x", A("", ["literate", "haskell"]))], "latex+literate_haskell", []),
-    # Opus M12
+    # Beamer top-level part and chapter divisions.
     ("beamer_part_division", [H(1, "a"), H(2, "b"), H(3, "c"), H(4, "d"), H(5, "e"), H(6, "f")], "beamer", ["--top-level-division=part"]),
     ("beamer_chapter_division", [H(1, "a"), H(2, "b"), H(3, "c"), H(4, "d"), H(5, "e"), H(6, "f")], "beamer", ["--top-level-division=chapter"]),
-    # Opus L1, L2
+    # Links and display math inside strikeout and table cells.
     ("link_in_strikeout", [Pa({"t": "Strikeout", "c": [{"t": "Link", "c": [A(), [S("t")], ["http://a", ""]]}]})], "latex", []),
     ("display_math_in_strikeout", [Pa({"t": "Strikeout", "c": [{"t": "Math", "c": [{"t": "DisplayMath"}, "x"]}]})], "latex", []),
     ("display_math_in_table_cell", [table([spec()], [], [row(cell([Pl({"t": "Math", "c": [{"t": "DisplayMath"}, "x"]})]))])], "latex", []),
-    # Opus L3, L4
+    # Adjacent curly-quoted strings and nested notes in a paragraph.
     ("curly_quotes_in_two_strings", [Pa(S("“q”"), S("“q”"))], "latex", []),
     ("note_text_after_the_paragraph", [Pa(S("a"), {"t": "Note", "c": [Pa(S("x"), {"t": "Note", "c": [Pa(S("in"))]}, S("y"))]}, S("after"), SP, S("more"))], "latex", []),
-    # Opus L5 and Codex R15
+    # Negative heading levels, extreme list starts, task markers, and span classes.
     ("negative_heading_level", [H(-3, "T")], "latex", []),
     ("minimum_list_start", [OL(-9223372036854775808, "Decimal", "Period", [[Pl(S("a"))]])], "latex", []),
     ("task_marker_in_ordered_list", [OL(1, "Decimal", "Period", [[Pl(S("☐"), SP, S("a"))]])], "latex", []),
@@ -120,7 +120,7 @@ CASES = [
     ("natbib_without_citations", [Pa({"t": "Cite", "c": [[], [S("x")]]})], "latex", ["--natbib"]),
     ("beamer_minimum_heading_level", [H(1, "A"), Pa(S("x")), H(-9223372036854775808, "B"), Pa(S("y"))], "beamer", []),
     ("seven_nested_ordered_lists", None, "latex", []),
-    # Random trees, round 2.
+    # Random AST regression cases (batch 2).
     ("figure_with_two_paragraphs", [{"t": "Figure", "c": [A(), [None, [Pl(S("c"))]], [Pa(S("x")), Pa(S("y"))]]}], "latex", []),
     ("figure_with_a_table_and_more", [{"t": "Figure", "c": [A("f"), [None, []], [{"t": "HorizontalRule"}, table([spec()], [], [row(cell([Pl(S("x"))]))]), Pa(S("z"))]]}], "latex", []),
     ("heading_with_lang_and_dir", [H(2, "T", A("h", [], [["lang", "de"], ["dir", "rtl"]]))], "latex", []),
@@ -130,7 +130,7 @@ CASES = [
     ("line_break_after_html_raw", [{"t": "LineBlock", "c": [[S("a")], [{"t": "RawInline", "c": ["html", "r"]}, LB]]}], "latex", []),
     ("strut_after_a_quote_in_a_cell", [table([spec(width=W(0.5))], [], [row(cell([Pl(S("a"), LB, S("b")), {"t": "BlockQuote", "c": [Pa(S("q"))]}]))])], "latex", []),
     ("term_with_an_internal_link", [{"t": "DefinitionList", "c": [[[{"t": "Link", "c": [A(), [S("l")], ["#x", ""]]}], [[Pl(S("d"))]]], [[{"t": "Math", "c": [{"t": "DisplayMath"}, "x"]}], [[Pl(S("d"))]]]]}], "latex", []),
-    # Signatures of the random trees, round 2b.
+    # Random AST signature regressions (batch 2b).
     ("beamer_code_in_image_description_is_fragile", [Pa(Img(A(), [Code("c")], "a.png"))], "beamer", []),
     ("beamer_quote_with_definition_list_is_incremental", [{"t": "BlockQuote", "c": [{"t": "DefinitionList", "c": [[[S("t")], [[Pl(S("d"))]]]]}]}], "beamer", []),
     ("beamer_note_in_note", [Pa(S("a"), {"t": "Note", "c": [Pa(S("x"), {"t": "Note", "c": [Pa(S("in"))]})]})], "beamer", []),
@@ -187,9 +187,9 @@ CASES = [
     ("list_after_a_paragraph_in_a_div_in_a_definition", [{"t": "DefinitionList", "c": [[[S("t")], [[Div(A(), [Pa(S("p")), {"t": "BulletList", "c": [[{"t": "BulletList", "c": [[Pl(S("x"))]]}]]}])]]]]}], "latex", []),
     ("lists_in_later_items_in_a_definition", [{"t": "DefinitionList", "c": [[[S("t")], [[{"t": "BulletList", "c": [[Pl(S("x"))], [Pl(S("x")), {"t": "BulletList", "c": [[Pl(S("x"))]]}], [{"t": "BulletList", "c": [[Pl(S("x"))]]}]]}]]]]}], "latex", []),
     ("list_after_a_div_in_a_definition", [{"t": "DefinitionList", "c": [[[S("t")], [[Div(A(), [{"t": "LineBlock", "c": [[S("l")]]}, Pa(S("p"))]), OL(1, "Decimal", "Period", [[Pl(S("x"))]])]]]]}], "latex", []),
-    # Session 4, review round 2. Opus B5: the class onlytextwidth of a columns div.
+    # The class `onlytextwidth` on a Beamer columns div.
     ("beamer_columns_only_text_width", [H(2, "S"), Div(A("", ["columns", "onlytextwidth"], [["totalwidth", "5cm"]]), [Div(A("", ["column"]), [Pa(S("a"))])])], "beamer", []),
-    # Opus B6 and B7: the bibliography forms.
+    # Bibliography div placement and natbib/biblatex forms.
     ("empty_refs_div", [Pa(S("x")), Div(A("refs"), [])], "latex", []),
     ("empty_refs_div_with_natbib", [Pa(S("x")), Div(A("refs"), [])], "latex", ["--natbib"]),
     ("full_refs_div_with_biblatex", [Pa(S("x")), Div(A("refs"), [Pa(S("y"))])], "latex", ["--biblatex"]),
@@ -198,36 +198,36 @@ CASES = [
     ("refs_div_between_sections_with_natbib", [H(1, "Refs"), Div(A("refs"), []), H(1, "After"), Pa(S("y"))], "latex", ["--natbib"]),
     ("last_subsection_stays_with_natbib", [Pa(S("a")), H(2, "R")], "latex", ["--natbib"]),
     ("nested_refs_div_stays_with_natbib", [Div(A(), [Div(A("refs"), [])])], "latex", ["--natbib"]),
-    # Opus B8, Codex R2-01 and R2-02: inline code with listings.
+    # Inline code with `--listings` in headings, terms, and captions.
     ("listings_code_in_a_heading", [{"t": "Header", "c": [1, A("h"), [S("The"), SP, Code("c")]]}], "latex", ["--listings"]),
     ("listings_code_in_a_term", [{"t": "DefinitionList", "c": [[[Code("-v")], [[Pl(S("x"))]]]]}], "latex", ["--listings"]),
     ("listings_code_in_a_caption", [{"t": "Figure", "c": [A(), [None, [Pl(Code("cap"))]], [Pl(Img(A(), [], "a.png"))]]}], "latex", ["--listings"]),
-    # Opus B10: special characters in an image path.
+    # Special characters in an image path.
     ("image_path_with_brackets", [Pa(Img(A(), [S("alt")], "a[1]^`{|}.png"))], "latex", []),
-    # Opus B11 and Codex R2-06: identifiers with special characters.
+    # Identifiers with special characters.
     ("identifiers_with_special_characters", [Pa({"t": "Span", "c": [A("a[b%c#d\\e"), [S("x")]]}, {"t": "Link", "c": [A(), [S("y")], ["#a%5Bb%c#d\\e", ""]]})], "latex", []),
-    # Codex R2-03: the language and direction of a Beamer section div.
+    # Language and direction attributes on a Beamer section div.
     ("beamer_language_of_a_section_div", [Div(A("", [], [["lang", "fr"]]), [H(1, "x"), Pa(S("x"))])], "beamer", []),
     ("beamer_direction_of_a_slide_div", [Div(A("", [], [["lang", "fr"], ["dir", "rtl"]]), [H(2, "x"), Pa(S("x"))])], "beamer", []),
     ("beamer_language_of_a_section_above_slides", [Div(A("", [], [["lang", "fr"]]), [H(1, "S"), H(2, "x"), Pa(S("x"))])], "beamer", []),
     ("beamer_language_of_a_block", [H(1, "S"), Div(A("", [], [["lang", "fr"]]), [H(3, "x"), Pa(S("x"))])], "beamer", []),
-    # Codex R2-04: blocks in captions.
+    # Block elements inside figure captions.
     ("raw_block_in_a_caption", [{"t": "Figure", "c": [A(), [None, [{"t": "RawBlock", "c": ["latex", "x"]}]], []]}], "latex", []),
     ("blocks_in_a_caption", [{"t": "Figure", "c": [A(), [None, [Pa(S("a")), CodeBlock("c d"), {"t": "HorizontalRule"}, {"t": "BulletList", "c": [[Pl(S("b"))], [Pl(S("c"))]]}, {"t": "DefinitionList", "c": [[[S("t")], [[Pl(S("d"))]]]]}, {"t": "LineBlock", "c": [[S("l")], [S("m")]]}, table([spec(), spec()], [row(cell([Pl(S("h1"))]), cell([Pl(S("h2"))]))], [row(cell([Pl(S("b1"))]), cell([Pl(S("b2"))]))])]], [Pl(S("i"))]]}], "latex", []),
-    # Codex R2-05: a note that is not one paragraph leaves the emphasis.
+    # A note that is not a single paragraph breaks out of emphasis.
     ("code_note_in_emphasis", [Pa({"t": "Emph", "c": [{"t": "Note", "c": [CodeBlock("x")]}]})], "latex", []),
     ("list_note_in_strong_in_emphasis", [Pa({"t": "Emph", "c": [S("a"), {"t": "Strong", "c": [S("b"), {"t": "Note", "c": [{"t": "BulletList", "c": [[Pa(S("l"))]]}]}, S("c")]}, S("d")]})], "latex", []),
     ("code_note_in_strikeout", [Pa({"t": "Strikeout", "c": [S("a"), {"t": "Note", "c": [Pa(S("p")), CodeBlock("x")]}]})], "latex", []),
     ("paragraph_note_stays_in_emphasis", [Pa({"t": "Emph", "c": [S("a"), {"t": "Note", "c": [Pa(S("x"))]}]}), Pa({"t": "SmallCaps", "c": [S("a"), {"t": "Note", "c": [CodeBlock("x")]}]})], "latex", []),
-    # Codex R2-07 and I-LATEX-03: citation suffixes with biblatex.
+    # Citation suffixes with biblatex and natbib (I-LATEX-03).
     ("biblatex_suffix_of_spaces", [Pa(Cite([SP, SP, S("x")]))], "latex", ["--biblatex"]),
     ("biblatex_page_label_after_spaces", [Pa(Cite([SP, SP, S("p."), SP, SP, S("4")]))], "latex", ["--biblatex"]),
     ("natbib_suffix_with_a_brace_after_the_comma", [Pa(Cite([S(",{}"), SP, S("x")]))], "latex", ["--natbib"]),
     ("biblatex_emphasized_locators", [Pa(Cite([S(","), SP, {"t": "Emph", "c": [S("4")]}, S(","), SP, {"t": "Strong", "c": [{"t": "Emph", "c": [S("p. 5")]}]}, SP, {"t": "Emph", "c": [S("x")]}]))], "latex", ["--biblatex"]),
     ("biblatex_emphasis_without_a_number", [Pa(Cite([S(","), SP, {"t": "Emph", "c": [S("iv")]}]))], "latex", ["--biblatex"]),
-    # Codex I-LATEX-10: the end of the verbatim environment of a note.
+    # Ending a verbatim environment inside a note (I-LATEX-10).
     ("end_of_verbatim_in_a_note", [Pa({"t": "Note", "c": [CodeBlock("\\end{Verbatim}")]}), Pa({"t": "Note", "c": [CodeBlock("\\end{verbatim}")]})], "latex", []),
-    # Codex I-LATEX-09.2 and 09.4, Opus B1 to B4: headings in Beamer divs.
+    # Headings inside Beamer divs (I-LATEX-09).
     ("beamer_notes_div_with_a_heading", [Div(A("", ["notes"]), [Pa(S("x")), H(1, "x")])], "beamer", []),
     ("beamer_nested_divs_with_a_section", [Div(A(), [Div(A(), [H(1, "x"), Pa(S("x"))])])], "beamer", []),
     ("beamer_heading_in_a_column", [H(2, "Slide"), Div(A("", ["columns"]), [Div(A("", ["column"]), [H(3, "Left"), Pa(S("text"))])])], "beamer", []),
@@ -235,11 +235,10 @@ CASES = [
     ("beamer_section_div_with_two_identifiers", [Div(A("sec-a", ["c"]), [H(1, "Div section", A("div-section")), Pa(S("Text."))])], "beamer", ["--slide-level=2"]),
     ("beamer_div_of_two_slides_under_a_section", [H(1, "A"), Div(A("d1"), [H(2, "B"), Pa(S("x")), H(2, "C"), Pa(S("y"))]), Div(A("d2"), [Pa(S("Text."))])], "beamer", ["--slide-level=2"]),
     ("beamer_notes_div_with_a_slide_heading", [H(2, "S"), Pa(S("x")), Div(A("", ["notes"]), [H(2, "N"), Pa(S("text"))])], "beamer", ["--slide-level=3"]),
-    # Codex I-LATEX-05: five more Babel names.
+    # Additional Babel language names (I-LATEX-05).
     ("babel_names_of_five_languages", [Pa(*[{"t": "Span", "c": [A("", [], [["lang", tag]]), [S("x")]]} for tag in ("as", "gu", "ie", "or", "ti")])], "latex", []),
-    # GPT 6.2 Sol r-b98611b-16bf516 finding 8: a link to a bibliography
-    # entry inside a citation is `\citeproc`, also nested and in a note;
-    # other links stay `\hyperref`.
+    # A link to a bibliography entry inside a citation renders as `\citeproc`,
+    # including when nested or in a note; other links stay `\hyperref`.
     ("citeproc_links_inside_citations", [Pa(S("x"), Lk("#ref-a", S("o")),
         {"t": "Cite", "c": [[{"citationId": "a", "citationPrefix": [], "citationSuffix": [],
                               "citationMode": {"t": "NormalCitation"}, "citationNoteNum": 1,

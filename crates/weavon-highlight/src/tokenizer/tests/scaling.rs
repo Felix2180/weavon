@@ -156,9 +156,8 @@ fn construct_steps(k: &Construct, reps: usize) -> Option<(usize, usize)> {
     Some((steps, text.len()))
 }
 
-/// Standing orders 21a and 21c: each construct repeated 5,000 and 10,000
-/// times (measured once at 25,000 and 50,000); the step count grows
-/// linearly.
+/// Each construct repeated 5,000 and 10,000 times (measured once at 25,000 and
+/// 50,000); the step count grows linearly.
 fn check_linear(range: std::ops::Range<usize>) {
     for k in constructs().get(range).unwrap_or(&[]) {
         let small = construct_steps(k, 5_000);
@@ -522,9 +521,9 @@ fn start_strings(rules: &[Rule], out: &mut BTreeSet<String>) {
     }
 }
 
-/// The table of HL-R1-06: for each embedded language, the slowest line
-/// of 50,000 characters made of one start string of the definition.
-/// Run it in a release build:
+/// Prints the slowest 50,000-character line made of one start string for each
+/// embedded language definition.
+/// Run it in a release build with
 /// `cargo test --release -p weavon-highlight --lib worst_lines -- --ignored --nocapture`.
 #[test]
 #[ignore]

@@ -285,8 +285,8 @@ INLINES = {
 }
 
 
-# Writer: the typed text of metadata values (Codex citeproc-R2-02, R2-10,
-# R2-17; Opus citeproc-R2-01, R2-02). Each value form in each typed position.
+# Writer cases for the typed text of metadata values, testing each value form
+# in each typed position.
 META_VALUES = {
     "str": S("a b"),
     "str-empty": S(""),
@@ -350,8 +350,7 @@ def meta_cases():
     return cases
 
 
-# Reader: Haskell white space, outer quotes and nested notes (Codex
-# citeproc-R2-08, R2-09, R2-14).
+# Reader cases for Haskell white space, outer quotes and nested notes.
 def reader_rules():
     cases = []
     for n, ch in enumerate(["\u2028", "\u2029", "\u0085", "\u00a0", "\u3000", "\u200b", "\t"]):
@@ -367,14 +366,14 @@ def reader_rules():
               ("note-names", items_json(item(note="author: A\nauthor: B\nnote: author: C"))),
               ("note-unclosed", items_json(item(note="{:note:note: x"))),
               ("note-deep", items_json(item(note="note: " * 100 + "x")))]
-    # Numbers keep their decimal value (Codex citeproc-R2-01, Opus citeproc-R2-04).
+    # Numbers keep their decimal value.
     for n, number in enumerate(["1e-324", "9007199254740993.0", "1e400", "12345678901234567890",
                                 "9223372036854775808", "-9223372036854775808.0", "0.05", "1234567.5",
                                 "12345678.5", "1.0e3", "10E+2", "-0.0", "1.5", "100.5"]):
         cases.append((f"number-id-{n:02}", f'[{{"id":{number}}}]'))
         cases.append((f"number-volume-{n:02}", f'[{{"id":"k","volume":{number}}}]'))
         cases.append((f"number-flag-{n:02}", f'[{{"id":"k","author":[{{"family":"F","comma-suffix":{number}}}]}}]'))
-    # Keys compare with full case folding (Codex citeproc-R2-06).
+    # Keys compare with full case folding.
     for name, key in [("sharp-s", "\u00df"), ("ligature", "\ufb00"), ("final-sigma", "\u03c2"),
                       ("long-s", "\u017f"), ("kelvin", "\u212a"), ("dotted-i", "\u0130")]:
         cases.append((f"fold-{name}", json.dumps([{"id": "k", "ss": "x", "ff": "y", "\u03c3": "z", "s": "w",

@@ -63,27 +63,27 @@ DEFAULT = {"container": "top", "unit": "div1", "level": 1, "hclasses": [], "hid"
            "dclasses": ["section"], "did": "", "dpairs": [], "notes": "none", "section_divs": False,
            "number_sections": False, "refloc": None, "fmt": "html"}
 
-# The axes that the findings of round 5 name together; each product is full.
+# Joint axis products for HTML section, note, attribute, and layout regressions.
 PRODUCTS = [
-    # R5-03, R5-06, R5-07, R5-10, L3: the element of a section div outside the section path.
+    # Element chosen for a section div outside the section path.
     {"container": ["top", "bq", "bullet", "div", "secdiv", "note"], "unit": ["div1", "div2", "nested"],
      "dclasses": [["section"], ["section", "section"], ["section", "c"], ["c", "section"]],
      "did": ["", "d"], "hclasses": [[], ["unnumbered"], ["c"], ["c", "c"]], "hid": ["", "h", "d"],
      "section_divs": [False, True], "fmt": ["html", "html4"]},
-    # R5-01, R5-05 (Opus), R5-09: the place of the notes.
+    # Placement of footnotes across containers, sections, and reference locations.
     {"container": ["top", "bq", "bullet", "def", "note", "div", "secdiv", "cell"],
      "unit": ["h", "div1", "div2", "div2sub", "nested"], "dclasses": [["section"], [], ["section", "c"]],
      "notes": ["text", "heading", "nested", "after"], "refloc": ["block", "section", "document"],
      "section_divs": [False, True], "fmt": ["html", "html4"]},
-    # R5-04 (both), R5-05 (Codex), L1: the special names with `section`, wrappers and roles.
+    # Special class names combined with `section`, wrappers, and ARIA roles.
     {"dclasses": AXES["dclasses"], "did": ["", "refs", "d"], "dpairs": AXES["dpairs"],
      "unit": ["div0", "div0hr", "div1", "div1h"], "container": ["top", "bq"], "fmt": ["html", "html4"]},
-    # R5-02 (Codex), L4, R5-03 (Codex), R5-11: numbers.
+    # Section and heading numbering interactions.
     {"container": ["top", "bq", "div", "secdiv", "bullet"], "unit": ["h", "div1", "div0"],
      "hclasses": [[], ["unnumbered"]], "hpairs": [[], [["number", "7"]], [["number", "<"]], [["number", "a b"]]],
      "dpairs": [[], [["number", "7"]]], "number_sections": [False, True], "section_divs": [False, True],
      "fmt": ["html", "html4"]},
-    # R5-08 (Codex): columns with a section heading.
+    # Columns divs combined with a section heading.
     {"dclasses": [["section", "columns"], ["columns"], ["columns", "section"], ["section", "column"]],
      "unit": ["div0", "div1", "div2", "div2sub"], "hpairs": [[], [["style", "display:inline"]]],
      "container": ["top", "bq", "div"], "section_divs": [False, True], "fmt": ["html", "html4"]},

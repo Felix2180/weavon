@@ -32,7 +32,7 @@ first.
 | --- | --- |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Provenance and licence rules, AI contribution policy, engineering standards, merge gate requirements, finding severity levels, reuse rules, and verification commands |
 | [`../conformance/README.md`](../conformance/README.md) | Differential conformance case format, file and ZIP snapshots, and harness commands |
-| [`PANDOC_TESTSUITE.md`](PANDOC_TESTSUITE.md) | Running Pandoc 3.14's external test suite against Weavon |
+| [`PANDOC_TESTSUITE.md`](PANDOC_TESTSUITE.md) | Running Pandoc 3.13's external test suite against Weavon |
 | [`CORPUS.md`](CORPUS.md) | Real-world open-licence document corpus (`tools/corpus/`) |
 | [`BENCHMARKS.md`](BENCHMARKS.md) | CPU and memory benchmarks against Pandoc (`tools/bench/`) |
 | [`../tools/measure/suites/README.md`](../tools/measure/suites/README.md) | Adding and running pluggable measurement suites (`tools/measure/`) |
@@ -103,7 +103,7 @@ first.
 | `tools/custom-writers/` | Lua custom writer probe suite (10 probes for each of the 400 pivot trees) |
 | `tools/server/` | `pandoc-server` HTTP and CGI compatibility suite |
 | `tools/extension-caps/` | Extension capability probes across all 1,719 `(direction, format, extension)` pairs |
-| `tools/pandoc-testsuite/` | Runner for the external test suite of Pandoc 3.14 (`$WEAVON_PANDOC_SRC/test`) |
+| `tools/pandoc-testsuite/` | Runner for the external test suite of Pandoc 3.13 (`$WEAVON_PANDOC_SRC/test`) |
 | `tools/corpus/` | Open-licence real-document corpus runner (`$WEAVON_CORPUS`) |
 | `tools/commonmark-spec/` | External CommonMark 0.31.2 specification runner |
 | `tools/bench/` | Performance benchmark runner that compares Weavon with Pandoc |

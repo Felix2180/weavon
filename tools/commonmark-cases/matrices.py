@@ -77,8 +77,8 @@ def indent_quote(text):
     return "".join("> " + line + "\n" for line in text.rstrip("\n").split("\n"))
 
 
-# The inputs of the round 6 findings and of I-CM-15, and the continuation of a
-# definition inside a loose list.
+# List edge cases including I-CM-15 and the continuation of a definition inside
+# a loose list.
 LIST_EXTRA = [
     "- a\n\n  [g]: /u\n", "- a\n- b\n\n  [g]: /u\n", "1. a\n2. b\n\n   [g]: /u\n\nx [g]\n",
     "- {.a}\n\n  {.b}\n  x\n", "- a\n\n  {.a}\n", "- a\n  [g]: /u\n\n- b\n",
@@ -146,8 +146,7 @@ def metadata_values():
                 yield {"from": fmt, "input": f"---\n{text}---\n\nx\n"}
 
 
-# The inputs of the YAML findings of round 6 (Codex R6-02, R6-03, Opus R6-01)
-# and the forms of row I-CM-04.
+# YAML front matter tag, alias, and multiline scalar cases, plus row I-CM-04.
 YAML_FINDINGS = [
     "a: !!x ~\n", "a: !!timestamp ~\n", "a: !!x true\n", "a: !!x -1\n", "a: !!x 0x1\n",
     "a: !!seq\n", "a: !!map x\n", "a: !!seq\n  b: c\n", "a: !!map\n  - b\n", "a: &x x\nb: ! *x\n",
@@ -337,17 +336,16 @@ def tokenizer():
             yield {"from": fmt, "input": form + "\n"}
 
 
-# Quotes after an unknown collapsed reference behind another opener: the
-# inputs that the mutants of `close_bracket` (session 3 unit c) need.
+# Quotes after an unknown collapsed reference behind another opener, covering
+# the edge cases of `close_bracket`.
 def quote_after_pair():
     for form in ["[[a][]'b'", "[[a][]'b' c", "x[[a][]'b'", "[x[a][]'b'", "![[a][]'b'", "[[r][]'b'", "[[a][]\"b\""]:
         for fmt in ("commonmark+smart", "commonmark_x", "gfm+smart"):
             yield {"from": fmt, "input": form + "\n\n[r]: /r\n"}
 
 
-# Task items (review round 7: Opus R7-01, R7-04; Codex R7-03): an item
-# after a paragraph line, white space after the box, the lines after the
-# item, inside a block quote and inside an ordinary list item.
+# Task items after a paragraph line, white space after the box, lines after the
+# item, inside a block quote, and inside an ordinary list item.
 TASK_PREFIXES = ["", "x\n"]
 TASK_ITEMS = ["- [ ]", "- [x]", "* [X]", "- [ ] b", "- [ ]  ", "- [ ] \u00a0", "1. [ ]"]
 TASK_TAILS = ["", "\n\n- [ ] b", "\n\n\n- b", "\n- [ ]", "\n\n  x", "\nb"]
@@ -371,9 +369,8 @@ def tasks():
                         yield {"from": fmt, "input": wrap(prefix + item + tail, wrapper) + "\n"}
 
 
-# The bottom of processBs (review round 7: Codex R7-06, R7-07; Opus R7-03,
-# R7-06): a pair that makes nothing, with or without a chunk between the
-# bottom and its opener, before `[]`.
+# The bottom of processBs for a pair that makes nothing, with or without a chunk
+# between the bottom and its opener, before `[]`.
 BOTTOM_PREFIXES = ["", "x", "x ", "[b]x", "[l](u)x", "[x", "\\[", "![b]", "*e*", "`c`", "'", "[r]"]
 BOTTOM_CORES = ["[a][]'b'", "[[][](u)", "[a][]{.c}", "![a][](u)", "[a][][x](u)", "[a][]", "[a][]'b' [r][]'c'"]
 
@@ -385,8 +382,8 @@ def bracket_bottom():
                 yield {"from": fmt, "input": f"{prefix}{core}\n\n[r]: /r\n"}
 
 
-# Letters of FancyList.hs beyond ASCII (session 4): pLowerAlpha and
-# pUpperAlpha take one letter of the Haskell classes isLower and isUpper.
+# Letters of FancyList.hs beyond ASCII, where pLowerAlpha and pUpperAlpha take
+# one letter of the Haskell classes isLower and isUpper.
 FANCY_LETTERS = list("éαＢǅªⓐĸɕÄΩßıİǈʰ中٣ⅳ") + ["e\u0301"]
 FANCY_DELIMS = [". x", ") x", "(c) x", ".  x"]
 FANCY_CONTEXTS = ["", "x\n", "a. y\n", "- y\n"]
@@ -401,8 +398,8 @@ def fancy_letters():
                     yield {"from": fmt, "input": f"{context}{marker}\n"}
 
 
-# Alert names of Alerts.hs (session 4): the word equals the name after the
-# Unicode upper-case mapping of Data.Text.
+# Alert names of Alerts.hs, where the word equals the name after the Unicode
+# upper-case mapping of Data.Text.
 ALERT_NAMES = ["NOTE", "note", "tıp", "cautıon", "ımportant", "WARNİNG", "Tip", "NOTES", "NO TE", "ＮＯＴＥ", "caution"]
 
 
@@ -413,9 +410,8 @@ def alert_names():
                 yield {"from": fmt, "input": f"> [!{name}]{tail}\n"}
 
 
-# Metadata findings of review round 7: decoded text and NFC (Codex R7-01),
-# later YAML documents (Codex R7-02, Opus R7-02), a block that ends on the
-# open last line of an inline value (Codex R7-04).
+# Metadata edge cases covering decoded text and NFC, later YAML documents, and a
+# block that ends on the open last line of an inline value.
 META_R7_VALUES = [
     '"[e\\u0301]\\n\\n[\u00e9]: u"', '"[\u00e9]\\n\\n[e\\u0301]: u"', '"![e\\u0301]\\n\\n[\u00e9]: u"',
     '"[e\\u0301]\\n\\n[\u00e9]: u\\n"', '"e\\u0301"', '"<!--\\n-->"', '"<!-- -->"', '"<!--\\n-->x"',
@@ -441,9 +437,8 @@ def metadata_r7():
             yield {"from": fmt, "input": f"---\n{stream}"}
 
 
-# A reference definition as the first block of an item (the differential
-# run of session 4): the paragraph of definitions stays a child upstream,
-# so the item continues after a blank line.
+# A reference definition as the first block of an item, where the paragraph of
+# definitions stays a child upstream so the item continues after a blank line.
 REF_ITEM_HEADS = ["- [r]: /u", "1. [r]: /u", "- [r]: /u\n  [s]: /v", "* [^n]: <http://a.b>", "- [r]:\n  /u"]
 REF_ITEM_TAILS = ["\n\n  x", "\n  x", "\n\n\n  x", "\n\n- b", "\n\nx", "\n\n  [t]: /w\n\n  x", "\n\n  - c"]
 

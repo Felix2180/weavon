@@ -104,7 +104,7 @@ fn read_style_file(context: &mut Context, path: &str) -> Result<String, Error> {
 /// percent escapes stay as they are. `None` for a text that is not a
 /// `file:` URL or not a valid URI (a `%` without two hex digits).
 fn file_url_path(url: &str) -> Option<String> {
-    // A URI scheme compares without case (Codex citeproc-R1-13).
+    // A URI scheme compares without case.
     let rest = url
         .get(..5)
         .filter(|scheme| scheme.eq_ignore_ascii_case("file:"))
@@ -128,8 +128,7 @@ fn file_url_path(url: &str) -> Option<String> {
     if !valid_escapes {
         return None;
     }
-    // The query and the fragment go before the search for the path
-    // (Codex citeproc-R3b-09).
+    // The query and the fragment are stripped before searching for the path.
     let end = escaped.find(['?', '#']).unwrap_or(escaped.len());
     let reference = escaped.get(..end).unwrap_or(&escaped);
     let path = match reference.strip_prefix("//") {
@@ -181,8 +180,8 @@ pub fn parse_style(context: &mut Context, text: &str) -> Result<Style, Error> {
 }
 
 fn read_parent(context: &mut Context, href: &str) -> Result<String, Error> {
-    // The oracle first looks for the file name of the link, with `.csl` when
-    // it has no extension (Opus citeproc-R3b-04).
+    // The oracle first looks for the file name of the link, appending `.csl`
+    // when it has no extension.
     let name = unescape(href.rsplit('/').next().unwrap_or(href));
     if !name.is_empty() {
         let name = if name.contains('.') {
@@ -199,8 +198,7 @@ fn read_parent(context: &mut Context, href: &str) -> Result<String, Error> {
     }
     match file_url_path(href) {
         Some(path) => read_style_file(context, &path),
-        // A plain path loses its percent escapes, also in the error text
-        // (Codex citeproc-R3b-10).
+        // A plain path loses its percent escapes, including in the error text.
         None => read_style_file(context, &unescape(href)),
     }
 }

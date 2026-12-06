@@ -867,7 +867,7 @@ mod tests {
             .within(PathItem::Key("_x".into()))
             .within(PathItem::Key("".into()));
         assert_eq!(error.render(), r"Error in $['']['_x'].é1[3]['a\'b\\']: m");
-        // Each expected form is from Pandoc 3.13 (opus review F-03).
+        // Each expected form is from Pandoc 3.13.
         let forms = [
             ("\u{2163}", false),
             ("a\u{2163}", true),
@@ -892,7 +892,7 @@ mod tests {
 
     #[test]
     fn trailing_zeros_keep_the_aeson_exponent() {
-        // Opus review F-01. Pandoc 3.13 writes these column widths as "+inf" and "-inf".
+        // Pandoc 3.13 writes these column widths as "+inf" and "-inf".
         assert_eq!(
             Decimal::parse("1.0e-9223372036854775808").to_f64(),
             f64::INFINITY

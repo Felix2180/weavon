@@ -389,7 +389,7 @@ pub(crate) struct Html<'a> {
     /// walked, by address. The key is valid because the writer reads only the
     /// blocks of the input document, which lives for the whole conversion.
     /// Without it, a chain of divs with a div first takes time that grows with
-    /// the square of the depth (review round 6, R6-01).
+    /// the square of the depth.
     leading_levels: RefCell<HashMap<*const Block, Option<i64>>>,
     /// The headings of the section path, for the table of contents. The
     /// writer collects them only for a template with `--toc`.

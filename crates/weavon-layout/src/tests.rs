@@ -221,8 +221,8 @@ fn zero_width_blocks_align_at_the_requested_width() {
     }
 }
 
-/// Review findings LAY-001 and F4. Expected values from `pandoc.layout`
-/// in Pandoc 3.13 for the same 10000 levels.
+/// Expected values match `pandoc.layout` in Pandoc 3.13 for the same 10000
+/// levels without overflowing the call stack.
 #[test]
 fn deep_nesting_uses_no_call_stack() {
     let mut doc = literal("x") + cr() + literal("y") + space();
@@ -264,15 +264,14 @@ fn deep_nesting_uses_no_call_stack() {
     assert_eq!(chomp(chain).render(None), "a");
 }
 
-/// Review finding F1. Expected values from `pandoc.layout`.
+/// Expected values match `pandoc.layout`.
 #[test]
 fn rblock_zero_width_drops_empty_line() {
     assert_eq!(rblock(0, literal("x\n\ny")).render(None), "x\ny");
     assert_eq!(rblock(0, literal("x\n\ny")).height(), 2);
 }
 
-/// Review finding F3. Expected values from `pandoc.layout`, where
-/// `Int` arithmetic wraps.
+/// Expected values match `pandoc.layout`, where `Int` arithmetic wraps.
 #[test]
 fn large_arguments_do_not_panic() {
     assert!(hang(usize::MAX, empty(), empty()).is_empty());
@@ -285,8 +284,8 @@ fn large_arguments_do_not_panic() {
     assert_eq!(wide.offset(), 0);
 }
 
-/// Review finding F5. The shortcut and table values come from the
-/// width sweep of the oracle and from the `doclayout` table.
+/// The shortcut and table values come from the width sweep of the oracle and
+/// from the `doclayout` table.
 #[test]
 fn character_predicates_and_length_forms() {
     assert!(is_skin_tone_modifier('\u{1F3FB}') && is_skin_tone_modifier('\u{1F3FF}'));
@@ -361,7 +360,7 @@ fn offset_looks_into_flushed_concatenations() {
     assert_eq!(broken.offset(), 1);
 }
 
-/// Review finding P03 (row I-HTML-28). Each builder makes a document
+/// Scaling check (row I-HTML-28). Each builder makes a document
 /// with `n` levels or items and returns the step count of its
 /// concatenations. With 4 times the levels, a linear cost gives 4 times
 /// the steps and a quadratic cost gives 16 times the steps.
@@ -610,9 +609,8 @@ fn exercise(shape: &str, n: usize) {
     drop(doc);
 }
 
-/// Review findings Codex R1-01 and Opus R1-01. Each operation runs on
-/// each shape; 4 times the steps of the loop must give at most 5 times
-/// the count.
+/// Each operation runs on each shape; 4 times the steps of the loop must give
+/// at most 5 times the count.
 #[test]
 fn each_operation_is_linear_on_each_shape() {
     let shapes = [
@@ -631,9 +629,9 @@ fn each_operation_is_linear_on_each_shape() {
     }
 }
 
-/// The inputs of the two findings. Codex R1-01: `d == empty()` in an
-/// append loop. Opus R1-01: nested `before_non_blank` in front of a long
-/// concatenation, then `offset`, `min_offset` and `update_column`.
+/// Linear scaling checks for `d == empty()` in an append loop and nested
+/// `before_non_blank` in front of a long concatenation, followed by `offset`,
+/// `min_offset` and `update_column`.
 #[test]
 fn findings_of_round_one_are_linear() {
     let equality = |n: usize| {

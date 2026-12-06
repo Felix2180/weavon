@@ -31,7 +31,7 @@ OPTIONS = [{}, {"section_divs": True}, {"number_sections": True}, {"section_divs
 FORMATS = ["html", "html4"]
 # A long name must not change the line breaks of the screening.
 WIDE = {"wrap": "none"}
-# The special span classes of review round 3.
+# Special span classes that map to dedicated HTML tags.
 SPANS = ["smallcaps", "underline", "mark", "kbd"]
 CSL = ["refs", "references", "csl-entry", "csl-bib-body", "csl-block", "csl-left-margin", "csl-right-inline",
        "csl-indent", "csl-no-emph", "csl-no-strong", "csl-no-smallcaps", "hanging-indent", "nocase", "citation"]

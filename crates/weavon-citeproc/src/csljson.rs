@@ -472,8 +472,8 @@ pub(crate) fn meta_to_reference(
 /// plain text of a string, inlines or blocks; the texts of a list joined by
 /// a space; nothing for a Boolean, a map, or a list that holds one.
 ///
-/// The walk uses a heap stack and one buffer: a list can nest deeper than the
-/// thread stack permits (review citeproc-R3b-01).
+/// The walk uses a heap stack and one buffer because a list can nest deeper
+/// than the thread stack permits.
 fn meta_text(value: &MetaValue) -> Option<String> {
     let mut out = String::new();
     let mut stack = vec![Some(value)];
@@ -629,8 +629,8 @@ fn meta_to_date(value: &MetaValue) -> Date {
                 literal: map.get("literal").and_then(meta_text),
             }
         }
-        // The YAML form of `pandoc-citeproc`: a list of date maps, one date
-        // for each map (review Opus citeproc-R3b-01).
+        // The YAML form of `pandoc-citeproc`, a list of date maps with one date
+        // for each map.
         MetaValue::MetaList(dates) => Date {
             parts: dates
                 .iter()
@@ -974,8 +974,8 @@ mod tests {
         assert_eq!(span("i", &["csl-a"]), "<div class=\"csl-csl-a\">x</div>");
     }
 
-    /// The YAML date list of `pandoc-citeproc` (review Opus citeproc-R3b-01).
-    /// Expected: the `date-parts` of the oracle for the same YAML.
+    /// The YAML date list of `pandoc-citeproc`.
+    /// Expected `date-parts` match the oracle for the same YAML.
     #[test]
     fn a_list_of_date_maps_gives_one_date_for_each_map() {
         use MetaValue::{MetaBool, MetaList, MetaMap, MetaString};

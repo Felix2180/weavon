@@ -124,7 +124,7 @@ class StatisticsTest(unittest.TestCase):
         self.assertEqual(run.sign_cutoff(20, 0.01), 5)
 
     def test_sign_bounds_support_1024_pairs(self):
-        # Codex R3-01: alpha * 2**n overflowed a float at 1024 pairs.
+        # `alpha * 2**n` previously overflowed a float at 1024 pairs.
         self.assertEqual(run.sign_cutoff(1024, 0.01), 475)
         self.assertEqual(run.paired_bounds([1.0] * 1024, [1.0] * 1024), (1.0, 1.0, 1.0))
 
@@ -138,20 +138,19 @@ class StatisticsTest(unittest.TestCase):
         self.assertEqual((row["ratio_lower"], row["ratio_upper"], row["verdict"]), (1.0, 1.0, "same"))
 
     def test_cpu_time_of_zero_does_not_stop_the_tool(self):
-        # Opus R2-2.
         row = run.verdict([0.0] + [1.0] * 9, [1.0] * 10)
         self.assertIn(row["verdict"], ("same", "inconclusive", "slower", "faster"))
         self.assertEqual(run.verdict([0.0] * 10, [0.0] * 10)["ratio_min"], 1.0)
 
     def test_timed_out_needs_a_kill_by_the_limit(self):
-        # Opus R2-3: a child that exits just before the timer is not a time-out.
+        # A child that exits just before the timer is not a time-out.
         self.assertTrue(run.timed_out(True, signal.SIGKILL))
         self.assertFalse(run.timed_out(True, 0))
         self.assertFalse(run.timed_out(False, signal.SIGKILL))
         self.assertFalse(run.timed_out(True, 3 << 8))
 
     def test_bounds_keep_the_confidence_for_an_asymmetric_distribution(self):
-        # Codex R2-02: candidate 1.06 with probability 0.708, else 0.80. The median ratio is 1.06.
+        # Candidate 1.06 with probability 0.708, else 0.80, so the median ratio is 1.06.
         for n in (30, 60, 120):
             false_pass = sum(
                 math.comb(n, high) * 0.708**high * 0.292 ** (n - high)
@@ -162,7 +161,7 @@ class StatisticsTest(unittest.TestCase):
                 self.assertLessEqual(false_pass, run.ALPHA)
 
     def test_declared_split_keeps_the_allowance_over_tries(self):
-        # Codex R2-01: log ratios symmetric around ln(1.06), retried only while inconclusive.
+        # Log ratios symmetric around ln(1.06), retried only while inconclusive.
         for tries in (1, 3, 10):
             counts = collections.Counter(
                 run.verdict(
@@ -250,7 +249,7 @@ class StatisticsTest(unittest.TestCase):
         home = os.path.expanduser("~")
         text = f"pandoc 3.13\nUser data directory: {home}/.local/share/pandoc\nconfig {home}/x"
         self.assertEqual(run.public_version(text), ["pandoc 3.13", "config ~/x"])
-        # Opus R2-4: the standard error of a probe uses the same filter.
+        # The standard error of a probe uses the same path redaction filter.
         self.assertEqual(run.public_text(f"{run.ROOT}/a and {home}/b"), "<repo>/a and ~/b")
 
     def test_public_version_stops_before_the_licence_notice(self):

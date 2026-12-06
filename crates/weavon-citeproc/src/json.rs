@@ -401,7 +401,7 @@ mod tests {
 
     #[test]
     fn numbers_convert_to_int_as_aeson_does() {
-        // From the oracle (Codex citeproc-R2-01, Opus citeproc-R2-04).
+        // Expected integer conversions matching the oracle.
         let cases = [
             ("1000.0", Ok(1000)),
             ("1e3", Ok(1000)),

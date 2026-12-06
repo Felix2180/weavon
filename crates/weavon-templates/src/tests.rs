@@ -506,9 +506,9 @@ fn list_context(n: usize) -> Context {
     ctx
 }
 
-/// The renderer counts its steps in test builds (node visits, scope
-/// lookups and value copies), so these tests need no clock (standing order
-/// 21a). A copy of the context for each item makes the count quadratic.
+/// The renderer counts its steps in test builds (node visits, scope lookups and
+/// value copies), so these tests need no clock. A copy of the context for each
+/// item makes the count quadratic.
 #[test]
 fn loop_over_a_long_list_is_linear() {
     let Ok(t) = compile("$for(list)$$it$$endfor$") else {
@@ -738,8 +738,8 @@ fn matrix_templates() -> Vec<String> {
     out
 }
 
-/// Standing orders 21a and 21c: each cell of the matrix takes less than 6
-/// times the steps for 4 times the items.
+/// Each cell of the matrix takes less than 6 times the steps for 4 times the
+/// items.
 #[test]
 fn loop_cost_matrix_is_linear() {
     let files = BTreeMap::from([("p.txt".to_owned(), "($it$)".to_owned())]);
@@ -831,9 +831,8 @@ fn cyclic_partials_stop_at_the_depth_limit() {
     assert_eq!(loads, ["a.txt", "b.txt", "a.txt"]);
 }
 
-/// Codex review, round 4 (TPL-R4-01): `pairs` of the result of `pairs` on
-/// a map. The step counter counts each visited map entry; 4 times the
-/// entries may take less than 5 times the steps.
+/// `pairs` of the result of `pairs` on a map. The step counter counts each
+/// visited map entry; 4 times the entries may take less than 5 times the steps.
 #[test]
 fn pairs_of_map_pairs_are_linear() {
     let map = |n: usize| {
@@ -887,7 +886,7 @@ fn pairs_of_a_pairs_item() {
     );
 }
 
-/// The oracle gives `[B1|B1][B1|B1][B2|B2][B2|B2]` (Opus review, round 3).
+/// The oracle gives `[B1|B1][B1|B1][B2|B2][B2|B2]`.
 #[test]
 fn sibling_loops_with_a_pipe_in_the_third() {
     let mut a3 = Context::new();
@@ -1002,10 +1001,9 @@ fn repeated_context() -> (Context, BTreeMap<String, String>) {
     (ctx, files)
 }
 
-/// Standing orders 21a and 21c: the parser and the renderer count their
-/// steps (character tests, string tests, backtracking points, node visits,
-/// lookups and value copies). Four times the repetitions of one construct
-/// may take at most 4.5 times the steps.
+/// The parser and the renderer count their steps (character tests, string
+/// tests, backtracking points, node visits, lookups and value copies). Four
+/// times the repetitions of one construct may take at most 4.5 times the steps.
 #[test]
 fn work_per_construct_is_linear() {
     let (ctx, files) = repeated_context();
@@ -1027,7 +1025,7 @@ fn work_per_construct_is_linear() {
     }
 }
 
-/// Standing order 21c: each construct repeated 12,500 and 50,000 times.
+/// Each construct repeated 12,500 and 50,000 times.
 /// Run with `cargo test -p weavon-templates repeated_constructs -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement for the report"]

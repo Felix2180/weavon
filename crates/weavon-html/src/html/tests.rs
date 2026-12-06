@@ -581,9 +581,9 @@ fn many_classes_and_keys_take_one_set_operation_each() {
     assert_eq!(html.warnings.borrow().len(), 10_000);
 }
 
-/// Review round 6, R6-01: `Div [Div [ ... ], Para]` on the section path.
-/// Each div walks its first block for the heading level; with the memory
-/// of earlier walks, the chain is walked once.
+/// Nested `Div [Div [ ... ], Para]` on the section path.
+/// Each div walks its first block for the heading level; with memoized
+/// earlier walks, the chain is walked once.
 #[test]
 fn a_div_chain_with_a_div_first_walks_each_div_once() {
     let steps_for = |levels: usize| {
@@ -625,9 +625,8 @@ fn a_div_chain_with_a_div_first_walks_each_div_once() {
     assert!(large <= small * 5, "{small} steps, then {large} steps");
 }
 
-/// Review round 7b, R7b-06: sibling headings of levels 1 to N make a
-/// chain of N nested sections. Each list of blocks gets its section
-/// spans once, so the work grows linearly.
+/// Sibling headings of levels 1 to N make a chain of N nested sections.
+/// Each list of blocks gets its section spans once, so the work grows linearly.
 #[test]
 fn a_heading_chain_gets_its_section_spans_once() {
     let steps_for = |levels: usize| {

@@ -890,7 +890,7 @@ curl --data-binary @paper.md "http://localhost:3030/v1/convert?to=pdf" -o paper.
     "faqs": [
         ("Is weavon server compatible with pandoc-server?", "Yes. 25 of 25 parity groups match over both HTTP and CGI, and 67,813 of 67,828 server matrix units matched Pandoc 3.13 (99.98%) when this was recorded for v0.2.0."),
         ("Does weavon server support Lua filters safely?", "Yes. The server runs Lua 5.4 filters inside a sandboxed virtual environment with memory and execution bounds on `POST /v1/convert`."),
-        ("How do native `/v1` routes differ from pandoc-server?", "`POST /v1/convert`, `/v1/chunk`, and `/v1/lint` take raw bytes, while `POST /v1/diff` takes JSON (`old`, `new`, optional `to`). `/v1/convert` and `/v1/diff` return PDF, `/v1/chunk` returns JSON Lines, and `/v1/lint` returns diagnostics."),
+        ("How do native `/v1` routes differ from pandoc-server?", "`/v1/convert`, `/v1/chunk`, and `/v1/lint` take raw bytes, while `/v1/diff` takes JSON (`old`, `new`, optional `to`). `/v1/convert` and `/v1/diff` default to HTML and CriticMarkup respectively and can return PDF when requested, `/v1/chunk` returns JSON Lines, and `/v1/lint` returns diagnostics."),
         ("How do I turn off native routes for strict Pandoc parity?", f"Pass `--compat=pandoc-{P}` or invoke the binary as `pandoc-server`, which disables all native routes."),
     ],
 }

@@ -250,7 +250,7 @@ fn split_up(text: &str) -> Vec<&str> {
 }
 
 /// The cased letters of Unicode 16.0, which the character classes of the
-/// oracle do not know (review Codex citeproc-R3b-08). The oracle changes
+/// oracle do not know. The oracle changes
 /// their case with the newer tables of `Data.Text`, but they end a run of
 /// letters: `Ɤ` stays `Ɤ` in lower case, and `aᲉ` capitalizes to `AᲉ`. The
 /// list comes from an oracle probe of each character that has a case

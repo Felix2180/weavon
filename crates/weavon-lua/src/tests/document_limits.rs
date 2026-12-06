@@ -5,7 +5,7 @@ use weavon_core::{Context, Error};
 use super::{TEST_LIMITS, environment, filter_in_mode};
 use crate::{FilterEnvironment, LuaFilter, LuaRuntime, Mode, RuntimeLimits, apply_filter};
 
-/// Runs `test` on a thread with a 2 MB stack, as standing order 21b asks.
+/// Runs `test` on a thread with a 2 MB stack.
 fn on_small_stack(test: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
         .stack_size(2 << 20)
@@ -571,8 +571,7 @@ const MODULE_TIME_CLASSES: [(&str, &str); 14] = [
     ),
 ];
 
-/// Measures the module functions at 12,500 and 50,000 constructs
-/// (standing order 21c).
+/// Measures the module functions at 12,500 and 50,000 constructs.
 #[test]
 #[ignore = "a time measurement for the report"]
 fn the_module_functions_need_linear_time() {
@@ -721,9 +720,8 @@ fn filter_with_deep_variable(levels: usize, map: bool) -> Result<(), String> {
     result
 }
 
-/// Review lua-R4-01 and standing order 21b: the variables of
-/// `PANDOC_WRITER_OPTIONS` at 10,000 and 100,000 levels give the depth
-/// error on a 2 MB stack, for lists and for maps.
+/// The variables of `PANDOC_WRITER_OPTIONS` at 10,000 and 100,000 levels give
+/// the depth error on a 2 MB stack, for lists and for maps.
 #[test]
 fn deep_template_variables_give_the_depth_error() {
     on_small_stack(|| {
@@ -739,8 +737,8 @@ fn deep_template_variables_give_the_depth_error() {
     });
 }
 
-/// Standing order 21b: the default limit of 128 levels is safe on a 2 MB
-/// stack for lists and for maps.
+/// The default limit of 128 levels is safe on a 2 MB stack for lists and for
+/// maps.
 #[test]
 fn template_variables_at_the_depth_limit_pass() {
     on_small_stack(|| {

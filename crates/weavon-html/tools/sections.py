@@ -34,7 +34,7 @@ Usage:
   python3 tools/sections.py record   # runs the oracle and writes the data file
   python3 tools/sections.py record --only notes  # records only the note cases
   python3 tools/sections.py record --only quote  # records only the cases in quotes and items
-  python3 tools/sections.py record --only axes   # records only the axes of review round 4
+  python3 tools/sections.py record --only axes   # records only the extra axis cases
   python3 tools/sections.py check    # compares the writer with the data file
   python3 tools/sections.py show     # as check, and prints 12 differences
 

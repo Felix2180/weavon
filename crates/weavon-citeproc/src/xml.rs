@@ -1099,7 +1099,7 @@ mod tests {
 
     #[test]
     fn the_internal_subset_reads_in_linear_steps() {
-        // Review finding citeproc-R1-01: overlapping declarations.
+        // Overlapping declarations in the internal subset should scan linearly.
         const BODY: &str = "<style><citation><layout/></citation></style>";
         let overlap: fn(usize) -> String = |n| {
             format!(

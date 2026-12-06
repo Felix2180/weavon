@@ -929,7 +929,7 @@ mod tests {
 
     #[test]
     fn position_values_ignore_letter_case_and_words_split_on_haskell_spaces() {
-        // Review finding citeproc-R1-04: upstream compares each word as a `Variable`.
+        // Upstream compares each word as a `Variable`.
         let element = one(
             "<choose><if position=\"SUBSEQUENT First bogus\" variable=\"a\u{2028}b c\u{A0}d\"/></choose>",
         );

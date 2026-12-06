@@ -1,5 +1,5 @@
 //! Checks that the reading time grows about linearly with the number of
-//! repeated delimiters, for each delimiter kind of the round 1 reviews.
+//! repeated delimiters for each delimiter kind.
 
 use std::time::{Duration, Instant};
 
@@ -170,8 +170,8 @@ fn compare(small_text: &str, large_text: &str) -> Option<String> {
     (large > small.saturating_mul(6)).then(|| format!("{small} steps then {large} steps"))
 }
 
-/// The inputs of review round 3 that grew faster than linear: a name, the
-/// format, and the input for a number of repetitions.
+/// Inputs that previously scaled superlinearly, giving a name, the format, and
+/// an input generator for a number of repetitions.
 type Round3Form = (&'static str, &'static str, fn(usize) -> String);
 
 const ROUND_3_FORMS: &[Round3Form] = &[
@@ -662,7 +662,7 @@ fn check_pairs(limit: usize, ends: &'static [&'static str]) {
 
 /// Tables one after the other. Each table can read up to the end of its
 /// container, but the reader must not copy the rest of the lines for each
-/// table (review finding MD-B1-3).
+/// table.
 const CONSECUTIVE_TABLES: &[(&str, &str)] = &[
     (
         "markdown",
@@ -747,8 +747,8 @@ fn short_paragraphs_after_high_cardinality_backticks_stay_constant_work() {
 type RawForm = (&'static str, &'static str, fn(usize) -> String);
 
 /// Raw HTML elements whose closer search could read the rest of the input
-/// again for each element: unclosed openers with one closer at the end
-/// (review finding: 1,000 openers took 4 times as long as 500), complete
+/// again for each element, covering unclosed openers with one closer at the end
+/// (where 1,000 openers previously took 4 times as long as 500), complete
 /// elements on one line or on many lines, and unclosed openers of two
 /// names, in a list or in a block quote.
 #[test]
@@ -876,10 +876,10 @@ fn raw_html_element_searches_grow_linearly() {
 /// A form of raw TeX in a div: a name and the input for a number of lines.
 type TexForm = (&'static str, fn(usize) -> String);
 
-/// Round 6 finding 4: unclosed TeX environments in a div, each with a
-/// different name, made the closer scan read the rest of the lines once for
-/// each name (1,600, 3,200 and 6,400 lines took 0.18 s, 0.64 s and 2.27 s).
-/// Environments of one name, closers in TeX comments, and commands with
+/// Unclosed TeX environments in a div, each with a different name, previously
+/// made the closer scan read the rest of the lines once for each name (1,600,
+/// 3,200 and 6,400 lines took 0.18 s, 0.64 s and 2.27 s). Environments of one
+/// name, closers in TeX comments, and commands with
 /// their arguments on the next line are checked too.
 #[test]
 fn tex_environments_in_a_div_grow_linearly() {
@@ -947,10 +947,10 @@ fn tex_environments_in_a_div_grow_linearly() {
     );
 }
 
-/// Round 7 finding 5: unclosed TeX environments in a div, each with a
-/// different name and a blank line after it, made the block parser read
-/// the rest of the lines once for each name (400, 800 and 1,600
-/// environments took 0.18 s, 0.71 s and 2.87 s). Environments whose content
+/// Unclosed TeX environments in a div, each with a different name and a blank
+/// line after it, previously made the block parser read the rest of the lines
+/// once for each name (400, 800 and 1,600 environments took 0.18 s, 0.71 s and
+/// 2.87 s). Environments whose content
 /// holds only whole environments, math environments with closers in TeX
 /// comments, and commands with a comment before their arguments are checked
 /// too.

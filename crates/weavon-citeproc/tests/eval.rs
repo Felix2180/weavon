@@ -125,7 +125,7 @@ fn each_name_gives_the_oracle_inlines() {
 /// 6 quote sets of a style locale (none, German, French, Japanese, Danish,
 /// two-character marks) x punctuation in quotes or not x 16 quoted texts in
 /// values, affixes, terms and delimited groups, and reference titles
-/// (`tools/quote_cases.py`, `tools/quotes.lua`; review citeproc-R3b-05).
+/// (`tools/quote_cases.py`, `tools/quotes.lua`).
 #[test]
 fn style_text_uses_the_quotes_of_the_locale() {
     replay(
@@ -135,10 +135,10 @@ fn style_text_uses_the_quotes_of_the_locale() {
     );
 }
 
-/// 4 references x 42 layouts: variable names in other letter cases in
-/// `text`, `number`, `label` and conditions (Codex citeproc-R3b-02), dates
-/// with `circa` and no parts (R3b-03), and letters that are new in Unicode
-/// 16.0 in each text case (R3b-08) (`tools/variable_case_cases.py`).
+/// 4 references x 42 layouts covering variable names in other letter cases in
+/// `text`, `number`, `label` and conditions, dates with `circa` and no parts,
+/// and letters that are new in Unicode 16.0 in each text case
+/// (`tools/variable_case_cases.py`).
 #[test]
 fn variable_names_compare_without_case() {
     replay(
@@ -149,8 +149,8 @@ fn variable_names_compare_without_case() {
 }
 
 /// 2 references x 4 display values x 4 layout suffixes and delimiters x 5
-/// layouts: the layout suffix moves into a last display part
-/// (`moveSuffixInsideDisplay`; review Opus citeproc-R3b-03).
+/// layouts checking that the layout suffix moves into a last display part
+/// (`moveSuffixInsideDisplay`).
 #[test]
 fn the_layout_suffix_moves_into_a_display_part() {
     replay(

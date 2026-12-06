@@ -611,8 +611,8 @@ pub(crate) fn show_year_suffix(n: i64) -> String {
     letters.iter().rev().collect()
 }
 
-/// `lookupTerm`: the terms of the locale that match, in order. The callers
-/// take the first match (Codex citeproc-R3b-07: no copy of the others).
+/// Returns matching locale terms in order. Callers take the first match without
+/// copying the rest.
 fn lookup_term_entries<'l>(
     locale: &'l Locale,
     term: &Term,
@@ -766,7 +766,7 @@ mod tests {
         }
     }
 
-    /// The steps of `fixPunct` on `x` then `y` (Codex citeproc-R3b-06).
+    /// The steps of `fixPunct` on `x` then `y`.
     fn punct_steps(x: &str, y: &str) -> usize {
         STEPS.with(|steps| steps.set(0));
         let fixed = fix_punct(vec![from_text(x), from_text(y)]);
@@ -789,7 +789,7 @@ mod tests {
                 punct_steps("a!", &".:".repeat(n))
             }),
             ("terms with one name, used n times", |n| {
-                // Codex citeproc-R3b-07: n equal terms and n uses.
+                // n equal terms and n uses.
                 let terms = "<term name=\"x\">x</term>".repeat(n);
                 let style = crate::parse_style(
                     &mut weavon_core::Context::pure(),

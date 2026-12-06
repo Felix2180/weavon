@@ -299,7 +299,7 @@ FIXED = [
 ]
 
 
-# Texts from the round 1 reviews of the crate, each a case of a finding.
+# Regression cases covering edge cases in quoted scalars, tags, and collections.
 REVIEW = [
     "a: \"\n\t\n \"\n", "a: '\n\t\n '\n", "a: \"x\\\n\t\n y\"\n", "a: [\"x\n\t\n y\"]\n", "a: \"x\n \t\n y\"\n",
     "a: !%21bool true\n", "a: !<!!bool> true\n", "a: !%21int 0x10\n", "a: !<!!int> 0x10\n", "a: !%21float word\n",
@@ -330,8 +330,7 @@ REVIEW_FILES = [
 ]
 
 
-# Texts of the round 3 low rows: NaN keys, explicit keys in a flow sequence, a second
-# line of properties.
+# NaN keys, explicit keys in a flow sequence, and a second line of properties.
 REVIEW_LOW = [".nan: a\n.nan: b\n", ".nan: a\n.NaN: b\n", ".NaN: a\n.nan: b\n", ".nan: a\n.NAN: b\n", ".NaN: a\n.NaN: b\n", ".nan: a\n!!float .nan: b\n", ".nan: a\n~: b\n", ".nan: a\n'.NaN': b\n", ".nan: a\n.inf: b\n", "!!float .nan: a\n!!float .nan: b\n", ".NAN: a\n.NAN: b\n", ".nan: a\n'.nan': b\n", "{.nan: a, .NaN: b}\n", "{.nan: a, .nan: b}\n", "[{.nan: a}, {.nan: b}]\n", ".nan: a\nx: 1\n.NaN: b\n", "x: [? a]\n", "x: [? a : b]\n", "x: [?  a: b]\n", "x: [? a b]\n", "x: [?]\n", "x: [? ]\n", "x: [? , a]\n", "x: [? [a]]\n", "x: [? a, b]\n", "x: [? a:]\n", "x: [? : b]\n", "x: [?a]\n", "x: [? &x a, *x]\n", "x: [? 'a': b]\n", "x: [? {a: b}]\n", "x: [?\n  a]\n", "x: [? a\n  : b]\n", "x: [? ? a]\n", "x: [? a: b: c]\n", "x: [? !t a]\n", "&:\n  &x\n  b: c\n", "&a\n  &x\n  b: c\n", "&a:\n  &x\n  b: c\n", "&::\n  &x\n  b: c\n", "&:\n  b: c\n", "&:\n", "a: &: x\n", "&: a\n", "x:\n  &:\n    &y\n    b: c\n", "&:x\n  &y\n  b: c\n", "&a: b\n"]
 
 
@@ -412,7 +411,7 @@ def nested_end_rows(entrance):
     return list(dict.fromkeys(out))
 
 
-# The texts of the review finding Opus yaml-R9-01.
+# Block scalars inside nested block sequences and mapping values.
 REVIEW_R9 = ["s:\n  - - |\n      x\n    - y\n", "a:\n  - - >\n      text\n    - other\n",
              "s:\n  - - - |\n        x\n      - y\n", "? a\n: - |\n     x\n  - y\n", "- - a: |\n        x\n  - y\n",
              "s:\n  - - |2\n    - y\n", "s:\n  - - |\n      x\n    #c\n    - y\n", "s:\n  - - |\n      x\n\n    - y\n",
@@ -604,7 +603,7 @@ def alias_below_properties_cases():
     return out
 
 
-# Texts of the round 6 reviews: an alias at the column of keys without ':'.
+# An alias at the column of keys without ':'.
 REVIEW_R6 = ["a: &a x\n*a\n", "author: &me Ann\neditor:\n*me\n", "a: &a x\nb:\n  c: d\n  *a\n", "z: &z q\n*z #c\n",
              "z: &z q\n*z xv\n", "z: &z q\n*z ,\n", "a: &a x\nb:\n  &c\n *a\n", "a: &a x\nb:\n  - &c\n   *a\n",
              "a: &a x\nb: &c\n *a y\n"]
@@ -630,13 +629,12 @@ def anchor_name_cases():
     return list(dict.fromkeys(out))
 
 
-# Texts of the round 7 reviews: anchor names with ':', a ':' after an alias key, and
-# strings with a bare carriage return or a last line of spaces.
+# Anchor names with ':', a ':' after an alias key, and strings with a bare
+# carriage return or a last line of spaces.
 REVIEW_R7 = ["a: [&:,*: :]\n", "a: &a: x\nb: [*a: : y]\n", "a:\n*::x\n", "a: \"\\r\"\n", "a: \"\\n \"\n",
              "z: &x: q\nb: [*x: :]\n", "z: &x: q\nb: {*x: :}\n", "z: &x: q\nb:\n  *x: :\n",
              "k: &x: q\nb:\n  c: d\n  *x: :\t\n  e: f\n", "a: &a: x\n*a: : y\n", "a: \"\\r\\n\"\nb: \"x\\r\"\nc: \"\\n\\t\"\n"]
-# The low findings of round 7 (Opus L02, L03, L04) and the two classes of I-YAML-10
-# from round 6 (Opus L03).
+# Additional anchor/alias colon cases and the two classes of I-YAML-10.
 REVIEW_R7_LOW = ["z: &z q\n? &a\n  *z\n", "z: &z q\n? k\n: !t\n  *z\n", "z: &a-1 q\nb: [*a-1:}, x]\n",
                  "z: &z q\nb:\n  *z :#c\n", "z: &1 q\nb:\n  *1 :-\n", "- &z q\n- *z:\n  - li\n", "k: &z q\n? *z ::\n",
                  "k: &x_y q\n*x_y ::\n", "k: &a:b [1, 2]\n*a:b:{v: w}\nc: d\n", "k: &z\n  m: n\nb:\n  c: d\n  *z: : v\n  e: f\n",
@@ -658,8 +656,7 @@ def alias_key_end_cases():
     return [t[:-1] for t in alias_key_cases() if not t.endswith("\n\n")]
 
 
-# Texts of the round 5 reviews: properties on separate lines in a flow collection, and
-# properties before an alias.
+# Properties on separate lines in a flow collection and properties before an alias.
 REVIEW_R5 = ["a: [&a\n !]\n", "a: [!\n &a []]\n", "a: [!\n !]\n", "a: [&a\n !t x]\n", "a: {&a\n !t key: value}\n",
              "a: [&a,!\n *a]\n", "a: &a\nb: !\n *a\n", "a: &a x\nb: !t\n *a\n", "a: &a x\nb: ! *a\n",
              "a: &a x\nb: &b *a\n", "bibliography: my_file.bib\n", "title: \"It's a test\"\n"]
@@ -673,7 +670,7 @@ LITERAL = ["a: my_file.bib\nb: a*b\nc: \\usepackage{x}\nd: \"It's a test\"\ne: x
            "a: [1, 1.50, ~, true, {}, [], 0x1F, 1e3, -0.0, .inf]\n"]
 
 
-# Texts of the round 4 reviews: a verbatim tag before ':', the base of a block scalar.
+# A verbatim tag before ':' and the indentation base of a block scalar.
 REVIEW_R4 = ["a: [!<!t>: x]\n", "a: {!<!t>: x}\n", "a: {? !<!t>: x}\n", "a: [!<tag:x.org,2026:a>: x]\n", "!<!t>: x\n",
              "a: [!<!t>\n  : x]\n", "a: [!<!t> : x]\n", "a: [!!str : x]\n", "x: !<!t>: y\n", "- !<!t>: x\n",
              "  |\n    x\n  y\n", "- |\n    x\n  y\n", "-\t|\n    x\n  y\n",

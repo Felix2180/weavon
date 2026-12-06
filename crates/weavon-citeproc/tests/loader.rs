@@ -68,7 +68,7 @@ fn the_loader_gives_the_oracle_result_for_each_form() {
     std::fs::write(format!("{folder}/sp ace/p.csl"), PARENT).unwrap();
     // The file name of a link is found in `D` first, so each absolute
     // `file:` URL of `D/parent.csl` gives the parent, also when the folder
-    // name has a space (oracle probe of 2026-11-15, Opus citeproc-R3b-04).
+    // name has a space.
     let parents: [(&str, String, i32, &str); 33] = [
         (
             "missing-escape",
@@ -160,8 +160,7 @@ fn the_loader_gives_the_oracle_result_for_each_form() {
             99,
             "File 'par%65nt.csl' not found in resource path",
         ),
-        // The file name of the link is found first (Opus citeproc-R3b-04;
-        // probe of 2026-11-15 in a copy of `D`).
+        // The file name of the link is found first in `D`.
         ("file-host", "file://dir/parent.csl".into(), 0, "ok"),
         ("name-abs", "/nonexistent/dir/parent.csl".into(), 0, "ok"),
         (

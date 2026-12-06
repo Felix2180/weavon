@@ -252,8 +252,8 @@ fn a_changed_number_fails_the_exact_comparison() {
 
 #[test]
 fn a_fixture_without_exact_data_fails() {
-    // Codex review round 7: a metadata file with an end marker had no exact
-    // data, and its changed text passed.
+    // A metadata file with an end marker must have exact expected data so
+    // modified text cannot pass silently.
     let case = |yaml: &str| serde_json::json!({"entrance": "file", "yaml": yaml, "ok": {"meta": {"a": {"i": "b"}}, "blocks": 0}});
     assert!(check(&case("a: b\n...\n")).is_some());
     assert!(check(&case("a: b*\n...\n")).is_some());

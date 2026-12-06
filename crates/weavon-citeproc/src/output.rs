@@ -370,7 +370,7 @@ pub fn add_delimiters(delimiter: &[Inline], parts: Vec<Vec<Inline>>) -> Vec<Vec<
 /// `citeproc-js`.
 ///
 /// The loop reads only the characters at the edges and changes the parts in
-/// place (Codex citeproc-R3b-06). A part loses its empty `Str` elements
+/// place. A part loses its empty `Str` elements
 /// before its first change, as `removeEmptyStrs` does after each change.
 pub fn fix_punct(parts: Vec<Vec<Inline>>) -> Vec<Vec<Inline>> {
     let mut out: Vec<Vec<Inline>> = Vec::with_capacity(parts.len());

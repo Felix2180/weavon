@@ -417,7 +417,6 @@ mod tests {
 
     #[test]
     fn the_first_of_two_equal_keys_wins_as_in_pandoc() {
-        // Review findings codex F-04 and opus F-05.
         let text = r#"{"pandoc-api-version":[1,23,1,2],"meta":{"a":{"t":"MetaBool","c":true},"a":{"t":"MetaBool","c":false}},"blocks":[{"t":"Para","t":"Plain","c":[],"c":[{"t":"Space"}]}],"blocks":[]}"#;
         assert_eq!(
             round(text),
@@ -431,7 +430,6 @@ mod tests {
 
     #[test]
     fn integral_numbers_in_float_form_are_integers_as_in_pandoc() {
-        // Review findings codex F-05 and opus F-06.
         let text = r#"{"pandoc-api-version":[1,23.0],"meta":{},"blocks":[{"t":"Header","c":[1e0,["",[],[]],[]]},{"t":"OrderedList","c":[[-0,{"t":"Decimal"},{"t":"Period"}],[]]},{"t":"Header","c":[1.0,["",[],[]],[]]}]}"#;
         assert_eq!(
             round(text),
@@ -445,7 +443,6 @@ mod tests {
 
     #[test]
     fn constructors_without_content_ignore_c() {
-        // Review findings codex F-08 and opus F-07.
         let text = r#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"HorizontalRule","c":5},{"t":"Para","c":[{"t":"Space","c":[]},{"t":"SoftBreak","c":{}},{"t":"LineBreak","c":"x"}]},{"t":"OrderedList","c":[[1,{"t":"Decimal","c":5},{"t":"Period","c":[]}],[]]}]}"#;
         assert_eq!(
             round(text),
@@ -459,7 +456,6 @@ mod tests {
 
     #[test]
     fn column_widths_read_and_write_oracle_special_values() {
-        // Review findings codex F-06, F-07 and opus F-10.
         for token in ["null", "\"+inf\"", "\"-inf\""] {
             let input = format!(r#"{{"t":"ColWidth","c":{token}}}"#);
             let width: crate::ColWidth = value_from_json(&input).unwrap();
@@ -484,7 +480,6 @@ mod tests {
 
     #[test]
     fn a_citation_must_be_an_object() {
-        // Review finding opus F-11.
         let text = format!(
             r#"{H}[{{"t":"Para","c":[{{"t":"Cite","c":[[["k",[],[],{{"t":"NormalCitation"}},1,0]],[]]}}]}}]}}"#
         );
@@ -593,8 +588,7 @@ mod tests {
 
     #[test]
     fn encoding_a_deep_tree_does_not_overflow_the_stack() {
-        // Review finding JC-01. `ManuallyDrop` keeps the recursive drop of the
-        // tree out of the test.
+        // `ManuallyDrop` keeps the recursive drop of the tree out of the test.
         use crate::{Caption, Cell, Citation, CitationMode, MetaValue, Row, Table, TableBody};
         use std::mem::ManuallyDrop;
         const DEPTH: usize = 100_000;
@@ -670,7 +664,7 @@ mod tests {
 
     #[test]
     fn each_type_of_the_model_has_both_json_traits() {
-        // Review finding JC-02. A type without one of the traits does not compile.
+        // A type without one of the traits does not compile.
         fn both<T: FromJson + ToJson>() {}
         fn with_vec<T: FromJson + ToJson>() {
             both::<T>();
@@ -711,7 +705,7 @@ mod tests {
 
     #[test]
     fn each_type_reads_back_what_it_writes() {
-        // Review finding JC-02. The Table value comes from the oracle case `json/nodes/block-table-full`.
+        // The Table value comes from the oracle case `json/nodes/block-table-full`.
         fn check<T: FromJson + ToJson + PartialEq + std::fmt::Debug>(value: T) {
             let text = value_to_json(&value);
             let again: T = value_from_json(&text).unwrap();
@@ -746,7 +740,7 @@ mod tests {
 
     #[test]
     fn a_trailing_zero_does_not_reverse_double_overflow() {
-        // Review finding JC-03. Each expected value is from Pandoc 3.13.
+        // Each expected value is from Pandoc 3.13.
         let cases = [
             ("10e9223372036854775807", "\"+inf\""),
             ("-100e9223372036854775807", "\"-inf\""),
@@ -766,8 +760,8 @@ mod tests {
 
     #[test]
     fn decoding_each_kind_at_the_default_limit_fits_a_small_stack() {
-        // Review findings Codex JCR3-01 and Opus R3-01. `ManuallyDrop` keeps the
-        // recursive drop of the tree (D-003) out of the test.
+        // `ManuallyDrop` keeps the recursive drop of the tree (D-003) out of
+        // the test.
         const A: &str = r#"["",[],[]]"#;
         const LEAF_BLOCK: &str = r#"{"t":"HorizontalRule"}"#;
         const LEAF_INLINE: &str = r#"{"t":"Str","c":"x"}"#;

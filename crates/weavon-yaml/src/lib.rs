@@ -653,7 +653,7 @@ mod tests {
 
     #[test]
     fn a_minor_version_above_one_million_is_unsupported() {
-        // Opus yaml-R9-L02: Pandoc checks the version before the text after it.
+        // Pandoc checks the version before the text after it.
         for text in ["%YAML 1.2 x\n---\na: b\n", "%YAML 1.3 x y\n---\na: b\n"] {
             let e = error(text, Limits::default());
             assert_eq!(
@@ -900,8 +900,7 @@ mod tests {
         ]
     }
 
-    /// The step counts of each class at 12,500 and 50,000 repetitions
-    /// (rule 21c of the standing orders).
+    /// The step counts of each class at 12,500 and 50,000 repetitions.
     #[test]
     #[ignore = "a measurement for the report"]
     fn steps_at_50000_repetitions() {

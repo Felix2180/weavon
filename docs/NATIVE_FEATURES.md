@@ -168,7 +168,7 @@ In native mode, writing a `.pdf` output file uses Weavon's built-in PDF 1.7 engi
 
 ### Styling with `--css` and `-V pdf-css`
 
-Style the embedded PDF with CSS Paged Media rules. You can pass a `.css` file or inline CSS with `-V pdf-css`, pass `--css` on the command line or in `weavon build` and `weavon merge`, put `pdf-css` in YAML front matter, or include a raw HTML `<style>` block. Under `--sandbox`, external `.css` file paths in `pdf-css` cannot be read and `weavon.yaml` is ignored. In an auto-discovered `weavon.yaml` without `--trust-config`, the `css` key is skipped everywhere and `pdf-css` is stripped in book builds (`weavon build`). Ordinary single-file conversions do not strip `metadata.pdf-css` or `variables.pdf-css` from an auto-discovered `weavon.yaml`, so pass `--sandbox` or `--no-config` when converting untrusted folders.
+Style the embedded PDF with CSS Paged Media rules. You can pass a `.css` file or inline CSS with `-V pdf-css`, pass `--css` on the command line or in `weavon build` and `weavon merge`, put `pdf-css` in YAML front matter, or include a raw HTML `<style>` block. Under `--sandbox`, external `.css` file paths in `pdf-css` cannot be read and `weavon.yaml` is ignored. In an auto-discovered `weavon.yaml` without `--trust-config`, the `css` key is skipped in single-file conversions, and untrusted `css` or `pdf-css` settings in book mode cause `weavon build` to stop with an error until you pass `--trust-config`. Ordinary single-file conversions do not strip `metadata.pdf-css` or `variables.pdf-css` from an auto-discovered `weavon.yaml`, so pass `--sandbox` or `--no-config` when converting untrusted folders.
 
 Create `print.css`.
 
@@ -270,7 +270,7 @@ weavon brief.md \
 
 By default, the embedded engine writes tagged PDF claiming both PDF/A-2u and PDF/UA-1. Change the target standard with `--pdf-standard` (`a-2u`, `a-2b`, `ua-1`, `a-2u,ua-1`, or `none`). PDF assembly (`--pdf-prepend` or `--pdf-append`) automatically drops the default PDF/UA-1 claim (keeping PDF/A-2u and emitting `W_PDF_ASSEMBLY_UNTAGGED`), and explicitly combining `ua-1` with `--pdf-prepend` or `--pdf-append` returns an error because imported PDF pages do not preserve full structure-tree remapping.
 
-Run built-in structural compliance checks during generation or against an existing PDF file with `--pdf-check` (`pdfa-2u`, `pdfa-2b`, `pdfua-1`, `a-2u`, `a-2b`, `ua-1`, or `all`). Bare `--pdf-check` checks `all`, except when `--pdf-standard` selects a single standard (`a-2u`, `a-2b`, or `ua-1`), in which case bare `--pdf-check` checks only that requested standard.
+Run built-in structural compliance checks during generation or against an existing PDF file with `--pdf-check` (`pdfa-2u`, `pdfa-2b`, `pdfua-1`, `a-2u`, `a-2b`, `ua-1`, or `all`). The `pdfa-2b` and `a-2b` values map to the same built-in PDF/A-2u check set. During PDF generation, bare `--pdf-check` checks `all` unless `--pdf-standard` selects a single standard (`a-2u`, `a-2b`, or `ua-1`), in which case it checks only that standard (with `a-2b` running the PDF/A-2u checks). When checking an existing PDF file, bare `--pdf-check` always checks `all` and ignores `--pdf-standard`.
 
 ```sh
 # Generate a PDF and run built-in PDF/A-2u and PDF/UA-1 checks

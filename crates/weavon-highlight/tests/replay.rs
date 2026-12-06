@@ -480,8 +480,8 @@ fn mutation_rules_match_the_tool() {
     assert_eq!(apply_ops("ab", "d9.K9.x1.u"), "ab");
 }
 
-/// The languages of the benchmark: the five of the first report and the
-/// four with long prose lines of review round 1.
+/// The benchmark languages, covering the original five plus four grammars with
+/// long prose lines.
 const BENCH_LANGUAGES: [&str; 9] = [
     "rust",
     "zsh",

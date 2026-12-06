@@ -493,7 +493,7 @@ pub(super) fn is_nonempty(value: &Val<Vec<Inline>>) -> bool {
         Val::Text(t) => !t.is_empty(),
         Val::Fancy(x) => !x.is_empty(),
         Val::Names(names) => !names.is_empty(),
-        // `isNonEmpty`: `circa` alone does not count (Codex citeproc-R3b-03).
+        // In `isNonEmpty`, `circa` alone does not count as non-empty.
         Val::Date(date) => {
             !(date.parts.is_empty() && date.season.is_none() && date.literal.is_none())
         }

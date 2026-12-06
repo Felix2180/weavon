@@ -1,7 +1,7 @@
 //! Walks of pandoc trees with a heap stack: the depth check and the drop of
 //! a deep tree. The derived `Drop` and `Clone` of the AST recurse, so the
 //! crate checks the depth before it clones and takes deep trees apart
-//! before it drops them (review citeproc-R3b-04).
+//! before it drops them.
 
 use weavon_ast::{Block, Inline, MetaValue, Pandoc, Row};
 
