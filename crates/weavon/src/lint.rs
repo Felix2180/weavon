@@ -19,14 +19,268 @@
 //! [`weavon_core::render_sarif`] writes the result as SARIF 2.1.0.
 
 use std::collections::{BTreeSet, HashSet};
+use std::fmt::Write as _;
 
+use weavon_ast::SortCold as _;
 use weavon_ast::source::{NodeKind, NodeRef, SourceSpan, for_each_node};
 use weavon_ast::{Attr, Block, Inline, Pandoc};
+use weavon_core::diagnostics::SARIF_SCHEMA;
 use weavon_core::{
     ByteSpan, Context, Diagnostic, FileId, PathKind, ProgressEvent, SourceMap, SpanTable, Stage,
 };
 
 use crate::util::{crossref_target, has_scheme, join_path, percent_decode, stringify};
+
+/// Metadata for each built-in lint rule: `(code, short_description, help)`.
+pub const KNOWN_RULES: &[(&str, &str, &str)] = &[
+    (
+        "W001",
+        "Heading level skipped",
+        "Heading levels should increment by one without skipping levels (for example H1 followed by H3).",
+    ),
+    (
+        "W002",
+        "Image missing alternative text",
+        "Provide descriptive alternative text for images so screen readers and fallback renderers convey their meaning.",
+    ),
+    (
+        "W003",
+        "Empty or non-descriptive link text",
+        "Use concise, descriptive link text instead of empty text or generic phrases like 'click here' or 'read more'.",
+    ),
+    (
+        "W004",
+        "Duplicate element identifier",
+        "Assign a unique identifier to each heading or element so internal links and anchors resolve unambiguously.",
+    ),
+    (
+        "W005",
+        "Broken internal fragment link",
+        "Ensure every '#fragment' link targets an existing heading or element identifier in the document.",
+    ),
+    (
+        "W006",
+        "Missing local link or image target",
+        "Verify that relative local file paths exist relative to the document directory.",
+    ),
+    (
+        "W007",
+        "Table missing header row",
+        "Include a header row in tables so readers and assistive technology can identify columns.",
+    ),
+    (
+        "W008",
+        "Unresolved cross-reference",
+        "Ensure every cross-reference (for example '@fig:label') matches an element with the corresponding '{#label}' identifier.",
+    ),
+    (
+        "W009",
+        "Citation key not in bibliography",
+        "Add the missing citation key to the bibliography or correct the key spelling.",
+    ),
+    (
+        "W010",
+        "Unquoted YAML decimal with trailing zero",
+        "Quote YAML scalars such as '3.10' so YAML parsers keep the trailing zero instead of parsing a float.",
+    ),
+];
+
+/// Returns `true` when `code` is a known built-in lint rule (`W001`..=`W010`).
+pub fn is_known_rule(code: &str) -> bool {
+    KNOWN_RULES.iter().any(|(id, _, _)| *id == code)
+}
+
+/// Returns `(short_description, help)` for a lint or parse diagnostic code.
+pub fn rule_metadata(code: &str) -> Option<(&'static str, &'static str)> {
+    if let Some((_, short, help)) = KNOWN_RULES.iter().find(|(id, _, _)| *id == code) {
+        return Some((*short, *help));
+    }
+    match code {
+        "E_PARSE" => Some((
+            "Document parse error",
+            "Fix the syntax error in the document source or YAML front matter.",
+        )),
+        _ => None,
+    }
+}
+
+/// Extracts a 1-based `(line, column)` location from a parser error message
+/// such as `(line 3, column 12)` or `line 4, column 2` or `line 4:`.
+pub fn parse_error_line_col(message: &str) -> Option<(u32, u32)> {
+    let bytes = message.as_bytes();
+    let mut pos = 0;
+    while let Some(rel) = message[pos..].to_ascii_lowercase().find("line ") {
+        let start = pos + rel + 5;
+        let rest = &message[start..];
+        let digits_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits_len > 0
+            && let Ok(line) = rest[..digits_len].parse::<u32>()
+            && line > 0
+        {
+            let after_line = &rest[digits_len..];
+            let trimmed =
+                after_line.trim_start_matches(|c: char| c == ',' || c.is_ascii_whitespace());
+            let lower = trimmed.to_ascii_lowercase();
+            let col = if let Some(col_rest) = lower
+                .strip_prefix("column ")
+                .or_else(|| lower.strip_prefix("col "))
+            {
+                let offset = trimmed.len() - col_rest.len();
+                let col_str = &trimmed[offset..];
+                let col_digits = col_str.bytes().take_while(u8::is_ascii_digit).count();
+                col_str[..col_digits].parse::<u32>().ok().filter(|&c| c > 0)
+            } else {
+                None
+            };
+            return Some((line, col.unwrap_or(1)));
+        }
+        pos = start.min(bytes.len());
+    }
+    None
+}
+
+/// Renders lint diagnostics as SARIF 2.1.0 with populated `shortDescription`
+/// and `help` metadata on every rule descriptor.
+pub fn render_lint_sarif(
+    diagnostics: &[Diagnostic],
+    sources: &SourceMap,
+    tool_version: &str,
+) -> String {
+    let mut codes: Vec<&str> = diagnostics.iter().map(|d| d.code.as_str()).collect();
+    codes.sort_cold();
+    codes.dedup();
+
+    let mut out = String::from(r#"{"$schema":"#);
+    push_json_str(&mut out, SARIF_SCHEMA);
+    out.push_str(r#","version":"2.1.0","runs":[{"tool":{"driver":{"name":"weavon","version":"#);
+    push_json_str(&mut out, tool_version);
+    out.push_str(r#","rules":["#);
+    for (idx, code) in codes.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str(r#"{"id":"#);
+        push_json_str(&mut out, code);
+        if let Some((short, help)) = rule_metadata(code) {
+            out.push_str(r#","shortDescription":{"text":"#);
+            push_json_str(&mut out, short);
+            out.push_str(r#"},"help":{"text":"#);
+            push_json_str(&mut out, help);
+            out.push('}');
+        }
+        out.push('}');
+    }
+    out.push_str(r#"]}},"columnKind":"unicodeCodePoints","results":["#);
+    for (idx, diag) in diagnostics.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let rule_index = codes.binary_search(&diag.code.as_str()).unwrap_or_default();
+        out.push_str(r#"{"ruleId":"#);
+        push_json_str(&mut out, &diag.code);
+        let _ = write!(out, r#","ruleIndex":{rule_index},"level":"#);
+        push_json_str(&mut out, diag.severity.sarif_level());
+        out.push_str(r#","message":{"text":"#);
+        push_json_str(&mut out, &diag.message);
+        out.push_str(r#"},"locations":["#);
+        if let Some(range) = diag.primary.and_then(|s| sources.lookup_range(s)) {
+            push_sarif_location(&mut out, &range, None);
+        }
+        out.push(']');
+        let related: Vec<_> = diag
+            .secondary
+            .iter()
+            .filter_map(|labeled| {
+                sources
+                    .lookup_range(labeled.span)
+                    .map(|range| (range, labeled.label.as_str()))
+            })
+            .collect();
+        if !related.is_empty() {
+            out.push_str(r#","relatedLocations":["#);
+            for (r_idx, (range, label)) in related.iter().enumerate() {
+                if r_idx > 0 {
+                    out.push(',');
+                }
+                push_sarif_location(&mut out, range, Some(label));
+            }
+            out.push(']');
+        }
+        if diag.help.is_some() || diag.suggestion.is_some() {
+            out.push_str(r#","properties":{"#);
+            let mut first = true;
+            if let Some(help) = &diag.help {
+                out.push_str(r#""help":"#);
+                push_json_str(&mut out, help);
+                first = false;
+            }
+            if let Some(suggestion) = &diag.suggestion {
+                if !first {
+                    out.push(',');
+                }
+                out.push_str(r#""suggestion":"#);
+                push_json_str(&mut out, suggestion);
+            }
+            out.push('}');
+        }
+        out.push('}');
+    }
+    out.push_str("]}]}\n");
+    out
+}
+
+fn push_sarif_location(out: &mut String, range: &weavon_core::SourceRange, message: Option<&str>) {
+    out.push_str(r#"{"physicalLocation":{"artifactLocation":{"uri":"#);
+    push_json_str(out, &sarif_file_uri(&range.file_name));
+    let _ = write!(
+        out,
+        r#"}},"region":{{"startLine":{},"startColumn":{},"endLine":{},"endColumn":{}}}}}"#,
+        range.start.line, range.start.col, range.end.line, range.end.col
+    );
+    if let Some(msg) = message {
+        out.push_str(r#","message":{"text":"#);
+        push_json_str(out, msg);
+        out.push('}');
+    }
+    out.push('}');
+}
+
+fn sarif_file_uri(name: &str) -> String {
+    if name.is_empty() || name == "<stdin>" {
+        return "stdin".to_owned();
+    }
+    let mut uri = String::with_capacity(name.len());
+    for byte in name.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                uri.push(byte as char);
+            }
+            b'\\' if cfg!(windows) => uri.push('/'),
+            byte => {
+                let _ = write!(uri, "%{byte:02X}");
+            }
+        }
+    }
+    uri
+}
+
+fn push_json_str(out: &mut String, text: &str) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c < '\u{20}' => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
 
 /// The settings of [`lint_document`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -77,6 +331,9 @@ pub fn lint_document(
     } else {
         None
     };
+    let file_name = file
+        .and_then(|id| context.source_map().file_name(id))
+        .map(str::to_owned);
     let facts = collect(
         &doc.blocks,
         context.span_table(),
@@ -87,6 +344,7 @@ pub fn lint_document(
         options,
         source: source.as_deref(),
         file,
+        file_name: file_name.as_deref(),
         out: Vec::new(),
     };
     lint.headings(&facts);
@@ -212,10 +470,36 @@ struct Linter<'a> {
     options: &'a LintOptions,
     source: Option<&'a str>,
     file: Option<FileId>,
+    file_name: Option<&'a str>,
     out: Vec<Diagnostic>,
 }
 
 impl Linter<'_> {
+    fn is_html_context(&self, span: Option<ByteSpan>) -> bool {
+        if let Some(name) = self.file_name {
+            let lower = name.to_ascii_lowercase();
+            if lower.ends_with(".html") || lower.ends_with(".htm") || lower.ends_with(".xhtml") {
+                return true;
+            }
+        }
+        if let Some(span) = span
+            && Some(span.file) == self.file
+            && let Some(slice) = self
+                .source
+                .and_then(|s| s.get(span.start as usize..span.end as usize))
+            && slice.trim_start().starts_with('<')
+        {
+            return true;
+        }
+        self.source.is_some_and(|src| {
+            let trimmed = src.trim_start();
+            trimmed.starts_with("<!DOCTYPE")
+                || trimmed.starts_with("<!doctype")
+                || trimmed.starts_with("<html")
+                || trimmed.starts_with("<HTML")
+        })
+    }
+
     fn enabled(&self, code: &str) -> bool {
         !self.options.disabled_rules.contains(code)
     }
@@ -310,12 +594,15 @@ impl Linter<'_> {
         }
         for (alt, url, exact) in &facts.images {
             if alt.trim().is_empty() {
+                let span = exact.or_else(|| self.find(url));
+                let help = if self.is_html_context(span) {
+                    "add an alt attribute: <img src=\"chart.png\" alt=\"A chart of sales\">"
+                } else {
+                    "describe the image in the brackets: ![A chart of sales](chart.png)"
+                };
                 let diagnostic =
                     Diagnostic::warning("W002", format!("the image {url} has no alternative text"))
-                        .with_help(
-                            "describe the image in the brackets: ![A chart of sales](chart.png)",
-                        );
-                let span = exact.or_else(|| self.find(url));
+                        .with_help(help);
                 self.emit(diagnostic, span);
             }
         }
@@ -326,13 +613,27 @@ impl Linter<'_> {
             return;
         }
         for (text, has_image, url, exact) in &facts.links {
-            if text.trim().is_empty() && !has_image {
+            let trimmed = text.trim();
+            if trimmed.is_empty() && !has_image {
+                let span = exact.or_else(|| self.find(&format!("]({url}")));
+                let help = if self.is_html_context(span) {
+                    "write link text inside the anchor: <a href=\"guide.md\">Read the guide</a>"
+                } else {
+                    "write the link text in the brackets: [Read the guide](guide.md)"
+                };
                 let diagnostic =
                     Diagnostic::warning("W003", format!("the link to {url} has no text"))
-                        .with_help(
-                            "write the link text in the brackets: [Read the guide](guide.md)",
-                        );
-                let span = exact.or_else(|| self.find(&format!("]({url}")));
+                        .with_help(help);
+                self.emit(diagnostic, span);
+            } else if !has_image && is_generic_link_text(trimmed) {
+                let span = exact
+                    .or_else(|| self.find(&format!("[{trimmed}]({url}")))
+                    .or_else(|| self.find(trimmed));
+                let diagnostic = Diagnostic::warning(
+                    "W003",
+                    format!("the link to {url} uses generic non-descriptive text \"{trimmed}\""),
+                )
+                .with_help("replace generic link text with a description of the link destination");
                 self.emit(diagnostic, span);
             }
         }
@@ -537,6 +838,18 @@ impl Linter<'_> {
             self.emit(diagnostic, span);
         }
     }
+}
+
+fn is_generic_link_text(text: &str) -> bool {
+    let normalized = text
+        .trim()
+        .trim_end_matches(['.', ',', '!', '?', ':', ';'])
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        normalized.as_str(),
+        "click here" | "here" | "read more" | "link"
+    )
 }
 
 /// Returns the byte range and the text of each plain decimal scalar with a

@@ -259,9 +259,44 @@ pub(crate) fn compile_template(
     budget: &mut usize,
     context: &mut Context,
 ) -> Result<Option<Template>> {
-    let Some(source) = custom.or_else(|| weavon_data::default_template(format)) else {
+    compile_template_with_mode(custom, format, false, budget, context)
+}
+
+/// Compiles the default template in native mode, stamping the native Weavon
+/// generator meta tag for default HTML templates.
+pub(crate) fn compile_native_default_template(
+    format: &str,
+    budget: &mut usize,
+    context: &mut Context,
+) -> Result<Option<Template>> {
+    compile_template_with_mode(None, format, true, budget, context)
+}
+
+fn compile_template_with_mode(
+    custom: Option<&str>,
+    format: &str,
+    native_generator: bool,
+    budget: &mut usize,
+    context: &mut Context,
+) -> Result<Option<Template>> {
+    let Some(raw) = custom.or_else(|| weavon_data::default_template(format)) else {
         return Ok(None);
     };
+    let rewritten;
+    let source =
+        if custom.is_none() && native_generator && matches!(format, "html" | "html5" | "html4") {
+            rewritten = raw.replacen(
+                "<meta name=\"generator\" content=\"pandoc $pandoc-version$\" />",
+                &format!(
+                    "<meta name=\"generator\" content=\"weavon {}\" />",
+                    weavon::WEAVON_VERSION
+                ),
+                1,
+            );
+            rewritten.as_str()
+        } else {
+            raw
+        };
     let name = if custom.is_some() {
         format!("custom.{format}")
     } else {
@@ -289,6 +324,65 @@ pub(crate) fn compile_template(
             CompileError::Partial(error) => error,
             other => Error::Template(format!("'{}'", other).into()),
         })
+}
+
+/// Replaces an empty `<title></title>` in standalone HTML with the plain text
+/// of the first heading in `<body>`, falling back to `"Document"`.
+pub(crate) fn fill_empty_html_title(html: String) -> String {
+    const EMPTY: &str = "<title></title>";
+    if !html.contains(EMPTY) {
+        return html;
+    }
+    let body = html
+        .find("<body")
+        .map_or(html.as_str(), |offset| &html[offset..]);
+    let title = first_html_heading_text(body)
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| "Document".to_owned());
+    html.replacen(EMPTY, &format!("<title>{title}</title>"), 1)
+}
+
+fn first_html_heading_text(html: &str) -> Option<String> {
+    let bytes = html.as_bytes();
+    let mut i = 0;
+    while i + 3 < bytes.len() {
+        if bytes[i] == b'<'
+            && matches!(bytes[i + 1], b'h' | b'H')
+            && matches!(bytes[i + 2], b'1'..=b'6')
+            && matches!(bytes[i + 3], b'>' | b' ' | b'\t' | b'\n' | b'\r')
+        {
+            let level = bytes[i + 2];
+            let open_end = html[i..].find('>')? + i + 1;
+            let close_tag = format!("</h{}>", level as char);
+            let close_end = html[open_end..]
+                .find(&close_tag)
+                .or_else(|| html[open_end..].find(&close_tag.to_ascii_uppercase()))?;
+            let inner = &html[open_end..open_end + close_end];
+            let stripped = strip_html_tags(inner);
+            let trimmed = stripped.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+            i = open_end + close_end + close_tag.len();
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn strip_html_tags(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_tag = false;
+    for ch in input.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out
 }
 
 fn utf8(bytes: Vec<u8>) -> Result<String> {

@@ -313,6 +313,15 @@ impl LossReport {
         target_format: impl Into<String>,
         events: Vec<LossEvent>,
     ) -> Self {
+        let writer_dropped_media: Vec<String> = events
+            .iter()
+            .filter(|event| {
+                event.origin == LossOrigin::Writer
+                    && event.category == LossCategory::Media
+                    && event.severity == LossSeverity::Dropped
+            })
+            .filter_map(|event| event.subject.clone())
+            .collect();
         let missing: Vec<String> = events
             .iter()
             .filter(|event| {
@@ -320,7 +329,7 @@ impl LossReport {
             })
             .filter_map(|event| event.subject.clone())
             .collect();
-        let events: Vec<LossEvent> = events
+        let mut events: Vec<LossEvent> = events
             .into_iter()
             .filter(|event| {
                 event.origin != LossOrigin::Writer
@@ -331,7 +340,19 @@ impl LossReport {
                         .is_none_or(|subject| !missing.contains(subject))
             })
             .collect();
+        for event in &mut events {
+            if event.origin != LossOrigin::Writer
+                && event.category == LossCategory::Media
+                && event
+                    .subject
+                    .as_ref()
+                    .is_some_and(|subject| writer_dropped_media.contains(subject))
+            {
+                event.severity = LossSeverity::Dropped;
+            }
+        }
         let events = drop_paired_raw_events(events);
+        let events = drop_paired_math_events(events);
         LossReport {
             source_format: source_format.into(),
             target_format: target_format.into(),
@@ -569,6 +590,38 @@ fn drop_paired_raw_events(events: Vec<LossEvent>) -> Vec<LossEvent> {
             .find(|(_, event)| {
                 !format.is_empty() && event.code.to_ascii_uppercase().contains(&format)
             })
+            .or_else(|| candidates().next())
+            .map(|(index, _)| index);
+        if let Some(index) = pair {
+            drop[index] = true;
+        }
+    }
+    events
+        .into_iter()
+        .zip(drop)
+        .filter_map(|(event, drop)| (!drop).then_some(event))
+        .collect()
+}
+
+/// Removes each writer math-conversion event (`tex-math-not-converted`) that
+/// pairs with a tree event (`math-degraded`), preventing double counting of the
+/// same math expression in targets like `plain`.
+fn drop_paired_math_events(events: Vec<LossEvent>) -> Vec<LossEvent> {
+    let mut drop = vec![false; events.len()];
+    let tree: Vec<&LossEvent> = events
+        .iter()
+        .filter(|event| event.category == LossCategory::Math && event.origin == LossOrigin::Target)
+        .collect();
+    for target in tree {
+        let candidates = || {
+            events.iter().enumerate().filter(|(index, event)| {
+                !drop[*index]
+                    && event.category == LossCategory::Math
+                    && event.origin == LossOrigin::Writer
+            })
+        };
+        let pair = candidates()
+            .find(|(_, event)| target.subject.is_some() && event.subject == target.subject)
             .or_else(|| candidates().next())
             .map(|(index, _)| index);
         if let Some(index) = pair {

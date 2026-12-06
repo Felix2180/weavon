@@ -653,7 +653,7 @@ fn zero_and_stalled_requests_timeout_without_cors() {
                 "{method} {path} HTTP/1.1\r\nHost: localhost\r\nOrigin: https://example.test\r\n\r\n"
             ),
         );
-        assert_eq!(reply.status, 503);
+        assert_eq!(reply.status, 504);
         assert_eq!(reply.header("Access-Control-Allow-Origin"), None);
         assert!(reply.body.is_empty());
     }
@@ -662,7 +662,7 @@ fn zero_and_stalled_requests_timeout_without_cors() {
         &slow,
         "POST / HTTP/1.1\r\nHost: localhost\r\nOrigin: https://example.test\r\nContent-Type: application/json\r\nContent-Length: 40\r\n\r\n{\"text\":",
     );
-    assert_eq!(reply.status, 503);
+    assert_eq!(reply.status, 504);
     assert_eq!(reply.header("Access-Control-Allow-Origin"), None);
     assert!(reply.body.is_empty());
 }
@@ -783,7 +783,7 @@ fn a_stalled_request_times_out_at_the_request_deadline() {
     let server = bind_server(&config(2)).unwrap();
     let start = std::time::Instant::now();
     let reply = request(&server, "GET /version HTTP/1.1\r\n");
-    assert_eq!(reply.status, 503);
+    assert_eq!(reply.status, 504);
     assert!(start.elapsed() >= Duration::from_millis(1_900));
 }
 
@@ -1338,6 +1338,8 @@ fn native_health_and_metrics() {
     );
     let reply = raw_post(&server, "/v1/convert?from=markdown&to=html", b"*hi*");
     assert_eq!(reply.status, 200);
+    let reply = request(&server, "GET /version HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(reply.status, 200);
     let reply = request(&server, "GET /nothing HTTP/1.1\r\nHost: localhost\r\n\r\n");
     assert_eq!(reply.status, 404);
     let reply = request(&server, "GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n");
@@ -1365,8 +1367,8 @@ fn native_health_and_metrics() {
         assert!(text.contains(&format!("# HELP {name} ")), "{name}");
         assert!(text.contains(&format!("# TYPE {name} ")), "{name}");
     }
-    assert!(value("weavon_requests_total") >= 3);
-    assert!(value("weavon_conversions_total") >= 2);
+    assert!(value("weavon_requests_total") >= 4);
+    assert_eq!(value("weavon_conversions_total"), 1);
     assert!(value("weavon_errors_total") >= 1);
     assert_eq!(value("weavon_in_flight"), 1);
     let reply = request(
@@ -2046,5 +2048,77 @@ fn dense_json_payload_exceeding_max_values_is_rejected_with_400() {
         (400, "The JSON request has too many values.")
     );
 
+    server.shutdown().unwrap();
+}
+
+#[test]
+fn v1_standalone_html_stamps_weavon_generator_and_non_empty_title() {
+    let server = native_server();
+    let with_heading = raw_post(
+        &server,
+        "/v1/convert?from=markdown&to=html&standalone=true",
+        b"# Quarterly Report\n\nBody.\n",
+    );
+    assert_eq!(with_heading.status, 200);
+    let body = with_heading.body();
+    let expected_gen = format!(
+        "<meta name=\"generator\" content=\"weavon {}\" />",
+        weavon::WEAVON_VERSION
+    );
+    assert!(body.contains(&expected_gen), "{body}");
+    assert!(!body.contains("content=\"pandoc \""), "{body}");
+    assert!(body.contains("<title>Quarterly Report</title>"), "{body}");
+
+    let no_heading = raw_post(
+        &server,
+        "/v1/convert?from=markdown&to=html&standalone=true",
+        b"Just a paragraph.\n",
+    );
+    assert_eq!(no_heading.status, 200);
+    let body = no_heading.body();
+    assert!(body.contains("<title>Document</title>"), "{body}");
+    assert!(!body.contains("<title></title>"), "{body}");
+}
+
+#[test]
+fn v1_lint_accepts_text_format_alias() {
+    let server = native_server();
+    let reply = raw_post(
+        &server,
+        "/v1/lint?from=markdown&format=text",
+        b"# Title\n\n![](img.png)\n",
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body());
+    assert_eq!(
+        reply.header("Content-Type"),
+        Some("text/plain; charset=utf-8")
+    );
+    assert!(reply.body().contains("W002"), "{}", reply.body());
+}
+
+#[test]
+fn idle_half_open_connections_do_not_starve_healthz() {
+    let server = bind_server(&config(10).with_compat(CompatMode::Native)).unwrap();
+    let mut idle = Vec::new();
+    for _ in 0..300 {
+        match TcpStream::connect(server.local_addr()) {
+            Ok(stream) => idle.push(stream),
+            Err(_) => break,
+        }
+    }
+    assert!(
+        idle.len() >= 150,
+        "expected many idle connections, opened {}",
+        idle.len()
+    );
+    let started = std::time::Instant::now();
+    let reply = request(&server, "GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(reply.status, 200, "{}", reply.body());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "healthz starved for {:?}",
+        started.elapsed()
+    );
+    drop(idle);
     server.shutdown().unwrap();
 }

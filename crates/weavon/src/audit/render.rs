@@ -36,17 +36,15 @@ fn severity_color(severity: LossSeverity) -> &'static str {
 
 /// Writes one line for each event, then the summary.
 ///
-/// An event line is `FILE:LINE:COL: SEVERITY[CODE]: MESSAGE`. A `~` after
-/// the column marks a range that is not exact. An event with no location
-/// starts with `SEVERITY`.
+/// An event line is `FILE:LINE:COL: SEVERITY[CODE]: MESSAGE`. An event with no
+/// location starts with `SEVERITY`.
 pub(super) fn human(report: &LossReport, color: bool) -> String {
     let mut out = String::new();
     for event in &report.events {
         if let Some(location) = &event.location {
-            let approximate = if location.exact { "" } else { "~" };
             let _ = write!(
                 out,
-                "{}:{}:{}{approximate}: ",
+                "{}:{}:{}: ",
                 display_file(&location.file),
                 location.start_line,
                 location.start_col

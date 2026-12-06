@@ -128,7 +128,9 @@ pub fn redact_document_with_tokens(
         exceeded: false,
         renamed: HashMap::new(),
         removed_media: HashSet::new(),
-        slug_tokens: HashSet::new(),
+        pii_slug_tokens: HashSet::new(),
+        term_slug_tokens: HashSet::new(),
+        saw_aws_secret_context: false,
         redacted_tokens: HashSet::new(),
         removed_metadata_values: HashSet::new(),
         counts: [0; CATEGORIES.len()],
@@ -148,6 +150,7 @@ pub fn redact_document_with_tokens(
     });
     if scrub.scrubs_secrets() {
         walk::walk_mut(doc, &mut PrivateKeyContinuations);
+        scrub.saw_aws_secret_context = doc_has_aws_secret_context(doc);
     }
     scrub.media(media);
     scrub.metadata(&mut doc.meta.0);
@@ -185,7 +188,9 @@ struct Scrubber<'a> {
     exceeded: bool,
     renamed: HashMap<Text, Text>,
     removed_media: HashSet<Text>,
-    slug_tokens: HashSet<String>,
+    pii_slug_tokens: HashSet<String>,
+    term_slug_tokens: HashSet<String>,
+    saw_aws_secret_context: bool,
     redacted_tokens: HashSet<String>,
     removed_metadata_values: HashSet<String>,
     counts: [usize; CATEGORIES.len()],
@@ -292,6 +297,10 @@ impl Scrubber<'_> {
             RedactProfile::Pii | RedactProfile::All
         );
         let secrets = self.scrubs_secrets();
+        let text_has_aws_context = secrets && has_doc_aws_context(text);
+        if text_has_aws_context {
+            self.saw_aws_secret_context = true;
+        }
         let mut hits = Vec::new();
         let mut consumed = 0;
         for (start, ch) in text.char_indices() {
@@ -317,7 +326,12 @@ impl Scrubber<'_> {
                 best = best_match(best, uri_credentials(tail, prefix), start, Category::Secret);
             }
             if secrets && !word(prev) {
-                best = best_match(best, secret(tail), start, Category::Secret);
+                best = best_match(
+                    best,
+                    secret(tail, prefix, self.saw_aws_secret_context),
+                    start,
+                    Category::Secret,
+                );
             }
             if pii && ch.is_ascii() {
                 if !word(prev)
@@ -366,7 +380,7 @@ impl Scrubber<'_> {
         let mut last = 0;
         for (start, end, category) in hits {
             out.push_str(str_range(text, last, start));
-            self.remember_slug(str_range(text, start, end));
+            self.remember_slug(str_range(text, start, end), category);
             out.push_str(self.replacement(category));
             last = end;
         }
@@ -374,17 +388,25 @@ impl Scrubber<'_> {
         *text = out.into();
     }
 
-    fn remember_slug(&mut self, matched: &str) {
+    fn remember_slug(&mut self, matched: &str, category: Category) {
         if matched.trim().len() >= 3 {
             self.redacted_tokens.insert(matched.to_owned());
         }
-        let label = [Inline::Str(format!("x {matched}").into())];
-        for slug in [
-            auto_identifier(&label, Default::default()),
-            commonmark_auto_identifier(&label, Default::default()),
-        ] {
-            if let Some(token) = slug.strip_prefix("x-").filter(|token| !token.is_empty()) {
-                self.slug_tokens.insert(format!("-{token}-"));
+        if !matches!(category, Category::Term | Category::Pattern) || self.options.case_insensitive
+        {
+            let label = [Inline::Str(format!("x {matched}").into())];
+            for slug in [
+                auto_identifier(&label, Default::default()),
+                commonmark_auto_identifier(&label, Default::default()),
+            ] {
+                if let Some(token) = slug.strip_prefix("x-").filter(|token| !token.is_empty()) {
+                    self.pii_slug_tokens.insert(format!("-{token}-"));
+                }
+            }
+        } else if matched.chars().any(char::is_whitespace) {
+            let hyphenated = matched.split_whitespace().collect::<Vec<_>>().join("-");
+            if !hyphenated.is_empty() {
+                self.term_slug_tokens.insert(format!("-{hyphenated}-"));
             }
         }
     }
@@ -395,15 +417,26 @@ impl Scrubber<'_> {
         original: &HashMap<Text, Text>,
         ids: &mut IdentifierSet,
     ) {
-        let slugs = Terms::new(
-            &std::mem::take(&mut self.slug_tokens)
+        let pii_slugs = Terms::new(
+            &std::mem::take(&mut self.pii_slug_tokens)
                 .into_iter()
                 .collect::<Vec<_>>(),
             true,
         );
+        let term_slugs = Terms::new(
+            &std::mem::take(&mut self.term_slug_tokens)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            false,
+        );
         let has_sensitive_slug = |id: &str| {
+            let wrapped = format!("-{id}-");
             let mut matches = Vec::new();
-            slugs.matches(&format!("-{id}-"), &mut matches);
+            pii_slugs.matches(&wrapped, &mut matches);
+            if !matches.is_empty() {
+                return true;
+            }
+            term_slugs.matches(&wrapped, &mut matches);
             !matches.is_empty()
         };
         let mut renamed = HashMap::new();
@@ -640,13 +673,43 @@ impl Scrubber<'_> {
         self.replace_hits(text, hits);
     }
 
-    fn scan_inlines(&mut self, inlines: &mut [Inline]) {
+    fn scan_inlines(&mut self, inlines: &mut Vec<Inline>) {
         let mut run = Vec::new();
-        self.inline_runs(inlines, &mut run);
-        self.inline_run(&mut run);
+        let mut cite_touched = Vec::new();
+        let mut matched_texts = Vec::new();
+        let mut did_redact = false;
+        self.inline_runs(
+            inlines,
+            &mut run,
+            None,
+            &mut cite_touched,
+            &mut matched_texts,
+            &mut did_redact,
+        );
+        if self.inline_run(&mut run, &mut cite_touched, &mut matched_texts) {
+            did_redact = true;
+        }
+        drop(run);
+        if did_redact {
+            let mut cite_cursor = 0;
+            cleanup_after_inline_redaction(
+                inlines,
+                &cite_touched,
+                &matched_texts,
+                &mut cite_cursor,
+            );
+        }
     }
 
-    fn inline_runs<'a>(&mut self, inlines: &'a mut [Inline], run: &mut Vec<&'a mut Inline>) {
+    fn inline_runs<'a>(
+        &mut self,
+        inlines: &'a mut [Inline],
+        run: &mut Vec<(&'a mut Inline, Option<usize>)>,
+        cite_idx: Option<usize>,
+        cite_touched: &mut Vec<bool>,
+        matched_texts: &mut Vec<String>,
+        did_redact: &mut bool,
+    ) {
         for node in inlines {
             match node {
                 Inline::Emph(children)
@@ -655,15 +718,49 @@ impl Scrubber<'_> {
                 | Inline::SmallCaps(children)
                 | Inline::Strikeout(children)
                 | Inline::Subscript(children)
-                | Inline::Superscript(children) => self.inline_runs(children, run),
-                Inline::Span(span) => self.inline_runs(&mut span.1, run),
-                Inline::Link(link) => self.inline_runs(&mut link.1, run),
-                Inline::Cite(cite) => self.inline_runs(&mut cite.1, run),
+                | Inline::Superscript(children) => self.inline_runs(
+                    children,
+                    run,
+                    cite_idx,
+                    cite_touched,
+                    matched_texts,
+                    did_redact,
+                ),
+                Inline::Span(span) => self.inline_runs(
+                    &mut span.1,
+                    run,
+                    cite_idx,
+                    cite_touched,
+                    matched_texts,
+                    did_redact,
+                ),
+                Inline::Link(link) => self.inline_runs(
+                    &mut link.1,
+                    run,
+                    cite_idx,
+                    cite_touched,
+                    matched_texts,
+                    did_redact,
+                ),
+                Inline::Cite(cite) => {
+                    let idx = cite_touched.len();
+                    cite_touched.push(false);
+                    self.inline_runs(
+                        &mut cite.1,
+                        run,
+                        Some(idx),
+                        cite_touched,
+                        matched_texts,
+                        did_redact,
+                    );
+                }
                 node @ (Inline::Str(_) | Inline::Space | Inline::SoftBreak | Inline::LineBreak) => {
-                    run.push(node)
+                    run.push((node, cite_idx))
                 }
                 node => {
-                    self.inline_run(run);
+                    if self.inline_run(run, cite_touched, matched_texts) {
+                        *did_redact = true;
+                    }
                     run.clear();
                     if let Inline::Quoted(_, children) = node {
                         self.scan_inlines(children);
@@ -673,15 +770,32 @@ impl Scrubber<'_> {
         }
     }
 
-    fn inline_run(&mut self, run: &mut [&mut Inline]) {
-        if let [node] = run
+    fn inline_run(
+        &mut self,
+        run: &mut [(&mut Inline, Option<usize>)],
+        cite_touched: &mut [bool],
+        matched_texts: &mut Vec<String>,
+    ) -> bool {
+        if let [(node, cite_idx)] = run
             && let Inline::Str(text) = node
         {
-            self.text(text);
-            return;
+            let hits = self.hits(text);
+            if hits.is_empty() {
+                return false;
+            }
+            for &(start, end, _) in &hits {
+                matched_texts.push(str_range(text, start, end).to_owned());
+            }
+            if let Some(idx) = *cite_idx
+                && let Some(flag) = cite_touched.get_mut(idx)
+            {
+                *flag = true;
+            }
+            self.replace_hits(text, hits);
+            return true;
         }
         let mut text = String::new();
-        for node in run.iter() {
+        for (node, _) in run.iter() {
             match **node {
                 Inline::Str(ref s) => text.push_str(s),
                 Inline::Space | Inline::SoftBreak => text.push(' '),
@@ -689,21 +803,32 @@ impl Scrubber<'_> {
             }
         }
         let hits = self.hits(&text);
+        if hits.is_empty() {
+            return false;
+        }
+        for &(start, end, _) in &hits {
+            matched_texts.push(str_range(&text, start, end).to_owned());
+        }
         let mut hits = hits.into_iter().peekable();
         let mut offset = 0;
         let mut covered = 0;
-        for node in run {
+        for (node, cite_idx) in run {
             let length = match node {
                 Inline::Str(s) => s.len(),
                 _ => 1,
             };
             let end = offset + length;
             if covered > offset || hits.peek().is_some_and(|hit| hit.0 < end) {
+                if let Some(idx) = *cite_idx
+                    && let Some(flag) = cite_touched.get_mut(idx)
+                {
+                    *flag = true;
+                }
                 let mut out = String::new();
                 let mut cursor = covered.max(offset);
                 while let Some((start, stop, category)) = hits.next_if(|hit| hit.0 < end) {
                     out.push_str(str_range(&text, cursor, start));
-                    self.remember_slug(str_range(&text, start, stop));
+                    self.remember_slug(str_range(&text, start, stop), category);
                     out.push_str(self.replacement(category));
                     cursor = stop;
                 }
@@ -715,7 +840,78 @@ impl Scrubber<'_> {
             }
             offset = end;
         }
+        true
     }
+}
+
+fn cleanup_after_inline_redaction(
+    inlines: &mut Vec<Inline>,
+    cite_touched: &[bool],
+    matched_texts: &[String],
+    cite_cursor: &mut usize,
+) {
+    let mut out = Vec::with_capacity(inlines.len());
+    for mut node in std::mem::take(inlines) {
+        match &mut node {
+            Inline::Emph(children)
+            | Inline::Strong(children)
+            | Inline::Underline(children)
+            | Inline::SmallCaps(children)
+            | Inline::Strikeout(children)
+            | Inline::Subscript(children)
+            | Inline::Superscript(children) => {
+                cleanup_after_inline_redaction(children, cite_touched, matched_texts, cite_cursor);
+                if !children.is_empty() {
+                    out.push(node);
+                }
+            }
+            Inline::Span(span) => {
+                cleanup_after_inline_redaction(
+                    &mut span.1,
+                    cite_touched,
+                    matched_texts,
+                    cite_cursor,
+                );
+                out.push(node);
+            }
+            Inline::Link(link) => {
+                cleanup_after_inline_redaction(
+                    &mut link.1,
+                    cite_touched,
+                    matched_texts,
+                    cite_cursor,
+                );
+                out.push(node);
+            }
+            Inline::Cite(cite) => {
+                let idx = *cite_cursor;
+                *cite_cursor += 1;
+                cleanup_after_inline_redaction(
+                    &mut cite.1,
+                    cite_touched,
+                    matched_texts,
+                    cite_cursor,
+                );
+                let touched = cite_touched.get(idx).copied().unwrap_or(false);
+                if touched {
+                    let rendered_empty = cite.1.is_empty();
+                    cite.0.retain(|c| {
+                        !rendered_empty
+                            && !c.id.is_empty()
+                            && !matched_texts.iter().any(|m| m.contains(c.id.as_str()))
+                    });
+                    if cite.0.is_empty() {
+                        out.extend(std::mem::take(&mut cite.1));
+                        continue;
+                    }
+                }
+                out.push(node);
+            }
+            Inline::Str(s) if s.is_empty() => {}
+            _ => out.push(node),
+        }
+    }
+    *inlines = out;
 }
 
 /// Returns the span of each `#fragment` of an attribute value in raw markup,
@@ -1097,7 +1293,7 @@ fn word_end(s: &str, end: usize) -> bool {
 }
 
 fn email_local(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b".!#$%&'*+/=?^_`{|}~-".contains(&b)
+    b.is_ascii_alphanumeric() || b"._+-".contains(&b)
 }
 
 fn email(text: &str) -> usize {
@@ -1164,8 +1360,11 @@ fn pii_matches(
     if (first.is_ascii_hexdigit() || first == b':') && prev != '.' {
         best = best_match(best, ip(s, prefix, prev), start, Category::Ip);
     }
-    if (first.is_ascii_digit() || matches!(first, b'+' | b'(')) && !matches!(prev, '-' | '.' | '+')
-    {
+    let prev_before = prefix
+        .strip_suffix(prev)
+        .and_then(|rest| rest.chars().next_back());
+    let numeric_sep = matches!(prev, '-' | '.') && prev_before.is_some_and(|c| c.is_ascii_digit());
+    if (first.is_ascii_digit() || matches!(first, b'+' | b'(')) && !numeric_sep && prev != '+' {
         best = best_match(best, phone(s), start, Category::Phone);
         best = best_match(best, card(s), start, Category::Card);
         best = best_match(best, ssn(s), start, Category::Ssn);
@@ -1303,8 +1502,8 @@ fn phone(text: &str) -> usize {
             continue;
         }
         let nanp = match (count, groups.get(..=group).unwrap_or(&[])) {
-            (10, [3, 3, 4]) => digits[0] >= b'2' && digits[3] >= b'2',
-            (11, [1, 3, 3, 4]) => digits[0] == b'1' && digits[1] >= b'2' && digits[4] >= b'2',
+            (10, [3, 3, 4]) => digits[0] >= b'2',
+            (11, [1, 3, 3, 4]) => digits[0] == b'1' && digits[1] >= b'2',
             _ => false,
         };
         if (international && (8..=15).contains(&count) && digits[0] >= b'1') || (grouped && nanp) {
@@ -1494,7 +1693,7 @@ rk_test_:8 pk_live_:8 pk_test_:8 whsec_:8 ghp_:20 gho_:20 ghu_:20 ghs_:20 ghr_:2
 github_pat_:20 glpat-:8 npm_:8 AKIA:=16 ASIA:=16 AIza:=35 xoxb-:8 xoxa-:8 xoxp-:8 xoxr-:8 \
 xoxe-:8 xoxs-:8";
 
-fn secret(s: &str) -> usize {
+fn secret(s: &str, prefix: &str, doc_aws_context: bool) -> usize {
     if let Some((label, body)) = pem_start(s) {
         let header = s.len() - body.len();
         let next = body
@@ -1576,7 +1775,132 @@ fn secret(s: &str) -> usize {
             return 0;
         }
     }
-    assignment(s).unwrap_or(0)
+    assignment(s)
+        .or_else(|| aws_secret_access_key(s, prefix, doc_aws_context))
+        .unwrap_or(0)
+}
+
+fn contains_ascii_ci(haystack: &str, needle: &[u8]) -> bool {
+    let bytes = haystack.as_bytes();
+    if needle.is_empty() || bytes.len() < needle.len() {
+        return false;
+    }
+    bytes
+        .windows(needle.len())
+        .any(|win| win.eq_ignore_ascii_case(needle))
+}
+
+fn has_doc_aws_context(text: &str) -> bool {
+    const MARKERS: &[&[u8]] = &[
+        b"aws",
+        b"akia",
+        b"asia",
+        b"secret_access_key",
+        b"secret access key",
+        b"secret_key",
+        b"secret key",
+    ];
+    MARKERS.iter().any(|m| contains_ascii_ci(text, m))
+}
+
+fn has_local_aws_context(prefix: &str, suffix: &str) -> bool {
+    const MARKERS: &[&[u8]] = &[b"aws", b"secret", b"akia", b"asia"];
+    let pre_start = prefix.ceil_char_boundary(prefix.len().saturating_sub(200));
+    let pre_win = str_from(prefix, pre_start);
+    let suf_end = suffix.floor_char_boundary(suffix.len().min(120));
+    let suf_win = str_to(suffix, suf_end);
+    MARKERS
+        .iter()
+        .any(|m| contains_ascii_ci(pre_win, m) || contains_ascii_ci(suf_win, m))
+}
+
+fn doc_has_aws_secret_context(doc: &Pandoc) -> bool {
+    struct AwsContextScanner(bool);
+    impl AwsContextScanner {
+        fn check(&mut self, text: &str) {
+            if !self.0 && has_doc_aws_context(text) {
+                self.0 = true;
+            }
+        }
+    }
+    impl walk::Visitor for AwsContextScanner {
+        fn inline(&mut self, inline: &Inline) {
+            if self.0 {
+                return;
+            }
+            match inline {
+                Inline::Str(s) => self.check(s),
+                Inline::Code(b) => self.check(&b.1),
+                Inline::RawInline(b) => self.check(&b.1),
+                _ => {}
+            }
+        }
+
+        fn block(&mut self, block: &Block) {
+            if self.0 {
+                return;
+            }
+            match block {
+                Block::CodeBlock(b) => self.check(&b.1),
+                Block::RawBlock(b) => self.check(&b.1),
+                _ => {}
+            }
+        }
+    }
+    let mut scanner = AwsContextScanner(false);
+    for (k, v) in &doc.meta.0 {
+        scanner.check(k);
+        if !scanner.0 {
+            scanner.check(&crate::shared::stringify_meta(v));
+        }
+    }
+    if !scanner.0 {
+        walk::query(doc, &mut scanner);
+    }
+    scanner.0
+}
+
+fn aws_secret_access_key(s: &str, prefix: &str, doc_aws_context: bool) -> Option<usize> {
+    if prefix.ends_with("base64,") {
+        return None;
+    }
+    if prefix
+        .as_bytes()
+        .last()
+        .is_some_and(|&b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'+'))
+    {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let len = bytes
+        .iter()
+        .take(41)
+        .take_while(|&&b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'+' | b'='))
+        .count();
+    if len != 40 || !bytes.first().is_some_and(u8::is_ascii_alphanumeric) {
+        return None;
+    }
+    if !word_end(s, 40)
+        || bytes
+            .get(40)
+            .is_some_and(|&b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'+' | b'='))
+    {
+        return None;
+    }
+    let cand = bytes.get(..40)?;
+    let has_upper = cand.iter().any(u8::is_ascii_uppercase);
+    let has_lower = cand.iter().any(u8::is_ascii_lowercase);
+    let has_digit_or_sym = cand
+        .iter()
+        .any(|&b| b.is_ascii_digit() || matches!(b, b'/' | b'+'));
+    if !(has_upper && has_lower && has_digit_or_sym) {
+        return None;
+    }
+    if doc_aws_context || has_local_aws_context(prefix, str_from(s, 40)) {
+        Some(40)
+    } else {
+        None
+    }
 }
 
 fn jwt(s: &str) -> Option<usize> {
@@ -1649,7 +1973,7 @@ fn quote_pair(open: char) -> Option<(char, char)> {
 }
 
 fn credential_key(key: &str) -> bool {
-    "api_key apikey password passwd secret access_token auth_token client_secret aws_secret_access_key"
+    "api_key apikey password passwd secret secret_key secret_access_key access_token auth_token client_secret aws_secret_access_key aws_secret_key"
         .split(' ')
         .any(|name| key.eq_ignore_ascii_case(name))
 }
@@ -2343,7 +2667,9 @@ impl RedactionVerifier {
             exceeded: false,
             renamed: HashMap::new(),
             removed_media: HashSet::new(),
-            slug_tokens: HashSet::new(),
+            pii_slug_tokens: HashSet::new(),
+            term_slug_tokens: HashSet::new(),
+            saw_aws_secret_context: false,
             redacted_tokens: HashSet::new(),
             removed_metadata_values: HashSet::new(),
             counts: [0; CATEGORIES.len()],
@@ -3082,6 +3408,204 @@ mod tests {
             verifier.scan_text("out", leaked, &mut leaks);
             assert!(!leaks.is_empty(), "{leaked}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn us_phones_and_aws_secret_access_keys() {
+        let pii = RedactOptions {
+            profile: RedactProfile::Pii,
+            ..typed()
+        };
+        assert_eq!(
+            engine("(555) 123-4567 / 555-123-4567 / 555.123.4567", &pii).0,
+            "[REDACTED:PHONE] / [REDACTED:PHONE] / [REDACTED:PHONE]"
+        );
+
+        let secrets = RedactOptions {
+            profile: RedactProfile::Secrets,
+            ..typed()
+        };
+        let aws_line = "AWS Access Key: AKIAIOSFODNN7EXAMPLE\nAWS Secret Access Key: wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+        let redacted = engine(aws_line, &secrets).0;
+        assert!(!redacted.contains("AKIAIOSFODNN7EXAMPLE"), "{redacted}");
+        assert!(
+            !redacted.contains("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
+            "{redacted}"
+        );
+        assert_eq!(
+            redacted,
+            "AWS Access Key: [REDACTED:SECRET]\nAWS Secret Access Key: [REDACTED:SECRET]"
+        );
+
+        let sha1 = "commit 0123456789abcdef0123456789abcdef01234567 in aws repo";
+        assert_eq!(engine(sha1, &secrets).0, sha1);
+    }
+
+    #[test]
+    fn email_does_not_eat_url_prefixes() {
+        let pii = RedactOptions {
+            profile: RedactProfile::Pii,
+            ..typed()
+        };
+        assert_eq!(
+            engine("https://example.com/alice@secret.com/pic.png", &pii).0,
+            "https://example.com/[REDACTED:EMAIL]/pic.png"
+        );
+        assert_eq!(
+            engine("https://example.org/?email=alice%40example.com", &pii).0,
+            "https://example.org/?email=[REDACTED:EMAIL]"
+        );
+    }
+
+    #[test]
+    fn span_div_ids_and_classes_redact_ssn_and_respect_ignore_case() -> Result<()> {
+        let mut doc = Pandoc {
+            blocks: vec![
+                Block::Para(vec![Inline::span(
+                    Attr::new("ssn-123-45-6789", vec!["ssn-123-45-6789".into()], vec![]),
+                    vec![Inline::Str("Hello".into())],
+                )]),
+                Block::div(
+                    Attr::new("ssn-123-45-6789", vec!["cls-123-45-6789".into()], vec![]),
+                    vec![Block::Para(vec![Inline::Str("World".into())])],
+                ),
+            ],
+            ..Pandoc::default()
+        };
+        redact_document(&mut doc, &mut MediaBag::default(), &typed())?;
+        let [Block::Para(inlines), Block::Div(div)] = doc.blocks.as_slice() else {
+            unreachable!();
+        };
+        let [Inline::Span(span)] = inlines.as_slice() else {
+            unreachable!();
+        };
+        assert!(!span.0.id.contains("123-45-6789"), "{}", span.0.id);
+        assert!(
+            !span.0.classes[0].contains("123-45-6789"),
+            "{}",
+            span.0.classes[0]
+        );
+        assert!(!div.0.id.contains("123-45-6789"), "{}", div.0.id);
+        assert!(
+            !div.0.classes[0].contains("123-45-6789"),
+            "{}",
+            div.0.classes[0]
+        );
+
+        let mut verifier = RedactionVerifier::new(&RedactOptions::default(), &[], &[])?;
+        let mut leaks = Vec::new();
+        verifier.scan_text(
+            "html:output",
+            r#"<span id="ssn-123-45-6789">Hello</span>"#,
+            &mut leaks,
+        );
+        assert!(
+            leaks.iter().any(|l| l.category == "SSN"),
+            "verifier must catch SSN inside HTML id attribute: {leaks:?}"
+        );
+
+        let mut case_doc = Pandoc {
+            blocks: vec![
+                Block::Para(vec![Inline::Str("SecretCode".into())]),
+                Block::Para(vec![
+                    Inline::span(
+                        Attr::new("secretcode", vec![], vec![]),
+                        vec![Inline::Str("Lower".into())],
+                    ),
+                    Inline::span(
+                        Attr::new("SecretCode", vec![], vec![]),
+                        vec![Inline::Str("Exact".into())],
+                    ),
+                ]),
+            ],
+            ..Pandoc::default()
+        };
+        let sensitive = RedactOptions {
+            profile: RedactProfile::Metadata,
+            terms: vec!["SecretCode".into()],
+            case_insensitive: false,
+            ..RedactOptions::default()
+        };
+        redact_document(&mut case_doc, &mut MediaBag::default(), &sensitive)?;
+        let Block::Para(spans) = &case_doc.blocks[1] else {
+            unreachable!();
+        };
+        let [Inline::Span(lower), Inline::Span(exact)] = spans.as_slice() else {
+            unreachable!();
+        };
+        assert_eq!(lower.0.id.as_str(), "secretcode");
+        assert_ne!(exact.0.id.as_str(), "SecretCode");
+
+        let mut insensitive_doc = Pandoc {
+            blocks: vec![Block::Para(vec![Inline::span(
+                Attr::new("secretcode", vec![], vec![]),
+                vec![Inline::Str("Lower".into())],
+            )])],
+            ..Pandoc::default()
+        };
+        let insensitive = RedactOptions {
+            case_insensitive: true,
+            ..sensitive
+        };
+        redact_document(&mut insensitive_doc, &mut MediaBag::default(), &insensitive)?;
+        let Block::Para(spans) = &insensitive_doc.blocks[0] else {
+            unreachable!();
+        };
+        let [Inline::Span(lower)] = spans.as_slice() else {
+            unreachable!();
+        };
+        assert_ne!(lower.0.id.as_str(), "secretcode");
+        Ok(())
+    }
+
+    #[test]
+    fn split_email_citation_and_cross_run_emphasis_do_not_leak_or_corrupt() -> Result<()> {
+        let cite = weavon_ast::Citation {
+            id: "secretcorp.com".into(),
+            prefix: vec![],
+            suffix: vec![],
+            mode: weavon_ast::CitationMode::AuthorInText,
+            note_num: 0,
+            hash: 0,
+        };
+        let mut doc = Pandoc {
+            blocks: vec![
+                Block::Para(vec![
+                    Inline::Strong(vec![Inline::Str("alice".into())]),
+                    Inline::cite(vec![cite], vec![Inline::Str("@secretcorp.com".into())]),
+                ]),
+                Block::Para(vec![
+                    Inline::Strong(vec![Inline::Str("Project".into())]),
+                    Inline::Space,
+                    Inline::Emph(vec![Inline::Str("Nightingale".into())]),
+                ]),
+                Block::Para(vec![
+                    Inline::Str("john@exa".into()),
+                    Inline::Emph(vec![Inline::Str("mple".into())]),
+                    Inline::Str(".com".into()),
+                ]),
+            ],
+            ..Pandoc::default()
+        };
+        let options = RedactOptions {
+            terms: vec!["Project Nightingale".into()],
+            ..RedactOptions::default()
+        };
+        redact_document(&mut doc, &mut MediaBag::default(), &options)?;
+
+        let [Block::Para(p0), Block::Para(p1), Block::Para(p2)] = doc.blocks.as_slice() else {
+            unreachable!();
+        };
+        assert!(
+            !p0.iter().any(|i| matches!(i, Inline::Cite(_))),
+            "split email Cite must be unwrapped so citationId cannot leak: {p0:?}"
+        );
+        assert_eq!(
+            p1,
+            &[Inline::Strong(vec![Inline::Str("[REDACTED]".into())])]
+        );
+        assert_eq!(p2, &[Inline::Str("[REDACTED]".into())]);
         Ok(())
     }
 }

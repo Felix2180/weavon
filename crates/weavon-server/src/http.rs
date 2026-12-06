@@ -117,6 +117,7 @@ impl Response {
             431 => "Request Header Fields Too Large",
             500 => "Internal Server Error",
             503 => "Service Unavailable",
+            504 => "Gateway Timeout",
             _ => "Unknown",
         }
     }
@@ -234,7 +235,7 @@ impl ReadError {
             Self::HeaderLimit => 431,
             Self::BodyLimit => 413,
             Self::Expectation => 417,
-            Self::Timeout => 503,
+            Self::Timeout => 504,
             Self::Closed => return None,
         })
     }

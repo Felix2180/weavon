@@ -188,7 +188,7 @@ mod tests {
             let mut doc = Pandoc::default();
             let error =
                 apply(&mut doc, "while true do end", "html", &mut context, &scope).unwrap_err();
-            assert_eq!(error.status, 503);
+            assert_eq!(error.status, 504);
         }
     }
 }

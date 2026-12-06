@@ -5,7 +5,15 @@ use weavon_ast::{Attr, Block, Inline, Pandoc, Table};
 use weavon_core::{ByteSpan, Context, FileId, PathKind, SourceMap, SpanTable};
 
 use super::{AuditOptions, LossCategory, LossEvent, LossLocation, LossOrigin, LossSeverity};
+use crate::shared::{auto_identifier, commonmark_auto_identifier};
 use crate::util::{has_scheme, join_path, percent_decode};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MetadataSupport {
+    All,
+    StandardOnly,
+    None,
+}
 
 /// The raw formats that a target keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,11 +49,33 @@ struct Profile {
     flattens_figures: bool,
     /// The target writes an image as its alternative text.
     drops_images: bool,
+    /// The target drops link destination URLs and keeps only the link text.
+    drops_links: bool,
+    /// The target flattens fenced/indented code blocks to plain text.
+    flattens_code_blocks: bool,
+    /// The target degrades definition lists to plain blocks.
+    flattens_definition_lists: bool,
+    /// How much document YAML metadata the target preserves.
+    metadata: MetadataSupport,
+    /// Whether the target embeds local images (so a missing local file is dropped
+    /// rather than preserved as an `<img src="...">` reference).
+    embeds_local_media: bool,
     /// The text styles that the target writes as plain text.
     plain_styles: &'static [NodeKind],
 }
 
 const ALL_STYLES: &[NodeKind] = &[
+    NodeKind::Strikeout,
+    NodeKind::Underline,
+    NodeKind::Superscript,
+    NodeKind::Subscript,
+    NodeKind::SmallCaps,
+];
+
+const PLAIN_STYLES: &[NodeKind] = &[
+    NodeKind::Emph,
+    NodeKind::Strong,
+    NodeKind::Code,
     NodeKind::Strikeout,
     NodeKind::Underline,
     NodeKind::Superscript,
@@ -66,6 +96,11 @@ const BASE: Profile = Profile {
     keeps_citations: false,
     flattens_figures: false,
     drops_images: false,
+    drops_links: false,
+    flattens_code_blocks: false,
+    flattens_definition_lists: false,
+    metadata: MetadataSupport::All,
+    embeds_local_media: false,
     plain_styles: &[],
 };
 
@@ -101,6 +136,12 @@ fn profile(target: &str) -> Profile {
             drops_attributes: target != "commonmark_x",
             simple_tables: true,
             flattens_figures: true,
+            flattens_definition_lists: target != "commonmark_x",
+            metadata: if target == "commonmark_x" {
+                MetadataSupport::All
+            } else {
+                MetadataSupport::None
+            },
             plain_styles: if target == "commonmark_x" {
                 &[NodeKind::Underline, NodeKind::SmallCaps]
             } else {
@@ -112,6 +153,8 @@ fn profile(target: &str) -> Profile {
             raw: only(HTML_RAW),
             simple_tables: true,
             flattens_figures: true,
+            flattens_definition_lists: true,
+            metadata: MetadataSupport::None,
             plain_styles: &[
                 NodeKind::Underline,
                 NodeKind::Superscript,
@@ -120,14 +163,22 @@ fn profile(target: &str) -> Profile {
             ],
             ..BASE
         },
-        "html" | "html4" | "html5" | "epub" | "epub2" | "epub3" | "chunkedhtml" | "revealjs"
-        | "slidy" | "slideous" | "s5" | "dzslides" => Profile {
+        "html" | "html4" | "html5" | "chunkedhtml" | "revealjs" | "slidy" | "slideous" | "s5"
+        | "dzslides" => Profile {
             raw: only(HTML_RAW),
+            metadata: MetadataSupport::StandardOnly,
+            ..BASE
+        },
+        "epub" | "epub2" | "epub3" => Profile {
+            raw: only(HTML_RAW),
+            metadata: MetadataSupport::StandardOnly,
+            embeds_local_media: true,
             ..BASE
         },
         "latex" | "beamer" => Profile {
             raw: only(&["latex", "tex"]),
             keeps_citations: true,
+            metadata: MetadataSupport::StandardOnly,
             ..BASE
         },
         // The embedded PDF engine typesets the document tree. It reads a
@@ -135,29 +186,41 @@ fn profile(target: &str) -> Profile {
         // citation syntax.
         "embedded" => Profile {
             raw: only(&["latex", "tex"]),
+            metadata: MetadataSupport::StandardOnly,
+            embeds_local_media: true,
             ..BASE
         },
         "context" => Profile {
             raw: only(&["context", "tex"]),
+            metadata: MetadataSupport::StandardOnly,
             ..BASE
         },
         "typst" => Profile {
             raw: only(&["typst"]),
             keeps_citations: true,
+            metadata: MetadataSupport::StandardOnly,
             ..BASE
         },
         "docx" => Profile {
             raw: only(&["openxml"]),
             drops_attributes: true,
             keeps_custom_style: true,
+            flattens_definition_lists: true,
+            metadata: MetadataSupport::StandardOnly,
+            embeds_local_media: true,
             ..BASE
         },
         "pptx" => Profile {
             raw: only(&["openxml"]),
+            flattens_definition_lists: true,
+            metadata: MetadataSupport::StandardOnly,
+            embeds_local_media: true,
             ..BASE
         },
         "odt" | "opendocument" => Profile {
             raw: only(&["opendocument"]),
+            metadata: MetadataSupport::StandardOnly,
+            embeds_local_media: true,
             ..BASE
         },
         "plain" => Profile {
@@ -168,11 +231,17 @@ fn profile(target: &str) -> Profile {
             flattens_notes: true,
             flattens_figures: true,
             drops_images: true,
-            plain_styles: ALL_STYLES,
+            drops_links: true,
+            flattens_code_blocks: true,
+            flattens_definition_lists: true,
+            metadata: MetadataSupport::None,
+            embeds_local_media: true,
+            plain_styles: PLAIN_STYLES,
             ..BASE
         },
         "rst" => Profile {
             drops_attributes: true,
+            metadata: MetadataSupport::StandardOnly,
             plain_styles: &[
                 NodeKind::Strikeout,
                 NodeKind::Underline,
@@ -183,6 +252,7 @@ fn profile(target: &str) -> Profile {
         "org" => Profile {
             drops_attributes: true,
             keeps_citations: true,
+            metadata: MetadataSupport::StandardOnly,
             plain_styles: &[NodeKind::SmallCaps],
             ..BASE
         },
@@ -191,6 +261,8 @@ fn profile(target: &str) -> Profile {
             drops_attributes: true,
             math_as_text: true,
             flattens_figures: true,
+            metadata: MetadataSupport::StandardOnly,
+            embeds_local_media: true,
             ..BASE
         },
         "man" | "ms" => Profile {
@@ -199,6 +271,8 @@ fn profile(target: &str) -> Profile {
             math_as_text: true,
             flattens_figures: true,
             drops_images: target == "man",
+            metadata: MetadataSupport::StandardOnly,
+            embeds_local_media: target == "man",
             plain_styles: ALL_STYLES,
             ..BASE
         },
@@ -207,12 +281,15 @@ fn profile(target: &str) -> Profile {
             simple_tables: true,
             flattens_notes: true,
             flattens_figures: true,
+            flattens_definition_lists: true,
+            metadata: MetadataSupport::None,
             plain_styles: &[NodeKind::SmallCaps],
             ..BASE
         },
         "mediawiki" => Profile {
             raw: only(&["mediawiki", "html", "html5"]),
             simple_tables: true,
+            metadata: MetadataSupport::None,
             ..BASE
         },
         "jats" | "jats_archiving" | "jats_publishing" | "jats_articleauthoring" => Profile {
@@ -265,13 +342,20 @@ pub fn analyze_document(
         images: Vec::new(),
     };
     if !profile.lossless {
+        walker.metadata(&doc.meta.0);
         for_each_node(&doc.blocks, &mut |path, node| walker.visit(path, node));
     }
     let Walker {
         mut events, images, ..
     } = walker;
     if !options.media_dirs.is_empty() {
-        let mut media = missing_media(&images, &options.media_dirs, context);
+        let mut media = missing_media(
+            &images,
+            &options.media_dirs,
+            &target,
+            profile.embeds_local_media,
+            context,
+        );
         media.append(&mut events);
         events = media;
     }
@@ -388,6 +472,34 @@ impl Walker<'_> {
         self.events.push(event);
     }
 
+    fn metadata(
+        &mut self,
+        meta: &std::collections::BTreeMap<weavon_ast::Text, weavon_ast::MetaValue>,
+    ) {
+        if self.profile.metadata == MetadataSupport::All || meta.is_empty() {
+            return;
+        }
+        let target = self.target;
+        for key in meta.keys() {
+            if self.profile.metadata == MetadataSupport::StandardOnly
+                && is_standard_metadata_key(key)
+            {
+                continue;
+            }
+            let location = self.search(&format!("{key}:"));
+            let event = LossEvent::new(
+                "metadata-dropped",
+                LossSeverity::Dropped,
+                LossCategory::Element,
+                LossOrigin::Target,
+                format!("the {target} writer drops the metadata field '{key}'"),
+            )
+            .with_subject(key.to_string())
+            .with_location(location);
+            self.events.push(event);
+        }
+    }
+
     fn visit(&mut self, path: &NodePath, node: NodeRef<'_>) -> bool {
         let target = self.target;
         let kind = node.kind();
@@ -411,8 +523,56 @@ impl Walker<'_> {
                         );
                     }
                 }
+                Block::Header(header) => {
+                    let attr = &header.1;
+                    let auto_id = !attr.id.is_empty()
+                        && (attr.id == auto_identifier(&header.2, Default::default())
+                            || attr.id
+                                == commonmark_auto_identifier(&header.2, Default::default()));
+                    if auto_id {
+                        if !attr.classes.is_empty() || !attr.attributes.is_empty() {
+                            let explicit =
+                                Attr::new("", attr.classes.clone(), attr.attributes.clone());
+                            self.attributes(path, kind, &explicit, "Header");
+                        }
+                    } else {
+                        self.attributes(path, kind, attr, "Header");
+                    }
+                }
+                Block::CodeBlock(code) => {
+                    self.attributes(path, kind, &code.0, "CodeBlock");
+                    if self.profile.flattens_code_blocks {
+                        self.emit(
+                            path,
+                            kind,
+                            "formatting-flattened",
+                            LossSeverity::Flattened,
+                            LossCategory::Formatting,
+                            format!("the {target} writer flattens a code block to plain text"),
+                            Some("code block".to_owned()),
+                            None,
+                        );
+                    }
+                }
+                Block::DefinitionList(_) if self.profile.flattens_definition_lists => {
+                    self.emit(
+                        path,
+                        kind,
+                        "definition-list-degraded",
+                        LossSeverity::Degraded,
+                        LossCategory::Element,
+                        format!(
+                            "the {target} writer has no definition lists: terms and definitions degrade to plain blocks"
+                        ),
+                        None,
+                        None,
+                    );
+                }
                 Block::Div(div) => self.attributes(path, kind, &div.0, "Div"),
-                Block::Table(table) => self.table(path, kind, table),
+                Block::Table(table) => {
+                    self.attributes(path, kind, &table.attr, "Table");
+                    self.table(path, kind, table);
+                }
                 Block::Figure(figure) if self.profile.flattens_figures => {
                     let attr = &figure.0;
                     if !figure.1.long.is_empty() || !attr_is_empty(attr) {
@@ -459,6 +619,42 @@ impl Walker<'_> {
                 }
             }
             Inline::Span(span) => self.attributes(path, kind, &span.0, "Span"),
+            Inline::Link(link) => {
+                self.attributes(path, kind, &link.0, "Link");
+                if self.profile.drops_links && !link.2.url.is_empty() {
+                    self.emit(
+                        path,
+                        kind,
+                        "link-destination-dropped",
+                        LossSeverity::Dropped,
+                        LossCategory::Element,
+                        format!(
+                            "the {target} writer drops the link destination {} and keeps only its text",
+                            link.2.url
+                        ),
+                        Some(link.2.url.to_string()),
+                        Some(&link.2.url),
+                    );
+                }
+            }
+            Inline::Code(code) => {
+                self.attributes(path, kind, &code.0, "Code");
+                if self.profile.plain_styles.contains(&kind) {
+                    self.emit(
+                        path,
+                        kind,
+                        "formatting-flattened",
+                        LossSeverity::Flattened,
+                        LossCategory::Formatting,
+                        format!(
+                            "the {target} writer has no {} style: the text stays plain",
+                            style_name(kind)
+                        ),
+                        Some(style_name(kind).to_owned()),
+                        None,
+                    );
+                }
+            }
             Inline::Math(_, tex) if self.profile.math_as_text => {
                 self.emit(
                     path,
@@ -515,6 +711,8 @@ impl Walker<'_> {
                         Some(url.clone()),
                         None,
                     );
+                } else {
+                    self.attributes(path, kind, &image.0, "Image");
                 }
                 let location = self.locate(path, kind, None);
                 self.images.push(ImageRef {
@@ -523,7 +721,9 @@ impl Walker<'_> {
                     location,
                 });
             }
-            Inline::Strikeout(_)
+            Inline::Emph(_)
+            | Inline::Strong(_)
+            | Inline::Strikeout(_)
             | Inline::Underline(_)
             | Inline::Superscript(_)
             | Inline::Subscript(_)
@@ -622,6 +822,9 @@ impl Walker<'_> {
         if table.head.rows.len() > 1 {
             problems.push(format!("{} head rows", table.head.rows.len()));
         }
+        if !table.caption.long.is_empty() {
+            problems.push("a table caption".to_owned());
+        }
         if block_cells > 0 {
             problems.push(format!("{block_cells} cell(s) with block content"));
         }
@@ -646,7 +849,13 @@ impl Walker<'_> {
 
 /// Returns the events of the local images that are in none of the media
 /// folders. A host without file access gives no event.
-fn missing_media(images: &[ImageRef], dirs: &[String], context: &mut Context) -> Vec<LossEvent> {
+fn missing_media(
+    images: &[ImageRef],
+    dirs: &[String],
+    target: &str,
+    embeds_local_media: bool,
+    context: &mut Context,
+) -> Vec<LossEvent> {
     let mut events = Vec::new();
     let mut checked = std::collections::HashSet::new();
     for image in images {
@@ -680,12 +889,27 @@ fn missing_media(images: &[ImageRef], dirs: &[String], context: &mut Context) ->
             }
         }
         if missing {
+            let (severity, message) = if embeds_local_media {
+                (
+                    LossSeverity::Dropped,
+                    format!(
+                        "the image file {path} is missing, so the output cannot show the image"
+                    ),
+                )
+            } else {
+                (
+                    LossSeverity::Degraded,
+                    format!(
+                        "the local image file {path} was not found, though the {target} output keeps the image reference"
+                    ),
+                )
+            };
             let mut event = LossEvent::new(
                 "media-missing",
-                LossSeverity::Dropped,
+                severity,
                 LossCategory::Media,
                 LossOrigin::Reader,
-                format!("the image file {path} is missing, so the output cannot show the image"),
+                message,
             )
             .with_subject(url.to_owned())
             .with_location(image.location.clone());
@@ -697,12 +921,41 @@ fn missing_media(images: &[ImageRef], dirs: &[String], context: &mut Context) ->
     events
 }
 
+fn is_standard_metadata_key(key: &str) -> bool {
+    matches!(
+        key,
+        "title"
+            | "subtitle"
+            | "author"
+            | "date"
+            | "abstract"
+            | "abstract-title"
+            | "keywords"
+            | "description"
+            | "subject"
+            | "lang"
+            | "dir"
+            | "pagetitle"
+            | "title-prefix"
+            | "toc-title"
+            | "bibliography"
+            | "csl"
+            | "nocite"
+            | "reference-section-title"
+            | "link-citations"
+            | "suppress-bibliography"
+    )
+}
+
 fn attr_is_empty(attr: &Attr) -> bool {
     attr.id.is_empty() && attr.classes.is_empty() && attr.attributes.is_empty()
 }
 
 fn style_name(kind: NodeKind) -> &'static str {
     match kind {
+        NodeKind::Emph => "emphasis",
+        NodeKind::Strong => "strong emphasis",
+        NodeKind::Code => "inline code",
         NodeKind::Strikeout => "strikeout",
         NodeKind::Underline => "underline",
         NodeKind::Superscript => "superscript",

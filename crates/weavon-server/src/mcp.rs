@@ -295,8 +295,9 @@ impl McpServer {
 
     fn convert(&self, a: Args<'_>, cx: &mut Context) -> Result<Out, String> {
         let to = a.str("to").unwrap_or("html");
+        let is_standalone = a.flag("standalone");
         let mut options = self.options(a, to);
-        if a.flag("standalone") {
+        if is_standalone {
             standalone(&mut options.writer_options, to, cx)?;
         }
         if let Some(math) = a.str("math") {
@@ -309,10 +310,24 @@ impl McpServer {
                 .map_err(text);
         }
         let result = convert_bytes(&bytes, name.as_deref(), &options, cx).map_err(text)?;
-        Ok(output(result.output, to))
+        Ok(output_with_standalone(result.output, to, is_standalone))
     }
 
     fn extract(&self, a: Args<'_>, cx: &mut Context) -> Result<Out, String> {
+        for candidate in [a.str("path"), a.str("input")].into_iter().flatten() {
+            if is_http_url(candidate) {
+                if !self.config.allow_network {
+                    return Err(
+                        "network access is disabled; start `weavon mcp` with --allow-network to fetch http:// or https:// URLs"
+                            .to_owned(),
+                    );
+                }
+                return Err(
+                    "MCP extract does not fetch remote URLs directly; provide document content in `input` or a local file in `path`"
+                        .to_owned(),
+                );
+            }
+        }
         let to = match a.str("format").unwrap_or("markdown") {
             "chunks" => return self.chunk(a, cx),
             "markdown" => "llm-markdown",
@@ -451,9 +466,44 @@ fn text(error: weavon::Error) -> String {
     error.to_string()
 }
 
+fn is_http_url(text: &str) -> bool {
+    let trimmed = text.trim();
+    (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+        && !trimmed.chars().any(char::is_whitespace)
+}
+
+fn is_html_format(name: &str) -> bool {
+    matches!(
+        name,
+        "html"
+            | "html4"
+            | "html5"
+            | "xhtml"
+            | "revealjs"
+            | "slidy"
+            | "slideous"
+            | "s5"
+            | "dzslides"
+    )
+}
+
 fn output(output: Output, to: &str) -> Out {
+    output_with_standalone(output, to, false)
+}
+
+fn output_with_standalone(output: Output, to: &str, is_standalone: bool) -> Out {
     match output {
-        Output::Text(text) => Out::Text(text.into_string()),
+        Output::Text(text) => {
+            let mut text = text.into_string();
+            let name = formats::format_spec_with_mode(to, CompatMode::Native).name;
+            if is_standalone && matches!(name.as_str(), "html" | "html4" | "html5" | "xhtml") {
+                text = crate::convert::fill_empty_html_title(text);
+            }
+            if !text.is_empty() && !text.ends_with('\n') && is_html_format(&name) {
+                text.push('\n');
+            }
+            Out::Text(text)
+        }
         Output::Binary(bytes) => Out::Blob(
             bytes,
             match to {
@@ -550,9 +600,7 @@ pub(crate) fn standalone(
     let name = formats::format_spec_with_mode(to, CompatMode::Native).name;
     let mut budget = crate::convert::file_budget();
     options.template =
-        crate::convert::compile_template(None, &name, &mut budget, cx).map_err(text)?;
-    // The default templates write `<meta name="generator" content="pandoc
-    // $pandoc-version$">`, as a conversion of the command line does.
+        crate::convert::compile_native_default_template(&name, &mut budget, cx).map_err(text)?;
     if options.variables.get("pandoc-version").is_none() {
         options.variables.insert(
             "pandoc-version",
@@ -957,10 +1005,33 @@ mod tests {
             r##"{"input":"# Hi","to":"html","standalone":true}"##,
         );
         let generator = format!(
-            r#"<meta name=\"generator\" content=\"pandoc {}\" />"#,
-            weavon::PANDOC_VERSION
+            r#"<meta name=\"generator\" content=\"weavon {}\" />"#,
+            weavon::WEAVON_VERSION
         );
         assert!(html.contains(&generator), "{html}");
+        assert!(html.contains("<title>Hi</title>"), "{html}");
+    }
+
+    #[test]
+    fn html_fragments_end_with_newline_and_extract_rejects_urls_without_network() {
+        let server = McpServer::new(McpConfig::default()).unwrap();
+        let html = call(
+            &server,
+            "convert",
+            r##"{"input":"Hello *world*","to":"html"}"##,
+        );
+        assert!(html.contains(r#"<p>Hello <em>world</em></p>\n"#), "{html}");
+
+        for args in [
+            r#"{"input":"https://example.com"}"#,
+            r#"{"path":"http://example.com/doc.html"}"#,
+        ] {
+            let reply = call(&server, "extract", args);
+            assert!(
+                reply.contains(r#""isError":true"#) && reply.contains("--allow-network"),
+                "{args}: {reply}"
+            );
+        }
     }
 
     #[test]

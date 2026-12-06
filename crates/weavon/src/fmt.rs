@@ -10,11 +10,13 @@
 //! compares the document tree with the tree of the input. When the trees
 //! are not equivalent, it gives an error and no output.
 
-use weavon_ast::walk::{walk_blocks_mut, walk_inlines_mut};
-use weavon_ast::{Block, Format, Inline, Meta, Pandoc};
+use weavon_ast::callout::{Callout, CalloutCollapse};
+use weavon_ast::source::NodePath;
+use weavon_ast::walk::{self, VisitorMut, walk_blocks_mut, walk_inlines_mut};
+use weavon_ast::{Block, ColWidth, Format, Inline, ListNumberStyle, Meta, Pandoc, Table};
 use weavon_core::{
-    Context, Diagnostic, Error, Extension, ReaderOptions, Result, WrapOption, WriterOptions,
-    default_extensions,
+    ByteSpan, Context, Diagnostic, Error, Extension, FileId, ReaderOptions, Result, WrapOption,
+    WriterOptions, default_extensions,
 };
 
 /// The settings of [`format_markdown`].
@@ -76,6 +78,9 @@ pub fn format_markdown(
     context.check_deadline()?;
     let mut writer_options = WriterOptions::default();
     writer_options.extensions = default_extensions("markdown");
+    if has_criticmarkup(&text) {
+        writer_options.extensions.enable(Extension::XCriticmarkup);
+    }
     // A table that a pipe table can show is a pipe table. Other tables
     // keep the grid form.
     writer_options.extensions.disable(Extension::SimpleTables);
@@ -88,7 +93,14 @@ pub fn format_markdown(
         meta: Meta::default(),
         blocks: body.blocks,
     };
-    fence_raw_blocks(&mut body, &writer_options, &reader_options, context)?;
+    let has_alerts = text.contains("[!");
+    prepare_blocks_for_round_trip(
+        &mut body,
+        has_alerts,
+        &writer_options,
+        &reader_options,
+        context,
+    )?;
     let written =
         weavon_markdown_writer::write_round_trip_markdown(&body, &writer_options, context)?;
     let written = parts.restore(written.trim_matches('\n'));
@@ -104,20 +116,417 @@ pub fn format_markdown(
         context.check_deadline()?;
         let again = weavon_markdown::read_markdown(&formatted, "", &reader_options, context)?;
         let normalize_breaks = options.wrap != WrapOption::WrapPreserve;
-        if normalized(doc, normalize_breaks) != normalized(again, normalize_breaks) {
-            let message = "the formatted Markdown has another document tree than the source, so weavon fmt refuses to write it";
+        let expected = normalized(doc, normalize_breaks);
+        let actual = normalized(again, normalize_breaks);
+        if expected != actual {
+            let detail = describe_ast_mismatch(&expected, &actual, &text, &reader_options, context);
+            let message = format!(
+                "the formatted Markdown has another document tree than the source ({detail}), so weavon fmt refuses to write it"
+            );
             context.emit_diagnostic(
-                Diagnostic::error("E_FMT_AST_MISMATCH", message).with_help(
+                Diagnostic::error("E_FMT_AST_MISMATCH", &message).with_help(
                     "report the input; use `--wrap=preserve` or leave the file as it is",
                 ),
             );
-            return Err(Error::App(weavon_core::shared::text_from(message)));
+            return Err(Error::App(weavon_core::shared::text_from(&message)));
         }
     }
     Ok(FmtResult {
         changed: formatted != source,
         formatted,
     })
+}
+
+fn prepare_blocks_for_round_trip(
+    doc: &mut Pandoc,
+    preserve_alerts: bool,
+    writer_options: &WriterOptions,
+    reader_options: &ReaderOptions,
+    context: &Context,
+) -> Result<()> {
+    preserve_empty_spans(doc);
+    restore_citation_spaces(doc);
+    prefer_pipe_tables(doc);
+    fence_plain_code_blocks(doc);
+    preserve_example_lists(doc, writer_options, context)?;
+    fence_raw_blocks(doc, writer_options, reader_options, context)?;
+    if preserve_alerts {
+        preserve_callouts(doc, writer_options, context)?;
+    }
+    separate_adjacent_raw_blocks(&mut doc.blocks);
+    Ok(())
+}
+
+fn preserve_empty_spans(doc: &mut Pandoc) {
+    struct EmptySpanPreserver;
+    impl VisitorMut for EmptySpanPreserver {
+        fn inlines(&mut self, inlines: &mut Vec<Inline>) {
+            if !inlines
+                .iter()
+                .any(|node| matches!(node, Inline::Span(b) if b.0.is_empty()))
+            {
+                return;
+            }
+            let mut out = Vec::with_capacity(inlines.len() + 2);
+            for node in std::mem::take(inlines) {
+                match node {
+                    Inline::Span(b) if b.0.is_empty() => {
+                        out.push(Inline::raw_inline(Format::new("markdown"), "<span>".into()));
+                        out.extend(b.1);
+                        out.push(Inline::raw_inline(
+                            Format::new("markdown"),
+                            "</span>".into(),
+                        ));
+                    }
+                    other => out.push(other),
+                }
+            }
+            *inlines = out;
+        }
+    }
+    walk::walk_mut(doc, &mut EmptySpanPreserver);
+}
+
+fn restore_citation_spaces(doc: &mut Pandoc) {
+    fn split_nbsp(inlines: &mut Vec<Inline>) {
+        if !inlines
+            .iter()
+            .any(|node| matches!(node, Inline::Str(s) if s.contains('\u{a0}')))
+        {
+            return;
+        }
+        let mut out = Vec::with_capacity(inlines.len() + 2);
+        for node in std::mem::take(inlines) {
+            match node {
+                Inline::Str(s) if s.contains('\u{a0}') => {
+                    for (idx, part) in s.split('\u{a0}').enumerate() {
+                        if idx > 0 {
+                            out.push(Inline::Space);
+                        }
+                        if !part.is_empty() {
+                            out.push(Inline::Str(part.into()));
+                        }
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+        *inlines = out;
+    }
+
+    walk_inlines_mut(doc, |inline| {
+        if let Inline::Cite(b) = inline {
+            let fallback_has_nbsp = weavon_core::shared::stringify(&b.1).contains('\u{a0}');
+            if !fallback_has_nbsp {
+                for citation in &mut b.0 {
+                    split_nbsp(&mut citation.prefix);
+                    split_nbsp(&mut citation.suffix);
+                }
+            }
+        }
+    });
+}
+
+fn is_pipe_table_compatible(table: &Table) -> bool {
+    if table.col_specs.is_empty() || table.head.rows.len() > 1 || !table.foot.rows.is_empty() {
+        return false;
+    }
+    let cols = table.col_specs.len();
+    let rows = table.head.rows.iter().chain(
+        table
+            .bodies
+            .iter()
+            .flat_map(|body| body.head.iter().chain(&body.body)),
+    );
+    for row in rows {
+        if row.cells.len() != cols {
+            return false;
+        }
+        for cell in &row.cells {
+            if cell.row_span > 1 || cell.col_span > 1 {
+                return false;
+            }
+            let simple = matches!(
+                cell.content.as_slice(),
+                [] | [Block::Plain(_) | Block::Para(_)]
+            );
+            if !simple {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn prefer_pipe_tables(doc: &mut Pandoc) {
+    walk_blocks_mut(doc, |block| {
+        if let Block::Table(table) = block
+            && is_pipe_table_compatible(table)
+        {
+            for spec in &mut table.col_specs {
+                spec.width = ColWidth::ColWidthDefault;
+            }
+        }
+    });
+}
+
+fn fence_plain_code_blocks(doc: &mut Pandoc) {
+    walk_blocks_mut(doc, |block| {
+        let Block::CodeBlock(b) = block else {
+            return;
+        };
+        if !b.0.is_empty() {
+            return;
+        }
+        let body = b.1.strip_suffix('\n').unwrap_or(&b.1);
+        let fence = backtick_fence(body);
+        let fenced = if body.is_empty() {
+            format!("{fence}\n{fence}")
+        } else {
+            format!("{fence}\n{body}\n{fence}")
+        };
+        *block = Block::raw_block(Format::new("markdown"), fenced.into());
+    });
+}
+
+fn backtick_fence(text: &str) -> String {
+    let mut ticks = 3;
+    let mut run = 0;
+    for ch in text.chars() {
+        run = if ch == '`' { run + 1 } else { 0 };
+        ticks = ticks.max(run + 1);
+    }
+    "`".repeat(ticks)
+}
+
+fn preserve_example_lists(
+    doc: &mut Pandoc,
+    writer_options: &WriterOptions,
+    context: &Context,
+) -> Result<()> {
+    let mut failure = None;
+    walk_blocks_mut(doc, |block| {
+        if failure.is_some() {
+            return;
+        }
+        let Block::OrderedList(b) = block else {
+            return;
+        };
+        if b.0.style != ListNumberStyle::Example {
+            return;
+        }
+        let tight =
+            b.1.iter()
+                .all(|item| matches!(item.first(), Some(Block::Plain(_))) && item.len() == 1);
+        let mut rendered_items = Vec::with_capacity(b.1.len());
+        for item in &b.1 {
+            let mut trial = Context::pure();
+            trial.limits = context.limits;
+            let sub = Pandoc {
+                meta: Meta::default(),
+                blocks: item.clone(),
+            };
+            match weavon_markdown_writer::write_round_trip_markdown(
+                &sub,
+                writer_options,
+                &mut trial,
+            ) {
+                Ok(text) => {
+                    let trimmed = text.trim_end_matches('\n');
+                    let mut out = String::new();
+                    for (idx, line) in trimmed.split('\n').enumerate() {
+                        if idx == 0 {
+                            out.push_str("(@) ");
+                            out.push_str(line);
+                        } else if line.is_empty() {
+                            out.push('\n');
+                        } else {
+                            out.push_str("\n    ");
+                            out.push_str(line);
+                        }
+                    }
+                    rendered_items.push(out);
+                }
+                Err(err) => {
+                    failure = Some(err);
+                    return;
+                }
+            }
+        }
+        let joined = rendered_items.join(if tight { "\n" } else { "\n\n" });
+        *block = Block::raw_block(Format::new("markdown"), joined.into());
+    });
+    failure.map_or(Ok(()), Err)
+}
+
+fn preserve_callouts(
+    doc: &mut Pandoc,
+    writer_options: &WriterOptions,
+    context: &Context,
+) -> Result<()> {
+    let mut failure = None;
+    walk_blocks_mut(doc, |block| {
+        if failure.is_some() {
+            return;
+        }
+        let Some(callout) = Callout::from_block(block) else {
+            return;
+        };
+        let kind = callout.kind.as_str().to_ascii_uppercase();
+        let fold = match callout.collapse {
+            CalloutCollapse::None => "",
+            CalloutCollapse::Open => "+",
+            CalloutCollapse::Closed => "-",
+        };
+        let mut out = format!("> [!{kind}]{fold}");
+        if let Some(title) = &callout.title {
+            out.push(' ');
+            out.push_str(title);
+        }
+        if !callout.body.is_empty() {
+            let mut trial = Context::pure();
+            trial.limits = context.limits;
+            let sub = Pandoc {
+                meta: Meta::default(),
+                blocks: callout.body,
+            };
+            match weavon_markdown_writer::write_round_trip_markdown(
+                &sub,
+                writer_options,
+                &mut trial,
+            ) {
+                Ok(text) => {
+                    for line in text.trim_end_matches('\n').split('\n') {
+                        out.push('\n');
+                        if line.is_empty() {
+                            out.push('>');
+                        } else {
+                            out.push_str("> ");
+                            out.push_str(line);
+                        }
+                    }
+                }
+                Err(err) => {
+                    failure = Some(err);
+                    return;
+                }
+            }
+        }
+        *block = Block::raw_block(Format::new("markdown"), out.into());
+    });
+    failure.map_or(Ok(()), Err)
+}
+
+fn separate_adjacent_raw_blocks(blocks: &mut [Block]) {
+    for i in 0..blocks.len() {
+        let next_is_tight = blocks
+            .get(i + 1)
+            .is_some_and(|next| matches!(next, Block::RawBlock(..) | Block::Plain(_)));
+        match &mut blocks[i] {
+            Block::RawBlock(b) if next_is_tight && !b.1.ends_with('\n') => {
+                let mut text = b.1.to_string();
+                text.push('\n');
+                b.1 = text.into();
+            }
+            Block::BlockQuote(inner) => separate_adjacent_raw_blocks(inner),
+            Block::Div(div) => separate_adjacent_raw_blocks(&mut div.1),
+            Block::Figure(fig) => separate_adjacent_raw_blocks(&mut fig.2),
+            Block::BulletList(items) => {
+                for item in items {
+                    separate_adjacent_raw_blocks(item);
+                }
+            }
+            Block::OrderedList(list) => {
+                for item in &mut list.1 {
+                    separate_adjacent_raw_blocks(item);
+                }
+            }
+            Block::DefinitionList(items) => {
+                for (_, defs) in items {
+                    for def in defs {
+                        separate_adjacent_raw_blocks(def);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn describe_ast_mismatch(
+    expected: &Pandoc,
+    actual: &Pandoc,
+    source: &str,
+    reader_options: &ReaderOptions,
+    context: &Context,
+) -> String {
+    if expected.meta != actual.meta {
+        return "document metadata changed".to_owned();
+    }
+    let mut span_ctx = Context::pure();
+    span_ctx.limits = context.limits;
+    span_ctx.set_track_source_spans(true);
+    span_ctx.source_map_mut().add_file("", source);
+    let _ = weavon_markdown::read_markdown(source, "", reader_options, &mut span_ctx);
+
+    let first_diff = expected
+        .blocks
+        .iter()
+        .zip(actual.blocks.iter())
+        .position(|(a, b)| a != b);
+    let block_index = first_diff.unwrap_or_else(|| expected.blocks.len().min(actual.blocks.len()));
+    let line = u32::try_from(block_index)
+        .ok()
+        .and_then(|idx| span_ctx.span_table().entry(&NodePath::from_indices([idx])))
+        .and_then(|entry| {
+            span_ctx
+                .source_map()
+                .map_concat_range(entry.span.start, entry.span.end)
+                .or_else(|| {
+                    (!span_ctx.source_map().is_empty())
+                        .then(|| ByteSpan::new(FileId(0), entry.span.start, entry.span.end))
+                })
+        })
+        .and_then(|span| span_ctx.source_map().lookup_range(span))
+        .map(|range| range.start.line);
+    let loc = match line {
+        Some(line) => format!("block {} (line {line})", block_index + 1),
+        None => format!("block {}", block_index + 1),
+    };
+    match (
+        expected.blocks.get(block_index),
+        actual.blocks.get(block_index),
+    ) {
+        (Some(before), Some(after)) => format!(
+            "at {loc}: {} vs {}",
+            block_kind_name(before),
+            block_kind_name(after)
+        ),
+        _ => format!(
+            "at {loc}: block count changed from {} to {}",
+            expected.blocks.len(),
+            actual.blocks.len()
+        ),
+    }
+}
+
+fn block_kind_name(block: &Block) -> &'static str {
+    match block {
+        Block::Plain(_) => "Plain",
+        Block::Para(_) => "Para",
+        Block::LineBlock(_) => "LineBlock",
+        Block::CodeBlock(_) => "CodeBlock",
+        Block::RawBlock(_) => "RawBlock",
+        Block::BlockQuote(_) => "BlockQuote",
+        Block::OrderedList(_) => "OrderedList",
+        Block::BulletList(_) => "BulletList",
+        Block::DefinitionList(_) => "DefinitionList",
+        Block::Header(_) => "Header",
+        Block::HorizontalRule => "HorizontalRule",
+        Block::Table(_) => "Table",
+        Block::Figure(_) => "Figure",
+        Block::Div(_) => "Div",
+    }
 }
 
 /// Puts each raw block that the writer cannot write in a form that the
@@ -184,6 +593,12 @@ fn fence_raw_blocks(
     failure.map_or(Ok(()), Err)
 }
 
+fn has_criticmarkup(source: &str) -> bool {
+    ["{++", "{--", "{~~", "{>>", "{=="]
+        .iter()
+        .any(|marker| source.contains(marker))
+}
+
 /// Returns the reader settings for a source.
 fn reader_options(source: &str) -> ReaderOptions {
     let mut options = ReaderOptions::default();
@@ -191,6 +606,9 @@ fn reader_options(source: &str) -> ReaderOptions {
     if source.contains("[!") {
         options.extensions.enable(Extension::XCallouts);
         options.extensions.enable(Extension::XAlerts);
+    }
+    if has_criticmarkup(source) {
+        options.extensions.enable(Extension::XCriticmarkup);
     }
     options
 }
@@ -338,7 +756,8 @@ fn yaml_blocks(source: &str) -> Vec<(usize, usize)> {
 }
 
 /// Returns the document with a space in place of each soft break when
-/// `breaks` is set.
+/// `breaks` is set, and normalizes cosmetic pipe-table column widths and
+/// table-cell soft breaks.
 fn normalized(mut doc: Pandoc, breaks: bool) -> Pandoc {
     if breaks {
         walk_inlines_mut(&mut doc, |inline| {
@@ -347,6 +766,20 @@ fn normalized(mut doc: Pandoc, breaks: bool) -> Pandoc {
             }
         });
     }
+    walk_blocks_mut(&mut doc, |block| {
+        if let Block::Table(table) = block {
+            if is_pipe_table_compatible(table) {
+                for spec in &mut table.col_specs {
+                    spec.width = ColWidth::ColWidthDefault;
+                }
+            }
+            walk_inlines_mut(&mut **table, |inline| {
+                if *inline == Inline::SoftBreak {
+                    *inline = Inline::Space;
+                }
+            });
+        }
+    });
     doc
 }
 

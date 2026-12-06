@@ -35,17 +35,20 @@ use std::time::Instant;
 use weavon::ast::diff::{DiffOptions, diff_documents_with_check, render_criticmarkup_diff};
 use weavon::ast::json::{JsonKind, JsonWriter, parse_value};
 use weavon::formats;
-use weavon::lint::{LintOptions, lint_document};
+use weavon::lint::{LintOptions, lint_document, render_lint_sarif};
 use weavon::pipeline::{PipelineOptions, ReadDocument, convert_bytes, read_bytes};
 use weavon::rag::{
     ChunkOptions, chunk_document, chunks_to_jsonl, clean_ast_for_llm, resolve_relative_urls,
 };
 use weavon_core::{
     CompatMode, Context, Error, Extension, HtmlMathMethod, Output, PureHost, Reader, WriterOptions,
-    default_extensions, render_human, render_json, render_sarif, sniff_format,
+    default_extensions, render_human, render_json, sniff_format,
 };
 
-use crate::convert::{compile_template, conversion_limits, file_budget};
+use crate::convert::{
+    compile_native_default_template, compile_template, conversion_limits, file_budget,
+    fill_empty_html_title,
+};
 use crate::http::{Request, Response};
 use crate::routes::{Scope, decode_path, percent_decode};
 
@@ -115,21 +118,31 @@ pub(crate) fn route(request: &Request, path: &str, query: &str, scope: &Scope) -
 
 /// The JSON error response for a request that the server could not read.
 pub(crate) fn read_error(status: u16) -> Response {
+    if status == 503 {
+        return busy();
+    }
     let message = match status {
         400 => "The request is not valid HTTP.",
         413 => "The request body exceeds the byte limit.",
         417 => "The server supports only the Expect value 100-continue.",
         431 => "The request header exceeds the size limit.",
         500 => "The conversion failed.",
-        503 => "The server could not complete the request in time.",
+        504 => "The server could not complete the request in time.",
         _ => "The request failed.",
     };
     Failure::new(status, message).response()
 }
 
+/// The JSON error response when a server queue or concurrency limit is full.
+pub(crate) fn busy() -> Response {
+    let mut response = Failure::new(503, "The server is busy. Retry later.").response();
+    response.headers.push(("Retry-After", "1".into()));
+    response
+}
+
 /// The JSON error response for a request that passed its deadline.
 pub(crate) fn timed_out() -> Response {
-    read_error(503)
+    read_error(504)
 }
 
 pub(crate) fn lua_header_too_large() -> Response {
@@ -160,17 +173,17 @@ impl Failure {
         Self::from_cow(400, message.into())
     }
 
-    /// Maps a conversion error. A timeout or a cancel gives 503. An error of
+    /// Maps a conversion error. A timeout or a cancel gives 504. An error of
     /// the server or its host gives 500 with a fixed message, so that no
     /// host detail goes to the client. Each other error is an input error.
     fn from_error(error: Error, scope: &Scope) -> Self {
         if scope.cancel.is_cancelled() || scope.deadline.remaining().is_zero() {
-            return Self::new(503, "The server could not complete the request in time.");
+            return Self::new(504, "The server could not complete the request in time.");
         }
         match error {
-            Error::Cancelled => Self::new(503, "The conversion was cancelled."),
+            Error::Cancelled => Self::new(504, "The conversion was cancelled."),
             Error::Timeout => Self::new(
-                503,
+                504,
                 "The conversion deadline passed. Raise it with --timeout.",
             ),
             Error::Io(_)
@@ -410,8 +423,23 @@ fn convert(request: &Request, query: &str, scope: &Scope) -> Outcome {
         let renders = formats::writer_with_mode(&writer, mode)
             .is_some_and(|writer| writer.renders_template());
         if renders {
-            options.writer_options.template =
-                compile_template(None, &writer, &mut file_budget(), &mut context).map_err(fail)?;
+            options.writer_options.template = if mode.is_native() {
+                compile_native_default_template(&writer, &mut file_budget(), &mut context)
+            } else {
+                compile_template(None, &writer, &mut file_budget(), &mut context)
+            }
+            .map_err(fail)?;
+        }
+        if options
+            .writer_options
+            .variables
+            .get("pandoc-version")
+            .is_none()
+        {
+            options.writer_options.variables.insert(
+                "pandoc-version",
+                weavon::templates::Val::text(weavon::PANDOC_VERSION),
+            );
         }
     }
     let (output, detected) = match lua.as_deref() {
@@ -424,11 +452,15 @@ fn convert(request: &Request, query: &str, scope: &Scope) -> Outcome {
     };
     let (body, binary) = match output {
         Output::Binary(bytes) => (bytes, true),
-        Output::Text(mut text) => {
-            if !standalone && !text.is_empty() && !text.ends_with('\n') {
+        Output::Text(text) => {
+            let mut text = text.into_string();
+            if standalone && matches!(writer.as_str(), "html" | "html4" | "html5" | "xhtml") {
+                text = fill_empty_html_title(text);
+            }
+            if !text.is_empty() && !text.ends_with('\n') {
                 text.push('\n');
             }
-            (text.into_string().into_bytes(), false)
+            (text.into_bytes(), false)
         }
     };
     let mut response = reply(output_type(&writer, binary), body, scope)?;
@@ -706,7 +738,7 @@ fn diff(request: &Request, query: &str, scope: &Scope) -> Outcome {
         ..DiffOptions::default()
     };
     let result = diff_documents_with_check(&old, &new, &options, &mut running(scope))
-        .map_err(|_| Failure::new(503, "The server could not complete the request in time."))?;
+        .map_err(|_| Failure::new(504, "The server could not complete the request in time."))?;
     let Some(writer) = writer else {
         let mut text = render_criticmarkup_diff(&result.document);
         if !text.ends_with('\n') {
@@ -796,9 +828,9 @@ fn chunk(request: &Request, query: &str, scope: &Scope) -> Outcome {
 fn lint(request: &Request, query: &str, scope: &Scope) -> Outcome {
     let query = Query::parse(query, &["from", "format"])?;
     let format = query.get("format").unwrap_or("sarif");
-    if !matches!(format, "sarif" | "json" | "human") {
+    if !matches!(format, "sarif" | "json" | "human" | "text") {
         return Err(Failure::bad(
-            "The query parameter 'format' must be sarif, json or human.",
+            "The query parameter 'format' must be sarif, json, human or text.",
         ));
     }
     let from = query.get("from").filter(|from| !from.is_empty());
@@ -815,10 +847,10 @@ fn lint(request: &Request, query: &str, scope: &Scope) -> Outcome {
     let sources = context.source_map();
     let (content_type, text) = match format {
         "json" => (JSON, render_json(&findings, sources)),
-        "human" => (PLAIN, render_human(&findings, sources, false)),
+        "human" | "text" => (PLAIN, render_human(&findings, sources, false)),
         _ => (
             SARIF,
-            render_sarif(&findings, sources, weavon::WEAVON_VERSION),
+            render_lint_sarif(&findings, sources, weavon::WEAVON_VERSION),
         ),
     };
     reply(content_type, text.into_bytes(), scope)
@@ -874,7 +906,7 @@ mod tests {
         assert!(!failure.message.contains("secret"));
         scope.cancel.cancel();
         let failure = Failure::from_error(Error::App("x".into()), &scope);
-        assert_eq!(failure.status, 503);
+        assert_eq!(failure.status, 504);
     }
 
     #[test]

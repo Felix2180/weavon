@@ -663,3 +663,81 @@ fn file_ids_beyond_the_first_file_keep_their_names() {
     assert_eq!(events[0].category, LossCategory::Media);
     assert_ne!(second, FileId(0));
 }
+
+#[test]
+fn plain_reports_links_metadata_emphasis_code_deflist_and_table_captions() {
+    let md = "\
+---
+title: Quarterly Review
+custom_key: internal
+---
+
+See [site](https://example.com) with *emph*, **strong**, and `code`.
+
+Release item
+:   Verification summary note
+
+| Quarter | Status |
+|---------|--------|
+| Q4 | Ready |
+
+: Summary schedule
+";
+    let events = audit(md, "plain");
+    let found = codes(&events);
+    assert!(found.contains(&"metadata-dropped"), "{found:?}");
+    assert!(found.contains(&"link-destination-dropped"), "{found:?}");
+    assert!(found.contains(&"formatting-flattened"), "{found:?}");
+    assert!(found.contains(&"definition-list-degraded"), "{found:?}");
+    assert!(found.contains(&"table-degraded"), "{found:?}");
+    let report = LossReport::new("markdown", "plain", events);
+    assert_ne!(report.summary().status, "lossless");
+    assert!(report.summary().fidelity_score < 100);
+
+    let html_events = audit(md, "html");
+    assert!(
+        html_events
+            .iter()
+            .any(|e| e.code == "metadata-dropped" && e.subject.as_deref() == Some("custom_key")),
+        "{html_events:?}"
+    );
+}
+
+#[test]
+fn display_math_in_plain_is_not_double_counted_and_missing_html_image_is_not_dropped() {
+    let target_math = LossEvent::new(
+        "math-degraded",
+        LossSeverity::Degraded,
+        LossCategory::Math,
+        LossOrigin::Target,
+        "math",
+    )
+    .with_subject("\\frac{1}{2}");
+    let writer_math = LossEvent::new(
+        "tex-math-not-converted",
+        LossSeverity::Degraded,
+        LossCategory::Math,
+        LossOrigin::Writer,
+        "math",
+    )
+    .with_subject("\\frac{1}{2}");
+    let report = LossReport::new("markdown", "plain", vec![target_math, writer_math]);
+    assert_eq!(codes(&report.events), ["math-degraded"]);
+
+    let html_events = audit("![Alt](missing.png)\n", "html");
+    assert_eq!(codes(&html_events), ["media-missing"]);
+    assert_eq!(html_events[0].severity, LossSeverity::Degraded);
+    let human = LossReport::new("markdown", "html", html_events).render(
+        DiagnosticFormat::Human,
+        false,
+        "0.3.0",
+    );
+    assert!(
+        !human.contains("~:"),
+        "must not contain stray tilde: {human}"
+    );
+    assert!(
+        human.contains("doc.md:1:1: degraded[media-missing]:"),
+        "{human}"
+    );
+}

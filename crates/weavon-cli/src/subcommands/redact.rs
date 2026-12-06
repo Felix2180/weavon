@@ -209,7 +209,16 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         let mut options = WriterOptions::default();
         options.extensions = spec.extensions_with_mode(mode)?;
         options.wrap_text = weavon::WrapOption::WrapNone;
-        let body = writer.write(&doc, &options, &mut context)?.into_bytes();
+        let body = match writer.write(&doc, &options, &mut context)? {
+            weavon::Output::Text(text) => {
+                let mut text = text.into_string();
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                text.into_bytes()
+            }
+            weavon::Output::Binary(bytes) => bytes,
+        };
         if spec.name == "docx" {
             deep_scrub_docx(&body, scrubs_metadata)?
         } else if matches!(
@@ -1423,6 +1432,14 @@ fn verify_text_output(
                 leaks,
             );
         }
+    } else if matches!(
+        format,
+        "markdown" | "commonmark" | "commonmark_x" | "gfm" | "llm-markdown"
+    ) {
+        let unescaped = unescape_markdown_punctuation(&text);
+        if unescaped != text {
+            verifier.scan_text(&weavon_data::concat2(&loc, ":unescaped"), &unescaped, leaks);
+        }
     }
 
     checks.push(weavon_data::concat2(format, ".embedded_data_uris"));
@@ -1704,5 +1721,25 @@ fn decode_html_and_xml_entities(text: &str) -> String {
         }
     }
     out.push_str(rest);
+    out
+}
+
+fn unescape_markdown_punctuation(text: &str) -> String {
+    if !text.contains('\\') {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\'
+            && let Some(&next) = chars.peek()
+            && next.is_ascii_punctuation()
+        {
+            out.push(next);
+            chars.next();
+            continue;
+        }
+        out.push(ch);
+    }
     out
 }

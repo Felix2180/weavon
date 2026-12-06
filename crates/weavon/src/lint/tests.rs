@@ -282,3 +282,66 @@ fn recorded_spans_give_lines_and_columns_after_multibyte_text() {
     assert_eq!((range.start.line, range.start.col), (3, 1));
     assert_eq!((range.end.line, range.end.col), (3, 7));
 }
+
+#[test]
+fn w002_help_is_format_aware_for_html_and_w003_flags_generic_link_text() {
+    let html = "<p><img src=\"pic.png\"></p>\n";
+    let mut ctx = native(&[]);
+    ctx.set_track_source_spans(true);
+    ctx.source_map_mut().add_file("page.html", html);
+    let mut ro = ReaderOptions::default();
+    ro.extensions = default_extensions("html");
+    let doc = crate::formats::text_reader("html")
+        .unwrap()
+        .read(&weavon_core::Sources::from_text(html), &ro, &mut ctx)
+        .unwrap();
+    let diagnostics = lint_document(&doc, Some(html), &LintOptions::default(), &mut ctx);
+    assert_eq!(codes(&diagnostics), ["W002"]);
+    let help = diagnostics[0].help.as_deref().unwrap_or("");
+    assert!(
+        help.contains("alt="),
+        "HTML W002 help should suggest alt attribute: {help}"
+    );
+    assert!(
+        !help.contains("!["),
+        "HTML W002 help should not suggest Markdown syntax: {help}"
+    );
+
+    let md = "See [click here](https://example.com), [here](https://example.com/2), [Read more.](https://example.com/3), [link](https://example.com/4), and [Weavon docs](https://weavon.org).\n";
+    let (diagnostics, _) = lint(md, &LintOptions::default());
+    assert_eq!(codes(&diagnostics), ["W003", "W003", "W003", "W003"]);
+}
+
+#[test]
+fn lint_sarif_populates_rule_descriptions_and_known_rules_reject_unknown() {
+    assert!(is_known_rule("W001"));
+    assert!(is_known_rule("W010"));
+    assert!(!is_known_rule("W999"));
+    assert_eq!(
+        parse_error_line_col(
+            "Error reading bibliography file 'a.bib':\n(line 4, column 9):\nunexpected ')'"
+        ),
+        Some((4, 9))
+    );
+
+    let text = "# One\n\n### Three\n\n![](x.png)\n";
+    let (diagnostics, context) = lint(text, &LintOptions::default());
+    let sarif = render_lint_sarif(&diagnostics, context.source_map(), crate::WEAVON_VERSION);
+    let parsed: serde_json::Value = serde_json::from_str(&sarif).unwrap();
+    let rules = parsed["runs"][0]["tool"]["driver"]["rules"]
+        .as_array()
+        .unwrap();
+    assert_eq!(rules.len(), 2);
+    for rule in rules {
+        assert!(
+            rule["shortDescription"]["text"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+            "{rule}"
+        );
+        assert!(
+            rule["help"]["text"].as_str().is_some_and(|s| !s.is_empty()),
+            "{rule}"
+        );
+    }
+}

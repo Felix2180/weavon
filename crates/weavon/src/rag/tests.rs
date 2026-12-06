@@ -462,3 +462,95 @@ fn overlap_repeats_the_end_of_the_previous_part_of_one_paragraph() {
         assert_ne!(next[0], last, "the overlap has more than one word");
     }
 }
+
+#[test]
+fn split_code_and_tables_enforce_max_tokens_and_preserve_links_and_image_alt() {
+    let mut code = String::from("```typescript\n");
+    for i in 0..40 {
+        code.push_str(&format!("const item_{i}: number = {i} * 12345;\n"));
+    }
+    code.push_str("```\n");
+    let doc = read(&code);
+    let opts = ChunkOptions {
+        max_tokens: 40,
+        overlap_tokens: 0,
+        ..ChunkOptions::default()
+    };
+    let chunks = chunk_document(&doc, &opts, &mut native()).unwrap();
+    assert!(chunks.len() > 2);
+    for chunk in &chunks {
+        assert!(
+            chunk.token_estimate <= 40,
+            "code chunk exceeded max_tokens=40: {} -> {}",
+            chunk.token_estimate,
+            chunk.markdown
+        );
+    }
+
+    let mut table_md = String::from("| Column One Header | Column Two Header |\n|---|---|\n");
+    for i in 0..20 {
+        table_md.push_str(&format!(
+            "| long description number {i} for alpha | detailed value payload {i} for beta |\n"
+        ));
+    }
+    let table_doc = read(&table_md);
+    let table_chunks = chunk_document(&table_doc, &opts, &mut native()).unwrap();
+    assert!(table_chunks.len() > 2);
+    for chunk in &table_chunks {
+        assert!(
+            chunk.token_estimate <= 40,
+            "table chunk exceeded max_tokens=40: {} -> {}",
+            chunk.token_estimate,
+            chunk.markdown
+        );
+    }
+
+    let links_md = format!(
+        "{} [Weavon documentation guide](https://weavon.org/docs/guide.html) {}\n",
+        words(18, "alpha"),
+        words(18, "omega")
+    );
+    let link_doc = read(&links_md);
+    let link_chunks = chunk_document(
+        &link_doc,
+        &ChunkOptions {
+            max_tokens: 30,
+            overlap_tokens: 10,
+            ..ChunkOptions::default()
+        },
+        &mut native(),
+    )
+    .unwrap();
+    assert!(
+        link_chunks.iter().any(|c| c
+            .markdown
+            .contains("[Weavon documentation guide](https://weavon.org/docs/guide.html)")),
+        "link must not be split mid-syntax: {link_chunks:#?}"
+    );
+    for chunk in &link_chunks {
+        assert!(
+            !chunk.markdown.contains("[Weavon documentation]")
+                && !(chunk.markdown.contains("[Weavon")
+                    && !chunk
+                        .markdown
+                        .contains("](https://weavon.org/docs/guide.html)")),
+            "link was split mid-syntax: {}",
+            chunk.markdown
+        );
+    }
+
+    let mut img_doc = read("![Architecture diagram](arch.png)\n");
+    let img_chunks = chunk_document(&img_doc, &ChunkOptions::default(), &mut native()).unwrap();
+    assert_eq!(img_chunks.len(), 1);
+    assert_eq!(img_chunks[0].markdown, "![Architecture diagram](arch.png)");
+
+    clean_ast_for_llm(&mut img_doc, None);
+    let llm_writer = formats::writer_with_mode("llm-markdown", CompatMode::Native).unwrap();
+    let rendered = llm_writer
+        .write(&img_doc, &WriterOptions::default(), &mut native())
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(rendered.into_bytes()).unwrap().trim(),
+        "![Architecture diagram](arch.png)"
+    );
+}

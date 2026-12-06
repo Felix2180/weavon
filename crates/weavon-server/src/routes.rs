@@ -27,6 +27,19 @@ pub(crate) struct Scope<'a> {
     pub config: &'a ServerConfig,
 }
 
+pub(crate) fn is_conversion_request(request: &Request, native: bool) -> bool {
+    let path = request
+        .target
+        .split_once('?')
+        .map_or(request.target.as_str(), |(path, _)| path);
+    let path = decode_path(path);
+    match (request.method.as_str(), path.as_str()) {
+        ("POST", "/" | "/batch") | ("GET" | "HEAD", "/babelmark") => true,
+        ("POST", "/v1/convert" | "/v1/diff" | "/v1/chunk" | "/v1/lint") if native => true,
+        _ => false,
+    }
+}
+
 pub(crate) fn route(request: Request, scope: &Scope) -> Response {
     let (path, query) = request
         .target
@@ -84,7 +97,7 @@ pub(crate) fn route_path(request: &Request, path: &str, query: &str, scope: &Sco
         return if structured {
             crate::v1::timed_out()
         } else {
-            Response::empty(503)
+            Response::empty(504)
         };
     }
     // A `/v1/` error body is a short JSON message, so it goes out even when
@@ -94,7 +107,7 @@ pub(crate) fn route_path(request: &Request, path: &str, query: &str, scope: &Sco
     } else {
         cap_response(response, limit)
     };
-    if request.header("origin").is_some() && response.status != 503 {
+    if request.header("origin").is_some() && !matches!(response.status, 503 | 504) {
         response.allow_origin();
         if structured {
             response.headers.push((
@@ -488,7 +501,7 @@ fn batch_response(body: &[u8], item_ranges: &[(usize, usize)], scope: &Scope) ->
     };
     match write() {
         Ok(()) => Response::with_body(200, JSON, bytes.body),
-        Err(error) if error.kind() == io::ErrorKind::TimedOut => Response::empty(503),
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => Response::empty(504),
         Err(_) => Response::empty(500),
     }
 }

@@ -202,3 +202,81 @@ fn raw_blocks_that_round_trip_stay_unfenced() {
     let result = format_markdown(source, &FmtOptions::default(), &mut native()).unwrap();
     assert!(!result.formatted.contains("```"), "{}", result.formatted);
 }
+
+#[test]
+fn preserves_gfm_alerts_fenced_code_html_citations_examples_and_criticmarkup() {
+    let alert = "> [!NOTE]\n> Important note.\n\n> [!WARNING]\n> Watch out.\n";
+    let res = format_markdown(alert, &FmtOptions::default(), &mut native()).unwrap();
+    assert!(
+        res.formatted.contains("> [!NOTE]\n> Important note."),
+        "{}",
+        res.formatted
+    );
+    assert!(
+        res.formatted.contains("> [!WARNING]\n> Watch out."),
+        "{}",
+        res.formatted
+    );
+    assert!(
+        !res.formatted.contains("::: {.callout"),
+        "{}",
+        res.formatted
+    );
+
+    let fenced = "```\nplain code\n```\n";
+    let res = format_markdown(fenced, &FmtOptions::default(), &mut native()).unwrap();
+    assert_eq!(res.formatted, fenced);
+
+    let mut failures = Vec::new();
+    for (name, sample) in [
+        (
+            "html-p-div-span-details",
+            "<p align=\"center\">Hello</p>\n\n<div class=\"box\">\n\n<span>hi</span>\n\n</div>\n\n<details>\n<summary>More</summary>\n\nBody.\n\n</details>\n",
+        ),
+        (
+            "citation-locator",
+            "See [@a, p. 3] and [@b, ch. 2; @c, pp. 4-5].\n",
+        ),
+        (
+            "example-list",
+            "(@) First example.\n(@) Second example.\n\nBack to prose.\n\n(@) Third example.\n",
+        ),
+        (
+            "criticmarkup",
+            "Change {~~old~>new~~} and note {>>comment<<}.\n",
+        ),
+        ("readme", include_str!("../../../../README.md")),
+    ] {
+        match format_markdown(sample, &FmtOptions::default(), &mut native()) {
+            Ok(first) => {
+                match format_markdown(&first.formatted, &FmtOptions::default(), &mut native()) {
+                    Ok(second) => {
+                        if second.changed {
+                            failures.push(format!("{name}: not idempotent"));
+                        }
+                    }
+                    Err(e) => failures.push(format!("{name} second pass: {e}")),
+                }
+            }
+            Err(e) => failures.push(format!("{name}: {e}")),
+        }
+    }
+    assert!(failures.is_empty(), "failures:\n{}", failures.join("\n"));
+
+    let mismatch = describe_ast_mismatch(
+        &Pandoc {
+            meta: Meta::default(),
+            blocks: vec![Block::Para(vec![Inline::Str("a".into())])],
+        },
+        &Pandoc {
+            meta: Meta::default(),
+            blocks: vec![Block::HorizontalRule],
+        },
+        "a\n",
+        &reader_options("a\n"),
+        &native(),
+    );
+    assert!(mismatch.contains("block 1"), "{mismatch}");
+    assert!(mismatch.contains("line 1"), "{mismatch}");
+    assert!(mismatch.contains("Para vs HorizontalRule"), "{mismatch}");
+}

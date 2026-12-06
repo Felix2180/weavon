@@ -46,13 +46,9 @@ enum OptionValue<'a> {
     Version,
 }
 
-fn long_option(name: &str, native: bool) -> Option<&'static str> {
-    let names: &[&'static str] = if native {
-        &["port", "timeout", "host", "bind", "help", "version"]
-    } else {
-        &["port", "timeout", "help", "version"]
-    };
-    let mut matches = names
+fn long_option(name: &str) -> Option<&'static str> {
+    const NAMES: &[&str] = &["port", "timeout", "host", "bind", "help", "version"];
+    let mut matches = NAMES
         .iter()
         .copied()
         .filter(|option| !name.is_empty() && option.starts_with(name));
@@ -141,7 +137,7 @@ fn parse(args: &[String], native: bool) -> Result<ServerCliAction, ServerArgErro
             let (name, attached) = long
                 .split_once('=')
                 .map_or((long, None), |(name, value)| (name, Some(value)));
-            if let Some(option) = long_option(name, native) {
+            if let Some(option) = long_option(name) {
                 push_option(
                     option,
                     &weavon_data::concat2("--", name),
@@ -294,10 +290,8 @@ mod tests {
             help.contains("--host=ADDR") && help.contains("--bind=ADDR"),
             "{help}"
         );
-        assert_eq!(
-            parse(&["--host", "0.0.0.0"]).unwrap_err().to_string(),
-            "Unknown option: --host\nTry --help for more information.\n"
-        );
+        assert_eq!(address(parse(&["--host", "127.0.0.1"])), "127.0.0.1");
+        assert_eq!(address(parse(&["--bind=::1"])), "::1");
         assert_eq!(
             native(&["--host"]).unwrap_err().to_string(),
             "option `--host' requires an argument ADDR\nTry --help for more information.\n"

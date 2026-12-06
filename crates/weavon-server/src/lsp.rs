@@ -858,7 +858,14 @@ impl Lsp<'_> {
                 }
                 all
             }
-            Err(error) => vec![Diagnostic::error("E_PARSE", error.to_string())],
+            Err(error) => {
+                let message = error.to_string();
+                let mut diag = Diagnostic::error("E_PARSE", message.clone());
+                if let Some(span) = parse_error_span(&message, &doc.text, shift) {
+                    diag = diag.with_span(span);
+                }
+                vec![diag]
+            }
         };
         let lines = doc.lines(utf8);
         let items: Vec<String> = doc
@@ -1189,6 +1196,36 @@ impl Lsp<'_> {
             .collect();
         format!(r#"{{"isIncomplete":false,"items":[{}]}}"#, items.join(","))
     }
+}
+
+fn parse_error_span(message: &str, text: &str, shift: usize) -> Option<weavon::ByteSpan> {
+    let (line, col) = weavon::lint::parse_error_line_col(message)?;
+    let target_line = line.saturating_sub(1) as usize;
+    let target_col = col.saturating_sub(1) as usize;
+    let body = text.get(shift..)?;
+    let mut offset = shift;
+    for (idx, raw_line) in body.split_inclusive('\n').enumerate() {
+        if idx == target_line {
+            let line_body = raw_line.trim_end_matches(['\r', '\n']);
+            let col_byte = line_body
+                .char_indices()
+                .nth(target_col)
+                .map_or(line_body.len(), |(b, _)| b);
+            let start = offset + col_byte;
+            let end = line_body[col_byte..]
+                .chars()
+                .next()
+                .map_or(start, |c| start + c.len_utf8());
+            return Some(weavon::ByteSpan::new(
+                weavon::FileId(0),
+                u32::try_from(start).ok()?,
+                u32::try_from(end).ok()?,
+            ));
+        }
+        offset += raw_line.len();
+    }
+    let eof = u32::try_from(offset).ok()?;
+    Some(weavon::ByteSpan::new(weavon::FileId(0), eof, eof))
 }
 
 fn diagnostic(d: &Diagnostic, lines: &Lines<'_>) -> String {
@@ -1736,5 +1773,17 @@ mod tests {
         let valid = bib_entries("@a{\n@article{k,\n  title={Hi}\n}");
         assert_eq!(valid.len(), 1);
         assert_eq!(valid[0].key, "k");
+    }
+
+    #[test]
+    fn bib_parse_error_publishes_real_line_and_column() {
+        let uri = "file:///tmp/broken.bib";
+        let broken = "@article{ok,\n  author = {Ada}\n}\n\n@book{bad,\n  title = {\n";
+        let out = session(&[open(uri, "bibtex", broken)]);
+        assert!(out.contains(r#""code":"E_PARSE""#), "{out}");
+        assert!(
+            !out.contains(r#""start":{"line":0,"character":0},"end":{"line":0,"character":0}"#),
+            "expected non-zero line/column on .bib parse error: {out}"
+        );
     }
 }

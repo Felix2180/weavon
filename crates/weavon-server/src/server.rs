@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -16,6 +17,10 @@ use crate::routes::{self, Scope};
 use crate::{ServerConfig, ServerLimits, v1};
 
 const CONNECTION_WORKERS: usize = 64;
+const HEALTH_WORKERS: usize = 4;
+const MAX_PENDING_IDLE: usize = 1024;
+const IDLE_FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(2);
+const PENDING_POLL_INTERVAL: Duration = Duration::from_millis(2);
 const MIN_WRITE_TIME: Duration = Duration::from_secs(5);
 const CONVERSION_WORKERS: usize = 4;
 const WRITE_GRACE: Duration = Duration::from_millis(100);
@@ -193,6 +198,7 @@ impl Drop for Slot<'_> {
 struct Service {
     shared: Arc<Shared>,
     connections: Workers<Connection>,
+    health: Option<Workers<Connection>>,
     _conversions: Workers<ConversionJob>,
     _preparation: Option<Preparation>,
 }
@@ -202,6 +208,7 @@ impl Service {
         let limits = v1::lua_limits(limits, config)?;
         let preparation = Preparation::start(timeout)?;
         let shared = Arc::new(Shared::new(limits, config));
+        let is_native = config.compat.is_native();
         let config = config.clone();
         let conversions = Workers::start(
             "weavon-conversion",
@@ -229,9 +236,23 @@ impl Service {
                 serve_connection(connection, &state, &jobs);
             },
         )?;
+        let health = if is_native {
+            let state = Arc::clone(&shared);
+            Some(Workers::start(
+                "weavon-health",
+                HEALTH_WORKERS,
+                128 << 10,
+                move |connection| {
+                    serve_health_connection(connection, &state);
+                },
+            )?)
+        } else {
+            None
+        };
         Ok(Self {
             shared,
             connections,
+            health,
             _conversions: conversions,
             _preparation: preparation,
         })
@@ -246,6 +267,42 @@ impl Service {
         result
     }
 
+    fn dispatch_ready(
+        &self,
+        connection: Connection,
+        prefix: &[u8],
+        connections: &SyncSender<Connection>,
+    ) -> io::Result<()> {
+        match connections.try_send(connection) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(connection)) => {
+                if self.shared.compat.is_native()
+                    && is_healthz_probe(prefix)
+                    && let Some(health) = &self.health
+                    && let Ok(sender) = health.sender()
+                {
+                    match sender.try_send(connection) {
+                        Ok(()) => return Ok(()),
+                        Err(TrySendError::Full(connection))
+                        | Err(TrySendError::Disconnected(connection)) => {
+                            self.shared.metrics.reject();
+                            self.shared.metrics.respond(503);
+                            reject_busy(&connection.stream);
+                            return Ok(());
+                        }
+                    }
+                }
+                self.shared.metrics.reject();
+                self.shared.metrics.respond(503);
+                reject_busy(&connection.stream);
+                Ok(())
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                Err(io::Error::other("Connection workers stopped."))
+            }
+        }
+    }
+
     fn accept_until(
         &self,
         listener: &TcpListener,
@@ -253,35 +310,139 @@ impl Service {
         stop: &AtomicBool,
     ) -> io::Result<()> {
         let connections = self.connections.sender()?;
+        let mut pending: VecDeque<PendingConnection> = VecDeque::new();
+        let mut prefix = [0_u8; 32];
         while !stop.load(Ordering::Acquire) {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    let connection = Connection {
-                        stream,
-                        deadline: Deadline::new(timeout),
-                        accepted: Instant::now(),
-                    };
-                    match connections.try_send(connection) {
-                        Ok(()) => {}
-                        Err(TrySendError::Full(connection)) => {
-                            self.shared.metrics.reject();
-                            self.shared.metrics.respond(503);
-                            reject_busy(&connection.stream);
+            let mut made_progress = false;
+            for _ in 0..64 {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        made_progress = true;
+                        let accepted = Instant::now();
+                        let deadline = Deadline::new(timeout);
+                        if timeout.is_zero() {
+                            self.dispatch_ready(
+                                Connection {
+                                    stream,
+                                    deadline,
+                                    accepted,
+                                },
+                                &[],
+                                connections,
+                            )?;
+                            continue;
                         }
-                        Err(TrySendError::Disconnected(_)) => {
-                            return Err(io::Error::other("Connection workers stopped."));
+                        if stream.set_nonblocking(true).is_err() {
+                            continue;
+                        }
+                        match stream.peek(&mut prefix) {
+                            Ok(0) => {}
+                            Ok(n) => {
+                                self.dispatch_ready(
+                                    Connection {
+                                        stream,
+                                        deadline,
+                                        accepted,
+                                    },
+                                    &prefix[..n],
+                                    connections,
+                                )?;
+                            }
+                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                                if pending.len() >= MAX_PENDING_IDLE
+                                    && let Some(evicted) = pending.pop_front()
+                                {
+                                    let _ = evicted.stream.shutdown(Shutdown::Both);
+                                }
+                                pending.push_back(PendingConnection {
+                                    stream,
+                                    deadline,
+                                    accepted,
+                                    idle_deadline: accepted + timeout.min(IDLE_FIRST_BYTE_TIMEOUT),
+                                });
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => {
+                        if !pending.is_empty() {
+                            for _ in 0..16 {
+                                if let Some(evicted) = pending.pop_front() {
+                                    let _ = evicted.stream.shutdown(Shutdown::Both);
+                                }
+                            }
+                            break;
+                        }
+                        return Err(error);
+                    }
+                }
+            }
+            if !pending.is_empty() {
+                let now = Instant::now();
+                let count = pending.len();
+                for _ in 0..count {
+                    let Some(entry) = pending.pop_front() else {
+                        break;
+                    };
+                    match entry.stream.peek(&mut prefix) {
+                        Ok(0) => {
+                            made_progress = true;
+                        }
+                        Ok(n) => {
+                            made_progress = true;
+                            self.dispatch_ready(
+                                Connection {
+                                    stream: entry.stream,
+                                    deadline: entry.deadline,
+                                    accepted: entry.accepted,
+                                },
+                                &prefix[..n],
+                                connections,
+                            )?;
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                            if now >= entry.idle_deadline {
+                                made_progress = true;
+                                self.shared.metrics.timeout();
+                                self.shared.metrics.respond(504);
+                                reject_timeout(&entry.stream);
+                            } else {
+                                pending.push_back(entry);
+                            }
+                        }
+                        Err(_) => {
+                            made_progress = true;
                         }
                     }
                 }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    thread::park_timeout(ACCEPT_INTERVAL)
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => return Err(error),
+            }
+            if !made_progress {
+                let wait = if pending.is_empty() {
+                    ACCEPT_INTERVAL
+                } else {
+                    PENDING_POLL_INTERVAL
+                };
+                thread::park_timeout(wait);
             }
         }
         Ok(())
     }
+}
+
+struct PendingConnection {
+    stream: TcpStream,
+    deadline: Deadline,
+    accepted: Instant,
+    idle_deadline: Instant,
+}
+
+fn is_healthz_probe(prefix: &[u8]) -> bool {
+    prefix.starts_with(b"GET /healthz ")
+        || prefix.starts_with(b"GET /healthz?")
+        || prefix.starts_with(b"HEAD /healthz ")
+        || prefix.starts_with(b"HEAD /healthz?")
 }
 
 struct Preparation(Option<JoinHandle<()>>);
@@ -344,14 +505,14 @@ fn run_conversion(
 ) {
     let cancelled = || job.deadline.remaining().is_zero() || job.cancel.is_cancelled();
     let response = if cancelled() {
-        Response::empty(503)
+        Response::empty(504)
     } else {
         let response = catch_unwind(AssertUnwindSafe(|| {
             run(job.request, job.deadline, &job.cancel)
         }))
         .unwrap_or_else(|_| Response::empty(500));
         if job.cancel.is_cancelled() {
-            Response::empty(503)
+            Response::empty(504)
         } else {
             response
         }
@@ -367,6 +528,59 @@ fn read_error(status: u16, structured: bool) -> Response {
     } else {
         Response::empty(status)
     }
+}
+
+/// Returns the `503 Service Unavailable` response when a server queue or
+/// concurrency limit is full.
+fn busy_response(structured: bool) -> Response {
+    if structured {
+        v1::busy()
+    } else {
+        let mut response = Response::with_body(
+            503,
+            "text/plain; charset=utf-8",
+            "Server busy. Retry later.",
+        );
+        response.headers.push(("Retry-After", "1".into()));
+        response
+    }
+}
+
+/// Fast-path handler for `/healthz` probes when the main connection pool is
+/// saturated. Always closes the connection and refuses non-health requests.
+fn serve_health_connection(connection: Connection, shared: &Shared) {
+    let Connection {
+        stream,
+        deadline,
+        accepted,
+    } = connection;
+    if stream.set_nonblocking(false).is_err() {
+        return;
+    }
+    let short = Deadline::new(deadline.timeout().min(IDLE_FIRST_BYTE_TIMEOUT));
+    let conn_deadline = accepted + deadline.timeout().max(MIN_CONNECTION_LIFETIME);
+    let _in_flight = shared.metrics.enter();
+    let mut reader = RequestReader::new(&stream, short);
+    let Ok(request) = reader.head(false) else {
+        return;
+    };
+    let is_head = request.method == "HEAD";
+    if let Some(response) = metrics::route(&request, &shared.metrics) {
+        shared.metrics.respond(response.status);
+        send(&stream, response, is_head, short, conn_deadline, false);
+        return;
+    }
+    let structured = shared.compat.is_native() && v1::handles(&request.target);
+    shared.metrics.reject();
+    shared.metrics.respond(503);
+    send(
+        &stream,
+        busy_response(structured),
+        is_head,
+        short,
+        conn_deadline,
+        false,
+    );
 }
 
 /// Serves the requests of one connection. An `HTTP/1.1` client can send up
@@ -467,13 +681,13 @@ fn serve_request<'a>(
     let conn_deadline = budgets.conn_deadline;
     let _in_flight = shared.metrics.enter();
     let respond = |status: u16| {
-        if status == 503 {
+        if status == 504 {
             shared.metrics.timeout();
         }
         shared.metrics.respond(status);
     };
     if deadline.remaining().is_zero() {
-        respond(503);
+        respond(504);
         send_timeout(stream, conn_deadline, true);
         return false;
     }
@@ -525,6 +739,7 @@ fn serve_request<'a>(
             keep_alive,
         );
     }
+    let counts_as_conversion = routes::is_conversion_request(&request, native);
     let cancel = CancelToken::new();
     let _registration = shared.jobs.register(&cancel);
     let (response, result) = channel::bounded(1);
@@ -537,9 +752,11 @@ fn serve_request<'a>(
     let response = match jobs.try_send(job) {
         Ok(()) => match result.recv_timeout(deadline.remaining()) {
             Ok(response) => {
-                shared.metrics.convert();
+                if counts_as_conversion {
+                    shared.metrics.convert();
+                }
                 // A job that stops in the queue or by a cancel gives an empty
-                // 503, and a panic gives an empty 500. A `/v1/` request
+                // 504, and a panic gives an empty 500. A `/v1/` request
                 // always gets a JSON error body.
                 if structured && response.status >= 400 && response.body.is_empty() {
                     read_error(response.status, structured)
@@ -551,7 +768,7 @@ fn serve_request<'a>(
                 // Stop the conversion at its next check, so that the worker
                 // does not run past the deadline.
                 cancel.cancel();
-                read_error(503, structured)
+                read_error(504, structured)
             }
         },
         Err(_) => {
@@ -559,7 +776,7 @@ fn serve_request<'a>(
             shared.metrics.respond(503);
             send(
                 stream,
-                read_error(503, structured),
+                busy_response(structured),
                 is_head,
                 deadline,
                 conn_deadline,
@@ -580,8 +797,8 @@ fn serve_request<'a>(
 }
 
 /// Writes the response to a request whose body the server read in full.
-/// With `keep_alive`, a response that is not 503 keeps the connection open;
-/// returns `true` when the write succeeds and the connection stays open.
+/// With `keep_alive`, a response that is not 503 or 504 keeps the connection
+/// open; returns `true` when the write succeeds and the connection stays open.
 fn send_reply(
     stream: &TcpStream,
     response: Response,
@@ -590,7 +807,7 @@ fn send_reply(
     conn_deadline: Instant,
     keep_alive: bool,
 ) -> bool {
-    if !keep_alive || response.status == 503 {
+    if !keep_alive || matches!(response.status, 503 | 504) {
         send(stream, response, head, deadline, conn_deadline, false);
         return false;
     }
@@ -601,7 +818,7 @@ fn send_reply(
     write_response(stream, response, head, write_limit, true).is_ok()
 }
 
-/// Writes a response. A 503 response gets only a short write time.
+/// Writes a response. A 503 or 504 response gets only a short write time.
 fn send(
     stream: &TcpStream,
     response: Response,
@@ -610,7 +827,7 @@ fn send(
     conn_deadline: Instant,
     drain: bool,
 ) {
-    let limit = if response.status == 503 {
+    let limit = if matches!(response.status, 503 | 504) {
         let now = Instant::now();
         let end = (now + WRITE_GRACE).min(conn_deadline);
         let Some(limit) = Deadline::until_from(now, end) else {
@@ -647,7 +864,17 @@ fn write_deadline(deadline: Deadline, conn_deadline: Instant) -> Option<Deadline
 /// stall the accept loop.
 fn reject_busy(mut stream: &TcpStream) {
     if stream.set_nonblocking(true).is_ok() {
-        let _ = stream.write(Response::empty(503).head().as_bytes());
+        let response = busy_response(false);
+        let mut bytes = response.head().into_bytes();
+        bytes.extend_from_slice(&response.body);
+        let _ = stream.write(&bytes);
+    }
+    let _ = stream.shutdown(Shutdown::Write);
+}
+
+fn reject_timeout(mut stream: &TcpStream) {
+    if stream.set_nonblocking(true).is_ok() {
+        let _ = stream.write(Response::empty(504).head().as_bytes());
     }
     let _ = stream.shutdown(Shutdown::Write);
 }
@@ -659,7 +886,7 @@ fn send_timeout(stream: &TcpStream, conn_deadline: Instant, drain: bool) {
         let _ = stream.shutdown(Shutdown::Write);
         return;
     };
-    finish_response(stream, Response::empty(503), false, limit, drain);
+    finish_response(stream, Response::empty(504), false, limit, drain);
 }
 
 fn finish_response(
@@ -816,7 +1043,7 @@ mod tests {
                     while context.check_deadline().is_ok() {
                         thread::park_timeout(Duration::from_millis(1));
                     }
-                    return Response::empty(503);
+                    return Response::empty(504);
                 }
                 Response::empty(200)
             });
@@ -826,7 +1053,7 @@ mod tests {
         let first = submit(&pool, "/slow", Deadline::new(Duration::from_millis(100)));
         started.recv_timeout(wait).unwrap();
         let next = submit(&pool, "/version", Deadline::new(wait));
-        assert_eq!(first.recv_timeout(wait).unwrap().status, 503);
+        assert_eq!(first.recv_timeout(wait).unwrap().status, 504);
         assert_eq!(next.recv_timeout(wait).unwrap().status, 200);
     }
 
@@ -913,7 +1140,7 @@ mod tests {
         serve_connection(connection, &shared, pool.sender().unwrap());
         let mut response = String::new();
         client.read_to_string(&mut response).unwrap();
-        assert!(response.starts_with("HTTP/1.1 503 "), "{response}");
+        assert!(response.starts_with("HTTP/1.1 504 "), "{response}");
         assert!(cancelled.recv_timeout(Duration::from_secs(2)).unwrap());
         assert!(started.elapsed() < Duration::from_secs(3));
         assert_eq!(shared.metrics.timeouts(), 1);
@@ -985,9 +1212,61 @@ mod tests {
         drop(stream);
         let mut response = String::new();
         client.read_to_string(&mut response).unwrap();
-        assert_eq!(
-            response,
-            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        assert!(
+            response.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+            "{response}"
+        );
+        assert!(response.contains("Retry-After: 1\r\n"), "{response}");
+        assert!(
+            response.ends_with("Server busy. Retry later."),
+            "{response}"
+        );
+    }
+
+    #[test]
+    fn full_conversion_queue_returns_503_with_retry_after_and_busy_message() {
+        let (tx, _rx) = channel::bounded::<ConversionJob>(1);
+        let (dummy_tx, _dummy_rx) = channel::bounded(1);
+        assert!(
+            tx.try_send(ConversionJob {
+                request: Request::test_get("/version"),
+                deadline: Deadline::new(Duration::from_secs(5)),
+                cancel: CancelToken::new(),
+                response: dummy_tx,
+            })
+            .is_ok()
+        );
+        let shared = Shared::new(
+            ServerLimits::default(),
+            &ServerConfig::default().with_compat(CompatMode::Native),
+        );
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client
+            .write_all(
+                b"POST /v1/convert?to=html HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\nhi",
+            )
+            .unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        serve_connection(
+            Connection {
+                stream,
+                deadline: Deadline::new(Duration::from_secs(5)),
+                accepted: Instant::now(),
+            },
+            &shared,
+            &tx,
+        );
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        assert!(
+            response.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+            "{response}"
+        );
+        assert!(response.contains("Retry-After: 1\r\n"), "{response}");
+        assert!(
+            response.contains("busy") && !response.contains("in time"),
+            "{response}"
         );
     }
 }

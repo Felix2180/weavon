@@ -4,14 +4,18 @@ use std::collections::BTreeSet;
 use std::io::IsTerminal;
 use weavon::ast::SortCold as _;
 
-use weavon::lint::{LintOptions, lint_document};
+use weavon::lint::{
+    LintOptions, is_known_rule, lint_document, parse_error_line_col, render_lint_sarif,
+};
 use weavon::{
     ByteSpan, Diagnostic, DiagnosticFormat, FileId, Result, Severity, SourceMap, WEAVON_VERSION,
-    render_human, render_json, render_sarif,
+    render_human, render_json,
 };
 
 use super::args::{Arg, Args};
-use super::document::{LoadOptions, load, native_context, write_output};
+use super::document::{
+    LoadOptions, is_stdin, load_bytes, native_context, read_bytes, write_output,
+};
 
 const KNOWN: &str = "from diagnostics disable no-check-files fail-on help";
 
@@ -56,13 +60,19 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                 }
                 "--disable" => {
                     let rules = args.value(&name, value)?;
-                    disabled.extend(
-                        rules
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|rule| !rule.is_empty())
-                            .map(str::to_ascii_uppercase),
-                    );
+                    for rule in rules
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|rule| !rule.is_empty())
+                    {
+                        let code = rule.to_ascii_uppercase();
+                        if !is_known_rule(&code) {
+                            return Err(crate::opt_err_fmt(format_args!(
+                                "weavon lint: unknown rule '{rule}' in --disable. Known rules are W001..W010."
+                            )));
+                        }
+                        disabled.insert(code);
+                    }
                 }
                 "--no-check-files" => {
                     args.flag(&name, value)?;
@@ -93,6 +103,9 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let mut findings = Vec::new();
     for input in &inputs {
         let mut context = native_context();
+        // Suppress raw reader warnings (such as Duplicate identifier) on stderr
+        // because lint emits structured diagnostics in human/json/sarif form.
+        context.set_show_messages(false);
         // The readers record the source span of each node, so that each
         // finding has the exact range of its node.
         context.set_track_source_spans(true);
@@ -100,23 +113,44 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
             from: from.clone(),
             ..LoadOptions::default()
         };
-        let loaded = load(Some(input), &load_options, &mut context)?;
-        let options = LintOptions {
-            base_dir: parent_dir(input),
-            check_local_files: check_files,
-            known_citations: None,
-            disabled_rules: disabled.clone(),
+        let bytes = read_bytes(Some(input), &mut context)?;
+        let file_name = if is_stdin(Some(input)) {
+            ""
+        } else {
+            input.as_str()
         };
-        let diagnostics =
-            lint_document(&loaded.doc, loaded.text.as_deref(), &options, &mut context);
-        let file = loaded.text.as_ref().map(|text| {
-            let name = if input == "-" { "<stdin>" } else { input };
-            sources.add_file(name, text.as_str())
-        });
-        findings.extend(diagnostics.into_iter().map(|mut diagnostic| {
-            move_spans(&mut diagnostic, file);
-            diagnostic
-        }));
+        match load_bytes(&bytes, file_name, &load_options, &mut context) {
+            Ok(loaded) => {
+                let options = LintOptions {
+                    base_dir: parent_dir(input),
+                    check_local_files: check_files,
+                    known_citations: None,
+                    disabled_rules: disabled.clone(),
+                };
+                let diagnostics =
+                    lint_document(&loaded.doc, loaded.text.as_deref(), &options, &mut context);
+                let file = loaded.text.as_ref().map(|text| {
+                    let name = if input == "-" { "<stdin>" } else { input };
+                    sources.add_file(name, text.as_str())
+                });
+                findings.extend(diagnostics.into_iter().map(|mut diagnostic| {
+                    move_spans(&mut diagnostic, file);
+                    diagnostic
+                }));
+            }
+            Err(err @ weavon::Error::Parse(_)) => {
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                let name = if input == "-" { "<stdin>" } else { input };
+                let file = sources.add_file(name, &text);
+                let message = err.to_string();
+                let mut diagnostic = Diagnostic::error("E_PARSE", message.clone());
+                if let Some(span) = span_from_error_message(&message, &text, file) {
+                    diagnostic = diagnostic.with_span(span);
+                }
+                findings.push(diagnostic);
+            }
+            Err(err) => return Err(err),
+        }
     }
     // Sort findings deterministically by (file, start byte / line+col, end byte, code).
     findings.sort_cold_by(|a, b| {
@@ -137,7 +171,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
             render_human(&findings, &sources, std::io::stdout().is_terminal())
         }
         DiagnosticFormat::Json => render_json(&findings, &sources),
-        DiagnosticFormat::Sarif => render_sarif(&findings, &sources, WEAVON_VERSION),
+        DiagnosticFormat::Sarif => render_lint_sarif(&findings, &sources, WEAVON_VERSION),
     };
     write_output(None, text.as_bytes())?;
     Ok(i32::from(
@@ -159,6 +193,35 @@ fn move_spans(diagnostic: &mut Diagnostic, file: Option<FileId>) {
             }
             None => false,
         });
+}
+
+fn span_from_error_message(message: &str, text: &str, file: FileId) -> Option<ByteSpan> {
+    let (line, col) = parse_error_line_col(message)?;
+    let target_line = line.saturating_sub(1) as usize;
+    let target_col = col.saturating_sub(1) as usize;
+    let mut offset = 0usize;
+    for (idx, raw_line) in text.split_inclusive('\n').enumerate() {
+        if idx == target_line {
+            let line_body = raw_line.trim_end_matches(['\r', '\n']);
+            let col_byte = line_body
+                .char_indices()
+                .nth(target_col)
+                .map_or(line_body.len(), |(b, _)| b);
+            let start = offset + col_byte;
+            let end = line_body[col_byte..]
+                .chars()
+                .next()
+                .map_or(start, |c| start + c.len_utf8());
+            return Some(ByteSpan::new(
+                file,
+                u32::try_from(start).ok()?,
+                u32::try_from(end).ok()?,
+            ));
+        }
+        offset += raw_line.len();
+    }
+    let eof = u32::try_from(offset).ok()?;
+    Some(ByteSpan::new(file, eof, eof))
 }
 
 fn parent_dir(input: &str) -> Option<String> {

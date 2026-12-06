@@ -78,6 +78,7 @@ fn clean_blocks(blocks: &mut Vec<Block>, base_url: Option<&str>) {
             }
             mut other => {
                 clean_block(&mut other, base_url);
+                dedup_figure_caption(&mut other);
                 if !is_empty_block(&other) {
                     out.push(other);
                 }
@@ -93,6 +94,30 @@ fn is_empty_block(block: &Block) -> bool {
             .iter()
             .all(|inline| matches!(inline, Inline::Space | Inline::SoftBreak)),
         _ => false,
+    }
+}
+
+/// Unwraps a single-image `Figure` whose caption is empty or duplicates the
+/// image's alt text so `llm-markdown` does not emit the alt text twice.
+fn dedup_figure_caption(block: &mut Block) {
+    let Block::Figure(fig) = block else {
+        return;
+    };
+    let single_image = match fig.2.as_slice() {
+        [Block::Plain(inlines) | Block::Para(inlines)] => match inlines.as_slice() {
+            [Inline::Image(img)] => Some(img),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(img) = single_image else {
+        return;
+    };
+    let alt_text = one_line(&stringify(&img.1));
+    let caption_text = one_line(&weavon_core::shared::stringify_blocks(&fig.1.long));
+    if caption_text.is_empty() || caption_text == alt_text {
+        let image = Inline::Image(img.clone());
+        *block = Block::Para(vec![image]);
     }
 }
 
@@ -456,7 +481,10 @@ fn flatten<'a>(top: usize, block: &'a Block, out: &mut Vec<(usize, &'a Block)>) 
 }
 
 /// Renders one block as clean Markdown.
-fn render(blocks: Vec<Block>, context: &mut Context) -> Result<String> {
+fn render(mut blocks: Vec<Block>, context: &mut Context) -> Result<String> {
+    for block in &mut blocks {
+        dedup_figure_caption(block);
+    }
     let doc = Pandoc {
         meta: Meta::default(),
         blocks,
@@ -570,44 +598,62 @@ fn split_code(
     max_tokens: usize,
     context: &mut Context,
 ) -> Result<Vec<String>> {
+    let render_code = |body: &str, context: &mut Context| {
+        render(vec![Block::code_block(attr.clone(), body.into())], context)
+    };
+    let empty_fence = render_code("", context)?;
+    let fence_tokens = estimate_tokens(&empty_fence);
     let mut parts = Vec::new();
     let mut lines: Vec<&str> = Vec::new();
-    // The fence lines use some tokens of each part.
-    let budget = max_tokens.saturating_sub(4).max(1);
+    let base_budget = max_tokens.saturating_sub(fence_tokens).max(1);
     for line in code.lines() {
-        if estimate_tokens(line) > budget {
+        let single = render_code(line, context)?;
+        if estimate_tokens(&single) > max_tokens {
             if !lines.is_empty() {
-                parts.push(render(
-                    vec![Block::code_block(attr.clone(), lines.join("\n").into())],
-                    context,
-                )?);
+                parts.push(render_code(&lines.join("\n"), context)?);
                 lines.clear();
             }
-            for part in split_chars(line, budget.max(MIN_TOKENS)) {
-                parts.push(render(
-                    vec![Block::code_block(attr.clone(), part.into())],
-                    context,
-                )?);
-            }
+            let mut char_budget = base_budget;
+            let split_parts = loop {
+                let pieces = split_chars(line, char_budget);
+                let mut rendered_pieces = Vec::with_capacity(pieces.len());
+                let mut fits = true;
+                for piece in &pieces {
+                    let rendered = render_code(piece, context)?;
+                    if estimate_tokens(&rendered) > max_tokens && piece.chars().count() > 1 {
+                        fits = false;
+                        break;
+                    }
+                    rendered_pieces.push(rendered);
+                }
+                if fits || char_budget <= 1 {
+                    if !fits {
+                        rendered_pieces.clear();
+                        for piece in split_chars(line, 1) {
+                            rendered_pieces.push(render_code(&piece, context)?);
+                        }
+                    }
+                    break rendered_pieces;
+                }
+                char_budget = (char_budget * 3 / 4).min(char_budget - 1).max(1);
+            };
+            parts.extend(split_parts);
             continue;
         }
-        let mut candidate = lines.join("\n");
-        candidate.push('\n');
-        candidate.push_str(line);
-        if !lines.is_empty() && estimate_tokens(&candidate) > budget {
-            parts.push(render(
-                vec![Block::code_block(attr.clone(), lines.join("\n").into())],
-                context,
-            )?);
-            lines.clear();
+        if !lines.is_empty() {
+            let mut candidate = lines.join("\n");
+            candidate.push('\n');
+            candidate.push_str(line);
+            let rendered_candidate = render_code(&candidate, context)?;
+            if estimate_tokens(&rendered_candidate) > max_tokens {
+                parts.push(render_code(&lines.join("\n"), context)?);
+                lines.clear();
+            }
         }
         lines.push(line);
     }
     if !lines.is_empty() {
-        parts.push(render(
-            vec![Block::code_block(attr.clone(), lines.join("\n").into())],
-            context,
-        )?);
+        parts.push(render_code(&lines.join("\n"), context)?);
     }
     Ok(parts)
 }
@@ -616,46 +662,169 @@ fn split_table(table: &Table, max_tokens: usize, context: &mut Context) -> Resul
     let rows: Vec<_> = table
         .bodies
         .iter()
-        .flat_map(|body| body.body.iter())
+        .flat_map(|body| body.head.iter().chain(body.body.iter()))
         .collect();
     let mut parts = Vec::new();
     let mut group: Vec<weavon_ast::Row> = Vec::new();
-    let render_group = |group: Vec<weavon_ast::Row>, context: &mut Context| {
+    let render_group = |group: Vec<weavon_ast::Row>, include_head: bool, context: &mut Context| {
         let mut part = table.clone();
         part.caption = weavon_ast::Caption::default();
         part.foot = weavon_ast::TableFoot::default();
+        if !include_head {
+            part.head.rows.clear();
+        }
         let mut body = table.bodies.first().cloned().unwrap_or_default();
         body.head.clear();
         body.body = group;
         part.bodies = vec![body];
         render(vec![Block::Table(Box::new(part))], context)
     };
+    let push_group = |group: Vec<weavon_ast::Row>,
+                      parts: &mut Vec<String>,
+                      context: &mut Context|
+     -> Result<()> {
+        if group.is_empty() {
+            return Ok(());
+        }
+        let rendered = render_group(group.clone(), true, context)?;
+        if estimate_tokens(&rendered) <= max_tokens {
+            parts.push(rendered);
+            return Ok(());
+        }
+        if group.len() == 1 {
+            let without_head = render_group(group, false, context)?;
+            if estimate_tokens(&without_head) <= max_tokens {
+                parts.push(without_head);
+            } else {
+                parts.extend(split_words(&rendered, max_tokens));
+            }
+            return Ok(());
+        }
+        parts.extend(split_words(&rendered, max_tokens));
+        Ok(())
+    };
     for row in rows {
         group.push(row.clone());
         if group.len() > 1 {
-            let text = render_group(group.clone(), context)?;
+            let text = render_group(group.clone(), true, context)?;
             if estimate_tokens(&text) > max_tokens {
                 let last = group.pop();
-                parts.push(render_group(std::mem::take(&mut group), context)?);
+                push_group(std::mem::take(&mut group), &mut parts, context)?;
                 group.extend(last);
             }
         }
     }
-    if !group.is_empty() {
-        parts.push(render_group(group, context)?);
-    }
+    push_group(group, &mut parts, context)?;
     Ok(parts)
+}
+
+/// Tokenizes Markdown into whitespace-separated units while keeping complete
+/// inline `[label](url)` links and `![alt](url)` images intact as single units.
+fn markdown_units(text: &str) -> Vec<&str> {
+    let mut units = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && text[i..].starts_with(char::is_whitespace) {
+            i += text[i..].chars().next().map_or(1, char::len_utf8);
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let start = i;
+        while i < bytes.len() && !text[i..].starts_with(char::is_whitespace) {
+            if bytes[i] == b'['
+                && let Some(link_end) = match_markdown_link(text, i)
+            {
+                i = link_end;
+                continue;
+            }
+            i += text[i..].chars().next().map_or(1, char::len_utf8);
+        }
+        if i > start {
+            units.push(&text[start..i]);
+        }
+    }
+    units
+}
+
+fn match_markdown_link(text: &str, open_bracket: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    if bytes.get(open_bracket) != Some(&b'[') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut i = open_bracket;
+    let mut escaped = false;
+    let mut close_bracket = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if b == b'\\' {
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if b == b'[' {
+            depth += 1;
+        } else if b == b']' {
+            depth -= 1;
+            if depth == 0 {
+                close_bracket = Some(i);
+                break;
+            }
+        } else if b == b'\n' {
+            return None;
+        }
+        i += 1;
+    }
+    let close_bracket = close_bracket?;
+    if bytes.get(close_bracket + 1) != Some(&b'(') {
+        return None;
+    }
+    let mut paren_depth = 0usize;
+    let mut j = close_bracket + 1;
+    escaped = false;
+    while j < bytes.len() {
+        let b = bytes[j];
+        if escaped {
+            escaped = false;
+            j += 1;
+            continue;
+        }
+        if b == b'\\' {
+            escaped = true;
+            j += 1;
+            continue;
+        }
+        if b == b'(' {
+            paren_depth += 1;
+        } else if b == b')' {
+            paren_depth -= 1;
+            if paren_depth == 0 {
+                return Some(j + 1);
+            }
+        } else if b == b'\n' {
+            return None;
+        }
+        j += 1;
+    }
+    None
 }
 
 fn split_words(text: &str, max_tokens: usize) -> Vec<String> {
     let max_tokens = max_tokens.max(MIN_TOKENS);
     let mut parts = Vec::new();
     let mut current = String::new();
-    let words = text.split_whitespace().flat_map(|word| {
-        if estimate_tokens(word) > max_tokens {
-            split_chars(word, max_tokens)
+    let words = markdown_units(text).into_iter().flat_map(|unit| {
+        if estimate_tokens(unit) > max_tokens {
+            split_chars(unit, max_tokens)
         } else {
-            vec![word.to_owned()]
+            vec![unit.to_owned()]
         }
     });
     for word in words {
@@ -714,10 +883,33 @@ struct Builder {
 const CHUNK_OVERHEAD: usize = 128;
 
 impl Builder {
+    fn would_exceed(&self, piece: &Piece) -> bool {
+        if self.current.is_empty() {
+            return false;
+        }
+        if self.current_tokens + piece.tokens > self.max_tokens {
+            return true;
+        }
+        let mut joined = self
+            .current
+            .iter()
+            .map(|p| p.markdown.as_str())
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if !piece.markdown.is_empty() {
+            if !joined.is_empty() {
+                joined.push_str("\n\n");
+            }
+            joined.push_str(&piece.markdown);
+        }
+        estimate_tokens(&joined) > self.max_tokens
+    }
+
     fn push(&mut self, piece: Piece, context: &Context) -> Result<()> {
-        if !self.current.is_empty() && self.current_tokens + piece.tokens > self.max_tokens {
+        if self.would_exceed(&piece) {
             self.flush(true, context)?;
-            if self.current_tokens + piece.tokens > self.max_tokens {
+            if self.would_exceed(&piece) {
                 self.current.clear();
                 self.current_tokens = 0;
             }
@@ -807,7 +999,7 @@ impl Builder {
             && last.textual
             && limit > 0
         {
-            let words: Vec<&str> = last.markdown.split_whitespace().collect();
+            let words: Vec<&str> = markdown_units(&last.markdown);
             let mut start = words.len();
             while start > 0
                 && estimate_tokens(&words.get(start - 1..).unwrap_or_default().join(" ")) <= limit
