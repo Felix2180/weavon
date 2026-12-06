@@ -134,7 +134,7 @@ weavon-highlight = { path = "crates/weavon-highlight", version = "0.3.0" }
 weavon-tagsoup-core = { path = "crates/weavon-tagsoup-core", version = "=0.3.0" }
 weavon-tagsoup = { path = "crates/weavon-tagsoup", version = "0.3.0" }
 weavon-embed = { path = "crates/weavon-embed", version = "0.3.0" }
-weavon-server = { path = "crates/weavon-server", version = "0.3.0" }
+weavon-server = { path = "crates/weavon-server", version = "0.3.0", default-features = false }
 weavon-archive = { path = "crates/weavon-archive", version = "0.3.0" }
 weavon-docx = { path = "crates/weavon-docx", version = "0.3.0" }
 weavon-odt = { path = "crates/weavon-odt", version = "0.3.0" }

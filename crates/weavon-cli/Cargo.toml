@@ -47,7 +47,7 @@ weavon-layout = { workspace = true }
 weavon-native = { workspace = true }
 weavon-office = { workspace = true }
 weavon-pdf = { workspace = true }
-weavon-server = { workspace = true, optional = true, default-features = false }
+weavon-server = { workspace = true, optional = true }
 weavon-tabular = { workspace = true }
 weavon-templates = { workspace = true }
 weavon-wasm-filter = { workspace = true }

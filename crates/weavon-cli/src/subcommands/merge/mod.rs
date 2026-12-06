@@ -93,6 +93,7 @@ enum PlannedRow {
 }
 
 /// Outcome of rendering one dataset row.
+#[derive(Debug)]
 struct RowResult {
     index: usize,
     display_path: String,
@@ -340,7 +341,14 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                 }
             }
         }
-        return emit_summary(&dry_results, output_dir, true, cli.json, started);
+        return emit_summary(
+            &dry_results,
+            planned_rows.len(),
+            output_dir,
+            true,
+            cli.json,
+            started,
+        );
     }
 
     // Pre-compile optional custom layout template once for all workers.
@@ -485,6 +493,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         }
     };
 
+    let mut worker_panicked = false;
     if worker_count == 1 {
         run_worker();
     } else {
@@ -502,18 +511,29 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                 run_worker();
             } else {
                 for handle in handles {
-                    let _ = handle.join();
+                    if handle.join().is_err() {
+                        worker_panicked = true;
+                    }
                 }
             }
         });
     }
 
-    let results: Vec<RowResult> = slots
-        .into_iter()
-        .filter_map(|slot| slot.into_inner().ok().flatten())
-        .collect();
+    let results = collect_worker_results(
+        &planned_rows,
+        slots,
+        stop.load(Ordering::Relaxed),
+        worker_panicked,
+    );
 
-    emit_summary(&results, output_dir, false, cli.json, started)
+    emit_summary(
+        &results,
+        planned_rows.len(),
+        output_dir,
+        false,
+        cli.json,
+        started,
+    )
 }
 
 fn parse_args(arguments: &[String]) -> Result<MergeCli> {
@@ -1363,17 +1383,82 @@ fn load_cached_default_template(
     Ok((*compiled).clone())
 }
 
+fn planned_error_result(planned: &PlannedRow, message: &str) -> RowResult {
+    match planned {
+        PlannedRow::Ready(plan) => RowResult {
+            index: plan.index,
+            display_path: plan.display_path.clone(),
+            relative: plan.relative.clone(),
+            format: plan.target_format.clone(),
+            bytes: 0,
+            error: Some(message.to_owned()),
+        },
+        PlannedRow::Failed {
+            index,
+            relative,
+            display_path,
+            format,
+            error,
+        } => RowResult {
+            index: *index,
+            display_path: display_path.clone(),
+            relative: relative.clone(),
+            format: format.clone(),
+            bytes: 0,
+            error: Some(error.clone()),
+        },
+    }
+}
+
+fn collect_worker_results(
+    planned_rows: &[PlannedRow],
+    slots: Vec<Mutex<Option<RowResult>>>,
+    stopped_early: bool,
+    worker_panicked: bool,
+) -> Vec<RowResult> {
+    let mut results = Vec::with_capacity(planned_rows.len());
+    for (planned, slot) in planned_rows.iter().zip(slots) {
+        match slot.into_inner() {
+            Ok(Some(res)) => results.push(res),
+            Err(poisoned) => {
+                if let Some(res) = poisoned.into_inner() {
+                    results.push(res);
+                } else {
+                    results.push(planned_error_result(
+                        planned,
+                        "worker lock poisoned before recording row result",
+                    ));
+                }
+            }
+            Ok(None) if worker_panicked || !stopped_early => {
+                results.push(planned_error_result(
+                    planned,
+                    "worker failed to complete row",
+                ));
+            }
+            Ok(None) => {}
+        }
+    }
+    results
+}
+
 fn emit_summary(
     results: &[RowResult],
+    total_planned: usize,
     output_dir: &str,
     dry_run: bool,
     json: bool,
     started: Instant,
 ) -> Result<i32> {
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let total = results.len();
+    let total = total_planned;
     let rendered = results.iter().filter(|r| r.error.is_none()).count();
-    let failed = total - rendered;
+    let error_count = results.iter().filter(|r| r.error.is_some()).count();
+    let failed = if error_count == 0 && rendered < total {
+        total.saturating_sub(rendered)
+    } else {
+        error_count
+    };
 
     if json {
         let mut out = JsonWriter::pretty(2);
@@ -1399,7 +1484,7 @@ fn emit_summary(
                         }
                     });
                 });
-            if failed > 0 {
+            if error_count > 0 {
                 w.field("errors", |w| {
                     w.array(|w| {
                         for item in results.iter().filter(|r| r.error.is_some()) {
@@ -1443,7 +1528,7 @@ fn emit_summary(
         ));
     }
 
-    Ok(i32::from(failed > 0))
+    Ok(i32::from(failed > 0 || rendered < total))
 }
 
 #[cfg(test)]
@@ -1642,5 +1727,88 @@ mod tests {
             "row 2 must succeed and not be poisoned by rejected row 1"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn merge_summary_counts_planned_rows_on_worker_panic_or_poison() {
+        let make_plan = |index: usize| {
+            PlannedRow::Ready(RowPlan {
+                index,
+                relative: format!("row-{index}.html"),
+                display_path: format!("out/row-{index}.html"),
+                output_path: PathBuf::from(format!("out/row-{index}.html")),
+                target_format: "html".to_owned(),
+                stem: format!("row-{index}"),
+            })
+        };
+        let make_ok = |index: usize| RowResult {
+            index,
+            display_path: format!("out/row-{index}.html"),
+            relative: format!("row-{index}.html"),
+            format: "html".to_owned(),
+            bytes: 32,
+            error: None,
+        };
+
+        // Worker panics and leaves slot 2 empty while slots 0 and 1 succeeded.
+        let planned = vec![make_plan(0), make_plan(1), make_plan(2)];
+        let slots = vec![
+            Mutex::new(Some(make_ok(0))),
+            Mutex::new(Some(make_ok(1))),
+            Mutex::new(None),
+        ];
+        let collected = collect_worker_results(&planned, slots, false, true);
+        assert_eq!(collected.len(), 3);
+        assert!(collected[2].error.is_some());
+        let code = emit_summary(
+            &collected,
+            planned.len(),
+            "out",
+            false,
+            false,
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(code, 1, "worker panic must produce non-zero exit code");
+
+        // Mutex for slot 2 is poisoned without storing a RowResult.
+        let poisoned_slot: Arc<Mutex<Option<RowResult>>> = Arc::new(Mutex::new(None));
+        let slot_for_thread = Arc::clone(&poisoned_slot);
+        let _ = std::thread::spawn(move || {
+            let _guard = slot_for_thread.lock().unwrap();
+            panic!("poison slot");
+        })
+        .join();
+        let poisoned_mutex = Arc::try_unwrap(poisoned_slot).unwrap();
+        let slots_poisoned = vec![
+            Mutex::new(Some(make_ok(0))),
+            Mutex::new(Some(make_ok(1))),
+            poisoned_mutex,
+        ];
+        let collected_poisoned = collect_worker_results(&planned, slots_poisoned, false, true);
+        assert_eq!(collected_poisoned.len(), 3);
+        assert!(collected_poisoned[2].error.is_some());
+        let code_poisoned = emit_summary(
+            &collected_poisoned,
+            planned.len(),
+            "out",
+            false,
+            false,
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(
+            code_poisoned, 1,
+            "poisoned slot must produce non-zero exit code"
+        );
+
+        // Even if the results slice has fewer items than planned, exit code is 1.
+        let partial_ok = vec![make_ok(0), make_ok(1)];
+        let code_partial =
+            emit_summary(&partial_ok, 3, "out", false, false, Instant::now()).unwrap();
+        assert_eq!(
+            code_partial, 1,
+            "incomplete result set must not return exit code 0"
+        );
     }
 }

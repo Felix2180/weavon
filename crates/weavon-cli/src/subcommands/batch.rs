@@ -20,7 +20,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 use weavon::ast::SortCold as _;
 
@@ -1484,13 +1484,95 @@ fn file_identity(_path: &Path) -> Option<FileIdentity> {
     None
 }
 
+/// Completion state of a shared asset copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AssetCopyState {
+    InProgress,
+    Succeeded,
+    Failed(String),
+}
+
+/// Coordinates workers that reference the same copied asset destination.
+struct AssetCopyTracker {
+    state: Mutex<AssetCopyState>,
+    condvar: Condvar,
+}
+
+impl AssetCopyTracker {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(AssetCopyState::InProgress),
+            condvar: Condvar::new(),
+        }
+    }
+
+    fn finish(&self, result: std::result::Result<(), String>) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = match result {
+            Ok(()) => AssetCopyState::Succeeded,
+            Err(msg) => AssetCopyState::Failed(msg),
+        };
+        self.condvar.notify_all();
+    }
+
+    fn wait(&self) -> std::result::Result<(), String> {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            match &*guard {
+                AssetCopyState::InProgress => {
+                    guard = self
+                        .condvar
+                        .wait(guard)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                AssetCopyState::Succeeded => return Ok(()),
+                AssetCopyState::Failed(msg) => return Err(msg.clone()),
+            }
+        }
+    }
+}
+
+/// Ensures waiting workers wake up with an error if the copying worker unwinds.
+struct AssetCopyGuard {
+    tracker: Arc<AssetCopyTracker>,
+    completed: bool,
+}
+
+impl AssetCopyGuard {
+    fn new(tracker: Arc<AssetCopyTracker>) -> Self {
+        Self {
+            tracker,
+            completed: false,
+        }
+    }
+
+    fn finish(mut self, result: std::result::Result<(), String>) {
+        self.completed = true;
+        self.tracker.finish(result);
+    }
+}
+
+impl Drop for AssetCopyGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.tracker
+                .finish(Err("asset copy interrupted before completion".to_owned()));
+        }
+    }
+}
+
 /// Outcome of reserving a copied asset destination in [`OutputPlanner`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AssetReservation {
-    /// Caller owns this destination and should write the asset bytes.
-    Write,
-    /// Identical source file was already reserved for this destination.
-    AlreadyCopied,
+    /// Caller owns this destination and should write the asset bytes and complete the tracker.
+    Write(Arc<AssetCopyTracker>),
+    /// Identical source file was already reserved for this destination; wait for completion.
+    Wait(Arc<AssetCopyTracker>),
 }
 
 /// Shared build output planner that reserves all inputs, document outputs,
@@ -1502,8 +1584,7 @@ struct OutputPlanner {
     inputs_by_id: Vec<(FileIdentity, String, PathBuf)>,
     outputs_by_path: Vec<(String, String)>,
     outputs_by_id: Vec<(FileIdentity, String)>,
-    assets_by_path: Vec<(String, PathBuf)>,
-    assets_by_id: Vec<(FileIdentity, PathBuf)>,
+    assets_by_path: Vec<(String, PathBuf, Arc<AssetCopyTracker>)>,
 }
 
 impl OutputPlanner {
@@ -1627,25 +1708,13 @@ impl OutputPlanner {
                 in_path.display()
             )));
         }
-        if let Some(prev_src) = self
-            .assets_by_path
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, src)| src)
-            .or_else(|| {
-                id.and_then(|fid| {
-                    self.assets_by_id
-                        .iter()
-                        .find(|(i, _)| *i == fid)
-                        .map(|(_, src)| src)
-                })
-            })
+        if let Some((_, prev_src, tracker)) = self.assets_by_path.iter().find(|(k, _, _)| *k == key)
         {
             if prev_src == real_src {
-                return Ok(AssetReservation::AlreadyCopied);
+                return Ok(AssetReservation::Wait(Arc::clone(tracker)));
             }
             return Err(crate::opt_err_fmt(format_args!(
-                "weavon build: colliding assets — '{}' and '{}' both copy to '{}'.",
+                "weavon build: colliding assets, '{}' and '{}' both copy to '{}'.",
                 prev_src.display(),
                 real_src.display(),
                 resolved.display()
@@ -1656,14 +1725,6 @@ impl OutputPlanner {
             .iter()
             .find(|(k, _)| *k == key)
             .map(|(_, r)| r)
-            .or_else(|| {
-                id.and_then(|fid| {
-                    self.outputs_by_id
-                        .iter()
-                        .find(|(i, _)| *i == fid)
-                        .map(|(_, r)| r)
-                })
-            })
         {
             return Err(crate::opt_err_fmt(format_args!(
                 "weavon build: copied asset '{}' collides with {prev}.",
@@ -1671,13 +1732,11 @@ impl OutputPlanner {
             )));
         }
         let role = format!("copied asset '{}'", real_src.display());
-        self.outputs_by_path.push((key.clone(), role.clone()));
-        self.assets_by_path.push((key, real_src.to_path_buf()));
-        if let Some(fid) = id {
-            self.outputs_by_id.push((fid, role));
-            self.assets_by_id.push((fid, real_src.to_path_buf()));
-        }
-        Ok(AssetReservation::Write)
+        let tracker = Arc::new(AssetCopyTracker::new());
+        self.outputs_by_path.push((key.clone(), role));
+        self.assets_by_path
+            .push((key, real_src.to_path_buf(), Arc::clone(&tracker)));
+        Ok(AssetReservation::Write(tracker))
     }
 }
 
@@ -3060,10 +3119,11 @@ fn run_conversion_batch_inner(
         }
     }
     if converted > 0 {
+        let manifest_input_roots = batch_input_roots(&inputs);
         mark_weavon_output_dir(&approved_output_root, None);
         record_generated_outputs(
             &approved_output_root,
-            &allowed_asset_roots,
+            &manifest_input_roots,
             &written_outputs,
         );
     }
@@ -3098,10 +3158,7 @@ fn run_conversion_batch_inner(
     Ok(i32::from(failed > 0 || converted < jobs.len()))
 }
 
-fn batch_allowed_asset_roots(settings: &Settings, inputs: &[String]) -> Vec<PathBuf> {
-    if settings.sandbox {
-        return Vec::new();
-    }
+fn batch_input_roots(inputs: &[String]) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     let mut push_root = |path: &Path| {
         if let Ok(canonical) = std::fs::canonicalize(path)
@@ -3127,9 +3184,20 @@ fn batch_allowed_asset_roots(settings: &Settings, inputs: &[String]) -> Vec<Path
             }
         }
     }
+    roots
+}
+
+fn batch_allowed_asset_roots(settings: &Settings, inputs: &[String]) -> Vec<PathBuf> {
+    if settings.sandbox {
+        return Vec::new();
+    }
+    let mut roots = batch_input_roots(inputs);
     for dir in &settings.resource_path {
-        if !dir.is_empty() {
-            push_root(Path::new(dir));
+        if !dir.is_empty()
+            && let Ok(canonical) = std::fs::canonicalize(Path::new(dir))
+            && !roots.contains(&canonical)
+        {
+            roots.push(canonical);
         }
     }
     roots
@@ -3353,10 +3421,7 @@ pub(super) fn output_extension(format: &str) -> &str {
 /// pattern gives the files that match it.
 fn expand_inputs(inputs: &[String], output_dir: &Path, target_extension: &str) -> Result<Vec<Job>> {
     let skip = resolve_real_path(output_dir).ok();
-    let generated_manifest = skip
-        .as_deref()
-        .map(load_generated_manifest)
-        .unwrap_or_default();
+    let generated_manifest = skip.as_deref().and_then(load_generated_manifest);
     let mut jobs = Vec::new();
     // The file inputs, by job index. They keep their path below the
     // longest common folder of all file inputs.
@@ -3393,7 +3458,11 @@ fn expand_inputs(inputs: &[String], output_dir: &Path, target_extension: &str) -
                 // Only skip files that are demonstrably prior Weavon build outputs
                 // (never dropping authored files whose output path would collide).
                 if is_target_ext
-                    && is_generated_weavon_output(Path::new(&full), &generated_manifest)
+                    && is_generated_weavon_output(
+                        Path::new(&full),
+                        skip.as_deref(),
+                        generated_manifest.as_ref(),
+                    )
                 {
                     continue;
                 }
@@ -3424,27 +3493,74 @@ fn expand_inputs(inputs: &[String], output_dir: &Path, target_extension: &str) -
 
 const GENERATED_MANIFEST: &str = ".weavon-generated";
 
-fn load_generated_manifest(output_root: &Path) -> BTreeMap<String, String> {
-    let manifest_path = output_root.join(GENERATED_MANIFEST);
-    let Ok(meta) = std::fs::symlink_metadata(&manifest_path) else {
-        return BTreeMap::new();
-    };
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > (1 << 20) {
-        return BTreeMap::new();
+#[derive(Debug, Clone)]
+struct ManifestEntry {
+    path: String,
+    hash: String,
+}
+
+#[derive(Debug, Default)]
+struct GeneratedManifest {
+    entries: BTreeMap<String, ManifestEntry>,
+}
+
+fn manifest_lookup_key(stored_path: &str) -> String {
+    let normalized = stored_path.replace('\\', "/");
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        normalized.to_lowercase()
     }
-    let Ok(text) = std::fs::read_to_string(&manifest_path) else {
-        return BTreeMap::new();
-    };
-    let mut map = BTreeMap::new();
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        normalized
+    }
+}
+
+fn manifest_stored_path(output_root: &Path, resolved: &Path) -> String {
+    match resolved.strip_prefix(output_root) {
+        Ok(rel) if !rel.as_os_str().is_empty() => rel.to_string_lossy().replace('\\', "/"),
+        _ => resolved.to_string_lossy().into_owned(),
+    }
+}
+
+fn manifest_entry_path(output_root: &Path, stored_path: &str) -> PathBuf {
+    let path = Path::new(stored_path);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        output_root.join(path)
+    }
+}
+
+fn load_generated_manifest(output_root: &Path) -> Option<GeneratedManifest> {
+    let manifest_path = output_root.join(GENERATED_MANIFEST);
+    let meta = std::fs::symlink_metadata(&manifest_path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > (1 << 20) {
+        return None;
+    }
+    let text = std::fs::read_to_string(&manifest_path).ok()?;
+    let mut entries = BTreeMap::new();
     for line in text.lines() {
-        if let Some((hash, path_key)) = line.split_once('\t')
+        if let Some((hash, raw_path)) = line.split_once('\t')
             && hash.len() == 64
-            && !path_key.is_empty()
+            && !raw_path.is_empty()
         {
-            map.insert(path_key.to_owned(), hash.to_owned());
+            let stored = if Path::new(raw_path).is_absolute() {
+                manifest_stored_path(output_root, Path::new(raw_path))
+            } else {
+                raw_path.replace('\\', "/")
+            };
+            let key = manifest_lookup_key(&stored);
+            entries.insert(
+                key,
+                ManifestEntry {
+                    path: stored,
+                    hash: hash.to_owned(),
+                },
+            );
         }
     }
-    map
+    Some(GeneratedManifest { entries })
 }
 
 fn record_generated_outputs(
@@ -3464,38 +3580,47 @@ fn record_generated_outputs(
     {
         return;
     }
-    let mut entries = load_generated_manifest(output_root);
-    entries.retain(|path_key, recorded_hash| {
-        hash_file_content(Path::new(path_key))
-            .is_some_and(|current_hash| current_hash == *recorded_hash)
+    let mut entries = load_generated_manifest(output_root)
+        .map(|manifest| manifest.entries)
+        .unwrap_or_default();
+    entries.retain(|_, entry| {
+        let target = manifest_entry_path(output_root, &entry.path);
+        hash_file_content(&target).is_some_and(|current_hash| current_hash == entry.hash)
     });
     for out in written_outputs {
         let resolved = resolve_real_path(out).unwrap_or_else(|_| out.clone());
         if let Some(hash) = hash_file_content(&resolved) {
-            entries.insert(resolved.to_string_lossy().to_lowercase(), hash);
+            let stored = manifest_stored_path(output_root, &resolved);
+            let key = manifest_lookup_key(&stored);
+            entries.insert(key, ManifestEntry { path: stored, hash });
         }
     }
     let mut body = String::new();
-    for (path_key, hash) in &entries {
-        let _ = writeln!(body, "{hash}\t{path_key}");
+    for entry in entries.values() {
+        let _ = writeln!(body, "{}\t{}", entry.hash, entry.path);
     }
     let _ = write_bytes_atomic(&manifest_path, body.as_bytes());
 }
 
-fn is_generated_weavon_output(path: &Path, manifest: &BTreeMap<String, String>) -> bool {
-    if is_generated_weavon_html(path) {
-        return true;
+fn is_generated_weavon_output(
+    path: &Path,
+    output_root: Option<&Path>,
+    manifest: Option<&GeneratedManifest>,
+) -> bool {
+    if let Some(manifest) = manifest {
+        let Ok(resolved) = resolve_real_path(path) else {
+            return false;
+        };
+        let stored = match output_root {
+            Some(root) => manifest_stored_path(root, &resolved),
+            None => resolved.to_string_lossy().into_owned(),
+        };
+        let key = manifest_lookup_key(&stored);
+        return manifest.entries.get(&key).is_some_and(|entry| {
+            hash_file_content(&resolved).as_deref() == Some(entry.hash.as_str())
+        });
     }
-    if manifest.is_empty() {
-        return false;
-    }
-    let Ok(resolved) = resolve_real_path(path) else {
-        return false;
-    };
-    let key = resolved.to_string_lossy().to_lowercase();
-    manifest
-        .get(&key)
-        .is_some_and(|recorded| hash_file_content(&resolved).as_deref() == Some(recorded.as_str()))
+    is_generated_weavon_html(path)
 }
 
 fn is_generated_weavon_html(path: &Path) -> bool {
@@ -3639,9 +3764,8 @@ fn collect_chapter_anchor(
             if first_heading.is_none() {
                 first_heading = Some(unique_id.clone());
             }
-            let base_key = base.to_ascii_lowercase();
-            if !heading_ids.iter().any(|(k, _)| *k == base_key) {
-                heading_ids.push((base_key, unique_id));
+            if !heading_ids.iter().any(|(k, _)| *k == base) {
+                heading_ids.push((base, unique_id));
             }
         }
     }
@@ -3679,9 +3803,8 @@ fn rewrite_book_markdown_links(doc: &mut Pandoc, chapter_anchors: &[ChapterAncho
                     && hash_pos + 1 < suffix.len()
                 {
                     let frag = &suffix[hash_pos + 1..];
-                    let frag_key = frag.to_ascii_lowercase();
                     if let Some((_, resolved_id)) =
-                        ch.heading_ids.iter().find(|(orig, _)| *orig == frag_key)
+                        ch.heading_ids.iter().find(|(orig, _)| *orig == frag)
                     {
                         target.url = format!("#{resolved_id}").into();
                     } else {
@@ -3814,16 +3937,37 @@ fn copy_referenced_local_assets(
             guard.reserve_asset(&dest, &real_src, approved_output_root)
         };
         match reservation {
-            Ok(AssetReservation::Write) => match std::fs::read(&real_src) {
-                Ok(bytes) => {
-                    if let Err(err) = write_bytes_atomic(&dest, &bytes) {
-                        first_error = Some(err);
+            Ok(AssetReservation::Write(tracker)) => {
+                let guard = AssetCopyGuard::new(tracker);
+                match std::fs::read(&real_src) {
+                    Ok(bytes) => {
+                        if let Err(err) = write_bytes_atomic(&dest, &bytes) {
+                            let msg = err.to_string();
+                            guard.finish(Err(msg));
+                            first_error = Some(err);
+                            return;
+                        }
+                        guard.finish(Ok(()));
+                    }
+                    Err(err) => {
+                        let io_err =
+                            weavon::error::io_error(&real_src.to_string_lossy(), "readAsset", &err);
+                        let msg = io_err.to_string();
+                        guard.finish(Err(msg));
+                        first_error = Some(io_err);
                         return;
                     }
                 }
-                Err(_) => return,
-            },
-            Ok(AssetReservation::AlreadyCopied) => {}
+            }
+            Ok(AssetReservation::Wait(tracker)) => {
+                if let Err(msg) = tracker.wait() {
+                    first_error = Some(crate::app_err_fmt(format_args!(
+                        "weavon build: failed to copy shared asset '{}': {msg}",
+                        dest.display()
+                    )));
+                    return;
+                }
+            }
             Err(err) => {
                 first_error = Some(err);
                 return;
@@ -4361,5 +4505,134 @@ mod tests {
             err.to_string().contains("-z"),
             "expected error naming -z, got: {err}"
         );
+    }
+
+    #[test]
+    fn asset_copy_tracker_propagates_failure_and_hardlinks_are_not_collapsed() {
+        let dir =
+            std::env::temp_dir().join(format!("weavon-asset-dedup-outcome-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src_dir = dir.join("src");
+        let out_dir = dir.join("out");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let approved = resolve_real_path(&out_dir).unwrap();
+
+        let src_logo = src_dir.join("logo.png");
+        std::fs::write(&src_logo, b"NEW_LOGO_BYTES").unwrap();
+        let real_src = std::fs::canonicalize(&src_logo).unwrap();
+
+        // Pre-existing hardlinked destinations share an inode, so both distinct
+        // paths must receive Write reservations rather than collapsing by inode.
+        let dest_a = out_dir.join("a.png");
+        let dest_b = out_dir.join("b.png");
+        std::fs::write(&dest_a, b"STALE_BYTES").unwrap();
+        std::fs::hard_link(&dest_a, &dest_b).unwrap();
+
+        let mut planner = OutputPlanner::default();
+        let res_a = planner
+            .reserve_asset(&dest_a, &real_src, &approved)
+            .unwrap();
+        assert!(matches!(res_a, AssetReservation::Write(_)));
+        let res_b = planner
+            .reserve_asset(&dest_b, &real_src, &approved)
+            .unwrap();
+        assert!(
+            matches!(res_b, AssetReservation::Write(_)),
+            "distinct hardlinked destination path must not be skipped"
+        );
+
+        // Second reservation for the same destination path waits for the first
+        // writer's outcome and receives its failure if the write fails.
+        let shared_dest = out_dir.join("shared.png");
+        let first = planner
+            .reserve_asset(&shared_dest, &real_src, &approved)
+            .unwrap();
+        let second = planner
+            .reserve_asset(&shared_dest, &real_src, &approved)
+            .unwrap();
+        let AssetReservation::Write(writer_tracker) = first else {
+            panic!("expected Write reservation for first worker");
+        };
+        let AssetReservation::Wait(waiter_tracker) = second else {
+            panic!("expected Wait reservation for second worker");
+        };
+        let waiter = std::thread::spawn(move || waiter_tracker.wait());
+        let guard = AssetCopyGuard::new(writer_tracker);
+        guard.finish(Err("simulated write failure".to_owned()));
+        let wait_err = waiter.join().unwrap().unwrap_err();
+        assert!(
+            wait_err.contains("simulated write failure"),
+            "waiting worker should observe failure, got: {wait_err}"
+        );
+
+        // Dropping an unfinished guard also wakes waiters with an error.
+        let dropped_dest = out_dir.join("dropped.png");
+        let AssetReservation::Write(drop_writer) = planner
+            .reserve_asset(&dropped_dest, &real_src, &approved)
+            .unwrap()
+        else {
+            panic!("expected Write reservation");
+        };
+        let AssetReservation::Wait(drop_waiter) = planner
+            .reserve_asset(&dropped_dest, &real_src, &approved)
+            .unwrap()
+        else {
+            panic!("expected Wait reservation");
+        };
+        let guard = AssetCopyGuard::new(drop_writer);
+        drop(guard);
+        assert!(drop_waiter.wait().is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn book_chapter_anchors_preserve_case_sensitive_fragment_ids() {
+        let mut used = HashSet::new();
+        let ch1_blocks = vec![
+            Block::header(
+                1,
+                weavon::ast::Attr::new("Intro", vec![], vec![]),
+                vec![Inline::Str("Upper".into())],
+            ),
+            Block::header(
+                2,
+                weavon::ast::Attr::new("intro", vec![], vec![]),
+                vec![Inline::Str("Lower".into())],
+            ),
+        ];
+        let ch2_blocks = ch1_blocks.clone();
+        let a1 = collect_chapter_anchor("ch1.md", ".", 0, &ch1_blocks, &mut used);
+        let a2 = collect_chapter_anchor("ch2.md", ".", 1, &ch2_blocks, &mut used);
+
+        let mut doc = Pandoc {
+            meta: Default::default(),
+            blocks: vec![Block::Para(vec![
+                Inline::link(
+                    weavon::ast::Attr::default(),
+                    vec![Inline::Str("Upper".into())],
+                    weavon::ast::Target::new("ch2.md#Intro", ""),
+                ),
+                Inline::Space,
+                Inline::link(
+                    weavon::ast::Attr::default(),
+                    vec![Inline::Str("Lower".into())],
+                    weavon::ast::Target::new("ch2.md#intro", ""),
+                ),
+            ])],
+        };
+        rewrite_book_markdown_links(&mut doc, &[a1, a2]);
+        let Block::Para(inlines) = &doc.blocks[0] else {
+            panic!("expected Para");
+        };
+        let Inline::Link(upper_link) = &inlines[0] else {
+            panic!("expected first Link");
+        };
+        let Inline::Link(lower_link) = &inlines[2] else {
+            panic!("expected second Link");
+        };
+        assert_eq!(upper_link.2.url.as_str(), "#Intro-1");
+        assert_eq!(lower_link.2.url.as_str(), "#intro-1");
     }
 }

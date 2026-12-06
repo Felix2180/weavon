@@ -84,6 +84,10 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let canonical_doc_dir = std::fs::canonicalize(doc_dir).map_err(|error| {
         weavon::error::io_error(&doc_dir.to_string_lossy(), "canonicalize", &error)
     })?;
+    #[cfg(unix)]
+    let doc_dir_fd = open_doc_dir_fd(&canonical_doc_dir).map_err(|error| {
+        weavon::error::io_error(&canonical_doc_dir.to_string_lossy(), "open", &error)
+    })?;
 
     // Start the underlying preview watcher/renderer on an internal loopback port,
     // then expose the user-facing loopback listener that serves confined local
@@ -123,6 +127,9 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
 
     let state = Arc::new(ProxyState {
         backend_addr,
+        #[cfg(unix)]
+        doc_dir_fd,
+        #[cfg(not(unix))]
         doc_dir: canonical_doc_dir,
         format: format.0,
         active_threads: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -151,6 +158,9 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
 #[cfg(feature = "server")]
 struct ProxyState {
     backend_addr: std::net::SocketAddr,
+    #[cfg(unix)]
+    doc_dir_fd: std::os::fd::OwnedFd,
+    #[cfg(not(unix))]
     doc_dir: std::path::PathBuf,
     format: weavon_server::PreviewFormat,
     active_threads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -463,7 +473,7 @@ fn handle_connection(mut client: std::net::TcpStream, state: &ProxyState) {
             proxy_passthrough(client, &req, state, deadline);
         }
         ("GET", asset_path) => {
-            serve_local_asset(&mut client, asset_path, &state.doc_dir);
+            serve_local_asset(&mut client, asset_path, state);
         }
         _ => {
             let _ = write_http_response(&mut client, 404, &[], b"not found");
@@ -737,16 +747,17 @@ fn asset_mime(path: &std::path::Path) -> Option<&'static str> {
     }
 }
 
-/// Opens and reads `raw_path` strictly inside `canonical_doc_dir` without
-/// symlink-swap TOCTOU, blocking `..`, backslashes, NUL bytes, drive prefixes,
-/// symlinks, non-regular files (directories, FIFOs, devices), and oversized files.
-#[cfg(feature = "server")]
-fn open_and_read_confined_asset(
-    raw_path: &str,
-    canonical_doc_dir: &std::path::Path,
-) -> std::result::Result<(Vec<u8>, &'static str), u16> {
-    use std::io::Read as _;
+#[cfg(all(feature = "server", unix))]
+fn open_doc_dir_fd(canonical_doc_dir: &std::path::Path) -> std::io::Result<std::os::fd::OwnedFd> {
+    use nix::fcntl::{OFlag, open};
+    use nix::sys::stat::Mode;
 
+    let dir_flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    open(canonical_doc_dir, dir_flags, Mode::empty()).map_err(std::io::Error::from)
+}
+
+#[cfg(feature = "server")]
+fn parse_confined_segments(raw_path: &str) -> std::result::Result<(String, Vec<String>), u16> {
     let decoded = percent_decode_path(raw_path).ok_or(400u16)?;
     let rel = decoded.strip_prefix('/').unwrap_or(&decoded);
     if rel.is_empty() || rel.contains('\0') || rel.contains('\\') {
@@ -757,77 +768,18 @@ fn open_and_read_confined_asset(
         if seg.is_empty() || seg == "." || seg == ".." || (idx == 0 && seg.contains(':')) {
             return Err(403);
         }
-        segments.push(seg);
+        segments.push(seg.to_owned());
     }
-    let last = *segments.last().ok_or(403u16)?;
+    let last = segments.last().cloned().ok_or(403u16)?;
+    Ok((last, segments))
+}
 
-    #[cfg(unix)]
-    let file = {
-        use nix::errno::Errno;
-        use nix::fcntl::{OFlag, open, openat};
-        use nix::sys::stat::Mode;
-
-        let dir_flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
-        let mut dir_fd = open(canonical_doc_dir, dir_flags, Mode::empty()).map_err(|_| 404u16)?;
-        let step_flags =
-            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
-        for &seg in &segments[..segments.len() - 1] {
-            dir_fd = openat(&dir_fd, seg, step_flags, Mode::empty()).map_err(|err| match err {
-                Errno::ELOOP => 403u16,
-                Errno::ENOENT | Errno::ENOTDIR => 404u16,
-                _ => 403u16,
-            })?;
-        }
-        let file_flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
-        let open_leaf = || openat(&dir_fd, last, file_flags, Mode::empty());
-        let fd = match open_leaf() {
-            Ok(fd) => fd,
-            #[cfg(target_os = "macos")]
-            Err(err) if err == Errno::from_raw(93) => match open_leaf() {
-                Ok(fd) => fd,
-                Err(retry) if retry == Errno::from_raw(93) => {
-                    use nix::fcntl::AtFlags;
-                    use nix::sys::stat::{SFlag, fstatat};
-                    let st =
-                        fstatat(&dir_fd, last, AtFlags::AT_SYMLINK_NOFOLLOW).map_err(|_| 403u16)?;
-                    if !SFlag::from_bits_truncate(st.st_mode).contains(SFlag::S_IFREG) {
-                        return Err(403);
-                    }
-                    openat(
-                        &dir_fd,
-                        last,
-                        OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-                        Mode::empty(),
-                    )
-                    .map_err(|_| 403u16)?
-                }
-                Err(Errno::ELOOP) => return Err(403),
-                Err(Errno::ENOENT | Errno::ENOTDIR | Errno::EISDIR) => return Err(404),
-                Err(_) => return Err(403),
-            },
-            Err(Errno::ELOOP) => return Err(403),
-            Err(Errno::ENOENT | Errno::ENOTDIR | Errno::EISDIR) => return Err(404),
-            Err(_) => return Err(403),
-        };
-        std::fs::File::from(fd)
-    };
-
-    #[cfg(not(unix))]
-    let file = {
-        let mut candidate = canonical_doc_dir.to_path_buf();
-        for seg in &segments {
-            candidate.push(seg);
-            let lmeta = std::fs::symlink_metadata(&candidate).map_err(|_| 404u16)?;
-            if lmeta.file_type().is_symlink() {
-                return Err(403);
-            }
-        }
-        let canonical = std::fs::canonicalize(&candidate).map_err(|_| 404u16)?;
-        if !canonical.starts_with(canonical_doc_dir) {
-            return Err(403);
-        }
-        std::fs::File::open(&canonical).map_err(|_| 404u16)?
-    };
+#[cfg(feature = "server")]
+fn read_verified_asset_file(
+    file: std::fs::File,
+    last: &str,
+) -> std::result::Result<(Vec<u8>, &'static str), u16> {
+    use std::io::Read as _;
 
     let meta = file.metadata().map_err(|_| 404u16)?;
     if meta.is_dir() {
@@ -850,13 +802,116 @@ fn open_and_read_confined_asset(
     Ok((bytes, mime))
 }
 
-#[cfg(feature = "server")]
-fn serve_local_asset(
-    client: &mut std::net::TcpStream,
+/// Opens and reads `raw_path` strictly inside an already-opened root directory
+/// handle on Unix without reopening the root path, following symlinks, or
+/// blocking on FIFOs or device nodes.
+#[cfg(all(feature = "server", unix))]
+fn open_and_read_confined_asset_fd(
+    raw_path: &str,
+    root_fd: std::os::fd::BorrowedFd<'_>,
+) -> std::result::Result<(Vec<u8>, &'static str), u16> {
+    use nix::errno::Errno;
+    use nix::fcntl::{OFlag, openat};
+    use nix::sys::stat::Mode;
+    use std::os::fd::AsFd as _;
+
+    let (last, segments) = parse_confined_segments(raw_path)?;
+    let step_flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    let mut owned_dir: Option<std::os::fd::OwnedFd> = None;
+    for seg in &segments[..segments.len() - 1] {
+        let parent = owned_dir.as_ref().map_or(root_fd, |fd| fd.as_fd());
+        let next =
+            openat(parent, seg.as_str(), step_flags, Mode::empty()).map_err(|err| match err {
+                Errno::ELOOP => 403u16,
+                Errno::ENOENT | Errno::ENOTDIR => 404u16,
+                _ => 403u16,
+            })?;
+        owned_dir = Some(next);
+    }
+    let parent = owned_dir.as_ref().map_or(root_fd, |fd| fd.as_fd());
+    let file_flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
+    let open_leaf = || openat(parent, last.as_str(), file_flags, Mode::empty());
+    let fd = match open_leaf() {
+        Ok(fd) => fd,
+        #[cfg(target_os = "macos")]
+        Err(err) if err == Errno::from_raw(93) => {
+            // Retry with O_NONBLOCK preserved so a FIFO swapped into place
+            // before open can never block the worker thread.
+            let mut result = Err(err);
+            for _ in 0..2 {
+                result = open_leaf();
+                if !matches!(result, Err(e) if e == Errno::from_raw(93)) {
+                    break;
+                }
+            }
+            match result {
+                Ok(fd) => fd,
+                Err(Errno::ELOOP) => return Err(403),
+                Err(Errno::ENOENT | Errno::ENOTDIR | Errno::EISDIR) => return Err(404),
+                Err(_) => return Err(403),
+            }
+        }
+        Err(Errno::ELOOP) => return Err(403),
+        Err(Errno::ENOENT | Errno::ENOTDIR | Errno::EISDIR) => return Err(404),
+        Err(_) => return Err(403),
+    };
+    let file = std::fs::File::from(fd);
+    read_verified_asset_file(file, &last)
+}
+
+/// Opens and reads `raw_path` strictly inside `canonical_doc_dir` without
+/// symlink-swap TOCTOU, blocking `..`, backslashes, NUL bytes, drive prefixes,
+/// symlinks, non-regular files (directories, FIFOs, devices), and oversized files.
+#[cfg(all(feature = "server", any(not(unix), test)))]
+fn open_and_read_confined_asset(
     raw_path: &str,
     canonical_doc_dir: &std::path::Path,
-) {
-    let (bytes, mime) = match open_and_read_confined_asset(raw_path, canonical_doc_dir) {
+) -> std::result::Result<(Vec<u8>, &'static str), u16> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd as _;
+        let root_fd = open_doc_dir_fd(canonical_doc_dir).map_err(|_| 404u16)?;
+        open_and_read_confined_asset_fd(raw_path, root_fd.as_fd())
+    }
+
+    #[cfg(not(unix))]
+    {
+        let (last, segments) = parse_confined_segments(raw_path)?;
+        let mut candidate = canonical_doc_dir.to_path_buf();
+        for (idx, seg) in segments.iter().enumerate() {
+            candidate.push(seg);
+            let lmeta = std::fs::symlink_metadata(&candidate).map_err(|_| 404u16)?;
+            if lmeta.file_type().is_symlink() {
+                return Err(403);
+            }
+            if idx + 1 == segments.len() {
+                if lmeta.is_dir() {
+                    return Err(404);
+                }
+                if !lmeta.file_type().is_file() {
+                    return Err(403);
+                }
+            }
+        }
+        let canonical = std::fs::canonicalize(&candidate).map_err(|_| 404u16)?;
+        if !canonical.starts_with(canonical_doc_dir) {
+            return Err(403);
+        }
+        let file = std::fs::File::open(&canonical).map_err(|_| 404u16)?;
+        read_verified_asset_file(file, &last)
+    }
+}
+
+#[cfg(feature = "server")]
+fn serve_local_asset(client: &mut std::net::TcpStream, raw_path: &str, state: &ProxyState) {
+    #[cfg(unix)]
+    let opened = {
+        use std::os::fd::AsFd as _;
+        open_and_read_confined_asset_fd(raw_path, state.doc_dir_fd.as_fd())
+    };
+    #[cfg(not(unix))]
+    let opened = open_and_read_confined_asset(raw_path, &state.doc_dir);
+    let (bytes, mime) = match opened {
         Ok(pair) => pair,
         Err(status) => {
             let msg = if status == 403 {
@@ -1060,5 +1115,45 @@ mod tests {
         );
         drop(server);
         let _ = client_thread.join();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pinned_root_fd_rejects_symlink_root_and_nonblocking_fifo() {
+        use std::os::fd::AsFd as _;
+
+        let base =
+            std::env::temp_dir().join(format!("weavon-preview-root-fd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let doc_dir = base.join("doc");
+        let img_dir = doc_dir.join("img");
+        std::fs::create_dir_all(&img_dir).unwrap();
+        std::fs::write(img_dir.join("ok.png"), b"\x89PNG").unwrap();
+
+        let sym_root = base.join("doc_link");
+        std::os::unix::fs::symlink(&doc_dir, &sym_root).unwrap();
+        assert!(
+            open_doc_dir_fd(&sym_root).is_err(),
+            "open_doc_dir_fd must refuse symlink root"
+        );
+
+        let canonical = std::fs::canonicalize(&doc_dir).unwrap();
+        let root_fd = open_doc_dir_fd(&canonical).unwrap();
+        let (bytes, mime) =
+            open_and_read_confined_asset_fd("/img/ok.png", root_fd.as_fd()).unwrap();
+        assert_eq!(bytes, b"\x89PNG");
+        assert_eq!(mime, "image/png");
+
+        let fifo = doc_dir.join("pipe.png");
+        nix::unistd::mkfifo(
+            &fifo,
+            nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+        )
+        .unwrap();
+        assert_eq!(
+            open_and_read_confined_asset_fd("/pipe.png", root_fd.as_fd()),
+            Err(403)
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

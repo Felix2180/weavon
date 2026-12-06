@@ -1300,3 +1300,246 @@ fn mcp_rejects_empty_token() {
         );
     }
 }
+
+#[test]
+fn inplace_build_manifest_protects_edited_html_preserves_casing_and_works_in_sandbox() {
+    let work = Work::new("inplace-manifest-sol-fixes");
+
+    // 1. Generated HTML edited while preserving `<meta name="generator" content="weavon ...">`
+    //    must still be protected on the next build with and without `--clean-output`.
+    work.write("edit/note.md", "# Note\n\nOriginal paragraph.\n");
+    let edit_dir = work.path("edit");
+    let r1 = run_in(
+        &edit_dir,
+        &["build", ".", "--output-dir", ".", "--standalone"],
+    );
+    assert_eq!(r1.code, 0, "{}", r1.stderr);
+    let generated_html = fs::read_to_string(edit_dir.join("note.html")).unwrap();
+    assert!(
+        generated_html.contains("<meta name=\"generator\" content=\"weavon "),
+        "expected generator meta tag in generated HTML: {generated_html}"
+    );
+    let edited_html = generated_html.replace("Original paragraph.", "Hand edited paragraph.");
+    fs::write(edit_dir.join("note.html"), &edited_html).unwrap();
+
+    let r2 = run_in(
+        &edit_dir,
+        &["build", ".", "--output-dir", ".", "--standalone"],
+    );
+    assert_ne!(
+        r2.code, 0,
+        "edited HTML keeping generator meta tag must be protected without --clean-output"
+    );
+    assert_eq!(
+        fs::read_to_string(edit_dir.join("note.html")).unwrap(),
+        edited_html
+    );
+
+    let r3 = run_in(
+        &edit_dir,
+        &[
+            "build",
+            ".",
+            "--output-dir",
+            ".",
+            "--standalone",
+            "--clean-output",
+        ],
+    );
+    assert_ne!(
+        r3.code, 0,
+        "edited HTML keeping generator meta tag must be protected under --clean-output"
+    );
+    assert_eq!(
+        fs::read_to_string(edit_dir.join("note.html")).unwrap(),
+        edited_html
+    );
+
+    // 2. Mixed-case filenames preserve original casing in `.weavon-generated` across partial rebuilds.
+    work.write("cased/GuideDoc.md", "# Guide\n\nBody.\n");
+    work.write("cased/OtherDoc.md", "# Other\n\nBody.\n");
+    let cased_dir = work.path("cased");
+    let c1 = run_in(&cased_dir, &["build", ".", "--output-dir", "."]);
+    assert_eq!(c1.code, 0, "{}", c1.stderr);
+    let manifest1 = fs::read_to_string(cased_dir.join(".weavon-generated")).unwrap();
+    assert!(
+        manifest1.contains("\tGuideDoc.html"),
+        "manifest must preserve exact relative path casing: {manifest1}"
+    );
+    let c2 = run_in(&cased_dir, &["build", "OtherDoc.md", "--output-dir", "."]);
+    assert_eq!(c2.code, 0, "{}", c2.stderr);
+    let manifest2 = fs::read_to_string(cased_dir.join(".weavon-generated")).unwrap();
+    assert!(
+        manifest2.contains("\tGuideDoc.html"),
+        "partial rebuild must retain mixed-case GuideDoc.html in manifest: {manifest2}"
+    );
+    let c3 = run_in(&cased_dir, &["build", ".", "--output-dir", "."]);
+    assert_eq!(c3.code, 0, "{}", c3.stderr);
+
+    // 3. Repeated in-place `--sandbox` DOCX and HTML builds read and write `.weavon-generated`.
+    work.write("sb-docx/GuideDoc.md", "# Sandbox DOCX\n\nBody.\n");
+    let sb_docx = work.path("sb-docx");
+    let s1 = run_in(
+        &sb_docx,
+        &["build", ".", "--output-dir", ".", "--sandbox", "-t", "docx"],
+    );
+    assert_eq!(s1.code, 0, "{}", s1.stderr);
+    assert!(sb_docx.join(".weavon-generated").is_file());
+    let s2 = run_in(
+        &sb_docx,
+        &["build", ".", "--output-dir", ".", "--sandbox", "-t", "docx"],
+    );
+    assert_eq!(
+        s2.code, 0,
+        "repeated in-place sandbox DOCX build must succeed: {}",
+        s2.stderr
+    );
+
+    work.write("sb-html/GuideDoc.md", "# Sandbox HTML\n\nBody.\n");
+    let sb_html = work.path("sb-html");
+    let h1 = run_in(&sb_html, &["build", ".", "--output-dir", ".", "--sandbox"]);
+    assert_eq!(h1.code, 0, "{}", h1.stderr);
+    assert!(sb_html.join(".weavon-generated").is_file());
+    let h2 = run_in(&sb_html, &["build", ".", "--output-dir", ".", "--sandbox"]);
+    assert_eq!(
+        h2.code, 0,
+        "repeated in-place sandbox HTML build must succeed: {}",
+        h2.stderr
+    );
+}
+
+#[test]
+fn pdf_check_mixed_a2b_ua1_validates_without_requiring_a2u() {
+    let work = Work::new("pdf-check-a2b-ua1");
+    work.write(
+        "doc.md",
+        "---\ntitle: Mixed Standard\nlang: en\n---\n\n# Heading\n\nBody text.\n",
+    );
+
+    let generated = run_in(
+        &work.0,
+        &[
+            "doc.md",
+            "--pdf-standard=a-2b,ua-1",
+            "--pdf-check",
+            "-o",
+            "out.pdf",
+        ],
+    );
+    assert_eq!(
+        generated.code, 0,
+        "--pdf-standard=a-2b,ua-1 --pdf-check must pass: {}",
+        generated.stderr
+    );
+
+    let check = run_in(
+        &work.0,
+        &["--pdf-check=a-2b,ua-1", "--diagnostics=json", "out.pdf"],
+    );
+    assert_eq!(
+        check.code, 0,
+        "--pdf-check=a-2b,ua-1 must pass on a PDF/A-2b + PDF/UA-1 file: {}",
+        check.stderr
+    );
+    assert!(
+        check.stdout.contains("\"standard\": \"pdfa-2b,pdfua-1\""),
+        "expected merged standard label in JSON report: {}",
+        check.stdout
+    );
+    assert!(
+        check.stdout.contains("\"standard\": \"pdfa-2b\"")
+            && check.stdout.contains("\"standard\": \"pdfua-1\""),
+        "expected both pdfa-2b and pdfua-1 checks: {}",
+        check.stdout
+    );
+    assert!(
+        !check.stdout.contains("\"standard\": \"pdfa-2u\""),
+        "mixed a-2b,ua-1 check must not run pdfa-2u checks: {}",
+        check.stdout
+    );
+
+    // Confirm the same PDF/A-2b file fails an explicit PDF/A-2u check.
+    let a2u = run_in(&work.0, &["--pdf-check=a-2u", "out.pdf"]);
+    assert_ne!(
+        a2u.code, 0,
+        "PDF/A-2b file should not satisfy strict PDF/A-2u conformance"
+    );
+}
+
+#[test]
+fn commonmark_and_gfm_preserve_tabs_flag() {
+    let work = Work::new("commonmark-preserve-tabs");
+    work.write("tabs.md", "```\n\tindented\n```\n");
+
+    let cm_preserved = run_in(
+        &work.0,
+        &[
+            "-f",
+            "commonmark",
+            "--preserve-tabs",
+            "-t",
+            "html",
+            "tabs.md",
+        ],
+    );
+    assert_eq!(cm_preserved.code, 0, "{}", cm_preserved.stderr);
+    assert!(
+        cm_preserved.stdout.contains("\tindented"),
+        "commonmark --preserve-tabs must keep literal tab: {:?}",
+        cm_preserved.stdout
+    );
+
+    let gfm_preserved = run_in(
+        &work.0,
+        &["-f", "gfm", "--preserve-tabs", "-t", "html", "tabs.md"],
+    );
+    assert_eq!(gfm_preserved.code, 0, "{}", gfm_preserved.stderr);
+    assert!(
+        gfm_preserved.stdout.contains("\tindented"),
+        "gfm --preserve-tabs must keep literal tab: {:?}",
+        gfm_preserved.stdout
+    );
+
+    let cm_expanded = run_in(&work.0, &["-f", "commonmark", "-t", "html", "tabs.md"]);
+    assert_eq!(cm_expanded.code, 0, "{}", cm_expanded.stderr);
+    assert!(
+        !cm_expanded.stdout.contains('\t') && cm_expanded.stdout.contains("    indented"),
+        "commonmark without --preserve-tabs should expand tab to spaces: {:?}",
+        cm_expanded.stdout
+    );
+}
+
+#[test]
+fn book_html_links_distinguish_case_sensitive_fragment_ids() {
+    let work = Work::new("book-case-sensitive-ids");
+    work.write(
+        "weavon.yaml",
+        "\
+title: Case Sensitive Book
+chapters:
+  - ch1.md
+  - ch2.md
+targets:
+  html: {}
+",
+    );
+    work.write(
+        "ch1.md",
+        "# One\n\n## Upper {#Intro}\n\n## Lower {#intro}\n\nSee [Upper](ch2.md#Intro) and [Lower](ch2.md#intro).\n",
+    );
+    work.write(
+        "ch2.md",
+        "# Two\n\n## Upper {#Intro}\n\n## Lower {#intro}\n",
+    );
+    let res = run_in(&work.0, &["build", "--trust-config"]);
+    assert_eq!(res.code, 0, "{}", res.stderr);
+    let html = fs::read_to_string(work.path("dist/index.html")).expect("book html");
+    assert!(
+        html.contains("href=\"#Intro-1\""),
+        "uppercase #Intro link must point to #Intro-1: {html}"
+    );
+    assert!(
+        html.contains("href=\"#intro-1\""),
+        "lowercase #intro link must point to #intro-1: {html}"
+    );
+}

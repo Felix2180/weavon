@@ -607,6 +607,18 @@ impl InputReader {
                 } else {
                     usize::try_from(settings.tab_stop).unwrap_or(0)
                 };
+                // CommonMark and GFM readers perform their own tab expansion
+                // using `options.tab_stop`, treating 0 as preserving tabs.
+                let mut reader_options_override;
+                let reader_options = if settings.preserve_tabs
+                    && matches!(format, "commonmark" | "gfm" | "commonmark_x")
+                {
+                    reader_options_override = options.clone();
+                    reader_options_override.tab_stop = 0;
+                    &reader_options_override
+                } else {
+                    options
+                };
                 let max_len =
                     usize::try_from(context.limits.max_resource_size).unwrap_or(usize::MAX);
                 let script_reader = matches!(reader, ReaderSource::Script(..));
@@ -647,7 +659,7 @@ impl InputReader {
                     let mut combined = Pandoc::default();
                     for (source, (_, prefix)) in sources.into_iter().zip(&paths) {
                         let mut part =
-                            reader.read_text(&Sources(vec![source]), options, context)?;
+                            reader.read_text(&Sources(vec![source]), reader_options, context)?;
                         if !matches!(format, "json" | "native") {
                             walk_mut(
                                 &mut part,
@@ -668,7 +680,7 @@ impl InputReader {
                     *context.span_table_mut() = weavon::SpanTable::default();
                     combined
                 } else {
-                    reader.read_text(&Sources(sources), options, context)?
+                    reader.read_text(&Sources(sources), reader_options, context)?
                 }
             }
             InputReader::Binary(reader) => {

@@ -189,14 +189,19 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let scrubs_metadata =
         rule.scrub_metadata || matches!(rule.profile, RedactProfile::Metadata | RedactProfile::All);
     let bytes = if spec.name == "pdf" {
-        let mut options = weavon_pdf::EmbeddedPdfOptions::default();
+        let mut options = WriterOptions::default();
         if scrubs_metadata {
-            // PDF/UA-1 needs a title, and the engine takes the first heading
-            // when the title is missing. That heading can hold the removed
-            // text, so a scrubbed PDF claims only PDF/A-2u.
-            options.standards = Some(vec![weavon_pdf::PdfStandard::A2u]);
+            // PDF/UA-1 and PDF/A-2u fallback title synthesis can copy the first
+            // heading into Info /Title and XMP dc:title. Claim only PDF/A-2u
+            // and suppress fallback title synthesis so scrubbed metadata stays empty.
+            options
+                .variables
+                .insert("pdf-standard", weavon_templates::Val::text("a-2u"));
+            options
+                .variables
+                .insert("weavon-suppress-title", weavon_templates::Val::text("true"));
         }
-        weavon_pdf::write_embedded_pdf(&doc, &options, &mut context)?
+        weavon_pdf::write_embedded_pdf_from_writer_options(&doc, &options, &mut context)?
     } else {
         if matches!(
             spec.name.as_str(),

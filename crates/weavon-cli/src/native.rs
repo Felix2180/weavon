@@ -128,8 +128,8 @@ pub struct NativeSettings {
     pub pdf_watermark: Option<String>,
     /// `--pdf-bates=SPEC` stamps sequential Bates numbers (e.g. `CASE-000001`) on every page.
     pub pdf_bates: Option<String>,
-    /// `--pdf-check[=pdfa-2u|pdfua-1|all]` runs built-in PDF/A-2u & PDF/UA-1 compliance checks.
-    pub pdf_check: Option<weavon_pdf::ComplianceStandard>,
+    /// `--pdf-check[=pdfa-2u|pdfa-2b|pdfua-1|all]` runs built-in PDF compliance checks.
+    pub pdf_check: Option<PdfCheckTarget>,
     /// True when `--pdf-check=<STANDARD>` was passed explicitly (rather than bare `--pdf-check`).
     pub pdf_check_explicit: bool,
 }
@@ -360,7 +360,10 @@ pub fn apply(native: &mut NativeSettings, action: &NativeAction) -> Result<()> {
         }
         "pdf-check" => {
             let (standard, explicit) = match action.value.as_deref() {
-                None => (weavon_pdf::ComplianceStandard::All, false),
+                None => (
+                    PdfCheckTarget::Single(weavon_pdf::ComplianceStandard::All),
+                    false,
+                ),
                 Some(raw) => (parse_pdf_check(raw)?, true),
             };
             native.pdf_check = Some(standard);
@@ -404,9 +407,130 @@ fn normalize_pdf_standard_token(token: &str) -> Option<&'static str> {
     }
 }
 
+/// Target standard selection for `--pdf-check`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PdfCheckTarget {
+    /// A single `weavon_pdf::ComplianceStandard` (`PdfA2b`, `PdfA2u`, `PdfUa1`, or `All`).
+    Single(weavon_pdf::ComplianceStandard),
+    /// Combined PDF/A-2b and PDF/UA-1 check set (`a-2b,ua-1`).
+    PdfA2bAndUa1,
+}
+
+/// Merged compliance report produced by [`PdfCheckTarget::check`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CliComplianceReport {
+    pub(crate) standard_label: &'static str,
+    pub(crate) passed: bool,
+    pub(crate) checks: Vec<weavon_pdf::ComplianceCheck>,
+    single_report: Option<weavon_pdf::ComplianceReport>,
+}
+
+impl CliComplianceReport {
+    pub(crate) fn format_human(&self) -> String {
+        use std::fmt::Write as _;
+
+        if let Some(report) = &self.single_report {
+            return report.format_human();
+        }
+        let mut out = String::new();
+        let status = if self.passed { "PASS" } else { "FAIL" };
+        let passed_count = self.checks.iter().filter(|c| c.passed).count();
+        let _ = writeln!(
+            out,
+            "PDF compliance check ({}): {status} ({passed_count}/{} checks passed)",
+            self.standard_label,
+            self.checks.len()
+        );
+        for check in &self.checks {
+            let mark = if check.passed { "PASS" } else { "FAIL" };
+            let _ = writeln!(
+                out,
+                "  [{mark}] {} ({}): {}",
+                check.id, check.standard, check.message
+            );
+        }
+        out
+    }
+
+    pub(crate) fn format_json(&self) -> String {
+        if let Some(report) = &self.single_report {
+            return report.format_json();
+        }
+        let mut out = weavon::ast::json::JsonWriter::pretty(2);
+        out.object(|w| {
+            w.field_str("standard", self.standard_label);
+            w.field_bool("passed", self.passed);
+            w.field("checks", |w| {
+                w.array(|w| {
+                    for check in &self.checks {
+                        w.item(|w| {
+                            w.object(|w| {
+                                w.field_str("id", &check.id);
+                                w.field_str("standard", check.standard);
+                                w.field_bool("passed", check.passed);
+                                w.field_str("message", &check.message);
+                            });
+                        });
+                    }
+                });
+            });
+        });
+        let mut text = out.into_string();
+        text.push('\n');
+        text
+    }
+}
+
+impl PdfCheckTarget {
+    /// Returns the canonical CLI display label for this check target.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Single(std) => std.as_str(),
+            Self::PdfA2bAndUa1 => "pdfa-2b,pdfua-1",
+        }
+    }
+
+    /// Runs the selected compliance checks against `pdf_bytes` and returns one merged report.
+    pub(crate) fn check(self, pdf_bytes: &[u8]) -> CliComplianceReport {
+        match self {
+            Self::Single(std) => {
+                let report = weavon_pdf::check_pdf_compliance(pdf_bytes, std);
+                CliComplianceReport {
+                    standard_label: std.as_str(),
+                    passed: report.passed,
+                    checks: report.checks.clone(),
+                    single_report: Some(report),
+                }
+            }
+            Self::PdfA2bAndUa1 => {
+                let mut checks = weavon_pdf::check_pdf_compliance(
+                    pdf_bytes,
+                    weavon_pdf::ComplianceStandard::PdfA2b,
+                )
+                .checks;
+                let parse_failed = checks.iter().any(|c| c.id == "pdf.parse" && !c.passed);
+                if !parse_failed {
+                    let ua_report = weavon_pdf::check_pdf_compliance(
+                        pdf_bytes,
+                        weavon_pdf::ComplianceStandard::PdfUa1,
+                    );
+                    checks.extend(ua_report.checks);
+                }
+                let passed = checks.iter().all(|c| c.passed);
+                CliComplianceReport {
+                    standard_label: self.as_str(),
+                    passed,
+                    checks,
+                    single_report: None,
+                }
+            }
+        }
+    }
+}
+
 /// Validates `--pdf-check` (`a-2u`/`pdfa-2u`, `a-2b`/`pdfa-2b`, `ua-1`/`pdfua-1`,
 /// `all`, or comma-separated combinations).
-pub(crate) fn parse_pdf_check(value: &str) -> Result<weavon_pdf::ComplianceStandard> {
+pub(crate) fn parse_pdf_check(value: &str) -> Result<PdfCheckTarget> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return Err(crate::opt_err(
@@ -439,11 +563,12 @@ pub(crate) fn parse_pdf_check(value: &str) -> Result<weavon_pdf::ComplianceStand
         }
     }
     Ok(match (want_a2u, want_a2b, want_ua) {
-        (true, _, true) | (_, true, true) => weavon_pdf::ComplianceStandard::All,
-        (true, _, false) => weavon_pdf::ComplianceStandard::PdfA2u,
-        (false, true, false) => weavon_pdf::ComplianceStandard::PdfA2b,
-        (false, false, true) => weavon_pdf::ComplianceStandard::PdfUa1,
-        (false, false, false) => weavon_pdf::ComplianceStandard::All,
+        (true, _, true) => PdfCheckTarget::Single(weavon_pdf::ComplianceStandard::All),
+        (false, true, true) => PdfCheckTarget::PdfA2bAndUa1,
+        (true, _, false) => PdfCheckTarget::Single(weavon_pdf::ComplianceStandard::PdfA2u),
+        (false, true, false) => PdfCheckTarget::Single(weavon_pdf::ComplianceStandard::PdfA2b),
+        (false, false, true) => PdfCheckTarget::Single(weavon_pdf::ComplianceStandard::PdfUa1),
+        (false, false, false) => PdfCheckTarget::Single(weavon_pdf::ComplianceStandard::All),
     })
 }
 
@@ -636,7 +761,9 @@ mod tests {
         assert_eq!(native.pdf_bates.as_deref(), Some("CASE-000001"));
         assert_eq!(
             native.pdf_check,
-            Some(weavon_pdf::ComplianceStandard::PdfA2u)
+            Some(PdfCheckTarget::Single(
+                weavon_pdf::ComplianceStandard::PdfA2u
+            ))
         );
         assert!(parsed.unknown.is_empty() && parsed.errors.is_empty());
 
@@ -650,7 +777,7 @@ mod tests {
         }
         assert_eq!(
             bare_native.pdf_check,
-            Some(weavon_pdf::ComplianceStandard::All)
+            Some(PdfCheckTarget::Single(weavon_pdf::ComplianceStandard::All))
         );
 
         for (name, val) in [
@@ -754,5 +881,25 @@ mod tests {
             ]
         );
         assert!(parsed.native.is_empty());
+    }
+
+    #[test]
+    fn parse_pdf_check_keeps_a2b_and_ua1_distinct_from_all() {
+        assert_eq!(
+            parse_pdf_check("a-2b,ua-1").unwrap(),
+            PdfCheckTarget::PdfA2bAndUa1
+        );
+        assert_eq!(
+            parse_pdf_check("ua-1,pdfa-2b").unwrap(),
+            PdfCheckTarget::PdfA2bAndUa1
+        );
+        assert_eq!(
+            parse_pdf_check("a-2u,ua-1").unwrap(),
+            PdfCheckTarget::Single(weavon_pdf::ComplianceStandard::All)
+        );
+        assert_eq!(
+            parse_pdf_check("a-2b").unwrap(),
+            PdfCheckTarget::Single(weavon_pdf::ComplianceStandard::PdfA2b)
+        );
     }
 }

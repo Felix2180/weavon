@@ -1629,7 +1629,7 @@ fn convert_with_cache(
             .unwrap_or(weavon_pdf::MAX_ASSEMBLY_BYTES)
             .min(weavon_pdf::MAX_ASSEMBLY_BYTES);
         let bytes = resources::read_pdf_file(&inputs[0], limit, "--pdf-check")?;
-        let report = weavon_pdf::check_pdf_compliance(&bytes, standard);
+        let report = standard.check(&bytes);
         let report_text = if settings.native.diagnostics == Some(weavon::DiagnosticFormat::Json) {
             report.format_json()
         } else {
@@ -1646,7 +1646,7 @@ fn convert_with_cache(
                 ));
             }
             return Err(Error::Pdf(
-                format!("PDF compliance check ({}) failed.", standard.as_str()).into(),
+                format!("PDF compliance check ({}) failed.", report.standard_label).into(),
             ));
         }
         return Ok(Converted::Bytes(report_text.into_bytes()));
@@ -2649,26 +2649,24 @@ fn write_external_pdf_output(
 
 fn effective_pdf_check_standard(
     native: &crate::native::NativeSettings,
-) -> Option<weavon_pdf::ComplianceStandard> {
+) -> Option<crate::native::PdfCheckTarget> {
     let requested = native.pdf_check?;
     if native.pdf_check_explicit {
         return Some(requested);
     }
     match native.pdf_standard.as_deref() {
-        Some("a-2b") => Some(weavon_pdf::ComplianceStandard::PdfA2b),
-        Some("a-2u") => Some(weavon_pdf::ComplianceStandard::PdfA2u),
-        Some("ua-1") => Some(weavon_pdf::ComplianceStandard::PdfUa1),
+        Some(raw) if raw != "none" => crate::native::parse_pdf_check(raw).ok().or(Some(requested)),
         _ => Some(requested),
     }
 }
 
 fn run_pdf_compliance_gate(
     pdf_bytes: &[u8],
-    standard: weavon_pdf::ComplianceStandard,
+    standard: crate::native::PdfCheckTarget,
     settings: &Settings,
     context: &mut Context,
 ) -> Result<()> {
-    let report = weavon_pdf::check_pdf_compliance(pdf_bytes, standard);
+    let report = standard.check(pdf_bytes);
     if !report.passed {
         for check in report.checks.iter().filter(|c| !c.passed) {
             context.emit_diagnostic(weavon::Diagnostic::error(
@@ -2680,7 +2678,7 @@ fn run_pdf_compliance_gate(
             ));
         }
         return Err(Error::Pdf(
-            format!("PDF compliance check ({}) failed.", standard.as_str()).into(),
+            format!("PDF compliance check ({}) failed.", report.standard_label).into(),
         ));
     }
     let machine_diagnostics = matches!(
