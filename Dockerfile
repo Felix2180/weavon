@@ -9,13 +9,13 @@
 # The default build copies the binary of a GitHub Release. It runs no program
 # of the target platform, so a multi-platform build needs no emulator.
 #
-#   docker buildx build --platform linux/amd64,linux/arm64 --build-arg WEAVON_VERSION=v0.2.0 .
+#   docker buildx build --platform linux/amd64,linux/arm64 --build-arg WEAVON_VERSION=v0.3.0 .
 #
 # WEAVON_SOURCE=source compiles the binary from this checkout instead.
 #
 #   docker build --build-arg WEAVON_SOURCE=source -t weavon:dev .
 
-ARG WEAVON_VERSION=v0.2.0
+ARG WEAVON_VERSION=v0.3.0
 ARG WEAVON_SOURCE=release
 # Keep this value equal to the channel in rust-toolchain.toml.
 ARG RUST_VERSION=1.99.1

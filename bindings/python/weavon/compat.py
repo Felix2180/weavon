@@ -9,7 +9,7 @@ subprocess.
     html = pypandoc.convert_text("# Hello", "html", format="md")
     pypandoc.convert_file("notes.md", "docx", outputfile="notes.docx")
 
-The functions write output that matches Pandoc 3.13. A PDF comes from the
+The functions write output that matches Pandoc 3.14. A PDF comes from the
 built-in PDF engine, so it needs no TeX. The library has no template step, so
 ``extra_args`` takes only the options in ``SUPPORTED_EXTRA_ARGS``. Each other
 option raises ``CompatError``, because a silent change of the output would be
@@ -94,7 +94,7 @@ class CompatError(WeavonError, RuntimeError):
 
 
 def get_pandoc_version() -> str:
-    """Returns the Pandoc version whose output Weavon matches, for example ``"3.13"``."""
+    """Returns the Pandoc version whose output Weavon matches, for example ``"3.14"``."""
     return PANDOC_VERSION
 
 
@@ -162,7 +162,7 @@ def _convert(source: Union[str, bytes], to: str, format: Optional[str], outputfi
     binary = _base_format(to) in _BINARY_OUTPUTS
     if binary and outputfile is None:
         raise CompatError(f"Output to {to} only works with an outputfile, because {to} is a binary format.")
-    # Pandoc 3.13 has no PDF writer, so the PDF comes from the native built-in engine.
+    # Pandoc 3.14 has no PDF writer, so the PDF comes from the native built-in engine.
     mode = CompatMode.NATIVE if _base_format(to) == "pdf" else CompatMode.PANDOC_3_13
     try:
         from . import convert_bytes as _pkg_convert_bytes

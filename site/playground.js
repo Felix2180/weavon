@@ -264,7 +264,7 @@ function clearOutputView() {
   setOutput(null);
 }
 
-const COMPAT_HINT_DEFAULT = "Pandoc 3.13 compat disables native options such as PDF 1.7 output and PDF input. Uncheck it to run the embedded PDF engine in WebAssembly.";
+const COMPAT_HINT_DEFAULT = "Pandoc 3.14 compat disables native options such as PDF 1.7 output and PDF input. Uncheck it to run the embedded PDF engine in WebAssembly.";
 const COMPAT_HINT_SWITCHED = "Switched output to HTML. PDF 1.7 output needs native mode because Pandoc compat delegates PDF to an external engine.";
 
 function syncCompat() {
@@ -389,7 +389,7 @@ function convertRequest() {
     request.clean = true;
   }
   if (ui.compat.checked) {
-    request.compat = "pandoc-3.13";
+    request.compat = "pandoc-3.14";
   }
   return request;
 }

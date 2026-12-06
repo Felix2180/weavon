@@ -54,7 +54,7 @@ impl From<EngineError> for NapiError {
     }
 }
 
-/// Parses compat mode (`"native"` or `"pandoc-3.13"`).
+/// Parses compat mode (`"native"` or `"pandoc-3.14"`, with `"pandoc-3.13"` as an alias).
 pub fn parse_compat(value: Option<&str>) -> Result<CompatMode, EngineError> {
     match value {
         None | Some("native") => Ok(CompatMode::Native),

@@ -84,7 +84,7 @@ pub fn check_no_nul(value: &str, name: &str) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// Parses compat mode string (`"native"` or `"pandoc-3.13"`).
+/// Parses compat mode string (`"native"` or `"pandoc-3.14"`, with `"pandoc-3.13"` as an alias).
 pub fn parse_compat(value: Option<&str>) -> Result<CompatMode, EngineError> {
     match value {
         None | Some("native") => Ok(CompatMode::Native),

@@ -119,7 +119,7 @@ function Install-Weavon {
         try {
             $Version = (Invoke-RestMethod -UseBasicParsing -Uri $ApiUrl).tag_name
         } catch {
-            throw "weavon: could not find the latest release. Use -Version TAG, for example -Version v0.2.0."
+            throw "weavon: could not find the latest release. Use -Version TAG, for example -Version v0.3.0."
         }
     }
     $Tag = if ($Version.StartsWith('v')) { $Version } else { "v$Version" }

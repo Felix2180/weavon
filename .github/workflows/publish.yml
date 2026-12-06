@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to publish (required when dry-run is false, for example v0.2.0)
+        description: Release tag to publish (required when dry-run is false, for example v0.3.0)
         type: string
         required: false
         default: ""
@@ -60,7 +60,7 @@ env:
 
 jobs:
   verify-version:
-    # Prerelease tag pushes (for example v0.2.0-rc.1) never publish to stable
+    # Prerelease tag pushes (for example v0.3.0-rc.1) never publish to stable
     # registries; skip cleanly instead of failing.
     if: ${{ github.event_name == 'workflow_dispatch' || !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
@@ -122,7 +122,7 @@ jobs:
               if "-" in tag:
                   sys.exit(f"Refusing to publish prerelease tag '{tag}' to stable registries.")
               if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
-                  sys.exit(f"Release tag '{tag}' must match vX.Y.Z (for example v0.2.0).")
+                  sys.exit(f"Release tag '{tag}' must match vX.Y.Z (for example v0.3.0).")
               resolved = subprocess.run(
                   ["git", "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}"],
                   capture_output=True,

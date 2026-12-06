@@ -98,7 +98,7 @@ import { walk, para, str } from "weavon/ast";
 
 ## Cancellation
 
-Pass a `CancelToken` as `cancelToken`, and call `cancel()` to stop the conversion. With the Node-API addon, Weavon checks the token during the conversion and throws a `WeavonError` with the code `ResultCode.CANCELLED`. The WebAssembly backend checks the token before and after the conversion.
+Pass a `CancelToken` as `cancelToken`, and call `cancel()` to stop the conversion. Both backends throw a `WeavonError` with the code `ResultCode.CANCELLED`. With the Node-API addon, Weavon checks the token during the conversion. The WebAssembly backend checks the token before and after the conversion.
 
 ```js
 import { CancelToken, convertAsync } from "weavon";

@@ -3,7 +3,7 @@
 #
 #   curl -fsSL https://weavon.org/install.sh | sh
 #   curl -fsSL https://weavon.org/install.sh | sh -s -- --as-pandoc
-#   curl -fsSL https://weavon.org/install.sh | sh -s -- --version v0.2.0 --dir ~/.local/bin
+#   curl -fsSL https://weavon.org/install.sh | sh -s -- --version v0.3.0 --dir ~/.local/bin
 #
 # Run with --help for all options. The script needs only a POSIX shell,
 # curl or wget, tar, and sha256sum, shasum or openssl.
@@ -58,7 +58,7 @@ Usage: install.sh [OPTIONS]
        curl -fsSL https://weavon.org/install.sh | sh -s -- [OPTIONS]
 
 Options:
-  --version TAG   Install the release TAG, for example v0.2.0 (default: the latest).
+  --version TAG   Install the release TAG, for example v0.3.0 (default: the latest).
   --dir DIR       Install into DIR (default: ~/.local/bin).
   --as-pandoc     Also make DIR/pandoc a link to weavon (drop-in mode).
   --force         Replace a DIR/pandoc that is not a link to weavon.

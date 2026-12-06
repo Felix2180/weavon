@@ -286,14 +286,14 @@ fn extract_compat_arg(py: Python<'_>, obj: Option<&Bound<'_, PyAny>>) -> PyResul
             other => Err(to_py_err(
                 py,
                 EngineError::InvalidArg(format!(
-                    "unknown mode {other}. The modes are 0 (native) and 1 (Pandoc 3.13)."
+                    "unknown mode {other}. The modes are 0 (native) and 1 (Pandoc 3.14)."
                 )),
             )),
         };
     }
     Err(to_py_err(
         py,
-        EngineError::InvalidArg("compat must be \"native\" or \"pandoc-3.13\".".to_owned()),
+        EngineError::InvalidArg("compat must be \"native\" or \"pandoc-3.14\".".to_owned()),
     ))
 }
 

@@ -1,29 +1,29 @@
 # The Homebrew formula for the weavon/homebrew-tap repository.
 # packaging/update_manifests.py writes the version and the SHA-256 values of a release.
 class Weavon < Formula
-  desc "Convert documents between formats, compatible with Pandoc 3.13"
+  desc "Convert documents between formats, compatible with Pandoc 3.14"
   homepage "https://weavon.org/"
-  version "0.2.0"
+  version "0.3.0"
   license any_of: ["MIT", "Apache-2.0"]
 
   on_macos do
     on_arm do
-      url "https://github.com/weavon/weavon/releases/download/v0.2.0/weavon-v0.2.0-aarch64-apple-darwin.tar.gz"
+      url "https://github.com/weavon/weavon/releases/download/v0.3.0/weavon-v0.3.0-aarch64-apple-darwin.tar.gz"
       sha256 "0000000000000000000000000000000000000000000000000000000000000000"
     end
     on_intel do
-      url "https://github.com/weavon/weavon/releases/download/v0.2.0/weavon-v0.2.0-x86_64-apple-darwin.tar.gz"
+      url "https://github.com/weavon/weavon/releases/download/v0.3.0/weavon-v0.3.0-x86_64-apple-darwin.tar.gz"
       sha256 "0000000000000000000000000000000000000000000000000000000000000000"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/weavon/weavon/releases/download/v0.2.0/weavon-v0.2.0-aarch64-unknown-linux-gnu.tar.gz"
+      url "https://github.com/weavon/weavon/releases/download/v0.3.0/weavon-v0.3.0-aarch64-unknown-linux-gnu.tar.gz"
       sha256 "0000000000000000000000000000000000000000000000000000000000000000"
     end
     on_intel do
-      url "https://github.com/weavon/weavon/releases/download/v0.2.0/weavon-v0.2.0-x86_64-unknown-linux-gnu.tar.gz"
+      url "https://github.com/weavon/weavon/releases/download/v0.3.0/weavon-v0.3.0-x86_64-unknown-linux-gnu.tar.gz"
       sha256 "0000000000000000000000000000000000000000000000000000000000000000"
     end
   end
@@ -36,7 +36,7 @@ class Weavon < Formula
 
   def caveats
     <<~EOS
-      Weavon runs in Pandoc 3.13 mode when you start it with the name pandoc.
+      Weavon runs in Pandoc 3.14 mode when you start it with the name pandoc.
       Make a pandoc command with this line.
         ln -s "#{opt_bin}/weavon" "$HOME/.local/bin/pandoc"
     EOS
