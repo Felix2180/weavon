@@ -50,7 +50,7 @@ use super::image::{Form, Image, ImageStore, fit, requested_size};
 use super::inline_html::{self, Event, Tag};
 use super::knuth_plass::{self, BreakConfig};
 use super::latex_boundary::{self, Macros, Tex};
-use super::math::{self, FaceMetrics, tex_to_text};
+use super::math::{self, tex_to_text};
 use super::page_import;
 use super::parse_points;
 use super::pdf::{Num, text_string};
@@ -148,6 +148,10 @@ pub(super) struct Settings {
     pub(super) list_of_figures: bool,
     /// Render a List of Tables when captioned tables exist.
     pub(super) list_of_tables: bool,
+    /// Number of external pages prepended before the generated body pages.
+    pub(super) prepend_pages: usize,
+    /// Number of external pages appended after the generated body pages.
+    pub(super) append_pages: usize,
 }
 
 /// Resolved dimensions and four-sided margins of one page.
@@ -606,11 +610,19 @@ impl Line {
     /// box: (above, below).
     fn math_extra(&self, base: f64) -> (f64, f64) {
         let mut extra = (0.0f64, 0.0f64);
+        let mut is_display = false;
         for seg in &self.segs {
             if let Some(SegBox::Math(piece)) = &seg.boxed {
                 extra.0 = extra.0.max(piece.ascent - 0.9 * base);
                 extra.1 = extra.1.max(piece.descent - 0.3 * base);
+                if piece.display {
+                    is_display = true;
+                }
             }
+        }
+        if is_display {
+            extra.0 = extra.0.max(0.0) + 0.45 * base;
+            extra.1 = extra.1.max(0.0) + 0.65 * base;
         }
         extra
     }
@@ -1039,6 +1051,8 @@ struct Layout<'d, 'c> {
     figure_counter: usize,
     /// Sequential counter for tables (used to synthesize LOT anchors when `attr.id` is empty).
     table_counter: usize,
+    /// True when `title_block` rendered visible content on page 1.
+    has_title_on_page_1: bool,
 }
 
 impl<'d, 'c> Layout<'d, 'c> {
@@ -1114,6 +1128,7 @@ impl<'d, 'c> Layout<'d, 'c> {
             heading_counter: 0,
             figure_counter: 0,
             table_counter: 0,
+            has_title_on_page_1: false,
         }
     }
 
@@ -2073,10 +2088,12 @@ impl<'d> Layout<'d, '_> {
         let mut hidden = false;
         // The styles and hidden state before each open HTML tag of this list.
         let mut open: Vec<(String, RunStyle, bool)> = Vec::new();
+        let mut prev_redline: Option<u8> = None;
         for inline in inlines {
             if let Inline::RawInline(b) = inline
                 && inline_html::is_html(&b.0.0)
             {
+                prev_redline = None;
                 for event in inline_html::events(&b.1) {
                     match event {
                         Event::Open(name, tag) => {
@@ -2123,7 +2140,15 @@ impl<'d> Layout<'d, '_> {
                 continue;
             }
             if !hidden {
+                let curr_redline = redline_span_kind(inline);
+                if let (Some(prev), Some(curr)) = (prev_redline, curr_redline)
+                    && prev != curr
+                    && needs_redline_gap(out, inline)
+                {
+                    out.push(Piece::Space(self.ts.intern(&current)?));
+                }
                 self.inline(inline, &current, depth, out, measure)?;
+                prev_redline = curr_redline;
             }
         }
         Ok(())
@@ -2460,7 +2485,7 @@ impl<'d> Layout<'d, '_> {
     ) -> Result<Option<MathPiece>> {
         let expanded = self.s.macros.expand(tex);
         let depth = self.ctx.limits.max_nesting_depth.clamp(8, 256);
-        match weavon_math::layout_tex(&expanded, display, depth, &FaceMetrics(&self.ts.fonts)) {
+        match math::layout_tex(&expanded, display, depth, &self.ts.fonts) {
             Ok(list) if list.width.is_finite() && list.width > 0.0 => {
                 let size = style.font_size();
                 let piece = MathPiece {
@@ -2551,6 +2576,11 @@ impl<'d> Layout<'d, '_> {
         }
         let shown: Vec<String> = shown.iter().map(|name| format!("\\{name}")).collect();
         let more = if more { ", ..." } else { "" };
+        let help = if self.s.fallback == PdfFallbackMode::Fragment {
+            "Use --pdf-fallback=document or an external engine, for example --pdf-engine=lualatex, to typeset the whole document."
+        } else {
+            "Use --pdf-fallback=fragment to compile it with an external LaTeX engine, --pdf-fallback=document or --pdf-engine=lualatex to typeset the whole document with one."
+        };
         self.pending_diagnostics.push(
             Diagnostic::warning(
                 "W_PDF_UNSUPPORTED_RAW_LATEX",
@@ -2559,9 +2589,7 @@ impl<'d> Layout<'d, '_> {
                     shown.join(", ")
                 ),
             )
-            .with_help(
-                "Use --pdf-fallback=fragment to compile it with an external LaTeX engine, --pdf-fallback=document or --pdf-engine=lualatex to typeset the whole document with one.",
-            ),
+            .with_help(help),
         );
     }
 
@@ -2715,8 +2743,25 @@ impl<'d> Layout<'d, '_> {
                     emitted = true;
                 }
                 Block::Div(b) => {
-                    let (_, children) = &**b;
-                    self.flow_into(children, style, depth + 1, out, measure)?;
+                    let (attr, children) = &**b;
+                    let mut child_style = style.clone();
+                    apply_classes(attr, &mut child_style);
+                    let div_style = self.resolve_div_style(attr);
+                    if let Some(color) = div_style.text.color {
+                        child_style.color = color;
+                    }
+                    if let Some(bold) = div_style.text.bold {
+                        child_style.bold = bold;
+                    }
+                    if let Some(italic) = div_style.text.italic {
+                        child_style.italic = italic;
+                    }
+                    if let Some(mono) = div_style.text.mono {
+                        child_style.mono = mono;
+                    }
+                    child_style.underline |= div_style.text.underline;
+                    child_style.strike |= div_style.text.strike;
+                    self.flow_into(children, &child_style, depth + 1, out, measure)?;
                     emitted = !children.is_empty();
                 }
                 Block::Figure(b) => {
@@ -3171,11 +3216,13 @@ impl<'d> Layout<'d, '_> {
     /// no element.
     fn draw_image(&mut self, index: usize, rect: [f64; 4], alt: &str, parent: usize) {
         let [x1, y1, x2, y2] = rect;
-        let mark = if alt.is_empty() || self.tags.is_artifact() {
+        let mark = if self.tags.is_artifact() {
             Mark::Artifact
         } else {
             let figure = self.tags.create("Figure", parent);
-            self.tags.set_alt(figure, alt);
+            if !alt.trim().is_empty() {
+                self.tags.set_alt(figure, alt);
+            }
             let dx = self.col_dx;
             self.tags.set_attributes(
                 figure,
@@ -3404,7 +3451,11 @@ impl<'d> Layout<'d, '_> {
                 width: w,
                 base_size: base,
                 align,
-                hyphens: self.s.hyphens,
+                hyphens: if align == Align::Center {
+                    Hyphens::None
+                } else {
+                    self.s.hyphens
+                },
                 lang: self.s.lang,
                 protrusion: self.s.protrusion,
                 expansion: self.s.expansion,
@@ -3599,6 +3650,7 @@ impl<'d> Layout<'d, '_> {
             part(self, date, 1.0, false, MUTED)?;
         }
         if any {
+            self.has_title_on_page_1 = true;
             self.gap(size * 1.8);
         }
         Ok(())
@@ -3798,9 +3850,7 @@ impl<'d> Layout<'d, '_> {
                         *heading_idx += 1;
                         let number = layout.advance_section_number(counters, *level, attr);
                         if *level <= max_level && !attr.classes.iter().any(|c| c == "unlisted") {
-                            let raw_title = stringify(inlines);
-                            let raw_title =
-                                raw_title.split_whitespace().collect::<Vec<_>>().join(" ");
+                            let raw_title = heading_plain_text(inlines);
                             if !raw_title.is_empty() {
                                 let label = match number {
                                     Some(num) if !num.is_empty() => format!("{num} {raw_title}"),
@@ -4366,30 +4416,19 @@ impl<'d> Layout<'d, '_> {
         }
         self.inlines(inlines, &style, 0, &mut pieces)?;
         let mut cur_w = self.effective_width(x, w);
-        let mut lines = wrap_with_soft_hyphens(
-            &pieces,
-            cur_w,
-            self.s.hyphens != Hyphens::None,
-            &mut self.ts,
-        );
+        let mut lines = wrap_with_soft_hyphens(&pieces, cur_w, false, &mut self.ts);
         // Keep the heading with at least two lines of the next block.
         let keep = lines.len() as f64 * lh + 2.5 * self.body_lh();
         self.ensure(keep)?;
         let next_w = self.effective_width(x, w);
         if (next_w - cur_w).abs() >= 0.5 {
             cur_w = next_w;
-            lines = wrap_with_soft_hyphens(
-                &pieces,
-                cur_w,
-                self.s.hyphens != Hyphens::None,
-                &mut self.ts,
-            );
+            lines = wrap_with_soft_hyphens(&pieces, cur_w, false, &mut self.ts);
         }
         let page = self.page_index();
         let top = self.y;
         let sx = self.shift_x(x);
-        let raw_title = stringify(inlines);
-        let raw_title = raw_title.split_whitespace().collect::<Vec<_>>().join(" ");
+        let raw_title = heading_plain_text(inlines);
         let title = match section_number.as_deref().filter(|s| !s.is_empty()) {
             Some(num) if !raw_title.is_empty() => format!("{num} {raw_title}"),
             _ => raw_title,
@@ -4429,12 +4468,7 @@ impl<'d> Layout<'d, '_> {
                     if (nw - cur_w).abs() >= 0.5 {
                         let remaining = layout.lines_to_pieces(lines.get(idx..).unwrap_or(&[]));
                         cur_w = nw;
-                        lines = wrap_with_soft_hyphens(
-                            &remaining,
-                            cur_w,
-                            layout.s.hyphens != Hyphens::None,
-                            &mut layout.ts,
-                        );
+                        lines = wrap_with_soft_hyphens(&remaining, cur_w, false, &mut layout.ts);
                         idx = 0;
                         continue;
                     }
@@ -4573,7 +4607,7 @@ impl<'d> Layout<'d, '_> {
                         ),
                     )
                     .with_help(
-                        "Install lualatex, xelatex or pdflatex, or fix the LaTeX of the fragment.",
+                        "Install lualatex, xelatex, pdflatex or tectonic, or fix the LaTeX of the fragment.",
                     ),
                 ),
             }
@@ -4611,12 +4645,17 @@ impl<'d> Layout<'d, '_> {
                 }
                 Tex::Package { name, .. } => {
                     if !latex_boundary::is_supported_package(&name) {
+                        let help = if self.s.fallback == PdfFallbackMode::Fragment {
+                            "Use --pdf-fallback=document or an external engine, for example --pdf-engine=lualatex."
+                        } else {
+                            "Use --pdf-fallback=fragment or an external engine, for example --pdf-engine=lualatex."
+                        };
                         self.pending_diagnostics.push(
                             Diagnostic::warning(
                                 "W_PDF_LATEX_PACKAGE_UNSUPPORTED",
                                 format!("The embedded PDF engine does not support the LaTeX package {name} and skips it."),
                             )
-                            .with_help("Use --pdf-fallback=fragment or an external engine, for example --pdf-engine=lualatex."),
+                            .with_help(help),
                         );
                     }
                 }
@@ -7012,6 +7051,7 @@ impl<'d> Layout<'d, '_> {
 
                 let mut style = self.style(size);
                 style.bold = *header;
+                apply_classes(&row.attr, &mut style);
                 let mut col = 0usize;
                 let mut cells = Vec::new();
                 let mut new_spans: Vec<(usize, usize, usize)> = Vec::new();
@@ -7051,7 +7091,9 @@ impl<'d> Layout<'d, '_> {
                             .map_or(Align::Left, |spec| Align::from_alignment(&spec.align)),
                         ref other => Align::from_alignment(other),
                     };
-                    let pieces = self.flow(&cell.content, &style, depth)?;
+                    let mut cell_style = style.clone();
+                    apply_classes(&cell.attr, &mut cell_style);
+                    let pieces = self.flow(&cell.content, &cell_style, depth)?;
                     if col_span == 1 {
                         let lines = wrap(&pieces, f64::INFINITY, &mut self.ts);
                         let wide = lines.iter().map(|line| line.width).fold(0.0, f64::max);
@@ -7558,8 +7600,8 @@ impl<'d> Layout<'d, '_> {
         let geom = self.page_geom(index);
         let page_rule = self.s.sheet.page.resolve(index);
         let default_size = (self.s.font_size * 0.8).max(6.0);
-        let page_str = (index + 1).to_string();
-        let pages_str = count.to_string();
+        let page_str = (self.s.prepend_pages + index + 1).to_string();
+        let pages_str = (self.s.prepend_pages + count + self.s.append_pages).to_string();
 
         let css_places_page_counter = page_rule.boxes.iter().any(|opt| {
             opt.as_ref().is_some_and(|rule| {
@@ -7662,6 +7704,7 @@ impl<'d> Layout<'d, '_> {
 
         let default_page_num =
             (self.s.page_numbers && !css_places_page_counter).then_some(&page_str);
+        let suppress_first_header = index == 0 && self.has_title_on_page_1;
         let rows = [
             (
                 "Header",
@@ -7670,13 +7713,17 @@ impl<'d> Layout<'d, '_> {
                     (
                         MarginBoxPos::TopLeft,
                         Align::Left,
-                        self.s.header[0].as_ref(),
+                        (!suppress_first_header)
+                            .then_some(self.s.header[0].as_ref())
+                            .flatten(),
                     ),
                     (MarginBoxPos::TopCenter, Align::Center, None),
                     (
                         MarginBoxPos::TopRight,
                         Align::Right,
-                        self.s.header[1].as_ref(),
+                        (!suppress_first_header)
+                            .then_some(self.s.header[1].as_ref())
+                            .flatten(),
                     ),
                 ],
             ),
@@ -8092,6 +8139,96 @@ fn apply_tag(tag: &Tag, style: &mut RunStyle) {
         Tag::Strike => style.strike = true,
         Tag::Span(attr) => apply_classes(attr, style),
     }
+}
+
+fn redline_span_kind(inline: &Inline) -> Option<u8> {
+    let Inline::Span(b) = inline else {
+        return None;
+    };
+    let (attr, _) = &**b;
+    if attr.classes.iter().any(|c| c == DELETION_CLASS) {
+        Some(1)
+    } else if attr.classes.iter().any(|c| c == INSERTION_CLASS) {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+fn first_inline_char(inline: &Inline) -> Option<char> {
+    match inline {
+        Inline::Str(s) => s.chars().next(),
+        Inline::Code(b) => b.1.chars().next(),
+        Inline::Space | Inline::SoftBreak | Inline::LineBreak => Some(' '),
+        Inline::Emph(xs)
+        | Inline::Strong(xs)
+        | Inline::Underline(xs)
+        | Inline::Strikeout(xs)
+        | Inline::Superscript(xs)
+        | Inline::Subscript(xs)
+        | Inline::SmallCaps(xs)
+        | Inline::Quoted(_, xs) => xs.iter().find_map(first_inline_char),
+        Inline::Span(b) => b.1.iter().find_map(first_inline_char),
+        Inline::Link(b) => b.1.iter().find_map(first_inline_char),
+        Inline::Cite(b) => b.1.iter().find_map(first_inline_char),
+        _ => None,
+    }
+}
+
+fn needs_redline_gap(out: &[Piece], next: &Inline) -> bool {
+    let prev_ends_word = match out.last() {
+        Some(Piece::Text(text, _)) => text
+            .chars()
+            .last()
+            .is_some_and(|c| !c.is_whitespace() && !matches!(c, '(' | '[' | '{' | '“' | '‘')),
+        _ => false,
+    };
+    if !prev_ends_word {
+        return false;
+    }
+    first_inline_char(next).is_some_and(|c| {
+        !c.is_whitespace() && !matches!(c, ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '}')
+    })
+}
+
+fn heading_plain_text(inlines: &[Inline]) -> String {
+    fn push_inlines(inlines: &[Inline], out: &mut String, depth: usize) {
+        if depth > 32 {
+            return;
+        }
+        for inline in inlines {
+            match inline {
+                Inline::Str(s) => out.push_str(s),
+                Inline::Code(b) => out.push_str(&b.1),
+                Inline::Space | Inline::SoftBreak | Inline::LineBreak => out.push(' '),
+                Inline::Math(_, tex) => out.push_str(&tex_to_text(tex)),
+                Inline::RawInline(_) | Inline::Note(_) => {}
+                Inline::Emph(xs)
+                | Inline::Strong(xs)
+                | Inline::Underline(xs)
+                | Inline::Strikeout(xs)
+                | Inline::Superscript(xs)
+                | Inline::Subscript(xs)
+                | Inline::SmallCaps(xs) => push_inlines(xs, out, depth + 1),
+                Inline::Quoted(kind, xs) => {
+                    let (open, close) = match kind {
+                        QuoteType::SingleQuote => ('\u{2018}', '\u{2019}'),
+                        QuoteType::DoubleQuote => ('\u{201C}', '\u{201D}'),
+                    };
+                    out.push(open);
+                    push_inlines(xs, out, depth + 1);
+                    out.push(close);
+                }
+                Inline::Cite(b) => push_inlines(&b.1, out, depth + 1),
+                Inline::Link(b) => push_inlines(&b.1, out, depth + 1),
+                Inline::Span(b) => push_inlines(&b.1, out, depth + 1),
+                Inline::Image(b) => push_inlines(&b.1, out, depth + 1),
+            }
+        }
+    }
+    let mut raw = String::new();
+    push_inlines(inlines, &mut raw, 0);
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn apply_classes(attr: &Attr, style: &mut RunStyle) {

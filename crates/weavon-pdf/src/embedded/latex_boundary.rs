@@ -698,7 +698,7 @@ pub(super) fn needs_engine(doc: &Pandoc, preamble: &Preamble) -> bool {
 }
 
 /// The programs that compile a fragment, in order.
-const ENGINES: [&str; 3] = ["lualatex", "xelatex", "pdflatex"];
+const ENGINES: [&str; 4] = ["lualatex", "xelatex", "pdflatex", "tectonic"];
 
 /// Compiles raw LaTeX as a standalone document with the first engine that
 /// runs, and returns the PDF bytes or the reason of the failure.
@@ -739,10 +739,9 @@ pub(super) fn compile_fragment(
     let result = (|| {
         host.write_file(&tex_path, document.as_bytes())
             .map_err(|error| format!("cannot write the fragment: {error}"))?;
-        let arguments =
+        let tex_arguments =
             text_words("-no-shell-escape -interaction=nonstopmode -halt-on-error fragment.tex");
-        // Paranoid TeX file access: no reads or writes outside the
-        // fragment directory, and no shell escape from texmf.cnf.
+        let tectonic_arguments = text_words("--outdir . fragment.tex");
         let environment: [(Text, Option<Text>); 3] = [
             (text_from("openin_any"), Some(text_from("p"))),
             (text_from("openout_any"), Some(text_from("p"))),
@@ -750,9 +749,14 @@ pub(super) fn compile_fragment(
         ];
         let mut reasons = Vec::new();
         for program in ENGINES {
+            let arguments = if program == "tectonic" {
+                &tectonic_arguments
+            } else {
+                &tex_arguments
+            };
             let request = ProcessRequest {
                 program,
-                arguments: &arguments,
+                arguments,
                 input: &[],
                 working_directory: Some(&dir),
                 environment: &environment,
@@ -767,9 +771,11 @@ pub(super) fn compile_fragment(
                 }
                 Ok(output) => {
                     let log = String::from_utf8_lossy(&output.stdout);
+                    let err_log = String::from_utf8_lossy(&output.stderr);
                     let line = log
                         .lines()
-                        .find(|line| line.starts_with('!'))
+                        .chain(err_log.lines())
+                        .find(|line| line.starts_with('!') || line.starts_with("error:"))
                         .unwrap_or("the compilation failed");
                     reasons.push(format!("{program}: {line}"));
                     break;

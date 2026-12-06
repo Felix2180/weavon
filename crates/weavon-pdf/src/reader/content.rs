@@ -123,6 +123,8 @@ pub(crate) struct PageContent {
     pub(crate) graphics: Vec<PageGraphic>,
     /// The number of images that are not artifacts.
     pub(crate) image_count: usize,
+    /// The number of images inside `/Artifact` marked-content sequences.
+    pub(crate) artifact_image_count: usize,
     /// `true` when the page has more content than a limit of the page or
     /// of the document.
     pub(crate) truncated: bool,
@@ -160,6 +162,8 @@ impl Default for GraphicsState {
 struct Marked {
     artifact: bool,
     mcid: Option<i64>,
+    actual_text: Option<String>,
+    actual_emitted: bool,
 }
 
 /// The fonts and the decoded form XObjects of a document, by object
@@ -448,23 +452,36 @@ impl Interpreter<'_, '_> {
             }
             b"BMC" => self.begin_marked(operands.first().and_then(Object::as_name), None),
             b"BDC" => {
-                let mcid = match operands.get(1) {
-                    Some(Object::Dict(dict)) => dict.get("MCID").and_then(Object::as_i64),
+                let (mcid, actual_text) = match operands.get(1) {
+                    Some(Object::Dict(dict)) => (
+                        dict.get("MCID").and_then(Object::as_i64),
+                        dict.get("ActualText")
+                            .and_then(Object::as_bytes)
+                            .map(super::text::text_string),
+                    ),
                     Some(Object::Name(name)) => {
                         let properties = self.document.lookup_dict(resources, "Properties")?;
                         match properties.get(name) {
-                            Some(value) => self
-                                .document
-                                .resolve(value)?
-                                .as_dict()
-                                .and_then(|dict| dict.get("MCID"))
-                                .and_then(Object::as_i64),
-                            None => None,
+                            Some(value) => {
+                                let resolved = self.document.resolve(value)?;
+                                let dict = resolved.as_dict();
+                                (
+                                    dict.and_then(|d| d.get("MCID")).and_then(Object::as_i64),
+                                    dict.and_then(|d| d.get("ActualText"))
+                                        .and_then(Object::as_bytes)
+                                        .map(super::text::text_string),
+                                )
+                            }
+                            None => (None, None),
                         }
                     }
-                    _ => None,
+                    _ => (None, None),
                 };
-                self.begin_marked(operands.first().and_then(Object::as_name), mcid);
+                self.begin_marked_with_actual(
+                    operands.first().and_then(Object::as_name),
+                    mcid,
+                    actual_text,
+                );
             }
             b"EMC" => {
                 if self.marked_overflow > 0 {
@@ -572,6 +589,15 @@ impl Interpreter<'_, '_> {
     }
 
     fn begin_marked(&mut self, tag: Option<&str>, mcid: Option<i64>) {
+        self.begin_marked_with_actual(tag, mcid, None);
+    }
+
+    fn begin_marked_with_actual(
+        &mut self,
+        tag: Option<&str>,
+        mcid: Option<i64>,
+        actual_text: Option<String>,
+    ) {
         if self.marked.len() >= MAX_MARKED_DEPTH {
             self.marked_overflow += 1;
             return;
@@ -579,7 +605,23 @@ impl Interpreter<'_, '_> {
         self.marked.push(Marked {
             artifact: tag == Some("Artifact"),
             mcid,
+            actual_text,
+            actual_emitted: false,
         });
+    }
+
+    fn take_active_actual_text(&mut self) -> Option<Option<String>> {
+        for frame in self.marked.iter_mut().rev() {
+            if frame.actual_text.is_some() {
+                return if frame.actual_emitted {
+                    Some(None)
+                } else {
+                    frame.actual_emitted = true;
+                    Some(frame.actual_text.clone())
+                };
+            }
+        }
+        None
     }
 
     fn is_artifact(&self) -> bool {
@@ -682,6 +724,16 @@ impl Interpreter<'_, '_> {
             // The text budget is for the whole document.
             self.budget.exhausted = true;
             self.stop();
+        }
+        if let Some(actual) = self.take_active_actual_text() {
+            text = match actual {
+                Some(replacement) => replacement
+                    .chars()
+                    .filter(|c| !c.is_control() || *c == '\t')
+                    .take(left)
+                    .collect(),
+                None => String::new(),
+            };
         }
         if text.is_empty() {
             return;
@@ -892,6 +944,8 @@ impl Interpreter<'_, '_> {
                 y1 = y1.max(cy);
             }
             self.push_graphic([x0, y0, x1, y1], true);
+        } else {
+            self.out.artifact_image_count += 1;
         }
     }
 

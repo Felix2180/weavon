@@ -935,6 +935,111 @@ pub(super) fn font_pack_paths(user_data_dir: &str) -> Vec<String> {
         .collect()
 }
 
+fn normalize_font_key(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Attempts to locate an installed system font file matching a logical family
+/// name (such as `"Georgia"` or `"Helvetica"`). Never touches the filesystem
+/// when the host is sandboxed or in compat mode.
+pub(super) fn resolve_system_font_family(context: &mut Context, family: &str) -> Option<FontFile> {
+    if !context.compat_mode().is_native() || context.host().is_sandboxed() {
+        return None;
+    }
+    let target = normalize_font_key(family);
+    if target.is_empty() {
+        return None;
+    }
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            dirs.push(std::path::PathBuf::from(home).join("Library/Fonts"));
+        }
+        dirs.push(std::path::PathBuf::from("/Library/Fonts"));
+        dirs.push(std::path::PathBuf::from("/System/Library/Fonts"));
+        dirs.push(std::path::PathBuf::from(
+            "/System/Library/Fonts/Supplemental",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = std::path::PathBuf::from(home);
+            dirs.push(home.join(".local/share/fonts"));
+            dirs.push(home.join(".fonts"));
+        }
+        dirs.push(std::path::PathBuf::from("/usr/local/share/fonts"));
+        dirs.push(std::path::PathBuf::from("/usr/share/fonts"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(windir) = std::env::var_os("WINDIR") {
+            dirs.push(std::path::PathBuf::from(windir).join("Fonts"));
+        }
+    }
+
+    let mut stack: Vec<(std::path::PathBuf, usize)> = dirs.into_iter().map(|d| (d, 0)).collect();
+    let mut best: Option<(u8, String)> = None;
+    let mut visited = 0usize;
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > 3 || visited > 4096 {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited > 4096 {
+                break;
+            }
+            let path = entry.path();
+            if path.is_dir() {
+                if depth < 3 {
+                    stack.push((path, depth + 1));
+                }
+                continue;
+            }
+            let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+                continue;
+            };
+            if !matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "ttf" | "otf" | "ttc" | "otc"
+            ) {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let key = normalize_font_key(stem);
+            let rank = if key == target {
+                0
+            } else if key == format!("{target}regular") || key == format!("{target}roman") {
+                1
+            } else {
+                continue;
+            };
+            if best.as_ref().is_none_or(|(b, _)| rank < *b)
+                && let Some(path_str) = path.to_str()
+            {
+                best = Some((rank, path_str.to_owned()));
+                if rank == 0 {
+                    break;
+                }
+            }
+        }
+        if best.as_ref().is_some_and(|(r, _)| *r == 0) {
+            break;
+        }
+    }
+    best.map(|(_, path)| FontFile { path, index: None })
+}
+
 /// Why a font file does not load.
 struct FontLoadError {
     /// The reason, for the warning.

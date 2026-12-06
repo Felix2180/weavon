@@ -145,6 +145,15 @@ pub(super) struct ImportedDocument {
 }
 
 impl ImportedDocument {
+    /// Strips standalone numeric-only `/Artifact <</Type /Pagination /Subtype /Footer>> BDC ... EMC`
+    /// blocks from imported pages so assembled PDFs with Bates stamps do not show stale per-file
+    /// page numbers (such as `1` on every page).
+    pub(super) fn strip_bare_pagination_footers(&mut self) {
+        for page in &mut self.pages {
+            strip_bare_pagination_footer(&mut page.content, &page.resources, &self.objects);
+        }
+    }
+
     /// Writes an object as PDF syntax. `ids` maps local numbers to final PDF object IDs,
     /// and `page_ids` maps imported page indices to final `/Page` object IDs.
     pub(super) fn serialize(&self, obj: &Obj, ids: &[u32], page_ids: &[u32]) -> String {
@@ -202,6 +211,195 @@ impl ImportedDocument {
         }
         false
     }
+}
+
+fn resolve_imported<'a>(obj: &'a Obj, objects: &'a [Copied]) -> Option<&'a Obj> {
+    let mut cur = obj;
+    for _ in 0..8 {
+        match cur {
+            Obj::Ref(id) => cur = &objects.get(*id as usize)?.value,
+            other => return Some(other),
+        }
+    }
+    None
+}
+
+fn decode_imported_font_cmap(
+    font_name: &[u8],
+    resources: &Obj,
+    objects: &[Copied],
+) -> Option<crate::reader::cmap::CMap> {
+    let res = resolve_imported(resources, objects)?;
+    let fonts = resolve_imported(res.get("Font")?, objects)?;
+    let font_entry = fonts.get(std::str::from_utf8(font_name).ok()?)?;
+    let font_dict = resolve_imported(font_entry, objects)?;
+    let tu_ref = font_dict.get("ToUnicode")?;
+    let Obj::Ref(tu_id) = tu_ref else {
+        return None;
+    };
+    let copied = objects.get(*tu_id as usize)?;
+    let raw = copied.stream.as_deref()?;
+    let decoded = if copied
+        .value
+        .get("Filter")
+        .is_some_and(|f| f.is_name("FlateDecode"))
+    {
+        let mut out = Vec::new();
+        ZlibDecoder::new(raw)
+            .take(1 << 20)
+            .read_to_end(&mut out)
+            .ok()?;
+        out
+    } else {
+        raw.to_vec()
+    };
+    let mut steps = crate::reader::budget::Steps::new(50_000, None);
+    crate::reader::cmap::parse_cmap(&decoded, &mut steps, 1 << 20).ok()
+}
+
+fn decode_hex_bytes(hex: &[u8]) -> Option<Vec<u8>> {
+    let digits: Vec<u8> = hex
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if digits.is_empty() || !digits.len().is_multiple_of(2) {
+        return None;
+    }
+    let hex_val = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    };
+    let mut out = Vec::with_capacity(digits.len() / 2);
+    for pair in digits.as_chunks::<2>().0 {
+        out.push((hex_val(pair[0])? << 4) | hex_val(pair[1])?);
+    }
+    Some(out)
+}
+
+fn strip_bare_pagination_footer(content: &mut Vec<u8>, resources: &Obj, objects: &[Copied]) {
+    const MARKER: &[u8] = b"/Artifact <</Type /Pagination /Subtype /Footer>> BDC";
+    let mut out = Vec::with_capacity(content.len());
+    let mut pos = 0usize;
+    let mut changed = false;
+    while let Some(rel) = find(content, MARKER, pos) {
+        let end_rel = find(content, b"EMC", rel + MARKER.len());
+        let Some(emc_pos) = end_rel else {
+            break;
+        };
+        let block = &content[rel + MARKER.len()..emc_pos];
+        let nested = find(block, b"BDC", 0).is_some() || find(block, b"BMC", 0).is_some();
+        if !nested && is_bare_page_number_block(block, resources, objects) {
+            out.extend_from_slice(&content[pos..rel]);
+            pos = emc_pos + 3;
+            while matches!(content.get(pos), Some(b'\n' | b'\r')) {
+                pos += 1;
+            }
+            changed = true;
+        } else {
+            out.extend_from_slice(&content[pos..emc_pos + 3]);
+            pos = emc_pos + 3;
+        }
+    }
+    if changed {
+        out.extend_from_slice(&content[pos..]);
+        *content = out;
+    }
+}
+
+fn is_bare_page_number_block(block: &[u8], resources: &Obj, objects: &[Copied]) -> bool {
+    let mut i = 0usize;
+    let mut saw_digits = false;
+    let mut active_font: Option<Vec<u8>> = None;
+    while i < block.len() {
+        match block[i] {
+            b'/' => {
+                let start = i + 1;
+                i = start;
+                while i < block.len()
+                    && !block[i].is_ascii_whitespace()
+                    && !matches!(block[i], b'/' | b'(' | b')' | b'<' | b'>' | b'[' | b']')
+                {
+                    i += 1;
+                }
+                let name = &block[start..i];
+                // Track font name when followed by `<size> Tf`.
+                let rest = &block[i..];
+                if let Some(tf_pos) = find(rest, b" Tf", 0)
+                    && tf_pos < 24
+                    && !rest[..tf_pos].contains(&b'/')
+                {
+                    active_font = Some(name.to_vec());
+                }
+            }
+            b'(' => {
+                i += 1;
+                let mut depth = 1usize;
+                let mut text = Vec::new();
+                while i < block.len() && depth > 0 {
+                    match block[i] {
+                        b'\\' if i + 1 < block.len() => {
+                            text.push(block[i + 1]);
+                            i += 2;
+                        }
+                        b'(' => {
+                            depth += 1;
+                            text.push(b'(');
+                            i += 1;
+                        }
+                        b')' => {
+                            depth -= 1;
+                            if depth > 0 {
+                                text.push(b')');
+                            }
+                            i += 1;
+                        }
+                        b => {
+                            text.push(b);
+                            i += 1;
+                        }
+                    }
+                }
+                let trimmed: Vec<u8> = text
+                    .into_iter()
+                    .filter(|b| !b.is_ascii_whitespace())
+                    .collect();
+                if trimmed.is_empty() || !trimmed.iter().all(u8::is_ascii_digit) {
+                    return false;
+                }
+                saw_digits = true;
+            }
+            b'<' if block.get(i + 1) != Some(&b'<') => {
+                let start = i + 1;
+                let Some(end_rel) = block[start..].iter().position(|&b| b == b'>') else {
+                    return false;
+                };
+                let hex = &block[start..start + end_rel];
+                i = start + end_rel + 1;
+                let Some(raw_bytes) = decode_hex_bytes(hex) else {
+                    return false;
+                };
+                let Some(font_name) = active_font.as_deref() else {
+                    return false;
+                };
+                let Some(cmap) = decode_imported_font_cmap(font_name, resources, objects) else {
+                    return false;
+                };
+                let Some(decoded) = cmap.decode_bytes(&raw_bytes) else {
+                    return false;
+                };
+                let trimmed = decoded.trim();
+                if trimmed.is_empty() || !trimmed.chars().all(|c| c.is_ascii_digit()) {
+                    return false;
+                }
+                saw_digits = true;
+            }
+            _ => i += 1,
+        }
+    }
+    saw_digits
 }
 
 fn obj_references_device_cmyk(obj: &Obj, depth: usize) -> bool {
@@ -766,7 +964,7 @@ impl<'a> Source<'a> {
     /// headers, which a stream can contain.
     fn open(data: &'a [u8], budget: usize) -> IResult<Self> {
         let base = find(&data[..data.len().min(1024)], b"%PDF-", 0)
-            .ok_or("the output is not a PDF file")?;
+            .ok_or("the input is not a PDF file")?;
         let tail_start = data.len().saturating_sub(1024);
         let startxref = data
             .get(tail_start..)

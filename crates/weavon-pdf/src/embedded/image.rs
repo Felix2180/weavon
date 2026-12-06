@@ -22,6 +22,7 @@ use weavon_core::{Context, Diagnostic, Error};
 use crate::{BoxError, PdfResult as Result};
 use weavon_vector::{PdfExtGState, Scene, SvgLimits, parse_svg};
 
+use super::image_decode::{self, DecodedImage, check_input_dimensions, target_dimensions};
 use super::page_import::ImportedPage;
 
 /// The largest width or height of an image, in pixels.
@@ -145,15 +146,20 @@ fn is_svg(bytes: &[u8], url: &str, mime: &str) -> bool {
 }
 
 /// Why an image did not load.
-struct Failure(Box<FailureKind>);
+pub(super) struct Failure(Box<FailureKind>);
 
 enum FailureKind {
     /// The conversion must stop, for example at the deadline.
     Stop(BoxError),
+    /// Fetching or reading the image file failed (missing file, permissions, sandbox).
+    Fetch {
+        reason: String,
+        sandbox_network: bool,
+    },
     /// The PDF shows the alt text in place of the image.
     Skip(String),
-    /// A CMYK image under the sRGB output intent of PDF/A: the PDF shows
-    /// the alt text in place of the image.
+    /// A CMYK image under the sRGB output intent of PDF/A that could not be
+    /// converted to sRGB: the PDF shows the alt text in place of the image.
     PdfaCmyk,
 }
 
@@ -175,12 +181,24 @@ impl From<BoxError> for Failure {
 
 #[cold]
 #[inline(never)]
-fn skip_str(reason: String) -> Failure {
+pub(super) fn skip_str(reason: String) -> Failure {
     Failure(Box::new(FailureKind::Skip(reason)))
 }
 
-fn skip<T>(reason: impl Into<String>) -> std::result::Result<T, Failure> {
+pub(super) fn skip<T>(reason: impl Into<String>) -> std::result::Result<T, Failure> {
     Err(skip_str(reason.into()))
+}
+
+#[cold]
+#[inline(never)]
+fn fetch_fail<T>(
+    reason: impl Into<String>,
+    sandbox_network: bool,
+) -> std::result::Result<T, Failure> {
+    Err(Failure(Box::new(FailureKind::Fetch {
+        reason: reason.into(),
+        sandbox_network,
+    })))
 }
 
 /// The decoded bytes that one more image can use.
@@ -293,6 +311,27 @@ impl ImageStore {
                     );
                     None
                 }
+                FailureKind::Fetch {
+                    reason,
+                    sandbox_network,
+                } => {
+                    let help = if sandbox_network {
+                        "Pass a local image file or embed the image as a data URI, or run without --sandbox."
+                    } else {
+                        "Check that the image path exists and is readable, or pass --resource-path."
+                    };
+                    context.emit_diagnostic(
+                        Diagnostic::warning(
+                            "W_PDF_IMAGE_FALLBACK",
+                            format!(
+                                "The embedded PDF engine cannot show the image {}: {reason}. The PDF shows the alt text.",
+                                short_url(url)
+                            ),
+                        )
+                        .with_help(help),
+                    );
+                    None
+                }
                 FailureKind::Skip(reason) => {
                     context.emit_diagnostic(
                         Diagnostic::warning(
@@ -302,7 +341,7 @@ impl ImageStore {
                                 short_url(url)
                             ),
                         )
-                        .with_help("Use a JPEG, a non-interlaced PNG or an SVG image within the size limits."),
+                        .with_help("Use a JPEG, PNG, GIF, WebP or SVG image within the size limits."),
                     );
                     None
                 }
@@ -330,13 +369,13 @@ impl ImageStore {
             || lower.starts_with("https:")
             || lower.starts_with("ftp:");
         if remote && context.host().is_sandboxed() {
-            return skip("the sandbox does not allow network access");
+            return fetch_fail("the sandbox does not allow network access", true);
         }
         let resource_path = context.state.resource_path.clone();
         let limit = context.limits.max_resource_size;
         let (bytes, mime) = match fetch_resource(context, trimmed, &resource_path, &[], limit) {
             Ok(fetched) => fetched,
-            Err(error) => return skip(error.to_string()),
+            Err(error) => return fetch_fail(error.to_string(), false),
         };
         context.check_deadline()?;
         let digest = sha256_hex(&bytes);
@@ -406,10 +445,7 @@ impl ImageStore {
             document: MAX_DOCUMENT_BYTES.saturating_sub(self.decoded),
             work: MAX_DECODE_WORK.saturating_sub(self.work),
         };
-        let (image, cost) = decode(bytes, context, budget, &mut self.work)?;
-        if self.pdfa && image.color == ColorSpace::Cmyk {
-            return Err(Failure(Box::new(FailureKind::PdfaCmyk)));
-        }
+        let (image, cost) = decode(bytes, self.pdfa, context, budget, &mut self.work)?;
         self.decoded = self.decoded.saturating_add(cost);
         self.images.push(image);
         let index = self.images.len() - 1;
@@ -459,30 +495,106 @@ impl ImageStore {
     }
 }
 
-/// Decodes JPEG or PNG bytes. Returns the image and the bytes that count
-/// against the document budget. A PNG image adds its decoded bytes to
-/// `work` before it decodes, also when the decode fails later.
+fn pack_decoded(
+    decoded: DecodedImage,
+    orig_width: u32,
+    orig_height: u32,
+    bytes: &[u8],
+    context: &Context,
+) -> std::result::Result<(Image, usize), Failure> {
+    context.check_deadline()?;
+    let cost = decoded
+        .color
+        .len()
+        .saturating_add(decoded.alpha.as_ref().map_or(0, Vec::len));
+    let alpha = match decoded.alpha {
+        Some(a) if a.iter().any(|&v| v != 255) => Some(zlib(&a)?),
+        _ => None,
+    };
+    let image = Image {
+        width: decoded.width,
+        height: decoded.height,
+        color: decoded.color_space,
+        filter: Filter::Flate,
+        data: zlib(&decoded.color)?,
+        inverted: false,
+        alpha,
+        natural: natural_size(bytes, orig_width, orig_height),
+        form: None,
+    };
+    Ok((image, cost))
+}
+
+/// Decodes JPEG, PNG, GIF, or WebP bytes. Returns the image and the bytes that
+/// count against the document budget.
 fn decode(
     bytes: Vec<u8>,
+    pdfa: bool,
     context: &Context,
     budget: Budget,
     work: &mut usize,
 ) -> std::result::Result<(Image, usize), Failure> {
-    let jpeg = bytes.starts_with(&[0xFF, 0xD8]);
-    let (mut image, cost) = if jpeg {
-        let image = parse_jpeg(&bytes)?;
-        (image, bytes.len())
-    } else if bytes.starts_with(PNG_SIGNATURE) {
-        decode_png(&bytes, context, budget, work)?
-    } else {
-        return skip("the image is not a JPEG or PNG file");
-    };
-    budget.check(cost)?;
-    image.natural = natural_size(&bytes, image.width, image.height);
-    if jpeg {
+    if bytes.starts_with(&[0xFF, 0xD8]) {
+        let mut image = parse_jpeg(&bytes)?;
+        let oversized = image.width > MAX_DIMENSION || image.height > MAX_DIMENSION;
+        let convert_cmyk = pdfa && image.color == ColorSpace::Cmyk;
+        if convert_cmyk || oversized {
+            let (orig_w, orig_h) = (image.width, image.height);
+            let max_bytes = budget.document.min(budget.work).min(MAX_IMAGE_BYTES);
+            match image_decode::decode_jpeg(&bytes, context, max_bytes) {
+                Ok(decoded) => {
+                    let (packed, cost) = pack_decoded(decoded, orig_w, orig_h, &bytes, context)?;
+                    *work = work.saturating_add(cost);
+                    budget.check(cost)?;
+                    return Ok((packed, cost));
+                }
+                Err(err) => {
+                    if convert_cmyk {
+                        return Err(Failure(Box::new(FailureKind::PdfaCmyk)));
+                    }
+                    if oversized {
+                        return skip(format!(
+                            "the image is {orig_w} x {orig_h} pixels, and the limit is {MAX_DIMENSION} pixels for each side"
+                        ));
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        let cost = bytes.len();
+        budget.check(cost)?;
+        image.natural = natural_size(&bytes, image.width, image.height);
         image.data = bytes;
+        return Ok((image, cost));
     }
-    Ok((image, cost))
+    if bytes.starts_with(PNG_SIGNATURE) {
+        let (mut image, cost, orig_w, orig_h) = decode_png(&bytes, context, budget, work)?;
+        budget.check(cost)?;
+        image.natural = natural_size(&bytes, orig_w, orig_h);
+        return Ok((image, cost));
+    }
+    if image_decode::is_gif(&bytes) {
+        let max_bytes = budget.document.min(budget.work).min(MAX_IMAGE_BYTES);
+        let decoded = image_decode::decode_gif(&bytes, context, max_bytes)?;
+        let (orig_w, orig_h) = (
+            u32::from(u16::from_le_bytes([bytes[6], bytes[7]])),
+            u32::from(u16::from_le_bytes([bytes[8], bytes[9]])),
+        );
+        let (packed, cost) = pack_decoded(decoded, orig_w, orig_h, &bytes, context)?;
+        *work = work.saturating_add(cost);
+        budget.check(cost)?;
+        return Ok((packed, cost));
+    }
+    if image_decode::is_webp(&bytes) {
+        let max_bytes = budget.document.min(budget.work).min(MAX_IMAGE_BYTES);
+        let decoded = image_decode::decode_webp(&bytes, context, max_bytes)?;
+        let (orig_w, orig_h) = (decoded.width, decoded.height);
+        let (packed, cost) = pack_decoded(decoded, orig_w, orig_h, &bytes, context)?;
+        *work = work.saturating_add(cost);
+        budget.check(cost)?;
+        return Ok((packed, cost));
+    }
+    skip("the image is not a JPEG, PNG, GIF, or WebP file")
 }
 
 /// Returns a URL for a message: a data URI shows only its media type.
@@ -514,18 +626,6 @@ fn natural_size(bytes: &[u8], width: u32, height: u32) -> (f64, f64) {
         f64::from(pixels) * 72.0 / dpi
     };
     (points(width, dpi_x), points(height, dpi_y))
-}
-
-fn check_dimensions(width: u32, height: u32) -> std::result::Result<(), Failure> {
-    if width == 0 || height == 0 {
-        return skip("the image has no pixels");
-    }
-    if width > MAX_DIMENSION || height > MAX_DIMENSION {
-        return skip(format!(
-            "the image is {width} x {height} pixels, and the limit is {MAX_DIMENSION} pixels for each side"
-        ));
-    }
-    Ok(())
 }
 
 fn be16(bytes: &[u8], at: usize) -> Option<u16> {
@@ -643,7 +743,7 @@ fn parse_frame(segment: &[u8]) -> std::result::Result<(u32, u32, u8), Failure> {
     if segment.len() < 6 + 3 * usize::from(components) {
         return skip("the JPEG frame header is truncated");
     }
-    check_dimensions(width, height)?;
+    check_input_dimensions(width, height)?;
     Ok((width, height, components))
 }
 
@@ -656,6 +756,7 @@ struct PngHeader {
     height: u32,
     depth: u8,
     color_type: u8,
+    interlace: u8,
 }
 
 impl PngHeader {
@@ -667,20 +768,40 @@ impl PngHeader {
             _ => 1,
         }
     }
+
+    fn row_stride(&self, width: usize) -> Option<usize> {
+        let bits = self.channels() * usize::from(self.depth);
+        width
+            .checked_mul(bits)
+            .and_then(|row_bits| row_bits.checked_add(7))
+            .map(|row_bits| row_bits / 8)
+    }
 }
+
+const ADAM7_PASSES: [(usize, usize, usize, usize); 7] = [
+    (0, 0, 8, 8),
+    (4, 0, 8, 8),
+    (0, 4, 4, 8),
+    (2, 0, 4, 4),
+    (0, 2, 2, 4),
+    (1, 0, 2, 2),
+    (0, 1, 1, 2),
+];
 
 /// The buffer sizes of a PNG image, from its header.
 struct PngLayout {
-    /// The bytes of one row without the filter byte.
-    stride: usize,
-    /// The bytes of the decompressed data: each row with its filter byte.
+    /// Expected total decompressed bytes across all scanlines (with filter bytes).
     raw_len: usize,
+    dst_w: u32,
+    dst_h: u32,
     out_channels: usize,
     has_alpha: bool,
     color_len: usize,
     alpha_len: usize,
-    /// The bytes that count against the budget.
+    /// Bytes counted against the document budget.
     cost: usize,
+    /// Bytes counted against cumulative decode work budget.
+    work_cost: usize,
 }
 
 impl PngLayout {
@@ -696,40 +817,76 @@ impl PngLayout {
                 "the decoded image needs more than {MAX_IMAGE_BYTES} bytes"
             ))
         };
-        let bits = header.channels() * usize::from(header.depth);
-        let stride = width
-            .checked_mul(bits)
-            .and_then(|row_bits| row_bits.checked_add(7))
-            .map(|row_bits| row_bits / 8)
-            .ok_or_else(too_large)?;
-        let raw_len = stride
-            .checked_add(1)
-            .and_then(|row| row.checked_mul(height))
-            .filter(|len| *len <= MAX_IMAGE_BYTES)
-            .ok_or_else(too_large)?;
-        let pixels = width.checked_mul(height).ok_or_else(too_large)?;
+        let raw_len = if header.interlace == 0 {
+            let stride = header.row_stride(width).ok_or_else(too_large)?;
+            stride
+                .checked_add(1)
+                .and_then(|row| row.checked_mul(height))
+                .ok_or_else(too_large)?
+        } else {
+            let mut total = 0usize;
+            for &(x0, y0, xs, ys) in &ADAM7_PASSES {
+                let pw = width.saturating_sub(x0).div_ceil(xs);
+                let ph = height.saturating_sub(y0).div_ceil(ys);
+                if pw == 0 || ph == 0 {
+                    continue;
+                }
+                let pstride = header.row_stride(pw).ok_or_else(too_large)?;
+                let pass_bytes = pstride
+                    .checked_add(1)
+                    .and_then(|row| row.checked_mul(ph))
+                    .ok_or_else(too_large)?;
+                total = total.checked_add(pass_bytes).ok_or_else(too_large)?;
+            }
+            total
+        };
+        if raw_len > MAX_DECODE_WORK {
+            return skip(format!(
+                "the decoded image needs more than {MAX_DECODE_WORK} bytes"
+            ));
+        }
         let out_channels = if matches!(header.color_type, 2 | 3 | 6) {
             3
         } else {
             1
         };
         let has_alpha = matches!(header.color_type, 4 | 6) || transparency;
-        let color_len = pixels.checked_mul(out_channels).ok_or_else(too_large)?;
-        let alpha_len = if has_alpha { pixels } else { 0 };
-        color_len
-            .checked_add(alpha_len)
-            .filter(|len| *len <= MAX_IMAGE_BYTES)
+        let downscale_cap = if header.interlace == 1 {
+            // Interlaced downscaling uses u32 accumulators (4x bytes per channel + count).
+            budget.document.min(MAX_IMAGE_BYTES / 5)
+        } else {
+            budget.document.min(MAX_IMAGE_BYTES)
+        };
+        let (dst_w, dst_h) = target_dimensions(
+            header.width,
+            header.height,
+            out_channels,
+            has_alpha,
+            downscale_cap,
+        )?;
+        let out_pixels = (dst_w as usize)
+            .checked_mul(dst_h as usize)
             .ok_or_else(too_large)?;
-        let cost = raw_len + color_len + alpha_len;
+        let color_len = out_pixels.checked_mul(out_channels).ok_or_else(too_large)?;
+        let alpha_len = if has_alpha { out_pixels } else { 0 };
+        let cost = color_len.checked_add(alpha_len).ok_or_else(too_large)?;
+        let work_cost = cost.saturating_add(raw_len);
         budget.check(cost)?;
+        if work_cost > budget.work {
+            return skip(format!(
+                "the images of the document tried to decode more than {MAX_DECODE_WORK} bytes"
+            ));
+        }
         Ok(PngLayout {
-            stride,
             raw_len,
+            dst_w,
+            dst_h,
             out_channels,
             has_alpha,
             color_len,
             alpha_len,
             cost,
+            work_cost,
         })
     }
 
@@ -760,14 +917,26 @@ fn png_chunk(bytes: &[u8], pos: usize) -> std::result::Result<(&[u8], &[u8], usi
     Ok((kind, &bytes[start..end], end + 4))
 }
 
-/// Decodes a non-interlaced PNG file to 8-bit color and alpha samples. The
-/// sizes from the header pass the limits before the image data is copied.
+fn read_png_scanline<R: Read>(reader: &mut R, buf: &mut [u8]) -> std::result::Result<(), Failure> {
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => return skip("the PNG image data is truncated"),
+            Ok(n) => filled += n,
+            Err(_) => return skip("the PNG image data is corrupt"),
+        }
+    }
+    Ok(())
+}
+
+/// Decodes a non-interlaced or Adam7-interlaced PNG file to 8-bit color and
+/// alpha samples, streaming scanlines and safely downscaling oversized images.
 fn decode_png(
     bytes: &[u8],
     context: &Context,
     budget: Budget,
     work: &mut usize,
-) -> std::result::Result<(Image, usize), Failure> {
+) -> std::result::Result<(Image, usize, u32, u32), Failure> {
     let (kind, data, mut pos) = png_chunk(bytes, PNG_SIGNATURE.len())?;
     if kind != b"IHDR" {
         return skip("the PNG file does not start with a header chunk");
@@ -806,7 +975,7 @@ fn decode_png(
                     Some(layout) => layout,
                     None => {
                         let new = PngLayout::new(&header, transparency.is_some(), budget)?;
-                        *work = work.saturating_add(new.cost);
+                        *work = work.saturating_add(new.work_cost);
                         layout.insert(new)
                     }
                 };
@@ -833,58 +1002,250 @@ fn decode_png(
         return skip("the indexed PNG file has no palette");
     }
     let PngLayout {
-        stride,
         raw_len,
+        dst_w,
+        dst_h,
         out_channels,
         has_alpha,
         color_len,
         alpha_len,
         cost,
+        ..
     } = layout;
+    let width = header.width as usize;
     let height = header.height as usize;
+    let dw = dst_w as usize;
+    let dh = dst_h as usize;
     let bits = header.channels() * usize::from(header.depth);
-
-    let mut raw = inflate_exact(&compressed, raw_len, context)?;
-    drop(compressed);
     let filter_step = (bits / 8).max(1);
-    for row in 0..height {
-        if row % 64 == 0 {
-            context.check_deadline()?;
-        }
-        let start = row * (stride + 1);
-        let Some((before, rest)) = raw.split_at_mut_checked(start) else {
-            return skip("the PNG image data is truncated");
-        };
-        let Some((filter, current)) = rest.get_mut(..=stride).and_then(|s| s.split_first_mut())
-        else {
-            return skip("the PNG image data is truncated");
-        };
-        let previous = (row > 0)
-            .then(|| start.checked_sub(stride).and_then(|s| before.get(s..start)))
-            .flatten();
-        unfilter(*filter, current, previous, filter_step)?;
-    }
 
-    let mut color = Vec::with_capacity(color_len);
-    let mut alpha = Vec::with_capacity(alpha_len);
-    for row in 0..height {
-        if row % 64 == 0 {
-            context.check_deadline()?;
+    let limit = u64::try_from(raw_len).unwrap_or(u64::MAX).saturating_add(1);
+    let mut reader = ZlibDecoder::new(compressed.as_slice()).take(limit);
+    let _reserve_hint = inflate_reserve(compressed.len(), raw_len);
+
+    let (color, alpha) = if header.interlace == 0 {
+        let stride = header.row_stride(width).unwrap_or(0);
+        let mut scanline = vec![0u8; stride + 1];
+        let mut prev_row = vec![0u8; stride];
+        let mut color = Vec::with_capacity(color_len);
+        let mut alpha = Vec::with_capacity(alpha_len);
+        if dw == width && dh == height {
+            for row in 0..height {
+                if row % 64 == 0 {
+                    context.check_deadline()?;
+                }
+                read_png_scanline(&mut reader, &mut scanline)?;
+                let filter = scanline[0];
+                let current = &mut scanline[1..];
+                unfilter(
+                    filter,
+                    current,
+                    (row > 0).then_some(prev_row.as_slice()),
+                    filter_step,
+                )?;
+                convert_row(
+                    current,
+                    &header,
+                    width,
+                    palette,
+                    transparency,
+                    &mut color,
+                    has_alpha.then_some(&mut alpha),
+                )?;
+                prev_row.copy_from_slice(current);
+            }
+        } else {
+            let mut row_color = Vec::with_capacity(width * out_channels);
+            let mut row_alpha = Vec::with_capacity(if has_alpha { width } else { 0 });
+            let mut acc_c = vec![0u64; dw * out_channels];
+            let mut acc_a = vec![0u64; if has_alpha { dw } else { 0 }];
+            let mut acc_n = vec![0u64; dw];
+            let mut sy = 0usize;
+            for dy in 0..dh {
+                let y1 = ((dy + 1) * height / dh).max(sy + 1).min(height);
+                acc_c.fill(0);
+                acc_a.fill(0);
+                acc_n.fill(0);
+                while sy < y1 {
+                    if sy.is_multiple_of(64) {
+                        context.check_deadline()?;
+                    }
+                    read_png_scanline(&mut reader, &mut scanline)?;
+                    let filter = scanline[0];
+                    let current = &mut scanline[1..];
+                    unfilter(
+                        filter,
+                        current,
+                        (sy > 0).then_some(prev_row.as_slice()),
+                        filter_step,
+                    )?;
+                    row_color.clear();
+                    row_alpha.clear();
+                    convert_row(
+                        current,
+                        &header,
+                        width,
+                        palette,
+                        transparency,
+                        &mut row_color,
+                        has_alpha.then_some(&mut row_alpha),
+                    )?;
+                    prev_row.copy_from_slice(current);
+                    for (sx, rgb) in row_color.chunks_exact(out_channels).enumerate().take(width) {
+                        let dx = sx * dw / width;
+                        let di = dx * out_channels;
+                        for (c, &v) in rgb.iter().enumerate() {
+                            acc_c[di + c] += u64::from(v);
+                        }
+                        if has_alpha {
+                            acc_a[dx] += u64::from(row_alpha[sx]);
+                        }
+                        acc_n[dx] += 1;
+                    }
+                    sy += 1;
+                }
+                for dx in 0..dw {
+                    let n = acc_n[dx].max(1);
+                    let di = dx * out_channels;
+                    for c in 0..out_channels {
+                        color.push(((acc_c[di + c] + n / 2) / n) as u8);
+                    }
+                    if has_alpha {
+                        alpha.push(((acc_a[dx] + n / 2) / n) as u8);
+                    }
+                }
+            }
         }
-        let start = row * (stride + 1) + 1;
-        let Some(line) = raw.get(start..start + stride) else {
-            return skip("the PNG image data is truncated");
-        };
-        convert_row(
-            line,
-            &header,
-            palette,
-            transparency,
-            &mut color,
-            has_alpha.then_some(&mut alpha),
-        )?;
+        (color, alpha)
+    } else if dw == width && dh == height {
+        let mut color = vec![0u8; color_len];
+        let mut alpha = vec![255u8; alpha_len];
+        let mut row_color = Vec::new();
+        let mut row_alpha = Vec::new();
+        for &(x0, y0, xs, ys) in &ADAM7_PASSES {
+            let pw = width.saturating_sub(x0).div_ceil(xs);
+            let ph = height.saturating_sub(y0).div_ceil(ys);
+            if pw == 0 || ph == 0 {
+                continue;
+            }
+            let pstride = header.row_stride(pw).unwrap_or(0);
+            let mut scanline = vec![0u8; pstride + 1];
+            let mut prev_row = vec![0u8; pstride];
+            for py in 0..ph {
+                if py % 64 == 0 {
+                    context.check_deadline()?;
+                }
+                read_png_scanline(&mut reader, &mut scanline)?;
+                let filter = scanline[0];
+                let current = &mut scanline[1..];
+                unfilter(
+                    filter,
+                    current,
+                    (py > 0).then_some(prev_row.as_slice()),
+                    filter_step,
+                )?;
+                row_color.clear();
+                row_alpha.clear();
+                convert_row(
+                    current,
+                    &header,
+                    pw,
+                    palette,
+                    transparency,
+                    &mut row_color,
+                    has_alpha.then_some(&mut row_alpha),
+                )?;
+                prev_row.copy_from_slice(current);
+                let fy = y0 + py * ys;
+                for (px, rgb) in row_color.chunks_exact(out_channels).enumerate().take(pw) {
+                    let fx = x0 + px * xs;
+                    let dst = fy * width + fx;
+                    color[dst * out_channels..dst * out_channels + out_channels]
+                        .copy_from_slice(rgb);
+                    if has_alpha {
+                        alpha[dst] = row_alpha[px];
+                    }
+                }
+            }
+        }
+        (color, alpha)
+    } else {
+        let mut acc_c = vec![0u32; dw * dh * out_channels];
+        let mut acc_a = vec![0u32; if has_alpha { dw * dh } else { 0 }];
+        let mut acc_n = vec![0u32; dw * dh];
+        let mut row_color = Vec::new();
+        let mut row_alpha = Vec::new();
+        for &(x0, y0, xs, ys) in &ADAM7_PASSES {
+            let pw = width.saturating_sub(x0).div_ceil(xs);
+            let ph = height.saturating_sub(y0).div_ceil(ys);
+            if pw == 0 || ph == 0 {
+                continue;
+            }
+            let pstride = header.row_stride(pw).unwrap_or(0);
+            let mut scanline = vec![0u8; pstride + 1];
+            let mut prev_row = vec![0u8; pstride];
+            for py in 0..ph {
+                if py % 64 == 0 {
+                    context.check_deadline()?;
+                }
+                read_png_scanline(&mut reader, &mut scanline)?;
+                let filter = scanline[0];
+                let current = &mut scanline[1..];
+                unfilter(
+                    filter,
+                    current,
+                    (py > 0).then_some(prev_row.as_slice()),
+                    filter_step,
+                )?;
+                row_color.clear();
+                row_alpha.clear();
+                convert_row(
+                    current,
+                    &header,
+                    pw,
+                    palette,
+                    transparency,
+                    &mut row_color,
+                    has_alpha.then_some(&mut row_alpha),
+                )?;
+                prev_row.copy_from_slice(current);
+                let fy = y0 + py * ys;
+                let dy = fy * dh / height;
+                for (px, rgb) in row_color.chunks_exact(out_channels).enumerate().take(pw) {
+                    let fx = x0 + px * xs;
+                    let dx = fx * dw / width;
+                    let d = dy * dw + dx;
+                    for (c, &v) in rgb.iter().enumerate() {
+                        acc_c[d * out_channels + c] += u32::from(v);
+                    }
+                    if has_alpha {
+                        acc_a[d] += u32::from(row_alpha[px]);
+                    }
+                    acc_n[d] += 1;
+                }
+            }
+        }
+        let mut color = Vec::with_capacity(color_len);
+        let mut alpha = Vec::with_capacity(alpha_len);
+        for d in 0..dw * dh {
+            let n = acc_n[d].max(1);
+            for c in 0..out_channels {
+                color.push(((acc_c[d * out_channels + c] + n / 2) / n) as u8);
+            }
+            if has_alpha {
+                alpha.push(((acc_a[d] + n / 2) / n) as u8);
+            }
+        }
+        (color, alpha)
+    };
+
+    let mut extra = [0u8; 1];
+    match reader.read(&mut extra) {
+        Ok(0) => {}
+        Ok(_) => return skip("the PNG image data is longer than the header allows"),
+        Err(_) => return skip("the PNG image data is corrupt"),
     }
-    drop(raw);
+    drop(compressed);
     context.check_deadline()?;
     let opaque = alpha.iter().all(|&value| value == 255);
     let alpha = if has_alpha && !opaque {
@@ -893,8 +1254,8 @@ fn decode_png(
         None
     };
     let image = Image {
-        width: header.width,
-        height: header.height,
+        width: dst_w,
+        height: dst_h,
         color: if out_channels == 3 {
             ColorSpace::Rgb
         } else {
@@ -907,7 +1268,7 @@ fn decode_png(
         natural: (0.0, 0.0),
         form: None,
     };
-    Ok((image, cost))
+    Ok((image, cost, header.width, header.height))
 }
 
 fn parse_png_header(data: &[u8]) -> std::result::Result<PngHeader, Failure> {
@@ -915,12 +1276,14 @@ fn parse_png_header(data: &[u8]) -> std::result::Result<PngHeader, Failure> {
     let height = be32(data, 4).unwrap_or(0);
     let (depth, color_type, compression, filter, interlace) =
         (data[8], data[9], data[10], data[11], data[12]);
-    check_dimensions(width, height)?;
+    check_input_dimensions(width, height)?;
     if compression != 0 || filter != 0 {
         return skip("the PNG file uses an unknown compression or filter method");
     }
-    if interlace != 0 {
-        return skip("the PNG file is interlaced");
+    if interlace > 1 {
+        return skip(format!(
+            "the PNG file uses an unknown interlace method {interlace}"
+        ));
     }
     let valid = match color_type {
         0 => matches!(depth, 1 | 2 | 4 | 8 | 16),
@@ -938,46 +1301,8 @@ fn parse_png_header(data: &[u8]) -> std::result::Result<PngHeader, Failure> {
         height,
         depth,
         color_type,
+        interlace,
     })
-}
-
-/// Decompresses exactly `expected` bytes. The reader stops after one byte
-/// more than `expected`, so a small file cannot expand without limit.
-fn inflate_exact(
-    compressed: &[u8],
-    expected: usize,
-    context: &Context,
-) -> std::result::Result<Vec<u8>, Failure> {
-    let limit = u64::try_from(expected)
-        .unwrap_or(u64::MAX)
-        .saturating_add(1);
-    let mut reader = ZlibDecoder::new(compressed).take(limit);
-    let mut out = Vec::with_capacity(inflate_reserve(compressed.len(), expected));
-    let mut chunk = vec![0u8; 64 * 1024];
-    let mut reads = 0usize;
-    loop {
-        if reads.is_multiple_of(16) {
-            context.check_deadline()?;
-        }
-        reads += 1;
-        let count = match reader.read(&mut chunk) {
-            Ok(count) => count,
-            Err(_) => return skip("the PNG image data is corrupt"),
-        };
-        if count == 0 {
-            break;
-        }
-        if out.len() + count > expected {
-            return skip("the PNG image data is longer than the header allows");
-        }
-        if let Some(slice) = chunk.get(..count) {
-            out.extend_from_slice(slice);
-        }
-    }
-    if out.len() != expected {
-        return skip("the PNG image data is truncated");
-    }
-    Ok(out)
 }
 
 /// Returns the initial buffer size for decompressed data. A truncated or
@@ -1087,6 +1412,7 @@ fn to_8_bits(value: u16, depth: u8) -> u8 {
 fn convert_row(
     row: &[u8],
     header: &PngHeader,
+    row_width: usize,
     palette: Option<&[u8]>,
     transparency: Option<&[u8]>,
     color: &mut Vec<u8>,
@@ -1095,7 +1421,7 @@ fn convert_row(
     let depth = header.depth;
     let channels = header.channels();
     let key = |offset: usize| transparency.and_then(|data| be16(data, offset));
-    for x in 0..header.width as usize {
+    for x in 0..row_width {
         let base = x * channels;
         let opacity = match header.color_type {
             0 => {

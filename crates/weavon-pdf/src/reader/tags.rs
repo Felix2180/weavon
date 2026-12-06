@@ -476,6 +476,8 @@ struct Builder<'r> {
     named_dests: &'r [(String, usize, Option<f64>)],
     heading_ids: Vec<(usize, String)>,
     heading_targets: Vec<(usize, f64, String)>,
+    note_ids: Vec<(usize, String)>,
+    note_targets: Vec<(usize, f64, String)>,
 }
 
 /// Converts a structure tree to blocks.
@@ -519,7 +521,22 @@ pub(crate) fn build(tree: &Tree, contents: &[PageContent], max_cells: usize) -> 
         &mut heading_ids,
         &mut heading_targets,
     );
+    let mut note_ids: Vec<(usize, String)> = Vec::new();
+    let mut note_targets: Vec<(usize, f64, String)> = Vec::new();
+    let mut note_counter = 0usize;
+    collect_note_anchors(
+        &tree.nodes,
+        &runs,
+        &tree.named_dests,
+        &explicit_dests,
+        &named_links,
+        &mut used_slugs,
+        &mut note_counter,
+        &mut note_ids,
+        &mut note_targets,
+    );
     weavon_ast::SortCold::sort_cold_by_key(heading_ids.as_mut_slice(), |&(k, _)| k);
+    weavon_ast::SortCold::sort_cold_by_key(note_ids.as_mut_slice(), |&(k, _)| k);
     let mut builder = Builder {
         runs,
         used_pages: Vec::new(),
@@ -527,6 +544,8 @@ pub(crate) fn build(tree: &Tree, contents: &[PageContent], max_cells: usize) -> 
         named_dests: &tree.named_dests,
         heading_ids,
         heading_targets,
+        note_ids,
+        note_targets,
     };
     let mut blocks = Vec::new();
     let refs: Vec<&Node> = tree.nodes.iter().collect();
@@ -669,6 +688,76 @@ fn collect_heading_anchors(
                 used_slugs,
                 heading_ids,
                 heading_targets,
+            );
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "note anchor collector threads tree, run index, destination tables, and counter"
+)]
+fn collect_note_anchors(
+    nodes: &[Node],
+    runs: &[((usize, i64), Vec<&TextRun>)],
+    named_dests: &[(String, usize, Option<f64>)],
+    explicit_dests: &[(usize, Option<f64>)],
+    named_links: &HashSet<String>,
+    used_slugs: &mut HashSet<String>,
+    note_counter: &mut usize,
+    note_ids: &mut Vec<(usize, String)>,
+    note_targets: &mut Vec<(usize, f64, String)>,
+) {
+    for node in nodes {
+        let Node::Elem(elem) = node else { continue };
+        if matches!(elem.tag, "Note" | "FENote") {
+            let mut found = Vec::new();
+            peek_node_runs(&elem.kids, runs, &mut found);
+            if let Some(&(page, first_run)) = found.first() {
+                let y = first_run.y;
+                let matched_named = named_dests
+                    .iter()
+                    .filter(|(_, p, ny)| *p == page && ny.is_none_or(|ny| (ny - y).abs() <= 36.0))
+                    .min_by(|(_, _, a), (_, _, b)| {
+                        let da = a.map_or(18.0, |ny| (ny - y).abs());
+                        let db = b.map_or(18.0, |ny| (ny - y).abs());
+                        da.total_cmp(&db)
+                    })
+                    .map(|(name, _, _)| name.clone());
+                let is_explicitly_targeted = explicit_dests
+                    .iter()
+                    .any(|&(p, ty)| p == page && ty.is_none_or(|ty| (ty - y).abs() <= 36.0));
+                let assigned = match matched_named {
+                    Some(name) if is_explicitly_targeted || named_links.contains(&name) => {
+                        Some(name)
+                    }
+                    _ if is_explicitly_targeted => {
+                        *note_counter += 1;
+                        let mut candidate = format!("fn{}", *note_counter);
+                        while !used_slugs.insert(candidate.clone()) {
+                            *note_counter += 1;
+                            candidate = format!("fn{}", *note_counter);
+                        }
+                        Some(candidate)
+                    }
+                    _ => None,
+                };
+                if let Some(id) = assigned {
+                    note_ids.push((std::ptr::from_ref(elem) as usize, id.clone()));
+                    note_targets.push((page, y, id));
+                }
+            }
+        } else {
+            collect_note_anchors(
+                &elem.kids,
+                runs,
+                named_dests,
+                explicit_dests,
+                named_links,
+                used_slugs,
+                note_counter,
+                note_ids,
+                note_targets,
             );
         }
     }
@@ -825,6 +914,23 @@ impl<'r> Builder<'r> {
                     Vec::new()
                 } else {
                     vec![Block::code_block(Attr::default(), code_text(&runs).into())]
+                }
+            }
+            "Note" | "FENote" => {
+                let blocks = self.blocks(&kids);
+                if blocks.is_empty() {
+                    Vec::new()
+                } else if let Ok(i) = self
+                    .note_ids
+                    .binary_search_by_key(&(std::ptr::from_ref(elem) as usize), |&(k, _)| k)
+                {
+                    let id = self.note_ids[i].1.as_str();
+                    vec![Block::div(
+                        Attr::new(id, vec!["footnote".into()], Vec::new()),
+                        blocks,
+                    )]
+                } else {
+                    blocks
                 }
             }
             "Div" => match self.figure(elem) {
@@ -986,6 +1092,18 @@ impl<'r> Builder<'r> {
                     .heading_targets
                     .iter()
                     .filter(|(p, hy, _)| *p == *page && y.is_none_or(|ty| (ty - hy).abs() <= 30.0))
+                    .min_by(|(_, a, _), (_, b, _)| {
+                        let da = y.map_or(0.0, |ty| (ty - a).abs());
+                        let db = y.map_or(0.0, |ty| (ty - b).abs());
+                        da.total_cmp(&db)
+                    })
+                {
+                    return format!("#{id}");
+                }
+                if let Some((_, _, id)) = self
+                    .note_targets
+                    .iter()
+                    .filter(|(p, ny, _)| *p == *page && y.is_none_or(|ty| (ty - ny).abs() <= 36.0))
                     .min_by(|(_, a, _), (_, b, _)| {
                         let da = y.map_or(0.0, |ty| (ty - a).abs());
                         let db = y.map_or(0.0, |ty| (ty - b).abs());

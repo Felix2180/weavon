@@ -53,6 +53,34 @@ impl CMap {
         self.map.is_empty()
     }
 
+    /// Decodes a raw PDF glyph byte sequence using this CMap's codespaces and mappings.
+    pub(crate) fn decode_bytes(&self, bytes: &[u8]) -> Option<String> {
+        let mut out = String::new();
+        let mut pos = 0usize;
+        while pos < bytes.len() {
+            let mut matched = None;
+            for len in 1..=4usize {
+                let Some(slice) = bytes.get(pos..pos + len) else {
+                    break;
+                };
+                let code = slice.iter().fold(0u32, |acc, &b| (acc << 8) | u32::from(b));
+                let in_codespace = self.codespaces.is_empty()
+                    || self
+                        .codespaces
+                        .iter()
+                        .any(|cs| cs.len == len && code >= cs.low && code <= cs.high);
+                if in_codespace && let Some(text) = self.get(code) {
+                    matched = Some((len, text));
+                    break;
+                }
+            }
+            let (used, text) = matched?;
+            out.push_str(text);
+            pos += used;
+        }
+        Some(out)
+    }
+
     fn get(&self, code: u32) -> Option<&str> {
         self.map
             .binary_search_by_key(&code, |&(k, _)| k)

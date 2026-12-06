@@ -32,6 +32,8 @@ const MAX_XOBJECT_DEPTH: usize = 16;
 /// Target PDF compliance standard(s) for [`check_pdf_compliance`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComplianceStandard {
+    /// PDF/A-2b (ISO 19005-2, Level B).
+    PdfA2b,
     /// PDF/A-2u (ISO 19005-2, Level U).
     PdfA2u,
     /// PDF/UA-1 (ISO 14289-1).
@@ -41,8 +43,8 @@ pub enum ComplianceStandard {
 }
 
 impl ComplianceStandard {
-    /// Parses a compliance standard selector: `pdfa-2u`, `a-2u`, `pdfa`,
-    /// `pdfua-1`, `ua-1`, `pdfua`, or `all`.
+    /// Parses a compliance standard selector: `pdfa-2b`, `a-2b`, `pdfa-2u`, `a-2u`,
+    /// `pdfa`, `pdfua-1`, `ua-1`, `pdfua`, or `all`.
     pub fn parse(text: &str) -> Option<Self> {
         let lower = text.trim().to_ascii_lowercase();
         let compact: String = lower
@@ -50,6 +52,7 @@ impl ComplianceStandard {
             .filter(|c| !matches!(c, '-' | '_' | '/' | ' '))
             .collect();
         match compact.as_str() {
+            "pdfa2b" | "a2b" => Some(Self::PdfA2b),
             "pdfa2u" | "a2u" | "pdfa" => Some(Self::PdfA2u),
             "pdfua1" | "ua1" | "pdfua" => Some(Self::PdfUa1),
             "all" | "both" => Some(Self::All),
@@ -57,9 +60,10 @@ impl ComplianceStandard {
         }
     }
 
-    /// Returns the canonical CLI name (`pdfa-2u`, `pdfua-1`, or `all`).
+    /// Returns the canonical CLI name (`pdfa-2b`, `pdfa-2u`, `pdfua-1`, or `all`).
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::PdfA2b => "pdfa-2b",
             Self::PdfA2u => "pdfa-2u",
             Self::PdfUa1 => "pdfua-1",
             Self::All => "all",
@@ -173,26 +177,36 @@ fn push_check_str(
 /// Never panics on malformed, truncated, or encrypted input; parse failures
 /// are recorded as failed checks in the returned [`ComplianceReport`].
 pub fn check_pdf_compliance(bytes: &[u8], standard: ComplianceStandard) -> ComplianceReport {
-    let run_a2u = matches!(
+    let run_pdfa = matches!(
         standard,
-        ComplianceStandard::PdfA2u | ComplianceStandard::All
+        ComplianceStandard::PdfA2b | ComplianceStandard::PdfA2u | ComplianceStandard::All
     );
+    let pdfa_level = if standard == ComplianceStandard::PdfA2b {
+        'B'
+    } else {
+        'U'
+    };
+    let pdfa_label = if standard == ComplianceStandard::PdfA2b {
+        "pdfa-2b"
+    } else {
+        "pdfa-2u"
+    };
     let run_ua1 = matches!(
         standard,
         ComplianceStandard::PdfUa1 | ComplianceStandard::All
     );
     let mut checks = Vec::new();
 
-    if run_a2u {
+    if run_pdfa {
         let (ok, msg) = check_header_and_binary_comment(bytes);
-        push_check(&mut checks, "pdfa.header", "pdfa-2u", ok, msg);
+        push_check(&mut checks, "pdfa.header", pdfa_label, ok, msg);
     }
 
     let context = Context::pure();
     let mut doc = match Document::open_raw(bytes, &context) {
         Ok(doc) => doc,
         Err(err) => {
-            let std_label = if run_a2u { "pdfa-2u" } else { "pdfua-1" };
+            let std_label = if run_pdfa { pdfa_label } else { "pdfua-1" };
             push_check(
                 &mut checks,
                 "pdf.parse",
@@ -209,25 +223,24 @@ pub fn check_pdf_compliance(bytes: &[u8], standard: ComplianceStandard) -> Compl
     };
 
     let encrypted = doc.is_encrypted();
-    if run_a2u {
+    if run_pdfa {
         push_check_str(
             &mut checks,
             "pdfa.no_encryption",
-            "pdfa-2u",
+            pdfa_label,
             !encrypted,
             if encrypted {
-                "Trailer contains /Encrypt; PDF/A-2u forbids encryption."
+                "Trailer contains /Encrypt; PDF/A-2 forbids encryption."
             } else {
                 "No /Encrypt dictionary present."
             },
         );
         let (id_ok, id_msg) = check_trailer_id(&mut doc);
-        push_check(&mut checks, "pdfa.trailer_id", "pdfa-2u", id_ok, id_msg);
+        push_check(&mut checks, "pdfa.trailer_id", pdfa_label, id_ok, id_msg);
     }
 
     if encrypted {
-        // Encrypted streams and strings cannot be reliably inspected further.
-        if run_a2u {
+        if run_pdfa {
             for id in [
                 "pdfa.xmp_metadata",
                 "pdfa.output_intents",
@@ -235,10 +248,13 @@ pub fn check_pdf_compliance(bytes: &[u8], standard: ComplianceStandard) -> Compl
                 "pdfa.fonts_to_unicode",
                 "pdfa.no_forbidden_actions",
             ] {
+                if id == "pdfa.fonts_to_unicode" && pdfa_level == 'B' {
+                    continue;
+                }
                 push_check_str(
                     &mut checks,
                     id,
-                    "pdfa-2u",
+                    pdfa_label,
                     false,
                     "Skipped because the PDF is encrypted.",
                 );
@@ -263,7 +279,7 @@ pub fn check_pdf_compliance(bytes: &[u8], standard: ComplianceStandard) -> Compl
     let catalog = match doc.catalog() {
         Ok(cat) => cat,
         Err(err) => {
-            let std_label = if run_a2u { "pdfa-2u" } else { "pdfua-1" };
+            let std_label = if run_pdfa { pdfa_label } else { "pdfua-1" };
             push_check(
                 &mut checks,
                 "pdf.catalog",
@@ -282,7 +298,7 @@ pub fn check_pdf_compliance(bytes: &[u8], standard: ComplianceStandard) -> Compl
     let pages = match doc.pages() {
         Ok(pages) => pages,
         Err(err) => {
-            let std_label = if run_a2u { "pdfa-2u" } else { "pdfua-1" };
+            let std_label = if run_pdfa { pdfa_label } else { "pdfua-1" };
             push_check(
                 &mut checks,
                 "pdf.pages",
@@ -300,34 +316,48 @@ pub fn check_pdf_compliance(bytes: &[u8], standard: ComplianceStandard) -> Compl
 
     let xmp_xml = extract_xmp(&mut doc, &catalog);
 
-    if run_a2u {
-        let (xmp_ok, xmp_msg) = check_pdfa_xmp(xmp_xml.as_deref());
-        push_check(&mut checks, "pdfa.xmp_metadata", "pdfa-2u", xmp_ok, xmp_msg);
+    if run_pdfa {
+        let (xmp_ok, xmp_msg) = check_pdfa_xmp(xmp_xml.as_deref(), pdfa_level);
+        push_check(
+            &mut checks,
+            "pdfa.xmp_metadata",
+            pdfa_label,
+            xmp_ok,
+            xmp_msg,
+        );
 
         let (oi_ok, oi_msg) = check_output_intents(&mut doc, &catalog, &pages);
-        push_check(&mut checks, "pdfa.output_intents", "pdfa-2u", oi_ok, oi_msg);
+        push_check(
+            &mut checks,
+            "pdfa.output_intents",
+            pdfa_label,
+            oi_ok,
+            oi_msg,
+        );
 
         let (embed_ok, embed_msg, tounicode_ok, tounicode_msg) = check_fonts(&mut doc, &pages);
         push_check(
             &mut checks,
             "pdfa.fonts_embedded",
-            "pdfa-2u",
+            pdfa_label,
             embed_ok,
             embed_msg,
         );
-        push_check(
-            &mut checks,
-            "pdfa.fonts_to_unicode",
-            "pdfa-2u",
-            tounicode_ok,
-            tounicode_msg,
-        );
+        if pdfa_level == 'U' {
+            push_check(
+                &mut checks,
+                "pdfa.fonts_to_unicode",
+                pdfa_label,
+                tounicode_ok,
+                tounicode_msg,
+            );
+        }
 
         let (act_ok, act_msg) = check_no_forbidden_actions(&mut doc, &catalog, &pages);
         push_check(
             &mut checks,
             "pdfa.no_forbidden_actions",
-            "pdfa-2u",
+            pdfa_label,
             act_ok,
             act_msg,
         );
@@ -376,7 +406,16 @@ pub fn check_pdf_compliance(bytes: &[u8], standard: ComplianceStandard) -> Compl
             tree_msg,
         );
 
-        let (fig_ok, fig_msg) = check_figure_alt(&mut doc, &catalog);
+        let (head_ok, head_msg) = check_heading_hierarchy(&mut doc, &catalog);
+        push_check(
+            &mut checks,
+            "pdfua.heading_hierarchy",
+            "pdfua-1",
+            head_ok,
+            head_msg,
+        );
+
+        let (fig_ok, fig_msg) = check_figure_alt(&mut doc, &catalog, &pages);
         push_check(&mut checks, "pdfua.figure_alt", "pdfua-1", fig_ok, fig_msg);
 
         let (link_ok, link_msg) = check_link_annotations(&mut doc, &pages);
@@ -521,7 +560,7 @@ fn xmp_property_equals(xml: &str, prop: &str, expected: &str) -> bool {
     xml.contains(&attr_dq) || xml.contains(&attr_sq)
 }
 
-fn check_pdfa_xmp(xmp: Option<&str>) -> (bool, String) {
+fn check_pdfa_xmp(xmp: Option<&str>, level: char) -> (bool, String) {
     let Some(xml) = xmp else {
         return (
             false,
@@ -529,16 +568,26 @@ fn check_pdfa_xmp(xmp: Option<&str>) -> (bool, String) {
         );
     };
     let has_part = xmp_property_equals(xml, "pdfaid:part", "2");
-    let has_conf = xmp_property_equals(xml, "pdfaid:conformance", "U");
+    let expected = if level == 'B' { "B" } else { "U" };
+    let has_conf = if level == 'B' {
+        xmp_property_equals(xml, "pdfaid:conformance", "B")
+            || xmp_property_equals(xml, "pdfaid:conformance", "U")
+            || xmp_property_equals(xml, "pdfaid:conformance", "A")
+    } else {
+        xmp_property_equals(xml, "pdfaid:conformance", "U")
+            || xmp_property_equals(xml, "pdfaid:conformance", "A")
+    };
     match (has_part, has_conf) {
         (true, true) => (
             true,
-            "XMP metadata declares pdfaid:part=2 and pdfaid:conformance=U.".to_owned(),
+            format!(
+                "XMP metadata declares pdfaid:part=2 and pdfaid:conformance satisfying {expected}."
+            ),
         ),
         (false, _) => (false, "XMP metadata is missing pdfaid:part=2.".to_owned()),
         (true, false) => (
             false,
-            "XMP metadata is missing pdfaid:conformance=U.".to_owned(),
+            format!("XMP metadata is missing pdfaid:conformance={expected}."),
         ),
     }
 }
@@ -1392,19 +1441,7 @@ fn check_struct_tree_root(doc: &mut Document<'_>, catalog: &Dict) -> (bool, Stri
     }
 }
 
-fn check_figure_alt(doc: &mut Document<'_>, catalog: &Dict) -> (bool, String) {
-    let Ok(root_obj) = doc.lookup(catalog, "StructTreeRoot") else {
-        return (
-            false,
-            "Missing /StructTreeRoot; cannot verify Figure /Alt text.".to_owned(),
-        );
-    };
-    let Some(root) = root_obj.as_dict() else {
-        return (
-            false,
-            "Missing /StructTreeRoot; cannot verify Figure /Alt text.".to_owned(),
-        );
-    };
+fn load_role_map(doc: &mut Document<'_>, root: &Dict) -> Vec<(String, String)> {
     let mut role_map: Vec<(String, String)> = Vec::new();
     if let Ok(rm_obj) = doc.lookup(root, "RoleMap")
         && let Some(rm) = rm_obj.as_dict()
@@ -1419,9 +1456,49 @@ fn check_figure_alt(doc: &mut Document<'_>, catalog: &Dict) -> (bool, String) {
             }
         }
     }
+    role_map
+}
 
-    let mut figure_count = 0usize;
-    let mut missing_alt = 0usize;
+fn resolve_role<'a>(role_map: &'a [(String, String)], tag: &'a str) -> &'a str {
+    let mut current = tag;
+    for _ in 0..8 {
+        match role_map.iter().find(|(k, _)| k == current) {
+            Some((_, next)) if next != current => current = next.as_str(),
+            _ => break,
+        }
+    }
+    current
+}
+
+fn numbered_heading_level(tag: &str) -> Option<u8> {
+    match tag {
+        "H1" => Some(1),
+        "H2" => Some(2),
+        "H3" => Some(3),
+        "H4" => Some(4),
+        "H5" => Some(5),
+        "H6" => Some(6),
+        _ => None,
+    }
+}
+
+fn check_heading_hierarchy(doc: &mut Document<'_>, catalog: &Dict) -> (bool, String) {
+    let Ok(root_obj) = doc.lookup(catalog, "StructTreeRoot") else {
+        return (
+            false,
+            "Missing /StructTreeRoot; cannot verify heading hierarchy.".to_owned(),
+        );
+    };
+    let Some(root) = root_obj.as_dict() else {
+        return (
+            false,
+            "Missing /StructTreeRoot; cannot verify heading hierarchy.".to_owned(),
+        );
+    };
+    let role_map = load_role_map(doc, root);
+    let mut prev_level: Option<u8> = None;
+    let mut heading_count = 0usize;
+    let mut skips: Vec<String> = Vec::new();
     let mut visited: HashSet<u32> = HashSet::new();
     let mut nodes = 0usize;
     let mut truncated = false;
@@ -1449,17 +1526,15 @@ fn check_figure_alt(doc: &mut Document<'_>, catalog: &Dict) -> (bool, String) {
             }
             Object::Dict(dict) => {
                 if let Some(tag) = dict.get("S").and_then(Object::as_name) {
-                    let mapped = role_map
-                        .iter()
-                        .find(|(k, _)| k == tag)
-                        .map_or(tag, |(_, v)| v.as_str());
-                    if mapped == "Figure" {
-                        figure_count += 1;
-                        let has_alt = has_non_empty_pdf_string(doc, &dict, "Alt")
-                            || has_non_empty_pdf_string(doc, &dict, "ActualText");
-                        if !has_alt {
-                            missing_alt += 1;
+                    let mapped = resolve_role(&role_map, tag);
+                    if let Some(level) = numbered_heading_level(mapped) {
+                        heading_count += 1;
+                        if let Some(prev) = prev_level
+                            && level > prev + 1
+                        {
+                            skips.push(format!("H{prev} -> H{level}"));
                         }
+                        prev_level = Some(level);
                     }
                 }
                 if let Some(k) = dict.get("K") {
@@ -1474,9 +1549,313 @@ fn check_figure_alt(doc: &mut Document<'_>, catalog: &Dict) -> (bool, String) {
         return (
             false,
             format!(
+                "Structure tree exceeded {MAX_STRUCT_NODES}-node limit; heading hierarchy audit is incomplete."
+            ),
+        );
+    }
+
+    if skips.is_empty() {
+        (
+            true,
+            format!("Heading hierarchy is sequential across {heading_count} numbered heading(s)."),
+        )
+    } else {
+        (
+            false,
+            format!(
+                "Skipped heading level(s) (PDF/UA-1 checkpoint 14-003): {}.",
+                skips.into_iter().take(6).collect::<Vec<_>>().join(", ")
+            ),
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+struct McFrame {
+    is_artifact: bool,
+    is_figure: bool,
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "content stream image audit needs document, page id, role map, figure mcids, recursion state, and results"
+)]
+fn scan_stream_untagged_images(
+    doc: &mut Document<'_>,
+    stream: &[u8],
+    resources: &Dict,
+    page_idx: usize,
+    page_obj_id: Option<u32>,
+    role_map: &[(String, String)],
+    figure_mcids: &HashSet<(Option<u32>, i64)>,
+    initial_artifact: bool,
+    initial_figure: bool,
+    depth: usize,
+    visited_forms: &mut HashSet<u32>,
+    untagged: &mut Vec<String>,
+) {
+    if depth > MAX_XOBJECT_DEPTH {
+        return;
+    }
+    let max_depth = doc.max_depth();
+    let mut parser = Parser::new(stream, 0, max_depth);
+    parser.lexer.max_tokens = 2_000_000;
+    let mut operands: Vec<Object> = Vec::new();
+    let mut in_inline_dict = false;
+    let mut mc_stack: Vec<McFrame> = Vec::new();
+
+    let props_dict = doc
+        .lookup(resources, "Properties")
+        .ok()
+        .and_then(|o| o.as_dict().cloned());
+    let xobj_dict = doc
+        .lookup(resources, "XObject")
+        .ok()
+        .and_then(|o| o.as_dict().cloned());
+
+    let extract_mcid = |doc: &mut Document<'_>, obj: &Object| -> Option<i64> {
+        match obj {
+            Object::Dict(d) => doc.lookup(d, "MCID").ok().and_then(|v| v.as_i64()),
+            Object::Name(name) => props_dict
+                .as_ref()
+                .and_then(|p| p.get(name.as_ref()))
+                .and_then(|entry| doc.resolve(entry).ok())
+                .and_then(|o| o.as_dict().cloned())
+                .and_then(|d| doc.lookup(&d, "MCID").ok())
+                .and_then(|v| v.as_i64()),
+            _ => None,
+        }
+    };
+
+    loop {
+        let token = match parser.lexer.next() {
+            Ok(Some(tok)) => tok,
+            Ok(None) | Err(_) => break,
+        };
+        if in_inline_dict {
+            if matches!(token, Token::Keyword(b"ID")) {
+                in_inline_dict = false;
+                skip_inline_image_data(&mut parser.lexer);
+            }
+            continue;
+        }
+        let Token::Keyword(op) = token else {
+            if let Ok(obj) = parser.object_from(token, 0)
+                && operands.len() < 256
+            {
+                operands.push(obj);
+            }
+            continue;
+        };
+        match op {
+            b"BMC" => {
+                let tag = operands.first().and_then(Object::as_name).unwrap_or("");
+                mc_stack.push(McFrame {
+                    is_artifact: tag == "Artifact",
+                    is_figure: resolve_role(role_map, tag) == "Figure",
+                });
+            }
+            b"BDC" => {
+                let tag = operands.first().and_then(Object::as_name).unwrap_or("");
+                let mcid = operands.get(1).and_then(|o| extract_mcid(doc, o));
+                let mcid_in_fig = mcid.is_some_and(|m| {
+                    figure_mcids.contains(&(page_obj_id, m)) || figure_mcids.contains(&(None, m))
+                });
+                mc_stack.push(McFrame {
+                    is_artifact: tag == "Artifact",
+                    is_figure: resolve_role(role_map, tag) == "Figure" || mcid_in_fig,
+                });
+            }
+            b"EMC" => {
+                mc_stack.pop();
+            }
+            b"BI" => {
+                let in_artifact = initial_artifact || mc_stack.iter().any(|f| f.is_artifact);
+                let in_figure = initial_figure || mc_stack.iter().any(|f| f.is_figure);
+                if !in_artifact && !in_figure {
+                    untagged.push(format!("page {} inline image", page_idx + 1));
+                }
+                in_inline_dict = true;
+            }
+            b"Do" => {
+                if let Some(name) = operands.last().and_then(Object::as_name)
+                    && let Some(xobj_ref) = xobj_dict.as_ref().and_then(|d| d.get(name))
+                {
+                    let in_artifact = initial_artifact || mc_stack.iter().any(|f| f.is_artifact);
+                    let in_figure = initial_figure || mc_stack.iter().any(|f| f.is_figure);
+                    let ref_id = xobj_ref.ref_id();
+                    if let Ok(Object::Stream(xstream)) = doc.resolve(xobj_ref) {
+                        let subtype = doc
+                            .lookup(&xstream.dict, "Subtype")
+                            .ok()
+                            .and_then(|o| o.as_name().map(str::to_owned));
+                        match subtype.as_deref() {
+                            Some("Image") => {
+                                if !in_artifact && !in_figure {
+                                    untagged.push(format!("page {} image /{name}", page_idx + 1));
+                                }
+                            }
+                            Some("Form") => {
+                                let fresh = ref_id.is_none_or(|id| visited_forms.insert(id));
+                                if fresh && let Ok(Ok(form_bytes)) = doc.decode_stream(&xstream) {
+                                    let sub_res = doc
+                                        .lookup(&xstream.dict, "Resources")
+                                        .ok()
+                                        .and_then(|o| o.as_dict().cloned())
+                                        .unwrap_or_else(|| resources.clone());
+                                    scan_stream_untagged_images(
+                                        doc,
+                                        &form_bytes,
+                                        &sub_res,
+                                        page_idx,
+                                        page_obj_id,
+                                        role_map,
+                                        figure_mcids,
+                                        in_artifact,
+                                        in_figure,
+                                        depth + 1,
+                                        visited_forms,
+                                        untagged,
+                                    );
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        operands.clear();
+    }
+}
+
+fn check_figure_alt(doc: &mut Document<'_>, catalog: &Dict, pages: &[Page]) -> (bool, String) {
+    let Ok(root_obj) = doc.lookup(catalog, "StructTreeRoot") else {
+        return (
+            false,
+            "Missing /StructTreeRoot; cannot verify Figure /Alt text.".to_owned(),
+        );
+    };
+    let Some(root) = root_obj.as_dict() else {
+        return (
+            false,
+            "Missing /StructTreeRoot; cannot verify Figure /Alt text.".to_owned(),
+        );
+    };
+    let role_map = load_role_map(doc, root);
+
+    let mut figure_count = 0usize;
+    let mut missing_alt = 0usize;
+    let mut figure_mcids: HashSet<(Option<u32>, i64)> = HashSet::new();
+    let mut visited: HashSet<u32> = HashSet::new();
+    let mut nodes = 0usize;
+    let mut truncated = false;
+    let mut stack: Vec<(Object, bool, Option<u32>)> = root
+        .get("K")
+        .cloned()
+        .into_iter()
+        .map(|k| (k, false, None))
+        .collect();
+
+    while let Some((item, in_figure, inherited_pg)) = stack.pop() {
+        nodes += 1;
+        if nodes > MAX_STRUCT_NODES {
+            truncated = true;
+            break;
+        }
+        if let Some(id) = item.ref_id()
+            && !visited.insert(id)
+        {
+            continue;
+        }
+        let Ok(resolved) = doc.resolve(&item) else {
+            continue;
+        };
+        match resolved {
+            Object::Int(mcid) if in_figure => {
+                figure_mcids.insert((inherited_pg, mcid));
+            }
+            Object::Array(kids) => {
+                for kid in kids.iter().rev() {
+                    stack.push((kid.clone(), in_figure, inherited_pg));
+                }
+            }
+            Object::Dict(dict) => {
+                if dict.get("Type").and_then(Object::as_name) == Some("MCR") {
+                    if in_figure && let Some(mcid) = dict.get("MCID").and_then(Object::as_i64) {
+                        let pg = dict.get("Pg").and_then(Object::ref_id).or(inherited_pg);
+                        figure_mcids.insert((pg, mcid));
+                    }
+                    continue;
+                }
+                let pg = dict.get("Pg").and_then(Object::ref_id).or(inherited_pg);
+                let mut child_in_figure = in_figure;
+                if let Some(tag) = dict.get("S").and_then(Object::as_name) {
+                    let mapped = resolve_role(&role_map, tag);
+                    if mapped == "Figure" {
+                        figure_count += 1;
+                        child_in_figure = true;
+                        let has_alt = has_non_empty_pdf_string(doc, &dict, "Alt")
+                            || has_non_empty_pdf_string(doc, &dict, "ActualText");
+                        if !has_alt {
+                            missing_alt += 1;
+                        }
+                    }
+                }
+                if let Some(k) = dict.get("K") {
+                    stack.push((k.clone(), child_in_figure, pg));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if truncated {
+        return (
+            false,
+            format!(
                 "Structure tree exceeded {MAX_STRUCT_NODES}-node limit; /Figure /Alt audit is incomplete."
             ),
         );
+    }
+
+    let mut untagged_images: Vec<String> = Vec::new();
+    let mut visited_forms: HashSet<u32> = HashSet::new();
+    for (page_idx, page) in pages.iter().enumerate() {
+        let Ok(stream) = page_content_bytes(doc, page) else {
+            continue;
+        };
+        scan_stream_untagged_images(
+            doc,
+            &stream,
+            &page.resources,
+            page_idx,
+            page.id,
+            &role_map,
+            &figure_mcids,
+            false,
+            false,
+            0,
+            &mut visited_forms,
+            &mut untagged_images,
+        );
+    }
+
+    if !untagged_images.is_empty() {
+        let shown = untagged_images
+            .into_iter()
+            .take(6)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let detail = if missing_alt > 0 {
+            format!(
+                "{missing_alt} of {figure_count} /Figure structure element(s) are missing /Alt text, and visible content image(s) lack a /Figure tag: {shown}."
+            )
+        } else {
+            format!("Visible content image(s) lack a /Figure structure tag and /Alt text: {shown}.")
+        };
+        return (false, detail);
     }
 
     if missing_alt == 0 {
@@ -2863,5 +3242,153 @@ mod tests {
             !bad_surface.incomplete_reasons.is_empty(),
             "undecodable content stream must record incomplete_reasons"
         );
+    }
+
+    #[test]
+    fn pdfua_rejects_skipped_headings_and_untagged_or_altless_images_and_supports_a2b_and_a2u_title()
+     {
+        // 1. Standard parser accepts both short and long forms.
+        for (raw, expected) in [
+            ("a-2u", ComplianceStandard::PdfA2u),
+            ("pdfa-2u", ComplianceStandard::PdfA2u),
+            ("a-2b", ComplianceStandard::PdfA2b),
+            ("pdfa-2b", ComplianceStandard::PdfA2b),
+            ("ua-1", ComplianceStandard::PdfUa1),
+            ("pdfua-1", ComplianceStandard::PdfUa1),
+        ] {
+            assert_eq!(ComplianceStandard::parse(raw), Some(expected), "{raw}");
+        }
+
+        // 2. Skipped heading levels (H1 -> H3 and H1 -> H4) fail pdfua.heading_hierarchy.
+        let skipped_doc = Pandoc {
+            meta: sample_doc().meta,
+            blocks: vec![
+                Block::header(1, Attr::default(), vec![Inline::Str("Top".into())]),
+                Block::header(3, Attr::default(), vec![Inline::Str("Skipped H3".into())]),
+                Block::header(1, Attr::default(), vec![Inline::Str("Again".into())]),
+                Block::header(4, Attr::default(), vec![Inline::Str("Skipped H4".into())]),
+            ],
+        };
+        let mut ctx = Context::pure();
+        let skipped_pdf =
+            write_embedded_pdf(&skipped_doc, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+        let ua_rep = check_pdf_compliance(&skipped_pdf, ComplianceStandard::PdfUa1);
+        assert!(!ua_rep.passed, "{}", ua_rep.format_human());
+        assert!(
+            ua_rep
+                .checks
+                .iter()
+                .any(|c| c.id == "pdfua.heading_hierarchy"
+                    && !c.passed
+                    && c.message.contains("H1 -> H3")),
+            "{}",
+            ua_rep.format_human()
+        );
+        let all_rep = check_pdf_compliance(&skipped_pdf, ComplianceStandard::All);
+        assert!(!all_rep.passed);
+
+        // 3. Visible content image without /Alt fails pdfua.figure_alt (cannot bypass as /Artifact).
+        let tiny_jpeg = include_bytes!("../tests/fixtures/rgb.jpg");
+        let img_doc = Pandoc {
+            meta: sample_doc().meta,
+            blocks: vec![Block::Para(vec![Inline::image(
+                Attr::default(),
+                Vec::new(),
+                Target::new("pic.jpg", ""),
+            )])],
+        };
+        let mut img_ctx = Context::pure();
+        img_ctx.media.insert(
+            "pic.jpg",
+            weavon_core::MediaItem {
+                mime_type: "image/jpeg".into(),
+                contents: tiny_jpeg.to_vec(),
+            },
+        );
+        let img_pdf =
+            write_embedded_pdf(&img_doc, &EmbeddedPdfOptions::default(), &mut img_ctx).unwrap();
+        let fig_rep = check_pdf_compliance(&img_pdf, ComplianceStandard::PdfUa1);
+        assert!(!fig_rep.passed, "{}", fig_rep.format_human());
+        assert!(
+            fig_rep
+                .checks
+                .iter()
+                .any(|c| c.id == "pdfua.figure_alt" && !c.passed),
+            "image without alt must fail pdfua.figure_alt:\n{}",
+            fig_rep.format_human()
+        );
+
+        // 4. Synthetic PDF drawing /Subtype /Image inside /P (outside /Figure) also fails pdfua.figure_alt.
+        let untagged_img_stream = "/P <</MCID 0>> BDC q 50 0 0 50 10 10 cm /Im1 Do Q EMC";
+        let untagged_img_obj = format!(
+            "<< /Length {} >>\nstream\n{untagged_img_stream}\nendstream",
+            untagged_img_stream.len()
+        );
+        let synth_untagged = build_minimal_pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>",
+                &untagged_img_obj,
+                "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 1 >>\nstream\n\x00\nendstream",
+                "<< /Type /StructTreeRoot /ParentTree << /Nums [] >> /K [7 0 R] >>",
+                "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K [0] >>",
+            ],
+            "",
+            true,
+        );
+        let synth_rep = check_pdf_compliance(&synth_untagged, ComplianceStandard::PdfUa1);
+        assert!(
+            synth_rep.checks.iter().any(|c| c.id == "pdfua.figure_alt"
+                && !c.passed
+                && c.message.contains("lack a /Figure")),
+            "{}",
+            synth_rep.format_human()
+        );
+
+        // 5. --pdf-standard=a-2u preserves <dc:title> even without explicit YAML title.
+        let no_meta_doc = Pandoc {
+            meta: Meta::default(),
+            blocks: vec![Block::header(
+                1,
+                Attr::default(),
+                vec![Inline::Str("Heading Title".into())],
+            )],
+        };
+        let mut a2u_ctx = Context::pure();
+        let a2u_pdf = write_embedded_pdf(
+            &no_meta_doc,
+            &EmbeddedPdfOptions {
+                standards: Some(vec![PdfStandard::A2u]),
+                ..EmbeddedPdfOptions::default()
+            },
+            &mut a2u_ctx,
+        )
+        .unwrap();
+        let a2u_ua = check_pdf_compliance(&a2u_pdf, ComplianceStandard::PdfUa1);
+        assert!(
+            a2u_ua
+                .checks
+                .iter()
+                .any(|c| c.id == "pdfua.xmp_title" && c.passed),
+            "a-2u must preserve dc:title:\n{}",
+            a2u_ua.format_human()
+        );
+
+        // 6. --pdf-standard=a-2b passes PdfA2b and fails PdfA2u.
+        let mut a2b_ctx = Context::pure();
+        let a2b_pdf = write_embedded_pdf(
+            &sample_doc(),
+            &EmbeddedPdfOptions {
+                standards: Some(vec![PdfStandard::A2b]),
+                ..EmbeddedPdfOptions::default()
+            },
+            &mut a2b_ctx,
+        )
+        .unwrap();
+        let rep_2b = check_pdf_compliance(&a2b_pdf, ComplianceStandard::PdfA2b);
+        assert!(rep_2b.passed, "{}", rep_2b.format_human());
+        let rep_2u = check_pdf_compliance(&a2b_pdf, ComplianceStandard::PdfA2u);
+        assert!(!rep_2u.passed, "a-2b PDF must fail PdfA2u check");
     }
 }

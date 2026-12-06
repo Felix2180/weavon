@@ -16,7 +16,93 @@ use weavon_math::layout::{
 };
 
 use super::font::{Font, Fonts, Rgb};
-use super::pdf::Num;
+use super::pdf::{Num, text_string};
+
+/// Lays out TeX math for the embedded PDF engine, normalizing `\mathbf` so
+/// bold identifiers render in upright bold roman (`Font::Bold`) rather than
+/// bold-italic while preserving `\mathbfit`, `\boldsymbol`, and `\bm`.
+pub(super) fn layout_tex(
+    tex: &str,
+    display: bool,
+    max_depth: usize,
+    fonts: &Fonts,
+) -> Result<DisplayList, weavon_math::MathError> {
+    let normalized = normalize_mathbf(tex);
+    weavon_math::layout_tex(&normalized, display, max_depth, &FaceMetrics(fonts))
+}
+
+fn normalize_mathbf(tex: &str) -> Cow<'_, str> {
+    if !tex.contains(r"\mathbf") {
+        return Cow::Borrowed(tex);
+    }
+    let bytes = tex.as_bytes();
+    let mut out = String::with_capacity(tex.len());
+    let mut i = 0usize;
+    let mut changed = false;
+    while i < bytes.len() {
+        if bytes[i] == b'\\'
+            && bytes.get(i + 1..i + 7) == Some(b"mathbf")
+            && !bytes.get(i + 7).is_some_and(u8::is_ascii_alphabetic)
+        {
+            let mut j = i + 7;
+            while bytes.get(j).is_some_and(u8::is_ascii_whitespace) {
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'{') {
+                let (inner, after_len) = balanced_braces(&tex[j..]);
+                if !inner.is_empty()
+                    && inner
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c.is_ascii_whitespace())
+                {
+                    out.push_str(r"\textbf{");
+                    out.push_str(inner);
+                    out.push('}');
+                    i = j + after_len;
+                    changed = true;
+                    continue;
+                }
+            } else if let Some(&ch) = bytes.get(j)
+                && ch.is_ascii_alphanumeric()
+            {
+                out.push_str(r"\textbf{");
+                out.push(char::from(ch));
+                out.push('}');
+                i = j + 1;
+                changed = true;
+                continue;
+            }
+        }
+        let ch = tex[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    if changed {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(tex)
+    }
+}
+
+fn balanced_braces(s: &str) -> (&str, usize) {
+    let mut depth = 0usize;
+    let mut escaped = false;
+    for (idx, c) in s.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return (s.get(1..idx).unwrap_or(""), idx + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    (s.get(1..).unwrap_or(""), s.len())
+}
 
 /// The glyph metrics of the embedded fonts for the math layout.
 pub(super) struct FaceMetrics<'a>(pub(super) &'a Fonts);
@@ -24,6 +110,13 @@ pub(super) struct FaceMetrics<'a>(pub(super) &'a Fonts);
 impl MathMetrics for FaceMetrics<'_> {
     fn measure(&self, font: MathFont, text: &str, size_em: f64) -> GlyphMetrics {
         let style = font_for(font);
+        if let Some((w, a, d)) = single_vector_symbol_metrics(self.0, text, style) {
+            return GlyphMetrics {
+                width: w * size_em,
+                ascent: a * size_em,
+                descent: d * size_em,
+            };
+        }
         let (text, _) = plain_math(self.0, text, style);
         let extent = self.0.extent(&text, style);
         GlyphMetrics {
@@ -107,8 +200,748 @@ fn symbol_fallback(c: char) -> Option<&'static str> {
         '\u{205F}' => "\u{2005}",
         // Black medium square (`\blacksquare`).
         '\u{25FC}' => "\u{25A0}",
+        // Vertical / diagonal / double-stroke / misc symbol text fallbacks.
+        '\u{2261}' => "\u{2261}",
+        '\u{2248}' => "\u{2248}",
         _ => return None,
     })
+}
+
+fn single_vector_symbol_metrics(fonts: &Fonts, text: &str, style: Font) -> Option<(f64, f64, f64)> {
+    let mut chars = text.chars();
+    let c = chars.next()?;
+    if chars.next().is_some() || fonts.covers(c, style) {
+        return None;
+    }
+    vector_symbol_metrics(c)
+}
+
+fn vector_symbol_metrics(c: char) -> Option<(f64, f64, f64)> {
+    Some(match c {
+        '\u{2208}' | '\u{2209}' | '\u{220B}' => (0.62, 0.64, 0.04),
+        '\u{2207}' => (0.70, 0.68, 0.02),
+        '\u{2205}' => (0.68, 0.68, 0.02),
+        '\u{2200}' | '\u{2203}' | '\u{2204}' => (0.66, 0.68, 0.02),
+        '\u{222A}' | '\u{2227}' | '\u{2228}' => (0.64, 0.60, 0.02),
+        '\u{2282}' | '\u{2283}' | '\u{2286}' | '\u{2287}' => (0.64, 0.60, 0.04),
+        '\u{2295}' | '\u{2296}' | '\u{2297}' | '\u{2299}' => (0.72, 0.62, 0.04),
+        '\u{22A5}' | '\u{27C2}' | '\u{22A4}' | '\u{22A2}' | '\u{22A3}' | '\u{22A8}' => {
+            (0.68, 0.66, 0.02)
+        }
+        '\u{2220}' => (0.68, 0.62, 0.02),
+        '\u{221D}' => (0.74, 0.56, 0.02),
+        '\u{2245}' | '\u{2243}' => (0.68, 0.62, 0.02),
+        '\u{21D2}' | '\u{21D0}' | '\u{21D4}' | '\u{21A6}' => (0.86, 0.58, 0.02),
+        '\u{27E8}' | '\u{2329}' | '\u{27E9}' | '\u{232A}' => (0.38, 0.72, 0.14),
+        '\u{2308}' | '\u{2309}' | '\u{230A}' | '\u{230B}' => (0.42, 0.72, 0.14),
+        '\u{2234}' | '\u{2235}' => (0.62, 0.56, 0.02),
+        '\u{22EE}' | '\u{22F1}' => (0.44, 0.66, 0.02),
+        _ => return None,
+    })
+}
+
+fn draw_vector_symbol(
+    out: &mut String,
+    c: char,
+    (ox, oy): (f64, f64),
+    size: f64,
+    color: Rgb,
+    artifact: bool,
+) -> bool {
+    if vector_symbol_metrics(c).is_none() {
+        return false;
+    }
+    let [r, g, b] = color;
+    let lw = (size * 0.068).max(0.35);
+    let px = |u: f64| Num(ox + u * size);
+    let py = |v: f64| Num(oy + v * size);
+    if !artifact {
+        let mut buf = [0u8; 4];
+        let hex = text_string(c.encode_utf8(&mut buf));
+        let _ = write!(out, "/Span << /ActualText {hex} >> BDC ");
+    }
+    let _ = write!(
+        out,
+        "q {} {} {} RG {} {} {} rg {} w 1 J 1 j ",
+        Num(r),
+        Num(g),
+        Num(b),
+        Num(r),
+        Num(g),
+        Num(b),
+        Num(lw),
+    );
+    let circle = |out: &mut String, cx: f64, cy: f64, rad: f64| {
+        let k = rad * 0.552_284_75;
+        let _ = write!(
+            out,
+            "{} {} m {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c S ",
+            px(cx + rad),
+            py(cy),
+            px(cx + rad),
+            py(cy + k),
+            px(cx + k),
+            py(cy + rad),
+            px(cx),
+            py(cy + rad),
+            px(cx - k),
+            py(cy + rad),
+            px(cx - rad),
+            py(cy + k),
+            px(cx - rad),
+            py(cy),
+            px(cx - rad),
+            py(cy - k),
+            px(cx - k),
+            py(cy - rad),
+            px(cx),
+            py(cy - rad),
+            px(cx + k),
+            py(cy - rad),
+            px(cx + rad),
+            py(cy - k),
+            px(cx + rad),
+            py(cy),
+        );
+    };
+    let dot = |out: &mut String, cx: f64, cy: f64, rad: f64| {
+        let k = rad * 0.552_284_75;
+        let _ = write!(
+            out,
+            "{} {} m {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c f ",
+            px(cx + rad),
+            py(cy),
+            px(cx + rad),
+            py(cy + k),
+            px(cx + k),
+            py(cy + rad),
+            px(cx),
+            py(cy + rad),
+            px(cx - k),
+            py(cy + rad),
+            px(cx - rad),
+            py(cy + k),
+            px(cx - rad),
+            py(cy),
+            px(cx - rad),
+            py(cy - k),
+            px(cx - k),
+            py(cy - rad),
+            px(cx),
+            py(cy - rad),
+            px(cx + k),
+            py(cy - rad),
+            px(cx + rad),
+            py(cy - k),
+            px(cx + rad),
+            py(cy),
+        );
+    };
+    let draw_c_arc = |out: &mut String, x_open: f64, x_back: f64, y_bot: f64, y_top: f64| {
+        let ym = 0.5 * (y_bot + y_top);
+        let ry = 0.5 * (y_top - y_bot);
+        let dx = x_open - x_back;
+        let x_mid = x_back + dx * 0.48;
+        let _ = write!(
+            out,
+            "{} {} m {} {} l {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} l S ",
+            px(x_open),
+            py(y_top),
+            px(x_mid),
+            py(y_top),
+            px(x_back),
+            py(y_top),
+            px(x_back),
+            py(ym + ry * 0.55),
+            px(x_back),
+            py(ym),
+            px(x_back),
+            py(ym - ry * 0.55),
+            px(x_back),
+            py(y_bot),
+            px(x_mid),
+            py(y_bot),
+            px(x_open),
+            py(y_bot),
+        );
+    };
+    match c {
+        '\u{2208}' => {
+            draw_c_arc(out, 0.52, 0.10, 0.06, 0.56);
+            let _ = write!(
+                out,
+                "{} {} m {} {} l S ",
+                px(0.11),
+                py(0.31),
+                px(0.50),
+                py(0.31)
+            );
+        }
+        '\u{2209}' => {
+            draw_c_arc(out, 0.52, 0.10, 0.06, 0.56);
+            let _ = write!(
+                out,
+                "{} {} m {} {} l S {} {} m {} {} l S ",
+                px(0.11),
+                py(0.31),
+                px(0.50),
+                py(0.31),
+                px(0.46),
+                py(0.64),
+                px(0.14),
+                py(-0.02),
+            );
+        }
+        '\u{220B}' => {
+            draw_c_arc(out, 0.10, 0.52, 0.06, 0.56);
+            let _ = write!(
+                out,
+                "{} {} m {} {} l S ",
+                px(0.12),
+                py(0.31),
+                px(0.51),
+                py(0.31)
+            );
+        }
+        '\u{2207}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} l {} {} l h S ",
+                px(0.08),
+                py(0.64),
+                px(0.62),
+                py(0.64),
+                px(0.35),
+                py(0.04),
+            );
+        }
+        '\u{2205}' => {
+            circle(out, 0.34, 0.34, 0.22);
+            let _ = write!(
+                out,
+                "{} {} m {} {} l S ",
+                px(0.54),
+                py(0.64),
+                px(0.14),
+                py(0.04)
+            );
+        }
+        '\u{2200}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} l {} {} l S {} {} m {} {} l S ",
+                px(0.08),
+                py(0.64),
+                px(0.33),
+                py(0.04),
+                px(0.58),
+                py(0.64),
+                px(0.18),
+                py(0.36),
+                px(0.48),
+                py(0.36),
+            );
+        }
+        '\u{2203}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} l {} {} l {} {} l S {} {} m {} {} l S ",
+                px(0.12),
+                py(0.64),
+                px(0.54),
+                py(0.64),
+                px(0.54),
+                py(0.04),
+                px(0.12),
+                py(0.04),
+                px(0.16),
+                py(0.34),
+                px(0.54),
+                py(0.34),
+            );
+        }
+        '\u{2204}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} l {} {} l {} {} l S {} {} m {} {} l S {} {} m {} {} l S ",
+                px(0.12),
+                py(0.64),
+                px(0.54),
+                py(0.64),
+                px(0.54),
+                py(0.04),
+                px(0.12),
+                py(0.04),
+                px(0.16),
+                py(0.34),
+                px(0.54),
+                py(0.34),
+                px(0.48),
+                py(0.68),
+                px(0.16),
+                py(0.00),
+            );
+        }
+        '\u{222A}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} l {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} l S ",
+                px(0.10),
+                py(0.56),
+                px(0.10),
+                py(0.24),
+                px(0.10),
+                py(0.08),
+                px(0.20),
+                py(0.04),
+                px(0.32),
+                py(0.04),
+                px(0.44),
+                py(0.04),
+                px(0.54),
+                py(0.08),
+                px(0.54),
+                py(0.24),
+                px(0.54),
+                py(0.56),
+            );
+        }
+        '\u{2227}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} l {} {} l S ",
+                px(0.10),
+                py(0.06),
+                px(0.32),
+                py(0.56),
+                px(0.54),
+                py(0.06),
+            );
+        }
+        '\u{2228}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} l {} {} l S ",
+                px(0.10),
+                py(0.56),
+                px(0.32),
+                py(0.06),
+                px(0.54),
+                py(0.56),
+            );
+        }
+        '\u{2282}' => draw_c_arc(out, 0.54, 0.10, 0.08, 0.54),
+        '\u{2283}' => draw_c_arc(out, 0.10, 0.54, 0.08, 0.54),
+        '\u{2286}' => {
+            draw_c_arc(out, 0.54, 0.10, 0.14, 0.56);
+            let _ = write!(
+                out,
+                "{} {} m {} {} l S ",
+                px(0.10),
+                py(0.02),
+                px(0.54),
+                py(0.02)
+            );
+        }
+        '\u{2287}' => {
+            draw_c_arc(out, 0.10, 0.54, 0.14, 0.56);
+            let _ = write!(
+                out,
+                "{} {} m {} {} l S ",
+                px(0.10),
+                py(0.02),
+                px(0.54),
+                py(0.02)
+            );
+        }
+        '\u{2295}' => {
+            circle(out, 0.36, 0.32, 0.25);
+            let _ = write!(
+                out,
+                "{} {} m {} {} l S {} {} m {} {} l S ",
+                px(0.12),
+                py(0.32),
+                px(0.60),
+                py(0.32),
+                px(0.36),
+                py(0.08),
+                px(0.36),
+                py(0.56),
+            );
+        }
+        '\u{2296}' => {
+            circle(out, 0.36, 0.32, 0.25);
+            let _ = write!(
+                out,
+                "{} {} m {} {} l S ",
+                px(0.12),
+                py(0.32),
+                px(0.60),
+                py(0.32)
+            );
+        }
+        '\u{2297}' => {
+            circle(out, 0.36, 0.32, 0.25);
+            let _ = write!(
+                out,
+                "{} {} m {} {} l S {} {} m {} {} l S ",
+                px(0.19),
+                py(0.15),
+                px(0.53),
+                py(0.49),
+                px(0.19),
+                py(0.49),
+                px(0.53),
+                py(0.15),
+            );
+        }
+        '\u{2299}' => {
+            circle(out, 0.36, 0.32, 0.25);
+            dot(out, 0.36, 0.32, 0.055);
+        }
+        '\u{22A5}' | '\u{27C2}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} l S {} {} m {} {} l S ",
+                px(0.08),
+                py(0.04),
+                px(0.60),
+                py(0.04),
+                px(0.34),
+                py(0.04),
+                px(0.34),
+                py(0.62),
+            );
+        }
+        '\u{22A4}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} l S {} {} m {} {} l S ",
+                px(0.08),
+                py(0.62),
+                px(0.60),
+                py(0.62),
+                px(0.34),
+                py(0.04),
+                px(0.34),
+                py(0.62),
+            );
+        }
+        '\u{22A2}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} l S {} {} m {} {} l S ",
+                px(0.14),
+                py(0.04),
+                px(0.14),
+                py(0.62),
+                px(0.14),
+                py(0.33),
+                px(0.56),
+                py(0.33),
+            );
+        }
+        '\u{22A3}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} l S {} {} m {} {} l S ",
+                px(0.54),
+                py(0.04),
+                px(0.54),
+                py(0.62),
+                px(0.12),
+                py(0.33),
+                px(0.54),
+                py(0.33),
+            );
+        }
+        '\u{22A8}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} l S {} {} m {} {} l S {} {} m {} {} l S ",
+                px(0.12),
+                py(0.04),
+                px(0.12),
+                py(0.62),
+                px(0.12),
+                py(0.44),
+                px(0.56),
+                py(0.44),
+                px(0.12),
+                py(0.22),
+                px(0.56),
+                py(0.22),
+            );
+        }
+        '\u{2220}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} l {} {} l S ",
+                px(0.56),
+                py(0.58),
+                px(0.10),
+                py(0.04),
+                px(0.58),
+                py(0.04),
+            );
+        }
+        '\u{221D}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c S ",
+                px(0.64),
+                py(0.48),
+                px(0.50),
+                py(0.48),
+                px(0.42),
+                py(0.12),
+                px(0.24),
+                py(0.12),
+                px(0.12),
+                py(0.12),
+                px(0.08),
+                py(0.22),
+                px(0.08),
+                py(0.30),
+                px(0.08),
+                py(0.38),
+                px(0.12),
+                py(0.48),
+                px(0.24),
+                py(0.48),
+                px(0.42),
+                py(0.48),
+                px(0.50),
+                py(0.12),
+                px(0.64),
+                py(0.12),
+            );
+        }
+        '\u{2245}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} {} {} {} {} c S {} {} m {} {} l S {} {} m {} {} l S ",
+                px(0.10),
+                py(0.46),
+                px(0.24),
+                py(0.64),
+                px(0.44),
+                py(0.32),
+                px(0.58),
+                py(0.50),
+                px(0.10),
+                py(0.28),
+                px(0.58),
+                py(0.28),
+                px(0.10),
+                py(0.12),
+                px(0.58),
+                py(0.12),
+            );
+        }
+        '\u{2243}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} {} {} {} {} c S {} {} m {} {} l S ",
+                px(0.10),
+                py(0.38),
+                px(0.24),
+                py(0.56),
+                px(0.44),
+                py(0.24),
+                px(0.58),
+                py(0.42),
+                px(0.10),
+                py(0.16),
+                px(0.58),
+                py(0.16),
+            );
+        }
+        '\u{21D2}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} l S {} {} m {} {} l S {} {} m {} {} l {} {} l S ",
+                px(0.08),
+                py(0.39),
+                px(0.68),
+                py(0.39),
+                px(0.08),
+                py(0.21),
+                px(0.68),
+                py(0.21),
+                px(0.56),
+                py(0.52),
+                px(0.78),
+                py(0.30),
+                px(0.56),
+                py(0.08),
+            );
+        }
+        '\u{21D0}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} l S {} {} m {} {} l S {} {} m {} {} l {} {} l S ",
+                px(0.18),
+                py(0.39),
+                px(0.78),
+                py(0.39),
+                px(0.18),
+                py(0.21),
+                px(0.78),
+                py(0.21),
+                px(0.30),
+                py(0.52),
+                px(0.08),
+                py(0.30),
+                px(0.30),
+                py(0.08),
+            );
+        }
+        '\u{21D4}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} l S {} {} m {} {} l S {} {} m {} {} l {} {} l S {} {} m {} {} l {} {} l S ",
+                px(0.18),
+                py(0.39),
+                px(0.68),
+                py(0.39),
+                px(0.18),
+                py(0.21),
+                px(0.68),
+                py(0.21),
+                px(0.30),
+                py(0.52),
+                px(0.08),
+                py(0.30),
+                px(0.30),
+                py(0.08),
+                px(0.56),
+                py(0.52),
+                px(0.78),
+                py(0.30),
+                px(0.56),
+                py(0.08),
+            );
+        }
+        '\u{21A6}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} l S {} {} m {} {} l S {} {} m {} {} l {} {} l S ",
+                px(0.10),
+                py(0.16),
+                px(0.10),
+                py(0.44),
+                px(0.10),
+                py(0.30),
+                px(0.76),
+                py(0.30),
+                px(0.60),
+                py(0.46),
+                px(0.78),
+                py(0.30),
+                px(0.60),
+                py(0.14),
+            );
+        }
+        '\u{27E8}' | '\u{2329}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} l {} {} l S ",
+                px(0.30),
+                py(0.70),
+                px(0.08),
+                py(0.29),
+                px(0.30),
+                py(-0.12),
+            );
+        }
+        '\u{27E9}' | '\u{232A}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} l {} {} l S ",
+                px(0.08),
+                py(0.70),
+                px(0.30),
+                py(0.29),
+                px(0.08),
+                py(-0.12),
+            );
+        }
+        '\u{2308}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} l {} {} l S ",
+                px(0.34),
+                py(0.68),
+                px(0.12),
+                py(0.68),
+                px(0.12),
+                py(-0.10),
+            );
+        }
+        '\u{2309}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} l {} {} l S ",
+                px(0.08),
+                py(0.68),
+                px(0.30),
+                py(0.68),
+                px(0.30),
+                py(-0.10),
+            );
+        }
+        '\u{230A}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} l {} {} l S ",
+                px(0.12),
+                py(0.68),
+                px(0.12),
+                py(-0.10),
+                px(0.34),
+                py(-0.10),
+            );
+        }
+        '\u{230B}' => {
+            let _ = write!(
+                out,
+                "{} {} m {} {} l {} {} l S ",
+                px(0.30),
+                py(0.68),
+                px(0.30),
+                py(-0.10),
+                px(0.08),
+                py(-0.10),
+            );
+        }
+        '\u{2234}' => {
+            dot(out, 0.31, 0.48, 0.06);
+            dot(out, 0.14, 0.14, 0.06);
+            dot(out, 0.48, 0.14, 0.06);
+        }
+        '\u{2235}' => {
+            dot(out, 0.14, 0.48, 0.06);
+            dot(out, 0.48, 0.48, 0.06);
+            dot(out, 0.31, 0.14, 0.06);
+        }
+        '\u{22EE}' => {
+            dot(out, 0.22, 0.56, 0.055);
+            dot(out, 0.22, 0.32, 0.055);
+            dot(out, 0.22, 0.08, 0.055);
+        }
+        '\u{22F1}' => {
+            dot(out, 0.08, 0.56, 0.055);
+            dot(out, 0.22, 0.32, 0.055);
+            dot(out, 0.36, 0.08, 0.055);
+        }
+        _ => {}
+    }
+    out.push_str("Q\n");
+    if !artifact {
+        out.push_str("EMC\n");
+    }
+    true
 }
 
 fn plain_letter(c: char) -> Option<char> {
@@ -169,6 +1002,14 @@ pub(super) fn draw(
                 text,
             } => {
                 let style = font_for(*font);
+                let mut chars = text.chars();
+                if let Some(c) = chars.next()
+                    && chars.next().is_none()
+                    && !fonts.covers(c, style)
+                    && draw_vector_symbol(out, c, at(*gx, *gy), glyph_size * size, color, artifact)
+                {
+                    continue;
+                }
                 let (rendered, fallback) = plain_math(fonts, text, style);
                 alphabet = alphabet.or(fallback);
                 let stretch = if stretch_y.is_finite() && *stretch_y > 0.0 {
@@ -637,5 +1478,88 @@ mod tests {
     fn stops_at_deep_groups() {
         let deep = format!("{}x{}", "{".repeat(10_000), "}".repeat(10_000));
         assert_eq!(tex_to_text(&deep), "x");
+    }
+
+    #[test]
+    fn renders_set_calculus_vector_symbols_and_upright_mathbf() {
+        let mut fonts = Fonts::core().unwrap();
+        let formulas = [
+            r"x \in A \notin B \ni c",
+            r"\nabla f = 0",
+            r"A \cap B = \emptyset",
+            r"\forall x \exists y (x \cup y \subseteq Z)",
+            r"p \land q \lor r \Rightarrow s \Leftrightarrow t",
+            r"u \oplus v \otimes w \perp n",
+            r"x \mapsto f(x)",
+        ];
+        let mut out = String::new();
+        for tex in formulas {
+            let list = layout_tex(tex, false, 64, &fonts)
+                .unwrap_or_else(|e| panic!("failed to layout {tex}: {e:?}"));
+            assert!(list.width > 0.0, "{tex}");
+            draw(
+                &list,
+                &mut fonts,
+                &mut out,
+                (10.0, 100.0),
+                10.0,
+                [0.0; 3],
+                false,
+            );
+        }
+        let mut ctx = weavon_core::Context::pure();
+        fonts.report(&mut ctx);
+        assert!(
+            ctx.diagnostics().is_empty(),
+            "expected no missing-glyph warnings, got: {:?}",
+            ctx.diagnostics()
+        );
+        for hex in [
+            "<FEFF2208>",
+            "<FEFF2207>",
+            "<FEFF2205>",
+            "<FEFF2200>",
+            "<FEFF2203>",
+        ] {
+            assert!(
+                out.contains(&format!("/Span << /ActualText {hex} >> BDC ")),
+                "missing ActualText {hex} in {out}"
+            );
+        }
+
+        // `\mathbf{A}` renders in upright bold roman (`MathFont::Bold`), not bold-italic.
+        let bold_list = layout_tex(r"\mathbf{A}", false, 64, &fonts).unwrap();
+        let has_upright_bold = bold_list.items.iter().any(|item| {
+            matches!(
+                item,
+                MathItem::Glyph {
+                    font: MathFont::Bold,
+                    text,
+                    ..
+                } if text == "A"
+            )
+        });
+        assert!(
+            has_upright_bold,
+            "expected upright bold A: {:?}",
+            bold_list.items
+        );
+
+        let boldit_list = layout_tex(r"\mathbfit{A}", false, 64, &fonts).unwrap();
+        let has_bold_italic = boldit_list.items.iter().any(|item| {
+            matches!(
+                item,
+                MathItem::Glyph {
+                    font: MathFont::BoldItalic,
+                    text,
+                    ..
+                } if text == "A"
+            )
+        });
+        assert!(
+            has_bold_italic,
+            "expected bold-italic A for \\mathbfit: {:?}",
+            boldit_list.items
+        );
     }
 }

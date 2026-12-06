@@ -186,8 +186,12 @@ mod tests {
             (432.0, 648.0)
         );
         assert_eq!(PdfStandard::parse("PDF/A-2u"), Some(PdfStandard::A2u));
+        assert_eq!(PdfStandard::parse("pdfa-2u"), Some(PdfStandard::A2u));
+        assert_eq!(PdfStandard::parse("a-2u"), Some(PdfStandard::A2u));
         assert_eq!(PdfStandard::parse("a-2b"), Some(PdfStandard::A2b));
+        assert_eq!(PdfStandard::parse("pdfa-2b"), Some(PdfStandard::A2b));
         assert_eq!(PdfStandard::parse("ua-1"), Some(PdfStandard::Ua1));
+        assert_eq!(PdfStandard::parse("pdfua-1"), Some(PdfStandard::Ua1));
         assert_eq!(PdfStandard::parse("x-4"), None);
         assert_eq!(
             PdfFallbackMode::parse("fragment"),

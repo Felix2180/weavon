@@ -18,6 +18,7 @@ mod css;
 pub(crate) mod font;
 mod hyphen;
 mod image;
+mod image_decode;
 mod inline_html;
 mod knuth_plass;
 mod latex_boundary;
@@ -1026,6 +1027,29 @@ fn render(
         options.columns = columns;
     }
 
+    if !options.table_of_contents
+        && flag("toc")
+            .or_else(|| flag("table-of-contents"))
+            .and_then(|v| css::parse_bool_flag(&v))
+            == Some(true)
+    {
+        options.table_of_contents = true;
+    }
+    if !options.number_sections
+        && flag("numbersections")
+            .or_else(|| flag("number-sections"))
+            .and_then(|v| css::parse_bool_flag(&v))
+            == Some(true)
+    {
+        options.number_sections = true;
+    }
+    if let Some(depth) = lookup("toc-depth")
+        .into_iter()
+        .find_map(|text| text.trim().parse::<usize>().ok())
+    {
+        options.toc_depth = depth.clamp(1, 6);
+    }
+
     let mut settings = settings(&options, &sheet.page.default)?;
     settings.heading_break = preset.map_or(0, PdfPreset::heading_break);
     settings.fallback = fallback;
@@ -1137,12 +1161,35 @@ fn render(
             "monofont" => Role::Mono,
             _ => Role::Fallback,
         };
-        explicit.extend(
-            lookup(name)
-                .iter()
-                .filter_map(|value| font_file(value))
-                .map(|file| (role, file)),
-        );
+        for value in lookup(name) {
+            if let Some(file) = font_file(&value) {
+                explicit.push((role, file));
+            } else if value.contains('/') || value.contains('\\') || value.starts_with('.') {
+                explicit.push((
+                    role,
+                    FontFile {
+                        path: value,
+                        index: None,
+                    },
+                ));
+            } else if let Some(resolved) = font::resolve_system_font_family(context, &value) {
+                explicit.push((role, resolved));
+            } else if native {
+                let help = if context.host().is_sandboxed() {
+                    "With --sandbox, pass a TrueType or OpenType font file path (for example `-V mainfont=/path/font.ttf`)."
+                } else {
+                    "Install the font or pass a TrueType/OpenType font file path (.ttf, .otf, .ttc, .otc)."
+                };
+                warn_help(
+                    context,
+                    "W_PDF_FONT_UNAVAILABLE",
+                    format!(
+                        "The embedded PDF engine cannot resolve {name}='{value}'. It uses the core fonts."
+                    ),
+                    help,
+                );
+            }
+        }
     }
     let watermark = options
         .watermark
@@ -1216,6 +1263,19 @@ fn render(
             target.push(imported);
         }
     }
+    let prepend_pages: usize = attachments.prepend.iter().map(|d| d.pages.len()).sum();
+    let append_pages: usize = attachments.append.iter().map(|d| d.pages.len()).sum();
+    settings.prepend_pages = prepend_pages;
+    settings.append_pages = append_pages;
+    if has_attachments && bates.is_some() {
+        settings.page_numbers = false;
+        for doc_in in &mut attachments.prepend {
+            doc_in.strip_bare_pagination_footers();
+        }
+        for doc_in in &mut attachments.append {
+            doc_in.strip_bare_pagination_footers();
+        }
+    }
 
     let explicit_suppress = flag("weavon-suppress-title")
         .as_deref()
@@ -1273,11 +1333,9 @@ fn render(
         ua: standards.contains(&PdfStandard::Ua1),
     };
     if !suppress_title && !effective_info.title.as_deref().is_some_and(has_xml_text) {
-        if profile.ua {
-            // PDF/UA-1 needs a non-empty XML title in the Info dictionary and in dc:title.
+        if profile.ua || profile.archive == Some('U') {
             effective_info.title = Some(fallback_title(&doc.blocks));
         } else if has_attachments && let Some(heading_title) = first_heading_title(&doc.blocks) {
-            // Preserve the body heading title in /Info and XMP on assembled PDFs.
             effective_info.title = Some(heading_title);
         }
     }
@@ -1632,6 +1690,8 @@ fn settings(
         figure_caption_position: options.figure_caption_position,
         list_of_figures: options.list_of_figures,
         list_of_tables: options.list_of_tables,
+        prepend_pages: 0,
+        append_pages: 0,
     })
 }
 

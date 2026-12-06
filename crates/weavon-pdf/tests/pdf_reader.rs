@@ -2526,3 +2526,121 @@ fn round_trip_preserves_definition_list_terms() {
         parsed.blocks
     );
 }
+
+#[test]
+fn round_trip_footnote_links_resolve_to_matching_note_anchor_not_page_1() {
+    let input = Pandoc {
+        meta: Meta::default(),
+        blocks: vec![Block::Para(vec![
+            Inline::Str("Claim".into()),
+            Inline::Note(vec![Block::Para(words("Supporting footnote detail."))]),
+        ])],
+    };
+    let mut write_ctx = Context::pure();
+    let pdf = write_embedded_pdf(&input, &EmbeddedPdfOptions::default(), &mut write_ctx).unwrap();
+    let (parsed, read_ctx) = read(&pdf);
+    assert!(
+        read_ctx.diagnostics().is_empty(),
+        "{:?}",
+        read_ctx.diagnostics()
+    );
+
+    let mut link_urls = Vec::new();
+    let mut div_ids = Vec::new();
+    fn collect_links(inlines: &[Inline], urls: &mut Vec<String>) {
+        for inline in inlines {
+            match inline {
+                Inline::Link(b) => {
+                    urls.push(b.2.url.to_string());
+                    collect_links(&b.1, urls);
+                }
+                Inline::Emph(xs)
+                | Inline::Strong(xs)
+                | Inline::Superscript(xs)
+                | Inline::Subscript(xs) => collect_links(xs, urls),
+                Inline::Span(b) => collect_links(&b.1, urls),
+                _ => {}
+            }
+        }
+    }
+    for block in &parsed.blocks {
+        match block {
+            Block::Para(xs) | Block::Plain(xs) => collect_links(xs, &mut link_urls),
+            Block::Div(b) if !b.0.id.is_empty() => {
+                div_ids.push(b.0.id.to_string());
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        !link_urls.iter().any(|u| u.starts_with("#page-")),
+        "footnote link must not degrade to broken #page-N: {link_urls:?}"
+    );
+    assert!(
+        link_urls.contains(&"#fn1".to_owned()) && div_ids.contains(&"fn1".to_owned()),
+        "expected matching #fn1 link and fn1 anchor div; urls={link_urls:?}, ids={div_ids:?}"
+    );
+}
+
+#[test]
+fn scanned_image_only_pdf_with_artifact_or_margin_page_number_warns_needs_ocr() {
+    // 1. Weavon-generated image-only PDF with default artifact page number `1`.
+    let jpeg_bytes = include_bytes!("fixtures/rgb.jpg");
+    let input = Pandoc {
+        meta: Meta::default(),
+        blocks: vec![Block::Para(vec![Inline::image(
+            Attr::default(),
+            Vec::new(),
+            Target::new("scan.jpg", ""),
+        )])],
+    };
+    let mut write_ctx = Context::pure();
+    write_ctx.media.insert(
+        "scan.jpg",
+        weavon_core::MediaItem {
+            mime_type: "image/jpeg".into(),
+            contents: jpeg_bytes.to_vec(),
+        },
+    );
+    let pdf = write_embedded_pdf(&input, &EmbeddedPdfOptions::default(), &mut write_ctx).unwrap();
+    let (_doc, read_ctx) = read(&pdf);
+    assert!(
+        read_ctx
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == weavon_pdf::SCANNED_PAGE_DIAGNOSTIC_CODE),
+        "Weavon image-only PDF with artifact page number must fire W_PDF_SCANNED_PAGE_NEEDS_OCR: {:?}",
+        read_ctx.diagnostics()
+    );
+
+    // 2. Untagged image-only PDF with a bare bottom-margin page number `1`.
+    let content = "q 400 0 0 500 100 150 cm /Im1 Do Q\nBT /F1 9 Tf 300 36 Td (1) Tj ET\n";
+    let (_doc2, read_ctx2) = read(&layout_pages_pdf(&[content.to_owned()]));
+    assert!(
+        read_ctx2
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == weavon_pdf::SCANNED_PAGE_DIAGNOSTIC_CODE),
+        "untagged image-only PDF with lone margin page number must fire W_PDF_SCANNED_PAGE_NEEDS_OCR: {:?}",
+        read_ctx2.diagnostics()
+    );
+}
+
+#[test]
+fn dehyphenation_preserves_compound_hyphens_and_dehyphenates_split_words() {
+    let content = "\
+        BT /F1 11 Tf 72 700 Td (See cross-) Tj ET\n\
+        BT /F1 11 Tf 72 684 Td (references and self-) Tj ET\n\
+        BT /F1 11 Tf 72 668 Td (contained docu-) Tj ET\n\
+        BT /F1 11 Tf 72 652 Td (mentation and twenty-) Tj ET\n\
+        BT /F1 11 Tf 72 636 Td (four up-to-) Tj ET\n\
+        BT /F1 11 Tf 72 620 Td (date items.) Tj ET\n";
+    let (parsed, ctx) = read(&layout_pages_pdf(&[content.to_owned()]));
+    assert!(ctx.diagnostics().is_empty(), "{:?}", ctx.diagnostics());
+    let flat = weavon_core::shared::stringify_blocks(&parsed.blocks);
+    assert!(flat.contains("cross-references"), "got: {flat:?}");
+    assert!(flat.contains("self-contained"), "got: {flat:?}");
+    assert!(flat.contains("documentation"), "got: {flat:?}");
+    assert!(flat.contains("twenty-four"), "got: {flat:?}");
+    assert!(flat.contains("up-to-date"), "got: {flat:?}");
+}

@@ -84,13 +84,88 @@ pub(crate) fn separator(first: &TextRun, second: &TextRun) -> Separator {
         return Separator::None;
     }
     let mut tail = first.text.chars().rev();
-    if tail.next() == Some('-')
-        && tail.next().is_some_and(char::is_alphabetic)
-        && second.text.chars().next().is_some_and(char::is_lowercase)
-    {
-        return Separator::Dehyphen;
+    match tail.next() {
+        Some('\u{00AD}')
+            if tail.next().is_some_and(char::is_alphabetic)
+                && second.text.chars().next().is_some_and(char::is_lowercase) =>
+        {
+            return Separator::Dehyphen;
+        }
+        Some('-')
+            if tail.next().is_some_and(char::is_alphabetic)
+                && second.text.chars().next().is_some_and(char::is_lowercase) =>
+        {
+            if should_preserve_compound_hyphen(&first.text, &second.text) {
+                return Separator::None;
+            }
+            return Separator::Dehyphen;
+        }
+        _ => {}
     }
     Separator::Space
+}
+
+fn should_preserve_compound_hyphen(first: &str, second: &str) -> bool {
+    let prefix_token = first.split_whitespace().last().unwrap_or("");
+    let stem = prefix_token.strip_suffix('-').unwrap_or("");
+    if stem.is_empty() {
+        return false;
+    }
+    if stem.contains('-') {
+        return true;
+    }
+    let next_word: String = second
+        .chars()
+        .take_while(|c| c.is_alphabetic())
+        .flat_map(char::to_lowercase)
+        .collect();
+    if next_word.len() < 2 {
+        return false;
+    }
+    const INFLECTION_SUFFIXES: &[&str] = &[
+        "ed", "er", "es", "ly", "ing", "ish", "ize", "ise", "ment", "ness", "tion", "sion", "ity",
+        "ive", "ous", "ful", "less", "able", "ible", "al", "ic",
+    ];
+    if INFLECTION_SUFFIXES.contains(&next_word.as_str()) {
+        return false;
+    }
+    let stem_lower: String = stem
+        .chars()
+        .skip_while(|c| !c.is_alphabetic())
+        .flat_map(char::to_lowercase)
+        .collect();
+    const COMPOUND_PREFIXES: &[&str] = &[
+        "cross", "self", "well", "non", "multi", "real", "twenty", "thirty", "forty", "fifty",
+        "sixty", "seventy", "eighty", "ninety", "built", "user", "zero", "single", "double",
+        "triple", "first", "second", "third", "left", "right", "vice", "quasi", "pseudo", "anti",
+        "utf", "pdf", "cmyk", "srgb", "ascii", "html", "css", "xml", "json", "api", "cli", "url",
+    ];
+    if COMPOUND_PREFIXES.contains(&stem_lower.as_str()) {
+        return true;
+    }
+    const COMPOUND_PAIRS: &[(&str, &str)] = &[
+        ("read", "only"),
+        ("write", "only"),
+        ("open", "source"),
+        ("long", "term"),
+        ("short", "term"),
+        ("full", "text"),
+        ("high", "level"),
+        ("low", "level"),
+        ("in", "place"),
+        ("run", "time"),
+        ("compile", "time"),
+        ("line", "wrap"),
+        ("half", "width"),
+        ("full", "width"),
+        ("plain", "text"),
+        ("two", "column"),
+        ("pre", "release"),
+        ("co", "author"),
+    ];
+    COMPOUND_PAIRS
+        .iter()
+        .any(|&(p, s)| p == stem_lower && next_word.starts_with(s))
 }
 
 /// The styles to ignore, for example bold in a heading where each run is

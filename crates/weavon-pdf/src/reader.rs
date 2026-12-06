@@ -203,10 +203,13 @@ pub fn read_pdf_with_fallback(
     let page_boxes: Vec<[f64; 4]> = pages.iter().map(|page| page.media_box).collect();
     let running_margins = layout::running_header_footer_runs(&contents, &page_boxes, body);
 
-    // The blocks of each page that the structure tree does not cover.
+    // The blocks of each page that the structure tree does not cover (or covers
+    // with no extractable text blocks, such as an untagged/alt-less scanned figure).
+    let tagged_block_pages: std::collections::HashSet<usize> =
+        tagged_blocks.iter().filter_map(|(page, _)| *page).collect();
     let mut page_blocks: Vec<(usize, Vec<Block>)> = Vec::new();
     for (index, (page, content)) in pages.iter().zip(&contents).enumerate() {
-        if used_pages.contains(&index) {
+        if used_pages.contains(&index) && tagged_block_pages.contains(&index) {
             continue;
         }
         if let Some(info) = scanned_page(index, page, content) {
@@ -217,6 +220,9 @@ pub fn read_pdf_with_fallback(
                 Some(blocks) => page_blocks.push((index, blocks)),
                 None => diagnostics.push(scanned_warning(&info)),
             }
+            continue;
+        }
+        if used_pages.contains(&index) {
             continue;
         }
         let ignored = running_margins.get(index).map(Vec::as_slice);
@@ -242,15 +248,60 @@ pub fn read_pdf_with_fallback(
     Ok(Pandoc { meta, blocks })
 }
 
-/// Returns the page facts when a page has images and no text.
+/// Returns `true` when a non-artifact run is solely a bare margin page number
+/// (for example `1`, `- 1 -`, or `Page 1`) in the top or bottom margin band.
+fn is_margin_page_number(run: &content::TextRun, media_box: [f64; 4]) -> bool {
+    let min_y = media_box[1].min(media_box[3]);
+    let max_y = media_box[1].max(media_box[3]);
+    let height = (max_y - min_y).max(1.0);
+    let in_margin = run.y <= min_y + 0.12 * height || run.y >= max_y - 0.12 * height;
+    if !in_margin {
+        return false;
+    }
+    let trimmed = run.text.trim();
+    if trimmed.is_empty() || trimmed.len() > 24 {
+        return false;
+    }
+    let mut saw_digit = false;
+    for tok in trimmed.split_whitespace() {
+        let lower = tok.to_ascii_lowercase();
+        let stripped = lower.trim_matches(|c: char| {
+            matches!(c, '-' | '–' | '—' | '|' | '/' | '(' | ')' | '[' | ']' | '.')
+        });
+        if !stripped.is_empty() && stripped.chars().all(|c| c.is_ascii_digit()) {
+            saw_digit = true;
+        } else if stripped.is_empty() || matches!(lower.as_str(), "page" | "p." | "pp." | "of") {
+            continue;
+        } else {
+            return false;
+        }
+    }
+    saw_digit
+}
+
+/// Returns the page facts when a page has images and no extractable body text.
 fn scanned_page(index: usize, page: &document::Page, content: &PageContent) -> Option<PdfPageInfo> {
-    let text_chars: usize = content
+    let non_artifact_runs: Vec<&content::TextRun> = content
         .runs
         .iter()
-        .filter(|run| !run.is_artifact)
-        .map(|run| run.text.chars().filter(|c| !c.is_whitespace()).count())
-        .sum();
-    if text_chars > 0 || content.image_count == 0 {
+        .filter(|run| !run.is_artifact && !run.text.trim().is_empty())
+        .collect();
+    let only_margin_page_num = !non_artifact_runs.is_empty()
+        && non_artifact_runs
+            .iter()
+            .all(|run| is_margin_page_number(run, page.media_box));
+    let text_chars: usize = if only_margin_page_num {
+        0
+    } else {
+        non_artifact_runs
+            .iter()
+            .map(|run| run.text.chars().filter(|c| !c.is_whitespace()).count())
+            .sum()
+    };
+    let total_images = content
+        .image_count
+        .saturating_add(content.artifact_image_count);
+    if text_chars > 0 || total_images == 0 {
         return None;
     }
     let [x0, y0, x1, y1] = page.media_box;
@@ -258,7 +309,7 @@ fn scanned_page(index: usize, page: &document::Page, content: &PageContent) -> O
         page_number: index + 1,
         width_pt: (x1 - x0).abs(),
         height_pt: (y1 - y0).abs(),
-        image_count: content.image_count,
+        image_count: total_images,
         text_chars,
     })
 }
