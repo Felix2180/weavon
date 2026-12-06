@@ -23,6 +23,7 @@ mod fast;
 mod haskell;
 mod parse;
 mod swar;
+mod validate;
 mod writer;
 
 pub use api::{ApiCompatibility, api_compatibility, from_json_compat, show_version};
@@ -31,6 +32,7 @@ pub use parse::{
     Entries as JsonEntries, Items as JsonItems, Kind as JsonKind, Tape as JsonTape,
     Value as JsonValue,
 };
+pub use validate::is_canonical_pandoc_json;
 pub use writer::{JsonWriter, write_escaped_str};
 
 use crate::Pandoc;

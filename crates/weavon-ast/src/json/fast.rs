@@ -34,13 +34,19 @@ const COMPACT_TAG_OPEN: &[u8] = br#"{"t":""#;
 const COMPACT_TAG_END: &[u8] = br#""}"#;
 const COMPACT_TAG_CONTENT: &[u8] = br#"","c":"#;
 const INLINE_SPACE: &[u8] = br#"{"t":"Space"}"#;
+const INLINE_SOFTBREAK: &[u8] = br#"{"t":"SoftBreak"}"#;
+const COMMA_INLINE_SPACE: &[u8] = br#",{"t":"Space"}"#;
+const COMMA_INLINE_SOFTBREAK: &[u8] = br#",{"t":"SoftBreak"}"#;
 const INLINE_STR_PREFIX: &[u8] = br#"{"t":"Str","c":"#;
 const INLINE_STR_QUOTE: &[u8] = br#"{"t":"Str","c":""#;
+const BLOCK_PARA: &[u8] = br#"{"t":"Para","c":"#;
+const BLOCK_PLAIN: &[u8] = br#"{"t":"Plain","c":"#;
 const EMPTY_ATTR_JSON: &[u8] = br#"["",[],[]]"#;
 
 /// Returns the index of the first byte of `bytes` that ends the plain part
 /// of a string: `"`, `\\` or a control character, which the tape parser
 /// refuses.
+#[inline]
 fn string_stop(bytes: &[u8]) -> Option<usize> {
     super::swar::find_special(bytes, 0)
 }
@@ -76,10 +82,12 @@ struct Decoder<'a> {
 }
 
 impl<'a> Decoder<'a> {
+    #[inline]
     fn peek(&self) -> Option<u8> {
         self.bytes.get(self.pos).copied()
     }
 
+    #[inline]
     fn skip_space(&mut self) {
         while let Some(b' ' | b'\n' | b'\r' | b'\t') = self.peek() {
             self.pos += 1;
@@ -174,29 +182,9 @@ impl<'a> Decoder<'a> {
         let mut buffer = self.inline_buffers.pop().unwrap_or_default();
         let can_fast = self.depth < self.limit;
         loop {
+            let mut matched = false;
             if can_fast {
                 let tail = self.bytes.get(self.pos..)?;
-                if tail.starts_with(INLINE_SPACE) {
-                    self.pos += INLINE_SPACE.len();
-                    buffer.push(Inline::Space);
-                    match self.bytes.get(self.pos) {
-                        Some(b',') => {
-                            self.pos += 1;
-                            continue;
-                        }
-                        Some(b']') => {
-                            self.pos += 1;
-                            self.depth -= 1;
-                            break;
-                        }
-                        _ => {
-                            if !self.more(b']')? {
-                                break;
-                            }
-                            continue;
-                        }
-                    }
-                }
                 if tail.starts_with(INLINE_STR_QUOTE) {
                     let start = self.pos + INLINE_STR_QUOTE.len();
                     if let Some(rel) = string_stop(&tail[INLINE_STR_QUOTE.len()..]) {
@@ -207,30 +195,43 @@ impl<'a> Decoder<'a> {
                             let raw = self.text.get(start..end)?;
                             buffer.push(Inline::Str(Text::new(raw)));
                             self.pos = end + 2;
-                            match self.bytes.get(self.pos) {
-                                Some(b',') => {
-                                    self.pos += 1;
-                                    continue;
-                                }
-                                Some(b']') => {
-                                    self.pos += 1;
-                                    self.depth -= 1;
-                                    break;
-                                }
-                                _ => {
-                                    if !self.more(b']')? {
-                                        break;
-                                    }
-                                    continue;
+                            if let Some(after) = self.bytes.get(self.pos..) {
+                                if after.starts_with(COMMA_INLINE_SPACE) {
+                                    self.pos += COMMA_INLINE_SPACE.len();
+                                    buffer.push(Inline::Space);
+                                } else if after.starts_with(COMMA_INLINE_SOFTBREAK) {
+                                    self.pos += COMMA_INLINE_SOFTBREAK.len();
+                                    buffer.push(Inline::SoftBreak);
                                 }
                             }
+                            matched = true;
                         }
                     }
+                } else if tail.starts_with(INLINE_SPACE) {
+                    self.pos += INLINE_SPACE.len();
+                    buffer.push(Inline::Space);
+                    matched = true;
+                } else if tail.starts_with(INLINE_SOFTBREAK) {
+                    self.pos += INLINE_SOFTBREAK.len();
+                    buffer.push(Inline::SoftBreak);
+                    matched = true;
                 }
             }
-            self.inline(&mut buffer)?;
-            if !self.more(b']')? {
-                break;
+            if !matched {
+                self.inline(&mut buffer)?;
+            }
+            match self.bytes.get(self.pos) {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    self.depth -= 1;
+                    break;
+                }
+                _ => {
+                    if !self.more(b']')? {
+                        break;
+                    }
+                }
             }
         }
         let mut out = Vec::with_capacity(buffer.len());
@@ -244,10 +245,44 @@ impl<'a> Decoder<'a> {
             return Some(Vec::new());
         }
         let mut buffer = self.block_buffers.pop().unwrap_or_default();
+        let can_fast = self.depth < self.limit;
         loop {
-            self.block(&mut buffer)?;
-            if !self.more(b']')? {
-                break;
+            let mut matched = false;
+            if can_fast {
+                let tail = self.bytes.get(self.pos..)?;
+                let is_para = tail.starts_with(BLOCK_PARA);
+                if is_para || tail.starts_with(BLOCK_PLAIN) {
+                    self.pos += if is_para {
+                        BLOCK_PARA.len()
+                    } else {
+                        BLOCK_PLAIN.len()
+                    };
+                    self.depth += 1;
+                    let inlines = self.inlines()?;
+                    self.end()?;
+                    buffer.push(if is_para {
+                        Block::Para(inlines)
+                    } else {
+                        Block::Plain(inlines)
+                    });
+                    matched = true;
+                }
+            }
+            if !matched {
+                self.block(&mut buffer)?;
+            }
+            match self.bytes.get(self.pos) {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    self.depth -= 1;
+                    break;
+                }
+                _ => {
+                    if !self.more(b']')? {
+                        break;
+                    }
+                }
             }
         }
         let mut out = Vec::with_capacity(buffer.len());
@@ -547,20 +582,17 @@ impl<'a> Decoder<'a> {
     /// Reads an inline and puts it at the end of `out`. The value goes
     /// directly into `out`, because a return value of this size costs copies.
     fn inline(&mut self, out: &mut Vec<Inline>) -> Option<()> {
-        // `Str` and `Space` are about 90% of the inlines of a usual document.
-        if self.depth < self.limit {
-            let tail = self.bytes.get(self.pos..)?;
-            if tail.starts_with(INLINE_SPACE) {
-                self.pos += INLINE_SPACE.len();
-                out.push(Inline::Space);
-                return Some(());
-            }
-            if tail.starts_with(INLINE_STR_PREFIX) {
-                self.pos += INLINE_STR_PREFIX.len();
-                self.depth += 1;
-                out.push(Inline::Str(self.text()?));
-                return self.end();
-            }
+        // Escaped `Str` falls through from `inlines()` and lands here.
+        if self.depth < self.limit
+            && self
+                .bytes
+                .get(self.pos..)
+                .is_some_and(|tail| tail.starts_with(INLINE_STR_PREFIX))
+        {
+            self.pos += INLINE_STR_PREFIX.len();
+            self.depth += 1;
+            out.push(Inline::Str(self.text()?));
+            return self.end();
         }
         let (name, content) = self.tag()?;
         if !content {

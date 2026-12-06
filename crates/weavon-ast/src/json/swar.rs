@@ -30,6 +30,63 @@ fn special_bits(word: u64) -> u64 {
         & HIGHS
 }
 
+/// Returns `true` if any byte in `bytes` is `"`, `\` or `< 0x20`.
+///
+/// Uses branchless packed SWAR loads for short slices (`< 8` bytes, which make
+/// up over 90% of Pandoc `Str` nodes) and 8-byte SWAR chunks with an
+/// overlapping tail load for longer slices.
+#[inline]
+pub(super) fn has_special(bytes: &[u8]) -> bool {
+    let len = bytes.len();
+    if len >= 8 {
+        return has_special_long(bytes);
+    }
+    if len >= 4 {
+        let word = u64::from_ne_bytes([
+            bytes[0],
+            bytes[1],
+            bytes[2],
+            bytes[3],
+            bytes[len - 4],
+            bytes[len - 3],
+            bytes[len - 2],
+            bytes[len - 1],
+        ]);
+        return special_bits(word) != 0;
+    }
+    if len == 0 {
+        return false;
+    }
+    let word = u64::from_ne_bytes([
+        bytes[0],
+        bytes[len >> 1],
+        bytes[len - 1],
+        b' ',
+        b' ',
+        b' ',
+        b' ',
+        b' ',
+    ]);
+    special_bits(word) != 0
+}
+
+#[inline(never)]
+fn has_special_long(bytes: &[u8]) -> bool {
+    let (chunks, remainder) = bytes.as_chunks::<8>();
+    let mut acc = 0u64;
+    for chunk in chunks {
+        acc |= special_bits(u64::from_ne_bytes(*chunk));
+    }
+    if !remainder.is_empty() {
+        let tail = &bytes[bytes.len() - 8..];
+        let word = u64::from_ne_bytes([
+            tail[0], tail[1], tail[2], tail[3], tail[4], tail[5], tail[6], tail[7],
+        ]);
+        acc |= special_bits(word);
+    }
+    acc != 0
+}
+
 /// Returns the index of the first special byte of `bytes` at or after
 /// `from`.
 #[inline]
@@ -105,6 +162,30 @@ mod tests {
         for value in 0..=255u8 {
             let word = u64::from_ne_bytes([value; 8]);
             assert_eq!(special_bits(word) != 0, is_special(value), "{value}");
+        }
+    }
+
+    #[test]
+    fn has_special_agrees_with_byte_scan_across_all_lengths() {
+        assert!(!has_special(b""));
+        for len in 1..=25 {
+            for background in [b'a', 0x20, 0x7F, 0x80, 0xC3, 0xFF] {
+                let clean = vec![background; len];
+                assert!(!has_special(&clean), "{len} {background}");
+                for pos in 0..len {
+                    for value in [
+                        0x00, 0x09, 0x0A, 0x0D, 0x1F, 0x20, b'"', b'\\', b'/', 0x7F, 0x80,
+                    ] {
+                        let mut bytes = vec![background; len];
+                        bytes[pos] = value;
+                        assert_eq!(
+                            has_special(&bytes),
+                            is_special(value),
+                            "{len} {background} {pos} {value}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

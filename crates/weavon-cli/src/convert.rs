@@ -2005,6 +2005,47 @@ fn convert_with_cache(
             data_dir,
             context,
         );
+        if can_passthrough_json(
+            settings,
+            &from_spec.name,
+            &to_spec.name,
+            &reader,
+            &writer,
+            &reader_options,
+            &raw,
+            standalone,
+            apply_east_asian,
+            &capture,
+            &loss,
+            &post_process,
+        ) {
+            let max_depth = context.limits.max_nesting_depth.saturating_mul(2);
+            let input_bytes = &raw[0].1;
+            let body = input_bytes.strip_suffix(b"\n").unwrap_or(input_bytes);
+            if weavon::ast::json::is_canonical_pandoc_json(body, max_depth) {
+                if can_stream_json {
+                    finalize_log_and_warnings(settings, context)?;
+                }
+                let mut bytes = match raw.into_iter().next() {
+                    Some((_, bytes)) => bytes,
+                    None => Vec::new(),
+                };
+                if !bytes.ends_with(b"\n") {
+                    bytes.push(b'\n');
+                }
+                if can_stream_json {
+                    write_output(output, &bytes)?;
+                    if mode.is_native() {
+                        native_steps::print_diagnostics(&settings.native, context, None);
+                    }
+                    if process_exits {
+                        std::mem::forget(bytes);
+                    }
+                    return Ok(Converted::Streamed);
+                }
+                return Ok(Converted::Bytes(bytes));
+            }
+        }
         // The reader takes the input bytes, so they are freed before the writer runs.
         let mut parsed = reader.read(&from_spec.name, settings, raw, &reader_options, context)?;
         if apply_east_asian {
@@ -2430,4 +2471,251 @@ fn run_pdf_compliance_gate(
         let _ = std::io::stderr().write_all(report.format_human().as_bytes());
     }
     Ok(())
+}
+
+/// Returns `true` when a `json` -> `json` conversion has no options, filters,
+/// metadata overrides, or transforms that can alter the document or its JSON
+/// encoding, so a validated canonical Pandoc JSON input can pass straight
+/// through verbatim.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "checks every conversion flag that can alter AST or JSON output"
+)]
+fn can_passthrough_json(
+    settings: &Settings,
+    from: &str,
+    to: &str,
+    reader: &InputReader,
+    writer: &OutputWriter,
+    reader_options: &ReaderOptions,
+    raw: &[(String, Vec<u8>)],
+    standalone: bool,
+    apply_east_asian: bool,
+    capture: &Option<&mut Option<Pandoc>>,
+    loss: &Option<&mut LossCapture>,
+    post_process: &Option<PostProcessHook<'_>>,
+) -> bool {
+    if from != "json"
+        || to != "json"
+        || !reader.is_builtin()
+        || !matches!(writer, OutputWriter::Builtin(_))
+        || raw.len() != 1
+        || standalone
+        || settings.eol == Eol::Crlf
+        || apply_east_asian
+        || capture.is_some()
+        || loss.is_some()
+        || post_process.is_some()
+        || !settings.filters.is_empty()
+        || !settings.metadata.is_empty()
+        || !settings.metadata_files.is_empty()
+        || !settings.bibliography.is_empty()
+        || settings.csl.is_some()
+        || settings.citation_abbreviations.is_some()
+        || !settings.citation_abbreviations_options.is_empty()
+        || !settings.variables.is_empty()
+        || settings.shift_heading_level_by != 0
+        || settings.strip_comments
+        || settings.extract_media.is_some()
+        || settings.template.is_some()
+        || !settings.include_in_header.is_empty()
+        || !settings.include_before_body.is_empty()
+        || !settings.include_after_body.is_empty()
+    {
+        return false;
+    }
+    if settings.native.mode.is_native() {
+        let n = &settings.native;
+        if n.clean
+            || n.base_url.is_some()
+            || n.loss_report.is_some()
+            || n.diagnostics.is_some()
+            || n.docx_live_fields
+            || n.pdf_preset.is_some()
+            || n.pdf_standard.is_some()
+            || n.pdf_fallback.is_some()
+            || n.pdf_watermark.is_some()
+            || n.pdf_bates.is_some()
+            || n.resolve_citations != weavon::citations_lock::ResolveCitationsMode::Off
+            || reader_options.extensions.contains(Extension::XInclude)
+            || reader_options.extensions.contains(Extension::XDiagrams)
+            || reader_options.extensions.contains(Extension::XCharts)
+            || reader_options.extensions.contains(Extension::XCrossref)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod json_passthrough_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use weavon::PureHost;
+
+    fn run_json_to_json(
+        files: &[(&str, &[u8])],
+        inputs: &[&str],
+        configure: impl FnOnce(&mut Settings),
+    ) -> Result<Vec<u8>> {
+        let mut host = PureHost::default();
+        for (name, bytes) in files {
+            host.files.insert((*name).into(), (*bytes).to_vec());
+        }
+        let mut context = Context::new(Box::new(host));
+        context.limits.max_nesting_depth = crate::CLI_MAX_NESTING_DEPTH;
+        let mut settings = Settings {
+            from: Some("json".into()),
+            to: Some("json".into()),
+            ..Settings::default()
+        };
+        configure(&mut settings);
+        context.set_compat_mode(settings.native.mode);
+        let inputs: Vec<String> = inputs.iter().map(|s| (*s).to_owned()).collect();
+        convert(
+            &settings,
+            &inputs,
+            "/nonexistent",
+            &mut context,
+            Captures::default(),
+            None,
+            false,
+            false,
+        )
+        .map(Converted::into_bytes)
+    }
+
+    #[test]
+    fn canonical_json_passthrough_matches_decode_encode_with_and_without_newline() {
+        let canonical = br#"{"pandoc-api-version":[1,23,1,2],"meta":{"a":{"t":"MetaBool","c":true},"b":{"t":"MetaString","c":"hi"}},"blocks":[{"t":"Header","c":[1,["h",[],[]],[{"t":"Str","c":"Title"}]]},{"t":"Para","c":[{"t":"Str","c":"Hello"},{"t":"Space"},{"t":"Str","c":"world!"}]}]}"#;
+        let mut with_nl = canonical.to_vec();
+        with_nl.push(b'\n');
+
+        let out_no_nl = run_json_to_json(&[("in.json", canonical)], &["in.json"], |_| {}).unwrap();
+        let out_with_nl = run_json_to_json(&[("in.json", &with_nl)], &["in.json"], |_| {}).unwrap();
+        assert_eq!(out_no_nl, with_nl);
+        assert_eq!(out_with_nl, with_nl);
+    }
+
+    #[test]
+    fn non_canonical_inputs_fall_back_and_normalize_identically() {
+        let cases: &[(&[u8], &str)] = &[
+            // Extra whitespace
+            (
+                br#" { "pandoc-api-version" : [1, 23, 1, 2], "meta" : {}, "blocks" : [] } "#,
+                "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[]}\n",
+            ),
+            // Unsorted MetaMap keys
+            (
+                br#"{"pandoc-api-version":[1,23,1,2],"meta":{"b":{"t":"MetaBool","c":true},"a":{"t":"MetaBool","c":false}},"blocks":[]}"#,
+                "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{\"a\":{\"t\":\"MetaBool\",\"c\":false},\"b\":{\"t\":\"MetaBool\",\"c\":true}},\"blocks\":[]}\n",
+            ),
+            // Duplicate MetaMap keys (first wins as in Pandoc)
+            (
+                br#"{"pandoc-api-version":[1,23,1,2],"meta":{"a":{"t":"MetaBool","c":true},"a":{"t":"MetaBool","c":false}},"blocks":[]}"#,
+                "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{\"a\":{\"t\":\"MetaBool\",\"c\":true}},\"blocks\":[]}\n",
+            ),
+            // Older compatible 1.23 API version rewritten to 1.23.1.2
+            (
+                br#"{"pandoc-api-version":[1,23,1],"meta":{},"blocks":[]}"#,
+                "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[]}\n",
+            ),
+            // Escaped solidus normalized to raw '/'
+            (
+                br#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"Para","c":[{"t":"Str","c":"a\/b"}]}]}"#,
+                "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"a/b\"}]}]}\n",
+            ),
+            // Non-canonical float normalized by show_double
+            (
+                br#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"Table","c":[["",[],[]],[null,[]],[[{"t":"AlignDefault"},{"t":"ColWidth","c":1.00}]],[["",[],[]],[]],[],[["",[],[]],[]]]}]}"#,
+                "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[[{\"t\":\"AlignDefault\"},{\"t\":\"ColWidth\",\"c\":1.0}]],[[\"\",[],[]],[]],[],[[\"\",[],[]],[]]]}]}\n",
+            ),
+        ];
+        for &(input, expected) in cases {
+            let out = run_json_to_json(&[("in.json", input)], &["in.json"], |_| {}).unwrap();
+            assert_eq!(String::from_utf8(out).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn invalid_and_incompatible_json_preserve_exact_errors() {
+        let old = br#"{"pandoc-api-version":[1,22,2],"meta":{},"blocks":[]}"#;
+        let err = run_json_to_json(&[("in.json", old)], &["in.json"], |_| {}).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "JSON parse error: Error in $: Incompatible API versions: encoded with [1,22,2] but attempted to decode with [1,23,1,2]."
+        );
+
+        let bad = br#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"Nonsense"}]}"#;
+        let err = run_json_to_json(&[("in.json", bad)], &["in.json"], |_| {}).unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("JSON parse error: Error in $.blocks[0]:"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn metadata_transform_standalone_and_crlf_bypass_passthrough() {
+        let canonical = br#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"Header","c":[1,["h",[],[]],[{"t":"Str","c":"H"}]]}]}"#;
+
+        // -M override
+        let out = run_json_to_json(&[("in.json", canonical)], &["in.json"], |s| {
+            s.metadata
+                .push(("title".into(), MetaValue::MetaString("T".into())));
+        })
+        .unwrap();
+        assert!(String::from_utf8(out).unwrap().contains("\"title\""));
+
+        // --shift-heading-level-by=1
+        let out = run_json_to_json(&[("in.json", canonical)], &["in.json"], |s| {
+            s.shift_heading_level_by = 1;
+        })
+        .unwrap();
+        assert!(
+            String::from_utf8(out)
+                .unwrap()
+                .contains("\"Header\",\"c\":[2,")
+        );
+
+        // --standalone omits trailing newline
+        let out = run_json_to_json(&[("in.json", canonical)], &["in.json"], |s| {
+            s.standalone = true;
+        })
+        .unwrap();
+        assert_eq!(out, canonical);
+
+        // --eol=crlf emits \r\n
+        let out = run_json_to_json(&[("in.json", canonical)], &["in.json"], |s| {
+            s.eol = Eol::Crlf;
+        })
+        .unwrap();
+        assert!(out.ends_with(b"\r\n"));
+
+        // Multiple JSON inputs merge rather than passing through only the first
+        let a = br#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"HorizontalRule"}]}"#;
+        let b = br#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"Para","c":[]}]}"#;
+        let out = run_json_to_json(
+            &[("a.json", a), ("b.json", b)],
+            &["a.json", "b.json"],
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"HorizontalRule\"},{\"t\":\"Para\",\"c\":[]}]}\n"
+        );
+
+        // Filters (--filter / --lua-filter / --citeproc) bypass pass-through
+        let err = run_json_to_json(&[("in.json", canonical)], &["in.json"], |s| {
+            s.filters.push(Filter::Json("nonexistent-filter".into()));
+        })
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("nonexistent-filter"),
+            "filter should run instead of passing through: {err}"
+        );
+    }
 }

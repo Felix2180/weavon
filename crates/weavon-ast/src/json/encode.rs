@@ -27,18 +27,21 @@ pub fn write_string(out: &mut String, text: &str) {
 /// is the text of the whole.
 #[inline]
 fn write_escaped(out: &mut String, text: &str) {
-    let bytes = text.as_bytes();
-    let Some(first) = super::swar::find_special(bytes, 0) else {
+    if !super::swar::has_special(text.as_bytes()) {
         out.push_str(text);
         return;
-    };
-    write_escaped_from(out, text, first);
+    }
+    write_escaped_slow(out, text);
 }
 
 #[cold]
 #[inline(never)]
-fn write_escaped_from(out: &mut String, text: &str, mut index: usize) {
+fn write_escaped_slow(out: &mut String, text: &str) {
     let bytes = text.as_bytes();
+    let Some(mut index) = super::swar::find_special(bytes, 0) else {
+        out.push_str(text);
+        return;
+    };
     let mut start = 0;
     loop {
         let byte = bytes[index];
@@ -76,6 +79,10 @@ impl Encode for Text {
 
 impl Encode for i64 {
     fn encode(&self, out: &mut String) {
+        if (0..=9).contains(self) {
+            out.push(char::from(b'0' + *self as u8));
+            return;
+        }
         let mut buffer = [0u8; 20];
         let mut at = buffer.len();
         let mut rest = self.unsigned_abs();
@@ -90,7 +97,9 @@ impl Encode for i64 {
         if *self < 0 {
             out.push('-');
         }
-        out.extend(buffer[at..].iter().map(|&b| char::from(b)));
+        if let Ok(digits) = std::str::from_utf8(&buffer[at..]) {
+            out.push_str(digits);
+        }
     }
 }
 
@@ -446,11 +455,11 @@ fn has_long_text(inline: &Inline) -> bool {
 fn run(first: Task<'_>, out: &mut String) {
     let mut stack = vec![first];
     while let Some(task) = stack.pop() {
-        step(task, &mut stack, out);
+        step(task, &mut stack, out, usize::MAX);
     }
 }
 
-fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut String) {
+fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut String, flush_limit: usize) {
     use Task as T;
     match task {
         T::Lit(text) => out.push_str(text),
@@ -512,7 +521,7 @@ fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut String) {
                     }
                     return;
                 }
-                if out.len() >= FLUSH_SIZE && offset + 1 < items.len() {
+                if out.len() >= flush_limit && offset + 1 < items.len() {
                     stack.push(T::StrListFrom(items, offset + 1));
                     return;
                 }
@@ -543,7 +552,7 @@ fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut String) {
                     stack.push(T::KeyValue(kv));
                     return;
                 }
-                if out.len() >= FLUSH_SIZE && offset + 1 < items.len() {
+                if out.len() >= flush_limit && offset + 1 < items.len() {
                     stack.push(T::KeyValuesFrom(items, offset + 1));
                     return;
                 }
@@ -575,15 +584,15 @@ fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut String) {
         T::Blocks(items) => {
             out.push('[');
             stack.push(T::Lit("]"));
-            blocks_from(items, 0, stack, out);
+            blocks_from(items, 0, stack, out, flush_limit);
         }
         T::Inlines(items) => {
             out.push('[');
             stack.push(T::Lit("]"));
-            inlines_from(items, 0, stack, out);
+            inlines_from(items, 0, stack, out, flush_limit);
         }
-        T::BlocksFrom(items, index) => blocks_from(items, index, stack, out),
-        T::InlinesFrom(items, index) => inlines_from(items, index, stack, out),
+        T::BlocksFrom(items, index) => blocks_from(items, index, stack, out, flush_limit),
+        T::InlinesFrom(items, index) => inlines_from(items, index, stack, out, flush_limit),
         T::BlockLists(items) => push_list(stack, out, items, |item| T::Blocks(item)),
         T::InlineLists(items) => push_list(stack, out, items, |item| T::Inlines(item)),
         T::Metas(items) => push_list(stack, out, items, T::Meta),
@@ -706,19 +715,28 @@ fn leaf_pair<'a>(
 }
 
 /// Fast-encodes simple leaf inlines (`Str`, `Space`, `SoftBreak`, `LineBreak`,
-/// and short empty-attr `Code`) starting at `index`. Returns `None` when the
+/// and short empty-attr `Code`) starting at `offset`. Returns `None` when the
 /// entire slice was written, or `Some(offset)` at the first item that requires
 /// stack handling or flushing.
-fn inlines_fast(items: &[Inline], mut offset: usize, out: &mut String) -> Option<usize> {
+fn inlines_fast(
+    items: &[Inline],
+    mut offset: usize,
+    out: &mut String,
+    flush_limit: usize,
+) -> Option<usize> {
     let len = items.len();
+    if flush_limit == usize::MAX && len > offset {
+        out.reserve((len - offset).saturating_mul(24));
+    }
     while offset < len {
         let sep = offset > 0;
         match &items[offset] {
             Inline::Str(text) if text.len() <= STRING_PART => {
-                if sep {
-                    out.push(',');
-                }
-                out.push_str("{\"t\":\"Str\",\"c\":\"");
+                out.push_str(if sep {
+                    ",{\"t\":\"Str\",\"c\":\""
+                } else {
+                    "{\"t\":\"Str\",\"c\":\""
+                });
                 write_escaped(out, text);
                 match items.get(offset + 1) {
                     Some(Inline::Space) => {
@@ -736,38 +754,42 @@ fn inlines_fast(items: &[Inline], mut offset: usize, out: &mut String) -> Option
                 }
             }
             Inline::Space => {
-                if sep {
-                    out.push(',');
-                }
-                out.push_str("{\"t\":\"Space\"}");
+                out.push_str(if sep {
+                    ",{\"t\":\"Space\"}"
+                } else {
+                    "{\"t\":\"Space\"}"
+                });
                 offset += 1;
             }
             Inline::SoftBreak => {
-                if sep {
-                    out.push(',');
-                }
-                out.push_str("{\"t\":\"SoftBreak\"}");
+                out.push_str(if sep {
+                    ",{\"t\":\"SoftBreak\"}"
+                } else {
+                    "{\"t\":\"SoftBreak\"}"
+                });
                 offset += 1;
             }
             Inline::LineBreak => {
-                if sep {
-                    out.push(',');
-                }
-                out.push_str("{\"t\":\"LineBreak\"}");
+                out.push_str(if sep {
+                    ",{\"t\":\"LineBreak\"}"
+                } else {
+                    "{\"t\":\"LineBreak\"}"
+                });
                 offset += 1;
             }
             Inline::Code(b) if b.0.is_empty() && b.1.len() <= STRING_PART => {
-                if sep {
-                    out.push(',');
-                }
-                out.push_str("{\"t\":\"Code\",\"c\":[[\"\",[],[]],\"");
+                out.push_str(if sep {
+                    ",{\"t\":\"Code\",\"c\":[[\"\",[],[]],\""
+                } else {
+                    "{\"t\":\"Code\",\"c\":[[\"\",[],[]],\""
+                });
                 write_escaped(out, &b.1);
                 out.push_str("\"]}");
                 offset += 1;
             }
             _ => return Some(offset),
         }
-        if out.len() >= FLUSH_SIZE && offset < len {
+        if out.len() >= flush_limit && offset < len {
             return Some(offset);
         }
     }
@@ -776,18 +798,19 @@ fn inlines_fast(items: &[Inline], mut offset: usize, out: &mut String) -> Option
 
 /// Writes the items of a list from `index`. A leaf item is written at once.
 /// For an item with content or a long string, and after the buffer reaches
-/// [`FLUSH_SIZE`], the rest of the list waits on the stack, so that the
+/// `flush_limit`, the rest of the list waits on the stack, so that the
 /// streaming encoder can write the buffer.
 fn inlines_from<'a>(
     items: &'a [Inline],
     mut offset: usize,
     stack: &mut Vec<Task<'a>>,
     out: &mut String,
+    flush_limit: usize,
 ) {
     let start_offset = offset;
-    while let Some(next) = inlines_fast(items, offset, out) {
+    while let Some(next) = inlines_fast(items, offset, out, flush_limit) {
         offset = next;
-        if out.len() >= FLUSH_SIZE && offset > start_offset {
+        if out.len() >= flush_limit && offset > start_offset {
             stack.push(Task::InlinesFrom(items, offset));
             return;
         }
@@ -807,26 +830,32 @@ fn inlines_from<'a>(
             return;
         }
         offset += 1;
-        if out.len() >= FLUSH_SIZE && offset < items.len() {
+        if out.len() >= flush_limit && offset < items.len() {
             stack.push(Task::InlinesFrom(items, offset));
             return;
         }
     }
 }
 
-fn blocks_from<'a>(items: &'a [Block], index: usize, stack: &mut Vec<Task<'a>>, out: &mut String) {
+fn blocks_from<'a>(
+    items: &'a [Block],
+    index: usize,
+    stack: &mut Vec<Task<'a>>,
+    out: &mut String,
+    flush_limit: usize,
+) {
     for (offset, item) in items.iter().enumerate().skip(index) {
-        if offset > 0 {
-            out.push(',');
-        }
+        let sep = offset > 0;
         match item {
             Block::Para(inlines) | Block::Plain(inlines) => {
-                out.push_str(if matches!(item, Block::Para(_)) {
-                    "{\"t\":\"Para\",\"c\":["
-                } else {
-                    "{\"t\":\"Plain\",\"c\":["
+                let is_para = matches!(item, Block::Para(_));
+                out.push_str(match (sep, is_para) {
+                    (true, true) => ",{\"t\":\"Para\",\"c\":[",
+                    (false, true) => "{\"t\":\"Para\",\"c\":[",
+                    (true, false) => ",{\"t\":\"Plain\",\"c\":[",
+                    (false, false) => "{\"t\":\"Plain\",\"c\":[",
                 });
-                if let Some(next) = inlines_fast(inlines, 0, out) {
+                if let Some(next) = inlines_fast(inlines, 0, out, flush_limit) {
                     if offset + 1 < items.len() {
                         stack.push(Task::BlocksFrom(items, offset + 1));
                     }
@@ -835,13 +864,41 @@ fn blocks_from<'a>(items: &'a [Block], index: usize, stack: &mut Vec<Task<'a>>, 
                     return;
                 }
                 out.push_str("]}");
-                if out.len() >= FLUSH_SIZE && offset + 1 < items.len() {
+                if out.len() >= flush_limit && offset + 1 < items.len() {
+                    stack.push(Task::BlocksFrom(items, offset + 1));
+                    return;
+                }
+                continue;
+            }
+            Block::Header(b) if !attr_has_long_text(&b.1) => {
+                out.push_str(if sep {
+                    ",{\"t\":\"Header\",\"c\":["
+                } else {
+                    "{\"t\":\"Header\",\"c\":["
+                });
+                b.0.encode(out);
+                out.push(',');
+                b.1.encode(out);
+                out.push_str(",[");
+                if let Some(next) = inlines_fast(&b.2, 0, out, flush_limit) {
+                    if offset + 1 < items.len() {
+                        stack.push(Task::BlocksFrom(items, offset + 1));
+                    }
+                    stack.push(Task::Lit("]]}"));
+                    stack.push(Task::InlinesFrom(&b.2, next));
+                    return;
+                }
+                out.push_str("]]}");
+                if out.len() >= flush_limit && offset + 1 < items.len() {
                     stack.push(Task::BlocksFrom(items, offset + 1));
                     return;
                 }
                 continue;
             }
             _ => {}
+        }
+        if sep {
+            out.push(',');
         }
         let leaf = match item {
             Block::HorizontalRule => true,
@@ -856,7 +913,7 @@ fn blocks_from<'a>(items: &'a [Block], index: usize, stack: &mut Vec<Task<'a>>, 
         if !leaf {
             return;
         }
-        if out.len() >= FLUSH_SIZE && offset + 1 < items.len() {
+        if out.len() >= flush_limit && offset + 1 < items.len() {
             stack.push(Task::BlocksFrom(items, offset + 1));
             return;
         }
@@ -1004,7 +1061,7 @@ impl Encode for Meta {
 impl Encode for Pandoc {
     fn encode(&self, out: &mut String) {
         // The callback never fails, so the result is always `Ok`.
-        let _ = encode_pandoc(self, out, |_| Ok(()));
+        let _ = encode_pandoc(self, out, usize::MAX, |_| Ok(()));
     }
 }
 
@@ -1018,8 +1075,8 @@ pub(super) fn encode_pandoc_to<W: std::io::Write + ?Sized>(
     doc: &Pandoc,
     writer: &mut W,
 ) -> std::io::Result<()> {
-    let mut out = String::with_capacity(FLUSH_SIZE + 4096);
-    encode_pandoc(doc, &mut out, |out| {
+    let mut out = String::with_capacity(FLUSH_SIZE + STRING_PART + 1024);
+    encode_pandoc(doc, &mut out, FLUSH_SIZE, |out| {
         if out.len() >= FLUSH_SIZE {
             writer.write_all(out.as_bytes())?;
             out.clear();
@@ -1029,24 +1086,32 @@ pub(super) fn encode_pandoc_to<W: std::io::Write + ?Sized>(
     writer.write_all(out.as_bytes())
 }
 
+const _: () = assert!(
+    API_VERSION[0] == 1 && API_VERSION[1] == 23 && API_VERSION[2] == 1 && API_VERSION[3] == 2
+);
+
 /// Appends the JSON text of `doc` to `out`, and calls `flush` after each
 /// step of the encoder.
 fn encode_pandoc(
     doc: &Pandoc,
     out: &mut String,
+    flush_limit: usize,
     mut flush: impl FnMut(&mut String) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    out.push_str("{\"pandoc-api-version\":");
-    API_VERSION.as_slice().encode(out);
-    out.push_str(",\"meta\":");
-    let mut stack = vec![
-        Task::Lit("}"),
-        Task::Blocks(&doc.blocks),
-        Task::Lit(",\"blocks\":"),
-        Task::MetaMap(&doc.meta.0),
-    ];
+    let mut stack = if doc.meta.0.is_empty() {
+        out.push_str("{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":");
+        vec![Task::Lit("}"), Task::Blocks(&doc.blocks)]
+    } else {
+        out.push_str("{\"pandoc-api-version\":[1,23,1,2],\"meta\":");
+        vec![
+            Task::Lit("}"),
+            Task::Blocks(&doc.blocks),
+            Task::Lit(",\"blocks\":"),
+            Task::MetaMap(&doc.meta.0),
+        ]
+    };
     while let Some(task) = stack.pop() {
-        step(task, &mut stack, out);
+        step(task, &mut stack, out, flush_limit);
         flush(out)?;
     }
     Ok(())
