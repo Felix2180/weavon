@@ -368,7 +368,7 @@ FASTER_PANDOC = {
         "name": "Measure Weavon against Pandoc on your computer",
         "description": "Build the size-optimized program and compare it with your Pandoc, using the benchmark tool of the repository.",
         "time": "PT15M",
-        "tools": ["Rust 1.99 or later", "Python 3.11 or later", f"Pandoc {P}"],
+        "tools": ["Rust 1.88 or later", "Python 3.11 or later", f"Pandoc {P}"],
         "steps": [
             {"id": "step-clone", "name": "Get the source", "text": "Clone the repository and go into its folder.", "code": f"git clone {D.REPO_URL}\ncd weavon"},
             {"id": "step-build", "name": "Build the measured program", "text": "Build the `dist` profile, which the published numbers use.", "code": "cargo build --profile dist -p weavon-cli"},
@@ -1062,7 +1062,7 @@ INSTALL = {
 </section>
 <section id="source" aria-labelledby="source-title">
 <h2 id="source-title">Build from source</h2>
-<p class="prose">Requires Rust 1.99 or later and a C compiler.</p>
+<p class="prose">Requires Rust 1.88 or later and a C compiler.</p>
 <pre><code>git clone https://github.com/weavon/weavon
 cd weavon
 cargo build --release -p weavon-cli</code></pre>
@@ -1085,7 +1085,7 @@ cargo build --release -p weavon-cli</code></pre>
     },
     "faqs": [
         ("Which platforms have prebuilt Weavon binaries?", f"The v{V} release ships macOS (ARM64, x86_64), Linux GNU (`GLIBC_2.35`, ARM64, x86_64), static Linux `musl` (`x86_64`, `aarch64`), and Windows x86_64 binaries. The v{RB} binaries were 9.32 MB to 13.70 MB, and macOS ARM64 v{V} is 8.68 MB."),
-        ("What do I need to build Weavon from source?", "You need Rust 1.99 or later and a C compiler, which compiles the bundled Lua 5.4.8 and LPeg 1.1.0 C sources."),
+        ("What do I need to build Weavon from source?", "You need Rust 1.88 or later and a C compiler, which compiles the bundled Lua 5.4.8 and LPeg 1.1.0 C sources."),
         ("How do I install the Python package?", "Run `pip install weavon`. Prebuilt wheels bundle `libweavon_c` via `ctypes` for macOS, Linux, and Windows, and the optional zero-copy PyO3 module builds from `bindings/python/native`."),
         ("How do I install the Node package?", "Run `npm install weavon` on Node.js 22 or later. The package bundles `weavon_wasm.wasm` with TypeScript types, and the optional N-API native addon builds from `bindings/node/native`."),
         ("How do I uninstall Weavon?", "Run `weavon setup --unlink` to remove the `pandoc` symlink and delete the `weavon` binary, or run `cargo uninstall weavon-cli` for Cargo installs."),

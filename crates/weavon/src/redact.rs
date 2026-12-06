@@ -1326,7 +1326,7 @@ fn email(text: &str) -> usize {
         || s.get(local) != Some(&b'@')
         || local_bytes.first() == Some(&b'.')
         || local_bytes.last() == Some(&b'.')
-        || local_bytes.array_windows::<2>().any(|w| w == b"..")
+        || local_bytes.windows(2).any(|w| w == b"..")
     {
         return 0;
     }
@@ -1838,11 +1838,27 @@ fn has_doc_aws_context(text: &str) -> bool {
         || text.contains("ASIA")
 }
 
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn ceil_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx < s.len() && !s.is_char_boundary(idx) {
+        idx += 1;
+    }
+    idx
+}
+
 fn has_local_aws_context(prefix: &str, suffix: &str) -> bool {
     const CI_MARKERS: &[&[u8]] = &[b"aws", b"secret"];
-    let pre_start = prefix.ceil_char_boundary(prefix.len().saturating_sub(200));
+    let pre_start = ceil_char_boundary(prefix, prefix.len().saturating_sub(200));
     let pre_win = str_from(prefix, pre_start);
-    let suf_end = suffix.floor_char_boundary(suffix.len().min(120));
+    let suf_end = floor_char_boundary(suffix, 120);
     let suf_win = str_to(suffix, suf_end);
     CI_MARKERS
         .iter()
@@ -2024,7 +2040,7 @@ fn pem_start(s: &str) -> Option<(&str, &str)> {
         .split(' ')
         .find_map(|fence| s.strip_prefix(fence))?
         .strip_prefix("BEGIN ")?;
-    let prefix = str_to(rest, rest.floor_char_boundary(rest.len().min(78)));
+    let prefix = str_to(rest, floor_char_boundary(rest, 78));
     let (label_length, fence_length) = ARMOR_FENCES
         .split(' ')
         .filter_map(|fence| prefix.find(fence).map(|start| (start, fence.len())))

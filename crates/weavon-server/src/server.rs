@@ -178,12 +178,7 @@ impl Shared {
         if self.active.load(Ordering::Acquire) >= MAX_ACTIVE_FOR_KEEP_ALIVE {
             return None;
         }
-        self.keep_alive
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                (count < MAX_KEEP_ALIVE).then_some(count + 1)
-            })
-            .ok()
-            .map(|_| Slot(&self.keep_alive))
+        crate::try_increment_below(&self.keep_alive, MAX_KEEP_ALIVE).then(|| Slot(&self.keep_alive))
     }
 }
 

@@ -121,7 +121,7 @@
           "name": "What do I need to build Weavon from source?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "You need Rust 1.99 or later and a C compiler, which compiles the bundled Lua 5.4.8 and LPeg 1.1.0 C sources."
+            "text": "You need Rust 1.88 or later and a C compiler, which compiles the bundled Lua 5.4.8 and LPeg 1.1.0 C sources."
           }
         },
         {
@@ -222,7 +222,7 @@ code --install-extension weavon-0.3.0.vsix</code></pre></article><article class=
 </section>
 <section id="source" aria-labelledby="source-title">
 <h2 id="source-title">Build from source</h2>
-<p class="prose">Requires Rust 1.99 or later and a C compiler.</p>
+<p class="prose">Requires Rust 1.88 or later and a C compiler.</p>
 <pre><code>git clone https://github.com/weavon/weavon
 cd weavon
 cargo build --release -p weavon-cli</code></pre>
@@ -235,7 +235,7 @@ cargo build --release -p weavon-cli</code></pre>
 <h2 class="band-title" id="faq-title">Questions</h2>
 <div class="faq-list faq">
 <details class="faq-item"><summary>Which platforms have prebuilt Weavon binaries?</summary><div class="faq-answer"><div class="faq-inner"><p>The v0.3.0 release ships macOS (ARM64, x86_64), Linux GNU (<code>GLIBC_2.35</code>, ARM64, x86_64), static Linux <code>musl</code> (<code>x86_64</code>, <code>aarch64</code>), and Windows x86_64 binaries. The v0.2.0 binaries were 9.32 MB to 13.70 MB, and macOS ARM64 v0.3.0 is 8.68 MB.</p></div></div></details>
-<details class="faq-item"><summary>What do I need to build Weavon from source?</summary><div class="faq-answer"><div class="faq-inner"><p>You need Rust 1.99 or later and a C compiler, which compiles the bundled Lua 5.4.8 and LPeg 1.1.0 C sources.</p></div></div></details>
+<details class="faq-item"><summary>What do I need to build Weavon from source?</summary><div class="faq-answer"><div class="faq-inner"><p>You need Rust 1.88 or later and a C compiler, which compiles the bundled Lua 5.4.8 and LPeg 1.1.0 C sources.</p></div></div></details>
 <details class="faq-item"><summary>How do I install the Python package?</summary><div class="faq-answer"><div class="faq-inner"><p>Run <code>pip install weavon</code>. Prebuilt wheels bundle <code>libweavon_c</code> via <code>ctypes</code> for macOS, Linux, and Windows, and the optional zero-copy PyO3 module builds from <code>bindings/python/native</code>.</p></div></div></details>
 <details class="faq-item"><summary>How do I install the Node package?</summary><div class="faq-answer"><div class="faq-inner"><p>Run <code>npm install weavon</code> on Node.js 22 or later. The package bundles <code>weavon_wasm.wasm</code> with TypeScript types, and the optional N-API native addon builds from <code>bindings/node/native</code>.</p></div></div></details>
 <details class="faq-item"><summary>How do I uninstall Weavon?</summary><div class="faq-answer"><div class="faq-inner"><p>Run <code>weavon setup --unlink</code> to remove the <code>pandoc</code> symlink and delete the <code>weavon</code> binary, or run <code>cargo uninstall weavon-cli</code> for Cargo installs.</p></div></div></details>

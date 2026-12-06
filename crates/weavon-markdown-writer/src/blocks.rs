@@ -171,16 +171,19 @@ impl W<'_> {
             {
                 BlockSpacing::TightRaw
             }
-            _ if !matches!(self.variant, Variant::Plain | Variant::Markua)
-                && let Some(previous_block) = previous
-                && let Some(previous) = list_kind(previous_block)
-                && !(self.round_trip && other_number_style(previous_block, block))
-                && (list_kind(block) == Some(previous)
-                    || matches!(block, Block::CodeBlock(b) if matches!(self.code_form(&b.0), CodeForm::Indented))) =>
-            {
-                BlockSpacing::ListSeparator
+            _ => {
+                if !matches!(self.variant, Variant::Plain | Variant::Markua)
+                    && let Some(previous_block) = previous
+                    && let Some(previous) = list_kind(previous_block)
+                    && !(self.round_trip && other_number_style(previous_block, block))
+                    && (list_kind(block) == Some(previous)
+                        || matches!(block, Block::CodeBlock(b) if matches!(self.code_form(&b.0), CodeForm::Indented)))
+                {
+                    BlockSpacing::ListSeparator
+                } else {
+                    BlockSpacing::Default
+                }
             }
-            _ => BlockSpacing::Default,
         }
     }
     fn block(&mut self, block: &Block) -> Result<Doc> {

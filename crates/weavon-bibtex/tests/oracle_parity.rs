@@ -325,10 +325,11 @@ fn citation_commands() {
             let full = suite.join(path);
             full.is_file().then(|| full.to_string_lossy().into_owned())
         };
+        let mut bib = weavon_bibtex::references;
         let hooks = Hooks {
             find_resource: &mut resource,
             yaml_references: &mut |_, _, _| panic!("No external YAML expected"),
-            bib_references: Some(&mut weavon_bibtex::references),
+            bib_references: Some(&mut bib),
         };
         match process_citations(&mut context, &mut doc, hooks) {
             Ok(()) => {

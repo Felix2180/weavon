@@ -250,11 +250,7 @@ pub(crate) fn serve(
         while !flag.load(Ordering::Acquire) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    let reserved =
-                        active.try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                            (count < MAX_CONNECTIONS).then_some(count + 1)
-                        });
-                    if reserved.is_err() {
+                    if !crate::try_increment_below(&active, MAX_CONNECTIONS) {
                         let _ = write_response(&mut stream, 503, &[], b"");
                         continue;
                     }

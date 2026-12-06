@@ -148,5 +148,5 @@ jobs:
           persist-credentials: false
       - name: Check the minimum supported Rust version
         run: |
-          rustup toolchain install 1.99 --profile minimal
-          cargo +1.99 check --workspace --locked
+          rustup toolchain install 1.88 --profile minimal
+          cargo +1.88 check --workspace --locked

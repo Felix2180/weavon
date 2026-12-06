@@ -185,7 +185,7 @@ commands for drop-in mode, font packs, and shell completions.
 <details>
 <summary>Build from source and install shell completions</summary>
 
-A source build needs Rust 1.99 or later and a C compiler.
+A source build needs Rust 1.88 or later and a C compiler.
 
 ```sh
 git clone https://github.com/weavon/weavon

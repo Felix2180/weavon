@@ -758,19 +758,21 @@ impl<'a, 'c> Parser<'a, 'c> {
                 Kind::Par | Kind::Space | Kind::Newline | Kind::Comment => {
                     self.bump();
                 }
-                Kind::Close if end == End::Close => break,
-                Kind::Close if let End::Environment(name) | End::Item(name) = end => {
-                    let message = format!("unexpected }}\nexpecting \\end{{{name}}}");
-                    return Err(self
-                        .peek_raw()
-                        .map_or(Stop::Unexpected(Text::default()), |tok| {
-                            self.error_at(tok, &message)
-                        }));
-                }
-                Kind::Close if self.depth == self.top_depth => return Err(self.unexpected()),
-                Kind::Close => {
-                    self.bump();
-                }
+                Kind::Close => match end {
+                    End::Close => break,
+                    End::Environment(name) | End::Item(name) => {
+                        let message = format!("unexpected }}\nexpecting \\end{{{name}}}");
+                        return Err(self
+                            .peek_raw()
+                            .map_or(Stop::Unexpected(Text::default()), |tok| {
+                                self.error_at(tok, &message)
+                            }));
+                    }
+                    _ if self.depth == self.top_depth => return Err(self.unexpected()),
+                    _ => {
+                        self.bump();
+                    }
+                },
                 Kind::Open if (self.cold.group_holds_block)(self) => {
                     let control_group = self
                         .bump()

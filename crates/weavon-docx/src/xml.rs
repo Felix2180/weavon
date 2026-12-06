@@ -3402,8 +3402,16 @@ fn tag_name_ends_with_sect_pr(bytes: &[u8], start: usize) -> bool {
     bytes[start..pos].ends_with(b"sectPr")
 }
 
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
 fn position(input: &str, byte_offset: usize) -> XmlPos {
-    let prefix = &input[..input.floor_char_boundary(byte_offset.min(input.len()))];
+    let prefix = &input[..floor_char_boundary(input, byte_offset)];
     let mut pos = XmlPos {
         line: 1,
         column: 1,

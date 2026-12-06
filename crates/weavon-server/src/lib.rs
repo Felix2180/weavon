@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod cgi;
 mod channel;
@@ -130,4 +131,15 @@ pub(crate) fn app_err(msg: &str) -> weavon_core::Error {
 #[inline(never)]
 pub(crate) fn app_err_fmt(args: std::fmt::Arguments<'_>) -> weavon_core::Error {
     weavon_core::Error::App(args.to_string().into())
+}
+
+pub(crate) fn try_increment_below(counter: &AtomicUsize, limit: usize) -> bool {
+    let mut count = counter.load(Ordering::Acquire);
+    while count < limit {
+        match counter.compare_exchange_weak(count, count + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return true,
+            Err(observed) => count = observed,
+        }
+    }
+    false
 }

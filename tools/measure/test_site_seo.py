@@ -1162,7 +1162,7 @@ class SiteSeoTests(unittest.TestCase):
             "weavon-vs-carta.html": ("Where Carta is the better choice", "opt-level"),
             "weavon-vs-ferrodoc.html": ("Where ferrodoc is the better choice", "4.92 MB"),
             "markitdown-alternative.html": ("Where MarkItDown is the better choice", "Azure Document Intelligence"),
-            "install.html": ("SHA-256", "Rust 1.99 or later"),
+            "install.html": ("SHA-256", "Rust 1.88 or later"),
         }
         for name, needles in checks.items():
             text = (SITE / name).read_text(encoding="utf-8")
