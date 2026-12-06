@@ -162,52 +162,6 @@ fn read_haskell_int(text: &str) -> Option<i64> {
     })
 }
 
-impl TokenType {
-    /// The short HTML class of the token type, for example `kw` for
-    /// `Keyword`. `Normal` has no class: its text has no `span`.
-    ///
-    /// ```
-    /// use weavon_highlight::TokenType;
-    /// assert_eq!(TokenType::Keyword.html_class(), "kw");
-    /// assert_eq!(TokenType::Normal.html_class(), "");
-    /// ```
-    pub fn html_class(self) -> &'static str {
-        match self {
-            TokenType::Keyword => "kw",
-            TokenType::DataType => "dt",
-            TokenType::DecVal => "dv",
-            TokenType::BaseN => "bn",
-            TokenType::Float => "fl",
-            TokenType::Char => "ch",
-            TokenType::String => "st",
-            TokenType::Comment => "co",
-            TokenType::Other => "ot",
-            TokenType::Alert => "al",
-            TokenType::Function => "fu",
-            TokenType::RegionMarker => "re",
-            TokenType::Error => "er",
-            TokenType::Constant => "cn",
-            TokenType::SpecialChar => "sc",
-            TokenType::VerbatimString => "vs",
-            TokenType::SpecialString => "ss",
-            TokenType::Import => "im",
-            TokenType::Documentation => "do",
-            TokenType::Annotation => "an",
-            TokenType::CommentVar => "cv",
-            TokenType::Variable => "va",
-            TokenType::ControlFlow => "cf",
-            TokenType::Operator => "op",
-            TokenType::BuiltIn => "bu",
-            TokenType::Extension => "ex",
-            TokenType::Preprocessor => "pp",
-            TokenType::Attribute => "at",
-            TokenType::Information => "in",
-            TokenType::Warning => "wa",
-            TokenType::Normal => "",
-        }
-    }
-}
-
 /// The HTML version of a code block: HTML 4 has no `aria-` attributes on
 /// the line anchors. Pandoc uses `Html4` for `-t html4`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -595,7 +549,7 @@ pub fn style_css(style: &Style) -> String {
         .iter()
         .map(|(token_type, token_style)| token_css(*token_type, token_style))
         .collect();
-    token_lines.sort();
+    weavon_ast::SortCold::sort_cold(token_lines.as_mut_slice());
     lines.extend(token_lines);
     lines.join("\n")
 }

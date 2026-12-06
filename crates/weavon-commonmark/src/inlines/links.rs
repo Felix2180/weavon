@@ -504,37 +504,4 @@ pub(super) fn classify(c: Option<char>) -> CharClass {
     }
 }
 
-/// For each byte position, the end of the run of characters that can be in a
-/// domain part, and in the local part of an email address.
-pub(super) struct Runs {
-    domain_end: Vec<usize>,
-    email_end: Vec<usize>,
-}
-
-impl Runs {
-    pub(super) fn new(text: &str) -> Self {
-        let mut domain_end: Vec<usize> = (0..=text.len()).collect();
-        let mut email_end = domain_end.clone();
-        for (index, c) in text.char_indices().rev() {
-            crate::steps::add(1);
-            let next = index + c.len_utf8();
-            let word = is_word_char(c);
-            if word || c == '-' || c == '_' {
-                let end = domain_end.get(next).copied().unwrap_or(next);
-                if let Some(slot) = domain_end.get_mut(index) {
-                    *slot = end;
-                }
-            }
-            if word || matches!(c, '.' | '-' | '_' | '+') {
-                let end = email_end.get(next).copied().unwrap_or(next);
-                if let Some(slot) = email_end.get_mut(index) {
-                    *slot = end;
-                }
-            }
-        }
-        Runs {
-            domain_end,
-            email_end,
-        }
-    }
-}
+pub(super) use weavon_commonmark_cold::cold_helpers::Runs;

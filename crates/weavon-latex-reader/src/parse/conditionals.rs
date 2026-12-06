@@ -1,25 +1,6 @@
 use super::*;
 
-impl<'a, 'c> Parser<'a, 'c> {
-    /// The value of a TeX conditional: `\iftrue`, `\iffalse`, and with
-    /// `latex_macros` a conditional of `\newif`. Other `\if` words are not
-    /// conditionals for Pandoc.
-    #[inline]
-    pub(super) fn condition_value(&self, name: &str, macros: bool) -> Option<bool> {
-        if !name.starts_with("if") {
-            return None;
-        }
-        match name {
-            "iftrue" => Some(true),
-            "iffalse" => Some(false),
-            "ifmmode" => self.math_mode,
-            _ if macros && !self.flags.is_empty() => name
-                .strip_prefix("if")
-                .and_then(|flag| self.flags.get(flag).copied()),
-            _ => None,
-        }
-    }
-
+impl<'a, 'c> Cold<'_, 'a, 'c> {
     /// `\newif\ifNAME`, `\NAMEtrue` and `\NAMEfalse`. Returns false for
     /// other words.
     #[inline]
@@ -39,7 +20,8 @@ impl<'a, 'c> Parser<'a, 'c> {
             self.skip_word_spaces();
             self.bump();
             self.skip_word_spaces();
-            self.flags.define(flag, false, self.group_level, false);
+            let level = self.group_level;
+            self.flags.define(flag, false, level, false);
             return true;
         }
         if self.flags.is_empty() {
@@ -48,8 +30,9 @@ impl<'a, 'c> Parser<'a, 'c> {
         match self.flag_setting(name) {
             Some((flag, value)) if self.flags.contains_key(flag) => {
                 let global = std::mem::take(&mut self.global);
+                let level = self.group_level;
                 self.flags
-                    .define(weavon_ast::Text::new(flag), value, self.group_level, global);
+                    .define(weavon_ast::Text::new(flag), value, level, global);
                 self.bump();
                 true
             }
@@ -69,12 +52,13 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
         self.bump();
         let flag = self.argument_source_text();
+        let level = self.group_level;
         match name {
-            "newtoggle" => self.toggles.define(flag, false, self.group_level, false),
+            "newtoggle" => self.toggles.define(flag, false, level, false),
             "toggletrue" | "togglefalse" => {
                 if self.toggles.contains_key(&flag) {
                     self.toggles
-                        .define(flag, name == "toggletrue", self.group_level, false);
+                        .define(flag, name == "toggletrue", level, false);
                 } else {
                     let pos = self.position_of_next();
                     self.context.report(LogMessage::UndefinedToggle(flag, pos));
@@ -155,7 +139,8 @@ impl<'a, 'c> Parser<'a, 'c> {
         if !chosen.is_empty()
             && let Some(pos) = origin
         {
-            self.pending_origins.push((self.pending.len(), pos));
+            let pending_len = self.pending.len();
+            self.pending_origins.push((pending_len, pos));
         }
         self.unread(chosen);
         Ok(true)
@@ -256,19 +241,20 @@ impl<'a, 'c> Parser<'a, 'c> {
         if plain_scans() {
             return true;
         }
-        let input = self.input;
-        let pool = &self.pool;
+        let p = &mut *self.0;
+        let input = p.input;
+        let pool = &p.pool;
         let weight = |tok: &Tok| match tok.word(input, pool) {
             Some("fi") => 1,
             Some(word) if word.starts_with("if") => -1,
             _ => 0,
         };
-        let keep = self.profile_valid.min(self.pending.len());
-        self.fi_profile.truncate(keep);
-        for index in keep..self.pending.len() {
+        let keep = p.profile_valid.min(p.pending.len());
+        p.fi_profile.truncate(keep);
+        for index in keep..p.pending.len() {
             let entry = match index
                 .checked_sub(1)
-                .and_then(|below| Some((self.fi_profile.get(below)?, self.pending.get(below)?)))
+                .and_then(|below| Some((p.fi_profile.get(below)?, p.pending.get(below)?)))
             {
                 Some((&(count, minimum), tok)) => {
                     let count = count + weight(tok);
@@ -276,9 +262,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                 }
                 None => (0, 0),
             };
-            self.fi_profile.push(entry);
+            p.fi_profile.push(entry);
         }
-        self.profile_valid = self.pending.len();
+        p.profile_valid = p.pending.len();
         let Some(top) = self.pending.len().checked_sub(1) else {
             return false;
         };
@@ -322,4 +308,25 @@ pub(super) fn match_conditionals(
         }
     }
     matches
+}
+
+impl<'a, 'c> ColdRef<'_, 'a, 'c> {
+    /// The value of a TeX conditional: `\iftrue`, `\iffalse`, and with
+    /// `latex_macros` a conditional of `\newif`. Other `\if` words are not
+    /// conditionals for Pandoc.
+    #[inline]
+    pub(super) fn condition_value(&self, name: &str, macros: bool) -> Option<bool> {
+        if !name.starts_with("if") {
+            return None;
+        }
+        match name {
+            "iftrue" => Some(true),
+            "iffalse" => Some(false),
+            "ifmmode" => self.math_mode,
+            _ if macros && !self.flags.is_empty() => name
+                .strip_prefix("if")
+                .and_then(|flag| self.flags.get(flag).copied()),
+            _ => None,
+        }
+    }
 }

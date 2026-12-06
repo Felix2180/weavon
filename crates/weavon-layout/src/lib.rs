@@ -39,17 +39,16 @@ mod oracle_tests;
 mod render;
 pub mod sink;
 mod style;
-mod tables;
 #[cfg(test)]
 mod tests;
 mod text;
-mod width;
 
 use std::borrow::Cow;
 use std::ops::{Add, AddAssign};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use operations::is_non_blank;
+use weavon_layout_core::width;
 
 pub use operations::{
     after_break, before_non_blank, bg, blankline, blanklines, bold, braces, brackets, cblock,
@@ -58,7 +57,7 @@ pub use operations::{
     prefixed, quotes, rblock, rblock_limited, remove_final_newline, space, strikeout, text,
     underlined, vcat, vfill, vsep,
 };
-pub use sink::{FastLine, FastLineCheckpoint, Mark, Sink, Tape};
+pub use sink::{FastLine, FastLineCheckpoint, Mark, Sink, Tape, tape_to_doc};
 pub use style::Color;
 pub use width::{
     char_width, is_emoji_variation, is_skin_tone_modifier, is_zwj, real_length,

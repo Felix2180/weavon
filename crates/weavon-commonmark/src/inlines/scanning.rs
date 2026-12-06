@@ -1,11 +1,12 @@
-use weavon_ast::{Attr, Format, Inline, MathType, Target};
-use weavon_core::shared::emoji_from_alias;
+use weavon_ast::{Attr, Format, Inline, Target};
 
 use super::links::{CharClass, classify};
-use super::{Kind, Node, Parser, Run, delim_spec, gfm_math_braces, is_word_char, strip_math_ticks};
-use crate::scan;
+use super::{Kind, Node, Parser, Run, delim_spec, is_word_char};
 use crate::scan::{
     is_ascii_punct, scan_email_autolink, scan_entity, scan_html_tag, scan_uri_autolink,
+};
+use weavon_commonmark_cold::cold_helpers::{
+    format_dashes, scan_emoji_at, scan_math_span, scan_raw_attribute,
 };
 
 impl<'a, 'e> Parser<'a, 'e> {
@@ -253,7 +254,7 @@ impl<'a, 'e> Parser<'a, 'e> {
                     p += 1;
                 }
             }
-            runs.sort_unstable();
+            weavon_ast::SortCold::sort_cold(runs.as_mut_slice());
             self.backtick_runs = Some(runs);
         }
         let runs = self.backtick_runs.as_ref()?;
@@ -274,7 +275,7 @@ impl<'a, 'e> Parser<'a, 'e> {
                 let raw = self.slice(self.pos, close);
                 self.pos = close + len;
                 if self.config().raw_attribute
-                    && let Some((end, format)) = self.scan_raw_attribute(self.pos)
+                    && let Some((end, format)) = scan_raw_attribute(self.text, self.pos)
                 {
                     self.pos = end;
                     let raw = self.config().raw_text(&format, raw);
@@ -289,32 +290,6 @@ impl<'a, 'e> Parser<'a, 'e> {
                 self.append(Kind::Token(ticks));
             }
         }
-    }
-
-    fn scan_raw_attribute(&self, pos: usize) -> Option<(usize, weavon_ast::Text)> {
-        if self.byte(pos) != b'{' {
-            return None;
-        }
-        let mut p = pos + 1;
-        while scan::is_space_or_tab(self.byte(p)) || self.byte(p) == b'\n' {
-            p += 1;
-        }
-        if self.byte(p) != b'=' {
-            return None;
-        }
-        p += 1;
-        let start = p;
-        while self.char_at(p).is_some_and(is_word_char) {
-            p += self.char_at(p).map_or(1, char::len_utf8);
-        }
-        if p == start {
-            return None;
-        }
-        let format = weavon_ast::Text::new(self.slice(start, p));
-        while scan::is_space_or_tab(self.byte(p)) || self.byte(p) == b'\n' {
-            p += 1;
-        }
-        (self.byte(p) == b'}').then_some((p + 1, format))
     }
 
     fn parse_lt(&mut self) {
@@ -389,18 +364,7 @@ impl<'a, 'e> Parser<'a, 'e> {
             self.pos = start;
             return false;
         }
-        let (em, en) = if n.is_multiple_of(3) {
-            (n / 3, 0)
-        } else if n.is_multiple_of(2) {
-            (0, n / 2)
-        } else if n % 3 == 2 {
-            ((n - 2) / 3, 1)
-        } else {
-            ((n - 4) / 3, 2)
-        };
-        let mut text = "\u{2014}".repeat(em);
-        text.push_str(&"\u{2013}".repeat(en));
-        self.append_owned_text(text);
+        self.append_owned_text(format_dashes(n));
         true
     }
 
@@ -408,107 +372,21 @@ impl<'a, 'e> Parser<'a, 'e> {
         if !self.config().math_dollars {
             return false;
         }
-        let display = self.byte(self.pos + 1) == b'$';
-        let mut p = self.pos + if display { 2 } else { 1 };
-        if !display && classify(self.char_at(p)) == CharClass::Space {
+        let Some((end, kind, content)) =
+            scan_math_span(self.text, self.pos, self.config().math_gfm)
+        else {
             return false;
-        }
-        let content_start = p;
-        let mut depth = 0usize;
-        let mut steps = 0usize;
-        let content_end;
-        loop {
-            steps += 1;
-            if steps > 1000 && depth > 1000 {
-                return false;
-            }
-            match self.s.get(p) {
-                None => return false,
-                Some(b'$') if depth == 0 => {
-                    if display {
-                        if self.byte(p + 1) == b'$' {
-                            content_end = p;
-                            p += 2;
-                            break;
-                        }
-                        p += 1;
-                    } else {
-                        content_end = p;
-                        p += 1;
-                        break;
-                    }
-                }
-                Some(b'\\') => p += 1 + self.char_at(p + 1).map_or(0, char::len_utf8),
-                Some(b'%') => {
-                    while let Some(&b) = self.s.get(p) {
-                        p += 1;
-                        if b == b'\n' {
-                            break;
-                        }
-                    }
-                }
-                Some(b'{') => {
-                    depth += 1;
-                    if depth > 1000 {
-                        return false;
-                    }
-                    p += 1;
-                }
-                Some(b'}') => {
-                    if depth == 0 {
-                        return false;
-                    }
-                    depth -= 1;
-                    p += 1;
-                }
-                Some(_) => p += 1,
-            }
-        }
-        let content = self.slice(content_start, content_end);
-        if display {
-            self.pos = p;
-            self.append_inline(Inline::Math(
-                MathType::DisplayMath,
-                weavon_ast::Text::new(content),
-            ));
-            return true;
-        }
-        if content.is_empty()
-            || content.ends_with([' ', '\t', '\n', '\r'])
-            || self.char_at(p).is_some_and(|c| c.is_ascii_digit())
-        {
-            return false;
-        }
-        self.pos = p;
-        let content = if self.config().math_gfm {
-            let cleaned = gfm_math_braces(&strip_math_ticks(content.to_owned()));
-            weavon_ast::Text::new(&cleaned)
-        } else {
-            weavon_ast::Text::new(content)
         };
-        self.append_inline(Inline::Math(MathType::InlineMath, content));
+        self.pos = end;
+        self.append_inline(Inline::Math(kind, content));
         true
     }
 
     fn parse_emoji(&mut self) -> bool {
-        let start = self.pos + 1;
-        let mut p = start;
-        while let Some(c) = self.char_at(p) {
-            crate::steps::add(1);
-            if is_word_char(c) || matches!(c, '_' | '+' | '-') {
-                p += c.len_utf8();
-            } else {
-                break;
-            }
-        }
-        if p == start || self.byte(p) != b':' {
-            return false;
-        }
-        let alias = self.slice(start, p);
-        let Some(emoji) = emoji_from_alias(alias) else {
+        let Some((end, alias, emoji)) = scan_emoji_at(self.text, self.pos) else {
             return false;
         };
-        self.pos = p + 1;
+        self.pos = end;
         self.append_inline(Inline::span(
             Attr::new(
                 "",
@@ -554,6 +432,7 @@ fn normalize_code(raw: &str) -> weavon_ast::Text {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use weavon_commonmark_cold::cold_helpers::strip_math_ticks;
 
     #[test]
     fn math_ticks() {

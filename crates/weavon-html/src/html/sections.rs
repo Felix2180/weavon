@@ -168,10 +168,55 @@ impl Html<'_> {
         })
     }
 
+    #[inline(never)]
+    fn render_flat_header_fast(
+        &mut self,
+        level: i64,
+        id: &str,
+        inlines: &[Inline],
+        heading_depth: usize,
+    ) -> Result<()> {
+        let cfg = weavon_html_core::FastInlineConfig {
+            wraps: self.wraps(),
+            can_nest: heading_depth + 2 < self.max_depth,
+            html5: true,
+            in_link: self.in_link,
+            in_cite: self.in_cite,
+            plain_fragment_ok: true,
+        };
+        if let Some((tag, next_i)) =
+            weavon_html_core::render_simple_header_fast(&mut self.out, level, id, inlines, cfg)
+        {
+            self.inlines_from(inlines, next_i, heading_depth)?;
+            self.close(tag);
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn render_flat_para_fast(&mut self, inlines: &[Inline], para_depth: usize) -> Result<()> {
+        let cfg = weavon_html_core::FastInlineConfig {
+            wraps: self.wraps(),
+            can_nest: para_depth + 2 < self.max_depth,
+            html5: true,
+            in_link: self.in_link,
+            in_cite: self.in_cite,
+            plain_fragment_ok: true,
+        };
+        if let Some(next_i) = weavon_html_core::render_simple_para_fast(&mut self.out, inlines, cfg)
+        {
+            self.inlines_from(inlines, next_i, para_depth)?;
+            self.out.text_sized("</p>", 4);
+        }
+        Ok(())
+    }
+
     fn render_flat_sections(&mut self, blocks: &[Block], depth: usize) -> Result<()> {
         let base_depth = self.enter(depth)?;
         let mut open_levels = [0i64; 8];
         let mut open_len = 0usize;
+        let fast_ok =
+            !self.obfuscating && !self.plain_paragraphs && base_depth + 10 < self.max_depth;
         for (index, block) in blocks.iter().enumerate() {
             if index > 0 {
                 self.out.newline();
@@ -182,19 +227,28 @@ impl Html<'_> {
                     open_len -= 1;
                 }
                 let heading_depth = base_depth + open_len;
-                let tag = heading_tag(*level).unwrap_or("h1");
-                if attr.id.is_empty() {
-                    self.open_empty(tag);
+                if fast_ok && heading_depth + 2 < self.max_depth {
+                    self.render_flat_header_fast(*level, attr.id.as_str(), inlines, heading_depth)?;
                 } else {
-                    self.open_str(tag, &[("id", attr.id.as_str())]);
+                    let tag = heading_tag(*level).unwrap_or("h1");
+                    if attr.id.is_empty() {
+                        self.open_empty(tag);
+                    } else {
+                        self.open_str(tag, &[("id", attr.id.as_str())]);
+                    }
+                    self.inlines(inlines, heading_depth)?;
+                    self.close(tag);
                 }
-                self.inlines(inlines, heading_depth)?;
-                self.close(tag);
                 let _ = self.enter(heading_depth)?;
                 if open_len < open_levels.len() {
                     open_levels[open_len] = *level;
                     open_len += 1;
                 }
+            } else if fast_ok
+                && let Block::Para(inlines) = block
+                && base_depth + open_len + 3 < self.max_depth
+            {
+                self.render_flat_para_fast(inlines, base_depth + open_len + 1)?;
             } else {
                 self.block_with(block, base_depth + open_len, Vec::new())?;
             }

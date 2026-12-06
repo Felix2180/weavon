@@ -828,7 +828,7 @@ impl<'a> Parser<'a> {
         let rest = self.rest();
         let end = rest.find("\\E")?;
         let mut chars: Vec<u32> = rest.get(..end)?.chars().map(|c| c as u32).collect();
-        chars.sort_unstable();
+        weavon_ast::SortCold::sort_cold(chars.as_mut_slice());
         chars.dedup();
         self.pos += end + 2;
         Some(CharPred::AnyOf(chars))

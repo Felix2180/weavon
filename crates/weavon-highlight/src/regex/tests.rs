@@ -210,7 +210,10 @@ fn capture_offsets() {
     let re = compile("x(a+)", true, false);
     let got = re.ok().and_then(|re| match_regex(&re, "xaa!"));
     assert_eq!(
-        got.map(|g| (g.len, g.captures.get(&1).copied())),
+        got.map(|g| (
+            g.len,
+            g.captures.iter().find_map(|&(k, v)| (k == 1).then_some(v))
+        )),
         Some((3, Some((1, 2))))
     );
 }

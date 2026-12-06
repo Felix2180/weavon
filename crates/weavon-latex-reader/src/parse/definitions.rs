@@ -9,7 +9,7 @@ pub(super) fn is_ignored_macro_def(name: &str) -> bool {
     )
 }
 
-impl<'a, 'c> Parser<'a, 'c> {
+impl<'a, 'c> Cold<'_, 'a, 'c> {
     /// `\newcommand` and the other macro definitions.
     pub(super) fn definition(&mut self, command: &str, origin: Origin) -> R<()> {
         self.skip_word_spaces();
@@ -228,16 +228,6 @@ impl<'a, 'c> Parser<'a, 'c> {
         Ok(())
     }
 
-    pub(super) fn field_definition_name(&self) -> Option<Text> {
-        if self.field.is_some()
-            && let Some(name) = self.peek_raw().and_then(|tok| self.tok_word(tok))
-            && is_definition(name)
-        {
-            return Some(weavon_ast::Text::new(name));
-        }
-        None
-    }
-
     pub(super) fn consume_field_definition(&mut self, name: &str) -> R<()> {
         if let Some(tok) = self.bump() {
             let origin = self.tok_origin(&tok);
@@ -309,7 +299,9 @@ impl<'a, 'c> Parser<'a, 'c> {
             .strip_prefix('{')
             .and_then(|rest| rest.strip_suffix('}'))
         {
-            self.file_contents.insert(path.into(), contents.into());
+            let path: Text = path.into();
+            let contents: Text = contents.into();
+            self.file_contents.insert(path, contents);
         }
     }
 
@@ -328,11 +320,6 @@ impl<'a, 'c> Parser<'a, 'c> {
                 self.bump();
             }
         }
-    }
-
-    pub(super) fn is_active_definition(&self, name: &str) -> bool {
-        self.extensions.contains(Extension::LatexMacros)
-            && (is_definition(name) || name == "provideenvironment")
     }
 }
 
@@ -449,4 +436,21 @@ pub(crate) fn is_definition(name: &str) -> bool {
 /// The TeX primitives that define a macro with a parameter text.
 pub(super) fn is_def_word(name: &str) -> bool {
     matches!(name, "def" | "gdef" | "edef" | "xdef")
+}
+
+impl<'a, 'c> ColdRef<'_, 'a, 'c> {
+    pub(super) fn field_definition_name(&self) -> Option<Text> {
+        if self.field.is_some()
+            && let Some(name) = self.peek_raw().and_then(|tok| self.tok_word(tok))
+            && is_definition(name)
+        {
+            return Some(weavon_ast::Text::new(name));
+        }
+        None
+    }
+
+    pub(super) fn is_active_definition(&self, name: &str) -> bool {
+        self.extensions.contains(Extension::LatexMacros)
+            && (is_definition(name) || name == "provideenvironment")
+    }
 }

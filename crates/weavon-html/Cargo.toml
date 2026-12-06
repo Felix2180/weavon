@@ -16,6 +16,7 @@ weavon-ast = { workspace = true }
 weavon-core = { workspace = true }
 weavon-data = { workspace = true }
 weavon-highlight = { workspace = true }
+weavon-html-core = { workspace = true }
 weavon-layout = { workspace = true }
 weavon-math = { workspace = true }
 weavon-native = { workspace = true }

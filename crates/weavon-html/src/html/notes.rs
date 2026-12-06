@@ -117,17 +117,18 @@ impl Html<'_> {
                 w.out.cr();
             }
             w.list("ol", &ol_attrs, |w| {
+                let fast_li = w.html5() && !w.epub() && w.options.identifier_prefix.is_empty();
                 let mut id_buf = [0u8; 32];
                 for index in first..first + count {
                     let number = w.note_number(index);
+                    if fast_li && let Some((_, note)) = w.notes.get(index) {
+                        weavon_html_core::write_footnote_li_html5_fast(&mut w.out, number, note);
+                        continue;
+                    }
                     w.out.cr();
                     let id_str = fmt_prefixed_usize(&mut id_buf, b"fn", number);
-                    if w.html5() && !w.epub() && w.options.identifier_prefix.is_empty() {
-                        w.open_str("li", &[("id", id_str)]);
-                    } else {
-                        let id = w.prefixed(id_str);
-                        w.open_str("li", &[("id", id.as_str())]);
-                    }
+                    let id = w.prefixed(id_str);
+                    w.open_str("li", &[("id", id.as_str())]);
                     w.write_note(index);
                     w.close("li");
                 }
@@ -263,17 +264,7 @@ impl Html<'_> {
             && !self.revealjs()
             && self.options.identifier_prefix.is_empty()
         {
-            let mut href_buf = [0u8; 32];
-            let href = fmt_prefixed_usize(&mut href_buf, b"#fnref", number);
-            self.out.text_sized("<a", 2);
-            self.out.space();
-            self.out
-                .text_parts_sized(&["href=\"", href, "\""], 7 + href.len(), 7 + href.len());
-            self.out.space();
-            self.out.text_sized("class=\"footnote-back\"", 21);
-            self.out.space();
-            self.out
-                .text_sized("role=\"doc-backlink\">\u{21A9}\u{FE0E}</a>", 25);
+            weavon_html_core::write_note_backlink_html5_fast(&mut self.out, number);
             return;
         }
         let mut attrs = vec![
@@ -295,6 +286,30 @@ impl Html<'_> {
     }
 
     fn note_content(&mut self, blocks: &[Block], number: usize, depth: usize) -> Result<()> {
+        if !self.plain_paragraphs
+            && self.html5()
+            && !self.epub()
+            && !self.revealjs()
+            && self.options.identifier_prefix.is_empty()
+            && depth + 3 < self.max_depth
+        {
+            let cfg = weavon_html_core::FastInlineConfig {
+                wraps: self.wraps(),
+                can_nest: true,
+                html5: true,
+                in_link: self.in_link,
+                in_cite: self.in_cite,
+                plain_fragment_ok: true,
+            };
+            if weavon_html_core::try_render_simple_note_content_fast(
+                &mut self.out,
+                blocks,
+                number,
+                cfg,
+            ) {
+                return Ok(());
+            }
+        }
         match blocks.split_last() {
             Some((Block::Para(inlines) | Block::Plain(inlines), init)) => {
                 self.blocks(init, depth)?;
@@ -330,25 +345,7 @@ impl Html<'_> {
             && !self.obfuscating
             && self.options.identifier_prefix.is_empty()
         {
-            let mut num_buf = [0u8; 32];
-            let num = fmt_prefixed_usize(&mut num_buf, b"", number);
-            let nlen = num.len();
-            self.out.text_sized("<a", 2);
-            self.out.space();
-            self.out
-                .text_parts_sized(&["href=\"#fn", num, "\""], 10 + nlen, 10 + nlen);
-            self.out.space();
-            self.out.text_sized("class=\"footnote-ref\"", 20);
-            self.out.space();
-            self.out
-                .text_parts_sized(&["id=\"fnref", num, "\""], 10 + nlen, 10 + nlen);
-            self.out.space();
-            let tail_len = 34 + nlen;
-            self.out.text_parts_sized(
-                &["role=\"doc-noteref\"><sup>", num, "</sup></a>"],
-                tail_len,
-                tail_len,
-            );
+            weavon_html_core::write_note_ref_html5_fast(&mut self.out, number);
             return;
         }
         let mut attrs = vec![

@@ -14,10 +14,12 @@ weavon-tagsoup = { workspace = true }
 weavon-archive = { workspace = true }
 weavon-ast = { workspace = true }
 weavon-core = { workspace = true }
+weavon-html-reader-cold = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
 toml = { workspace = true }
+weavon-html-reader-cold = { workspace = true, features = ["test-hooks"] }
 
 [lints]
 workspace = true

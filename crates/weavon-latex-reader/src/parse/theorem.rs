@@ -1,37 +1,8 @@
-use super::{End, Parser, R, Tok};
-use std::{collections::HashMap, sync::Arc};
+use super::{Cold, End, R, TheoremDefinition as Definition, TheoremStyle as Style};
 use weavon_ast::walk::walk_blocks_mut;
 use weavon_ast::{Attr, Block, Inline, Text};
 
-#[derive(Clone, Copy, Default)]
-enum Style {
-    #[default]
-    Plain,
-    Definition,
-    Remark,
-}
-
-#[derive(Clone)]
-struct Definition {
-    title: Arc<[Tok]>,
-    counter: Text,
-    style: Style,
-}
-
-#[derive(Default)]
-pub(super) struct Theorems {
-    style: Style,
-    definitions: HashMap<Text, Definition>,
-    counters: HashMap<(u64, Text), u64>,
-}
-
-impl Theorems {
-    pub(super) fn contains(&self, name: &str) -> bool {
-        self.definitions.contains_key(name)
-    }
-}
-
-impl Parser<'_, '_> {
+impl<'a, 'c> Cold<'_, 'a, 'c> {
     pub(super) fn theorem_definition(&mut self, command: &str) -> R<()> {
         self.bump();
         self.star();
@@ -58,12 +29,13 @@ impl Parser<'_, '_> {
                     .map_or(other, |definition| definition.counter.clone())
             },
         );
+        let style = self.theorems.style;
         self.theorems.definitions.insert(
             name,
             Definition {
                 title,
                 counter,
-                style: self.theorems.style,
+                style,
             },
         );
         Ok(())

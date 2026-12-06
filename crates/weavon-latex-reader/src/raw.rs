@@ -7,7 +7,7 @@ use weavon_ast::Text;
 use weavon_core::{Context, Extension, Extensions};
 
 use crate::parse::translations::caption_term;
-use crate::parse::{self, MacroState, Parser};
+use crate::parse::{self, Cold, MacroState, new_parser};
 
 /// The longest text that one call reads. A longer raw TeX text is no raw TeX.
 const MAX_RAW_LENGTH: usize = 1 << 20;
@@ -624,15 +624,15 @@ impl Macros {
             return raw.into();
         }
         let mut context = Context::pure();
-        let Ok(mut parser) = Parser::new(raw, macro_extensions(), &mut context) else {
+        let Ok(mut parser) = new_parser(raw, macro_extensions(), &mut context) else {
             return raw.into();
         };
         let state = std::mem::take(&mut self.state);
-        if parser.set_macro_state(state).is_err() {
+        if Cold(&mut parser).set_macro_state(state).is_err() {
             return raw.into();
         }
-        let expanded = parser.expanded_raw_block();
-        if let Ok(state) = parser.take_macro_state() {
+        let expanded = Cold(&mut parser).expanded_raw_block();
+        if let Ok(state) = Cold(&mut parser).take_macro_state() {
             self.state = state;
         }
         expanded.unwrap_or_else(|_| raw.into())
@@ -669,15 +669,15 @@ impl Macros {
             return math.into();
         }
         let mut context = Context::pure();
-        let Ok(mut parser) = Parser::new(math, macro_extensions(), &mut context) else {
+        let Ok(mut parser) = new_parser(math, macro_extensions(), &mut context) else {
             return math.into();
         };
         let state = std::mem::take(&mut self.state);
-        if parser.set_macro_state(state).is_err() {
+        if Cold(&mut parser).set_macro_state(state).is_err() {
             return math.into();
         }
-        let expanded = parser.expanded_input();
-        if let Ok(state) = parser.take_macro_state() {
+        let expanded = Cold(&mut parser).expanded_input();
+        if let Ok(state) = Cold(&mut parser).take_macro_state() {
             self.state = state;
         }
         expanded.unwrap_or_else(|_| math.into())

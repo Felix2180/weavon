@@ -19,139 +19,7 @@ struct Snapshot {
     source_position: Option<(u32, u32)>,
 }
 
-impl<'a, 'c> Parser<'a, 'c> {
-    /// True when the group that the next token opens holds a paragraph
-    /// break or a block at any depth. Pandoc reads such a group as blocks.
-    /// The scan stops at the first block, so a run of such groups is linear.
-    pub(super) fn group_holds_block(&self) -> bool {
-        if !self.finished && self.pending.is_empty() && self.skips.is_empty() && !plain_scans() {
-            let base = self.position;
-            let mut at = base;
-            let mut nesting = 0usize;
-            while let Some(&tok) = self.tokens.get(at) {
-                at += 1;
-                match tok.tag() {
-                    KindTag::Open => nesting += 1,
-                    KindTag::Close => {
-                        nesting = nesting.saturating_sub(1);
-                        if nesting == 0 {
-                            self.scanned.set(self.scanned.get() + (at - base));
-                            return false;
-                        }
-                    }
-                    KindTag::Par => {
-                        self.scanned.set(self.scanned.get() + (at - base));
-                        return true;
-                    }
-                    KindTag::Word => {
-                        if let Some(name) = self.tok_word(&tok) {
-                            if name == "begin" {
-                                let slice = self.tokens.get(at..).unwrap_or_default();
-                                let environment =
-                                    name_in(slice.iter().take(64), self.input, &self.pool);
-                                if environment.is_some_and(|name| !is_inline_environment(&name)) {
-                                    self.scanned.set(self.scanned.get() + (at - base));
-                                    return true;
-                                }
-                            } else if sectioning_level(name).is_some()
-                                || matches!(name, "title" | "author" | "date" | "rule")
-                            {
-                                self.scanned.set(self.scanned.get() + (at - base));
-                                return true;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            self.scanned.set(self.scanned.get() + (at - base));
-            return false;
-        }
-        self.tokens_hold_block(self.scan())
-    }
-
-    fn tokens_hold_block<'t>(&self, mut tokens: impl Iterator<Item = &'t Tok> + Clone) -> bool {
-        let mut nesting = 0usize;
-        while let Some(tok) = tokens.next() {
-            match tok.kind() {
-                Kind::Open => nesting += 1,
-                Kind::Close => {
-                    nesting = nesting.saturating_sub(1);
-                    if nesting == 0 {
-                        return false;
-                    }
-                }
-                Kind::Par => return true,
-                Kind::Word => {
-                    if let Some(name) = self.tok_word(tok) {
-                        if name == "begin" {
-                            let environment =
-                                name_in(tokens.clone().take(64), self.input, &self.pool);
-                            if environment.is_some_and(|name| !is_inline_environment(&name)) {
-                                return true;
-                            }
-                        } else if sectioning_level(name).is_some()
-                            || matches!(name, "title" | "author" | "date" | "rule")
-                        {
-                            return true;
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        false
-    }
-
-    pub(super) fn color_holds_block(&self) -> bool {
-        let mut tokens = self.scan().skip(1).peekable();
-        skip_option_gap(&mut tokens, usize::MAX);
-        while tokens
-            .next_if(|tok| tok.kind() == Kind::Other('['))
-            .is_some()
-        {
-            let mut groups = 0usize;
-            if !tokens.by_ref().any(|tok| match tok.kind() {
-                Kind::Open => {
-                    groups += 1;
-                    false
-                }
-                Kind::Close => {
-                    groups = groups.saturating_sub(1);
-                    false
-                }
-                Kind::Other(']') => groups == 0,
-                _ => false,
-            }) {
-                return false;
-            }
-            skip_option_gap(&mut tokens, usize::MAX);
-        }
-        if tokens.peek().is_none_or(|tok| tok.kind() != Kind::Open) {
-            return false;
-        }
-        read_token_group(&mut tokens, |_| {});
-        skip_option_gap(&mut tokens, usize::MAX);
-        tokens.peek().is_some_and(|tok| tok.kind() == Kind::Open) && self.tokens_hold_block(tokens)
-    }
-
-    /// The name of `\begin{NAME}` when the next token is `\begin`, borrowing
-    /// from the input when possible.
-    pub(super) fn environment_name_ahead_cow(&self) -> Option<std::borrow::Cow<'a, str>> {
-        name_in_cow(self.ahead().skip(1).take(64), self.input, &self.pool)
-    }
-
-    /// The name of `\begin{NAME}` when the next token is `\begin`.
-    pub(super) fn environment_name_ahead(&self) -> Option<Text> {
-        self.environment_name_ahead_cow()
-            .map(|name| Text::new(&name))
-    }
-
-    /// The name of `{NAME}` after a `\begin` that was consumed.
-    pub(super) fn environment_name_ahead_of_argument(&self) -> Option<std::borrow::Cow<'a, str>> {
-        name_in_cow(self.ahead().take(64), self.input, &self.pool)
-    }
-
+impl<'a, 'c> Cold<'_, 'a, 'c> {
     /// The tokens up to the `\end{NAME}` that closes the environment, which
     /// it consumes, and false when the input ends before that `\end`.
     pub(super) fn environment_body_tokens(&mut self, name: &str) -> (Vec<Tok>, bool) {
@@ -975,4 +843,121 @@ pub(crate) fn environment_class(name: &str, literate_haskell: bool) -> Environme
 
 pub(crate) fn is_inline_environment(name: &str) -> bool {
     environment_class(name, false).kind == EnvironmentKind::Math
+}
+
+impl<'a, 'c> ColdRef<'_, 'a, 'c> {
+    /// True when the group that the next token opens holds a paragraph
+    /// break or a block at any depth. Pandoc reads such a group as blocks.
+    /// The scan stops at the first block, so a run of such groups is linear.
+    pub(super) fn group_holds_block(&self) -> bool {
+        if !self.finished && self.pending.is_empty() && self.skips.is_empty() && !plain_scans() {
+            let base = self.position;
+            let mut at = base;
+            let mut nesting = 0usize;
+            while let Some(&tok) = self.tokens.get(at) {
+                at += 1;
+                match tok.tag() {
+                    KindTag::Open => nesting += 1,
+                    KindTag::Close => {
+                        nesting = nesting.saturating_sub(1);
+                        if nesting == 0 {
+                            self.scanned.set(self.scanned.get() + (at - base));
+                            return false;
+                        }
+                    }
+                    KindTag::Par => {
+                        self.scanned.set(self.scanned.get() + (at - base));
+                        return true;
+                    }
+                    KindTag::Word => {
+                        if let Some(name) = self.tok_word(&tok) {
+                            if name == "begin" {
+                                let slice = self.tokens.get(at..).unwrap_or_default();
+                                let environment =
+                                    name_in(slice.iter().take(64), self.input, &self.pool);
+                                if environment.is_some_and(|name| !is_inline_environment(&name)) {
+                                    self.scanned.set(self.scanned.get() + (at - base));
+                                    return true;
+                                }
+                            } else if sectioning_level(name).is_some()
+                                || matches!(name, "title" | "author" | "date" | "rule")
+                            {
+                                self.scanned.set(self.scanned.get() + (at - base));
+                                return true;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            self.scanned.set(self.scanned.get() + (at - base));
+            return false;
+        }
+        self.tokens_hold_block(self.scan())
+    }
+
+    fn tokens_hold_block<'t>(&self, mut tokens: impl Iterator<Item = &'t Tok> + Clone) -> bool {
+        let mut nesting = 0usize;
+        while let Some(tok) = tokens.next() {
+            match tok.kind() {
+                Kind::Open => nesting += 1,
+                Kind::Close => {
+                    nesting = nesting.saturating_sub(1);
+                    if nesting == 0 {
+                        return false;
+                    }
+                }
+                Kind::Par => return true,
+                Kind::Word => {
+                    if let Some(name) = self.tok_word(tok) {
+                        if name == "begin" {
+                            let environment =
+                                name_in(tokens.clone().take(64), self.input, &self.pool);
+                            if environment.is_some_and(|name| !is_inline_environment(&name)) {
+                                return true;
+                            }
+                        } else if sectioning_level(name).is_some()
+                            || matches!(name, "title" | "author" | "date" | "rule")
+                        {
+                            return true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    pub(super) fn color_holds_block(&self) -> bool {
+        let mut tokens = self.scan().skip(1).peekable();
+        skip_option_gap(&mut tokens, usize::MAX);
+        while tokens
+            .next_if(|tok| tok.kind() == Kind::Other('['))
+            .is_some()
+        {
+            let mut groups = 0usize;
+            if !tokens.by_ref().any(|tok| match tok.kind() {
+                Kind::Open => {
+                    groups += 1;
+                    false
+                }
+                Kind::Close => {
+                    groups = groups.saturating_sub(1);
+                    false
+                }
+                Kind::Other(']') => groups == 0,
+                _ => false,
+            }) {
+                return false;
+            }
+            skip_option_gap(&mut tokens, usize::MAX);
+        }
+        if tokens.peek().is_none_or(|tok| tok.kind() != Kind::Open) {
+            return false;
+        }
+        read_token_group(&mut tokens, |_| {});
+        skip_option_gap(&mut tokens, usize::MAX);
+        tokens.peek().is_some_and(|tok| tok.kind() == Kind::Open) && self.tokens_hold_block(tokens)
+    }
 }

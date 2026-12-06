@@ -4,8 +4,8 @@
 //! Haskell function `walk`. Use it for transformations. [`query`] visits each
 //! element before its children, in document order. Use it to collect data.
 //!
-//! [`try_walk_pandoc`], [`try_walk_blocks`] and [`try_walk_inlines`] apply a
-//! [`TryVisitorMut`]. That visitor can return an error, stop the walk at a
+//! `try_walk_pandoc`, `try_walk_blocks` and `try_walk_inlines` apply a
+//! `TryVisitorMut`. That visitor can return an error, stop the walk at a
 //! step limit, skip a subtree, visit in bottom-up or top-down order, and
 //! replace each block or inline with zero or more nodes.
 
@@ -58,51 +58,56 @@ pub fn query<T: Walkable + ?Sized>(node: &T, visitor: &mut dyn Visitor) {
     node.query(visitor);
 }
 
-/// Calls `f` for each inline in `node`, children first.
-pub fn walk_inlines_mut<T: Walkable + ?Sized>(node: &mut T, f: impl FnMut(&mut Inline)) {
-    struct Each<F>(F);
-    impl<F: FnMut(&mut Inline)> VisitorMut for Each<F> {
-        fn inline(&mut self, inline: &mut Inline) {
-            (self.0)(inline);
-        }
+struct InlineMut<'a>(&'a mut dyn FnMut(&mut Inline));
+impl VisitorMut for InlineMut<'_> {
+    fn inline(&mut self, inline: &mut Inline) {
+        (self.0)(inline);
     }
-    node.walk_mut(&mut Each(f));
+}
+
+struct BlockMut<'a>(&'a mut dyn FnMut(&mut Block));
+impl VisitorMut for BlockMut<'_> {
+    fn block(&mut self, block: &mut Block) {
+        (self.0)(block);
+    }
+}
+
+struct InlineRef<'a>(&'a mut dyn FnMut(&Inline));
+impl Visitor for InlineRef<'_> {
+    fn inline(&mut self, inline: &Inline) {
+        (self.0)(inline);
+    }
+}
+
+struct BlockRef<'a>(&'a mut dyn FnMut(&Block));
+impl Visitor for BlockRef<'_> {
+    fn block(&mut self, block: &Block) {
+        (self.0)(block);
+    }
+}
+
+/// Calls `f` for each inline in `node`, children first.
+pub fn walk_inlines_mut<T: Walkable + ?Sized>(node: &mut T, mut f: impl FnMut(&mut Inline)) {
+    node.walk_mut(&mut InlineMut(&mut f));
 }
 
 /// Calls `f` for each block in `node`, children first.
-pub fn walk_blocks_mut<T: Walkable + ?Sized>(node: &mut T, f: impl FnMut(&mut Block)) {
-    struct Each<F>(F);
-    impl<F: FnMut(&mut Block)> VisitorMut for Each<F> {
-        fn block(&mut self, block: &mut Block) {
-            (self.0)(block);
-        }
-    }
-    node.walk_mut(&mut Each(f));
+pub fn walk_blocks_mut<T: Walkable + ?Sized>(node: &mut T, mut f: impl FnMut(&mut Block)) {
+    node.walk_mut(&mut BlockMut(&mut f));
 }
 
 /// Calls `f` for each inline in `node`, in document order.
-pub fn query_inlines<T: Walkable + ?Sized>(node: &T, f: impl FnMut(&Inline)) {
-    struct Each<F>(F);
-    impl<F: FnMut(&Inline)> Visitor for Each<F> {
-        fn inline(&mut self, inline: &Inline) {
-            (self.0)(inline);
-        }
-    }
-    node.query(&mut Each(f));
+pub fn query_inlines<T: Walkable + ?Sized>(node: &T, mut f: impl FnMut(&Inline)) {
+    node.query(&mut InlineRef(&mut f));
 }
 
 /// Calls `f` for each block in `node`, in document order.
-pub fn query_blocks<T: Walkable + ?Sized>(node: &T, f: impl FnMut(&Block)) {
-    struct Each<F>(F);
-    impl<F: FnMut(&Block)> Visitor for Each<F> {
-        fn block(&mut self, block: &Block) {
-            (self.0)(block);
-        }
-    }
-    node.query(&mut Each(f));
+pub fn query_blocks<T: Walkable + ?Sized>(node: &T, mut f: impl FnMut(&Block)) {
+    node.query(&mut BlockRef(&mut f));
 }
 
 impl Walkable for Pandoc {
+    #[inline(never)]
     fn walk_mut(&mut self, visitor: &mut dyn VisitorMut) {
         for value in self.meta.0.values_mut() {
             value.walk_mut(visitor);
@@ -110,6 +115,7 @@ impl Walkable for Pandoc {
         self.blocks.walk_mut(visitor);
     }
 
+    #[inline(never)]
     fn query(&self, visitor: &mut dyn Visitor) {
         for value in self.meta.0.values() {
             value.query(visitor);
@@ -119,6 +125,7 @@ impl Walkable for Pandoc {
 }
 
 impl Walkable for MetaValue {
+    #[inline(never)]
     fn walk_mut(&mut self, visitor: &mut dyn VisitorMut) {
         match self {
             MetaValue::MetaMap(map) => map.values_mut().for_each(|v| v.walk_mut(visitor)),
@@ -129,6 +136,7 @@ impl Walkable for MetaValue {
         }
     }
 
+    #[inline(never)]
     fn query(&self, visitor: &mut dyn Visitor) {
         match self {
             MetaValue::MetaMap(map) => map.values().for_each(|v| v.query(visitor)),
@@ -141,6 +149,7 @@ impl Walkable for MetaValue {
 }
 
 impl Walkable for Vec<Block> {
+    #[inline(never)]
     fn walk_mut(&mut self, visitor: &mut dyn VisitorMut) {
         for block in self.iter_mut() {
             block.walk_mut(visitor);
@@ -148,6 +157,7 @@ impl Walkable for Vec<Block> {
         visitor.blocks(self);
     }
 
+    #[inline(never)]
     fn query(&self, visitor: &mut dyn Visitor) {
         for block in self {
             block.query(visitor);
@@ -156,6 +166,7 @@ impl Walkable for Vec<Block> {
 }
 
 impl Walkable for Vec<Inline> {
+    #[inline(never)]
     fn walk_mut(&mut self, visitor: &mut dyn VisitorMut) {
         for inline in self.iter_mut() {
             inline.walk_mut(visitor);
@@ -163,6 +174,7 @@ impl Walkable for Vec<Inline> {
         visitor.inlines(self);
     }
 
+    #[inline(never)]
     fn query(&self, visitor: &mut dyn Visitor) {
         for inline in self {
             inline.query(visitor);
@@ -203,6 +215,7 @@ fn query_rows(rows: &[Row], visitor: &mut dyn Visitor) {
 }
 
 impl Walkable for Table {
+    #[inline(never)]
     fn walk_mut(&mut self, visitor: &mut dyn VisitorMut) {
         self.caption.walk_mut(visitor);
         walk_rows_mut(&mut self.head.rows, visitor);
@@ -213,6 +226,7 @@ impl Walkable for Table {
         walk_rows_mut(&mut self.foot.rows, visitor);
     }
 
+    #[inline(never)]
     fn query(&self, visitor: &mut dyn Visitor) {
         self.caption.query(visitor);
         query_rows(&self.head.rows, visitor);
@@ -225,6 +239,7 @@ impl Walkable for Table {
 }
 
 impl Walkable for Block {
+    #[inline(never)]
     fn walk_mut(&mut self, visitor: &mut dyn VisitorMut) {
         match self {
             Block::Plain(inlines) | Block::Para(inlines) => inlines.walk_mut(visitor),
@@ -252,6 +267,7 @@ impl Walkable for Block {
         visitor.block(self);
     }
 
+    #[inline(never)]
     fn query(&self, visitor: &mut dyn Visitor) {
         visitor.block(self);
         match self {
@@ -295,6 +311,7 @@ fn query_citations(citations: &[Citation], visitor: &mut dyn Visitor) {
 }
 
 impl Walkable for Inline {
+    #[inline(never)]
     fn walk_mut(&mut self, visitor: &mut dyn VisitorMut) {
         match self {
             Inline::Emph(inlines)
@@ -323,6 +340,7 @@ impl Walkable for Inline {
         visitor.inline(self);
     }
 
+    #[inline(never)]
     fn query(&self, visitor: &mut dyn Visitor) {
         visitor.inline(self);
         match self {

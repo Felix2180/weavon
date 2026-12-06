@@ -1,6 +1,6 @@
 use super::*;
 
-impl<'a, 'c> Parser<'a, 'c> {
+impl<'a, 'c> Cold<'_, 'a, 'c> {
     pub(super) fn reference_command(
         &mut self,
         name: &str,

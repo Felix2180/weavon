@@ -1,229 +1,8 @@
 use super::*;
 
-impl<'a, 'c> Parser<'a, 'c> {
-    pub(super) fn blocks(&mut self, end: End) -> R<Vec<Block>> {
-        let mut blocks = if matches!(end, End::Input | End::Environment("document")) {
-            Vec::with_capacity((self.input_tokens / 64).min(16_384))
-        } else {
-            Vec::new()
-        };
-        self.blocks_into(&mut blocks, end)?;
-        Ok(blocks)
-    }
-
-    /// The blocks up to `end`. On an error, `blocks` holds the blocks before it.
-    pub(super) fn blocks_into(&mut self, blocks: &mut Vec<Block>, end: End) -> R<()> {
-        let mut rounds = Rounds::default();
-        // The span state of the last round: its start, the block count and
-        // the recorder mark before it.
-        let mut span_round = None;
-        loop {
-            if self.spans.is_some() {
-                self.finish_span_round(span_round.take(), blocks);
-                span_round = self
-                    .source_start()
-                    .zip(self.spans.as_ref().map(weavon_core::SpanRecorder::mark))
-                    .map(|(start, mark)| (start, blocks.len(), mark));
-            }
-            let Some(kind) = self.peek_kind()? else {
-                break;
-            };
-            self.round(&mut rounds)?;
-            if kind == Kind::Word {
-                let word = self
-                    .peek_raw()
-                    .and_then(|tok| self.tok_word_cow(tok))
-                    .unwrap_or_default();
-                self.check_argument(&word, 1)?;
-                if word == "end" {
-                    let ahead = self.environment_name_ahead_cow();
-                    if matches!(end, End::Environment(n) | End::Item(n) if Some(n) == ahead.as_deref())
-                    {
-                        break;
-                    }
-                    return Err(self.stray_end(end));
-                }
-                if word == "item" && matches!(end, End::Item(_)) {
-                    break;
-                }
-                if word == "begin" {
-                    let environment = self.environment_name_ahead_cow().unwrap_or_default();
-                    if environment == "document"
-                        && (matches!(end, End::Item(_))
-                            || self.copies == self.cell_copies && self.copies > 0)
-                    {
-                        return Err(Stop::NestedDocument);
-                    }
-                    let class = self.classify_environment(&environment);
-                    if class.kind == EnvironmentKind::Math {
-                        self.paragraph(blocks)?;
-                    } else {
-                        let prev_len = blocks.len();
-                        if let Err(err) = self.group(|parser| {
-                            parser.environment(
-                                &environment,
-                                class,
-                                blocks,
-                                matches!(end, End::Item(_)),
-                            )
-                        }) {
-                            blocks.truncate(prev_len);
-                            return Err(err);
-                        }
-                    }
-                    continue;
-                }
-                if self.block_command(&word, blocks)? {
-                    continue;
-                }
-                self.paragraph(blocks)?;
-                continue;
-            }
-            match kind {
-                Kind::Par
-                    if self
-                        .peek_raw()
-                        .is_some_and(|tok| self.tok_text(tok) == "\\par") =>
-                {
-                    self.bump();
-                    self.star();
-                    self.skip_options()?;
-                }
-                Kind::Par | Kind::Space | Kind::Newline | Kind::Comment => {
-                    self.bump();
-                }
-                Kind::Close if end == End::Close => break,
-                Kind::Close if let End::Environment(name) | End::Item(name) = end => {
-                    let message = format!("unexpected }}\nexpecting \\end{{{name}}}");
-                    return Err(self
-                        .peek_raw()
-                        .map_or(Stop::Unexpected(Text::default()), |tok| {
-                            self.error_at(tok, &message)
-                        }));
-                }
-                Kind::Close if self.depth == self.top_depth => return Err(self.unexpected()),
-                Kind::Close => {
-                    self.bump();
-                }
-                Kind::Open if self.group_holds_block() => {
-                    let control_group = self
-                        .bump()
-                        .is_some_and(|tok| self.tok_text(&tok).starts_with("\\begingroup"));
-                    // The control words delimit an inline group only.
-                    // When the body has blocks, they leave definitions in scope.
-                    let inner = if control_group {
-                        self.nested(|parser| parser.blocks(End::Close))?
-                    } else {
-                        self.group(|parser| parser.blocks(End::Close))?
-                    };
-                    self.close_group()?;
-                    blocks.extend(inner);
-                }
-                _ => self.paragraph(blocks)?,
-            }
-        }
-        self.finish_span_round(span_round, blocks);
-        Ok(())
-    }
-
-    /// Records the span of the block that the last round of `blocks_into`
-    /// made. A round that made no block removes its records. A round that
-    /// made several blocks, for example `\begin{document}`, keeps the
-    /// records of its blocks and records no node of its own.
-    fn finish_span_round(
-        &mut self,
-        round: Option<(usize, usize, weavon_core::spans::RecorderMark)>,
-        blocks: &[Block],
-    ) {
-        let Some((start, count, mark)) = round else {
-            return;
-        };
-        match blocks.get(count..) {
-            Some([block]) => self.record_span(weavon_core::NodeKind::of_block(block), start),
-            Some([_, _, ..]) => {}
-            _ => {
-                if let Some(recorder) = self.spans.as_mut() {
-                    recorder.truncate(mark);
-                }
-            }
-        }
-    }
-
-    /// The parse error of Pandoc for an `\end` that closes no open
-    /// environment: inside an environment it names the environment after
-    /// the `\end{...}`; at the top level it shows the token.
-    fn stray_end(&mut self, end: End) -> Stop {
-        match end {
-            End::Environment(name) | End::Item(name) => {
-                self.bump();
-                let expecting = format!("expecting \\end{{{name}}}");
-                self.skip_spaces();
-                match self.peek_raw() {
-                    Some(tok) if tok.kind() != Kind::Open => self.error_at(
-                        tok,
-                        &format!("unexpected {}\n{expecting}", self.tok_text(tok)),
-                    ),
-                    _ => {
-                        self.argument_tokens();
-                        let SourcePos { line, column, .. } = self.position_of_next();
-                        self.error_at_position(line, column, &expecting)
-                    }
-                }
-            }
-            End::Input if self.copies == 0 => self.unexpected(),
-            End::Input | End::Close => self.unexpected_word(),
-        }
-    }
-
-    /// `unexpected \NAME` at the next token.
-    pub(super) fn unexpected_word(&self) -> Stop {
-        self.peek_raw()
-            .map_or(Stop::Unexpected(Text::default()), |tok| {
-                let spelling = self.diagnostic_spelling(tok, self.scan().nth(1));
-                self.error_at(tok, &format!("unexpected {spelling}"))
-            })
-    }
-
-    pub(super) fn diagnostic_spelling(&self, tok: &Tok, next: Option<&Tok>) -> Text {
-        let raw_text = self.tok_text(tok);
-        let text = if tok.tag() == KindTag::TextRun {
-            raw_text.split(' ').next().unwrap_or(raw_text)
-        } else {
-            raw_text
-        };
-        match tok.kind() {
-            Kind::Par | Kind::Newline if text.starts_with('\n') => "\n".into(),
-            Kind::Word | Kind::Par => match next.filter(|next| next.kind() == Kind::Space) {
-                Some(space) => {
-                    let mut out = Text::new(text);
-                    out.push_str(self.tok_text(space));
-                    out
-                }
-                None => weavon_ast::Text::new(text),
-            },
-            _ => weavon_ast::Text::new(text),
-        }
-    }
-
-    /// A paragraph. It consumes one token at least, so that each loop
-    /// that calls it ends.
-    fn paragraph(&mut self, blocks: &mut Vec<Block>) -> R<()> {
-        let before = self.bumps;
-        let mut inlines = self.take_inlines();
-        let read = self.inlines_into_trimmed(&mut inlines, Until::Paragraph);
-        let trimmed = self.finish_inlines_trimmed(inlines);
-        if !trimmed.is_empty() {
-            blocks.push(Block::Para(trimmed));
-        }
-        read?;
-        if self.bumps == before {
-            self.bump();
-        }
-        Ok(())
-    }
-
+impl<'a, 'c> Cold<'_, 'a, 'c> {
     /// Handles a command that makes a block. Returns false for other commands.
-    fn block_command(&mut self, name: &str, blocks: &mut Vec<Block>) -> R<bool> {
+    pub(super) fn block_command(&mut self, name: &str, blocks: &mut Vec<Block>) -> R<bool> {
         if name == "minisec" {
             self.bump();
             self.skip_word_spaces();
@@ -466,10 +245,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                         text.trim_end_matches(['\r', '\n']).into(),
                     ));
                 } else {
-                    self.context.report(LogMessage::CouldNotLoadIncludeFile(
-                        path,
-                        self.position_of_next(),
-                    ));
+                    let pos = self.position_of_next();
+                    self.context
+                        .report(LogMessage::CouldNotLoadIncludeFile(path, pos));
                 }
                 Ok(true)
             }
@@ -658,9 +436,8 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
         }
         if attr.id.is_empty() && self.extensions.contains(Extension::AutoIdentifiers) {
-            attr.id = self
-                .identifiers
-                .unique(&auto_identifier(&title, self.extensions));
+            let exts = self.extensions;
+            attr.id = self.identifiers.unique(&auto_identifier(&title, exts));
         }
         blocks.push(Block::header(level, attr, title));
         Ok(())

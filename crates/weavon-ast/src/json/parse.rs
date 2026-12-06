@@ -654,56 +654,7 @@ fn unreachable_frame<T>() -> Result<T, ParseError> {
 
 /// Decodes the escapes of a string literal.
 pub(super) fn unescape(raw: &str) -> Result<Text, ParseError> {
-    let mut out = Text::default();
-    let mut rest = raw;
-    while let Some(index) = rest.find('\\') {
-        out.push_str(&rest[..index]);
-        let bytes = rest.as_bytes();
-        let escape = bytes.get(index + 1).copied().ok_or_else(invalid_string)?;
-        let mut next = index + 2;
-        match escape {
-            b'"' => out.push('"'),
-            b'\\' => out.push('\\'),
-            b'/' => out.push('/'),
-            b'b' => out.push('\u{8}'),
-            b'f' => out.push('\u{c}'),
-            b'n' => out.push('\n'),
-            b'r' => out.push('\r'),
-            b't' => out.push('\t'),
-            b'u' => {
-                let unit = hex4(bytes, next)?;
-                next += 4;
-                let code = match unit {
-                    0xD800..=0xDBFF => {
-                        if bytes.get(next) != Some(&b'\\') || bytes.get(next + 1) != Some(&b'u') {
-                            return Err(invalid_string());
-                        }
-                        let low = hex4(bytes, next + 2)?;
-                        if !(0xDC00..=0xDFFF).contains(&low) {
-                            return Err(invalid_string());
-                        }
-                        next += 6;
-                        0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00)
-                    }
-                    0xDC00..=0xDFFF => return Err(invalid_string()),
-                    _ => unit,
-                };
-                out.push(char::from_u32(code).ok_or_else(invalid_string)?);
-            }
-            _ => return Err(invalid_string()),
-        }
-        rest = rest.get(next..).ok_or_else(invalid_string)?;
-    }
-    out.push_str(rest);
-    Ok(out)
-}
-
-fn hex4(bytes: &[u8], at: usize) -> Result<u32, ParseError> {
-    let digits = bytes.get(at..at + 4).ok_or_else(invalid_string)?;
-    digits.iter().try_fold(0u32, |acc, &byte| {
-        let digit = (byte as char).to_digit(16).ok_or_else(invalid_string)?;
-        Ok(acc * 16 + digit)
-    })
+    weavon_ast_core::json::unescape::unescape(raw).ok_or_else(invalid_string)
 }
 
 #[cfg(test)]

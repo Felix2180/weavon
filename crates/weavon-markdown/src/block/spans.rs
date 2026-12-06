@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use weavon_core::{LineIndex, NodeKind, SourceSpan, SpanRecorder};
 
-use super::Ln;
+use super::{InlineSink, Ln};
 
 /// Maps offsets of a paragraph text to offsets of the input.
 #[derive(Debug, Clone, Default)]
@@ -35,14 +35,6 @@ impl OffsetMap {
     }
 }
 
-/// The inline elements that one inline parse found: offsets into `base`.
-#[derive(Debug)]
-pub(crate) struct InlineSink {
-    /// The address of the parsed text, to skip parses of other texts.
-    pub(crate) base: usize,
-    pub(crate) entries: Vec<(NodeKind, usize, usize)>,
-}
-
 /// The span state of one parse.
 #[derive(Debug)]
 pub(crate) struct SpanState {
@@ -52,7 +44,6 @@ pub(crate) struct SpanState {
     lines: LineIndex,
     /// The offset maps of paragraph texts that wait for their inline parse.
     texts: HashMap<Box<str>, VecDeque<OffsetMap>>,
-    pub(crate) sink: Option<InlineSink>,
     inlines: Vec<(NodeKind, SourceSpan)>,
     /// The body is parsed: later block parses (metadata) record nothing.
     pub(crate) blocks_done: bool,
@@ -65,7 +56,6 @@ impl SpanState {
             lines: LineIndex::new(&src),
             src,
             texts: HashMap::new(),
-            sink: None,
             inlines: Vec::new(),
             blocks_done: false,
         }

@@ -108,7 +108,7 @@ pub(crate) fn write_with_slides(
     let out = std::mem::replace(&mut writer.out, Sink::recorder());
     let mut out = match (&options.template, template_context.as_mut()) {
         (Some(template), Some(fields)) => {
-            let body = out.into_tape().to_doc();
+            let body = weavon_layout::tape_to_doc(&out.into_tape());
             writer.add_writer_fields(fields, &doc.meta, body, context)?;
             writer.add_slide_fields(fields, context)?;
             if writer.wrote_highlighting
@@ -326,7 +326,7 @@ fn check_layout(
     let mut live = Sink::with_deadline(width, limit, deadline);
     live.append(tape);
     assert_eq!(&live.finish(), text, "the streaming layout differs");
-    let doc = tape.to_doc();
+    let doc = weavon_layout::tape_to_doc(tape);
     assert_eq!(
         &doc.render_limited_until(width, limit, deadline),
         text,
@@ -638,7 +638,7 @@ impl Html<'_> {
         write: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<Doc> {
         let tape = self.record(write)?;
-        let doc = tape.to_doc();
+        let doc = weavon_layout::tape_to_doc(&tape);
         self.out.recycle(tape);
         Ok(doc)
     }
@@ -667,60 +667,27 @@ impl Html<'_> {
 
     /// Writes the start tag of an element with no attributes.
     pub(crate) fn open_empty(&mut self, name: &str) {
-        if let Some(tag) = static_open_tag(name) {
-            self.out.text_sized(tag, tag.len());
-        } else {
-            self.out.text_parts(&["<", name, ">"]);
-        }
-    }
-
-    /// Writes a start or void tag with attribute pairs and closing suffix.
-    fn write_tag_attrs<K: AsRef<str>, V: AsRef<str>>(
-        &mut self,
-        name: &str,
-        attrs: &[(K, V)],
-        close_suffix: &str,
-    ) {
-        let Some((last, init)) = attrs.split_last() else {
-            if close_suffix == "\">" {
-                self.open_empty(name);
-            } else {
-                self.out.text_parts(&["<", name, " />"]);
-            }
-            return;
-        };
-        write_tag_open_prefix(&mut self.out, name);
-        for (key, value) in init {
-            self.out.space();
-            write_attr_token(&mut self.out, key.as_ref(), value.as_ref(), "\"");
-        }
-        self.out.space();
-        write_attr_token(
-            &mut self.out,
-            last.0.as_ref(),
-            last.1.as_ref(),
-            close_suffix,
-        );
+        weavon_html_core::write_open_empty(&mut self.out, name);
     }
 
     /// Writes the start tag of an element with borrowed `(key, value)` pairs.
     pub(crate) fn open_str(&mut self, name: &str, attrs: &[(&str, &str)]) {
-        self.write_tag_attrs(name, attrs, "\">");
+        weavon_html_core::write_tag_attrs_str(&mut self.out, name, attrs, "\">");
     }
 
     /// Writes the start tag of an element: `<name attr="value">`.
     pub(crate) fn open(&mut self, name: &str, attrs: &[(String, String)]) {
-        self.write_tag_attrs(name, attrs, "\">");
+        weavon_html_core::write_tag_attrs_owned(&mut self.out, name, attrs, "\">");
     }
 
     /// Writes an empty element with borrowed `(key, value)` pairs: `<name attr="value" />`.
     pub(crate) fn void_str(&mut self, name: &str, attrs: &[(&str, &str)]) {
-        self.write_tag_attrs(name, attrs, "\" />");
+        weavon_html_core::write_tag_attrs_str(&mut self.out, name, attrs, "\" />");
     }
 
     /// Writes an empty element: `<name attr="value" />`.
     pub(crate) fn void(&mut self, name: &str, attrs: &[(String, String)]) {
-        self.write_tag_attrs(name, attrs, "\" />");
+        weavon_html_core::write_tag_attrs_owned(&mut self.out, name, attrs, "\" />");
     }
 
     fn tag_start(&mut self, name: &str, attrs: &[(String, String)]) {
@@ -734,11 +701,7 @@ impl Html<'_> {
 
     /// Writes the end tag of an element.
     pub(crate) fn close(&mut self, name: &str) {
-        if let Some(tag) = static_close_tag(name) {
-            self.out.text_sized(tag, tag.len());
-        } else {
-            self.out.text_parts(&["</", name, ">"]);
-        }
+        weavon_html_core::write_close(&mut self.out, name);
     }
 
     /// Writes an element with inline content.
@@ -791,29 +754,13 @@ impl Html<'_> {
             self.out.text(&text);
             return;
         }
-        if text.is_empty() {
+        let wraps = self.wraps();
+        if weavon_html_core::write_text_fast(&mut self.out, text, wraps) {
             return;
         }
-        let mut flags = 0u8;
-        for &b in text.as_bytes() {
-            flags |= TEXT_FLAGS[usize::from(b)];
-        }
-        if flags == 0 || (flags == 4 && !self.wraps()) {
-            self.out.text_sized(text, text.len());
-            return;
-        }
-        let mut escaped = if flags & 1 != 0 {
-            Cow::Owned(escape_text(text, false))
-        } else {
-            Cow::Borrowed(text)
-        };
-        if flags & 2 != 0 && escaped.contains('\u{21A9}') {
-            escaped = Cow::Owned(self.escape_hook(&escaped));
-        }
-        if flags & 4 != 0 && self.wraps() {
-            write_words(&mut self.out, &escaped);
-        } else if flags & 8 == 0 {
-            self.out.text_sized(&escaped, escaped.len());
+        let escaped = self.escape_hook(&escape_text(text, false));
+        if wraps {
+            weavon_html_core::write_words(&mut self.out, &escaped);
         } else {
             self.out.text(&escaped);
         }
@@ -942,191 +889,6 @@ fn ascii_references(text: &str) -> String {
     }
     out.push_str(&text[start..]);
     out
-}
-
-/// Per-byte classification table for [`Html::text`]:
-/// - bit 0 (1): `&`, `<`, `>` (needs HTML text escaping)
-/// - bit 1 (2): `0xE2` (leading byte of U+21A9 presentation selector hook)
-/// - bit 2 (4): ` ` (breakable space when `--wrap=auto`)
-/// - bit 3 (8): `< 0x20` or `>= 0x7F` (non-printable ASCII or non-ASCII)
-const TEXT_FLAGS: [u8; 256] = {
-    let mut table = [0u8; 256];
-    let mut i = 0;
-    while i < 256 {
-        let mut flags = 0u8;
-        if i == b'&' as usize || i == b'<' as usize || i == b'>' as usize {
-            flags |= 1;
-        }
-        if i == 0xE2 {
-            flags |= 2;
-        }
-        if i == b' ' as usize {
-            flags |= 4;
-        }
-        if i < 0x20 || i >= 0x7F {
-            flags |= 8;
-        }
-        table[i] = flags;
-        i += 1;
-    }
-    table
-};
-
-#[inline]
-fn write_tag_open_prefix(out: &mut Sink, name: &str) {
-    let tag = match name {
-        "a" => "<a",
-        "div" => "<div",
-        "span" => "<span",
-        "p" => "<p",
-        "pre" => "<pre",
-        "code" => "<code",
-        "th" => "<th",
-        "td" => "<td",
-        "tr" => "<tr",
-        "col" => "<col",
-        "h1" => "<h1",
-        "h2" => "<h2",
-        "h3" => "<h3",
-        "h4" => "<h4",
-        "h5" => "<h5",
-        "h6" => "<h6",
-        "li" => "<li",
-        "ol" => "<ol",
-        "ul" => "<ul",
-        "section" => "<section",
-        "table" => "<table",
-        "img" => "<img",
-        "sup" => "<sup",
-        _ => "",
-    };
-    if !tag.is_empty() {
-        out.text_sized(tag, tag.len());
-        return;
-    }
-    let nb = name.as_bytes();
-    if nb.len() < 31 && nb.iter().all(|&b| (0x20..=0x7e).contains(&b)) {
-        let mut buf = [0u8; 32];
-        buf[0] = b'<';
-        buf[1..1 + nb.len()].copy_from_slice(nb);
-        if let Ok(s) = std::str::from_utf8(&buf[..1 + nb.len()]) {
-            out.text_sized(s, s.len());
-            return;
-        }
-    }
-    out.text_parts(&["<", name]);
-}
-
-#[inline]
-fn write_attr_token(out: &mut Sink, key: &str, value: &str, suffix: &str) {
-    let kb = key.as_bytes();
-    let vb = value.as_bytes();
-    if kb.iter().all(|&b| (0x20..=0x7e).contains(&b))
-        && vb
-            .iter()
-            .all(|&b| (0x20..=0x7e).contains(&b) && !matches!(b, b'&' | b'<' | b'>' | b'"' | b'\''))
-    {
-        let total = kb.len() + 2 + vb.len() + suffix.len();
-        out.text_parts_sized(&[key, "=\"", value, suffix], total, total);
-        return;
-    }
-    out.text_parts(&[key, "=\"", &escape_attribute_borrowed(value), suffix]);
-}
-
-fn static_open_tag(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "p" => "<p>",
-        "em" => "<em>",
-        "strong" => "<strong>",
-        "code" => "<code>",
-        "li" => "<li>",
-        "ul" => "<ul>",
-        "ol" => "<ol>",
-        "tr" => "<tr>",
-        "td" => "<td>",
-        "th" => "<th>",
-        "thead" => "<thead>",
-        "tbody" => "<tbody>",
-        "tfoot" => "<tfoot>",
-        "table" => "<table>",
-        "blockquote" => "<blockquote>",
-        "pre" => "<pre>",
-        "div" => "<div>",
-        "span" => "<span>",
-        "a" => "<a>",
-        "u" => "<u>",
-        "del" => "<del>",
-        "sup" => "<sup>",
-        "sub" => "<sub>",
-        "q" => "<q>",
-        "dt" => "<dt>",
-        "dd" => "<dd>",
-        "dl" => "<dl>",
-        "h1" => "<h1>",
-        "h2" => "<h2>",
-        "h3" => "<h3>",
-        "h4" => "<h4>",
-        "h5" => "<h5>",
-        "h6" => "<h6>",
-        "section" => "<section>",
-        "aside" => "<aside>",
-        "figure" => "<figure>",
-        "figcaption" => "<figcaption>",
-        "var" => "<var>",
-        "mark" => "<mark>",
-        "kbd" => "<kbd>",
-        "abbr" => "<abbr>",
-        "dfn" => "<dfn>",
-        _ => return None,
-    })
-}
-
-fn static_close_tag(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "p" => "</p>",
-        "em" => "</em>",
-        "strong" => "</strong>",
-        "code" => "</code>",
-        "li" => "</li>",
-        "ul" => "</ul>",
-        "ol" => "</ol>",
-        "tr" => "</tr>",
-        "td" => "</td>",
-        "th" => "</th>",
-        "thead" => "</thead>",
-        "tbody" => "</tbody>",
-        "tfoot" => "</tfoot>",
-        "table" => "</table>",
-        "blockquote" => "</blockquote>",
-        "pre" => "</pre>",
-        "div" => "</div>",
-        "span" => "</span>",
-        "a" => "</a>",
-        "u" => "</u>",
-        "del" => "</del>",
-        "sup" => "</sup>",
-        "sub" => "</sub>",
-        "q" => "</q>",
-        "dt" => "</dt>",
-        "dd" => "</dd>",
-        "dl" => "</dl>",
-        "h1" => "</h1>",
-        "h2" => "</h2>",
-        "h3" => "</h3>",
-        "h4" => "</h4>",
-        "h5" => "</h5>",
-        "h6" => "</h6>",
-        "section" => "</section>",
-        "aside" => "</aside>",
-        "figure" => "</figure>",
-        "figcaption" => "</figcaption>",
-        "var" => "</var>",
-        "mark" => "</mark>",
-        "kbd" => "</kbd>",
-        "abbr" => "</abbr>",
-        "dfn" => "</dfn>",
-        _ => return None,
-    })
 }
 
 /// Writes the start of a tag whose attribute values are escaped already.

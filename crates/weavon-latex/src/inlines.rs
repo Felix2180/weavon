@@ -39,91 +39,65 @@ impl LatexWriter<'_> {
         let prefer_ascii = self.options.prefer_ascii;
         let wraps = self.options.wrap_text == WrapOption::WrapAuto;
         let under_depth = self.depth < self.max_depth;
+        let fast_cfg = weavon_latex_core::FastLatexConfig {
+            wraps,
+            smart: self.smart,
+            can_nest: self.depth + 2 < self.max_depth && !self.skip_invalid,
+            plain_code_ok: self.depth + 1 < self.max_depth
+                && !self.skip_invalid
+                && !self.in_soul
+                && !self.in_caption
+                && !self.options.listings,
+            plain_math_ok: self.depth + 1 < self.max_depth && !self.skip_invalid && !self.in_soul,
+            plain_link_ok: self.depth + 2 < self.max_depth
+                && !self.skip_invalid
+                && !self.in_soul
+                && !self.links_as_groups,
+        };
         while i < len {
-            // Register-local fast path for contiguous plain ASCII words and spaces.
+            // Register-local fast path for contiguous words, escaped text, spaces,
+            // and simple emphasis/code/inline-math/link spans.
             if under_depth
                 && !prefer_ascii
                 && !matches!(previous, Some(Inline::Quoted(..)))
-                && let Some(mut fast) = self.out.try_fast_line()
-            {
-                let mut saw_str = false;
-                while i < len {
-                    match &inlines[i] {
-                        Inline::Str(text) => {
-                            if text.is_empty() {
-                                saw_str = true;
-                                previous = Some(&inlines[i]);
-                                after_break = false;
-                                i += 1;
-                                continue;
-                            }
-                            if !is_plain_text(text) {
-                                break;
-                            }
-                            if wraps {
-                                let followed_by_space = matches!(
-                                    inlines.get(i + 1),
-                                    Some(Inline::Space | Inline::SoftBreak)
-                                );
-                                if followed_by_space {
-                                    if fast.write_word_space(text) {
-                                        saw_str = true;
-                                        previous = inlines.get(i + 1);
-                                        after_break = false;
-                                        i += 2;
-                                        continue;
-                                    }
-                                    break;
-                                }
-                                if !fast.is_pending_space() && fast.write_word_no_space(text) {
-                                    saw_str = true;
-                                    previous = Some(&inlines[i]);
-                                    after_break = false;
-                                    i += 1;
-                                    continue;
-                                }
-                                break;
-                            }
-                            if fast.write_word_no_space(text) {
-                                saw_str = true;
-                                previous = Some(&inlines[i]);
-                                after_break = false;
-                                i += 1;
-                                continue;
-                            }
-                            break;
-                        }
-                        Inline::Space => {
-                            if wraps {
-                                fast.push_space();
-                                previous = Some(&inlines[i]);
-                                after_break = false;
-                                i += 1;
-                                continue;
-                            }
-                            if fast.write_word_no_space(" ") {
-                                previous = Some(&inlines[i]);
-                                after_break = false;
-                                i += 1;
-                                continue;
-                            }
-                            break;
-                        }
-                        Inline::SoftBreak if wraps => {
-                            fast.push_space();
-                            previous = Some(&inlines[i]);
-                            after_break = false;
-                            i += 1;
-                            continue;
-                        }
-                        _ => break,
+                && match &inlines[i] {
+                    Inline::Str(text) => {
+                        !text.is_empty() && !(after_break && text.starts_with(NBSP))
                     }
+                    Inline::Space => true,
+                    Inline::SoftBreak => wraps,
+                    Inline::Emph(_) | Inline::Strong(_) => fast_cfg.can_nest,
+                    Inline::Code(b) => fast_cfg.plain_code_ok && b.0.is_empty(),
+                    Inline::Math(MathType::InlineMath, _) => fast_cfg.plain_math_ok,
+                    Inline::Link(b) => fast_cfg.plain_link_ok && b.0.id.is_empty(),
+                    _ => false,
                 }
-                if saw_str {
+            {
+                let start_i = i;
+                let sink = self.out.flush_and_sink_mut();
+                let res = weavon_latex_core::fast_plain_latex_run(
+                    sink,
+                    &mut self.escape_buf,
+                    inlines,
+                    &mut i,
+                    fast_cfg,
+                    &mut previous,
+                    &mut after_break,
+                );
+                if res.saw_non_empty {
                     self.empty_line = false;
+                }
+                if res.saw_code {
+                    self.saw_code = true;
+                }
+                if res.saw_url {
+                    self.usage.url = true;
                 }
                 if i >= len {
                     break;
+                }
+                if i > start_i {
+                    continue;
                 }
             }
             let inline = &inlines[i];
@@ -1460,38 +1434,7 @@ fn listings_inline(attr: &Attr, code: &str) -> String {
     format!("\\passthrough{{\\lstinline{options}{delimiter}{escaped}{delimiter}}}")
 }
 
-/// Returns `true` when the text has only characters that the escape of
-/// [`StringContext::Text`] keeps unchanged in every position.
-const PLAIN_LATEX: [bool; 256] = {
-    let mut table = [false; 256];
-    let mut b = b'0';
-    while b <= b'9' {
-        table[b as usize] = true;
-        b += 1;
-    }
-    let mut b = b'A';
-    while b <= b'Z' {
-        table[b as usize] = true;
-        b += 1;
-    }
-    let mut b = b'a';
-    while b <= b'z' {
-        table[b as usize] = true;
-        b += 1;
-    }
-    let extra = *b" .,;:()*+=/@";
-    let mut i = 0;
-    while i < extra.len() {
-        table[extra[i] as usize] = true;
-        i += 1;
-    }
-    table
-};
-
-#[inline]
-pub(crate) fn is_plain_text(text: &str) -> bool {
-    text.bytes().all(|byte| PLAIN_LATEX[usize::from(byte)])
-}
+pub(crate) use weavon_latex_core::is_plain_text;
 
 #[cfg(test)]
 mod tests {

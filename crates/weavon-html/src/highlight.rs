@@ -7,8 +7,9 @@ use weavon_ast::{Attr, Text};
 use weavon_core::{Context, Error, LogMessage, Result, WriterOptions};
 use weavon_highlight::{
     FormatOptions, HighlightError, HtmlVersion, MAX_THEME_BYTES, Registry, SliceSession,
-    SourceLine, Style, Syntax, TokenType, html_block, html_inline,
+    SourceLine, Style, Syntax, html_block, html_inline,
 };
+use weavon_html_core::stream_html_fast;
 
 /// Adds the syntax definition files of the options to the embedded
 /// definitions. The result is `None` when the embedded definitions are
@@ -218,98 +219,30 @@ impl Html<'_> {
                     .bytes()
                     .all(|b| (0x20..=0x7e).contains(&b))
             {
-                let mut line_prefix_buf = [0u8; 64];
-                let line_prefix: std::borrow::Cow<'_, str> = if id.is_empty() {
-                    std::borrow::Cow::Borrowed("")
-                } else if id.len() < line_prefix_buf.len() {
-                    line_prefix_buf[..id.len()].copy_from_slice(id.as_bytes());
-                    line_prefix_buf[id.len()] = b'-';
-                    std::borrow::Cow::Borrowed(
-                        std::str::from_utf8(&line_prefix_buf[..id.len() + 1]).unwrap_or_default(),
-                    )
-                } else {
-                    std::borrow::Cow::Owned(format!("{id}-"))
-                };
                 let mut code_buf = std::mem::take(&mut self.code_buf);
-                code_buf.clear();
-                code_buf.push_str("<code class=\"sourceCode ");
-                for b in syntax.short_name().bytes() {
-                    let lc = b.to_ascii_lowercase();
-                    match lc {
-                        b'&' => code_buf.push_str("&amp;"),
-                        b'<' => code_buf.push_str("&lt;"),
-                        b'>' => code_buf.push_str("&gt;"),
-                        b'"' => code_buf.push_str("&quot;"),
-                        b'\'' => code_buf.push_str("&#39;"),
-                        _ => code_buf.push(char::from(lc)),
-                    }
-                }
-                code_buf.push_str("\">");
                 let depth = self.max_depth;
                 let session = self
                     .highlight_session
                     .get_or_insert_with(|| SliceSession::new(registry));
-                let res = stream_html_fast(
+                let res = weavon_html_core::write_highlighted_block_html5_fast(
+                    &mut self.out,
                     &mut code_buf,
-                    Some(HtmlVersion::Html5),
-                    &line_prefix,
-                    1,
-                    false,
+                    id,
+                    class.as_str(),
                     registry,
-                    Some(syntax),
-                    Some(session),
+                    syntax,
+                    session,
                     code,
                     depth,
                 );
-                let (all_printable_ascii, last_nl_pos) = match res {
-                    Ok(meta) => meta,
-                    Err(error) => {
-                        self.code_buf = code_buf;
-                        self.warnings
-                            .borrow_mut()
-                            .push(LogMessage::CouldNotHighlight(Text::from(error)));
-                        return Ok(false);
-                    }
-                };
-                code_buf.push_str("</code>");
-                self.wrote_highlighting = true;
-                self.open_str("div", &[("class", "sourceCode"), ("id", id)]);
-                let mut pre_buf = [0u8; 64];
-                const SRC_PREFIX: &[u8] = b"sourceCode ";
-                let pre_class: std::borrow::Cow<'_, str> =
-                    if SRC_PREFIX.len() + class.len() <= pre_buf.len() {
-                        pre_buf[..SRC_PREFIX.len()].copy_from_slice(SRC_PREFIX);
-                        pre_buf[SRC_PREFIX.len()..SRC_PREFIX.len() + class.len()]
-                            .copy_from_slice(class.as_bytes());
-                        std::borrow::Cow::Borrowed(
-                            std::str::from_utf8(&pre_buf[..SRC_PREFIX.len() + class.len()])
-                                .unwrap_or_default(),
-                        )
-                    } else {
-                        std::borrow::Cow::Owned(format!("sourceCode {class}"))
-                    };
-                self.open_str("pre", &[("class", pre_class.as_ref())]);
-                const CLOSE: &str = "</pre></div>";
-                match code_buf.split_once('\n') {
-                    Some((first, rest)) => {
-                        self.out.text_sized(first, CLOSE.len());
-                        self.out.newline();
-                        if all_printable_ascii && last_nl_pos > 0 {
-                            self.out
-                                .text_ascii_multiline(rest, code_buf.len() - last_nl_pos);
-                        } else {
-                            self.out.text(rest);
-                        }
-                        self.out.text_sized(CLOSE, CLOSE.len());
-                    }
-                    None => {
-                        if !code_buf.is_empty() {
-                            self.out.text_sized(&code_buf, 0);
-                        }
-                        self.out.text_sized(CLOSE, CLOSE.len());
-                    }
-                }
                 self.code_buf = code_buf;
+                if let Err(error) = res {
+                    self.warnings
+                        .borrow_mut()
+                        .push(LogMessage::CouldNotHighlight(Text::from(error)));
+                    return Ok(false);
+                }
+                self.wrote_highlighting = true;
                 return Ok(true);
             }
         }
@@ -449,244 +382,6 @@ fn stream_html<'s>(
         depth,
     )
     .map(|_| ())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn stream_html_fast<'s>(
-    out: &mut String,
-    version: Option<HtmlVersion>,
-    line_id_prefix: &str,
-    start_number: i64,
-    number_lines: bool,
-    registry: &'s Registry,
-    syntax: Option<&'s Syntax>,
-    session: Option<&mut SliceSession<'s>>,
-    code: &str,
-    depth: usize,
-) -> std::result::Result<(bool, usize), String> {
-    let mut prefix_ascii = true;
-    let escaped_prefix: std::borrow::Cow<'_, str> = if line_id_prefix
-        .bytes()
-        .any(|b| matches!(b, b'&' | b'<' | b'>' | b'"' | b'\''))
-    {
-        let mut buf = String::with_capacity(line_id_prefix.len() + 8);
-        escape_html(&mut buf, line_id_prefix, &mut prefix_ascii);
-        std::borrow::Cow::Owned(buf)
-    } else {
-        prefix_ascii = line_id_prefix.bytes().all(|b| (0x20..=0x7e).contains(&b));
-        std::borrow::Cow::Borrowed(line_id_prefix)
-    };
-    let mut renderer = CodeHtml {
-        out,
-        escaped_prefix: &escaped_prefix,
-        start_number,
-        number_lines,
-        version,
-        line: None,
-        token: None,
-        all_printable_ascii: prefix_ascii,
-        last_nl_pos: 0,
-    };
-    let line_count = if let Some(syntax) = syntax {
-        if let Some(session) = session {
-            session
-                .tokenize_slices_counted(syntax, code, depth, None, |line, kind, text| {
-                    renderer.token(line, kind, text);
-                })
-                .map_err(|e| e.to_string())?
-        } else {
-            SliceSession::new(registry)
-                .tokenize_slices_counted(syntax, code, depth, None, |line, kind, text| {
-                    renderer.token(line, kind, text);
-                })
-                .map_err(|e| e.to_string())?
-        }
-    } else {
-        let mut count = 0;
-        for (line, text) in code.split_terminator('\n').enumerate() {
-            renderer.token(line, TokenType::Normal, text);
-            count = line + 1;
-        }
-        count
-    };
-    if let Some(last) = line_count.checked_sub(1) {
-        renderer.advance_to(last);
-        renderer.close_line();
-    }
-    Ok((renderer.all_printable_ascii, renderer.last_nl_pos))
-}
-
-#[inline]
-fn fmt_i64(buf: &mut [u8; 21], value: i64) -> &[u8] {
-    let mut at = buf.len();
-    let mut n = value.unsigned_abs();
-    loop {
-        at -= 1;
-        buf[at] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    if value < 0 {
-        at -= 1;
-        buf[at] = b'-';
-    }
-    &buf[at..]
-}
-
-struct CodeHtml<'a> {
-    out: &'a mut String,
-    escaped_prefix: &'a str,
-    start_number: i64,
-    number_lines: bool,
-    version: Option<HtmlVersion>,
-    line: Option<usize>,
-    token: Option<TokenType>,
-    all_printable_ascii: bool,
-    last_nl_pos: usize,
-}
-
-impl CodeHtml<'_> {
-    fn advance_to(&mut self, target: usize) -> bool {
-        // The oracle stops at the last number representable by its integer type.
-        let last = self
-            .version
-            .map_or(u64::MAX, |_| i64::MAX.abs_diff(self.start_number));
-        let next = self.line.map_or(0, |line| line + 1);
-        for line in next..=target.min(usize::try_from(last).unwrap_or(usize::MAX)) {
-            if self.line.is_some() {
-                self.close_line();
-                self.out.push('\n');
-                self.last_nl_pos = self.out.len();
-            }
-            self.line = Some(line);
-            if let Some(version) = self.version {
-                let number = self.start_number.wrapping_add(line as i64);
-                let mut num_buf = [0u8; 21];
-                let num_str =
-                    std::str::from_utf8(fmt_i64(&mut num_buf, number)).unwrap_or_default();
-                self.out
-                    .reserve(self.escaped_prefix.len() * 2 + num_str.len() * 2 + 64);
-                self.out.push_str("<span id=\"");
-                self.out.push_str(self.escaped_prefix);
-                self.out.push_str(num_str);
-                self.out.push_str("\"><a href=\"#");
-                self.out.push_str(self.escaped_prefix);
-                self.out.push_str(num_str);
-                if version == HtmlVersion::Html5 && !self.number_lines {
-                    self.out
-                        .push_str("\" aria-hidden=\"true\" tabindex=\"-1\"></a>");
-                } else {
-                    self.out.push('"');
-                    if version == HtmlVersion::Html5 && self.number_lines {
-                        self.out.push_str(" aria-label=\"");
-                        self.out.push_str(num_str);
-                        self.out.push('"');
-                    }
-                    if !self.number_lines {
-                        self.out.push_str(" tabindex=\"-1\"");
-                    }
-                    self.out.push_str("></a>");
-                }
-            }
-        }
-        self.line == Some(target)
-    }
-
-    fn token(&mut self, line: usize, kind: TokenType, text: &str) {
-        if self.line != Some(line) && !self.advance_to(line) {
-            return;
-        }
-        if self.token != Some(kind) {
-            self.close_token();
-            // An empty token can end the previous span.
-            if text.is_empty() {
-                return;
-            }
-            let open = token_span_open(kind);
-            if !open.is_empty() {
-                self.out.push_str(open);
-            }
-            self.token = Some(kind);
-        }
-        escape_html(self.out, text, &mut self.all_printable_ascii);
-    }
-
-    fn close_token(&mut self) {
-        if self
-            .token
-            .take()
-            .is_some_and(|kind| kind != TokenType::Normal)
-        {
-            self.out.push_str("</span>");
-        }
-    }
-
-    fn close_line(&mut self) {
-        self.close_token();
-        if self.version.is_some() {
-            self.out.push_str("</span>");
-        }
-    }
-}
-
-fn token_span_open(kind: TokenType) -> &'static str {
-    match kind {
-        TokenType::Keyword => "<span class=\"kw\">",
-        TokenType::DataType => "<span class=\"dt\">",
-        TokenType::DecVal => "<span class=\"dv\">",
-        TokenType::BaseN => "<span class=\"bn\">",
-        TokenType::Float => "<span class=\"fl\">",
-        TokenType::Char => "<span class=\"ch\">",
-        TokenType::String => "<span class=\"st\">",
-        TokenType::Comment => "<span class=\"co\">",
-        TokenType::Other => "<span class=\"ot\">",
-        TokenType::Alert => "<span class=\"al\">",
-        TokenType::Function => "<span class=\"fu\">",
-        TokenType::RegionMarker => "<span class=\"re\">",
-        TokenType::Error => "<span class=\"er\">",
-        TokenType::Constant => "<span class=\"cn\">",
-        TokenType::SpecialChar => "<span class=\"sc\">",
-        TokenType::VerbatimString => "<span class=\"vs\">",
-        TokenType::SpecialString => "<span class=\"ss\">",
-        TokenType::Import => "<span class=\"im\">",
-        TokenType::Documentation => "<span class=\"do\">",
-        TokenType::Annotation => "<span class=\"an\">",
-        TokenType::CommentVar => "<span class=\"cv\">",
-        TokenType::Variable => "<span class=\"va\">",
-        TokenType::ControlFlow => "<span class=\"cf\">",
-        TokenType::Operator => "<span class=\"op\">",
-        TokenType::BuiltIn => "<span class=\"bu\">",
-        TokenType::Extension => "<span class=\"ex\">",
-        TokenType::Preprocessor => "<span class=\"pp\">",
-        TokenType::Attribute => "<span class=\"at\">",
-        TokenType::Information => "<span class=\"in\">",
-        TokenType::Warning => "<span class=\"wa\">",
-        TokenType::Normal => "",
-    }
-}
-
-fn escape_html(out: &mut String, text: &str, all_printable_ascii: &mut bool) {
-    let mut start = 0;
-    for (index, byte) in text.bytes().enumerate() {
-        let escaped = match byte {
-            b'&' => "&amp;",
-            b'<' => "&lt;",
-            b'>' => "&gt;",
-            b'"' => "&quot;",
-            b'\'' => "&#39;",
-            0x20..=0x7e => continue,
-            _ => {
-                *all_printable_ascii = false;
-                continue;
-            }
-        };
-        out.push_str(text.get(start..index).unwrap_or_default());
-        out.push_str(escaped);
-        start = index + 1;
-    }
-    out.push_str(text.get(start..).unwrap_or_default());
 }
 
 #[cfg(test)]

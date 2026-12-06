@@ -219,14 +219,14 @@ impl LatexWriter<'_> {
             &mut |blocks| {
                 let mut w = writer.borrow_mut();
                 let tape = w.record(|w| w.write_blocks(blocks))?;
-                let doc = tape.to_doc();
+                let doc = weavon_layout::tape_to_doc(&tape);
                 w.out.recycle(tape);
                 Ok(doc)
             },
             &mut |inlines| {
                 let mut w = writer.borrow_mut();
                 let tape = w.record(|w| w.write_inlines(inlines))?;
-                let doc = tape.to_doc();
+                let doc = weavon_layout::tape_to_doc(&tape);
                 w.out.recycle(tape);
                 Ok(doc)
             },
@@ -266,7 +266,7 @@ impl LatexWriter<'_> {
                 .0
                 .values()
                 .any(|value| stringify_meta(value).contains('\u{200C}'));
-        new.push(("body", Val::Simple(body.to_doc())));
+        new.push(("body", Val::Simple(weavon_layout::tape_to_doc(body))));
         for (name, key) in [("title-meta", "title"), ("subtitle-meta", "subtitle")] {
             if let Some(value) = meta.get(key) {
                 let text = self.escape(StringContext::Text, &stringify_meta(value));
@@ -356,7 +356,7 @@ impl LatexWriter<'_> {
         if options.cite_method != CiteMethod::Citeproc {
             if let Some(title) = bibliography_title(&doc.blocks) {
                 let tape = self.record(|w| w.write_inlines(title))?;
-                let title_doc = tape.to_doc();
+                let title_doc = weavon_layout::tape_to_doc(&tape);
                 self.out.recycle(tape);
                 new.push(("biblio-title", Val::Simple(title_doc)));
             }

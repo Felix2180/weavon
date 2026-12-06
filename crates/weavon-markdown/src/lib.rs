@@ -26,10 +26,14 @@ mod perf_tests;
 #[cfg(test)]
 mod span_tests;
 mod tables;
-mod tokens;
 #[cfg(test)]
 mod wave9_tests;
 mod yaml;
+
+pub(crate) use weavon_markdown_core::step;
+pub(crate) use weavon_markdown_core::tokens;
+#[cfg(test)]
+pub(crate) use weavon_markdown_core::{CACHE_MISMATCHES, STEPS, check_cache};
 
 use std::sync::Arc;
 
@@ -37,42 +41,6 @@ pub use native::{BLOCK_REF_CLASS, EMBED_CLASS, TAG_CLASS, obsidian_extensions, r
 
 use weavon_ast::Pandoc;
 use weavon_core::{Context, LogMessage, Reader, ReaderOptions, Result, Sources};
-
-#[cfg(test)]
-thread_local! {
-    /// The work counter of the time tests.
-    pub(crate) static STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-thread_local! {
-    /// The number of cache answers that differ from the plain scan, or
-    /// `None` when the cache test does not run: the plain scans take
-    /// quadratic time.
-    pub(crate) static CACHE_MISMATCHES: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
-}
-
-/// Runs `plain` when the cache test runs, without counting its steps, and
-/// counts a mismatch when it differs from `cached`.
-#[cfg(test)]
-pub(crate) fn check_cache<T: PartialEq>(cached: &T, plain: impl FnOnce() -> T) {
-    let Some(count) = CACHE_MISMATCHES.with(std::cell::Cell::get) else {
-        return;
-    };
-    let steps = STEPS.with(std::cell::Cell::get);
-    let differs = plain() != *cached;
-    STEPS.with(|s| s.set(steps));
-    CACHE_MISMATCHES.with(|m| m.set(Some(count + u64::from(differs))));
-}
-
-/// Counts `n` units of work. Only test builds count.
-#[inline]
-pub(crate) fn step(n: usize) {
-    #[cfg(test)]
-    STEPS.with(|s| s.set(s.get().saturating_add(n as u64)));
-    #[cfg(not(test))]
-    let _ = n;
-}
 
 /// The format names that this crate reads.
 pub const FORMATS: &[&str] = &[
@@ -117,7 +85,7 @@ fn read_sources(
         .first()
         .map(|source| source.name.clone())
         .unwrap_or_default();
-    let mut parser = block::Parser::new(options, &name, context.limits.max_nesting_depth);
+    let mut parser = block::new_parser(options, &name, context.limits.max_nesting_depth);
     if options
         .extensions
         .contains(weavon_core::Extension::RebaseRelativePaths)
@@ -136,7 +104,7 @@ pub fn read_markdown(
     options: &ReaderOptions,
     context: &mut Context,
 ) -> Result<Pandoc> {
-    let parser = block::Parser::new(options, source_name, context.limits.max_nesting_depth);
+    let parser = block::new_parser(options, source_name, context.limits.max_nesting_depth);
     parse(text, parser, context)
 }
 

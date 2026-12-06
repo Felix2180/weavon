@@ -4,25 +4,13 @@ use super::*;
 
 const MAX_ARGUMENTS: usize = 9;
 
-#[derive(Debug, Clone)]
-pub(super) struct Signature(Vec<Parameter>);
-
-#[derive(Debug, Clone)]
-struct Parameter {
-    kind: ParameterKind,
-    long: bool,
-    adjacent: bool,
-    processors: Vec<Processor>,
+trait TokenPatternExt {
+    fn from_tok(tok: &Tok, input: &str, pool: &TextPool) -> Self;
+    fn matches(&self, tok: &Tok, input: &str, pool: &TextPool) -> bool;
+    fn matches_marker(&self, tok: &Tok, input: &str, pool: &TextPool) -> bool;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum TokenPattern {
-    Kind(Kind),
-    Word(Text),
-    Letters(Text),
-}
-
-impl TokenPattern {
+impl TokenPatternExt for TokenPattern {
     fn from_tok(tok: &Tok, input: &str, pool: &TextPool) -> Self {
         match tok.kind() {
             Kind::Word => Self::Word(weavon_ast::Text::new(
@@ -51,23 +39,6 @@ impl TokenPattern {
             _ => self.matches(tok, input, pool),
         }
     }
-}
-
-#[derive(Debug, Clone)]
-enum ParameterKind {
-    Mandatory,
-    Delimited(TokenPattern, TokenPattern, Option<Vec<Tok>>),
-    Test(TokenPattern),
-    Verbatim,
-    Body(bool),
-    Embellishments(Vec<(TokenPattern, Option<Vec<Tok>>)>),
-}
-
-#[derive(Debug, Clone)]
-enum Processor {
-    Trim,
-    Reverse,
-    Split(TokenPattern, Option<usize>),
 }
 
 #[derive(Clone, Copy)]
@@ -104,12 +75,14 @@ pub(super) fn definition_kind(name: &str) -> Option<Definition> {
     })
 }
 
-impl Signature {
-    pub(super) fn intern_tokens(
-        &mut self,
-        input: &str,
-        pool: &mut TextPool,
-    ) -> Result<(), SpanLimit> {
+pub(super) trait SignatureExt: Sized {
+    fn intern_tokens(&mut self, input: &str, pool: &mut TextPool) -> Result<(), SpanLimit>;
+    fn remap_tokens(&mut self, arena_delta: u32, code_delta: u32) -> Result<(), SpanLimit>;
+    fn read(tokens: Vec<Tok>, input: &str, pool: &TextPool) -> Option<Self>;
+}
+
+impl SignatureExt for Signature {
+    fn intern_tokens(&mut self, input: &str, pool: &mut TextPool) -> Result<(), SpanLimit> {
         for parameter in &mut self.0 {
             match &mut parameter.kind {
                 ParameterKind::Delimited(_, _, Some(default)) => {
@@ -132,11 +105,7 @@ impl Signature {
         Ok(())
     }
 
-    pub(super) fn remap_tokens(
-        &mut self,
-        arena_delta: u32,
-        code_delta: u32,
-    ) -> Result<(), SpanLimit> {
+    fn remap_tokens(&mut self, arena_delta: u32, code_delta: u32) -> Result<(), SpanLimit> {
         for parameter in &mut self.0 {
             match &mut parameter.kind {
                 ParameterKind::Delimited(_, _, Some(default)) => {
@@ -309,7 +278,11 @@ fn spec_argument(tokens: &mut impl Iterator<Item = Tok>) -> Option<Vec<Tok>> {
     None
 }
 
-impl Processor {
+trait ProcessorExt: Sized {
+    fn read(tokens: Vec<Tok>, input: &str, pool: &TextPool) -> Option<Self>;
+}
+
+impl ProcessorExt for Processor {
     fn read(tokens: Vec<Tok>, input: &str, pool: &TextPool) -> Option<Self> {
         let mut tokens = tokens.into_iter().filter(|tok| !blank(tok));
         let first = tokens.next()?;
@@ -369,7 +342,7 @@ impl Argument {
     fn or_default(
         value: Option<Vec<Tok>>,
         default: &Option<Vec<Tok>>,
-        parser: &mut Parser<'_, '_>,
+        parser: &mut Cold<'_, '_, '_>,
     ) -> R<Self> {
         Ok(match (value, default) {
             (Some(value), _) => Self::Value(value),
@@ -379,7 +352,7 @@ impl Argument {
     }
 }
 
-impl Parser<'_, '_> {
+impl<'a, 'c> Cold<'_, 'a, 'c> {
     pub(super) fn document_definition(&mut self, definition: Definition, origin: Origin) -> R<()> {
         let level = self.group_level;
         match definition {
@@ -707,11 +680,8 @@ impl Parser<'_, '_> {
             loop {
                 if let Some((body, tail)) = part.split_once(delimiter) {
                     text.push_str(body);
-                    let rest = tokenize_into_arena(
-                        tail,
-                        &mut self.pool,
-                        self.extensions.contains(Extension::LiterateHaskell),
-                    )?;
+                    let lhs = self.extensions.contains(Extension::LiterateHaskell);
+                    let rest = tokenize_into_arena(tail, &mut self.pool, lhs)?;
                     self.pending.extend(rest.into_iter().rev());
                     break;
                 }
@@ -872,7 +842,7 @@ impl Parser<'_, '_> {
             }
             "UseName" => {
                 self.bump();
-                let target = self.nested(Self::argument_text)?;
+                let target = self.nested(|p| p.argument_text())?;
                 let tok = self.word_token(target.trim())?;
                 self.push_tokens(name, depth, vec![tok])?;
             }
@@ -883,7 +853,7 @@ impl Parser<'_, '_> {
                 for kind in spec.chars().take(MAX_ARGUMENTS) {
                     match kind {
                         'c' => {
-                            let target = self.nested(Self::argument_text)?;
+                            let target = self.nested(|p| p.argument_text())?;
                             out.push(self.word_token(target.trim())?);
                         }
                         'N' => out.extend(self.argument_tokens().unwrap_or_default()),
@@ -914,16 +884,13 @@ impl Parser<'_, '_> {
             }
             "inteval" | "fpeval" => {
                 self.bump();
-                let input = self.nested(Self::argument_text)?;
+                let input = self.nested(|p| p.argument_text())?;
                 let result = super::eval::evaluate(input.trim(), name == "inteval");
                 let out = if let Some(result) = result {
                     vec![self.synthetic(Kind::Letters, &result)?]
                 } else {
-                    tokenize_into_arena(
-                        &input,
-                        &mut self.pool,
-                        self.extensions.contains(Extension::LiterateHaskell),
-                    )?
+                    let lhs = self.extensions.contains(Extension::LiterateHaskell);
+                    tokenize_into_arena(&input, &mut self.pool, lhs)?
                 };
                 self.push_tokens(name, depth, out)?;
             }

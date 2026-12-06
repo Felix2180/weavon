@@ -1,163 +1,5 @@
 use super::*;
 
-/// Block-level HTML tag names. A black-box test of each HTML element name
-/// with the oracle (`<name>x</name>` gives a raw block) gave this list.
-pub(super) const BLOCK_TAGS: &[&str] = &[
-    "address",
-    "applet",
-    "area",
-    "article",
-    "aside",
-    "audio",
-    "blockquote",
-    "body",
-    "button",
-    "canvas",
-    "caption",
-    "center",
-    "col",
-    "colgroup",
-    "dd",
-    "del",
-    "details",
-    "dir",
-    "div",
-    "dl",
-    "dt",
-    "embed",
-    "fieldset",
-    "figcaption",
-    "figure",
-    "footer",
-    "form",
-    "frameset",
-    "h1",
-    "h2",
-    "h3",
-    "h4",
-    "h5",
-    "h6",
-    "head",
-    "header",
-    "hgroup",
-    "hr",
-    "html",
-    "iframe",
-    "ins",
-    "isindex",
-    "li",
-    "main",
-    "map",
-    "menu",
-    "meta",
-    "nav",
-    "noframes",
-    "noscript",
-    "object",
-    "ol",
-    "output",
-    "p",
-    "pre",
-    "progress",
-    "script",
-    "section",
-    "source",
-    "style",
-    "summary",
-    "svg",
-    "table",
-    "tbody",
-    "td",
-    "textarea",
-    "tfoot",
-    "th",
-    "thead",
-    "title",
-    "tr",
-    "track",
-    "ul",
-    "video",
-];
-
-/// The LaTeX environments that a paragraph reads as raw TeX inlines, not as
-/// a raw block.
-pub(crate) const MATH_ENVIRONMENTS: &[&str] = &[
-    "align",
-    "alignat",
-    "displaymath",
-    "eqnarray",
-    "equation",
-    "flalign",
-    "gather",
-    "math",
-    "multline",
-];
-
-/// Block tags that do not end a paragraph after text on the same line.
-pub(super) const MID_LINE_INLINE_TAGS: &[&str] = &[
-    "embed", "iframe", "map", "noscript", "object", "progress", "source", "style", "track", "video",
-];
-
-/// The block tags of elements that have no content and no closing tag.
-pub(super) const VOID_TAGS: &[&str] = &["area", "col", "embed", "hr", "meta", "source", "track"];
-
-/// Block tags that start a raw block but do not end a paragraph.
-pub(super) const NON_INTERRUPTING_TAGS: &[&str] =
-    &["applet", "area", "audio", "button", "del", "ins", "svg"];
-
-/// Returns the name and the closing flag of an HTML tag at the start of `s`.
-#[inline]
-pub(super) fn html_tag_name(s: &str) -> Option<(Text, bool)> {
-    if !s.starts_with('<') {
-        return None;
-    }
-    html_tag_name_inner(s)
-}
-
-fn html_tag_name_inner(s: &str) -> Option<(Text, bool)> {
-    let t = s.strip_prefix('<')?;
-    let (closing, t) = match t.strip_prefix('/') {
-        Some(rest) => (true, rest),
-        None => (false, t),
-    };
-    let name: Text = t
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '-' || *c == ':' || *c == '_')
-        .collect();
-    if name.is_empty() || !name.starts_with(char::is_alphabetic) || name.ends_with(':') {
-        return None;
-    }
-    let after = t.get(name.len()..)?.chars().next();
-    match after {
-        None | Some(' ' | '>' | '/' | '\n') => Some((name.to_ascii_lowercase(), closing)),
-        _ => None,
-    }
-}
-
-/// Tells whether `s` starts a comment (`<!--` not followed by `>` or `->`)
-/// or a processing instruction (`<?` and an ASCII letter).
-pub(crate) fn starts_comment_or_pi(s: &str) -> bool {
-    match s.strip_prefix("<!--") {
-        Some(rest) => !rest.starts_with('>') && !rest.starts_with("->"),
-        None => s
-            .strip_prefix("<?")
-            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_alphabetic())),
-    }
-}
-
-/// Returns the byte length of a comment, which ends at `-->`, or of a
-/// processing instruction, which ends at the first `>`.
-pub(super) fn html_comment_or_pi_len(s: &str) -> Option<usize> {
-    if !starts_comment_or_pi(s) {
-        return None;
-    }
-    if s.starts_with("<!--") {
-        s.get(4..)?.find("-->").map(|i| i + 7)
-    } else {
-        s.find('>').map(|i| i + 1)
-    }
-}
-
 /// Returns 0 when `text` has a comment with no end outside code spans, and
 /// 1 for a processing instruction with no end.
 fn open_comment_or_pi(text: &str) -> Option<usize> {
@@ -216,32 +58,14 @@ fn backtick_run(bytes: &[u8], from: usize, n: usize) -> Option<usize> {
     None
 }
 
-/// Tells whether `s` starts with the name of a block tag that ends a paragraph
-/// (even if the tag continues onto later lines).
-pub(crate) fn is_block_tag_name(s: &str) -> bool {
-    html_tag_name(s).is_some_and(|(name, _)| {
-        BLOCK_TAGS.contains(&name.as_str()) && !NON_INTERRUPTING_TAGS.contains(&name.as_str())
-    })
-}
-
 /// Tells whether `s` starts with a complete tag that ends a paragraph.
 pub(crate) fn is_block_tag(s: &str) -> bool {
     is_block_tag_name(s) && html_tag_len(s).is_some()
 }
 
-/// Tells whether `s` starts with the name of a block tag that ends a
-/// paragraph after text on the same line (even if the tag continues onto
-/// later lines).
-pub(super) fn is_mid_line_block_tag_name(s: &str) -> bool {
-    is_block_tag_name(s)
-        && html_tag_name(s).is_some_and(|(name, closing)| {
-            !MID_LINE_INLINE_TAGS.contains(&name.as_str()) && !(closing && name == "script")
-        })
-}
-
 /// Tells whether `s` starts with a block tag that ends a paragraph after
 /// text on the same line.
-pub(super) fn is_mid_line_block_tag(s: &str) -> bool {
+pub(crate) fn is_mid_line_block_tag(s: &str) -> bool {
     is_mid_line_block_tag_name(s) && html_tag_len(s).is_some()
 }
 
@@ -1281,7 +1105,7 @@ fn raw_tex_block_end(
     }
     let bound = scope.min(lines.len());
     let after = lines.get(from.0 + 1..bound).unwrap_or(&[]);
-    let (rel_line, col, _) = super::code::raw_tex_commands(rest, after, raw_ends)?;
+    let (rel_line, col, _) = super::cold_blocks::raw_tex_commands(rest, after, raw_ends)?;
     let end_byte = if rel_line == 0 { from.1 + col } else { col };
     Some((from.0 + rel_line, end_byte))
 }
@@ -1351,51 +1175,7 @@ enum Tag {
     Close,
 }
 
-impl Parser {
-    /// Returns the index of the line that ends a comment or a processing
-    /// instruction that the paragraph lines `range` leave open. `at` is the
-    /// index of `lines` in the slice of `fences`.
-    pub(super) fn open_raw_end(
-        &self,
-        lines: &[Ln],
-        range: Range<usize>,
-        at: usize,
-        fences: &mut FenceMemo,
-    ) -> Option<usize> {
-        if !self.ext(Extension::RawHtml) {
-            return None;
-        }
-        let end = range.end;
-        let slice = lines.get(range)?;
-        if !slice
-            .iter()
-            .any(|l| l.has_lt() && (l.t().contains("<!--") || l.t().contains("<?")))
-        {
-            return None;
-        }
-        let text: Vec<&str> = slice.iter().map(|l| l.t()).collect();
-        let kind = open_comment_or_pi(&text.join("\n"))?;
-        let slot = fences.raw_ends.get_mut(kind)?;
-        let from = at + end + 1;
-        if let Some((start, found)) = *slot
-            && from >= start
-            && found.is_none_or(|m| m >= from)
-        {
-            return found.map(|m| m - at);
-        }
-        let closer = if kind == 0 { "-->" } else { ">" };
-        let found = lines
-            .get(end + 1..)?
-            .iter()
-            .position(|l| {
-                crate::step(1);
-                l.t().contains(closer)
-            })
-            .map(|k| at + end + 1 + k);
-        *slot = Some((from, found));
-        found.map(|m| m - at)
-    }
-
+impl ColdRef<'_> {
     /// Tells whether `s` starts with a block tag that ends the inline text
     /// of a bracket: the inline parse of Pandoc stops at it.
     pub(crate) fn ends_inline_text(&self, s: &str) -> bool {
@@ -1459,7 +1239,12 @@ impl Parser {
                 b'\\' => {
                     if tex
                         && i > 0
-                        && tex_block_at(text, i, &mut environment_ends, &mut environments)
+                        && super::cold_blocks::tex_block_at(
+                            text,
+                            i,
+                            &mut environment_ends,
+                            &mut environments,
+                        )
                     {
                         return Some(i);
                     }
@@ -1480,6 +1265,52 @@ impl Parser {
         }
         None
     }
+}
+
+impl Cold<'_> {
+    /// Returns the index of the line that ends a comment or a processing
+    /// instruction that the paragraph lines `range` leave open. `at` is the
+    /// index of `lines` in the slice of `fences`.
+    pub(super) fn open_raw_end(
+        &self,
+        lines: &[Ln],
+        range: Range<usize>,
+        at: usize,
+        fences: &mut FenceMemo,
+    ) -> Option<usize> {
+        if !self.ext(Extension::RawHtml) {
+            return None;
+        }
+        let end = range.end;
+        let slice = lines.get(range)?;
+        if !slice
+            .iter()
+            .any(|l| l.has_lt() && (l.t().contains("<!--") || l.t().contains("<?")))
+        {
+            return None;
+        }
+        let text: Vec<&str> = slice.iter().map(|l| l.t()).collect();
+        let kind = open_comment_or_pi(&text.join("\n"))?;
+        let slot = fences.raw_ends.get_mut(kind)?;
+        let from = at + end + 1;
+        if let Some((start, found)) = *slot
+            && from >= start
+            && found.is_none_or(|m| m >= from)
+        {
+            return found.map(|m| m - at);
+        }
+        let closer = if kind == 0 { "-->" } else { ">" };
+        let found = lines
+            .get(end + 1..)?
+            .iter()
+            .position(|l| {
+                crate::step(1);
+                l.t().contains(closer)
+            })
+            .map(|k| at + end + 1 + k);
+        *slot = Some((from, found));
+        found.map(|m| m - at)
+    }
 
     /// Finds the closing tag of the element `name` that opens at the start of
     /// `lines[0]`: the line index and the byte position in its text. One
@@ -1494,6 +1325,7 @@ impl Parser {
         let name = scan.name;
         let key = |line: &Ln| (line.src_id(), line.text_start(), Text::new(name));
         let cached = self
+            .cold_state()
             .html_close
             .get(&key(first))
             .and_then(|(found, rest)| match found {
@@ -1511,7 +1343,7 @@ impl Parser {
             None => {
                 let mut results = Vec::new();
                 let mut tokens = self.tokens_for(lines);
-                let mut raw_ends = std::mem::take(&mut self.raw_ends);
+                let mut raw_ends = std::mem::take(&mut self.cold_state_mut().raw_ends);
                 let found = scan.run(
                     self,
                     lines,
@@ -1519,7 +1351,8 @@ impl Parser {
                     &mut raw_ends,
                     |open, close, rest| results.push((open, close, rest)),
                 );
-                self.raw_ends = raw_ends;
+                let cs = self.cold_state_mut();
+                cs.raw_ends = raw_ends;
                 for ((open, open_pos), close, rest) in results {
                     let Some(opener) = lines.get(open) else {
                         continue;
@@ -1528,18 +1361,18 @@ impl Parser {
                         let line = lines.get(j)?;
                         Some((j - open, line.src_id(), line.off.get() + pos))
                     });
-                    self.kept_sources.push(Rc::clone(&opener.src));
+                    cs.kept_sources.push(Rc::clone(&opener.src));
                     if let Some((j, _)) = close
                         && let Some(line) = lines.get(j)
                     {
-                        self.kept_sources.push(Rc::clone(&line.src));
+                        cs.kept_sources.push(Rc::clone(&line.src));
                     }
                     let k = (
                         opener.src_id(),
                         opener.off.get() + open_pos,
                         Text::new(name),
                     );
-                    self.html_close.insert(k, (value, rest));
+                    cs.html_close.insert(k, (value, rest));
                 }
                 found
             }
@@ -1575,7 +1408,7 @@ impl Parser {
         let mut found = None;
         for (k, line) in lines.iter().enumerate().skip(1) {
             crate::step(1);
-            if self.no_raw_end.get(&key(line)) == Some(&end_key) {
+            if self.cold_state().no_raw_end.get(&key(line)) == Some(&end_key) {
                 break;
             }
             crate::step(line.t().len());
@@ -1593,13 +1426,14 @@ impl Parser {
                 .find_map(|(k, line)| token_end(line.t()).map(|end| (k, end)))
         });
         if found.is_none() {
+            let cs = self.cold_state_mut();
             for line in lines.iter().skip(1) {
-                if self.no_raw_end.insert(key(line), end_key) == Some(end_key) {
+                if cs.no_raw_end.insert(key(line), end_key) == Some(end_key) {
                     break;
                 }
-                self.kept_sources.push(Rc::clone(&line.src));
+                cs.kept_sources.push(Rc::clone(&line.src));
             }
-            self.kept_sources.push(Rc::clone(&last.src));
+            cs.kept_sources.push(Rc::clone(&last.src));
         }
         found
     }

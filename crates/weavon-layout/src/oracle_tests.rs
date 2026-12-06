@@ -468,7 +468,7 @@ fn ported_doclayout_offsets_and_lengths() {
     for (text, want) in lengths {
         assert_eq!(real_length(text), *want, "{text:?}");
     }
-    for &(cp, _, _) in tables::EMOJI_ROWS {
+    for &(cp, _, _) in weavon_layout_core::tables::EMOJI_ROWS {
         let Some(c) = std::char::from_u32(cp) else {
             continue;
         };

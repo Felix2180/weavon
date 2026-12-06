@@ -7,10 +7,6 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-#[expect(
-    dead_code,
-    reason = "The build script uses only part of the XML parser."
-)]
 #[path = "src/xml.rs"]
 mod xml;
 
@@ -18,7 +14,7 @@ mod xml;
     dead_code,
     reason = "The build script shares TokenType definitions with the library."
 )]
-#[path = "src/token.rs"]
+#[path = "../weavon-highlight-core/src/token.rs"]
 mod token;
 
 mod syntax {
@@ -26,6 +22,7 @@ mod syntax {
 }
 
 mod clean_defs;
+mod xml_encode;
 
 fn short_name(path: &str) -> String {
     let filename = path.rsplit(['/', '\\']).next().unwrap_or(path);
@@ -50,65 +47,6 @@ fn short_name(path: &str) -> String {
         Some(first) => first.to_uppercase().chain(it).collect(),
         None => String::new(),
     }
-}
-
-/// Writes XML text without changing the parsed value.
-fn xml_text(out: &mut String, text: &str, attribute: bool) {
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' if attribute => out.push_str("&quot;"),
-            '\t' if attribute => out.push_str("&#9;"),
-            '\n' if attribute => out.push_str("&#10;"),
-            '\r' => out.push_str("&#13;"),
-            _ => out.push(c),
-        }
-    }
-}
-
-fn xml_space(text: &str) -> bool {
-    text.bytes()
-        .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
-}
-
-fn compact_xml(out: &mut String, element: &xml::Element, preserve_space: bool) {
-    let preserve_space = match element.attr("xml:space") {
-        "preserve" => true,
-        "default" => false,
-        _ => preserve_space,
-    };
-    out.push('<');
-    out.push_str(&element.name);
-    for (key, value) in &element.attrs {
-        out.push(' ');
-        out.push_str(key);
-        out.push_str("=\"");
-        xml_text(out, value, true);
-        out.push('"');
-    }
-    if element.children.is_empty() {
-        out.push_str("/>");
-        return;
-    }
-    out.push('>');
-    let indentation = !preserve_space
-        && element.child_elements().next().is_some()
-        && element.children.iter().all(|child| match child {
-            xml::Node::Element(_) => true,
-            xml::Node::Text(text) => xml_space(text),
-        });
-    for child in &element.children {
-        match child {
-            xml::Node::Element(child) => compact_xml(out, child, preserve_space),
-            xml::Node::Text(text) if !indentation => xml_text(out, text, false),
-            xml::Node::Text(_) => {}
-        }
-    }
-    out.push_str("</");
-    out.push_str(&element.name);
-    out.push('>');
 }
 
 #[derive(Default)]
@@ -214,7 +152,8 @@ fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=data/syntax-definitions.txt");
     println!("cargo:rerun-if-changed=clean_defs/java_classes.txt");
     println!("cargo:rerun-if-changed=src/xml.rs");
-    println!("cargo:rerun-if-changed=src/token.rs");
+    println!("cargo:rerun-if-changed=../weavon-highlight-core/src/token.rs");
+    println!("cargo:rerun-if-changed=xml_encode.rs");
     let manifest = PathBuf::from(
         env::var_os("CARGO_MANIFEST_DIR")
             .ok_or_else(|| io::Error::other("CARGO_MANIFEST_DIR is missing"))?,
@@ -225,7 +164,7 @@ fn main() -> io::Result<()> {
 
     let mut strings = StringPool::default();
     let mut builtins = BTreeMap::new();
-    let mut xml_blob = Blob::default();
+    let mut syntax_blob = Blob::default();
     let source = fs::read_to_string(manifest.join("data/syntax-definitions.txt"))?;
     for part in source.split('\u{c}') {
         let Some((path, text)) = part.split_once('\n') else {
@@ -244,29 +183,27 @@ fn main() -> io::Result<()> {
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join("\0");
-        let mut compact = String::new();
-        compact_xml(&mut compact, &root, false);
+        let encoded = xml_encode::encode_xml_language(&root)
+            .map_err(|error| io::Error::other(format!("{path}: {error}")))?;
         add_definition(
             &mut strings,
             &mut builtins,
-            &mut xml_blob,
+            &mut syntax_blob,
             Definition {
                 name: root.attr("name"),
                 short_name: &short_name(path),
                 extensions: &extensions,
                 path,
-                bytes: compact.as_bytes(),
+                bytes: &encoded,
             },
         )?;
     }
-    xml_blob.write(out_dir.join("syntax-definitions.zlib"))?;
 
-    let mut clean_blob = Blob::default();
     for &(language, build) in clean_defs::DEFINITIONS {
         add_definition(
             &mut strings,
             &mut builtins,
-            &mut clean_blob,
+            &mut syntax_blob,
             Definition {
                 name: language.name,
                 short_name: language.short_name,
@@ -276,13 +213,16 @@ fn main() -> io::Result<()> {
             },
         )?;
     }
-    clean_blob.write(out_dir.join("clean-syntaxes.zlib"))?;
+    syntax_blob.write(out_dir.join("syntaxes.zlib"))?;
 
     let mut index = String::new();
     writeln!(index, "const INDEX_TEXT: &str = {:?};", strings.0).map_err(io::Error::other)?;
-    writeln!(index, "const XML_ENDS: &[u32] = &{:?};", xml_blob.ends).map_err(io::Error::other)?;
-    writeln!(index, "const CLEAN_ENDS: &[u32] = &{:?};", clean_blob.ends)
-        .map_err(io::Error::other)?;
+    writeln!(
+        index,
+        "const SYNTAX_ENDS: &[u32] = &{:?};",
+        syntax_blob.ends
+    )
+    .map_err(io::Error::other)?;
     writeln!(index, "const BUILTIN_INDEX: &[BuiltinMeta] = &[").map_err(io::Error::other)?;
     for (entry, _) in builtins.values() {
         writeln!(index, "    {entry}").map_err(io::Error::other)?;

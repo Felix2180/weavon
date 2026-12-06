@@ -180,10 +180,44 @@ fn all_blank(rows: &[PlacedRow<'_>]) -> bool {
 }
 
 impl Html<'_> {
+    #[inline(never)]
+    fn try_fast_simple_table(&mut self, table: &Table, depth: usize, extra: &Attrs) -> bool {
+        if !extra.is_empty()
+            || self.deadline.is_some()
+            || self.obfuscating
+            || self.slides.is_some()
+            || depth + 3 >= self.max_depth
+        {
+            return false;
+        }
+        let html5 = self.html5();
+        let wraps = self.wraps();
+        let limit = if wraps {
+            usize::try_from(self.options.columns).unwrap_or(72)
+        } else {
+            usize::MAX
+        };
+        let mut buf = std::mem::take(&mut self.math_buf);
+        let handled = weavon_html_core::try_render_simple_table_fast(
+            &mut self.out,
+            &mut buf,
+            table,
+            self.max_table_cells,
+            html5,
+            wraps,
+            limit,
+        );
+        self.math_buf = buf;
+        handled
+    }
+
     /// Writes a table.
     /// `extra` are attributes after the own attributes of the table.
     #[inline(never)]
     pub(crate) fn table(&mut self, table: &Table, depth: usize, extra: Attrs) -> Result<()> {
+        if self.try_fast_simple_table(table, depth, &extra) {
+            return Ok(());
+        }
         let columns = table.col_specs.len();
         self.check_table_cells(table)?;
         let col_specs = &table.col_specs;
@@ -445,6 +479,43 @@ impl Html<'_> {
     }
 
     /// Renders already-normalized rows directly without intermediate grid allocation.
+    #[inline(never)]
+    fn try_fast_raw_row(
+        &mut self,
+        row: &Row,
+        col_specs: &[ColSpec],
+        row_heads: usize,
+        depth: usize,
+    ) -> bool {
+        if self.deadline.is_some()
+            || self.obfuscating
+            || self.slides.is_some()
+            || depth + 2 >= self.max_depth
+        {
+            return false;
+        }
+        let html5 = self.html5();
+        let wraps = self.wraps();
+        let limit = if wraps {
+            usize::try_from(self.options.columns).unwrap_or(72)
+        } else {
+            usize::MAX
+        };
+        let mut buf = std::mem::take(&mut self.math_buf);
+        let handled = weavon_html_core::try_render_raw_row_fast(
+            &mut self.out,
+            &mut buf,
+            row,
+            col_specs,
+            row_heads,
+            html5,
+            wraps,
+            limit,
+        );
+        self.math_buf = buf;
+        handled
+    }
+
     fn rows_raw(
         &mut self,
         rows: &[Row],
@@ -453,6 +524,9 @@ impl Html<'_> {
         depth: usize,
     ) -> Result<()> {
         for row in rows {
+            if self.try_fast_raw_row(row, col_specs, row_heads, depth) {
+                continue;
+            }
             self.render_row(&row.attr, |w| {
                 for (column, cell) in row.cells.iter().enumerate() {
                     w.render_cell(
@@ -518,80 +592,20 @@ impl Html<'_> {
         } else {
             usize::MAX
         };
-        // Fast path for single-word plain printable ASCII cells (zero buffer copy).
-        if let [Inline::Str(text)] = inlines {
-            let ok = text.bytes().all(|b| {
-                (0x20..=0x7e).contains(&b)
-                    && !matches!(b, b'&' | b'<' | b'>')
-                    && (!wraps || b != b' ')
-            });
-            if ok && open_full.len() + text.len() + 5 <= limit {
-                self.enter(cell_depth)?;
-                let total = open_full.len() + text.len() + 5;
-                self.out
-                    .text_parts_sized(&[open_full, text.as_str(), close_tag], total, total);
-                return Ok(());
-            }
-        }
-        // Fast path for multi-word plain printable ASCII cells that fit on one
-        // line without wrapping, reusing `self.math_buf` (zero stack memset or UTF-8 re-check).
-        let max_buf = limit.min(256);
-        if inlines.len() > 1 && open_full.len() + close_tag.len() < max_buf {
-            let mut buf = std::mem::take(&mut self.math_buf);
-            buf.clear();
-            buf.push_str(open_full);
-            let mut ok = true;
-            let mut prev_space = true;
-            for inline in inlines {
-                match inline {
-                    Inline::Str(text) if !text.is_empty() => {
-                        let bytes = text.as_bytes();
-                        if buf.len() + bytes.len() + close_tag.len() > max_buf
-                            || !bytes.iter().all(|&b| {
-                                (0x20..=0x7e).contains(&b)
-                                    && !matches!(b, b'&' | b'<' | b'>')
-                                    && (!wraps || b != b' ')
-                            })
-                        {
-                            ok = false;
-                            break;
-                        }
-                        buf.push_str(text);
-                        prev_space = false;
-                    }
-                    Inline::Space if !wraps || !prev_space => {
-                        if buf.len() + 1 + close_tag.len() > max_buf {
-                            ok = false;
-                            break;
-                        }
-                        buf.push(' ');
-                        prev_space = true;
-                    }
-                    Inline::SoftBreak if wraps && !prev_space => {
-                        if buf.len() + 1 + close_tag.len() > max_buf {
-                            ok = false;
-                            break;
-                        }
-                        buf.push(' ');
-                        prev_space = true;
-                    }
-                    _ => {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-            if ok && (!wraps || !prev_space) {
-                buf.push_str(close_tag);
-                let res = self.enter(cell_depth);
-                if res.is_ok() {
-                    self.out.text_sized(&buf, buf.len());
-                }
-                self.math_buf = buf;
-                res?;
-                return Ok(());
-            }
-            self.math_buf = buf;
+        let mut buf = std::mem::take(&mut self.math_buf);
+        let fast_ok = cell_depth < self.max_depth
+            && weavon_html_core::try_render_plain_cell_fast(
+                &mut self.out,
+                &mut buf,
+                open_full,
+                close_tag,
+                inlines,
+                wraps,
+                limit,
+            );
+        self.math_buf = buf;
+        if fast_ok {
+            return Ok(());
         }
         let can_merge_open = align_frag.is_none()
             || !wraps

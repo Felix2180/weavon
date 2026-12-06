@@ -222,6 +222,45 @@ impl LatexWriter<'_> {
             .iter()
             .all(|row| row.cells.iter().all(|c| c.row_span <= 1 && c.col_span <= 1));
         if simple_grid {
+            let any_sized = columns
+                .iter()
+                .any(|c| c.explicit && c.width.is_some_and(|w| w > 0.0));
+            if !any_sized
+                && !self.options.prefer_ascii
+                && !self.skip_invalid
+                && !self.in_soul
+                && !self.in_caption
+                && !self.links_as_groups
+                && !self.options.listings
+                && self.depth + 3 < self.max_depth
+            {
+                let cfg = weavon_latex_core::FastLatexConfig {
+                    wraps: self.options.wrap_text == weavon_core::WrapOption::WrapAuto,
+                    smart: self.smart,
+                    can_nest: true,
+                    plain_code_ok: true,
+                    plain_math_ok: true,
+                    plain_link_ok: true,
+                };
+                if let Some(res) = weavon_latex_core::try_write_simple_table_rows_fast(
+                    &mut self.out,
+                    &mut self.escape_buf,
+                    rows,
+                    columns.len(),
+                    cfg,
+                ) {
+                    if res.saw_non_empty {
+                        self.empty_line = false;
+                    }
+                    if res.saw_code {
+                        self.saw_code = true;
+                    }
+                    if res.saw_url {
+                        self.usage.url = true;
+                    }
+                    return Ok(());
+                }
+            }
             let count = columns.len();
             for (row_index, row) in rows.iter().enumerate() {
                 if row_index > 0 {

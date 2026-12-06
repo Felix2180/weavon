@@ -2,7 +2,9 @@
 resolver = "3"
 # List each member. Do not use a glob: the coordinator adds one line for each new crate.
 members = [
+    "crates/weavon-ast-core",
     "crates/weavon-ast",
+    "crates/weavon-layout-core",
     "crates/weavon-layout",
     "crates/weavon-templates",
     "crates/weavon-data",
@@ -11,19 +13,27 @@ members = [
     "crates/weavon",
     "crates/weavon-cli",
     "crates/weavon-harness",
+    "crates/weavon-latex-core",
     "crates/weavon-latex",
     "crates/weavon-markdown-writer",
     "crates/weavon-yaml",
+    "crates/weavon-html-core",
     "crates/weavon-html",
+    "crates/weavon-markdown-core",
     "crates/weavon-markdown",
     "crates/weavon-native",
     "crates/weavon-citeproc",
     "crates/weavon-math",
     "crates/weavon-lua",
+    "crates/weavon-html-reader-cold",
     "crates/weavon-html-reader",
+    "crates/weavon-commonmark-cold",
     "crates/weavon-commonmark",
+    "crates/weavon-latex-reader-core",
     "crates/weavon-latex-reader",
+    "crates/weavon-highlight-core",
     "crates/weavon-highlight",
+    "crates/weavon-tagsoup-core",
     "crates/weavon-tagsoup",
     "crates/weavon-embed",
     "crates/weavon-server",
@@ -93,25 +103,35 @@ keywords = ["pandoc", "markdown", "document", "converter", "pdf"]
 categories = ["command-line-utilities", "text-processing"]
 
 [workspace.dependencies]
+weavon-ast-core = { path = "crates/weavon-ast-core", version = "0.2.0" }
 weavon-ast = { path = "crates/weavon-ast", version = "0.2.0" }
+weavon-layout-core = { path = "crates/weavon-layout-core", version = "0.2.0" }
 weavon-layout = { path = "crates/weavon-layout", version = "0.2.0" }
 weavon-templates = { path = "crates/weavon-templates", version = "0.2.0" }
 weavon-data = { path = "crates/weavon-data", version = "0.2.0" }
 weavon-core = { path = "crates/weavon-core", version = "0.2.0" }
 weavon = { path = "crates/weavon", version = "0.2.0" }
 weavon-cli = { path = "crates/weavon-cli", version = "0.2.0" }
+weavon-latex-core = { path = "crates/weavon-latex-core", version = "0.2.0" }
 weavon-latex = { path = "crates/weavon-latex", version = "0.2.0" }
 weavon-markdown-writer = { path = "crates/weavon-markdown-writer", version = "0.2.0" }
 weavon-yaml = { path = "crates/weavon-yaml", version = "0.2.0" }
+weavon-html-core = { path = "crates/weavon-html-core", version = "0.2.0" }
 weavon-html = { path = "crates/weavon-html", version = "0.2.0" }
+weavon-markdown-core = { path = "crates/weavon-markdown-core", version = "0.2.0" }
 weavon-markdown = { path = "crates/weavon-markdown", version = "0.2.0" }
 weavon-native = { path = "crates/weavon-native", version = "0.2.0" }
 weavon-citeproc = { path = "crates/weavon-citeproc", version = "0.2.0" }
 weavon-math = { path = "crates/weavon-math", version = "0.2.0" }
+weavon-html-reader-cold = { path = "crates/weavon-html-reader-cold", version = "0.2.0" }
 weavon-html-reader = { path = "crates/weavon-html-reader", version = "0.2.0" }
+weavon-commonmark-cold = { path = "crates/weavon-commonmark-cold", version = "0.2.0" }
 weavon-commonmark = { path = "crates/weavon-commonmark", version = "0.2.0" }
+weavon-latex-reader-core = { path = "crates/weavon-latex-reader-core", version = "0.2.0" }
 weavon-latex-reader = { path = "crates/weavon-latex-reader", version = "0.2.0" }
+weavon-highlight-core = { path = "crates/weavon-highlight-core", version = "0.2.0" }
 weavon-highlight = { path = "crates/weavon-highlight", version = "0.2.0" }
+weavon-tagsoup-core = { path = "crates/weavon-tagsoup-core", version = "0.2.0" }
 weavon-tagsoup = { path = "crates/weavon-tagsoup", version = "0.2.0" }
 weavon-embed = { path = "crates/weavon-embed", version = "0.2.0" }
 weavon-server = { path = "crates/weavon-server", version = "0.2.0" }
@@ -224,34 +244,34 @@ codegen-units = 1
 strip = "symbols"
 panic = "abort"
 
-[profile.dist.package.weavon-ast]
+[profile.dist.package.weavon-ast-core]
 opt-level = "s"
 
-[profile.dist.package.weavon-layout]
+[profile.dist.package.weavon-layout-core]
 opt-level = "s"
 
 [profile.dist.package.weavon-commonmark]
 opt-level = "s"
 
-[profile.dist.package.weavon-markdown]
+[profile.dist.package.weavon-markdown-core]
 opt-level = "s"
 
 [profile.dist.package.weavon-html-reader]
 opt-level = "s"
 
-[profile.dist.package.weavon-tagsoup]
+[profile.dist.package.weavon-tagsoup-core]
 opt-level = "s"
 
-[profile.dist.package.weavon-html]
+[profile.dist.package.weavon-html-core]
 opt-level = "s"
 
-[profile.dist.package.weavon-latex]
+[profile.dist.package.weavon-latex-core]
 opt-level = "s"
 
-[profile.dist.package.weavon-latex-reader]
+[profile.dist.package.weavon-latex-reader-core]
 opt-level = "s"
 
-[profile.dist.package.weavon-highlight]
+[profile.dist.package.weavon-highlight-core]
 opt-level = "s"
 
 [profile.dist.package.zlib-rs]

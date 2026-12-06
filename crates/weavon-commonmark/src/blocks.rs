@@ -6,7 +6,8 @@ mod containers;
 mod leaves;
 mod lists;
 
-pub(crate) use lists::alert_title;
+pub(crate) use weavon_commonmark_cold::leaves::Align;
+pub(crate) use weavon_commonmark_cold::lists::{NumStyle, alert_title};
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -24,15 +25,6 @@ pub(crate) enum ListKind {
     Bullet(u8),
     /// The number style and the delimiter: `.`, `)` or `(` for two parentheses.
     Ordered(NumStyle, u8),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NumStyle {
-    Decimal,
-    LowerAlpha,
-    UpperAlpha,
-    LowerRoman,
-    UpperRoman,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,14 +75,6 @@ pub(crate) enum Kind {
     Definition {
         indent: usize,
     },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Align {
-    Left,
-    Right,
-    Center,
-    Default,
 }
 
 #[derive(Debug)]

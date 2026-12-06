@@ -1,0 +1,17 @@
+//! Hot LaTeX tokenizer, token stream, and inline parser core compiled at
+//! `opt-level = "s"` in `dist` builds.
+
+#![forbid(unsafe_code)]
+#![allow(missing_docs)]
+
+pub mod inlines;
+pub mod parse;
+pub mod scope;
+pub mod tokens;
+
+/// Options for parsing one bibliography field.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FieldOptions {
+    /// Keep TeX groups as spans. A span with a lowercase word gets the `nocase` class.
+    pub keep_brace_spans: bool,
+}

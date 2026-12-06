@@ -6,15 +6,15 @@
 //! rules that were found with Pandoc as a black box. Math stays TeX source
 //! in a `Math` element, as in Pandoc.
 
-mod inlines;
 mod parse;
 mod raw;
-mod scope;
 #[cfg(test)]
 mod span_tests;
 #[cfg(test)]
 mod stress;
-mod tokens;
+
+pub use weavon_latex_reader_core::FieldOptions;
+use weavon_latex_reader_core::{inlines, tokens};
 
 use std::sync::Arc;
 
@@ -24,7 +24,7 @@ use weavon_core::{
     Sources,
 };
 
-use crate::parse::{Parser, Stop};
+use crate::parse::{Cold, Stop, new_parser};
 
 pub use crate::raw::{
     CommandClass, Macros, RawKind, RawTex, command_class, raw_tex_block, raw_tex_inline,
@@ -37,11 +37,11 @@ pub fn reader(format: &str) -> Option<Reader> {
 
 fn read(sources: &Sources, options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
     let input = sources.as_cow();
-    let mut parser = Parser::new(&input, options.extensions, context).map_err(parse_error)?;
+    let mut parser = new_parser(&input, options.extensions, context).map_err(parse_error)?;
     if let [source] = sources.0.as_slice() {
         parser.source_name.clone_from(&source.name);
     }
-    let blocks = parser.document().map_err(|stop| {
+    let blocks = Cold(&mut parser).document().map_err(|stop| {
         if matches!(stop, Stop::Loop(_)) && parser.budget_spent.get() {
             report_macro_limit(parser.context);
         }
@@ -52,13 +52,6 @@ fn read(sources: &Sources, options: &ReaderOptions, context: &mut Context) -> Re
     drop(parser);
     context.store_spans(spans, &blocks);
     Ok(Pandoc { meta, blocks })
-}
-
-/// Options for parsing one bibliography field.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct FieldOptions {
-    /// Keep TeX groups as spans. A span with a lowercase word gets the `nocase` class.
-    pub keep_brace_spans: bool,
 }
 
 /// Parses one BibTeX or BibLaTeX field value within the supplied limits.
@@ -78,8 +71,8 @@ pub fn parse_field_inlines(
     let mut context = Context::pure();
     context.limits = *limits;
     let extensions = Extensions::from_list(&[Extension::Smart, Extension::RawTex]);
-    Parser::new(text, extensions, &mut context)
-        .and_then(|mut parser| parser.field_inlines(options))
+    new_parser(text, extensions, &mut context)
+        .and_then(|mut parser| Cold(&mut parser).field_inlines(options))
         .map_err(parse_error)
 }
 
@@ -120,7 +113,7 @@ mod tests {
     use weavon_core::FormatSpec;
 
     use super::*;
-    use crate::parse::Parser;
+    use crate::parse::{Cold, new_parser};
 
     #[test]
     fn bibliography_field_rejects_unclosed_math() {
@@ -1123,10 +1116,10 @@ mod tests {
                 let mut context = Context::pure();
                 let input = wrap_unit(unit, n);
                 let mut parser =
-                    Parser::new(&input, options("latex+raw_tex").extensions, &mut context)
+                    new_parser(&input, options("latex+raw_tex").extensions, &mut context)
                         .expect("parser");
-                let _ = parser.document();
-                parser.steps()
+                let _ = Cold(&mut parser).document();
+                Cold(&mut parser).steps()
             };
             let (small, large) = (steps(1_000).max(1), steps(4_000));
             assert!(large <= small * 5, "{unit:?}: {small} steps, then {large}");
@@ -1221,10 +1214,10 @@ mod tests {
                     let mut context = Context::pure();
                     context.limits.max_nesting_depth = 100_000;
                     let input = format!("\\emph{{{}x{}}}", "{".repeat(n), "}".repeat(n));
-                    let mut parser = Parser::new(&input, options("latex").extensions, &mut context)
+                    let mut parser = new_parser(&input, options("latex").extensions, &mut context)
                         .expect("parser");
-                    let _ = parser.document();
-                    parser.steps()
+                    let _ = Cold(&mut parser).document();
+                    Cold(&mut parser).steps()
                 };
                 let (small, large) = (steps(500).max(1), steps(2_000));
                 assert!(large <= small * 5, "{small} steps, then {large}");
@@ -1292,8 +1285,8 @@ mod tests {
         let mut context = Context::new(Box::new(host));
         let input = "\\input{part}\n".repeat(25);
         let mut parser =
-            Parser::new(&input, options("latex").extensions, &mut context).expect("parser");
-        let blocks = parser.document().expect("document");
+            new_parser(&input, options("latex").extensions, &mut context).expect("parser");
+        let blocks = Cold(&mut parser).document().expect("document");
         assert_eq!(blocks.len(), 1);
         // Only the active prefix ("ok ") of each include is retained in the pool,
         // never the 25 * 64 KiB ignored tails after \endinput.

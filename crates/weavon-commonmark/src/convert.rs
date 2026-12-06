@@ -13,6 +13,9 @@ use crate::blocks::{Align, Kind, ListKind, Node, NumStyle, TableData, Tree};
 use crate::inlines::{Env, LinkDef, parse_inlines};
 use crate::sourcepos::{CellPos, InlineSource};
 use crate::spans::{InlineSink, Spans};
+use weavon_commonmark_cold::cold_helpers::{
+    add_block_attrs, format_raw_text, make_figure, raw_format,
+};
 use weavon_core::shared::{CommonmarkIdentifierSet, commonmark_auto_identifier};
 
 struct Converter<'a> {
@@ -121,60 +124,6 @@ fn make_tight(blocks: &mut Vec<Block>) {
         _ => true,
     });
     plain_blocks(blocks);
-}
-
-/// Turns a paragraph that holds only an image with a description into a figure.
-fn make_figure(block: &mut Block) {
-    let Block::Para(inlines) = block else {
-        return;
-    };
-    let [Inline::Image(b)] = inlines.as_mut_slice() else {
-        return;
-    };
-    let (attr, alt, target) = &mut **b;
-    if alt.is_empty() {
-        return;
-    }
-    let mut image_attr = std::mem::take(attr);
-    let id = std::mem::take(&mut image_attr.id);
-    let alt = std::mem::take(alt);
-    let target = std::mem::take(target);
-    *block = Block::figure(
-        Attr::new(id, Vec::new(), Vec::new()),
-        Caption {
-            short: None,
-            long: vec![Block::Plain(alt.clone())],
-        },
-        vec![Block::Plain(vec![Inline::image(image_attr, alt, target)])],
-    );
-}
-
-/// Adds attributes to a block as `commonmark-pandoc` does. A block without
-/// attributes goes into a div with the attribute `wrapper="1"`.
-fn add_block_attrs(pairs: &attrs::Pairs, block: &mut Block) {
-    match block {
-        Block::Header(b) => {
-            let (_, attr, _) = &mut **b;
-            *attr = attrs::merge(pairs.clone(), std::mem::take(attr));
-        }
-        Block::CodeBlock(b) => {
-            let (attr, _) = &mut **b;
-            *attr = attrs::merge(pairs.clone(), std::mem::take(attr));
-        }
-        Block::Div(b) => {
-            let (attr, _) = &mut **b;
-            *attr = attrs::merge(pairs.clone(), std::mem::take(attr));
-        }
-        Block::Table(table) => {
-            table.attr = attrs::merge(pairs.clone(), std::mem::take(&mut table.attr));
-        }
-        other => {
-            let mut all = vec![("wrapper".to_owned(), "1".to_owned())];
-            all.extend(pairs.iter().cloned());
-            let inner = std::mem::replace(other, Block::HorizontalRule);
-            *other = Block::div(attrs::merge(all, Attr::default()), vec![inner]);
-        }
-    }
 }
 
 /// The heading node indexes of the tree in document order.
@@ -744,18 +693,4 @@ impl Converter<'_> {
             blocks,
         ))
     }
-}
-
-fn raw_format(info: &str) -> Option<&str> {
-    let inner = info.trim().strip_prefix('{')?.strip_suffix('}')?.trim();
-    let format = inner.strip_prefix('=')?;
-    (!format.is_empty() && format.chars().all(crate::inlines::is_word_char)).then_some(format)
-}
-
-fn format_raw_text(text: &str) -> String {
-    let mut out = text.to_owned();
-    if !out.is_empty() {
-        out.push('\n');
-    }
-    out
 }

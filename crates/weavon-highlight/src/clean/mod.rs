@@ -15,14 +15,31 @@ const LICENSE: &str = "MIT OR Apache-2.0";
 /// The author of each clean-room syntax.
 const AUTHOR: &str = "Weavon contributors (clean-room)";
 
-/// Decodes one clean-room definition.
+/// Decodes one built-in definition (clean-room or pre-compiled KDE XML).
 pub(crate) fn decode<'a>(
     name: &str,
     short_name: &str,
+    path: &str,
     extensions: impl Iterator<Item = &'a str>,
     bytes: &[u8],
 ) -> Option<Syntax> {
     let mut r = Reader(bytes);
+    let header_flags = r.u8()?;
+    let (author, version, license, filename) = if header_flags & 1 != 0 {
+        let author = r.str()?.to_string();
+        let version = r.str()?.to_string();
+        let license = r.str()?.to_string();
+        let filename = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
+        (author, version, license, filename)
+    } else {
+        (
+            AUTHOR.to_string(),
+            "1".to_string(),
+            LICENSE.to_string(),
+            format!("{}.rs", short_name.to_lowercase()),
+        )
+    };
+
     let mut delims = standard_delims();
     delims.extend(r.str()?.chars());
     for c in r.str()?.chars() {
@@ -30,23 +47,47 @@ pub(crate) fn decode<'a>(
     }
 
     let list_count = r.usize()?;
-    // Each encoded keyword list needs at least two length-prefixed strings.
+    // Each encoded keyword list needs at least two bytes.
     if list_count > r.0.len() / 2 {
         return None;
     }
     let mut lists = BTreeMap::new();
     for _ in 0..list_count {
-        let name = r.str()?.to_string();
-        let joined = r.str()?;
-        let items = if joined.is_empty() {
-            Vec::new()
-        } else {
-            joined
-                .split('\0')
-                .map(|word| ListItem::Item(word.to_string()))
-                .collect()
+        let list_name = r.str()?.to_string();
+        let items = match r.u8()? {
+            0 => {
+                let joined = r.str()?;
+                if joined.is_empty() {
+                    Vec::new()
+                } else {
+                    joined
+                        .split('\0')
+                        .map(|word| ListItem::Item(word.to_string()))
+                        .collect()
+                }
+            }
+            1 => {
+                let item_count = r.usize()?;
+                if item_count > r.0.len() / 2 {
+                    return None;
+                }
+                let mut items = Vec::with_capacity(item_count);
+                for _ in 0..item_count {
+                    match r.u8()? {
+                        0 => items.push(ListItem::Item(r.str()?.to_string())),
+                        1 => {
+                            let syn = r.str()?.to_string();
+                            let list = r.str()?.to_string();
+                            items.push(ListItem::IncludeList(syn, list));
+                        }
+                        _ => return None,
+                    }
+                }
+                items
+            }
+            _ => return None,
         };
-        lists.insert(name, items);
+        lists.insert(list_name, items);
     }
 
     let ctx_count = r.usize()?;
@@ -70,13 +111,13 @@ pub(crate) fn decode<'a>(
 
     Some(Syntax {
         name: name.to_string(),
-        filename: format!("{}.rs", short_name.to_lowercase()),
+        filename,
         short_name: short_name.to_string(),
         lists,
         contexts,
-        author: AUTHOR.to_string(),
-        version: "1".to_string(),
-        license: LICENSE.to_string(),
+        author,
+        version,
+        license,
         extensions: extensions.map(str::to_owned).collect(),
         starting_context,
     })
@@ -89,13 +130,14 @@ fn decode_context(r: &mut Reader<'_>, syntax: &str, delims: &CharSet) -> Option<
     let fallthrough = ctx_flags & 1 != 0;
     let dynamic = ctx_flags & 2 != 0;
     let has_line_empty = ctx_flags & 4 != 0;
+    let has_fallthrough_ctx = ctx_flags & 8 != 0;
     let line_end_context = r.switch(syntax)?;
     let line_empty_context = if has_line_empty {
         r.switch(syntax)?
     } else {
         line_end_context.clone()
     };
-    let fallthrough_context = if fallthrough {
+    let fallthrough_context = if has_fallthrough_ctx {
         r.switch(syntax)?
     } else {
         Vec::new()
@@ -148,26 +190,43 @@ fn decode_rule(
         });
     }
 
-    let raw_re = if tag == 5 { Some(r.str()?) } else { None };
-    let matcher_without_re = match tag {
+    let raw_re = if tag == 5 || tag == 19 {
+        Some((r.str()?, tag == 19))
+    } else {
+        None
+    };
+    let raw_kw = if tag == 6 || tag == 7 {
+        Some((tag == 6, r.str()?.to_string()))
+    } else {
+        None
+    };
+    let matcher_without_re_or_kw = match tag {
         0 => Some(Matcher::DetectChar(r.char()?)),
         1 => Some(Matcher::Detect2Chars(r.char()?, r.char()?)),
         2 => Some(Matcher::AnyChar(r.str()?.chars().collect())),
         3 => Some(Matcher::StringDetect(r.str()?.to_string())),
         4 => Some(Matcher::WordDetect(r.str()?.to_string())),
-        5 => None,
-        6 | 7 => Some(Matcher::Keyword(
-            KeywordAttr {
-                case_sensitive: tag == 6,
-                delims: delims.clone(),
-            },
-            KeywordList::Unresolved(r.str()?.to_string()),
-        )),
+        5 | 6 | 7 | 19 => None,
         8 => Some(Matcher::LineContinue(r.char()?)),
         9 => Some(Matcher::DetectSpaces),
         10 => Some(Matcher::DetectIdentifier),
         11 => Some(Matcher::Int),
         12 => Some(Matcher::Float),
+        14 => Some(Matcher::RangeDetect(r.char()?, r.char()?)),
+        15 => Some(Matcher::HlCOct),
+        16 => Some(Matcher::HlCHex),
+        17 => Some(Matcher::HlCStringChar),
+        18 => Some(Matcher::HlCChar),
+        20 => {
+            let syn = r.str()?;
+            let ctx = r.str()?;
+            let target_syn = if syn.is_empty() {
+                syntax.to_string()
+            } else {
+                syn.to_string()
+            };
+            Some(Matcher::IncludeRules((target_syn, ctx.to_string())))
+        }
         _ => return None,
     };
 
@@ -177,45 +236,70 @@ fn decode_rule(
     let dynamic = flags & 2 != 0;
     let insensitive = flags & 4 != 0;
     let lookahead = flags & 8 != 0;
-    let mut column = if flags & 16 != 0 {
+    let column = if flags & 16 != 0 {
         Some(r.usize()?)
     } else {
         None
     };
-    let context_switch = r.switch(syntax)?;
-
-    let matcher = match (matcher_without_re, raw_re) {
-        (Some(m), None) => m,
-        (None, Some(pattern)) => {
-            let (m, at) = reg_expr(pattern, !insensitive);
-            column = at.or(column);
-            m
+    let include_attribute = flags & 32 != 0;
+    let has_children = flags & 64 != 0;
+    let custom_delims = flags & 128 != 0;
+    let rule_delims = if custom_delims {
+        let mut d = delims.clone();
+        d.extend(r.str()?.chars());
+        for c in r.str()?.chars() {
+            d.remove(c);
         }
+        d
+    } else {
+        delims.clone()
+    };
+    let context_switch = r.switch(syntax)?;
+    let children = if has_children {
+        let count = r.usize()?;
+        if count > r.0.len() / 2 {
+            return None;
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(count).ok()?;
+        for _ in 0..count {
+            out.push(decode_rule(r, syntax, attribute, delims)?);
+        }
+        out
+    } else {
+        Vec::new()
+    };
+
+    let matcher = match (matcher_without_re_or_kw, raw_re, raw_kw) {
+        (Some(m), None, None) => m,
+        (None, Some((pattern, minimal)), None) => Matcher::RegExpr(Box::new(Re::new(
+            pattern.to_string(),
+            !insensitive,
+            minimal,
+        ))),
+        (None, None, Some((kw_case_sensitive, list))) => Matcher::Keyword(
+            KeywordAttr {
+                case_sensitive: kw_case_sensitive,
+                delims: rule_delims.clone(),
+            },
+            KeywordList::Unresolved(list),
+        ),
         _ => return None,
     };
 
     Some(Rule {
         matcher,
         attribute,
-        include_attribute: false,
-        word_delimiters: delims.clone(),
+        include_attribute,
+        word_delimiters: rule_delims,
         dynamic,
         case_sensitive: !insensitive,
-        children: Vec::new(),
+        children,
         lookahead,
         first_non_space,
         column,
         context_switch,
     })
-}
-
-fn reg_expr(pattern: &str, case_sensitive: bool) -> (Matcher, Option<usize>) {
-    let (source, column) = match pattern.strip_prefix('^') {
-        Some(rest) => (rest, Some(0)),
-        None => (pattern, None),
-    };
-    let re = Re::new(source.to_string(), case_sensitive, false);
-    (Matcher::RegExpr(Box::new(re)), column)
 }
 
 fn context_name(syntax: &str, target: &str) -> ContextName {
@@ -287,6 +371,29 @@ impl<'a> Reader<'a> {
                 let target = self.str()?;
                 let mut out = vec![ContextSwitch::Pop; usize::from(n)];
                 out.push(ContextSwitch::Push(context_name(syntax, target)));
+                Some(out)
+            }
+            4 => {
+                let count = self.usize()?;
+                if count > self.0.len() {
+                    return None;
+                }
+                let mut out = Vec::with_capacity(count);
+                for _ in 0..count {
+                    match self.u8()? {
+                        0 => out.push(ContextSwitch::Pop),
+                        1 => {
+                            let ctx = self.str()?.to_string();
+                            out.push(ContextSwitch::Push((syntax.to_string(), ctx)));
+                        }
+                        2 => {
+                            let syn = self.str()?.to_string();
+                            let ctx = self.str()?.to_string();
+                            out.push(ContextSwitch::Push((syn, ctx)));
+                        }
+                        _ => return None,
+                    }
+                }
                 Some(out)
             }
             _ => None,
@@ -487,7 +594,7 @@ mod tests {
                 let Matcher::RegExpr(re) = &rule.matcher else {
                     continue;
                 };
-                match re.compiled() {
+                match re.compiled_with(crate::regex::compile) {
                     Err(e) => bad.push(format!(
                         "{} {}: {}: {e}",
                         syntax.name, context.name, re.source
@@ -899,11 +1006,13 @@ mod tests {
 
     #[test]
     fn corrupt_header_with_huge_rule_count_returns_none_without_panicking() {
-        let decode = |bytes| super::decode("Corrupt", "corrupt", std::iter::empty(), bytes);
-        // delims_add="", delims_rem="", list_count=0, ctx_count=1,
+        let decode =
+            |bytes: &[u8]| super::decode("Corrupt", "corrupt", "", std::iter::empty(), bytes);
+        // header_flags=0, delims_add="", delims_rem="", list_count=0, ctx_count=1,
         // ctx_name="a", attr=0 (Normal), ctx_flags=0, line_end_switch=0 (Stay),
         // rule_count = 0x00ff_ffff_ffff (encoded as 7-byte varint, far larger than remaining bytes).
         let corrupt = [
+            0,    // header_flags = clean
             0,    // delims_add len = 0
             0,    // delims_rem len = 0
             0,    // list_count = 0
@@ -918,9 +1027,9 @@ mod tests {
         assert!(decode(&corrupt).is_none());
 
         // Also reject out-of-range list_count and ctx_count cleanly.
-        let huge_lists = [0, 0, 0xff, 0xff, 0xff, 0xff, 0x0f];
+        let huge_lists = [0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0x0f];
         assert!(decode(&huge_lists).is_none());
-        let huge_ctxs = [0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0x0f];
+        let huge_ctxs = [0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0x0f];
         assert!(decode(&huge_ctxs).is_none());
     }
 }

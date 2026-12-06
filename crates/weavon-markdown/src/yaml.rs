@@ -4,7 +4,7 @@
 //! converts the node tree to metadata values with the rules of Pandoc 3.13.
 //! Each rule comes from experiments with the oracle.
 
-use crate::block::{Ln, Parser, SPACE, expand_tabs};
+use crate::block::{Cold, Ln, SPACE, expand_tabs};
 use weavon_core::{Error, Result as ReadResult};
 
 use std::collections::BTreeMap;
@@ -159,11 +159,13 @@ impl Converter<'_> {
                     .map(|(i, item)| self.value(item, &format!("{path}[{i}]"), depth + 1))
                     .collect::<Result<_, _>>()?,
             ),
-            Value::Mapping(entries) => MetaValue::MetaMap(
-                self.fields(entries, path, depth)?
-                    .into_iter()
-                    .collect::<BTreeMap<_, _>>(),
-            ),
+            Value::Mapping(entries) => {
+                let mut map = BTreeMap::new();
+                for (k, v) in self.fields(entries, path, depth)? {
+                    map.insert(k, v);
+                }
+                MetaValue::MetaMap(map)
+            }
         })
     }
 
@@ -345,7 +347,7 @@ fn merge(left: Inline, right: Inline) -> Vec<Inline> {
     }
 }
 
-impl Parser {
+impl Cold<'_> {
     pub(crate) fn yaml_block(&mut self, lines: &[Ln]) -> ReadResult<Option<usize>> {
         let Some(first) = lines.first() else {
             return Ok(None);
@@ -377,7 +379,7 @@ impl Parser {
         let source = self.source.clone();
         let max_depth = self.max_depth.saturating_sub(self.depth);
         let first_line = lines.get(1).map_or(1, |l| l.n);
-        let resolve = self.yaml_resolve;
+        let resolve = self.cold_state().yaml_resolve;
         let mut markdown = |s: &str| {
             self.sub_document(s).map_err(|error| YamlError {
                 message: match error {

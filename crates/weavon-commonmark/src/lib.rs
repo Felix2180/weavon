@@ -11,49 +11,17 @@ mod builder;
 mod case_tests;
 mod convert;
 mod inlines;
-mod marks;
-mod meta;
-mod rebase;
 mod scan;
-mod schemes;
-mod sourcepos;
 #[cfg(test)]
 mod span_tests;
-mod spans;
+
+use weavon_commonmark_cold::{marks, meta, rebase, sourcepos, spans, steps};
 
 use std::borrow::Cow;
 use std::sync::Arc;
 
 use weavon_ast::{Meta, Pandoc};
 use weavon_core::{Context, Extension, Limits, Reader, ReaderOptions, Result, Sources};
-
-/// A count of the work of the parsers in test builds, for tests of the time that inputs need.
-#[cfg(test)]
-pub(crate) mod steps {
-    use std::cell::Cell;
-
-    thread_local! {
-        static COUNT: Cell<u64> = const { Cell::new(0) };
-    }
-
-    /// Adds work units.
-    pub(crate) fn add(units: u64) {
-        COUNT.with(|count| count.set(count.get() + units));
-    }
-
-    /// Returns the work units since the last call and starts a new count.
-    pub(crate) fn take() -> u64 {
-        COUNT.with(|count| count.replace(0))
-    }
-}
-
-/// Outside test builds, the count does nothing.
-#[cfg(not(test))]
-pub(crate) mod steps {
-    /// Does nothing.
-    #[inline(always)]
-    pub(crate) fn add(_units: u64) {}
-}
 
 /// Returns the bytes that end a run of plain text in the inline parse. With
 /// `autolink`, the start of a word ends a run too.

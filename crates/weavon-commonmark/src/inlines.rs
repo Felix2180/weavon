@@ -428,52 +428,7 @@ fn adjacent_run<'a>(all: &'a str, run: &str, next: &str) -> Option<&'a str> {
     all.get(start..end + next.len())
 }
 
-/// Removes the backticks of `tex_math_gfm` math: the same number of backticks at both ends.
-fn strip_math_ticks(content: String) -> String {
-    let lead = content.bytes().take_while(|&b| b == b'`').count();
-    let trail = content.bytes().rev().take_while(|&b| b == b'`').count();
-    if lead > 0 && lead == trail && content.len() > 2 * lead {
-        content
-            .get(lead..content.len() - lead)
-            .map_or(content.clone(), str::to_owned)
-    } else {
-        content
-    }
-}
-
-/// Changes `\\{` to `\{` and `\\}` to `\}` in `tex_math_gfm` inline math, as Pandoc does.
-fn gfm_math_braces(content: &str) -> String {
-    content.replace("\\\\{", "\\{").replace("\\\\}", "\\}")
-}
-
-/// Adds attributes to an inline as `commonmark-pandoc` does. An inline
-/// without attributes goes into a span with the attribute `wrapper="1"`.
-fn add_inline_attrs(pairs: &crate::attrs::Pairs, inline: Inline) -> Inline {
-    use crate::attrs::merge;
-    match inline {
-        Inline::Link(b) => {
-            let (a, c, t) = *b;
-            Inline::link(merge(pairs.clone(), a), c, t)
-        }
-        Inline::Image(b) => {
-            let (a, c, t) = *b;
-            Inline::image(merge(pairs.clone(), a), c, t)
-        }
-        Inline::Span(b) => {
-            let (a, c) = *b;
-            Inline::span(merge(pairs.clone(), a), c)
-        }
-        Inline::Code(b) => {
-            let (a, t) = *b;
-            Inline::code(merge(pairs.clone(), a), t)
-        }
-        other => {
-            let mut all = vec![("wrapper".to_owned(), "1".to_owned())];
-            all.extend(pairs.iter().cloned());
-            Inline::span(merge(all, Attr::default()), vec![other])
-        }
-    }
-}
+use weavon_commonmark_cold::cold_helpers::add_inline_attrs;
 
 impl<'a, 'e> Parser<'a, 'e> {
     fn config(&self) -> &Config {

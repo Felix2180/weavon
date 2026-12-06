@@ -6,7 +6,7 @@
 
 use weavon_core::{Context, FormatSpec};
 
-use crate::parse::{BASE_ROUNDS, ENVIRONMENTS, Parser, ROUNDS_PER_TOKEN, Stop};
+use crate::parse::{BASE_ROUNDS, ENVIRONMENTS, ROUNDS_PER_TOKEN, Stop};
 
 const OPENERS: &[&str] = &[
     "{",
@@ -156,8 +156,9 @@ fn each_unclosed_or_stray_form_ends_without_the_loop_guard() {
         let extensions = FormatSpec::parse(format).extensions().expect("format");
         for input in &cases {
             let mut context = Context::pure();
-            let mut parser = Parser::new(input, extensions, &mut context).expect("parser");
-            if let Err(Stop::Stuck(message)) = parser.document() {
+            let mut parser =
+                crate::parse::new_parser(input, extensions, &mut context).expect("parser");
+            if let Err(Stop::Stuck(message)) = crate::parse::Cold(&mut parser).document() {
                 stuck.push(format!("{format} {input:?}: {message}"));
             }
         }
@@ -171,11 +172,11 @@ fn each_unclosed_or_stray_form_ends_without_the_loop_guard() {
 fn the_guard_stops_a_round_without_progress_and_at_the_budget() {
     let extensions = FormatSpec::parse("latex").extensions().expect("format");
     let mut context = Context::pure();
-    let mut parser = Parser::new("a", extensions, &mut context).expect("parser");
+    let mut parser = crate::parse::new_parser("a", extensions, &mut context).expect("parser");
     assert!(parser.rounds_of_one_loop(1).is_ok());
     assert!(matches!(parser.rounds_of_one_loop(2), Err(Stop::Stuck(_))));
     let mut context = Context::pure();
-    let mut parser = Parser::new("a", extensions, &mut context).expect("parser");
+    let mut parser = crate::parse::new_parser("a", extensions, &mut context).expect("parser");
     let budget = ROUNDS_PER_TOKEN + BASE_ROUNDS;
     assert!(parser.loops_of_one_round(budget).is_ok());
     assert!(matches!(parser.loops_of_one_round(1), Err(Stop::Stuck(_))));

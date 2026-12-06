@@ -1,3 +1,5 @@
+use crate::regex;
+use crate::syntax::{Matcher, Rule};
 use std::collections::BTreeSet;
 
 use super::*;
@@ -15,7 +17,7 @@ const SAMPLE: &str = r#"fn main() { let x = 0x1F + 1.5e3; // comment with words
 fn steps_for(contexts: &str, lists: &str, text: &str) -> Option<usize> {
     let reg = registry(lists, contexts).ok()?;
     let syntax = reg.get("Tiny")?;
-    let mut tk = Tokenizer::new(&reg, syntax, text, 64).ok()?;
+    let mut tk = Tokenizer::new(&reg, crate::regex::COLD_HOOKS, syntax, text, 64).ok()?;
     tk.run(text).ok()?;
     Some(tk.steps)
 }
@@ -192,7 +194,7 @@ fn here_document_steps(syntax: &str, d: usize, l: usize) -> Option<(usize, usize
     let syntax = reg.get(syntax)?;
     let word = "D".repeat(d);
     let text = format!("x <<{word}\n{}{word}\n", "a\n".repeat(l));
-    let mut tk = Tokenizer::new(reg, syntax, &text, 128).ok()?;
+    let mut tk = Tokenizer::new(reg, crate::regex::COLD_HOOKS, syntax, &text, 128).ok()?;
     let lines = tk.run(&text).ok()?;
     let last = lines.last()?.first()?.clone();
     Some((tk.steps, text.len(), last))
@@ -265,7 +267,7 @@ fn regex_budget_keeps_scans_linear() {
         let reg = registry("", &contexts).ok()?;
         let syntax = reg.get("Tiny")?;
         let text = "ab ".repeat(n);
-        let mut tk = Tokenizer::new(&reg, syntax, &text, 128).ok()?;
+        let mut tk = Tokenizer::new(&reg, crate::regex::COLD_HOOKS, syntax, &text, 128).ok()?;
         tk.regex_steps_per_byte = 4;
         let lines = tk.run(&text).ok()?;
         let plain = lines == vec![line(&[(Normal, &text)])];
@@ -286,7 +288,7 @@ fn regex_budget_has_a_margin() {
     for syntax in reg.syntaxes() {
         // A mix of code, comments, strings and markup.
         let text = SAMPLE;
-        let Ok(mut tk) = Tokenizer::new(reg, syntax, text, 128) else {
+        let Ok(mut tk) = Tokenizer::new(reg, crate::regex::COLD_HOOKS, syntax, text, 128) else {
             continue;
         };
         let mut worst = 0f64;
@@ -372,7 +374,7 @@ fn profile_rules() {
         let Some(syntax) = reg.lookup(lang) else {
             continue;
         };
-        let Ok(mut tk) = Tokenizer::new(reg, syntax, &text, 128) else {
+        let Ok(mut tk) = Tokenizer::new(reg, crate::regex::COLD_HOOKS, syntax, &text, 128) else {
             continue;
         };
         tk.regex_steps_per_byte = usize::MAX / 4;
@@ -401,7 +403,7 @@ fn profile_rules() {
 
 fn compare_engines_on(reg: &Registry, lang: &str, text: &str) -> Option<(usize, usize)> {
     let syntax = reg.lookup(lang)?;
-    let mut tk = Tokenizer::new(reg, syntax, text, 128).ok()?;
+    let mut tk = Tokenizer::new(reg, crate::regex::COLD_HOOKS, syntax, text, 128).ok()?;
     tk.compare_engines = Some((0, 0));
     let _ = tk.run(text);
     tk.compare_engines
@@ -453,7 +455,7 @@ fn ordered_search_equals_set_search() {
 fn regex_steps_of(lang: &str, text: &str) -> Option<(usize, Lines)> {
     let reg = Registry::embedded();
     let syntax = reg.lookup(lang)?;
-    let mut tk = Tokenizer::new(reg, syntax, text, 128).ok()?;
+    let mut tk = Tokenizer::new(reg, crate::regex::COLD_HOOKS, syntax, text, 128).ok()?;
     let lines = tk.run(text).ok()?;
     Some((tk.regex_steps, lines))
 }
@@ -552,7 +554,8 @@ fn worst_lines() {
             let reps = 50_000 / start.chars().count().max(1);
             let line = start.repeat(reps);
             let t = std::time::Instant::now();
-            let Ok(mut tk) = Tokenizer::new(reg, syntax, &line, 1000) else {
+            let Ok(mut tk) = Tokenizer::new(reg, crate::regex::COLD_HOOKS, syntax, &line, 1000)
+            else {
                 continue;
             };
             let _ = tk.run(&line);

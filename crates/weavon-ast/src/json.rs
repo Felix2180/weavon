@@ -13,27 +13,28 @@
 //! the error texts of `aeson`. The depth of the values has a limit, so the
 //! decoders cannot overflow the stack.
 
-use std::io;
-
 mod api;
 mod categories;
 mod decode;
-mod encode;
-mod fast;
-mod haskell;
+#[cfg(test)]
+mod fast_tests;
 mod parse;
-mod swar;
-mod validate;
+#[cfg(test)]
+mod validate_tests;
 mod writer;
 
 pub use api::{ApiCompatibility, api_compatibility, from_json_compat, show_version};
-pub use haskell::{show_char, show_double, show_string};
 pub use parse::{
     Entries as JsonEntries, Items as JsonItems, Kind as JsonKind, Tape as JsonTape,
     Value as JsonValue,
 };
-pub use validate::is_canonical_pandoc_json;
+pub use weavon_ast_core::json::{
+    ToJson, is_canonical_pandoc_json, show_char, show_double, show_string, to_json, to_json_writer,
+    value_to_json, write_json,
+};
 pub use writer::{JsonWriter, write_escaped_str};
+
+use weavon_ast_core::json::{encode, fast, haskell, swar};
 
 use crate::Pandoc;
 use parse::ParseError;
@@ -41,12 +42,6 @@ use parse::ParseError;
 /// The depth limit of [`from_json`] and [`value_from_json`]: the largest
 /// number of nested arrays and objects.
 pub const DEFAULT_MAX_DEPTH: usize = 1024;
-
-/// A type that the JSON writer can write: each type of the document model,
-/// and a `Vec` or a slice of them.
-pub trait ToJson: encode::Encode {}
-
-impl<T: encode::Encode + ?Sized> ToJson for T {}
 
 /// A type that the JSON reader can read: each type of the document model,
 /// and a `Vec` of them.
@@ -111,57 +106,20 @@ impl std::fmt::Display for JsonError {
 
 impl std::error::Error for JsonError {}
 
-/// Writes a document as JSON, with the same bytes as `pandoc -t json` and no final newline.
-pub fn to_json(doc: &Pandoc) -> String {
-    // A top-level block gives about 230 to 430 bytes of JSON, so this
-    // capacity saves most of the copies of a growing buffer.
-    let mut out = Vec::with_capacity(doc.blocks.len().saturating_mul(256).max(64));
-    encode::Encode::encode(doc, &mut out);
-    String::from_utf8(out).unwrap_or_default()
-}
-
-/// Writes a part of a document as JSON, for example one block for a filter.
-pub fn value_to_json<T: ToJson + ?Sized>(value: &T) -> String {
-    let mut out = Vec::new();
-    value.encode(&mut out);
-    String::from_utf8(out).unwrap_or_default()
-}
-
-/// Writes a document as JSON to `writer`.
-pub fn write_json<W: io::Write>(doc: &Pandoc, mut writer: W) -> io::Result<()> {
-    to_json_writer(doc, &mut writer)
-}
-
-/// Writes a document as JSON to `writer`, with the bytes of [`to_json`].
-///
-/// The encoder writes pieces of about 64 KiB, so the JSON text of a large
-/// document is never in memory as a whole. Give a buffered writer only when
-/// `writer` is slow for small writes; the pieces are already large.
-///
-/// ```
-/// use weavon_ast::{Block, Inline, Pandoc, json};
-///
-/// let doc = Pandoc {
-///     blocks: vec![Block::Para(vec![Inline::Str("a\"b".into())])],
-///     ..Pandoc::default()
-/// };
-/// let mut bytes = Vec::new();
-/// json::to_json_writer(&doc, &mut bytes).unwrap();
-/// assert_eq!(bytes, json::to_json(&doc).into_bytes());
-/// ```
-pub fn to_json_writer<W: io::Write + ?Sized>(doc: &Pandoc, writer: &mut W) -> io::Result<()> {
-    encode::encode_pandoc_to(doc, writer)
-}
-
 /// Reads a document from JSON, with the depth limit [`DEFAULT_MAX_DEPTH`].
+#[inline]
 pub fn from_json(text: &str) -> Result<Pandoc, JsonError> {
-    value_from_json(text)
+    from_json_with_limit(text, DEFAULT_MAX_DEPTH)
 }
 
 /// Reads a document from JSON. Text with more than `max_depth` levels of
 /// arrays and objects is an error.
+#[inline]
 pub fn from_json_with_limit(text: &str, max_depth: usize) -> Result<Pandoc, JsonError> {
-    value_from_json_with_limit(text, max_depth)
+    if let Some(doc) = fast::decode_pandoc(text, max_depth) {
+        return Ok(doc);
+    }
+    value_from_json_with_limit_cold(text, max_depth)
 }
 
 /// Reads a part of a document from JSON, for example the output of a filter,
@@ -183,6 +141,15 @@ pub fn value_from_json_with_limit<T: FromJson>(
     if let Some(value) = T::decode_text(text, max_depth) {
         return Ok(value);
     }
+    value_from_json_with_limit_cold(text, max_depth)
+}
+
+#[cold]
+#[inline(never)]
+fn value_from_json_with_limit_cold<T: FromJson>(
+    text: &str,
+    max_depth: usize,
+) -> Result<T, JsonError> {
     let (tree, end) = parse::parse(text, max_depth).map_err(JsonError::from_parse)?;
     let value = T::decode(tree.root()).map_err(|error| JsonError {
         message: error.render(),
@@ -298,6 +265,7 @@ mod tests {
     use super::*;
     use crate::{Block, Inline, MetaValue, Text};
     use std::collections::BTreeMap;
+    use std::io;
 
     #[test]
     fn the_streaming_writer_gives_the_bytes_of_to_json_in_pieces() {

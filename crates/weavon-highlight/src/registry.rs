@@ -11,10 +11,8 @@ use crate::token::{SourceLine, TokenType};
 use crate::tokenizer::HighlightError;
 use crate::xml;
 
-/// The grouped streams of compact XML definitions.
-static XML_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/syntax-definitions.zlib"));
-/// The grouped streams of clean-room definitions.
-static CLEAN_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/clean-syntaxes.zlib"));
+/// The grouped streams of pre-compiled binary syntax definitions.
+static SYNTAX_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/syntaxes.zlib"));
 
 type Span = (u16, u16);
 
@@ -181,16 +179,12 @@ impl<'a> Inflight<'a> {
 fn parse_builtin(meta: &BuiltinMeta) -> Option<Syntax> {
     use std::io::Read;
 
-    let path = meta.path();
-    let (blob, ends) = if path.is_empty() {
-        (CLEAN_BLOB, CLEAN_ENDS)
-    } else {
-        (XML_BLOB, XML_ENDS)
-    };
     let group = usize::from(meta.group);
-    let end = *ends.get(group)? as usize;
-    let start = group.checked_sub(1).map_or(0, |prev| ends[prev] as usize);
-    let stream = blob.get(start..end)?;
+    let end = *SYNTAX_ENDS.get(group)? as usize;
+    let start = group
+        .checked_sub(1)
+        .map_or(0, |prev| SYNTAX_ENDS[prev] as usize);
+    let stream = SYNTAX_BLOB.get(start..end)?;
     let mut decoder = flate2::read::ZlibDecoder::new(stream);
     // Read only the prefix needed for this definition.
     std::io::copy(
@@ -200,11 +194,13 @@ fn parse_builtin(meta: &BuiltinMeta) -> Option<Syntax> {
     .ok()?;
     let mut bytes = vec![0; meta.len as usize];
     decoder.read_exact(&mut bytes).ok()?;
-    if path.is_empty() {
-        clean::decode(meta.name(), meta.short_name(), meta.extensions(), &bytes)
-    } else {
-        parse_definition(path, std::str::from_utf8(&bytes).ok()?).ok()
-    }
+    clean::decode(
+        meta.name(),
+        meta.short_name(),
+        meta.path(),
+        meta.extensions(),
+        &bytes,
+    )
 }
 
 #[cfg(test)]
@@ -347,8 +343,14 @@ fn definition_files(dir: &str, names: Vec<String>) -> Result<Vec<String>, String
             files.push(Path::new(dir).join(name).to_string_lossy().into_owned());
         }
     }
-    files.sort();
+    weavon_ast::SortCold::sort_cold(files.as_mut_slice());
     Ok(files)
+}
+
+impl weavon_highlight_core::SyntaxLookup for Registry {
+    fn get(&self, name: &str) -> Option<&Syntax> {
+        Registry::get(self, name)
+    }
 }
 
 impl Registry {
@@ -807,7 +809,7 @@ impl Registry {
             .map(|entry| entry.short_name().to_lowercase())
             .filter(|name| name != "alert")
             .collect();
-        names.sort();
+        weavon_ast::SortCold::sort_cold(names.as_mut_slice());
         names.dedup();
         names
     }
@@ -1159,7 +1161,7 @@ mod tests {
                 let mut stack: Vec<&syntax::Rule> = c.rules.iter().collect();
                 while let Some(r) = stack.pop() {
                     if let syntax::Matcher::RegExpr(re) = &r.matcher
-                        && let Err(e) = re.compiled()
+                        && let Err(e) = re.compiled_with(crate::regex::compile)
                     {
                         failures.push(format!("{} {}: {}: {e}", s.name, c.name, re.source));
                     }

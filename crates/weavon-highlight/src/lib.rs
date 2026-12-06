@@ -11,9 +11,10 @@ mod regex;
 mod registry;
 mod style;
 mod syntax;
-mod token;
 mod tokenizer;
 mod xml;
+
+pub use weavon_highlight_core::token;
 
 pub use html::{
     FormatOptions, HtmlAttributes, HtmlBlock, HtmlInline, HtmlVersion, format_html_block,
@@ -24,7 +25,7 @@ pub use registry::{
     HighlightedCode, MAX_DEFINITION_BYTES, MAX_DEFINITION_FILES, MAX_TOTAL_DEFINITION_BYTES,
     Registry, utf8_message,
 };
-pub use style::{Color, MAX_THEME_BYTES, Style, TokenStyle};
+pub use style::{Color, MAX_THEME_BYTES, Style, TokenStyle, TokenStyleMap};
 pub use syntax::Syntax;
 pub use token::{SourceLine, Token, TokenType};
 pub use tokenizer::{

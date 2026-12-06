@@ -1,6 +1,6 @@
 use super::*;
 
-impl<'a, 'c> Parser<'a, 'c> {
+impl<'a, 'c> Cold<'_, 'a, 'c> {
     pub(super) fn measurement(&mut self, name: &str, out: &mut Inlines) -> R<()> {
         let options = self
             .bracket_tokens()

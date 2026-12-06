@@ -573,11 +573,14 @@ impl CleanSyntax {
     /// Encodes this syntax into a compact binary stream for zlib compression.
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(512);
+        // Header flags: bit 0 = 0 (clean-room metadata).
+        out.push(0);
         put_str(&mut out, &self.added_delims);
         put_str(&mut out, &self.removed_delims);
         put_varint(&mut out, self.lists.len() as u64);
         for (name, words) in &self.lists {
             put_str(&mut out, name);
+            out.push(0);
             let joined = words.join("\0");
             put_str(&mut out, &joined);
         }
@@ -585,9 +588,11 @@ impl CleanSyntax {
         for ctx in &self.contexts {
             put_str(&mut out, &ctx.name);
             out.push(token_byte(ctx.attr));
-            let ctx_flags = u8::from(ctx.fallthrough.is_some())
+            let has_fallthrough = ctx.fallthrough.is_some();
+            let ctx_flags = u8::from(has_fallthrough)
                 | (u8::from(ctx.dynamic) << 1)
-                | (u8::from(ctx.line_empty.is_some()) << 2);
+                | (u8::from(ctx.line_empty.is_some()) << 2)
+                | (u8::from(has_fallthrough) << 3);
             out.push(ctx_flags);
             put_switch(&mut out, &ctx.line_end);
             if let Some(empty) = &ctx.line_empty {
@@ -617,6 +622,7 @@ fn encode_rule(out: &mut Vec<u8>, rule: &CleanRule) {
             then,
             opts,
         } => {
+            let mut column = opts.column;
             match matcher {
                 CleanMatcher::Char(c) => {
                     out.push(0);
@@ -641,7 +647,12 @@ fn encode_rule(out: &mut Vec<u8>, rule: &CleanRule) {
                 }
                 CleanMatcher::Re(s) => {
                     out.push(5);
-                    put_str(out, s);
+                    if let Some(rest) = s.strip_prefix('^') {
+                        column = Some(0);
+                        put_str(out, rest);
+                    } else {
+                        put_str(out, s);
+                    }
                 }
                 CleanMatcher::Kw(s) => {
                     out.push(6);
@@ -665,9 +676,9 @@ fn encode_rule(out: &mut Vec<u8>, rule: &CleanRule) {
                 | (u8::from(opts.dynamic) << 1)
                 | (u8::from(opts.insensitive) << 2)
                 | (u8::from(opts.lookahead) << 3)
-                | (u8::from(opts.column.is_some()) << 4);
+                | (u8::from(column.is_some()) << 4);
             out.push(flags);
-            if let Some(col) = opts.column {
+            if let Some(col) = column {
                 put_varint(out, col as u64);
             }
             put_switch(out, then);

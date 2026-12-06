@@ -15,23 +15,20 @@ mod span_tests;
 mod table;
 mod text;
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use weavon_ast::SortCold as _;
 
-use weavon_ast::walk::walk_inlines_mut;
-use weavon_ast::{Block, Format, Inline, Meta, Pandoc, Text};
+use weavon_ast::{Block, Inline, Meta, Pandoc, Text};
 use weavon_core::shared::{IdentifierSet, auto_identifier};
 use weavon_core::{
     Context, Error, Extension, LogMessage, Reader, ReaderOptions, Result, SourcePos, Sources,
 };
 
 pub use crate::gdocs::{is_google_docs_html, normalize_google_docs_html, unwrap_google_redirect};
-use crate::parse::{NOTE_REF_FORMAT, Parser, Stop};
+use crate::parse::{Parser, Stop};
 pub use crate::readability::{
     MainContentOptions, extract_main_html, read_html_main_content, read_html_main_content_with,
 };
-use weavon_tagsoup::{BorrowedTokenKind, BorrowedTokens, CompactKind, CompactTokens};
 
 /// Returns the reader when the format name is `html`.
 pub fn reader(format: &str) -> Option<Reader> {
@@ -97,7 +94,18 @@ fn read_document(
         canonicalize_compact(input, &mut tokens);
     }
     let extensions = options.extensions;
-    let mut read_iframe = |src: &str, depth| iframes.read(src, options, depth);
+    let mut read_iframe = |src: &str, depth| {
+        iframes.read(
+            src,
+            options,
+            depth,
+            SOURCE_NAME,
+            |input, source, opts, lim, ifr| {
+                read_document(input, source, opts, lim, ifr, false)
+                    .map(|(doc, msgs, _)| (doc, msgs))
+            },
+        )
+    };
     let mut parser = Parser::new(
         input,
         &tokens,
@@ -185,209 +193,9 @@ fn read_document(
     ))
 }
 
-/// Returns the main content of the document. When the tree has `Div`
-/// elements with the role `main`, Pandoc keeps only them: the content of one
-/// such element that has no identifier and no class, or the elements.
-fn main_content(mut blocks: Vec<Block>) -> Vec<Block> {
-    let mut mains: Vec<Block> = Vec::new();
-    take_mains(&mut blocks, &mut mains);
-    match mains.len() {
-        0 => blocks,
-        1 => match mains.pop() {
-            Some(Block::Div(b)) if b.0.id.is_empty() && b.0.classes.is_empty() => b.1,
-            Some(main) => vec![main],
-            None => blocks,
-        },
-        _ => mains,
-    }
-}
-
-/// Moves each outermost `Div` with the role `main` out of `blocks`, in
-/// document order. The depth of the tree is below the nesting limit.
-fn take_mains(blocks: &mut [Block], mains: &mut Vec<Block>) {
-    for block in blocks {
-        if matches!(block, Block::Div(b) if b.0.get("role") == Some("main")) {
-            mains.push(std::mem::replace(block, Block::HorizontalRule));
-            continue;
-        }
-        match block {
-            Block::BlockQuote(inner) => take_mains(inner, mains),
-            Block::Div(b) => {
-                let (_, inner) = &mut **b;
-                take_mains(inner, mains)
-            }
-            Block::Figure(b) => {
-                let (_, caption, inner) = &mut **b;
-                take_mains(&mut caption.long, mains);
-                take_mains(inner, mains);
-            }
-            Block::BulletList(items) => {
-                for item in items {
-                    take_mains(item, mains);
-                }
-            }
-            Block::OrderedList(b) => {
-                let (_, items) = &mut **b;
-                for item in items {
-                    take_mains(item, mains);
-                }
-            }
-            Block::DefinitionList(items) => {
-                for definition in items.iter_mut().flat_map(|(_, definitions)| definitions) {
-                    take_mains(definition, mains);
-                }
-            }
-            Block::Table(table) => {
-                take_mains(&mut table.caption.long, mains);
-                let bodies = table.bodies.iter_mut();
-                let rows = table
-                    .head
-                    .rows
-                    .iter_mut()
-                    .chain(bodies.flat_map(|body| body.head.iter_mut().chain(body.body.iter_mut())))
-                    .chain(table.foot.rows.iter_mut());
-                for cell in rows.flat_map(|row| row.cells.iter_mut()) {
-                    take_mains(&mut cell.content, mains);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Makes the names of tags and attributes canonical on `BorrowedTokens`
-/// (used by readability extraction).
-pub(crate) fn canonicalize(tokens: &mut BorrowedTokens<'_>) {
-    let lower = |text: &str| -> String {
-        text.chars()
-            .map(|c| {
-                let mut lowered = c.to_lowercase();
-                match (lowered.next(), lowered.next()) {
-                    (Some(single), None) => single,
-                    _ if c == '\u{130}' => 'i',
-                    _ => c,
-                }
-            })
-            .collect()
-    };
-    let canonical = |text: &str| text.bytes().all(|b| b < 128 && !b.is_ascii_uppercase());
-    let canonical_tag = |name: &str| {
-        name.bytes()
-            .all(|b| b < 128 && !b.is_ascii_uppercase() && b != b':')
-    };
-    for token in &mut tokens.tokens {
-        match &mut token.kind {
-            BorrowedTokenKind::Open(name, attr_range) => {
-                if let Some(declaration) = name.strip_prefix('!') {
-                    if !declaration
-                        .bytes()
-                        .all(|b| b.is_ascii() && !b.is_ascii_lowercase())
-                    {
-                        *name = std::borrow::Cow::Owned(format!("!{}", declaration.to_uppercase()));
-                    }
-                } else {
-                    if !canonical_tag(name) {
-                        let lowered = lower(name);
-                        *name = std::borrow::Cow::Owned(match lowered.rsplit_once(':') {
-                            Some((_, local)) => local.to_owned(),
-                            None => lowered,
-                        });
-                    }
-                    if let Some(attrs) = tokens.attrs.get_mut(attr_range.as_range()) {
-                        for (key, _) in attrs {
-                            if !canonical(key) {
-                                *key = std::borrow::Cow::Owned(lower(key));
-                            }
-                        }
-                    }
-                }
-            }
-            BorrowedTokenKind::Close(name) => {
-                if !canonical_tag(name) {
-                    let lowered = lower(name);
-                    *name = std::borrow::Cow::Owned(match lowered.rsplit_once(':') {
-                        Some((_, local)) => local.to_owned(),
-                        None => lowered,
-                    });
-                }
-            }
-            BorrowedTokenKind::Text(_) | BorrowedTokenKind::Comment(_) => {}
-        }
-    }
-}
-
-/// Makes the names of tags and attributes canonical, as Pandoc does: lower
-/// case, a declaration name in upper case, and no namespace prefix on a tag.
-fn canonicalize_compact(input: &str, tokens: &mut CompactTokens) {
-    // The simple lower case of Unicode, as `toLower` of Haskell. U+0130 is
-    // the one letter whose full lower case has two characters.
-    let lower = |text: &str| -> String {
-        text.chars()
-            .map(|c| {
-                let mut lowered = c.to_lowercase();
-                match (lowered.next(), lowered.next()) {
-                    (Some(single), None) => single,
-                    _ if c == '\u{130}' => 'i',
-                    _ => c,
-                }
-            })
-            .collect()
-    };
-    let canonical = |text: &str| text.bytes().all(|b| b < 128 && !b.is_ascii_uppercase());
-    let canonical_tag = |name: &str| {
-        name.bytes()
-            .all(|b| b < 128 && !b.is_ascii_uppercase() && b != b':')
-    };
-    let tok_len = tokens.tokens.len();
-    for i in 0..tok_len {
-        let tok = tokens.tokens[i];
-        match tok.kind() {
-            CompactKind::Open => {
-                let name = tokens.resolve(input, tok.text);
-                if let Some(declaration) = name.strip_prefix('!') {
-                    if !declaration
-                        .bytes()
-                        .all(|b| b.is_ascii() && !b.is_ascii_lowercase())
-                    {
-                        let upper = format!("!{}", declaration.to_uppercase());
-                        tokens.tokens[i].text = tokens.push_arena(&upper);
-                    }
-                } else {
-                    if !canonical_tag(name) {
-                        let lowered = lower(name);
-                        let target = match lowered.rsplit_once(':') {
-                            Some((_, local)) => local,
-                            None => lowered.as_str(),
-                        };
-                        tokens.tokens[i].text = tokens.push_arena(target);
-                    }
-                    let range = tok.attr_range().as_range();
-                    for j in range {
-                        if let Some(attr) = tokens.attrs.get(j).copied() {
-                            let key = tokens.resolve(input, attr.key);
-                            if !canonical(key) {
-                                let lowered = lower(key);
-                                tokens.attrs[j].key = tokens.push_arena(&lowered);
-                            }
-                        }
-                    }
-                }
-            }
-            CompactKind::Close => {
-                let name = tokens.resolve(input, tok.text);
-                if !canonical_tag(name) {
-                    let lowered = lower(name);
-                    let target = match lowered.rsplit_once(':') {
-                        Some((_, local)) => local,
-                        None => lowered.as_str(),
-                    };
-                    tokens.tokens[i].text = tokens.push_arena(target);
-                }
-            }
-            CompactKind::Text | CompactKind::Comment => {}
-        }
-    }
-}
+use weavon_html_reader_cold::post::{
+    canonicalize_compact, heading_owners, main_content, resolve_notes,
+};
 
 /// Calls `f` for each block of `blocks`, children first, in the order of
 /// `walk_blocks_mut`. It does not read the inlines: before `resolve_notes`
@@ -446,101 +254,8 @@ fn walk_blocks_only(blocks: &mut [Block], f: &mut impl FnMut(&mut Block)) {
     }
 }
 
-/// Puts the content of each note at its reference.
-fn resolve_notes(
-    blocks: &mut Vec<Block>,
-    notes: Vec<(Text, Vec<Block>, std::ops::Range<usize>)>,
-    position: &dyn Fn(usize) -> SourcePos,
-    missing: &mut Vec<(usize, LogMessage)>,
-) {
-    let mut table: HashMap<Text, Vec<Block>> = HashMap::new();
-    for (id, mut content, _) in notes {
-        // A note is not read a second time, so a reference inside a note is empty.
-        walk_inlines_mut(&mut content, |inline| {
-            if matches!(inline, Inline::RawInline(b) if b.0.0 == NOTE_REF_FORMAT) {
-                *inline = Inline::Note(Vec::new());
-            }
-        });
-        // The last note with an identifier wins.
-        table.insert(id, content);
-    }
-    walk_inlines_mut(blocks, |inline| {
-        let Inline::RawInline(b) = inline else {
-            return;
-        };
-        let (Format(format), reference) = &**b;
-        if format != NOTE_REF_FORMAT {
-            return;
-        }
-        let (id, index) = reference
-            .split_once('\u{0}')
-            .unwrap_or((reference.as_str(), ""));
-        let content = match table.get(id) {
-            Some(content) => content.clone(),
-            None => {
-                let index = index.parse::<usize>().unwrap_or(0);
-                missing.push((
-                    index,
-                    LogMessage::ReferenceNotFound(weavon_ast::Text::new(id), position(index)),
-                ));
-                Vec::new()
-            }
-        };
-        *inline = Inline::Note(content);
-    });
-}
-
-/// The container of each of `count` headings: `None` for the document,
-/// `Some(k + 1)` for the note with the k-th heading range. The first range
-/// that holds a heading owns it: a note inside a note comes first. A range
-/// that reaches past the headings owns none. Each heading gets its owner
-/// once, so nested ranges do not visit it again.
-fn heading_owners(
-    count: usize,
-    ranges: impl Iterator<Item = std::ops::Range<usize>>,
-) -> Vec<Option<usize>> {
-    let mut owner = vec![None; count];
-    // `next[i]` leads to the first heading at or after `i` without an owner.
-    let mut next: Vec<usize> = (0..=count).collect();
-    for (index, range) in ranges.enumerate() {
-        if range.start > range.end || range.end > count {
-            continue;
-        }
-        let mut at = without_owner(&mut next, range.start);
-        while at < range.end.min(count) {
-            if let Some(slot) = owner.get_mut(at) {
-                *slot = Some(index + 1);
-            }
-            if let Some(slot) = next.get_mut(at) {
-                *slot = at + 1;
-            }
-            at = without_owner(&mut next, at + 1);
-        }
-    }
-    owner
-}
-
-/// Follows `next` from `at` to an index that leads to itself, and makes
-/// each index of the path lead there directly.
-fn without_owner(next: &mut [usize], at: usize) -> usize {
-    let mut root = at;
-    while let Some(&step) = next.get(root).filter(|step| **step != root) {
-        #[cfg(test)]
-        OWNER_STEPS.with(|steps| steps.set(steps.get() + 1));
-        root = step;
-    }
-    let mut at = at;
-    while at != root {
-        let Some(slot) = next.get_mut(at) else { break };
-        at = std::mem::replace(slot, root);
-    }
-    root
-}
-
 #[cfg(test)]
-thread_local! {
-    static OWNER_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
+use weavon_html_reader_cold::post::OWNER_STEPS;
 
 #[derive(Default)]
 struct FxHasher(u64);

@@ -1,21 +1,5 @@
 use super::*;
 
-/// The rest of a line after an HTML element is read in a loop, not by a
-/// new level of recursion for each element of the line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum RestHandoff {
-    Off,
-    /// `rest_as_lines` calls `block_at` for the rest of a line.
-    Armed,
-    /// That `block_at` calls `html_block` for its first line.
-    Html,
-    /// That element ends before more text of line `line` of the slice: the
-    /// last `len` bytes of its text.
-    Deferred {
-        line: usize,
-        len: usize,
-    },
-}
 /// Makes a line from `rest`, the end of `lines[at]`, that shares its text
 /// when it can: a cache keyed by the shared text then knows the line.
 fn rest_line(lines: &[Ln], at: usize, rest: &str, n: u32) -> Ln {
@@ -24,7 +8,7 @@ fn rest_line(lines: &[Ln], at: usize, rest: &str, n: u32) -> Ln {
         .map_or_else(|| Ln::new(rest, n), |line| line.tail(rest, n))
 }
 
-impl Parser {
+impl Cold<'_> {
     /// Ends the paragraph of `lines` at the byte offset `k` of its text, where
     /// a block tag or raw TeX of a block starts, and reads it and the rest
     /// as blocks.
@@ -181,7 +165,7 @@ impl Parser {
         if !BLOCK_TAGS.contains(&name.as_str()) {
             return Ok(None);
         }
-        if first.indent() > 0 && !html::is_mid_line_block_tag_name(s) {
+        if first.indent() > 0 && !is_mid_line_block_tag_name(s) {
             return Ok(None);
         }
         let Some(tag_len) = html_tag_len(text) else {
@@ -231,9 +215,9 @@ impl Parser {
                     Some(k) => tag.len() - k - 1,
                     None => open_byte + tag_len,
                 };
-                let mut raw_ends = std::mem::take(&mut self.raw_ends);
+                let mut raw_ends = std::mem::take(&mut self.cold_state_mut().raw_ends);
                 let end = raw_ends.end(lines, (0, open_byte), (tag_lines, body_byte), &name);
-                self.raw_ends = raw_ends;
+                self.cold_state_mut().raw_ends = raw_ends;
                 end
             };
             let Some((end_line, end_byte)) = end else {

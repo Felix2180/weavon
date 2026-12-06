@@ -130,15 +130,13 @@ impl Html<'_> {
             && attr.attributes.is_empty()
             && attr.classes.len() <= 1
         {
-            match attr
+            let class = attr
                 .classes
                 .first()
                 .map(Text::as_str)
-                .filter(|c| !c.is_empty())
-            {
-                Some(class) => self.open_str("pre", &[("class", class)]),
-                None => self.out.text_sized("<pre>", 5),
-            }
+                .filter(|c| !c.is_empty());
+            weavon_html_core::write_plain_code_block_fast(&mut self.out, class, &code);
+            return Ok(());
         } else {
             let mut attrs = self.attrs(attr);
             attrs.extend(extra);
@@ -645,7 +643,29 @@ impl Html<'_> {
 
     fn list_items(&mut self, items: &[Vec<Block>], depth: usize) -> Result<()> {
         let no_li_class = !(self.incremental && self.revealjs());
-        for item in items {
+        let start = if no_li_class
+            && self.slides.is_none()
+            && !self.obfuscating
+            && depth + 3 < self.max_depth
+        {
+            let cfg = weavon_html_core::FastInlineConfig {
+                wraps: self.wraps(),
+                can_nest: depth + 3 < self.max_depth,
+                html5: self.html5(),
+                in_link: self.in_link,
+                in_cite: self.in_cite,
+                plain_fragment_ok: !self.revealjs() && self.options.identifier_prefix.is_empty(),
+            };
+            weavon_html_core::try_render_plain_list_items_fast(
+                &mut self.out,
+                items,
+                cfg,
+                !self.incremental && depth + 5 < self.max_depth,
+            )
+        } else {
+            0
+        };
+        for item in &items[start..] {
             self.out.cr();
             if no_li_class
                 && self.slides.is_none()

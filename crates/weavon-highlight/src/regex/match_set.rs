@@ -28,6 +28,8 @@ pub(super) const MAX_EXEC_STACK: usize = 384 * 1024;
 pub(super) const SIZE_LIMIT: usize = 2000;
 
 /// Finds a match within the work budget and returns the number of steps used.
+#[cold]
+#[inline(never)]
 pub(crate) fn match_budgeted(
     groups: &HashMap<usize, Regex>,
     re: &Regex,
@@ -297,8 +299,7 @@ impl MatchSet {
     }
 
     fn from_vec(mut items: Vec<Match>) -> MatchSet {
-        // The sort is adaptive, so input that is already sorted costs O(n).
-        items.sort();
+        weavon_ast::SortCold::sort_cold(items.as_mut_slice());
         items.dedup();
         MatchSet(items)
     }

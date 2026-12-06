@@ -1,6 +1,6 @@
 use super::*;
 
-impl<'a, 'c> Parser<'a, 'c> {
+impl<'a, 'c> Cold<'_, 'a, 'c> {
     pub(super) fn tabular_environment(&mut self, name: &str, blocks: &mut Vec<Block>) -> R<()> {
         if name != "tabular" && name != "longtable" {
             self.argument_tokens();
@@ -94,10 +94,11 @@ impl<'a, 'c> Parser<'a, 'c> {
 
     fn number_float(&mut self, kind: usize, label: &str) {
         if !label.is_empty() {
-            let count = &mut self.float_counts[kind];
-            *count += 1;
+            self.float_counts[kind] += 1;
+            let count = self.float_counts[kind];
+            let sec0 = self.sections[0];
             self.section_numbers
-                .insert(label.into(), theorem::numbered(self.sections[0], *count));
+                .insert(label.into(), theorem::numbered(sec0, count));
         }
     }
 

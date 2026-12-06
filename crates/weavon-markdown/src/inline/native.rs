@@ -5,11 +5,11 @@
 use super::*;
 use crate::native::{Embed, critic_span, is_tag_char, is_tag_name, tag_span};
 
-impl Inl<'_, '_> {
+impl ColdInl<'_, '_, '_> {
     /// Parses an Obsidian embed `![[target#heading|alias]]` at the current
     /// position (`x_embeds`). The text must be on one line and have no other
     /// bracket.
-    pub(super) fn embed(&mut self, out: &mut Vec<Inline>) -> bool {
+    pub(crate) fn embed(&mut self, out: &mut Vec<Inline>) -> bool {
         if !self.starts_with("![[") {
             return false;
         }
@@ -38,7 +38,7 @@ impl Inl<'_, '_> {
 
     /// Parses an Obsidian tag `#name` at the current position (`x_tags`). A
     /// tag starts the text or follows white space, and it is not in a link.
-    pub(super) fn tag(&mut self, out: &mut Vec<Inline>) -> bool {
+    pub(crate) fn tag(&mut self, out: &mut Vec<Inline>) -> bool {
         if self.in_link || !self.prev().is_none_or(char::is_whitespace) {
             return false;
         }
@@ -67,7 +67,7 @@ impl Inl<'_, '_> {
     /// `{~~old~>new~~}`, `{==highlight==}` or `{>>comment<<}`. An element
     /// with no closer is no element. A closer with a backslash before it,
     /// or in a code span, closes nothing.
-    pub(super) fn critic(&mut self, out: &mut Vec<Inline>) -> bool {
+    pub(crate) fn critic(&mut self, out: &mut Vec<Inline>) -> bool {
         let (Some(b1), Some(b2)) = (self.s.byte(self.i + 1), self.s.byte(self.i + 2)) else {
             return false;
         };
@@ -113,7 +113,7 @@ impl Inl<'_, '_> {
             {
                 return result;
             }
-            let result = inl.scan_critic_closer(mark, from);
+            let result = ColdInl(inl).scan_critic_closer(mark, from);
             tables
                 .borrow_mut()
                 .critic_closers

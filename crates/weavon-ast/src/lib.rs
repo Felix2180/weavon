@@ -42,7 +42,6 @@
 //! permits 16384 levels.
 
 pub mod callout;
-mod case_fold;
 pub mod diff;
 mod drop;
 pub mod json;
@@ -50,10 +49,9 @@ pub mod sort;
 pub mod source;
 #[cfg(test)]
 mod type_tests;
-mod types;
-pub mod ucd;
+pub use weavon_ast_core::ucd;
 pub mod walk;
 
 pub use drop::{DropDeep, drop_deep};
 pub use sort::SortCold;
-pub use types::*;
+pub use weavon_ast_core::*;

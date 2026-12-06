@@ -1,76 +1,5 @@
 use super::*;
 
-/// The expansion depth at which Weavon stops a macro as a loop.
-pub(crate) const MAX_EXPANSION_DEPTH: u32 = 100;
-/// The longest optional argument of `\cites` that the lookahead accepts.
-pub(super) const MAX_OPTION_TOKENS: usize = 256;
-/// The number of tokens that all macro expansions together can make is
-/// `Limits::max_macro_expansions` and `EXPANDED_PER_INPUT_TOKEN` for each
-/// token of the input, so that a long document with a common macro reads,
-/// and a macro that doubles stops in time linear in the input.
-pub(crate) const EXPANDED_PER_INPUT_TOKEN: usize = 20;
-/// The step budget: the rounds of all parser loops together stay below
-/// `ROUNDS_PER_TOKEN` rounds for each token of the input and of the
-/// expansions, plus `BASE_ROUNDS`.
-pub(crate) const ROUNDS_PER_TOKEN: usize = 64;
-pub(crate) const BASE_ROUNDS: usize = 100_000;
-/// The tokens that all live copies of rules that read a copy (a table
-/// cell, an argument) hold together stay below `COPIES_PER_TOKEN` for each
-/// token of the input and of the expansions, plus `BASE_COPIES`. A deeper
-/// nesting of copies stops with the depth error, so that the memory stays
-/// linear in the input.
-pub(crate) const COPIES_PER_TOKEN: usize = 1;
-pub(crate) const BASE_COPIES: usize = 50_000;
-
-#[derive(Debug, Clone)]
-pub(super) struct Macro {
-    pub(super) parameters: usize,
-    pub(super) default: Option<Vec<Tok>>,
-    pub(super) signature: Option<Arc<Signature>>,
-    pub(super) body: Arc<[Tok]>,
-    /// The parameter text of a `\def` with delimiters: the tokens before
-    /// the first parameter, then the delimiter after each parameter (empty
-    /// for an undelimited one). Empty for a macro without delimiters.
-    pub(super) delimiters: Option<Arc<Delimiters>>,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct Delimiters {
-    pub(super) id: usize,
-    pub(super) chunks: Vec<Delimiter>,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct Delimiter {
-    pub(super) tokens: Vec<Tok>,
-    pub(super) prefix: Vec<usize>,
-}
-
-impl Delimiter {
-    pub(super) fn new(tokens: Vec<Tok>) -> Self {
-        let mut prefix = vec![0; tokens.len()];
-        let mut length = 0;
-        for index in 1..tokens.len() {
-            let kind = tokens[index].kind();
-            while length > 0 && tokens[length].kind() != kind {
-                length = prefix[length - 1];
-            }
-            if tokens[length].kind() == kind {
-                length += 1;
-            }
-            prefix[index] = length;
-        }
-        Self { tokens, prefix }
-    }
-
-    fn advance(&self, mut length: usize, kind: Kind) -> usize {
-        while length > 0 && self.tokens[length].kind() != kind {
-            length = self.prefix[length - 1];
-        }
-        length + usize::from(self.tokens[length].kind() == kind)
-    }
-}
-
 struct DelimitedMatch {
     pub(super) arguments: Vec<Vec<Tok>>,
     pub(super) consumed: usize,
@@ -81,30 +10,6 @@ enum DelimiterMiss {
     Mismatch,
     End(usize),
     Paragraph,
-}
-
-/// The macros and the environment macros that definitions made, kept
-/// between two parsers (`crate::raw::Macros`).
-#[derive(Debug, Default)]
-pub(crate) struct MacroState {
-    pub(super) macros: Scoped<Macro>,
-    pub(super) environments: Scoped<EnvironmentMacro>,
-    pub(super) pool: TextPool,
-}
-
-impl MacroState {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.macros.is_empty() && self.environments.is_empty()
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct EnvironmentMacro {
-    pub(super) parameters: usize,
-    pub(super) default: Option<Vec<Tok>>,
-    pub(super) signature: Option<Arc<Signature>>,
-    pub(super) begin: Vec<Tok>,
-    pub(super) end: Vec<Tok>,
 }
 
 fn intern_slice(tokens: &mut [Tok], input: &str, pool: &mut TextPool) -> Result<(), SpanLimit> {
@@ -148,7 +53,14 @@ fn remap_arc_slice(
     Ok(())
 }
 
-impl Macro {
+use super::xparse::SignatureExt;
+
+trait MacroExt {
+    fn intern(&mut self, input: &str, pool: &mut TextPool) -> Result<(), SpanLimit>;
+    fn remap(&mut self, arena_delta: u32, code_delta: u32) -> Result<(), SpanLimit>;
+}
+
+impl MacroExt for Macro {
     fn intern(&mut self, input: &str, pool: &mut TextPool) -> Result<(), SpanLimit> {
         if let Some(default) = &mut self.default {
             intern_slice(default, input, pool)?;
@@ -184,7 +96,12 @@ impl Macro {
     }
 }
 
-impl EnvironmentMacro {
+trait EnvironmentMacroExt {
+    fn intern(&mut self, input: &str, pool: &mut TextPool) -> Result<(), SpanLimit>;
+    fn remap(&mut self, arena_delta: u32, code_delta: u32) -> Result<(), SpanLimit>;
+}
+
+impl EnvironmentMacroExt for EnvironmentMacro {
     fn intern(&mut self, input: &str, pool: &mut TextPool) -> Result<(), SpanLimit> {
         if let Some(default) = &mut self.default {
             intern_slice(default, input, pool)?;
@@ -210,32 +127,7 @@ impl EnvironmentMacro {
     }
 }
 
-/// Returns `true` if a control word starting with `(b0, b1)` (with length >= 5)
-/// can match any built-in expandable command in `expand_slow` when `flags` is
-/// empty and no user macros or user environments match.
-#[inline(always)]
-pub(super) fn is_builtin_expandable_prefix(b0: u8, b1: u8) -> bool {
-    matches!(
-        (b0, b1),
-        (b'b', b'g')
-            | (b'e', b'g' | b'x')
-            | (b'x', b's')
-            | (b'i', b'f' | b'n')
-            | (b'n', b'e')
-            | (b't', b'o')
-            | (b'd', b'i')
-            | (b'f', b'p')
-            | (b's', b'k')
-            | (b'B', b'o')
-            | (b'E', b'x')
-            | (b'I', b'f')
-            | (b'P', b'r')
-            | (b'S', b'h')
-            | (b'U', b's')
-    )
-}
-
-impl<'a, 'c> Parser<'a, 'c> {
+impl<'a, 'c> Cold<'_, 'a, 'c> {
     /// Gives the parser the macros of `state`.
     pub(crate) fn set_macro_state(&mut self, mut state: MacroState) -> R<()> {
         if state.is_empty() {
@@ -272,17 +164,18 @@ impl<'a, 'c> Parser<'a, 'c> {
         if self.macros.is_empty() && self.environments.is_empty() {
             return Ok(MacroState::default());
         }
-        let input = self.input;
-        let pool = &mut self.pool;
+        let p = &mut *self.0;
+        let input = p.input;
+        let pool = &mut p.pool;
         let mut err = None;
-        self.macros.for_each_mut(|m| {
+        p.macros.for_each_mut(|m| {
             if err.is_none()
                 && let Err(e) = m.intern(input, pool)
             {
                 err = Some(e);
             }
         });
-        self.environments.for_each_mut(|e| {
+        p.environments.for_each_mut(|e| {
             if err.is_none()
                 && let Err(e) = e.intern(input, pool)
             {
@@ -293,9 +186,9 @@ impl<'a, 'c> Parser<'a, 'c> {
             return Err(e.into());
         }
         Ok(MacroState {
-            macros: std::mem::take(&mut self.macros),
-            environments: std::mem::take(&mut self.environments),
-            pool: std::mem::take(&mut self.pool),
+            macros: std::mem::take(&mut p.macros),
+            environments: std::mem::take(&mut p.environments),
+            pool: std::mem::take(&mut p.pool),
         })
     }
 
@@ -359,7 +252,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     pub(crate) fn field_inlines(&mut self, options: FieldOptions) -> R<Vec<Inline>> {
         self.field = Some(options);
         self.skip_spaces();
-        while let Some(name) = self.field_definition_name() {
+        while let Some(name) = self.as_ref().field_definition_name() {
             self.consume_field_definition(&name)?;
             self.skip_spaces();
         }
@@ -371,66 +264,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         Ok(result)
     }
 
-    /// Fast soundness-preserving check that a `Kind::Word` token's bytes cannot
-    /// trigger any branch of `expand_slow`, bypassing the slow macro lookup path.
-    #[inline]
-    pub(super) fn word_bytes_cannot_expand(&self, bytes: &[u8]) -> bool {
-        if !self.flags.is_empty() {
-            return false;
-        }
-        if bytes.len() < 2 || bytes[0] != b'\\' {
-            return false;
-        }
-        let w = &bytes[1..];
-        let b0 = w[0];
-        if !self.macros.is_empty() && self.macros.may_contain_byte(b0) {
-            return false;
-        }
-        if !self.environments.is_empty() && matches!(b0, b'b' | b'e') {
-            return false;
-        }
-        w.len() < 5 || !is_builtin_expandable_prefix(b0, w[1])
-    }
-
-    /// Fast soundness-preserving check that a `Kind::Word` token cannot trigger
-    /// any branch of `expand_slow`, bypassing the slow macro lookup path.
-    #[inline]
-    fn word_cannot_expand(&self, tok: &Tok) -> bool {
-        self.word_bytes_cannot_expand(tok.text(self.input, &self.pool).as_bytes())
-    }
-
-    /// Expands macros until the next token is not a macro.
-    #[inline]
-    pub(super) fn expand(&mut self) -> R<()> {
-        let Some(tok) = self.peek_raw() else {
-            return Ok(());
-        };
-        if tok.frozen {
-            return Ok(());
-        }
-        match tok.tag() {
-            KindTag::Word => {
-                if self.word_cannot_expand(tok) {
-                    return Ok(());
-                }
-                self.expand_slow()
-            }
-            KindTag::Symbol
-                if !self.macros.is_empty() && self.extensions.contains(Extension::LatexMacros) =>
-            {
-                let p = tok.raw_payload();
-                let b = if p < 128 { p as u8 } else { 127 };
-                if self.macros.may_contain_byte(b) {
-                    self.expand_slow()
-                } else {
-                    Ok(())
-                }
-            }
-            _ => Ok(()),
-        }
-    }
-
-    fn expand_slow(&mut self) -> R<()> {
+    pub(super) fn expand_slow(&mut self) -> R<()> {
         let macros = self.extensions.contains(Extension::LatexMacros);
         let mut rounds = Rounds::default();
         let mut expanded_any = false;
@@ -1134,11 +968,8 @@ impl<'a, 'c> Parser<'a, 'c> {
         if !text.contains('\\') || self.macros.is_empty() {
             return Ok(text);
         }
-        let tokens = tokenize_into_arena(
-            &text,
-            &mut self.pool,
-            self.extensions.contains(Extension::LiterateHaskell),
-        )?;
+        let lhs = self.extensions.contains(Extension::LiterateHaskell);
+        let tokens = tokenize_into_arena(&text, &mut self.pool, lhs)?;
         let expanded = self.expand_tokens(tokens.clone())?;
         if expanded.len() == tokens.len()
             && expanded

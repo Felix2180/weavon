@@ -11,12 +11,14 @@ authors.workspace = true
 
 [dependencies]
 weavon-ast = { workspace = true }
+weavon-commonmark-cold = { workspace = true }
 weavon-core = { workspace = true }
-weavon-yaml = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
 toml = { workspace = true }
+weavon-commonmark-cold = { workspace = true, features = ["test-hooks"] }
+weavon-yaml = { workspace = true }
 
 [lints]
 workspace = true

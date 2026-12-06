@@ -1,0 +1,20 @@
+[package]
+name = "weavon-layout-core"
+description = "Hot streaming layout sink and Unicode display-width helpers for Weavon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme.workspace = true
+
+[features]
+# Exposes test-only table constants for weavon-layout's oracle tests.
+test-hooks = []
+
+[dependencies]
+
+[lints]
+workspace = true

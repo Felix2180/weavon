@@ -473,7 +473,7 @@ trait DiffHash {
 
 impl DiffHash for Format {
     fn diff_hash<H: Hasher>(&self, state: &mut H) {
-        crate::case_fold::hash_case_fold(self.as_str(), state);
+        weavon_ast_core::case_fold::hash_case_fold(self.as_str(), state);
     }
 }
 

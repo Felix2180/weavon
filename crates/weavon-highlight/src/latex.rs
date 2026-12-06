@@ -5,19 +5,6 @@ use crate::html::FormatOptions;
 use crate::style::{Style, is_haskell_space};
 use crate::token::{SourceLine, TokenType};
 
-impl TokenType {
-    /// The name of the LaTeX macro of the token type, without the
-    /// backslash.
-    ///
-    /// ```
-    /// use weavon_highlight::TokenType;
-    /// assert_eq!(TokenType::Keyword.latex_macro(), "KeywordTok");
-    /// ```
-    pub fn latex_macro(self) -> String {
-        format!("{}Tok", self.name())
-    }
-}
-
 /// Formats lines as inline LaTeX code, as skylighting's `formatLaTeXInline`
 /// does: `\VERB|...|`. The options have no effect, and Pandoc puts no label
 /// for an identifier.
@@ -178,7 +165,7 @@ pub fn style_latex_macros(style: &Style) -> String {
         .iter()
         .map(|token_type| macro_definition(style, *token_type))
         .collect();
-    macros.sort();
+    weavon_ast::SortCold::sort_cold(macros.as_mut_slice());
     lines.extend(macros);
     lines.join("\n")
 }

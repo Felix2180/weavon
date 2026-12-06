@@ -10,7 +10,6 @@
 
 mod beamer;
 mod blocks;
-mod escape;
 mod highlight;
 mod inlines;
 mod lang;
@@ -35,6 +34,8 @@ use weavon_core::{
 use weavon_layout::Tape;
 
 use crate::sink::LatexSink;
+
+use weavon_latex_core::escape;
 
 pub use escape::{StringContext, escape_uri, string_to_latex, to_label};
 
@@ -72,7 +73,7 @@ pub fn inlines_to_doc(
     }
     let doc = result.map(|()| {
         let out = std::mem::replace(&mut writer.out, LatexSink::recorder());
-        out.into_tape().to_doc()
+        weavon_layout::tape_to_doc(&out.into_tape())
     });
     for warning in writer.warnings {
         context.report(warning);
@@ -195,7 +196,7 @@ fn check_layout(tape: &Tape, text: &str, width: Option<usize>) {
         "the live layout differs"
     );
     assert_eq!(
-        tape.to_doc().render(width),
+        weavon_layout::tape_to_doc(tape).render(width),
         text,
         "the streaming layout differs from the layout of the document"
     );

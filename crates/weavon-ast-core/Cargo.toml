@@ -1,0 +1,17 @@
+[package]
+name = "weavon-ast-core"
+description = "Hot Pandoc AST types, traversal, Unicode categories, and fast JSON codec for Weavon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme.workspace = true
+
+[dependencies]
+compact_str = { workspace = true }
+
+[lints]
+workspace = true

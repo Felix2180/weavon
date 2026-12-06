@@ -1,9 +1,10 @@
 //! Highlight styles: colours and fonts for each token type, the built-in
 //! styles, and the KDE theme JSON form of a style.
 
-use std::collections::BTreeMap;
 use std::fmt;
+use std::ops::Index;
 
+use weavon_ast::SortCold as _;
 use weavon_ast::json::{DEFAULT_MAX_DEPTH, JsonKind, JsonValue, JsonWriter, parse_value};
 
 use crate::token::TokenType;
@@ -151,6 +152,78 @@ impl TokenStyle {
     }
 }
 
+/// Fixed-size map from [`TokenType`] to [`TokenStyle`], avoiding `BTreeMap`
+/// heap allocations and monomorphizations for the 31 token variants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TokenStyleMap {
+    entries: [Option<TokenStyle>; TokenType::ALL.len()],
+}
+
+impl TokenStyleMap {
+    /// Creates an empty map with no styled token types.
+    pub const fn new() -> Self {
+        Self {
+            entries: [None; TokenType::ALL.len()],
+        }
+    }
+
+    /// Returns the style of `token`, if set.
+    #[inline]
+    pub fn get(&self, token: &TokenType) -> Option<&TokenStyle> {
+        self.entries[*token as usize].as_ref()
+    }
+
+    /// Sets the style of `token` and returns the previous style, if any.
+    #[inline]
+    pub fn insert(&mut self, token: TokenType, style: TokenStyle) -> Option<TokenStyle> {
+        self.entries[token as usize].replace(style)
+    }
+
+    /// Number of token types that have a style set.
+    pub fn len(&self) -> usize {
+        self.entries.iter().filter(|e| e.is_some()).count()
+    }
+
+    /// Whether no token types have a style set.
+    pub fn is_empty(&self) -> bool {
+        self.entries.iter().all(Option::is_none)
+    }
+
+    /// Iterates over `(token_type, style)` pairs in `TokenType` declaration order.
+    pub fn iter(&self) -> impl Iterator<Item = (&'static TokenType, &TokenStyle)> {
+        TokenType::ALL
+            .iter()
+            .zip(self.entries.iter())
+            .filter_map(|(tt, opt)| opt.as_ref().map(|style| (tt, style)))
+    }
+
+    /// Iterates over styled token types in `TokenType` declaration order.
+    pub fn keys(&self) -> impl Iterator<Item = &'static TokenType> + '_ {
+        self.iter().map(|(tt, _)| tt)
+    }
+}
+
+impl Index<&TokenType> for TokenStyleMap {
+    type Output = TokenStyle;
+
+    fn index(&self, token: &TokenType) -> &TokenStyle {
+        match &self.entries[*token as usize] {
+            Some(style) => style,
+            None => unreachable!("no entry found for token type {token:?}"),
+        }
+    }
+}
+
+impl FromIterator<(TokenType, TokenStyle)> for TokenStyleMap {
+    fn from_iter<T: IntoIterator<Item = (TokenType, TokenStyle)>>(iter: T) -> Self {
+        let mut map = Self::new();
+        for (k, v) in iter {
+            map.insert(k, v);
+        }
+        map
+    }
+}
+
 /// A highlight style: a token style for some token types, and the colours
 /// of normal text, of the background and of line numbers.
 ///
@@ -164,7 +237,7 @@ impl TokenStyle {
 pub struct Style {
     /// The style of each token type that the style sets. A token type that
     /// is not in the map has no style.
-    pub token_styles: BTreeMap<TokenType, TokenStyle>,
+    pub token_styles: TokenStyleMap,
     /// The colour of normal text.
     pub default_color: Option<Color>,
     /// The background colour of a code block.
@@ -596,38 +669,46 @@ impl Style {
                 .ok_or("the key \"text-styles\" is missing")?,
             "\"text-styles\"",
         )?;
-        let mut named_styles = BTreeMap::new();
+        let mut named_styles: Vec<(&str, TokenStyle)> = Vec::new();
         for (name, value) in text_styles.entries() {
-            if named_styles.contains_key(name) {
+            if named_styles.iter().any(|(k, _)| *k == name) {
                 continue;
             }
-            named_styles.insert(name, parse_token_style(name, value)?);
+            named_styles.push((name, parse_token_style(name, value)?));
         }
+        named_styles.sort_cold_by(|(a, _), (b, _)| a.cmp(b));
 
-        let mut editor_colors = BTreeMap::new();
+        let mut editor_colors: Vec<(&str, Color)> = Vec::new();
         match top.lookup("editor-colors") {
             None => {}
             Some(value) if value.is_null() => {}
             Some(value) => {
                 let map = expect_object(value, "\"editor-colors\"")?;
                 for (name, color) in map.entries() {
-                    if editor_colors.contains_key(name) {
+                    if editor_colors.iter().any(|(k, _)| *k == name) {
                         continue;
                     }
                     let color = parse_color(color, name)?
                         .ok_or_else(|| format!("\"editor-colors\": \"{name}\" is null"))?;
-                    editor_colors.insert(name, color);
+                    editor_colors.push((name, color));
                 }
             }
         }
-        let editor = |name: &str| editor_colors.get(name).copied();
+        let editor = |name: &str| {
+            editor_colors
+                .iter()
+                .find_map(|(k, c)| (*k == name).then_some(*c))
+        };
         let field = |name: &str| match top.lookup(name) {
             None => Ok(None),
             Some(value) => parse_color(value, name),
         };
 
-        let normal_color = named_styles.get("Normal").and_then(|style| style.color);
-        let mut token_styles = BTreeMap::new();
+        let normal_color = named_styles
+            .iter()
+            .find_map(|(k, style)| (*k == "Normal").then_some(style.color))
+            .flatten();
+        let mut token_styles = TokenStyleMap::new();
         // The keys are visited in sorted order, so a later key overwrites an
         // earlier key with the same token type, as `Map.mapKeys` does.
         for (name, style) in &named_styles {
@@ -679,7 +760,7 @@ impl Style {
                     .iter()
                     .map(|(token_type, style)| (token_type.name(), style))
                     .collect();
-                entries.sort_by_key(|(name, _)| *name);
+                entries.sort_cold_by(|(a, _), (b, _)| a.cmp(b));
                 w.object(|w| {
                     for (name, style) in entries {
                         w.field(name, |w| {
