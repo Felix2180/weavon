@@ -172,7 +172,7 @@
           "name": "How do I make a PDF without LaTeX?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Run weavon input.md --pdf-engine=embedded -o output.pdf. The embedded engine writes PDF 1.7 directly with no TeX Live and no external program."
+            "text": "Run weavon input.md --pdf-engine=embedded -o output.pdf. Local rendering writes PDF 1.7 directly with no TeX Live and no external program, while remote HTTPS images use curl when network access is allowed."
           }
         },
         {
@@ -281,7 +281,7 @@
 <section class="band" id="faq" aria-labelledby="faq-title">
 <h2 class="band-title" id="faq-title">Questions</h2>
 <div class="faq-list faq">
-<details class="faq-item"><summary>How do I make a PDF without LaTeX?</summary><div class="faq-answer"><div class="faq-inner"><p>Run <code class="long">weavon input.md --pdf-engine=embedded -o output.pdf</code>. The embedded engine writes PDF 1.7 directly with no TeX Live and no external program.</p></div></div></details>
+<details class="faq-item"><summary>How do I make a PDF without LaTeX?</summary><div class="faq-answer"><div class="faq-inner"><p>Run <code class="long">weavon input.md --pdf-engine=embedded -o output.pdf</code>. Local rendering writes PDF 1.7 directly with no TeX Live and no external program, while remote HTTPS images use <code>curl</code> when network access is allowed.</p></div></div></details>
 <details class="faq-item"><summary>Which fonts does the embedded PDF engine use?</summary><div class="faq-answer"><div class="faq-inner"><p>Weavon bundles Croscore Arimo and Cousine font subsets for Latin text out of the box. For CJK, Arabic, or extended math scripts, run <code class="long">weavon setup --fonts cjk,arabic,math</code> or use <code>--pdf-engine=lualatex</code>.</p></div></div></details>
 <details class="faq-item"><summary>Does the embedded PDF engine support SVG diagrams and presets?</summary><div class="faq-answer"><div class="faq-inner"><p>Yes. It renders SVG images and diagrams directly to PDF vector paths, supports 2-column layout, and includes six YAML and CSS presets (<code>article</code>, <code>report</code>, <code>book</code>, <code>letter</code>, <code>resume</code>, <code>slides</code>).</p></div></div></details>
 <details class="faq-item"><summary>Is the PDF accessible and archival?</summary><div class="faq-answer"><div class="faq-inner"><p>The engine supports PDF/UA-1 accessibility tagging (including alt text for figures) and PDF/A-2u archival output.</p></div></div></details>

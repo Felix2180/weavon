@@ -39,7 +39,7 @@ Compat mode serves the Pandoc 3.14 HTTP and CGI interface. In the full server ma
 | `POST /batch` | Compat and native | Batch conversion using the `pandoc-server` JSON array schema. |
 | `GET /version` | Compat and native | Version string matching the active mode. |
 | `POST /v1/convert` | Native only | Accepts raw input bytes and returns raw output bytes with no JSON or Base64 wrapper. Supports `to=pdf` via the embedded PDF engine. |
-| `POST /v1/diff` | Native only | Computes a semantic diff and returns DOCX tracked changes, PDF redlines, HTML, CriticMarkup, Markdown, or JSON. |
+| `POST /v1/diff` | Native only | Accepts a JSON request body (`{"old": "...", "new": "...", "to": "html"}`, plus optional `old_from`, `new_from`, `author`, and `date`) and returns DOCX tracked changes, PDF redlines, HTML, CriticMarkup, Markdown, or JSON directly. |
 | `POST /v1/chunk` | Native only | Splits an uploaded document into JSON Lines chunks for retrieval pipelines. |
 | `POST /v1/lint` | Native only | Checks accessibility and DocOps rules and returns human text, JSON, or SARIF 2.1.0. |
 | `GET /healthz` | Native only | Lightweight readiness probe returning HTTP 200. |
@@ -47,6 +47,9 @@ Compat mode serves the Pandoc 3.14 HTTP and CGI interface. In the full server ma
 
 ```sh
 curl --data-binary @paper.md "http://localhost:3030/v1/convert?to=pdf" -o paper.pdf
+curl -X POST http://localhost:3030/v1/diff \
+  -H "Content-Type: application/json" \
+  -d '{"old": "Hello world.", "new": "Hello Weavon.", "to": "html"}'
 curl -s http://localhost:3030/healthz
 curl -s http://localhost:3030/metrics
 ```
@@ -59,7 +62,7 @@ Each request runs with a cooperative `CancelToken` tied to the `--timeout` deadl
 
 Choose the build profile that fits how you operate `weavon server` in production.
 
-- **Supervisor fail-fast (`--profile dist`).** The prebuilt `dist` CLI binary and the published `ghcr.io/weavon/weavon` container image are compiled with `panic = "abort"` (saving about 2.2 MB, giving a 9.38 MB stripped ARM64 binary and 9.43 MB shipped before `strip`). On an unexpected internal error, the panic hook prints a diagnostic and exits with code 62. Run the `dist` binary or `ghcr.io/weavon/weavon` with `--restart` or behind a process supervisor such as `systemd` or Kubernetes so any fatal internal error restarts a fresh worker immediately.
+- **Supervisor fail-fast (`--profile dist`).** The prebuilt `dist` CLI binary and the published `ghcr.io/weavon/weavon` container image are compiled with `panic = "abort"` (saving about 2.2 MB, giving an 8.68 MB stripped macOS ARM64 binary at 8,680,800 bytes). On an unexpected internal error, the panic hook prints a diagnostic and exits with code 62. Run the `dist` binary or `ghcr.io/weavon/weavon` with `--restart` or behind a process supervisor such as `systemd` or Kubernetes so any fatal internal error restarts a fresh worker immediately.
 - **In-process HTTP 500 recovery (`--profile dist-lib` or `--release`).** If you want worker threads to catch an unexpected panic in process with `catch_unwind` and return HTTP 500 without restarting the server process, build `weavon-cli` with `--profile dist-lib` or `--release`, or build the Docker image from source with `docker build --build-arg WEAVON_SOURCE=source .`, which keeps `panic = "unwind"`.
 
 ```sh

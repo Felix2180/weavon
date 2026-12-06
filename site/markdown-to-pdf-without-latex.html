@@ -140,7 +140,7 @@
           "name": "Can I convert Markdown to PDF without installing LaTeX?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes, run weavon report.md --pdf-engine=embedded -o report.pdf. Weavon renders PDF 1.7 directly in Rust without TeX Live or any external helper."
+            "text": "Yes, run weavon report.md --pdf-engine=embedded -o report.pdf. Local rendering writes PDF 1.7 directly in Rust without TeX Live or any external helper, while remote HTTPS images use curl when network access is allowed."
           }
         },
         {
@@ -233,7 +233,7 @@ pandoc report.md -o report.pdf</code></pre></figure><figure class="swap-after"><
 <section class="band" id="faq" aria-labelledby="faq-title">
 <h2 class="band-title" id="faq-title">Questions</h2>
 <div class="faq-list faq">
-<details class="faq-item"><summary>Can I convert Markdown to PDF without installing LaTeX?</summary><div class="faq-answer"><div class="faq-inner"><p>Yes, run <code class="long">weavon report.md --pdf-engine=embedded -o report.pdf</code>. Weavon renders PDF 1.7 directly in Rust without TeX Live or any external helper.</p></div></div></details>
+<details class="faq-item"><summary>Can I convert Markdown to PDF without installing LaTeX?</summary><div class="faq-answer"><div class="faq-inner"><p>Yes, run <code class="long">weavon report.md --pdf-engine=embedded -o report.pdf</code>. Local rendering writes PDF 1.7 directly in Rust without TeX Live or any external helper, while remote HTTPS images use <code>curl</code> when network access is allowed.</p></div></div></details>
 <details class="faq-item"><summary>Does Weavon still support LaTeX PDF engines when I need them?</summary><div class="faq-answer"><div class="faq-inner"><p>Yes. Weavon supports all 15 external <code>--pdf-engine</code> backends from Pandoc 3.14, including <code>lualatex</code>, <code>xelatex</code>, <code>pdflatex</code>, <code>typst</code>, and <code>weasyprint</code>.</p></div></div></details>
 <details class="faq-item"><summary>How does embedded PDF handle CJK or Arabic text?</summary><div class="faq-answer"><div class="faq-inner"><p>Bundled Croscore fonts cover Latin text inside the 8.68 MB binary. Run <code class="long">weavon setup --fonts cjk,arabic</code> once to install verified font packs, or pass <code>--pdf-engine=lualatex</code>.</p></div></div></details>
 <details class="faq-item"><summary>Can I build PDFs inside a minimal Docker image?</summary><div class="faq-answer"><div class="faq-inner"><p>Yes. <code>ghcr.io/weavon/weavon</code> contains no shell and no TeX installation, yet generates PDF 1.7 directly.</p></div></div></details>

@@ -63,9 +63,8 @@ Three changes give most of the reduction.
 - Linux release builds discard unused unwind data, and Windows release
   builds use smaller linker settings.
 
-The published release binaries for all seven targets are published in the
-GitHub Release assets for `v0.3.0`, alongside the five C ABI shared library
-archives.
+The release workflow builds binaries for all seven targets alongside five C ABI
+shared library archives for the `v0.3.0` GitHub Release assets.
 
 ### Embedded PDF engine
 

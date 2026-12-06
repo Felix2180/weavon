@@ -94,7 +94,8 @@ features. Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weav
 - Add PDF assembly with `--pdf-prepend` and `--pdf-append`, watermarks with
   `--pdf-watermark`, and Bates numbers with `--pdf-bates`.
 - Add `weavon redact --verify`, which checks that the redacted text is gone.
-- Check PDF/A-2u and PDF/UA-1 compliance with `--pdf-check`.
+- Run built-in structural compliance checks for PDF/A-2u and PDF/UA-1 with
+  `--pdf-check` (does not replace external validators such as veraPDF).
 - Accept `-V pdf-max-pages=N`, with a cap of 10,000 pages.
 - Fix tables with code, lists, and row spans, the table of contents,
   numbering, abstracts, captions, landscape pages, paper sizes, SVG
@@ -471,7 +472,7 @@ These features continue Phase 4 of [`docs/VISION.md`](docs/VISION.md).
   Page numbers, rules, and repeated table headers are artifacts.
 - In native mode, HTML conversion can turn TeX math into SVG, so the HTML
   needs no MathJax. You can ask for it with `--math-svg`,
-  `--html-math-method=mathsvg`, `html-math-method: mathsvg` in a defaults
+  `--math-method=mathsvg`, `html-math-method: mathsvg` in a defaults
   file, `math=svg` on the server, or `"math": "svg"` in WASM.
   `--compat=pandoc-3.13` refuses these options.
 - The WebAssembly crate `weavon-wasm` comes with an ESM wrapper

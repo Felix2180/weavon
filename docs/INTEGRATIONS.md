@@ -121,7 +121,7 @@ The installers make the same link for you with `install.sh --as-pandoc` on Linux
 
 ## Python and pypandoc
 
-Change one import line. The calls stay the same, and the conversion runs in the Python process with no `pandoc` program and no subprocess.
+The `weavon.compat` module provides a pypandoc-style interface for in-process conversion with no `pandoc` binary and no subprocess.
 
 ```python
 from weavon import compat as pypandoc
@@ -131,7 +131,7 @@ pypandoc.convert_file("report.md", "docx", outputfile="report.docx")
 pypandoc.convert_file("report.md", "pdf", outputfile="report.pdf")
 ```
 
-`convert_text`, `convert_file` and `get_pandoc_version` match pypandoc, and the output matches Pandoc 3.14. A PDF comes from the built-in engine, so it needs no TeX. The library writes the document body for text formats, so `extra_args` accepts `--pdf-engine=embedded` and, for binary formats such as DOCX, `--standalone`. Any other option raises `CompatError`, which is a `RuntimeError` like the errors of pypandoc. The [Python README](../bindings/python/README.md) shows how to install the package.
+`weavon.compat` provides `convert_text`, `convert_file`, and `get_pandoc_version`, and writes output that matches Pandoc 3.14. A PDF comes from the built-in engine, so it needs no TeX. Because `libweavon_c` writes the document body for text formats, `extra_args` accepts only `--pdf-engine=embedded` plus `-s` or `--standalone` for binary outputs such as DOCX. CLI-only Pandoc flags such as `--citeproc`, templates, or custom Lua filters raise `CompatError` (a `RuntimeError` subclass). Run the `weavon` CLI for full Pandoc CLI flags, or use `weavon.parse`, `weavon.walk`, and `weavon.render` for in-process Python AST filters. The [Python README](../bindings/python/README.md) shows how to install the package.
 
 The prebuilt Linux wheels are `manylinux_2_35` wheels. They need glibc 2.35 or newer, for example Ubuntu 22.04 or Debian 12 and newer. On an older system, build the C library from source as the Python README shows.
 
@@ -154,11 +154,11 @@ document.querySelector("main").innerHTML = html;
 document.title = meta.title;
 ```
 
-The plugin runs the Weavon WebAssembly module in the build, with no npm dependency. It reads the module from the path in `WEAVON_WASM_PATH`, or from the `wasm` option. The same plugin object works in Rollup. The [Node.js README](../bindings/node/README.md) shows how to get the module and how to use Weavon directly in Node.js.
+The default WebAssembly npm build covers Markdown (including CommonMark and GFM), HTML, JSON, plain text, and embedded PDF with no npm dependency and no subprocess. For all 56 input and 83 output formats, use the `weavon` CLI or build the optional native Node-API addon in `bindings/node/native`. Mid-flight cancellation during a conversion requires the Node-API addon or a Worker thread, because the WebAssembly backend checks the cancel token before and after the synchronous conversion call. The `weavon/vite` plugin loads the packaged `weavon_wasm.wasm` automatically, or reads the path in `WEAVON_WASM_PATH` or the `wasm` option. The same plugin object works in Rollup. The [Node.js README](../bindings/node/README.md) shows how to use Weavon directly in Node.js.
 
 ## Terminal document viewers
 
-Terminal viewers such as `clview` need fast startup and predictable memory so opening a Markdown, Word DOCX, HTML, or LaTeX file feels instant in a pager. In the v0.2.0 measurements on Apple Silicon ARM64, the stripped `weavon` binary starts in 2.65 ms (2.5 MiB peak RSS) and converts a 106 KB DOCX file to Pandoc JSON in 54.65 ms (35.9 MiB peak RSS) or 1 MB of CommonMark to JSON in 28.51 ms (27.1 MiB peak RSS).
+Terminal viewers such as `clview` need fast startup and predictable memory so opening a Markdown, Word DOCX, HTML, or LaTeX file feels instant in a pager. In the v0.3.0 measurements on Apple Silicon ARM64, the stripped `weavon` binary starts in 4.60 ms (2.6 MiB peak RSS) and converts a 106 KB DOCX file to Pandoc JSON in 22.76 ms (22.9 MiB peak RSS) or 1 MB of CommonMark to JSON in 17.89 ms (22.8 MiB peak RSS).
 
 Pick the output representation that fits your terminal renderer.
 
@@ -177,7 +177,7 @@ weavon notes.md -t plain --columns="${COLUMNS:-80}" --sandbox
 weavon extract paper.pdf --format markdown
 ```
 
-For interactive scrolling or multi-file browsing where even 3 ms of subprocess startup matters, link the `weavon` Rust crate directly (enabling only the format feature flags you need, such as `format-markdown` and `format-office`) or call the `weavon-c` C ABI in process. Every `weavon-c` call runs sandboxed in memory with a 64 MiB buffer limit and spawns no child processes.
+For interactive scrolling or multi-file browsing where even a few milliseconds of subprocess startup matter, link the `weavon` Rust crate directly (enabling only the format feature flags you need, such as `format-markdown` and `format-office`) or call the `weavon-c` C ABI in process. Every `weavon-c` call runs sandboxed in memory with a 64 MiB buffer limit and spawns no child processes.
 
 ## Sandboxed Electron and desktop apps
 

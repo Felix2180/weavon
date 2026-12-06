@@ -9,6 +9,7 @@ first.
 | Document | Purpose |
 | --- | --- |
 | [Project README](../README.md) | Project overview, status, installation, and differences from Pandoc |
+| [Native features guide](NATIVE_FEATURES.md) | User manual and examples for `x_charts`, `x_include`, `x_criticmarkup`, CSS Paged Media, Notion and Confluence importers, `weavon.yaml`, and native subcommands |
 | [Product vision and roadmap](VISION.md) | Working-backwards 1.0 announcement, full specification, and phased delivery plan |
 | [Citations](CITATIONS.md) | Built-in citation data, style and locale selection, and optional upstream CSL files |
 | [HTTP and CGI server](SERVER.md) | `weavon server` and `pandoc-server` routes, limits, and production panic profiles |

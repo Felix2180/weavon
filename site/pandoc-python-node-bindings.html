@@ -140,7 +140,7 @@
           "name": "How does Weavon replace pypandoc?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Change your import to from weavon import compat as pypandoc. convert_text, convert_file, and get_pandoc_version run in-process with no pandoc binary."
+            "text": "Import from weavon import compat as pypandoc for convert_text, convert_file, and get_pandoc_version in process with no pandoc binary. CLI-only flags such as --citeproc or Lua filters need the weavon CLI."
           }
         },
         {
@@ -156,7 +156,7 @@
           "name": "How do the Node.js bindings work?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "The npm package ships the bundled weavon_wasm.wasm module on Node.js 22 or later with full TypeScript types. When you build the optional N-API addon from source (bindings/node/native), Weavon loads it automatically."
+            "text": "The npm package ships bundled WebAssembly (Markdown, HTML, JSON, plain text, and PDF) on Node.js 22 or later with TypeScript types. Use the optional N-API addon (bindings/node/native) or a Worker thread for full formats and mid-flight cancellation."
           }
         },
         {
@@ -201,7 +201,7 @@
 <div class="article">
 <section id="python" aria-labelledby="python-title">
 <h2 id="python-title">Python with drop-in pypandoc and optional PyO3</h2>
-<p class="prose">The PyPI wheels bundle <code>libweavon_c</code> over <code>ctypes</code> for zero-subprocess conversion, and load the optional zero-copy PyO3 extension automatically when built from <code>bindings/python/native</code>. Switch one import line to replace <code>pypandoc</code>.</p>
+<p class="prose">The PyPI wheels bundle <code>libweavon_c</code> over <code>ctypes</code> for zero-subprocess conversion, and load optional PyO3 from <code>bindings/python/native</code>. Use <code>weavon.compat</code> for <code>convert_text</code> and <code>convert_file</code>, or the CLI for flags like <code>--citeproc</code>.</p>
 <pre><code>from weavon import compat as pypandoc
 
 html = pypandoc.convert_text("# Hello", "html", format="md")
@@ -210,7 +210,7 @@ pypandoc.convert_file("report.md", "pdf", outputfile="report.pdf")</code></pre>
 </section>
 <section id="node" aria-labelledby="node-title">
 <h2 id="node-title">Node.js with WebAssembly, optional N-API, and Vite</h2>
-<p class="prose">The npm package ships the bundled WebAssembly module on Node.js 22 or later and loads the optional N-API native addon automatically when built from <code>bindings/node/native</code>. The <code>weavon/vite</code> plugin turns Markdown imports into ES modules.</p>
+<p class="prose">The npm package bundles WebAssembly (Markdown, HTML, JSON, plain text, and PDF) for Node.js 22 or later. Use the CLI or optional N-API addon for all formats and mid-flight cancellation.</p>
 <pre><code>import { loadWeavon, walk, strong } from "weavon";
 
 const weavon = await loadWeavon();
@@ -236,9 +236,9 @@ export default { plugins: [weavonPlugin()] };</code></pre>
 <section class="band" id="faq" aria-labelledby="faq-title">
 <h2 class="band-title" id="faq-title">Questions</h2>
 <div class="faq-list faq">
-<details class="faq-item"><summary>How does Weavon replace pypandoc?</summary><div class="faq-answer"><div class="faq-inner"><p>Change your import to <code class="long">from weavon import compat as pypandoc</code>. <code>convert_text</code>, <code>convert_file</code>, and <code>get_pandoc_version</code> run in-process with no <code>pandoc</code> binary.</p></div></div></details>
+<details class="faq-item"><summary>How does Weavon replace pypandoc?</summary><div class="faq-answer"><div class="faq-inner"><p>Import <code class="long">from weavon import compat as pypandoc</code> for <code>convert_text</code>, <code>convert_file</code>, and <code>get_pandoc_version</code> in process with no <code>pandoc</code> binary. CLI-only flags such as <code>--citeproc</code> or Lua filters need the <code>weavon</code> CLI.</p></div></div></details>
 <details class="faq-item"><summary>How do the Python native bindings work?</summary><div class="faq-answer"><div class="faq-inner"><p>The PyPI package ships <code>libweavon_c</code> via <code>ctypes</code>. When you build the optional PyO3 extension from source (<code>bindings/python/native</code>), Weavon loads it automatically with zero-copy AST traversal.</p></div></div></details>
-<details class="faq-item"><summary>How do the Node.js bindings work?</summary><div class="faq-answer"><div class="faq-inner"><p>The npm package ships the bundled <code>weavon_wasm.wasm</code> module on Node.js 22 or later with full TypeScript types. When you build the optional N-API addon from source (<code>bindings/node/native</code>), Weavon loads it automatically.</p></div></div></details>
+<details class="faq-item"><summary>How do the Node.js bindings work?</summary><div class="faq-answer"><div class="faq-inner"><p>The npm package ships bundled WebAssembly (Markdown, HTML, JSON, plain text, and PDF) on Node.js 22 or later with TypeScript types. Use the optional N-API addon (<code>bindings/node/native</code>) or a Worker thread for full formats and mid-flight cancellation.</p></div></div></details>
 <details class="faq-item"><summary>Can I write Pandoc AST filters in Python or TypeScript?</summary><div class="faq-answer"><div class="faq-inner"><p>Yes. Both bindings provide <code>parse</code>, bottom-up <code>walk</code>, node constructors, and <code>render</code> inside your host process.</p></div></div></details>
 </div>
 </section>

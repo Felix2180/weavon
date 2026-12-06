@@ -19,10 +19,11 @@ weavon notes.md -o notes.docx
 weavon notes.md -o notes.pdf
 ```
 
-<p align="center"><a href="https://weavon.org/"><strong>Website</strong></a> · <a href="https://weavon.org/playground.html">Playground</a> · <a href="https://weavon.org/benchmarks.html">Benchmarks</a> · <a href="https://weavon.org/dashboard.html">Compatibility</a> · <a href="https://weavon.org/install.html">Install</a> · <a href="docs/INTEGRATIONS.md">Integrations</a> · <a href="https://github.com/weavon/weavon/tree/main/docs">Docs</a></p>
+<p align="center"><a href="https://weavon.org/"><strong>Website</strong></a> · <a href="https://weavon.org/playground.html">Playground</a> · <a href="https://weavon.org/benchmarks.html">Benchmarks</a> · <a href="https://weavon.org/dashboard.html">Compatibility</a> · <a href="https://weavon.org/install.html">Install</a> · <a href="docs/NATIVE_FEATURES.md">Native features</a> · <a href="docs/INTEGRATIONS.md">Integrations</a> · <a href="https://github.com/weavon/weavon/tree/main/docs">Docs</a></p>
 
 Weavon converts Markdown, HTML, Word, LaTeX, and many other document formats.
-It reads 52 input formats and writes 77 output formats. Run it as `pandoc`,
+It reads 56 input formats and writes 83 output formats in native mode (52 and
+77 in Pandoc 3.14 compatibility mode). Run it as `pandoc`,
 and your existing scripts and filters work in Pandoc 3.14 compatibility
 mode. Weavon matches 66,073 of 66,119 baseline test units of Pandoc 3.14
 (99.93%), and 65,958 of these units are byte-identical. The count leaves out
@@ -46,11 +47,15 @@ the full list.
   "did you mean?" suggestion.
 - The embedded PDF engine supports CSS Paged Media, Knuth-Plass line
   breaking, hyphenation, font collections, watermarks, and Bates numbers.
-  It also checks PDF/A-2u and PDF/UA-1 compliance.
+  It also runs built-in structural checks for PDF/A-2u and PDF/UA-1
+  compliance.
 - Word output keeps citations and cross-references as live Word fields.
   CriticMarkup makes a round trip through Markdown.
-- Weavon imports pages from Notion, Confluence, and Google Docs. It draws data
+- Weavon imports Notion exports (`-f notion`) and Confluence exports
+  (`-f confluence`) and cleans Google Docs HTML (`-f html`). It draws data
   charts with `x_charts` and fills templates from data with `weavon merge`.
+  See the [native features guide](docs/NATIVE_FEATURES.md) for syntax and
+  examples.
 - `--loss-report` and `weavon audit` show the content that a conversion drops.
 - The C ABI, Python, and Node.js can cancel a conversion. The C ABI and
   Python can also stop a conversion at a time limit.
@@ -272,9 +277,11 @@ lists each difference that a user can see.
 ## PDF without TeX
 
 In native mode, a `.pdf` output file uses the embedded engine. The engine
-writes PDF 1.7 from the document tree inside the Weavon process. It runs no
-TeX, no browser, and no other program, so it also works with `--sandbox`
-and with an empty `PATH`. These parts make that possible.
+writes PDF 1.7 from the document tree inside the Weavon process. Local PDF
+rendering runs no TeX, no browser, and no external program, so it works with
+`--sandbox` and with an empty `PATH`. Fetching remote `https://` images uses
+`curl` when network access is allowed (`--sandbox` and `--offline` disable
+remote fetches). These parts make local rendering possible.
 
 - **Fonts.** The engine embeds subsets of its bundled fonts. For Chinese,
   Japanese, Korean, Arabic, or more math glyphs, install a font pack with
@@ -289,8 +296,9 @@ and with an empty `PATH`. These parts make that possible.
   `@page`, `break-inside`, `target-counter`, and flexbox.
 - **Images and math.** The engine draws SVG images and TeX math as PDF
   vector graphics.
-- **Accessibility and archiving.** The engine writes tagged PDF that claims
-  PDF/A-2u and PDF/UA-1, and it checks the file against these standards.
+- **Accessibility and archiving.** The engine writes tagged PDF claiming
+  PDF/A-2u and PDF/UA-1, and `--pdf-check` runs built-in structural compliance
+  checks (it does not replace external validators such as veraPDF).
 
 The engine supports a subset of raw LaTeX. A document with TikZ or with a
 large LaTeX preamble needs an external engine such as `lualatex`. Two
@@ -382,20 +390,27 @@ one.
   installs no Python or Node environment for them.
 - **Python and pypandoc.** Install with `pip install weavon`. The prebuilt
   wheels bundle `libweavon_c` for macOS, Windows, and Linux
-  (`manylinux_2_35`, which needs glibc 2.35 or newer). Change one import line
-  to `from weavon import compat as pypandoc` and the calls stay the same.
-  `timeout_ms` sets a time limit, and the package raises
+  (`manylinux_2_35`, which needs glibc 2.35 or newer). The `weavon.compat`
+  module provides pypandoc-style `convert_text`, `convert_file`, and
+  `get_pandoc_version`, supporting `--pdf-engine=embedded` plus `-s` or
+  `--standalone` for binary outputs such as DOCX. CLI-only Pandoc flags such
+  as `--citeproc`, templates, or custom Lua filters raise `CompatError` and
+  should use the `weavon` CLI (or `weavon.parse` and `weavon.render` for
+  Python AST filters). `timeout_ms` sets a time limit, and the package raises
   `WeavonCancelledError` or `WeavonTimeoutError` when a conversion stops
   early. You can also build the optional PyO3 extension in
   [`bindings/python/native`](bindings/python/native/).
 - **Vite, Rollup and Node.js.** Install with `npm install weavon` on Node.js 22
-  or later. The `weavon/vite` plugin turns each Markdown or HTML file that
-  you import into an ES module with the HTML, the front matter and the
-  source text. The package in [`bindings/node`](bindings/node/README.md)
-  runs the WebAssembly module in the process with no npm dependency and no
-  subprocess, and it has TypeScript types. The `weavon/ast` export gives the
-  AST types and builders. Build the optional Node-API addon from
-  `bindings/node/native`.
+  or later. The default WebAssembly build covers Markdown (including
+  CommonMark and GFM), HTML, JSON, plain text, and embedded PDF in the process
+  with no npm dependency and no subprocess, with TypeScript types and the
+  `weavon/ast` AST builders. All 56 input and 83 output formats are available
+  through the CLI or the optional Node-API addon in `bindings/node/native`.
+  Mid-flight cancellation during a conversion uses the Node-API addon or a
+  Worker thread (the WebAssembly backend checks the cancel token before and
+  after the call). The `weavon/vite` plugin turns each Markdown or HTML file
+  that you import into an ES module with the HTML, the front matter, and the
+  source text. See [`bindings/node`](bindings/node/README.md) for details.
 - **WebAssembly.** The `weavon-wasm` crate builds a browser module with an
   ESM wrapper (`crates/weavon-wasm/js/weavon.mjs`). It converts, diffs,
   chunks and checks documents in a sandbox. Build with the `pdf` feature
@@ -420,8 +435,9 @@ Weavon supports these features of Pandoc 3.14.
 - JSON filters (`--filter`).
 - Citations (`--citeproc`) with CSL 1.0.2 styles. Weavon includes its own
   default style and locales, so `--citeproc` works without `--csl`.
-- PDF output through the 15 engines of `--pdf-engine`. Native mode adds a
-  built-in engine (`--pdf-engine=embedded`) that needs no TeX installation.
+- PDF output through the 15 external engines of `--pdf-engine`. Native mode
+  adds a built-in engine (`--pdf-engine=embedded`) that needs no TeX
+  installation.
 - Syntax highlighting for 194 languages, using 62 KDE language definitions
   (plus the shared Alerts helper) and 132 Rust definitions written for
   Weavon, embedded in `clean-syntaxes.zlib`.
@@ -434,7 +450,8 @@ Weavon supports these features of Pandoc 3.14.
 Native mode starts when you run the program as `weavon`. It accepts the same
 command line as compatibility mode and adds the workflows below. Each
 native-only extension has the prefix `x_`, and Pandoc has no extension with
-this prefix.
+this prefix. The [native features guide](docs/NATIVE_FEATURES.md) gives full
+syntax and copy-pasteable examples, and
 [ADR 34](docs/ADR.md#adr-34-developer-wishlist-native-extensions-spanned-diagnostics-llmrag-ingestion-and-semantic-diff)
 gives the design.
 
@@ -455,8 +472,9 @@ gives the design.
   citations and cross-references as live fields that Word can update.
   CriticMarkup makes a round trip between Markdown and Word tracked changes.
   `weavon merge` fills a template from rows of data, for example to write
-  one letter for each person in a list. The HTML reader cleans up pages
-  exported from Notion, Confluence, and Google Docs.
+  one letter for each person in a list. Native mode imports Notion exports
+  with `-f notion` and Confluence exports with `-f confluence`, and the HTML
+  reader (`-f html`) cleans up Google Docs HTML.
 - **LLM and RAG ingestion.** `--main-content` keeps only the main article of
   an HTML page, `--clean` removes raw HTML, attributes and wrappers, and
   `--base-url` resolves relative links. `-t llm-markdown` applies these
@@ -491,17 +509,20 @@ gives the design.
 - **PDF tools.** With the embedded engine, `--pdf-prepend` and
   `--pdf-append` add existing PDF files before or after the new pages.
   `--pdf-watermark` adds a watermark, and `--pdf-bates` adds Bates numbers.
-  `--pdf-check` checks PDF/A-2u and PDF/UA-1 compliance. `weavon redact --verify` checks that the redacted text is gone
-  from the output.
+  `--pdf-check` runs built-in structural compliance checks for PDF/A-2u and
+  PDF/UA-1 (not an external veraPDF certification). `weavon redact --verify`
+  checks that the redacted text is gone from the output.
 - **Editor services.** `weavon lsp` gives editor diagnostics with exact
   source ranges, `weavon preview` shows a live preview that scrolls together
   with the editor, and `weavon mcp` connects tools through the Model Context
   Protocol.
 - **Native server.** `weavon server` and `weavon-server` add native routes on
   the same address and port. `GET /healthz` gives the health state, and
-  `GET /metrics` gives Prometheus counters. `POST /v1/convert`, `/v1/diff`,
-  `/v1/chunk` and `/v1/lint` take the raw input bytes and give the raw output
-  bytes, with no JSON wrapper and no Base64. With `to=pdf`, the server writes
+  `GET /metrics` gives Prometheus counters. `POST /v1/convert`, `/v1/chunk`,
+  and `/v1/lint` take raw input bytes and return raw output bytes, with no
+  JSON wrapper and no Base64. `POST /v1/diff` accepts a JSON request body
+  (`{"old": "...", "new": "...", "to": "html"}`) and returns the diff output
+  directly. With `to=pdf`, the server writes
   PDF in the process. A request deadline or a server stop cancels the
   conversion job. `--compat=pandoc-3.14` turns off the native routes, and
   `pandoc-server` always behaves as Pandoc 3.14. See

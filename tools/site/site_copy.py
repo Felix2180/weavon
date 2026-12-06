@@ -188,7 +188,7 @@ BETTER_PANDOC = {
     "answer": f"Weavon {V} keeps the Pandoc {P} command line and adds multi-target books, `weavon extract`, `weavon redact`, `weavon mcp`, `weavon lsp`, and embedded PDF.",
     "body": f"""<section id="compat" aria-labelledby="compat-title">
 <h2 id="compat-title">Keep every Pandoc command</h2>
-<p class="prose">Weavon reads the same 52 input formats and writes the same 77 output formats. Compat mode turns every native feature off so your output stays untouched.</p>
+<p class="prose">Weavon reads 56 input formats and writes 83 output formats in native mode (52 and 77 in compat mode). Compat mode turns every native feature off so your output stays untouched.</p>
 {_checks(["Lua 5.4, JSON, and sandboxed `.wasm` filters", "Templates and defaults files", "`--citeproc` and CSL 1.0.2 styles", "[[units_pct]] of conformance units equal"])}
 </section>
 <section id="workflows" aria-labelledby="workflows-title">
@@ -269,7 +269,7 @@ PANDOC_REPLACEMENT = {
 <section id="same" aria-labelledby="same-title">
 <h2 id="same-title">What stays the same</h2>
 {_checks([
-    "52 input and 77 output formats",
+    "56 input and 83 output formats in native mode (52 and 77 in compat mode)",
     "All 90 extensions",
     "Lua 5.4 filters with LPeg 1.1.0",
     "JSON filters with `--filter`",
@@ -463,8 +463,8 @@ VERSUS = {
 <tbody>
 <tr><th scope="row">Language</th><td>Haskell</td><td>Rust ([[crates_forbid]] of [[crates]] crates forbid <code>unsafe_code</code>)</td></tr>
 <tr><th scope="row">Licence</th><td>GPL</td><td>MIT or Apache-2.0</td></tr>
-<tr><th scope="row">Input formats</th><td>52</td><td>52 ([[in_pass]] pass, 2 partial)</td></tr>
-<tr><th scope="row">Output formats</th><td>77</td><td>77 ([[out_pass]] pass, 1 partial, PDF not compared)</td></tr>
+<tr><th scope="row">Input formats</th><td>52</td><td>56 native, 52 compat ([[in_pass]] pass, 2 partial)</td></tr>
+<tr><th scope="row">Output formats</th><td>77</td><td>83 native, 77 compat ([[out_pass]] pass, 1 partial, PDF not compared)</td></tr>
 <tr><th scope="row">Output parity</th><td>Reference</td><td>[[units_pass]] of [[units_total]] units equal ([[units_pct]])</td></tr>
 <tr><th scope="row">Stripped binary size</th><td>[[pandoc_mb]] (187.84 MiB)</td><td>[[weavon_mb]] ([[weavon_mib]], 1 macOS dylib), [[size_ratio]]x smaller</td></tr>
 <tr><th scope="row">Cold start</th><td>[[cold_pandoc]], 36.7 MiB</td><td>[[cold_weavon]], 2.6 MiB</td></tr>
@@ -508,7 +508,7 @@ VERSUS = {
 ])}""",
     "faqs": [
         ("What is the main difference between Pandoc and Weavon?", "Pandoc is written in Haskell under the GPL. Weavon is an independent Rust implementation under MIT or Apache-2.0, built with AI coding tools against the Pandoc manual and black-box oracle tests."),
-        ("Which formats do Pandoc and Weavon support?", f"Both cover the 52 input formats and 77 output formats of Pandoc {P}. Weavon passes 50 input and 75 output formats in full, with JSON reader, JSON writer, and mdoc reader partial."),
+        ("Which formats do Pandoc and Weavon support?", f"Weavon reads 56 input and 83 output formats in native mode (52 and 77 in Pandoc {P} compat mode). In compat mode, 50 input and 75 output formats pass in full."),
         ("Which program is faster?", f"Weavon. Across 11 workloads (1 MB text and JSON, 106 KB DOCX), it is [[speed_span]] faster in median wall time, starting in [[cold_weavon]] compared with [[cold_pandoc]] for Pandoc {P}."),
         ("Which program is smaller?", f"Weavon. The stripped ARM64 dist binary is [[weavon_mb]] ([[weavon_mib]]), which is [[size_ratio]] times smaller than Pandoc {P} ([[pandoc_mb]]) and 576.0 KB smaller than Weavon {CW}."),
         ("What does Pandoc include that Weavon omits?", "Pandoc ships its own GPL data files such as `default.csl`, office reference documents, `epub.css`, and translation files. Weavon ships its own replacements for them and highlights all 194 built-in Pandoc languages."),
@@ -575,7 +575,7 @@ EMBEDDED_PDF = {
         ],
     },
     "faqs": [
-        ("How do I make a PDF without LaTeX?", "Run `weavon input.md --pdf-engine=embedded -o output.pdf`. The embedded engine writes PDF 1.7 directly with no TeX Live and no external program."),
+        ("How do I make a PDF without LaTeX?", "Run `weavon input.md --pdf-engine=embedded -o output.pdf`. Local rendering writes PDF 1.7 directly with no TeX Live and no external program, while remote HTTPS images use `curl` when network access is allowed."),
         ("Which fonts does the embedded PDF engine use?", "Weavon bundles Croscore Arimo and Cousine font subsets for Latin text out of the box. For CJK, Arabic, or extended math scripts, run `weavon setup --fonts cjk,arabic,math` or use `--pdf-engine=lualatex`."),
         ("Does the embedded PDF engine support SVG diagrams and presets?", "Yes. It renders SVG images and diagrams directly to PDF vector paths, supports 2-column layout, and includes six YAML and CSS presets (`article`, `report`, `book`, `letter`, `resume`, `slides`)."),
         ("Is the PDF accessible and archival?", "The engine supports PDF/UA-1 accessibility tagging (including alt text for figures) and PDF/A-2u archival output."),
@@ -600,7 +600,7 @@ LLM_RAG = {
     ("--main-content and --clean", "Keeps the main article and strips navigation bars, raw HTML, and layout wrappers."),
     ("-t llm-markdown", "Applies article cleanup and relative link resolution in one output format."),
 ])}
-<p class="prose">The same pipeline reads DOCX, ODT, EPUB, LaTeX, PDF, and all 52 supported input formats.</p>
+<p class="prose">The same pipeline reads DOCX, ODT, EPUB, LaTeX, PDF, and all 56 native input formats.</p>
 </section>
 <section id="chunks" aria-labelledby="chunks-title">
 <h2 id="chunks-title">Chunks with heading context</h2>
@@ -698,7 +698,7 @@ PDF_NO_LATEX = {
         ],
     },
     "faqs": [
-        ("Can I convert Markdown to PDF without installing LaTeX?", "Yes, run `weavon report.md --pdf-engine=embedded -o report.pdf`. Weavon renders PDF 1.7 directly in Rust without TeX Live or any external helper."),
+        ("Can I convert Markdown to PDF without installing LaTeX?", "Yes, run `weavon report.md --pdf-engine=embedded -o report.pdf`. Local rendering writes PDF 1.7 directly in Rust without TeX Live or any external helper, while remote HTTPS images use `curl` when network access is allowed."),
         ("Does Weavon still support LaTeX PDF engines when I need them?", f"Yes. Weavon supports all 15 external `--pdf-engine` backends from Pandoc {P}, including `lualatex`, `xelatex`, `pdflatex`, `typst`, and `weasyprint`."),
         ("How does embedded PDF handle CJK or Arabic text?", "Bundled Croscore fonts cover Latin text inside the [[weavon_mb]] binary. Run `weavon setup --fonts cjk,arabic` once to install verified font packs, or pass `--pdf-engine=lualatex`."),
         ("Can I build PDFs inside a minimal Docker image?", "Yes. `ghcr.io/weavon/weavon` contains no shell and no TeX installation, yet generates PDF 1.7 directly."),
@@ -855,7 +855,7 @@ SERVER_RUST = {
 {_cmds([
     ("POST / and /batch", "Full `pandoc-server` JSON API over HTTP and `pandoc-server.cgi`."),
     ("POST /v1/convert", "Takes raw document bytes and returns raw output, including `to=pdf` and sandboxed Lua."),
-    ("POST /v1/diff", "Computes semantic diffs and tracked-changes redlines over HTTP."),
+    ("POST /v1/diff", "Accepts a JSON body with `old`, `new`, and `to` and returns semantic diffs or tracked-changes redlines."),
     ("POST /v1/chunk", "Returns JSON Lines RAG chunks for uploaded documents."),
     ("POST /v1/lint", "Runs DocOps and accessibility checks and returns JSON or SARIF."),
     ("GET /healthz and /metrics", "Readiness probe and Prometheus counters on the same port."),
@@ -890,7 +890,7 @@ curl --data-binary @paper.md "http://localhost:3030/v1/convert?to=pdf" -o paper.
     "faqs": [
         ("Is weavon server compatible with pandoc-server?", "Yes. 25 of 25 parity groups match over both HTTP and CGI, and 67,813 of 67,828 server matrix units matched Pandoc 3.13 (99.98%) when this was recorded for v0.2.0."),
         ("Does weavon server support Lua filters safely?", "Yes. The server runs Lua 5.4 filters inside a sandboxed virtual environment with memory and execution bounds on `POST /v1/convert`."),
-        ("How do native `/v1` routes differ from pandoc-server?", "Native routes accept raw request bytes and return raw output bytes directly, avoiding JSON encoding and Base64 overhead, and support `to=pdf` in-process."),
+        ("How do native `/v1` routes differ from pandoc-server?", "`POST /v1/convert`, `/v1/chunk`, and `/v1/lint` take raw bytes with no JSON or Base64 wrapper, while `POST /v1/diff` takes a JSON body (`old`, `new`, `to`). All routes support in-process PDF."),
         ("How do I turn off native routes for strict Pandoc parity?", f"Pass `--compat=pandoc-{P}` or invoke the binary as `pandoc-server`, which disables all native routes."),
     ],
 }
@@ -971,7 +971,7 @@ PYTHON_NODE = {
     "answer": f"Weavon {V} ships prebuilt Python ctypes wheels and bundled Node.js WebAssembly on PyPI and npm, with optional PyO3 and N-API native extensions built from source.",
     "body": f"""<section id="python" aria-labelledby="python-title">
 <h2 id="python-title">Python with drop-in pypandoc and optional PyO3</h2>
-<p class="prose">The PyPI wheels bundle <code>libweavon_c</code> over <code>ctypes</code> for zero-subprocess conversion, and load the optional zero-copy PyO3 extension automatically when built from <code>bindings/python/native</code>. Switch one import line to replace <code>pypandoc</code>.</p>
+<p class="prose">The PyPI wheels bundle <code>libweavon_c</code> over <code>ctypes</code> for zero-subprocess conversion, and load optional PyO3 from <code>bindings/python/native</code>. Use <code>weavon.compat</code> for <code>convert_text</code> and <code>convert_file</code>, or the CLI for flags like <code>--citeproc</code>.</p>
 <pre><code>from weavon import compat as pypandoc
 
 html = pypandoc.convert_text("# Hello", "html", format="md")
@@ -980,7 +980,7 @@ pypandoc.convert_file("report.md", "pdf", outputfile="report.pdf")</code></pre>
 </section>
 <section id="node" aria-labelledby="node-title">
 <h2 id="node-title">Node.js with WebAssembly, optional N-API, and Vite</h2>
-<p class="prose">The npm package ships the bundled WebAssembly module on Node.js 22 or later and loads the optional N-API native addon automatically when built from <code>bindings/node/native</code>. The <code>weavon/vite</code> plugin turns Markdown imports into ES modules.</p>
+<p class="prose">The npm package bundles WebAssembly (Markdown, HTML, JSON, plain text, and PDF) for Node.js 22 or later. Use the CLI or optional N-API addon for all formats and mid-flight cancellation.</p>
 <pre><code>import {{ loadWeavon, walk, strong }} from "weavon";
 
 const weavon = await loadWeavon();
@@ -1020,9 +1020,9 @@ export default {{ plugins: [weavonPlugin()] }};</code></pre>
         ],
     },
     "faqs": [
-        ("How does Weavon replace pypandoc?", "Change your import to `from weavon import compat as pypandoc`. `convert_text`, `convert_file`, and `get_pandoc_version` run in-process with no `pandoc` binary."),
+        ("How does Weavon replace pypandoc?", "Import `from weavon import compat as pypandoc` for `convert_text`, `convert_file`, and `get_pandoc_version` in process with no `pandoc` binary. CLI-only flags such as `--citeproc` or Lua filters need the `weavon` CLI."),
         ("How do the Python native bindings work?", "The PyPI package ships `libweavon_c` via `ctypes`. When you build the optional PyO3 extension from source (`bindings/python/native`), Weavon loads it automatically with zero-copy AST traversal."),
-        ("How do the Node.js bindings work?", "The npm package ships the bundled `weavon_wasm.wasm` module on Node.js 22 or later with full TypeScript types. When you build the optional N-API addon from source (`bindings/node/native`), Weavon loads it automatically."),
+        ("How do the Node.js bindings work?", "The npm package ships bundled WebAssembly (Markdown, HTML, JSON, plain text, and PDF) on Node.js 22 or later with TypeScript types. Use the optional N-API addon (`bindings/node/native`) or a Worker thread for full formats and mid-flight cancellation."),
         ("Can I write Pandoc AST filters in Python or TypeScript?", "Yes. Both bindings provide `parse`, bottom-up `walk`, node constructors, and `render` inside your host process."),
     ],
 }
@@ -1161,7 +1161,7 @@ ARTICLES = {
 
 LLMS_TXT = f"""# Weavon
 
-> Weavon {V} is an independent document converter in Rust compatible with Pandoc {P}. It reads 52 formats and writes 77 formats, matches [[units_pass]] of [[units_total]] conformance units ([[units_pct]]), builds to a {WEAVON_MB} stripped dist binary on macOS ARM64, and adds an embedded PDF engine, lossless DOCX and PPTX round-trip, sandboxed WASM filters, MCP, LSP, live preview, extract, and redact. Weavon was built with AI coding tools against the Pandoc manual and the Pandoc program as a black-box test oracle, holds no Pandoc Haskell source or test files, and tracks permissively licensed companion libraries in `THIRD_PARTY_NOTICES.md`. It owes its design to John MacFarlane and the Pandoc contributors, is free software under MIT or Apache-2.0, and is not affiliated with or endorsed by John MacFarlane or the Pandoc project.
+> Weavon {V} is an independent document converter in Rust compatible with Pandoc {P}. It reads 56 formats and writes 83 formats in native mode (52 and 77 in Pandoc {P} compat mode), matches [[units_pass]] of [[units_total]] conformance units ([[units_pct]]), builds to a {WEAVON_MB} stripped dist binary on macOS ARM64, and adds an embedded PDF engine, lossless DOCX and PPTX round-trip, sandboxed WASM filters, MCP, LSP, live preview, extract, and redact. Weavon was built with AI coding tools against the Pandoc manual and the Pandoc program as a black-box test oracle, holds no Pandoc Haskell source or test files, and tracks permissively licensed companion libraries in `THIRD_PARTY_NOTICES.md`. It owes its design to John MacFarlane and the Pandoc contributors, is free software under MIT or Apache-2.0, and is not affiliated with or endorsed by John MacFarlane or the Pandoc project.
 
 ## Direct answers
 
@@ -1179,7 +1179,7 @@ LLMS_TXT = f"""# Weavon
 - Weavon defaults to MathML for HTML math to match Pandoc 3.11 and later. Pass `--math-method=plain` to Weavon for legacy `<span>` math when comparing against Pandoc 3.10 or earlier.
 - `--pdf-engine=embedded` writes PDF 1.7, PDF/A-2u, and PDF/UA-1 with bundled Croscore Arimo and Cousine font subsets, pure-Rust SVG to PDF vector graphics, 6 YAML and CSS presets, CSS Paged Media, Knuth-Plass line breaking, and 2-column layout with zero TeX. CJK, Arabic, and extended math scripts use `weavon setup --fonts`.
 - Native capabilities include lossless DOCX and PPTX round-trip (`--track-changes=accept|reject|all`), pure-Rust sandboxed `.wasm` filters (`#![forbid(unsafe_code)]`), prebuilt Python `ctypes` wheels (optional PyO3 from source) and Node.js WebAssembly (optional N-API from source), sandboxed Lua 5.4 on `weavon server`, `weavon mcp`, `weavon lsp`, `weavon preview`, `weavon extract`, `weavon redact`, `weavon git-setup`, live CSV, TSV, XLSX, and JSON `x_include`, multi-target book builds, and 6 `weavon init --template` scaffolds.
-- Version {V} adds Notion, Confluence, and Google Docs import, `x_charts` data charts, `weavon merge`, `weavon audit`, font collections and CID-keyed CFF fonts in embedded PDF, static Linux `musl` binaries, and `PANDOC_DATA_DIRS` lookup.
+- Version {V} adds Notion (`-f notion`), Confluence (`-f confluence`), and Google Docs (`-f html`) import, `x_charts` data charts, `weavon merge`, `weavon audit`, built-in PDF/A-2u and PDF/UA-1 structural compliance checks (`--pdf-check`), font collections and CID-keyed CFF fonts in embedded PDF, static Linux `musl` binaries, and `PANDOC_DATA_DIRS` lookup.
 - On Apple M1 on 2026-12-06 (`tools/bench/pdf_engines.py`), Weavon {V} embedded PDF compiles an 8-section Markdown report in 40.92 ms (12.5 MiB RSS), compared with 1,433.46 ms in Pandoc {P} with Tectonic on the same Markdown input, or 275.45 ms in native Tectonic 0.17.0 (`.tex`). In an earlier run on 2026-12-05 with a build before v{V} and Pandoc 3.13, Pandoc with Typst took 261.98 ms and native Typst 0.15.1 (`.typ`) took 132.93 ms.
 - Install on macOS and Linux with `{INSTALL_SH}` (add `sh -s -- --as-pandoc` to link `pandoc`). On Windows run `{INSTALL_PS1}` in PowerShell. Homebrew uses `{BREW_INSTALL}`, Cargo uses `{CARGO_BINSTALL}`.
 - Share an idea or a feature request in [GitHub Discussions]({D.IDEAS_URL}). Report a bug in [GitHub Issues]({D.ISSUES_URL}).
@@ -1308,13 +1308,13 @@ The output formats are {outputs}.
 - `weavon lsp` runs the Language Server Protocol server with diagnostics, outline, definitions, references, hover, completion, formatting, quick fixes, and optional `--preview`.
 - `weavon git-setup` configures Git textconv diffs for Office and PDF files.
 - `weavon merge` runs a mail merge from a template and rows of data, and `weavon audit` writes structured loss reports.
-- Native mode imports pages exported from Notion and Confluence, normalizes Google Docs, and draws data charts with `x_charts`.
+- Native mode imports Notion exports (`-f notion`) and Confluence exports (`-f confluence`), cleans Google Docs HTML (`-f html`), and draws data charts with `x_charts`.
 - `--filter FILE.wasm` executes pure-Rust sandboxed WebAssembly filters (`#![forbid(unsafe_code)]`) with fuel, memory, and table budgets.
-- `weavon server` is compatible with `pandoc-server`, supports sandboxed Lua 5.4 filters on `POST /v1/convert`, and serves `GET /healthz`, `GET /metrics`, and raw-byte `/v1/*` routes.
+- `weavon server` is compatible with `pandoc-server`, supports sandboxed Lua 5.4 filters on `POST /v1/convert`, and serves `GET /healthz`, `GET /metrics`, raw-byte `POST /v1/convert`, `/v1/chunk`, and `/v1/lint`, and JSON-body `POST /v1/diff`.
 
 ## Embedded PDF engine
 
-`--pdf-engine=embedded` writes PDF 1.7 directly from the document tree, in pure Rust with no unsafe code. It needs no TeX Live and runs no external program, so it works with `--sandbox` and an empty `PATH`. Weavon bundles Croscore Arimo and Cousine TrueType font subsets, pure-Rust SVG to PDF vector graphics, PDF/A-2u archival output, PDF/UA-1 accessibility tagging, six YAML and CSS presets (`article`, `report`, `book`, `letter`, `resume`, `slides`), and 2-column layout. Version {V} adds CSS Paged Media (`@page`, `break-inside`, `target-counter`, and flexbox), Knuth-Plass line breaking with hyphenation, TrueType and OpenType font collections, and CID-keyed CFF fonts. With `SOURCE_DATE_EPOCH` set, the bytes are deterministic on each run. For CJK, Arabic, or extended math scripts, install SHA-256 verified font packs with `weavon setup --fonts cjk,arabic,math`, or use an external engine such as `--pdf-engine=lualatex`. Raw LaTeX gives the warning `W_PDF_UNSUPPORTED_RAW_LATEX`.
+`--pdf-engine=embedded` writes PDF 1.7 directly from the document tree, in pure Rust with no unsafe code. Local rendering needs no TeX Live and runs no external program, so it works with `--sandbox` and an empty `PATH`, while remote HTTPS images use `curl` when network access is allowed. Weavon bundles Croscore Arimo and Cousine TrueType font subsets, pure-Rust SVG to PDF vector graphics, PDF/A-2u archival output, PDF/UA-1 accessibility tagging, built-in structural compliance checks (`--pdf-check`, not an external veraPDF certification), six YAML and CSS presets (`article`, `report`, `book`, `letter`, `resume`, `slides`), and 2-column layout. Version {V} adds CSS Paged Media (`@page`, `break-inside`, `target-counter`, and flexbox), Knuth-Plass line breaking with hyphenation, TrueType and OpenType font collections, and CID-keyed CFF fonts. With `SOURCE_DATE_EPOCH` set, the bytes are deterministic on each run. For CJK, Arabic, or extended math scripts, install SHA-256 verified font packs with `weavon setup --fonts cjk,arabic,math`, or use an external engine such as `--pdf-engine=lualatex`. Raw LaTeX gives the warning `W_PDF_UNSUPPORTED_RAW_LATEX`.
 
 ## PDF reader
 

@@ -112,7 +112,7 @@
           "name": "Which formats do Pandoc and Weavon support?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Both cover the 52 input formats and 77 output formats of Pandoc 3.14. Weavon passes 50 input and 75 output formats in full, with JSON reader, JSON writer, and mdoc reader partial."
+            "text": "Weavon reads 56 input and 83 output formats in native mode (52 and 77 in Pandoc 3.14 compat mode). In compat mode, 50 input and 75 output formats pass in full."
           }
         },
         {
@@ -193,8 +193,8 @@
 <tbody>
 <tr><th scope="row">Language</th><td>Haskell</td><td>Rust (58 of 61 crates forbid <code>unsafe_code</code>)</td></tr>
 <tr><th scope="row">Licence</th><td>GPL</td><td>MIT or Apache-2.0</td></tr>
-<tr><th scope="row">Input formats</th><td>52</td><td>52 (50 pass, 2 partial)</td></tr>
-<tr><th scope="row">Output formats</th><td>77</td><td>77 (75 pass, 1 partial, PDF not compared)</td></tr>
+<tr><th scope="row">Input formats</th><td>52</td><td>56 native, 52 compat (50 pass, 2 partial)</td></tr>
+<tr><th scope="row">Output formats</th><td>77</td><td>83 native, 77 compat (75 pass, 1 partial, PDF not compared)</td></tr>
 <tr><th scope="row">Output parity</th><td>Reference</td><td>66,073 of 66,119 units equal (99.93%)</td></tr>
 <tr><th scope="row">Stripped binary size</th><td>196.96 MB (187.84 MiB)</td><td>8.68 MB (8.28 MiB, 1 macOS dylib), 22.7x smaller</td></tr>
 <tr><th scope="row">Cold start</th><td>32.66 ms, 36.7 MiB</td><td>4.60 ms, 2.6 MiB</td></tr>
@@ -236,7 +236,7 @@
 <h2 class="band-title" id="faq-title">Questions</h2>
 <div class="faq-list faq">
 <details class="faq-item"><summary>What is the main difference between Pandoc and Weavon?</summary><div class="faq-answer"><div class="faq-inner"><p>Pandoc is written in Haskell under the GPL. Weavon is an independent Rust implementation under MIT or Apache-2.0, built with AI coding tools against the Pandoc manual and black-box oracle tests.</p></div></div></details>
-<details class="faq-item"><summary>Which formats do Pandoc and Weavon support?</summary><div class="faq-answer"><div class="faq-inner"><p>Both cover the 52 input formats and 77 output formats of Pandoc 3.14. Weavon passes 50 input and 75 output formats in full, with JSON reader, JSON writer, and mdoc reader partial.</p></div></div></details>
+<details class="faq-item"><summary>Which formats do Pandoc and Weavon support?</summary><div class="faq-answer"><div class="faq-inner"><p>Weavon reads 56 input and 83 output formats in native mode (52 and 77 in Pandoc 3.14 compat mode). In compat mode, 50 input and 75 output formats pass in full.</p></div></div></details>
 <details class="faq-item"><summary>Which program is faster?</summary><div class="faq-answer"><div class="faq-inner"><p>Weavon. Across 11 workloads (1 MB text and JSON, 106 KB DOCX), it is 23.3 to 104.7 times faster in median wall time, starting in 4.60 ms compared with 32.66 ms for Pandoc 3.14.</p></div></div></details>
 <details class="faq-item"><summary>Which program is smaller?</summary><div class="faq-answer"><div class="faq-inner"><p>Weavon. The stripped ARM64 dist binary is 8.68 MB (8.28 MiB), which is 22.7 times smaller than Pandoc 3.14 (196.96 MB) and 576.0 KB smaller than Weavon 0.2.0.</p></div></div></details>
 <details class="faq-item"><summary>What does Pandoc include that Weavon omits?</summary><div class="faq-answer"><div class="faq-inner"><p>Pandoc ships its own GPL data files such as <code>default.csl</code>, office reference documents, <code>epub.css</code>, and translation files. Weavon ships its own replacements for them and highlights all 194 built-in Pandoc languages.</p></div></div></details>

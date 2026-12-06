@@ -116,9 +116,10 @@ the [security policy](../SECURITY.md).
 In native mode (`weavon server` and `weavon-server`), the server also
 answers native routes on the same address and port. `GET /healthz` and
 `GET /metrics` (Prometheus text) run on the connection worker, without the
-conversion pool. `POST /v1/convert`, `/v1/diff`, `/v1/chunk`, and
-`/v1/lint` take the raw request body and give the raw output bytes. Each
-`/v1/` error has a JSON body `{"error":"..."}`. Each conversion job has a
+conversion pool. `POST /v1/convert`, `/v1/chunk`, and `/v1/lint` take the raw
+request body and return the raw output bytes. `POST /v1/diff` takes a JSON
+request body (`{"old": "...", "new": "...", "to": "html"}`) and returns the
+diff output directly. Each `/v1/` error has a JSON body `{"error":"..."}`. Each conversion job has a
 `CancelToken`. The connection worker cancels it when the request deadline
 passes, and a server stop cancels all jobs. `pandoc-server`, the CGI
 programs, and `--compat=pandoc-3.14` serve only the Pandoc routes.

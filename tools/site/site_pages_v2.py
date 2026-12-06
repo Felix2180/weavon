@@ -45,7 +45,7 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
     ("equal-ok", "[[units_pct]]", "[[units_pass]] of [[units_total]] conformance units equal"),
     ("shield", "[[crates_forbid]] of [[crates]]", "Workspace crates forbid unsafe code"),
 ])}
-<p class="prose">Weavon compiles 52 readers, 77 writers, Lua 5.4.8, LPeg 1.1.0, CSL 1.0.2, and all 194 syntax definitions into one [[weavon_mb]] binary.</p>
+<p class="prose">Weavon compiles 56 native readers (52 in compat mode), 83 native writers (77 in compat mode), Lua 5.4.8, LPeg 1.1.0, CSL 1.0.2, and all 194 syntax definitions into one [[weavon_mb]] binary.</p>
 </section>
 <section id="architecture" aria-labelledby="architecture-title">
 <h2 id="architecture-title">Built in Rust for memory safety and speed</h2>
@@ -358,7 +358,7 @@ weavon extract scan.pdf --ocr "tesseract stdin stdout" -o scan.md</code></pre>
 <tbody>
 <tr><th scope="row">Runtime</th><td>Single [[weavon_mb]] stripped Rust binary, 1 macOS dylib</td><td>Python runtime plus pip dependencies</td></tr>
 <tr><th scope="row">Cold start</th><td>[[cold_weavon]]</td><td>Python interpreter plus library import time</td></tr>
-<tr><th scope="row">Document formats</th><td>52 readers, 77 writers, full Pandoc AST</td><td>Office, PDF, HTML, audio, images, ZIP via Python plugins</td></tr>
+<tr><th scope="row">Document formats</th><td>56 native readers (52 compat), 83 native writers (77 compat), full Pandoc AST</td><td>Office, PDF, HTML, audio, images, ZIP via Python plugins</td></tr>
 <tr><th scope="row">URL and HTML cleanup</th><td><code>weavon extract URL --allow-network --main-content</code></td><td>Built-in HTTP and BeautifulSoup converters</td></tr>
 <tr><th scope="row">RAG chunking</th><td>Built-in <code>weavon chunk</code> with heading paths</td><td>External chunker needed</td></tr>
 <tr><th scope="row">PII and secret redaction</th><td>Built-in deterministic <code>weavon redact</code> plus EXIF scrub</td><td>External redaction tool needed</td></tr>
@@ -420,7 +420,7 @@ weavon chunk safe.md --max-tokens 512 -o chunks.jsonl</code></pre>
         "body": f"""<section id="tools" aria-labelledby="tools-title">
 <h2 id="tools-title">Eight local document tools in one MCP server</h2>
 {_cmds([
-    ("convert", "Convert between 52 input formats and 77 output formats, including embedded PDF."),
+    ("convert", "Convert between 56 input formats and 83 output formats in native mode (52 and 77 in compat mode), including embedded PDF."),
     ("extract", "Extract Office, PDF, HTML, or allowed URLs to clean Markdown or chunks."),
     ("chunk", "Split long documents into heading-aware JSON Lines retrieval chunks."),
     ("diff", "Compare two document versions semantically into redlines or JSON."),
