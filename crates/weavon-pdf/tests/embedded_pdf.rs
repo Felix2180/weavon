@@ -873,7 +873,7 @@ fn stops_at_the_deadline() {
         &mut context,
     )
     .unwrap_err();
-    assert_eq!(error, Error::App("The conversion deadline passed.".into()));
+    assert_eq!(error, Error::Timeout);
 }
 
 #[test]
@@ -5470,7 +5470,7 @@ fn stacked_empty_columns_respect_deadline() {
     let mut ctx = Context::pure();
     ctx.set_deadline(Some(Instant::now()));
     let err = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut ctx).unwrap_err();
-    assert_eq!(err, Error::App("The conversion deadline passed.".into()));
+    assert_eq!(err, Error::Timeout);
 }
 
 #[test]

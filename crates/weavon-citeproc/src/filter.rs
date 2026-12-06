@@ -69,7 +69,7 @@ fn evaluation_error(error: EvalError) -> Error {
     let message = match error {
         EvalError::TooDeep => "the citations are nested too deeply",
         EvalError::WorkLimit => "The citations exceed the evaluation limit.",
-        EvalError::Deadline => "The conversion deadline passed.",
+        EvalError::Deadline => return Error::Timeout,
     };
     Error::App(message.into())
 }
