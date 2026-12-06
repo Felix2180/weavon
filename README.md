@@ -626,7 +626,8 @@ scripts/gate.sh
 ```
 
 [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) covers provenance rules, AI
-contributions, engineering standards, and verification commands.
+contributions, engineering standards, and verification commands. Contributors
+using AI coding tools should also read [`AGENTS.md`](AGENTS.md).
 [`docs/README.md`](docs/README.md) indexes the documentation and repository
 layout, and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) describes the
 workspace crates.

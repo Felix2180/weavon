@@ -1,6 +1,6 @@
 # Contributing to Weavon
 
-We welcome bug reports, format fixes, performance work, documentation improvements, and new native workflows. Read [`ARCHITECTURE.md`](ARCHITECTURE.md) before making code changes so you see how the workspace crates fit together.
+We welcome bug reports, format fixes, performance work, documentation improvements, and new native workflows. Read [`ARCHITECTURE.md`](ARCHITECTURE.md) before making code changes so you see how the workspace crates fit together, and read [`AGENTS.md`](../AGENTS.md) if you use an AI coding tool.
 
 ## Provenance and licence rules
 
@@ -14,7 +14,7 @@ Weavon is dual-licensed under `MIT OR Apache-2.0`, while Pandoc is licensed unde
 
 ## AI-assisted and AI-generated contributions
 
-AI-assisted and AI-generated code is welcome in Weavon.
+AI-assisted and AI-generated code is welcome in Weavon. Contributors using AI coding tools should read [`AGENTS.md`](../AGENTS.md) first for repository boundaries, coding rules, and verification expectations.
 
 When you open a pull request that used an AI model, we prefer that you mention which model you used in the PR description.
 
@@ -46,7 +46,7 @@ For workspace-wide verification, run `scripts/gate.sh` from the repository root.
 
 ## Engineering standards
 
-- **No `unsafe` code.** The workspace enforces `#![forbid(unsafe_code)]` across 48 of 51 crates. The only audited exceptions override the lint to `deny` at foreign-function and ABI boundaries in `weavon-lua` (ADRs 11 and 19), `crates/weavon-c/src/lib.rs` (ADR 29), and `crates/weavon-wasm/src/abi.rs` (ADR 29). Every exception carries a `SAFETY` comment.
+- **No `unsafe` code.** The workspace enforces `#![forbid(unsafe_code)]` across 58 of 61 crates. The only audited exceptions override the lint to `deny` at foreign-function and ABI boundaries in `weavon-lua` (ADRs 11 and 19), `crates/weavon-c/src/lib.rs` (ADR 29), and `crates/weavon-wasm/src/abi.rs` (ADR 29). Every exception carries a `SAFETY` comment.
 - **Treat all input as untrusted.** Reachable input paths have no `unwrap()`, `expect()`, `panic!()`, `todo!()`, or `unimplemented!()`. Enforce `context.limits` (`max_nesting_depth`, `max_input_size`, `max_table_cells`, and the archive limits), the LaTeX macro expansion limit, the filter step limits, and the Lua sandbox caps (ADR 30).
 - **Use `Context` and `Host` for system access.** Readers and writers never call `std::fs`, `std::env`, `std::time`, or `std::process` directly. This keeps `--sandbox`, `weavon-c`, `weavon-server`, and WebAssembly builds working from one codebase.
 - **Document public items.** Every public type, function, and module needs rustdoc comments. Clippy and rustdoc run with `-D warnings`.
