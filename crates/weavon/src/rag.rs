@@ -788,6 +788,27 @@ fn format_pipe_separator(cols: usize) -> String {
     format_pipe_row(&dashes)
 }
 
+fn escape_unescaped_pipes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut backslashes = 0usize;
+    for ch in text.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+            out.push(ch);
+        } else if ch == '|' {
+            if backslashes.is_multiple_of(2) {
+                out.push('\\');
+            }
+            out.push('|');
+            backslashes = 0;
+        } else {
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn render_cell_inline(cell: &weavon_ast::Cell, context: &mut Context) -> Result<String> {
     if cell.content.is_empty() {
         return Ok(String::new());
@@ -799,7 +820,7 @@ fn render_cell_inline(cell: &weavon_ast::Cell, context: &mut Context) -> Result<
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
-    Ok(collapsed.replace('|', "\\|"))
+    Ok(escape_unescaped_pipes(&collapsed))
 }
 
 fn split_lines_preserving_breaks(rendered: &str, max_tokens: usize) -> Vec<String> {
@@ -874,19 +895,42 @@ fn split_oversized_table_group(
         return Ok(split_lines_preserving_breaks(rendered, max_tokens));
     }
 
+    let byte_limit = usize::try_from(context.limits.max_output_size).unwrap_or(usize::MAX);
+    let mut total_bytes = 0usize;
     let mut parts = Vec::new();
+    let push_part = |part: String,
+                     parts: &mut Vec<String>,
+                     total_bytes: &mut usize,
+                     context: &Context|
+     -> Result<()> {
+        context.check_deadline()?;
+        *total_bytes = total_bytes.saturating_add(part.len());
+        if *total_bytes > byte_limit {
+            return Err(Error::App(
+                format!("The chunks exceed the output limit of {byte_limit} bytes.").into(),
+            ));
+        }
+        parts.push(part);
+        Ok(())
+    };
     for mut row_cells in parsed_rows {
         row_cells.resize(col_count, String::new());
         let mut current = vec![String::new(); col_count];
         let mut has_content = false;
-        let flush = |current: &mut Vec<String>, has_content: &mut bool, parts: &mut Vec<String>| {
+        let flush = |current: &mut Vec<String>,
+                     has_content: &mut bool,
+                     parts: &mut Vec<String>,
+                     total_bytes: &mut usize,
+                     context: &Context|
+         -> Result<()> {
             if *has_content {
-                parts.push(with_header(current));
+                push_part(with_header(current), parts, total_bytes, context)?;
                 for cell in current.iter_mut() {
                     cell.clear();
                 }
                 *has_content = false;
             }
+            Ok(())
         };
         for (col_idx, cell_text) in row_cells.into_iter().enumerate() {
             let units = markdown_units(&cell_text);
@@ -901,7 +945,13 @@ fn split_oversized_table_group(
                     continue;
                 }
                 current[col_idx].truncate(prev_len);
-                flush(&mut current, &mut has_content, &mut parts);
+                flush(
+                    &mut current,
+                    &mut has_content,
+                    &mut parts,
+                    &mut total_bytes,
+                    context,
+                )?;
                 current[col_idx].push_str(unit);
                 if estimate_tokens(&with_header(&current)) <= max_tokens {
                     has_content = true;
@@ -915,7 +965,13 @@ fn split_oversized_table_group(
                     if before > 0 && estimate_tokens(&with_header(&current)) > max_tokens {
                         current[col_idx].truncate(before);
                         has_content = true;
-                        flush(&mut current, &mut has_content, &mut parts);
+                        flush(
+                            &mut current,
+                            &mut has_content,
+                            &mut parts,
+                            &mut total_bytes,
+                            context,
+                        )?;
                         current[col_idx].push(ch);
                     }
                     has_content = true;
@@ -923,9 +979,15 @@ fn split_oversized_table_group(
             }
         }
         if has_content {
-            flush(&mut current, &mut has_content, &mut parts);
+            flush(
+                &mut current,
+                &mut has_content,
+                &mut parts,
+                &mut total_bytes,
+                context,
+            )?;
         } else {
-            parts.push(with_header(&current));
+            push_part(with_header(&current), &mut parts, &mut total_bytes, context)?;
         }
     }
     Ok(parts)

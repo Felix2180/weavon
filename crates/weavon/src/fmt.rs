@@ -350,6 +350,21 @@ fn walk_blocks_with_paths(
                     }
                 }
             }
+            Block::DefinitionList(items) => {
+                for (item_idx, (_, defs)) in items.iter_mut().enumerate() {
+                    if let Ok(ii) = u32::try_from(item_idx) {
+                        path.push(ii);
+                        for (def_idx, def) in defs.iter_mut().enumerate() {
+                            if let Ok(di) = u32::try_from(def_idx + 1) {
+                                path.push(di);
+                                walk_blocks_with_paths(def, path, quote_depth, f);
+                                path.pop();
+                            }
+                        }
+                        path.pop();
+                    }
+                }
+            }
             Block::Figure(b) => {
                 for (child_idx, child) in b.2.iter_mut().enumerate() {
                     if let Ok(ci) = u32::try_from(child_idx + 1) {

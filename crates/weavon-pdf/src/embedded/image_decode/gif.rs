@@ -329,6 +329,11 @@ fn gif_lzw_decode(
             if out.len() >= max_pixels {
                 return Ok(out);
             }
+            if out.len() == out.capacity() {
+                let remaining = max_pixels.saturating_sub(out.len());
+                let grow = remaining.min(out.capacity().max(65_536));
+                out.reserve_exact(grow);
+            }
             out.push(pixel);
         }
         if let Some(prev) = prev_code

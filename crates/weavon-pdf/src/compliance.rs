@@ -639,9 +639,7 @@ fn xmp_has_attribute(xml: &str, prop: &str, expected: &str) -> bool {
             }
         } else if rest.starts_with('<') {
             let Some(tag) = scan_xml_tag(rest) else {
-                let step = rest.chars().next().map_or(0, char::len_utf8);
-                rest = &rest[step..];
-                continue;
+                break;
             };
             if tag_has_attribute(tag, prop, expected) {
                 return true;

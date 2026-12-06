@@ -397,27 +397,19 @@ impl McpServer {
         if a.str("input").is_some() && a.str("path").is_some() {
             return Err("provide either `input` or `path`, not both".to_owned());
         }
-        for candidate in [a.str("path"), a.str("input")].into_iter().flatten() {
-            if is_http_url(candidate) {
+        if let Some(path) = a.str("path") {
+            if is_http_url(path) {
                 return Err(
                     "MCP `resolve_citations` does not fetch remote URLs; provide document text in `input` or a local file path in `path`"
                         .to_owned(),
                 );
             }
-        }
-        if let Some(path) = a.str("path")
-            && path.is_empty()
-        {
-            return Err("argument `path` must not be empty".to_owned());
+            if path.is_empty() {
+                return Err("argument `path` must not be empty".to_owned());
+            }
         }
         let (bytes, name) = self.source(a, cx)?;
-        let from = a.str("from").unwrap_or_else(|| {
-            if name.is_some() {
-                sniff_format(&bytes).format
-            } else {
-                "markdown"
-            }
-        });
+        let from = a.str("from").unwrap_or("markdown");
         let mut doc = read_bytes(
             &bytes,
             name.as_deref().unwrap_or_default(),
