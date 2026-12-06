@@ -426,7 +426,7 @@ jobs:
         working-directory: bindings/node
         run: |
           unset WEAVON_WASM_PATH
-          node --test tests/test_node.mjs tests/test_vite.mjs
+          node --test tests/test_node.mjs tests/test_vite.mjs tests/test_ast_and_loader.mjs
           node -e 'import("./index.mjs").then(async ({ loadWeavon }) => { const w = await loadWeavon(); const h = w.convert({ input: "**hello**", from: "markdown", to: "html" }); if (h.trim() !== "<p><strong>hello</strong></p>") throw new Error(h); })'
       # The module and licence files are added only in this job, so the
       # repository does not hold build outputs or duplicate notice files.

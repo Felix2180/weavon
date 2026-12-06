@@ -17,23 +17,27 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 from ._errors import (
+    WeavonCancelledError,
     WeavonConvertError,
     WeavonError,
     WeavonInvalidArgError,
     WeavonLibraryNotFoundError,
     WeavonPanicError,
+    WeavonTimeoutError,
     WeavonUtf8Error,
 )
 from .ast import Document
 
 __all__ = [
     "CompatMode",
+    "WeavonCancelledError",
     "WeavonClient",
     "WeavonConvertError",
     "WeavonError",
     "WeavonInvalidArgError",
     "WeavonLibraryNotFoundError",
     "WeavonPanicError",
+    "WeavonTimeoutError",
     "WeavonUtf8Error",
     "Source",
     "default_client",
@@ -47,6 +51,8 @@ _ERR_INVALID_ARG = 1
 _ERR_CONVERT = 2
 _ERR_PANIC = 3
 _ERR_UTF8 = 4
+_ERR_CANCELLED = 5
+_ERR_TIMEOUT = 6
 
 # The diff formats with binary output, in lowercase.
 _BINARY_DIFF_FORMATS = frozenset({"docx", "pdf"})
@@ -60,6 +66,8 @@ _ERRORS = {
     _ERR_CONVERT: WeavonConvertError,
     _ERR_PANIC: WeavonPanicError,
     _ERR_UTF8: WeavonUtf8Error,
+    _ERR_CANCELLED: WeavonCancelledError,
+    _ERR_TIMEOUT: WeavonTimeoutError,
 }
 
 
@@ -285,7 +293,7 @@ class WeavonClient:
         return data
 
     def version(self) -> str:
-        """Returns the Weavon version, for example ``"0.1.0"``."""
+        """Returns the Weavon version, for example ``"0.3.0"``."""
         return self._lib.weavon_version().decode("utf-8")
 
     def convert_bytes(
@@ -300,6 +308,7 @@ class WeavonClient:
         base_url: Optional[str] = None,
         standalone: bool = False,
         math: Optional[str] = None,
+        timeout_ms: int = 0,
     ) -> bytes:
         """Converts a document and returns the output bytes.
 
@@ -314,15 +323,16 @@ class WeavonClient:
         from_c = _c_string(from_format, "from_format")
         base_c = _c_string(base_url, "base_url")
         math_c = _c_string(math, "math")
+        timeout_val = _size(timeout_ms, "timeout_ms")
         mode_value = int(mode)
-        if standalone or math_c is not None:
+        if standalone or math_c is not None or timeout_val > 0:
             opts = _ConvertOptions(
                 struct_size=ctypes.sizeof(_ConvertOptions),
                 mode=mode_value,
                 main_content=int(bool(main_content)),
                 clean=int(bool(clean)),
                 base_url=base_c,
-                timeout_ms=0,
+                timeout_ms=timeout_val,
                 cancel_token=None,
                 standalone=int(bool(standalone)),
                 math_method=math_c,
@@ -348,6 +358,7 @@ class WeavonClient:
         base_url: Optional[str] = None,
         standalone: bool = False,
         math: Optional[str] = None,
+        timeout_ms: int = 0,
     ) -> str:
         """Converts a document and returns the output text.
 
@@ -356,7 +367,7 @@ class WeavonClient:
         data = self.convert_bytes(
             source, to_format, from_format,
             mode=mode, main_content=main_content, clean=clean, base_url=base_url,
-            standalone=standalone, math=math,
+            standalone=standalone, math=math, timeout_ms=timeout_ms,
         )
         return _decode_text(data, to_format)
 

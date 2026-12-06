@@ -23,14 +23,17 @@ from . import ast, compat
 from ._ffi import (
     CompatMode,
     Source,
+    WeavonCancelledError,
     WeavonClient,
     WeavonConvertError,
     WeavonError,
     WeavonInvalidArgError,
     WeavonLibraryNotFoundError,
     WeavonPanicError,
+    WeavonTimeoutError,
     WeavonUtf8Error,
     _decode_text,
+    _size,
     default_client,
 )
 from .ast import Attr, Block, Document, Inline, MetaValue, Node, Target, stringify, walk
@@ -51,12 +54,14 @@ __all__ = [
     "MetaValue",
     "Node",
     "Target",
+    "WeavonCancelledError",
     "WeavonClient",
     "WeavonConvertError",
     "WeavonError",
     "WeavonInvalidArgError",
     "WeavonLibraryNotFoundError",
     "WeavonPanicError",
+    "WeavonTimeoutError",
     "WeavonUtf8Error",
     "ast",
     "backend",
@@ -139,7 +144,7 @@ CancelToken: Any = _native_mod.CancelToken if _native_mod is not None else _Pure
 
 def _check_not_cancelled(cancel_token: Any) -> None:
     if cancel_token is not None and cancel_token.is_cancelled():
-        raise WeavonConvertError("The conversion was cancelled.", 2)
+        raise WeavonCancelledError("The conversion was cancelled.", 5)
 
 
 def _emit_progress(progress: Optional[Callable[[Dict[str, Any]], None]], stage: str) -> None:
@@ -543,7 +548,7 @@ def _parse_managed_document(
 
 
 def version() -> str:
-    """Returns the Weavon version, for example ``"0.1.0"``."""
+    """Returns the Weavon version, for example ``"0.3.0"``."""
     if _native_mod is not None:
         return _native_mod.version()
     return default_client().version()
@@ -561,12 +566,14 @@ def convert(
     main_content: bool = False,
     clean: bool = False,
     base_url: Optional[str] = None,
+    timeout_ms: int = 0,
     cancel_token: Any = None,
     progress: Any = None,
     read_file: Any = None,
     fetch: Any = None,
 ) -> str:
     """Converts a document and returns the output text. See ``WeavonClient.convert``."""
+    _size(timeout_ms, "timeout_ms")
     if _native_mod is not None:
         effective = compat if compat is not None else int(mode)
         out = _native_mod.convert(
@@ -607,6 +614,7 @@ def convert(
         base_url=base_url,
         standalone=standalone,
         math=math,
+        timeout_ms=timeout_ms,
     )
     _emit_progress(progress, "write")
     _check_not_cancelled(cancel_token)
@@ -625,12 +633,14 @@ def convert_bytes(
     main_content: bool = False,
     clean: bool = False,
     base_url: Optional[str] = None,
+    timeout_ms: int = 0,
     cancel_token: Any = None,
     progress: Any = None,
     read_file: Any = None,
     fetch: Any = None,
 ) -> bytes:
     """Converts a document and returns the output bytes. See ``WeavonClient.convert_bytes``."""
+    _size(timeout_ms, "timeout_ms")
     if _native_mod is not None:
         effective = compat if compat is not None else int(mode)
         return _native_mod.convert_bytes(
@@ -666,6 +676,7 @@ def convert_bytes(
         base_url=base_url,
         standalone=standalone,
         math=math,
+        timeout_ms=timeout_ms,
     )
     _emit_progress(progress, "write")
     _check_not_cancelled(cancel_token)

@@ -21,6 +21,14 @@ class WeavonConvertError(WeavonError):
     """The conversion failed (``WEAVON_ERR_CONVERT``)."""
 
 
+class WeavonCancelledError(WeavonConvertError):
+    """The conversion was stopped by a cancellation token (``WEAVON_ERR_CANCELLED``)."""
+
+
+class WeavonTimeoutError(WeavonConvertError):
+    """The conversion exceeded its deadline (``WEAVON_ERR_TIMEOUT``)."""
+
+
 class WeavonPanicError(WeavonError):
     """Weavon stopped on an internal error (``WEAVON_ERR_PANIC``)."""
 

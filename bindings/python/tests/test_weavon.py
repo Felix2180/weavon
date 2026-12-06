@@ -438,5 +438,32 @@ class EdgeCaseTest(unittest.TestCase):
                 weavon.convert("x", "html", "nope")
 
 
+class StatusErrorMappingTest(unittest.TestCase):
+    def test_cancelled_and_timeout_error_hierarchy_and_mapping(self) -> None:
+        from weavon import _ffi
+
+        self.assertTrue(issubclass(weavon.WeavonCancelledError, WeavonConvertError))
+        self.assertTrue(issubclass(weavon.WeavonTimeoutError, WeavonConvertError))
+
+        cancelled = _ffi._error(5, "cancelled")
+        self.assertIsInstance(cancelled, weavon.WeavonCancelledError)
+        self.assertEqual(cancelled.status, 5)
+
+        timed_out = _ffi._error(6, "timed out")
+        self.assertIsInstance(timed_out, weavon.WeavonTimeoutError)
+        self.assertEqual(timed_out.status, 6)
+
+    def test_cancelled_token_raises_cancelled_error(self) -> None:
+        token = weavon.CancelToken()
+        token.cancel()
+        with self.assertRaises(weavon.WeavonCancelledError):
+            weavon.convert("# Hi", "html", "markdown", cancel_token=token)
+
+    def test_invalid_timeout_ms_rejected(self) -> None:
+        for bad in (-1, True, "5", 1.5):
+            with self.assertRaises(WeavonInvalidArgError):
+                weavon.convert("# Hi", "html", "markdown", timeout_ms=bad)  # type: ignore[arg-type]
+
+
 if __name__ == "__main__":
     unittest.main()
