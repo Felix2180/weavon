@@ -1628,3 +1628,55 @@ fn native_headings_drop_bookmarks_that_no_field_uses() {
         kept.2
     );
 }
+
+#[test]
+fn list_item_preserves_continuation_code_blocks_blockquotes_and_paragraphs() {
+    let numbering = r#"
+  <w:abstractNum w:abstractNumId="0">
+    <w:lvl w:ilvl="0">
+      <w:numFmt w:val="bullet"/>
+      <w:lvlText w:val="•"/>
+      <w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr>
+    </w:lvl>
+  </w:abstractNum>
+  <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#;
+    let body = concat!(
+        r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>item one</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="SourceCode"/><w:ind w:left="720" w:firstLine="0"/></w:pPr><w:r><w:t>x = 1</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="SourceCode"/><w:ind w:left="720" w:firstLine="0"/></w:pPr><w:r><w:t>y = 2</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="BlockText"/><w:ind w:left="720" w:firstLine="0"/></w:pPr><w:r><w:t>quoted</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:ind w:left="720" w:firstLine="0"/></w:pPr><w:r><w:t>after</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>item two</w:t></w:r></w:p>"#,
+    );
+    let styles = r#"
+  <w:style w:type="paragraph" w:styleId="SourceCode"><w:name w:val="Source Code"/></w:style>
+  <w:style w:type="paragraph" w:styleId="BlockText"><w:name w:val="Block Text"/></w:style>"#;
+    let blocks = read(
+        body,
+        &Parts {
+            styles,
+            numbering,
+            ..Parts::default()
+        },
+    );
+    assert_eq!(
+        blocks,
+        vec![Block::BulletList(vec![
+            vec![
+                Block::Para(vec![
+                    Inline::Str("item".into()),
+                    Inline::Space,
+                    Inline::Str("one".into()),
+                ]),
+                Block::code_block(Attr::default(), "x = 1\ny = 2".into()),
+                Block::BlockQuote(vec![Block::Para(vec![Inline::Str("quoted".into())])]),
+                Block::Para(vec![Inline::Str("after".into())]),
+            ],
+            vec![Block::Para(vec![
+                Inline::Str("item".into()),
+                Inline::Space,
+                Inline::Str("two".into()),
+            ])],
+        ])]
+    );
+}

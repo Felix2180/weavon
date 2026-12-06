@@ -662,25 +662,134 @@ impl<'a, 'b> Converter<'a, 'b> {
                     .as_ref()
                     .is_some_and(|np| np.num_id == "0" || np.ilvl >= root_ilvl)
                     || (p.props.indent_left.is_some() && p.props.indent_left == item_indent))
-                && let Some(last) = list_items.last_mut()
+                && !list_items.is_empty()
             {
-                // Continuation paragraph inside a list item (deleted bullet,
+                // Continuation block inside a list item (deleted bullet,
                 // dummy bullet, or follow-up whose direct or style indent is
                 // the indent of the open item: an outer level takes the
                 // indent of its own item).
-                let mut inlines = std::mem::take(&mut p.inlines);
-                trim_para_edges_in_place(&mut inlines);
-                let cont = if is_compact_style(&p.style_names) {
-                    Block::Plain(inlines)
-                } else {
-                    Block::Para(inlines)
+                let is_cont_para = |cand: &ParsedPara| {
+                    !cand.style_names.is_heading()
+                        && (cand
+                            .props
+                            .num_pr
+                            .as_ref()
+                            .is_some_and(|np| np.num_id == "0" || np.ilvl >= root_ilvl)
+                            || (cand.props.indent_left.is_some()
+                                && cand.props.indent_left == item_indent))
                 };
-                last.push(cont);
-                if p.rule {
-                    last.push(Block::HorizontalRule);
+                if is_source_code_style(&p.style_names) {
+                    if self.keep_styles() {
+                        let name = primary_style_name(&p.style_names).unwrap_or("Source Code");
+                        let name_text: Text = name.into();
+                        let rule = p.rule;
+                        let code = take_source_code_text(items, idx);
+                        let extra = take_extra(items, idx);
+                        if let Some(last) = list_items.last_mut() {
+                            last.push(Block::div(
+                                Attr::new("", vec![], vec![("custom-style".into(), name_text)]),
+                                vec![Block::code_block(Attr::default(), code)],
+                            ));
+                            if rule {
+                                last.push(Block::HorizontalRule);
+                            }
+                            last.extend(extra);
+                        }
+                        idx += 1;
+                    } else {
+                        let mut rule = p.rule;
+                        let mut joined = take_source_code_text(items, idx);
+                        let extra = take_extra(items, idx);
+                        let mut end = idx + 1;
+                        while !rule && let Some(BodyItem::Para(next_p)) = items.get_mut(end) {
+                            if self.para_list_info(next_p).is_none()
+                                && is_source_code_style(&next_p.style_names)
+                                && is_cont_para(next_p)
+                            {
+                                joined.push('\n');
+                                append_source_code_inlines(&mut next_p.inlines, &mut joined);
+                                rule = next_p.rule;
+                                end += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        if let Some(last) = list_items.last_mut() {
+                            if !joined.is_empty() || self.empty_paragraphs() {
+                                last.push(Block::code_block(Attr::default(), joined));
+                            }
+                            if rule {
+                                last.push(Block::HorizontalRule);
+                            }
+                            last.extend(extra);
+                        }
+                        idx = end;
+                    }
+                } else if p.style_names.is_blockquote() {
+                    let style_name = primary_style_name(&p.style_names).map(Text::new);
+                    let explicit = p.props.has_explicit_style;
+                    let mut rule = p.rule;
+                    let mut first_inlines = take_inlines(items, idx);
+                    trim_para_edges_in_place(&mut first_inlines);
+                    let mut quote_paras = vec![Block::Para(first_inlines)];
+                    let extra = take_extra(items, idx);
+                    let mut end = idx + 1;
+                    if !self.keep_styles() {
+                        while !rule && let Some(BodyItem::Para(next_p)) = items.get_mut(end) {
+                            if self.para_list_info(next_p).is_none()
+                                && next_p.style_names.is_blockquote()
+                                && !next_p.inlines.is_empty()
+                                && is_cont_para(next_p)
+                            {
+                                let mut next_inlines = std::mem::take(&mut next_p.inlines);
+                                trim_para_edges_in_place(&mut next_inlines);
+                                quote_paras.push(Block::Para(next_inlines));
+                                rule = next_p.rule;
+                                end += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    let bq = Block::BlockQuote(quote_paras);
+                    if let Some(last) = list_items.last_mut() {
+                        if self.keep_styles()
+                            && explicit
+                            && let Some(sn) = style_name
+                            && !is_compact_style_name(&sn)
+                        {
+                            last.push(Block::div(
+                                Attr::new("", vec![], vec![("custom-style".into(), sn)]),
+                                vec![bq],
+                            ));
+                        } else {
+                            last.push(bq);
+                        }
+                        if rule {
+                            last.push(Block::HorizontalRule);
+                        }
+                        last.extend(extra);
+                    }
+                    idx = end;
+                } else {
+                    let mut inlines = std::mem::take(&mut p.inlines);
+                    trim_para_edges_in_place(&mut inlines);
+                    let cont = if is_compact_style(&p.style_names) {
+                        Block::Plain(inlines)
+                    } else {
+                        Block::Para(inlines)
+                    };
+                    let rule = p.rule;
+                    let extra = p.take_extra_blocks();
+                    if let Some(last) = list_items.last_mut() {
+                        last.push(cont);
+                        if rule {
+                            last.push(Block::HorizontalRule);
+                        }
+                        last.extend(extra);
+                    }
+                    idx += 1;
                 }
-                last.extend(p.take_extra_blocks());
-                idx += 1;
             } else {
                 break;
             }
