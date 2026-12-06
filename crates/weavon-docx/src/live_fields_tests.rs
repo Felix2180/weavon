@@ -234,7 +234,8 @@ fn zotero_citations_round_trip_through_live_fields() {
     assert_eq!(text(1, "label"), "\"chapter\"");
     assert_eq!(text(2, "locator"), "\"12\"");
     assert_eq!(text(2, "label"), "");
-    assert_eq!(text(3, "author-only"), "true");
+    // `AuthorInText` (`@smith`) omits `author-only` so a Zotero refresh keeps the year.
+    assert_eq!(text(3, "author-only"), "");
     assert_eq!(text(3, "itemData"), text(0, "itemData"));
     // The field shows the citation text until Word updates it.
     assert!(xml.contains("w:fldCharType=\"separate\""));
@@ -243,7 +244,9 @@ fn zotero_citations_round_trip_through_live_fields() {
     let back = read_native(&bytes, TrackChanges::AcceptChanges);
     let read = cites(&back);
     assert_eq!(read.len(), 1);
-    assert_eq!(read[0].0, citations);
+    let mut expected_citations = citations;
+    expected_citations[3].mode = CitationMode::NormalCitation;
+    assert_eq!(read[0].0, expected_citations);
     assert_eq!(read[0].1, display);
     let references = back.meta.get("references").expect("references");
     let MetaValue::MetaList(references) = references else {
@@ -1089,7 +1092,7 @@ fn criticmarkup_markdown_round_trips_through_docx() {
 
 #[test]
 fn citations_markdown_round_trips_through_docx() {
-    let source = "---\ndocx-live-fields: true\n---\n\nSee [see @smith, pp. 42-45, and more] and @smith [-@jones; @lee, 12].\n";
+    let source = "---\ndocx-live-fields: true\n---\n\nSee [see @smith, pp. 42-45, and more] and [@smith; -@jones; @lee, 12].\n";
     let doc = read_markdown(source);
     let bytes = write_native(&doc);
     let back = read_native(&bytes, TrackChanges::AcceptChanges);
@@ -1099,8 +1102,138 @@ fn citations_markdown_round_trips_through_docx() {
     });
     assert_eq!(
         markdown,
-        "See [see @smith, pp. 42-45, and more] and @smith [-@jones; @lee, 12].\n"
+        "See [see @smith, pp. 42-45, and more] and [@smith; -@jones; @lee, 12].\n"
     );
+}
+
+#[test]
+fn criticmarkup_comments_in_native_docx_do_not_leak_and_round_trip() {
+    let source = "Body {==highlighted text==}{>>ranged private note<<} and {>>standalone private note<<} end.\n";
+    let doc = read_markdown(source);
+    let bytes = write_native(&doc);
+    let xml = document_xml(&bytes);
+    let comments = part(&bytes, "word/comments.xml");
+    assert!(!xml.contains("ranged private note"), "{xml}");
+    assert!(!xml.contains("standalone private note"), "{xml}");
+    assert_eq!(xml.matches("<w:commentRangeStart ").count(), 2, "{xml}");
+    assert_eq!(xml.matches("<w:commentRangeEnd ").count(), 2, "{xml}");
+    assert_eq!(xml.matches("<w:commentReference ").count(), 2, "{xml}");
+    assert!(comments.contains("ranged private note"), "{comments}");
+    assert!(comments.contains("standalone private note"), "{comments}");
+
+    let accepted = read_native(&bytes, TrackChanges::AcceptChanges);
+    let accepted_text = weavon_core::shared::stringify_blocks(&accepted.blocks);
+    assert!(
+        accepted_text.contains("highlighted text"),
+        "{accepted_text}"
+    );
+    assert!(
+        !accepted_text.contains("ranged private note"),
+        "{accepted_text}"
+    );
+    assert!(
+        !accepted_text.contains("standalone private note"),
+        "{accepted_text}"
+    );
+
+    let all = read_native(&bytes, TrackChanges::AllChanges);
+    let md = write_markdown(&all);
+    assert_eq!(
+        md,
+        "Body {==highlighted text==}{>>ranged private note<<} and {>>standalone private note<<} end.\n"
+    );
+
+    let again = write_native(&read_markdown(&md));
+    let again_xml = document_xml(&again);
+    let again_comments = part(&again, "word/comments.xml");
+    assert!(!again_xml.contains("ranged private note"), "{again_xml}");
+    assert!(
+        !again_xml.contains("standalone private note"),
+        "{again_xml}"
+    );
+    assert_eq!(
+        again_xml.matches("<w:commentReference ").count(),
+        2,
+        "{again_xml}"
+    );
+    assert!(
+        again_comments.contains("ranged private note"),
+        "{again_comments}"
+    );
+    assert!(
+        again_comments.contains("standalone private note"),
+        "{again_comments}"
+    );
+}
+
+#[test]
+fn live_fields_with_number_sections_covers_all_four_crossref_types_and_narrative_zotero() {
+    let mut doc = cross_ref_doc();
+    doc.blocks.push(Block::Para(vec![Inline::span(
+        Attr::new("eq:energy", vec![], vec![]),
+        vec![Inline::Math(
+            weavon_ast::MathType::DisplayMath,
+            "E = mc^2\\qquad(1)".into(),
+        )],
+    )]));
+    doc.blocks.push(Block::Para(vec![
+        link("sec.\u{a0}1", "#sec:intro"),
+        Inline::Space,
+        link("eq.\u{a0}1", "#eq:energy"),
+        Inline::Space,
+        Inline::cite(
+            vec![citation("knuth1984", "", "", CitationMode::AuthorInText)],
+            words("Knuth (1984)"),
+        ),
+    ]));
+    let Block::Para(ref mut para) = doc.blocks[1] else {
+        panic!("expected para");
+    };
+    for inline in para.iter_mut() {
+        if let Inline::Link(b) = inline
+            && b.2.url == "#sec:intro"
+            && stringify(&b.1) == "Intro"
+        {
+            b.1 = vec![Inline::Str("sec.\u{a0}1".into())];
+        }
+    }
+    let Block::Para(ref mut last_para) = doc.blocks[5] else {
+        panic!("expected para");
+    };
+    last_para.drain(0..2);
+
+    let mut options = WriterOptions::default();
+    options.number_sections = true;
+    let bytes = write(&doc, &options, &mut native());
+    let xml = document_xml(&bytes);
+    let bookmarks = attribute_values(&xml, "w:name");
+    let fields = instructions(&xml);
+    let refs: Vec<_> = fields.iter().filter(|f| f.starts_with("REF ")).collect();
+    assert_eq!(
+        refs.len(),
+        4,
+        "expected 4 REF fields (fig/tbl/sec/eq): {refs:?}\n{xml}"
+    );
+    for field in &refs {
+        let target = field.split_whitespace().nth(1).unwrap();
+        assert!(
+            bookmarks.iter().any(|name| name == target),
+            "missing bookmark {target} in {bookmarks:?}"
+        );
+    }
+    assert_eq!(xml.matches("<w:hyperlink").count(), 1, "{xml}");
+    assert!(xml.contains(">sec.\u{a0}1</w:t>"), "{xml}");
+    assert!(xml.contains(">eq.\u{a0}1</w:t>"), "{xml}");
+
+    let zotero = fields
+        .iter()
+        .find(|f| f.starts_with("ADDIN ZOTERO_ITEM CSL_CITATION "))
+        .expect("missing Zotero field");
+    assert!(
+        zotero.contains("\"plainCitation\":\"Knuth (1984)\""),
+        "{zotero}"
+    );
+    assert!(!zotero.contains("\"author-only\""), "{zotero}");
 }
 
 #[test]

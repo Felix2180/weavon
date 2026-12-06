@@ -113,7 +113,9 @@ impl Renderer<'_> {
                 Val::text(id.into_string()?),
             );
         }
-        if self.options.table_of_contents {
+        let toc = self.options.table_of_contents
+            || (!self.options.variables.0.contains_key("toc") && meta_truthy(&doc.meta, "toc"));
+        if toc {
             let gallery = "Table of Contents";
             let value = doc.meta.0.get("toc-title");
             let default_title = [Inline::Str(match value {
@@ -137,14 +139,18 @@ impl Renderer<'_> {
         }
         for (enabled, field, term, gallery, style) in [
             (
-                self.options.list_of_figures,
+                self.options.list_of_figures
+                    || (!self.options.variables.0.contains_key("lof")
+                        && meta_truthy(&doc.meta, "lof")),
                 "lof",
                 "ListOfFigures",
                 "List of Figures",
                 "Image Caption",
             ),
             (
-                self.options.list_of_tables,
+                self.options.list_of_tables
+                    || (!self.options.variables.0.contains_key("lot")
+                        && meta_truthy(&doc.meta, "lot")),
                 "lot",
                 "ListOfTables",
                 "List of Tables",
@@ -222,6 +228,36 @@ impl Renderer<'_> {
     }
 }
 
+pub(super) fn meta_truthy(meta: &Meta, key: &str) -> bool {
+    match meta.0.get(key) {
+        Some(MetaValue::MetaBool(value)) => *value,
+        Some(MetaValue::MetaString(value)) => matches!(value.as_str(), "true" | "True" | "TRUE"),
+        Some(MetaValue::MetaInlines(inlines)) => {
+            matches!(
+                weavon_core::shared::stringify(inlines).as_str(),
+                "true" | "True" | "TRUE"
+            )
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn core_value(value: &MetaValue, separator: &str) -> String {
+    match value {
+        MetaValue::MetaList(list) => {
+            let mut out = String::new();
+            for (index, item) in list.iter().enumerate() {
+                if index > 0 {
+                    out.push_str(separator);
+                }
+                out.push_str(&property(item));
+            }
+            out
+        }
+        value => property(value),
+    }
+}
+
 pub(super) fn core(budget: &Budget, meta: &Meta, timestamp: i64) -> Result<String> {
     let mut out = budget.xml();
     out.raw(DECL);
@@ -239,17 +275,8 @@ pub(super) fn core(budget: &Budget, meta: &Meta, timestamp: i64) -> Result<Strin
             continue;
         }
         let _ = write!(out, "<{tag}>");
-        match value {
-            Some(MetaValue::MetaList(list)) => {
-                for (index, value) in list.iter().enumerate() {
-                    if index > 0 {
-                        out.raw(separator);
-                    }
-                    out.escaped(&property(value));
-                }
-            }
-            Some(value) => out.escaped(&property(value)),
-            None => (),
+        if let Some(value) = value {
+            out.escaped(&core_value(value, separator));
         }
         let _ = write!(out, "</{tag}>");
     }

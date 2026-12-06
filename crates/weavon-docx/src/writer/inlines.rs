@@ -248,6 +248,7 @@ impl Renderer<'_> {
                     | Inline::LineBreak
                     | Inline::Code(..)
                     | Inline::Image(..)
+                    | Inline::Math(..)
                     | Inline::Note(_)
             )
             && self.has_change()
@@ -413,9 +414,11 @@ impl Renderer<'_> {
 
     /// Returns the live `REF` field of an internal link, with live fields
     /// on: a link to a numbered figure or table gives a field that shows
-    /// the caption label (`Figure 1`), and a link to a heading with the
-    /// heading text gives a field that shows the heading text. Word updates
-    /// the field text, and the field is still a link (`\h`).
+    /// the caption label (`Figure 1`), a link to a bookmarked equation
+    /// gives a field to that bookmark, and a link to a heading with the
+    /// heading text or numbered section reference gives a field to that
+    /// heading. Word updates the field text, and the field is still a link
+    /// (`\h`).
     fn cross_reference(&self, target: &Target, children: &[Inline]) -> Option<String> {
         if !self.live_citations {
             return None;
@@ -428,8 +431,26 @@ impl Renderer<'_> {
             .map(|(_, v)| v)?
         {
             CrossRef::Caption => self.bookmark_target(self.caption_bookmarks.get(id)?),
-            CrossRef::Heading(text) if *text == stringify(children) => self.bookmark_target(id),
-            CrossRef::Heading(_) => return None,
+            CrossRef::Bookmark => self.bookmark_target(id),
+            CrossRef::Heading {
+                text,
+                number,
+                raw_number,
+            } => {
+                let display = stringify(children);
+                if *text == display
+                    || number
+                        .as_deref()
+                        .is_some_and(|num| is_section_ref(&display, num))
+                    || raw_number
+                        .as_deref()
+                        .is_some_and(|num| is_section_ref(&display, num))
+                {
+                    self.bookmark_target(id)
+                } else {
+                    return None;
+                }
+            }
         };
         Some(weavon_data::concat3("REF ", &bookmark, " \\h"))
     }
@@ -696,6 +717,20 @@ fn is_east_asian(ch: char) -> bool {
             | '\u{FF00}'..='\u{FFEE}'
             | '\u{20000}'..='\u{323AF}'
     )
+}
+
+fn is_section_ref(display: &str, number: &str) -> bool {
+    if display == number {
+        return true;
+    }
+    let Some(prefix) = display.strip_suffix(number) else {
+        return false;
+    };
+    if !prefix.ends_with(char::is_whitespace) {
+        return false;
+    }
+    let word = prefix.trim();
+    !word.is_empty() && !word.chars().any(char::is_whitespace)
 }
 
 /// Returns the command, the bookmark name with no quotes and the switches

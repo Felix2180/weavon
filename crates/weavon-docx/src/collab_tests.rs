@@ -401,6 +401,154 @@ fn x_criticmarkup_turns_on_tracked_changes_without_native_mode() {
     assert!(xml.contains("<w:delText"), "{xml}");
 }
 
+#[test]
+fn diff_tracks_inline_and_display_math_without_stray_zwsp() {
+    use weavon_ast::MathType;
+
+    let old = doc(vec![Block::Para(vec![Inline::Math(
+        MathType::InlineMath,
+        "x^2".into(),
+    )])]);
+    let new = doc(vec![Block::Para(vec![Inline::Math(
+        MathType::InlineMath,
+        "x^3".into(),
+    )])]);
+    let diff = diff_documents(&old, &new, &DiffOptions::default()).document;
+    let bytes = write_native(&diff);
+    let xml = document_xml(&bytes);
+    assert!(!xml.contains('\u{200b}'), "{xml}");
+    let deletions = elements(&xml, "w:del").concat();
+    let insertions = elements(&xml, "w:ins").concat();
+    assert!(deletions.contains("<m:oMath>"), "{xml}");
+    assert!(insertions.contains("<m:oMath>"), "{xml}");
+    assert_eq!(xml.matches("<m:oMath>").count(), 2, "{xml}");
+    let accepted = read_back(&bytes, TrackChanges::AcceptChanges);
+    assert_eq!(
+        accepted,
+        vec![Block::Para(vec![Inline::Math(
+            MathType::InlineMath,
+            "x^{3}".into()
+        )])]
+    );
+    let rejected = read_back(&bytes, TrackChanges::RejectChanges);
+    assert_eq!(
+        rejected,
+        vec![Block::Para(vec![Inline::Math(
+            MathType::InlineMath,
+            "x^{2}".into()
+        )])]
+    );
+
+    let block_diff = diff_documents(
+        &old,
+        &new,
+        &DiffOptions {
+            word_level: false,
+            ..DiffOptions::default()
+        },
+    )
+    .document;
+    let bytes = write_native(&block_diff);
+    let xml = document_xml(&bytes);
+    assert!(!xml.contains('\u{200b}'), "{xml}");
+    assert!(
+        elements(&xml, "w:del").concat().contains("<m:oMath>"),
+        "{xml}"
+    );
+    assert!(
+        elements(&xml, "w:ins").concat().contains("<m:oMath>"),
+        "{xml}"
+    );
+    assert_eq!(
+        read_back(&bytes, TrackChanges::AcceptChanges),
+        vec![Block::Para(vec![Inline::Math(
+            MathType::InlineMath,
+            "x^{3}".into()
+        )])]
+    );
+
+    let old_display = doc(vec![Block::Para(vec![Inline::Math(
+        MathType::DisplayMath,
+        "a+b".into(),
+    )])]);
+    let new_display = doc(vec![Block::Para(vec![Inline::Math(
+        MathType::DisplayMath,
+        "a+c".into(),
+    )])]);
+    let display_diff = diff_documents(&old_display, &new_display, &DiffOptions::default()).document;
+    let bytes = write_native(&display_diff);
+    let xml = document_xml(&bytes);
+    assert!(
+        elements(&xml, "w:del").concat().contains("<m:oMathPara>"),
+        "{xml}"
+    );
+    assert!(
+        elements(&xml, "w:ins").concat().contains("<m:oMathPara>"),
+        "{xml}"
+    );
+    assert_eq!(
+        read_back(&bytes, TrackChanges::AcceptChanges),
+        vec![Block::Para(vec![Inline::Math(
+            MathType::DisplayMath,
+            "a + c".into()
+        )])]
+    );
+    assert_eq!(
+        read_back(&bytes, TrackChanges::RejectChanges),
+        vec![Block::Para(vec![Inline::Math(
+            MathType::DisplayMath,
+            "a + b".into()
+        )])]
+    );
+}
+
+#[test]
+fn heading_style_survives_after_deleted_paragraph_in_compat_and_native() {
+    let old = doc(vec![
+        para("Removed intro."),
+        Block::header(2, Attr::new("terms", vec![], vec![]), words("Terms")),
+    ]);
+    let new = doc(vec![Block::header(
+        2,
+        Attr::new("terms", vec![], vec![]),
+        words("Terms"),
+    )]);
+    let diff = diff_documents(&old, &new, &DiffOptions::default()).document;
+    let bytes = write_native(&diff);
+
+    for mode in [CompatMode::Pandoc3_14, CompatMode::Native] {
+        let mut options = ReaderOptions::default();
+        options.track_changes = TrackChanges::AcceptChanges;
+        let back =
+            crate::convert::read_docx(&bytes, &options, &mut Context::pure().with_compat(mode))
+                .unwrap();
+        assert_eq!(back.blocks.len(), 1, "{mode:?}: {:?}", back.blocks);
+        let Block::Header(h) = &back.blocks[0] else {
+            panic!(
+                "Expected Header after deleted paragraph in {mode:?}, got {:?}",
+                back.blocks
+            );
+        };
+        assert_eq!(h.0, 2);
+        assert_eq!(h.2, words("Terms"));
+    }
+
+    let old_list = doc(vec![Block::BulletList(vec![vec![Block::Plain(words(
+        "kept item",
+    ))]])]);
+    let new_list = doc(vec![
+        Block::header(2, Attr::new("added", vec![], vec![]), words("Added")),
+        Block::BulletList(vec![vec![Block::Plain(words("kept item"))]]),
+    ]);
+    let diff_list = diff_documents(&old_list, &new_list, &DiffOptions::default()).document;
+    let bytes_list = write_native(&diff_list);
+    let rejected = read_back(&bytes_list, TrackChanges::RejectChanges);
+    assert!(
+        matches!(rejected.as_slice(), [Block::BulletList(_)]),
+        "{rejected:?}"
+    );
+}
+
 fn keep_me() -> Pandoc {
     doc(vec![Block::Para(vec![
         Inline::Str("Text".into()),
@@ -413,15 +561,32 @@ fn keep_me() -> Pandoc {
 }
 
 #[test]
-fn comment_spans_keep_their_text_without_x_criticmarkup() {
-    for mut context in [native(), Context::pure()] {
-        let bytes = write(&keep_me(), &WriterOptions::default(), &mut context);
-        let xml = document_xml(&bytes);
-        assert!(xml.contains(">keep me</w:t>"), "{xml}");
-        assert!(!xml.contains("<w:comment"), "{xml}");
-        let blocks = read_back(&bytes, TrackChanges::AllChanges);
-        assert_eq!(texts(&blocks), ["Text keep me"]);
-    }
+fn comment_spans_write_word_comments_in_native_mode_and_stay_text_in_compat() {
+    let bytes = write(&keep_me(), &WriterOptions::default(), &mut Context::pure());
+    let xml = document_xml(&bytes);
+    assert!(xml.contains(">keep me</w:t>"), "{xml}");
+    assert!(!xml.contains("<w:comment"), "{xml}");
+    let blocks = read_back(&bytes, TrackChanges::AllChanges);
+    assert_eq!(texts(&blocks), ["Text keep me"]);
+
+    let bytes = write(&keep_me(), &WriterOptions::default(), &mut native());
+    let xml = document_xml(&bytes);
+    assert!(!xml.contains("keep me"), "{xml}");
+    assert!(xml.contains("<w:commentRangeStart "), "{xml}");
+    assert!(xml.contains("<w:commentRangeEnd "), "{xml}");
+    assert!(xml.contains("<w:commentReference "), "{xml}");
+    assert!(part(&bytes, "word/comments.xml").contains(">keep me</w:t>"));
+    assert_eq!(
+        span_texts(
+            &read_back(&bytes, TrackChanges::AllChanges),
+            "comment-start"
+        ),
+        ["keep me"]
+    );
+    assert_eq!(
+        texts(&read_back(&bytes, TrackChanges::AcceptChanges)),
+        ["Text"]
+    );
 }
 
 #[test]

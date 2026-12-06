@@ -1341,3 +1341,50 @@ fn native_image_sizes_stay_and_stay_in_range() {
     );
     assert_eq!(grid(&xml), [3960, 3960]);
 }
+
+#[test]
+fn yaml_toc_metadata_writes_toc_field_in_compat_and_native() {
+    use weavon_archive::zip::{Archive, ArchiveLimits};
+    use weavon_ast::{Attr, Block, Inline, MetaValue, Pandoc};
+    use weavon_core::CompatMode;
+
+    let read_doc_xml = |bytes: &[u8]| {
+        let mut archive = Archive::open(bytes, ArchiveLimits::default()).unwrap();
+        String::from_utf8(archive.read("word/document.xml").unwrap().unwrap()).unwrap()
+    };
+    let mut doc = Pandoc {
+        blocks: vec![Block::header(
+            1,
+            Attr::new("a", vec![], vec![]),
+            vec![Inline::Str("A".into())],
+        )],
+        ..Pandoc::default()
+    };
+    doc.meta.insert("toc", MetaValue::MetaBool(true));
+
+    for mode in [CompatMode::Pandoc3_14, CompatMode::Native] {
+        let mut context = Context::pure().with_compat(mode);
+        let bytes = super::DocxWriter
+            .write(&doc, &WriterOptions::default(), &mut context)
+            .unwrap();
+        let xml = read_doc_xml(&bytes);
+        assert!(
+            xml.contains(r#"TOC \o &quot;1-3&quot; \h \z \u"#),
+            "{mode:?}: missing TOC field in {xml}"
+        );
+        assert!(xml.contains("<w:sdt>"), "{mode:?}: {xml}");
+    }
+
+    doc.meta.insert("toc", MetaValue::MetaBool(false));
+    for mode in [CompatMode::Pandoc3_14, CompatMode::Native] {
+        let mut context = Context::pure().with_compat(mode);
+        let bytes = super::DocxWriter
+            .write(&doc, &WriterOptions::default(), &mut context)
+            .unwrap();
+        let xml = read_doc_xml(&bytes);
+        assert!(
+            !xml.contains("TOC \\o"),
+            "{mode:?}: unexpected TOC in {xml}"
+        );
+    }
+}

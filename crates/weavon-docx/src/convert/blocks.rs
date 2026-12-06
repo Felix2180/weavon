@@ -465,6 +465,15 @@ impl<'a, 'b> Converter<'a, 'b> {
                             prev.props = p.props;
                             prev.style_names = p.style_names;
                             drop_cap_rule = std::mem::replace(&mut prev.rule, p.rule);
+                        } else if mode == MergeMode::WithSpace {
+                            // The deleted or rejected paragraph mark disappears, so the
+                            // following paragraph's mark and properties survive.
+                            prev.props = p.props;
+                            prev.style_names = p.style_names;
+                            prev.rule = p.rule;
+                            prev.has_seq_any |= p.has_seq_any;
+                            prev.is_bibl_start = p.is_bibl_start;
+                            prev.is_bibl_end = p.is_bibl_end;
                         }
                         for inl in p.inlines {
                             push_normalized_inline(&mut prev.inlines, inl);

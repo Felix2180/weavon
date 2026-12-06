@@ -672,7 +672,7 @@ impl Renderer<'_> {
         stamp: i64,
     ) -> Result<Vec<u8>> {
         if let Some(binding) = reference.source.take() {
-            return source::finish(self, reference, binding, document, stamp);
+            return source::finish(self, reference, binding, document, meta, stamp);
         }
         let remaining = reference.remaining_bytes(self.context);
         if document.len() > remaining {

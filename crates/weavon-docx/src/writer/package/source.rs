@@ -4,21 +4,41 @@ use std::ops::Range;
 use std::sync::Arc;
 use weavon_ast::SortCold as _;
 
-use weavon_archive::opc::{parse_relationships, rels_part_for, resolve_target};
-use weavon_archive::xml::{XmlDoc, XmlElement, XmlNode, decode_utf8, escape_xml_attr};
+use weavon_archive::media::is_safe_media_path;
+use weavon_archive::opc::{Relationship, parse_relationships, rels_part_for, resolve_target};
+use weavon_archive::xml::{QName, XmlDoc, XmlElement, XmlNode, decode_utf8, escape_xml_attr};
 use weavon_archive::zip::ArchiveWriter;
+use weavon_ast::Meta;
 use weavon_core::{Context, Error, OfficeShadow, Result, SourcePackage};
 
 use super::{
-    DOC, NUMBERING, Reference, Renderer, STYLES, TYPES, W, content_type, is_kind, override_mime,
-    parse_part, relationships, size_error, to_usize, wrapped, zip_error,
+    DECL, DOC, NUMBERING, Reference, Renderer, STYLES, TYPES, W, content_type, is_kind,
+    override_mime, parse_part, relationships, size_error, to_usize, wrapped, zip_error,
 };
 use crate::ns::DocxNs;
 use crate::writer::LinkPart;
+use crate::writer::metadata;
 use crate::xml::CompactDoc;
+
+const CORE_PATH: &str = "docProps/core.xml";
+const CORE_REL_KIND: &str =
+    "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties";
+const DC_NS: &str = "http://purl.org/dc/elements/1.1/";
+const CP_NS: &str = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties";
+const DCTERMS_NS: &str = "http://purl.org/dc/terms/";
+
+const CORE_PROPERTIES: &[(&str, &str, &str, &str, &str)] = &[
+    ("title", DC_NS, "dc", "title", ""),
+    ("author", DC_NS, "dc", "creator", "; "),
+    ("description", DC_NS, "dc", "description", ""),
+    ("lang", DC_NS, "dc", "language", ""),
+    ("subject", DC_NS, "dc", "subject", ""),
+    ("keywords", CP_NS, "cp", "keywords", ", "),
+];
 
 pub(super) struct Binding {
     main: String,
+    core: String,
     types: Option<XmlDoc>,
     document: XmlDoc,
     pub(super) part_names: HashSet<String>,
@@ -36,14 +56,24 @@ pub(super) fn load(package: &SourcePackage, context: &Context) -> Result<Referen
             .map(|bytes| parse_part(bytes, path, context))
             .transpose()
     };
-    let main = part("_rels/.rels")?
-        .and_then(|root| {
-            parse_relationships(&root)
-                .into_iter()
+    let root_rels = part("_rels/.rels")?.map(|root| parse_relationships(&root));
+    let main = root_rels
+        .as_deref()
+        .and_then(|rels| {
+            rels.iter()
                 .find(|rel| is_kind(rel, "officeDocument") && !rel.external)
         })
         .and_then(|rel| resolve_target("", &rel.target))
         .unwrap_or_else(|| DOC.into());
+    let core = root_rels
+        .as_deref()
+        .and_then(|rels| {
+            rels.iter()
+                .find(|rel| !rel.external && rel.kind.as_str() == CORE_REL_KIND)
+        })
+        .and_then(|rel| resolve_target("", &rel.target))
+        .filter(|path| is_safe_media_path(path))
+        .unwrap_or_else(|| CORE_PATH.into());
     let rels = part(&rels_part_for(&main))?.map_or_else(Vec::new, |doc| parse_relationships(&doc));
     let path = |kind, fallback: &str| {
         rels.iter()
@@ -175,6 +205,7 @@ pub(super) fn load(package: &SourcePackage, context: &Context) -> Result<Referen
     }
     reference.source = Some(Binding {
         main,
+        core,
         types: part(TYPES)?,
         document,
         part_names: package.entries.keys().cloned().collect(),
@@ -330,6 +361,7 @@ pub(super) fn finish(
     mut reference: Reference,
     binding: Binding,
     mut document: String,
+    meta: &Meta,
     stamp: i64,
 ) -> Result<Vec<u8>> {
     let package = renderer
@@ -510,6 +542,50 @@ pub(super) fn finish(
         set_update(&mut updates, rels_path, bytes);
     }
 
+    if let Some(core_bytes) = update_core_properties(
+        &package,
+        &binding.core,
+        meta,
+        stamp,
+        &renderer.budget,
+        renderer.context,
+    )? {
+        if !package.entries.contains_key(&binding.core) {
+            if let Some(mime) = override_mime(CORE_PATH) {
+                content_type(&mut types, &binding.core, &mime);
+            }
+            if let Some(original_root_rels) = package.get("_rels/.rels") {
+                let root = parse_part(original_root_rels, "_rels/.rels", renderer.context)?;
+                let existing = parse_relationships(&root);
+                if !existing
+                    .iter()
+                    .any(|rel| !rel.external && rel.kind.as_str() == CORE_REL_KIND)
+                {
+                    let next_id = existing
+                        .iter()
+                        .filter_map(|rel| rel.id.strip_prefix("rId")?.parse::<u64>().ok())
+                        .max()
+                        .map_or(1, |id| id.saturating_add(1));
+                    let rel = Relationship {
+                        id: format!("rId{next_id}").into(),
+                        kind: CORE_REL_KIND.into(),
+                        target: binding.core.clone().into(),
+                        external: false,
+                    };
+                    let xml = relationships(&renderer.budget, [&rel], |_| false)?;
+                    if let Some(children) = relationship_children(&xml) {
+                        set_update(
+                            &mut updates,
+                            "_rels/.rels".into(),
+                            append_children(original_root_rels, &root.root, children)?,
+                        );
+                    }
+                }
+            }
+        }
+        set_update(&mut updates, binding.core.clone(), core_bytes);
+    }
+
     let types = types.into_string()?;
     if !types.is_empty() {
         let (original, root) = match (package.get(TYPES), binding.types) {
@@ -527,6 +603,90 @@ pub(super) fn finish(
         );
     }
     write_package(&package, &updates, renderer.context, stamp)
+}
+
+fn update_core_properties(
+    package: &SourcePackage,
+    core_path: &str,
+    meta: &Meta,
+    stamp: i64,
+    budget: &crate::writer::xml::Budget,
+    context: &Context,
+) -> Result<Option<Vec<u8>>> {
+    let has_core_meta = CORE_PROPERTIES
+        .iter()
+        .any(|(key, ..)| meta.0.contains_key(*key));
+    if !has_core_meta {
+        return Ok(None);
+    }
+    let Some(original) = package.get(core_path) else {
+        return Ok(Some(metadata::core(budget, meta, stamp)?.into_bytes()));
+    };
+    let mut doc = parse_part(original, core_path, context)?;
+    let mut changed = false;
+    for &(key, ns_uri, default_prefix, local, separator) in CORE_PROPERTIES {
+        let Some(value) = meta.0.get(key) else {
+            continue;
+        };
+        let desired = metadata::core_value(value, separator);
+        let text_nodes = || {
+            if desired.is_empty() {
+                Vec::new()
+            } else {
+                vec![XmlNode::Text(desired.clone().into())]
+            }
+        };
+        if let Some(existing) = core_child_mut(&mut doc.root, ns_uri, local) {
+            if existing.all_text().as_str() != desired.as_str() {
+                existing.children = text_nodes();
+                changed = true;
+            }
+        } else {
+            let prefix = doc
+                .root
+                .ns_decls
+                .iter()
+                .find_map(|(prefix, uri)| (uri.as_ref() == ns_uri).then(|| prefix.clone()))
+                .unwrap_or_else(|| {
+                    let prefix = Some(Arc::from(default_prefix));
+                    doc.root.ns_decls.push((prefix.clone(), Arc::from(ns_uri)));
+                    prefix
+                });
+            doc.root.children.push(XmlNode::Element(XmlElement {
+                name: QName {
+                    ns: Some(Arc::from(ns_uri)),
+                    prefix,
+                    local: local.into(),
+                },
+                attrs: Vec::new(),
+                ns_decls: Vec::new(),
+                children: text_nodes(),
+            }));
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(None);
+    }
+    if let Some(modified) = core_child_mut(&mut doc.root, DCTERMS_NS, "modified") {
+        modified.children = vec![XmlNode::Text(metadata::iso_time(stamp).into())];
+    }
+    let mut out = String::from(DECL);
+    doc.root.write_to(&mut out);
+    Ok(Some(out.into_bytes()))
+}
+
+fn core_child_mut<'a>(
+    root: &'a mut XmlElement,
+    ns_uri: &str,
+    local: &str,
+) -> Option<&'a mut XmlElement> {
+    root.children.iter_mut().find_map(|node| match node {
+        XmlNode::Element(el) if el.name.ns.as_deref() == Some(ns_uri) && el.name.local == local => {
+            Some(el)
+        }
+        _ => None,
+    })
 }
 
 fn reserve_part(

@@ -75,8 +75,11 @@ impl BinaryWriter for DocxWriter {
             && options.template.is_none()
             && !options.number_sections
             && !options.table_of_contents
+            && !metadata::meta_truthy(&doc.meta, "toc")
             && !options.list_of_figures
+            && !metadata::meta_truthy(&doc.meta, "lof")
             && !options.list_of_tables
+            && !metadata::meta_truthy(&doc.meta, "lot")
             && replay
                 .shadow
                 .blocks
@@ -98,7 +101,7 @@ impl BinaryWriter for DocxWriter {
         let collab = collab::Collab::new(
             native_features,
             native_features || criticmarkup,
-            criticmarkup,
+            native_features || criticmarkup,
             context.source_date_epoch().map(metadata::iso_time),
             native_features
                 .then(|| doc.meta.0.get("default-table-style").map(stringify_meta))
@@ -156,7 +159,7 @@ impl BinaryWriter for DocxWriter {
             citation_items,
             citation_count: 0,
             cross_refs: if live_citations {
-                cross_refs(&doc.blocks)
+                cross_refs(&doc.blocks, options)
             } else {
                 Vec::new()
             },
@@ -261,37 +264,113 @@ enum CrossRef {
     /// caption label, for example `Figure 1`, from the bookmark of
     /// [`Renderer::caption_bookmarks`].
     Caption,
-    /// A heading. The field shows the heading text.
-    Heading(weavon_ast::Text),
+    /// A heading. The field shows the heading text, or when section
+    /// numbering is enabled, a numbered section reference such as `sec. 1`.
+    Heading {
+        text: weavon_ast::Text,
+        number: Option<String>,
+        raw_number: Option<String>,
+    },
+    /// A bookmarked target such as an equation (`eq:*`), div, or image.
+    Bookmark,
 }
 
-/// Returns the figures and tables with a caption, and the headings, by
-/// identifier.
-fn cross_refs(blocks: &[Block]) -> Vec<(String, CrossRef)> {
-    struct Finder(Vec<(String, CrossRef)>);
-    impl weavon_ast::walk::Visitor for Finder {
-        fn block(&mut self, block: &Block) {
-            let (id, target) = match block {
-                Block::Figure(b) if !b.1.long.is_empty() => (&b.0.id, CrossRef::Caption),
-                Block::Table(table) if !table.caption.long.is_empty() => {
-                    (&table.attr.id, CrossRef::Caption)
-                }
-                Block::Header(b) => (
-                    &b.1.id,
-                    CrossRef::Heading(weavon_core::shared::stringify(&b.2)),
-                ),
-                _ => return,
-            };
-            if !id.is_empty() && !self.0.iter().any(|(k, _)| k == id.as_str()) {
-                self.0.push((id.to_string(), target));
+/// Returns the figures, tables, equations, and headings that a live `REF`
+/// field can target, by identifier.
+fn cross_refs(blocks: &[Block], options: &WriterOptions) -> Vec<(String, CrossRef)> {
+    struct Finder<'a> {
+        options: &'a WriterOptions,
+        headings: [i64; 10],
+        refs: Vec<(String, CrossRef)>,
+    }
+    impl Finder<'_> {
+        fn push(&mut self, id: &str, target: CrossRef) {
+            if !id.is_empty() && !self.refs.iter().any(|(k, _)| k == id) {
+                self.refs.push((id.to_owned(), target));
             }
         }
     }
-    let mut finder = Finder(Vec::new());
+    impl weavon_ast::walk::Visitor for Finder<'_> {
+        fn block(&mut self, block: &Block) {
+            match block {
+                Block::Figure(b) if !b.1.long.is_empty() => {
+                    self.push(&b.0.id, CrossRef::Caption);
+                }
+                Block::Figure(b) if b.0.id.starts_with("fig:") => {
+                    self.push(&b.0.id, CrossRef::Bookmark);
+                }
+                Block::Table(table) if !table.caption.long.is_empty() => {
+                    self.push(&table.attr.id, CrossRef::Caption);
+                }
+                Block::Table(table) if table.attr.id.starts_with("tbl:") => {
+                    self.push(&table.attr.id, CrossRef::Bookmark);
+                }
+                Block::Div(b) if b.0.id.starts_with("eq:") || b.0.id.starts_with("tbl:") => {
+                    self.push(&b.0.id, CrossRef::Bookmark);
+                }
+                Block::Header(b) => {
+                    let level = b.0.clamp(1, 10) as usize;
+                    let (number, raw_number) = if self.options.number_sections
+                        && !b.1.has_class("unnumbered")
+                        && !b.1.has_class("-")
+                    {
+                        self.headings[level - 1] = self.headings[level - 1].saturating_add(1);
+                        self.headings[level..].fill(0);
+                        let mut number = String::new();
+                        let mut raw = String::new();
+                        for (index, value) in self.headings[..level].iter().enumerate() {
+                            if index > 0 {
+                                number.push('.');
+                                raw.push('.');
+                            }
+                            let offset = self
+                                .options
+                                .number_offset
+                                .get(index)
+                                .copied()
+                                .unwrap_or_default();
+                            let _ = write!(number, "{}", value.saturating_add(offset));
+                            let _ = write!(raw, "{value}");
+                        }
+                        let raw_number = (raw != number).then_some(raw);
+                        (Some(number), raw_number)
+                    } else {
+                        (None, None)
+                    };
+                    self.push(
+                        &b.1.id,
+                        CrossRef::Heading {
+                            text: weavon_core::shared::stringify(&b.2),
+                            number,
+                            raw_number,
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        fn inline(&mut self, inline: &Inline) {
+            match inline {
+                Inline::Span(b) if b.0.id.starts_with("eq:") => {
+                    self.push(&b.0.id, CrossRef::Bookmark);
+                }
+                Inline::Image(b) if b.0.id.starts_with("fig:") => {
+                    self.push(&b.0.id, CrossRef::Bookmark);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut finder = Finder {
+        options,
+        headings: [0; 10],
+        refs: Vec::new(),
+    };
     for block in blocks {
         weavon_ast::walk::Walkable::query(block, &mut finder);
     }
-    finder.0
+    finder.refs
 }
 
 impl Renderer<'_> {

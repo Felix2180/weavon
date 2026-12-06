@@ -211,8 +211,43 @@ fn write(
 fn html_page(body: &str) -> String {
     format!(
         "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>Diff</title>\n<style>\n\
-         ins {{ background: #e6ffec; text-decoration: none; }}\n\
-         del {{ background: #ffebe9; }}\n\
+         ins, .insertion {{ background: #e6ffec; text-decoration: none; }}\n\
+         del, .deletion {{ background: #ffebe9; text-decoration: line-through; }}\n\
+         div.insertion {{ border-left: 3px solid #2da44e; padding-left: 0.75em; }}\n\
+         div.deletion {{ border-left: 3px solid #cf222e; padding-left: 0.75em; }}\n\
          </style>\n</head>\n<body>\n{body}</body>\n</html>\n"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use weavon::ast::diff::{DiffOptions, diff_documents};
+    use weavon::ast::{Block, Inline, Meta, Pandoc};
+
+    use super::{DiffFormat, render};
+
+    fn para(text: &str) -> Block {
+        Block::Para(vec![Inline::Str(text.into())])
+    }
+
+    #[test]
+    fn standalone_html_diff_styles_block_insertions_and_deletions() {
+        let old = Pandoc {
+            meta: Meta::default(),
+            blocks: vec![para("Kept."), para("Removed.")],
+        };
+        let new = Pandoc {
+            meta: Meta::default(),
+            blocks: vec![para("Kept."), para("Added."), para("Extra.")],
+        };
+        let diff = diff_documents(&old, &new, &DiffOptions::default());
+        let html =
+            String::from_utf8(render(&diff.document, DiffFormat::Html, true).unwrap()).unwrap();
+        assert!(html.contains("<div class=\"insertion\">"), "{html}");
+        assert!(html.contains("<div class=\"deletion\">"), "{html}");
+        assert!(html.contains(".insertion"), "{html}");
+        assert!(html.contains(".deletion"), "{html}");
+        assert!(html.contains("div.insertion"), "{html}");
+        assert!(html.contains("div.deletion"), "{html}");
+    }
 }

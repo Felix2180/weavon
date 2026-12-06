@@ -572,3 +572,79 @@ fn numbering_rewrite_keeps_picture_bullets_before_abstract_numbers() {
     assert_eq!(shape.attr_unqualified("id"), Some("bullet"));
     assert_eq!(children.next().unwrap().name.local.as_str(), "abstractNum");
 }
+
+#[test]
+fn native_docx_metadata_override_updates_core_xml_and_preserves_other_properties() {
+    let mut initial = Pandoc {
+        blocks: vec![Block::Para(vec![Inline::Str("Body".into())])],
+        ..Pandoc::default()
+    };
+    initial.meta.insert(
+        "title",
+        weavon_ast::MetaValue::MetaString("Original".into()),
+    );
+    initial
+        .meta
+        .insert("author", weavon_ast::MetaValue::MetaString("Ada".into()));
+    initial.meta.insert(
+        "subject",
+        weavon_ast::MetaValue::MetaString("KeepSubject".into()),
+    );
+    let mut ctx = Context::pure().with_compat(CompatMode::Native);
+    let generated = DocxWriter
+        .write(&initial, &WriterOptions::default(), &mut ctx)
+        .unwrap();
+    let mut files = entries(&generated);
+    let core_xml = std::str::from_utf8(&files["docProps/core.xml"]).unwrap();
+    let with_extra = core_xml.replace(
+        "</cp:coreProperties>",
+        "<cp:lastModifiedBy>KeepAuthor</cp:lastModifiedBy></cp:coreProperties>",
+    );
+    files.insert("docProps/core.xml".into(), with_extra.into_bytes());
+    let original_docx = zip_parts(files);
+
+    let mut ctx = Context::pure().with_compat(CompatMode::Native);
+    let mut ast = read(&original_docx, &mut ctx);
+    ast.meta
+        .insert("title", weavon_ast::MetaValue::MetaString("Updated".into()));
+    let updated_docx = DocxWriter
+        .write(&ast, &WriterOptions::default(), &mut ctx)
+        .unwrap();
+    let updated_files = entries(&updated_docx);
+    let doc_xml = std::str::from_utf8(&updated_files["word/document.xml"]).unwrap();
+    let core_xml = std::str::from_utf8(&updated_files["docProps/core.xml"]).unwrap();
+    assert!(doc_xml.contains(">Updated</w:t>"), "{doc_xml}");
+    assert!(
+        core_xml.contains("<dc:title>Updated</dc:title>"),
+        "{core_xml}"
+    );
+    assert!(
+        !core_xml.contains("<dc:title>Original</dc:title>"),
+        "{core_xml}"
+    );
+    assert!(
+        core_xml.contains("<dc:creator>Ada</dc:creator>"),
+        "{core_xml}"
+    );
+    assert!(
+        core_xml.contains("<dc:subject>KeepSubject</dc:subject>"),
+        "{core_xml}"
+    );
+    assert!(
+        core_xml.contains("<cp:lastModifiedBy>KeepAuthor</cp:lastModifiedBy>"),
+        "{core_xml}"
+    );
+
+    let mut ctx = Context::pure().with_compat(CompatMode::Native);
+    let mut body_only = read(&original_docx, &mut ctx);
+    body_only
+        .blocks
+        .push(Block::Para(vec![Inline::Str("More".into())]));
+    let body_only_docx = DocxWriter
+        .write(&body_only, &WriterOptions::default(), &mut ctx)
+        .unwrap();
+    assert_eq!(
+        entries(&body_only_docx)["docProps/core.xml"],
+        entries(&original_docx)["docProps/core.xml"]
+    );
+}

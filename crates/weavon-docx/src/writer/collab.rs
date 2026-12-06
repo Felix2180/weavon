@@ -7,10 +7,9 @@
 //!
 //! Native mode and the `x_criticmarkup` extension write tracked changes on
 //! each run, on paragraph marks and on `insertion` and `deletion` divs. They
-//! also check each `date` pair, and put the adjacent runs of one change in
-//! one element. The `x_criticmarkup` extension turns a `comment` span into a
-//! Word comment, and a `mark` span directly before it into the comment
-//! range. Callout boxes need native mode.
+//! also check each `date` pair, put the adjacent runs of one change in one
+//! element, and turn a `comment` span into a Word comment (with a preceding
+//! `mark` span as the comment range). Callout boxes need native mode.
 
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -459,7 +458,7 @@ pub(super) struct Collab {
     /// Native mode or `x_criticmarkup`: tracked changes on runs, paragraph
     /// marks and divs, new comment IDs and checked dates.
     pub(super) tracking: bool,
-    /// `x_criticmarkup`: a `comment` span becomes a Word comment.
+    /// Native mode or `x_criticmarkup`: a `comment` span becomes a Word comment.
     comment_spans: bool,
     /// The date of a change with no `date` pair: the `SOURCE_DATE_EPOCH`
     /// time, when set.

@@ -341,7 +341,7 @@ impl Renderer<'_> {
     ) -> Result<()> {
         self.open_paragraph(out, flow, None);
         self.inlines(out, inlines, flow.run, depth + 1)?;
-        if matches!(inlines, [Inline::Math(MathType::InlineMath, _)]) {
+        if !self.has_change() && matches!(inlines, [Inline::Math(MathType::InlineMath, _)]) {
             flow.run.text(out, "\u{200b}");
         }
         out.raw("</w:p>");
