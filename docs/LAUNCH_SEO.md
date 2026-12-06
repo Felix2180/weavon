@@ -65,7 +65,7 @@ Confirm these machine-readable files return HTTP 200 on `https://weavon.org`:
 - `https://weavon.org/llms.txt`
 - `https://weavon.org/llms-full.txt`
 - `https://weavon.org/data/facts.json`
-- `https://weavon.org/data/benchmarks-0.2.0.json`
+- `https://weavon.org/data/benchmarks-0.3.0.json`
 - `https://weavon.org/data/latest.json`
 - `https://weavon.org/feed.xml`
 - `https://weavon.org/assets/og-card.png` (1200x630 PNG social card)
@@ -76,7 +76,7 @@ Confirm these machine-readable files return HTTP 200 on `https://weavon.org`:
 2. **Test the `cmp` proof on a clean machine.** Run:
    ```sh
    curl -fsSL https://weavon.org/install.sh | sh
-   cmp <(pandoc README.md -t html) <(weavon --compat=pandoc-3.13 README.md -t html) && echo same
+   cmp <(pandoc README.md -t html) <(weavon --compat=pandoc-3.14 README.md -t html) && echo same
    ```
 3. **Use a plain factual title.** Example: `Show HN: Weavon 0.2.0, Pandoc 3.13 output in Rust, 15.3x to 49.7x faster, 9.26 MB binary` (link directly to `https://weavon.org/` or the GitHub repository, with the interactive browser workbench and live playground right in view).
 4. **Post an honest first comment.** State the exact verified numbers (`65,891 of 65,937` conformance units, `46` deliberate differences, `15.3x to 49.7x` faster on quiet Apple Silicon ARM64 medians, `9.26 MB` single stripped binary linking 1 macOS dylib), mention up front where rivals win (Carta is 1.2 to 3.0 ms faster on highlighted `json-html` and `json-latex` because `weavon-highlight` compiles with `opt-level = "z"` for size; ferrodoc is 4.92 MB with narrower scope), and explain why `weavon setup --fonts` is opt-in for CJK and Arabic PDF packs.
