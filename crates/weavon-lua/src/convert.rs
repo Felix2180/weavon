@@ -36,12 +36,6 @@ pub(crate) fn no_writer(_: &str) -> Option<Writer> {
     None
 }
 
-/// The keys of `pandoc.readers` in Pandoc 3.13 (probed, stored compactly).
-const READER_NAMES: &str = "xml|xlsx|vimwiki|typst|twiki|tsv|tikiwiki|textile|t2t|rtf|rst|ris|pptx|pod|org|opml|odt|native|muse|mediawiki|mdoc|markdown_strict|markdown_phpextra|markdown_mmd|markdown_github|markdown|man|latex|json|jira|jats|ipynb|html|haddock|gfm|fodt|fb2|epub|endnotexml|dokuwiki|docx|docbook|djot|csv|csljson|creole|commonmark_x|commonmark|bits|bibtex|biblatex|asciidoc";
-
-/// The keys of `pandoc.writers` in Pandoc 3.13 (probed, stored compactly).
-const WRITER_NAMES: &str = "zimwiki|xwiki|xml|vimdoc|typst|textile|texinfo|tei|t2t|slidy|slideous|s5|rtf|rst|revealjs|pptx|plain|org|opml|opendocument|odt|native|muse|ms|mediawiki|markua|markdown_strict|markdown_phpextra|markdown_mmd|markdown_github|markdown|man|latex|json|jira|jats_publishing|jats_articleauthoring|jats_archiving|jats|ipynb|icml|html|html5|html4|haddock|gfm|fodt|fb2|epub|epub3|epub2|dzslides|dokuwiki|docx|docbook|docbook5|docbook4|djot|csljson|context|commonmark_x|commonmark|chunkedhtml|bibtex|biblatex|beamer|bbcode_xenforo|bbcode_steam|bbcode_phpbb|bbcode_hubzilla|bbcode_fluxbb|bbcode|asciidoctor|asciidoc_legacy|asciidoc|ansi";
-
 /// Runs `convert` with a context that has no system access, for
 /// restricted mode (ADR 11): a reader or writer that reads a file, fetches
 /// a URL or starts a process gets an error, and the host of the
@@ -88,7 +82,7 @@ struct Flavored {
 /// the value `text` or `bytestring`.
 pub(crate) fn readers_table(lua: &Lua, lookup: ReaderLookup) -> mlua::Result<Table> {
     let table = lua.create_table()?;
-    for name in READER_NAMES.split('|') {
+    for name in crate::chunks::reader_names().split('|') {
         match lookup(name) {
             Some(Reader::Text(_)) => push::set_text(lua, &table, name, "text")?,
             Some(Reader::Binary(_)) => push::set_text(lua, &table, name, "bytestring")?,
@@ -101,7 +95,7 @@ pub(crate) fn readers_table(lua: &Lua, lookup: ReaderLookup) -> mlua::Result<Tab
 /// Returns `pandoc.writers`, as [`readers_table`] does for the readers.
 pub(crate) fn writers_table(lua: &Lua, lookup: WriterLookup) -> mlua::Result<Table> {
     let table = lua.create_table()?;
-    for name in WRITER_NAMES.split('|') {
+    for name in crate::chunks::writer_names().split('|') {
         match lookup(name) {
             Some(Writer::Text(_)) => push::set_text(lua, &table, name, "text")?,
             Some(Writer::Binary(_)) => push::set_text(lua, &table, name, "bytestring")?,
@@ -260,7 +254,7 @@ fn read_env(cx: &Cx, value: &Value) -> Peek<()> {
 }
 
 fn not_implemented(what: &str) -> String {
-    format!("{what} is not implemented in Weavon")
+    format!("{} is not implemented in Weavon", what)
 }
 
 /// A format specification: a string such as `markdown+smart-raw_html`, or
@@ -279,12 +273,13 @@ fn flavored(cx: &Cx, value: &Value) -> Peek<Flavored> {
 fn from_spec(spec: &str) -> Peek<Flavored> {
     let unexpected = match spec.chars().next() {
         None => Some("end of input".to_owned()),
-        Some(c @ ('+' | '-')) => Some(format!("'{c}'")),
+        Some(c @ ('+' | '-')) => Some(format!("'{}'", c)),
         Some(_) => None,
     };
     if let Some(unexpected) = unexpected {
         return Err(PeekError::throw(format!(
-            "Error parsing format '{spec}': (line 1, column 1):\nunexpected {unexpected}"
+            "Error parsing format '{}': (line 1, column 1):\nunexpected {}",
+            spec, unexpected
         )));
     }
     let spec = FormatSpec::parse(spec);
@@ -299,10 +294,10 @@ fn from_spec(spec: &str) -> Peek<Flavored> {
 /// enabled extensions; a map enables an extension for `true` or `enable`
 /// and disables it for each other value.
 fn from_table(cx: &Cx, table: &Table) -> Peek<Flavored> {
-    let format: Value = table.raw_get("format")?;
+    let format = crate::push::raw_get_value(table, "format")?;
     let name = within(|| "retrieving raw field 'format'".into(), cx.text(&format))?;
     let mut extensions = default_extensions(&name);
-    let changes = match table.raw_get::<Value>("extensions")? {
+    let changes = match crate::push::raw_get_value(table, "extensions")? {
         Value::Nil => None,
         Value::Table(changes) => Some(changes),
         other => {

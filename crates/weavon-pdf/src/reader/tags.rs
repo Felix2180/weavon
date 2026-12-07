@@ -29,17 +29,6 @@ use super::text::{self, Ignore, Separator, assemble, clean, separator, words};
 /// The largest number of structure nodes.
 const MAX_NODES: usize = 500_000;
 
-/// The standard structure types of PDF 1.7 and PDF 2.0.
-const STANDARD: &str = "Annot Art Artifact Aside BibEntry BlockQuote Caption Code Div Document DocumentFragment Em FENote Figure Form Formula H H1 H2 H3 H4 H5 H6 Index L LBody LI Lbl Link NonStruct Note P Part Private Quote RB RP RT Reference Ruby Sect Span Strong Sub TBody TD TFoot TH THead TOC TOCI TR Table Title WP WT Warichu";
-
-/// Structure types whose content is inline content.
-const INLINE: &str =
-    "Annot Em Figure Formula Link Quote RB RP RT Reference Ruby Span Strong Sub WP WT Warichu";
-
-/// Structure types that only group other elements.
-const CONTAINERS: &str =
-    "Art Aside Document DocumentFragment Index NonStruct Part Private Sect TOC";
-
 /// One structure element.
 #[derive(Debug)]
 pub(crate) struct Elem {
@@ -308,11 +297,14 @@ impl Walker<'_, '_> {
     }
 
     /// Follows `/RoleMap` to a standard structure type. The result is an
-    /// entry of [`STANDARD`], so no element allocates its type name.
+    /// entry of `STANDARD_TAGS`, so no element allocates its type name.
     fn standard(&self, tag: &str) -> &'static str {
         let mut current = tag;
         for _ in 0..16 {
-            if let Some(standard) = STANDARD.split(' ').find(|&name| name == current) {
+            if let Some(standard) = crate::cold_tables::text(crate::cold_tables::STANDARD_TAGS)
+                .split(' ')
+                .find(|&name| name == current)
+            {
                 return standard;
             }
             match self.role_map.get(current).and_then(Object::as_name) {
@@ -783,7 +775,9 @@ fn collect_note_anchors(
 fn is_inline(node: &Node) -> bool {
     match node {
         Node::Content { .. } | Node::Annot(_) => true,
-        Node::Elem(elem) => INLINE.split(' ').any(|name| name == elem.tag),
+        Node::Elem(elem) => crate::cold_tables::text(crate::cold_tables::INLINE_TAGS)
+            .split(' ')
+            .any(|name| name == elem.tag),
     }
 }
 
@@ -845,7 +839,9 @@ impl<'r> Builder<'r> {
         while index < nodes.len() {
             let node = nodes[index];
             if let Node::Elem(elem) = node
-                && CONTAINERS.split(' ').any(|name| name == elem.tag)
+                && crate::cold_tables::text(crate::cold_tables::CONTAINER_TAGS)
+                    .split(' ')
+                    .any(|name| name == elem.tag)
             {
                 self.top(&elem_kids(elem), out);
                 index += 1;

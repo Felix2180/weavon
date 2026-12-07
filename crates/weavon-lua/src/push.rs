@@ -117,17 +117,47 @@ pub(crate) fn raw_get_table(table: &Table, key: &str) -> mlua::Result<Table> {
     }
 }
 
-/// Calls a void Lua function stored at `table[key]` with `args` using one `Function::call` monomorphization.
+/// Raw-gets an integer index from `table` as a `Value` using one `Table::raw_get<usize, Value>` monomorphization.
 #[inline(never)]
-pub(crate) fn call_void(table: &Table, key: &str, args: Vec<Value>) -> mlua::Result<()> {
+pub(crate) fn raw_get_index(table: &Table, index: usize) -> mlua::Result<Value> {
+    table.raw_get(index)
+}
+
+/// Gets a `Value` key from `table` as a `Value` using one `Table::get<Value, Value>` monomorphization.
+#[inline(never)]
+pub(crate) fn get_value_key(table: &Table, key: Value) -> mlua::Result<Value> {
+    table.get(key)
+}
+
+/// Raw-gets a `Value` key from `table` as a `Value` using one `Table::raw_get<Value, Value>` monomorphization.
+#[inline(never)]
+pub(crate) fn raw_get_value_key(table: &Table, key: Value) -> mlua::Result<Value> {
+    table.raw_get(key)
+}
+
+/// Raw-sets a `Value` key on `table` using one `Table::raw_set<Value, Value>` monomorphization.
+#[inline(never)]
+pub(crate) fn raw_set_value_key(table: &Table, key: Value, value: Value) -> mlua::Result<()> {
+    table.raw_set(key, value)
+}
+
+/// Gets a string key from `table` as a `Function`, reusing `get_value`.
+#[inline(never)]
+pub(crate) fn get_function(table: &Table, key: &str) -> mlua::Result<Function> {
     match get_value(table, key)? {
-        Value::Function(f) => f.call::<()>(MultiValue::from_vec(args)),
+        Value::Function(f) => Ok(f),
         other => Err(mlua::Error::FromLuaConversionError {
             from: other.type_name(),
             to: "Function".to_string(),
             message: None,
         }),
     }
+}
+
+/// Calls a void Lua function stored at `table[key]` with `args` using one `Function::call` monomorphization.
+#[inline(never)]
+pub(crate) fn call_void(table: &Table, key: &str, args: Vec<Value>) -> mlua::Result<()> {
+    get_function(table, key)?.call::<()>(MultiValue::from_vec(args))
 }
 
 /// Returns a Lua closure `function() return value end` without a Rust `create_function` monomorphization.

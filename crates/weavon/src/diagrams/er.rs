@@ -320,26 +320,15 @@ fn push_attribute(entity: &mut Entity, line: &str) -> crate::StrResult<()> {
     Ok(())
 }
 
-/// Symbolic crow's-foot tokens ordered longest-first.
-const LEFT_CARDS: &[(&str, Cardinality)] = &[
-    ("||", Cardinality::OnlyOne),
-    ("|o", Cardinality::ZeroOrOne),
-    ("o|", Cardinality::ZeroOrOne),
-    ("}|", Cardinality::OneOrMany),
-    ("|{", Cardinality::OneOrMany),
-    ("}o", Cardinality::ZeroOrMany),
-    ("o{", Cardinality::ZeroOrMany),
-];
-
-const RIGHT_CARDS: &[(&str, Cardinality)] = &[
-    ("||", Cardinality::OnlyOne),
-    ("o|", Cardinality::ZeroOrOne),
-    ("|o", Cardinality::ZeroOrOne),
-    ("|{", Cardinality::OneOrMany),
-    ("}|", Cardinality::OneOrMany),
-    ("o{", Cardinality::ZeroOrMany),
-    ("}o", Cardinality::ZeroOrMany),
-];
+fn parse_card(tok: &[u8]) -> Option<Cardinality> {
+    match tok {
+        b"||" => Some(Cardinality::OnlyOne),
+        b"|o" | b"o|" => Some(Cardinality::ZeroOrOne),
+        b"}|" | b"|{" => Some(Cardinality::OneOrMany),
+        b"}o" | b"o{" => Some(Cardinality::ZeroOrMany),
+        _ => None,
+    }
+}
 
 fn parse_relation(diagram: &mut ErDiagram, line: &str) -> crate::StrResult<Option<Relation>> {
     // Split optional `: label` outside quotes.
@@ -399,23 +388,17 @@ fn find_er_connector(expr: &str) -> Option<(usize, usize, Cardinality, Stroke, C
         let Some(rest) = expr.get(idx..) else {
             continue;
         };
-        for &(ltok, lcard) in LEFT_CARDS {
-            let Some(after_left) = rest.strip_prefix(ltok) else {
-                continue;
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 6
+            && let Some(lcard) = parse_card(&bytes[..2])
+            && let Some(rcard) = parse_card(&bytes[4..6])
+        {
+            let stroke = match &bytes[2..4] {
+                b"--" => Stroke::Solid,
+                b".." => Stroke::Dashed,
+                _ => continue,
             };
-            let (stroke, after_line) = if let Some(s) = after_left.strip_prefix("--") {
-                (Stroke::Solid, s)
-            } else if let Some(s) = after_left.strip_prefix("..") {
-                (Stroke::Dashed, s)
-            } else {
-                continue;
-            };
-            for &(rtok, rcard) in RIGHT_CARDS {
-                if after_line.starts_with(rtok) {
-                    let end = idx + ltok.len() + 2 + rtok.len();
-                    return Some((idx, end, lcard, stroke, rcard));
-                }
-            }
+            return Some((idx, idx + 6, lcard, stroke, rcard));
         }
     }
     None

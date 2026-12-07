@@ -133,7 +133,7 @@ pub fn redact_document_with_tokens(
         saw_aws_secret_context: false,
         redacted_tokens: HashSet::new(),
         removed_metadata_values: HashSet::new(),
-        counts: [0; CATEGORIES.len()],
+        counts: [0; CATEGORY_COUNT],
         report: RedactReport::default(),
     };
     for term in &options.terms {
@@ -162,7 +162,7 @@ pub fn redact_document_with_tokens(
         ));
     }
     let mut counts = BTreeMap::new();
-    for ((name, _), count) in CATEGORIES.into_iter().zip(scrub.counts) {
+    for (name, count) in CATEGORY_NAMES.split(' ').zip(scrub.counts) {
         if count != 0 {
             counts.insert(name, count);
         }
@@ -193,7 +193,7 @@ struct Scrubber<'a> {
     saw_aws_secret_context: bool,
     redacted_tokens: HashSet<String>,
     removed_metadata_values: HashSet<String>,
-    counts: [usize; CATEGORIES.len()],
+    counts: [usize; CATEGORY_COUNT],
     report: RedactReport,
 }
 
@@ -212,17 +212,31 @@ enum Category {
     Pattern,
 }
 
-const CATEGORIES: [(&str, &str); 9] = [
-    ("EMAIL", "[REDACTED:EMAIL]"),
-    ("PHONE", "[REDACTED:PHONE]"),
-    ("SSN", "[REDACTED:SSN]"),
-    ("IBAN", "[REDACTED:IBAN]"),
-    ("CARD", "[REDACTED:CARD]"),
-    ("IP", "[REDACTED:IP]"),
-    ("SECRET", "[REDACTED:SECRET]"),
-    ("TERM", "[REDACTED:TERM]"),
-    ("PATTERN", "[REDACTED:PATTERN]"),
-];
+const CATEGORY_COUNT: usize = 9;
+const CATEGORY_NAMES: &str = "EMAIL PHONE SSN IBAN CARD IP SECRET TERM PATTERN";
+
+impl Category {
+    fn name(self) -> &'static str {
+        CATEGORY_NAMES
+            .split(' ')
+            .nth(self as usize)
+            .unwrap_or("SECRET")
+    }
+
+    fn placeholder(self) -> &'static str {
+        match self {
+            Self::Email => "[REDACTED:EMAIL]",
+            Self::Phone => "[REDACTED:PHONE]",
+            Self::Ssn => "[REDACTED:SSN]",
+            Self::Iban => "[REDACTED:IBAN]",
+            Self::Card => "[REDACTED:CARD]",
+            Self::Ip => "[REDACTED:IP]",
+            Self::Secret => "[REDACTED:SECRET]",
+            Self::Term => "[REDACTED:TERM]",
+            Self::Pattern => "[REDACTED:PATTERN]",
+        }
+    }
+}
 
 type Hit = (usize, usize, Category);
 
@@ -359,9 +373,7 @@ impl Scrubber<'_> {
         if let Some(replacement) = &self.options.replacement {
             replacement
         } else if self.options.typed_placeholders {
-            CATEGORIES
-                .get(category as usize)
-                .map_or("[REDACTED]", |c| c.1)
+            category.placeholder()
         } else {
             "[REDACTED]"
         }
@@ -2745,7 +2757,7 @@ impl RedactionVerifier {
             saw_aws_secret_context: false,
             redacted_tokens: HashSet::new(),
             removed_metadata_values: HashSet::new(),
-            counts: [0; CATEGORIES.len()],
+            counts: [0; CATEGORY_COUNT],
             report: RedactReport::default(),
         };
         std::mem::swap(&mut detector.terms, &mut self.terms);
@@ -2803,7 +2815,7 @@ impl RedactionVerifier {
             if is_placeholder(matched) {
                 continue;
             }
-            let cat_name = CATEGORIES.get(category as usize).map_or("SECRET", |c| c.0);
+            let cat_name = category.name();
             if !reported_categories.contains(&cat_name) {
                 reported_categories.push(cat_name);
                 leaks.push(RedactionLeak {
@@ -2865,7 +2877,11 @@ impl RedactionVerifier {
 }
 
 fn is_placeholder(text: &str) -> bool {
-    text == "[REDACTED]" || CATEGORIES.iter().any(|(_, typed)| text == *typed)
+    text == "[REDACTED]"
+        || text
+            .strip_prefix("[REDACTED:")
+            .and_then(|rest| rest.strip_suffix(']'))
+            .is_some_and(|name| CATEGORY_NAMES.split(' ').any(|c| c == name))
 }
 
 #[cfg(test)]

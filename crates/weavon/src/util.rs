@@ -185,13 +185,121 @@ pub(crate) fn child_block_lists_mut(block: &mut Block) -> Vec<&mut Vec<Block>> {
     }
 }
 
+/// Appends a decimal `u64` without `core::fmt`.
+#[inline(never)]
+pub(crate) fn push_u64(out: &mut String, mut v: u64) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    if let Ok(s) = std::str::from_utf8(&buf[i..]) {
+        out.push_str(s);
+    }
+}
+
+/// Appends a slice of string parts without `core::fmt`.
+#[inline(never)]
+pub(crate) fn push_parts(out: &mut String, parts: &[&str]) {
+    for part in parts {
+        out.push_str(part);
+    }
+}
+
+/// Concatenates string parts into a `String` without `core::fmt`.
+#[inline(never)]
+pub(crate) fn concat_parts(parts: &[&str]) -> String {
+    let cap: usize = parts.iter().map(|p| p.len()).sum();
+    let mut out = String::with_capacity(cap);
+    push_parts(&mut out, parts);
+    out
+}
+
+/// Appends uppercase `%XX` percent-encoding for one byte without `core::fmt`.
+#[inline(never)]
+pub(crate) fn push_pct_hex(out: &mut String, byte: u8) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    out.push('%');
+    out.push(HEX[(byte >> 4) as usize] as char);
+    out.push(HEX[(byte & 0x0f) as usize] as char);
+}
+
+/// Appends lowercase `\uXXXX` JSON escape for one 16-bit code unit without `core::fmt`.
+#[inline(never)]
+pub(crate) fn push_json_u16(out: &mut String, v: u16) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.push_str("\\u");
+    out.push(HEX[((v >> 12) & 0x0f) as usize] as char);
+    out.push(HEX[((v >> 8) & 0x0f) as usize] as char);
+    out.push(HEX[((v >> 4) & 0x0f) as usize] as char);
+    out.push(HEX[(v & 0x0f) as usize] as char);
+}
+
+/// Appends a quoted RFC 8259 JSON string literal without `core::fmt`.
+#[inline(never)]
+pub(crate) fn push_json_str(out: &mut String, text: &str) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => push_json_u16(out, c as u16),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// Returns a relative URI reference for a file path (SARIF / audit reports).
+#[inline(never)]
+pub(crate) fn file_uri_ref(name: &str) -> String {
+    let mut uri = String::with_capacity(name.len());
+    for byte in name.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                uri.push(byte as char);
+            }
+            b'\\' if cfg!(windows) => uri.push('/'),
+            byte => push_pct_hex(&mut uri, byte),
+        }
+    }
+    uri
+}
+
+/// Concatenates two slices into a `String` using register arguments only.
+#[inline(never)]
+pub(crate) fn cat2(a: &str, b: &str) -> String {
+    let mut out = String::with_capacity(a.len() + b.len());
+    out.push_str(a);
+    out.push_str(b);
+    out
+}
+
+/// Concatenates three slices into a `String` using register arguments only.
+#[inline(never)]
+pub(crate) fn cat3(a: &str, b: &str, c: &str) -> String {
+    let mut out = String::with_capacity(a.len() + b.len() + c.len());
+    out.push_str(a);
+    out.push_str(b);
+    out.push_str(c);
+    out
+}
+
 /// Joins a directory and a relative path with `/`, and removes `.` and
 /// `..` parts where possible. An absolute `path` stays as it is.
 pub(crate) fn join_path(dir: &str, path: &str) -> String {
     if is_absolute_path(path) || dir.is_empty() || dir == "." {
         return normalize_path(path);
     }
-    normalize_path(&format!("{}/{path}", dir.trim_end_matches('/')))
+    normalize_path(&cat3(dir.trim_end_matches('/'), "/", path))
 }
 
 /// Returns `true` for a path that starts at a root: `/x`, `\x` or `C:\x`.
@@ -224,7 +332,7 @@ pub(crate) fn normalize_path(path: &str) -> String {
     }
     let joined = parts.join("/");
     match (absolute, joined.is_empty()) {
-        (true, _) => format!("/{joined}"),
+        (true, _) => cat2("/", &joined),
         (false, true) => ".".to_owned(),
         (false, false) => joined,
     }
@@ -260,7 +368,7 @@ pub(crate) fn replace_file(
         Ok(_) => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("{path}: the path is not a regular file"),
+                cat2(path, ": the path is not a regular file"),
             ));
         }
         Err(error) if error.kind() == io::ErrorKind::Unsupported => {
@@ -273,16 +381,17 @@ pub(crate) fn replace_file(
         dir if dir.is_empty() => ".".to_owned(),
         dir => dir,
     };
-    let suffix: String = host
-        .random_bytes(8)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let temp_name = format!(".{name}.{suffix}.tmp");
+    let mut suffix = String::with_capacity(16);
+    for &byte in &host.random_bytes(8) {
+        let hex = b"0123456789abcdef";
+        suffix.push(char::from(hex[usize::from(byte >> 4)]));
+        suffix.push(char::from(hex[usize::from(byte & 0x0F)]));
+    }
+    let temp_name = concat_parts(&[".", name, ".", &suffix, ".tmp"]);
     let temp = if dir.ends_with(['/', '\\']) {
-        format!("{dir}{temp_name}")
+        cat2(&dir, &temp_name)
     } else {
-        format!("{dir}/{temp_name}")
+        cat3(&dir, "/", &temp_name)
     };
     if confined {
         host.write_media_file(&dir, &temp_name, contents)?;
@@ -349,7 +458,7 @@ pub(crate) fn crossref_target(id: &str) -> Option<(&'static str, String)> {
     let (prefix, rest) = id.split_once(':')?;
     let lower = prefix.to_ascii_lowercase();
     let known = CROSSREF_PREFIXES.iter().find(|&&p| p == lower)?;
-    Some((known, format!("{known}:{rest}")))
+    Some((known, cat3(known, ":", rest)))
 }
 
 #[cfg(test)]

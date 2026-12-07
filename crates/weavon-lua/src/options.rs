@@ -423,19 +423,10 @@ fn json_kind(value: &Value) -> &'static str {
     }
 }
 
-/// A value with a fixed name; `label` is the type in the error text of
-/// Pandoc, for example `Unknown wrap method "bad"`.
-fn named<T: Copy>(names: &[(T, &'static str)], label: &str, value: &Value) -> Peek<T> {
+#[inline(never)]
+fn named_string(label: &str, value: &Value) -> Peek<Text> {
     if let Value::String(text) = value {
-        let text = text.text();
-        if let Some((item, _)) = names.iter().find(|(_, name)| *name == text) {
-            return Ok(*item);
-        }
-        let mut quoted = String::new();
-        crate::json::write_string(&text, &mut quoted);
-        return Err(PeekError::throw(format!(
-            "failed to decode: Unknown {label} {quoted}"
-        )));
+        return Ok(text.text());
     }
     let shown = match value {
         Value::Integer(number) => number.to_string(),
@@ -446,6 +437,24 @@ fn named<T: Copy>(names: &[(T, &'static str)], label: &str, value: &Value) -> Pe
     Err(PeekError::throw(format!(
         "failed to decode: Unknown {label} {shown}"
     )))
+}
+
+#[cold]
+#[inline(never)]
+fn unknown_named(label: &str, text: &str) -> PeekError {
+    let mut quoted = String::new();
+    crate::json::write_string(text, &mut quoted);
+    PeekError::throw(format!("failed to decode: Unknown {label} {quoted}"))
+}
+
+/// A value with a fixed name; `label` is the type in the error text of
+/// Pandoc, for example `Unknown wrap method "bad"`.
+fn named<T: Copy>(names: &[(T, &'static str)], label: &str, value: &Value) -> Peek<T> {
+    let text = named_string(label, value)?;
+    if let Some((item, _)) = names.iter().find(|(_, name)| *name == text) {
+        return Ok(*item);
+    }
+    Err(unknown_named(label, &text))
 }
 
 fn show_reader(

@@ -1,6 +1,5 @@
 //! The text, JSON and SARIF 2.1.0 forms of a [`LossReport`].
 
-use std::fmt::Write as _;
 use weavon_ast::SortCold as _;
 
 use weavon_core::diagnostics::SARIF_SCHEMA;
@@ -20,7 +19,7 @@ fn display_file(name: &str) -> &str {
 
 fn paint(color: bool, code: &str, text: &str) -> String {
     if color {
-        format!("{code}{text}\x1b[0m")
+        format!("{}{}\x1b[0m", code, text)
     } else {
         text.to_owned()
     }
@@ -42,49 +41,60 @@ pub(super) fn human(report: &LossReport, color: bool) -> String {
     let mut out = String::new();
     for event in &report.events {
         if let Some(location) = &event.location {
-            let _ = write!(
-                out,
-                "{}:{}:{}: ",
-                display_file(&location.file),
-                location.start_line,
-                location.start_col
-            );
+            out.push_str(display_file(&location.file));
+            out.push(':');
+            crate::util::push_u64(&mut out, location.start_line as u64);
+            out.push(':');
+            crate::util::push_u64(&mut out, location.start_col as u64);
+            out.push_str(": ");
         }
         let label = paint(
             color,
             severity_color(event.severity),
             event.severity.as_str(),
         );
-        let _ = writeln!(out, "{label}[{}]: {}", event.code, event.message);
+        crate::util::push_parts(
+            &mut out,
+            &[&label, "[", &event.code, "]: ", &event.message, "\n"],
+        );
     }
     let summary = report.summary();
     if !report.events.is_empty() {
         out.push('\n');
     }
-    let _ = writeln!(
-        out,
-        "{} {} -> {}: {} event(s): {} dropped, {} degraded, {} flattened",
-        paint(color, "\x1b[1m", "Loss report"),
-        report.source_format,
-        report.target_format,
-        summary.events,
-        summary.dropped,
-        summary.degraded,
-        summary.flattened
+    let heading = paint(color, "\x1b[1m", "Loss report");
+    crate::util::push_parts(
+        &mut out,
+        &[
+            &heading,
+            " ",
+            &report.source_format,
+            " -> ",
+            &report.target_format,
+            ": ",
+        ],
     );
+    crate::util::push_u64(&mut out, summary.events as u64);
+    out.push_str(" event(s): ");
+    crate::util::push_u64(&mut out, summary.dropped as u64);
+    out.push_str(" dropped, ");
+    crate::util::push_u64(&mut out, summary.degraded as u64);
+    out.push_str(" degraded, ");
+    crate::util::push_u64(&mut out, summary.flattened as u64);
+    out.push_str(" flattened\n");
     if !summary.categories.is_empty() {
         let categories: Vec<String> = summary
             .categories
             .iter()
-            .map(|(category, count)| format!("{} {count}", category.as_str()))
+            .map(|(category, count)| format!("{} {}", category.as_str(), count))
             .collect();
-        let _ = writeln!(out, "Categories: {}", categories.join(", "));
+        crate::util::push_parts(&mut out, &["Categories: ", &categories.join(", "), "\n"]);
     }
-    let _ = writeln!(
-        out,
-        "Fidelity: {}/100 ({})",
-        summary.fidelity_score, summary.status
-    );
+    out.push_str("Fidelity: ");
+    crate::util::push_u64(&mut out, u64::from(summary.fidelity_score));
+    out.push_str("/100 (");
+    out.push_str(summary.status);
+    out.push_str(")\n");
     out
 }
 
@@ -117,10 +127,8 @@ impl Json {
         match self {
             Json::Null => out.push_str("null"),
             Json::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
-            Json::Number(number) => {
-                let _ = write!(out, "{number}");
-            }
-            Json::String(text) => write_string(out, text),
+            Json::Number(number) => crate::util::push_u64(out, *number),
+            Json::String(text) => crate::util::push_json_str(out, text),
             Json::Array(items) => {
                 out.push('[');
                 for (index, item) in items.iter().enumerate() {
@@ -154,30 +162,11 @@ fn write_object<'a>(out: &mut String, fields: impl Iterator<Item = (&'a str, &'a
         if index > 0 {
             out.push(',');
         }
-        write_string(out, key);
+        crate::util::push_json_str(out, key);
         out.push(':');
         value.write(out);
     }
     out.push('}');
-}
-
-/// Writes a JSON string literal with the escapes of RFC 8259.
-fn write_string(out: &mut String, text: &str) {
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c < '\u{20}' => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
 }
 
 fn summary_json(report: &LossReport) -> Json {
@@ -280,21 +269,7 @@ pub(super) fn file_uri(name: &str) -> String {
     if name.is_empty() {
         return "stdin".to_owned();
     }
-    let mut uri = String::with_capacity(name.len());
-    for byte in name.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
-                uri.push(byte as char);
-            }
-            // A `\` is a folder separator on Windows only. On another
-            // system, it is a character of the file name.
-            b'\\' if cfg!(windows) => uri.push('/'),
-            byte => {
-                let _ = write!(uri, "%{byte:02X}");
-            }
-        }
-    }
-    uri
+    crate::util::file_uri_ref(name)
 }
 
 fn sarif_location(location: &LossLocation) -> Json {

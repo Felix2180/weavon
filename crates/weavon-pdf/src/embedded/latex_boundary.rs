@@ -17,10 +17,6 @@ use weavon_core::{Context, ProcessRequest, Text};
 
 use super::{PageSize, parse_points};
 
-/// The packages that need no warning: the engine has their features or
-/// does not need them.
-const SUPPORTED_PACKAGES: &str = "amsmath amssymb amsfonts amsthm mathtools hyperref graphicx xcolor color booktabs fontenc inputenc geometry lmodern iftex unicode-math fontspec bookmark xurl url upquote microtype parskip longtable array calc babel polyglossia csquotes textcomp";
-
 /// The most expansion passes of the macros in one formula.
 const MAX_PASSES: usize = 32;
 
@@ -517,7 +513,9 @@ pub(super) struct Preamble {
 
 /// Returns `true` for a package that needs no warning.
 pub(super) fn is_supported_package(name: &str) -> bool {
-    SUPPORTED_PACKAGES.split(' ').any(|p| p == name)
+    crate::cold_tables::text(crate::cold_tables::SUPPORTED_PACKAGES)
+        .split(' ')
+        .any(|p| p == name)
 }
 
 /// Reads the header includes and the macros of the raw LaTeX in the body.

@@ -127,7 +127,7 @@ macro_rules! kinds {
         pub(crate) fn new_object(lua: &Lua, node: Node) -> mlua::Result<Value> {
             match node.type_name() {
                 $($name => create_object::<$kind>(lua, node),)*
-                other => Err(mlua::Error::runtime(format!("no object type {other}"))),
+                other => Err(mlua::Error::runtime(format!("no object type {}", other))),
             }
         }
     };
@@ -180,9 +180,9 @@ fn meta_field_value(
         Some(name) => {
             let metamethods: Table = match table_key {
                 Some(key) => lua.named_registry_value(key)?,
-                None => lua.named_registry_value(&format!("weavon.typed.{type_name}"))?,
+                None => lua.named_registry_value(&format!("weavon.typed.{}", type_name))?,
             };
-            metamethods.get::<Value>(name)
+            crate::push::get_value(&metamethods, name)
         }
         None => lua.create_string(type_name).map(Value::String),
     }
@@ -298,26 +298,6 @@ pub(crate) fn ensure_cache(lua: &Lua, userdata: &AnyUserData) -> mlua::Result<Ta
     userdata.set_user_value(table.clone())?;
     Ok(table)
 }
-
-/// The members of each object type, as `pandoc-lua-marshal` defines them.
-/// Format per line: `Name|properties|readonly|aliases|methods` where each
-/// field is space-separated, alias entries are `key=path.parts`, and `@A`
-/// expands to the three `attr.*` aliases (`identifier`, `classes`, `attributes`).
-/// `AttributeList` and `Version` have no properties: the prelude gives them
-/// their own index functions.
-pub(crate) const TYPE_SPECS_PACKED: &str = "\
-Inline|attr caption citations content format mathtype quotetype src target title text|tag|t=tag c=content @A|clone walk\n\
-Block|attr bodies caption colspecs content foot format head level listAttributes text|tag|t=tag c=content @A start=listAttributes.start style=listAttributes.style delimiter=listAttributes.delimiter|clone show walk\n\
-Pandoc|blocks meta|||clone normalize walk\n\
-Attr|identifier classes attributes|tag|t=tag|clone\n\
-Citation|id mode prefix suffix note_num hash|||clone\n\
-ListAttributes|start style delimiter|||clone\n\
-Cell|attr alignment row_span col_span contents||content=contents @A|walk\n\
-Row|attr cells||@A|clone walk\n\
-TableHead|attr rows||@A|clone\n\
-TableFoot|attr rows||@A|clone\n\
-TableBody|attr row_head_columns head body||@A|clone\n\
-Caption|short long|||clone";
 
 /// Returns the constructor name of an inline, which is its `tag`.
 pub(crate) fn inline_tag(inline: &Inline) -> &'static str {
@@ -475,7 +455,7 @@ impl Cx<'_> {
                     seen.push(ptr);
                     if let Some(metatable) = table.metatable()
                         && CONVERTERS.iter().any(|name| {
-                            !matches!(metatable.raw_get::<Value>(*name), Ok(Value::Nil))
+                            !matches!(crate::push::raw_get_value(&metatable, name), Ok(Value::Nil))
                         })
                     {
                         return Ok(None);
@@ -564,8 +544,8 @@ impl<'a> ActiveObject<'a> {
         }
         if addresses.len() >= MAX_ACTIVE_OBJECTS {
             return Err(PeekError::throw(format!(
-                "more than {MAX_ACTIVE_OBJECTS} objects with changed properties are nested \
-                 in each other"
+                "more than {} objects with changed properties are nested in each other",
+                MAX_ACTIVE_OBJECTS
             )));
         }
         addresses.push(address);

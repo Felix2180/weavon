@@ -1,0 +1,21 @@
+local state, names, getters, override = ...
+local known = {}
+for _, name in ipairs(names) do known[name] = true end
+local error, pairs, type, setmetatable, getmetatable = error, pairs, type, setmetatable, getmetatable
+local function copy(value)
+  if type(value) ~= 'table' then return value end
+  local result = {}
+  for key, item in pairs(value) do result[key] = copy(item) end
+  return setmetatable(result, getmetatable(value))
+end
+return function(_, key)
+  if type(key) ~= 'string' and type(key) ~= 'number' then
+    error('string expected, got ' .. type(key), 0)
+  end
+  if not known[key] then error('Unknown key', 0) end
+  local getter = getters[key]
+  if getter then return getter() end
+  local value = override(key)
+  if value == nil then value = state[key] end
+  return copy(value)
+end

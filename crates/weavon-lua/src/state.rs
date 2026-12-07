@@ -35,7 +35,7 @@ pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
     if call.name == "get" {
         return previous.map_or_else(
             || Ok(vec![Value::Nil]),
-            |fields| Ok(vec![fields.get::<Value>(call.argument(0))?]),
+            |fields| Ok(vec![crate::push::get_value_key(&fields, call.argument(0))?]),
         );
     }
 
@@ -54,12 +54,16 @@ pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
                         let Value::Table(item) = item else {
                             return Err(mismatch("table", item));
                         };
-                        Ok((cx.text(&item.raw_get(1)?)?, cx.text(&item.raw_get(2)?)?))
+                        Ok((
+                            cx.text(&crate::push::raw_get_index(item, 1)?)?,
+                            cx.text(&crate::push::raw_get_index(item, 2)?)?,
+                        ))
                     })?);
                 }
                 key => {
                     return Err(PeekError::failure(format!(
-                        "Unknown or unsupported state option: {key}"
+                        "Unknown or unsupported state option: {}",
+                        key
                     )));
                 }
             }

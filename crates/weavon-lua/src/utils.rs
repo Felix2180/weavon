@@ -90,7 +90,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
             };
             let is_used = |id: &str| -> Peek<bool> {
                 match &used {
-                    Value::Table(table) => Ok(is_truthy(&table.get::<Value>(id)?)),
+                    Value::Table(table) => Ok(is_truthy(&crate::push::get_value(table, id)?)),
                     _ => Ok(false),
                 }
             };
@@ -98,12 +98,13 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
             let mut count = 0u64;
             while is_used(&id)? {
                 count += 1;
-                id = format!("{base}-{count}");
+                id = format!("{}-{}", base, count);
             }
             Ok(push::text(lua, &id)?)
         }
         other => Err(PeekError::throw(format!(
-            "internal error: unknown function {other}"
+            "internal error: unknown function {}",
+            other
         ))),
     }
 }
@@ -318,21 +319,6 @@ const DATE_FORMS: [&[Part]; 10] = {
     ]
 };
 
-const MONTHS: [&str; 12] = [
-    "january",
-    "february",
-    "march",
-    "april",
-    "may",
-    "june",
-    "july",
-    "august",
-    "september",
-    "october",
-    "november",
-    "december",
-];
-
 /// White space as the Haskell function `isSpace` sees it.
 pub(crate) fn is_space(c: char) -> bool {
     c.is_whitespace() && !matches!(c, '\u{85}' | '\u{2028}' | '\u{2029}')
@@ -424,18 +410,22 @@ fn match_form(chars: &[char], parts: &[Part]) -> Option<Fields> {
                 }
             }
             Part::MonthAbbreviation | Part::MonthName => {
-                let (month, length) = MONTHS.iter().enumerate().find_map(|(month, name)| {
-                    let name = if matches!(part, Part::MonthAbbreviation) {
-                        name.get(..3)?
-                    } else {
-                        name
-                    };
-                    let length = name.chars().count();
-                    let candidate: String = rest.get(..length)?.iter().collect();
-                    candidate
-                        .eq_ignore_ascii_case(name)
-                        .then_some((month, length))
-                })?;
+                let (month, length) =
+                    crate::vfs::MONTHS
+                        .split(' ')
+                        .enumerate()
+                        .find_map(|(month, name)| {
+                            let name = if matches!(part, Part::MonthAbbreviation) {
+                                name.get(..3)?
+                            } else {
+                                name
+                            };
+                            let length = name.chars().count();
+                            let candidate: String = rest.get(..length)?.iter().collect();
+                            candidate
+                                .eq_ignore_ascii_case(name)
+                                .then_some((month, length))
+                        })?;
                 fields.month = Some(month as u64 + 1);
                 at += length;
             }
@@ -470,27 +460,15 @@ fn number(digits: &[char]) -> u64 {
 /// An upper-case Roman numeral. A number below 0 or above 3999 gives `?`,
 /// and 0 gives the empty string.
 pub(crate) fn roman_numeral(number: i64) -> String {
-    const DIGITS: [(i64, &str); 13] = [
-        (1000, "M"),
-        (900, "CM"),
-        (500, "D"),
-        (400, "CD"),
-        (100, "C"),
-        (90, "XC"),
-        (50, "L"),
-        (40, "XL"),
-        (10, "X"),
-        (9, "IX"),
-        (5, "V"),
-        (4, "IV"),
-        (1, "I"),
-    ];
+    const VALS: [u16; 13] = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1];
+    const SYMS: &str = "M CM D CD C XC L XL X IX V IV I";
     if !(0..4000).contains(&number) {
         return "?".into();
     }
     let mut rest = number;
     let mut text = String::new();
-    for (value, digits) in DIGITS {
+    for (&value, digits) in VALS.iter().zip(SYMS.split(' ')) {
+        let value = i64::from(value);
         while rest >= value {
             text.push_str(digits);
             rest -= value;

@@ -1,6 +1,5 @@
 use std::env;
 use std::io::{self, Read, Write};
-use std::thread;
 use std::time::Duration;
 
 use weavon_core::CancelToken;
@@ -28,12 +27,13 @@ pub fn run_cgi() -> io::Result<()> {
         Response::empty(503)
     } else {
         let (send, receive) = channel::bounded(1);
-        thread::Builder::new()
-            .name("weavon-cgi".into())
-            .stack_size(8 << 20)
-            .spawn(move || {
+        crate::spawn_boxed(
+            Some("weavon-cgi".into()),
+            Some(8 << 20),
+            Box::new(move || {
                 let _ = send.send(handle(method, deadline));
-            })?;
+            }),
+        )?;
         match receive.recv_timeout(deadline.remaining()) {
             Ok(response) => response,
             Err(RecvTimeoutError::Timeout) => Response::empty(503),
@@ -105,20 +105,26 @@ fn write_response(
     head: bool,
     preflight_headers: bool,
 ) -> io::Result<()> {
-    writeln!(output, "Status: {} {}", response.status, response.reason())?;
+    let mut header = format!("Status: {} {}\n", response.status, response.reason());
     let content_type = response
         .headers
         .iter()
         .find_map(|(name, value)| (*name == "Content-Type").then_some(value.as_ref()))
         .unwrap_or(DEFAULT_CONTENT_TYPE);
-    writeln!(output, "Content-Type: {content_type}")?;
+    header.push_str("Content-Type: ");
+    header.push_str(content_type);
+    header.push('\n');
     for (name, value) in &response.headers {
         if *name != "Content-Type" && (*name != "Access-Control-Allow-Headers" || preflight_headers)
         {
-            writeln!(output, "{name}: {value}")?;
+            header.push_str(name);
+            header.push_str(": ");
+            header.push_str(value);
+            header.push('\n');
         }
     }
-    writeln!(output)?;
+    header.push('\n');
+    output.write_all(header.as_bytes())?;
     // The CGI route omits the body on a successful HEAD request.
     if !head || response.status != 200 {
         output.write_all(&response.body)?;

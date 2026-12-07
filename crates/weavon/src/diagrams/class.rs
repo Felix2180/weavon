@@ -382,35 +382,87 @@ fn format_generics(text: &str) -> String {
     out
 }
 
+type RelOp = ([u8; 4], u8, Stroke, Option<Marker>, Option<Marker>);
+
 /// Class relationship operators, longest first:
-/// `(token, stroke, start_marker, end_marker)`.
-const REL_OPS: &[(&str, Stroke, Option<Marker>, Option<Marker>)] = &[
-    ("<|--", Stroke::Solid, Some(Marker::HollowTriangle), None),
-    ("--|>", Stroke::Solid, None, Some(Marker::HollowTriangle)),
-    ("<|..", Stroke::Dashed, Some(Marker::HollowTriangle), None),
-    ("..|>", Stroke::Dashed, None, Some(Marker::HollowTriangle)),
+/// `(token_bytes, token_len, stroke, start_marker, end_marker)`.
+const REL_OPS: &[RelOp] = &[
     (
-        "<-->",
+        *b"<|--",
+        4,
+        Stroke::Solid,
+        Some(Marker::HollowTriangle),
+        None,
+    ),
+    (
+        *b"--|>",
+        4,
+        Stroke::Solid,
+        None,
+        Some(Marker::HollowTriangle),
+    ),
+    (
+        *b"<|..",
+        4,
+        Stroke::Dashed,
+        Some(Marker::HollowTriangle),
+        None,
+    ),
+    (
+        *b"..|>",
+        4,
+        Stroke::Dashed,
+        None,
+        Some(Marker::HollowTriangle),
+    ),
+    (
+        *b"<-->",
+        4,
         Stroke::Solid,
         Some(Marker::Open),
         Some(Marker::Open),
     ),
     (
-        "<..>",
+        *b"<..>",
+        4,
         Stroke::Dashed,
         Some(Marker::Open),
         Some(Marker::Open),
     ),
-    ("*--", Stroke::Solid, Some(Marker::FilledDiamond), None),
-    ("--*", Stroke::Solid, None, Some(Marker::FilledDiamond)),
-    ("o--", Stroke::Solid, Some(Marker::HollowDiamond), None),
-    ("--o", Stroke::Solid, None, Some(Marker::HollowDiamond)),
-    ("-->", Stroke::Solid, None, Some(Marker::Open)),
-    ("<--", Stroke::Solid, Some(Marker::Open), None),
-    ("..>", Stroke::Dashed, None, Some(Marker::Open)),
-    ("<..", Stroke::Dashed, Some(Marker::Open), None),
-    ("--", Stroke::Solid, None, None),
-    ("..", Stroke::Dashed, None, None),
+    (
+        *b"*-- ",
+        3,
+        Stroke::Solid,
+        Some(Marker::FilledDiamond),
+        None,
+    ),
+    (
+        *b"--* ",
+        3,
+        Stroke::Solid,
+        None,
+        Some(Marker::FilledDiamond),
+    ),
+    (
+        *b"o-- ",
+        3,
+        Stroke::Solid,
+        Some(Marker::HollowDiamond),
+        None,
+    ),
+    (
+        *b"--o ",
+        3,
+        Stroke::Solid,
+        None,
+        Some(Marker::HollowDiamond),
+    ),
+    (*b"--> ", 3, Stroke::Solid, None, Some(Marker::Open)),
+    (*b"<-- ", 3, Stroke::Solid, Some(Marker::Open), None),
+    (*b"..> ", 3, Stroke::Dashed, None, Some(Marker::Open)),
+    (*b"<.. ", 3, Stroke::Dashed, Some(Marker::Open), None),
+    (*b"--  ", 2, Stroke::Solid, None, None),
+    (*b"..  ", 2, Stroke::Dashed, None, None),
 ];
 
 fn split_colon_outside_quotes(line: &str) -> (&str, Option<&str>) {
@@ -447,11 +499,12 @@ fn find_rel_op(expr: &str) -> Option<RelMatch> {
             continue;
         }
         let rest = crate::shared::str_from(expr, idx);
-        for &(op, stroke, start_marker, end_marker) in REL_OPS {
-            if rest.starts_with(op) {
+        for &(ref op, len, stroke, start_marker, end_marker) in REL_OPS {
+            let len = usize::from(len);
+            if rest.as_bytes().starts_with(&op[..len]) {
                 return Some(RelMatch {
                     start: idx,
-                    end: idx + op.len(),
+                    end: idx + len,
                     stroke,
                     start_marker,
                     end_marker,

@@ -109,7 +109,7 @@ pub(super) enum Form {
         gstates: Vec<PdfExtGState>,
     },
     /// The first page of a PDF file.
-    Page(ImportedPage),
+    Page(Box<ImportedPage>),
 }
 
 impl Image {
@@ -781,7 +781,7 @@ impl PngHeader {
     }
 }
 
-const ADAM7_PASSES: [(usize, usize, usize, usize); 7] = [
+const ADAM7_PASSES: [(u8, u8, u8, u8); 7] = [
     (0, 0, 8, 8),
     (4, 0, 8, 8),
     (0, 4, 4, 8),
@@ -829,6 +829,12 @@ impl PngLayout {
         } else {
             let mut total = 0usize;
             for &(x0, y0, xs, ys) in &ADAM7_PASSES {
+                let (x0, y0, xs, ys) = (
+                    usize::from(x0),
+                    usize::from(y0),
+                    usize::from(xs),
+                    usize::from(ys),
+                );
                 let pw = width.saturating_sub(x0).div_ceil(xs);
                 let ph = height.saturating_sub(y0).div_ceil(ys);
                 if pw == 0 || ph == 0 {
@@ -1138,6 +1144,12 @@ fn decode_png(
         let mut row_color = Vec::new();
         let mut row_alpha = Vec::new();
         for &(x0, y0, xs, ys) in &ADAM7_PASSES {
+            let (x0, y0, xs, ys) = (
+                usize::from(x0),
+                usize::from(y0),
+                usize::from(xs),
+                usize::from(ys),
+            );
             let pw = width.saturating_sub(x0).div_ceil(xs);
             let ph = height.saturating_sub(y0).div_ceil(ys);
             if pw == 0 || ph == 0 {
@@ -1191,6 +1203,12 @@ fn decode_png(
         let mut row_color = Vec::new();
         let mut row_alpha = Vec::new();
         for &(x0, y0, xs, ys) in &ADAM7_PASSES {
+            let (x0, y0, xs, ys) = (
+                usize::from(x0),
+                usize::from(y0),
+                usize::from(xs),
+                usize::from(ys),
+            );
             let pw = width.saturating_sub(x0).div_ceil(xs);
             let ph = height.saturating_sub(y0).div_ceil(ys);
             if pw == 0 || ph == 0 {

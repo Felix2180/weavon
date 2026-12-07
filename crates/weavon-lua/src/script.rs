@@ -32,7 +32,7 @@ use crate::{options, push};
 pub fn read_script(path: &str, max_bytes: usize) -> Result<Vec<u8>, Error> {
     weavon_core::read_real_file_limited(path, max_bytes).map_err(|error| {
         let message = if error.kind() == std::io::ErrorKind::FileTooLarge {
-            format!("cannot read {path}: {error}")
+            format!("cannot read {}: {}", path, error)
         } else {
             open_error(path, &error)
         };
@@ -355,7 +355,7 @@ impl CustomScript {
 
 /// Calls the global `name` with `arguments` and a traceback for an error.
 fn call(cx: &Cx, name: &str, arguments: MultiValue) -> Peek<Value> {
-    let function: Value = cx.lua.globals().raw_get(name)?;
+    let function = crate::push::raw_get_value(&cx.lua.globals(), name)?;
     let results = traced_value(cx, function, arguments)?;
     Ok(results.into_iter().next().unwrap_or(Value::Nil))
 }

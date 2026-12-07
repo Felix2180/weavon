@@ -33,10 +33,10 @@ fn source(cx: &Cx, value: &Value) -> Peek<Source> {
     let Value::Table(table) = value else {
         return Err(PeekError::failure("all choices failed"));
     };
-    let text_field = |key: &str, index: i64| -> Peek<weavon_ast::Text> {
-        let value: Value = table.raw_get(key)?;
+    let text_field = |key: &str, index: usize| -> Peek<weavon_ast::Text> {
+        let value = crate::push::raw_get_value(table, key)?;
         let value = if matches!(value, Value::Nil) {
-            table.raw_get(index)?
+            crate::push::raw_get_index(table, index)?
         } else {
             value
         };
@@ -133,7 +133,8 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
     };
     if call.name == "set" {
         return Err(PeekError::throw(format!(
-            "'{name}' is a read-only property."
+            "'{}' is a read-only property.",
+            name
         )));
     }
     Ok(push::text(cx.lua, &text)?)

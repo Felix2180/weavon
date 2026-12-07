@@ -2,14 +2,14 @@
 
 use std::cell::Cell;
 
-use mlua::{Function, Lua, MultiValue, Table, Value, Variadic};
+use mlua::{Lua, MultiValue, Table, Value, Variadic};
 use weavon_ast::{Attr, Block, Inline, MetaValue, Pandoc, Text};
 use weavon_core::shared::{stringify, stringify_blocks, stringify_meta};
 
-use crate::construct::{CONSTRUCTORS, Call, construct, version};
+use crate::construct::{Call, construct, version};
 use crate::object::{
-    METAMETHODS, Node, TYPE_SPECS_PACKED, attribute_list_pairs, cache_of, ensure_cache, new_object,
-    node_type_name, set_attribute_list, with_node,
+    METAMETHODS, Node, attribute_list_pairs, cache_of, ensure_cache, new_object, node_type_name,
+    set_attribute_list, with_node,
 };
 use crate::peek::{Cx, LuaText, Peek, PeekError, is_none_or_nil, mismatch, none, retrieving};
 use crate::properties::get_property;
@@ -26,9 +26,6 @@ const PRELUDE_NAME: &str = "[weavon]";
 
 /// The registry name of the table of Rust functions of the prelude.
 pub(crate) const NATIVE: &str = "weavon.native";
-
-/// The string constants of the module, for example `pandoc.AlignLeft`.
-const CONSTANTS: &str = "AlignCenter AlignDefault AlignLeft AlignRight AuthorInText Decimal DefaultDelim DefaultStyle DisplayMath DoubleQuote Example InlineMath LowerAlpha LowerRoman NormalCitation OneParen Period SingleQuote SuppressAuthor TwoParens UpperAlpha UpperRoman";
 
 /// The largest number of calls of `walk` that are active at one time. Each
 /// active call uses the stack of the program, and Lua stops only at 200
@@ -63,12 +60,12 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
     push::set_value(
         &native,
         "constructors",
-        Value::Table(push::str_list_words(lua, CONSTRUCTORS)?),
+        Value::Table(push::str_list_words(lua, crate::chunks::constructors())?),
     )?;
     push::set_value(
         &native,
         "constants",
-        Value::Table(push::str_list_words(lua, CONSTANTS)?),
+        Value::Table(push::str_list_words(lua, crate::chunks::constants())?),
     )?;
     push::set_value(&native, "types", Value::Table(type_tables(lua)?))?;
     push::set_value(&native, "json_null", json::null())?;
@@ -79,7 +76,7 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
         "docs",
         Value::Table(
             lua.load(crate::chunks::docs())
-                .set_name(format!("={PRELUDE_NAME}"))
+                .set_name(format!("={}", PRELUDE_NAME))
                 .eval::<Table>()?,
         ),
     )?;
@@ -104,12 +101,15 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
         })?),
     )?;
     lua.load(crate::chunks::prelude())
-        .set_name(format!("={PRELUDE_NAME}"))
+        .set_name(format!("={}", PRELUDE_NAME))
         .call::<()>(native.clone())?;
     let metatables = push::get_table(&native, "metatables")?;
     for pair in metatables.pairs::<Value, Value>() {
         if let (Value::String(name), Value::Table(metatable)) = pair? {
-            lua.set_named_registry_value(&format!("{METATABLE_PREFIX}{}", name.text()), metatable)?;
+            lua.set_named_registry_value(
+                &format!("{}{}", METATABLE_PREFIX, name.text()),
+                metatable,
+            )?;
         }
     }
     let typed = push::get_table(&native, "typed")?;
@@ -122,16 +122,16 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
     crate::layout::install_constants(lua, &push::raw_get_table(&pandoc, "layout")?)?;
     let cli: Table = lua
         .load(crate::chunks::cli())
-        .set_name(format!("={PRELUDE_NAME}"))
+        .set_name(format!("={}", PRELUDE_NAME))
         .call(native.clone())?;
     push::raw_set_value(&pandoc, "cli", Value::Table(cli.clone()))?;
-    if let Value::Table(package) = lua.globals().raw_get::<Value>("package")?
-        && let Value::Table(loaded) = package.raw_get::<Value>("loaded")?
+    if let Value::Table(package) = push::raw_get_value(&lua.globals(), "package")?
+        && let Value::Table(loaded) = push::raw_get_value(&package, "loaded")?
     {
         push::raw_set_value(&loaded, "pandoc.cli", Value::Table(cli))?;
     }
-    lua.set_named_registry_value(METAMETHODS, native.get::<Table>("metamethods")?)?;
-    lua.set_named_registry_value(CALL_TRACED, native.get::<Function>("call_traced")?)?;
+    lua.set_named_registry_value(METAMETHODS, push::get_table(&native, "metamethods")?)?;
+    lua.set_named_registry_value(CALL_TRACED, push::get_function(&native, "call_traced")?)?;
     let globals = lua.globals();
     push::set_value(
         &globals,
@@ -150,7 +150,7 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
 #[inline(never)]
 fn type_tables(lua: &Lua) -> mlua::Result<Table> {
     let types = lua.create_table()?;
-    for line in TYPE_SPECS_PACKED.lines() {
+    for line in crate::chunks::type_specs().lines() {
         let mut parts = line.split('|');
         let name = parts.next().unwrap_or("");
         let properties = parts.next().unwrap_or("");
@@ -215,7 +215,7 @@ fn traceback(lua: &Lua, error: Value) -> mlua::Result<String> {
     let Some(frames) = full.strip_prefix(message.as_str()) else {
         return Ok(full.into_string());
     };
-    let prelude_frame = format!("\t{PRELUDE_NAME}:");
+    let prelude_frame = format!("\t{}:", PRELUDE_NAME);
     let lines: Vec<&str> = frames.split('\n').collect();
     let is_prelude = |line: &str| line.starts_with(&prelude_frame);
     let mut kept = Vec::new();
@@ -230,7 +230,7 @@ fn traceback(lua: &Lua, error: Value) -> mlua::Result<String> {
             kept.push(*line);
         }
     }
-    Ok(format!("{message}{}", kept.join("\n")))
+    Ok(format!("{}{}", message, kept.join("\n")))
 }
 
 fn argument(arguments: &[Value], index: usize) -> Value {
@@ -458,7 +458,8 @@ fn dispatch(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
             }
         }
         other => Err(PeekError::throw(format!(
-            "internal error: unknown operation {other}"
+            "internal error: unknown operation {}",
+            other
         ))),
     }
 }
@@ -480,7 +481,8 @@ fn walking(cx: &Cx, walk: impl FnOnce() -> Peek<()>) -> Peek<()> {
     if active(|count| count + 1).is_some_and(|count| count > MAX_ACTIVE_WALKS) {
         active(|count| count.saturating_sub(1));
         return Err(PeekError::throw(format!(
-            "more than {MAX_ACTIVE_WALKS} calls of walk are active"
+            "more than {} calls of walk are active",
+            MAX_ACTIVE_WALKS
         )));
     }
     let result = walk();
@@ -546,7 +548,8 @@ fn method(cx: &Cx, type_name: &str, name: &str, arguments: &[Value]) -> Peek<Val
         }
         other => {
             return Err(PeekError::throw(format!(
-                "internal error: unknown method {other}"
+                "internal error: unknown method {}",
+                other
             )));
         }
     }
@@ -602,7 +605,8 @@ fn attributes(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
             Ok(Vec::new())
         }
         other => Err(PeekError::throw(format!(
-            "internal error: unknown operation {other}"
+            "internal error: unknown operation {}",
+            other
         ))),
     }
 }
@@ -633,8 +637,8 @@ fn set_attribute(
                 Value::Table(table) => table,
                 other => return Err(mismatch("table", other).thrown()),
             };
-            let key = cx.text(&table.raw_get::<Value>(1)?)?;
-            let item = cx.text(&table.raw_get::<Value>(2)?)?;
+            let key = cx.text(&push::raw_get_index(table, 1)?)?;
+            let item = cx.text(&push::raw_get_index(table, 2)?)?;
             Ok(Attribute::Pair(key, item))
         }
         Err(thrown) => Err(thrown),
@@ -746,7 +750,8 @@ fn versions(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
             }
         }
         other => Err(PeekError::throw(format!(
-            "internal error: unknown operation {other}"
+            "internal error: unknown operation {}",
+            other
         ))),
     }
 }

@@ -19,7 +19,6 @@
 //! the context: a sandboxed host or a host with no network makes no request.
 
 use std::collections::{BTreeMap, HashSet};
-use std::fmt::Write as _;
 use std::io::ErrorKind;
 
 use weavon_ast::SortCold as _;
@@ -312,7 +311,7 @@ fn is_valid_url(url: &str) -> bool {
 
 /// Returns the normalized lockfile key of a citation key.
 fn lock_key(cite_id: &str) -> Option<String> {
-    parse_persistent_id(cite_id).map(|(scheme, id)| format!("{scheme}:{id}"))
+    parse_persistent_id(cite_id).map(|(scheme, id)| format!("{}:{}", scheme, id))
 }
 
 // ---------------------------------------------------------------------------
@@ -320,21 +319,7 @@ fn lock_key(cite_id: &str) -> Option<String> {
 
 /// Appends a JSON string literal.
 fn json_string(out: &mut String, text: &str) {
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
+    crate::util::push_json_str(out, text);
 }
 
 impl LockEntry {
@@ -370,7 +355,7 @@ impl LockEntry {
             fields.push(("author", format!("[{}]", names.join(", "))));
         }
         if let Some(year) = self.year {
-            fields.push(("issued", format!("{{\"date-parts\": [[{year}]]}}")));
+            fields.push(("issued", format!("{{\"date-parts\": [[{}]]}}", year)));
         }
         for (key, value) in [
             ("container-title", &self.container_title),
@@ -473,7 +458,7 @@ impl LockEntry {
                 self.arxiv
                     .as_ref()
                     .filter(|id| is_valid_arxiv(id))
-                    .map(|id| format!("https://arxiv.org/abs/{id}"))
+                    .map(|id| format!("https://arxiv.org/abs/{}", id))
             });
         for (key, value) in [
             ("container-title", &self.container_title),
@@ -542,8 +527,7 @@ impl CitationLockfile {
     /// Returns the lockfile as JSON with sorted keys and a final new line.
     /// The same entries give the same bytes.
     pub fn to_json(&self) -> String {
-        let mut out = String::new();
-        let _ = writeln!(out, "{{\n  \"entries\": {{");
+        let mut out = String::from("{\n  \"entries\": {\n");
         let count = self.entries.len();
         for (index, (key, entry)) in self.entries.iter().enumerate() {
             out.push_str("    ");
@@ -567,7 +551,9 @@ impl CitationLockfile {
             }
             out.push('\n');
         }
-        let _ = writeln!(out, "  }},\n  \"version\": {}\n}}", self.version);
+        out.push_str("  },\n  \"version\": ");
+        crate::util::push_u64(&mut out, u64::from(self.version));
+        out.push_str("\n}\n");
         out
     }
 
@@ -580,7 +566,8 @@ impl CitationLockfile {
     pub fn from_json(text: &str) -> Result<Self> {
         let tape = parse_value(text, MAX_JSON_DEPTH).map_err(|error| {
             Error::Parse(weavon_core::shared::text_owned(format!(
-                "the citation lockfile is not JSON: {error}"
+                "the citation lockfile is not JSON: {}",
+                error
             )))
         })?;
         let root = tape.root();
@@ -598,7 +585,8 @@ impl CitationLockfile {
             .filter(|version| *version == LOCKFILE_VERSION)
             .ok_or_else(|| {
                 Error::Parse(weavon_core::shared::text_owned(format!(
-                    "the citation lockfile version is not {LOCKFILE_VERSION}"
+                    "the citation lockfile version is not {}",
+                    LOCKFILE_VERSION
                 )))
             })?;
         let mut entries = BTreeMap::new();
@@ -611,7 +599,8 @@ impl CitationLockfile {
             for (key, value) in list.entries() {
                 if value.kind() != JsonKind::Object {
                     return Err(Error::Parse(weavon_core::shared::text_owned(format!(
-                        "the lockfile entry {key} is not an object"
+                        "the lockfile entry {} is not an object",
+                        key
                     ))));
                 }
                 let key = lock_key(key).unwrap_or_else(|| key.to_owned());
@@ -642,8 +631,11 @@ fn fetch_url(scheme: &str, id: &str) -> String {
             "https://export.arxiv.org/api/query?id_list={}",
             percent_encode(id, b"-._~")
         ),
-        "pmid" => format!("https://api.ncbi.nlm.nih.gov/lit/ctxp/v1/pubmed/?format=csl&id={id}"),
-        _ => format!("https://openlibrary.org/isbn/{id}.json"),
+        "pmid" => format!(
+            "https://api.ncbi.nlm.nih.gov/lit/ctxp/v1/pubmed/?format=csl&id={}",
+            id
+        ),
+        _ => format!("https://openlibrary.org/isbn/{}.json", id),
     }
 }
 
@@ -656,7 +648,7 @@ fn percent_encode(text: &str, keep: &[u8]) -> String {
         if byte.is_ascii_alphanumeric() || keep.contains(&byte) {
             out.push(char::from(byte));
         } else {
-            let _ = write!(out, "%{byte:02X}");
+            crate::util::push_pct_hex(&mut out, byte);
         }
     }
     out
@@ -697,7 +689,8 @@ fn fetch_body(url: &str, accept: &str, context: &mut Context) -> Result<Vec<u8>>
     }
     if response.body.len() > limit {
         return Err(Error::Parse(weavon_core::shared::text_owned(format!(
-            "{url}: the reply has more than {limit} bytes"
+            "{}: the reply has more than {} bytes",
+            url, limit
         ))));
     }
     Ok(response.body)
@@ -708,7 +701,7 @@ fn fetch_entry(key: &str, scheme: &str, id: &str, context: &mut Context) -> Resu
     let url = fetch_url(scheme, id);
     let body = fetch_body(&url, accept(scheme), context)?;
     let text = String::from_utf8_lossy(&body);
-    let invalid = |message: &str| Error::Parse(format!("{url}: {message}").into());
+    let invalid = |message: &str| Error::Parse(format!("{}: {}", url, message).into());
     let mut entry = match scheme {
         "doi" => {
             let tape = parse_value(&text, MAX_JSON_DEPTH).map_err(|e| invalid(&e.to_string()))?;
@@ -831,7 +824,7 @@ fn parse_arxiv(key: &str, xml: &str) -> Option<LockEntry> {
 
 /// Returns the content of the first element with the name, or `None`.
 fn element<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
-    let open = format!("<{name}");
+    let open = format!("<{}", name);
     let mut rest = xml;
     loop {
         let (_, after) = rest.split_once(&open)?;
@@ -841,7 +834,7 @@ fn element<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
             if tag_attrs.ends_with('/') {
                 return Some("");
             }
-            let close = format!("</{name}>");
+            let close = format!("</{}>", name);
             let (inner, _) = content.split_once(&close)?;
             return Some(inner);
         }
@@ -909,7 +902,7 @@ fn parse_open_library(
     let get = |name: &str| root.lookup(name).and_then(|v| scalar_text(&v));
     let mut title = get("title").unwrap_or_default();
     if let Some(subtitle) = get("subtitle") {
-        title = format!("{title}: {subtitle}");
+        title = format!("{}: {}", title, subtitle);
     }
     let mut author_keys: Vec<String> = Vec::new();
     if let Some(list) = root.lookup("authors") {
@@ -931,7 +924,7 @@ fn parse_open_library(
         context
             .check_deadline()
             .map_err(|error| error.to_string())?;
-        let url = format!("https://openlibrary.org{author_key}.json");
+        let url = format!("https://openlibrary.org{}.json", author_key);
         let body =
             fetch_body(&url, "application/json", context).map_err(|error| error.to_string())?;
         let body = String::from_utf8_lossy(&body);
@@ -999,7 +992,7 @@ fn read_lockfile(path: &str, context: &mut Context) -> Result<Option<CitationLoc
 }
 
 fn lockfile_error(context: &mut Context, path: &str, error: &Error) -> Error {
-    let message = format!("{path}: {error}");
+    let message = format!("{}: {}", path, error);
     context.emit_diagnostic(Diagnostic::error("E_CITATION_LOCKFILE", message.clone()));
     Error::App(message.into())
 }
@@ -1007,7 +1000,7 @@ fn lockfile_error(context: &mut Context, path: &str, error: &Error) -> Error {
 /// Returns the span of `@key` in the first source file.
 fn key_span(context: &Context, key: &str) -> Option<ByteSpan> {
     let source = context.source_map().file_content(FileId(0))?;
-    let needle = format!("@{key}");
+    let needle = format!("@{}", key);
     let start = source.find(&needle)?;
     Some(ByteSpan::new(
         FileId(0),
@@ -1072,7 +1065,7 @@ pub fn resolve_document_citations(
                         .map_or(*key, |(cite, _)| cite.as_str());
                     let mut diagnostic = Diagnostic::error(
                         "E_CITATION_UNLOCKED",
-                        format!("the citation @{cite} is not in the lockfile {path}"),
+                        format!("the citation @{} is not in the lockfile {}", cite, path),
                     )
                     .with_help("run with --resolve-citations=update to add it");
                     if let Some(span) = key_span(context, cite) {
@@ -1086,10 +1079,14 @@ pub fn resolve_document_citations(
                     .map_or(*first, |(cite, _)| cite.as_str());
                 let more = match missing.len() {
                     1 => String::new(),
-                    count => format!(" ({count} keys are missing)"),
+                    count => format!(" ({} keys are missing)", count),
                 };
                 return Err(Error::App(
-                    format!("the citation @{cite} is not in the lockfile {path}{more}").into(),
+                    format!(
+                        "the citation @{} is not in the lockfile {}{}",
+                        cite, path, more
+                    )
+                    .into(),
                 ));
             }
         }
@@ -1113,7 +1110,7 @@ pub fn resolve_document_citations(
                         stats.fetched += 1;
                     }
                     Err(error) => {
-                        let message = format!("cannot resolve the citation {key}: {error}");
+                        let message = format!("cannot resolve the citation {}: {}", key, error);
                         let mut diagnostic = Diagnostic::error("E_CITATION_FETCH", message.clone());
                         if let Some(span) = cited
                             .iter()

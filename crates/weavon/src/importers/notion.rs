@@ -851,28 +851,23 @@ fn extract_callout_icon_and_body(inner: &str) -> (CalloutKind, String) {
 }
 
 fn match_callout_emoji(text: &str) -> Option<(CalloutKind, &str)> {
-    const PREFIXES: &[(&str, CalloutKind)] = &[
-        ("💡", CalloutKind::Tip),
-        ("⚠️", CalloutKind::Warning),
-        ("⚠", CalloutKind::Warning),
-        ("🚨", CalloutKind::Warning),
-        ("ℹ️", CalloutKind::Info),
-        ("ℹ", CalloutKind::Info),
-        ("❗", CalloutKind::Important),
-        ("‼️", CalloutKind::Important),
-        ("🔥", CalloutKind::Danger),
-        ("❌", CalloutKind::Danger),
-        ("🛑", CalloutKind::Danger),
-        ("✅", CalloutKind::Success),
-        ("☑️", CalloutKind::Success),
-        ("❓", CalloutKind::Question),
-        ("📝", CalloutKind::Note),
-        ("📌", CalloutKind::Note),
-        ("💬", CalloutKind::Note),
-    ];
-    for (emoji, kind) in PREFIXES {
-        if let Some(after) = text.strip_prefix(emoji) {
-            return Some((kind.clone(), after));
+    const TABLE: &str =
+        "💡:t ⚠️:w ⚠:w 🚨:w ℹ️:i ℹ:i ❗:m ‼️:m 🔥:d ❌:d 🛑:d ✅:s ☑️:s ❓:q 📝:n 📌:n 💬:n";
+    for entry in TABLE.split(' ') {
+        if let Some((emoji, code)) = entry.split_once(':')
+            && let Some(after) = text.strip_prefix(emoji)
+        {
+            let kind = match code {
+                "t" => CalloutKind::Tip,
+                "w" => CalloutKind::Warning,
+                "i" => CalloutKind::Info,
+                "m" => CalloutKind::Important,
+                "d" => CalloutKind::Danger,
+                "s" => CalloutKind::Success,
+                "q" => CalloutKind::Question,
+                _ => CalloutKind::Note,
+            };
+            return Some((kind, after));
         }
     }
     None

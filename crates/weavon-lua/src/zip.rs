@@ -63,7 +63,7 @@ fn new_archive(lua: &Lua, entries: Vec<EntryContents>) -> Peek<Value> {
 
 fn archive_entries(lua: &Lua, data: &AnyUserData) -> Peek<Value> {
     let fields = ensure_cache(lua, data)?;
-    let cached = fields.raw_get::<Value>("entries")?;
+    let cached = crate::push::raw_get_value(&fields, "entries")?;
     if !matches!(cached, Value::Nil) {
         return Ok(cached);
     }
@@ -278,7 +278,8 @@ fn read_file(context: &mut Context, source: &str, location: &str) -> Peek<FileEn
     let kind = context.host().path_kind(source, false).map_err(thrown)?;
     if kind == PathKind::Missing {
         return Err(thrown(format!(
-            "{source}: getSymbolicLinkStatus: does not exist (No such file or directory)"
+            "{}: getSymbolicLinkStatus: does not exist (No such file or directory)",
+            source
         )));
     }
     let directory = kind == PathKind::Directory;
@@ -295,7 +296,7 @@ fn read_file(context: &mut Context, source: &str, location: &str) -> Peek<FileEn
         .collect::<Vec<_>>()
         .join("/");
     if !location.is_empty() && !Path::new(source).is_absolute() {
-        path = format!("{}/{path}", location.trim_end_matches('/'));
+        path = format!("{}/{}", location.trim_end_matches('/'), path);
     }
     if directory && !path.ends_with('/') {
         path.push('/');

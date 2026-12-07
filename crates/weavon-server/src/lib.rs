@@ -133,6 +133,24 @@ pub(crate) fn app_err_fmt(args: std::fmt::Arguments<'_>) -> weavon_core::Error {
     weavon_core::Error::App(args.to_string().into())
 }
 
+/// Spawns a thread with an erased closure so `std::thread::Builder::spawn` and
+/// `___rust_begin_short_backtrace` are monomorphized once across the crate.
+#[inline(never)]
+pub(crate) fn spawn_boxed(
+    name: Option<String>,
+    stack_size: Option<usize>,
+    f: Box<dyn FnOnce() + Send>,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    let mut builder = std::thread::Builder::new();
+    if let Some(name) = name {
+        builder = builder.name(name);
+    }
+    if let Some(stack_size) = stack_size {
+        builder = builder.stack_size(stack_size);
+    }
+    builder.spawn(f)
+}
+
 pub(crate) fn try_increment_below(counter: &AtomicUsize, limit: usize) -> bool {
     let mut count = counter.load(Ordering::Acquire);
     while count < limit {

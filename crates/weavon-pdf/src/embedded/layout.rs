@@ -15,7 +15,6 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
 use std::ops::Range;
 use std::slice;
 use weavon_ast::SortCold as _;
@@ -55,7 +54,10 @@ use super::latex_boundary::{self, Macros, Tex};
 use super::math::{self, tex_to_text};
 use super::page_import;
 use super::parse_points;
-use super::pdf::{Num, text_string};
+use super::pdf::{
+    cat_u, cat_u2, cat_us, cat2, cat3, concat_parts, push_i64, push_num, push_parts, push_pdf_op,
+    push_rect, push_u64, text_string,
+};
 use super::presets::PdfFallbackMode;
 use super::tags::{Mark, StructTree, Tagger};
 use super::{DocInfo, MAX_EMBEDDED_MAX_PAGES};
@@ -736,9 +738,6 @@ struct DivStyle {
     flex_basis: Option<FlexBasis>,
     width: Option<FlexBasis>,
     min_width: Option<f64>,
-    break_before: Option<BreakBefore>,
-    break_inside: Option<BreakInside>,
-    break_after: Option<BreakAfter>,
     string_set: Option<String>,
     direction: Option<Direction>,
 }
@@ -995,8 +994,10 @@ pub(super) fn render(
             if !converged {
                 layout.pending_diagnostics.push(Diagnostic::warning(
                     "W_PDF_TARGET_COUNTER_UNCONVERGED",
-                    format!(
-                        "CSS target-counter page numbers did not stabilize after {MAX_TARGET_COUNTER_PASSES} layout passes; some page references may be approximate."
+                    cat_u(
+                        "CSS target-counter page numbers did not stabilize after ",
+                        MAX_TARGET_COUNTER_PASSES as u64,
+                        " layout passes; some page references may be approximate.",
                     ),
                 ));
             }
@@ -1794,7 +1795,10 @@ impl<'d> Layout<'d, '_> {
                 if idx + 1 < parts.len() {
                     let adjust = (-extra / denom * 1000.0).round() as i32;
                     if adjust != 0 {
-                        let _ = write!(page.fg, " {adjust}");
+                        {
+                            page.fg.push(' ');
+                            push_i64(&mut page.fg, i64::from(adjust));
+                        }
                     }
                 }
             }
@@ -1979,9 +1983,12 @@ impl<'d> Layout<'d, '_> {
         self.ctx.check_deadline()?;
         let next = self.page + 1;
         if next >= self.pages.len() && self.pages.len() >= self.s.max_pages {
-            return Err(pdf_err(format!(
-                "The document needs more than {} pages. Increase the limit with -V pdf-max-pages=N (up to {MAX_EMBEDDED_MAX_PAGES}) or shorten the document.",
-                self.s.max_pages
+            return Err(pdf_err(cat_u2(
+                "The document needs more than ",
+                self.s.max_pages as u64,
+                " pages. Increase the limit with -V pdf-max-pages=N (up to ",
+                MAX_EMBEDDED_MAX_PAGES as u64,
+                ") or shorten the document.",
             )));
         }
         self.draw_outgoing_frames();
@@ -2054,9 +2061,10 @@ impl<'d> Layout<'d, '_> {
     fn check_size(&mut self) -> Result<()> {
         let current = self.page().len();
         if self.content_bytes.saturating_add(current) > self.output_limit {
-            return Err(pdf_err(format!(
-                "The PDF output exceeds {} bytes.",
-                self.output_limit
+            return Err(pdf_err(cat_u(
+                "The PDF output exceeds ",
+                self.output_limit as u64,
+                " bytes.",
             )));
         }
         Ok(())
@@ -2417,7 +2425,7 @@ impl<'d> Layout<'d, '_> {
                     && let Some(link_info) = self.links.get_mut(idx)
                     && link_info.text.is_empty()
                 {
-                    let generated = format!("{before_text} {after_text}");
+                    let generated = cat3(&before_text, " ", &after_text);
                     let generated = generated.split_whitespace().collect::<Vec<_>>().join(" ");
                     if !generated.is_empty() {
                         link_info.text = generated;
@@ -2446,7 +2454,7 @@ impl<'d> Layout<'d, '_> {
                     let label = if alt.is_empty() {
                         "[image]".to_owned()
                     } else {
-                        format!("[{alt}]")
+                        cat3("[", &alt, "]")
                     };
                     self.words(out, &label, &inner)?;
                 }
@@ -2461,7 +2469,7 @@ impl<'d> Layout<'d, '_> {
                 inner.link = Some(self.links.len());
                 self.links.push(LinkInfo {
                     target: LinkTarget::Note(number - 1),
-                    text: format!("Note {number}"),
+                    text: cat_u("Note ", number as u64, ""),
                 });
                 inner.color = LINK;
                 inner.rise += 0.33 * inner.scale;
@@ -2543,7 +2551,7 @@ impl<'d> Layout<'d, '_> {
                             self.used_target_anchors.insert(id.to_owned());
                         }
                         if let Some(&page) = self.anchor_pages.get(id) {
-                            let _ = write!(text, "{}", page + 1);
+                            push_u64(&mut text, (page + 1) as u64);
                         } else if self.dry_run {
                             text.push_str("00");
                         } else {
@@ -2552,11 +2560,11 @@ impl<'d> Layout<'d, '_> {
                     }
                 }
                 ContentItem::CounterPage => {
-                    let _ = write!(text, "{}", self.page_index() + 1);
+                    push_u64(&mut text, (self.page_index() + 1) as u64);
                 }
                 ContentItem::CounterPages => {
                     let total = self.known_page_count.max(self.pages.len()).max(1);
-                    let _ = write!(text, "{total}");
+                    push_u64(&mut text, total as u64);
                 }
                 ContentItem::StringRef(name, policy) => {
                     let resolved = self.resolve_string(name, *policy, self.page_index());
@@ -2648,11 +2656,13 @@ impl<'d> Layout<'d, '_> {
                 self.pending_diagnostics.push(
                     Diagnostic::warning(
                         "W_PDF_MATH_FALLBACK",
-                        format!(
-                            "The embedded PDF engine cannot typeset the formula {}: {}. The PDF shows its text form.",
-                            short(tex),
-                            error.detail(&expanded)
-                        ),
+                        concat_parts(&[
+                            "The embedded PDF engine cannot typeset the formula ",
+                            &short(tex),
+                            ": ",
+                            &error.detail(&expanded),
+                            ". The PDF shows its text form.",
+                        ]),
                     )
                     .with_help("Check the TeX syntax of the formula."),
                 );
@@ -2684,7 +2694,7 @@ impl<'d> Layout<'d, '_> {
                 Tex::Package { name, .. } if latex_boundary::is_supported_package(&name) => {}
                 Tex::Package { .. } => unknown.push("usepackage".to_owned()),
                 Tex::Unknown(name) => unknown.push(name),
-                Tex::Env { name, .. } => unknown.push(format!("begin{{{name}}}")),
+                Tex::Env { name, .. } => unknown.push(cat3("begin{", &name, "}")),
                 Tex::PageBreak | Tex::VSpace(_) | Tex::Define { .. } => {}
             }
         }
@@ -2711,7 +2721,7 @@ impl<'d> Layout<'d, '_> {
         if shown.is_empty() {
             return;
         }
-        let shown: Vec<String> = shown.iter().map(|name| format!("\\{name}")).collect();
+        let shown: Vec<String> = shown.iter().map(|name| cat2("\\", name)).collect();
         let more = if more { ", ..." } else { "" };
         let help = if self.s.fallback == PdfFallbackMode::Fragment {
             "Use --pdf-fallback=document or an external engine, for example --pdf-engine=lualatex, to typeset the whole document."
@@ -2721,10 +2731,12 @@ impl<'d> Layout<'d, '_> {
         self.pending_diagnostics.push(
             Diagnostic::warning(
                 "W_PDF_UNSUPPORTED_RAW_LATEX",
-                format!(
-                    "The embedded PDF engine does not support this raw LaTeX and skips it: {}{more}.",
-                    shown.join(", ")
-                ),
+                concat_parts(&[
+                    "The embedded PDF engine does not support this raw LaTeX and skips it: ",
+                    &shown.join(", "),
+                    more,
+                    ".",
+                ]),
             )
             .with_help(help),
         );
@@ -3021,7 +3033,7 @@ impl<'d> Layout<'d, '_> {
                 if end_pos > pos + 1 {
                     if (want_tz - active_tz).abs() >= 0.005 {
                         let fg = self.fg(mark);
-                        let _ = writeln!(fg, "{} Tz", Num(want_tz));
+                        push_pdf_op(fg, &[want_tz], "Tz");
                         active_tz = want_tz;
                     }
                     let start_cursor = cursor;
@@ -3144,7 +3156,7 @@ impl<'d> Layout<'d, '_> {
             }
             if (want_tz - active_tz).abs() >= 0.005 {
                 let fg = self.fg(mark);
-                let _ = writeln!(fg, "{} Tz", Num(want_tz));
+                push_pdf_op(fg, &[want_tz], "Tz");
                 active_tz = want_tz;
             }
             match &seg.boxed {
@@ -3305,17 +3317,23 @@ impl<'d> Layout<'d, '_> {
             let elem = self.tags.create("Formula", parent);
             self.tags.set_alt(elem, &formula.tex);
             let dx = self.col_dx;
-            self.tags.set_attributes(
-                elem,
-                format!(
-                    "/O /Layout /Placement /{} /BBox [{} {} {} {}]",
+            self.tags.set_attributes(elem, {
+                let mut s = cat3(
+                    "/O /Layout /Placement /",
                     if formula.display { "Block" } else { "Inline" },
-                    Num(x + dx),
-                    Num(baseline - piece.descent),
-                    Num(x + dx + piece.width),
-                    Num(baseline + piece.ascent)
-                ),
-            );
+                    " /BBox ",
+                );
+                push_rect(
+                    &mut s,
+                    [
+                        x + dx,
+                        baseline - piece.descent,
+                        x + dx + piece.width,
+                        baseline + piece.ascent,
+                    ],
+                );
+                s
+            });
             Mark::Elem(elem)
         };
         let artifact = self.tags.is_artifact();
@@ -3370,28 +3388,27 @@ impl<'d> Layout<'d, '_> {
                 self.tags.set_alt(figure, alt);
             }
             let dx = self.col_dx;
-            self.tags.set_attributes(
-                figure,
-                format!(
-                    "/O /Layout /Placement /Block /BBox [{} {} {} {}]",
-                    Num(x1 + dx),
-                    Num(y1),
-                    Num(x2 + dx),
-                    Num(y2)
-                ),
-            );
+            self.tags.set_attributes(figure, {
+                let mut s = String::from("/O /Layout /Placement /Block /BBox ");
+                push_rect(&mut s, [x1 + dx, y1, x2 + dx, y2]);
+                s
+            });
             Mark::Elem(figure)
         };
         let fg = self.fg(mark);
-        let _ = writeln!(
-            fg,
-            "q {} 0 0 {} {} {} cm /Im{} Do Q",
-            Num(x2 - x1),
-            Num(y2 - y1),
-            Num(x1),
-            Num(y1),
-            index + 1
-        );
+        {
+            fg.push_str("q ");
+            push_num(fg, x2 - x1);
+            fg.push_str(" 0 0 ");
+            push_num(fg, y2 - y1);
+            fg.push(' ');
+            push_num(fg, x1);
+            fg.push(' ');
+            push_num(fg, y1);
+            fg.push_str(" cm /Im");
+            push_u64(fg, (index + 1) as u64);
+            fg.push_str(" Do Q\n");
+        }
     }
 
     /// Places an image on its own line, centered, at most `w` wide. The
@@ -4038,11 +4055,11 @@ impl<'d> Layout<'d, '_> {
                             let raw_title = heading_plain_text(inlines);
                             if !raw_title.is_empty() {
                                 let label = match number {
-                                    Some(num) if !num.is_empty() => format!("{num} {raw_title}"),
+                                    Some(num) if !num.is_empty() => cat3(&num, " ", &raw_title),
                                     _ => raw_title,
                                 };
                                 let anchor = if attr.id.is_empty() {
-                                    format!("__weavon_toc_h_{idx}")
+                                    cat_u("__weavon_toc_h_", idx as u64, "")
                                 } else {
                                     attr.id.to_string()
                                 };
@@ -4122,12 +4139,12 @@ impl<'d> Layout<'d, '_> {
                         let text = stringify_blocks(&caption.long);
                         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
                         let label = if text.is_empty() {
-                            format!("Figure {}", idx + 1)
+                            cat_u("Figure ", (idx + 1) as u64, "")
                         } else {
-                            format!("Figure {}: {text}", idx + 1)
+                            cat_us("Figure ", (idx + 1) as u64, ": ", &text, "")
                         };
                         let anchor = if attr.id.is_empty() {
-                            format!("__weavon_lof_{idx}")
+                            cat_u("__weavon_lof_", idx as u64, "")
                         } else {
                             attr.id.to_string()
                         };
@@ -4141,12 +4158,12 @@ impl<'d> Layout<'d, '_> {
                             *fig_idx += 1;
                             let alt_text = image_alt(alt, &target.title);
                             let label = if alt_text.is_empty() {
-                                format!("Figure {}", idx + 1)
+                                cat_u("Figure ", (idx + 1) as u64, "")
                             } else {
-                                format!("Figure {}: {alt_text}", idx + 1)
+                                cat_us("Figure ", (idx + 1) as u64, ": ", &alt_text, "")
                             };
                             let anchor = if attr.id.is_empty() {
-                                format!("__weavon_lof_{idx}")
+                                cat_u("__weavon_lof_", idx as u64, "")
                             } else {
                                 attr.id.to_string()
                             };
@@ -4193,11 +4210,15 @@ impl<'d> Layout<'d, '_> {
                         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
                         if !text.is_empty() {
                             let anchor = if table.attr.id.is_empty() {
-                                format!("__weavon_lot_{idx}")
+                                cat_u("__weavon_lot_", idx as u64, "")
                             } else {
                                 table.attr.id.to_string()
                             };
-                            entries.push((0, format!("Table {}: {text}", idx + 1), anchor));
+                            entries.push((
+                                0,
+                                cat_us("Table ", (idx + 1) as u64, ": ", &text, ""),
+                                anchor,
+                            ));
                         }
                     }
                     Block::Div(b) => collect(layout, &b.1, tbl_idx, entries, depth + 1),
@@ -4258,7 +4279,7 @@ impl<'d> Layout<'d, '_> {
             if let Some(&page_idx) = self.anchor_pages.get(anchor) {
                 let mut pstyle = self.style(size);
                 pstyle.color = MUTED;
-                let page_str = format!(" \u{2026} {}", page_idx + 1);
+                let page_str = cat_u(" \u{2026} ", (page_idx + 1) as u64, "");
                 self.words(&mut pieces, &page_str, &pstyle)?;
             }
             self.tagged("TOCI", |layout| {
@@ -4491,7 +4512,7 @@ impl<'d> Layout<'d, '_> {
                 let sx = self.shift_x(x);
                 self.anchor_here(&attr.id, sx);
                 if attr.id.is_empty() {
-                    self.anchor_here(&format!("__weavon_lof_{fig_idx}"), sx);
+                    self.anchor_here(&cat_u("__weavon_lof_", fig_idx as u64, ""), sx);
                 }
                 let caption_above = self.s.figure_caption_position == CaptionPosition::CaptionAbove;
                 self.tagged("Div", |layout| {
@@ -4554,7 +4575,7 @@ impl<'d> Layout<'d, '_> {
             && attr.id.is_empty()
         {
             let sx = self.shift_x(x);
-            self.anchor_here(&format!("__weavon_lof_{idx}"), sx);
+            self.anchor_here(&cat_u("__weavon_lof_", idx as u64, ""), sx);
         }
         let caption_above = self.s.figure_caption_position == CaptionPosition::CaptionAbove;
         let emit_caption = |layout: &mut Self| -> Result<()> {
@@ -4639,7 +4660,7 @@ impl<'d> Layout<'d, '_> {
         let sx = self.shift_x(x);
         let raw_title = heading_plain_text(inlines);
         let title = match section_number.as_deref().filter(|s| !s.is_empty()) {
-            Some(num) if !raw_title.is_empty() => format!("{num} {raw_title}"),
+            Some(num) if !raw_title.is_empty() => cat3(num, " ", &raw_title),
             _ => raw_title,
         };
         if !title.is_empty() {
@@ -4661,7 +4682,7 @@ impl<'d> Layout<'d, '_> {
         }
         self.anchor_at(&attr.id, sx, top);
         if attr.id.is_empty() {
-            self.anchor_at(&format!("__weavon_toc_h_{h_idx}"), sx, top);
+            self.anchor_at(&cat_u("__weavon_toc_h_", h_idx as u64, ""), sx, top);
         }
         const TAGS: [&str; 6] = ["H1", "H2", "H3", "H4", "H5", "H6"];
         let heading_align = heading.align;
@@ -4814,8 +4835,10 @@ impl<'d> Layout<'d, '_> {
                 Some(reason) => self.pending_diagnostics.push(
                     Diagnostic::warning(
                         "W_PDF_FRAGMENT_FAILED",
-                        format!(
-                            "The raw LaTeX fragment did not compile, so the PDF skips it: {reason}."
+                        cat3(
+                            "The raw LaTeX fragment did not compile, so the PDF skips it: ",
+                            &reason,
+                            ".",
                         ),
                     )
                     .with_help(
@@ -4865,14 +4888,18 @@ impl<'d> Layout<'d, '_> {
                         self.pending_diagnostics.push(
                             Diagnostic::warning(
                                 "W_PDF_LATEX_PACKAGE_UNSUPPORTED",
-                                format!("The embedded PDF engine does not support the LaTeX package {name} and skips it."),
+                                cat3(
+                                    "The embedded PDF engine does not support the LaTeX package ",
+                                    &name,
+                                    " and skips it.",
+                                ),
                             )
                             .with_help(help),
                         );
                     }
                 }
                 Tex::Define { .. } => {}
-                Tex::Env { name, .. } => unknown.push(format!("begin{{{name}}}")),
+                Tex::Env { name, .. } => unknown.push(cat3("begin{", &name, "}")),
                 Tex::Unknown(name) => unknown.push(name),
             }
         }
@@ -4922,14 +4949,14 @@ impl<'d> Layout<'d, '_> {
             let page = match page_import::import_first_page(&pdf, 20_000, limit) {
                 Ok(page) => page,
                 Err(reason) => {
-                    let msg = format!("the fragment PDF does not import: {reason}");
+                    let msg = cat2("the fragment PDF does not import: ", &reason);
                     self.images.cache_fragment(key, Err(msg.clone()));
                     return Ok(Some(msg));
                 }
             };
             let [x1, y1, x2, y2] = page.bbox;
             let natural = (x2 - x1, y2 - y1);
-            let Some(index) = self.images.add_form(Form::Page(page), natural) else {
+            let Some(index) = self.images.add_form(Form::Page(Box::new(page)), natural) else {
                 let msg = "the document has too many images".to_owned();
                 self.images.cache_fragment(key, Err(msg.clone()));
                 return Ok(Some(msg));
@@ -5181,7 +5208,7 @@ impl<'d> Layout<'d, '_> {
             .s
             .sheet
             .resolve_box("div", attr, &self.ancestor_classes);
-        div_style_with_base(&base, attr, self.s.font_size)
+        div_style_with_base(base, attr, self.s.font_size)
     }
 
     fn record_string_set(&mut self, name: &str, page: usize, value: &str) {
@@ -7238,7 +7265,7 @@ impl<'d> Layout<'d, '_> {
         let sx = self.shift_x(x);
         self.anchor_here(&table.attr.id, sx);
         if table.attr.id.is_empty() {
-            self.anchor_here(&format!("__weavon_lot_{tbl_idx}"), sx);
+            self.anchor_here(&cat_u("__weavon_lot_", tbl_idx as u64, ""), sx);
         }
         let caption_below = self.s.table_caption_position == CaptionPosition::CaptionBelow;
         if !caption_below && !table.caption.long.is_empty() {
@@ -7392,10 +7419,7 @@ impl<'d> Layout<'d, '_> {
             self.pending_diagnostics.push(
                 Diagnostic::warning(
                     "W_PDF_TABLE_OVERFLOW",
-                    format!(
-                        "Table with {columns} columns exceeds the available width ({}pt); columns were wrapped or split across horizontal bands.",
-                        Num(w)
-                    ),
+                    { let mut nw = String::new(); push_num(&mut nw, w); cat_us("Table with ", columns as u64, " columns exceeds the available width (", &nw, "pt); columns were wrapped or split across horizontal bands.") },
                 )
                 .with_help("Use landscape orientation (-V geometry:landscape) or fewer columns for wide tables."),
             );
@@ -7481,10 +7505,16 @@ impl<'d> Layout<'d, '_> {
                         attributes.push_str(" /Scope /Column");
                     }
                     if local_span > 1 {
-                        let _ = write!(attributes, " /ColSpan {local_span}");
+                        {
+                            attributes.push_str(" /ColSpan ");
+                            push_u64(&mut attributes, local_span as u64);
+                        }
                     }
                     if cell.row_span > 1 {
-                        let _ = write!(attributes, " /RowSpan {}", cell.row_span);
+                        {
+                            attributes.push_str(" /RowSpan ");
+                            push_u64(&mut attributes, cell.row_span as u64);
+                        }
                     }
                     if *header || local_span > 1 || cell.row_span > 1 {
                         self.tags.set_attributes(elem, attributes);
@@ -7770,7 +7800,7 @@ impl<'d> Layout<'d, '_> {
             let note_dir = self.effective_dir().unwrap_or(Direction::Ltr);
             if stacked_marker {
                 self.marker = Some(Marker {
-                    kind: MarkerKind::Text(format!("{}.", index + 1)),
+                    kind: MarkerKind::Text(cat_u("", (index + 1) as u64, ".")),
                     style: self.ts.intern(&style)?,
                     pos: MarkerPos::LeftAligned { x, max_w: w },
                     elem: lbl_elem,
@@ -7780,7 +7810,7 @@ impl<'d> Layout<'d, '_> {
                 self.y -= lh;
             } else {
                 self.marker = Some(Marker {
-                    kind: MarkerKind::Text(format!("{}.", index + 1)),
+                    kind: MarkerKind::Text(cat_u("", (index + 1) as u64, ".")),
                     style: self.ts.intern(&style)?,
                     pos: MarkerPos::RightAligned {
                         right: cx - 6.0,
@@ -7818,9 +7848,9 @@ impl<'d> Layout<'d, '_> {
             self.ctx.emit_diagnostic(
                 Diagnostic::warning(
                     "W_PDF_MATH_ALPHABET_FALLBACK",
-                    format!("The PDF shows some mathematical letters or digits in plain form, for example {replacement} for {original}."),
+                    { let mut b1 = [0u8; 4]; let mut b2 = [0u8; 4]; concat_parts(&["The PDF shows some mathematical letters or digits in plain form, for example ", replacement.encode_utf8(&mut b1), " for ", original.encode_utf8(&mut b2), "."]) },
                 )
-                .with_help(format!("{install} `pdf-font` to a local font file that has the mathematical glyphs.")),
+                .with_help(cat2(install, " `pdf-font` to a local font file that has the mathematical glyphs.")),
             );
         }
         if !self.html_ignored.is_empty() {
@@ -7830,7 +7860,7 @@ impl<'d> Layout<'d, '_> {
                 .html_ignored
                 .iter()
                 .take(MAX_SHOWN_TAGS)
-                .map(|name| format!("<{name}>"))
+                .map(|name| cat3("<", name, ">"))
                 .collect();
             let more = if self.html_ignored.len() > MAX_SHOWN_TAGS {
                 ", ..."
@@ -7840,10 +7870,7 @@ impl<'d> Layout<'d, '_> {
             self.ctx.emit_diagnostic(
                 Diagnostic::warning(
                     "W_PDF_RAW_HTML_IGNORED",
-                    format!(
-                        "The embedded PDF engine does not show this raw HTML: {}{more}.",
-                        shown.join(", ")
-                    ),
+                    concat_parts(&["The embedded PDF engine does not show this raw HTML: ", &shown.join(", "), more, "."]),
                 )
                 .with_help("Use Markdown, or the supported inline tags such as <sup>, <sub>, <mark> and <span style>."),
             );
@@ -8039,7 +8066,10 @@ impl<'d> Layout<'d, '_> {
             } else {
                 (geom.bottom * 0.5 - max_size * 0.3).max(4.0)
             };
-            let _ = writeln!(out, "/Artifact <</Type /Pagination /Subtype /{kind}>> BDC");
+            push_parts(
+                &mut out,
+                &["/Artifact <</Type /Pagination /Subtype /", kind, ">> BDC\n"],
+            );
             let single = items.len() == 1;
             let has_center = items.iter().any(|item| item.slot_align == Align::Center);
             for item in items {
@@ -8087,14 +8117,10 @@ impl<'d> Layout<'d, '_> {
                     if clip {
                         let clip_y = y - item.size * 0.5;
                         let clip_h = item.size * 2.0;
-                        let _ = writeln!(
-                            out,
-                            "q {} {} {} {} re W n",
-                            Num(box_x1),
-                            Num(clip_y),
-                            Num(box_w),
-                            Num(clip_h)
-                        );
+                        {
+                            out.push_str("q ");
+                            push_pdf_op(&mut out, &[box_x1, clip_y, box_w, clip_h], "re W n");
+                        }
                     }
                     draw_text_with_checkboxes(
                         &mut self.ts.fonts,
@@ -8150,7 +8176,11 @@ impl<'d> Layout<'d, '_> {
                         continue;
                     }
                     if *dx != 0.0 {
-                        let _ = writeln!(content, "q 1 0 0 1 {} 0 cm", Num(*dx));
+                        {
+                            content.push_str("q 1 0 0 1 ");
+                            push_num(&mut content, *dx);
+                            content.push_str(" 0 cm\n");
+                        }
                         content.push_str(ops);
                         content.push_str("Q\n");
                     } else {
@@ -8163,9 +8193,10 @@ impl<'d> Layout<'d, '_> {
             content.push_str(&self.decorations(index, count));
             total_bytes = total_bytes.saturating_add(content.len());
             if total_bytes > self.output_limit {
-                return Err(pdf_err(format!(
-                    "The PDF output exceeds {} bytes.",
-                    self.output_limit
+                return Err(pdf_err(cat_u(
+                    "The PDF output exceeds ",
+                    self.output_limit as u64,
+                    " bytes.",
                 )));
             }
             pages.push(content);
@@ -8188,7 +8219,7 @@ impl<'d> Layout<'d, '_> {
                         self.ctx.emit_diagnostic(
                             Diagnostic::warning(
                                 "W_PDF_IMAGE_FALLBACK",
-                                format!("The SVG image {source} exceeds the PDF content stream limit. The PDF shows a placeholder."),
+                                cat3("The SVG image ", source, " exceeds the PDF content stream limit. The PDF shows a placeholder."),
                             )
                             .with_help("Simplify the SVG image, or convert it to PNG."),
                         );
@@ -8391,9 +8422,9 @@ fn short(tex: &str) -> String {
     let tex = tex.split_whitespace().collect::<Vec<_>>().join(" ");
     if tex.chars().count() > 60 {
         let start: String = tex.chars().take(57).collect();
-        format!("`{start}...`")
+        cat3("`", &start, "...`")
     } else {
-        format!("`{tex}`")
+        cat3("`", &tex, "`")
     }
 }
 
@@ -8542,24 +8573,11 @@ fn apply_classes(attr: &Attr, style: &mut RunStyle) {
         }
         style.underline |= css.underline;
         style.strike |= css.strike;
-        for decl in value.split(';') {
-            let Some((name, val)) = decl.split_once(':') else {
-                continue;
-            };
-            let val = val.trim().trim_end_matches("!important").trim();
-            match name.trim().to_ascii_lowercase().as_str() {
-                "color" => {
-                    if let Some(color) = parse_color(val) {
-                        style.color = color;
-                    }
-                }
-                "background" | "background-color" => {
-                    if let Some(bg) = split_css_tokens(val).into_iter().find_map(parse_color) {
-                        style.bg = Some(bg);
-                    }
-                }
-                _ => {}
-            }
+        if let Some(color) = css.color {
+            style.color = color;
+        }
+        if let Some(bg) = css.background {
+            style.bg = Some(bg);
         }
     }
 }
@@ -9359,9 +9377,9 @@ fn ordered_markers(attributes: &ListAttributes, count: usize) -> Vec<String> {
                 | ListNumberStyle::Decimal => number.to_string(),
             };
             match attributes.delim {
-                ListNumberDelim::OneParen => format!("{label})"),
-                ListNumberDelim::TwoParens => format!("({label})"),
-                ListNumberDelim::Period | ListNumberDelim::DefaultDelim => format!("{label}."),
+                ListNumberDelim::OneParen => cat2(&label, ")"),
+                ListNumberDelim::TwoParens => cat3("(", &label, ")"),
+                ListNumberDelim::Period | ListNumberDelim::DefaultDelim => cat2(&label, "."),
             }
         })
         .collect()
@@ -9386,24 +9404,12 @@ fn roman(number: i64) -> String {
     if !(1..4000).contains(&number) {
         return number.to_string();
     }
-    const TABLE: [(i64, &str); 13] = [
-        (1000, "M"),
-        (900, "CM"),
-        (500, "D"),
-        (400, "CD"),
-        (100, "C"),
-        (90, "XC"),
-        (50, "L"),
-        (40, "XL"),
-        (10, "X"),
-        (9, "IX"),
-        (5, "V"),
-        (4, "IV"),
-        (1, "I"),
-    ];
+    const VALS: [u16; 13] = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1];
+    const SYMS: &str = "M CM D CD C XC L XL X IX V IV I";
     let mut number = number;
     let mut out = String::new();
-    for (value, letters) in TABLE {
+    for (&value, letters) in VALS.iter().zip(SYMS.split(' ')) {
+        let value = i64::from(value);
         while number >= value {
             out.push_str(letters);
             number -= value;
@@ -9471,428 +9477,71 @@ fn is_column_div(block: &Block) -> bool {
     matches!(block, Block::Div(b) if b.0.classes.iter().any(|class| class == "column"))
 }
 
-fn split_css_tokens(value: &str) -> Vec<&str> {
-    css::split_tokens(value)
-}
-
 fn parse_non_negative_points(value: &str) -> Option<f64> {
     parse_points(value).filter(|pts| pts.is_finite() && *pts >= 0.0)
-}
-
-/// Parses a finite numeric or percentage CSS color channel with no embedded
-/// whitespace.
-fn parse_finite_channel(part: &str) -> Option<f64> {
-    if part.is_empty() || part.chars().any(char::is_whitespace) {
-        return None;
-    }
-    let num = part.strip_suffix('%').unwrap_or(part);
-    let parsed: f64 = num.parse().ok()?;
-    parsed.is_finite().then_some(parsed)
-}
-
-/// Parses a CSS color while strictly validating `rgb(...)` / `rgba(...)`
-/// syntax (rejecting empty channels, extra arguments, mixed `,`/`/` separators,
-/// and non-finite components like `NaN` or `inf` in any channel including alpha).
-fn parse_color(value: &str) -> Option<Rgb> {
-    let lower = value.trim().to_ascii_lowercase();
-    if let Some(inner) = lower
-        .strip_prefix("rgba(")
-        .or_else(|| lower.strip_prefix("rgb("))
-        .and_then(|rest| rest.strip_suffix(')'))
-    {
-        if inner.contains(',') {
-            if inner.contains('/') {
-                return None;
-            }
-            let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
-            if parts.len() != 3 && parts.len() != 4 {
-                return None;
-            }
-            for part in parts {
-                parse_finite_channel(part)?;
-            }
-        } else {
-            let mut slash = inner.split('/');
-            let rgb_part = slash.next()?.trim();
-            let alpha_part = slash.next().map(str::trim);
-            if slash.next().is_some() {
-                return None;
-            }
-            let channels: Vec<&str> = rgb_part.split_ascii_whitespace().collect();
-            if channels.len() != 3 {
-                return None;
-            }
-            for channel in channels {
-                parse_finite_channel(channel)?;
-            }
-            if let Some(alpha) = alpha_part {
-                parse_finite_channel(alpha)?;
-            }
-        }
-    }
-    css::parse_color(&lower).filter(|rgb| rgb.iter().all(|c| c.is_finite()))
-}
-
-/// Parses a CSS `border` shorthand or Pandoc `border` attribute value into an
-/// optional `(color, width_pt)` pair. `none` or `0` returns `Some(None)` to
-/// explicitly clear a border; unparseable input returns `None`.
-fn parse_border_shorthand(value: &str) -> Option<Option<(Rgb, f64)>> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if matches!(lower.as_str(), "none" | "hidden" | "false") {
-        return Some(None);
-    }
-    if matches!(lower.as_str(), "true" | "yes") {
-        return Some(Some((CODE_BORDER, 0.75)));
-    }
-    let mut width: Option<f64> = None;
-    let mut color: Option<Rgb> = None;
-    let mut saw_style = false;
-    for token in split_css_tokens(trimmed) {
-        let lower_tok = token.to_ascii_lowercase();
-        if matches!(lower_tok.as_str(), "none" | "hidden") {
-            return Some(None);
-        }
-        if matches!(
-            lower_tok.as_str(),
-            "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset"
-        ) {
-            saw_style = true;
-            continue;
-        }
-        match lower_tok.as_str() {
-            "thin" => {
-                width = Some(0.5);
-                continue;
-            }
-            "medium" => {
-                width = Some(1.0);
-                continue;
-            }
-            "thick" => {
-                width = Some(2.0);
-                continue;
-            }
-            _ => {}
-        }
-        if let Some(pts) = parse_non_negative_points(token) {
-            width = Some(pts);
-            continue;
-        }
-        if let Some(rgb) = parse_color(token) {
-            color = Some(rgb);
-        }
-    }
-    if width == Some(0.0) {
-        return Some(None);
-    }
-    if width.is_none() && color.is_none() && !saw_style {
-        return None;
-    }
-    let w = width.unwrap_or(0.75).clamp(0.25, 6.0);
-    let c = color.unwrap_or(CODE_BORDER);
-    Some(Some((c, w)))
-}
-
-fn parse_padding_shorthand(value: &str) -> Option<(f64, f64)> {
-    let tokens = split_css_tokens(value);
-    if tokens.is_empty() || tokens.len() > 4 {
-        return None;
-    }
-    let parts: Vec<f64> = tokens
-        .into_iter()
-        .map(parse_non_negative_points)
-        .collect::<Option<_>>()?;
-    match parts[..] {
-        [all] => Some((all, all)),
-        [vert, horiz] => Some((vert, horiz)),
-        [top, horiz, bottom] => Some(((top + bottom) / 2.0, horiz)),
-        [top, right, bottom, left] => Some(((top + bottom) / 2.0, (left + right) / 2.0)),
-        _ => None,
-    }
 }
 
 /// Parses box and text styling from a `Div`'s `style` and direct attributes.
 #[cfg(test)]
 fn div_style(attr: &Attr) -> DivStyle {
-    div_style_with_base(&BoxRule::default(), attr, 11.0)
+    div_style_with_base(BoxRule::default(), attr, 11.0)
 }
 
 /// Resolves box, flexbox, pagination, and text styling for a `Div` by
 /// starting from a stylesheet [`BoxRule`] and overlaying direct attributes
 /// and inline `style="..."` declarations.
-fn div_style_with_base(base: &BoxRule, attr: &Attr, body_size: f64) -> DivStyle {
-    let mut out = DivStyle {
-        fill: base.fill,
-        border: base.resolved_border(CODE_BORDER),
-        border_radius: base.border_radius.unwrap_or(0.0).clamp(0.0, 36.0),
-        pad_y: base.pad_y,
-        pad_x: base.pad_x,
-        margin_top: base.margin_top.map(|sz| sz.resolve(body_size)),
-        margin_bottom: base.margin_bottom.map(|sz| sz.resolve(body_size)),
-        text: DivTextStyle {
-            color: base.color,
-            bold: base.bold,
-            italic: base.italic,
-            mono: base.mono,
-            underline: base.underline,
-            strike: base.strike,
-        },
-        display: base.display,
-        flex_direction: base.flex_direction.unwrap_or_default(),
-        flex_wrap: base.flex_wrap.unwrap_or_default(),
-        column_gap: base.column_gap,
-        row_gap: base.row_gap,
-        justify_content: base.justify_content.unwrap_or_default(),
-        align_items: base.align_items.unwrap_or_default(),
-        flex_grow: base.flex_grow.unwrap_or(0.0),
-        flex_shrink: base.flex_shrink.unwrap_or(1.0),
-        flex_basis: base.flex_basis,
-        width: base.width,
-        min_width: base.min_width,
-        break_before: base.break_before,
-        break_inside: base.break_inside,
-        break_after: base.break_after,
-        string_set: base.string_set.clone(),
-        direction: base.direction,
-    };
-    let mut border_color: Option<Rgb> = None;
-    let mut border_width: Option<f64> = None;
-    let mut border_none = false;
-
-    let apply_common_prop = |name: &str,
-                             val: &str,
-                             out: &mut DivStyle,
-                             border_color: &mut Option<Rgb>,
-                             border_width: &mut Option<f64>,
-                             border_none: &mut bool|
-     -> bool {
-        match name {
-            "color" => {
-                if let Some(color) = parse_color(val) {
-                    out.text.color = Some(color);
-                }
-            }
-            "background" | "background-color" => {
-                if let Some(color) = split_css_tokens(val).into_iter().find_map(parse_color) {
-                    out.fill = Some(color);
-                }
-            }
-            "border" => {
-                if let Some(parsed) = parse_border_shorthand(val) {
-                    out.border = parsed;
-                    *border_none = parsed.is_none();
-                }
-            }
-            "border-color" => {
-                if let Some(color) = parse_color(val) {
-                    *border_color = Some(color);
-                }
-            }
-            "border-width" => {
-                if let Some(pts) = parse_non_negative_points(val) {
-                    if pts == 0.0 {
-                        *border_none = true;
-                        out.border = None;
-                    } else {
-                        *border_width = Some(pts.clamp(0.25, 6.0));
-                        *border_none = false;
-                    }
-                }
-            }
-            "padding" => {
-                if let Some((py, px)) = parse_padding_shorthand(val) {
-                    out.pad_y = Some(py);
-                    out.pad_x = Some(px);
-                }
-            }
-            _ => return false,
-        }
-        true
-    };
-
+fn div_style_with_base(mut rule: BoxRule, attr: &Attr, body_size: f64) -> DivStyle {
+    let mut decls: Vec<(String, String)> = Vec::new();
     for (key, value) in &attr.attributes {
         let lower = key.to_ascii_lowercase();
-        if apply_common_prop(
-            &lower,
-            value,
-            &mut out,
-            &mut border_color,
-            &mut border_width,
-            &mut border_none,
-        ) {
-            continue;
-        }
         match lower.as_str() {
-            "border-radius" => {
-                if let Some(pts) = value
-                    .split_whitespace()
-                    .next()
-                    .and_then(parse_non_negative_points)
-                {
-                    out.border_radius = pts.clamp(0.0, 36.0);
-                }
+            "style" => decls.extend(css::declarations(value)),
+            "dir" => decls.push(("direction".to_owned(), value.to_string())),
+            "border" if matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "yes") => {
+                decls.push(("border".to_owned(), "0.75pt solid #d6dbe3".to_owned()));
             }
-            "width" => {
-                if let Some(basis) = css::parse_flex_basis(value) {
-                    out.width = Some(basis);
-                }
-            }
-            "gap" => {
-                if let Some(pts) = parse_non_negative_points(value) {
-                    out.column_gap = Some(pts);
-                    out.row_gap = Some(pts);
-                }
-            }
-            "column-gap" => {
-                if let Some(pts) = parse_non_negative_points(value) {
-                    out.column_gap = Some(pts);
-                }
-            }
-            "row-gap" => {
-                if let Some(pts) = parse_non_negative_points(value) {
-                    out.row_gap = Some(pts);
-                }
-            }
-            "dir" => {
-                if let Some(d) = css::parse_direction(value) {
-                    out.direction = Some(d);
-                }
-            }
-            "style" => {
-                let inline = css::inline_style(value);
-                if let Some(bold) = inline.bold {
-                    out.text.bold = Some(bold);
-                }
-                if let Some(italic) = inline.italic {
-                    out.text.italic = Some(italic);
-                }
-                if let Some(mono) = inline.mono {
-                    out.text.mono = Some(mono);
-                }
-                out.text.underline |= inline.underline;
-                out.text.strike |= inline.strike;
-
-                let mut extra = BoxRule::default();
-                let decls = css::declarations(value);
-                css::parse_box_declarations(&decls, &mut extra);
-                if let Some(d) = extra.display {
-                    out.display = Some(d);
-                }
-                if let Some(fd) = extra.flex_direction {
-                    out.flex_direction = fd;
-                }
-                if let Some(fw) = extra.flex_wrap {
-                    out.flex_wrap = fw;
-                }
-                if let Some(cg) = extra.column_gap {
-                    out.column_gap = Some(cg);
-                }
-                if let Some(rg) = extra.row_gap {
-                    out.row_gap = Some(rg);
-                }
-                if let Some(dir) = extra.direction {
-                    out.direction = Some(dir);
-                }
-                if let Some(jc) = extra.justify_content {
-                    out.justify_content = jc;
-                }
-                if let Some(ai) = extra.align_items {
-                    out.align_items = ai;
-                }
-                if let Some(fg) = extra.flex_grow {
-                    out.flex_grow = fg;
-                }
-                if let Some(fs) = extra.flex_shrink {
-                    out.flex_shrink = fs;
-                }
-                if let Some(fb) = extra.flex_basis {
-                    out.flex_basis = Some(fb);
-                }
-                if let Some(w) = extra.width {
-                    out.width = Some(w);
-                }
-                if let Some(mw) = extra.min_width {
-                    out.min_width = Some(mw);
-                }
-                if let Some(br) = extra.border_radius {
-                    out.border_radius = br.clamp(0.0, 36.0);
-                }
-                if let Some(mt) = extra.margin_top {
-                    out.margin_top = Some(mt.resolve(body_size));
-                }
-                if let Some(mb) = extra.margin_bottom {
-                    out.margin_bottom = Some(mb.resolve(body_size));
-                }
-                if extra.break_before.is_some() {
-                    out.break_before = extra.break_before;
-                }
-                if extra.break_inside.is_some() {
-                    out.break_inside = extra.break_inside;
-                }
-                if extra.break_after.is_some() {
-                    out.break_after = extra.break_after;
-                }
-                if extra.string_set.is_some() {
-                    out.string_set = extra.string_set;
-                }
-
-                for decl in value.split(';') {
-                    let Some((name, val)) = decl.split_once(':') else {
-                        continue;
-                    };
-                    let val = val.trim().trim_end_matches("!important").trim();
-                    let prop = name.trim().to_ascii_lowercase();
-                    if apply_common_prop(
-                        &prop,
-                        val,
-                        &mut out,
-                        &mut border_color,
-                        &mut border_width,
-                        &mut border_none,
-                    ) {
-                        continue;
-                    }
-                    match prop.as_str() {
-                        "border-style" => {
-                            let lower = val.to_ascii_lowercase();
-                            if matches!(lower.as_str(), "none" | "hidden") {
-                                border_none = true;
-                                out.border = None;
-                            } else if !lower.is_empty() && out.border.is_none() {
-                                border_none = false;
-                                out.border = Some((CODE_BORDER, 0.75));
-                            }
-                        }
-                        "padding-top" | "padding-bottom" => {
-                            if let Some(pts) = parse_non_negative_points(val) {
-                                out.pad_y = Some(pts);
-                            }
-                        }
-                        "padding-left" | "padding-right" => {
-                            if let Some(pts) = parse_non_negative_points(val) {
-                                out.pad_x = Some(pts);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+            "color" | "background" | "background-color" | "border" | "border-color"
+            | "border-width" | "padding" | "border-radius" | "width" | "gap" | "column-gap"
+            | "row-gap" => {
+                decls.push((lower.into_string(), value.to_string()));
             }
             _ => {}
         }
     }
-
-    if !border_none && (border_color.is_some() || border_width.is_some()) {
-        let (base_c, base_w) = out.border.unwrap_or((CODE_BORDER, 0.75));
-        out.border = Some((
-            border_color.unwrap_or(base_c),
-            border_width.unwrap_or(base_w),
-        ));
+    if !decls.is_empty() {
+        css::parse_box_declarations(&decls, &mut rule);
     }
-    out
+    DivStyle {
+        fill: rule.fill,
+        border: rule.resolved_border(CODE_BORDER),
+        border_radius: rule.border_radius.unwrap_or(0.0).clamp(0.0, 36.0),
+        pad_y: rule.pad_y,
+        pad_x: rule.pad_x,
+        margin_top: rule.margin_top.map(|sz| sz.resolve(body_size)),
+        margin_bottom: rule.margin_bottom.map(|sz| sz.resolve(body_size)),
+        text: DivTextStyle {
+            color: rule.color,
+            bold: rule.bold,
+            italic: rule.italic,
+            mono: rule.mono,
+            underline: rule.underline,
+            strike: rule.strike,
+        },
+        display: rule.display,
+        flex_direction: rule.flex_direction.unwrap_or_default(),
+        flex_wrap: rule.flex_wrap.unwrap_or_default(),
+        column_gap: rule.column_gap,
+        row_gap: rule.row_gap,
+        justify_content: rule.justify_content.unwrap_or_default(),
+        align_items: rule.align_items.unwrap_or_default(),
+        flex_grow: rule.flex_grow.unwrap_or(0.0),
+        flex_shrink: rule.flex_shrink.unwrap_or(1.0),
+        flex_basis: rule.flex_basis,
+        width: rule.width,
+        min_width: rule.min_width,
+        string_set: rule.string_set,
+        direction: rule.direction,
+    }
 }
 
 /// Reads the optional `gap` or `column-gap` attribute (or inline CSS) on a
@@ -10143,24 +9792,13 @@ fn write_checkbox_ops(
     };
     out.push_str("q ");
     if !artifact {
-        let _ = write!(
-            out,
-            "/Span << /ActualText {} >> BDC ",
-            text_string(kind.as_str())
-        );
+        let hex = text_string(kind.as_str());
+        super::pdf::push_parts(out, &["/Span << /ActualText ", &hex, " >> BDC "]);
     }
-    let _ = write!(
-        out,
-        "{} {} {} RG {} w 0 J 0 j {} {} {} {} re S",
-        Num(r),
-        Num(g),
-        Num(b),
-        Num(stroke),
-        Num(bx),
-        Num(by),
-        Num(side),
-        Num(side),
-    );
+    super::pdf::push_pdf_op_sp(out, &[r, g, b], "RG");
+    super::pdf::push_pdf_op_sp(out, &[stroke], "w 0 J 0 j");
+    super::pdf::push_pdf_op_with(out, &[bx, by, side, side], "re S", ' ');
+    out.pop();
     match kind {
         Checkbox::Unchecked => {}
         Checkbox::Checked => {
@@ -10170,43 +9808,33 @@ fn write_checkbox_ops(
             let y2 = by + side * 0.24;
             let x3 = bx + side * 0.80;
             let y3 = by + side * 0.74;
-            let _ = write!(
-                out,
-                " 1 J 1 j {} {} m {} {} l {} {} l S",
-                Num(x1),
-                Num(y1),
-                Num(x2),
-                Num(y2),
-                Num(x3),
-                Num(y3),
-            );
+            out.push_str(" 1 J 1 j ");
+            super::pdf::push_pdf_op_sp(out, &[x1, y1], "m");
+            super::pdf::push_pdf_op_sp(out, &[x2, y2], "l");
+            super::pdf::push_pdf_op_sp(out, &[x3, y3], "l S");
+            out.pop();
         }
         Checkbox::Crossed => {
             let lo = side * 0.22;
             let hi = side * 0.78;
-            let _ = write!(
-                out,
-                " 1 J {} {} m {} {} l {} {} m {} {} l S",
-                Num(bx + lo),
-                Num(by + lo),
-                Num(bx + hi),
-                Num(by + hi),
-                Num(bx + lo),
-                Num(by + hi),
-                Num(bx + hi),
-                Num(by + lo),
-            );
+            out.push_str(" 1 J ");
+            super::pdf::push_pdf_op_sp(out, &[bx + lo, by + lo], "m");
+            super::pdf::push_pdf_op_sp(out, &[bx + hi, by + hi], "l");
+            super::pdf::push_pdf_op_sp(out, &[bx + lo, by + hi], "m");
+            super::pdf::push_pdf_op_sp(out, &[bx + hi, by + lo], "l S");
+            out.pop();
         }
     }
     if let Some((font_name, gid, sx)) = invisible {
-        let _ = write!(
-            out,
-            " BT 3 Tr /{font_name} {} Tf {} 0 0 1 {} {} Tm <{gid:04X}> Tj ET",
-            Num(size),
-            Num(sx),
-            Num(x),
-            Num(y),
-        );
+        super::pdf::push_parts(out, &[" BT 3 Tr /", &font_name, " "]);
+        super::pdf::push_num(out, size);
+        out.push_str(" Tf ");
+        super::pdf::push_num(out, sx);
+        out.push_str(" 0 0 1 ");
+        super::pdf::push_pdf_op_sp(out, &[x, y], "Tm <");
+        out.pop();
+        super::pdf::push_hex_u16(out, gid);
+        out.push_str("> Tj ET");
     }
     if !artifact {
         out.push_str(" EMC");
@@ -10214,43 +9842,28 @@ fn write_checkbox_ops(
     out.push_str(" Q\n");
 }
 
+#[inline(never)]
 fn fill(out: &mut String, [r, g, b]: Rgb, x: f64, y: f64, w: f64, h: f64) {
-    let _ = writeln!(
-        out,
-        "{} {} {} rg {} {} {} {} re f",
-        Num(r),
-        Num(g),
-        Num(b),
-        Num(x),
-        Num(y),
-        Num(w),
-        Num(h)
-    );
+    super::pdf::push_pdf_op_sp(out, &[r, g, b], "rg");
+    super::pdf::push_pdf_op(out, &[x, y, w, h], "re f");
 }
 
 fn stroke_rect(out: &mut String, color: Rgb, x: f64, y: f64, w: f64, h: f64) {
     stroke_rect_width(out, color, 0.5, x, y, w, h);
 }
 
+#[inline(never)]
 fn stroke_rect_width(out: &mut String, [r, g, b]: Rgb, width: f64, x: f64, y: f64, w: f64, h: f64) {
-    let _ = writeln!(
-        out,
-        "{} {} {} RG {} w {} {} {} {} re S",
-        Num(r),
-        Num(g),
-        Num(b),
-        Num(width),
-        Num(x),
-        Num(y),
-        Num(w),
-        Num(h)
-    );
+    super::pdf::push_pdf_op_sp(out, &[r, g, b], "RG");
+    super::pdf::push_pdf_op_sp(out, &[width], "w");
+    super::pdf::push_pdf_op(out, &[x, y, w, h], "re S");
 }
 
 #[expect(
     clippy::too_many_arguments,
     reason = "cell border helper takes box geometry and top/bottom flags"
 )]
+#[inline(never)]
 fn stroke_cell_edges(
     out: &mut String,
     [r, g, b]: Rgb,
@@ -10263,73 +9876,38 @@ fn stroke_cell_edges(
 ) {
     let x2 = x + w;
     let y2 = y + h;
-    let _ = write!(
-        out,
-        "{} {} {} RG 0.5 w {} {} m {} {} l {} {} m {} {} l",
-        Num(r),
-        Num(g),
-        Num(b),
-        Num(x),
-        Num(y),
-        Num(x),
-        Num(y2),
-        Num(x2),
-        Num(y),
-        Num(x2),
-        Num(y2),
-    );
+    super::pdf::push_pdf_op_sp(out, &[r, g, b], "RG 0.5 w");
+    super::pdf::push_pdf_op_sp(out, &[x, y], "m");
+    super::pdf::push_pdf_op_sp(out, &[x, y2], "l");
+    super::pdf::push_pdf_op_sp(out, &[x2, y], "m");
+    super::pdf::push_pdf_op_sp(out, &[x2, y2], "l");
     if top {
-        let _ = write!(out, " {} {} m {} {} l", Num(x), Num(y2), Num(x2), Num(y2),);
+        super::pdf::push_pdf_op_sp(out, &[x, y2], "m");
+        super::pdf::push_pdf_op_sp(out, &[x2, y2], "l");
     }
     if bottom {
-        let _ = write!(out, " {} {} m {} {} l", Num(x), Num(y), Num(x2), Num(y),);
+        super::pdf::push_pdf_op_sp(out, &[x, y], "m");
+        super::pdf::push_pdf_op_sp(out, &[x2, y], "l");
     }
-    out.push_str(" S\n");
+    out.push_str("S\n");
 }
 
+#[inline(never)]
 fn rounded_rect_path(out: &mut String, x: f64, y: f64, w: f64, h: f64, radius: f64) {
     let r = radius.min(w * 0.5).min(h * 0.5).max(0.0);
     let k = 0.552_284_749_8 * r;
     let x1 = x + w;
     let y1 = y + h;
-    let _ = write!(
-        out,
-        "{} {} m {} {} l {} {} {} {} {} {} c {} {} l {} {} {} {} {} {} c {} {} l {} {} {} {} {} {} c {} {} l {} {} {} {} {} {} c h",
-        Num(x + r),
-        Num(y),
-        Num(x1 - r),
-        Num(y),
-        Num(x1 - r + k),
-        Num(y),
-        Num(x1),
-        Num(y + r - k),
-        Num(x1),
-        Num(y + r),
-        Num(x1),
-        Num(y1 - r),
-        Num(x1),
-        Num(y1 - r + k),
-        Num(x1 - r + k),
-        Num(y1),
-        Num(x1 - r),
-        Num(y1),
-        Num(x + r),
-        Num(y1),
-        Num(x + r - k),
-        Num(y1),
-        Num(x),
-        Num(y1 - r + k),
-        Num(x),
-        Num(y1 - r),
-        Num(x),
-        Num(y + r),
-        Num(x),
-        Num(y + r - k),
-        Num(x + r - k),
-        Num(y),
-        Num(x + r),
-        Num(y),
-    );
+    super::pdf::push_pdf_op_sp(out, &[x + r, y], "m");
+    super::pdf::push_pdf_op_sp(out, &[x1 - r, y], "l");
+    super::pdf::push_pdf_op_sp(out, &[x1 - r + k, y, x1, y + r - k, x1, y + r], "c");
+    super::pdf::push_pdf_op_sp(out, &[x1, y1 - r], "l");
+    super::pdf::push_pdf_op_sp(out, &[x1, y1 - r + k, x1 - r + k, y1, x1 - r, y1], "c");
+    super::pdf::push_pdf_op_sp(out, &[x + r, y1], "l");
+    super::pdf::push_pdf_op_sp(out, &[x + r - k, y1, x, y1 - r + k, x, y1 - r], "c");
+    super::pdf::push_pdf_op_sp(out, &[x, y + r], "l");
+    super::pdf::push_pdf_op_sp(out, &[x, y + r - k, x + r - k, y, x + r, y], "c");
+    out.push('h');
 }
 
 fn fill_rounded_rect(
@@ -10341,7 +9919,7 @@ fn fill_rounded_rect(
     h: f64,
     radius: f64,
 ) {
-    let _ = write!(out, "{} {} {} rg ", Num(r), Num(g), Num(b));
+    super::pdf::push_pdf_op_sp(out, &[r, g, b], "rg");
     rounded_rect_path(out, x, y, w, h, radius);
     out.push_str(" f\n");
 }
@@ -10360,24 +9938,18 @@ fn stroke_rounded_rect(
     h: f64,
     radius: f64,
 ) {
-    let _ = write!(out, "{} {} {} RG {} w ", Num(r), Num(g), Num(b), Num(width));
+    super::pdf::push_pdf_op_sp(out, &[r, g, b], "RG");
+    super::pdf::push_pdf_op_sp(out, &[width], "w");
     rounded_rect_path(out, x, y, w, h, radius);
     out.push_str(" S\n");
 }
 
+#[inline(never)]
 fn line_to(out: &mut String, [r, g, b]: Rgb, width: f64, x1: f64, y: f64, x2: f64) {
-    let _ = writeln!(
-        out,
-        "{} {} {} RG {} w {} {} m {} {} l S",
-        Num(r),
-        Num(g),
-        Num(b),
-        Num(width),
-        Num(x1),
-        Num(y),
-        Num(x2),
-        Num(y)
-    );
+    super::pdf::push_pdf_op_sp(out, &[r, g, b], "RG");
+    super::pdf::push_pdf_op_sp(out, &[width], "w");
+    super::pdf::push_pdf_op_sp(out, &[x1, y], "m");
+    super::pdf::push_pdf_op(out, &[x2, y], "l S");
 }
 
 #[cfg(test)]
@@ -10466,18 +10038,18 @@ mod tests {
 
     #[test]
     fn rejects_malformed_padding_and_non_finite_rgb() {
-        assert_eq!(parse_padding_shorthand("10pt junk"), None);
-        assert_eq!(parse_padding_shorthand("10pt 20pt junk"), None);
-        assert_eq!(parse_padding_shorthand("10pt -5pt"), None);
-        assert_eq!(parse_padding_shorthand("1pt 2pt 3pt 4pt 5pt"), None);
-        assert_eq!(parse_padding_shorthand("10pt 20pt"), Some((10.0, 20.0)));
+        assert_eq!(css::parse_padding_value("10pt junk"), None);
+        assert_eq!(css::parse_padding_value("10pt 20pt junk"), None);
+        assert_eq!(css::parse_padding_value("10pt -5pt"), None);
+        assert_eq!(css::parse_padding_value("1pt 2pt 3pt 4pt 5pt"), None);
+        assert_eq!(css::parse_padding_value("10pt 20pt"), Some((10.0, 20.0)));
 
-        assert_eq!(parse_color("rgb(NaN, 0, 0)"), None);
-        assert_eq!(parse_color("rgb(inf, 0, 0)"), None);
-        assert_eq!(parse_color("rgb(-inf, 0, 0)"), None);
-        assert_eq!(parse_color("rgba(NaN%, 50%, 0%, 1)"), None);
+        assert_eq!(css::parse_color("rgb(NaN, 0, 0)"), None);
+        assert_eq!(css::parse_color("rgb(inf, 0, 0)"), None);
+        assert_eq!(css::parse_color("rgb(-inf, 0, 0)"), None);
+        assert_eq!(css::parse_color("rgba(NaN%, 50%, 0%, 1)"), None);
         assert_eq!(
-            parse_color("rgb(255, 0, 128)"),
+            css::parse_color("rgb(255, 0, 128)"),
             Some([1.0, 0.0, 128.0 / 255.0])
         );
 

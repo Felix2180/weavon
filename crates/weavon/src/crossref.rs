@@ -310,9 +310,11 @@ pub fn resolve_crossrefs_with_cache(
         let stats = numbering.stats;
         let labels = numbering.labels;
         let has_duplicate_label = numbering.has_duplicate_label;
-        if !has_duplicate_label && let (Some(pc), Some(key)) = (persistent, cache_key.as_deref()) {
+        let labels = if !has_duplicate_label
+            && let (Some(pc), Some(key)) = (persistent, cache_key.as_deref())
+        {
             let index = CrossrefIndex {
-                labels: labels.clone(),
+                labels,
                 figures: stats.figures,
                 tables: stats.tables,
                 equations: stats.equations,
@@ -320,7 +322,10 @@ pub fn resolve_crossrefs_with_cache(
                 sections: stats.sections,
             };
             let _ = pc.put_crossref(key, &index, deps);
-        }
+            index.labels
+        } else {
+            labels
+        };
         (labels, stats)
     };
     let mut resolver = Resolver {

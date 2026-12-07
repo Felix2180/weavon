@@ -52,7 +52,8 @@ impl FilterGuard {
         });
         if depth.get() >= MAX_FILTER_DEPTH {
             return Err(PeekError::throw(format!(
-                "run_lua_filter exceeds the limit of {MAX_FILTER_DEPTH} nested filters"
+                "run_lua_filter exceeds the limit of {} nested filters",
+                MAX_FILTER_DEPTH
             )));
         }
         depth.set(depth.get() + 1);
@@ -104,7 +105,7 @@ fn run_json(host: &Host, call: &Call, doc: &Pandoc, path: &str) -> Peek<Pandoc> 
     let args = call.optional(2, "args", |v| cx.list(v, |arg| cx.text(arg)))?;
     let args = match args {
         Some(args) => args,
-        None => vec![cx.text(&cx.lua.globals().raw_get("FORMAT")?)?],
+        None => vec![cx.text(&crate::push::raw_get_value(&cx.lua.globals(), "FORMAT")?)?],
     };
     let hook = host
         .environment

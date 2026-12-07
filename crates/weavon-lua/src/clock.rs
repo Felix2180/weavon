@@ -19,15 +19,16 @@ pub(crate) fn processor_time() -> Option<Duration> {
         let (_, clock) = cell
             .get_or_init(|| {
                 let lua = Lua::new_with(StdLib::OS, LuaOptions::default()).ok()?;
-                let clock = lua
-                    .globals()
-                    .get::<mlua::Table>("os")
-                    .and_then(|os| os.get::<Function>("clock"))
-                    .ok()?;
+                let os = crate::push::get_table(&lua.globals(), "os").ok()?;
+                let clock = crate::push::get_function(&os, "clock").ok()?;
                 Some((lua, clock))
             })
             .as_ref()?;
-        let seconds: f64 = clock.call(()).ok()?;
+        let seconds = match clock.call::<mlua::Value>(mlua::Value::Nil).ok()? {
+            mlua::Value::Number(n) => n,
+            mlua::Value::Integer(n) => n as f64,
+            _ => return None,
+        };
         Duration::try_from_secs_f64(seconds).ok()
     })
 }

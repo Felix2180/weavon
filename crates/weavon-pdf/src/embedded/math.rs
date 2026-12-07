@@ -8,7 +8,6 @@
 //! their argument.
 
 use std::borrow::Cow;
-use std::fmt::Write as _;
 
 use weavon_font::Direction;
 use weavon_math::layout::{
@@ -16,7 +15,7 @@ use weavon_math::layout::{
 };
 
 use super::font::{Font, Fonts, Rgb};
-use super::pdf::{Num, text_string};
+use super::pdf::{push_parts, push_pdf_op, push_pdf_op_sp, text_string};
 
 /// Lays out TeX math for the embedded PDF engine, normalizing `\mathbf` so
 /// bold identifiers render in upright bold roman (`Font::Bold`) rather than
@@ -240,6 +239,177 @@ fn vector_symbol_metrics(c: char) -> Option<(f64, f64, f64)> {
     })
 }
 
+const OP_M: i16 = 10_001;
+const OP_L: i16 = 10_002;
+const OP_C: i16 = 10_003;
+const OP_H: i16 = 10_004;
+const OP_S: i16 = 10_005;
+const OP_CIRC: i16 = 10_006;
+const OP_DOT: i16 = 10_007;
+const OP_CARC: i16 = 10_008;
+const OP_SEG: i16 = 10_009; // Move(x0,y0) Line(x1,y1) Stroke
+
+fn vector_symbol_ops(c: char) -> Option<&'static [i16]> {
+    Some(match c {
+        '\u{2208}' => &[OP_CARC, 520, 100, 60, 560, OP_SEG, 110, 310, 500, 310],
+        '\u{2209}' => &[
+            OP_CARC, 520, 100, 60, 560, OP_SEG, 110, 310, 500, 310, OP_SEG, 460, 640, 140, -20,
+        ],
+        '\u{220B}' => &[OP_CARC, 100, 520, 60, 560, OP_SEG, 120, 310, 510, 310],
+        '\u{2207}' => &[OP_M, 80, 640, OP_L, 620, 640, OP_L, 350, 40, OP_H, OP_S],
+        '\u{2205}' => &[OP_CIRC, 340, 340, 220, OP_SEG, 540, 640, 140, 40],
+        '\u{2200}' => &[
+            OP_M, 80, 640, OP_L, 330, 40, OP_L, 580, 640, OP_S, OP_SEG, 180, 360, 480, 360,
+        ],
+        '\u{2203}' => &[
+            OP_M, 120, 640, OP_L, 540, 640, OP_L, 540, 40, OP_L, 120, 40, OP_S, OP_SEG, 160, 340,
+            540, 340,
+        ],
+        '\u{2204}' => &[
+            OP_M, 120, 640, OP_L, 540, 640, OP_L, 540, 40, OP_L, 120, 40, OP_S, OP_SEG, 160, 340,
+            540, 340, OP_SEG, 480, 680, 160, 0,
+        ],
+        '\u{222A}' => &[
+            OP_M, 100, 560, OP_L, 100, 240, OP_C, 100, 80, 200, 40, 320, 40, OP_C, 440, 40, 540,
+            80, 540, 240, OP_L, 540, 560, OP_S,
+        ],
+        '\u{2227}' => &[OP_M, 100, 60, OP_L, 320, 560, OP_L, 540, 60, OP_S],
+        '\u{2228}' => &[OP_M, 100, 560, OP_L, 320, 60, OP_L, 540, 560, OP_S],
+        '\u{2282}' => &[OP_CARC, 540, 100, 80, 540],
+        '\u{2283}' => &[OP_CARC, 100, 540, 80, 540],
+        '\u{2286}' => &[OP_CARC, 540, 100, 140, 560, OP_SEG, 100, 20, 540, 20],
+        '\u{2287}' => &[OP_CARC, 100, 540, 140, 560, OP_SEG, 100, 20, 540, 20],
+        '\u{2295}' => &[
+            OP_CIRC, 360, 320, 250, OP_SEG, 120, 320, 600, 320, OP_SEG, 360, 80, 360, 560,
+        ],
+        '\u{2296}' => &[OP_CIRC, 360, 320, 250, OP_SEG, 120, 320, 600, 320],
+        '\u{2297}' => &[
+            OP_CIRC, 360, 320, 250, OP_SEG, 190, 150, 530, 490, OP_SEG, 190, 490, 530, 150,
+        ],
+        '\u{2299}' => &[OP_CIRC, 360, 320, 250, OP_DOT, 360, 320, 55],
+        '\u{22A5}' | '\u{27C2}' => &[OP_SEG, 80, 40, 600, 40, OP_SEG, 340, 40, 340, 620],
+        '\u{22A4}' => &[OP_SEG, 80, 620, 600, 620, OP_SEG, 340, 40, 340, 620],
+        '\u{22A2}' => &[OP_SEG, 140, 40, 140, 620, OP_SEG, 140, 330, 560, 330],
+        '\u{22A3}' => &[OP_SEG, 540, 40, 540, 620, OP_SEG, 120, 330, 540, 330],
+        '\u{22A8}' => &[
+            OP_SEG, 120, 40, 120, 620, OP_SEG, 120, 440, 560, 440, OP_SEG, 120, 220, 560, 220,
+        ],
+        '\u{2220}' => &[OP_M, 560, 580, OP_L, 100, 40, OP_L, 580, 40, OP_S],
+        '\u{221D}' => &[
+            OP_M, 640, 480, OP_C, 500, 480, 420, 120, 240, 120, OP_C, 120, 120, 80, 220, 80, 300,
+            OP_C, 80, 380, 120, 480, 240, 480, OP_C, 420, 480, 500, 120, 640, 120, OP_S,
+        ],
+        '\u{2245}' => &[
+            OP_M, 100, 460, OP_C, 240, 640, 440, 320, 580, 500, OP_S, OP_SEG, 100, 280, 580, 280,
+            OP_SEG, 100, 120, 580, 120,
+        ],
+        '\u{2243}' => &[
+            OP_M, 100, 380, OP_C, 240, 560, 440, 240, 580, 420, OP_S, OP_SEG, 100, 160, 580, 160,
+        ],
+        '\u{21D2}' => &[
+            OP_SEG, 80, 390, 680, 390, OP_SEG, 80, 210, 680, 210, OP_M, 560, 520, OP_L, 780, 300,
+            OP_L, 560, 80, OP_S,
+        ],
+        '\u{21D0}' => &[
+            OP_SEG, 180, 390, 780, 390, OP_SEG, 180, 210, 780, 210, OP_M, 300, 520, OP_L, 80, 300,
+            OP_L, 300, 80, OP_S,
+        ],
+        '\u{21D4}' => &[
+            OP_SEG, 180, 390, 680, 390, OP_SEG, 180, 210, 680, 210, OP_M, 300, 520, OP_L, 80, 300,
+            OP_L, 300, 80, OP_S, OP_M, 560, 520, OP_L, 780, 300, OP_L, 560, 80, OP_S,
+        ],
+        '\u{21A6}' => &[
+            OP_SEG, 100, 160, 100, 440, OP_SEG, 100, 300, 760, 300, OP_M, 600, 460, OP_L, 780, 300,
+            OP_L, 600, 140, OP_S,
+        ],
+        '\u{27E8}' | '\u{2329}' => &[OP_M, 300, 700, OP_L, 80, 290, OP_L, 300, -120, OP_S],
+        '\u{27E9}' | '\u{232A}' => &[OP_M, 80, 700, OP_L, 300, 290, OP_L, 80, -120, OP_S],
+        '\u{2308}' => &[OP_M, 340, 680, OP_L, 120, 680, OP_L, 120, -100, OP_S],
+        '\u{2309}' => &[OP_M, 80, 680, OP_L, 300, 680, OP_L, 300, -100, OP_S],
+        '\u{230A}' => &[OP_M, 120, 680, OP_L, 120, -100, OP_L, 340, -100, OP_S],
+        '\u{230B}' => &[OP_M, 300, 680, OP_L, 300, -100, OP_L, 80, -100, OP_S],
+        '\u{2234}' => &[
+            OP_DOT, 310, 480, 60, OP_DOT, 140, 140, 60, OP_DOT, 480, 140, 60,
+        ],
+        '\u{2235}' => &[
+            OP_DOT, 140, 480, 60, OP_DOT, 480, 480, 60, OP_DOT, 310, 140, 60,
+        ],
+        '\u{22EE}' => &[
+            OP_DOT, 220, 560, 55, OP_DOT, 220, 320, 55, OP_DOT, 220, 80, 55,
+        ],
+        '\u{22F1}' => &[
+            OP_DOT, 80, 560, 55, OP_DOT, 220, 320, 55, OP_DOT, 360, 80, 55,
+        ],
+        _ => return None,
+    })
+}
+
+fn emit_circle(
+    out: &mut String,
+    origin: (f64, f64),
+    size: f64,
+    center: (f64, f64),
+    rad: f64,
+    op: &str,
+) {
+    let (ox, oy) = origin;
+    let (cx, cy) = center;
+    let k = rad * 0.552_284_75;
+    let px = |u: f64| ox + u * size;
+    let py = |v: f64| oy + v * size;
+    push_pdf_op_sp(out, &[px(cx + rad), py(cy)], "m");
+    push_pdf_op_sp(
+        out,
+        &[
+            px(cx + rad),
+            py(cy + k),
+            px(cx + k),
+            py(cy + rad),
+            px(cx),
+            py(cy + rad),
+        ],
+        "c",
+    );
+    push_pdf_op_sp(
+        out,
+        &[
+            px(cx - k),
+            py(cy + rad),
+            px(cx - rad),
+            py(cy + k),
+            px(cx - rad),
+            py(cy),
+        ],
+        "c",
+    );
+    push_pdf_op_sp(
+        out,
+        &[
+            px(cx - rad),
+            py(cy - k),
+            px(cx - k),
+            py(cy - rad),
+            px(cx),
+            py(cy - rad),
+        ],
+        "c",
+    );
+    push_pdf_op_sp(
+        out,
+        &[
+            px(cx + k),
+            py(cy - rad),
+            px(cx + rad),
+            py(cy - k),
+            px(cx + rad),
+            py(cy),
+        ],
+        "c",
+    );
+    out.push_str(op);
+    out.push(' ');
+}
+
 fn draw_vector_symbol(
     out: &mut String,
     c: char,
@@ -248,694 +418,106 @@ fn draw_vector_symbol(
     color: Rgb,
     artifact: bool,
 ) -> bool {
-    if vector_symbol_metrics(c).is_none() {
+    let Some(ops) = vector_symbol_ops(c) else {
         return false;
-    }
+    };
     let [r, g, b] = color;
     let lw = (size * 0.068).max(0.35);
-    let px = |u: f64| Num(ox + u * size);
-    let py = |v: f64| Num(oy + v * size);
+    let px = |u: f64| ox + u * size;
+    let py = |v: f64| oy + v * size;
     if !artifact {
         let mut buf = [0u8; 4];
         let hex = text_string(c.encode_utf8(&mut buf));
-        let _ = write!(out, "/Span << /ActualText {hex} >> BDC ");
+        push_parts(out, &["/Span << /ActualText ", &hex, " >> BDC "]);
     }
-    let _ = write!(
-        out,
-        "q {} {} {} RG {} {} {} rg {} w 1 J 1 j ",
-        Num(r),
-        Num(g),
-        Num(b),
-        Num(r),
-        Num(g),
-        Num(b),
-        Num(lw),
-    );
-    let circle = |out: &mut String, cx: f64, cy: f64, rad: f64| {
-        let k = rad * 0.552_284_75;
-        let _ = write!(
-            out,
-            "{} {} m {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c S ",
-            px(cx + rad),
-            py(cy),
-            px(cx + rad),
-            py(cy + k),
-            px(cx + k),
-            py(cy + rad),
-            px(cx),
-            py(cy + rad),
-            px(cx - k),
-            py(cy + rad),
-            px(cx - rad),
-            py(cy + k),
-            px(cx - rad),
-            py(cy),
-            px(cx - rad),
-            py(cy - k),
-            px(cx - k),
-            py(cy - rad),
-            px(cx),
-            py(cy - rad),
-            px(cx + k),
-            py(cy - rad),
-            px(cx + rad),
-            py(cy - k),
-            px(cx + rad),
-            py(cy),
-        );
-    };
-    let dot = |out: &mut String, cx: f64, cy: f64, rad: f64| {
-        let k = rad * 0.552_284_75;
-        let _ = write!(
-            out,
-            "{} {} m {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c f ",
-            px(cx + rad),
-            py(cy),
-            px(cx + rad),
-            py(cy + k),
-            px(cx + k),
-            py(cy + rad),
-            px(cx),
-            py(cy + rad),
-            px(cx - k),
-            py(cy + rad),
-            px(cx - rad),
-            py(cy + k),
-            px(cx - rad),
-            py(cy),
-            px(cx - rad),
-            py(cy - k),
-            px(cx - k),
-            py(cy - rad),
-            px(cx),
-            py(cy - rad),
-            px(cx + k),
-            py(cy - rad),
-            px(cx + rad),
-            py(cy - k),
-            px(cx + rad),
-            py(cy),
-        );
-    };
-    let draw_c_arc = |out: &mut String, x_open: f64, x_back: f64, y_bot: f64, y_top: f64| {
-        let ym = 0.5 * (y_bot + y_top);
-        let ry = 0.5 * (y_top - y_bot);
-        let dx = x_open - x_back;
-        let x_mid = x_back + dx * 0.48;
-        let _ = write!(
-            out,
-            "{} {} m {} {} l {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} l S ",
-            px(x_open),
-            py(y_top),
-            px(x_mid),
-            py(y_top),
-            px(x_back),
-            py(y_top),
-            px(x_back),
-            py(ym + ry * 0.55),
-            px(x_back),
-            py(ym),
-            px(x_back),
-            py(ym - ry * 0.55),
-            px(x_back),
-            py(y_bot),
-            px(x_mid),
-            py(y_bot),
-            px(x_open),
-            py(y_bot),
-        );
-    };
-    match c {
-        '\u{2208}' => {
-            draw_c_arc(out, 0.52, 0.10, 0.06, 0.56);
-            let _ = write!(
-                out,
-                "{} {} m {} {} l S ",
-                px(0.11),
-                py(0.31),
-                px(0.50),
-                py(0.31)
-            );
+    out.push_str("q ");
+    push_pdf_op_sp(out, &[r, g, b], "RG");
+    push_pdf_op_sp(out, &[r, g, b], "rg");
+    push_pdf_op_sp(out, &[lw], "w 1 J 1 j");
+    let mut i = 0;
+    let u = |idx: usize| f64::from(ops[idx]) * 0.001;
+    while i < ops.len() {
+        match ops[i] {
+            OP_M => {
+                push_pdf_op_sp(out, &[px(u(i + 1)), py(u(i + 2))], "m");
+                i += 3;
+            }
+            OP_L => {
+                push_pdf_op_sp(out, &[px(u(i + 1)), py(u(i + 2))], "l");
+                i += 3;
+            }
+            OP_C => {
+                push_pdf_op_sp(
+                    out,
+                    &[
+                        px(u(i + 1)),
+                        py(u(i + 2)),
+                        px(u(i + 3)),
+                        py(u(i + 4)),
+                        px(u(i + 5)),
+                        py(u(i + 6)),
+                    ],
+                    "c",
+                );
+                i += 7;
+            }
+            OP_H => {
+                out.push_str("h ");
+                i += 1;
+            }
+            OP_S => {
+                out.push_str("S ");
+                i += 1;
+            }
+            OP_SEG => {
+                push_pdf_op_sp(out, &[px(u(i + 1)), py(u(i + 2))], "m");
+                push_pdf_op_sp(out, &[px(u(i + 3)), py(u(i + 4))], "l S");
+                i += 5;
+            }
+            OP_CIRC => {
+                emit_circle(out, (ox, oy), size, (u(i + 1), u(i + 2)), u(i + 3), "S");
+                i += 4;
+            }
+            OP_DOT => {
+                emit_circle(out, (ox, oy), size, (u(i + 1), u(i + 2)), u(i + 3), "f");
+                i += 4;
+            }
+            OP_CARC => {
+                let (x_open, x_back, y_bot, y_top) = (u(i + 1), u(i + 2), u(i + 3), u(i + 4));
+                let ym = 0.5 * (y_bot + y_top);
+                let ry = 0.5 * (y_top - y_bot);
+                let x_mid = x_back + (x_open - x_back) * 0.48;
+                push_pdf_op_sp(out, &[px(x_open), py(y_top)], "m");
+                push_pdf_op_sp(out, &[px(x_mid), py(y_top)], "l");
+                push_pdf_op_sp(
+                    out,
+                    &[
+                        px(x_back),
+                        py(y_top),
+                        px(x_back),
+                        py(ym + ry * 0.55),
+                        px(x_back),
+                        py(ym),
+                    ],
+                    "c",
+                );
+                push_pdf_op_sp(
+                    out,
+                    &[
+                        px(x_back),
+                        py(ym - ry * 0.55),
+                        px(x_back),
+                        py(y_bot),
+                        px(x_mid),
+                        py(y_bot),
+                    ],
+                    "c",
+                );
+                push_pdf_op_sp(out, &[px(x_open), py(y_bot)], "l S");
+                i += 5;
+            }
+            _ => break,
         }
-        '\u{2209}' => {
-            draw_c_arc(out, 0.52, 0.10, 0.06, 0.56);
-            let _ = write!(
-                out,
-                "{} {} m {} {} l S {} {} m {} {} l S ",
-                px(0.11),
-                py(0.31),
-                px(0.50),
-                py(0.31),
-                px(0.46),
-                py(0.64),
-                px(0.14),
-                py(-0.02),
-            );
-        }
-        '\u{220B}' => {
-            draw_c_arc(out, 0.10, 0.52, 0.06, 0.56);
-            let _ = write!(
-                out,
-                "{} {} m {} {} l S ",
-                px(0.12),
-                py(0.31),
-                px(0.51),
-                py(0.31)
-            );
-        }
-        '\u{2207}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} l {} {} l h S ",
-                px(0.08),
-                py(0.64),
-                px(0.62),
-                py(0.64),
-                px(0.35),
-                py(0.04),
-            );
-        }
-        '\u{2205}' => {
-            circle(out, 0.34, 0.34, 0.22);
-            let _ = write!(
-                out,
-                "{} {} m {} {} l S ",
-                px(0.54),
-                py(0.64),
-                px(0.14),
-                py(0.04)
-            );
-        }
-        '\u{2200}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} l {} {} l S {} {} m {} {} l S ",
-                px(0.08),
-                py(0.64),
-                px(0.33),
-                py(0.04),
-                px(0.58),
-                py(0.64),
-                px(0.18),
-                py(0.36),
-                px(0.48),
-                py(0.36),
-            );
-        }
-        '\u{2203}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} l {} {} l {} {} l S {} {} m {} {} l S ",
-                px(0.12),
-                py(0.64),
-                px(0.54),
-                py(0.64),
-                px(0.54),
-                py(0.04),
-                px(0.12),
-                py(0.04),
-                px(0.16),
-                py(0.34),
-                px(0.54),
-                py(0.34),
-            );
-        }
-        '\u{2204}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} l {} {} l {} {} l S {} {} m {} {} l S {} {} m {} {} l S ",
-                px(0.12),
-                py(0.64),
-                px(0.54),
-                py(0.64),
-                px(0.54),
-                py(0.04),
-                px(0.12),
-                py(0.04),
-                px(0.16),
-                py(0.34),
-                px(0.54),
-                py(0.34),
-                px(0.48),
-                py(0.68),
-                px(0.16),
-                py(0.00),
-            );
-        }
-        '\u{222A}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} l {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} l S ",
-                px(0.10),
-                py(0.56),
-                px(0.10),
-                py(0.24),
-                px(0.10),
-                py(0.08),
-                px(0.20),
-                py(0.04),
-                px(0.32),
-                py(0.04),
-                px(0.44),
-                py(0.04),
-                px(0.54),
-                py(0.08),
-                px(0.54),
-                py(0.24),
-                px(0.54),
-                py(0.56),
-            );
-        }
-        '\u{2227}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} l {} {} l S ",
-                px(0.10),
-                py(0.06),
-                px(0.32),
-                py(0.56),
-                px(0.54),
-                py(0.06),
-            );
-        }
-        '\u{2228}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} l {} {} l S ",
-                px(0.10),
-                py(0.56),
-                px(0.32),
-                py(0.06),
-                px(0.54),
-                py(0.56),
-            );
-        }
-        '\u{2282}' => draw_c_arc(out, 0.54, 0.10, 0.08, 0.54),
-        '\u{2283}' => draw_c_arc(out, 0.10, 0.54, 0.08, 0.54),
-        '\u{2286}' => {
-            draw_c_arc(out, 0.54, 0.10, 0.14, 0.56);
-            let _ = write!(
-                out,
-                "{} {} m {} {} l S ",
-                px(0.10),
-                py(0.02),
-                px(0.54),
-                py(0.02)
-            );
-        }
-        '\u{2287}' => {
-            draw_c_arc(out, 0.10, 0.54, 0.14, 0.56);
-            let _ = write!(
-                out,
-                "{} {} m {} {} l S ",
-                px(0.10),
-                py(0.02),
-                px(0.54),
-                py(0.02)
-            );
-        }
-        '\u{2295}' => {
-            circle(out, 0.36, 0.32, 0.25);
-            let _ = write!(
-                out,
-                "{} {} m {} {} l S {} {} m {} {} l S ",
-                px(0.12),
-                py(0.32),
-                px(0.60),
-                py(0.32),
-                px(0.36),
-                py(0.08),
-                px(0.36),
-                py(0.56),
-            );
-        }
-        '\u{2296}' => {
-            circle(out, 0.36, 0.32, 0.25);
-            let _ = write!(
-                out,
-                "{} {} m {} {} l S ",
-                px(0.12),
-                py(0.32),
-                px(0.60),
-                py(0.32)
-            );
-        }
-        '\u{2297}' => {
-            circle(out, 0.36, 0.32, 0.25);
-            let _ = write!(
-                out,
-                "{} {} m {} {} l S {} {} m {} {} l S ",
-                px(0.19),
-                py(0.15),
-                px(0.53),
-                py(0.49),
-                px(0.19),
-                py(0.49),
-                px(0.53),
-                py(0.15),
-            );
-        }
-        '\u{2299}' => {
-            circle(out, 0.36, 0.32, 0.25);
-            dot(out, 0.36, 0.32, 0.055);
-        }
-        '\u{22A5}' | '\u{27C2}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} l S {} {} m {} {} l S ",
-                px(0.08),
-                py(0.04),
-                px(0.60),
-                py(0.04),
-                px(0.34),
-                py(0.04),
-                px(0.34),
-                py(0.62),
-            );
-        }
-        '\u{22A4}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} l S {} {} m {} {} l S ",
-                px(0.08),
-                py(0.62),
-                px(0.60),
-                py(0.62),
-                px(0.34),
-                py(0.04),
-                px(0.34),
-                py(0.62),
-            );
-        }
-        '\u{22A2}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} l S {} {} m {} {} l S ",
-                px(0.14),
-                py(0.04),
-                px(0.14),
-                py(0.62),
-                px(0.14),
-                py(0.33),
-                px(0.56),
-                py(0.33),
-            );
-        }
-        '\u{22A3}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} l S {} {} m {} {} l S ",
-                px(0.54),
-                py(0.04),
-                px(0.54),
-                py(0.62),
-                px(0.12),
-                py(0.33),
-                px(0.54),
-                py(0.33),
-            );
-        }
-        '\u{22A8}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} l S {} {} m {} {} l S {} {} m {} {} l S ",
-                px(0.12),
-                py(0.04),
-                px(0.12),
-                py(0.62),
-                px(0.12),
-                py(0.44),
-                px(0.56),
-                py(0.44),
-                px(0.12),
-                py(0.22),
-                px(0.56),
-                py(0.22),
-            );
-        }
-        '\u{2220}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} l {} {} l S ",
-                px(0.56),
-                py(0.58),
-                px(0.10),
-                py(0.04),
-                px(0.58),
-                py(0.04),
-            );
-        }
-        '\u{221D}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c S ",
-                px(0.64),
-                py(0.48),
-                px(0.50),
-                py(0.48),
-                px(0.42),
-                py(0.12),
-                px(0.24),
-                py(0.12),
-                px(0.12),
-                py(0.12),
-                px(0.08),
-                py(0.22),
-                px(0.08),
-                py(0.30),
-                px(0.08),
-                py(0.38),
-                px(0.12),
-                py(0.48),
-                px(0.24),
-                py(0.48),
-                px(0.42),
-                py(0.48),
-                px(0.50),
-                py(0.12),
-                px(0.64),
-                py(0.12),
-            );
-        }
-        '\u{2245}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} {} {} {} {} c S {} {} m {} {} l S {} {} m {} {} l S ",
-                px(0.10),
-                py(0.46),
-                px(0.24),
-                py(0.64),
-                px(0.44),
-                py(0.32),
-                px(0.58),
-                py(0.50),
-                px(0.10),
-                py(0.28),
-                px(0.58),
-                py(0.28),
-                px(0.10),
-                py(0.12),
-                px(0.58),
-                py(0.12),
-            );
-        }
-        '\u{2243}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} {} {} {} {} c S {} {} m {} {} l S ",
-                px(0.10),
-                py(0.38),
-                px(0.24),
-                py(0.56),
-                px(0.44),
-                py(0.24),
-                px(0.58),
-                py(0.42),
-                px(0.10),
-                py(0.16),
-                px(0.58),
-                py(0.16),
-            );
-        }
-        '\u{21D2}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} l S {} {} m {} {} l S {} {} m {} {} l {} {} l S ",
-                px(0.08),
-                py(0.39),
-                px(0.68),
-                py(0.39),
-                px(0.08),
-                py(0.21),
-                px(0.68),
-                py(0.21),
-                px(0.56),
-                py(0.52),
-                px(0.78),
-                py(0.30),
-                px(0.56),
-                py(0.08),
-            );
-        }
-        '\u{21D0}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} l S {} {} m {} {} l S {} {} m {} {} l {} {} l S ",
-                px(0.18),
-                py(0.39),
-                px(0.78),
-                py(0.39),
-                px(0.18),
-                py(0.21),
-                px(0.78),
-                py(0.21),
-                px(0.30),
-                py(0.52),
-                px(0.08),
-                py(0.30),
-                px(0.30),
-                py(0.08),
-            );
-        }
-        '\u{21D4}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} l S {} {} m {} {} l S {} {} m {} {} l {} {} l S {} {} m {} {} l {} {} l S ",
-                px(0.18),
-                py(0.39),
-                px(0.68),
-                py(0.39),
-                px(0.18),
-                py(0.21),
-                px(0.68),
-                py(0.21),
-                px(0.30),
-                py(0.52),
-                px(0.08),
-                py(0.30),
-                px(0.30),
-                py(0.08),
-                px(0.56),
-                py(0.52),
-                px(0.78),
-                py(0.30),
-                px(0.56),
-                py(0.08),
-            );
-        }
-        '\u{21A6}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} l S {} {} m {} {} l S {} {} m {} {} l {} {} l S ",
-                px(0.10),
-                py(0.16),
-                px(0.10),
-                py(0.44),
-                px(0.10),
-                py(0.30),
-                px(0.76),
-                py(0.30),
-                px(0.60),
-                py(0.46),
-                px(0.78),
-                py(0.30),
-                px(0.60),
-                py(0.14),
-            );
-        }
-        '\u{27E8}' | '\u{2329}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} l {} {} l S ",
-                px(0.30),
-                py(0.70),
-                px(0.08),
-                py(0.29),
-                px(0.30),
-                py(-0.12),
-            );
-        }
-        '\u{27E9}' | '\u{232A}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} l {} {} l S ",
-                px(0.08),
-                py(0.70),
-                px(0.30),
-                py(0.29),
-                px(0.08),
-                py(-0.12),
-            );
-        }
-        '\u{2308}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} l {} {} l S ",
-                px(0.34),
-                py(0.68),
-                px(0.12),
-                py(0.68),
-                px(0.12),
-                py(-0.10),
-            );
-        }
-        '\u{2309}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} l {} {} l S ",
-                px(0.08),
-                py(0.68),
-                px(0.30),
-                py(0.68),
-                px(0.30),
-                py(-0.10),
-            );
-        }
-        '\u{230A}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} l {} {} l S ",
-                px(0.12),
-                py(0.68),
-                px(0.12),
-                py(-0.10),
-                px(0.34),
-                py(-0.10),
-            );
-        }
-        '\u{230B}' => {
-            let _ = write!(
-                out,
-                "{} {} m {} {} l {} {} l S ",
-                px(0.30),
-                py(0.68),
-                px(0.30),
-                py(-0.10),
-                px(0.08),
-                py(-0.10),
-            );
-        }
-        '\u{2234}' => {
-            dot(out, 0.31, 0.48, 0.06);
-            dot(out, 0.14, 0.14, 0.06);
-            dot(out, 0.48, 0.14, 0.06);
-        }
-        '\u{2235}' => {
-            dot(out, 0.14, 0.48, 0.06);
-            dot(out, 0.48, 0.48, 0.06);
-            dot(out, 0.31, 0.14, 0.06);
-        }
-        '\u{22EE}' => {
-            dot(out, 0.22, 0.56, 0.055);
-            dot(out, 0.22, 0.32, 0.055);
-            dot(out, 0.22, 0.08, 0.055);
-        }
-        '\u{22F1}' => {
-            dot(out, 0.08, 0.56, 0.055);
-            dot(out, 0.22, 0.32, 0.055);
-            dot(out, 0.36, 0.08, 0.055);
-        }
-        _ => {}
     }
     out.push_str("Q\n");
     if !artifact {
@@ -979,6 +561,7 @@ fn plain_letter(c: char) -> Option<char> {
 /// Draws a display list with its origin at `(x, baseline)`. One em is
 /// `size` points. When `artifact` is `false`, any substituted fallback glyph
 /// preserves the original Unicode text in `/ActualText`.
+#[inline(never)]
 pub(super) fn draw(
     list: &DisplayList,
     fonts: &mut Fonts,
@@ -1049,16 +632,11 @@ pub(super) fn draw(
                 height,
             } => {
                 let (left, top) = at(*rx, *ry);
-                let _ = writeln!(
+                push_pdf_op_sp(out, &[r, g, b], "rg");
+                push_pdf_op(
                     out,
-                    "{} {} {} rg {} {} {} {} re f",
-                    Num(r),
-                    Num(g),
-                    Num(b),
-                    Num(left),
-                    Num(top - height * size),
-                    Num(width * size),
-                    Num(height * size)
+                    &[left, top - height * size, width * size, height * size],
+                    "re f",
                 );
             }
             MathItem::Path {
@@ -1072,17 +650,11 @@ pub(super) fn draw(
                 let point = |sx: f64, sy: f64| at(px + sx * scale_x, py + sy * scale_y);
                 match stroke_width {
                     Some(width) => {
-                        let _ = write!(
-                            out,
-                            "{} {} {} RG {} w 1 J 1 j ",
-                            Num(r),
-                            Num(g),
-                            Num(b),
-                            Num(width * size)
-                        );
+                        push_pdf_op_sp(out, &[r, g, b], "RG");
+                        push_pdf_op_sp(out, &[width * size], "w 1 J 1 j");
                     }
                     None => {
-                        let _ = write!(out, "{} {} {} rg ", Num(r), Num(g), Num(b));
+                        push_pdf_op_sp(out, &[r, g, b], "rg");
                     }
                 }
                 let mut current = (0.0, 0.0);
@@ -1091,12 +663,12 @@ pub(super) fn draw(
                         MathPathSeg::MoveTo(sx, sy) => {
                             current = (sx, sy);
                             let (ex, ey) = point(sx, sy);
-                            let _ = write!(out, "{} {} m ", Num(ex), Num(ey));
+                            push_pdf_op_sp(out, &[ex, ey], "m");
                         }
                         MathPathSeg::LineTo(sx, sy) => {
                             current = (sx, sy);
                             let (ex, ey) = point(sx, sy);
-                            let _ = write!(out, "{} {} l ", Num(ex), Num(ey));
+                            push_pdf_op_sp(out, &[ex, ey], "l");
                         }
                         MathPathSeg::QuadTo(cx, cy, sx, sy) => {
                             // A quadratic curve is a cubic curve with control
@@ -1123,16 +695,7 @@ pub(super) fn draw(
 }
 
 fn write_curve(out: &mut String, (x1, y1): (f64, f64), (x2, y2): (f64, f64), (x, y): (f64, f64)) {
-    let _ = write!(
-        out,
-        "{} {} {} {} {} {} c ",
-        Num(x1),
-        Num(y1),
-        Num(x2),
-        Num(y2),
-        Num(x),
-        Num(y)
-    );
+    push_pdf_op_sp(out, &[x1, y1, x2, y2, x, y], "c");
 }
 
 /// The deepest group nesting that the cleanup follows. Deeper groups become

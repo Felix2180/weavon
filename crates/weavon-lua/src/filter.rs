@@ -110,8 +110,12 @@ impl FilterEnvironment {
     /// `WARNING`, the reader options of the input format `json` and the
     /// writer options of `format`.
     pub fn new(format: impl Into<Text>) -> Self {
+        Self::new_inner(format.into())
+    }
+
+    #[inline(never)]
+    fn new_inner(format: Text) -> Self {
         let tf = weavon_core::shared::text_from;
-        let format = format.into();
         FilterEnvironment {
             reader_options: default_reader_options("json"),
             writer_options: default_writer_options(&format),
@@ -591,9 +595,9 @@ pub(crate) fn open_error(path: &str, error: &std::io::Error) -> String {
     let shown = error.to_string();
     let reason = shown.split(" (os error").next().unwrap_or_default();
     if error.kind() == std::io::ErrorKind::IsADirectory {
-        format!("cannot read {path}: {reason}")
+        format!("cannot read {}: {}", path, reason)
     } else {
-        format!("cannot open {path}: {reason}")
+        format!("cannot open {}: {}", path, reason)
     }
 }
 
@@ -663,7 +667,11 @@ fn set_globals(
     )?;
     let getters = lua.create_table()?;
     let native: Table = lua.named_registry_value(module::NATIVE)?;
-    set_value(&getters, "log", native.get::<Value>("state_log")?)?;
+    set_value(
+        &getters,
+        "log",
+        crate::push::get_value(&native, "state_log")?,
+    )?;
     let mut header_values = Vec::with_capacity(environment.request_headers.len());
     for (name, value) in &environment.request_headers {
         header_values.push(Value::Table(seq(
@@ -697,46 +705,20 @@ fn set_globals(
     // Pandoc makes each value again at each read, so a change to a list
     // that a script read does not change the state.
     let metatable = crate::push::metatable(lua, "CommonStateInterface")?;
-    let index: Function = lua.load(STATE_INDEX).set_name("=[weavon]").call((
-        state,
-        str_list_words(lua, STATE_KEYS)?,
-        getters,
-        native.get::<Function>("state_override")?,
-    ))?;
+    let index: Function = lua
+        .load(crate::chunks::state_index())
+        .set_name("=[weavon]")
+        .call((
+            state,
+            str_list_words(lua, crate::chunks::state_keys())?,
+            getters,
+            crate::push::get_function(&native, "state_override")?,
+        ))?;
     set_value(&metatable, "__index", Value::Function(index))?;
     let proxy = lua.create_table()?;
     proxy.set_metatable(Some(metatable))?;
     set_value(&globals, "PANDOC_STATE", Value::Table(proxy))
 }
-
-/// The fields of `PANDOC_STATE`. A field without a value reads as nil.
-const STATE_KEYS: &str = "input_files output_file log request_headers resource_path source_url user_data_dir trace verbosity";
-
-/// The `__index` function of `PANDOC_STATE`. It gets the table of values
-/// the list of field names, and the getter functions.
-const STATE_INDEX: &str = r#"
-local state, names, getters, override = ...
-local known = {}
-for _, name in ipairs(names) do known[name] = true end
-local error, pairs, type, setmetatable, getmetatable = error, pairs, type, setmetatable, getmetatable
-local function copy(value)
-  if type(value) ~= 'table' then return value end
-  local result = {}
-  for key, item in pairs(value) do result[key] = copy(item) end
-  return setmetatable(result, getmetatable(value))
-end
-return function(_, key)
-  if type(key) ~= 'string' and type(key) ~= 'number' then
-    error('string expected, got ' .. type(key), 0)
-  end
-  if not known[key] then error('Unknown key', 0) end
-  local getter = getters[key]
-  if getter then return getter() end
-  local value = override(key)
-  if value == nil then value = state[key] end
-  return copy(value)
-end
-"#;
 
 /// Compiles a script file as Pandoc does: without a byte order mark and
 /// without a first line that starts with `#`, so that a script can be a
@@ -754,7 +736,7 @@ pub(crate) fn load_chunk(cx: &Cx, path: &str, source: &[u8], mode: Mode) -> Peek
         other => other,
     };
     runtime::load_code(cx.lua, mode, source)
-        .set_name(format!("@{path}"))
+        .set_name(format!("@{}", path))
         .into_function()
         .map_err(|error| PeekError::throw(runtime::message(&error)))
 }
@@ -788,7 +770,7 @@ pub(crate) fn run_chunk(cx: &Cx, chunk: Function, env: Table) -> Peek<Vec<Filter
         Value::Table(table) if table.raw_len() > 0 => {
             let mut filters = Vec::new();
             for index in 1..=table.raw_len() {
-                filters.push(Filter::peek(&table.raw_get::<Value>(index)?)?);
+                filters.push(Filter::peek(&crate::push::raw_get_index(table, index)?)?);
             }
             Ok(filters)
         }

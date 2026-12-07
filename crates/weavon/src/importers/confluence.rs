@@ -126,7 +126,7 @@ fn read_confluence_zip(
             .entry(filename.to_owned())
             .or_insert_with(|| key.clone());
         media_lookup
-            .entry(format!("attachments/{filename}"))
+            .entry(format!("attachments/{}", filename))
             .or_insert(key);
     }
 
@@ -146,7 +146,7 @@ fn read_confluence_zip(
         let doc = read_confluence_text(&text, options, context)?;
         let title = confluence_page_title(path, &doc);
         let slug = unique_slug(&slugify(&title), &mut used_slugs);
-        let anchor = format!("#{slug}");
+        let anchor = format!("#{}", slug);
         page_lookup.insert(path.clone(), anchor.clone());
         page_lookup.insert(path.to_ascii_lowercase(), anchor.clone());
         if let Some(base_name) = path.rsplit('/').next() {
@@ -334,8 +334,10 @@ fn wrap_storage_fragment(xml: &str) -> String {
         break;
     }
     let normalized = self_close_html_void_tags(body);
-    format!(
-        r#"<confluence-root xmlns:ac="urn:atlassian:ac" xmlns:ri="urn:atlassian:ri" xmlns:at="urn:atlassian:at">{normalized}</confluence-root>"#
+    crate::util::cat3(
+        r#"<confluence-root xmlns:ac="urn:atlassian:ac" xmlns:ri="urn:atlassian:ri" xmlns:at="urn:atlassian:at">"#,
+        &normalized,
+        "</confluence-root>",
     )
 }
 
@@ -494,20 +496,30 @@ fn render_storage_element(el: &XmlElement, depth: usize, out: &mut String) {
             && let Some(file) = xml_attr(el, "filename")
         {
             let href = safe_attachment_href(file);
-            out.push_str(&format!(
-                r#"<a href="{}">{}</a>"#,
-                escape_html_attr(&href),
-                escape_html_text(file)
-            ));
+            crate::util::push_parts(
+                out,
+                &[
+                    r#"<a href=""#,
+                    &escape_html_attr(&href),
+                    r#"">"#,
+                    &escape_html_text(file),
+                    "</a>",
+                ],
+            );
         } else if local == "page"
             && let Some(title) = xml_attr(el, "content-title")
         {
-            let href = format!("{}.html", slugify(title));
-            out.push_str(&format!(
-                r#"<a href="{}">{}</a>"#,
-                escape_html_attr(&href),
-                escape_html_text(title)
-            ));
+            let href = crate::util::cat2(&slugify(title), ".html");
+            crate::util::push_parts(
+                out,
+                &[
+                    r#"<a href=""#,
+                    &escape_html_attr(&href),
+                    r#"">"#,
+                    &escape_html_text(title),
+                    "</a>",
+                ],
+            );
         }
         return;
     }
@@ -570,22 +582,15 @@ fn render_structured_macro(el: &XmlElement, depth: usize, out: &mut String) {
     match macro_name.as_str() {
         "info" | "note" | "warning" | "tip" | "caution" | "important" | "error" => {
             let kind = confluence_macro_to_callout_kind(&macro_name);
-            let kind_str = kind.as_str();
-            let title_attr = params
+            let title = params
                 .get("title")
                 .map(|t| t.trim())
-                .filter(|t| !t.is_empty())
-                .map(|t| format!(r#" title="{}""#, escape_html_attr(t)))
-                .unwrap_or_default();
-            out.push_str(&format!(
-                r#"<div class="callout callout-{kind_str}" kind="{kind_str}"{title_attr}>"#
-            ));
+                .filter(|t| !t.is_empty());
+            push_callout_open(out, kind.as_str(), title);
             if let Some(body) = rich_body {
                 render_storage_children(&body.children, depth + 1, out);
             } else if let Some(text) = plain_body {
-                out.push_str("<p>");
-                out.push_str(&escape_html_text(&text));
-                out.push_str("</p>");
+                crate::util::push_parts(out, &["<p>", &escape_html_text(&text), "</p>"]);
             }
             out.push_str("</div>");
         }
@@ -598,17 +603,8 @@ fn render_structured_macro(el: &XmlElement, depth: usize, out: &mut String) {
                 .or_else(|| rich_body.map(xml_text_content))
                 .unwrap_or_default();
             out.push_str("<pre>");
-            match lang {
-                Some(lang) => {
-                    out.push_str(&format!(
-                        r#"<code class="language-{}">"#,
-                        escape_html_attr(&lang)
-                    ));
-                }
-                None => out.push_str("<code>"),
-            }
-            out.push_str(&escape_html_text(&code_text));
-            out.push_str("</code></pre>");
+            push_code_open(out, lang.as_deref());
+            crate::util::push_parts(out, &[&escape_html_text(&code_text), "</code></pre>"]);
         }
         "expand" => {
             let title = params
@@ -616,16 +612,18 @@ fn render_structured_macro(el: &XmlElement, depth: usize, out: &mut String) {
                 .map(|t| t.trim())
                 .filter(|t| !t.is_empty())
                 .unwrap_or("Details");
-            out.push_str(&format!(
-                r#"<div class="expand" title="{}">"#,
-                escape_html_attr(title)
-            ));
+            crate::util::push_parts(
+                out,
+                &[
+                    r#"<div class="expand" title=""#,
+                    &escape_html_attr(title),
+                    r#"">"#,
+                ],
+            );
             if let Some(body) = rich_body {
                 render_storage_children(&body.children, depth + 1, out);
             } else if let Some(text) = plain_body {
-                out.push_str("<p>");
-                out.push_str(&escape_html_text(&text));
-                out.push_str("</p>");
+                crate::util::push_parts(out, &["<p>", &escape_html_text(&text), "</p>"]);
             }
             out.push_str("</div>");
         }
@@ -633,13 +631,15 @@ fn render_structured_macro(el: &XmlElement, depth: usize, out: &mut String) {
             // Navigation/TOC macros are stripped as boilerplate.
         }
         "panel" => {
-            let title_attr = params
+            out.push_str(r#"<div class="panel""#);
+            if let Some(t) = params
                 .get("title")
                 .map(|t| t.trim())
                 .filter(|t| !t.is_empty())
-                .map(|t| format!(r#" title="{}""#, escape_html_attr(t)))
-                .unwrap_or_default();
-            out.push_str(&format!(r#"<div class="panel"{title_attr}>"#));
+            {
+                crate::util::push_parts(out, &[r#" title=""#, &escape_html_attr(t), "\""]);
+            }
+            out.push('>');
             if let Some(body) = rich_body {
                 render_storage_children(&body.children, depth + 1, out);
             }
@@ -648,7 +648,10 @@ fn render_structured_macro(el: &XmlElement, depth: usize, out: &mut String) {
         "anchor" => {
             if let Some(name) = params.get("").or_else(|| params.get("name")) {
                 let id = slugify(name);
-                out.push_str(&format!(r#"<span id="{}"></span>"#, escape_html_attr(&id)));
+                crate::util::push_parts(
+                    out,
+                    &[r#"<span id=""#, &escape_html_attr(&id), r#""></span>"#],
+                );
             }
         }
         "status" => {
@@ -662,17 +665,7 @@ fn render_structured_macro(el: &XmlElement, depth: usize, out: &mut String) {
                     .or_else(|| params.get("color"))
                     .map(|c| slugify(c))
                     .filter(|c| !c.is_empty());
-                match colour {
-                    Some(c) => out.push_str(&format!(
-                        r#"<span class="status status-{}">{}</span>"#,
-                        escape_html_attr(&c),
-                        escape_html_text(label)
-                    )),
-                    None => out.push_str(&format!(
-                        r#"<span class="status">{}</span>"#,
-                        escape_html_text(label)
-                    )),
-                }
+                push_status_span(out, label, colour.as_deref());
             }
         }
         _ => {
@@ -763,7 +756,7 @@ fn render_ac_link(el: &XmlElement, depth: usize, out: &mut String) {
         href = "#".to_owned();
     }
 
-    out.push_str(&format!(r#"<a href="{}">"#, escape_html_attr(&href)));
+    crate::util::push_parts(out, &[r#"<a href=""#, &escape_html_attr(&href), r#"">"#]);
     if let Some(rich) = custom_rich {
         render_storage_children(&rich.children, depth + 1, out);
     } else if let Some(plain) = custom_plain {
@@ -805,11 +798,69 @@ fn render_ac_image(el: &XmlElement, out: &mut String) {
     let alt = xml_attr(el, "alt")
         .or_else(|| xml_attr(el, "title"))
         .unwrap_or(&default_alt);
-    out.push_str(&format!(
-        r#"<img src="{}" alt="{}" />"#,
-        escape_html_attr(&src),
-        escape_html_attr(alt)
-    ));
+    crate::util::push_parts(
+        out,
+        &[
+            r#"<img src=""#,
+            &escape_html_attr(&src),
+            r#"" alt=""#,
+            &escape_html_attr(alt),
+            r#"" />"#,
+        ],
+    );
+}
+
+#[inline(never)]
+fn push_callout_open(out: &mut String, kind_str: &str, title: Option<&str>) {
+    crate::util::push_parts(
+        out,
+        &[
+            r#"<div class="callout callout-"#,
+            kind_str,
+            r#"" kind=""#,
+            kind_str,
+            "\"",
+        ],
+    );
+    if let Some(t) = title {
+        crate::util::push_parts(out, &[r#" title=""#, &escape_html_attr(t), "\""]);
+    }
+    out.push('>');
+}
+
+#[inline(never)]
+fn push_code_open(out: &mut String, lang: Option<&str>) {
+    match lang {
+        Some(l) => crate::util::push_parts(
+            out,
+            &[r#"<code class="language-"#, &escape_html_attr(l), r#"">"#],
+        ),
+        None => out.push_str("<code>"),
+    }
+}
+
+#[inline(never)]
+fn push_status_span(out: &mut String, label: &str, colour: Option<&str>) {
+    match colour {
+        Some(c) if !c.is_empty() => crate::util::push_parts(
+            out,
+            &[
+                r#"<span class="status status-"#,
+                &escape_html_attr(c),
+                r#"">"#,
+                &escape_html_text(label),
+                "</span>",
+            ],
+        ),
+        _ => crate::util::push_parts(
+            out,
+            &[
+                r#"<span class="status">"#,
+                &escape_html_text(label),
+                "</span>",
+            ],
+        ),
+    }
 }
 
 fn storage_fallback_tagsoup(xml: &str) -> String {
@@ -835,18 +886,7 @@ fn storage_fallback_tagsoup(xml: &str) -> String {
             return;
         }
         let colour = slugify(&status.colour);
-        if colour.is_empty() {
-            out.push_str(&format!(
-                r#"<span class="status">{}</span>"#,
-                escape_html_text(label)
-            ));
-        } else {
-            out.push_str(&format!(
-                r#"<span class="status status-{}">{}</span>"#,
-                escape_html_attr(&colour),
-                escape_html_text(label)
-            ));
-        }
+        push_status_span(out, label, Some(&colour));
     };
 
     let tokens = weavon_tagsoup::tokenize_borrowed(xml);
@@ -984,7 +1024,7 @@ fn safe_attachment_href(filename: &str) -> String {
     if clean.is_empty() || clean == "." || clean == ".." {
         "attachments/file".to_owned()
     } else {
-        format!("attachments/{clean}")
+        format!("attachments/{}", clean)
     }
 }
 
@@ -1192,14 +1232,7 @@ fn rewrite_confluence_html(input: &str) -> RewrittenConfluenceHtml {
                     && let Some(kind) = detect_confluence_callout_class(class_attr)
                 {
                     let macro_title = peek_child_with_class_text(&tokens, i, "div", "title");
-                    let kind_str = kind.as_str();
-                    let title_attr = macro_title
-                        .as_deref()
-                        .map(|t| format!(r#" title="{}""#, escape_html_attr(t)))
-                        .unwrap_or_default();
-                    out.push_str(&format!(
-                        r#"<div class="callout callout-{kind_str}" kind="{kind_str}"{title_attr}>"#
-                    ));
+                    push_callout_open(&mut out, kind.as_str(), macro_title.as_deref());
                     if stack.len() < 512 {
                         stack.push(Frame::CloseTags {
                             source: lower,
@@ -1230,10 +1263,14 @@ fn rewrite_confluence_html(input: &str) -> RewrittenConfluenceHtml {
                     let expand_title =
                         peek_child_with_class_text(&tokens, i, "div", "expand-control-text")
                             .unwrap_or_else(|| "Details".to_owned());
-                    out.push_str(&format!(
-                        r#"<div class="expand" title="{}">"#,
-                        escape_html_attr(&expand_title)
-                    ));
+                    crate::util::push_parts(
+                        &mut out,
+                        &[
+                            r#"<div class="expand" title=""#,
+                            &escape_html_attr(&expand_title),
+                            r#"">"#,
+                        ],
+                    );
                     if stack.len() < 512 {
                         stack.push(Frame::CloseTags {
                             source: lower,
@@ -1259,13 +1296,7 @@ fn rewrite_confluence_html(input: &str) -> RewrittenConfluenceHtml {
                         })
                         .filter(|l| !l.is_empty());
                     out.push_str("<pre>");
-                    match lang {
-                        Some(l) => out.push_str(&format!(
-                            r#"<code class="language-{}">"#,
-                            escape_html_attr(&l)
-                        )),
-                        None => out.push_str("<code>"),
-                    }
+                    push_code_open(&mut out, lang.as_deref());
                     if stack.len() < 512 {
                         stack.push(Frame::CloseTags {
                             source: lower,
@@ -1432,15 +1463,7 @@ fn parse_syntaxhighlighter_brush(params: &str) -> Option<String> {
 fn clean_confluence_html_attrs(
     attrs: &[(std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>)],
 ) -> Vec<(Text, Text)> {
-    const NOISE_CLASSES: &[&str] = &[
-        "confluenceTable",
-        "confluenceTh",
-        "confluenceTd",
-        "confluenceTr",
-        "confluence-embedded-image",
-        "relative-table",
-        "wrapped",
-    ];
+    const NOISE_CLASSES: &str = "confluenceTable confluenceTh confluenceTd confluenceTr confluence-embedded-image relative-table wrapped";
     let mut out = Vec::with_capacity(attrs.len());
     for (k, v) in attrs {
         let lower = k.to_ascii_lowercase();
@@ -1453,7 +1476,11 @@ fn clean_confluence_html_attrs(
         if lower == "class" {
             let kept: Vec<&str> = v
                 .split_whitespace()
-                .filter(|cls| !NOISE_CLASSES.iter().any(|n| n.eq_ignore_ascii_case(cls)))
+                .filter(|cls| {
+                    !NOISE_CLASSES
+                        .split(' ')
+                        .any(|n| n.eq_ignore_ascii_case(cls))
+                })
                 .collect();
             if !kept.is_empty() {
                 out.push((

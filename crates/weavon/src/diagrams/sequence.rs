@@ -52,19 +52,19 @@ enum Event {
     FrameEnd,
 }
 
-/// The arrows, the longest first: text, stroke and head.
-const ARROWS: &[(&str, Stroke, Option<Marker>)] = &[
-    ("-->>", Stroke::Dashed, Some(Marker::Arrow)),
-    ("->>", Stroke::Solid, Some(Marker::Arrow)),
-    ("--x", Stroke::Dashed, Some(Marker::Cross)),
-    ("-x", Stroke::Solid, Some(Marker::Cross)),
-    ("--)", Stroke::Dashed, Some(Marker::Open)),
-    ("-)", Stroke::Solid, Some(Marker::Open)),
-    ("-->", Stroke::Dashed, None),
-    ("->", Stroke::Solid, None),
+/// The arrows, the longest first: text bytes, len, stroke and head.
+const ARROWS: &[([u8; 4], u8, Stroke, Option<Marker>)] = &[
+    (*b"-->>", 4, Stroke::Dashed, Some(Marker::Arrow)),
+    (*b"->> ", 3, Stroke::Solid, Some(Marker::Arrow)),
+    (*b"--x ", 3, Stroke::Dashed, Some(Marker::Cross)),
+    (*b"-x  ", 2, Stroke::Solid, Some(Marker::Cross)),
+    (*b"--) ", 3, Stroke::Dashed, Some(Marker::Open)),
+    (*b"-)  ", 2, Stroke::Solid, Some(Marker::Open)),
+    (*b"--> ", 3, Stroke::Dashed, None),
+    (*b"->  ", 2, Stroke::Solid, None),
 ];
 
-const FRAMES: &[&str] = &["alt", "opt", "loop", "par", "critical", "break", "rect"];
+const FRAMES: &str = "alt opt loop par critical break rect";
 
 struct Diagram {
     participants: Vec<Participant>,
@@ -166,7 +166,7 @@ pub(crate) fn render_sequence(
                     text: rest.to_owned(),
                 });
             }
-            word if FRAMES.contains(&word) => {
+            word if FRAMES.split(' ').any(|f| f == word) => {
                 frames += 1;
                 if frames > MAX_GROUPS {
                     return Err(fail(
@@ -267,16 +267,19 @@ fn parse_message(diagram: &mut Diagram, line: &str) -> crate::StrResult<Event> {
         }
         ARROWS
             .iter()
-            .find(|(arrow, _, _)| head.get(index..).is_some_and(|s| s.starts_with(arrow)))
-            .map(|arrow| (index, *arrow))
+            .find(|(arrow, len, _, _)| {
+                head.get(index..)
+                    .is_some_and(|s| s.as_bytes().starts_with(&arrow[..usize::from(*len)]))
+            })
+            .map(|&(_, len, stroke, marker)| (index, (usize::from(len), stroke, marker)))
     });
-    let Some((index, (arrow, stroke, marker))) = found else {
+    let Some((index, (arrow_len, stroke, marker))) = found else {
         let shown: String = line.chars().take(24).collect();
         return Err(format!("cannot read the statement '{shown}'").into());
     };
     let from = diagram.participant(head.get(..index).unwrap_or(""))?;
     let target = head
-        .get(index + arrow.len()..)
+        .get(index + arrow_len..)
         .unwrap_or("")
         .trim()
         .trim_start_matches(['+', '-'])

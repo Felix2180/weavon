@@ -211,10 +211,32 @@ fn extensions(cx: &Cx, value: &Value) -> Peek<(Extensions, Vec<Text>)> {
 /// and no URL. In compatibility mode it gives the error of Pandoc 3.13.
 fn math_method(cx: &Cx, value: &Value) -> Peek<HtmlMathMethod> {
     let (name, url) = match value {
-        Value::Table(table) => (
-            table.raw_get::<String>("method")?,
-            table.raw_get::<Option<String>>("url")?.unwrap_or_default(),
-        ),
+        Value::Table(table) => {
+            let method = match crate::push::raw_get_value(table, "method")? {
+                Value::String(s) => s.text().into_string(),
+                other => {
+                    return Err(mlua::Error::FromLuaConversionError {
+                        from: other.type_name(),
+                        to: "String".to_owned(),
+                        message: None,
+                    }
+                    .into());
+                }
+            };
+            let url = match crate::push::raw_get_value(table, "url")? {
+                Value::Nil => String::new(),
+                Value::String(s) => s.text().into_string(),
+                other => {
+                    return Err(mlua::Error::FromLuaConversionError {
+                        from: other.type_name(),
+                        to: "Option<String>".to_owned(),
+                        message: None,
+                    }
+                    .into());
+                }
+            };
+            (method, url)
+        }
         _ => (json_text(value)?, String::new()),
     };
     match name.as_str() {
@@ -228,7 +250,8 @@ fn math_method(cx: &Cx, value: &Value) -> Peek<HtmlMathMethod> {
         "katex" => Ok(HtmlMathMethod::KaTex(weavon_core::shared::text_owned(url))),
         "mathsvg" if url.is_empty() && is_native(cx) => Ok(HtmlMathMethod::MathSvg),
         _ => Err(PeekError::throw(format!(
-            "failed to decode: Unknown HTML math method {name}"
+            "failed to decode: Unknown HTML math method {}",
+            name
         ))),
     }
 }
@@ -244,7 +267,7 @@ fn is_native(cx: &Cx) -> bool {
 fn constructor_extensions(cx: &Cx, value: &Value) -> Peek<Option<Vec<Text>>> {
     match value {
         Value::Table(table) => {
-            let value = table.raw_get::<Value>("extensions")?;
+            let value = crate::push::raw_get_value(table, "extensions")?;
             if matches!(value, Value::Nil) {
                 Ok(None)
             } else {
@@ -327,10 +350,10 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
         let cache = ensure_cache(cx.lua, &data)?;
         if matches!(key.as_str(), EPUB_CHAPTER_LEVEL | SPLIT_LEVEL) {
             for alias in [EPUB_CHAPTER_LEVEL, SPLIT_LEVEL] {
-                cache.raw_set(alias, Value::Nil)?;
+                crate::push::raw_set_value(&cache, alias, Value::Nil)?;
             }
         }
-        cache.raw_set(key.as_str(), value)?;
+        crate::push::raw_set_value(&cache, key.as_str(), value)?;
         return Ok(Value::Nil);
     }
     let reader = data.borrow::<LuaReaderOptions>().ok();
@@ -355,7 +378,7 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
         }
         "get" => {
             let cache = ensure_cache(cx.lua, &data)?;
-            let cached: Value = cache.raw_get(key.as_str())?;
+            let cached = crate::push::raw_get_value(&cache, key.as_str())?;
             if !matches!(cached, Value::Nil) {
                 return Ok(cached);
             }
@@ -367,7 +390,7 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
             } else {
                 push_field(cx.lua, field, cx.max_depth)?
             };
-            cache.raw_set(key.as_str(), value.clone())?;
+            crate::push::raw_set_value(&cache, key.as_str(), value.clone())?;
             Ok(value)
         }
         "tostring" if read_only.is_some() => Err(PeekError::throw(

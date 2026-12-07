@@ -4,7 +4,7 @@
 //! holds each shape. The numbers have at most one decimal place, so the
 //! output bytes are the same on each platform.
 
-use std::fmt::Write as _;
+use crate::util::{cat3, push_parts, push_u64};
 
 /// The font size of the text, in pixels.
 pub(crate) const FONT_SIZE: f64 = 14.0;
@@ -24,27 +24,21 @@ pub(crate) const GROUP_FILL: &str = "#f8f8f8";
 /// The fill of a note.
 pub(crate) const NOTE_FILL: &str = "#fff8c4";
 
-/// Display wrapper that escapes text for XML content and attribute values.
-/// Braces get character references too, so MDX does not read them as expressions.
-pub(crate) struct Esc<'a>(pub(crate) &'a str);
-
-impl std::fmt::Display for Esc<'_> {
-    #[inline(never)]
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        for c in self.0.chars() {
-            match c {
-                '&' => f.write_str("&amp;")?,
-                '<' => f.write_str("&lt;")?,
-                '>' => f.write_str("&gt;")?,
-                '"' => f.write_str("&quot;")?,
-                '\'' => f.write_str("&#39;")?,
-                '{' => f.write_str("&#123;")?,
-                '}' => f.write_str("&#125;")?,
-                c if (c.is_control() && c != '\t') || matches!(c, '\u{FFFE}' | '\u{FFFF}') => {}
-                c => f.write_char(c)?,
-            }
+/// Appends XML-escaped text (including braces for MDX safety) without `core::fmt`.
+#[inline(never)]
+pub(crate) fn push_esc(out: &mut String, text: &str) {
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            '{' => out.push_str("&#123;"),
+            '}' => out.push_str("&#125;"),
+            c if (c.is_control() && c != '\t') || matches!(c, '\u{FFFE}' | '\u{FFFF}') => {}
+            c => out.push(c),
         }
-        Ok(())
     }
 }
 
@@ -52,35 +46,87 @@ impl std::fmt::Display for Esc<'_> {
 /// character references too, so MDX does not read them as expressions.
 #[cfg(test)]
 pub(crate) fn escape(text: &str) -> String {
-    Esc(text).to_string()
+    let mut out = String::with_capacity(text.len());
+    push_esc(&mut out, text);
+    out
 }
 
-/// Display wrapper for a number with at most one decimal place: `12`, `12.5`, `-3`.
-/// A value that is not finite gives `0`.
-#[derive(Clone, Copy)]
-pub(crate) struct Num(pub(crate) f64);
-
-impl std::fmt::Display for Num {
-    #[inline(never)]
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if !self.0.is_finite() {
-            return f.write_str("0");
-        }
-        let tenths = (self.0 * 10.0).round();
-        let tenths = if tenths == 0.0 { 0.0 } else { tenths };
-        if tenths % 10.0 == 0.0 {
-            write!(f, "{}", tenths / 10.0)
-        } else {
-            write!(f, "{:.1}", tenths / 10.0)
-        }
+/// Appends a number with at most one decimal place (`12`, `12.5`, `-3`, non-finite -> `0`).
+#[inline(never)]
+pub(crate) fn push_num(out: &mut String, value: f64) {
+    if !value.is_finite() {
+        out.push('0');
+        return;
     }
+    let tenths = (value * 10.0).round();
+    if tenths == 0.0 || !tenths.is_finite() {
+        out.push('0');
+        return;
+    }
+    let scaled = tenths as i64;
+    if scaled < 0 {
+        out.push('-');
+    }
+    let abs = scaled.unsigned_abs();
+    push_u64(out, abs / 10);
+    let frac = (abs % 10) as u8;
+    if frac != 0 {
+        out.push('.');
+        out.push(char::from(b'0' + frac));
+    }
+}
+
+/// Appends ` {name}="{val}"` for a numeric attribute.
+#[inline(never)]
+pub(crate) fn push_attr_num(out: &mut String, name: &str, val: f64) {
+    out.push(' ');
+    out.push_str(name);
+    out.push_str("=\"");
+    push_num(out, val);
+    out.push('"');
+}
+
+/// Appends ` {name}="{val}"` for a string attribute.
+#[inline(never)]
+pub(crate) fn push_attr_str(out: &mut String, name: &str, val: &str) {
+    push_parts(out, &[" ", name, "=\"", val, "\""]);
+}
+
+/// Appends the standard `<svg ...>` opening tag.
+#[inline(never)]
+pub(crate) fn push_svg_header(
+    out: &mut String,
+    vx: f64,
+    vy: f64,
+    width: f64,
+    height: f64,
+    label: &str,
+) {
+    out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"");
+    push_num(out, vx);
+    out.push(' ');
+    push_num(out, vy);
+    out.push(' ');
+    push_num(out, width);
+    out.push(' ');
+    push_num(out, height);
+    out.push('"');
+    push_attr_num(out, "width", width);
+    push_attr_num(out, "height", height);
+    out.push_str(" role=\"img\" aria-label=\"");
+    push_esc(out, label);
+    out.push_str("\" font-family=\"sans-serif\"");
+    push_attr_num(out, "font-size", FONT_SIZE);
+    out.push_str(">\n");
 }
 
 /// Writes a number with at most one decimal place: `12`, `12.5`, `-3`.
 /// A value that is not finite gives `0`.
 #[cfg(test)]
 pub(crate) fn num(value: f64) -> String {
-    Num(value).to_string()
+    let mut out = String::new();
+    push_num(&mut out, value);
+    out
 }
 
 /// Returns the estimated width of one line of text in pixels.
@@ -204,7 +250,7 @@ impl Svg {
     }
 
     fn marker_id(&self, marker: Marker) -> String {
-        format!("rd-{}-{}", self.ids, marker.name())
+        cat3("rd-", &self.ids, &cat3("-", marker.name(), ""))
     }
 
     fn include(&mut self, x: f64, y: f64) {
@@ -247,18 +293,16 @@ impl Svg {
         dashed: bool,
     ) {
         self.include_box(x, y, width, height);
-        let _ = write!(
-            self.body,
-            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"",
-            Num(x),
-            Num(y),
-            Num(width),
-            Num(height)
-        );
+        self.body.push_str("<rect");
+        push_attr_num(&mut self.body, "x", x);
+        push_attr_num(&mut self.body, "y", y);
+        push_attr_num(&mut self.body, "width", width);
+        push_attr_num(&mut self.body, "height", height);
         if radius > 0.0 {
-            let _ = write!(self.body, " rx=\"{}\"", Num(radius));
+            push_attr_num(&mut self.body, "rx", radius);
         }
-        let _ = write!(self.body, " fill=\"{fill}\" stroke=\"{stroke}\"");
+        push_attr_str(&mut self.body, "fill", fill);
+        push_attr_str(&mut self.body, "stroke", stroke);
         if dashed {
             self.body.push_str(" stroke-dasharray=\"4 3\"");
         }
@@ -269,27 +313,27 @@ impl Svg {
     #[inline(never)]
     pub(crate) fn circle(&mut self, cx: f64, cy: f64, r: f64, fill: &str, stroke: &str) {
         self.include_box(cx - r, cy - r, 2.0 * r, 2.0 * r);
-        let _ = writeln!(
-            self.body,
-            "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{fill}\" stroke=\"{stroke}\"/>",
-            Num(cx),
-            Num(cy),
-            Num(r)
-        );
+        self.body.push_str("<circle");
+        push_attr_num(&mut self.body, "cx", cx);
+        push_attr_num(&mut self.body, "cy", cy);
+        push_attr_num(&mut self.body, "r", r);
+        push_attr_str(&mut self.body, "fill", fill);
+        push_attr_str(&mut self.body, "stroke", stroke);
+        self.body.push_str("/>\n");
     }
 
     /// Adds an ellipse with center `(cx, cy)`.
     #[inline(never)]
     pub(crate) fn ellipse(&mut self, cx: f64, cy: f64, rx: f64, ry: f64, fill: &str) {
         self.include_box(cx - rx, cy - ry, 2.0 * rx, 2.0 * ry);
-        let _ = writeln!(
-            self.body,
-            "<ellipse cx=\"{}\" cy=\"{}\" rx=\"{}\" ry=\"{}\" fill=\"{fill}\" stroke=\"{STROKE}\"/>",
-            Num(cx),
-            Num(cy),
-            Num(rx),
-            Num(ry)
-        );
+        self.body.push_str("<ellipse");
+        push_attr_num(&mut self.body, "cx", cx);
+        push_attr_num(&mut self.body, "cy", cy);
+        push_attr_num(&mut self.body, "rx", rx);
+        push_attr_num(&mut self.body, "ry", ry);
+        push_attr_str(&mut self.body, "fill", fill);
+        push_attr_str(&mut self.body, "stroke", STROKE);
+        self.body.push_str("/>\n");
     }
 
     /// Adds a closed polygon.
@@ -303,20 +347,29 @@ impl Svg {
         for &(x, y) in points {
             self.include(x, y);
         }
-        let _ = writeln!(
-            self.body,
-            "<polygon points=\"{}\" fill=\"{fill}\" stroke=\"{stroke}\"/>",
-            point_list(points)
-        );
+        self.body.push_str("<polygon points=\"");
+        push_point_list(&mut self.body, points);
+        self.body.push('"');
+        push_attr_str(&mut self.body, "fill", fill);
+        push_attr_str(&mut self.body, "stroke", stroke);
+        self.body.push_str("/>\n");
     }
 
     /// Adds a path with SVG path data. `bounds` gives the box that the
     /// path covers.
     pub(crate) fn raw_path(&mut self, data: &str, fill: &str, bounds: (f64, f64, f64, f64)) {
         self.include_box(bounds.0, bounds.1, bounds.2, bounds.3);
-        let _ = writeln!(
-            self.body,
-            "<path d=\"{data}\" fill=\"{fill}\" stroke=\"{STROKE}\"/>"
+        push_parts(
+            &mut self.body,
+            &[
+                "<path d=\"",
+                data,
+                "\" fill=\"",
+                fill,
+                "\" stroke=\"",
+                STROKE,
+                "\"/>\n",
+            ],
         );
     }
 
@@ -334,17 +387,19 @@ impl Svg {
         for &(x, y) in points {
             self.include(x, y);
         }
-        let mut data = String::new();
+        self.body.push_str("<path d=\"");
         for (index, &(x, y)) in points.iter().enumerate() {
-            let command = if index == 0 { 'M' } else { 'L' };
-            let _ = write!(data, "{}{} {}", command, Num(x), Num(y));
-            if index + 1 < points.len() {
-                data.push(' ');
+            if index > 0 {
+                self.body.push(' ');
             }
+            self.body.push(if index == 0 { 'M' } else { 'L' });
+            push_num(&mut self.body, x);
+            self.body.push(' ');
+            push_num(&mut self.body, y);
         }
-        let _ = write!(
-            self.body,
-            "<path d=\"{data}\" fill=\"none\" stroke=\"{STROKE}\""
+        push_parts(
+            &mut self.body,
+            &["\" fill=\"none\" stroke=\"", STROKE, "\""],
         );
         match stroke {
             Stroke::Solid => self.body.push_str(" stroke-width=\"1.5\""),
@@ -357,7 +412,7 @@ impl Svg {
             if let Some(marker) = marker {
                 self.markers[marker as usize] = true;
                 let id = self.marker_id(marker);
-                let _ = write!(self.body, " {attribute}=\"url(#{id})\"");
+                push_parts(&mut self.body, &[" ", attribute, "=\"url(#", &id, ")\""]);
             }
         }
         self.body.push_str("/>\n");
@@ -379,14 +434,12 @@ impl Svg {
     ) {
         self.include(from.0, from.1);
         self.include(to.0, to.1);
-        let _ = write!(
-            self.body,
-            "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{stroke}\"",
-            Num(from.0),
-            Num(from.1),
-            Num(to.0),
-            Num(to.1)
-        );
+        self.body.push_str("<line");
+        push_attr_num(&mut self.body, "x1", from.0);
+        push_attr_num(&mut self.body, "y1", from.1);
+        push_attr_num(&mut self.body, "x2", to.0);
+        push_attr_num(&mut self.body, "y2", to.1);
+        push_attr_str(&mut self.body, "stroke", stroke);
         if dashed {
             self.body.push_str(" stroke-dasharray=\"4 4\"");
         }
@@ -409,32 +462,26 @@ impl Svg {
             Anchor::Middle => "middle",
             Anchor::End => "end",
         };
-        let _ = write!(
-            self.body,
-            "<text x=\"{}\" y=\"{}\" text-anchor=\"{anchor}\" dominant-baseline=\"central\"",
-            Num(x),
-            Num(first)
-        );
+        self.body.push_str("<text");
+        push_attr_num(&mut self.body, "x", x);
+        push_attr_num(&mut self.body, "y", first);
+        push_attr_str(&mut self.body, "text-anchor", anchor);
+        self.body.push_str(" dominant-baseline=\"central\"");
         if bold {
             self.body.push_str(" font-weight=\"bold\"");
         }
         self.body.push('>');
         if lines.len() <= 1 {
-            let _ = write!(
-                self.body,
-                "{}",
-                Esc(lines.first().map_or("", String::as_str))
-            );
+            push_esc(&mut self.body, lines.first().map_or("", String::as_str));
         } else {
             for (index, line) in lines.iter().enumerate() {
                 let dy = if index == 0 { 0.0 } else { LINE_HEIGHT };
-                let _ = write!(
-                    self.body,
-                    "<tspan x=\"{}\" dy=\"{}\">{}</tspan>",
-                    Num(x),
-                    Num(dy),
-                    Esc(line)
-                );
+                self.body.push_str("<tspan");
+                push_attr_num(&mut self.body, "x", x);
+                push_attr_num(&mut self.body, "dy", dy);
+                self.body.push('>');
+                push_esc(&mut self.body, line);
+                self.body.push_str("</tspan>");
             }
         }
         self.body.push_str("</text>\n");
@@ -468,20 +515,22 @@ impl Svg {
             Anchor::Middle => "middle",
             Anchor::End => "end",
         };
-        let _ = write!(
-            self.body,
-            "<text x=\"{}\" y=\"{}\" text-anchor=\"{anchor}\" dominant-baseline=\"central\" font-size=\"{}\" fill=\"{fill}\"",
-            Num(x),
-            Num(y),
-            Num(font_size)
-        );
+        self.body.push_str("<text");
+        push_attr_num(&mut self.body, "x", x);
+        push_attr_num(&mut self.body, "y", y);
+        push_attr_str(&mut self.body, "text-anchor", anchor);
+        self.body.push_str(" dominant-baseline=\"central\"");
+        push_attr_num(&mut self.body, "font-size", font_size);
+        push_attr_str(&mut self.body, "fill", fill);
         if bold {
             self.body.push_str(" font-weight=\"bold\"");
         }
         if italic {
             self.body.push_str(" font-style=\"italic\"");
         }
-        let _ = writeln!(self.body, ">{}</text>", Esc(text));
+        self.body.push('>');
+        push_esc(&mut self.body, text);
+        self.body.push_str("</text>\n");
     }
 
     /// Adds the shapes of another drawing after the shapes of this one.
@@ -511,74 +560,37 @@ impl Svg {
         let width = (max.0 + MARGIN).ceil() - x;
         let height = (max.1 + MARGIN).ceil() - y;
         if !(width <= MAX_CANVAS && height <= MAX_CANVAS) {
-            return Err(
-                format!("the drawing is larger than {MAX_CANVAS} pixels (the size limit)").into(),
-            );
+            return Err("the drawing is larger than 16384 pixels (the size limit)".into());
         }
         let mut out = String::with_capacity(self.body.len() + 1024);
-        let _ = writeln!(
-            out,
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{} {} {} {}\" width=\"{}\" height=\"{}\" role=\"img\" aria-label=\"{}\" font-family=\"sans-serif\" font-size=\"{}\">",
-            Num(x),
-            Num(y),
-            Num(width),
-            Num(height),
-            Num(width),
-            Num(height),
-            Esc(label),
-            Num(FONT_SIZE)
-        );
+        push_svg_header(&mut out, x, y, width, height, label);
         if self.markers.iter().any(|used| *used) {
-            const MARKER_DEFS: [(Marker, &str); Marker::COUNT] = [
-                (
-                    Marker::Arrow,
-                    "viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" markerWidth=\"8\" markerHeight=\"8\" orient=\"auto-start-reverse\"><path d=\"M0 0 L10 5 L0 10 z\" fill=\"#333333\"/>",
-                ),
-                (
-                    Marker::Open,
-                    "viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" markerWidth=\"8\" markerHeight=\"8\" orient=\"auto-start-reverse\"><path d=\"M0 0 L10 5 L0 10\" fill=\"none\" stroke=\"#333333\"/>",
-                ),
-                (
-                    Marker::Cross,
-                    "viewBox=\"0 0 10 10\" refX=\"5\" refY=\"5\" markerWidth=\"8\" markerHeight=\"8\" orient=\"auto\"><path d=\"M0 0 L10 10 M10 0 L0 10\" stroke=\"#333333\" stroke-width=\"2\"/>",
-                ),
-                (
-                    Marker::HollowTriangle,
-                    "viewBox=\"0 0 12 12\" refX=\"11\" refY=\"6\" markerWidth=\"10\" markerHeight=\"10\" orient=\"auto-start-reverse\"><path d=\"M1 1 L11 6 L1 11 z\" fill=\"#ffffff\" stroke=\"#333333\" stroke-width=\"1.3\"/>",
-                ),
-                (
-                    Marker::FilledDiamond,
-                    "viewBox=\"0 0 14 10\" refX=\"13\" refY=\"5\" markerWidth=\"12\" markerHeight=\"9\" orient=\"auto-start-reverse\"><path d=\"M1 5 L7 1 L13 5 L7 9 z\" fill=\"#333333\" stroke=\"#333333\" stroke-width=\"1\"/>",
-                ),
-                (
-                    Marker::HollowDiamond,
-                    "viewBox=\"0 0 14 10\" refX=\"13\" refY=\"5\" markerWidth=\"12\" markerHeight=\"9\" orient=\"auto-start-reverse\"><path d=\"M1 5 L7 1 L13 5 L7 9 z\" fill=\"#ffffff\" stroke=\"#333333\" stroke-width=\"1.2\"/>",
-                ),
-                (
-                    Marker::ErOnlyOne,
-                    "viewBox=\"0 0 18 14\" refX=\"18\" refY=\"7\" markerWidth=\"14\" markerHeight=\"11\" orient=\"auto-start-reverse\"><path d=\"M10 2 L10 12 M14 2 L14 12\" fill=\"none\" stroke=\"#333333\" stroke-width=\"1.4\"/>",
-                ),
-                (
-                    Marker::ErZeroOrOne,
-                    "viewBox=\"0 0 18 14\" refX=\"18\" refY=\"7\" markerWidth=\"14\" markerHeight=\"11\" orient=\"auto-start-reverse\"><circle cx=\"6\" cy=\"7\" r=\"3.2\" fill=\"#ffffff\" stroke=\"#333333\" stroke-width=\"1.4\"/><path d=\"M13 2 L13 12\" fill=\"none\" stroke=\"#333333\" stroke-width=\"1.4\"/>",
-                ),
-                (
-                    Marker::ErOneOrMany,
-                    "viewBox=\"0 0 18 14\" refX=\"18\" refY=\"7\" markerWidth=\"14\" markerHeight=\"11\" orient=\"auto-start-reverse\"><path d=\"M6 2 L6 12 M8 7 L18 2 M8 7 L18 7 M8 7 L18 12\" fill=\"none\" stroke=\"#333333\" stroke-width=\"1.4\"/>",
-                ),
-                (
-                    Marker::ErZeroOrMany,
-                    "viewBox=\"0 0 18 14\" refX=\"18\" refY=\"7\" markerWidth=\"14\" markerHeight=\"11\" orient=\"auto-start-reverse\"><circle cx=\"4.5\" cy=\"7\" r=\"3.2\" fill=\"#ffffff\" stroke=\"#333333\" stroke-width=\"1.4\"/><path d=\"M8.5 7 L18 2 M8.5 7 L18 7 M8.5 7 L18 12\" fill=\"none\" stroke=\"#333333\" stroke-width=\"1.4\"/>",
-                ),
+            const ALL_MARKERS: [Marker; Marker::COUNT] = [
+                Marker::Arrow,
+                Marker::Open,
+                Marker::Cross,
+                Marker::HollowTriangle,
+                Marker::FilledDiamond,
+                Marker::HollowDiamond,
+                Marker::ErOnlyOne,
+                Marker::ErZeroOrOne,
+                Marker::ErOneOrMany,
+                Marker::ErZeroOrMany,
             ];
             out.push_str("<defs>\n");
-            for (marker, body) in MARKER_DEFS {
+            for marker in ALL_MARKERS {
                 if self.markers[marker as usize] {
-                    let _ = writeln!(
-                        out,
-                        "<marker id=\"rd-{}-{}\" {body}</marker>",
-                        self.ids,
-                        marker.name()
+                    push_parts(
+                        &mut out,
+                        &[
+                            "<marker id=\"rd-",
+                            &self.ids,
+                            "-",
+                            marker.name(),
+                            "\" ",
+                            marker_body(marker),
+                            "</marker>\n",
+                        ],
                     );
                 }
             }
@@ -590,13 +602,48 @@ impl Svg {
     }
 }
 
-fn point_list(points: &[(f64, f64)]) -> String {
-    let mut out = String::new();
+fn marker_body(marker: Marker) -> &'static str {
+    match marker {
+        Marker::Arrow => {
+            "viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" markerWidth=\"8\" markerHeight=\"8\" orient=\"auto-start-reverse\"><path d=\"M0 0 L10 5 L0 10 z\" fill=\"#333333\"/>"
+        }
+        Marker::Open => {
+            "viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" markerWidth=\"8\" markerHeight=\"8\" orient=\"auto-start-reverse\"><path d=\"M0 0 L10 5 L0 10\" fill=\"none\" stroke=\"#333333\"/>"
+        }
+        Marker::Cross => {
+            "viewBox=\"0 0 10 10\" refX=\"5\" refY=\"5\" markerWidth=\"8\" markerHeight=\"8\" orient=\"auto\"><path d=\"M0 0 L10 10 M10 0 L0 10\" stroke=\"#333333\" stroke-width=\"2\"/>"
+        }
+        Marker::HollowTriangle => {
+            "viewBox=\"0 0 12 12\" refX=\"11\" refY=\"6\" markerWidth=\"10\" markerHeight=\"10\" orient=\"auto-start-reverse\"><path d=\"M1 1 L11 6 L1 11 z\" fill=\"#ffffff\" stroke=\"#333333\" stroke-width=\"1.3\"/>"
+        }
+        Marker::FilledDiamond => {
+            "viewBox=\"0 0 14 10\" refX=\"13\" refY=\"5\" markerWidth=\"12\" markerHeight=\"9\" orient=\"auto-start-reverse\"><path d=\"M1 5 L7 1 L13 5 L7 9 z\" fill=\"#333333\" stroke=\"#333333\" stroke-width=\"1\"/>"
+        }
+        Marker::HollowDiamond => {
+            "viewBox=\"0 0 14 10\" refX=\"13\" refY=\"5\" markerWidth=\"12\" markerHeight=\"9\" orient=\"auto-start-reverse\"><path d=\"M1 5 L7 1 L13 5 L7 9 z\" fill=\"#ffffff\" stroke=\"#333333\" stroke-width=\"1.2\"/>"
+        }
+        Marker::ErOnlyOne => {
+            "viewBox=\"0 0 18 14\" refX=\"18\" refY=\"7\" markerWidth=\"14\" markerHeight=\"11\" orient=\"auto-start-reverse\"><path d=\"M10 2 L10 12 M14 2 L14 12\" fill=\"none\" stroke=\"#333333\" stroke-width=\"1.4\"/>"
+        }
+        Marker::ErZeroOrOne => {
+            "viewBox=\"0 0 18 14\" refX=\"18\" refY=\"7\" markerWidth=\"14\" markerHeight=\"11\" orient=\"auto-start-reverse\"><circle cx=\"6\" cy=\"7\" r=\"3.2\" fill=\"#ffffff\" stroke=\"#333333\" stroke-width=\"1.4\"/><path d=\"M13 2 L13 12\" fill=\"none\" stroke=\"#333333\" stroke-width=\"1.4\"/>"
+        }
+        Marker::ErOneOrMany => {
+            "viewBox=\"0 0 18 14\" refX=\"18\" refY=\"7\" markerWidth=\"14\" markerHeight=\"11\" orient=\"auto-start-reverse\"><path d=\"M6 2 L6 12 M8 7 L18 2 M8 7 L18 7 M8 7 L18 12\" fill=\"none\" stroke=\"#333333\" stroke-width=\"1.4\"/>"
+        }
+        Marker::ErZeroOrMany => {
+            "viewBox=\"0 0 18 14\" refX=\"18\" refY=\"7\" markerWidth=\"14\" markerHeight=\"11\" orient=\"auto-start-reverse\"><circle cx=\"4.5\" cy=\"7\" r=\"3.2\" fill=\"#ffffff\" stroke=\"#333333\" stroke-width=\"1.4\"/><path d=\"M8.5 7 L18 2 M8.5 7 L18 7 M8.5 7 L18 12\" fill=\"none\" stroke=\"#333333\" stroke-width=\"1.4\"/>"
+        }
+    }
+}
+
+fn push_point_list(out: &mut String, points: &[(f64, f64)]) {
     for (i, &(x, y)) in points.iter().enumerate() {
         if i > 0 {
             out.push(' ');
         }
-        let _ = write!(out, "{},{}", Num(x), Num(y));
+        push_num(out, x);
+        out.push(',');
+        push_num(out, y);
     }
-    out
 }

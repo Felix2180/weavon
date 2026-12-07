@@ -243,18 +243,24 @@ pub fn start_preview(config: PreviewConfig) -> io::Result<PreviewHandle> {
         stop,
         Arc::new(move |stream| handler_state.connection(stream)),
     )?;
-    let watcher = state.config.input.is_some().then(|| {
+    let watcher = if state.config.input.is_some() {
         let state = Arc::clone(&state);
-        thread::spawn(move || {
-            while !state.stop.load(Ordering::Acquire) {
-                thread::sleep(Duration::from_millis(100));
-                if state.stamps() != stamps {
-                    stamps = state.rebuild();
-                    state.reload();
+        Some(crate::spawn_boxed(
+            None,
+            None,
+            Box::new(move || {
+                while !state.stop.load(Ordering::Acquire) {
+                    thread::sleep(Duration::from_millis(100));
+                    if state.stamps() != stamps {
+                        stamps = state.rebuild();
+                        state.reload();
+                    }
                 }
-            }
-        })
-    });
+            }),
+        )?)
+    } else {
+        None
+    };
     Ok(PreviewHandle {
         serve: Some(serve),
         state,
@@ -356,7 +362,7 @@ impl State {
         if let Some(input) = &self.config.input {
             let page = match std::fs::read(input) {
                 Ok(bytes) => self.render(&input.to_string_lossy(), &bytes),
-                Err(error) => error_page(&format!("{}: {error}", input.display())),
+                Err(error) => error_page(&format!("{}: {}", input.display(), error)),
             };
             self.set_page(page);
         }
@@ -446,8 +452,9 @@ impl State {
     fn reload(&self) {
         let version = self.version.fetch_add(1, Ordering::AcqRel) + 1;
         let message = format!(
-            r#"{{"type":"reload","format":"{}","version":{version}}}"#,
-            self.config.format.name()
+            "{{\"type\":\"reload\",\"format\":\"{}\",\"version\":{}}}",
+            self.config.format.name(),
+            version
         );
         self.broadcast(None, message.as_bytes());
         self.broadcast_sse("reload", &message, SseChannel::All);
@@ -565,7 +572,7 @@ impl State {
 
     fn handle_sync_post(&self, body: &[u8]) -> Result<String, String> {
         let tape = JsonTape::parse_with_max_values(body, MAX_SYNC_JSON_VALUES)
-            .map_err(|err| format!("malformed JSON: {err}"))?;
+            .map_err(|err| format!("malformed JSON: {}", err))?;
         let root = tape.root();
         if !root.is_object() {
             return Err("expected a JSON object".to_owned());
@@ -614,7 +621,7 @@ impl State {
 
     fn handle_cursor_post(&self, body: &[u8]) -> Result<String, String> {
         let tape = JsonTape::parse_with_max_values(body, MAX_SYNC_JSON_VALUES)
-            .map_err(|err| format!("malformed JSON: {err}"))?;
+            .map_err(|err| format!("malformed JSON: {}", err))?;
         let root = tape.root();
         if !root.is_object() {
             return Err("expected a JSON object".to_owned());
@@ -853,7 +860,7 @@ impl State {
             let ready = sse::event(
                 Some("connected"),
                 None,
-                &format!(r#"{{"version":{}}}"#, self.version.load(Ordering::Acquire)),
+                &format!("{{\"version\":{}}}", self.version.load(Ordering::Acquire)),
             );
             if sse::write_stream_head(&mut out, &[("X-Content-Type-Options", "nosniff")]).is_err()
                 || out.write_all(ready.as_bytes()).is_err()
@@ -1017,7 +1024,7 @@ fn escape(text: &str) -> String {
 
 fn error_page(message: &str) -> Page {
     Page {
-        body: format!(r#"<pre class="wv-error">{}</pre>"#, escape(message)),
+        body: format!("<pre class=\"wv-error\">{}</pre>", escape(message)),
         ..Page::default()
     }
 }
@@ -1088,7 +1095,7 @@ impl AnnotationQueues {
         let idx = self.next_id;
         self.next_id += 1;
         if attr_id.is_empty() {
-            format!("wv-block-{idx}")
+            format!("wv-block-{}", idx)
         } else {
             attr_id.to_owned()
         }
@@ -1628,11 +1635,11 @@ fn inject_source_attributes(html: &str, queues: &mut AnnotationQueues) -> String
             let prefix_len = 1 + (trimmed.as_ptr() as usize - inner.as_ptr() as usize) + name_end;
             out.push_str(&tag_slice[..prefix_len]);
             out.push_str(&format!(
-                r#" data-source-line="{}" data-source-line-end="{}""#,
+                " data-source-line=\"{}\" data-source-line-end=\"{}\"",
                 ann.start_line, ann.end_line
             ));
             if is_heading {
-                out.push_str(&format!(r#" data-wv-line="{}""#, ann.start_line));
+                out.push_str(&format!(" data-wv-line=\"{}\"", ann.start_line));
             }
             out.push_str(&tag_slice[prefix_len..]);
         } else {
@@ -1666,11 +1673,12 @@ fn annotate_headings_fallback(html: &str, source: &str) -> (String, Vec<SourceMa
         {
             out.push(char::from(level));
             out.push_str(&format!(
-                r#" data-source-line="{line}" data-source-line-end="{line}" data-wv-line="{line}""#
+                " data-source-line=\"{}\" data-source-line-end=\"{}\" data-wv-line=\"{}\"",
+                line, line, line
             ));
             rest = &rest[1..];
             entries.push(SourceMapEntry {
-                id: format!("wv-block-{idx}"),
+                id: format!("wv-block-{}", idx),
                 kind: "heading",
                 tag: heading_tag(i64::from(level - b'0')),
                 start_line: line,

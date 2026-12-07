@@ -10,6 +10,27 @@ mod plan;
 mod reader;
 mod staging;
 
+pub(crate) mod cold_tables {
+    use std::ops::Range;
+    use std::sync::OnceLock;
+
+    include!(concat!(env!("OUT_DIR"), "/cold_tables.rs"));
+
+    const BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cold_tables.zlib"));
+
+    #[inline(never)]
+    pub(crate) fn bytes(range: Range<usize>) -> &'static [u8] {
+        static RAW: OnceLock<Vec<u8>> = OnceLock::new();
+        let raw = RAW.get_or_init(|| weavon_data::inflate_zlib(BLOB).unwrap_or_default());
+        raw.get(range).unwrap_or_default()
+    }
+
+    #[inline(never)]
+    pub(crate) fn text(range: Range<usize>) -> &'static str {
+        std::str::from_utf8(bytes(range)).unwrap_or_default()
+    }
+}
+
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 

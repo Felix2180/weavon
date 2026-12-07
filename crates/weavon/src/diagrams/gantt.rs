@@ -392,9 +392,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, m as u32, d as u32)
 }
 
-const MONTH_ABBR: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
+const MONTH_ABBR: &str = "JanFebMarAprMayJunJulAugSepOctNovDec";
 
 fn format_tick_day(day: f64, is_calendar: bool, axis_format: Option<&str>) -> String {
     let clamped_day = if day.is_finite() {
@@ -407,10 +405,8 @@ fn format_tick_day(day: f64, is_calendar: bool, axis_format: Option<&str>) -> St
         return format!("Day {clamped_day}");
     }
     let (year, month, d) = civil_from_days(clamped_day);
-    let mon_name = MONTH_ABBR
-        .get(month.saturating_sub(1) as usize)
-        .copied()
-        .unwrap_or("Jan");
+    let m_off = (month.saturating_sub(1) as usize).saturating_mul(3);
+    let mon_name = MONTH_ABBR.get(m_off..m_off + 3).unwrap_or("Jan");
     if let Some(fmt) = axis_format {
         return fmt
             .replace("%Y", &format!("{year:04}"))

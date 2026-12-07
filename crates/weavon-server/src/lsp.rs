@@ -14,7 +14,6 @@ use std::collections::VecDeque;
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use weavon::ast::json::JsonValue;
@@ -284,7 +283,7 @@ impl Lines<'_> {
     /// Returns an LSP text edit.
     fn edit(&self, start: usize, end: usize, new_text: &str) -> String {
         format!(
-            r#"{{"range":{},"newText":{}}}"#,
+            "{{\"range\":{},\"newText\":{}}}",
             self.range(start, end),
             json_str(new_text)
         )
@@ -534,39 +533,43 @@ pub fn serve_lsp(
 ) -> io::Result<i32> {
     let shared = Arc::new((Mutex::new(Shared::default()), Condvar::new()));
     let reader_shared = Arc::clone(&shared);
-    thread::spawn(move || {
-        let (state, ready) = &*reader_shared;
-        let mut input = BufReader::new(input);
-        let mut reader = FrameReader::new(&mut input, Some(Framing::Headers));
-        while let Ok(Some(frame)) = reader.read_frame() {
-            let (cancel, ids) = scan(&frame);
-            let mut state = lock(state);
-            match cancel {
-                Some(id) => match &state.current {
-                    Some((current, token)) if *current == id => token.cancel(),
-                    _ if !state.cancelled.contains(&id)
-                        && state.frames.iter().any(|q| q.ids.contains(&id)) =>
-                    {
-                        state.cancelled.push(id);
+    let _ = crate::spawn_boxed(
+        None,
+        None,
+        Box::new(move || {
+            let (state, ready) = &*reader_shared;
+            let mut input = BufReader::new(input);
+            let mut reader = FrameReader::new(&mut input, Some(Framing::Headers));
+            while let Ok(Some(frame)) = reader.read_frame() {
+                let (cancel, ids) = scan(&frame);
+                let mut state = lock(state);
+                match cancel {
+                    Some(id) => match &state.current {
+                        Some((current, token)) if *current == id => token.cancel(),
+                        _ if !state.cancelled.contains(&id)
+                            && state.frames.iter().any(|q| q.ids.contains(&id)) =>
+                        {
+                            state.cancelled.push(id);
+                        }
+                        _ => {}
+                    },
+                    None => {
+                        while !state.frames.is_empty()
+                            && (state.frames.len() >= MAX_QUEUED
+                                || state.bytes + frame.len() > MAX_QUEUED_BYTES)
+                        {
+                            state = ready.wait(state).unwrap_or_else(|e| e.into_inner());
+                        }
+                        state.bytes += frame.len();
+                        state.frames.push_back(Queued { bytes: frame, ids });
                     }
-                    _ => {}
-                },
-                None => {
-                    while !state.frames.is_empty()
-                        && (state.frames.len() >= MAX_QUEUED
-                            || state.bytes + frame.len() > MAX_QUEUED_BYTES)
-                    {
-                        state = ready.wait(state).unwrap_or_else(|e| e.into_inner());
-                    }
-                    state.bytes += frame.len();
-                    state.frames.push_back(Queued { bytes: frame, ids });
                 }
+                ready.notify_all();
             }
+            lock(state).done = true;
             ready.notify_all();
-        }
-        lock(state).done = true;
-        ready.notify_all();
-    });
+        }),
+    )?;
     let mut lsp = Lsp {
         docs: Vec::new(),
         utf8: false,
@@ -747,7 +750,7 @@ impl Lsp<'_> {
                 self.docs.retain(|(u, _)| u != uri);
                 notices.push(rpc::notification(
                     "textDocument/publishDiagnostics",
-                    &format!(r#"{{"uri":{},"diagnostics":[]}}"#, json_str(uri)),
+                    &format!("{{\"uri\":{},\"diagnostics\":[]}}", json_str(uri)),
                 ));
                 return;
             }
@@ -833,9 +836,13 @@ impl Lsp<'_> {
                         .map(|p| p.to_string_lossy().into_owned()),
                     check_local_files: path.is_some(),
                     known_citations: (!bib.is_empty()).then(|| {
-                        bib.iter()
-                            .flat_map(|(_, entries)| entries.iter().map(|e| e.key.clone()))
-                            .collect()
+                        let mut keys = std::collections::BTreeSet::new();
+                        for (_, entries) in &bib {
+                            for e in entries {
+                                keys.insert(e.key.clone());
+                            }
+                        }
+                        keys
                     }),
                     ..LintOptions::default()
                 };
@@ -874,7 +881,7 @@ impl Lsp<'_> {
             .map(|d| diagnostic(d, &lines))
             .collect();
         let params = format!(
-            r#"{{"uri":{},"diagnostics":[{}]}}"#,
+            "{{\"uri\":{},\"diagnostics\":[{}]}}",
             json_str(uri),
             items.join(",")
         );
@@ -919,7 +926,8 @@ impl Lsp<'_> {
             self.roots = roots;
             let encoding = if self.utf8 { "utf-8" } else { "utf-16" };
             return Ok(format!(
-                r#"{{"capabilities":{{"positionEncoding":"{encoding}","textDocumentSync":{{"openClose":true,"change":1,"save":true}},"documentSymbolProvider":true,"definitionProvider":true,"referencesProvider":true,"hoverProvider":true,"completionProvider":{{"triggerCharacters":["@",":","_","."]}},"documentFormattingProvider":true,"codeActionProvider":{{"codeActionKinds":["quickfix"]}}}},"serverInfo":{{"name":"weavon","version":"{}"}}}}"#,
+                "{{\"capabilities\":{{\"positionEncoding\":\"{}\",\"textDocumentSync\":{{\"openClose\":true,\"change\":1,\"save\":true}},\"documentSymbolProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true,\"hoverProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\"@\",\":\",\"_\",\".\"]}},\"documentFormattingProvider\":true,\"codeActionProvider\":{{\"codeActionKinds\":[\"quickfix\"]}}}},\"serverInfo\":{{\"name\":\"weavon\",\"version\":\"{}\"}}}}",
+                encoding,
                 weavon::WEAVON_VERSION
             ));
         }
@@ -980,7 +988,7 @@ impl Lsp<'_> {
                             && !after.is_some_and(|c| key_char(c) && !".:,".contains(c))
                         {
                             out.push(format!(
-                                r#"{{"uri":{},"range":{}}}"#,
+                                "{{\"uri\":{},\"range\":{}}}",
                                 json_str(uri),
                                 lines.range(found - 1, found + key.len())
                             ));
@@ -995,7 +1003,7 @@ impl Lsp<'_> {
                     || "null".to_owned(),
                     |value| {
                         format!(
-                            r#"{{"contents":{{"kind":"markdown","value":{}}},"range":{}}}"#,
+                            "{{\"contents\":{{\"kind\":\"markdown\",\"value\":{}}},\"range\":{}}}",
                             json_str(&value),
                             lines.range(start, end)
                         )
@@ -1194,7 +1202,7 @@ impl Lsp<'_> {
                 )
             })
             .collect();
-        format!(r#"{{"isIncomplete":false,"items":[{}]}}"#, items.join(","))
+        format!("{{\"isIncomplete\":false,\"items\":[{}]}}", items.join(","))
     }
 }
 

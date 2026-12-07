@@ -1030,15 +1030,25 @@ fn draw_node(svg: &mut Svg, node: &Node, x: f64, y: f64, width: f64, height: f64
             let ry = 6.0;
             let right = left + width;
             let bottom = top + height;
-            let data = format!(
-                "M{l} {t1} A{rx} {ry} 0 0 1 {r} {t1} L{r} {b1} A{rx} {ry} 0 0 1 {l} {b1} Z M{l} {t1} A{rx} {ry} 0 0 0 {r} {t1}",
-                l = super::svg::Num(left),
-                r = super::svg::Num(right),
-                t1 = super::svg::Num(top + ry),
-                b1 = super::svg::Num(bottom - ry),
-                rx = super::svg::Num(width / 2.0),
-                ry = super::svg::Num(ry),
-            );
+            let mut data = String::with_capacity(96);
+            let mut push_pt = |cmd: &str, px: f64, py: f64| {
+                data.push_str(cmd);
+                super::svg::push_num(&mut data, px);
+                data.push(' ');
+                super::svg::push_num(&mut data, py);
+            };
+            let t1 = top + ry;
+            let b1 = bottom - ry;
+            let rx = width / 2.0;
+            push_pt("M", left, t1);
+            push_pt(" A", rx, ry);
+            push_pt(" 0 0 1 ", right, t1);
+            push_pt(" L", right, b1);
+            push_pt(" A", rx, ry);
+            push_pt(" 0 0 1 ", left, b1);
+            push_pt(" Z M", left, t1);
+            push_pt(" A", rx, ry);
+            push_pt(" 0 0 0 ", right, t1);
             svg.raw_path(&data, NODE_FILL, (left, top, width, height));
         }
     }

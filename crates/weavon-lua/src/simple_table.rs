@@ -90,7 +90,7 @@ fn get_field(lua: &Lua, data: &AnyUserData, key: &Value) -> Peek<Value> {
         return Ok(Value::Nil);
     };
     let fields = ensure_cache(lua, data)?;
-    let cached = fields.raw_get::<Value>(key.clone())?;
+    let cached = crate::push::raw_get_value_key(&fields, key.clone())?;
     if !matches!(cached, Value::Nil) {
         return Ok(cached);
     }
@@ -105,7 +105,7 @@ fn get_field(lua: &Lua, data: &AnyUserData, key: &Value) -> Peek<Value> {
         b"rows" => push::list(lua, &table.rows, |lua, row| push_cells(lua, row))?,
         _ => return Ok(Value::Nil),
     };
-    fields.raw_set(key.clone(), value.clone())?;
+    crate::push::raw_set_value_key(&fields, key.clone(), value.clone())?;
     Ok(value)
 }
 
@@ -263,7 +263,11 @@ fn property(call: &Call) -> Peek<Value> {
             (b"t", "get") => return Ok(push::text(call.cx.lua, "SimpleTable")?),
             (b"t", _) => return Err(PeekError::throw("'t' is a read-only property.".into())),
             (b"caption" | b"aligns" | b"widths" | b"headers" | b"rows", "set") => {
-                ensure_cache(call.cx.lua, data)?.raw_set(key, call.argument(2))?;
+                crate::push::raw_set_value_key(
+                    &ensure_cache(call.cx.lua, data)?,
+                    key,
+                    call.argument(2),
+                )?;
                 return Ok(Value::Nil);
             }
             _ => {}

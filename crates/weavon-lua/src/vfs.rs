@@ -362,29 +362,9 @@ fn broken_down(seconds: i64) -> Tm {
     }
 }
 
-const WEEKDAYS: [&str; 7] = [
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-];
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
+const WEEKDAYS: &str = "Sunday Monday Tuesday Wednesday Thursday Friday Saturday";
+pub(crate) const MONTHS: &str =
+    "January February March April May June July August September October November December";
 
 fn is_leap(year: i64) -> bool {
     year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
@@ -481,12 +461,12 @@ fn strftime(format: &str, tm: &Tm, offset: i64, out: &mut String) -> Result<(), 
         }
         let hour12 = if tm.hour % 12 == 0 { 12 } else { tm.hour % 12 };
         let weekday = WEEKDAYS
-            .get(usize::try_from(tm.weekday).unwrap_or(0))
-            .copied()
+            .split(' ')
+            .nth(usize::try_from(tm.weekday).unwrap_or(0))
             .unwrap_or_default();
         let month = MONTHS
-            .get(usize::from(tm.month).saturating_sub(1))
-            .copied()
+            .split(' ')
+            .nth(usize::from(tm.month).saturating_sub(1))
             .unwrap_or_default();
         match spec {
             'a' => out.push_str(weekday.get(..3).unwrap_or_default()),

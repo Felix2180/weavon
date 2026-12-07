@@ -189,7 +189,7 @@ fn read_vp8l_tree(bits: &mut LsbBits<'_>, alphabet_size: usize) -> Result<Vp8lTr
         lens[usize::from(s1)] = 1;
         return Vp8lTree::from_lengths(&lens);
     }
-    const ORDER: [usize; 19] = [
+    const ORDER: [u8; 19] = [
         17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
     ];
     let num_code_lengths = (bits.read(4)? + 4) as usize;
@@ -198,7 +198,7 @@ fn read_vp8l_tree(bits: &mut LsbBits<'_>, alphabet_size: usize) -> Result<Vp8lTr
     }
     let mut cl_lens = [0u8; 19];
     for &idx in ORDER.iter().take(num_code_lengths) {
-        cl_lens[idx] = bits.read(3)? as u8;
+        cl_lens[usize::from(idx)] = bits.read(3)? as u8;
     }
     let cl_tree = Vp8lTree::from_lengths(&cl_lens)?;
     let max_symbol = if bits.read(1)? == 1 {

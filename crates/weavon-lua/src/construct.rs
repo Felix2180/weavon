@@ -125,9 +125,6 @@ impl Call<'_> {
     }
 }
 
-/// The names of the constructors that [`construct`] implements.
-pub(crate) const CONSTRUCTORS: &str = "Cite Code Emph Image LineBreak Link Math Note Quoted RawInline SmallCaps SoftBreak Space Span Str Strikeout Strong Subscript Superscript Underline Inlines BlockQuote BulletList CodeBlock DefinitionList Div Figure Header HorizontalRule LineBlock OrderedList Para Plain RawBlock Table Blocks Attr AttributeList Caption Cell Citation ListAttributes Meta MetaBlocks MetaBool MetaInlines MetaList MetaMap MetaString Pandoc Row TableBody TableFoot TableHead";
-
 fn inline(call: &Call, inline: Inline) -> Peek<Value> {
     Ok(new_object(call.cx.lua, Node::Inline(inline))?)
 }

@@ -55,12 +55,6 @@ pub(crate) struct Filter {
     has_inlines: bool,
 }
 
-/// The names of the filter functions in the order in which Pandoc reads
-/// them from a filter table, after `traverse`. A table with an `__index`
-/// function can see the order.
-/// Indices `0..14` are block elements, `14..34` are inline elements.
-const LOOKUP_ORDER: &str = "Div Figure Table HorizontalRule Header DefinitionList BulletList OrderedList BlockQuote RawBlock CodeBlock LineBlock Para Plain Span Note Image Link RawInline Math LineBreak SoftBreak Space Code Cite Quoted SmallCaps Subscript Superscript Strikeout Strong Underline Emph Str Inlines Blocks Inline Block Meta Pandoc";
-
 impl Filter {
     /// Reads a filter. Lua indexes the value, as `lua_getfield` does: a
     /// table or a userdata value with `__index` can be a filter, a string
@@ -68,7 +62,7 @@ impl Filter {
     pub(crate) fn peek(value: &Value) -> Peek<Filter> {
         let get = |key: &str| -> Peek<Value> {
             match value {
-                Value::Table(table) => Ok(table.get::<Value>(key)?),
+                Value::Table(table) => Ok(crate::push::get_value(table, key)?),
                 Value::UserData(userdata) => Ok(userdata.get::<Value>(key)?),
                 Value::String(_) => Ok(Value::Nil),
                 other => Err(PeekError::throw(format!(
@@ -84,7 +78,7 @@ impl Filter {
         let mut functions = Vec::new();
         let mut has_blocks = false;
         let mut has_inlines = false;
-        for (idx, name) in LOOKUP_ORDER.split(' ').enumerate() {
+        for (idx, name) in crate::chunks::lookup_order().split(' ').enumerate() {
             if let Value::Function(function) = get(name)? {
                 if idx < 14 || name == "Block" {
                     has_blocks = true;

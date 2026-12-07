@@ -122,13 +122,10 @@ fn should_preserve_compound_hyphen(first: &str, second: &str) -> bool {
     if next_word.len() < 2 {
         return false;
     }
-    const INFLECTION_SUFFIXES: &[&str] = &[
-        "ed", "er", "es", "ly", "ing", "ish", "ize", "ise", "ment", "ness", "tion", "sion", "ity",
-        "ive", "ous", "ful", "less", "able", "ible", "al", "ic", "ism", "ist", "ary", "ory", "ery",
-        "ate", "ify", "ant", "ent", "ance", "ence", "ple", "ples", "ply", "plied", "plier", "tude",
-        "nym", "que", "cs",
-    ];
-    if INFLECTION_SUFFIXES.contains(&next_word.as_str()) {
+    if crate::cold_tables::text(crate::cold_tables::INFLECTION_SUFFIXES)
+        .split(' ')
+        .any(|s| s == next_word.as_str())
+    {
         return false;
     }
     let stem_lower: String = stem
@@ -136,101 +133,12 @@ fn should_preserve_compound_hyphen(first: &str, second: &str) -> bool {
         .skip_while(|c| !c.is_alphabetic())
         .flat_map(char::to_lowercase)
         .collect();
-    const COMPOUND_PAIRS: &[(&str, &str)] = &[
-        ("read", "only"),
-        ("write", "only"),
-        ("open", "source"),
-        ("long", "term"),
-        ("short", "term"),
-        ("full", "text"),
-        ("high", "level"),
-        ("low", "level"),
-        ("in", "place"),
-        ("run", "time"),
-        ("compile", "time"),
-        ("line", "wrap"),
-        ("half", "width"),
-        ("full", "width"),
-        ("plain", "text"),
-        ("two", "column"),
-        ("pre", "release"),
-        ("co", "author"),
-        ("built", "in"),
-        ("real", "time"),
-        ("real", "world"),
-        ("real", "life"),
-        ("multi", "page"),
-        ("multi", "column"),
-        ("multi", "line"),
-        ("multi", "pass"),
-        ("multi", "byte"),
-        ("multi", "step"),
-        ("multi", "thread"),
-        ("multi", "part"),
-        ("multi", "level"),
-        ("multi", "platform"),
-        ("multi", "language"),
-        ("multi", "tenant"),
-        ("multi", "stage"),
-        ("multi", "user"),
-        ("multi", "word"),
-        ("multi", "cell"),
-        ("multi", "row"),
-        ("multi", "file"),
-        ("multi", "format"),
-        ("single", "byte"),
-        ("single", "line"),
-        ("single", "page"),
-        ("single", "pass"),
-        ("single", "column"),
-        ("single", "thread"),
-        ("single", "quoted"),
-        ("double", "quoted"),
-        ("double", "sided"),
-        ("double", "click"),
-        ("double", "check"),
-        ("triple", "quoted"),
-        ("first", "class"),
-        ("first", "party"),
-        ("first", "line"),
-        ("second", "class"),
-        ("second", "hand"),
-        ("third", "party"),
-        ("left", "align"),
-        ("left", "hand"),
-        ("left", "to"),
-        ("right", "align"),
-        ("right", "hand"),
-        ("right", "to"),
-        ("anti", "alias"),
-        ("anti", "pattern"),
-        ("anti", "virus"),
-        ("anti", "hero"),
-        ("anti", "war"),
-        ("anti", "lock"),
-        ("anti", "theft"),
-        ("anti", "spam"),
-        ("anti", "fraud"),
-        ("anti", "cheat"),
-        ("anti", "tamper"),
-        ("anti", "rollback"),
-        ("anti", "malware"),
-        ("anti", "phishing"),
-        ("anti", "corrupt"),
-        ("anti", "competit"),
-        ("anti", "social"),
-        ("anti", "aging"),
-        ("anti", "depress"),
-        ("anti", "histamin"),
-        ("anti", "bacteri"),
-        ("anti", "fungal"),
-        ("anti", "viral"),
-        ("anti", "climax"),
-        ("anti", "clockwise"),
-    ];
-    if COMPOUND_PAIRS
-        .iter()
-        .any(|&(p, s)| p == stem_lower && next_word.starts_with(s))
+    if crate::cold_tables::text(crate::cold_tables::COMPOUND_PAIRS)
+        .split(' ')
+        .any(|pair| {
+            pair.split_once('-')
+                .is_some_and(|(p, s)| p == stem_lower && next_word.starts_with(s))
+        })
     {
         return true;
     }
@@ -243,12 +151,9 @@ fn should_preserve_compound_hyphen(first: &str, second: &str) -> bool {
     if stem_lower == "user" && !matches!(next_word.as_str(), "name" | "names" | "land") {
         return true;
     }
-    const COMPOUND_PREFIXES: &[&str] = &[
-        "cross", "self", "well", "non", "twenty", "thirty", "forty", "fifty", "sixty", "seventy",
-        "eighty", "ninety", "zero", "vice", "quasi", "pseudo", "utf", "pdf", "cmyk", "srgb",
-        "ascii", "html", "css", "xml", "json", "api", "cli", "url",
-    ];
-    COMPOUND_PREFIXES.contains(&stem_lower.as_str())
+    crate::cold_tables::text(crate::cold_tables::COMPOUND_PREFIXES)
+        .split(' ')
+        .any(|p| p == stem_lower.as_str())
 }
 
 /// The styles to ignore, for example bold in a heading where each run is

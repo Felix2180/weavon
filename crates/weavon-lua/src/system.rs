@@ -111,7 +111,7 @@ pub(crate) fn call(
                     };
                     ghc_error(
                         None,
-                        &format!("{operation}:renamePath:rename '{old}' to '{new}'"),
+                        &format!("{}:renamePath:rename '{}' to '{}'", operation, old, new),
                         &e,
                         false,
                     )
@@ -251,7 +251,8 @@ pub(crate) fn call(
                 Some("symlink") => found(false) == PathKind::SymbolicLink,
                 Some(other) => {
                     return Err(PeekError::throw(format!(
-                        "Unsupported filesystem object type: {other}"
+                        "Unsupported filesystem object type: {}",
+                        other
                     )));
                 }
             };
@@ -285,7 +286,7 @@ pub(crate) fn call(
                 .map_err(|e| {
                     ghc_error(
                         Some(&program),
-                        &format!("{operation}: posix_spawnp"),
+                        &format!("{}: posix_spawnp", operation),
                         &e,
                         false,
                     )
@@ -308,7 +309,8 @@ pub(crate) fn call(
         }
         "xdg" => xdg(cx, os, &call),
         other => Err(PeekError::throw(format!(
-            "internal error: unknown function {other}"
+            "internal error: unknown function {}",
+            other
         ))),
     }
 }
@@ -389,7 +391,7 @@ fn process_options(cx: &Cx, value: &Value) -> Peek<ProcessOptions> {
     let Value::Table(table) = value else {
         return Err(mismatch("table", value));
     };
-    let field = |name: &str| -> Peek<Value> { Ok(table.raw_get(name)?) };
+    let field = |name: &str| -> Peek<Value> { Ok(crate::push::raw_get_value(table, name)?) };
     let environment = match field("env")? {
         Value::Nil => None,
         value => Some(within_field("env", string_pairs(cx, &value))?),
@@ -405,7 +407,7 @@ fn process_options(cx: &Cx, value: &Value) -> Peek<ProcessOptions> {
 }
 
 fn within_field<T>(name: &str, result: Peek<T>) -> Peek<T> {
-    retrieving(&format!("raw field '{name}'"), result)
+    retrieving(&format!("raw field '{}'", name), result)
 }
 
 /// The message of an input or output error as GHC shows it:
@@ -438,7 +440,7 @@ fn ghc_error(
             None => shown,
         }
     };
-    let prefix = path.map(|path| format!("{path}: ")).unwrap_or_default();
+    let prefix = path.map(|path| format!("{}: ", path)).unwrap_or_default();
     PeekError::throw(format!("{prefix}{operation}: {kind} ({reason})"))
 }
 
@@ -498,7 +500,8 @@ fn xdg(cx: &Cx, os: &Os, call: &Call) -> Peek<Vec<Value>> {
         match key.as_str() {
             "config" | "data" | "cache" | "state" | "datadirs" | "configdirs" => Ok(key),
             _ => Err(PeekError::failure(format!(
-                "Expected 'cache', 'config', 'data', or 'state', got: {key}"
+                "Expected 'cache', 'config', 'data', or 'state', got: {}",
+                key
             ))),
         }
     })?;
@@ -508,12 +511,12 @@ fn xdg(cx: &Cx, os: &Os, call: &Call) -> Peek<Vec<Value>> {
     let single = |name: &str, default: &str, variable: &mut dyn FnMut(&str) -> Option<String>| {
         let base = match variable(name) {
             Some(value) if value.starts_with('/') => value,
-            _ => format!("{home}/{default}"),
+            _ => format!("{}/{}", home, default),
         };
         match &file {
             Some(file) if file.starts_with('/') => file.clone(),
             Some(file) if !file.is_empty() => {
-                weavon_core::shared::text_owned(format!("{}/{file}", base.trim_end_matches('/')))
+                weavon_core::shared::text_owned(format!("{}/{}", base.trim_end_matches('/'), file))
             }
             _ => weavon_core::shared::text_owned(base),
         }

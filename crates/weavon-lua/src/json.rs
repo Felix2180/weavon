@@ -45,7 +45,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
                 Fail::NoToJson => no_tojson(call),
                 Fail::Key(found) => argument_error(
                     call,
-                    &format!("string expected, got {found}"),
+                    &format!("string expected, got {}", found),
                     &["retrieving key", "retrieving key-value pair"],
                 ),
                 Fail::Error(error) => error,
@@ -79,7 +79,8 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
             Ok(vec![push::text(lua, &text)?])
         }
         other => Err(PeekError::throw(format!(
-            "internal error: unknown function {other}"
+            "internal error: unknown function {}",
+            other
         ))),
     }
 }
@@ -178,7 +179,7 @@ fn custom_json(value: &Value, tojson: &mlua::Function) -> Result<Json, Fail> {
 
 fn table_json(cx: &Cx, table: &Table, depth: usize) -> Result<Json, Fail> {
     if let Some(metatable) = table.metatable() {
-        let name: Value = metatable.raw_get("__name")?;
+        let name = push::raw_get_value(&metatable, "__name")?;
         let list_name = match &name {
             Value::String(name) => Some(name.text()),
             _ => None,
@@ -199,7 +200,7 @@ fn table_json(cx: &Cx, table: &Table, depth: usize) -> Result<Json, Fail> {
             }
             _ => {}
         }
-        if let Value::Function(tojson) = metatable.raw_get::<Value>("__tojson")? {
+        if let Value::Function(tojson) = push::raw_get_value(&metatable, "__tojson")? {
             return custom_json(&value, &tojson);
         }
     }
@@ -211,7 +212,7 @@ fn table_json(cx: &Cx, table: &Table, depth: usize) -> Result<Json, Fail> {
     if length > 0 || is_list {
         let mut items = Vec::with_capacity(length);
         for index in 1..=length {
-            items.push(to_json(cx, &table.raw_get::<Value>(index)?, depth + 1)?);
+            items.push(to_json(cx, &push::raw_get_index(table, index)?, depth + 1)?);
         }
         return Ok(Json::Array(items));
     }
@@ -332,20 +333,20 @@ fn number_text(number: f64) -> String {
     let text: String = ds.iter().map(|d| char::from(b'0' + d)).collect();
     if e >= count {
         let zeros = "0".repeat(usize::try_from(e - count).unwrap_or(0));
-        return format!("{sign}{text}{zeros}");
+        return format!("{}{}{}", sign, text, zeros);
     }
     let body = if !(0..=7).contains(&e) {
         let (first, rest) = text.split_at(1);
         let rest = if rest.is_empty() { "0" } else { rest };
-        format!("{first}.{rest}e{}", e - 1)
+        format!("{}.{}e{}", first, rest, e - 1)
     } else if e <= 0 {
-        format!("0.{}{text}", "0".repeat(usize::try_from(-e).unwrap_or(0)))
+        format!("0.{}{}", "0".repeat(usize::try_from(-e).unwrap_or(0)), text)
     } else {
         let (whole, fraction) = text.split_at(usize::try_from(e).unwrap_or(0));
         let fraction = if fraction.is_empty() { "0" } else { fraction };
-        format!("{whole}.{fraction}")
+        format!("{}.{}", whole, fraction)
     };
-    format!("{sign}{body}")
+    format!("{}{}", sign, body)
 }
 
 /// Tries the document types in the order of Pandoc.

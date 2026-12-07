@@ -5,15 +5,14 @@
 //! gridlines, and negative-value baselines that render identically in HTML and
 //! in embedded PDF via `weavon-vector`.
 
-use std::fmt::Write as _;
-
 use super::{ChartKind, ResolvedChart};
-use crate::diagrams::svg::{Esc, FONT_SIZE, Num, text_width};
+use crate::diagrams::svg::{
+    FONT_SIZE, push_attr_num, push_attr_str, push_esc, push_num, push_svg_header, text_width,
+};
+use crate::util::push_parts;
 
 /// Colorblind-friendly Okabe-Ito-inspired palette.
-const PALETTE: &[&str] = &[
-    "#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7", "#56B4E9", "#8C564B", "#332288",
-];
+const PALETTE: &str = "#0072B2#E69F00#009E73#D55E00#CC79A7#56B4E9#8C564B#332288";
 
 const TICK_FONT: f64 = 11.5;
 const AXIS_TITLE_FONT: f64 = 12.5;
@@ -208,7 +207,10 @@ fn format_suffix(scaled: f64, suffix: &str) -> String {
 }
 
 fn series_color(idx: usize, custom: Option<&str>) -> &str {
-    custom.unwrap_or_else(|| PALETTE[idx % PALETTE.len()])
+    custom.unwrap_or_else(|| {
+        let off = (idx % 8) * 7;
+        PALETTE.get(off..off + 7).unwrap_or("#0072B2")
+    })
 }
 
 /// Renders a [`ResolvedChart`] into a standalone, deterministic SVG string.
@@ -294,34 +296,23 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
     });
 
     let mut out = String::with_capacity(4096);
-    let _ = writeln!(
-        out,
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" width=\"{}\" height=\"{}\" role=\"img\" aria-label=\"{}\" font-family=\"sans-serif\" font-size=\"{}\">",
-        Num(width),
-        Num(height),
-        Num(width),
-        Num(height),
-        Esc(aria),
-        Num(FONT_SIZE),
-    );
+    push_svg_header(&mut out, 0.0, 0.0, width, height, aria);
     // Clean white backdrop.
-    let _ = writeln!(
-        out,
-        "<rect x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" fill=\"#ffffff\"/>",
-        Num(width),
-        Num(height),
-    );
+    out.push_str("<rect x=\"0\" y=\"0\"");
+    push_attr_num(&mut out, "width", width);
+    push_attr_num(&mut out, "height", height);
+    out.push_str(" fill=\"#ffffff\"/>\n");
 
     #[inline(never)]
     fn svg_line(out: &mut String, x1: f64, y1: f64, x2: f64, y2: f64, stroke: &str, sw: &str) {
-        let _ = writeln!(
-            out,
-            "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{stroke}\" stroke-width=\"{sw}\"/>",
-            Num(x1),
-            Num(y1),
-            Num(x2),
-            Num(y2),
-        );
+        out.push_str("<line");
+        push_attr_num(out, "x1", x1);
+        push_attr_num(out, "y1", y1);
+        push_attr_num(out, "x2", x2);
+        push_attr_num(out, "y2", y2);
+        push_attr_str(out, "stroke", stroke);
+        push_attr_str(out, "stroke-width", sw);
+        out.push_str("/>\n");
     }
 
     #[inline(never)]
@@ -336,15 +327,37 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
         fill: &str,
         text: &str,
     ) {
-        let weight = if bold { " font-weight=\"bold\"" } else { "" };
-        let _ = writeln!(
-            out,
-            "<text x=\"{}\" y=\"{}\" text-anchor=\"{anchor}\" dominant-baseline=\"central\" font-size=\"{}\"{weight} fill=\"{fill}\">{}</text>",
-            Num(x),
-            Num(y),
-            Num(size),
-            Esc(text),
-        );
+        out.push_str("<text");
+        push_attr_num(out, "x", x);
+        push_attr_num(out, "y", y);
+        push_attr_str(out, "text-anchor", anchor);
+        out.push_str(" dominant-baseline=\"central\"");
+        push_attr_num(out, "font-size", size);
+        if bold {
+            out.push_str(" font-weight=\"bold\"");
+        }
+        push_attr_str(out, "fill", fill);
+        out.push('>');
+        push_esc(out, text);
+        out.push_str("</text>\n");
+    }
+
+    #[inline(never)]
+    fn svg_circle(out: &mut String, cx: f64, cy: f64, r: &str, tail: &[&str]) {
+        out.push_str("<circle");
+        push_attr_num(out, "cx", cx);
+        push_attr_num(out, "cy", cy);
+        push_attr_str(out, "r", r);
+        push_parts(out, tail);
+        out.push_str("/>\n");
+    }
+
+    #[inline(never)]
+    fn push_path_pt(d: &mut String, prefix: &str, px: f64, py: f64) {
+        d.push_str(prefix);
+        push_num(d, px);
+        d.push(' ');
+        push_num(d, py);
     }
 
     // Title.
@@ -377,27 +390,34 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
                 match chart.kind {
                     ChartKind::Line => {
                         svg_line(&mut out, cur_x, cy, cur_x + 14.0, cy, color, "2.4");
-                        let _ = writeln!(
-                            out,
-                            "<circle cx=\"{}\" cy=\"{}\" r=\"3\" fill=\"{color}\"/>",
-                            Num(cur_x + 7.0),
-                            Num(cy),
-                        );
+                        svg_circle(&mut out, cur_x + 7.0, cy, "3", &[" fill=\"", color, "\""]);
                     }
                     ChartKind::Scatter => {
-                        let _ = writeln!(
-                            out,
-                            "<circle cx=\"{}\" cy=\"{}\" r=\"4\" fill=\"{color}\" fill-opacity=\"0.8\" stroke=\"{color}\" stroke-width=\"1\"/>",
-                            Num(cur_x + 6.0),
-                            Num(cy),
+                        svg_circle(
+                            &mut out,
+                            cur_x + 6.0,
+                            cy,
+                            "4",
+                            &[
+                                " fill=\"",
+                                color,
+                                "\" fill-opacity=\"0.8\" stroke=\"",
+                                color,
+                                "\" stroke-width=\"1\"",
+                            ],
                         );
                     }
                     ChartKind::Bar | ChartKind::Area => {
-                        let _ = writeln!(
-                            out,
-                            "<rect x=\"{}\" y=\"{}\" width=\"12\" height=\"12\" rx=\"2\" fill=\"{color}\"/>",
-                            Num(cur_x),
-                            Num(cy - 6.0),
+                        out.push_str("<rect");
+                        push_attr_num(&mut out, "x", cur_x);
+                        push_attr_num(&mut out, "y", cy - 6.0);
+                        push_parts(
+                            &mut out,
+                            &[
+                                " width=\"12\" height=\"12\" rx=\"2\" fill=\"",
+                                color,
+                                "\"/>\n",
+                            ],
                         );
                     }
                 }
@@ -574,14 +594,12 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
                     } else {
                         ""
                     };
-                    let _ = writeln!(
-                        out,
-                        "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"{rx} fill=\"{color}\"/>",
-                        Num(bx),
-                        Num(by),
-                        Num(bar_w),
-                        Num(bh),
-                    );
+                    out.push_str("<rect");
+                    push_attr_num(&mut out, "x", bx);
+                    push_attr_num(&mut out, "y", by);
+                    push_attr_num(&mut out, "width", bar_w);
+                    push_attr_num(&mut out, "height", bh);
+                    push_parts(&mut out, &[rx, " fill=\"", color, "\"/>\n"]);
                 }
             }
         }
@@ -636,28 +654,37 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
                     && let (Some(&first), Some(&last)) = (pts.first(), pts.last())
                 {
                     let mut area_d = String::new();
-                    let _ = write!(area_d, "M{} {}", Num(first.0), Num(zero_y));
+                    push_path_pt(&mut area_d, "M", first.0, zero_y);
                     for &(px, py) in &pts {
-                        let _ = write!(area_d, " L{} {}", Num(px), Num(py));
+                        push_path_pt(&mut area_d, " L", px, py);
                     }
-                    let _ = write!(area_d, " L{} {} Z", Num(last.0), Num(zero_y));
-                    let _ = writeln!(
-                        out,
-                        "<path d=\"{area_d}\" fill=\"{color}\" fill-opacity=\"0.22\" stroke=\"none\"/>"
+                    push_path_pt(&mut area_d, " L", last.0, zero_y);
+                    area_d.push_str(" Z");
+                    push_parts(
+                        &mut out,
+                        &[
+                            "<path d=\"",
+                            &area_d,
+                            "\" fill=\"",
+                            color,
+                            "\" fill-opacity=\"0.22\" stroke=\"none\"/>\n",
+                        ],
                     );
                 }
                 if pts.len() >= 2 {
                     let mut d = String::new();
                     for (i, &(px, py)) in pts.iter().enumerate() {
-                        let cmd = if i == 0 { 'M' } else { 'L' };
-                        if i > 0 {
-                            d.push(' ');
-                        }
-                        let _ = write!(d, "{cmd}{} {}", Num(px), Num(py));
+                        push_path_pt(&mut d, if i == 0 { "M" } else { " L" }, px, py);
                     }
-                    let _ = writeln!(
-                        out,
-                        "<path d=\"{d}\" fill=\"none\" stroke=\"{color}\" stroke-width=\"2.2\"/>"
+                    push_parts(
+                        &mut out,
+                        &[
+                            "<path d=\"",
+                            &d,
+                            "\" fill=\"none\" stroke=\"",
+                            color,
+                            "\" stroke-width=\"2.2\"/>\n",
+                        ],
                     );
                 }
                 let marker_cap = if chart.kind == ChartKind::Area {
@@ -667,11 +694,16 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
                 };
                 if pts.len() <= marker_cap {
                     for &(px, py) in &pts {
-                        let _ = writeln!(
-                            out,
-                            "<circle cx=\"{}\" cy=\"{}\" r=\"3.5\" fill=\"{color}\" stroke=\"#ffffff\" stroke-width=\"1.2\"/>",
-                            Num(px),
-                            Num(py),
+                        svg_circle(
+                            &mut out,
+                            px,
+                            py,
+                            "3.5",
+                            &[
+                                " fill=\"",
+                                color,
+                                "\" stroke=\"#ffffff\" stroke-width=\"1.2\"",
+                            ],
                         );
                     }
                 }
@@ -690,11 +722,18 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
                     }
                     let px = plot_x + ((x - xs.min) / x_span) * plot_w;
                     let py = map_y(y);
-                    let _ = writeln!(
-                        out,
-                        "<circle cx=\"{}\" cy=\"{}\" r=\"4.5\" fill=\"{color}\" fill-opacity=\"0.78\" stroke=\"{color}\" stroke-width=\"1.2\"/>",
-                        Num(px),
-                        Num(py),
+                    svg_circle(
+                        &mut out,
+                        px,
+                        py,
+                        "4.5",
+                        &[
+                            " fill=\"",
+                            color,
+                            "\" fill-opacity=\"0.78\" stroke=\"",
+                            color,
+                            "\" stroke-width=\"1.2\"",
+                        ],
                     );
                 }
             }
@@ -737,16 +776,18 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
     if let Some(yl) = &chart.y_label {
         let cx = 16.0;
         let cy = plot_y + plot_h / 2.0;
-        let _ = writeln!(
-            out,
-            "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-size=\"{}\" font-weight=\"bold\" fill=\"#334155\" transform=\"rotate(-90 {} {})\">{}</text>",
-            Num(cx),
-            Num(cy),
-            Num(AXIS_TITLE_FONT),
-            Num(cx),
-            Num(cy),
-            Esc(yl),
-        );
+        out.push_str("<text");
+        push_attr_num(&mut out, "x", cx);
+        push_attr_num(&mut out, "y", cy);
+        out.push_str(" text-anchor=\"middle\" dominant-baseline=\"central\"");
+        push_attr_num(&mut out, "font-size", AXIS_TITLE_FONT);
+        out.push_str(" font-weight=\"bold\" fill=\"#334155\" transform=\"rotate(-90 ");
+        push_num(&mut out, cx);
+        out.push(' ');
+        push_num(&mut out, cy);
+        out.push_str(")\">");
+        push_esc(&mut out, yl);
+        out.push_str("</text>\n");
     }
 
     out.push_str("</svg>");

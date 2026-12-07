@@ -188,9 +188,9 @@ impl Cx<'_> {
         let result = or_else(object, || {
             let table = self.raw_table(value)?;
             Ok(ListAttributes {
-                start: self.integral(&table.raw_get::<Value>(1)?)?,
-                style: self.number_style(&table.raw_get::<Value>(2)?)?,
-                delim: self.number_delim(&table.raw_get::<Value>(3)?)?,
+                start: self.integral(&crate::push::raw_get_index(table, 1)?)?,
+                style: self.number_style(&crate::push::raw_get_index(table, 2)?)?,
+                delim: self.number_delim(&crate::push::raw_get_index(table, 3)?)?,
             })
         });
         retrieving("ListAttributes", all_choices(result))

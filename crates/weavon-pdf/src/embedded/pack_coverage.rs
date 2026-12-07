@@ -6,25 +6,18 @@
 //! table before suggesting `weavon setup --fonts <pack>`, so a pack is never
 //! recommended for a code point it cannot supply.
 
-use std::sync::OnceLock;
-
-include!(concat!(env!("OUT_DIR"), "/pack_coverage.rs"));
-
-const RANGES_ZLIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pack_coverage.zlib"));
+use crate::cold_tables;
 
 /// Returns `true` when the pinned font pack `pack` (`"cjk"`, `"arabic"`, or
 /// `"math"`) maps `c` to a non-zero glyph.
 pub(super) fn covers(pack: &str, c: char) -> bool {
     let range = match pack {
-        "cjk" => CJK,
-        "arabic" => ARABIC,
-        "math" => MATH,
+        "cjk" => cold_tables::CJK,
+        "arabic" => cold_tables::ARABIC,
+        "math" => cold_tables::MATH,
         _ => return false,
     };
-    static RAW: OnceLock<Vec<u8>> = OnceLock::new();
-    let raw = RAW.get_or_init(|| weavon_data::inflate_zlib(RANGES_ZLIB).unwrap_or_default());
-    raw.get(range)
-        .is_some_and(|table| contains(table, c as u32))
+    contains(cold_tables::bytes(range), c as u32)
 }
 
 fn contains(table: &[u8], target: u32) -> bool {

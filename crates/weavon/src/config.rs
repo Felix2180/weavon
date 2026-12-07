@@ -300,8 +300,13 @@ impl ResolvedConfig {
     pub fn restrict_book_targets(&mut self) {
         self.template = None;
         self.css.clear();
-        self.origins.remove("template");
-        self.origins.remove("css");
+        let mut origins = BTreeMap::new();
+        for (k, v) in std::mem::take(&mut self.origins) {
+            if k != "template" && k != "css" {
+                origins.insert(k, v);
+            }
+        }
+        self.origins = origins;
         for target in &mut self.targets {
             target.output_file = None;
             target.css.clear();

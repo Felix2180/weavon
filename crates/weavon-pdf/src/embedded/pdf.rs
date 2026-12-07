@@ -142,6 +142,180 @@ fn uri_string(uri: &str) -> String {
     out
 }
 
+/// Formats a `u64` in decimal into `out` without `core::fmt`.
+#[inline(never)]
+pub(crate) fn push_u64(out: &mut String, mut v: u64) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    if let Ok(s) = std::str::from_utf8(&buf[i..]) {
+        out.push_str(s);
+    }
+}
+
+/// Formats an `i64` in decimal into `out` without `core::fmt`.
+#[inline(never)]
+pub(crate) fn push_i64(out: &mut String, v: i64) {
+    if v < 0 {
+        out.push('-');
+    }
+    push_u64(out, v.unsigned_abs());
+}
+
+/// Appends 4 lowercase hex digits for `v` without `core::fmt`.
+#[inline(never)]
+pub(crate) fn push_hex_u16(out: &mut String, v: u16) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.push(HEX[((v >> 12) & 0x0f) as usize] as char);
+    out.push(HEX[((v >> 8) & 0x0f) as usize] as char);
+    out.push(HEX[((v >> 4) & 0x0f) as usize] as char);
+    out.push(HEX[(v & 0x0f) as usize] as char);
+}
+
+/// Formats a PDF number (`Num`) into `out` without `core::fmt`.
+#[inline(never)]
+pub(crate) fn push_num(out: &mut String, value: f64) {
+    if !value.is_finite() {
+        out.push('0');
+        return;
+    }
+    let scaled = (value * 100.0).round();
+    if scaled == 0.0 {
+        out.push('0');
+        return;
+    }
+    let neg = scaled < 0.0;
+    let abs = scaled.abs() as u64;
+    if neg {
+        out.push('-');
+    }
+    let whole = abs / 100;
+    let frac = abs % 100;
+    push_u64(out, whole);
+    if frac != 0 {
+        out.push('.');
+        if frac.is_multiple_of(10) {
+            out.push((b'0' + (frac / 10) as u8) as char);
+        } else {
+            out.push((b'0' + (frac / 10) as u8) as char);
+            out.push((b'0' + (frac % 10) as u8) as char);
+        }
+    }
+}
+
+/// Appends `nums` formatted with `push_num`, separated by spaces, followed by `op` and `term`.
+#[inline(never)]
+pub(crate) fn push_pdf_op_with(out: &mut String, nums: &[f64], op: &str, term: char) {
+    for &n in nums {
+        push_num(out, n);
+        out.push(' ');
+    }
+    out.push_str(op);
+    out.push(term);
+}
+
+/// Appends a PDF content-stream operator line: `n0 n1 ... op\n`.
+#[inline(never)]
+pub(crate) fn push_pdf_op(out: &mut String, nums: &[f64], op: &str) {
+    push_pdf_op_with(out, nums, op, '\n');
+}
+
+/// Appends a PDF content-stream operator followed by a space: `n0 n1 ... op `.
+#[inline(never)]
+pub(crate) fn push_pdf_op_sp(out: &mut String, nums: &[f64], op: &str) {
+    push_pdf_op_with(out, nums, op, ' ');
+}
+
+/// Appends `[x1 y1 x2 y2]` formatted with `push_num`.
+#[inline(never)]
+pub(crate) fn push_rect(out: &mut String, rect: [f64; 4]) {
+    out.push('[');
+    for (i, &v) in rect.iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        push_num(out, v);
+    }
+    out.push(']');
+}
+
+/// Appends a slice of string parts without `core::fmt`.
+#[inline(never)]
+pub(crate) fn push_parts(out: &mut String, parts: &[&str]) {
+    for part in parts {
+        out.push_str(part);
+    }
+}
+
+/// Concatenates string parts into a `String` without `core::fmt`.
+#[inline(never)]
+pub(crate) fn concat_parts(parts: &[&str]) -> String {
+    let cap: usize = parts.iter().map(|p| p.len()).sum();
+    let mut out = String::with_capacity(cap);
+    push_parts(&mut out, parts);
+    out
+}
+
+/// Concatenates two slices into a `String`.
+#[inline(never)]
+pub(crate) fn cat2(a: &str, b: &str) -> String {
+    let mut out = String::with_capacity(a.len() + b.len());
+    out.push_str(a);
+    out.push_str(b);
+    out
+}
+
+/// Concatenates three slices into a `String`.
+#[inline(never)]
+pub(crate) fn cat3(a: &str, b: &str, c: &str) -> String {
+    let mut out = String::with_capacity(a.len() + b.len() + c.len());
+    out.push_str(a);
+    out.push_str(b);
+    out.push_str(c);
+    out
+}
+
+/// Formats `{a}{n}{b}` without `core::fmt`.
+#[inline(never)]
+pub(crate) fn cat_u(a: &str, n: u64, b: &str) -> String {
+    let mut out = String::with_capacity(a.len() + b.len() + 20);
+    out.push_str(a);
+    push_u64(&mut out, n);
+    out.push_str(b);
+    out
+}
+
+/// Formats `{a}{n}{b}{m}{c}` without `core::fmt`.
+#[inline(never)]
+pub(crate) fn cat_u2(a: &str, n: u64, b: &str, m: u64, c: &str) -> String {
+    let mut out = String::with_capacity(a.len() + b.len() + c.len() + 40);
+    out.push_str(a);
+    push_u64(&mut out, n);
+    out.push_str(b);
+    push_u64(&mut out, m);
+    out.push_str(c);
+    out
+}
+
+/// Formats `{a}{n}{b}{s}{c}` without `core::fmt`.
+#[inline(never)]
+pub(crate) fn cat_us(a: &str, n: u64, b: &str, s: &str, c: &str) -> String {
+    let mut out = String::with_capacity(a.len() + b.len() + s.len() + c.len() + 20);
+    out.push_str(a);
+    push_u64(&mut out, n);
+    out.push_str(b);
+    out.push_str(s);
+    out.push_str(c);
+    out
+}
+
 /// The seconds of 0000-01-01 00:00:00 UTC.
 const FIRST_SECOND: i64 = -62_167_219_200;
 /// The seconds of 9999-12-31 23:59:59 UTC.
@@ -777,29 +951,13 @@ fn xmp(info: &DocInfo, lang: &str, seconds: i64, profile: Profile) -> String {
     if profile.archive.is_some() && profile.ua {
         // PDF/A-2 needs an extension schema for each property outside the
         // XMP specification, such as `pdfuaid:part`.
-        out.push_str(PDFUA_EXTENSION);
+        out.push_str(crate::cold_tables::text(
+            crate::cold_tables::PDFUA_EXTENSION,
+        ));
     }
     out.push_str("</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"r\"?>");
     out
 }
-
-/// The PDF/A extension schema that declares the `pdfuaid` namespace.
-const PDFUA_EXTENSION: &str = "<rdf:Description rdf:about=\"\" \
-xmlns:pdfaExtension=\"http://www.aiim.org/pdfa/ns/extension/\" \
-xmlns:pdfaSchema=\"http://www.aiim.org/pdfa/ns/schema#\" \
-xmlns:pdfaProperty=\"http://www.aiim.org/pdfa/ns/property#\">\n\
-<pdfaExtension:schemas><rdf:Bag><rdf:li rdf:parseType=\"Resource\">\
-<pdfaSchema:schema>PDF/UA Universal Accessibility Schema</pdfaSchema:schema>\
-<pdfaSchema:namespaceURI>http://www.aiim.org/pdfua/ns/id/</pdfaSchema:namespaceURI>\
-<pdfaSchema:prefix>pdfuaid</pdfaSchema:prefix>\
-<pdfaSchema:property><rdf:Seq><rdf:li rdf:parseType=\"Resource\">\
-<pdfaProperty:name>part</pdfaProperty:name>\
-<pdfaProperty:valueType>Integer</pdfaProperty:valueType>\
-<pdfaProperty:category>internal</pdfaProperty:category>\
-<pdfaProperty:description>Indicates, which part of ISO 14289 standard is followed</pdfaProperty:description>\
-</rdf:li></rdf:Seq></pdfaSchema:property>\
-</rdf:li></rdf:Bag></pdfaExtension:schemas>\n\
-</rdf:Description>\n";
 
 /// The subset glyph ID of each glyph, for each font resource name.
 type GlyphMaps = Vec<(String, GidMap)>;

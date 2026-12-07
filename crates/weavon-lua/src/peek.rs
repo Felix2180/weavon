@@ -125,7 +125,7 @@ impl PeekError {
     #[cold]
     #[inline(never)]
     pub(crate) fn with_retrieving(self, what: &str) -> Self {
-        self.with_context(format!("retrieving {what}"))
+        self.with_context(format!("retrieving {}", what))
     }
 
     /// Appends function argument and function contexts to a failure.
@@ -133,8 +133,8 @@ impl PeekError {
     #[inline(never)]
     pub(crate) fn with_argument(mut self, parameter: &str, function: &str) -> Self {
         if let PeekErrorKind::Failure { context, .. } = self.0.as_mut() {
-            context.push(format!("retrieving function argument {parameter}"));
-            context.push(format!("retrieving arguments for function {function}"));
+            context.push(format!("retrieving function argument {}", parameter));
+            context.push(format!("retrieving arguments for function {}", function));
         }
         self
     }
@@ -142,19 +142,19 @@ impl PeekError {
     #[cold]
     #[inline(never)]
     fn with_index(self, index: usize) -> Self {
-        self.with_context(format!("retrieving index {index}"))
+        self.with_context(format!("retrieving index {}", index))
     }
 
     #[cold]
     #[inline(never)]
     fn with_raw_field(self, name: &str) -> Self {
-        self.with_context(format!("retrieving raw field '{name}'"))
+        self.with_context(format!("retrieving raw field '{}'", name))
     }
 
     #[cold]
     #[inline(never)]
     fn with_raw_index(self, index: usize) -> Self {
-        self.with_context(format!("retrieving raw index '{index}'"))
+        self.with_context(format!("retrieving raw index '{}'", index))
     }
 }
 
@@ -272,7 +272,7 @@ fn haskell_type_name(value: &Value) -> &'static str {
 /// string.
 pub(crate) fn metatable_name(table: &Table) -> Option<String> {
     let metatable = table.metatable()?;
-    match metatable.raw_get::<Value>("__name") {
+    match crate::push::raw_get_value(&metatable, "__name") {
         Ok(Value::String(name)) => Some((name.text()).into_string()),
         _ => None,
     }
@@ -303,7 +303,8 @@ pub(crate) fn described_type(value: &Value) -> String {
 #[inline(never)]
 pub(crate) fn mismatch(expected: &str, value: &Value) -> PeekError {
     PeekError::failure(format!(
-        "{expected} expected, got {}",
+        "{} expected, got {}",
+        expected,
         described_type(value)
     ))
 }
@@ -420,7 +421,7 @@ impl Cx<'_> {
             let length = table.raw_len();
             self.charge(length, 0)?;
             for index in 1..=length {
-                let element: Value = table.raw_get(index)?;
+                let element = crate::push::raw_get_index(table, index)?;
                 visit(&element).map_err(|error| error.with_index(index))?;
             }
             Ok(())
@@ -452,7 +453,10 @@ impl Cx<'_> {
     #[inline(never)]
     fn raw_pair(&self, value: &Value) -> Peek<(Value, Value)> {
         let table = self.raw_table(value)?;
-        Ok((table.raw_get::<Value>(1)?, table.raw_get::<Value>(2)?))
+        Ok((
+            crate::push::raw_get_index(table, 1)?,
+            crate::push::raw_get_index(table, 2)?,
+        ))
     }
 
     fn pair<A, B>(
@@ -468,7 +472,7 @@ impl Cx<'_> {
     #[inline(never)]
     fn raw_field(&self, value: &Value, name: &str) -> Peek<Value> {
         let table = self.raw_table(value)?;
-        Ok(table.raw_get(name)?)
+        Ok(crate::push::raw_get_value(table, name)?)
     }
 
     fn field<T>(&self, value: &Value, name: &str, read: impl Fn(&Value) -> Peek<T>) -> Peek<T> {
@@ -477,7 +481,7 @@ impl Cx<'_> {
     }
 
     fn index<T>(&self, table: &Table, index: usize, read: impl Fn(&Value) -> Peek<T>) -> Peek<T> {
-        let item: Value = table.raw_get(index)?;
+        let item = crate::push::raw_get_index(table, index)?;
         read(&item).map_err(|error| error.with_raw_index(index))
     }
 
@@ -546,24 +550,26 @@ impl Cx<'_> {
     fn metamethod(&self, name: &str, value: &Value) -> Peek<Value> {
         let field = match value {
             Value::Table(table) => match table.metatable() {
-                Some(metatable) => metatable.raw_get::<Value>(name)?,
+                Some(metatable) => crate::push::raw_get_value(&metatable, name)?,
                 None => Value::Nil,
             },
             _ => Value::Nil,
         };
         match field {
             Value::Nil => Err(PeekError::failure(format!(
-                "object has no {name} metamethod"
+                "object has no {} metamethod",
+                name
             ))),
             Value::Function(function) => {
                 let result = function.call::<Value>(value.clone());
                 self.check_budget()?;
                 result.map_err(|error| {
-                    PeekError::failure(format!("failure in {name}: {}", runtime::message(&error)))
+                    PeekError::failure(format!("failure in {}: {}", name, runtime::message(&error)))
                 })
             }
             _ => Err(PeekError::failure(format!(
-                "{name} metafield does not contain a function"
+                "{} metafield does not contain a function",
+                name
             ))),
         }
     }
@@ -647,14 +653,17 @@ impl Cx<'_> {
 #[cold]
 #[inline(never)]
 fn could_not_read(text: &str) -> PeekError {
-    PeekError::failure(format!("Could not read: {text}"))
+    PeekError::failure(format!("Could not read: {}", text))
 }
 
 /// Returns the message of the error for a value that is nested too deep.
 #[cold]
 #[inline(never)]
 pub(crate) fn depth_message(max_depth: usize) -> String {
-    format!("the value is nested deeper than the limit of {max_depth} levels")
+    format!(
+        "the value is nested deeper than the limit of {} levels",
+        max_depth
+    )
 }
 
 /// Converts a float with an integer value to that integer, as

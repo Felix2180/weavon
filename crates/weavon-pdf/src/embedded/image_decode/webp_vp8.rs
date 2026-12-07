@@ -6,9 +6,8 @@ use super::super::image::{Failure, skip, skip_str};
 use super::jpeg::ycbcr_to_rgb;
 use super::scale::target_dimensions;
 use super::webp_vp8_tables::{
-    VP8_AC_QLOOKUP, VP8_BMODE_TREE, VP8_COEFF_BANDS, VP8_COEFF_TREE, VP8_COEFF_UPDATE_PROBS,
-    VP8_DC_QLOOKUP, VP8_DEFAULT_COEFF_PROBS, VP8_KF_BMODE_PROBS, VP8_KF_UV_PROBS,
-    VP8_KF_YMODE_PROBS, VP8_KF_YMODE_TREE, VP8_UV_MODE_TREE, VP8_ZIGZAG,
+    VP8_BMODE_TREE, VP8_COEFF_BANDS, VP8_COEFF_TREE, VP8_KF_UV_PROBS, VP8_KF_YMODE_PROBS,
+    VP8_KF_YMODE_TREE, VP8_UV_MODE_TREE, VP8_ZIGZAG, vp8_tables,
 };
 use super::{check_input_dimensions, check_source_budget};
 
@@ -220,13 +219,14 @@ pub(super) fn decode_vp8_lossy(
     };
     let _refresh_entropy = hdr.read_flag();
 
-    let mut coeff_probs = VP8_DEFAULT_COEFF_PROBS;
-    for t in 0..4 {
-        for b in 0..8 {
-            for c in 0..3 {
-                for p in 0..11 {
-                    if hdr.read_bool(VP8_COEFF_UPDATE_PROBS[t][b][c][p]) != 0 {
-                        coeff_probs[t][b][c][p] = hdr.read_lit(8) as u8;
+    let tables = vp8_tables();
+    let mut coeff_probs = tables.default_coeff_probs;
+    for (t_probs, t_upd) in coeff_probs.iter_mut().zip(&tables.coeff_update_probs) {
+        for (b_probs, b_upd) in t_probs.iter_mut().zip(t_upd) {
+            for (c_probs, c_upd) in b_probs.iter_mut().zip(b_upd) {
+                for (prob, &upd) in c_probs.iter_mut().zip(c_upd) {
+                    if hdr.read_bool(upd) != 0 {
+                        *prob = hdr.read_lit(8) as u8;
                     }
                 }
             }
@@ -297,14 +297,14 @@ pub(super) fn decode_vp8_lossy(
                 y_ac_qi
             };
             let clamp_q = |q: i32| q.clamp(0, 127) as usize;
-            let q_ydc = VP8_DC_QLOOKUP[clamp_q(base_q + y_dc_delta)];
-            let q_yac = VP8_AC_QLOOKUP[clamp_q(base_q)];
-            let q_y2dc = (i32::from(VP8_DC_QLOOKUP[clamp_q(base_q + y2_dc_delta)]) * 2)
+            let q_ydc = tables.dc_qlookup[clamp_q(base_q + y_dc_delta)];
+            let q_yac = tables.ac_qlookup[clamp_q(base_q)];
+            let q_y2dc = (i32::from(tables.dc_qlookup[clamp_q(base_q + y2_dc_delta)]) * 2)
                 .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-            let q_y2ac = (i32::from(VP8_AC_QLOOKUP[clamp_q(base_q + y2_ac_delta)]) * 155 / 100)
+            let q_y2ac = (i32::from(tables.ac_qlookup[clamp_q(base_q + y2_ac_delta)]) * 155 / 100)
                 .clamp(8, i32::from(i16::MAX)) as i16;
-            let q_uvdc = VP8_DC_QLOOKUP[clamp_q(base_q + uv_dc_delta)].min(132);
-            let q_uvac = VP8_AC_QLOOKUP[clamp_q(base_q + uv_ac_delta)];
+            let q_uvdc = tables.dc_qlookup[clamp_q(base_q + uv_dc_delta)].min(132);
+            let q_uvac = tables.ac_qlookup[clamp_q(base_q + uv_ac_delta)];
 
             let skip_coeffs = if mb_no_skip {
                 hdr.read_bool(skip_prob) != 0
@@ -318,7 +318,7 @@ pub(super) fn decode_vp8_lossy(
                     for c in 0..4 {
                         let a = usize::from(above_bmode[mbx * 4 + c]);
                         let l = usize::from(left_bmode[r]);
-                        let m = hdr.read_tree(&VP8_BMODE_TREE, &VP8_KF_BMODE_PROBS[a][l]) as u8;
+                        let m = hdr.read_tree(&VP8_BMODE_TREE, &tables.kf_bmode_probs[a][l]) as u8;
                         bmodes[r * 4 + c] = m;
                         above_bmode[mbx * 4 + c] = m;
                         left_bmode[r] = m;
@@ -504,7 +504,7 @@ fn vp8_decode_block(
     let mut i = first;
     let mut skip_eob = false;
     while i < 16 {
-        let p = &probs[btype][VP8_COEFF_BANDS[i]][ctx];
+        let p = &probs[btype][usize::from(VP8_COEFF_BANDS[i])][ctx];
         if !skip_eob && part.read_bool(p[0]) == 0 {
             break;
         }
@@ -535,7 +535,7 @@ fn vp8_decode_block(
         };
         let val = if part.read_flag() { -mag } else { mag };
         let q = if i == 0 { q_dc } else { q_ac };
-        out[VP8_ZIGZAG[i]] = val.saturating_mul(q);
+        out[usize::from(VP8_ZIGZAG[i])] = val.saturating_mul(q);
         has_nz = 1;
         ctx = if mag == 1 { 1 } else { 2 };
         i += 1;

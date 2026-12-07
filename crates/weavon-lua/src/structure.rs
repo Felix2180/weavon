@@ -68,7 +68,7 @@ fn sections(call: &Call) -> Peek<Value> {
     let options = call.argument(1);
     let field = |name: &str| -> Peek<Value> {
         match &options {
-            Value::Table(table) => Ok(table.get::<Value>(name)?),
+            Value::Table(table) => Ok(push::get_value(table, name)?),
             Value::UserData(userdata) => Ok(userdata.get::<Value>(name)?),
             value if is_none(value) || matches!(value, Value::Nil | Value::String(_)) => {
                 Ok(Value::Nil)
@@ -102,7 +102,7 @@ fn split(call: &Call) -> Peek<Value> {
         let Value::Table(table) = v else {
             return Err(mismatch("table", v).thrown());
         };
-        let field = |name| table.raw_get::<Value>(name).map_err(PeekError::from);
+        let field = |name| push::raw_get_value(table, name).map_err(PeekError::from);
         let template = field("path_template")?;
         let template = if matches!(template, Value::Nil) {
             None
@@ -153,7 +153,7 @@ fn split(call: &Call) -> Peek<Value> {
         };
         if !title.is_empty() {
             let id = weavon_core::shared::auto_identifier(&title, Extensions::empty());
-            intro.chunk.id = weavon_core::shared::text_owned(format!("{id}-1"));
+            intro.chunk.id = weavon_core::shared::text_owned(format!("{}-1", id));
             let heading = weavon_core::shared::stringify(&title);
             let mut parts = options.path_template.split('%');
             let mut path = parts.next().unwrap_or_default().to_owned();
@@ -225,7 +225,7 @@ fn table_of_contents(call: &Call) -> Peek<Value> {
             .map_err(core_error)?;
         let entries = toc_entries(
             &sections,
-            &|id| weavon_core::shared::text_owned(format!("#{id}")),
+            &|id| weavon_core::shared::text_owned(format!("#{}", id)),
             cx.max_depth,
         )
         .map_err(core_error)?;
@@ -276,20 +276,9 @@ fn toc_tree(lua: &Lua, entry: Option<&TocEntry>, children: &[TocEntry]) -> mlua:
     Ok(tree)
 }
 
-const DOC_FIELDS: &[&str] = &["chunks", "meta", "toc"];
-const CHUNK_FIELDS: &[&str] = &[
-    "contents",
-    "heading",
-    "id",
-    "level",
-    "next",
-    "number",
-    "path",
-    "prev",
-    "section_number",
-    "unlisted",
-    "up",
-];
+const DOC_FIELDS: &str = "chunks meta toc";
+const CHUNK_FIELDS: &str =
+    "contents heading id level next number path prev section_number unlisted up";
 
 fn property(call: &Call) -> Peek<Value> {
     let lua = call.cx.lua;
@@ -316,10 +305,7 @@ fn property(call: &Call) -> Peek<Value> {
     let name = match &key {
         Value::String(name) => {
             let name = name.as_bytes();
-            fields
-                .iter()
-                .copied()
-                .find(|field| field.as_bytes() == &*name)
+            fields.split(' ').find(|field| field.as_bytes() == &*name)
         }
         _ => None,
     };
@@ -333,14 +319,15 @@ fn property(call: &Call) -> Peek<Value> {
     if call.name == "set" {
         if data.is::<LuaChunkedDoc>() {
             return Err(PeekError::throw(format!(
-                "'{name}' is a read-only property."
+                "'{}' is a read-only property.",
+                name
             )));
         }
         ensure_cache(lua, data)?.raw_set(key, call.argument(2))?;
         return Ok(Value::Nil);
     }
     if let Some(cache) = cache_of(data) {
-        let cached = cache.raw_get::<Value>(key.clone())?;
+        let cached = push::raw_get_value_key(&cache, key.clone())?;
         if !matches!(cached, Value::Nil) {
             return Ok(cached);
         }
@@ -407,7 +394,7 @@ fn chunk_string(doc: &ChunkedDoc, index: usize, view: View, depth: usize) -> Opt
     let link = |index: Option<usize>, view| {
         index
             .and_then(|index| chunk_string(doc, index, view, depth.checked_sub(1)?))
-            .map_or_else(|| "Nothing".to_owned(), |value| format!("Just ({value})"))
+            .map_or_else(|| "Nothing".to_owned(), |value| format!("Just ({})", value))
     };
     let up = link(entry.up, View::UpOnly);
     let prev = link(

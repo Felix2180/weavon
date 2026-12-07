@@ -9,16 +9,7 @@ use super::graph::{Direction, Edge, Graph, Limits, Shape};
 use super::svg::Stroke;
 
 /// Statements that the parser skips.
-const SKIPPED: &[&str] = &[
-    "classDef",
-    "class",
-    "style",
-    "linkStyle",
-    "click",
-    "accTitle",
-    "accDescr",
-    "direction",
-];
+const SKIPPED: &str = "classDef class style linkStyle click accTitle accDescr direction";
 
 /// Parses a flowchart. `body` are the statements after the header line.
 pub(crate) fn parse_flowchart(
@@ -59,7 +50,7 @@ pub(crate) fn parse_flowchart(
             open_groups.push(group);
             return Ok(());
         }
-        if SKIPPED.contains(&first) {
+        if SKIPPED.split(' ').any(|s| s == first) {
             return Ok(());
         }
         parse_chain(&mut graph, statement, &open_groups)
@@ -156,19 +147,20 @@ impl<'a> Cursor<'a> {
     }
 }
 
-/// The shapes and their delimiters, the longest opening first.
-const SHAPES: &[(&str, &str, Shape)] = &[
-    ("([", "])", Shape::Stadium),
-    ("[(", ")]", Shape::Database),
-    ("((", "))", Shape::Circle),
-    ("[[", "]]", Shape::Box),
-    ("{{", "}}", Shape::Diamond),
-    ("[/", "/]", Shape::Box),
-    ("[\\", "\\]", Shape::Box),
-    ("[", "]", Shape::Box),
-    ("(", ")", Shape::Rounded),
-    ("{", "}", Shape::Diamond),
-    (">", "]", Shape::Box),
+/// The shapes and their delimiters, the longest opening first:
+/// `(open_bytes, close_bytes, len, shape)`.
+const SHAPES: &[([u8; 2], [u8; 2], u8, Shape)] = &[
+    (*b"([", *b"])", 2, Shape::Stadium),
+    (*b"[(", *b")]", 2, Shape::Database),
+    (*b"((", *b"))", 2, Shape::Circle),
+    (*b"[[", *b"]]", 2, Shape::Box),
+    (*b"{{", *b"}}", 2, Shape::Diamond),
+    (*b"[/", *b"/]", 2, Shape::Box),
+    (*b"[\\", *b"\\]", 2, Shape::Box),
+    (*b"[ ", *b"] ", 1, Shape::Box),
+    (*b"( ", *b") ", 1, Shape::Rounded),
+    (*b"{ ", *b"} ", 1, Shape::Diamond),
+    (*b"> ", *b"] ", 1, Shape::Box),
 ];
 
 /// Reads one node reference and returns its index.
@@ -204,7 +196,10 @@ fn parse_node(graph: &mut Graph, cursor: &mut Cursor, groups: &[usize]) -> crate
     cursor.at += end;
     let index = graph.node(id)?;
     graph.place_in_groups(groups, index);
-    for &(open, close, shape) in SHAPES {
+    for &(ref open_b, ref close_b, len, shape) in SHAPES {
+        let n = usize::from(len);
+        let open = std::str::from_utf8(&open_b[..n]).unwrap_or("");
+        let close = std::str::from_utf8(&close_b[..n]).unwrap_or("");
         if cursor.eat(open) {
             let label = read_label(cursor, close)?;
             if let Some(node) = graph.nodes.get_mut(index) {

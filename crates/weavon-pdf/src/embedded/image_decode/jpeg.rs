@@ -6,7 +6,7 @@ use super::super::image::{ColorSpace, Failure, skip, skip_str};
 use super::scale::{downscale_buffers, target_dimensions};
 use super::{DecodedImage, check_input_dimensions, check_source_budget, source_decode_budget};
 
-const ZIGZAG: [usize; 64] = [
+const ZIGZAG: [u8; 64] = [
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
     13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
     52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
@@ -309,7 +309,7 @@ pub(in super::super) fn decode_jpeg(
                             return skip("truncated JPEG DQT");
                         }
                         for k in 0..64 {
-                            qt[ZIGZAG[k]] = u16::from(seg[i + k]);
+                            qt[usize::from(ZIGZAG[k])] = u16::from(seg[i + k]);
                         }
                         i += 64;
                     } else {
@@ -317,7 +317,7 @@ pub(in super::super) fn decode_jpeg(
                             return skip("truncated JPEG 16-bit DQT");
                         }
                         for k in 0..64 {
-                            qt[ZIGZAG[k]] =
+                            qt[usize::from(ZIGZAG[k])] =
                                 u16::from_be_bytes([seg[i + 2 * k], seg[i + 2 * k + 1]]);
                         }
                         i += 128;
@@ -775,7 +775,7 @@ fn decode_jpeg_block(
                 if k >= 64 {
                     break;
                 }
-                block[ZIGZAG[k]] = bits.receive_extend(size)?;
+                block[usize::from(ZIGZAG[k])] = bits.receive_extend(size)?;
                 k += 1;
             }
         }
@@ -823,7 +823,7 @@ fn decode_jpeg_block(
                 if k > se {
                     break;
                 }
-                block[ZIGZAG[k]] = bits.receive_extend(s)?.wrapping_shl(u32::from(al));
+                block[usize::from(ZIGZAG[k])] = bits.receive_extend(s)?.wrapping_shl(u32::from(al));
                 k += 1;
             }
         }
@@ -833,7 +833,7 @@ fn decode_jpeg_block(
         let mut k = ss;
         if *eobrun > 0 {
             while k <= se {
-                let idx = ZIGZAG[k];
+                let idx = usize::from(ZIGZAG[k]);
                 if block[idx] != 0 && bits.read_bits(1)? != 0 {
                     block[idx] = block[idx].wrapping_add(if block[idx] > 0 { p1 } else { m1 });
                 }
@@ -852,7 +852,7 @@ fn decode_jpeg_block(
                 if r != 15 {
                     *eobrun = (1usize << r) + usize::from(bits.read_bits(r as u8)?) - 1;
                     while k <= se {
-                        let idx = ZIGZAG[k];
+                        let idx = usize::from(ZIGZAG[k]);
                         if block[idx] != 0 && bits.read_bits(1)? != 0 {
                             block[idx] =
                                 block[idx].wrapping_add(if block[idx] > 0 { p1 } else { m1 });
@@ -864,7 +864,7 @@ fn decode_jpeg_block(
                 0
             };
             while k <= se {
-                let idx = ZIGZAG[k];
+                let idx = usize::from(ZIGZAG[k]);
                 if block[idx] != 0 {
                     if bits.read_bits(1)? != 0 {
                         block[idx] = block[idx].wrapping_add(if block[idx] > 0 { p1 } else { m1 });

@@ -7,14 +7,14 @@ static STREAM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/chunks.bwt"));
 
 struct Bundle {
     raw: Vec<u8>,
-    ranges: [(usize, usize); 5],
+    ranges: [(usize, usize); 9],
 }
 
 fn bundle() -> &'static Bundle {
     static BUNDLE: OnceLock<Bundle> = OnceLock::new();
     BUNDLE.get_or_init(|| {
         let raw = weavon_core::decompress_bwt(STREAM).unwrap_or_default();
-        let mut ranges = [(0, 0); 5];
+        let mut ranges = [(0, 0); 9];
         let mut pos = 0usize;
         for slot in &mut ranges {
             let Some(len_bytes) = raw.get(pos..pos + 4) else {
@@ -63,6 +63,60 @@ pub(crate) fn re() -> &'static str {
 /// The sandboxed `io`, `os`, and `package` libraries (`src/sandbox.lua`).
 pub(crate) fn sandbox() -> &'static str {
     chunk_at(4)
+}
+
+/// The restricted-mode Lua setup (`src/restrict.lua`).
+pub(crate) fn restrict() -> &'static str {
+    chunk_at(5)
+}
+
+/// The `__gc` finalizer guard (`src/no_finalizers.lua`).
+pub(crate) fn no_finalizers() -> &'static str {
+    chunk_at(6)
+}
+
+/// The `PANDOC_STATE` `__index` helper (`src/state_index.lua`).
+pub(crate) fn state_index() -> &'static str {
+    chunk_at(7)
+}
+
+fn meta_table_part(index: usize) -> &'static str {
+    chunk_at(8).split("\n---\n").nth(index).unwrap_or_default()
+}
+
+/// Packed `Object` type specs table.
+pub(crate) fn type_specs() -> &'static str {
+    meta_table_part(0)
+}
+
+/// Space-separated Pandoc constructor names.
+pub(crate) fn constructors() -> &'static str {
+    meta_table_part(1)
+}
+
+/// Space-separated Pandoc string constant names.
+pub(crate) fn constants() -> &'static str {
+    meta_table_part(2)
+}
+
+/// Space-separated `PANDOC_STATE` field names.
+pub(crate) fn state_keys() -> &'static str {
+    meta_table_part(3)
+}
+
+/// Space-separated filter lookup order names.
+pub(crate) fn lookup_order() -> &'static str {
+    meta_table_part(4)
+}
+
+/// Pipe-separated `pandoc.readers` keys.
+pub(crate) fn reader_names() -> &'static str {
+    meta_table_part(5)
+}
+
+/// Pipe-separated `pandoc.writers` keys.
+pub(crate) fn writer_names() -> &'static str {
+    meta_table_part(6)
 }
 
 #[cfg(test)]

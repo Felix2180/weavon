@@ -2354,7 +2354,7 @@ fn parse_border_value(value: &str) -> Option<Option<(Rgb, f64)>> {
     Some(Some((c, w)))
 }
 
-fn parse_padding_value(value: &str) -> Option<(f64, f64)> {
+pub(super) fn parse_padding_value(value: &str) -> Option<(f64, f64)> {
     let tokens = split_tokens(value);
     if tokens.is_empty() || tokens.len() > 4 {
         return None;
@@ -2460,7 +2460,7 @@ pub(super) fn inline_style(style: &str) -> InlineStyle {
         match name.as_str() {
             "color" => out.color = parse_color(&value),
             "background" | "background-color" => {
-                out.background = value.split_whitespace().find_map(parse_color);
+                out.background = split_tokens(&value).into_iter().find_map(parse_color);
             }
             "font-weight" => {
                 out.bold = Some(
@@ -2480,7 +2480,21 @@ pub(super) fn inline_style(style: &str) -> InlineStyle {
     out
 }
 
+/// Parses a finite numeric or percentage CSS color channel with no embedded
+/// whitespace.
+fn parse_finite_channel(part: &str) -> Option<f64> {
+    if part.is_empty() || part.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let parsed = match part.strip_suffix('%') {
+        Some(percent) => percent.parse::<f64>().ok()? / 100.0,
+        None => part.parse::<f64>().ok()? / 255.0,
+    };
+    parsed.is_finite().then_some(parsed)
+}
+
 /// Parses a CSS color: `#rgb`, `#rrggbb`, `rgb(r, g, b)` or a common name.
+/// Rejects malformed `rgb`/`rgba` channel syntax and non-finite components.
 pub(super) fn parse_color(value: &str) -> Option<Rgb> {
     let value = value.trim().to_ascii_lowercase();
     if let Some(hex) = value.strip_prefix('#') {
@@ -2509,46 +2523,68 @@ pub(super) fn parse_color(value: &str) -> Option<Rgb> {
         .and_then(|rest| rest.strip_suffix(')'))
     {
         let mut parts = [0.0f64; 3];
-        let mut n = 0usize;
-        for (slot, part) in parts
-            .iter_mut()
-            .zip(inner.split([',', ' ', '/']).filter(|part| !part.is_empty()))
-        {
-            *slot = match part.strip_suffix('%') {
-                Some(percent) => percent.parse::<f64>().ok()? / 100.0,
-                None => part.parse::<f64>().ok()? / 255.0,
-            };
-            n += 1;
-        }
-        if n != 3 {
-            return None;
+        if inner.contains(',') {
+            if inner.contains('/') {
+                return None;
+            }
+            let mut it = inner.split(',').map(str::trim);
+            for slot in &mut parts {
+                *slot = parse_finite_channel(it.next()?)?;
+            }
+            if let Some(alpha) = it.next() {
+                parse_finite_channel(alpha)?;
+            }
+            if it.next().is_some() {
+                return None;
+            }
+        } else {
+            let mut slash = inner.split('/');
+            let rgb_part = slash.next()?.trim();
+            let alpha_part = slash.next().map(str::trim);
+            if slash.next().is_some() {
+                return None;
+            }
+            let mut it = rgb_part.split_ascii_whitespace();
+            for slot in &mut parts {
+                *slot = parse_finite_channel(it.next()?)?;
+            }
+            if it.next().is_some() {
+                return None;
+            }
+            if let Some(alpha) = alpha_part {
+                parse_finite_channel(alpha)?;
+            }
         }
         let [r, g, b] = parts;
         return Some([r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)]);
     }
-    let hex = match value.as_str() {
-        "black" => "000000",
-        "white" => "ffffff",
-        "red" => "ff0000",
-        "green" => "008000",
-        "blue" => "0000ff",
-        "yellow" => "ffff00",
-        "orange" => "ffa500",
-        "purple" => "800080",
-        "gray" | "grey" => "808080",
-        "silver" => "c0c0c0",
-        "maroon" => "800000",
-        "navy" => "000080",
-        "teal" => "008080",
-        "olive" => "808000",
-        "lime" => "00ff00",
-        "aqua" | "cyan" => "00ffff",
-        "fuchsia" | "magenta" => "ff00ff",
-        "pink" => "ffc0cb",
-        "brown" => "a52a2a",
+    let rgb = match value.as_str() {
+        "black" => [0u8, 0, 0],
+        "white" => [255, 255, 255],
+        "red" => [255, 0, 0],
+        "green" => [0, 128, 0],
+        "blue" => [0, 0, 255],
+        "yellow" => [255, 255, 0],
+        "orange" => [255, 165, 0],
+        "purple" => [128, 0, 128],
+        "gray" | "grey" => [128, 128, 128],
+        "silver" => [192, 192, 192],
+        "maroon" => [128, 0, 0],
+        "navy" => [0, 0, 128],
+        "teal" => [0, 128, 128],
+        "olive" => [128, 128, 0],
+        "lime" => [0, 255, 0],
+        "aqua" | "cyan" => [0, 255, 255],
+        "fuchsia" | "magenta" => [255, 0, 255],
+        "pink" => [255, 192, 203],
+        "brown" => [165, 42, 42],
         _ => return None,
     };
-    parse_color(&format!("#{hex}"))
+    Some([
+        f64::from(rgb[0]) / 255.0,
+        f64::from(rgb[1]) / 255.0,
+        f64::from(rgb[2]) / 255.0,
+    ])
 }
 
 #[cfg(test)]

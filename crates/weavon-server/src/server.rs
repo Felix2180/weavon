@@ -46,7 +46,8 @@ const MIN_CONNECTION_LIFETIME: Duration = Duration::from_secs(30);
 pub struct ServerHandle {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
-    task: Option<JoinHandle<io::Result<()>>>,
+    result: Arc<Mutex<Option<io::Result<()>>>>,
+    task: Option<JoinHandle<()>>,
 }
 
 impl ServerHandle {
@@ -65,7 +66,10 @@ impl ServerHandle {
         if let Some(task) = self.task.take() {
             task.thread().unpark();
             task.join()
-                .map_err(|_| io::Error::other("The server thread stopped unexpectedly."))??;
+                .map_err(|_| io::Error::other("The server thread stopped unexpectedly."))?;
+            if let Some(res) = self.result.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                res?;
+            }
         }
         Ok(())
     }
@@ -93,12 +97,20 @@ pub fn bind_server_with_limits(
     let service = Service::new(limits, timeout, config)?;
     let stop = Arc::new(AtomicBool::new(false));
     let signal = Arc::clone(&stop);
-    let task = thread::Builder::new()
-        .name("weavon-server".into())
-        .spawn(move || service.accept(listener, timeout, &signal))?;
+    let result = Arc::new(Mutex::new(None));
+    let out = Arc::clone(&result);
+    let task = crate::spawn_boxed(
+        Some("weavon-server".into()),
+        None,
+        Box::new(move || {
+            let res = service.accept(listener, timeout, &signal);
+            *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
+        }),
+    )?;
     Ok(ServerHandle {
         addr,
         stop,
+        result,
         task: Some(task),
     })
 }
@@ -493,23 +505,10 @@ fn could_be_healthz_probe(prefix: &[u8]) -> bool {
     if is_healthz_probe(prefix) {
         return true;
     }
-    const CANDIDATES: &[&[u8]] = &[
-        b"GET /healthz ",
-        b"GET /healthz?",
-        b"GET /healthz#",
-        b"GET /healthz/ ",
-        b"GET /healthz/?",
-        b"GET /healthz/#",
-        b"HEAD /healthz ",
-        b"HEAD /healthz?",
-        b"HEAD /healthz#",
-        b"HEAD /healthz/ ",
-        b"HEAD /healthz/?",
-        b"HEAD /healthz/#",
-    ];
+    const CANDIDATES: &str = "GET /healthz |GET /healthz?|GET /healthz#|GET /healthz/ |GET /healthz/?|GET /healthz/#|HEAD /healthz |HEAD /healthz?|HEAD /healthz#|HEAD /healthz/ |HEAD /healthz/?|HEAD /healthz/#";
     CANDIDATES
-        .iter()
-        .any(|candidate| candidate.starts_with(prefix))
+        .split('|')
+        .any(|candidate| candidate.as_bytes().starts_with(prefix))
 }
 
 fn probe_healthz_stream(stream: &TcpStream, initial: &[u8], stopping: &AtomicBool) -> bool {
@@ -581,12 +580,13 @@ impl Preparation {
             return Ok(None);
         }
         let (done, result) = channel::bounded(1);
-        let task = thread::Builder::new()
-            .name("weavon-prepare".into())
-            .stack_size(8 << 20)
-            .spawn(move || {
+        let task = crate::spawn_boxed(
+            Some("weavon-prepare".into()),
+            Some(8 << 20),
+            Box::new(move || {
                 let _ = done.send(crate::convert::prepare());
-            })?;
+            }),
+        )?;
         let preparation = Self(Some(task));
         // Initialization can continue while the server handles requests
         // that do not use the highlighting registry.
@@ -1078,14 +1078,15 @@ impl<T: Send + 'static> Workers<T> {
         for index in 0..count {
             let receiver = Arc::clone(&receiver);
             let run = Arc::clone(&run);
-            let task = thread::Builder::new()
-                .name(format!("{name}-{index}"))
-                .stack_size(stack_size)
-                .spawn(move || {
+            let task = crate::spawn_boxed(
+                Some(format!("{}-{}", name, index)),
+                Some(stack_size),
+                Box::new(move || {
                     while let Some(job) = receive(&receiver) {
                         let _ = catch_unwind(AssertUnwindSafe(|| run(job)));
                     }
-                })?;
+                }),
+            )?;
             pool.threads.push(task);
         }
         Ok(pool)

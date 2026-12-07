@@ -1276,18 +1276,8 @@ fn check_descriptor_embedded(doc: &mut Document<'_>, fdict: &Dict) -> bool {
 }
 
 /// Prohibited PDF/A-2 action `/S` subtypes per ISO 19005-2 §6.6.1.
-const PROHIBITED_PDFA_ACTIONS: &[&str] = &[
-    "Launch",
-    "Sound",
-    "Movie",
-    "ResetForm",
-    "ImportData",
-    "JavaScript",
-    "SetOCGState",
-    "Rendition",
-    "Trans",
-    "GoTo3DView",
-];
+const PROHIBITED_PDFA_ACTIONS: &str =
+    "Launch Sound Movie ResetForm ImportData JavaScript SetOCGState Rendition Trans GoTo3DView";
 
 fn check_no_forbidden_actions(
     doc: &mut Document<'_>,
@@ -1356,7 +1346,7 @@ fn check_no_forbidden_actions(
         match resolved {
             Object::Dict(dict) => {
                 if let Some(s) = dict.get("S").and_then(Object::as_name)
-                    && PROHIBITED_PDFA_ACTIONS.contains(&s)
+                    && PROHIBITED_PDFA_ACTIONS.split(' ').any(|a| a == s)
                 {
                     found.push(format!("{loc} (/S /{s})"));
                 }

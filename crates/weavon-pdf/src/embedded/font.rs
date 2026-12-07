@@ -1135,7 +1135,10 @@ fn match_name_rank(name: &str, nid: u16, target: &str) -> Option<u8> {
             _ => 1,
         });
     }
-    if key == format!("{target}regular") || key == format!("{target}roman") {
+    if key
+        .strip_prefix(target)
+        .is_some_and(|rest| rest == "regular" || rest == "roman")
+    {
         return Some(2);
     }
     // macOS system UI collections (such as `.PingFang UI SC`) insert `ui` into
@@ -1236,7 +1239,9 @@ pub(super) fn resolve_system_font_family(context: &mut Context, family: &str) ->
             if key == target {
                 return Some(FontFile { path, index: None });
             }
-            if (key == format!("{target}regular") || key == format!("{target}roman"))
+            if key
+                .strip_prefix(&target)
+                .is_some_and(|rest| rest == "regular" || rest == "roman")
                 && best_stem.as_ref().is_none_or(|(b, _)| 1 < *b)
             {
                 best_stem = Some((1, path.clone()));
@@ -1261,7 +1266,7 @@ pub(super) fn resolve_system_font_family(context: &mut Context, family: &str) ->
 
     // Fast filename pass did not match; inspect the OpenType `name` table
     // (IDs 16, 1, 4, 6) of a bounded set of prioritized candidate font files.
-    candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    candidates.sort_cold_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     let limits = FontLimits::default();
     let mut best_face: Option<(u8, u32, FontFile)> = None;
     for (_, path) in candidates.into_iter().take(MAX_NAME_SCAN_FILES) {

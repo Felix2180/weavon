@@ -64,7 +64,8 @@ pub fn write_response(
     body: &[u8],
 ) -> io::Result<()> {
     let mut head = format!(
-        "HTTP/1.1 {status} {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n",
+        status,
         reason(status),
         body.len()
     );
@@ -86,7 +87,8 @@ pub fn write_response(
 /// A write error of the stream.
 pub fn write_stream_head(out: &mut dyn Write, headers: &[(&str, &str)]) -> io::Result<()> {
     let mut head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {EVENT_STREAM}\r\nCache-Control: no-store\r\nConnection: close\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nCache-Control: no-store\r\nConnection: close\r\n",
+        EVENT_STREAM
     );
     for (name, value) in headers {
         if !value.contains(['\r', '\n']) {
@@ -246,37 +248,43 @@ pub(crate) fn serve(
     listener.set_nonblocking(true)?;
     let flag = Arc::clone(&stop);
     let active = Arc::new(AtomicUsize::new(0));
-    let thread = thread::spawn(move || {
-        while !flag.load(Ordering::Acquire) {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    if !crate::try_increment_below(&active, MAX_CONNECTIONS) {
-                        let _ = write_response(&mut stream, 503, &[], b"");
-                        continue;
+    let thread = crate::spawn_boxed(
+        None,
+        None,
+        Box::new(move || {
+            while !flag.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        if !crate::try_increment_below(&active, MAX_CONNECTIONS) {
+                            let _ = write_response(&mut stream, 503, &[], b"");
+                            continue;
+                        }
+                        let slot = ActiveSlot(Arc::clone(&active));
+                        if stream.set_nonblocking(false).is_err()
+                            || stream.set_write_timeout(Some(WRITE_TIMEOUT)).is_err()
+                        {
+                            let _ = write_response(&mut stream, 503, &[], b"");
+                            drop(slot);
+                            continue;
+                        }
+                        let handle = Arc::clone(&handle);
+                        let _ = crate::spawn_boxed(
+                            Some("weavon-sse-conn".into()),
+                            Some(8 << 20),
+                            Box::new(move || {
+                                let _slot = slot;
+                                let _ =
+                                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                        handle(stream);
+                                    }));
+                            }),
+                        );
                     }
-                    let slot = ActiveSlot(Arc::clone(&active));
-                    if stream.set_nonblocking(false).is_err()
-                        || stream.set_write_timeout(Some(WRITE_TIMEOUT)).is_err()
-                    {
-                        let _ = write_response(&mut stream, 503, &[], b"");
-                        drop(slot);
-                        continue;
-                    }
-                    let handle = Arc::clone(&handle);
-                    let _ = thread::Builder::new()
-                        .name("weavon-sse-conn".into())
-                        .stack_size(8 << 20)
-                        .spawn(move || {
-                            let _slot = slot;
-                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                handle(stream);
-                            }));
-                        });
+                    Err(_) => thread::sleep(Duration::from_millis(15)),
                 }
-                Err(_) => thread::sleep(Duration::from_millis(15)),
             }
-        }
-    });
+        }),
+    )?;
     Ok(ServeHandle {
         addr,
         stop,

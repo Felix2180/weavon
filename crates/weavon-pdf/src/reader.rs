@@ -310,7 +310,9 @@ fn only_margin_page_numbers(runs: &[&content::TextRun], media_box: [f64; 4]) -> 
         return false;
     }
     let mut sorted: Vec<&content::TextRun> = runs.to_vec();
-    sorted.sort_by(|a, b| b.y.total_cmp(&a.y).then(a.x.total_cmp(&b.x)));
+    weavon_ast::SortCold::sort_cold_by(sorted.as_mut_slice(), |a, b| {
+        b.y.total_cmp(&a.y).then(a.x.total_cmp(&b.x))
+    });
 
     let mut lines: Vec<(f64, f64, Vec<&content::TextRun>)> = Vec::new();
     for run in sorted {
@@ -325,7 +327,7 @@ fn only_margin_page_numbers(runs: &[&content::TextRun], media_box: [f64; 4]) -> 
     }
 
     lines.into_iter().all(|(_, _, mut line)| {
-        line.sort_by(|a, b| a.x.total_cmp(&b.x));
+        weavon_ast::SortCold::sort_cold_by(line.as_mut_slice(), |a, b| a.x.total_cmp(&b.x));
         let mut assembled = String::new();
         let mut spaced = String::new();
         for (idx, run) in line.iter().enumerate() {

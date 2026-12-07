@@ -12,12 +12,15 @@
 use std::path::{Path, PathBuf};
 
 /// The Lua sources that the crate embeds compressed in one solid zlib stream.
-const LUA_SOURCES: [&str; 5] = [
+const LUA_SOURCES: [&str; 8] = [
     "src/prelude.lua",
     "src/docs.lua",
     "src/cli.lua",
     "lpeg-1.1.0/re.lua",
     "src/sandbox.lua",
+    "src/restrict.lua",
+    "src/no_finalizers.lua",
+    "src/state_index.lua",
 ];
 
 /// Strips single-line comments and leading indentation from Lua source while
@@ -182,6 +185,11 @@ fn compress_lua_sources() -> std::io::Result<()> {
         bundle.extend_from_slice(&len.to_le_bytes());
         bundle.extend_from_slice(&source);
     }
+    println!("cargo:rerun-if-changed=src/meta_tables.txt");
+    let meta_tables = std::fs::read("src/meta_tables.txt")?;
+    let len = u32::try_from(meta_tables.len()).map_err(std::io::Error::other)?;
+    bundle.extend_from_slice(&len.to_le_bytes());
+    bundle.extend_from_slice(&meta_tables);
     std::fs::write(
         out.join("chunks.bwt"),
         weavon_buildutil::bwt_compress(&bundle)?,
@@ -279,6 +287,7 @@ fn optimize_for_size(build: &mut cc::Build) {
     build.flag_if_supported("-fno-math-errno");
     build.flag_if_supported("-fno-asynchronous-unwind-tables");
     build.flag_if_supported("-fno-unwind-tables");
+    build.flag_if_supported("-fomit-frame-pointer");
     build.define("LUA_USE_JUMPTABLE", Some("0"));
 }
 

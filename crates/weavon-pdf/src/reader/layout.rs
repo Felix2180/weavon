@@ -243,26 +243,19 @@ fn is_roman_numeral(token: &str) -> bool {
         return false;
     }
     let mut i = 0usize;
-    let mut consume = |patterns: &[&[u8]]| -> bool {
+    let mut consume = |patterns: &str| {
         let rest = bytes.get(i..).unwrap_or(&[]);
-        for pat in patterns {
-            if rest.starts_with(pat) {
+        for pat in patterns.split(' ') {
+            if rest.starts_with(pat.as_bytes()) {
                 i += pat.len();
-                return true;
+                return;
             }
         }
-        false
     };
-    let _ = consume(&[b"mmm", b"mm", b"m"]);
-    let _ = consume(&[
-        b"cm", b"dccc", b"dcc", b"dc", b"d", b"cd", b"ccc", b"cc", b"c",
-    ]);
-    let _ = consume(&[
-        b"xc", b"lxxx", b"lxx", b"lx", b"l", b"xl", b"xxx", b"xx", b"x",
-    ]);
-    let _ = consume(&[
-        b"ix", b"viii", b"vii", b"vi", b"v", b"iv", b"iii", b"ii", b"i",
-    ]);
+    consume("mmm mm m");
+    consume("cm dccc dcc dc d cd ccc cc c");
+    consume("xc lxxx lxx lx l xl xxx xx x");
+    consume("ix viii vii vi v iv iii ii i");
     i == bytes.len()
 }
 

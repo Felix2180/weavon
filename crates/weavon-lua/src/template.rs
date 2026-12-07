@@ -137,7 +137,8 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
             let render_inlines = call.argument(2);
             let table = context_table(cx.lua)?;
             for (key, value) in meta.0 {
-                table.raw_set(
+                crate::push::raw_set_value(
+                    &table,
                     key.as_str(),
                     meta_value(cx, value, &render_blocks, &render_inlines)?,
                 )?;
@@ -145,7 +146,8 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
             Ok(Value::Table(table))
         }
         other => Err(PeekError::throw(format!(
-            "internal error: unknown function pandoc.template.{other}"
+            "internal error: unknown function pandoc.template.{}",
+            other
         ))),
     }
 }
@@ -216,16 +218,17 @@ fn read_text(host: &mut Context, path: &str, limit: usize) -> Peek<Option<String
             .map_err(|error| PeekError::throw(error.to_string())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(PeekError::throw(format!(
-            "Could not read template {path}: {error}"
+            "Could not read template {}: {}",
+            path, error
         ))),
     }
 }
 
 fn data_template(host: &mut Context, name: &str, limit: usize) -> Peek<String> {
-    let path = format!("templates/{name}");
+    let path = format!("templates/{}", name);
     let dirs: Vec<String> = host.state.all_data_dirs().map(ToOwned::to_owned).collect();
     for directory in dirs {
-        let file = format!("{directory}/{path}");
+        let file = format!("{}/{}", directory, path);
         if let Some(text) = read_text(host, &file, limit)? {
             return Ok(text);
         }
@@ -247,7 +250,7 @@ fn builtin_template(name: &str) -> Option<&'static str> {
     if name == "LICENSE" {
         return None;
     }
-    let bytes = weavon_data::data_file(&format!("templates/{name}"))?;
+    let bytes = weavon_data::data_file(&format!("templates/{}", name))?;
     std::str::from_utf8(bytes).ok()
 }
 
@@ -282,7 +285,7 @@ fn compile(
         cx.max_depth,
         &mut |partial| {
             let Some(context) = context.as_deref_mut() else {
-                return Err(format!("Could not find template partial {partial}"));
+                return Err(format!("Could not find template partial {}", partial));
             };
             let name = partial.rsplit('/').next().unwrap_or(partial);
             let local = if path.is_some() {
@@ -340,7 +343,7 @@ fn template_value(cx: &Cx, value: &Value, level: usize, budget: &mut ContextBudg
             if length > 0 {
                 let mut items = Vec::with_capacity(length.min(budget.remaining_nodes()));
                 for index in 1..=length {
-                    let item: Value = table.raw_get(index)?;
+                    let item = crate::push::raw_get_index(table, index)?;
                     items.push(template_value(cx, &item, level + 1, budget)?);
                 }
                 Val::List(items)

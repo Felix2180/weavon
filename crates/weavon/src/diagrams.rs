@@ -46,7 +46,7 @@ use weavon_core::{ByteSpan, Context, Diagnostic, FileId, MediaItem, Result};
 pub const RENDERER_VERSION: &str = "weavon-diagrams-3";
 
 /// The code block classes that name a diagram language.
-const CLASSES: &[&str] = &["mermaid", "dot", "graphviz", "d2", "pikchr"];
+const CLASSES: &str = "mermaid dot graphviz d2 pikchr";
 
 /// The largest size, in bytes, of one cache file that the cache reads.
 const MAX_CACHE_FILE: usize = 16 << 20;
@@ -85,45 +85,19 @@ impl DiagramOutput {
     /// [`DiagramOutput::MediaBagSvg`]. The other outputs get
     /// [`DiagramOutput::DataUriImage`].
     pub fn for_writer(writer: &str) -> Option<DiagramOutput> {
-        let html_like = matches!(
-            writer,
-            "html"
-                | "html4"
-                | "html5"
-                | "chunkedhtml"
-                | "revealjs"
-                | "s5"
-                | "slidy"
-                | "slideous"
-                | "dzslides"
-                | "markdown"
-                | "markdown_strict"
-                | "markdown_phpextra"
-                | "markdown_mmd"
-                | "markdown_github"
-                | "gfm"
-                | "commonmark"
-                | "commonmark_x"
-                | "docusaurus-mdx"
-                | "mkdocs-md"
-                | "hugo-md"
-                | "starlight-md"
-                | "myst-md"
-                | "json"
-                | "native"
-        );
+        const HTML_LIKE: &str = "html html4 html5 chunkedhtml revealjs s5 slidy slideous dzslides markdown markdown_strict markdown_phpextra markdown_mmd markdown_github gfm commonmark commonmark_x docusaurus-mdx mkdocs-md hugo-md starlight-md myst-md json native";
         // Binary and archive writers embed the media bag directly. A text
         // writer keeps a data URI, because without `--extract-media` no code
         // writes the media files next to its output.
-        let media_files = matches!(
-            writer,
-            "docx" | "odt" | "pptx" | "epub" | "epub2" | "epub3" | "pdf"
-        );
-        match writer {
-            "llm-markdown" => None,
-            _ if html_like => Some(DiagramOutput::InlineSvg),
-            _ if media_files => Some(DiagramOutput::MediaBagSvg),
-            _ => Some(DiagramOutput::DataUriImage),
+        const MEDIA_FILES: &str = "docx odt pptx epub epub2 epub3 pdf";
+        if writer == "llm-markdown" {
+            None
+        } else if HTML_LIKE.split(' ').any(|w| w == writer) {
+            Some(DiagramOutput::InlineSvg)
+        } else if MEDIA_FILES.split(' ').any(|w| w == writer) {
+            Some(DiagramOutput::MediaBagSvg)
+        } else {
+            Some(DiagramOutput::DataUriImage)
         }
     }
 }
@@ -499,7 +473,7 @@ pub fn expand_diagrams_with_cache(
         let Some(kind) = attr
             .classes
             .iter()
-            .find(|class| CLASSES.contains(&class.as_str()))
+            .find(|class| CLASSES.split(' ').any(|c| c == class.as_str()))
             .cloned()
         else {
             return;
