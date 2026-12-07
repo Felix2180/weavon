@@ -3,7 +3,7 @@ use std::rc::Rc;
 use super::super::lower::{Flow, Item, finish, inline_text, wrap};
 use super::super::parser::{Expr, Kind, Mark};
 use super::super::{Attr, Block, Extension, Inline, MathType, Result, limit_error, lower, math};
-use super::{EvalErr, EvalResult, Evaluator, Interrupt, Scope, Selector, Value};
+use super::{EvalResult, Evaluator, Interrupt, Scope, Selector, Value};
 
 impl<'a> Evaluator<'a, '_> {
     pub(super) fn markup(&mut self, marks: &'a [Mark<'a>], depth: usize) -> EvalResult<'a, Flow> {
@@ -34,13 +34,13 @@ impl<'a> Evaluator<'a, '_> {
             };
             match result {
                 Ok(next) => index = next,
-                Err(err) => match *err.0 {
-                    Interrupt::Control(control, value, pos) => {
+                Err(interrupt) => match interrupt.into_control() {
+                    Ok((control, value, pos)) => {
                         out.append(self.content(value, depth, pos)?);
                         let value = self.new_content(out, pos)?;
-                        return Err(EvalErr::boxed(Interrupt::Control(control, value, pos)));
+                        return Err(Interrupt::control(control, value, pos));
                     }
-                    other => return Err(EvalErr::boxed(other)),
+                    Err(other) => return Err(other),
                 },
             }
         }
@@ -356,7 +356,7 @@ impl<'a> Evaluator<'a, '_> {
         pos: usize,
     ) -> EvalResult<'a, Value<'a>> {
         let flow = self.scoped(|eval| eval.markup(marks, depth - 1))?;
-        self.new_content(flow, pos).map_err(EvalErr::from)
+        self.new_content(flow, pos).map_err(Interrupt::from)
     }
 }
 

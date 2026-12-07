@@ -37,9 +37,14 @@ fn hash_of(value: &impl std::hash::Hash) -> u64 {
 /// rendered names; for a date, the text before it.
 fn keys_of(tagged: Option<&Output>, lead: &str) -> [Option<u64>; 2] {
     match tagged {
-        Some(Output::Tagged(Tag::Names(tn), ws)) => [
-            (!tn.names.is_empty()).then(|| hash_of(&(&tn.variable, &tn.names))),
-            Some(hash_of(&(&tn.variable, output::output_to_text(ws)))),
+        Some(Output::Tagged(
+            Tag::Names {
+                variable, names, ..
+            },
+            ws,
+        )) => [
+            (!names.is_empty()).then(|| hash_of(&(variable, names))),
+            Some(hash_of(&(variable, output::output_to_text(ws)))),
         ],
         Some(Output::Tagged(Tag::Date(_), _)) => [None, Some(hash_of(&("date", lead)))],
         _ => [None, None],
@@ -259,7 +264,7 @@ impl Collapse<'_> {
         for u in &ys {
             let mut u = u.clone();
             transform(&mut u, self.depth, &mut |x| {
-                if matches!(x, Output::Tagged(Tag::Names(_), _)) {
+                if matches!(x, Output::Tagged(Tag::Names { .. }, _)) {
                     *x = Output::Null;
                 }
             })?;
@@ -491,7 +496,7 @@ fn extract_tagged(all: &[&Output]) -> Option<Output> {
     }
     inside
         .iter()
-        .find(|y| matches!(y, Output::Tagged(Tag::Names(_), _)))
+        .find(|y| matches!(y, Output::Tagged(Tag::Names { .. }, _)))
         .or_else(|| {
             inside
                 .iter()
@@ -524,11 +529,23 @@ fn same_names(x: &Item, y: &Item) -> bool {
     }
     match (&x.tagged, &y.tagged) {
         (
-            Some(Output::Tagged(Tag::Names(tn1), ws1)),
-            Some(Output::Tagged(Tag::Names(tn2), ws2)),
+            Some(Output::Tagged(
+                Tag::Names {
+                    variable: t1,
+                    names: ns1,
+                    ..
+                },
+                ws1,
+            )),
+            Some(Output::Tagged(
+                Tag::Names {
+                    variable: t2,
+                    names: ns2,
+                    ..
+                },
+                ws2,
+            )),
         ) => {
-            let (t1, ns1) = (&tn1.variable, &tn1.names);
-            let (t2, ns2) = (&tn2.variable, &tn2.names);
             t1 == t2
                 && if ns1 == ns2 {
                     !ns1.is_empty() || ws1 == ws2

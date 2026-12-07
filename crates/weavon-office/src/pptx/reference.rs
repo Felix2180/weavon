@@ -1052,11 +1052,11 @@ impl Reference {
         limits: &weavon_archive::xml::XmlLimits,
     ) -> Result<()> {
         let root = &mut self.main.root;
-        let mut ids: Vec<u32> = Vec::new();
+        let mut ids: HashSet<u32> = HashSet::new();
         if let Some(list) = root.child(P, "sldMasterIdLst") {
             for node in list.children_ns(P, "sldMasterId") {
                 if let Some(id) = node.attr_unqualified("id").and_then(weavon_data::parse_u32) {
-                    ids.push(id);
+                    ids.insert(id);
                 }
             }
         }
@@ -1069,15 +1069,17 @@ impl Reference {
             }
             id -= 1;
         }
-        let target = relative_target(&self.main_path, master);
+        let used: HashSet<&str> = self.main_rels.iter().map(|rel| rel.id.as_str()).collect();
         let mut number = 1usize;
-        let rel = loop {
-            let cand = relationship(number, "slideMaster", target.clone(), false);
-            if !self.main_rels.iter().any(|r| r.id == cand.id) {
-                break cand;
-            }
-            number += 1;
-        };
+        while used.contains(weavon_data::prefix_u64("rId", number as u64).as_str()) {
+            number = number.checked_add(1).ok_or_else(|| {
+                crate::BoxError::from(crate::app_err(
+                    "No slide master relationship ID is available",
+                ))
+            })?;
+        }
+        let target = relative_target(&self.main_path, master);
+        let rel = relationship(number, "slideMaster", target, false);
         let rel_id = &rel.id;
         let entry = weavon_data::concat_slices(&[
             "<p:sldMasterId xmlns:p=\"",
@@ -1549,4 +1551,51 @@ pub(super) fn append_main_children(
     };
     reference.parts.insert(reference.main_path.clone(), bytes);
     Ok(())
+}
+
+#[test]
+#[allow(clippy::unwrap_used)]
+fn register_master_uses_set_membership_for_many_occupied_ids() {
+    let context = Context::pure();
+    let mut reference = Reference::default_package(&context).unwrap();
+    let count = 5_000u32;
+    let mut master_entries = String::new();
+    for offset in 0..count {
+        let id = u32::MAX - offset;
+        master_entries.push_str(&format!(
+            r#"<p:sldMasterId id="{id}" r:id="rId{}" />"#,
+            offset + 1
+        ));
+    }
+    let xml = format!(
+        r#"<p:presentation {NAMESPACES}><p:sldMasterIdLst>{master_entries}</p:sldMasterIdLst></p:presentation>"#
+    );
+    let limits = weavon_archive::xml::XmlLimits::default();
+    *reference.main =
+        weavon_archive::xml::parse(&xml, &limits, weavon_archive::xml::XmlOptions::default())
+            .unwrap();
+    reference.main_rels = (1..=usize::try_from(count).unwrap())
+        .map(|n| {
+            relationship(
+                n,
+                "slideMaster",
+                format!("slideMasters/slideMaster{n}.xml"),
+                false,
+            )
+        })
+        .collect();
+
+    reference
+        .register_master("ppt/slideMasters/weavonMaster1.xml", &limits)
+        .unwrap();
+
+    let added_rel = reference.main_rels.last().unwrap();
+    assert_eq!(added_rel.id.as_str(), format!("rId{}", count + 1));
+    let list = reference.main.root.child(P, "sldMasterIdLst").unwrap();
+    let added_el = list.children_ns(P, "sldMasterId").last().unwrap();
+    assert_eq!(
+        added_el.attr_unqualified("id"),
+        Some((u32::MAX - count).to_string().as_str())
+    );
+    assert_eq!(added_el.attr(R, "id"), Some(added_rel.id.as_str()));
 }

@@ -193,7 +193,7 @@ pub(crate) fn get_authors(x: &Output) -> Output {
     let mut pending = vec![x];
     while let Some(x) = pending.pop() {
         match x {
-            Output::Tagged(Tag::Names(_), _) => return x.clone(),
+            Output::Tagged(Tag::Names { .. }, _) => return x.clone(),
             Output::Tagged(_, inner) | Output::InNote(inner) => pending.push(inner),
             Output::Formatted(_, parts) | Output::Linked(_, parts) => {
                 pending.extend(parts.iter().rev());

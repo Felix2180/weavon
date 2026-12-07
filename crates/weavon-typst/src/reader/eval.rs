@@ -129,37 +129,59 @@ impl<'a, V> IntoIterator for &'a VecMap<V> {
 
 pub(super) type Scope<'a> = VecMap<Value<'a>>;
 type Args<'a> = (Vec<Value<'a>>, Scope<'a>);
-type EvalResult<'a, T> = std::result::Result<T, EvalErr<'a>>;
-
-struct EvalErr<'a>(Box<Interrupt<'a>>);
-
-impl<'a> EvalErr<'a> {
-    #[cold]
-    #[inline(never)]
-    fn boxed(interrupt: Interrupt<'a>) -> Self {
-        Self(Box::new(interrupt))
-    }
-}
+type EvalResult<'a, T> = std::result::Result<T, Interrupt<'a>>;
 
 enum Interrupt<'a> {
     Error(crate::BoxError),
-    Control(Control, Value<'a>, usize),
-    ReturnValue(Value<'a>, usize),
+    ControlEmpty(Control, usize),
+    ControlValue(Box<(Control, Value<'a>, usize)>),
+    ReturnValue(Box<(Value<'a>, usize)>),
 }
 
-impl From<Error> for EvalErr<'_> {
+impl<'a> Interrupt<'a> {
+    #[inline]
+    fn control(control: Control, value: Value<'a>, pos: usize) -> Self {
+        if matches!(value, Value::None) {
+            Self::ControlEmpty(control, pos)
+        } else {
+            Self::control_value(control, value, pos)
+        }
+    }
+
     #[cold]
     #[inline(never)]
-    fn from(error: Error) -> Self {
-        Self(Box::new(Interrupt::Error(crate::BoxError::from(error))))
+    fn control_value(control: Control, value: Value<'a>, pos: usize) -> Self {
+        Self::ControlValue(Box::new((control, value, pos)))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn return_value(value: Value<'a>, pos: usize) -> Self {
+        Self::ReturnValue(Box::new((value, pos)))
+    }
+
+    fn into_control(self) -> std::result::Result<(Control, Value<'a>, usize), Self> {
+        match self {
+            Self::ControlEmpty(control, pos) => Ok((control, Value::None, pos)),
+            Self::ControlValue(boxed) => Ok(*boxed),
+            other => Err(other),
+        }
     }
 }
 
-impl From<crate::BoxError> for EvalErr<'_> {
+impl From<Error> for Interrupt<'_> {
+    #[cold]
+    #[inline(never)]
+    fn from(error: Error) -> Self {
+        Self::Error(crate::BoxError::from(error))
+    }
+}
+
+impl From<crate::BoxError> for Interrupt<'_> {
     #[cold]
     #[inline(never)]
     fn from(error: crate::BoxError) -> Self {
-        Self(Box::new(Interrupt::Error(error)))
+        Self::Error(error)
     }
 }
 
@@ -399,10 +421,16 @@ fn evaluate_file<'a>(
     };
     let flow = eval
         .markup(marks, depth)
-        .map_err(|interrupt| match *interrupt.0 {
+        .map_err(|interrupt| match interrupt {
             Interrupt::Error(error) => error,
-            Interrupt::Control(_, _, pos) | Interrupt::ReturnValue(_, pos) => {
+            Interrupt::ControlEmpty(_, pos) => {
                 crate::BoxError::from(eval.fail(pos, "Unexpected Typst control statement."))
+            }
+            Interrupt::ControlValue(boxed) => {
+                crate::BoxError::from(eval.fail(boxed.2, "Unexpected Typst control statement."))
+            }
+            Interrupt::ReturnValue(boxed) => {
+                crate::BoxError::from(eval.fail(boxed.1, "Unexpected Typst control statement."))
             }
         })?;
     if flow.depth() > depth {
@@ -616,5 +644,58 @@ impl<'a> Evaluator<'a, '_> {
         let settings = Rc::make_mut(&mut self.settings).entry_or_default(name.into());
         Rc::make_mut(settings).extend(named);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupt_is_compact_and_unboxed_for_continue_and_break() {
+        assert!(std::mem::size_of::<Interrupt<'_>>() <= 2 * std::mem::size_of::<usize>());
+        assert_eq!(
+            std::mem::size_of::<EvalResult<'_, Value<'_>>>(),
+            std::mem::size_of::<Value<'_>>()
+        );
+        assert!(matches!(
+            Interrupt::control(Control::Continue, Value::None, 1),
+            Interrupt::ControlEmpty(Control::Continue, 1)
+        ));
+        assert!(matches!(
+            Interrupt::control(Control::Break, Value::None, 2),
+            Interrupt::ControlEmpty(Control::Break, 2)
+        ));
+        assert!(matches!(
+            Interrupt::control(Control::Return, Value::None, 3),
+            Interrupt::ControlEmpty(Control::Return, 3)
+        ));
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn loop_continue_break_and_return_evaluate_correctly() {
+        let source = r#"#let f() = {
+  let hits = 0
+  for i in range(2000) {
+    if i < 1995 { continue }
+    hits = hits + 1
+    if i == 1997 { break }
+  }
+  return str(hits)
+}
+#f()
+"#;
+        let mut context = Context::pure();
+        let doc = crate::reader::read(
+            &weavon_core::Sources::from_text(source),
+            &ReaderOptions::default(),
+            &mut context,
+        )
+        .unwrap();
+        assert_eq!(
+            weavon_core::shared::stringify_blocks(&doc.blocks).trim(),
+            "3"
+        );
     }
 }

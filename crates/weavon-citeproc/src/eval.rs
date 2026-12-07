@@ -801,7 +801,7 @@ mod tests {
                 let reference = Reference {
                     id: "a".into(),
                     kind: "book".into(),
-                    variables: crate::reference::VarMap::new(),
+                    variables: std::collections::BTreeMap::new(),
                 };
                 STEPS.with(|steps| steps.set(0));
                 let citation = Citation {

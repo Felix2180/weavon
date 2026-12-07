@@ -5,6 +5,7 @@
 use weavon_ast::sort::SortCold;
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 
 use crate::haskell;
 use crate::json::{self, DecodeError, Json};
@@ -148,135 +149,15 @@ pub struct Date {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct DateParts(pub Vec<i64>);
 
-/// Sorted flat map of CSL reference variables, replacing `BTreeMap` to avoid
-/// per-value-type B-tree monomorphization bloat.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VarMap<T>(Vec<(Variable, Val<T>)>);
-
-impl<T> Default for VarMap<T> {
-    fn default() -> Self {
-        Self(Vec::new())
-    }
-}
-
-impl<T> VarMap<T> {
-    /// Creates an empty variable map.
-    pub fn new() -> Self {
-        Self(Vec::new())
-    }
-
-    fn find(&self, key: &Variable) -> Result<usize, usize> {
-        self.0.binary_search_by(|(k, _)| k.cmp(key))
-    }
-
-    /// Inserts or replaces a variable entry, keeping keys sorted.
-    pub fn insert(&mut self, key: Variable, value: Val<T>) -> Option<Val<T>> {
-        match self.find(&key) {
-            Ok(idx) => {
-                if let Some((_, slot)) = self.0.get_mut(idx) {
-                    Some(std::mem::replace(slot, value))
-                } else {
-                    None
-                }
-            }
-            Err(idx) => {
-                self.0.insert(idx, (key, value));
-                None
-            }
-        }
-    }
-
-    /// Removes and returns the value for `key`, if present.
-    pub fn remove(&mut self, key: &Variable) -> Option<Val<T>> {
-        let idx = self.find(key).ok()?;
-        Some(self.0.remove(idx).1)
-    }
-
-    /// Returns a reference to the value for `key`, if present.
-    pub fn get(&self, key: &Variable) -> Option<&Val<T>> {
-        let idx = self.find(key).ok()?;
-        self.0.get(idx).map(|(_, v)| v)
-    }
-
-    /// Returns `true` if `key` is present.
-    pub fn contains_key(&self, key: &Variable) -> bool {
-        self.find(key).is_ok()
-    }
-
-    /// Returns the number of entries.
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    /// Returns `true` if the map has no entries.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// Iterates over `(key, value)` references in sorted key order.
-    pub fn iter(&self) -> impl Iterator<Item = (&Variable, &Val<T>)> {
-        self.0.iter().map(|(k, v)| (k, v))
-    }
-
-    /// Iterates over keys in sorted order.
-    pub fn keys(&self) -> impl Iterator<Item = &Variable> {
-        self.0.iter().map(|(k, _)| k)
-    }
-
-    /// Iterates over mutable values in sorted key order.
-    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Val<T>> {
-        self.0.iter_mut().map(|(_, v)| v)
-    }
-}
-
-impl<T> IntoIterator for VarMap<T> {
-    type Item = (Variable, Val<T>);
-    type IntoIter = std::vec::IntoIter<(Variable, Val<T>)>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.into_iter()
-    }
-}
-
-impl<'a, T> IntoIterator for &'a VarMap<T> {
-    type Item = (&'a Variable, &'a Val<T>);
-    type IntoIter = std::iter::Map<
-        std::slice::Iter<'a, (Variable, Val<T>)>,
-        fn(&'a (Variable, Val<T>)) -> (&'a Variable, &'a Val<T>),
-    >;
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.iter().map(|(k, v)| (k, v))
-    }
-}
-
-impl<T> FromIterator<(Variable, Val<T>)> for VarMap<T> {
-    fn from_iter<I: IntoIterator<Item = (Variable, Val<T>)>>(iter: I) -> Self {
-        let mut map = Self::new();
-        for (k, v) in iter {
-            map.insert(k, v);
-        }
-        map
-    }
-}
-
 /// One bibliographic item (`Reference`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Reference<T> {
     /// The identifier of the item.
     pub id: String,
     /// The type of the item, for example `book`. It can be empty.
     pub kind: String,
     /// The other variables.
-    pub variables: VarMap<T>,
-}
-
-impl<T> Default for Reference<T> {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            kind: String::new(),
-            variables: VarMap::default(),
-        }
-    }
+    pub variables: BTreeMap<Variable, Val<T>>,
 }
 
 /// An error from reading a reference.
@@ -1387,5 +1268,56 @@ mod tests {
         );
         assert_eq!(write_pretty(&JsonOut::Object(Vec::new())), "{}");
         assert_eq!(write_pretty(&JsonOut::Bool(false)), "false");
+    }
+
+    #[test]
+    fn variables_btree_preserves_public_api_duplicate_spelling_and_scaling() {
+        // Public API: Reference::variables is a BTreeMap<Variable, Val<T>>.
+        let variables: BTreeMap<Variable, Val<String>> = [
+            (Variable::new("Title"), Val::Text("first".into())),
+            (Variable::new("title"), Val::Text("second".into())),
+        ]
+        .into_iter()
+        .collect();
+        let reference = Reference {
+            id: "a".into(),
+            kind: "book".into(),
+            variables,
+        };
+        let (key, val) = reference.variables.iter().next().unwrap();
+        assert_eq!(key.as_str(), "title");
+        assert_eq!(val, &Val::Text("second".into()));
+
+        // Reverse-ordered custom fields via note parsing and top-level JSON
+        // exercise repeated out-of-order insertions without quadratic behavior.
+        let alpha_key = |mut n: usize| -> String {
+            let mut buf = [b'a'; 4];
+            for slot in buf.iter_mut().rev() {
+                *slot = b'a' + (n % 26) as u8;
+                n /= 26;
+            }
+            format!("custom-{}", std::str::from_utf8(&buf).unwrap())
+        };
+        let mut note = String::new();
+        for i in (0..4_000).rev() {
+            note.push_str(&format!("{}: v{i}\n", alpha_key(i)));
+        }
+        let mut fields = vec![
+            ("id".to_owned(), Json::String("big".into())),
+            ("note".to_owned(), Json::String(note)),
+        ];
+        for i in (0..4_000).rev() {
+            fields.push((format!("extra-{i:04}"), Json::String(format!("e{i}"))));
+        }
+        let loaded = read_reference(&Json::Object(fields), 128).unwrap();
+        assert_eq!(loaded.variables.len(), 8_000);
+        assert_eq!(
+            loaded.variables.get(&Variable::new(&alpha_key(0))),
+            Some(&Val::Fancy(vec![Markup::Text("v0".into())]))
+        );
+        assert_eq!(
+            loaded.variables.get(&Variable::new("extra-3999")),
+            Some(&Val::Fancy(vec![Markup::Text("e3999".into())]))
+        );
     }
 }

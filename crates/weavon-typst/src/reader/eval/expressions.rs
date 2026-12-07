@@ -5,8 +5,8 @@ use super::super::parser::{Arg, Expr, Kind};
 use super::super::{Block, Result, limit_error, parser};
 use super::builtins::builtin;
 use super::{
-    Args, Bindings, Control, EvalErr, EvalResult, EvaluationScope, Evaluator, Function, Interrupt,
-    Rule, Scope, Selector, Value, evaluate_file,
+    Args, Bindings, Control, EvalResult, EvaluationScope, Evaluator, Function, Interrupt, Rule,
+    Scope, Selector, Value, evaluate_file,
 };
 
 impl<'a> Evaluator<'a, '_> {
@@ -73,25 +73,17 @@ impl<'a> Evaluator<'a, '_> {
                 }
             }
             Kind::Break => {
-                return Err(EvalErr::boxed(Interrupt::Control(
-                    Control::Break,
-                    Value::None,
-                    pos,
-                )));
+                return Err(Interrupt::ControlEmpty(Control::Break, pos));
             }
             Kind::Continue => {
-                return Err(EvalErr::boxed(Interrupt::Control(
-                    Control::Continue,
-                    Value::None,
-                    pos,
-                )));
+                return Err(Interrupt::ControlEmpty(Control::Continue, pos));
             }
             Kind::Return(expr) => {
-                return Err(EvalErr::boxed(if let Some(expr) = expr {
-                    Interrupt::ReturnValue(self.eval(expr, depth)?, pos)
+                return Err(if let Some(expr) = expr {
+                    Interrupt::return_value(self.eval(expr, depth)?, pos)
                 } else {
-                    Interrupt::Control(Control::Return, Value::None, pos)
-                }));
+                    Interrupt::ControlEmpty(Control::Return, pos)
+                });
             }
             Kind::Set(rule, condition) => self.eval_set(rule, condition.as_deref(), depth, pos)?,
             Kind::Show(Some(selector), transform) => {
@@ -176,7 +168,7 @@ impl<'a> Evaluator<'a, '_> {
                 break;
             }
         }
-        self.new_content(out, pos).map_err(EvalErr::from)
+        self.new_content(out, pos).map_err(Interrupt::from)
     }
 
     fn eval_set(
@@ -239,7 +231,7 @@ impl<'a> Evaluator<'a, '_> {
                     break;
                 }
             }
-            self.new_content(out, pos).map_err(EvalErr::from)
+            self.new_content(out, pos).map_err(Interrupt::from)
         })();
         self.scopes.pop();
         result
@@ -470,12 +462,12 @@ impl<'a> Evaluator<'a, '_> {
         for expr in exprs {
             match self.eval(expr, depth) {
                 Ok(next) => result = self.join(result, next, depth, pos)?,
-                Err(err) => match *err.0 {
-                    Interrupt::Control(control, value, at) => {
+                Err(interrupt) => match interrupt.into_control() {
+                    Ok((control, value, at)) => {
                         let value = self.join(result, value, depth, pos)?;
-                        return Err(EvalErr::boxed(Interrupt::Control(control, value, at)));
+                        return Err(Interrupt::control(control, value, at));
                     }
-                    other => return Err(EvalErr::boxed(other)),
+                    Err(other) => return Err(other),
                 },
             }
         }
@@ -491,19 +483,15 @@ impl<'a> Evaluator<'a, '_> {
     ) -> EvalResult<'a, bool> {
         let (value, keep_going) = match self.eval(body, depth) {
             Ok(value) => (value, true),
-            Err(err) => match *err.0 {
-                Interrupt::Control(Control::Continue, value, _) => (value, true),
-                Interrupt::Control(Control::Break, value, _) => (value, false),
-                Interrupt::Control(Control::Return, value, at) => {
+            Err(interrupt) => match interrupt.into_control() {
+                Ok((Control::Continue, value, _)) => (value, true),
+                Ok((Control::Break, value, _)) => (value, false),
+                Ok((Control::Return, value, at)) => {
                     out.append(self.content(value, depth, pos)?);
                     let value = self.new_content(std::mem::take(out), pos)?;
-                    return Err(EvalErr::boxed(Interrupt::Control(
-                        Control::Return,
-                        value,
-                        at,
-                    )));
+                    return Err(Interrupt::control(Control::Return, value, at));
                 }
-                other => return Err(EvalErr::boxed(other)),
+                Err(other) => return Err(other),
             },
         };
         out.append(self.content(value, depth, pos)?);
@@ -715,14 +703,18 @@ impl<'a> Evaluator<'a, '_> {
                 self.scopes = saved;
                 match result {
                     Ok(value) => Ok(value),
-                    Err(err) => match *err.0 {
-                        Interrupt::Control(Control::Return, value, _)
-                        | Interrupt::ReturnValue(value, _) => Ok(value),
-                        Interrupt::Control(_, _, pos) => Err(self
-                            .fail(pos, "Unexpected Typst loop control statement.")
-                            .into()),
-                        other => Err(EvalErr::boxed(other)),
-                    },
+                    Err(Interrupt::ControlEmpty(Control::Return, _)) => Ok(Value::None),
+                    Err(Interrupt::ReturnValue(boxed)) => Ok(boxed.0),
+                    Err(Interrupt::ControlValue(boxed)) if matches!(boxed.0, Control::Return) => {
+                        Ok(boxed.1)
+                    }
+                    Err(Interrupt::ControlEmpty(_, pos)) => Err(self
+                        .fail(pos, "Unexpected Typst loop control statement.")
+                        .into()),
+                    Err(Interrupt::ControlValue(boxed)) => Err(self
+                        .fail(boxed.2, "Unexpected Typst loop control statement.")
+                        .into()),
+                    Err(other) => Err(other),
                 }
             }
             _ => Err(self.fail(pos, "Expected a Typst function.").into()),

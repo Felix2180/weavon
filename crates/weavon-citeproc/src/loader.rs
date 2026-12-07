@@ -604,7 +604,7 @@ pub(crate) mod bibliography {
         locale: &Locale,
         depth: usize,
     ) -> CoreResult<Reference<Vec<Inline>>> {
-        let mut variables = crate::reference::VarMap::new();
+        let mut variables = std::collections::BTreeMap::new();
         for (key, value) in reference.variables {
             let value = match value {
                 Val::Fancy(markup) => Val::Fancy(

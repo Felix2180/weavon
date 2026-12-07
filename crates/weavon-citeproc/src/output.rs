@@ -38,17 +38,6 @@ pub enum Output {
     Null,
 }
 
-/// Boxed payload of [`Tag::Names`] to keep `Output` compact on the stack.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TagNames {
-    /// The variable.
-    pub variable: String,
-    /// The options of the `names` element.
-    pub format: NamesFormat,
-    /// The names.
-    pub names: Vec<Name>,
-}
-
 /// The tags of output (`Tag`). Rendering reads the item and the names
 /// tags; sorting, disambiguation, collapse and the subsequent author
 /// substitute read the others.
@@ -63,7 +52,14 @@ pub enum Tag {
     },
     /// The names of a `names` element (`TagNames`): the variable (empty for
     /// a substitute that is not a name), the options and the names.
-    Names(Box<TagNames>),
+    Names {
+        /// The variable.
+        variable: String,
+        /// The options of the `names` element.
+        format: Box<NamesFormat>,
+        /// The names.
+        names: Vec<Name>,
+    },
     /// One name (`TagName`).
     Name(Box<Name>),
     /// A term (`TagTerm`).
@@ -135,7 +131,9 @@ pub fn render_output(
         {
             add_hyperlink(&weavon_data::concat2("#ref-", id), render(inner)?)
         }
-        Output::Tagged(Tag::Names(tn), inner) if tn.names.iter().any(has_nonstandard_case) => {
+        Output::Tagged(Tag::Names { names, .. }, inner)
+            if names.iter().any(has_nonstandard_case) =>
+        {
             add_text_case(None, TextCase::PreserveCase, render(inner)?, depth)?
         }
         Output::Tagged(_, inner) => render(inner)?,
@@ -1111,4 +1109,43 @@ pub fn stringify(inlines: &[Inline]) -> String {
 enum Piece<'a> {
     Inline(&'a Inline),
     Text(&'a str),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tag_names_preserves_public_struct_variant_api() {
+        let tag = Tag::Names {
+            variable: "author".into(),
+            format: Box::new(NamesFormat::default()),
+            names: vec![Name {
+                family: Some("de la Cruz".into()),
+                ..Name::default()
+            }],
+        };
+        let output = Output::Tagged(
+            tag,
+            Box::new(Output::Literal(vec![Inline::Str("de la Cruz".into())])),
+        );
+        match &output {
+            Output::Tagged(
+                Tag::Names {
+                    variable,
+                    format,
+                    names,
+                },
+                _,
+            ) => {
+                assert_eq!(variable, "author");
+                assert_eq!(format.as_ref(), &NamesFormat::default());
+                assert_eq!(names.len(), 1);
+            }
+            _ => panic!("expected Tag::Names struct variant"),
+        }
+        let rendered = render_output(RenderOptions::default(), &Locale::default(), &output, 32)
+            .expect("render Tag::Names");
+        assert_eq!(stringify(&rendered), "de la Cruz");
+    }
 }

@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use crate::CrateResult as Result;
 use weavon_archive::xml::{XmlElement, XmlLimits, XmlNode, XmlOptions, parse_fragment};
+use weavon_ast::SortCold as _;
 use weavon_ast::*;
 use weavon_core::{Context, Error, ReaderOptions, Sources};
 
@@ -138,17 +140,16 @@ fn decode(nodes: &[XmlNode], max_depth: usize, budget: &mut usize) -> Result<Vec
             },
             Task::Visit(XmlNode::Element(element), kind, depth) => {
                 let name = element.name.local.as_str();
-                let increment = matches!(
-                    category(name),
-                    Some(Kind::Block | Kind::Inline | Kind::Meta)
-                );
+                let entry = lookup_element(name);
+                let cat = entry.and_then(|(c, _)| category_from_byte(c));
+                let increment = matches!(cat, Some(Kind::Block | Kind::Inline | Kind::Meta));
                 let depth = depth + usize::from(increment);
                 if depth > max_depth {
                     return Err(crate::BoxError::from(error(
                         "the document is nested too deeply",
                     )));
                 }
-                let children = child_kind(kind, name)?;
+                let children = child_kind(kind, name, cat, entry.map_or(b'0', |(_, c)| c))?;
                 if matches!(name, "Str" | "MetaBool") {
                     values.extend(build(element, Vec::new(), budget)?);
                     continue;
@@ -171,34 +172,56 @@ fn decode(nodes: &[XmlNode], max_depth: usize, budget: &mut usize) -> Result<Vec
     Ok(values)
 }
 
-fn category(name: &str) -> Option<Kind> {
-    Some(
-        match weavon_data::cold::lookup_byte(weavon_data::cold::XML_READ_CATEGORY, name)? {
-            b'B' => Kind::Block,
-            b'I' => Kind::Inline,
-            b'M' => Kind::Meta,
-            b'E' => Kind::Entry,
-            b'R' => Kind::Root,
-            b'C' => Kind::Caption,
-            b'T' => Kind::Cite,
-            b'S' => Kind::Structure(&[]),
-            _ => return None,
-        },
-    )
+fn category_table() -> &'static [(&'static str, u8, u8)] {
+    static TABLE: OnceLock<Vec<(&'static str, u8, u8)>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut entries = Vec::new();
+        for line in weavon_data::cold::get(weavon_data::cold::XML_READ_CATEGORY).lines() {
+            if let Some((key, val)) = line.split_once('\t') {
+                let bytes = val.as_bytes();
+                let cat = bytes.first().copied().unwrap_or(0);
+                let child = bytes.get(1).copied().unwrap_or(b'0');
+                entries.push((key, cat, child));
+            }
+        }
+        entries.sort_cold_by(|a, b| a.0.cmp(b.0));
+        entries.dedup_by(|a, b| a.0 == b.0);
+        entries
+    })
 }
 
-fn child_kind(parent: Kind, name: &str) -> Result<Kind> {
+fn lookup_element(name: &str) -> Option<(u8, u8)> {
+    let table = category_table();
+    let idx = table.binary_search_by_key(&name, |&(k, _, _)| k).ok()?;
+    table.get(idx).map(|&(_, cat, child)| (cat, child))
+}
+
+fn category_from_byte(cat: u8) -> Option<Kind> {
+    Some(match cat {
+        b'B' => Kind::Block,
+        b'I' => Kind::Inline,
+        b'M' => Kind::Meta,
+        b'E' => Kind::Entry,
+        b'R' => Kind::Root,
+        b'C' => Kind::Caption,
+        b'T' => Kind::Cite,
+        b'S' => Kind::Structure(&[]),
+        _ => return None,
+    })
+}
+
+fn child_kind(parent: Kind, name: &str, cat: Option<Kind>, code: u8) -> Result<Kind> {
     let allowed = match parent {
         Kind::Structure(names) => names.contains(&name),
-        Kind::Block => matches!(category(name), Some(Kind::Block)),
-        Kind::Inline => matches!(category(name), Some(Kind::Inline)),
-        Kind::Meta => matches!(category(name), Some(Kind::Meta)),
+        Kind::Block => matches!(cat, Some(Kind::Block)),
+        Kind::Inline => matches!(cat, Some(Kind::Inline)),
+        Kind::Meta => matches!(cat, Some(Kind::Meta)),
         Kind::Entry => name == "entry",
-        Kind::Root => matches!(category(name), Some(Kind::Block | Kind::Root)),
-        Kind::Caption => name == "ShortCaption" || matches!(category(name), Some(Kind::Block)),
-        Kind::Figure => name == "Caption" || matches!(category(name), Some(Kind::Block)),
-        Kind::Item => matches!(name, "term" | "def") || matches!(category(name), Some(Kind::Block)),
-        Kind::Cite => name == "citations" || matches!(category(name), Some(Kind::Inline)),
+        Kind::Root => matches!(cat, Some(Kind::Block | Kind::Root)),
+        Kind::Caption => name == "ShortCaption" || matches!(cat, Some(Kind::Block)),
+        Kind::Figure => name == "Caption" || matches!(cat, Some(Kind::Block)),
+        Kind::Item => matches!(name, "term" | "def") || matches!(cat, Some(Kind::Block)),
+        Kind::Cite => name == "citations" || matches!(cat, Some(Kind::Inline)),
         Kind::Literal => false,
     };
     if !allowed {
@@ -212,9 +235,6 @@ fn child_kind(parent: Kind, name: &str) -> Result<Kind> {
         msg.push_str(label);
         return Err(crate::BoxError::from(error(msg)));
     }
-    let code = weavon_data::cold::lookup(weavon_data::cold::XML_READ_CATEGORY, name)
-        .and_then(|v| v.as_bytes().get(1).copied())
-        .unwrap_or(b'0');
     Ok(match code {
         b'I' => Kind::Inline,
         b'L' => Kind::Literal,
@@ -744,4 +764,44 @@ fn table(element: &XmlElement, children: Vec<Value>) -> Result<Table> {
         }
     }
     Ok(table)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn cached_category_table_matches_cold_lookup_and_parses_many_paragraphs() {
+        let table = category_table();
+        assert!(!table.is_empty());
+        assert!(table.windows(2).all(|w| w[0].0 < w[1].0));
+
+        for line in weavon_data::cold::get(weavon_data::cold::XML_READ_CATEGORY).lines() {
+            if let Some((key, _)) = line.split_once('\t') {
+                let raw = weavon_data::cold::lookup(weavon_data::cold::XML_READ_CATEGORY, key);
+                let expected = raw.map(|v| {
+                    let bytes = v.as_bytes();
+                    (
+                        bytes.first().copied().unwrap_or(0),
+                        bytes.get(1).copied().unwrap_or(b'0'),
+                    )
+                });
+                assert_eq!(lookup_element(key), expected, "mismatch for key {key}");
+            }
+        }
+        for missing in ["", "Unknown", "Para2", "zzz"] {
+            assert_eq!(lookup_element(missing), None);
+        }
+
+        let mut xml = String::from("<Pandoc><blocks>");
+        for _ in 0..10_000 {
+            xml.push_str("<Para><Str content=\"x\"/></Para>");
+        }
+        xml.push_str("</blocks></Pandoc>");
+        let mut context = Context::pure();
+        let sources = Sources::from_text(xml);
+        let doc = read(&sources, &ReaderOptions::default(), &mut context).unwrap();
+        assert_eq!(doc.blocks.len(), 10_000);
+    }
 }

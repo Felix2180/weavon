@@ -184,7 +184,7 @@ fn to_disamb_data(item: &str, x: &Output) -> DisambData {
     let mut dates = Vec::new();
     for y in universe(x) {
         match y {
-            Output::Tagged(Tag::Names(tn), _) => names.extend(tn.names.iter().cloned()),
+            Output::Tagged(Tag::Names { names: ns, .. }, _) => names.extend(ns.iter().cloned()),
             Output::Tagged(Tag::Date(date), _) => dates.push((**date).clone()),
             _ => {}
         }
@@ -241,8 +241,8 @@ fn global_names_map(
     let mut groups: Vec<&Vec<Name>> = Vec::new();
     for r in rendered {
         for y in universe(&r.output) {
-            if let Output::Tagged(Tag::Names(tn), _) = y {
-                groups.push(&tn.names);
+            if let Output::Tagged(Tag::Names { names, .. }, _) = y {
+                groups.push(names);
             }
         }
     }
@@ -689,7 +689,7 @@ fn get_names(x: &Output) -> Option<FirstNames> {
     };
     let first = parts.first()?;
     universe(first).into_iter().find_map(|y| match y {
-        Output::Tagged(Tag::Names(tn), inner) => Some((tn.names.clone(), (**inner).clone())),
+        Output::Tagged(Tag::Names { names, .. }, inner) => Some((names.clone(), (**inner).clone())),
         _ => None,
     })
 }
@@ -710,7 +710,7 @@ fn replace_match(
         Output::Formatted(_, parts) if !parts.is_empty() => {
             replace_match(rule, replacement, first, &mut parts[0], depth)
         }
-        Output::Tagged(Tag::Names(_), _) => replace_names(rule, replacement, first, z, depth),
+        Output::Tagged(Tag::Names { .. }, _) => replace_names(rule, replacement, first, z, depth),
         _ => Ok(false),
     }
 }
@@ -723,10 +723,10 @@ fn replace_names(
     z: &mut Output,
     depth: usize,
 ) -> Result<bool, EvalError> {
-    let Output::Tagged(Tag::Names(tn), r) = z else {
+    let Output::Tagged(Tag::Names { names: ns, .. }, r) = z else {
         return Ok(false);
     };
-    let ns = tn.names.clone();
+    let ns = ns.clone();
     let rule = if names.is_empty() {
         SubsequentAuthorSubstituteRule::CompleteAll
     } else {

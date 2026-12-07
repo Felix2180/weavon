@@ -81,17 +81,17 @@ impl<'a> Eval<'a, '_> {
             self.substitute_names_form = None;
             let found = found?;
             return Ok(match found {
-                Some(found @ Output::Tagged(Tag::Names(_), _)) => {
+                Some(found @ Output::Tagged(Tag::Names { .. }, _)) => {
                     output::formatted(formatting, vec![found])
                 }
                 found => output::formatted(
                     formatting,
                     vec![Output::Tagged(
-                        Tag::Names(Box::new(crate::output::TagNames {
+                        Tag::Names {
                             variable: String::new(),
-                            format: names_format,
+                            format: Box::new(names_format),
                             names: Vec::new(),
-                        })),
+                        },
                         Box::new(found.unwrap_or(Output::Null)),
                     )],
                 ),
@@ -375,11 +375,11 @@ impl<'a> Eval<'a, '_> {
         }
         Ok((
             Output::Tagged(
-                Tag::Names(Box::new(crate::output::TagNames {
+                Tag::Names {
                     variable: variable.to_owned(),
-                    format: names_format.clone(),
+                    format: Box::new(names_format.clone()),
                     names: names.clone(),
-                })),
+                },
                 Box::new(output::formatted(Formatting::default(), parts)),
             ),
             shown,
