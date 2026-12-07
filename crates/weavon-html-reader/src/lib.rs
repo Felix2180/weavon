@@ -1954,4 +1954,21 @@ mod gdocs_integration_tests {
             "the tables need more than 10000 cells that the input does not write"
         );
     }
+
+    #[test]
+    fn unclosed_table_recovers_paragraphs_even_with_low_cell_budget() {
+        let mut context = Context::pure();
+        context.limits.max_table_cells = 8;
+        let options = ReaderOptions::default();
+        let doc = read_html(
+            "<table><tbody><tr><td colspan=\"5\">Keep</td></tr></tbody><p>After</p>",
+            "",
+            &options,
+            &mut context,
+        )
+        .expect("unclosed table should recover paragraphs");
+        let json = weavon_ast::json::value_to_json(&doc.blocks);
+        assert!(json.contains("\"Keep\""), "got: {json}");
+        assert!(json.contains("\"After\""), "got: {json}");
+    }
 }
