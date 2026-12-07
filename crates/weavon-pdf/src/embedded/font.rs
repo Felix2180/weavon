@@ -36,7 +36,7 @@ pub(super) const OBLIQUE: f64 = 0.2125;
 /// The largest number of cached word widths.
 const MAX_CACHED_WIDTHS: usize = 1 << 16;
 
-/// One of the six text styles.
+/// One of the eight text styles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Font {
     Regular,
@@ -45,14 +45,18 @@ pub(crate) enum Font {
     BoldOblique,
     Mono,
     MonoBold,
+    MonoOblique,
+    MonoBoldOblique,
 }
 
 impl Font {
-    /// Selects the style. Monospaced text has no oblique form.
+    /// Selects the style.
     pub(super) fn pick(bold: bool, italic: bool, mono: bool) -> Font {
         match (mono, bold, italic) {
-            (true, false, _) => Font::Mono,
-            (true, true, _) => Font::MonoBold,
+            (true, false, false) => Font::Mono,
+            (true, true, false) => Font::MonoBold,
+            (true, false, true) => Font::MonoOblique,
+            (true, true, true) => Font::MonoBoldOblique,
             (false, false, false) => Font::Regular,
             (false, true, false) => Font::Bold,
             (false, false, true) => Font::Oblique,
@@ -69,16 +73,22 @@ impl Font {
         match self {
             Font::Regular | Font::Oblique => 0,
             Font::Bold | Font::BoldOblique => 1,
-            Font::Mono | Font::MonoBold => 2,
+            Font::Mono | Font::MonoBold | Font::MonoOblique | Font::MonoBoldOblique => 2,
         }
     }
 
     fn bold(self) -> bool {
-        matches!(self, Font::Bold | Font::BoldOblique | Font::MonoBold)
+        matches!(
+            self,
+            Font::Bold | Font::BoldOblique | Font::MonoBold | Font::MonoBoldOblique
+        )
     }
 
     fn italic(self) -> bool {
-        matches!(self, Font::Oblique | Font::BoldOblique)
+        matches!(
+            self,
+            Font::Oblique | Font::BoldOblique | Font::MonoOblique | Font::MonoBoldOblique
+        )
     }
 
     /// The advance width of one WinAnsi byte, in 1/1000 of the font size.
@@ -86,7 +96,7 @@ impl Font {
     /// widths in the file.
     pub(crate) fn glyph_width(self, byte: u8) -> u16 {
         let bold = match self {
-            Font::Mono | Font::MonoBold => return 600,
+            Font::Mono | Font::MonoBold | Font::MonoOblique | Font::MonoBoldOblique => return 600,
             Font::Regular | Font::Oblique => false,
             Font::Bold | Font::BoldOblique => true,
         };
@@ -254,7 +264,7 @@ pub(super) struct Fonts {
     stacks: [(FontStack, Vec<usize>); 3],
     pub(super) variants: Vec<Variant>,
     by_variant: Vec<((usize, bool, bool), usize)>,
-    widths: [HashMap<String, f64>; 6],
+    widths: [HashMap<String, f64>; 8],
     missing: Vec<char>,
     complex: Vec<&'static str>,
     /// The number of resource names after `F6`.

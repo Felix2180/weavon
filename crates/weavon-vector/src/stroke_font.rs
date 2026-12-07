@@ -521,27 +521,38 @@ fn char_advance(ch: char) -> f64 {
     }
 }
 
-/// Converts a [`TextItem`] into stroked [`PathSeg`] geometry in the text item's
-/// local coordinate space (before `item.transform`).
-pub(crate) fn fallback_text_paths(item: &TextItem) -> (Vec<PathSeg>, f64) {
-    let size = if item.font_size.is_finite() && item.font_size > 0.0 {
-        item.font_size
+/// Returns the approximate fallback stroke-font advance width of `text` at `font_size`.
+pub(crate) fn fallback_text_advance(text: &str, font_size: f64) -> f64 {
+    let size = if font_size.is_finite() && font_size > 0.0 {
+        font_size
     } else {
         16.0
     };
-    let total_adv: f64 = item.text.chars().map(char_advance).sum::<f64>() * size;
-    let start_x = match item.anchor {
-        TextAnchor::Start => item.x,
-        TextAnchor::Middle => item.x - total_adv * 0.5,
-        TextAnchor::End => item.x - total_adv,
+    text.chars().map(char_advance).sum::<f64>() * size
+}
+
+/// Converts a single positioned text run at `(start_x, baseline_y)` into stroked
+/// [`PathSeg`] geometry.
+pub(crate) fn fallback_run_paths(
+    text: &str,
+    start_x: f64,
+    baseline_y: f64,
+    font_size: f64,
+    bold: bool,
+    italic: bool,
+) -> (Vec<PathSeg>, f64) {
+    let size = if font_size.is_finite() && font_size > 0.0 {
+        font_size
+    } else {
+        16.0
     };
     let unit_y = size * 0.72 / 6.0;
-    let base_y = item.y - 6.0 * unit_y;
-    let italic_shear = if item.italic { 0.22 } else { 0.0 };
+    let base_y = baseline_y - 6.0 * unit_y;
+    let italic_shear = if italic { 0.22 } else { 0.0 };
 
     let mut segs = Vec::new();
     let mut pen_x = start_x;
-    for ch in item.text.chars() {
+    for ch in text.chars() {
         let adv = char_advance(ch) * size;
         let glyph_w = adv * 0.76;
         let unit_x = glyph_w / 4.0;
@@ -560,6 +571,25 @@ pub(crate) fn fallback_text_paths(item: &TextItem) -> (Vec<PathSeg>, f64) {
         }
         pen_x += adv;
     }
-    let stroke_w = size * if item.bold { 0.105 } else { 0.072 };
+    let stroke_w = size * if bold { 0.105 } else { 0.072 };
     (segs, stroke_w)
+}
+
+/// Converts a [`TextItem`] into stroked [`PathSeg`] geometry in the text item's
+/// local coordinate space (before `item.transform`).
+pub(crate) fn fallback_text_paths(item: &TextItem) -> (Vec<PathSeg>, f64) {
+    let total_adv = fallback_text_advance(&item.text, item.font_size);
+    let start_x = match item.anchor {
+        TextAnchor::Start => item.x,
+        TextAnchor::Middle => item.x - total_adv * 0.5,
+        TextAnchor::End => item.x - total_adv,
+    };
+    fallback_run_paths(
+        &item.text,
+        start_x,
+        item.y,
+        item.font_size,
+        item.bold,
+        item.italic,
+    )
 }

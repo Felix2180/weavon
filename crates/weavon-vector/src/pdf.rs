@@ -10,10 +10,10 @@ use crate::VectorError;
 
 use crate::scene::{
     ClipPath, Color, Fill, FillRule, GradientUnits, Item, LineCap, LineJoin, LinearGradient, Paint,
-    PathSeg, RadialGradient, Scene, Stroke, TextItem, Transform, path_bounds,
-    sample_gradient_stops,
+    PathSeg, RadialGradient, Scene, Stroke, TextAnchor, TextChunk, TextItem, Transform,
+    path_bounds, sample_gradient_stops,
 };
-use crate::stroke_font::fallback_text_paths;
+use crate::stroke_font::{fallback_run_paths, fallback_text_advance, fallback_text_paths};
 use crate::svg_path::KAPPA;
 
 /// A PDF graphics-state resource entry referenced by `/GSn gs` operators
@@ -83,6 +83,19 @@ pub trait PdfTextEmitter {
     /// Return `true` if handled, or `false` to fall back to the built-in vector
     /// stroke font.
     fn emit_text(&mut self, item: &TextItem, out: &mut String) -> bool;
+
+    /// Writes PDF text operators for a multi-span inline [`TextChunk`] into `out`.
+    ///
+    /// The returned operators run after the scene transform, the clip paths,
+    /// `chunk.transform`, and a local Y-flip at `(chunk.x, chunk.y)`. The baseline
+    /// anchor is `(0, 0)` in PDF coordinates (Y grows upward, so a span's
+    /// SVG Y-down `y_offset` becomes `-y_offset` in PDF coordinates).
+    ///
+    /// Return `true` if handled, or `false` to fall back to the built-in vector
+    /// stroke font.
+    fn emit_text_chunk(&mut self, _chunk: &TextChunk, _out: &mut String) -> bool {
+        false
+    }
 }
 
 /// Emits PDF content-stream vector operators for `scene` into `out`.
@@ -234,6 +247,9 @@ fn emit_scene(
             }
             Item::Text(text) => {
                 emit_text_item(out, text, text_emitter, gstates.as_deref_mut());
+            }
+            Item::TextChunk(chunk) => {
+                emit_text_chunk_item(out, chunk, text_emitter, gstates.as_deref_mut());
             }
             Item::Image { .. } => {
                 // Embedded raster images require PDF XObject resources outside the
@@ -590,6 +606,9 @@ fn emit_text_item(
         .as_deref_mut()
         .is_some_and(|emitter| emitter.emit_text(item, &mut ops))
     {
+        if ops.is_empty() {
+            return;
+        }
         out.push_str("q\n");
         emit_clips(out, item.clip.as_deref());
         if let Some(gs) = gstates {
@@ -640,6 +659,102 @@ fn emit_text_item(
         opacity,
         gstates,
     );
+}
+
+fn emit_text_chunk_item(
+    out: &mut Content<'_>,
+    chunk: &TextChunk,
+    text_emitter: &mut Option<&mut dyn PdfTextEmitter>,
+    mut gstates: Option<&mut GStateTable>,
+) {
+    if chunk.spans.is_empty()
+        || (!chunk.transform.is_identity() && !is_valid_pdf_cm(chunk.transform))
+    {
+        return;
+    }
+    let mut ops = String::new();
+    if text_emitter
+        .as_deref_mut()
+        .is_some_and(|emitter| emitter.emit_text_chunk(chunk, &mut ops))
+    {
+        if ops.is_empty() {
+            return;
+        }
+        out.push_str("q\n");
+        emit_clips(out, chunk.clip.as_deref());
+        if let Some(gs) = gstates {
+            let first_fill = chunk
+                .spans
+                .iter()
+                .find_map(|s| s.fill.as_ref())
+                .map_or(1.0, |f| paint_alpha(&f.paint, f.opacity));
+            let first_stroke = chunk
+                .spans
+                .iter()
+                .find_map(|s| s.stroke.as_ref())
+                .map_or(1.0, |s| paint_alpha(&s.paint, s.opacity));
+            gs.emit_if_needed(out, first_fill, first_stroke);
+        }
+        if !chunk.transform.is_identity() {
+            write_cm(out, chunk.transform);
+        }
+        write_cm(out, Transform([1.0, 0.0, 0.0, -1.0, chunk.x, chunk.y]));
+        out.push_str(&ops);
+        out.push_str("Q\n");
+        return;
+    }
+
+    // Vector stroke fallback for multi-span chunks.
+    let mut total_adv = 0.0;
+    let mut advances = Vec::with_capacity(chunk.spans.len());
+    for span in &chunk.spans {
+        let adv = fallback_text_advance(&span.text, span.font_size);
+        total_adv += span.dx + adv;
+        advances.push(adv);
+    }
+    let mut pen_x = match chunk.anchor {
+        TextAnchor::Start => chunk.x,
+        TextAnchor::Middle => chunk.x - total_adv * 0.5,
+        TextAnchor::End => chunk.x - total_adv,
+    };
+    for (span, adv) in chunk.spans.iter().zip(advances) {
+        pen_x += span.dx;
+        let (segs, stroke_w) = fallback_run_paths(
+            &span.text,
+            pen_x,
+            chunk.y + span.y_offset,
+            span.font_size,
+            span.bold,
+            span.italic,
+        );
+        pen_x += adv;
+        if segs.is_empty() {
+            continue;
+        }
+        let (paint, opacity) = span
+            .fill
+            .as_ref()
+            .map(|f| (&f.paint, f.opacity))
+            .or_else(|| span.stroke.as_ref().map(|s| (&s.paint, s.opacity)))
+            .unwrap_or((&Paint::Solid(Color::BLACK), 1.0));
+        let stroke = Stroke {
+            paint: Paint::Solid(paint_color(paint)),
+            width: stroke_w,
+            cap: LineCap::Round,
+            join: LineJoin::Round,
+            ..Stroke::default()
+        };
+        emit_path_item(
+            out,
+            &segs,
+            None,
+            Some(&stroke),
+            chunk.transform,
+            chunk.clip.as_deref(),
+            opacity,
+            gstates.as_deref_mut(),
+        );
+    }
 }
 
 fn paint_alpha(paint: &Paint, opacity: f64) -> f32 {

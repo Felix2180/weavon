@@ -26,7 +26,7 @@ pub use raster::{GlyphOutliner, Rgba8, render};
 pub use scene::{
     ClipPath, Color, Fill, FillRule, GradientStop, GradientUnits, Item, LineCap, LineJoin,
     LinearGradient, Paint, PathSeg, RadialGradient, Scene, SpreadMethod, Stroke, TextAnchor,
-    TextItem, Transform, sample_gradient_stops,
+    TextChunk, TextItem, TextSpan, Transform, sample_gradient_stops,
 };
 pub use svg::parse_svg;
 

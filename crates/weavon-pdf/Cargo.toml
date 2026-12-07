@@ -16,6 +16,7 @@ weavon-core = { workspace = true }
 weavon-archive = { workspace = true }
 weavon-data = { workspace = true }
 weavon-font = { workspace = true }
+weavon-highlight = { workspace = true }
 weavon-vector = { workspace = true }
 weavon-math = { workspace = true }
 weavon-tagsoup = { workspace = true }

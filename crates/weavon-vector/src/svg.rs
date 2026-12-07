@@ -20,7 +20,7 @@ const MAX_SCENE_TEXT_BYTES: usize = 4 * 1024 * 1024;
 use crate::scene::{
     ClipPath, Color, Fill, FillRule, GradientStop, GradientUnits, Item, LineCap, LineJoin,
     LinearGradient, Paint, PathSeg, RadialGradient, Scene, SpreadMethod, Stroke, TextAnchor,
-    TextItem, Transform, path_bounds,
+    TextChunk, TextItem, TextSpan, Transform, path_bounds,
 };
 use crate::svg_path::{
     Cursor, ellipse_path, parse_path_data, parse_points, parse_transform, rect_path,
@@ -59,43 +59,118 @@ impl Node {
     }
 }
 
-/// Simple CSS rule parsed from `<style>` blocks.
+/// CSS rule parsed from `<style>` blocks.
 struct CssRule {
     selector: Selector,
     decls: Arc<[(String, String)]>,
 }
 
-enum Selector {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Combinator {
+    Descendant,
+    Child,
+}
+
+enum SimpleSelector {
     Tag(String),
     Class(String),
     TagClass(String, String),
     Id(String),
 }
 
-impl Selector {
-    fn specificity(&self) -> u8 {
+impl SimpleSelector {
+    fn specificity(&self) -> (u16, u16, u16) {
         match self {
-            Selector::Tag(_) => 1,
-            Selector::Class(_) => 2,
-            Selector::TagClass(_, _) => 3,
-            Selector::Id(_) => 4,
+            SimpleSelector::Tag(_) => (0, 0, 1),
+            SimpleSelector::Class(_) => (0, 1, 0),
+            SimpleSelector::TagClass(_, _) => (0, 1, 1),
+            SimpleSelector::Id(_) => (1, 0, 0),
         }
     }
 
     fn matches(&self, node: &Node) -> bool {
         match self {
-            Selector::Tag(t) => node.tag.eq_ignore_ascii_case(t),
-            Selector::Class(c) => node
+            SimpleSelector::Tag(t) => node.tag.eq_ignore_ascii_case(t),
+            SimpleSelector::Class(c) => node
                 .attr("class")
                 .is_some_and(|classes| classes.split_ascii_whitespace().any(|tok| tok == c)),
-            Selector::TagClass(t, c) => {
+            SimpleSelector::TagClass(t, c) => {
                 node.tag.eq_ignore_ascii_case(t)
                     && node
                         .attr("class")
                         .is_some_and(|classes| classes.split_ascii_whitespace().any(|tok| tok == c))
             }
-            Selector::Id(id) => node.attr("id").is_some_and(|nid| nid == id),
+            SimpleSelector::Id(id) => node.attr("id").is_some_and(|nid| nid == id),
         }
+    }
+}
+
+struct Selector {
+    /// Ordered from leftmost to rightmost; `parts[i].0` is the combinator
+    /// connecting `parts[i - 1]` to `parts[i]`.
+    parts: Vec<(Option<Combinator>, SimpleSelector)>,
+}
+
+impl Selector {
+    fn specificity(&self) -> (u16, u16, u16) {
+        let mut ids = 0u16;
+        let mut classes = 0u16;
+        let mut tags = 0u16;
+        for (_, part) in &self.parts {
+            let (i, c, t) = part.specificity();
+            ids = ids.saturating_add(i);
+            classes = classes.saturating_add(c);
+            tags = tags.saturating_add(t);
+        }
+        (ids, classes, tags)
+    }
+
+    fn matches(&self, node: &Node, nodes: &[Node], ancestors: &[usize]) -> bool {
+        let Some((last_comb, last_sel)) = self.parts.last() else {
+            return false;
+        };
+        if !last_sel.matches(node) {
+            return false;
+        }
+        if self.parts.len() == 1 {
+            return true;
+        }
+        let mut anc_end = ancestors.len();
+        let mut comb = *last_comb;
+        for idx in (0..self.parts.len() - 1).rev() {
+            let (prev_comb, sel) = &self.parts[idx];
+            match comb {
+                Some(Combinator::Child) => {
+                    if anc_end == 0 {
+                        return false;
+                    }
+                    anc_end -= 1;
+                    let Some(anc) = nodes.get(ancestors[anc_end]) else {
+                        return false;
+                    };
+                    if !sel.matches(anc) {
+                        return false;
+                    }
+                }
+                Some(Combinator::Descendant) | None => {
+                    let mut found = None;
+                    for pos in (0..anc_end).rev() {
+                        if let Some(anc) = nodes.get(ancestors[pos])
+                            && sel.matches(anc)
+                        {
+                            found = Some(pos);
+                            break;
+                        }
+                    }
+                    let Some(pos) = found else {
+                        return false;
+                    };
+                    anc_end = pos;
+                }
+            }
+            comb = *prev_comb;
+        }
+        true
     }
 }
 
@@ -121,6 +196,8 @@ struct StyleState {
     italic: bool,
     text_anchor: TextAnchor,
     dominant_baseline: BaselineAlign,
+    baseline_shift: f64,
+    preserve_space: bool,
     visible: bool,
     clip: Option<Arc<[ClipPath]>>,
 }
@@ -130,6 +207,7 @@ enum BaselineAlign {
     Auto,
     Central,
     Hanging,
+    TextAfterEdge,
 }
 
 #[derive(Clone)]
@@ -161,6 +239,8 @@ impl Default for StyleState {
             italic: false,
             text_anchor: TextAnchor::Start,
             dominant_baseline: BaselineAlign::Auto,
+            baseline_shift: 0.0,
+            preserve_space: false,
             visible: true,
             clip: None,
         }
@@ -312,6 +392,7 @@ struct SvgParser<'a> {
     visited_elements: usize,
     use_expansions: usize,
     use_stack: Vec<usize>,
+    ancestors: Vec<usize>,
     clip_cache: Vec<(ViewportCacheKey, CachedClip)>,
     gradient_cache: Vec<(ViewportCacheKey, Option<Paint>)>,
     viewport_w: f64,
@@ -332,6 +413,7 @@ impl<'a> SvgParser<'a> {
             visited_elements: 0,
             use_expansions: 0,
             use_stack: Vec::new(),
+            ancestors: Vec::new(),
             clip_cache: Vec::new(),
             gradient_cache: Vec::new(),
             viewport_w: 300.0,
@@ -644,10 +726,19 @@ impl<'a> SvgParser<'a> {
                     self.viewport_h = view_box.map_or(height, |vb| vb[3]);
                 }
                 let children = self.element_children(node_id);
+                self.ancestors.push(node_id);
+                let mut res = Ok(());
                 for cid in children {
-                    self.visit_element(cid, &style, xform, depth + 1, false, items)?;
+                    if let Err(err) =
+                        self.visit_element(cid, &style, xform, depth + 1, false, items)
+                    {
+                        res = Err(err);
+                        break;
+                    }
                 }
+                self.ancestors.pop();
                 (self.viewport_w, self.viewport_h) = parent_viewport;
+                res?;
             }
             "g" | "a" => {
                 if bbox_clip_id.is_some() {
@@ -657,9 +748,18 @@ impl<'a> SvgParser<'a> {
                     );
                 }
                 let children = self.element_children(node_id);
+                self.ancestors.push(node_id);
+                let mut res = Ok(());
                 for cid in children {
-                    self.visit_element(cid, &style, xform, depth + 1, false, items)?;
+                    if let Err(err) =
+                        self.visit_element(cid, &style, xform, depth + 1, false, items)
+                    {
+                        res = Err(err);
+                        break;
+                    }
                 }
+                self.ancestors.pop();
+                res?;
             }
             "use" => {
                 let (href, ux, uy) = self
@@ -755,14 +855,23 @@ impl<'a> SvgParser<'a> {
                 if !style.visible {
                     return Ok(());
                 }
-                self.emit_text_element(node_id, &style, xform, items)?;
+                self.emit_text_element(node_id, &style, xform, depth, items)?;
             }
             _ => {
                 // Unknown container element: still traverse children gracefully.
                 let children = self.element_children(node_id);
+                self.ancestors.push(node_id);
+                let mut res = Ok(());
                 for cid in children {
-                    self.visit_element(cid, &style, xform, depth + 1, false, items)?;
+                    if let Err(err) =
+                        self.visit_element(cid, &style, xform, depth + 1, false, items)
+                    {
+                        res = Err(err);
+                        break;
+                    }
                 }
+                self.ancestors.pop();
+                res?;
             }
         }
         Ok(())
@@ -802,7 +911,7 @@ impl<'a> SvgParser<'a> {
             .css_rules
             .iter()
             .enumerate()
-            .filter(|(_, rule)| rule.selector.matches(node))
+            .filter(|(_, rule)| rule.selector.matches(node, &self.nodes, &self.ancestors))
             .map(|(idx, rule)| (rule.selector.specificity(), idx, &*rule.decls))
             .collect();
         matched.sort_cold_by_key(|&(spec, idx, _)| (spec, idx));
@@ -1344,9 +1453,10 @@ impl<'a> SvgParser<'a> {
         node_id: usize,
         style: &StyleState,
         xform: Transform,
+        depth: usize,
         items: &mut Vec<Item>,
     ) -> VecResult<()> {
-        let (base_x, base_y, child_count) = {
+        let (base_x, base_y) = {
             let Some(node) = self.nodes.get(node_id) else {
                 return Ok(());
             };
@@ -1366,11 +1476,34 @@ impl<'a> SvgParser<'a> {
                 .attr("dy")
                 .and_then(|v| parse_first_length(v, self.viewport_h, style.font_size))
                 .unwrap_or(0.0);
-            (x + dx, y + dy, node.children.len())
+            (x + dx, y + dy)
         };
-        let mut cur_x = base_x;
-        let mut cur_y = base_y;
+        let mut builder = TextChunkBuilder {
+            chunk_x: base_x,
+            chunk_y: base_y,
+            chunk_anchor: style.text_anchor,
+            cur_dy: 0.0,
+            pending_dx: 0.0,
+            spans: Vec::new(),
+            prev_ws: false,
+            has_text: false,
+        };
+        self.visit_text_children(node_id, style, depth, &mut builder, xform, items)?;
+        self.flush_text_chunk(&mut builder, style.clip.clone(), xform, items)
+    }
 
+    fn visit_text_children(
+        &mut self,
+        node_id: usize,
+        style: &StyleState,
+        depth: usize,
+        builder: &mut TextChunkBuilder,
+        xform: Transform,
+        items: &mut Vec<Item>,
+    ) -> VecResult<()> {
+        let child_count = self.nodes.get(node_id).map_or(0, |n| n.children.len());
+        self.ancestors.push(node_id);
+        let mut res = Ok(());
         for child_idx in 0..child_count {
             let child_kind = match self
                 .nodes
@@ -1383,44 +1516,93 @@ impl<'a> SvgParser<'a> {
             };
             match child_kind {
                 EitherText::TextIndex(idx) => {
-                    let cleaned = {
+                    if !style.visible {
+                        continue;
+                    }
+                    let normalized = {
                         let Some(Child::Text(raw)) =
                             self.nodes.get(node_id).and_then(|n| n.children.get(idx))
                         else {
                             continue;
                         };
-                        collapse_svg_text(raw, self.remaining_text_bytes())?
+                        match normalize_chunk_text(
+                            raw,
+                            style.preserve_space,
+                            !builder.has_text,
+                            builder.prev_ws,
+                            self.remaining_text_bytes(),
+                        ) {
+                            Ok(s) => s,
+                            Err(err) => {
+                                res = Err(err);
+                                break;
+                            }
+                        }
                     };
-                    if cleaned.is_empty() {
+                    if normalized.is_empty() {
                         continue;
                     }
-                    self.push_text_item(cleaned, cur_x, cur_y, style, xform, items)?;
+                    let y_offset =
+                        builder.cur_dy + baseline_align_offset(style) + style.baseline_shift;
+                    let dx = std::mem::take(&mut builder.pending_dx);
+                    let fill = self.resolve_fill(style).map(|mut f| {
+                        f.opacity *= style.opacity;
+                        f
+                    });
+                    let stroke = self.resolve_stroke(style).map(|mut s| {
+                        s.opacity *= style.opacity;
+                        s
+                    });
+                    builder.has_text = true;
+                    builder.prev_ws = !style.preserve_space && normalized.ends_with(' ');
+                    builder.spans.push(RawTextSpan {
+                        span: TextSpan {
+                            text: normalized,
+                            dx,
+                            y_offset,
+                            font_family: style.font_family.clone(),
+                            font_size: style.font_size,
+                            bold: style.bold,
+                            italic: style.italic,
+                            fill,
+                            stroke,
+                        },
+                        preserve_space: style.preserve_space,
+                    });
                 }
                 EitherText::Elem(cid) => {
-                    let is_tspan = self
-                        .nodes
-                        .get(cid)
-                        .is_some_and(|n| n.tag.eq_ignore_ascii_case("tspan"));
-                    if !is_tspan {
+                    let is_inline_text = self.nodes.get(cid).is_some_and(|n| {
+                        n.tag.eq_ignore_ascii_case("tspan") || n.tag.eq_ignore_ascii_case("a")
+                    });
+                    if !is_inline_text {
                         continue;
                     }
-                    self.charge_visit()?;
+                    if depth + 1 > self.limits.max_depth {
+                        res = Err(limit_err("max_depth"));
+                        break;
+                    }
+                    if let Err(err) = self.charge_visit() {
+                        res = Err(err);
+                        break;
+                    }
                     let tprops = self.collect_properties(cid);
+                    if tprops
+                        .get("display")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("none"))
+                    {
+                        continue;
+                    }
                     let tstyle = apply_properties(style, &tprops);
-                    let max_rem = self.remaining_text_bytes();
-                    let max_depth = self.limits.max_depth;
-                    let (tx, ty, text) = {
+                    let (explicit_x, explicit_y, dx, dy) = {
                         let Some(tnode) = self.nodes.get(cid) else {
                             continue;
                         };
                         let x = tnode
                             .attr("x")
-                            .and_then(|v| parse_first_length(v, self.viewport_w, tstyle.font_size))
-                            .unwrap_or(cur_x);
+                            .and_then(|v| parse_first_length(v, self.viewport_w, tstyle.font_size));
                         let y = tnode
                             .attr("y")
-                            .and_then(|v| parse_first_length(v, self.viewport_h, tstyle.font_size))
-                            .unwrap_or(cur_y);
+                            .and_then(|v| parse_first_length(v, self.viewport_h, tstyle.font_size));
                         let dx = tnode
                             .attr("dx")
                             .and_then(|v| parse_first_length(v, self.viewport_w, tstyle.font_size))
@@ -1429,62 +1611,125 @@ impl<'a> SvgParser<'a> {
                             .attr("dy")
                             .and_then(|v| parse_first_length(v, self.viewport_h, tstyle.font_size))
                             .unwrap_or(0.0);
-                        let mut buf = String::new();
-                        collect_nested_text(&self.nodes, cid, 0, max_depth, max_rem, &mut buf)?;
-                        (x + dx, y + dy, buf)
+                        (x, y, dx, dy)
                     };
-                    cur_x = tx;
-                    cur_y = ty;
-                    let cleaned = collapse_svg_text(&text, max_rem)?;
-                    if cleaned.is_empty() || !tstyle.visible {
-                        continue;
+                    if explicit_x.is_some() || explicit_y.is_some() {
+                        if let Err(err) =
+                            self.flush_text_chunk(builder, style.clip.clone(), xform, items)
+                        {
+                            res = Err(err);
+                            break;
+                        }
+                        let next_x = explicit_x.unwrap_or(builder.chunk_x) + dx;
+                        let next_y = explicit_y.unwrap_or(builder.chunk_y + builder.cur_dy) + dy;
+                        builder.chunk_x = next_x;
+                        builder.chunk_y = next_y;
+                        builder.chunk_anchor = tstyle.text_anchor;
+                        builder.cur_dy = 0.0;
+                        builder.pending_dx = 0.0;
+                        builder.has_text = false;
+                        builder.prev_ws = false;
+                    } else {
+                        builder.pending_dx += dx;
+                        builder.cur_dy += dy;
                     }
-                    self.push_text_item(cleaned, cur_x, cur_y, &tstyle, xform, items)?;
+                    if let Err(err) =
+                        self.visit_text_children(cid, &tstyle, depth + 1, builder, xform, items)
+                    {
+                        res = Err(err);
+                        break;
+                    }
                 }
             }
         }
-        Ok(())
+        self.ancestors.pop();
+        res
     }
 
-    fn push_text_item(
+    fn flush_text_chunk(
         &mut self,
-        text: String,
-        x: f64,
-        y: f64,
-        style: &StyleState,
+        builder: &mut TextChunkBuilder,
+        clip: Option<Arc<[ClipPath]>>,
         xform: Transform,
         items: &mut Vec<Item>,
     ) -> VecResult<()> {
+        let mut raw_spans = std::mem::take(&mut builder.spans);
+        // Trim trailing collapsible whitespace at the end of the text chunk.
+        while let Some(last) = raw_spans.last_mut() {
+            if last.preserve_space {
+                break;
+            }
+            let trimmed_len = last
+                .span
+                .text
+                .trim_end_matches(|c: char| c.is_ascii_whitespace())
+                .len();
+            if trimmed_len == 0 {
+                raw_spans.pop();
+            } else {
+                last.span.text.truncate(trimmed_len);
+                break;
+            }
+        }
+        if raw_spans.is_empty() {
+            return Ok(());
+        }
         self.charge_item()?;
-        self.charge_text_bytes(text.len())?;
-        let baseline_y = match style.dominant_baseline {
-            BaselineAlign::Auto => y,
-            BaselineAlign::Central => y + style.font_size * 0.35,
-            BaselineAlign::Hanging => y + style.font_size * 0.8,
-        };
-        let fill = self.resolve_fill(style).map(|mut f| {
-            f.opacity *= style.opacity;
-            f
-        });
-        let stroke = self.resolve_stroke(style).map(|mut s| {
-            s.opacity *= style.opacity;
-            s
-        });
-        items.push(Item::Text(TextItem {
-            text,
-            x,
-            y: baseline_y,
-            font_family: style.font_family.clone(),
-            font_size: style.font_size,
-            bold: style.bold,
-            italic: style.italic,
-            anchor: style.text_anchor,
-            fill,
-            stroke,
-            transform: xform,
-            clip: style.clip.clone(),
-        }));
+        for raw in &raw_spans {
+            self.charge_text_bytes(raw.span.text.len())?;
+        }
+        if raw_spans.len() == 1 {
+            let single = raw_spans.remove(0).span;
+            items.push(Item::Text(TextItem {
+                text: single.text,
+                x: builder.chunk_x + single.dx,
+                y: builder.chunk_y + single.y_offset,
+                font_family: single.font_family,
+                font_size: single.font_size,
+                bold: single.bold,
+                italic: single.italic,
+                anchor: builder.chunk_anchor,
+                fill: single.fill,
+                stroke: single.stroke,
+                transform: xform,
+                clip,
+            }));
+        } else {
+            items.push(Item::TextChunk(TextChunk {
+                x: builder.chunk_x,
+                y: builder.chunk_y,
+                anchor: builder.chunk_anchor,
+                spans: raw_spans.into_iter().map(|r| r.span).collect(),
+                transform: xform,
+                clip,
+            }));
+        }
         Ok(())
+    }
+}
+
+struct RawTextSpan {
+    span: TextSpan,
+    preserve_space: bool,
+}
+
+struct TextChunkBuilder {
+    chunk_x: f64,
+    chunk_y: f64,
+    chunk_anchor: TextAnchor,
+    cur_dy: f64,
+    pending_dx: f64,
+    spans: Vec<RawTextSpan>,
+    prev_ws: bool,
+    has_text: bool,
+}
+
+fn baseline_align_offset(style: &StyleState) -> f64 {
+    match style.dominant_baseline {
+        BaselineAlign::Auto => 0.0,
+        BaselineAlign::Central => style.font_size * 0.35,
+        BaselineAlign::Hanging => style.font_size * 0.8,
+        BaselineAlign::TextAfterEdge => -style.font_size * 0.2,
     }
 }
 
@@ -1505,57 +1750,54 @@ enum EitherText {
     Elem(usize),
 }
 
-fn collect_nested_text(
-    nodes: &[Node],
-    id: usize,
-    depth: usize,
-    max_depth: usize,
+fn normalize_chunk_text(
+    raw: &str,
+    preserve_space: bool,
+    strip_leading: bool,
+    mut prev_ws: bool,
     max_bytes: usize,
-    out: &mut String,
-) -> VecResult<()> {
-    if depth > max_depth {
-        return Err(limit_err("max_depth"));
-    }
-    let Some(node) = nodes.get(id) else {
-        return Ok(());
-    };
-    for child in &node.children {
-        match child {
-            Child::Text(t) => {
-                if out.len().saturating_add(t.len()) > max_bytes.saturating_mul(2).max(4096) {
-                    return Err(limit_err("max_text_bytes"));
-                }
-                out.push_str(t);
-            }
-            Child::Element(cid) => {
-                collect_nested_text(nodes, *cid, depth + 1, max_depth, max_bytes, out)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn collapse_svg_text(raw: &str, max_bytes: usize) -> VecResult<String> {
-    let trimmed = raw.trim_matches(|c: char| c.is_ascii_whitespace());
-    if trimmed.is_empty() {
+) -> VecResult<String> {
+    if raw.is_empty() {
         return Ok(String::new());
     }
-    let mut out = String::with_capacity(trimmed.len().min(max_bytes.min(4096)));
-    let mut prev_ws = false;
-    for ch in trimmed.chars() {
-        if ch.is_ascii_whitespace() {
-            if !prev_ws {
-                if out.len() >= max_bytes {
-                    return Err(limit_err("max_text_bytes"));
+    let mut out = String::with_capacity(raw.len().min(max_bytes.min(4096)));
+    if preserve_space {
+        let mut chars = raw.chars().peekable();
+        while let Some(ch) = chars.next() {
+            let mapped = if ch == '\r' {
+                if chars.peek() == Some(&'\n') {
+                    let _ = chars.next();
                 }
-                out.push(' ');
-                prev_ws = true;
+                ' '
+            } else if ch == '\n' || ch == '\t' {
+                ' '
+            } else {
+                ch
+            };
+            if out.len().saturating_add(mapped.len_utf8()) > max_bytes {
+                return Err(limit_err("max_text_bytes"));
             }
+            out.push(mapped);
+        }
+        return Ok(out);
+    }
+    let mut started = !strip_leading;
+    for ch in raw.chars() {
+        if ch.is_ascii_whitespace() {
+            if !started || prev_ws {
+                continue;
+            }
+            if out.len() >= max_bytes {
+                return Err(limit_err("max_text_bytes"));
+            }
+            out.push(' ');
+            prev_ws = true;
         } else {
             if out.len().saturating_add(ch.len_utf8()) > max_bytes {
                 return Err(limit_err("max_text_bytes"));
             }
             out.push(ch);
+            started = true;
             prev_ws = false;
         }
     }
@@ -1603,9 +1845,40 @@ fn apply_properties(parent: &StyleState, props: &HashMap<String, String>) -> Sty
     }
     if let Some(v) = props.get("dominant-baseline") {
         match v.to_ascii_lowercase().as_str() {
-            "central" | "middle" => s.dominant_baseline = BaselineAlign::Central,
+            "central" | "middle" | "mathematical" => s.dominant_baseline = BaselineAlign::Central,
             "hanging" | "text-before-edge" => s.dominant_baseline = BaselineAlign::Hanging,
+            "text-after-edge" | "ideographic" => s.dominant_baseline = BaselineAlign::TextAfterEdge,
             "auto" | "alphabetic" | "baseline" => s.dominant_baseline = BaselineAlign::Auto,
+            _ => {}
+        }
+    }
+    if let Some(v) = props.get("baseline-shift") {
+        let lower = v.trim().to_ascii_lowercase();
+        let shift = match lower.as_str() {
+            "baseline" => Some(0.0),
+            "sub" => Some(s.font_size * 0.28),
+            "super" => Some(-s.font_size * 0.4),
+            _ => parse_length(&lower, s.font_size, s.font_size).map(|len| -len),
+        };
+        if let Some(delta) = shift {
+            if lower == "baseline" {
+                s.baseline_shift = 0.0;
+            } else {
+                s.baseline_shift += delta;
+            }
+        }
+    }
+    if let Some(v) = props.get("xml:space") {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "preserve" => s.preserve_space = true,
+            "default" => s.preserve_space = false,
+            _ => {}
+        }
+    }
+    if let Some(v) = props.get("white-space") {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "pre" | "pre-wrap" | "break-spaces" => s.preserve_space = true,
+            "normal" | "nowrap" => s.preserve_space = false,
             _ => {}
         }
     }
@@ -1845,7 +2118,7 @@ fn parse_style_decls(input: &str) -> Vec<(String, String)> {
     out
 }
 
-fn parse_simple_selector(raw: &str) -> Option<Selector> {
+fn parse_atom_selector(raw: &str) -> Option<SimpleSelector> {
     let sel = raw.trim();
     if sel.is_empty()
         || sel
@@ -1854,18 +2127,66 @@ fn parse_simple_selector(raw: &str) -> Option<Selector> {
         return None;
     }
     if let Some(id) = sel.strip_prefix('#') {
-        return (!id.is_empty()).then(|| Selector::Id(id.to_owned()));
+        return (!id.is_empty()).then(|| SimpleSelector::Id(id.to_owned()));
     }
     if let Some(cls) = sel.strip_prefix('.') {
-        return (!cls.is_empty()).then(|| Selector::Class(cls.to_owned()));
+        return (!cls.is_empty()).then(|| SimpleSelector::Class(cls.to_owned()));
     }
     if let Some((tag, cls)) = sel.split_once('.') {
         if !tag.is_empty() && !cls.is_empty() && !cls.contains('.') {
-            return Some(Selector::TagClass(tag.to_owned(), cls.to_owned()));
+            return Some(SimpleSelector::TagClass(tag.to_owned(), cls.to_owned()));
         }
         return None;
     }
-    Some(Selector::Tag(sel.to_owned()))
+    Some(SimpleSelector::Tag(sel.to_owned()))
+}
+
+fn parse_simple_selector(raw: &str) -> Option<Selector> {
+    let sel = raw.trim();
+    if sel.is_empty() || sel.contains(['+', '~', '[', ':']) {
+        return None;
+    }
+    let mut parts: Vec<(Option<Combinator>, SimpleSelector)> = Vec::new();
+    let mut pending_comb: Option<Combinator> = None;
+    let mut token = String::new();
+    let flush = |token: &mut String,
+                 pending_comb: &mut Option<Combinator>,
+                 parts: &mut Vec<(Option<Combinator>, SimpleSelector)>|
+     -> Option<()> {
+        if token.is_empty() {
+            return Some(());
+        }
+        let atom = parse_atom_selector(token)?;
+        token.clear();
+        let comb = if parts.is_empty() {
+            None
+        } else {
+            Some(pending_comb.take().unwrap_or(Combinator::Descendant))
+        };
+        parts.push((comb, atom));
+        Some(())
+    };
+    for ch in sel.chars() {
+        if ch == '>' {
+            flush(&mut token, &mut pending_comb, &mut parts)?;
+            if parts.is_empty() || pending_comb == Some(Combinator::Child) {
+                return None;
+            }
+            pending_comb = Some(Combinator::Child);
+        } else if ch.is_ascii_whitespace() {
+            flush(&mut token, &mut pending_comb, &mut parts)?;
+            if !parts.is_empty() && pending_comb.is_none() {
+                pending_comb = Some(Combinator::Descendant);
+            }
+        } else {
+            token.push(ch);
+        }
+    }
+    flush(&mut token, &mut pending_comb, &mut parts)?;
+    if parts.is_empty() || pending_comb == Some(Combinator::Child) {
+        return None;
+    }
+    Some(Selector { parts })
 }
 
 fn transform_path(segs: &mut [PathSeg], xform: Transform) {

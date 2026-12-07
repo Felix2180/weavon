@@ -1348,3 +1348,89 @@ fn percent_and_decimal_gradient_stop_offsets_match_exactly() {
         Color::rgb(0, 0, 255)
     );
 }
+
+#[test]
+fn svg_inline_tspan_nested_tspan_whitespace_and_descendant_css_rules() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="240" height="100" viewBox="0 0 240 100">
+  <style>
+    .box text { fill: #123456; font-size: 14px; }
+    .box > text tspan.hi { fill: #cc2200; font-weight: bold; }
+  </style>
+  <g class="box">
+    <text x="120" y="24" text-anchor="middle">
+      Hello <tspan class="hi">Bold <tspan font-style="italic" fill="#006600">Italic</tspan></tspan>!
+    </text>
+    <text x="10" y="52">
+      <tspan x="10" dy="0">Line One</tspan>
+      <tspan x="10" dy="18">Line Two</tspan>
+    </text>
+    <text x="10" y="90" xml:space="preserve">  A   B  </text>
+  </g>
+</svg>"##;
+
+    let (scene, unsup) = parse_svg(svg, &SvgLimits::default()).unwrap();
+    assert!(unsup.is_empty(), "{unsup:?}");
+    assert_eq!(
+        scene.items.len(),
+        4,
+        "expected 1 TextChunk + 2 multi-line TextItems + 1 preserved TextItem"
+    );
+
+    let Item::TextChunk(chunk) = &scene.items[0] else {
+        panic!(
+            "expected first item to be TextChunk, got {:?}",
+            scene.items[0]
+        );
+    };
+    assert_eq!(chunk.x, 120.0);
+    assert_eq!(chunk.y, 24.0);
+    assert_eq!(chunk.anchor, TextAnchor::Middle);
+    let texts: Vec<&str> = chunk.spans.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(texts, vec!["Hello ", "Bold ", "Italic", "!"]);
+    assert!(!chunk.spans[0].bold);
+    assert_eq!(
+        chunk.spans[0].fill.as_ref().map(|f| &f.paint),
+        Some(&Paint::Solid(Color::rgb(0x12, 0x34, 0x56)))
+    );
+    assert!(chunk.spans[1].bold && !chunk.spans[1].italic);
+    assert_eq!(
+        chunk.spans[1].fill.as_ref().map(|f| &f.paint),
+        Some(&Paint::Solid(Color::rgb(0xcc, 0x22, 0x00)))
+    );
+    assert!(chunk.spans[2].bold && chunk.spans[2].italic);
+    assert_eq!(
+        chunk.spans[2].fill.as_ref().map(|f| &f.paint),
+        Some(&Paint::Solid(Color::rgb(0x00, 0x66, 0x00)))
+    );
+    assert!(!chunk.spans[3].bold && !chunk.spans[3].italic);
+
+    let Item::Text(line1) = &scene.items[1] else {
+        panic!("expected Line One as TextItem");
+    };
+    let Item::Text(line2) = &scene.items[2] else {
+        panic!("expected Line Two as TextItem");
+    };
+    assert_eq!(line1.text, "Line One");
+    assert_eq!((line1.x, line1.y), (10.0, 52.0));
+    assert_eq!(line2.text, "Line Two");
+    assert_eq!((line2.x, line2.y), (10.0, 70.0));
+
+    let Item::Text(preserved) = &scene.items[3] else {
+        panic!("expected xml:space=preserve as TextItem");
+    };
+    assert_eq!(preserved.text, "  A   B  ");
+
+    // Verify both fallback PDF emission and rasterization succeed cleanly on TextChunk.
+    let mut pdf_ops = String::new();
+    emit_pdf(&scene, &mut pdf_ops, None).unwrap();
+    assert!(pdf_ops.contains("S\n"));
+    let img = render(&scene, 1.0, &SvgLimits::default(), None).unwrap();
+    let non_empty = img
+        .data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[3] > 0)
+        .count();
+    assert!(non_empty > 50, "expected rendered SVG text pixels");
+}

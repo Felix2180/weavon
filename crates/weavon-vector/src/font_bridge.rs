@@ -187,6 +187,19 @@ impl GlyphOutliner for FontOutliner<'_> {
     fn outline_text(&self, item: &TextItem, sink: &mut Vec<PathSeg>) -> bool {
         self.outline_impl(item, None, sink)
     }
+
+    fn measure_text(&self, item: &TextItem) -> Option<f64> {
+        if item.text.is_empty() {
+            return Some(0.0);
+        }
+        let size = if item.font_size.is_finite() && item.font_size > 0.0 {
+            item.font_size
+        } else {
+            16.0
+        };
+        let placed = self.place_glyphs(&item.text, size)?;
+        Some(placed.iter().map(|g| g.advance).sum())
+    }
 }
 
 struct PlacedGlyph<'a> {

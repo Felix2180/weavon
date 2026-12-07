@@ -829,6 +829,47 @@ pub struct TextItem {
     pub clip: Option<Arc<[ClipPath]>>,
 }
 
+/// A single styled span inside a multi-span SVG [`TextChunk`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextSpan {
+    /// UTF-8 text content.
+    pub text: String,
+    /// Relative horizontal advance shift (`dx`) applied before this span, in local user units.
+    pub dx: f64,
+    /// Vertical baseline offset from the enclosing [`TextChunk::y`] in local user units (Y grows downward).
+    pub y_offset: f64,
+    /// Font family list (for example `"sans-serif"`).
+    pub font_family: String,
+    /// Font size in local user units.
+    pub font_size: f64,
+    /// Whether bold weight is requested.
+    pub bold: bool,
+    /// Whether italic style is requested.
+    pub italic: bool,
+    /// Optional fill style for this span's glyphs.
+    pub fill: Option<Fill>,
+    /// Optional stroke style for this span's glyph outlines.
+    pub stroke: Option<Stroke>,
+}
+
+/// A sequence of inline SVG text spans sharing one anchor point, alignment,
+/// transform, and clip stack (for example `<text>Hello <tspan font-weight="bold">World</tspan></text>`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextChunk {
+    /// Anchor X position in local coordinates.
+    pub x: f64,
+    /// Baseline Y position in local coordinates (Y grows downward).
+    pub y: f64,
+    /// Horizontal anchor alignment applied to the combined advance of `spans`.
+    pub anchor: TextAnchor,
+    /// Ordered inline spans.
+    pub spans: Vec<TextSpan>,
+    /// Local-to-scene transform.
+    pub transform: Transform,
+    /// Clip paths in scene coordinates.
+    pub clip: Option<Arc<[ClipPath]>>,
+}
+
 /// A single drawable element in a [`Scene`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
@@ -849,6 +890,8 @@ pub enum Item {
     },
     /// A positioned text item.
     Text(TextItem),
+    /// A multi-span inline text chunk sharing a single anchor and transform.
+    TextChunk(TextChunk),
     /// An embedded RGBA raster image.
     Image {
         /// Destination top-left X coordinate.

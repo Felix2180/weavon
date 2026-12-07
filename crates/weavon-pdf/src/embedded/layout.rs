@@ -35,9 +35,14 @@ use crate::{PdfResult as Result, pdf_err};
 use weavon_font::{
     Direction, line_break_opportunities, normalize_nfc, paragraph_direction, reorder_bidi,
 };
+use weavon_highlight::{
+    Color as HlColor, HighlightError, Registry as HighlightRegistry, SourceLine,
+    Style as HighlightStyle, TokenType,
+};
 use weavon_math::layout::DisplayList;
 use weavon_vector::{
-    MAX_PDF_OPS_BYTES, Paint, PdfTextEmitter, TextAnchor, TextItem, emit_pdf_with_gstates_bounded,
+    Fill as VecFill, MAX_PDF_OPS_BYTES, Paint, PdfTextEmitter, Stroke as VecStroke, TextAnchor,
+    TextChunk, TextItem, emit_pdf_with_gstates_bounded, sample_gradient_stops,
 };
 
 use super::css::{
@@ -160,6 +165,11 @@ pub(super) struct Settings {
     pub(super) append_pages: usize,
     /// `true` when Bates numbering stamps are overlaid on every page.
     pub(super) has_bates: bool,
+    /// Resolved syntax highlighting theme (`None` disables syntax highlighting).
+    pub(super) highlight_style: Option<HighlightStyle>,
+    /// Custom syntax registry when `--syntax-definition` files are provided;
+    /// `None` uses [`HighlightRegistry::embedded`] lazily.
+    pub(super) highlight_registry: Option<HighlightRegistry>,
 }
 
 /// Resolved dimensions and four-sided margins of one page.
@@ -776,7 +786,10 @@ enum FrameKind {
         accent: Rgb,
         fill: Rgb,
     },
-    Code,
+    Code {
+        fill: Rgb,
+        border: Rgb,
+    },
     Box {
         fill: Option<Rgb>,
         border: Option<(Rgb, f64)>,
@@ -790,7 +803,7 @@ impl FrameKind {
         match self {
             FrameKind::Quote => 2.0,
             FrameKind::Callout { .. } => 8.0,
-            FrameKind::Code => 6.0,
+            FrameKind::Code { .. } => 6.0,
             FrameKind::Box { pad_y, .. } => pad_y,
         }
     }
@@ -1201,8 +1214,131 @@ impl<'d, 'c> Layout<'d, 'c> {
     }
 }
 
+fn hl_color_to_rgb(c: HlColor) -> Rgb {
+    [
+        f64::from(c.r) / 255.0,
+        f64::from(c.g) / 255.0,
+        f64::from(c.b) / 255.0,
+    ]
+}
+
+fn is_dark_rgb(rgb: Rgb) -> bool {
+    0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2] < 0.25
+}
+
+fn code_border_for_bg(bg: Rgb) -> Rgb {
+    if is_dark_rgb(bg) {
+        [
+            (bg[0] + 0.12).min(1.0),
+            (bg[1] + 0.12).min(1.0),
+            (bg[2] + 0.12).min(1.0),
+        ]
+    } else {
+        CODE_BORDER
+    }
+}
+
+fn line_number_fallback_color(bg: Rgb, fg: Rgb) -> Rgb {
+    if is_dark_rgb(bg) {
+        [
+            0.55 * fg[0] + 0.45 * bg[0],
+            0.55 * fg[1] + 0.45 * bg[1],
+            0.55 * fg[2] + 0.45 * bg[2],
+        ]
+    } else {
+        MUTED
+    }
+}
+
+fn token_run_style(
+    base: &RunStyle,
+    hl: &HighlightStyle,
+    token: TokenType,
+    fallback_bg: Option<Rgb>,
+) -> RunStyle {
+    let mut style = base.clone();
+    if let Some(ts) = hl.token_styles.get(&token) {
+        if let Some(c) = ts.color {
+            style.color = hl_color_to_rgb(c);
+        }
+        if let Some(bg) = ts.background {
+            style.bg = Some(hl_color_to_rgb(bg));
+        } else if fallback_bg.is_some() {
+            style.bg = fallback_bg;
+        }
+        style.bold = ts.bold;
+        style.italic = ts.italic;
+        style.underline = ts.underline;
+    }
+    style
+}
+
+fn has_number_lines(attr: &Attr) -> bool {
+    attr.classes
+        .iter()
+        .any(|c| c == "numberLines" || c == "number-lines")
+}
+
+fn code_start_from(attr: &Attr) -> i64 {
+    attr.attributes
+        .iter()
+        .find(|(k, _)| k == "startFrom")
+        .and_then(|(_, v)| v.trim().parse::<i64>().ok())
+        .unwrap_or(1)
+}
+
+fn code_line_number_digits(start_from: i64, line_count: usize) -> usize {
+    let end_num = start_from.saturating_add(line_count.saturating_sub(1) as i64);
+    start_from
+        .to_string()
+        .len()
+        .max(end_num.to_string().len())
+        .max(2)
+}
+
 /// Writes the text of an SVG image with the embedded fonts.
 struct SvgText<'a>(&'a mut Fonts);
+
+impl SvgText<'_> {
+    fn pick_font(font_family: &str, bold: bool, italic: bool) -> Font {
+        let family = font_family.to_ascii_lowercase();
+        let mono = [
+            "mono",
+            "courier",
+            "consol",
+            "menlo",
+            "monaco",
+            "cousine",
+            "fira code",
+            "firacode",
+            "source code",
+            "cascadia",
+        ]
+        .iter()
+        .any(|word| family.contains(word));
+        Font::pick(bold, italic, mono)
+    }
+
+    fn resolve_rgb(fill: Option<&VecFill>, stroke: Option<&VecStroke>) -> Option<Rgb> {
+        let paint = fill
+            .filter(|f| f.opacity > 0.0)
+            .map(|f| &f.paint)
+            .or_else(|| {
+                stroke
+                    .filter(|s| s.width > 0.0 && s.opacity > 0.0)
+                    .map(|s| &s.paint)
+            })?;
+        let color = match paint {
+            Paint::Solid(c) => *c,
+            Paint::LinearGradient(g) => sample_gradient_stops(&g.stops, 0.5, g.spread),
+            Paint::RadialGradient(g) => sample_gradient_stops(&g.stops, 0.5, g.spread),
+        };
+        if color.a == 0 {
+            return None;
+        }
+        Some([color.r, color.g, color.b].map(|c| f64::from(c) / 255.0))
+    }
+}
 
 impl PdfTextEmitter for SvgText<'_> {
     fn emit_text(&mut self, item: &TextItem, out: &mut String) -> bool {
@@ -1210,27 +1346,17 @@ impl PdfTextEmitter for SvgText<'_> {
         if !(size.is_finite() && size > 0.0) {
             return false;
         }
-        let family = item.font_family.to_ascii_lowercase();
-        let mono = ["mono", "courier", "consol"]
-            .iter()
-            .any(|word| family.contains(word));
-        let font = Font::pick(item.bold, item.italic, mono);
-        let width = measure_text_with_checkboxes(self.0, &item.text, font, size);
+        let Some(rgb) = Self::resolve_rgb(item.fill.as_ref(), item.stroke.as_ref()) else {
+            return true;
+        };
+        let font = Self::pick_font(&item.font_family, item.bold, item.italic);
+        let base_dir = paragraph_direction(&item.text);
+        let width = measure_text_with_checkboxes_dir(self.0, &item.text, font, size, base_dir);
         let x = match item.anchor {
             TextAnchor::Start => 0.0,
             TextAnchor::Middle => -width / 2.0,
             TextAnchor::End => -width,
         };
-        let paint = item
-            .fill
-            .as_ref()
-            .map(|fill| &fill.paint)
-            .or_else(|| item.stroke.as_ref().map(|stroke| &stroke.paint));
-        let Some(Paint::Solid(color)) = paint else {
-            return paint.is_none();
-        };
-        let rgb = [color.r, color.g, color.b].map(|c| f64::from(c) / 255.0);
-        let base_dir = paragraph_direction(&item.text);
         draw_text_with_checkboxes(
             self.0,
             out,
@@ -1244,6 +1370,87 @@ impl PdfTextEmitter for SvgText<'_> {
         );
         true
     }
+
+    fn emit_text_chunk(&mut self, chunk: &TextChunk, out: &mut String) -> bool {
+        let mut prepared = Vec::with_capacity(chunk.spans.len());
+        let mut total_width = 0.0;
+        for span in &chunk.spans {
+            let size = span.font_size;
+            if !(size.is_finite() && size > 0.0) {
+                return false;
+            }
+            let font = Self::pick_font(&span.font_family, span.bold, span.italic);
+            let base_dir = paragraph_direction(&span.text);
+            let width = measure_text_with_checkboxes_dir(self.0, &span.text, font, size, base_dir);
+            let rgb = Self::resolve_rgb(span.fill.as_ref(), span.stroke.as_ref());
+            total_width += span.dx + width;
+            prepared.push((span, font, size, base_dir, width, rgb));
+        }
+        let mut pen_x = match chunk.anchor {
+            TextAnchor::Start => 0.0,
+            TextAnchor::Middle => -total_width / 2.0,
+            TextAnchor::End => -total_width,
+        };
+        for (span, font, size, base_dir, width, rgb) in prepared {
+            pen_x += span.dx;
+            if let Some(rgb) = rgb {
+                // Local PDF text space has Y growing upward, so SVG Y-down `y_offset` negates.
+                draw_text_with_checkboxes(
+                    self.0,
+                    out,
+                    &span.text,
+                    font,
+                    size,
+                    rgb,
+                    (pen_x, -span.y_offset),
+                    false,
+                    base_dir,
+                );
+            }
+            pen_x += width;
+        }
+        true
+    }
+}
+
+/// Measures text at `size`, using BiDi-aware shaping when RTL is present and
+/// replacing Unicode ballot boxes (`☐`, `☑`, `☒`) with their vector checkbox
+/// advance widths.
+fn measure_text_with_checkboxes_dir(
+    fonts: &mut Fonts,
+    text: &str,
+    font: Font,
+    size: f64,
+    base_dir: Direction,
+) -> f64 {
+    let has_rtl = base_dir == Direction::Rtl || text.chars().any(is_rtl);
+    if !has_rtl {
+        return measure_text_with_checkboxes(fonts, text, font, size);
+    }
+    let mut total = 0.0;
+    for run in reorder_bidi(text, Some(base_dir)) {
+        let Some(slice) = text.get(run.range) else {
+            continue;
+        };
+        if !slice.chars().any(|c| Checkbox::from_char(c).is_some()) {
+            total += fonts.measure_with_dir(slice, font, run.direction) * size;
+            continue;
+        }
+        let mut start = 0;
+        for (offset, c) in slice.char_indices() {
+            if Checkbox::from_char(c).is_some() {
+                if let Some(before) = slice.get(start..offset).filter(|s| !s.is_empty()) {
+                    total += fonts.measure_with_dir(before, font, run.direction) * size;
+                }
+                total += Checkbox::advance(size);
+                start = offset + c.len_utf8();
+            }
+        }
+        if let Some(tail) = slice.get(start..).filter(|s| !s.is_empty()) {
+            total += fonts.measure_with_dir(tail, font, run.direction) * size;
+        }
+    }
+    total
 }
 
 /// Measures text at `size`, replacing Unicode ballot boxes (`☐`, `☑`, `☒`)
@@ -2114,9 +2321,12 @@ impl<'d> Layout<'d, '_> {
                 fill(out, tint, frame.x, bottom, frame.w, height);
                 fill(out, accent, frame.x, bottom, 3.0, height);
             }
-            FrameKind::Code => {
-                fill(out, CODE_FILL, frame.x, bottom, frame.w, height);
-                stroke_rect(out, CODE_BORDER, frame.x, bottom, frame.w, height);
+            FrameKind::Code {
+                fill: bg,
+                border: stroke,
+            } => {
+                fill(out, bg, frame.x, bottom, frame.w, height);
+                stroke_rect(out, stroke, frame.x, bottom, frame.w, height);
             }
             FrameKind::Box {
                 fill: bg,
@@ -2785,33 +2995,101 @@ impl<'d> Layout<'d, '_> {
                     emitted = true;
                 }
                 Block::CodeBlock(b) => {
-                    let (_, text) = &**b;
+                    let (attr, text) = &**b;
+                    let highlighted = self.highlight_code_lines(attr, text)?;
                     let mut code_style = style.clone();
                     code_style.mono = true;
                     code_style.scale *= 0.92;
-                    code_style.color = CODE_TEXT;
-                    let style_id = self.ts.intern(&code_style)?;
-                    for (line_idx, raw_line) in text.split('\n').enumerate() {
-                        if line_idx > 0 {
-                            out.push(Piece::Break);
+                    let (hl_style_opt, dark_cell_bg) = match (&highlighted, &self.s.highlight_style)
+                    {
+                        (Some(_), Some(hl)) if self.mods.is_empty() => {
+                            let bg = hl.background_color.map(hl_color_to_rgb);
+                            let dark_bg = bg.filter(|&c| is_dark_rgb(c));
+                            code_style.color =
+                                hl.default_color.map(hl_color_to_rgb).unwrap_or(CODE_TEXT);
+                            if dark_bg.is_some() {
+                                code_style.bg = dark_bg;
+                            }
+                            (Some(hl), dark_bg)
                         }
-                        let expanded = raw_line
-                            .trim_end_matches('\r')
-                            .replace('\t', "    ")
-                            .chars()
-                            .filter(|c| !c.is_control())
-                            .collect::<String>();
-                        if expanded.is_empty() {
-                            continue;
+                        _ => {
+                            code_style.color = CODE_TEXT;
+                            (None, None)
                         }
-                        // Preserve leading indentation with non-breaking spaces so wrapping keeps it.
-                        let leading_spaces = expanded.bytes().take_while(|&b| b == b' ').count();
-                        if leading_spaces > 0 {
-                            out.push(Piece::Text("\u{00A0}".repeat(leading_spaces), style_id));
+                    };
+                    let base_id = self.ts.intern(&code_style)?;
+                    if let (Some(lines), Some(hl_style)) = (highlighted, hl_style_opt) {
+                        let mut token_styles = [None; TokenType::ALL.len()];
+                        for (line_idx, source_line) in lines.iter().enumerate() {
+                            if line_idx > 0 {
+                                out.push(Piece::Break);
+                            }
+                            let mut at_line_start = true;
+                            for (tt, raw_tok) in source_line {
+                                let expanded: String = raw_tok
+                                    .trim_end_matches('\r')
+                                    .replace('\t', "    ")
+                                    .chars()
+                                    .filter(|c| !c.is_control())
+                                    .collect();
+                                if expanded.is_empty() {
+                                    continue;
+                                }
+                                let tok_style =
+                                    token_run_style(&code_style, hl_style, *tt, dark_cell_bg);
+                                let slot = &mut token_styles[*tt as usize];
+                                let tok_id = match *slot {
+                                    Some(id) => id,
+                                    None => {
+                                        let id = self.ts.intern(&tok_style)?;
+                                        *slot = Some(id);
+                                        id
+                                    }
+                                };
+                                let mut rest = expanded.as_str();
+                                if at_line_start {
+                                    let leading_spaces =
+                                        rest.bytes().take_while(|&b| b == b' ').count();
+                                    if leading_spaces > 0 {
+                                        out.push(Piece::Text(
+                                            "\u{00A0}".repeat(leading_spaces),
+                                            tok_id,
+                                        ));
+                                        rest = str_from(rest, leading_spaces);
+                                    }
+                                    if !rest.is_empty() {
+                                        at_line_start = false;
+                                    }
+                                }
+                                if !rest.is_empty() {
+                                    self.words(out, rest, &tok_style)?;
+                                }
+                            }
                         }
-                        let rest = str_from(&expanded, leading_spaces);
-                        if !rest.is_empty() {
-                            self.words(out, rest, &code_style)?;
+                    } else {
+                        for (line_idx, raw_line) in text.split('\n').enumerate() {
+                            if line_idx > 0 {
+                                out.push(Piece::Break);
+                            }
+                            let expanded = raw_line
+                                .trim_end_matches('\r')
+                                .replace('\t', "    ")
+                                .chars()
+                                .filter(|c| !c.is_control())
+                                .collect::<String>();
+                            if expanded.is_empty() {
+                                continue;
+                            }
+                            // Preserve leading indentation with non-breaking spaces so wrapping keeps it.
+                            let leading_spaces =
+                                expanded.bytes().take_while(|&b| b == b' ').count();
+                            if leading_spaces > 0 {
+                                out.push(Piece::Text("\u{00A0}".repeat(leading_spaces), base_id));
+                            }
+                            let rest = str_from(&expanded, leading_spaces);
+                            if !rest.is_empty() {
+                                self.words(out, rest, &code_style)?;
+                            }
                         }
                     }
                     emitted = true;
@@ -4413,8 +4691,8 @@ impl<'d> Layout<'d, '_> {
                 })?;
             }
             Block::CodeBlock(b) => {
-                let (_, text) = &**b;
-                self.tagged("Code", |layout| layout.code_block(text, x, w))?;
+                let (attr, text) = &**b;
+                self.tagged("Code", |layout| layout.code_block(attr, text, x, w))?;
             }
             Block::RawBlock(b) => {
                 let (format, text) = &**b;
@@ -4722,86 +5000,249 @@ impl<'d> Layout<'d, '_> {
         Ok(())
     }
 
-    fn code_block(&mut self, text: &str, x: f64, w: f64) -> Result<()> {
+    fn highlight_code_lines(&self, attr: &Attr, text: &str) -> Result<Option<Vec<SourceLine>>> {
+        if self.s.highlight_style.is_none() || attr.classes.is_empty() {
+            return Ok(None);
+        }
+        let registry = self
+            .s
+            .highlight_registry
+            .as_ref()
+            .unwrap_or_else(|| HighlightRegistry::embedded());
+        match registry.highlight_classes_with_deadline(
+            &attr.classes,
+            text,
+            self.max_depth,
+            self.ctx.deadline(),
+        ) {
+            None => Ok(None),
+            Some(Ok(code)) => Ok(Some(code.lines)),
+            Some(Err(HighlightError::DeadlinePassed)) => {
+                self.ctx.check_deadline()?;
+                Ok(None)
+            }
+            Some(Err(HighlightError::Failed(_))) => Ok(None),
+        }
+    }
+
+    fn code_block(&mut self, attr: &Attr, text: &str, x: f64, w: f64) -> Result<()> {
         let size = self.s.font_size * 0.86;
         let lh = size * 1.38;
-        let pad = FrameKind::Code.padding();
-        self.begin_frame(FrameKind::Code, x, w, 2.0 * pad + lh)?;
-        let mut style = self.style(size);
-        style.mono = true;
+        let highlighted = self.highlight_code_lines(attr, text)?;
+        let (frame_fill, frame_border, default_fg, line_num_fg, active_hl) =
+            match (&highlighted, &self.s.highlight_style) {
+                (Some(_), Some(hl)) => {
+                    let bg = hl
+                        .background_color
+                        .map(hl_color_to_rgb)
+                        .unwrap_or(CODE_FILL);
+                    let border = hl
+                        .background_color
+                        .map(|c| code_border_for_bg(hl_color_to_rgb(c)))
+                        .unwrap_or(CODE_BORDER);
+                    let fg = hl.default_color.map(hl_color_to_rgb).unwrap_or(CODE_TEXT);
+                    let num_fg = hl
+                        .line_number_color
+                        .map(hl_color_to_rgb)
+                        .unwrap_or_else(|| line_number_fallback_color(bg, fg));
+                    (bg, border, fg, num_fg, Some(hl))
+                }
+                _ => (CODE_FILL, CODE_BORDER, CODE_TEXT, MUTED, None),
+            };
+        let frame_kind = FrameKind::Code {
+            fill: frame_fill,
+            border: frame_border,
+        };
+        let pad = frame_kind.padding();
+        self.begin_frame(frame_kind, x, w, 2.0 * pad + lh)?;
+
+        let mut base_style = self.style(size);
+        base_style.mono = true;
         if self.mods.is_empty() {
-            style.color = CODE_TEXT;
+            base_style.color = default_fg;
         }
         let char_width = self.ts.fonts.measure(" ", Font::Mono) * size;
-        let id = self.ts.intern(&style)?;
+        let base_id = self.ts.intern(&base_style)?;
+
+        let mut token_ids = [None; TokenType::ALL.len()];
+        let logical_lines: Vec<Vec<(StyleId, String)>> = match highlighted {
+            Some(lines) if !lines.is_empty() => {
+                let mut out_lines = Vec::with_capacity(lines.len());
+                for source_line in lines {
+                    let mut spans = Vec::with_capacity(source_line.len());
+                    for (tt, tok_text) in source_line {
+                        let id = if let (Some(hl), true) = (active_hl, self.mods.is_empty()) {
+                            let slot = &mut token_ids[tt as usize];
+                            match *slot {
+                                Some(id) => id,
+                                None => {
+                                    let styled = token_run_style(&base_style, hl, tt, None);
+                                    let id = self.ts.intern(&styled)?;
+                                    *slot = Some(id);
+                                    id
+                                }
+                            }
+                        } else {
+                            base_id
+                        };
+                        spans.push((id, tok_text));
+                    }
+                    out_lines.push(spans);
+                }
+                out_lines
+            }
+            Some(_) => vec![Vec::new()],
+            None => text
+                .split('\n')
+                .map(|raw| vec![(base_id, raw.to_owned())])
+                .collect(),
+        };
+
+        let number_lines = has_number_lines(attr);
+        let start_from = code_start_from(attr);
+        let digits = if number_lines {
+            code_line_number_digits(start_from, logical_lines.len().max(1))
+        } else {
+            0
+        };
+        let raw_gutter = if number_lines {
+            (digits as f64 + 1.5) * char_width
+        } else {
+            0.0
+        };
+
         let mut ascii_widths = [None; 128];
-        for raw in text.split('\n') {
+        for (line_idx, tokens) in logical_lines.into_iter().enumerate() {
             self.ensure(lh)?;
             let cur_w = self.effective_width(x, w);
             let inset = (pad + 2.0).min((cur_w - 1.0).max(0.0) / 2.0);
             let inner_x = x + inset;
-            let mut inner_w = (cur_w - 2.0 * inset).max(1.0);
-            let mut checkbox_w = char_width.min(inner_w).max(0.01);
-            let chars: Vec<char> = raw
-                .trim_end_matches('\r')
-                .replace('\t', "    ")
-                .chars()
-                .filter(|c| !c.is_control())
-                .collect();
-            if chars.is_empty() {
-                self.emit_line(&Line::default(), inner_x, inner_w, lh, size, Align::Left)?;
-                continue;
-            }
+            let inner_w = (cur_w - 2.0 * inset).max(1.0);
+            let mut gutter_w = if number_lines && raw_gutter < inner_w * 0.4 {
+                raw_gutter
+            } else {
+                0.0
+            };
+            let mut code_x = inner_x + gutter_w;
+            let mut code_w = (inner_w - gutter_w).max(1.0);
+            let mut checkbox_w = char_width.min(code_w).max(0.01);
+
+            let line_label = if number_lines {
+                Some(format!(
+                    "{:>width$}",
+                    start_from.saturating_add(line_idx as i64),
+                    width = digits
+                ))
+            } else {
+                None
+            };
+            let mut first_visual = true;
+            let mut emitted_visual = false;
+
             let mut line = Line::default();
             let mut run = String::new();
+            let mut run_id = base_id;
             let mut line_w = 0.0;
             let mut line_has_content = false;
-            for &c in &chars {
-                let cw = if Checkbox::from_char(c).is_some() {
-                    checkbox_w
-                } else if (c as u32) < 128 {
-                    let slot = &mut ascii_widths[c as usize];
-                    if let Some(cached) = *slot {
-                        cached
+
+            for (tok_id, raw_tok) in tokens {
+                let expanded = raw_tok.trim_end_matches('\r').replace('\t', "    ");
+                for c in expanded.chars().filter(|c| !c.is_control()) {
+                    let cw = if Checkbox::from_char(c).is_some() {
+                        checkbox_w
+                    } else if (c as u32) < 128 {
+                        let slot = &mut ascii_widths[c as usize];
+                        if let Some(cached) = *slot {
+                            cached
+                        } else {
+                            let mut buf = [0u8; 4];
+                            let measured = self.ts.measure(c.encode_utf8(&mut buf), base_id);
+                            *slot = Some(measured);
+                            measured
+                        }
                     } else {
                         let mut buf = [0u8; 4];
-                        let measured = self.ts.measure(c.encode_utf8(&mut buf), id);
-                        *slot = Some(measured);
-                        measured
+                        self.ts.measure(c.encode_utf8(&mut buf), tok_id)
+                    };
+                    if line_has_content && line_w + cw > code_w + 0.01 {
+                        if !run.is_empty() {
+                            line.push(Seg::text(std::mem::take(&mut run), run_id, &mut self.ts));
+                        }
+                        self.ensure(lh)?;
+                        let top = self.y;
+                        self.emit_line(&line, code_x, code_w, lh, size, Align::Left)?;
+                        if first_visual
+                            && gutter_w > 0.0
+                            && let Some(label) = line_label.as_deref()
+                        {
+                            let baseline = top - (lh - size) / 2.0 - 0.78 * size;
+                            let gx = self.shift_x(inner_x);
+                            self.show_text(
+                                Mark::Artifact,
+                                label,
+                                Font::Mono,
+                                size,
+                                line_num_fg,
+                                (gx, baseline),
+                                Direction::Ltr,
+                            );
+                        }
+                        first_visual = false;
+                        emitted_visual = true;
+                        self.ensure(lh)?;
+                        let updated_w = self.effective_width(x, w);
+                        let updated_inset = (pad + 2.0).min((updated_w - 1.0).max(0.0) / 2.0);
+                        let updated_inner_w = (updated_w - 2.0 * updated_inset).max(1.0);
+                        gutter_w = if number_lines && raw_gutter < updated_inner_w * 0.4 {
+                            raw_gutter
+                        } else {
+                            0.0
+                        };
+                        code_x = x + updated_inset + gutter_w;
+                        code_w = (updated_inner_w - gutter_w).max(1.0);
+                        checkbox_w = char_width.min(code_w).max(0.01);
+                        line = Line::default();
+                        line_w = 0.0;
                     }
-                } else {
-                    let mut buf = [0u8; 4];
-                    self.ts.measure(c.encode_utf8(&mut buf), id)
-                };
-                if line_has_content && line_w + cw > inner_w + 0.01 {
-                    if !run.is_empty() {
-                        line.push(Seg::text(std::mem::take(&mut run), id, &mut self.ts));
+                    if let Some(kind) = Checkbox::from_char(c) {
+                        if !run.is_empty() {
+                            line.push(Seg::text(std::mem::take(&mut run), run_id, &mut self.ts));
+                        }
+                        line.push(Seg::checkbox_with_width(kind, tok_id, checkbox_w));
+                    } else {
+                        if !run.is_empty() && run_id != tok_id {
+                            line.push(Seg::text(std::mem::take(&mut run), run_id, &mut self.ts));
+                        }
+                        run_id = tok_id;
+                        run.push(c);
                     }
-                    self.emit_line(&line, inner_x, inner_w, lh, size, Align::Left)?;
-                    self.ensure(lh)?;
-                    let updated_w = self.effective_width(x, w);
-                    let updated_inset = (pad + 2.0).min((updated_w - 1.0).max(0.0) / 2.0);
-                    inner_w = (updated_w - 2.0 * updated_inset).max(1.0);
-                    checkbox_w = char_width.min(inner_w).max(0.01);
-                    line = Line::default();
-                    line_w = 0.0;
+                    line_w += cw;
+                    line_has_content = true;
                 }
-                if let Some(kind) = Checkbox::from_char(c) {
-                    if !run.is_empty() {
-                        line.push(Seg::text(std::mem::take(&mut run), id, &mut self.ts));
-                    }
-                    line.push(Seg::checkbox_with_width(kind, id, checkbox_w));
-                } else {
-                    run.push(c);
-                }
-                line_w += cw;
-                line_has_content = true;
             }
             if !run.is_empty() {
-                line.push(Seg::text(run, id, &mut self.ts));
+                line.push(Seg::text(run, run_id, &mut self.ts));
             }
-            if line_has_content {
-                self.emit_line(&line, inner_x, inner_w, lh, size, Align::Left)?;
+            if line_has_content || !emitted_visual {
+                self.ensure(lh)?;
+                let top = self.y;
+                self.emit_line(&line, code_x, code_w, lh, size, Align::Left)?;
+                if first_visual
+                    && gutter_w > 0.0
+                    && let Some(label) = line_label.as_deref()
+                {
+                    let baseline = top - (lh - size) / 2.0 - 0.78 * size;
+                    let gx = self.shift_x(inner_x);
+                    self.show_text(
+                        Mark::Artifact,
+                        label,
+                        Font::Mono,
+                        size,
+                        line_num_fg,
+                        (gx, baseline),
+                        Direction::Ltr,
+                    );
+                }
             }
         }
         self.end_frame();
@@ -6128,12 +6569,25 @@ impl<'d> Layout<'d, '_> {
                 ))
             }
             Block::CodeBlock(b) => {
-                let (_, text) = &**b;
+                let (attr, text) = &**b;
                 let size = self.s.font_size * 0.86;
                 let code_lh = size * 1.38;
-                let pad = FrameKind::Code.padding();
+                let pad = FrameKind::Code {
+                    fill: CODE_FILL,
+                    border: CODE_BORDER,
+                }
+                .padding();
                 let inset = (pad + 2.0).min((w - 1.0).max(0.0) / 2.0);
-                let inner_w = (w - 2.0 * inset).max(1.0);
+                let mut inner_w = (w - 2.0 * inset).max(1.0);
+                if has_number_lines(attr) {
+                    let line_count = text.split('\n').count().max(1);
+                    let digits = code_line_number_digits(code_start_from(attr), line_count);
+                    let char_width = self.ts.fonts.measure(" ", Font::Mono) * size;
+                    let raw_gutter = (digits as f64 + 1.5) * char_width;
+                    if raw_gutter < inner_w * 0.4 {
+                        inner_w = (inner_w - raw_gutter).max(1.0);
+                    }
+                }
                 let mut style = self.style(size);
                 style.mono = true;
                 let id = self.ts.intern(&style)?;
@@ -6855,7 +7309,11 @@ impl<'d> Layout<'d, '_> {
             Block::CodeBlock(_) => {
                 let size = self.s.font_size * 0.86;
                 let code_lh = size * 1.38;
-                let pad = FrameKind::Code.padding();
+                let pad = FrameKind::Code {
+                    fill: CODE_FILL,
+                    border: CODE_BORDER,
+                }
+                .padding();
                 Ok((2.0 * pad + code_lh, false))
             }
             Block::BlockQuote(children) => {

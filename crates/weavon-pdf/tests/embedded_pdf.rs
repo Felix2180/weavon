@@ -10677,3 +10677,412 @@ fn assembled_pdf_strips_or_rejects_pdfa_when_imported_pages_violate_pdfa() {
         weavon_pdf::check_pdf_compliance(&clean_assembled, weavon_pdf::ComplianceStandard::PdfA2u);
     assert!(rep.passed, "{}", rep.format_human());
 }
+
+#[test]
+fn embedded_pdf_highlights_rust_c_python_code_blocks_and_round_trips_cleanly() {
+    let rust_code = concat!(
+        "// Rust greeting\n",
+        "fn main() {\n",
+        "    let msg: &str = \"hello world\";\n",
+        "    println!(\"{msg}\");\n",
+        "}"
+    );
+    let c_code = concat!(
+        "/* C counter */\n",
+        "int add(int a, int b) {\n",
+        "    return a + b + 42;\n",
+        "}"
+    );
+    let py_code = concat!(
+        "# Python helper\n",
+        "def greet(name):\n",
+        "    return f\"hi {name}\""
+    );
+    let document = doc(
+        &[("title", meta_text("Syntax Highlighting"))],
+        vec![
+            header(1, "sec", "Code Samples"),
+            Block::code_block(Attr::new("", vec!["rust".into()], vec![]), rust_code.into()),
+            Block::code_block(Attr::new("", vec!["c".into()], vec![]), c_code.into()),
+            Block::code_block(Attr::new("", vec!["python".into()], vec![]), py_code.into()),
+        ],
+    );
+
+    let mut ctx = Context::pure();
+    let pdf =
+        write_embedded_pdf_from_writer_options(&document, &WriterOptions::default(), &mut ctx)
+            .unwrap();
+    check_structure(&pdf);
+    check_pdfa2u_pdfua1(&pdf);
+    assert!(ctx.diagnostics().is_empty(), "{:?}", codes(&ctx));
+
+    let body = text(&pdf);
+    // Pygments default theme colors (DeviceRGB):
+    // Keyword (#007020 -> 0 0.44 0.13), String (#4070a0 -> 0.25 0.44 0.63),
+    // Comment (#60a0b0 -> 0.38 0.63 0.69), DataType (#902000 -> 0.56 0.13 0).
+    assert!(
+        body.contains("0 0.44 0.13 rg"),
+        "expected pygments Keyword green RGB in PDF stream"
+    );
+    assert!(
+        body.contains("0.25 0.44 0.63 rg"),
+        "expected pygments String blue RGB in PDF stream"
+    );
+    assert!(
+        body.contains("0.38 0.63 0.69 rg"),
+        "expected pygments Comment teal RGB in PDF stream"
+    );
+    assert!(
+        body.contains("0.56 0.13 0 rg"),
+        "expected pygments DataType rust-red RGB in PDF stream"
+    );
+    // Light default code-block background preserved for pygments.
+    assert!(body.contains("0.95 0.96 0.97 rg"));
+    // Oblique monospace comment renders with italic skew matrix (`0.21` / `Tm`).
+    assert!(
+        body.contains("1 0 0.21 1 "),
+        "expected oblique monospace skew for italic comments"
+    );
+
+    // Round-trip through the PDF reader: exact unbroken code text with spaces preserved.
+    let mut read_ctx = Context::pure();
+    let parsed =
+        weavon_pdf::read_pdf(&pdf, &weavon_core::ReaderOptions::default(), &mut read_ctx).unwrap();
+    let code_blocks: Vec<&str> = parsed
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::CodeBlock(cb) => Some(cb.1.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        code_blocks.len(),
+        3,
+        "expected 3 extracted code blocks: {code_blocks:?}"
+    );
+    assert_eq!(code_blocks[0], rust_code);
+    assert_eq!(code_blocks[1], c_code);
+    assert_eq!(code_blocks[2], py_code);
+}
+
+#[test]
+fn embedded_pdf_respects_no_highlight_monochrome_named_themes_and_custom_syntax() {
+    let rust_code = "fn main() {\n    let s = \"hello\";\n}";
+    let document = doc(
+        &[("title", meta_text("Theme Check"))],
+        vec![
+            header(1, "h", "Themes"),
+            Block::code_block(Attr::new("", vec!["rust".into()], vec![]), rust_code.into()),
+        ],
+    );
+
+    // 1. `--no-highlight` (`highlight_style: None`) -> monochrome without syntax colors.
+    let mut no_hl = WriterOptions::default();
+    no_hl.highlight_style = None;
+    let pdf_none =
+        write_embedded_pdf_from_writer_options(&document, &no_hl, &mut Context::pure()).unwrap();
+    check_pdfa2u_pdfua1(&pdf_none);
+    let body_none = text(&pdf_none);
+    assert!(!body_none.contains("0 0.44 0.13 rg"));
+    assert!(!body_none.contains("0.25 0.44 0.63 rg"));
+    assert!(body_none.contains("0.14 0.16 0.2 rg"));
+
+    // 2. `--syntax-highlighting=none` (`HighlightMethod::None`) -> monochrome.
+    let mut method_none = WriterOptions::default();
+    method_none.highlight_method = weavon_core::HighlightMethod::None;
+    let pdf_mnone =
+        write_embedded_pdf_from_writer_options(&document, &method_none, &mut Context::pure())
+            .unwrap();
+    let body_mnone = text(&pdf_mnone);
+    assert!(!body_mnone.contains("0 0.44 0.13 rg"));
+
+    // 3. `monochrome` style -> bold/italic without RGB syntax colors.
+    let mut mono_opts = WriterOptions::default();
+    mono_opts.highlight_style = Some("monochrome".into());
+    let pdf_mono =
+        write_embedded_pdf_from_writer_options(&document, &mono_opts, &mut Context::pure())
+            .unwrap();
+    check_pdfa2u_pdfua1(&pdf_mono);
+    let body_mono = text(&pdf_mono);
+    assert!(!body_mono.contains("0 0.44 0.13 rg"));
+    assert!(!body_mono.contains("0.25 0.44 0.63 rg"));
+    assert!(body_mono.contains("0.14 0.16 0.2 rg"));
+    // Monochrome bolds Keyword (`fn`, `let`) via synthetic bold (`2 Tr`).
+    assert!(body_mono.contains("2 Tr "));
+
+    // 4. Dark theme (`breezedark`) honors dark background (#232629 -> 0.14 0.15 0.16)
+    //    and light token foregrounds (String #f44f4f -> 0.96 0.31 0.31).
+    let mut dark_opts = WriterOptions::default();
+    dark_opts.highlight_style = Some("breezedark".into());
+    let pdf_dark =
+        write_embedded_pdf_from_writer_options(&document, &dark_opts, &mut Context::pure())
+            .unwrap();
+    check_pdfa2u_pdfua1(&pdf_dark);
+    let body_dark = text(&pdf_dark);
+    assert!(
+        body_dark.contains("0.14 0.15 0.16 rg"),
+        "expected breezedark background fill"
+    );
+    assert!(
+        body_dark.contains("0.96 0.31 0.31 rg"),
+        "expected breezedark string color"
+    );
+
+    // 5. `idiomatic` method defaults cleanly to colored highlighting.
+    let mut idio_opts = WriterOptions::default();
+    idio_opts.highlight_method = weavon_core::HighlightMethod::Idiomatic;
+    idio_opts.highlight_style = None;
+    let pdf_idio =
+        write_embedded_pdf_from_writer_options(&document, &idio_opts, &mut Context::pure())
+            .unwrap();
+    assert!(text(&pdf_idio).contains("0 0.44 0.13 rg"));
+
+    // 6. Custom KDE `.xml` syntax definition via `WriterOptions::syntax_definitions`.
+    let custom_xml = br##"<?xml version="1.0" encoding="UTF-8"?>
+<language name="MiniLang" section="Other" extensions="*.mini">
+  <highlighting>
+    <list name="keywords"><item>magic</item></list>
+    <contexts>
+      <context name="Normal" attribute="Normal Text" lineEndContext="#stay">
+        <keyword attribute="Keyword" context="#stay" String="keywords"/>
+        <Int attribute="Decimal" context="#stay"/>
+      </context>
+    </contexts>
+    <itemDatas>
+      <itemData name="Normal Text" defStyleNum="dsNormal"/>
+      <itemData name="Keyword" defStyleNum="dsKeyword"/>
+      <itemData name="Decimal" defStyleNum="dsDecVal"/>
+    </itemDatas>
+  </highlighting>
+</language>"##;
+    let custom_doc = doc(
+        &[("title", meta_text("Custom Syntax"))],
+        vec![
+            header(1, "h", "Custom"),
+            Block::code_block(
+                Attr::new("", vec!["minilang".into()], vec![]),
+                "magic 123".into(),
+            ),
+        ],
+    );
+    let mut custom_opts = WriterOptions::default();
+    custom_opts
+        .syntax_definitions
+        .push(weavon_core::LoadedFile {
+            path: "minilang.xml".into(),
+            bytes: std::sync::Arc::from(custom_xml.as_slice()),
+        });
+    let pdf_custom =
+        write_embedded_pdf_from_writer_options(&custom_doc, &custom_opts, &mut Context::pure())
+            .unwrap();
+    check_pdfa2u_pdfua1(&pdf_custom);
+    let body_custom = text(&pdf_custom);
+    assert!(body_custom.contains("0 0.44 0.13 rg"), "custom Keyword");
+    assert!(body_custom.contains("0.25 0.63 0.44 rg"), "custom DecVal");
+}
+
+#[test]
+fn embedded_pdf_code_block_number_lines_wrapping_and_page_split_stay_compliant() {
+    let mut lines = Vec::new();
+    lines.push("fn compute(value: i64) -> i64 {".to_owned());
+    lines.push(format!(
+        "    let long_literal = \"{}\";",
+        "abcdefghij".repeat(12)
+    ));
+    for i in 0..70 {
+        lines.push(format!("    let step_{i} = value + {i};"));
+    }
+    lines.push("    step_69".to_owned());
+    lines.push("}".to_owned());
+    let code = lines.join("\n");
+
+    let document = doc(
+        &[("title", meta_text("Numbered Split Code"))],
+        vec![
+            header(1, "h", "Long Code"),
+            Block::code_block(
+                Attr::new(
+                    "",
+                    vec!["rust".into(), "numberLines".into()],
+                    vec![("startFrom".into(), "10".into())],
+                ),
+                code.clone().into(),
+            ),
+        ],
+    );
+
+    let mut ctx = Context::pure();
+    let pdf =
+        write_embedded_pdf_from_writer_options(&document, &WriterOptions::default(), &mut ctx)
+            .unwrap();
+    check_structure(&pdf);
+    check_pdfa2u_pdfua1(&pdf);
+    assert!(ctx.diagnostics().is_empty(), "{:?}", codes(&ctx));
+
+    let body = text(&pdf);
+    // Spans multiple pages and renders line numbers starting at 10 as Artifacts.
+    assert!(
+        body.contains("/Count 2") || body.contains("/Count 3"),
+        "expected multi-page split"
+    );
+    assert!(
+        body.contains("(10) Tj"),
+        "expected startFrom=10 line number"
+    );
+    assert!(
+        body.contains("(83) Tj"),
+        "expected last line number (10 + 73)"
+    );
+    assert!(body.contains("0 0.44 0.13 rg"), "expected syntax colors");
+
+    // Round-trip via PDF reader: artifact line numbers must NOT pollute extracted code.
+    let mut read_ctx = Context::pure();
+    let parsed =
+        weavon_pdf::read_pdf(&pdf, &weavon_core::ReaderOptions::default(), &mut read_ctx).unwrap();
+    let extracted: String = parsed
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::CodeBlock(cb) => Some(cb.1.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        extracted.contains("fn compute(value: i64) -> i64 {"),
+        "extracted={extracted}"
+    );
+    assert!(
+        extracted.contains("let step_69 = value + 69;"),
+        "extracted={extracted}"
+    );
+    assert!(
+        !extracted.starts_with("10 "),
+        "artifact line numbers must not leak into extracted code: {extracted}"
+    );
+}
+
+#[test]
+fn embedded_pdf_svg_text_tspan_anchors_styles_entities_and_unicode_round_trip() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120" viewBox="0 0 320 120">
+  <style>
+    .diagram text { fill: #1a2b3c; font-size: 12px; }
+    .diagram > text tspan.code { font-family: monospace; fill: #0055aa; }
+  </style>
+  <rect x="2" y="2" width="316" height="116" fill="#f8f9fa" stroke="#cbd5e1"/>
+  <g class="diagram">
+    <text x="160" y="28" text-anchor="middle">Atomic <tspan font-weight="bold">CAS</tspan> &amp; <tspan class="code">fence()</tspan></text>
+    <text x="20" y="58"><tspan x="20" dy="0">Line One &lt;1&gt;</tspan><tspan x="20" dy="18">Line Two &gt; 0</tspan></text>
+    <text x="300" y="102" text-anchor="end" font-style="italic">Café αβγ — Résumé</text>
+  </g>
+</svg>"##;
+
+    let mut ctx = Context::pure();
+    ctx.media.insert(
+        "diagram.svg",
+        MediaItem {
+            mime_type: "image/svg+xml".into(),
+            contents: svg.as_bytes().to_vec(),
+        },
+    );
+    let document = doc(
+        &[("title", meta_text("SVG Diagram"))],
+        vec![
+            header(1, "h", "Concurrency Diagram"),
+            Block::Para(vec![Inline::image(
+                Attr::default(),
+                words("Concurrency diagram"),
+                Target::new("diagram.svg", ""),
+            )]),
+        ],
+    );
+
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+    check_structure(&pdf);
+    check_pdfa2u_pdfua1(&pdf);
+    assert!(
+        ctx.diagnostics().is_empty(),
+        "expected zero diagnostics, got {:?}",
+        codes(&ctx)
+    );
+
+    let body = text(&pdf);
+    // Verify native PDF text rendering operators inside the SVG Form XObject.
+    assert!(body.contains("/Type /XObject /Subtype /Form /BBox [0 0 320 120]"));
+    assert!(body.contains("(Atomic ) Tj"), "expected first inline span");
+    assert!(body.contains("(CAS) Tj"), "expected bold inline tspan");
+    assert!(
+        body.contains("( & ) Tj"),
+        "expected decoded XML entity span"
+    );
+    assert!(
+        body.contains(r"(fence\(\)) Tj"),
+        "expected monospace CSS-styled tspan"
+    );
+    assert!(
+        body.contains("(Line One <1>) Tj"),
+        "expected first multi-line tspan"
+    );
+    assert!(
+        body.contains("(Line Two > 0) Tj"),
+        "expected second multi-line tspan"
+    );
+    assert!(
+        body.contains("(Café αβγ — Résumé) Tj"),
+        "expected non-ASCII Unicode SVG text"
+    );
+    // Verify CSS descendant selector color (#1a2b3c -> 0.1 0.17 0.24) and tspan color (#0055aa -> 0 0.33 0.67).
+    assert!(body.contains("0.1 0.17 0.24 rg"));
+    assert!(body.contains("0 0.33 0.67 rg"));
+    // Verify monospace font (/F5) and bold font (/F2) are used inside the SVG.
+    assert!(body.contains("/F2 12 Tf"));
+    assert!(body.contains("/F5 12 Tf"));
+
+    // Verify inline tspans advance horizontally (strictly increasing Td X offsets, never overlapping!).
+    let atomic_pos = body.find("(Atomic ) Tj").unwrap();
+    let cas_pos = body.find("(CAS) Tj").unwrap();
+    let fence_pos = body.find(r"(fence\(\)) Tj").unwrap();
+    let extract_td_x = |pos: usize| -> f64 {
+        let window = &body[pos.saturating_sub(120)..pos];
+        let td_idx = window.rfind(" Td ").expect("expected Td before Tj");
+        let before_td = &window[..td_idx];
+        let mut parts = before_td.split_whitespace().rev();
+        let _y = parts.next().unwrap();
+        parts.next().unwrap().parse::<f64>().unwrap()
+    };
+    let x_atomic = extract_td_x(atomic_pos);
+    let x_cas = extract_td_x(cas_pos);
+    let x_fence = extract_td_x(fence_pos);
+    assert!(
+        x_atomic < x_cas && x_cas < x_fence,
+        "inline tspans must advance strictly left-to-right: atomic={x_atomic}, cas={x_cas}, fence={x_fence}"
+    );
+    // Centered around x=0 in local anchor space, so first span starts negative and last ends positive.
+    assert!(
+        x_atomic < 0.0,
+        "text-anchor=middle should start left of 0: {x_atomic}"
+    );
+
+    // Extract text back cleanly via the PDF reader.
+    let mut read_ctx = Context::pure();
+    let parsed =
+        weavon_pdf::read_pdf(&pdf, &weavon_core::ReaderOptions::default(), &mut read_ctx).unwrap();
+    let extracted = weavon_core::shared::stringify_blocks(&parsed.blocks).into_string();
+    assert!(
+        extracted.contains("Atomic CAS & fence()"),
+        "expected inline tspan text extracted intact, got: {extracted}"
+    );
+    assert!(
+        extracted.contains("Line One <1>"),
+        "expected Line One extracted, got: {extracted}"
+    );
+    assert!(
+        extracted.contains("Line Two > 0"),
+        "expected Line Two extracted, got: {extracted}"
+    );
+    assert!(
+        extracted.contains("Café αβγ — Résumé"),
+        "expected Unicode SVG text extracted, got: {extracted}"
+    );
+}

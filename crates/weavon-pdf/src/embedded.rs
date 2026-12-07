@@ -35,8 +35,11 @@ use std::fmt::Write as _;
 use weavon_ast::{Block, Meta, MetaValue, Pandoc};
 use weavon_core::shared::{stringify, stringify_meta};
 use weavon_core::templates::Val;
-use weavon_core::{CaptionPosition, Context, Diagnostic, Result, WriterOptions};
+use weavon_core::{
+    CaptionPosition, Context, Diagnostic, HighlightMethod, LoadedFile, Result, WriterOptions,
+};
 use weavon_font::{Direction, reorder_bidi};
+use weavon_highlight::{MAX_THEME_BYTES, Registry, Style as HighlightStyle};
 
 pub use presets::{PdfFallbackMode, PdfPreset, PdfStandard};
 
@@ -289,6 +292,14 @@ pub struct EmbeddedPdfOptions {
     pub list_of_figures: bool,
     /// Whether to render a List of Tables when captioned tables exist. The default is `false`.
     pub list_of_tables: bool,
+    /// Syntax highlighting style name (`"pygments"`, `"tango"`, `"kate"`,
+    /// `"monochrome"`, `"zenburn"`, `"breezedark"`, `"espresso"`, `"haddock"`,
+    /// or a KDE `.theme` path). `None` disables syntax highlighting.
+    pub highlight_style: Option<String>,
+    /// Pre-loaded KDE `.theme` file bytes when `highlight_style` names a theme file.
+    pub highlight_theme: Option<LoadedFile>,
+    /// Additional KDE XML syntax definition files for code block highlighting.
+    pub syntax_definitions: Vec<LoadedFile>,
 }
 
 impl Default for EmbeddedPdfOptions {
@@ -321,6 +332,9 @@ impl Default for EmbeddedPdfOptions {
             figure_caption_position: CaptionPosition::CaptionBelow,
             list_of_figures: false,
             list_of_tables: false,
+            highlight_style: Some("pygments".to_owned()),
+            highlight_theme: None,
+            syntax_definitions: Vec::new(),
         }
     }
 }
@@ -364,7 +378,10 @@ impl EmbeddedPdfOptions {
             table_caption_position,
             figure_caption_position,
             list_of_figures,
-            list_of_tables
+            list_of_tables,
+            highlight_style,
+            highlight_theme,
+            syntax_definitions
         );
         out
     }
@@ -660,6 +677,20 @@ pub fn write_embedded_pdf_from_writer_options_with_assembly(
     options.figure_caption_position = writer_options.figure_caption_position;
     options.list_of_figures = writer_options.list_of_figures;
     options.list_of_tables = writer_options.list_of_tables;
+    options.highlight_theme = writer_options.highlight_theme.clone();
+    options.syntax_definitions = writer_options.syntax_definitions.clone();
+    options.highlight_style = match &writer_options.highlight_method {
+        HighlightMethod::None => None,
+        HighlightMethod::Idiomatic => Some(
+            writer_options
+                .highlight_style
+                .as_deref()
+                .unwrap_or("pygments")
+                .to_owned(),
+        ),
+        HighlightMethod::Style(style) => Some(style.as_str().to_owned()),
+        HighlightMethod::Default => writer_options.highlight_style.as_deref().map(str::to_owned),
+    };
     let mut explicit_papersize = false;
     if let Some(size_text) = first("papersize") {
         if let Some(size) = PageSize::parse(&size_text) {
@@ -1051,6 +1082,23 @@ fn render(
     }
 
     let mut settings = settings(&options, &sheet.page.default)?;
+    settings.highlight_style = load_highlight_style(
+        options.highlight_style.as_deref(),
+        options.highlight_theme.as_ref(),
+        context,
+    )?;
+    if settings.highlight_style.is_some() && !options.syntax_definitions.is_empty() {
+        let mut registry = Registry::embedded().clone();
+        registry
+            .add_definitions(
+                options
+                    .syntax_definitions
+                    .iter()
+                    .map(|file| (file.path.as_str(), &*file.bytes)),
+            )
+            .map_err(pdf_err)?;
+        settings.highlight_registry = Some(registry);
+    }
     settings.heading_break = preset.map_or(0, PdfPreset::heading_break);
     settings.fallback = fallback;
     settings.pdfa = standards
@@ -1780,7 +1828,46 @@ fn settings(
         prepend_pages: 0,
         append_pages: 0,
         has_bates: false,
+        highlight_style: None,
+        highlight_registry: None,
     })
+}
+
+/// Resolves the requested highlight style name or KDE `.theme` JSON file.
+fn load_highlight_style(
+    name: Option<&str>,
+    preloaded: Option<&LoadedFile>,
+    context: &mut Context,
+) -> PdfResult<Option<HighlightStyle>> {
+    let Some(raw) = name else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return Ok(None);
+    }
+    if trimmed.eq_ignore_ascii_case("default") || trimmed.eq_ignore_ascii_case("idiomatic") {
+        return Ok(HighlightStyle::builtin("pygments"));
+    }
+    if let Some(style) = HighlightStyle::builtin(trimmed) {
+        return Ok(Some(style));
+    }
+    let owned;
+    let bytes: &[u8] = if let Some(file) = preloaded
+        && file.path == trimmed
+    {
+        &file.bytes
+    } else {
+        owned = context
+            .read_file_limited(trimmed, MAX_THEME_BYTES)
+            .map_err(|_| pdf_err(format!("Could not read highlighting theme {trimmed}.")))?;
+        &owned
+    };
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| pdf_err(format!("Could not read highlighting theme {trimmed}.")))?;
+    HighlightStyle::from_json(text)
+        .map(Some)
+        .map_err(|_| pdf_err(format!("Could not read highlighting theme {trimmed}.")))
 }
 
 #[cfg(test)]

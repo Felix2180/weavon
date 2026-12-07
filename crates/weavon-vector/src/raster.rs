@@ -10,10 +10,10 @@ use std::f64::consts::PI;
 
 use crate::scene::{
     ClipPath, Color, FillRule, GradientUnits, Item, LineCap, LineJoin, LinearGradient, Paint,
-    PathSeg, RadialGradient, Scene, Stroke, TextItem, Transform, path_bounds,
-    sample_gradient_stops,
+    PathSeg, RadialGradient, Scene, Stroke, TextAnchor, TextChunk, TextItem, Transform,
+    path_bounds, sample_gradient_stops,
 };
-use crate::stroke_font::fallback_text_paths;
+use crate::stroke_font::{fallback_text_advance, fallback_text_paths};
 use crate::{SvgLimits, VectorError};
 
 /// Cumulative limit on flattened curve/path points across one [`render`] call.
@@ -178,6 +178,12 @@ pub trait GlyphOutliner {
     /// Return `true` if the outliner handled the item, or `false` to fall back
     /// to the built-in ASCII vector stroke font.
     fn outline_text(&self, item: &TextItem, sink: &mut Vec<PathSeg>) -> bool;
+
+    /// Returns the horizontal advance width of `item` in local user units, if
+    /// known, for laying out multi-span [`TextChunk`] elements.
+    fn measure_text(&self, _item: &TextItem) -> Option<f64> {
+        None
+    }
 }
 
 /// Rasterizes `scene` at scale factor `scale` into an anti-aliased [`Rgba8`]
@@ -314,6 +320,16 @@ pub fn render(
                     &mut image,
                 )?;
             }
+            Item::TextChunk(chunk) => {
+                render_text_chunk(
+                    chunk,
+                    root_xform,
+                    outliner,
+                    &mut budget,
+                    &mut scratch,
+                    &mut image,
+                )?;
+            }
             Item::Image {
                 x,
                 y,
@@ -346,6 +362,67 @@ pub fn render(
     }
 
     Ok(image)
+}
+
+fn render_text_chunk(
+    chunk: &TextChunk,
+    root_xform: Transform,
+    outliner: Option<&dyn GlyphOutliner>,
+    budget: &mut FlattenBudget,
+    scratch: &mut RasterScratch,
+    image: &mut Rgba8,
+) -> Result<(), VectorError> {
+    if chunk.spans.is_empty() {
+        return Ok(());
+    }
+    let mut total_adv = 0.0;
+    let mut advances = Vec::with_capacity(chunk.spans.len());
+    for span in &chunk.spans {
+        let probe = TextItem {
+            text: span.text.clone(),
+            x: 0.0,
+            y: 0.0,
+            font_family: span.font_family.clone(),
+            font_size: span.font_size,
+            bold: span.bold,
+            italic: span.italic,
+            anchor: TextAnchor::Start,
+            fill: span.fill.clone(),
+            stroke: span.stroke.clone(),
+            transform: chunk.transform,
+            clip: chunk.clip.clone(),
+        };
+        let adv = outliner
+            .and_then(|o| o.measure_text(&probe))
+            .unwrap_or_else(|| fallback_text_advance(&span.text, span.font_size));
+        total_adv += span.dx + adv;
+        advances.push(adv);
+    }
+    let mut pen_x = match chunk.anchor {
+        TextAnchor::Start => chunk.x,
+        TextAnchor::Middle => chunk.x - total_adv * 0.5,
+        TextAnchor::End => chunk.x - total_adv,
+    };
+    for (span, adv) in chunk.spans.iter().zip(advances) {
+        pen_x += span.dx;
+        let item = TextItem {
+            text: span.text.clone(),
+            x: pen_x,
+            y: chunk.y + span.y_offset,
+            font_family: span.font_family.clone(),
+            font_size: span.font_size,
+            bold: span.bold,
+            italic: span.italic,
+            anchor: TextAnchor::Start,
+            fill: span.fill.clone(),
+            stroke: span.stroke.clone(),
+            transform: chunk.transform,
+            clip: chunk.clip.clone(),
+        };
+        render_text_item(&item, root_xform, outliner, budget, scratch, image)?;
+        pen_x += adv;
+    }
+    Ok(())
 }
 
 fn render_text_item(
