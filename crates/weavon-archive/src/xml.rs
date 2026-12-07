@@ -436,13 +436,22 @@ fn write_qname(name: &QName, out: &mut String) {
     out.push_str(&name.local);
 }
 
-/// Escapes character data for XML text content.
+#[inline]
+fn is_illegal_xml_1_0_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}'
+    )
+}
+
+/// Escapes character data for XML text content, stripping illegal XML 1.0 control characters.
 pub fn escape_xml_text(text: &str, out: &mut String) {
     for ch in text.chars() {
         match ch {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
+            c if is_illegal_xml_1_0_char(c) => {}
             _ => out.push(ch),
         }
     }
@@ -461,6 +470,7 @@ pub fn escape_xml_text_quot(text: &str, out: &mut String) {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
+            c if is_illegal_xml_1_0_char(c) => {}
             _ => out.push(ch),
         }
     }
@@ -1740,6 +1750,12 @@ mod tests {
         let mut out = "prefix: ".to_owned();
         escape_xml_text_quot("<&>\"'", &mut out);
         assert_eq!(out, "prefix: &lt;&amp;&gt;&quot;'");
+        out.clear();
+        escape_xml_text("a\x00\x01\t\n\r\x0b\x0c\x1bb\u{fffe}\u{ffff}c", &mut out);
+        assert_eq!(out, "a\t\n\rbc");
+        out.clear();
+        escape_xml_attr("x\x0c\x0b\x1by", &mut out);
+        assert_eq!(out, "xy");
     }
 
     #[test]
