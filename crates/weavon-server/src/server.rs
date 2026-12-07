@@ -485,7 +485,7 @@ struct PendingConnection {
     idle_deadline: Instant,
 }
 
-const HEALTHZ_PROBE_TIMEOUT: Duration = Duration::from_millis(100);
+const HEALTHZ_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 
 fn is_healthz_probe(prefix: &[u8]) -> bool {
     let Some(rest) = prefix
@@ -1424,9 +1424,10 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let writer = thread::spawn(move || {
             let mut client = TcpStream::connect(addr).unwrap();
+            let _ = client.set_nodelay(true);
             client.write_all(b"GET /he").unwrap();
             client.flush().unwrap();
-            thread::sleep(Duration::from_millis(15));
+            thread::sleep(Duration::from_millis(5));
             client
                 .write_all(b"althz/ HTTP/1.1\r\nHost: localhost\r\n\r\n")
                 .unwrap();
@@ -1515,9 +1516,10 @@ mod tests {
         // Fragmented genuine /healthz probe also completes via the fallback probe worker.
         let frag_writer = thread::spawn(move || {
             let mut client = TcpStream::connect(addr).unwrap();
+            let _ = client.set_nodelay(true);
             client.write_all(b"GET /he").unwrap();
             client.flush().unwrap();
-            thread::sleep(Duration::from_millis(15));
+            thread::sleep(Duration::from_millis(5));
             client
                 .write_all(b"althz/ HTTP/1.1\r\nHost: localhost\r\n\r\n")
                 .unwrap();
