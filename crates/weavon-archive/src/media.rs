@@ -232,7 +232,7 @@ pub fn image_size_and_mime(
         return (Some((w, h)), Some("image/bmp"));
     }
     // WebP: "RIFF" + size + "WEBP" + chunk ("VP8 ", "VP8L", "VP8X").
-    if bytes.len() >= 30 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
         return (webp_dimensions(bytes), Some("image/webp"));
     }
     // TIFF: II\x2a\x00 or MM\x00\x2a.
@@ -287,11 +287,11 @@ fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 fn webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    if bytes.len() < 30 {
+    if bytes.len() < 16 {
         return None;
     }
     match &bytes[12..16] {
-        b"VP8X" => {
+        b"VP8X" if bytes.len() >= 30 => {
             let w = 1
                 + (u32::from(bytes[24])
                     | (u32::from(bytes[25]) << 8)
@@ -302,13 +302,13 @@ fn webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
                     | (u32::from(bytes[29]) << 16));
             Some((w, h))
         }
-        b"VP8L" if bytes[20] == 0x2F => {
+        b"VP8L" if bytes.len() >= 25 && bytes[20] == 0x2F => {
             let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
             let w = (bits & 0x3FFF) + 1;
             let h = ((bits >> 14) & 0x3FFF) + 1;
             Some((w, h))
         }
-        b"VP8 " if bytes[23..26] == [0x9D, 0x01, 0x2A] => {
+        b"VP8 " if bytes.len() >= 30 && bytes[23..26] == [0x9D, 0x01, 0x2A] => {
             let w = u32::from(u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3FFF);
             let h = u32::from(u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3FFF);
             Some((w, h))
@@ -745,6 +745,50 @@ mod tests {
         assert_eq!(
             image_size_and_mime(extra_vb, None),
             (None, Some("image/svg+xml"))
+        );
+    }
+
+    #[test]
+    fn webp_dimensions_handle_short_lossless_vp8l_and_truncated_headers() {
+        let vp8l_1x1 = b"RIFF\x12\x00\x00\x00WEBPVP8L\x06\x00\x00\x00\x2f\x00\x00\x00\x00\x00";
+        assert_eq!(vp8l_1x1.len(), 26);
+        assert_eq!(
+            image_size_and_mime(vp8l_1x1, None),
+            (Some((1, 1)), Some("image/webp"))
+        );
+
+        let vp8l_10x5 = b"RIFF\x11\x00\x00\x00WEBPVP8L\x05\x00\x00\x00\x2f\x09\x00\x01\x00";
+        assert_eq!(vp8l_10x5.len(), 25);
+        assert_eq!(
+            image_size_and_mime(vp8l_10x5, None),
+            (Some((10, 5)), Some("image/webp"))
+        );
+
+        assert_eq!(
+            image_size_and_mime(&vp8l_10x5[..24], None),
+            (None, Some("image/webp"))
+        );
+        assert_eq!(
+            image_size_and_mime(b"RIFF\x04\x00\x00\x00WEBP", None),
+            (None, Some("image/webp"))
+        );
+
+        let vp8x =
+            b"RIFF\x16\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x00\x00\x00\x00\x09\x00\x00\x04\x00\x00";
+        assert_eq!(
+            image_size_and_mime(vp8x, None),
+            (Some((10, 5)), Some("image/webp"))
+        );
+        assert_eq!(
+            image_size_and_mime(&vp8x[..29], None),
+            (None, Some("image/webp"))
+        );
+
+        let vp8 =
+            b"RIFF\x16\x00\x00\x00WEBPVP8 \x0a\x00\x00\x00\x00\x00\x00\x9d\x01\x2a\x0a\x00\x05\x00";
+        assert_eq!(
+            image_size_and_mime(vp8, None),
+            (Some((10, 5)), Some("image/webp"))
         );
     }
 }
