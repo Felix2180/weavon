@@ -2217,7 +2217,7 @@ fn try_fast_inline_cmd(
             };
             let is_space = |inline: &Inline| matches!(inline, Inline::Space | Inline::SoftBreak);
             if !inner.0.first().is_some_and(is_space) && !inner.0.last().is_some_and(is_space) {
-                out.0.push(wrap(inner.0));
+                out.push(wrap(inner.0));
                 return Some((close_pos + 1, inner_extra, 5));
             }
             push_extracting_spaces_from(out, &mut inner, wrap);

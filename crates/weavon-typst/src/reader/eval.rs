@@ -142,10 +142,10 @@ enum Interrupt<'a> {
 impl<'a> Interrupt<'a> {
     #[inline]
     fn control(control: Control, value: Value<'a>, pos: usize) -> Self {
-        if matches!(value, Value::None) {
-            Self::ControlEmpty(control, pos)
-        } else {
-            Self::control_value(control, value, pos)
+        match value {
+            Value::None => Self::ControlEmpty(control, pos),
+            Value::Content(flow) if flow.is_empty() => Self::ControlEmptyContent(control, pos),
+            value => Self::control_value(control, value, pos),
         }
     }
 
@@ -674,6 +674,19 @@ mod tests {
             Interrupt::control(Control::Return, Value::None, 3),
             Interrupt::ControlEmpty(Control::Return, 3)
         ));
+        let empty = Value::Content(Rc::new(Flow::default()));
+        assert!(matches!(
+            Interrupt::control(Control::Continue, empty.clone(), 4),
+            Interrupt::ControlEmptyContent(Control::Continue, 4)
+        ));
+        assert!(matches!(
+            Interrupt::control(Control::Break, empty.clone(), 5),
+            Interrupt::ControlEmptyContent(Control::Break, 5)
+        ));
+        assert!(matches!(
+            Interrupt::control(Control::Return, empty, 6),
+            Interrupt::ControlEmptyContent(Control::Return, 6)
+        ));
     }
 
     #[test]
@@ -688,7 +701,12 @@ mod tests {
   }
   return str(hits)
 }
-#f()
+#let g() = {
+  for i in range(1) { []; [#continue;] }
+  for i in range(1) { []; [#break;] }
+  for i in range(1) { []; [#return;] }
+}
+#f()#g()
 "#;
         let mut context = Context::pure();
         let doc = crate::reader::read(

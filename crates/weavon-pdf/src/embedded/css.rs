@@ -2519,8 +2519,52 @@ fn parse_background_color(value: &str) -> Option<Option<Rgb>> {
     parse_color(trimmed).map(Some)
 }
 
+fn is_bg_position_token(lower: &str) -> bool {
+    if matches!(lower, "left" | "right" | "top" | "bottom" | "center") {
+        return true;
+    }
+    if let Some(pct) = lower.strip_suffix('%') {
+        return pct.parse::<f64>().is_ok_and(f64::is_finite);
+    }
+    parse_non_neg_pts(lower.strip_prefix('-').unwrap_or(lower)).is_some()
+}
+
+fn is_bg_size_token(lower: &str) -> bool {
+    if matches!(lower, "cover" | "contain" | "auto") {
+        return true;
+    }
+    if let Some(pct) = lower.strip_suffix('%') {
+        return pct
+            .parse::<f64>()
+            .is_ok_and(|value| value.is_finite() && value >= 0.0);
+    }
+    parse_non_neg_pts(lower).is_some()
+}
+
+fn is_bg_image_fn(lower: &str) -> bool {
+    if let Some((name, _)) = lower.split_once('(')
+        && lower.ends_with(')')
+    {
+        return matches!(
+            name,
+            "url"
+                | "image-set"
+                | "linear-gradient"
+                | "radial-gradient"
+                | "conic-gradient"
+                | "repeating-linear-gradient"
+                | "repeating-radial-gradient"
+                | "repeating-conic-gradient"
+        );
+    }
+    false
+}
+
 fn is_background_shorthand_token(token: &str) -> bool {
     let lower = token.to_ascii_lowercase();
+    if is_bg_image_fn(&lower) {
+        return true;
+    }
     if matches!(
         lower.as_str(),
         "none"
@@ -2533,59 +2577,49 @@ fn is_background_shorthand_token(token: &str) -> bool {
             | "scroll"
             | "fixed"
             | "local"
-            | "left"
-            | "right"
-            | "top"
-            | "bottom"
-            | "center"
-            | "cover"
-            | "contain"
-            | "auto"
             | "border-box"
             | "padding-box"
             | "content-box"
-            | "/"
-    ) {
-        return true;
-    }
-    if let Some((name, _)) = lower.split_once('(')
-        && lower.ends_with(')')
-        && matches!(
-            name,
-            "url"
-                | "image-set"
-                | "linear-gradient"
-                | "radial-gradient"
-                | "conic-gradient"
-                | "repeating-linear-gradient"
-                | "repeating-radial-gradient"
-                | "repeating-conic-gradient"
-        )
+    ) || is_bg_position_token(&lower)
+        || is_bg_size_token(&lower)
     {
         return true;
     }
     if let Some((pos, size)) = lower.split_once('/') {
-        return !pos.is_empty()
-            && !size.is_empty()
-            && !size.contains('/')
-            && is_background_shorthand_token(pos)
-            && is_background_shorthand_token(size);
+        return !size.contains('/') && is_bg_position_token(pos) && is_bg_size_token(size);
     }
-    if let Some(pct) = lower.strip_suffix('%') {
-        return pct.parse::<f64>().is_ok_and(f64::is_finite);
-    }
-    parse_non_neg_pts(token.strip_prefix('-').unwrap_or(token)).is_some()
+    false
 }
 
 /// Parses a `background` shorthand declaration, rejecting declarations with
-/// unknown tokens or duplicate colors.
+/// unknown tokens, malformed `/` position-size separators, or duplicate colors.
 fn parse_background_shorthand(value: &str) -> Option<Option<Rgb>> {
     let tokens = split_tokens(value);
     if tokens.is_empty() {
         return None;
     }
     let mut color: Option<Option<Rgb>> = None;
-    for tok in tokens {
+    let mut saw_slash = false;
+    for (i, &tok) in tokens.iter().enumerate() {
+        if tok == "/" {
+            if saw_slash || i == 0 || i + 1 >= tokens.len() {
+                return None;
+            }
+            let prev = tokens[i - 1].to_ascii_lowercase();
+            let next = tokens[i + 1].to_ascii_lowercase();
+            if !is_bg_position_token(&prev) || !is_bg_size_token(&next) {
+                return None;
+            }
+            saw_slash = true;
+            continue;
+        }
+        let lower = tok.to_ascii_lowercase();
+        if !is_bg_image_fn(&lower) && lower.contains('/') {
+            if saw_slash {
+                return None;
+            }
+            saw_slash = true;
+        }
         if let Some(parsed) = parse_background_color(tok) {
             if color.is_some() {
                 return None;
@@ -3064,6 +3098,17 @@ mod tests {
 
         let shorthand_transparent = inline_style("background: #00ff00; background: transparent");
         assert_eq!(shorthand_transparent.background, None);
+
+        let trailing_slash = inline_style("background-color: lime; background: center /");
+        assert_eq!(trailing_slash.background, parse_color("lime"));
+
+        let leading_slash = inline_style("background-color: lime; background: / cover");
+        assert_eq!(leading_slash.background, parse_color("lime"));
+
+        let valid_slash_url = inline_style(
+            "background-color: lime; background: url(https://example.com/a.png) center / cover red",
+        );
+        assert_eq!(valid_slash_url.background, parse_color("red"));
     }
 
     #[test]
@@ -3072,6 +3117,7 @@ mod tests {
             "div { border: 2pt solid red; background-color: yellow; } \
              .box { border-style: solid; } \
              .clear { background-color: transparent; } \
+             .badbg { background: center /; } \
              .noborder { border-style: none; }",
         );
         let default_color = [0.78, 0.80, 0.84];
@@ -3081,6 +3127,9 @@ mod tests {
             Some(([1.0, 0.0, 0.0], 2.0))
         );
         assert_eq!(box_rule.fill, Some(parse_color("yellow")));
+
+        let bad_bg = sheet.resolve_box("div", &Attr::new("", vec!["badbg".into()], vec![]), &[]);
+        assert_eq!(bad_bg.fill, Some(parse_color("yellow")));
 
         let clear_rule =
             sheet.resolve_box("div", &Attr::new("", vec!["clear".into()], vec![]), &[]);

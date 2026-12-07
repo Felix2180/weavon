@@ -471,6 +471,12 @@ impl<'a> Evaluator<'a, '_> {
                     {
                         return Err(Interrupt::ControlEmptyContent(control, at));
                     }
+                    Interrupt::ControlEmpty(control, at)
+                    | Interrupt::ControlEmptyContent(control, at)
+                        if matches!(&result, Value::Content(flow) if flow.is_empty()) =>
+                    {
+                        return Err(Interrupt::ControlEmptyContent(control, at));
+                    }
                     other => match other.into_control() {
                         Ok((control, value, at)) => {
                             let value = self.join(result, value, depth, pos)?;
