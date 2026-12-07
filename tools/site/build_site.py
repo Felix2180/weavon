@@ -113,11 +113,11 @@ PALETTE_GUIDES = [
 FOOTER = FOOTER_PRIMARY
 
 DOCK_PAGES = [
-    ("./", "Overview", "index.html", "home"),
-    ("./playground.html", "Playground", "playground.html", "terminal"),
-    ("./benchmarks.html", "Benchmarks", "benchmarks.html", "gauge"),
-    ("./dashboard.html", "Compatibility", "dashboard.html", "equal-ok"),
-    ("./install.html", "Install", "install.html", "package"),
+    ("./", "Overview", "index.html"),
+    ("./playground.html", "Playground", "playground.html"),
+    ("./benchmarks.html", "Benchmarks", "benchmarks.html"),
+    ("./dashboard.html", "Compatibility", "dashboard.html"),
+    ("./install.html", "Install", "install.html"),
 ]
 
 # --------------------------------------------------------------------------
@@ -432,7 +432,7 @@ def efficiency_plot_svg() -> str:
     label_offsets = {
         "weavon": (16, 4, "start"),
         "carta": (14, -18, "start"),
-        "ferrodoc": (14, 18, "start"),
+        "ferrodoc": (232, 26, "start"),
         "pandoc": (-16, 4, "end"),
     }
     points = []
@@ -453,6 +453,8 @@ def efficiency_plot_svg() -> str:
                 f'<circle cx="{px:.1f}" cy="{py:.1f}" r="6" fill="{col}" stroke="var(--paper)" stroke-width="2"/>'
             )
             sub = f"{ms:.1f} ms, {rss:g} MiB, {counts[f'{key}_equal']} of {counts[f'{key}_ran']} exact"
+        if key == "ferrodoc":
+            marker += f'<path class="svg-lead" d="M{px + 3:.1f} {py + 11:.1f}L{px + 30:.1f} {py + dy - 4:.1f}H{px + dx - 8:.1f}"/>'
         points.append(
             f'<g class="svg-point svg-point-{key}">{marker}'
             f'<text x="{px + dx:.1f}" y="{py + dy:.1f}" text-anchor="{anchor}" font-size="13.5" class="svg-label">{escape(name)}</text>'
@@ -534,6 +536,8 @@ def binary_coverage_svg() -> str:
             marker = f'<circle cx="{px:.1f}" cy="{py:.1f}" r="6.5" fill="{col}" stroke="var(--paper)" stroke-width="2"/>'
             extra = ", no LaTeX reader" if key == "ferrodoc" else ", +4.85 MB syntax dir"
             sub = f"{mb:.2f} MB, {eq} of {counts[f'{key}_ran']} exact{extra}"
+        if key == "ferrodoc":
+            marker += f'<path class="svg-lead" d="M{px + 3:.1f} {py + 11:.1f}L{px + 30:.1f} {py + dy - 4:.1f}H{px + dx - 8:.1f}"/>'
         points.append(
             f'<g class="svg-point svg-point-{key}">{marker}'
             f'<text x="{px + dx:.1f}" y="{py + dy:.1f}" text-anchor="{anchor}" font-size="13.5" class="svg-label">{escape(name)}</text>'
@@ -1327,25 +1331,34 @@ def header(page: str) -> str:
 
 
 def colophon_static() -> str:
-    """The footer lead of every inner page with the outline wordmark and clean typographic edition bar."""
-    return f"""<div class="container colo-lite" aria-hidden="true">
+    """The footer lead of every inner page: the outline wordmark over one ink rule with a registration mark."""
+    return """<div class="container colo-lite" aria-hidden="true">
 <div class="colo-word">weavon</div>
-<div class="colo-line"><div class="colo-meta num"><span>v{D.WEAVON_VERSION}</span><span>Pandoc {D.PANDOC_VERSION} parity</span><span>{D.BINARY_BYTES["weavon"] / 1e6:.2f} MB Rust</span><span>MIT or Apache-2.0</span></div></div>
+<div class="colo-line"><span class="colo-reg"></span></div>
 </div>"""
 
 
 def footer(lead: str = "") -> str:
-    """The shared minimal footer with core product and project links only."""
+    """The shared footer: mark, two link columns, the edition card, and the legal line."""
     product = "".join(f'<a href="{escape(href)}">{escape(label)}</a>' for href, label in FOOTER_PRODUCT)
     project = "".join(f'<a href="{escape(href)}">{escape(label)}</a>' for href, label in FOOTER_PROJECT)
+    edition = [
+        ("Version", D.WEAVON_VERSION),
+        ("Released", D.RELEASE_DATE),
+        ("Pandoc", D.PANDOC_VERSION),
+        ("Binary", f'{D.BINARY_BYTES["weavon"] / 1e6:.2f} MB'),
+        ("Licence", "MIT or Apache-2.0"),
+    ]
+    rows = "".join(f'<div><dt>{k}</dt><dd class="num">{escape(v)}</dd></div>' for k, v in edition)
     klass = "footer site-footer colo" if lead else "footer site-footer"
     top = lead or colophon_static()
     return f"""<footer class="{klass}">
 {top}
 <div class="container footer-inner">
 <p class="brand brand-sm" aria-label="Weavon">{INLINE_MARK}</p>
-<nav class="footer-nav" aria-label="Product">{product}</nav>
-<nav class="footer-nav footer-nav-project" aria-label="Project">{project}</nav>
+<div class="footer-col"><p class="footer-h">Product</p><nav class="footer-nav" aria-label="Product">{product}</nav></div>
+<div class="footer-col"><p class="footer-h">Project</p><nav class="footer-nav footer-nav-project" aria-label="Project">{project}</nav></div>
+<div class="footer-col"><p class="footer-h">Edition</p><dl class="footer-edition">{rows}</dl></div>
 </div>
 <div class="container footer-legal">
 <span>Weavon {D.WEAVON_VERSION}, MIT or Apache-2.0. Independent project, design owed to John MacFarlane and the Pandoc contributors. See <code>THIRD_PARTY_NOTICES.md</code>.</span>
@@ -1354,18 +1367,15 @@ def footer(lead: str = "") -> str:
 
 
 def floating_nav(page: str) -> str:
-    """The magnetic hover-expand floating navigation bar rendered on every inner page."""
+    """The floating dock of every inner page: indexed pages and a back-to-top control."""
     items = []
-    for href, label, target, glyph in DOCK_PAGES:
+    for i, (href, label, target) in enumerate(DOCK_PAGES):
         on = ' class="on" aria-current="page"' if target == page else ""
-        items.append(
-            f'<a href="{href}"{on} aria-label="{escape(label)}">'
-            f'{icons.icon(glyph, "icon dock-ico")}<span class="lbl">{escape(label)}</span></a>'
-        )
+        items.append(site_home.dock_item(href, f"{i:02d}", label, on))
     return (
         '<nav class="float-dock" id="floatDock" aria-label="Quick navigation">'
         f'<span class="dock-knob" aria-hidden="true"></span>{"".join(items)}'
-        f'<button type="button" class="dock-top" data-scroll-top aria-label="Back to top">{icons.icon("up", "icon dock-ico")}<span class="lbl">Top</span></button>'
+        '<button type="button" class="dock-top" data-scroll-top aria-label="Back to top"><b class="dk-n" aria-hidden="true">↑</b><span class="lbl">Top</span></button>'
         "</nav>"
     )
 
@@ -1867,26 +1877,20 @@ def benchmarks_body(data: dict) -> str:
         for r in data["v02VsV03"]["rows"]
     ]
     v02_v03_change_rows = [[escape(a), inline(b), inline(c)] for a, b, c in D.V02_VS_V03_ROWS]
-    v02_v03_bars = []
-    for idx, r in enumerate(data["v02VsV03"]["rows"]):
-        share_v03 = max(0.04, r["v030Ms"] / r["v020Ms"])
-        v02_v03_bars.append(
-            f'<li class="bar-row" style="--i:{idx}"><span class="bar-name">{escape(r["name"])}</span><div class="bar-pair">'
-            f'<div class="bar bar-weavon"><span class="bar-track"><span class="bar-fill" style="--w:{share_v03:.3f}"></span></span>'
-            f'<span class="bar-value">{fmt_ms(r["v030Ms"])}</span></div>'
-            f'<div class="bar bar-pandoc"><span class="bar-track"><span class="bar-fill" style="--w:1"></span></span>'
-            f'<span class="bar-value">{fmt_ms(r["v020Ms"])}</span></div></div></li>'
-        )
-    v02_v03_legend = '<ul class="legend"><li class="legend-weavon">Weavon 0.3.0</li><li>Weavon 0.2.0</li></ul>'
+    v02_v03_delta = site_home.delta_rows(
+        [(r["name"], r["v020Ms"], r["v030Ms"], f'{r["speedupVsPandoc"]:.1f}× vs Pandoc') for r in data["v02VsV03"]["rows"]],
+        compact=True,
+    )
     return f"""<section id="v02-vs-v03" aria-labelledby="v02-vs-v03-title">
 <h2 id="v02-vs-v03-title">What changed from v0.2.0 to v0.3.0</h2>
 <p class="prose">Version 0.3.0 adds Pandoc 3.14 parity, CSS Paged Media PDF with colored code highlighting, mail merge, 1.22 filters, WASM warning logs, and Rust 1.88. It runs 1.10x to 2.71x faster than v0.2.0 in a {weavon_size["bytes"] / 1e6:.2f} MB binary.</p>
-<details class="fold" open><summary>Feature, fix, and platform changes from v0.2.0 to v0.3.0</summary>
+{v02_v03_delta}
+<details class="fold"><summary>Feature, fix, and platform changes</summary>
 {table("bench-v02-v03-changes", "Side-by-side feature, parity, fix, and platform changes between Weavon v0.2.0 and v0.3.0.", [("Area", False), ("Weavon 0.2.0", False), ("Weavon 0.3.0", False)], v02_v03_change_rows)}
 </details>
-{v02_v03_legend}
-<ul class="bars">{"".join(v02_v03_bars)}</ul>
+<details class="fold"><summary>Every workload, with Pandoc {D.PANDOC_VERSION}</summary>
 {table("bench-v02-v03", "Weavon v0.2.0 against Weavon v0.3.0 and Pandoc 3.14 median wall times across 11 workloads.", [("Conversion", False), ("Weavon 0.2.0", True), ("Weavon 0.3.0", True), ("v0.3 vs v0.2", True), ("Pandoc 3.14", True), ("v0.3 vs Pandoc", True)], v02_v03_rows)}
+</details>
 </section>
 <section id="compare" aria-labelledby="compare-title">
 <h2 id="compare-title">Weavon {comp["weavonVersion"]}, Carta, ferrodoc, and Pandoc {comp["pandocVersion"]} on {escape(cm["date"])}</h2>
@@ -2068,6 +2072,8 @@ def dashboard_body(latest: dict) -> str:
 def bench_lead() -> str:
     """The benchmark report lead: the headline ledger and the inverted live race."""
     data = site_home.bench_data()
+    comp_meta = benchmarks_json()["competitors"]
+    comp_meta = {"date": comp_meta["method"]["date"], "weavonVersion": comp_meta["weavonVersion"], "pandocVersion": comp_meta["pandocVersion"]}
     caps = facts_tokens()
     equal = competitor_counts()["weavon_equal"]
     cells = [
@@ -2104,6 +2110,7 @@ def bench_lead() -> str:
 <div class="container">
 <div class="race-head">
 <h2 class="race-h" id="race-title">race</h2>
+<p class="race-date num">{escape(comp_meta["date"])} · Weavon {comp_meta["weavonVersion"]} · Pandoc {comp_meta["pandocVersion"]}</p>
 <div class="race-ctl"><div class="seg" role="radiogroup" aria-label="Metric">{metric}</div>
 <button class="race-replay" id="raceReplay" type="button">{site_home.REPLAY_SVG}<span>replay</span></button></div>
 </div>
@@ -2169,7 +2176,7 @@ def playground_main() -> str:
 <button id="pg-run" class="button btn-primary" type="button" disabled aria-keyshortcuts="Control+Enter Meta+Enter">Run</button>
 </div>
 </div>
-<p id="pg-compat-hint" class="pane-foot" role="note" hidden>Pandoc {D.PANDOC_VERSION} compat disables native options such as PDF 1.7 output and PDF input. Uncheck it to run the embedded PDF engine in WebAssembly.</p>
+<p id="pg-compat-hint" class="tool-hint" role="note" hidden>Pandoc {D.PANDOC_VERSION} compat disables native options such as PDF 1.7 output and PDF input. Uncheck it to run the embedded PDF engine in WebAssembly.</p>
 </div>
 <div class="panes">
 <section class="pane" id="pg-pane-single" aria-labelledby="pg-input-title">

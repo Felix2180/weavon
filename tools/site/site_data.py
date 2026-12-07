@@ -34,6 +34,7 @@ ISSUES_URL = f"{REPO_URL}/issues"
 SITE_COMMIT = "97ca2ee"
 SITE_DATE = "2026-12-07"
 WEAVON_VERSION = "0.3.0"
+RELEASE_DATE = "2026-12-07"
 PANDOC_VERSION = "3.14"
 
 # The release and the date of the conformance measurement.
@@ -180,7 +181,7 @@ V02_VS_V03_ROWS = [
     ("PDF reading and redaction", "Tagged PDF and basic tables, basic redaction", "Layout-aware academic multi-column PDF reader with PDF/UA `/WritingMode` RTL and LTR fidelity and `weavon redact --verify`"),
     ("Document workflows", "Batch build, watch, diff, chunk, MCP, LSP, HTML books", "Persistent `.weavon-cache`, `weavon merge` mail merge, live Word citation fields, CriticMarkup round-trips, Notion, Confluence, and Google Docs HTML import, `x_charts`, expanded Mermaid diagrams, `weavon audit` loss reports, book `syntax-definitions` and `.columns` CSS, cross-chapter `weavon lint`, grid-table code formatting in `weavon fmt`, and bidirectional preview scroll sync"),
     ("Filters and source spans", "Lua 5.4, JSON 1.23, sandboxed WebAssembly filters", "Bidirectional 1.22 JSON filter support (`--filter-api=1.22`) and exact source spans for lint and LSP"),
-    ("CLI, multilingual, and fixes", "Flat help output, baseline script handling", "Grouped `weavon --help` with typo hints, `weavon build` `dist/` defaults, proxy and `--from DIR` font setup, CJK, RTL, Thai, Devanagari, and emoji ZWJ hardening, `\\tag*` math, 41-language LaTeX `babel`, chained abbreviations, stricter `--sandbox` for Typst and Org includes, LSP, MCP, and RST crash fixes, and macOS APFS `ENOATTR` resilience"),
+    ("CLI, multilingual, and fixes", "Flat help output, baseline script handling", "Grouped `weavon --help` with typo hints, `weavon build` `dist/` defaults, proxy and `--from DIR` font setup, CJK, RTL, Thai, Devanagari, and emoji ZWJ hardening, `\\tag*` math, 41-language LaTeX `babel`, chained abbreviations, stricter `--sandbox` for Typst and Org includes, LSP, MCP, and RST crash fixes, lossless WebP, PPTX SVG cache, PDF gradient fixes, and macOS APFS `ENOATTR` resilience"),
     ("Bindings, releases, and Rust", "5 release targets, Rust 1.99, Python ctypes, Node.js WASM", "7 release targets with static Linux musl, Rust 1.88 MSRV, crates.io publishing, `manylinux_2_28` and `sdist` PyPI packages, C ABI cancel and timeouts, WASM `convertWithLog` and Pandoc options, Python and Node.js timeouts, and `weavon/ast`"),
     ("Speed vs Pandoc", "15.3x to 49.7x faster across 11 workloads", "24.0x to 119.0x faster across 11 workloads, and up to 2.71x faster than v0.2.0"),
     ("Stripped ARM64 binary", "9.26 MB (9,256,784 B)", "9.00 MB (8,995,752 B), 2.8% smaller with 10 hot and cold split crates"),
@@ -192,8 +193,9 @@ V02_VS_V03_ROWS = [
 V03_HIGHLIGHTS = [
     ("equal-ok", "Pandoc 3.14 parity at 99.93%", "Matches 66,073 of 66,119 test units with 0 regressions. Every remaining difference is an intentional GPL exclusion or an upstream Haskell crash."),
     ("pdf", "Print-grade embedded PDF and reading", "Adds CSS Paged Media, Knuth-Plass line breaking, colored code highlighting, SVG `<text>` hardening, `.ttc` font collections, CJK and RTL fixes, PDF merge, watermarks, Bates numbers, PDF/A and PDF/UA checks, and academic multi-column PDF reading."),
-    ("layers", "Books, mail merge, charts, and audits", "Adds persistent incremental builds, book `syntax-definitions` and flexbox columns, cross-chapter `weavon lint`, `weavon fmt` grid-table code blocks, `weavon merge`, live Word citation fields, Notion and Confluence import, `x_charts`, `weavon audit`, and verified PDF redaction."),
+    ("layers", "Books, mail merge, charts, and audits", "Adds persistent incremental builds, book `syntax-definitions` and flexbox columns, cross-chapter `weavon lint`, `weavon fmt` grid-table code blocks, `weavon merge`, live Word citation fields, CriticMarkup, Notion, Confluence, and Google Docs import, `x_charts`, expanded Mermaid diagrams, `weavon audit`, and verified PDF redaction."),
     ("filter", "Legacy 1.22 filters, WASM logs, and Rust 1.88", "Adds bidirectional 1.22 JSON filters, WASM `convertWithLog` and Pandoc options, exact LSP and lint spans, `manylinux_2_28` PyPI wheels, Rust 1.88 support, crates.io installs, C, Python, and Node.js timeouts, and static musl binaries."),
+    ("check", "CLI ergonomics, multilingual, and fixes", "Adds grouped `weavon --help` with typo suggestions, `weavon build` `dist/` defaults, proxy and offline `--from DIR` font setup, CJK, Korean, Arabic, Hebrew, Thai, Devanagari, and emoji ZWJ hardening, stricter `--sandbox` include checks, and community fixes for WebP, PPTX, SVG gradients, Excel, LSP, MCP, RST, and APFS."),
     ("gauge", "Up to 2.71x faster than v0.2", "Markdown to HTML drops from 62.61 ms to 23.07 ms, and DOCX to JSON drops from 54.65 ms to 22.19 ms, reaching 24.0x to 119.0x faster than Pandoc 3.14."),
     ("size", "Smaller 9.00 MB single binary", "Hot and cold crate splitting and compact tables shrink the stripped macOS ARM64 program by 261 KB from 9.26 MB while keeping all formats, syntax highlighting, and PDF engines built in."),
 ]

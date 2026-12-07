@@ -11,7 +11,6 @@ export const isReduced = () => reduceQuery.matches;
 export const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 export const SNAPPY = { k: 440, d: 30 };
-export const MAGNET = { k: 360, d: 24 };
 export const PRESS = { k: 620, d: 34 };
 export const BAR = { k: 310, d: 26 };
 export const SCROLL = { k: 290, d: 28 };
@@ -108,7 +107,7 @@ onFrame((dt) => {
 });
 
 // Tactile spring press feedback (scale 0.97 on press, crisp spring release).
-const PRESS_SEL = ".button,.btn,.copy-button,.copy-btn,.copy,.kbd,.icon-btn,.race-replay,.pane-button,.seg button,.tab-list button,.tabs button,.wl button,.race-wl button,.float-dock a,.float-dock button,.v03-card,.install-card,.related-card";
+const PRESS_SEL = ".button,.btn,.copy-button,.copy-btn,.copy,.kbd,.icon-btn,.race-replay,.pane-button,.seg button,.tab-list button,.tabs button,.wl button,.race-wl button,.float-dock a,.float-dock button";
 
 function setupTactilePress() {
   const pressMap = new WeakMap();
@@ -153,7 +152,7 @@ function setupTactilePress() {
     current = entry;
     target.classList.add("is-pressed");
     if (reduceQuery.matches) return;
-    entry.s.t = target.matches(".v03-card,.install-card,.related-card") ? 0.985 : 0.97;
+    entry.s.t = 0.97;
     target.style.willChange = "transform";
     activePress.add(entry);
     wake();
@@ -224,15 +223,31 @@ function setupSpringScroll() {
   syncTarget();
 }
 
-// Magnetic hover-expand floating navigation dock on fine pointers,
-// ergonomic static-label pill on coarse/touch pointers.
+// The floating dock. Each entry is a mono index with a label that springs open:
+// the current entry always, every entry while a fine pointer or keyboard focus
+// is on the dock. Geometry is measured once (load, fonts, resize), so the frame
+// loop only writes label widths, the dock position, and the ink knob.
 function setupFloatingDock() {
   const dock = document.querySelector(".float-dock");
   if (!dock) return;
   const knob = dock.querySelector(".dock-knob");
-  const items = [...dock.querySelectorAll("a, button")];
   const topBtn = dock.querySelector("[data-scroll-top]");
   const isHome = dock.classList.contains("sec-dock");
+  const items = [...dock.querySelectorAll("a, button")].map((el) => ({
+    el, lbl: el.querySelector(".lbl"), base: 0, lw: 0, e: spring(0, SNAPPY.k, SNAPPY.d),
+  }));
+  const kx = spring(0, BAR.k, BAR.d);
+  const kw = spring(0, BAR.k, BAR.d);
+  const dx = spring(0, SCROLL.k, SCROLL.d);
+  let edges = 0;
+  let measured = false;
+  let snap = true;
+  let hovered = null;
+  let pointerIn = false;
+  let focusIn = false;
+  let anchorItem = null;
+  let anchorLeft = 0;
+  let vw = window.innerWidth;
 
   if (topBtn) {
     topBtn.addEventListener("click", () => {
@@ -241,273 +256,170 @@ function setupFloatingDock() {
     });
   }
 
-  const dx = spring(0, MAGNET.k, MAGNET.d);
-  const dy = spring(0, MAGNET.k, MAGNET.d);
-  const kx = spring(0, SNAPPY.k, SNAPPY.d);
-  const kw = spring(0, SNAPPY.k, SNAPPY.d);
-  let knobInit = false;
-  let knobDirty = true;
-  let knobSnap = true;
-  let knobVisible = false;
-  let dockRect = null;
-  let dockRectDirty = true;
-  let dockMotionActive = false;
+  const widthOf = (it, e) => it.base + it.lw * e;
+  const offsetOf = (target) => {
+    let acc = edges / 2;
+    for (const it of items) { if (it === target) break; acc += widthOf(it, it.e.x); }
+    return acc;
+  };
+  const totalOf = (key) => edges + items.reduce((sum, it) => sum + widthOf(it, it.e[key]), 0);
+  const current = () => dock.querySelector("a.on") ? items.find((it) => it.el.classList.contains("on")) : null;
+  const expandAll = () => (pointerIn || focusIn) && measured && totalOf("full") + 24 <= vw;
 
-  const itemSprings = items.map((el) => ({
-    el,
-    x: spring(0, MAGNET.k, MAGNET.d),
-    y: spring(0, MAGNET.k, MAGNET.d),
-    s: spring(1, SNAPPY.k, SNAPPY.d),
-    rect: null,
-  }));
-
-  let hoveredItem = null;
-  let expanded = false;
-  let expandFrames = 0;
-
-  const activeItem = () => hoveredItem || dock.querySelector("a.on") || null;
-
-  const readKnob = () => {
-    if (!knob || (!knobDirty && expandFrames <= 0)) return;
-    knobDirty = false;
-    const target = activeItem();
-    for (const el of items) el.classList.toggle("is-hot", el === target);
-    if (!target || !target.offsetWidth) {
-      knobVisible = false;
-      return;
+  const measure = () => {
+    for (const it of items) if (it.lbl) it.lbl.style.width = "0px";
+    const cs = getComputedStyle(dock);
+    edges = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) + parseFloat(cs.borderLeftWidth) + parseFloat(cs.borderRightWidth);
+    for (const it of items) {
+      const m = getComputedStyle(it.el);
+      it.base = it.el.offsetWidth + parseFloat(m.marginLeft) + parseFloat(m.marginRight);
+      it.lw = it.lbl ? it.lbl.scrollWidth : 0;
+      it.e.full = 1;
     }
-    knobVisible = true;
-    kx.t = target.offsetLeft;
-    kw.t = target.offsetWidth;
-    if (knobSnap || !knobInit || reduceQuery.matches) {
-      knobInit = true;
-      knobSnap = false;
-      kx.x = kx.t;
-      kx.v = 0;
-      kw.x = kw.t;
-      kw.v = 0;
-    }
+    vw = window.innerWidth;
+    measured = true;
+    dock.classList.add("js-placed");
+    snap = true;
+    retarget();
   };
 
-  const requestKnobSync = (snap = false) => {
-    knobDirty = true;
-    if (snap) knobSnap = true;
-    dockRectDirty = true;
-    if (reduceQuery.matches) {
-      readKnob();
-      if (!knob) return;
-      if (!knobVisible) {
-        knob.style.opacity = "0";
-      } else {
-        knob.style.width = `${kw.x.toFixed(1)}px`;
-        knob.style.transform = `translate3d(${kx.x.toFixed(1)}px,0,0)`;
-        knob.style.opacity = "1";
-      }
-      return;
+  const retarget = () => {
+    if (!measured) return;
+    const all = expandAll();
+    const on = current();
+    const lead = hovered || on;
+    for (const it of items) {
+      it.e.t = all || it === on || (it === hovered && !all) ? 1 : 0;
+      it.el.classList.toggle("is-hot", it === lead);
+    }
+    if (snap || reduceQuery.matches) {
+      for (const it of items) { it.e.x = it.e.t; it.e.v = 0; }
     }
     wake();
+    if (reduceQuery.matches || snap) frame(0);
   };
 
-  const setExpanded = (next) => {
-    if (next === expanded) return;
-    expanded = next;
-    dock.classList.toggle("is-expanded", expanded);
-    expandFrames = 26;
-    dockRectDirty = true;
-    requestKnobSync(false);
-  };
-
-  dock.addEventListener("pointerenter", (e) => {
-    if (e.pointerType === "touch" || !finePointer.matches) return;
-    dockRectDirty = true;
-    setExpanded(true);
-  }, PASSIVE);
-
-  dock.addEventListener("pointerleave", (e) => {
-    if (e.pointerType === "touch" || !finePointer.matches) return;
-    hoveredItem = null;
-    for (const it of itemSprings) {
-      it.x.t = 0; it.y.t = 0; it.s.t = 1; it.rect = null;
+  const frame = (dt) => {
+    if (!measured) return false;
+    let active = dt > 0 && stepSprings(items.map((it) => it.e), dt, 0.002);
+    // Dock position: centred at rest. While the pointer is on an entry, that
+    // entry keeps its place on screen and its neighbours open around it.
+    const total = totalOf("x");
+    const centred = Math.max(12, (vw - total) / 2);
+    const held = anchorItem !== null;
+    dx.t = held ? clamp(anchorLeft - offsetOf(anchorItem), 12, Math.max(12, vw - 12 - total)) : centred;
+    if (held) { dx.x = dx.t; dx.v = 0; }
+    // Knob: the hovered entry, else the current one.
+    const lead = hovered || current();
+    let x = 0;
+    let w = 0;
+    let acc = edges / 2;
+    for (const it of items) {
+      const iw = widthOf(it, it.e.x);
+      if (it === lead) { x = acc; w = iw; }
+      acc += iw;
     }
-    if (!dock.matches(":focus-within")) setExpanded(false);
-    requestKnobSync(false);
+    kx.t = x;
+    kw.t = w;
+    if (snap || reduceQuery.matches || dt === 0) {
+      for (const s of [dx, kx, kw]) { s.x = s.t; s.v = 0; }
+      snap = false;
+    } else if (stepSprings([dx, kx, kw], dt, 0.05)) {
+      active = true;
+    }
+    for (const it of items) {
+      if (!it.lbl) continue;
+      it.lbl.style.width = `${(it.lw * it.e.x).toFixed(2)}px`;
+      it.lbl.style.opacity = clamp(it.e.x * 1.4 - 0.2, 0, 1).toFixed(3);
+    }
+    dock.style.transform = `translate3d(${dx.x.toFixed(2)}px,0,0)`;
+    if (knob) {
+      knob.classList.toggle("is-live", Boolean(lead));
+      knob.style.width = `${Math.max(0, kw.x).toFixed(2)}px`;
+      knob.style.transform = `translate3d(${kx.x.toFixed(2)}px,0,0)`;
+    }
+    return active;
+  };
+  onFrame(frame);
+
+  const fine = (e) => e.pointerType !== "touch" && finePointer.matches;
+  dock.addEventListener("pointerenter", (e) => {
+    if (!fine(e) || !measured) return;
+    pointerIn = true;
+    retarget();
   }, PASSIVE);
-
-  dock.addEventListener("focusin", (e) => {
-    if (!finePointer.matches) return;
-    const hit = e.target.closest("a, button");
-    if (hit) hoveredItem = hit;
-    setExpanded(true);
-  });
-
+  dock.addEventListener("pointerleave", (e) => {
+    if (!fine(e)) return;
+    pointerIn = false;
+    hovered = null;
+    anchorItem = null;
+    retarget();
+  }, PASSIVE);
+  for (const it of items) {
+    it.el.addEventListener("pointerenter", (e) => {
+      if (!fine(e)) return;
+      hovered = it;
+      anchorItem = it;
+      anchorLeft = dx.x + offsetOf(it);
+      retarget();
+    }, PASSIVE);
+    it.el.addEventListener("focus", () => { hovered = it; retarget(); });
+  }
+  dock.addEventListener("focusin", () => { focusIn = true; retarget(); });
   dock.addEventListener("focusout", () => {
-    if (!finePointer.matches) return;
     requestAnimationFrame(() => {
-      if (!dock.matches(":focus-within")) {
-        hoveredItem = null;
-        if (!dock.matches(":hover")) setExpanded(false);
-        requestKnobSync(false);
-      }
+      if (dock.contains(document.activeElement)) return;
+      focusIn = false;
+      if (!pointerIn) hovered = null;
+      retarget();
     });
   });
 
-  for (const it of itemSprings) {
-    it.el.addEventListener("pointerenter", (e) => {
-      if (e.pointerType === "touch" || !finePointer.matches) return;
-      hoveredItem = it.el;
-      it.s.t = 1.04;
-      it.rect = it.el.getBoundingClientRect();
-      requestKnobSync(false);
-    }, PASSIVE);
-
-    it.el.addEventListener("pointermove", (e) => {
-      if (e.pointerType === "touch" || !finePointer.matches || reduceQuery.matches) return;
-      const r = it.rect || (it.rect = it.el.getBoundingClientRect());
-      if (!r.width || !r.height) return;
-      it.x.t = clamp((e.clientX - (r.left + r.width * 0.5)) / (r.width * 0.5), -1, 1) * 6;
-      it.y.t = clamp((e.clientY - (r.top + r.height * 0.5)) / (r.height * 0.5), -1, 1) * 3.5;
-      wake();
-    }, PASSIVE);
-
-    it.el.addEventListener("pointerleave", (e) => {
-      if (e.pointerType === "touch" || !finePointer.matches) return;
-      it.x.t = 0; it.y.t = 0; it.s.t = 1; it.rect = null;
-      wake();
-    }, PASSIVE);
-  }
-
-  window.addEventListener("pointermove", (e) => {
-    if (e.pointerType === "touch" || !finePointer.matches || reduceQuery.matches) return;
-    if (dockRectDirty || !dockRect) {
-      dockRect = dock.getBoundingClientRect();
-      dockRectDirty = false;
-    }
-    const r = dockRect;
-    const pad = 56;
-    if (e.clientX >= r.left - pad && e.clientX <= r.right + pad && e.clientY >= r.top - pad && e.clientY <= r.bottom + pad) {
-      dx.t = clamp((e.clientX - (r.left + r.width * 0.5)) / (r.width * 0.5 + pad), -1, 1) * 8;
-      dy.t = clamp((e.clientY - (r.top + r.height * 0.5)) / (r.height * 0.5 + pad), -1, 1) * 5;
-      wake();
-    } else if (dx.t !== 0 || dy.t !== 0) {
-      dx.t = 0; dy.t = 0;
-      wake();
-    }
-  }, PASSIVE);
-
-  document.addEventListener("pointerleave", () => {
-    if (dx.t !== 0 || dy.t !== 0) {
-      dx.t = 0; dy.t = 0;
-      wake();
-    }
-  }, PASSIVE);
-
+  // home.js moves the current section; follow it.
   if ("MutationObserver" in window) {
-    new MutationObserver(() => {
-      if (finePointer.matches) expandFrames = Math.max(expandFrames, 18);
-      requestKnobSync(false);
-    }).observe(dock, { subtree: true, attributes: true, attributeFilter: ["class"] });
-  }
-  if ("ResizeObserver" in window) {
-    new ResizeObserver(() => {
-      dockRectDirty = true;
-      for (const it of itemSprings) it.rect = null;
-      requestKnobSync(false);
-    }).observe(dock);
+    new MutationObserver(() => retarget()).observe(dock, { subtree: true, attributes: true, attributeFilter: ["class"] });
   }
 
+  // Inner pages: the dock rests until the reader scrolls, and turns over inverted bands.
   if (!isHome) {
-    const slabs = [...document.querySelectorAll(".inv.slab")];
-    if (slabs.length) {
-      let cached = [];
-      const measureSlabs = () => {
-        const sy = window.scrollY;
-        cached = slabs.map((el) => {
-          const r = el.getBoundingClientRect();
-          return [r.top + sy, r.bottom + sy];
-        });
-      };
-      let invState = null;
-      const checkInv = () => {
-        const probe = window.scrollY + window.innerHeight - 40;
-        const next = cached.some(([top, bot]) => top <= probe && bot >= probe);
-        if (next !== invState) {
-          invState = next;
-          dock.classList.toggle("inv", next);
-        }
-      };
-      const syncSlabs = () => { measureSlabs(); checkInv(); };
-      syncSlabs();
-      window.addEventListener("scroll", checkInv, PASSIVE);
-      window.addEventListener("resize", syncSlabs, PASSIVE);
-      window.addEventListener("load", syncSlabs, { once: true });
-      document.addEventListener("contentvisibilityautostatechange", syncSlabs, { capture: true, passive: true });
-    }
-  }
-
-  if (topBtn) {
-    let shown = null;
-    const toggleTop = () => {
-      const next = window.scrollY > 360;
-      if (next !== shown) {
-        shown = next;
-        topBtn.classList.toggle("is-visible", next);
-        if (finePointer.matches) expandFrames = Math.max(expandFrames, 14);
-        requestKnobSync(false);
-      }
+    const slabs = [...document.querySelectorAll("main .inv")];
+    let bands = [];
+    let vh = window.innerHeight;
+    const cache = () => {
+      vh = window.innerHeight;
+      const sy = window.scrollY;
+      bands = slabs.map((el) => { const r = el.getBoundingClientRect(); return [r.top + sy, r.bottom + sy]; });
     };
-    toggleTop();
-    window.addEventListener("scroll", toggleTop, PASSIVE);
+    let atTop = null;
+    let inv = null;
+    const check = () => {
+      const sy = window.scrollY;
+      const nextTop = sy < Math.min(320, vh * 0.4);
+      if (nextTop !== atTop) { atTop = nextTop; dock.classList.toggle("at-top", nextTop); }
+      const y = sy + vh - 44;
+      const nextInv = bands.some(([t, b]) => t <= y && b >= y);
+      if (nextInv !== inv) { inv = nextInv; dock.classList.toggle("inv", nextInv); }
+    };
+    window.addEventListener("scroll", check, PASSIVE);
+    window.addEventListener("resize", () => { cache(); check(); }, PASSIVE);
+    window.addEventListener("load", () => { cache(); check(); }, { once: true });
+    cache();
+    check();
   }
 
-  onFrame((dt) => {
-    if (expandFrames > 0) {
-      expandFrames--;
-      dockRectDirty = true;
-    }
-    const dockMoved = stepSprings([dx, dy], dt, 0.02);
-    if (dockMoved || dockMotionActive) {
-      dock.style.setProperty("--mx", `${dx.x.toFixed(2)}px`);
-      dock.style.setProperty("--my", `${dy.x.toFixed(2)}px`);
-      dock.style.willChange = dockMoved ? "transform" : "";
-      dockMotionActive = dockMoved;
-    }
-    const knobMoved = knob ? stepSprings([kx, kw], dt, 0.05) : false;
-    if (knob) {
-      if (!knobVisible) {
-        if (knob.style.opacity !== "0") knob.style.opacity = "0";
-      } else if (knobMoved || expandFrames > 0 || knob.style.opacity !== "1") {
-        knob.style.width = `${kw.x.toFixed(1)}px`;
-        knob.style.transform = `translate3d(${kx.x.toFixed(1)}px,0,0)`;
-        knob.style.opacity = "1";
-        knob.style.willChange = knobMoved || expandFrames > 0 ? "transform, width" : "";
-      } else if (knob.style.willChange) {
-        knob.style.willChange = "";
-      }
-    }
-    let itemsMoved = false;
-    for (const it of itemSprings) {
-      const active = stepSprings([it.x, it.y, it.s], dt, 0.015);
-      if (active) {
-        itemsMoved = true;
-        it.el.style.willChange = "transform";
-        it.el.style.transform = `translate3d(${it.x.x.toFixed(2)}px,${it.y.x.toFixed(2)}px,0) scale(${it.s.x.toFixed(4)})`;
-      } else if (it.el.style.transform && !it.el.classList.contains("is-pressed")) {
-        it.el.style.transform = "";
-        it.el.style.willChange = "";
-      }
-    }
-    return dockMoved || knobMoved || itemsMoved || expandFrames > 0;
-  }, readKnob);
-
-  requestAnimationFrame(() => requestKnobSync(true));
-  document.fonts?.ready.then(() => requestKnobSync(true));
-  window.addEventListener("resize", () => requestKnobSync(true), PASSIVE);
+  let resizeTimer = 0;
+  window.addEventListener("resize", () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(measure, 120);
+  }, PASSIVE);
+  measure();
+  document.fonts?.ready.then(measure);
 }
 
 // Spring-driven scroll motion for incoming elements (never hides opacity at 0).
 function setupScrollSprings() {
   if (reduceQuery.matches || !("IntersectionObserver" in window)) return;
-  const sel = ".article>section,.v03-card,.v03-stat,.features>li,.metrics>li,.install-card,.choose-card,.checks>li,.table-scroll,.code-block,.svg-card,.compare,.related-grid>li,.steps>li,.proof>li,.lg-cell,.ring";
+  const sel = ".article>section,.v3-cell,.dl,.v3-log>.fold,.features>li,.metrics>li,.install-card,.choose-card,.checks>li,.table-scroll,.code-block,.svg-card,.compare,.related-grid>li,.steps>li,.proof>li,.lg-cell,.ring";
   const nodes = [...document.querySelectorAll(sel)];
   if (!nodes.length) return;
 
@@ -568,7 +480,7 @@ const activeBars = new Set();
 
 export function animateBars(rootEl) {
   if (!rootEl || reduceQuery.matches) return;
-  const fills = [...rootEl.querySelectorAll(".bar-fill, .v03-fill, .cbar-fill")];
+  const fills = [...rootEl.querySelectorAll(".bar-fill, .dl-new, .cbar-fill")];
   if (!fills.length) return;
   const targets = fills.map((fill) => {
     const raw = fill.style.getPropertyValue("--w") || fill.closest(".cbar")?.style.getPropertyValue("--v") || getComputedStyle(fill).getPropertyValue("--w") || getComputedStyle(fill).getPropertyValue("--v") || "1";
@@ -610,7 +522,7 @@ onFrame((dt) => {
 
 function setupBarSprings() {
   if (reduceQuery.matches || !("IntersectionObserver" in window)) return;
-  const groups = [...document.querySelectorAll(".bars, .v03-bars, .compare")];
+  const groups = [...document.querySelectorAll(".bars, .delta, .compare")];
   if (!groups.length) return;
   const io = new IntersectionObserver((entries) => {
     for (const entry of entries) {
@@ -623,104 +535,6 @@ function setupBarSprings() {
   for (const group of groups) io.observe(group);
 }
 
-// Magnetic cursor pull for interactive buttons and controls (fine hover pointers only).
-function setupMagneticControls() {
-  if (!finePointer.matches || reduceQuery.matches) return;
-  const targets = [...document.querySelectorAll(".button,.btn,.copy-button,.copy-btn,.copy,.kbd,.icon-btn,.race-replay,.brand")];
-  if (!targets.length) return;
-  const active = new Set();
-
-  onFrame((dt) => {
-    if (!active.size) return false;
-    for (const item of [...active]) {
-      if (stepSprings([item.x, item.y], dt, 0.015)) {
-        item.el.style.transform = `translate3d(${item.x.x.toFixed(2)}px,${item.y.x.toFixed(2)}px,0)`;
-      } else {
-        if (!item.el.classList.contains("is-pressed")) {
-          item.el.style.transform = "";
-          item.el.style.willChange = "";
-        }
-        active.delete(item);
-      }
-    }
-    return active.size > 0;
-  });
-
-  for (const el of targets) {
-    const item = { el, x: spring(0, MAGNET.k, MAGNET.d), y: spring(0, MAGNET.k, MAGNET.d), rect: null };
-    el.addEventListener("pointerenter", (e) => {
-      if (e.pointerType !== "touch" && finePointer.matches) item.rect = el.getBoundingClientRect();
-    }, PASSIVE);
-    el.addEventListener("pointermove", (e) => {
-      if (e.pointerType === "touch" || !finePointer.matches || reduceQuery.matches) return;
-      const r = item.rect || (item.rect = el.getBoundingClientRect());
-      if (!r.width || !r.height) return;
-      item.x.t = clamp((e.clientX - (r.left + r.width * 0.5)) / (r.width * 0.5), -1, 1) * 4.5;
-      item.y.t = clamp((e.clientY - (r.top + r.height * 0.5)) / (r.height * 0.5), -1, 1) * 3;
-      el.style.willChange = "transform";
-      active.add(item);
-      wake();
-    }, PASSIVE);
-    el.addEventListener("pointerleave", () => {
-      item.rect = null; item.x.t = 0; item.y.t = 0;
-      active.add(item);
-      wake();
-    }, PASSIVE);
-  }
-}
-
-// Subtle pointer-reactive elevation, micro-tilt, and monochrome sheen on cards (fine hover pointers only).
-function setupCardTilt() {
-  if (!finePointer.matches || reduceQuery.matches) return;
-  const cards = [...document.querySelectorAll(".v03-card,.v03-stat,.features>li,.install-card,.choose-card,.metrics>li")];
-  if (!cards.length) return;
-  const active = new Set();
-
-  onFrame((dt) => {
-    if (!active.size) return false;
-    for (const c of [...active]) {
-      if (stepSprings([c.rx, c.ry, c.lift], dt, 0.015)) {
-        c.el.style.transform = `perspective(900px) translate3d(0,${c.lift.x.toFixed(2)}px,0) rotateX(${c.rx.x.toFixed(2)}deg) rotateY(${c.ry.x.toFixed(2)}deg)`;
-      } else {
-        if (!c.el.classList.contains("is-pressed")) {
-          c.el.style.transform = "";
-          c.el.style.willChange = "";
-        }
-        active.delete(c);
-      }
-    }
-    return active.size > 0;
-  });
-
-  for (const el of cards) {
-    el.classList.add("tilt-surface");
-    const c = { el, rx: spring(0, SNAPPY.k, SNAPPY.d), ry: spring(0, SNAPPY.k, SNAPPY.d), lift: spring(0, SNAPPY.k, SNAPPY.d), rect: null };
-    el.addEventListener("pointerenter", (e) => {
-      if (e.pointerType !== "touch" && finePointer.matches) c.rect = el.getBoundingClientRect();
-    }, PASSIVE);
-    el.addEventListener("pointermove", (e) => {
-      if (e.pointerType === "touch" || !finePointer.matches || reduceQuery.matches) return;
-      const r = c.rect || (c.rect = el.getBoundingClientRect());
-      if (!r.width || !r.height) return;
-      const px = clamp((e.clientX - r.left) / r.width, 0, 1);
-      const py = clamp((e.clientY - r.top) / r.height, 0, 1);
-      el.style.setProperty("--sheen-x", `${(px * 100).toFixed(1)}%`);
-      el.style.setProperty("--sheen-y", `${(py * 100).toFixed(1)}%`);
-      c.ry.t = (px - 0.5) * 4.2;
-      c.rx.t = (0.5 - py) * 3.4;
-      c.lift.t = -2.5;
-      el.style.willChange = "transform";
-      active.add(c);
-      wake();
-    }, PASSIVE);
-    el.addEventListener("pointerleave", () => {
-      c.rect = null; c.rx.t = 0; c.ry.t = 0; c.lift.t = 0;
-      active.add(c);
-      wake();
-    }, PASSIVE);
-  }
-}
-
 let initialized = false;
 export function initPhysics() {
   if (initialized) return;
@@ -730,6 +544,4 @@ export function initPhysics() {
   setupFloatingDock();
   setupScrollSprings();
   setupBarSprings();
-  setupMagneticControls();
-  setupCardTilt();
 }
