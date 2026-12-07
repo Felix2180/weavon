@@ -616,3 +616,164 @@ fn indexed_invalid_regex_bounds_reports_compile_error() {
         "invalid regex a{{3,2}} must report its compile error on partial-prefix input"
     );
 }
+
+fn assert_tokens(language: &str, code: &str, expected: &[&[(TokenType, &str)]]) {
+    let reg = Registry::embedded();
+    let syntax = reg.lookup(language).expect("embedded syntax");
+    assert_eq!(
+        tokenize(reg, syntax, code, 64).unwrap(),
+        expected
+            .iter()
+            .map(|tokens| line(tokens))
+            .collect::<Vec<_>>(),
+        "{language}: {code}"
+    );
+}
+
+#[test]
+fn bash_highlights_hyphens_inside_glob_classes() {
+    use TokenType::{Extension, Preprocessor, SpecialString};
+    for lang in ["sh", "bash"] {
+        assert_tokens(
+            lang,
+            "tool run [--quick] [^a-z]",
+            &[&[
+                (Extension, "tool"),
+                (Normal, " run "),
+                (Preprocessor, "[--"),
+                (SpecialString, "quick"),
+                (Preprocessor, "]"),
+                (Normal, " "),
+                (Preprocessor, "[^"),
+                (SpecialString, "a"),
+                (Preprocessor, "-"),
+                (SpecialString, "z"),
+                (Preprocessor, "]"),
+            ]],
+        );
+    }
+}
+
+#[test]
+fn bash_keeps_punctuation_inside_options() {
+    use TokenType::{Attribute, Extension, Operator};
+    for lang in ["sh", "bash"] {
+        assert_tokens(
+            lang,
+            "lsof -ti:3001 --foo.bar,+@%=x -I/path",
+            &[&[
+                (Extension, "lsof"),
+                (Normal, " "),
+                (Attribute, "-ti:3001"),
+                (Normal, " "),
+                (Attribute, "--foo.bar,+@%"),
+                (Operator, "="),
+                (Normal, "x "),
+                (Attribute, "-I"),
+                (Normal, "/path"),
+            ]],
+        );
+        assert_tokens(
+            lang,
+            "declare -a:b=-foo var",
+            &[&[
+                (TokenType::BuiltIn, "declare"),
+                (Normal, " "),
+                (Attribute, "-a:b"),
+                (Operator, "="),
+                (Normal, "-foo "),
+                (TokenType::Variable, "var"),
+            ]],
+        );
+    }
+}
+
+#[test]
+fn haskell_functions_take_precedence_at_the_start_of_a_signature() {
+    use TokenType::{DataType, Function, Keyword, Other};
+    assert_tokens(
+        "haskell",
+        "reverse :: [a] -> [a]\nfoo, bar :: Int -> Int\nfoo,reverse :: Int\nclass C a where\n  reverse :: Int",
+        &[
+            &[
+                (Function, "reverse"),
+                (Other, " ::"),
+                (Normal, " [a] "),
+                (Other, "->"),
+                (Normal, " [a]"),
+            ],
+            &[
+                (Normal, "foo,"),
+                (Other, " bar ::"),
+                (Normal, " "),
+                (DataType, "Int"),
+                (Normal, " "),
+                (Other, "->"),
+                (Normal, " "),
+                (DataType, "Int"),
+            ],
+            &[
+                (Normal, "foo,"),
+                (Function, "reverse"),
+                (Other, " ::"),
+                (Normal, " "),
+                (DataType, "Int"),
+            ],
+            &[
+                (Keyword, "class"),
+                (Normal, " "),
+                (DataType, "C"),
+                (Normal, " a "),
+                (Keyword, "where"),
+            ],
+            &[(Other, "  reverse ::"), (Normal, " "), (DataType, "Int")],
+        ],
+    );
+}
+
+#[test]
+fn lua_identifies_library_methods_by_name() {
+    use TokenType::{Function, Keyword, Operator, Variable};
+    assert_tokens(
+        "lua",
+        "local s = name:match(\"x\")\nobj.match() match() obj:match obj:field obj:method()",
+        &[
+            &[
+                (Keyword, "local"),
+                (Normal, " "),
+                (Variable, "s"),
+                (Normal, " "),
+                (Operator, "="),
+                (Normal, " "),
+                (Variable, "name"),
+                (Operator, ":"),
+                (Function, "match"),
+                (Operator, "("),
+                (Str, "\"x\""),
+                (Operator, ")"),
+            ],
+            &[
+                (Variable, "obj"),
+                (Operator, "."),
+                (Normal, "match"),
+                (Operator, "()"),
+                (Normal, " "),
+                (Function, "match"),
+                (Operator, "()"),
+                (Normal, " "),
+                (Variable, "obj"),
+                (Operator, ":"),
+                (Function, "match"),
+                (Normal, " "),
+                (Variable, "obj"),
+                (Operator, ":"),
+                (Variable, "field"),
+                (Normal, " "),
+                (Variable, "obj"),
+                (Operator, ":"),
+                (Normal, "method"),
+                (Operator, "()"),
+            ],
+        ],
+    );
+}

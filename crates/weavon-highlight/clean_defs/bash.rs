@@ -96,9 +96,19 @@ pub(crate) fn syntax() -> Syntax {
                 .fallthrough(Pop(1))
                 .line_end(Pop(1))
         })
-        .context("Option End", Normal, |c| {
-            c.rule(M::Char('='), Operator, Pop(1))
+        .context("Option", Attribute, |c| {
+            bracket_and_brace_list(quotes(expansions(c)))
+                .rule(M::Char('='), Operator, PopPush(1, "Option Value"))
+                .rule(M::LineContinue('\\'), DataType, Stay)
+                .rule(M::Re(r"\\."), DataType, Stay)
+                .rule(M::Char('$'), Normal, Stay)
+                .rule(M::Re(OPTION_TEXT), Attribute, Stay)
+                .rule(M::AnyOf("[{"), Attribute, Stay)
                 .fallthrough(Pop(1))
+                .line_end(Pop(1))
+        })
+        .context("Option Value", Normal, |c| {
+            words(c.rule_with(M::Re(r"[\s;|&<>()`]"), Normal, Pop(1), opts().lookahead()))
                 .line_end(Pop(1))
         })
         // `name=value`, `name+=value`, `name[i]=value`.
@@ -140,8 +150,7 @@ pub(crate) fn syntax() -> Syntax {
             .line_end(Pop(1))
         })
         .context("Declare", Normal, |c| {
-            c.rule(M::Re(r"-[A-Za-z]+"), Attribute, Stay)
-                .rule(M::Re(r"[A-Za-z_]\w*(?=\+?=)"), Variable, Push("Assignment"))
+            c.rule(M::Re(r"[A-Za-z_]\w*(?=\+?=)"), Variable, Push("Assignment"))
                 .rule(M::Re(r"[A-Za-z_]\w*"), Variable, Stay)
                 .include("Arguments")
                 .line_end(Pop(1))
@@ -335,6 +344,8 @@ pub(crate) fn syntax() -> Syntax {
         })
         .context("Glob Class", SpecialString, |c| {
             c.rule(M::Char(']'), Preprocessor, Pop(1))
+                .rule(M::Char('-'), Preprocessor, Stay)
+                .rule(M::Re(r"\\."), DataType, Stay)
         })
         // A here document: the rest of its first line holds arguments, the
         // next lines are the body up to the line of the delimiter.
@@ -531,8 +542,7 @@ fn argument_rules(c: Ctx) -> Ctx {
         .rule(M::Re(SEPARATOR), Keyword, Pop(1))
         .rule(M::Char('#'), Comment, Push("Comment"))
         .rule(M::Char('('), Error, PopPush(1, "Subshell"));
-    words(redirections(c, Stay).rule(M::Re(r"-[\w-]*"), Attribute, Push("Option End")))
-        .line_end(Pop(1))
+    words(redirections(c, Stay).rule(M::Char('-'), Attribute, Push("Option"))).line_end(Pop(1))
 }
 
 /// Redirections and here documents. `then` is the switch after a
@@ -564,21 +574,29 @@ fn redirections(c: Ctx, then: Switch) -> Ctx {
 /// expansion, globs and plain text.
 #[cold]
 fn words(c: Ctx) -> Ctx {
-    quotes(expansions(c))
+    bracket_and_brace_list(quotes(expansions(c)))
         .rule(M::Re(r"\\."), DataType, Stay)
-        .rule(
-            M::Re(r"\{(?=[^\s{}]*,[^\s{}]*\})"),
-            DataType,
-            Push("Brace List"),
-        )
         .rule(
             M::Re(r"\{(?=[^\s{},]*\.\.[^\s{},]*\})"),
             DataType,
             Push("Brace Range"),
         )
         .rule(M::AnyOf("*?"), Preprocessor, Stay)
-        .rule(M::Re(r"\[(?=[^\]\s]*\])"), Preprocessor, Push("Glob Class"))
         .rule(M::Re(WORD), Normal, Stay)
+}
+
+#[cold]
+fn bracket_and_brace_list(c: Ctx) -> Ctx {
+    c.rule(
+        M::Re(r#"\[(?=(?:\\.|[^\]\s;|&<>()'`"\\])+\])\^?"#),
+        Preprocessor,
+        Push("Glob Class"),
+    )
+    .rule(
+        M::Re(r"\{(?=[^\s{}]*,[^\s{}]*\})"),
+        DataType,
+        Push("Brace List"),
+    )
 }
 
 /// Parameter, command and arithmetic expansion.
@@ -617,6 +635,9 @@ fn heredoc(c: Ctx, end: &'static str, body: &'static str) -> Ctx {
 
 /// A command separator.
 const SEPARATOR: &str = r"\|\||&&|\|&|[|;]|&(?!>)";
+
+/// An option can contain escaped characters. A bracket or brace can start an expansion.
+const OPTION_TEXT: &str = r#"(?:[^\s;|&<>()`"'$\\/{\[=*?]|\\.)+"#;
 
 /// Plain text of a word. It starts with no `-` (an option) and no `#` (a
 /// comment).
