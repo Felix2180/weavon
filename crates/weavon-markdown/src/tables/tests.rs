@@ -1314,7 +1314,9 @@ fn pipe_table_inner_scans_abort_immediately_on_expired_deadline() {
         remaining: 2,
         checks: 0,
     };
-    assert!(!split_pipes(&pi_line, true, &mut parser, &mut out));
+    let mut raw_html_ext = Extensions::empty();
+    raw_html_ext.enable(Extension::RawHtml);
+    assert!(!split_pipes(&pi_line, raw_html_ext, &mut parser, &mut out));
     assert_eq!(parser.checks, 3);
 
     // 2. Long closing-backtick scan aborts when deadline expires mid-scan.
@@ -1323,7 +1325,12 @@ fn pipe_table_inner_scans_abort_immediately_on_expired_deadline() {
         remaining: 2,
         checks: 0,
     };
-    assert!(!split_pipes(&backtick_line, true, &mut parser, &mut out));
+    assert!(!split_pipes(
+        &backtick_line,
+        raw_html_ext,
+        &mut parser,
+        &mut out
+    ));
     assert_eq!(parser.checks, 3);
 
     // 3. Long opening-backtick run aborts when deadline expires mid-run.
@@ -1332,7 +1339,7 @@ fn pipe_table_inner_scans_abort_immediately_on_expired_deadline() {
         remaining: 2,
         checks: 0,
     };
-    assert!(!split_pipes(&run_line, true, &mut parser, &mut out));
+    assert!(!split_pipes(&run_line, raw_html_ext, &mut parser, &mut out));
     assert_eq!(parser.checks, 3);
 
     // 4. Long pipe-table separator line aborts cleanly when deadline expires mid-scan.

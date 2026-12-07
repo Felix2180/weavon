@@ -74,7 +74,10 @@ impl<'a, 's> ColdInl<'_, 'a, 's> {
             return false;
         }
         let contents = self.seq_closing(stop);
-        if let Some(mut contents) = contents {
+        if let Some(mut contents) = contents
+            && !contents.is_empty()
+            && !matches!(contents.last(), Some(Inline::Space))
+        {
             self.i += n;
             if stop == Stop::Strikeout {
                 contents = trim_inlines(contents);
@@ -329,7 +332,7 @@ impl<'a, 's> ColdInl<'_, 'a, 's> {
         let start = self.i;
         if !is_alnum(self.prev())
             && !is_space(self.peek(1))
-            && !(matches!(self.prev(), Some('*' | '_')) && is_alnum(self.peek(1)))
+            && self.word_end != (start, true)
             && !self.peek(1).is_some_and(|c| ");-?".contains(c))
             && !self.failed_before(start, Construct::Opener(Stop::SingleQuote))
             && self.quotes & 1 == 0
@@ -1177,6 +1180,12 @@ pub fn strip_comments(xs: Vec<Inline>) -> Vec<Inline> {
     for x in out {
         match (joined.last_mut(), x) {
             (Some(Inline::Str(a)), Inline::Str(b)) => a.push_str(&b),
+            (Some(Inline::Emph(a)), Inline::Emph(mut b))
+            | (Some(Inline::Strong(a)), Inline::Strong(mut b))
+            | (Some(Inline::Underline(a)), Inline::Underline(mut b))
+            | (Some(Inline::Strikeout(a)), Inline::Strikeout(mut b))
+            | (Some(Inline::Superscript(a)), Inline::Superscript(mut b))
+            | (Some(Inline::Subscript(a)), Inline::Subscript(mut b)) => a.append(&mut b),
             (Some(last), x) if rank(last) > 0 && rank(&x) > 0 => {
                 if rank(&x) > rank(last) {
                     *last = x;

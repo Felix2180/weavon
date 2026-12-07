@@ -682,4 +682,441 @@ mod tests {
             ]])]
         );
     }
+
+    #[test]
+    fn pipe_table_preserves_pipes_in_tex_math_and_html_tags() {
+        use weavon_ast::{Block, Format, Inline, MathType};
+        use weavon_core::FormatSpec;
+
+        let read_fmt = |input: &str, fmt: &str| {
+            let mut options = ReaderOptions::default();
+            options.extensions = FormatSpec::parse(fmt).extensions().expect("format");
+            read_markdown(input, "", &options, &mut Context::pure()).expect("read")
+        };
+        let body_rows = |doc: weavon_ast::Pandoc| -> Vec<Vec<Vec<Inline>>> {
+            let [Block::Table(table)] = doc.blocks.as_slice() else {
+                panic!("expected single Table, got {:?}", doc.blocks);
+            };
+            table.bodies[0]
+                .body
+                .iter()
+                .map(|row| {
+                    row.cells
+                        .iter()
+                        .map(|cell| match cell.content.as_slice() {
+                            [] => Vec::new(),
+                            [Block::Plain(inlines)] => inlines.clone(),
+                            other => panic!("unexpected cell content: {other:?}"),
+                        })
+                        .collect()
+                })
+                .collect()
+        };
+
+        // Repro 1: inline math containing `|`.
+        let math_doc = read_fmt(
+            "| Expr | Meaning |\n|---|---|\n| $P(A | B)$ | Cond prob |\n| $|x|$ | Abs val |\n",
+            "markdown",
+        );
+        assert_eq!(
+            body_rows(math_doc),
+            vec![
+                vec![
+                    vec![Inline::Math(MathType::InlineMath, "P(A | B)".into())],
+                    vec![
+                        Inline::Str("Cond".into()),
+                        Inline::Space,
+                        Inline::Str("prob".into())
+                    ],
+                ],
+                vec![
+                    vec![Inline::Math(MathType::InlineMath, "|x|".into())],
+                    vec![
+                        Inline::Str("Abs".into()),
+                        Inline::Space,
+                        Inline::Str("val".into())
+                    ],
+                ],
+            ]
+        );
+
+        // Repro 2: quoted HTML attribute containing `|`.
+        let html_doc = read_fmt(
+            "| Link | Col2 |\n|---|---|\n| <a href=\"x\" title=\"a|b\">click</a> | ok |\n",
+            "markdown",
+        );
+        assert_eq!(
+            body_rows(html_doc),
+            vec![vec![
+                vec![
+                    Inline::raw_inline(Format::new("html"), "<a href=\"x\" title=\"a|b\">".into()),
+                    Inline::Str("click".into()),
+                    Inline::raw_inline(Format::new("html"), "</a>".into()),
+                ],
+                vec![Inline::Str("ok".into())],
+            ]]
+        );
+
+        // Currency / unclosed `$` must still split at `|`, while closed spans stay intact.
+        let edge_doc = read_fmt(
+            concat!(
+                "| A | B |\n",
+                "|---|---|\n",
+                "| $5 | $10 |\n",
+                "| $a$ | $b$ |\n",
+                "| $a | $b$ |\n",
+                "| $$a | b$$ | ok |\n",
+                "| $$a | b$ | ok |\n",
+                "| $a \\$ | b$ | ok |\n",
+                "| $a \\text{$} | b$ | ok |\n",
+                "| <!-- a | b --> | ok |\n",
+                "| <a title='a|b'>hi</a> | ok |\n",
+                "| <a title=\"unclosed| ok |\n",
+            ),
+            "markdown",
+        );
+        assert_eq!(
+            body_rows(edge_doc),
+            vec![
+                vec![
+                    vec![Inline::Str("$5".into())],
+                    vec![Inline::Str("$10".into())]
+                ],
+                vec![
+                    vec![Inline::Math(MathType::InlineMath, "a".into())],
+                    vec![Inline::Math(MathType::InlineMath, "b".into())],
+                ],
+                vec![
+                    vec![Inline::Str("$a".into())],
+                    vec![Inline::Math(MathType::InlineMath, "b".into())],
+                ],
+                vec![
+                    vec![Inline::Math(MathType::DisplayMath, "a | b".into())],
+                    vec![Inline::Str("ok".into())],
+                ],
+                vec![
+                    vec![
+                        Inline::Str("$".into()),
+                        Inline::Math(MathType::InlineMath, "a | b".into()),
+                    ],
+                    vec![Inline::Str("ok".into())],
+                ],
+                vec![
+                    vec![Inline::Math(MathType::InlineMath, "a \\$ | b".into())],
+                    vec![Inline::Str("ok".into())],
+                ],
+                vec![
+                    vec![Inline::Math(MathType::InlineMath, "a \\text{$} | b".into())],
+                    vec![Inline::Str("ok".into())],
+                ],
+                vec![
+                    vec![Inline::raw_inline(
+                        Format::new("html"),
+                        "<!-- a | b -->".into(),
+                    )],
+                    vec![Inline::Str("ok".into())],
+                ],
+                vec![
+                    vec![
+                        Inline::raw_inline(Format::new("html"), "<a title='a|b'>".into()),
+                        Inline::Str("hi".into()),
+                        Inline::raw_inline(Format::new("html"), "</a>".into()),
+                    ],
+                    vec![Inline::Str("ok".into())],
+                ],
+                vec![
+                    vec![
+                        Inline::Str("<a".into()),
+                        Inline::Space,
+                        Inline::Str("title=\u{201c}unclosed".into()),
+                    ],
+                    vec![Inline::Str("ok".into())],
+                ],
+            ]
+        );
+
+        // Extension gates: disabling tex_math_dollars or raw_html restores pipe splitting.
+        let no_math = read_fmt(
+            "| A | B |\n|---|---|\n| $a | b$ | ok |\n",
+            "markdown-tex_math_dollars",
+        );
+        assert_eq!(
+            body_rows(no_math),
+            vec![vec![
+                vec![Inline::Str("$a".into())],
+                vec![Inline::Str("b$".into())],
+            ]]
+        );
+        let no_html = read_fmt(
+            "| A | B |\n|---|---|\n| <a title=\"a|b\">x</a> | ok |\n",
+            "markdown-raw_html",
+        );
+        assert_eq!(
+            body_rows(no_html),
+            vec![vec![
+                vec![
+                    Inline::Str("<a".into()),
+                    Inline::Space,
+                    Inline::Str("title=\u{201c}a".into()),
+                ],
+                vec![Inline::Str("b\u{201d}>x</a>".into())],
+            ]]
+        );
+
+        // Backslash TeX math delimiters when enabled.
+        let bs_single = read_fmt(
+            "| A | B |\n|---|---|\n| \\(a | b\\) | ok |\n",
+            "markdown+tex_math_single_backslash",
+        );
+        assert_eq!(
+            body_rows(bs_single),
+            vec![vec![
+                vec![Inline::Math(MathType::InlineMath, "a | b".into())],
+                vec![Inline::Str("ok".into())],
+            ]]
+        );
+        let bs_double = read_fmt(
+            "| A | B |\n|---|---|\n| \\\\(a | b\\\\) | ok |\n",
+            "markdown+tex_math_double_backslash",
+        );
+        assert_eq!(
+            body_rows(bs_double),
+            vec![vec![
+                vec![Inline::Math(MathType::InlineMath, "a | b".into())],
+                vec![Inline::Str("ok".into())],
+            ]]
+        );
+    }
+
+    #[test]
+    fn smart_single_quotes_inside_emphasis_and_strong() {
+        use weavon_ast::{Block, Inline, QuoteType};
+
+        let parse_inlines = |input: &str| -> Vec<Inline> {
+            let mut options = ReaderOptions::default();
+            options.extensions = default_extensions("markdown");
+            let doc = read_markdown(input, "", &options, &mut Context::pure()).expect("read");
+            let [Block::Para(inlines)] = doc.blocks.as_slice() else {
+                panic!("expected single Para for {input:?}, got {:?}", doc.blocks);
+            };
+            inlines.clone()
+        };
+        let s = |t: &str| Inline::Str(t.into());
+        let sq = |t: &str| Inline::Quoted(QuoteType::SingleQuote, vec![s(t)]);
+
+        assert_eq!(
+            parse_inlines("*'hello'* and **'world'** and *word*'s\n"),
+            vec![
+                Inline::Emph(vec![sq("hello")]),
+                Inline::Space,
+                s("and"),
+                Inline::Space,
+                Inline::Strong(vec![sq("world")]),
+                Inline::Space,
+                s("and"),
+                Inline::Space,
+                Inline::Emph(vec![s("word")]),
+                s("\u{2019}s"),
+            ]
+        );
+        assert_eq!(
+            parse_inlines("_'hello'_ and __'world'__\n"),
+            vec![
+                Inline::Emph(vec![sq("hello")]),
+                Inline::Space,
+                s("and"),
+                Inline::Space,
+                Inline::Strong(vec![sq("world")]),
+            ]
+        );
+        assert_eq!(
+            parse_inlines("***'hello'***\n"),
+            vec![Inline::Strong(vec![Inline::Emph(vec![sq("hello")])])]
+        );
+        // Possessive / apostrophe right after a closed emphasis delimiter stays U+2019
+        // even when a later single quote exists on the same line.
+        for (input, expected) in [
+            (
+                "*word*'s 'other'\n",
+                vec![
+                    Inline::Emph(vec![s("word")]),
+                    s("\u{2019}s"),
+                    Inline::Space,
+                    sq("other"),
+                ],
+            ),
+            (
+                "**word**'s 'other'\n",
+                vec![
+                    Inline::Strong(vec![s("word")]),
+                    s("\u{2019}s"),
+                    Inline::Space,
+                    sq("other"),
+                ],
+            ),
+            (
+                "_word_'s 'other'\n",
+                vec![
+                    Inline::Emph(vec![s("word")]),
+                    s("\u{2019}s"),
+                    Inline::Space,
+                    sq("other"),
+                ],
+            ),
+            (
+                "__word__'s 'other'\n",
+                vec![
+                    Inline::Strong(vec![s("word")]),
+                    s("\u{2019}s"),
+                    Inline::Space,
+                    sq("other"),
+                ],
+            ),
+            (
+                "*'hello'*'s\n",
+                vec![Inline::Emph(vec![sq("hello")]), s("\u{2019}s")],
+            ),
+            (
+                "a*'hello'*\n",
+                vec![s("a"), Inline::Emph(vec![sq("hello")])],
+            ),
+        ] {
+            assert_eq!(parse_inlines(input), expected, "input: {input:?}");
+        }
+    }
+
+    #[test]
+    fn adjacent_formatting_inlines_merge_like_pandoc() {
+        use weavon_ast::{Block, Inline};
+
+        let parse_inlines = |input: &str, strip_comments: bool| -> Vec<Inline> {
+            let mut options = ReaderOptions::default();
+            options.extensions = default_extensions("markdown");
+            options.strip_comments = strip_comments;
+            let doc = read_markdown(input, "", &options, &mut Context::pure()).expect("read");
+            let [Block::Para(inlines)] = doc.blocks.as_slice() else {
+                panic!("expected single Para for {input:?}, got {:?}", doc.blocks);
+            };
+            inlines.clone()
+        };
+        let s = |t: &str| Inline::Str(t.into());
+
+        for (input, expected) in [
+            ("**a****b**\n", vec![Inline::Strong(vec![s("a"), s("b")])]),
+            (
+                "**a****b****c**\n",
+                vec![Inline::Strong(vec![s("a"), s("b"), s("c")])],
+            ),
+            ("__a__**b**\n", vec![Inline::Strong(vec![s("a"), s("b")])]),
+            ("_a_*b*\n", vec![Inline::Emph(vec![s("a"), s("b")])]),
+            ("*a**b*\n", vec![s("*a**b*")]),
+            (
+                "~~a~~~~b~~\n",
+                vec![Inline::Strikeout(vec![s("a"), s("b")])],
+            ),
+            ("^a^^b^\n", vec![Inline::Superscript(vec![s("a"), s("b")])]),
+            ("~a~~b~\n", vec![Inline::Subscript(vec![s("a"), s("b")])]),
+            (
+                "[a]{.underline}[b]{.underline}\n",
+                vec![Inline::Underline(vec![s("a"), s("b")])],
+            ),
+            (
+                "***a******b***\n",
+                vec![Inline::Strong(vec![
+                    Inline::Emph(vec![s("a")]),
+                    Inline::Emph(vec![s("b")]),
+                ])],
+            ),
+            (
+                "~~**a****b**~~\n",
+                vec![Inline::Strikeout(vec![Inline::Strong(vec![
+                    s("a"),
+                    s("b"),
+                ])])],
+            ),
+        ] {
+            assert_eq!(parse_inlines(input, false), expected, "input: {input:?}");
+        }
+
+        assert_eq!(
+            parse_inlines("*a*<!-- c -->*b*\n", true),
+            vec![Inline::Emph(vec![s("a"), s("b")])]
+        );
+        assert_eq!(
+            parse_inlines("**a**<!-- c -->**b**\n", true),
+            vec![Inline::Strong(vec![s("a"), s("b")])]
+        );
+    }
+
+    #[test]
+    fn strikeout_and_subscript_nesting_matches_pandoc() {
+        use weavon_ast::{Block, Inline};
+
+        let parse_inlines = |input: &str| -> Vec<Inline> {
+            let mut options = ReaderOptions::default();
+            options.extensions = default_extensions("markdown");
+            let doc = read_markdown(input, "", &options, &mut Context::pure()).expect("read");
+            let [Block::Para(inlines)] = doc.blocks.as_slice() else {
+                panic!("expected single Para for {input:?}, got {:?}", doc.blocks);
+            };
+            inlines.clone()
+        };
+        let s = |t: &str| Inline::Str(t.into());
+
+        for (input, expected) in [
+            (
+                "~~a ~~b~~ c~~\n",
+                vec![
+                    Inline::Subscript(vec![]),
+                    s("a"),
+                    Inline::Space,
+                    Inline::Strikeout(vec![s("b")]),
+                    Inline::Space,
+                    s("c"),
+                    Inline::Subscript(vec![]),
+                ],
+            ),
+            (
+                "~~a ~b~ c~~\n",
+                vec![Inline::Strikeout(vec![
+                    s("a"),
+                    Inline::Space,
+                    Inline::Subscript(vec![s("b")]),
+                    Inline::Space,
+                    s("c"),
+                ])],
+            ),
+            (
+                "~~a~b~c~~\n",
+                vec![Inline::Strikeout(vec![
+                    s("a"),
+                    Inline::Subscript(vec![s("b")]),
+                    s("c"),
+                ])],
+            ),
+            (
+                "~~a ~~\n",
+                vec![
+                    Inline::Subscript(vec![]),
+                    s("a"),
+                    Inline::Space,
+                    Inline::Subscript(vec![]),
+                ],
+            ),
+            ("~~a\n~~\n", vec![Inline::Strikeout(vec![s("a")])]),
+            (
+                "~~a *~~b~~* c~~\n",
+                vec![Inline::Strikeout(vec![
+                    s("a"),
+                    Inline::Space,
+                    Inline::Emph(vec![Inline::Strikeout(vec![s("b")])]),
+                    Inline::Space,
+                    s("c"),
+                ])],
+            ),
+            ("~~~~\n", vec![Inline::Subscript(vec![])]),
+        ] {
+            assert_eq!(parse_inlines(input), expected, "input: {input:?}");
+        }
+    }
 }

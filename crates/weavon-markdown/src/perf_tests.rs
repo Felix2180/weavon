@@ -716,6 +716,25 @@ fn pipe_table_unclosed_processing_instructions_grow_linearly() {
 }
 
 #[test]
+fn pipe_table_unclosed_math_and_html_grow_linearly() {
+    for (name, unit, suffix) in [
+        ("unclosed display math", "$$a ", ""),
+        ("unclosed braced math", "${a ", ""),
+        ("unclosed html comment", "<!-- a ", ""),
+        ("unclosed quoted html attr", "<a title=\"x ", ""),
+        ("unclosed html tags before gt", "<a x=1 ", ">"),
+    ] {
+        let make = |n: usize| format!("| h |\n|---|\n| {}{suffix} |\n", unit.repeat(n));
+        let small = read_steps(&make(200)).max(1);
+        let large = read_steps(&make(800));
+        assert!(
+            large <= small.saturating_mul(6),
+            "pipe-table {name} grew faster than linear: {small} then {large}"
+        );
+    }
+}
+
+#[test]
 fn short_paragraphs_after_high_cardinality_backticks_stay_constant_work() {
     let mut heavy = String::new();
     for len in 1..=300 {

@@ -1547,35 +1547,33 @@ impl<'s> Inl<'_, 's> {
             }
             let added = out.len() - before;
             if added == 1 {
+                let kind = text::inline_merge_kind(&out[before]);
+                if kind != 0 && kind == prev_kind {
+                    needs_join = true;
+                }
                 match &out[before] {
                     Inline::Str(s) => {
-                        if s.is_empty() || prev_kind == 1 {
+                        if s.is_empty() {
                             needs_join = true;
                         }
                         if smart {
                             maybe_abbrev = true;
                         }
-                        prev_kind = 1;
-                    }
-                    Inline::Space | Inline::SoftBreak | Inline::LineBreak => {
-                        if prev_kind == 2 {
-                            needs_join = true;
-                        }
-                        prev_kind = 2;
                     }
                     Inline::Emph(_)
                     | Inline::Strong(_)
+                    | Inline::Underline(_)
                     | Inline::Strikeout(_)
                     | Inline::Superscript(_)
                     | Inline::Subscript(_)
-                    | Inline::Quoted(..) => {
-                        if smart {
-                            maybe_abbrev = true;
-                        }
-                        prev_kind = 0;
+                    | Inline::Quoted(..)
+                        if smart =>
+                    {
+                        maybe_abbrev = true;
                     }
-                    _ => prev_kind = 0,
+                    _ => {}
                 }
+                prev_kind = kind;
             } else if added > 1 {
                 needs_join = true;
                 if smart {

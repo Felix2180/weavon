@@ -401,12 +401,14 @@ impl<T: Copy> SmallBuf<T> {
 }
 
 /// Single-pass fast splitter for short (`<= 256` bytes) pipe rows free of
-/// escapes, code spans, and (when `raw_html` is enabled) `<`.
+/// escapes, code spans, `$` (when `tex_math_dollars` is enabled), and `<`
+/// (when `raw_html` is enabled).
 /// Returns `Some(true)` if pipes were found, `Some(false)` if no pipe was
 /// present, or `None` if a special byte requires the full `split_pipes` path.
 fn split_pipes_plain(
     line: &str,
     raw_html: bool,
+    tex_math_dollars: bool,
     out: &mut SmallBuf<(usize, usize)>,
 ) -> Option<bool> {
     let bytes = line.as_bytes();
@@ -425,6 +427,7 @@ fn split_pipes_plain(
             }
             b'\\' | b'`' => return None,
             b'<' if raw_html => return None,
+            b'$' if tex_math_dollars => return None,
             _ => {}
         }
     }
@@ -450,11 +453,13 @@ fn split_pipes_plain(
     Some(true)
 }
 
-/// Splits a pipe table row at the pipes that are not escaped and not in a code span,
-/// writing cell byte ranges `(start, end)` into `out`. Returns `false` when the line has no such pipe.
+/// Splits a pipe table row at the pipes that are not escaped and not inside a
+/// code span, TeX math span, or raw HTML tag/comment/processing instruction,
+/// writing cell byte ranges `(start, end)` into `out`. Returns `false` when
+/// the line has no such pipe.
 pub fn split_pipes<P: CellParser>(
     line: &str,
-    raw_html: bool,
+    extensions: Extensions,
     parser: &mut P,
     out: &mut SmallBuf<(usize, usize)>,
 ) -> bool {
@@ -462,7 +467,11 @@ pub fn split_pipes<P: CellParser>(
         out.clear();
         return false;
     }
-    if let Some(found) = split_pipes_plain(line, raw_html, out) {
+    let raw_html = extensions.contains(Extension::RawHtml);
+    let tex_math_dollars = extensions.contains(Extension::TexMathDollars);
+    let tex_math_single = extensions.contains(Extension::TexMathSingleBackslash);
+    let tex_math_double = extensions.contains(Extension::TexMathDoubleBackslash);
+    if let Some(found) = split_pipes_plain(line, raw_html, tex_math_dollars, out) {
         return found;
     }
     out.clear();
@@ -472,6 +481,14 @@ pub fn split_pipes<P: CellParser>(
     {
         let mut index = 0usize;
         let mut no_more_gt = false;
+        let mut next_gt = 0usize;
+        let mut no_more_comment_end = false;
+        let mut no_more_dquote = false;
+        let mut no_more_squote = false;
+        let mut no_more_double_dollar = false;
+        let mut no_more_rbrace = false;
+        let mut no_more_bs_paren = false;
+        let mut no_more_bs_bracket = false;
         let mut iter_steps = 0usize;
         while let Some(&b) = bytes.get(index) {
             crate::step(1);
@@ -481,6 +498,46 @@ pub fn split_pipes<P: CellParser>(
             iter_steps += 1;
             match b {
                 b'\\' => {
+                    if tex_math_double
+                        && bytes.get(index + 1) == Some(&b'\\')
+                        && let Some(&open @ (b'(' | b'[')) = bytes.get(index + 2)
+                    {
+                        let close = if open == b'(' { b')' } else { b']' };
+                        let no_more = if open == b'(' {
+                            &mut no_more_bs_paren
+                        } else {
+                            &mut no_more_bs_bracket
+                        };
+                        if !*no_more {
+                            match closing_backslash_math(bytes, index + 3, 2, close, parser) {
+                                Ok(Some(end)) => {
+                                    index = end;
+                                    continue;
+                                }
+                                Ok(None) => *no_more = true,
+                                Err(()) => return false,
+                            }
+                        }
+                    } else if tex_math_single
+                        && let Some(&open @ (b'(' | b'[')) = bytes.get(index + 1)
+                    {
+                        let close = if open == b'(' { b')' } else { b']' };
+                        let no_more = if open == b'(' {
+                            &mut no_more_bs_paren
+                        } else {
+                            &mut no_more_bs_bracket
+                        };
+                        if !*no_more {
+                            match closing_backslash_math(bytes, index + 2, 1, close, parser) {
+                                Ok(Some(end)) => {
+                                    index = end;
+                                    continue;
+                                }
+                                Ok(None) => *no_more = true,
+                                Err(()) => return false,
+                            }
+                        }
+                    }
                     index += 1;
                     if let Some(ch) = line.get(index..).and_then(|s| s.chars().next()) {
                         index += ch.len_utf8();
@@ -500,22 +557,77 @@ pub fn split_pipes<P: CellParser>(
                         Err(()) => return false,
                     }
                 }
-                b'<' if raw_html
-                    && !no_more_gt
-                    && bytes.get(index + 1) == Some(&b'?')
-                    && bytes.get(index + 2).is_some_and(u8::is_ascii_alphabetic) =>
-                {
-                    if let Some(rest) = bytes.get(index + 3..) {
-                        match find_gt_checked(rest, parser) {
-                            Ok(Some(end)) => {
-                                crate::step(end + 1);
-                                index += 4 + end;
+                b'$' if tex_math_dollars => {
+                    if bytes.get(index + 1) == Some(&b'$') {
+                        if !no_more_double_dollar {
+                            match closing_double_dollar(bytes, index + 2, parser) {
+                                Ok(Some(end)) => {
+                                    index = end;
+                                    continue;
+                                }
+                                Ok(None) => {
+                                    if bytes.get(index + 2..index + 4) != Some(b"$$") {
+                                        no_more_double_dollar = true;
+                                    }
+                                }
+                                Err(()) => return false,
                             }
+                        }
+                        index += 1;
+                    } else {
+                        match closing_inline_dollar(line, index + 1, &mut no_more_rbrace, parser) {
+                            Ok(Some(end)) => index = end,
+                            Ok(None) => index += 1,
+                            Err(()) => return false,
+                        }
+                    }
+                }
+                b'<' if raw_html => {
+                    if !no_more_gt
+                        && bytes.get(index + 1) == Some(&b'?')
+                        && bytes.get(index + 2).is_some_and(u8::is_ascii_alphabetic)
+                    {
+                        if let Some(rest) = bytes.get(index + 3..) {
+                            match find_gt_checked(rest, parser) {
+                                Ok(Some(end)) => {
+                                    crate::step(end + 1);
+                                    index += 4 + end;
+                                }
+                                Ok(None) => {
+                                    crate::step(rest.len());
+                                    no_more_gt = true;
+                                    index += 1;
+                                }
+                                Err(()) => return false,
+                            }
+                        } else {
+                            index += 1;
+                        }
+                    } else if !no_more_comment_end
+                        && bytes.get(index..index + 4) == Some(b"<!--")
+                        && bytes.get(index + 4) != Some(&b'>')
+                        && bytes.get(index + 4..index + 6) != Some(b"->")
+                    {
+                        match find_comment_end_checked(bytes, index + 4, parser) {
+                            Ok(Some(end)) => index = end,
                             Ok(None) => {
-                                crate::step(rest.len());
-                                no_more_gt = true;
+                                no_more_comment_end = true;
                                 index += 1;
                             }
+                            Err(()) => return false,
+                        }
+                    } else if !no_more_gt {
+                        match html_tag_end_checked(
+                            line,
+                            index,
+                            &mut no_more_gt,
+                            &mut next_gt,
+                            &mut no_more_dquote,
+                            &mut no_more_squote,
+                            parser,
+                        ) {
+                            Ok(Some(end)) => index = end,
+                            Ok(None) => index += 1,
                             Err(()) => return false,
                         }
                     } else {
@@ -553,6 +665,342 @@ pub fn split_pipes<P: CellParser>(
         out.pop();
     }
     true
+}
+
+/// Scans `bytes` starting at `from` for the end of `<!-- ... -->` (`-->`),
+/// returning the exclusive byte index after `-->`.
+fn find_comment_end_checked(
+    bytes: &[u8],
+    from: usize,
+    parser: &mut dyn CellParser,
+) -> Result<Option<usize>, ()> {
+    let mut offset = from;
+    while offset + 2 < bytes.len() {
+        if !parser.can_read() {
+            return Err(());
+        }
+        let end = (offset + 256).min(bytes.len());
+        let search_end = (end + 2).min(bytes.len());
+        let window = &bytes[offset..search_end];
+        let mut i = 0;
+        while i + 2 < window.len() {
+            if window[i] == b'-' && window[i + 1] == b'-' && window[i + 2] == b'>' {
+                crate::step(offset - from + i + 3);
+                return Ok(Some(offset + i + 3));
+            }
+            i += 1;
+        }
+        offset = end;
+    }
+    crate::step(bytes.len().saturating_sub(from));
+    Ok(None)
+}
+
+/// Scans `bytes` starting at `from` for the next unescaped `$$` closing a
+/// display-math span, returning the exclusive byte index after `$$`.
+fn closing_double_dollar(
+    bytes: &[u8],
+    from: usize,
+    parser: &mut dyn CellParser,
+) -> Result<Option<usize>, ()> {
+    let mut p = from;
+    let mut steps = 0usize;
+    while p + 1 < bytes.len() {
+        if (steps & 255) == 0 && !parser.can_read() {
+            return Err(());
+        }
+        steps += 1;
+        crate::step(1);
+        match bytes[p] {
+            b'\\' => {
+                p = (p + 2).min(bytes.len());
+            }
+            b'$' if bytes[p + 1] == b'$' => {
+                return Ok((p > from).then_some(p + 2));
+            }
+            _ => p += 1,
+        }
+    }
+    Ok(None)
+}
+
+/// Scans `line` starting at `from` (the byte right after opening `$`) for a
+/// matching inline-math closing `$`, matching Pandoc's `tex_math_dollars`
+/// rules (no space after opener, no unescaped space before closer, no ASCII
+/// digit after closer, balanced `{...}` groups, `%` comments, `\` escapes).
+/// Returns the exclusive byte index after the closing `$`.
+fn closing_inline_dollar(
+    line: &str,
+    from: usize,
+    no_more_rbrace: &mut bool,
+    parser: &mut dyn CellParser,
+) -> Result<Option<usize>, ()> {
+    let bytes = line.as_bytes();
+    let Some(first) = line.get(from..).and_then(|s| s.chars().next()) else {
+        return Ok(None);
+    };
+    if first.is_whitespace() {
+        return Ok(None);
+    }
+    let mut p = from;
+    let mut brace_depth = 0usize;
+    let mut after_escape = false;
+    let mut steps = 0usize;
+    while p < bytes.len() {
+        if (steps & 255) == 0 && !parser.can_read() {
+            return Err(());
+        }
+        steps += 1;
+        crate::step(1);
+        match bytes[p] {
+            b'\\' => {
+                p += 1;
+                if let Some(ch) = line.get(p..).and_then(|s| s.chars().next()) {
+                    p += ch.len_utf8();
+                }
+                after_escape = true;
+            }
+            b'%' if brace_depth == 0 => {
+                after_escape = false;
+                if let Some(rel) = bytes[p + 1..].iter().position(|&ch| ch == b'\n') {
+                    p += 1 + rel + 1;
+                } else {
+                    return Ok(None);
+                }
+            }
+            b'{' => {
+                if *no_more_rbrace {
+                    return Ok(None);
+                }
+                brace_depth += 1;
+                p += 1;
+                after_escape = false;
+            }
+            b'}' => {
+                brace_depth = brace_depth.saturating_sub(1);
+                p += 1;
+                after_escape = false;
+            }
+            b'$' if brace_depth == 0 => {
+                if p == from {
+                    return Ok(None);
+                }
+                let before = line.get(..p).and_then(|s| s.chars().next_back());
+                if (!after_escape && before.is_some_and(char::is_whitespace))
+                    || bytes.get(p + 1).is_some_and(u8::is_ascii_digit)
+                {
+                    return Ok(None);
+                }
+                return Ok(Some(p + 1));
+            }
+            _ => {
+                p += 1;
+                after_escape = false;
+            }
+        }
+    }
+    if brace_depth > 0 {
+        *no_more_rbrace = true;
+    }
+    Ok(None)
+}
+
+/// Scans `bytes` starting at `from` for the closing `\)` / `\]` (`slashes == 1`)
+/// or `\\)` / `\\]` (`slashes == 2`), returning the exclusive byte index after it.
+fn closing_backslash_math(
+    bytes: &[u8],
+    from: usize,
+    slashes: usize,
+    close: u8,
+    parser: &mut dyn CellParser,
+) -> Result<Option<usize>, ()> {
+    let mut p = from;
+    let mut steps = 0usize;
+    while p + slashes < bytes.len() {
+        if (steps & 255) == 0 && !parser.can_read() {
+            return Err(());
+        }
+        steps += 1;
+        crate::step(1);
+        if bytes[p] == b'\\' {
+            if slashes == 1 {
+                if bytes[p + 1] == close {
+                    return Ok(Some(p + 2));
+                }
+                p = (p + 2).min(bytes.len());
+            } else if bytes.get(p + 1) == Some(&b'\\') && bytes.get(p + 2) == Some(&close) {
+                return Ok(Some(p + 3));
+            } else {
+                p = (p + 2).min(bytes.len());
+            }
+        } else {
+            p += 1;
+        }
+    }
+    Ok(None)
+}
+
+/// Scans a byte slice for `needle` in 256-byte chunks with `can_read()` checks.
+fn find_byte_checked(
+    bytes: &[u8],
+    from: usize,
+    needle: u8,
+    parser: &mut dyn CellParser,
+) -> Result<Option<usize>, ()> {
+    let mut offset = from;
+    while offset < bytes.len() {
+        if !parser.can_read() {
+            return Err(());
+        }
+        let end = (offset + 256).min(bytes.len());
+        if let Some(rel) = bytes[offset..end].iter().position(|&ch| ch == needle) {
+            crate::step(offset - from + rel + 1);
+            return Ok(Some(offset + rel));
+        }
+        offset = end;
+    }
+    crate::step(bytes.len().saturating_sub(from));
+    Ok(None)
+}
+
+/// Returns the exclusive byte end of a complete HTML opening or closing tag at
+/// `start`, using the same grammar as `html_tag_len` (including single- and
+/// double-quoted attribute values that may contain `|` or `>`).
+fn html_tag_end_checked(
+    line: &str,
+    start: usize,
+    no_more_gt: &mut bool,
+    next_gt: &mut usize,
+    no_more_dquote: &mut bool,
+    no_more_squote: &mut bool,
+    parser: &mut dyn CellParser,
+) -> Result<Option<usize>, ()> {
+    let rest = line.get(start..).unwrap_or("");
+    let Some(after_lt) = rest.strip_prefix('<') else {
+        return Ok(None);
+    };
+    let (closing, body) = match after_lt.strip_prefix('/') {
+        Some(b) => (true, b),
+        None => (false, after_lt),
+    };
+    let name_end = body
+        .char_indices()
+        .take_while(|(_, c)| c.is_alphanumeric() || matches!(c, '-' | ':' | '_'))
+        .last()
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    let Some(name) = body.get(..name_end) else {
+        return Ok(None);
+    };
+    if !name.starts_with(char::is_alphabetic)
+        || name.ends_with(':')
+        || !matches!(
+            body.get(name_end..).and_then(|s| s.chars().next()),
+            Some(' ' | '>' | '/' | '\n')
+        )
+    {
+        return Ok(None);
+    }
+    let bytes = line.as_bytes();
+    let mut p = start + 1 + usize::from(closing) + name_end;
+    if bytes.get(p) == Some(&b'>') {
+        return Ok(Some(p + 1));
+    }
+    // Reject immediately if no closing `>` exists anywhere in the rest of the line,
+    // advancing `next_gt` monotonically so repeated unclosed `<tag` scans stay O(N).
+    if *next_gt < p {
+        match find_gt_checked(&bytes[p..], parser)? {
+            Some(rel) => *next_gt = p + rel,
+            None => {
+                *no_more_gt = true;
+                return Ok(None);
+            }
+        }
+    }
+    let mut steps = 0usize;
+    loop {
+        while let Some(ch) = line.get(p..).and_then(|s| s.chars().next()) {
+            if !ch.is_whitespace() {
+                break;
+            }
+            p += ch.len_utf8();
+            steps += 1;
+            if (steps & 255) == 0 && !parser.can_read() {
+                return Err(());
+            }
+        }
+        let Some(ch) = line.get(p..).and_then(|s| s.chars().next()) else {
+            return Ok(None);
+        };
+        if ch == '>' {
+            return Ok(Some(p + 1));
+        }
+        if ch == '/' && bytes.get(p + 1) == Some(&b'>') {
+            return Ok(Some(p + 2));
+        }
+        if !(ch.is_alphabetic() || ch == '_') {
+            return Ok(None);
+        }
+        while let Some(c) = line.get(p..).and_then(|s| s.chars().next()) {
+            if !(c.is_alphanumeric() || matches!(c, '-' | ':' | '_' | '.')) {
+                break;
+            }
+            p += c.len_utf8();
+            steps += 1;
+            crate::step(1);
+            if (steps & 255) == 0 && !parser.can_read() {
+                return Err(());
+            }
+        }
+        let mut after = p;
+        while let Some(c) = line.get(after..).and_then(|s| s.chars().next()) {
+            if !c.is_whitespace() {
+                break;
+            }
+            after += c.len_utf8();
+        }
+        if bytes.get(after) == Some(&b'=') {
+            p = after + 1;
+            while let Some(c) = line.get(p..).and_then(|s| s.chars().next()) {
+                if !c.is_whitespace() {
+                    break;
+                }
+                p += c.len_utf8();
+            }
+            if let Some(&q @ (b'"' | b'\'')) = bytes.get(p) {
+                let no_more_q = if q == b'"' {
+                    &mut *no_more_dquote
+                } else {
+                    &mut *no_more_squote
+                };
+                if *no_more_q {
+                    return Ok(None);
+                }
+                match find_byte_checked(bytes, p + 1, q, parser)? {
+                    Some(close) => p = close + 1,
+                    None => {
+                        *no_more_q = true;
+                        return Ok(None);
+                    }
+                }
+            } else {
+                let val_start = p;
+                while let Some(c) = line.get(p..).and_then(|s| s.chars().next()) {
+                    if c.is_whitespace() || matches!(c, '<' | '>') {
+                        break;
+                    }
+                    p += c.len_utf8();
+                    steps += 1;
+                    crate::step(1);
+                    if (steps & 255) == 0 && !parser.can_read() {
+                        return Err(());
+                    }
+                }
+                if p == val_start {
+                    return Ok(None);
+                }
+            }
+        }
+    }
 }
 
 /// Scans `bytes` for the next `>` in bounded chunks, aborting with `Err(())`
@@ -866,18 +1314,20 @@ pub fn pipe_table<L: AsRef<str>, P: CellParser>(
     let separator = pipe_separator(separator_line, parser)?;
     let sep = separator.as_slice();
     let raw_html = options.extensions.contains(Extension::RawHtml);
+    let tex_math_dollars = options.extensions.contains(Extension::TexMathDollars);
     let count = sep.len();
     let mut cells_buf = SmallBuf::new((0usize, 0usize));
-    let header_plain = match split_pipes_plain(header_line, raw_html, &mut cells_buf) {
-        Some(true) => true,
-        Some(false) => return None,
-        None => {
-            if !split_pipes(header_line, raw_html, parser, &mut cells_buf) {
-                return None;
+    let header_plain =
+        match split_pipes_plain(header_line, raw_html, tex_math_dollars, &mut cells_buf) {
+            Some(true) => true,
+            Some(false) => return None,
+            None => {
+                if !split_pipes(header_line, options.extensions, parser, &mut cells_buf) {
+                    return None;
+                }
+                false
             }
-            false
-        }
-    };
+        };
     let head = vec![pipe_row(
         header_line,
         cells_buf.as_slice(),
@@ -896,7 +1346,7 @@ pub fn pipe_table<L: AsRef<str>, P: CellParser>(
         if is_blank(line) {
             break;
         }
-        if let Some(found) = split_pipes_plain(line, raw_html, &mut cells_buf) {
+        if let Some(found) = split_pipes_plain(line, raw_html, tex_math_dollars, &mut cells_buf) {
             if !found {
                 break;
             }
@@ -952,7 +1402,7 @@ pub fn pipe_table<L: AsRef<str>, P: CellParser>(
             }
         }
         let row = if joined.is_empty() { line } else { &joined };
-        if !split_pipes(row, raw_html, parser, &mut cells_buf) {
+        if !split_pipes(row, options.extensions, parser, &mut cells_buf) {
             break;
         }
         body.push(pipe_row(row, cells_buf.as_slice(), count, false, parser));

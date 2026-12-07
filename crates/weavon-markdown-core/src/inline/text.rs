@@ -558,30 +558,41 @@ pub fn join_white_space(mut xs: Vec<Inline>) -> Vec<Inline> {
     xs
 }
 
-/// Merges adjacent `Str` inlines and runs of white space in place.
+/// Returns a non-zero merge class for inline variants that Pandoc's `Inlines`
+/// monoid merges when adjacent.
+#[inline]
+pub(crate) fn inline_merge_kind(item: &Inline) -> u8 {
+    match item {
+        Inline::Str(_) => 1,
+        Inline::Space | Inline::SoftBreak | Inline::LineBreak => 2,
+        Inline::Emph(_) => 3,
+        Inline::Strong(_) => 4,
+        Inline::Underline(_) => 5,
+        Inline::Strikeout(_) => 6,
+        Inline::Superscript(_) => 7,
+        Inline::Subscript(_) => 8,
+        _ => 0,
+    }
+}
+
+/// Merges adjacent `Str` inlines, runs of white space, and adjacent matching
+/// formatting wrappers (`Emph`, `Strong`, `Underline`, `Strikeout`,
+/// `Superscript`, `Subscript`) in place.
 pub fn join_in_place(xs: &mut Vec<Inline>) {
-    // Fast scan: if no empty `Str`, no adjacent `Str`s, and no adjacent
-    // whitespace items exist, nothing needs merging.
+    // Fast scan: if no empty `Str`, no adjacent `Str`s, no adjacent
+    // whitespace items, and no adjacent matching formatting wrappers exist,
+    // nothing needs merging.
     let mut needs_work = false;
-    let mut prev_kind = 0u8; // 0 = other, 1 = Str, 2 = ws
+    let mut prev_kind = 0u8;
     for item in xs.iter() {
-        match item {
-            Inline::Str(s) => {
-                if s.is_empty() || prev_kind == 1 {
-                    needs_work = true;
-                    break;
-                }
-                prev_kind = 1;
-            }
-            Inline::Space | Inline::SoftBreak | Inline::LineBreak => {
-                if prev_kind == 2 {
-                    needs_work = true;
-                    break;
-                }
-                prev_kind = 2;
-            }
-            _ => prev_kind = 0,
+        let kind = inline_merge_kind(item);
+        if (kind == 1 && matches!(item, Inline::Str(s) if s.is_empty()))
+            || (kind != 0 && kind == prev_kind)
+        {
+            needs_work = true;
+            break;
         }
+        prev_kind = kind;
     }
     if !needs_work {
         return;
@@ -590,6 +601,15 @@ pub fn join_in_place(xs: &mut Vec<Inline>) {
     xs.dedup_by(|x, last| match (last, x) {
         (Inline::Str(a), Inline::Str(b)) => {
             a.push_str(b);
+            true
+        }
+        (Inline::Emph(a), Inline::Emph(b))
+        | (Inline::Strong(a), Inline::Strong(b))
+        | (Inline::Underline(a), Inline::Underline(b))
+        | (Inline::Strikeout(a), Inline::Strikeout(b))
+        | (Inline::Superscript(a), Inline::Superscript(b))
+        | (Inline::Subscript(a), Inline::Subscript(b)) => {
+            a.append(b);
             true
         }
         (last @ Inline::Space, x @ (Inline::SoftBreak | Inline::LineBreak)) => {
@@ -647,9 +667,19 @@ pub fn drain_merged(xs: &mut Vec<Inline>, mark: usize) -> Vec<Inline> {
         }
         if write > mark {
             let (head, tail) = xs.split_at_mut(read);
-            match (&mut head[write - 1], &tail[0]) {
+            match (&mut head[write - 1], &mut tail[0]) {
                 (Inline::Str(a), Inline::Str(b)) => {
                     a.push_str(b);
+                    read += 1;
+                    continue;
+                }
+                (Inline::Emph(a), Inline::Emph(b))
+                | (Inline::Strong(a), Inline::Strong(b))
+                | (Inline::Underline(a), Inline::Underline(b))
+                | (Inline::Strikeout(a), Inline::Strikeout(b))
+                | (Inline::Superscript(a), Inline::Superscript(b))
+                | (Inline::Subscript(a), Inline::Subscript(b)) => {
+                    a.append(b);
                     read += 1;
                     continue;
                 }
@@ -677,12 +707,19 @@ pub fn drain_merged(xs: &mut Vec<Inline>, mark: usize) -> Vec<Inline> {
     out
 }
 
-/// Merges adjacent `Str` inlines and white space, without trimming the ends.
+/// Merges adjacent `Str` inlines, white space, and matching formatting
+/// wrappers, without trimming the ends.
 pub fn merge(xs: Vec<Inline>) -> Vec<Inline> {
     let mut out: Vec<Inline> = Vec::with_capacity(xs.len());
     for x in xs {
         match (out.last_mut(), x) {
             (Some(Inline::Str(a)), Inline::Str(b)) => a.push_str(&b),
+            (Some(Inline::Emph(a)), Inline::Emph(mut b))
+            | (Some(Inline::Strong(a)), Inline::Strong(mut b))
+            | (Some(Inline::Underline(a)), Inline::Underline(mut b))
+            | (Some(Inline::Strikeout(a)), Inline::Strikeout(mut b))
+            | (Some(Inline::Superscript(a)), Inline::Superscript(mut b))
+            | (Some(Inline::Subscript(a)), Inline::Subscript(mut b)) => a.append(&mut b),
             (Some(Inline::Space), Inline::Space) => {}
             (_, Inline::Str(b)) if b.is_empty() => {}
             (_, x) => out.push(x),
