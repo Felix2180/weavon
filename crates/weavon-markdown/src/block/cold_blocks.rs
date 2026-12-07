@@ -852,9 +852,9 @@ pub(super) fn raw_tex_commands(
         kept_open = args.and_then(|(open, only)| only.then_some(open));
     }
     crate::step(parsed.len());
-    let (end, raw) = weavon_latex_reader::raw_tex_block(&parsed)?;
+    let (end, raw_len) = crate::raw_tex::block_commands(&parsed)?;
     // The raw TeX is a part of the text; it keeps the line breaks.
-    let raw = joined.get(..raw.len()).map_or(raw, Text::new);
+    let raw = Text::new(joined.get(..raw_len)?);
     let before = joined.get(..end)?;
     let line = before.matches('\n').count();
     let col = end - before.rfind('\n').map_or(0, |k| k + 1);
@@ -889,7 +889,7 @@ fn commands_reach_end(
             .map(|&b| if b == b'{' { '}' } else { ']' }),
     );
     crate::step(text.len());
-    match weavon_latex_reader::raw_tex_block(&text) {
+    match crate::raw_tex::block_commands(&text) {
         Some((end, _)) => {
             end >= text
                 .get(..parsed.len())
@@ -1145,8 +1145,13 @@ pub(super) fn tex_block_at<'t>(
         return false;
     };
     crate::step(window.len().min(64));
+    let raw = if name == "begin" {
+        weavon_latex_reader::raw_tex_inline(window)
+    } else {
+        crate::raw_tex::inline_command(window)
+    };
     matches!(
-        weavon_latex_reader::raw_tex_inline(window).map(|raw| raw.kind),
+        raw.map(|raw| raw.kind),
         Some(RawKind::Environment { math: false } | RawKind::Command(CommandClass::Block))
     )
 }

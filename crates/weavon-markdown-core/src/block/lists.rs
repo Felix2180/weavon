@@ -386,13 +386,13 @@ impl Parser {
             };
             j += 1;
             let mut prev_blank = false;
-            let mut had_blank = false;
+            let mut initial_paragraph = true;
             while let Some(line) = lines.get(j) {
                 crate::step(1);
                 if line.is_blank() {
                     item.push(line.as_empty());
                     prev_blank = true;
-                    had_blank = true;
+                    initial_paragraph = false;
                     j += 1;
                     continue;
                 }
@@ -410,6 +410,12 @@ impl Parser {
                 };
                 let ind = line.indent();
                 if ind >= content {
+                    // An indented list or definition marker ends the initial
+                    // paragraph. Later lines can continue the outer item.
+                    if initial_paragraph {
+                        let text = line.t().get(ind..).unwrap_or("");
+                        initial_paragraph = !self.list_marker_line(text, true);
+                    }
                     item.push(line.dedent(content));
                     prev_blank = false;
                     j += 1;
@@ -447,10 +453,8 @@ impl Parser {
                 if prev_blank {
                     break;
                 }
-                // A code fence or a definition marker with less indentation
-                // than the item content ends the list. After a blank line
-                // in the item, a fence is a lazy line.
-                if !had_blank
+                // A fence can interrupt the initial paragraph of a list item.
+                if initial_paragraph
                     && fence_open(line.t()).is_some()
                     && self
                         .fenced_code(

@@ -660,7 +660,16 @@ pub fn join_in_place(xs: &mut Vec<Inline>) {
         return;
     }
     // `dedup_by` gives each element with the last element that it keeps.
-    xs.dedup_by(|x, last| match (last, x) {
+    xs.dedup_by(|next, last| merge_adjacent(last, next));
+    // Only the first element can be an empty `Str`, because `dedup_by`
+    // keeps the first element. A `Str` after it merges into it.
+    if matches!(xs.first(), Some(Inline::Str(a)) if a.is_empty()) {
+        xs.remove(0);
+    }
+}
+
+fn merge_adjacent(last: &mut Inline, next: &mut Inline) -> bool {
+    match (last, next) {
         (Inline::Str(a), Inline::Str(b)) => {
             a.push_str(b);
             true
@@ -674,20 +683,16 @@ pub fn join_in_place(xs: &mut Vec<Inline>) {
             a.append(b);
             true
         }
-        (last @ Inline::Space, x @ (Inline::SoftBreak | Inline::LineBreak)) => {
+        (last @ Inline::Space, x @ (Inline::SoftBreak | Inline::LineBreak))
+        | (last @ Inline::SoftBreak, x @ Inline::LineBreak) => {
             std::mem::swap(last, x);
             true
         }
         (Inline::Space, Inline::Space)
         | (Inline::SoftBreak | Inline::LineBreak, Inline::Space)
-        | (Inline::SoftBreak, Inline::SoftBreak) => true,
+        | (Inline::SoftBreak | Inline::LineBreak, Inline::SoftBreak) => true,
         (_, Inline::Str(b)) => b.is_empty(),
         _ => false,
-    });
-    // Only the first element can be an empty `Str`, because `dedup_by`
-    // keeps the first element. A `Str` after it merges into it.
-    if matches!(xs.first(), Some(Inline::Str(a)) if a.is_empty()) {
-        xs.remove(0);
     }
 }
 
@@ -729,27 +734,9 @@ pub fn drain_merged(xs: &mut Vec<Inline>, mark: usize) -> Vec<Inline> {
         }
         if write > mark {
             let (head, tail) = xs.split_at_mut(read);
-            match (&mut head[write - 1], &mut tail[0]) {
-                (Inline::Str(a), Inline::Str(b)) => {
-                    a.push_str(b);
-                    read += 1;
-                    continue;
-                }
-                (Inline::Emph(a), Inline::Emph(b))
-                | (Inline::Strong(a), Inline::Strong(b))
-                | (Inline::Underline(a), Inline::Underline(b))
-                | (Inline::Strikeout(a), Inline::Strikeout(b))
-                | (Inline::Superscript(a), Inline::Superscript(b))
-                | (Inline::Subscript(a), Inline::Subscript(b)) => {
-                    a.append(b);
-                    read += 1;
-                    continue;
-                }
-                (Inline::Space, Inline::Space) => {
-                    read += 1;
-                    continue;
-                }
-                _ => {}
+            if merge_adjacent(&mut head[write - 1], &mut tail[0]) {
+                read += 1;
+                continue;
             }
         }
         if write != read {
@@ -771,23 +758,9 @@ pub fn drain_merged(xs: &mut Vec<Inline>, mark: usize) -> Vec<Inline> {
 
 /// Merges adjacent `Str` inlines, white space, and matching formatting
 /// wrappers, without trimming the ends.
-pub fn merge(xs: Vec<Inline>) -> Vec<Inline> {
-    let mut out: Vec<Inline> = Vec::with_capacity(xs.len());
-    for x in xs {
-        match (out.last_mut(), x) {
-            (Some(Inline::Str(a)), Inline::Str(b)) => a.push_str(&b),
-            (Some(Inline::Emph(a)), Inline::Emph(mut b))
-            | (Some(Inline::Strong(a)), Inline::Strong(mut b))
-            | (Some(Inline::Underline(a)), Inline::Underline(mut b))
-            | (Some(Inline::Strikeout(a)), Inline::Strikeout(mut b))
-            | (Some(Inline::Superscript(a)), Inline::Superscript(mut b))
-            | (Some(Inline::Subscript(a)), Inline::Subscript(mut b)) => a.append(&mut b),
-            (Some(Inline::Space), Inline::Space) => {}
-            (_, Inline::Str(b)) if b.is_empty() => {}
-            (_, x) => out.push(x),
-        }
-    }
-    out
+pub fn merge(mut xs: Vec<Inline>) -> Vec<Inline> {
+    join_in_place(&mut xs);
+    xs
 }
 
 /// The last characters and fast lookup index of the abbreviations, so that

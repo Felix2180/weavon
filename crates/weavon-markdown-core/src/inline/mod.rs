@@ -22,7 +22,9 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
-use weavon_ast::{Attr, Block, Citation, CitationMode, Format, Inline, MathType, Target, Text};
+use weavon_ast::{
+    Attr, Block, Citation, CitationMode, Format, Inline, MathType, QuoteType, Target, Text,
+};
 use weavon_core::Extension;
 
 use crate::block::{Parser, escape_uri_cow};
@@ -257,16 +259,17 @@ pub struct Inl<'p, 's> {
     /// end of a short script or of a raw TeX command does not (oracle:
     /// `*a*_b_` keeps the underscores, `\foo_b_` gives an emphasis).
     pub word_end: (usize, bool),
-    /// Bit 1: inside a single quote; bit 2: inside a double quote.
-    pub quotes: u8,
+    /// The innermost quotation determines which quote can open next.
+    pub quote: Option<QuoteType>,
     /// The shared result buffer of emphasis attempts.
     buf: Vec<Inline>,
     /// An empty list with capacity that `inline_into_buffer` reuses, so
     /// that each inline does not make a new list.
     spare: Vec<Inline>,
-    /// The number of active `seq_closing` loops. When it is above zero, the
-    /// result of an inline that runs to the end of the text is discarded.
-    closing: usize,
+    /// The current closing sequence and its inline depth.
+    sequence: Option<(MemoKey, usize)>,
+    /// The most recent successful contents of each nested quote type.
+    quote_suffixes: [Option<(MemoKey, usize)>; 2],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -962,10 +965,11 @@ impl<'p, 's> Inl<'p, 's> {
             ix,
             scripts: 0,
             word_end: (usize::MAX, false),
-            quotes: 0,
+            quote: None,
             buf,
             spare,
-            closing: 0,
+            sequence: None,
+            quote_suffixes: [None; 2],
         }
     }
 
@@ -1599,8 +1603,8 @@ impl<'s> Inl<'_, 's> {
     fn memo_flags(&self) -> u8 {
         u8::from(self.in_link)
             | (u8::from(self.scripts > 0) << 1)
-            | (u8::from(self.quotes & 1 != 0) << 2)
-            | (u8::from(self.quotes & 2 != 0) << 3)
+            | (u8::from(self.quote == Some(QuoteType::SingleQuote)) << 2)
+            | (u8::from(self.quote == Some(QuoteType::DoubleQuote)) << 3)
     }
 
     /// Parses inlines up to `stop` and returns them when the stop is found.
@@ -1620,7 +1624,20 @@ impl<'s> Inl<'_, 's> {
         // that fails does not copy its contents into this sequence.
         let mark = self.buf.len();
         let span_mark = self.p.inline_sink.as_ref().map(|sink| sink.entries.len());
-        self.closing += 1;
+        let key = self.memo_key(begin, Construct::Contents(stop));
+        let outer = self.sequence.replace((key, self.depth));
+        // Reuse a quote suffix only for a direct child of another sequence.
+        // With fewer bytes than remaining levels, depth cannot change its end.
+        let nested_quote = match (stop, outer) {
+            (Stop::SingleQuote | Stop::DoubleQuote, Some((parent, depth)))
+                if depth + 1 == self.depth
+                    && self.s.hi.saturating_sub(begin)
+                        < self.p.max_depth.saturating_sub(self.depth) =>
+            {
+                Some((usize::from(stop == Stop::DoubleQuote), parent, depth))
+            }
+            _ => None,
+        };
         let found = loop {
             if !self.p.can_read() || self.failed_before(self.i, Construct::Contents(stop)) {
                 break false;
@@ -1630,6 +1647,26 @@ impl<'s> Inl<'_, 's> {
             }
             if self.i >= self.s.len() {
                 break false;
+            }
+            // A failed outer sequence discards this quote. Skip its known
+            // suffix when the outer sequence must fail just after its closer.
+            if let Some((slot, parent, depth)) = nested_quote
+                && let Some((suffix, end)) = self.quote_suffixes[slot]
+                && self.i == suffix.at
+                && suffix.flags == key.flags
+                && self.buf.len() > mark
+                && end < self.s.hi
+                && self
+                    .ix
+                    .memo
+                    .get(&MemoKey {
+                        at: end + 1,
+                        ..parent
+                    })
+                    .is_some_and(|&d| d >= depth)
+            {
+                self.i = end;
+                break true;
             }
             visited.push(self.i);
             if self.at_limit() {
@@ -1641,8 +1678,11 @@ impl<'s> Inl<'_, 's> {
             }
             self.inline_into_buffer();
         };
-        self.closing -= 1;
+        self.sequence = outer;
         if found {
+            if let Some((slot, _, _)) = nested_quote {
+                self.quote_suffixes[slot] = Some((key, self.i));
+            }
             return Some(self.buf.drain(mark..).collect());
         }
         self.buf.truncate(mark);
@@ -1694,7 +1734,7 @@ impl<'s> Inl<'_, 's> {
         let from = self.s.next_pos(self.i);
         match self.find(Find::Ender(c, n), from) {
             Some(end) => self.literal_to(end),
-            None if self.closing > 0 => self.i = self.s.len(),
+            None if self.sequence.is_some() => self.i = self.s.len(),
             None => self.literal_to(self.s.len()),
         }
     }

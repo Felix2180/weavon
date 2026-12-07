@@ -263,13 +263,13 @@ impl<'a, 's> ColdInl<'_, 'a, 's> {
             out.push(Inline::Str("\u{201c}".into()));
             return true;
         }
-        if self.quotes & 2 != 0 {
+        if self.quote == Some(QuoteType::DoubleQuote) {
             return false;
         }
         self.i += 1;
-        self.quotes |= 2;
+        let outer = self.quote.replace(QuoteType::DoubleQuote);
         let contents = self.seq_closing(Stop::DoubleQuote);
-        self.quotes &= !2;
+        self.quote = outer;
         if let Some(contents) = contents {
             // An empty quote is not a quote: the opener is a literal mark,
             // and the next `"` is read again.
@@ -304,22 +304,18 @@ impl<'a, 's> ColdInl<'_, 'a, 's> {
         false
     }
 
-    /// Counts a bracket or a quote in the contents of a native span, outside
-    /// other delimiters, whose closer follows the contents.
     pub fn single_quote(&mut self, out: &mut Vec<Inline>) {
         let start = self.i;
         if !self.after_word()
             && !is_space(self.peek(1))
-            && !self.peek(1).is_some_and(|c| ");-?".contains(c))
             && !self.failed_before(start, Construct::Opener(Stop::SingleQuote))
-            && self.quotes & 1 == 0
+            && self.quote != Some(QuoteType::SingleQuote)
             && self.single_closer(start)
         {
             self.i += 1;
-            // A single quote cannot open inside a single quote.
-            self.quotes |= 1;
+            let outer = self.quote.replace(QuoteType::SingleQuote);
             let contents = self.seq_closing(Stop::SingleQuote);
-            self.quotes &= !1;
+            self.quote = outer;
             if let Some(contents) = contents
                 && !contents.is_empty()
             {
@@ -751,24 +747,11 @@ impl<'a, 's> ColdInl<'_, 'a, 's> {
             {
                 return false;
             }
-            // A short text first: most commands end in it. A command that
-            // fails there or reaches its end reads the long text, when a
-            // closing brace can follow.
-            let short_end = self.s.ceil_char_boundary(start + 64);
-            let short = self.slice(start, short_end);
-            let long_helps = short_end < self.s.hi && self.find(Find::Char('}'), start).is_some();
-            match weavon_latex_reader::raw_tex_inline(short) {
-                Some(raw) if raw.len < short.len() || !long_helps => (short, raw),
-                None if !long_helps => return false,
-                _ => {
-                    let long_end = self.s.ceil_char_boundary(start + RAW_TEX_WINDOW);
-                    let text = self.slice(start, long_end);
-                    let Some(raw) = weavon_latex_reader::raw_tex_inline(text) else {
-                        return false;
-                    };
-                    (text, raw)
-                }
-            }
+            let text = self.s.slice(start..self.s.hi).unwrap_or("");
+            let Some(raw) = crate::raw_tex::inline_command(text) else {
+                return false;
+            };
+            (text, raw)
         };
         if matches!(
             raw.kind,

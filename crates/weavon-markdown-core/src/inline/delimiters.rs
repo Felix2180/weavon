@@ -143,7 +143,7 @@ impl Inl<'_, '_> {
         let construct = Construct::Emphasis(c, n);
         // An emphasis that failed here before runs to the end of the text
         // again, and an active sequence then fails and discards the result.
-        if self.closing > 0 && self.failed_before(start, construct) {
+        if self.sequence.is_some() && self.failed_before(start, construct) {
             self.p.emphasis_failures += 1;
             self.i = self.s.len();
             return;
@@ -368,7 +368,7 @@ impl Inl<'_, '_> {
     }
 
     pub fn note_crossing(&mut self, crosses: bool) {
-        if crosses && self.window == Window::Element && self.closing == 0 {
+        if crosses && self.window == Window::Element && self.sequence.is_none() {
             self.p.crossing_closers += 1;
         }
     }

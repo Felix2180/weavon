@@ -23,6 +23,9 @@ mod native;
 mod native_tests;
 #[cfg(test)]
 mod perf_tests;
+mod raw_tex;
+#[cfg(test)]
+mod reader_regressions;
 #[cfg(test)]
 mod span_tests;
 mod tables;

@@ -100,9 +100,9 @@ pub(crate) fn html_tag_len(s: &str) -> Option<usize> {
     let mut rest = s.trim_start_matches('<').trim_start_matches('/');
     rest = rest.trim_start_matches(|c: char| c.is_alphanumeric() || matches!(c, '-' | ':' | '_'));
     loop {
-        rest = rest.trim_start_matches(char::is_whitespace);
-        if rest.starts_with("/>") || rest.starts_with('>') {
-            return Some(s.len() - rest.len() + if rest.starts_with('/') { 2 } else { 1 });
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
+        if rest.starts_with('>') {
+            return Some(s.len() - rest.len() + 1);
         }
         if !rest.starts_with(|c: char| c.is_alphabetic() || c == '_') {
             return None;
@@ -1247,6 +1247,15 @@ impl ColdRef<'_> {
                         )
                     {
                         return Some(i);
+                    }
+                    // An inline TeX argument can contain a block tag.
+                    // The Beamer overlay <article> is one such argument.
+                    if tex
+                        && html
+                        && let Some(raw) = crate::raw_tex::inline_command(text.get(i..)?)
+                    {
+                        i += raw.len;
+                        continue;
                     }
                     i += 2;
                 }
