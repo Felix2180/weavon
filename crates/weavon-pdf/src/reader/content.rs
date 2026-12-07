@@ -7,6 +7,7 @@
 //! sequence has `is_artifact`. A run in a sequence with `/MCID` has that
 //! marked-content identifier.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::PdfResult as Result;
@@ -232,17 +233,21 @@ pub(crate) fn interpret(
     budget: &mut Budget,
     page: &Page,
 ) -> Result<PageContent> {
-    interpret_with_dir(document, cache, budget, page, false)
+    let empty = HashMap::new();
+    interpret_with_dir(document, cache, budget, page, false, 0, &empty)
 }
 
-/// Runs the content streams of a page, using `doc_is_rtl` (from catalog
-/// `/Lang`) when resolving mixed RTL + LTR lines.
+/// Runs the content streams of a page, using explicit structure-tree
+/// `/WritingMode` per `(page, mcid)` when present and falling back to
+/// `doc_is_rtl` (from catalog `/Lang`) and alignment heuristics.
 pub(crate) fn interpret_with_dir(
     document: &mut Document<'_>,
     cache: &mut ResourceCache,
     budget: &mut Budget,
     page: &Page,
     doc_is_rtl: bool,
+    page_index: usize,
+    mcid_dirs: &HashMap<(usize, i64), bool>,
 ) -> Result<PageContent> {
     let mut interpreter = Interpreter {
         document,
@@ -287,6 +292,8 @@ pub(crate) fn interpret_with_dir(
         &interpreter.run_actual_ranges,
         page.media_box,
         doc_is_rtl,
+        page_index,
+        mcid_dirs,
     );
     Ok(interpreter.out)
 }
@@ -1492,7 +1499,12 @@ fn visual_rtl_to_logical_with_base(
                     if *cls == BidiClass::Rtl {
                         break;
                     }
-                    if *cls == BidiClass::Ltr {
+                    // UAX #9 W7: digits directly attached to an LTR token
+                    // (e.g. `X1`, `v2.0` without intervening whitespace) stay
+                    // forward inside the same LTR group, whereas a space-separated
+                    // number between LTR and RTL (e.g. `English 42 עברית`) stays
+                    // its own RTL-level group.
+                    if *cls == BidiClass::Ltr || (*cls == BidiClass::Digit && scan == end) {
                         end = scan + 1;
                     }
                     scan += 1;
@@ -1717,6 +1729,8 @@ fn normalize_rtl_runs(
     actual_ranges: &[Vec<std::ops::Range<usize>>],
     page_box: [f64; 4],
     doc_is_rtl: bool,
+    page_index: usize,
+    mcid_dirs: &HashMap<(usize, i64), bool>,
 ) {
     if !runs.iter().any(|run| run.text.chars().any(is_strong_rtl)) {
         return;
@@ -1758,10 +1772,13 @@ fn normalize_rtl_runs(
                 seg_start = seg_end;
                 continue;
             }
-            let rtl_base = {
-                let refs: Vec<&TextRun> = runs[seg_start..seg_end].iter().collect();
-                segment_is_rtl_base(&refs, page_box, doc_is_rtl)
-            };
+            let rtl_base = runs[seg_start]
+                .mcid
+                .and_then(|mcid| mcid_dirs.get(&(page_index, mcid)).copied())
+                .unwrap_or_else(|| {
+                    let refs: Vec<&TextRun> = runs[seg_start..seg_end].iter().collect();
+                    segment_is_rtl_base(&refs, page_box, doc_is_rtl)
+                });
             let seg = &mut runs[seg_start..seg_end];
             let seg_actual = actual_ranges.get(seg_start..seg_end);
             if rtl_base {
@@ -2160,7 +2177,14 @@ mod tests {
                 rtl_ordered: false,
             },
         ];
-        normalize_rtl_runs(&mut runs, &[], [0.0, 0.0, 612.0, 792.0], false);
+        normalize_rtl_runs(
+            &mut runs,
+            &[],
+            [0.0, 0.0, 612.0, 792.0],
+            false,
+            0,
+            &HashMap::new(),
+        );
         assert_eq!(runs[0].text, "مرحبا");
         assert!(runs[0].bold);
         assert_eq!(runs[1].text, "بالعالم");
@@ -2204,6 +2228,8 @@ mod tests {
             &[Vec::new()],
             [0.0, 0.0, 612.0, 792.0],
             false,
+            0,
+            &HashMap::new(),
         );
         assert_eq!(raw_runs[0].text, "(نص بين قوسين)");
 
@@ -2227,6 +2253,8 @@ mod tests {
             &actual_ranges,
             [0.0, 0.0, 612.0, 792.0],
             false,
+            0,
+            &HashMap::new(),
         );
         assert_eq!(actual_runs[0].text, "(نص بين قوسين)");
     }

@@ -117,13 +117,30 @@ pub fn read_pdf_with_fallback(
         .map(text::text_string)
         .is_some_and(|lang| content::is_rtl_lang(&lang));
     let pages = document.pages()?;
+    let page_ids: HashMap<u32, usize> = pages
+        .iter()
+        .enumerate()
+        .filter_map(|(index, page)| page.id.map(|id| (id, index)))
+        .collect();
     let mut cache = ResourceCache::default();
     let mut budget = Budget::new(shared);
+    let tree_result = tags::read_tree(&mut document, &catalog, &page_ids, &mut budget)?;
+    let mcid_dirs = match &tree_result {
+        Some(Ok(tree)) => tree.mcid_directions(),
+        _ => HashMap::new(),
+    };
     let mut contents = Vec::new();
     for (index, page) in pages.iter().enumerate() {
         shared.check_deadline()?;
-        let content =
-            content::interpret_with_dir(&mut document, &mut cache, &mut budget, page, doc_is_rtl)?;
+        let content = content::interpret_with_dir(
+            &mut document,
+            &mut cache,
+            &mut budget,
+            page,
+            doc_is_rtl,
+            index,
+            &mcid_dirs,
+        )?;
         if content.skipped_streams > 0 {
             diagnostics.push(Diagnostic::warning(
                 STREAM_SKIPPED_DIAGNOSTIC_CODE,
@@ -158,13 +175,8 @@ pub fn read_pdf_with_fallback(
         contents.push(content);
     }
 
-    let page_ids: HashMap<u32, usize> = pages
-        .iter()
-        .enumerate()
-        .filter_map(|(index, page)| page.id.map(|id| (id, index)))
-        .collect();
     let mut cells_left = max_cells;
-    let tagged = match tags::read_tree(&mut document, &catalog, &page_ids, &mut budget)? {
+    let tagged = match tree_result {
         Some(Ok(tree)) => {
             if tree.dropped_text > 0 {
                 diagnostics.push(Diagnostic::warning(

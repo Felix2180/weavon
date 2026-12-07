@@ -3005,6 +3005,31 @@ fn round_trip_preserves_mixed_rtl_and_ltr_logical_order() {
         );
     }
 
+    // 4c. Left-aligned RTL paragraph (`lang: he`, `dir: rtl`, `p { text-align: left }`)
+    // preserves logical order (`English שלום`) via structure `/WritingMode /RlTb`.
+    {
+        let mut meta = Meta::default();
+        meta.0
+            .insert("lang".into(), MetaValue::MetaString("he".into()));
+        meta.0
+            .insert("dir".into(), MetaValue::MetaString("rtl".into()));
+        let doc = Pandoc {
+            meta,
+            blocks: vec![Block::Para(words("English שלום"))],
+        };
+        let opts = EmbeddedPdfOptions {
+            css: Some("p { text-align: left; }".into()),
+            ..EmbeddedPdfOptions::default()
+        };
+        let mut ctx = Context::pure();
+        let pdf = write_embedded_pdf(&doc, &opts, &mut ctx).unwrap();
+        let (parsed, _) = read(&pdf);
+        assert_eq!(
+            weavon_core::shared::stringify_blocks(&parsed.blocks).as_str(),
+            "English שלום"
+        );
+    }
+
     // 5. Synthetic untagged PDF with out-of-order visual runs on an RTL mixed line
     // (`English`, `42`, `עברית`) verifies `reader/layout.rs` span reordering too.
     let to_unicode = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap \

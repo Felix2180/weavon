@@ -38,6 +38,9 @@ pub(crate) struct Elem {
     alt: Option<String>,
     col_span: i64,
     row_span: i64,
+    /// Explicit PDF/UA `/O /Layout /WritingMode` direction (`Some(true)` for
+    /// `/RlTb`, `Some(false)` for `/LrTb`).
+    writing_mode_rtl: Option<bool>,
     kids: Vec<Node>,
 }
 
@@ -110,6 +113,34 @@ pub(crate) struct Tree {
     /// The number of alternate texts and link targets that the reader
     /// dropped because the text budget was used up.
     pub(crate) dropped_text: usize,
+}
+
+impl Tree {
+    /// Collects explicit `/O /Layout /WritingMode` directions inherited by each
+    /// marked-content `(page, mcid)` leaf in the structure tree.
+    pub(crate) fn mcid_directions(&self) -> HashMap<(usize, i64), bool> {
+        let mut out = HashMap::new();
+        let mut stack: Vec<(&[Node], Option<bool>)> = vec![(&self.nodes, None)];
+        while let Some((nodes, inherited)) = stack.pop() {
+            for node in nodes {
+                match node {
+                    Node::Elem(elem) => {
+                        let dir = elem.writing_mode_rtl.or(inherited);
+                        if !elem.kids.is_empty() {
+                            stack.push((&elem.kids, dir));
+                        }
+                    }
+                    Node::Content { page, mcid } => {
+                        if let Some(rtl) = inherited {
+                            out.entry((*page, *mcid)).or_insert(rtl);
+                        }
+                    }
+                    Node::Annot(_) => {}
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Reads the structure tree. Returns `None` when the file has no tree,
@@ -258,7 +289,7 @@ impl Walker<'_, '_> {
                 self.text(&actual)
             }
         };
-        let (col_span, row_span) = self.spans(dict)?;
+        let (col_span, row_span, writing_mode_rtl) = self.spans_and_dir(dict)?;
         let kids = match dict.get("K") {
             Some(kids) => self.kids(kids, page, depth + 1)?,
             None => Vec::new(),
@@ -268,11 +299,12 @@ impl Walker<'_, '_> {
             alt,
             col_span,
             row_span,
+            writing_mode_rtl,
             kids,
         })))
     }
 
-    fn spans(&mut self, dict: &Dict) -> Walk<(i64, i64)> {
+    fn spans_and_dir(&mut self, dict: &Dict) -> Walk<(i64, i64, Option<bool>)> {
         let attributes = self.document.lookup(dict, "A")?;
         let mut dicts = Vec::new();
         match attributes {
@@ -293,7 +325,15 @@ impl Walker<'_, '_> {
                 .unwrap_or(1)
                 .clamp(1, 1000)
         };
-        Ok((get("ColSpan"), get("RowSpan")))
+        let writing_mode_rtl =
+            dicts.iter().find_map(
+                |dict| match dict.get("WritingMode").and_then(Object::as_name) {
+                    Some("RlTb") => Some(true),
+                    Some("LrTb") => Some(false),
+                    _ => None,
+                },
+            );
+        Ok((get("ColSpan"), get("RowSpan"), writing_mode_rtl))
     }
 
     /// Follows `/RoleMap` to a standard structure type. The result is an

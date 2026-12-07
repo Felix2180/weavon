@@ -149,6 +149,23 @@ impl Tagger {
         }
     }
 
+    /// Records the PDF/UA standard Layout `/WritingMode` (`/RlTb` or `/LrTb`) on
+    /// `id` when no custom structure attributes have been set yet.
+    pub(super) fn set_writing_mode(&mut self, id: usize, rtl: bool) {
+        if let Some(elem) = self.elems.get_mut(id)
+            && elem.attributes.is_none()
+        {
+            elem.attributes = Some(
+                if rtl {
+                    "/O /Layout /WritingMode /RlTb"
+                } else {
+                    "/O /Layout /WritingMode /LrTb"
+                }
+                .to_owned(),
+            );
+        }
+    }
+
     /// Makes the content that follows artifact content until the matching
     /// [`Tagger::end_artifact`].
     pub(super) fn begin_artifact(&mut self) {

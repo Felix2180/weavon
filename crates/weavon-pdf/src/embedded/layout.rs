@@ -3262,6 +3262,13 @@ impl<'d> Layout<'d, '_> {
             Align::Right | Align::End => (w - line.width).max(0.0),
         };
         let page = self.page_index();
+        if !self.tags.is_artifact()
+            && (line.base_dir == Direction::Rtl
+                || line.segs.iter().any(|seg| seg.text.chars().any(is_rtl)))
+        {
+            self.tags
+                .set_writing_mode(self.tags.top(), line.base_dir == Direction::Rtl);
+        }
         let pill_z = self.frame_z + self.frames.len() + 1;
         let mut areas: Vec<(usize, f64, f64)> = Vec::new();
         let mut active_tz = 100.0f64;
