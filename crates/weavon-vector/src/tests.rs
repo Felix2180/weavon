@@ -1434,3 +1434,103 @@ fn svg_inline_tspan_nested_tspan_whitespace_and_descendant_css_rules() {
         .count();
     assert!(non_empty > 50, "expected rendered SVG text pixels");
 }
+
+#[test]
+fn pdf_linear_gradient_bands_follow_transformed_gradient_space() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="40">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff0000"/>
+      <stop offset="1" stop-color="#0000ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="200" height="40" fill="url(#g)"/>
+</svg>"##;
+    let (scene, _) = parse_svg(svg, &SvgLimits::default()).unwrap();
+    let mut ops = String::new();
+    emit_pdf(&scene, &mut ops, None).unwrap();
+
+    let mut band_quads = Vec::new();
+    let mut cur_rgb = [0.0_f64; 3];
+    for line in ops.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() == 4 && parts[3] == "rg" {
+            cur_rgb = [
+                parts[0].parse().unwrap(),
+                parts[1].parse().unwrap(),
+                parts[2].parse().unwrap(),
+            ];
+        } else if parts.len() == 14
+            && parts[2] == "m"
+            && parts[5] == "l"
+            && parts[8] == "l"
+            && parts[11] == "l"
+            && parts[12] == "h"
+            && parts[13] == "f"
+        {
+            let p = |i: usize| -> (f64, f64) {
+                (parts[i].parse().unwrap(), parts[i + 1].parse().unwrap())
+            };
+            band_quads.push((cur_rgb, [p(0), p(3), p(6), p(9)]));
+        }
+    }
+    assert!(!band_quads.is_empty(), "expected gradient bands in PDF ops");
+
+    // In objectBoundingBox space, iso-color lines for (0,0)->(1,1) have slope -1;
+    // scaled to 200x40, their slope in user space is -40/200 = -0.2.
+    let (_, [p0, _, _, p3]) = band_quads[0];
+    let iso_slope = (p3.1 - p0.1) / (p3.0 - p0.0);
+    assert!(
+        (iso_slope - (-0.2)).abs() < 1e-3,
+        "expected iso-color edge slope -0.2, got {iso_slope} (p0={p0:?}, p3={p3:?})"
+    );
+
+    let point_in_quad = |pt: (f64, f64), q: [(f64, f64); 4]| -> bool {
+        let mut sign = 0.0_f64;
+        for i in 0..4 {
+            let a = q[i];
+            let b = q[(i + 1) % 4];
+            let cross = (b.0 - a.0) * (pt.1 - a.1) - (b.1 - a.1) * (pt.0 - a.0);
+            if cross.abs() > 1e-9 {
+                if sign == 0.0 {
+                    sign = cross.signum();
+                } else if cross.signum() != sign {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+
+    // Both opposite corners (199, 1) and (1, 39) lie near the t=0.5 diagonal,
+    // so both must sample purple (red ~= blue) matching the rasterizer.
+    for corner in [(199.0, 1.0), (1.0, 39.0)] {
+        let (rgb, _) = band_quads
+            .iter()
+            .find(|(_, q)| point_in_quad(corner, *q))
+            .unwrap_or_else(|| panic!("no gradient band covered corner {corner:?}"));
+        assert!(
+            (rgb[0] - rgb[2]).abs() < 0.15,
+            "corner {corner:?} expected balanced purple near t=0.5, got rgb={rgb:?}"
+        );
+    }
+
+    // Extreme coordinates whose squared gradient length overflows f64 must fall back
+    // cleanly to a solid fill without emitting NaN/degenerate quads.
+    let overflow_svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+  <defs>
+    <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="1e200" y2="0">
+      <stop offset="0" stop-color="#ff0000"/>
+      <stop offset="1" stop-color="#0000ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="20" height="20" fill="url(#g)"/>
+</svg>"##;
+    let (overflow_scene, _) = parse_svg(overflow_svg, &SvgLimits::default()).unwrap();
+    let mut overflow_ops = String::new();
+    emit_pdf(&overflow_scene, &mut overflow_ops, None).unwrap();
+    assert!(
+        overflow_ops.contains("0 0 20 20 re f\n"),
+        "expected solid rect fallback for overflowing gradient length, got:\n{overflow_ops}"
+    );
+}

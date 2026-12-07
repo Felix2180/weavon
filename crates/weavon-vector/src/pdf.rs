@@ -431,10 +431,8 @@ fn emit_linear_gradient_fill(
         GradientUnits::UserSpaceOnUse => Transform::identity(),
     };
     let g_xform = obb.multiply(grad.transform);
-    let (p1x, p1y) = g_xform.apply(grad.x1, grad.y1);
-    let (p2x, p2y) = g_xform.apply(grad.x2, grad.y2);
-    let dx = p2x - p1x;
-    let dy = p2y - p1y;
+    let dx = grad.x2 - grad.x1;
+    let dy = grad.y2 - grad.y1;
     let len_sq = dx * dx + dy * dy;
 
     out.push_str("q\n");
@@ -444,7 +442,7 @@ fn emit_linear_gradient_fill(
         FillRule::EvenOdd => "W* n\n",
     });
 
-    if len_sq <= 1e-12 {
+    let solid_fallback = |out: &mut Content<'_>, gstates: Option<&mut GStateTable>| {
         let c = sample_gradient_stops(&grad.stops, 0.0, grad.spread);
         if let Some(gs) = gstates {
             let fa = (fill_opacity * (f64::from(c.a) / 255.0)) as f32;
@@ -453,8 +451,15 @@ fn emit_linear_gradient_fill(
         write_fill_rgb(out, c);
         write_rect_fill(out, min_x, min_y, max_x - min_x, max_y - min_y);
         out.push_str("Q\n");
+    };
+
+    let inv = (len_sq.is_finite() && len_sq > 1e-18)
+        .then(|| g_xform.inverse())
+        .flatten();
+    let Some(inv) = inv else {
+        solid_fallback(out, gstates);
         return;
-    }
+    };
 
     let len = len_sq.sqrt();
     let ux = dx / len;
@@ -462,7 +467,7 @@ fn emit_linear_gradient_fill(
     let nx = -uy;
     let ny = ux;
 
-    // Project bbox corners onto gradient axis and perpendicular axis.
+    // Project bbox corners into gradient space onto the gradient axis and its perpendicular.
     let corners = [
         (min_x, min_y),
         (max_x, min_y),
@@ -474,8 +479,9 @@ fn emit_linear_gradient_fill(
     let mut s_min = f64::INFINITY;
     let mut s_max = f64::NEG_INFINITY;
     for &(cx, cy) in &corners {
-        let rx = cx - p1x;
-        let ry = cy - p1y;
+        let (gx, gy) = inv.apply(cx, cy);
+        let rx = gx - grad.x1;
+        let ry = gy - grad.y1;
         let t = (rx * ux + ry * uy) / len;
         let s = rx * nx + ry * ny;
         t_min = t_min.min(t);
@@ -483,12 +489,24 @@ fn emit_linear_gradient_fill(
         s_min = s_min.min(s);
         s_max = s_max.max(s);
     }
-    let pad = 1.0;
+    let t_span = t_max - t_min;
+    let s_span = s_max - s_min;
+    let pad = s_span.max(1.0) * 0.05;
     s_min -= pad;
     s_max += pad;
+    if !t_min.is_finite()
+        || !t_max.is_finite()
+        || !t_span.is_finite()
+        || !s_min.is_finite()
+        || !s_max.is_finite()
+        || !s_span.is_finite()
+    {
+        solid_fallback(out, gstates);
+        return;
+    }
 
     const BANDS: usize = 32;
-    let span = (t_max - t_min).max(1e-6);
+    let span = t_span.max(1e-6);
     let mut cur_alpha = 10_000_u16;
     for i in 0..BANDS {
         let t0 = t_min + span * (i as f64 / BANDS as f64);
@@ -505,18 +523,23 @@ fn emit_linear_gradient_fill(
         }
         write_fill_rgb(out, c);
 
-        let ax = p1x + ux * (t0 * len);
-        let ay = p1y + uy * (t0 * len);
-        let bx = p1x + ux * (t1 * len);
-        let by = p1y + uy * (t1 * len);
+        let ax = grad.x1 + ux * (t0 * len);
+        let ay = grad.y1 + uy * (t0 * len);
+        let bx = grad.x1 + ux * (t1 * len);
+        let by = grad.y1 + uy * (t1 * len);
 
-        write_pt(out, ax + nx * s_min, ay + ny * s_min);
+        let (x0, y0) = g_xform.apply(ax + nx * s_min, ay + ny * s_min);
+        let (x1, y1) = g_xform.apply(bx + nx * s_min, by + ny * s_min);
+        let (x2, y2) = g_xform.apply(bx + nx * s_max, by + ny * s_max);
+        let (x3, y3) = g_xform.apply(ax + nx * s_max, ay + ny * s_max);
+
+        write_pt(out, x0, y0);
         out.push_str(" m ");
-        write_pt(out, bx + nx * s_min, by + ny * s_min);
+        write_pt(out, x1, y1);
         out.push_str(" l ");
-        write_pt(out, bx + nx * s_max, by + ny * s_max);
+        write_pt(out, x2, y2);
         out.push_str(" l ");
-        write_pt(out, ax + nx * s_max, ay + ny * s_max);
+        write_pt(out, x3, y3);
         out.push_str(" l h f\n");
     }
     out.push_str("Q\n");
