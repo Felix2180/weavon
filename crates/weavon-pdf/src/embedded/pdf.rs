@@ -186,7 +186,7 @@ pub(crate) fn push_num(out: &mut String, value: f64) {
         out.push('0');
         return;
     }
-    let scaled = (value * 100.0).round();
+    let scaled = (value.clamp(-Num::LIMIT, Num::LIMIT) * 100.0).round();
     if scaled == 0.0 {
         out.push('0');
         return;
@@ -1740,11 +1740,24 @@ mod tests {
 
     #[test]
     fn numbers_that_are_not_finite_stay_valid_pdf_syntax() {
-        assert_eq!(Num(f64::INFINITY).to_string(), "0");
-        assert_eq!(Num(f64::NEG_INFINITY).to_string(), "0");
-        assert_eq!(Num(f64::NAN).to_string(), "0");
-        assert_eq!(Num(1e308).to_string(), "1000000000");
-        assert_eq!(Num(-1e308).to_string(), "-1000000000");
+        let cases = [
+            (f64::INFINITY, "0"),
+            (f64::NEG_INFINITY, "0"),
+            (f64::NAN, "0"),
+            (1e308, "1000000000"),
+            (-1e308, "-1000000000"),
+            (1e9 + 50.0, "1000000000"),
+            (-(1e9 + 50.0), "-1000000000"),
+            (-0.001, "0"),
+            (12.345, "12.35"),
+            (0.5, "0.5"),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(Num(value).to_string(), expected, "Num({value})");
+            let mut buf = String::new();
+            push_num(&mut buf, value);
+            assert_eq!(buf, expected, "push_num({value})");
+        }
     }
 
     #[test]

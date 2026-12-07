@@ -1,4 +1,4 @@
-use mlua::Value;
+use mlua::{FromLua, Value};
 use weavon_ast::SortCold as _;
 use weavon_core::{Extensions, HtmlMathMethod, ReaderOptions, Text, WriterOptions};
 
@@ -212,28 +212,10 @@ fn extensions(cx: &Cx, value: &Value) -> Peek<(Extensions, Vec<Text>)> {
 fn math_method(cx: &Cx, value: &Value) -> Peek<HtmlMathMethod> {
     let (name, url) = match value {
         Value::Table(table) => {
-            let method = match crate::push::raw_get_value(table, "method")? {
-                Value::String(s) => s.text().into_string(),
-                other => {
-                    return Err(mlua::Error::FromLuaConversionError {
-                        from: other.type_name(),
-                        to: "String".to_owned(),
-                        message: None,
-                    }
-                    .into());
-                }
-            };
+            let method = String::from_lua(crate::push::raw_get_value(table, "method")?, cx.lua)?;
             let url = match crate::push::raw_get_value(table, "url")? {
                 Value::Nil => String::new(),
-                Value::String(s) => s.text().into_string(),
-                other => {
-                    return Err(mlua::Error::FromLuaConversionError {
-                        from: other.type_name(),
-                        to: "Option<String>".to_owned(),
-                        message: None,
-                    }
-                    .into());
-                }
+                other => String::from_lua(other, cx.lua)?,
             };
             (method, url)
         }

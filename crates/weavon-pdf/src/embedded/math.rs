@@ -435,7 +435,9 @@ fn draw_vector_symbol(
     push_pdf_op_sp(out, &[r, g, b], "rg");
     push_pdf_op_sp(out, &[lw], "w 1 J 1 j");
     let mut i = 0;
-    let u = |idx: usize| f64::from(ops[idx]) * 0.001;
+    // Divide by exact 1000.0 (not `* 0.001`) so IEEE 754 single rounding
+    // reproduces exact decimal literals like `0.35_f64` with zero drift.
+    let u = |idx: usize| f64::from(ops[idx]) / 1000.0;
     while i < ops.len() {
         match ops[i] {
             OP_M => {
@@ -1123,6 +1125,23 @@ mod tests {
             has_bold_italic,
             "expected bold-italic A for \\mathbfit: {:?}",
             boldit_list.items
+        );
+    }
+
+    #[test]
+    fn vector_nabla_at_4_1pt_matches_exact_decimal_rounding() {
+        let mut out = String::new();
+        assert!(draw_vector_symbol(
+            &mut out,
+            '\u{2207}',
+            (0.0, 0.0),
+            4.1,
+            [0.0; 3],
+            true,
+        ));
+        assert!(
+            out.contains("0.33 2.62 m 2.54 2.62 l 1.43 0.16 l h S "),
+            "unexpected nabla path at 4.1pt: {out}"
         );
     }
 }

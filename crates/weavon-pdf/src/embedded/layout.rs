@@ -9497,9 +9497,6 @@ fn div_style_with_base(mut rule: BoxRule, attr: &Attr, body_size: f64) -> DivSty
         match lower.as_str() {
             "style" => decls.extend(css::declarations(value)),
             "dir" => decls.push(("direction".to_owned(), value.to_string())),
-            "border" if matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "yes") => {
-                decls.push(("border".to_owned(), "0.75pt solid #d6dbe3".to_owned()));
-            }
             "color" | "background" | "background-color" | "border" | "border-color"
             | "border-width" | "padding" | "border-radius" | "width" | "gap" | "column-gap"
             | "row-gap" => {
@@ -10072,6 +10069,56 @@ mod tests {
         assert_eq!(style.fill, None);
         assert_eq!(style.text.color, None);
         assert_eq!(style.border, None);
+    }
+
+    #[test]
+    fn div_border_shorthand_uses_default_stroke_and_overrides_prior_longhands() {
+        let solid = div_style(&Attr::new(
+            "",
+            vec![],
+            vec![("style".into(), "border: solid".into())],
+        ));
+        assert_eq!(solid.border, Some((CODE_BORDER, 0.75)));
+
+        let bool_attr = div_style(&Attr::new(
+            "",
+            vec![],
+            vec![("border".into(), "true".into())],
+        ));
+        assert_eq!(bool_attr.border, Some((CODE_BORDER, 0.75)));
+
+        let override_zero = div_style(&Attr::new(
+            "",
+            vec![],
+            vec![(
+                "style".into(),
+                "border-width: 0; border: 1pt solid red".into(),
+            )],
+        ));
+        assert_eq!(override_zero.border, Some(([1.0, 0.0, 0.0], 1.0)));
+
+        let override_color_and_width = div_style(&Attr::new(
+            "",
+            vec![],
+            vec![(
+                "style".into(),
+                "border-color: blue; border-width: 4pt; border: solid".into(),
+            )],
+        ));
+        assert_eq!(override_color_and_width.border, Some((CODE_BORDER, 0.75)));
+
+        let longhand_after_shorthand = div_style(&Attr::new(
+            "",
+            vec![],
+            vec![(
+                "style".into(),
+                "border: 1pt solid red; border-width: 2pt; border-color: #0000ff".into(),
+            )],
+        ));
+        assert_eq!(
+            longhand_after_shorthand.border,
+            Some(([0.0, 0.0, 1.0], 2.0))
+        );
     }
 
     #[test]

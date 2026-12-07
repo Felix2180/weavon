@@ -371,7 +371,7 @@ pub(super) struct BoxRule {
     pub(super) width: Option<FlexBasis>,
     pub(super) min_width: Option<f64>,
     pub(super) fill: Option<Rgb>,
-    pub(super) border: Option<Option<(Rgb, f64)>>,
+    pub(super) border: Option<Option<(Option<Rgb>, f64)>>,
     pub(super) border_color: Option<Rgb>,
     pub(super) border_width: Option<f64>,
     pub(super) border_radius: Option<f64>,
@@ -415,9 +415,6 @@ impl BoxRule {
             width,
             min_width,
             fill,
-            border,
-            border_color,
-            border_width,
             border_radius,
             pad_y,
             pad_x,
@@ -433,6 +430,20 @@ impl BoxRule {
             string_set,
             direction
         );
+        if other.border.is_some() {
+            self.border = other.border;
+            self.border_color = None;
+            self.border_width = None;
+        }
+        if other.border_color.is_some() {
+            self.border_color = other.border_color;
+        }
+        if let Some(w) = other.border_width {
+            self.border_width = Some(w);
+            if w > 0.0 && other.border.is_none() && self.border == Some(None) {
+                self.border = None;
+            }
+        }
         self.underline |= other.underline;
         self.strike |= other.strike;
     }
@@ -450,9 +461,9 @@ impl BoxRule {
         if self.border_width == Some(0.0) {
             return None;
         }
-        let (base_c, base_w) = base.unwrap_or((default_color, 0.75));
+        let (base_c, base_w) = base.unwrap_or((None, 0.75));
         Some((
-            self.border_color.unwrap_or(base_c),
+            self.border_color.or(base_c).unwrap_or(default_color),
             self.border_width.unwrap_or(base_w).clamp(0.25, 6.0),
         ))
     }
@@ -1205,12 +1216,14 @@ fn apply_margin_box(mbox: &mut MarginBoxRule, decls: &[(String, String)]) {
             "text-align" => mbox.text_align = Align::parse(value).or(mbox.text_align),
             "border-top" => {
                 if let Some(parsed) = parse_border_value(value) {
-                    mbox.border_top = Some(parsed);
+                    mbox.border_top =
+                        Some(parsed.map(|(c, w)| (c.unwrap_or([0.78, 0.80, 0.84]), w)));
                 }
             }
             "border-bottom" => {
                 if let Some(parsed) = parse_border_value(value) {
-                    mbox.border_bottom = Some(parsed);
+                    mbox.border_bottom =
+                        Some(parsed.map(|(c, w)| (c.unwrap_or([0.78, 0.80, 0.84]), w)));
                 }
             }
             _ => {}
@@ -1804,10 +1817,8 @@ pub(super) fn parse_box_declarations(decls: &[(String, String)], out: &mut BoxRu
             "border" => {
                 if let Some(parsed) = parse_border_value(value) {
                     out.border = Some(parsed);
-                    if parsed.is_none() {
-                        out.border_color = None;
-                        out.border_width = None;
-                    }
+                    out.border_color = None;
+                    out.border_width = None;
                 }
             }
             "border-color" => {
@@ -1832,7 +1843,7 @@ pub(super) fn parse_box_declarations(decls: &[(String, String)], out: &mut BoxRu
                 if matches!(lower.as_str(), "none" | "hidden") {
                     out.border = Some(None);
                 } else if !lower.is_empty() && matches!(out.border, None | Some(None)) {
-                    out.border = Some(Some(([0.78, 0.80, 0.84], 0.75)));
+                    out.border = Some(Some((None, 0.75)));
                 }
             }
             "border-radius" => {
@@ -2296,7 +2307,7 @@ pub(super) fn split_tokens(value: &str) -> Vec<&str> {
     out
 }
 
-fn parse_border_value(value: &str) -> Option<Option<(Rgb, f64)>> {
+fn parse_border_value(value: &str) -> Option<Option<(Option<Rgb>, f64)>> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return None;
@@ -2304,6 +2315,9 @@ fn parse_border_value(value: &str) -> Option<Option<(Rgb, f64)>> {
     let lower = trimmed.to_ascii_lowercase();
     if matches!(lower.as_str(), "none" | "hidden" | "false") {
         return Some(None);
+    }
+    if matches!(lower.as_str(), "true" | "yes") {
+        return Some(Some((None, 0.75)));
     }
     let mut width: Option<f64> = None;
     let mut color: Option<Rgb> = None;
@@ -2350,8 +2364,7 @@ fn parse_border_value(value: &str) -> Option<Option<(Rgb, f64)>> {
         return None;
     }
     let w = width.unwrap_or(0.75).clamp(0.25, 6.0);
-    let c = color.unwrap_or([0.78, 0.80, 0.84]);
-    Some(Some((c, w)))
+    Some(Some((color, w)))
 }
 
 pub(super) fn parse_padding_value(value: &str) -> Option<(f64, f64)> {
@@ -2458,9 +2471,15 @@ pub(super) fn inline_style(style: &str) -> InlineStyle {
     for (name, value) in declarations(style) {
         let lower = value.to_ascii_lowercase();
         match name.as_str() {
-            "color" => out.color = parse_color(&value),
+            "color" => {
+                if let Some(color) = parse_color(&value) {
+                    out.color = Some(color);
+                }
+            }
             "background" | "background-color" => {
-                out.background = split_tokens(&value).into_iter().find_map(parse_color);
+                if let Some(color) = split_tokens(&value).into_iter().find_map(parse_color) {
+                    out.background = Some(color);
+                }
             }
             "font-weight" => {
                 out.bold = Some(
@@ -2920,5 +2939,17 @@ mod tests {
         let huge = sheet.resolve_box("div", &Attr::new("", vec!["huge".into()], vec![]), &[]);
         assert_eq!(huge.flex_grow, Some(MAX_FLEX_FACTOR));
         assert_eq!(huge.flex_shrink, Some(MAX_FLEX_FACTOR));
+    }
+
+    #[test]
+    fn inline_style_preserves_valid_colors_when_later_declaration_is_invalid() {
+        let style = inline_style(
+            "color: red; color: bogus; background-color: #00ff00; background-color: nope",
+        );
+        assert_eq!(style.color, parse_color("red"));
+        assert_eq!(style.background, parse_color("#00ff00"));
+
+        let bg_shorthand = inline_style("background: blue; background: invalid");
+        assert_eq!(bg_shorthand.background, parse_color("blue"));
     }
 }

@@ -80,8 +80,44 @@ pub(crate) fn state_index() -> &'static str {
     chunk_at(7)
 }
 
+/// Splits `meta_tables.txt` on `---` separator lines, tolerating both LF and
+/// CRLF line endings without allocating.
+fn split_meta_table_part(text: &str, index: usize) -> &str {
+    let bytes = text.as_bytes();
+    let mut current = 0usize;
+    let mut start = 0usize;
+    let mut pos = 0usize;
+    while pos <= bytes.len() {
+        let line_end = bytes[pos..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(bytes.len(), |off| pos + off);
+        let trimmed_end = if line_end > pos && bytes[line_end - 1] == b'\r' {
+            line_end - 1
+        } else {
+            line_end
+        };
+        if &text[pos..trimmed_end] == "---" {
+            if current == index {
+                return text[start..pos].trim_end_matches(['\r', '\n']);
+            }
+            current += 1;
+            start = (line_end + 1).min(bytes.len());
+        }
+        if line_end == bytes.len() {
+            break;
+        }
+        pos = line_end + 1;
+    }
+    if current == index {
+        text[start..].trim_end_matches(['\r', '\n'])
+    } else {
+        ""
+    }
+}
+
 fn meta_table_part(index: usize) -> &'static str {
-    chunk_at(8).split("\n---\n").nth(index).unwrap_or_default()
+    split_meta_table_part(chunk_at(8), index)
 }
 
 /// Packed `Object` type specs table.
@@ -132,11 +168,15 @@ mod tests {
             ("src/cli.lua", cli()),
             ("lpeg-1.1.0/re.lua", re()),
             ("src/sandbox.lua", sandbox()),
+            ("src/restrict.lua", restrict()),
+            ("src/no_finalizers.lua", no_finalizers()),
+            ("src/state_index.lua", state_index()),
         ];
         for (path, chunk) in chunks {
             let source = std::fs::read_to_string(root.join(path)).unwrap_or_default();
             assert!(!source.is_empty(), "{path}");
             assert!(!chunk.is_empty(), "{path}");
+            assert!(!chunk.contains('\r'), "{path} must normalize CRLF");
             assert!(chunk.len() <= source.len(), "{path}");
             assert_eq!(
                 chunk.bytes().filter(|&b| b == b'\n').count(),
@@ -144,5 +184,43 @@ mod tests {
                 "{path} line count"
             );
         }
+    }
+
+    #[test]
+    fn meta_tables_parse_all_seven_sections_with_crlf() {
+        let embedded = [
+            type_specs(),
+            constructors(),
+            constants(),
+            state_keys(),
+            lookup_order(),
+            reader_names(),
+            writer_names(),
+        ];
+        for (i, part) in embedded.iter().enumerate() {
+            assert!(!part.is_empty(), "embedded section {i} must not be empty");
+            assert!(
+                !part.contains('\r'),
+                "embedded section {i} must not contain CR"
+            );
+        }
+        assert_eq!(meta_table_part(7), "");
+
+        let raw_lf = chunk_at(8);
+        let crlf = raw_lf.replace('\n', "\r\n");
+        let parsed: Vec<&str> = (0..7).map(|i| split_meta_table_part(&crlf, i)).collect();
+        assert_eq!(
+            parsed[0].lines().collect::<Vec<_>>(),
+            embedded[0].lines().collect::<Vec<_>>(),
+            "type_specs lines must match under CRLF"
+        );
+        for i in 1..7 {
+            assert_eq!(parsed[i], embedded[i], "section {i} mismatch under CRLF");
+            assert!(
+                !parsed[i].contains('\r'),
+                "section {i} must not leak trailing CR under CRLF"
+            );
+        }
+        assert_eq!(split_meta_table_part(&crlf, 7), "");
     }
 }

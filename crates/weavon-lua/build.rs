@@ -164,14 +164,36 @@ fn find_long_bracket_close(src: &[u8], mut pos: usize, eqs: usize) -> Option<usi
     None
 }
 
-/// Writes `$OUT_DIR/chunks.zlib` with all Lua sources concatenated after u32 lengths.
+/// Normalizes CRLF (`\r\n`) and lone CR (`\r`) line endings to LF (`\n`) so
+/// bundled Lua scripts and `meta_tables.txt` are byte-identical on Windows
+/// checkouts with `core.autocrlf=true`.
+fn normalize_line_endings(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' {
+            out.push(b'\n');
+            if bytes.get(i + 1) == Some(&b'\n') {
+                i += 2;
+            } else {
+                i += 1;
+            }
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Writes `$OUT_DIR/chunks.bwt` with all Lua sources concatenated after u32 lengths.
 fn compress_lua_sources() -> std::io::Result<()> {
     let out =
         PathBuf::from(std::env::var_os("OUT_DIR").ok_or_else(|| io_other("OUT_DIR is missing"))?);
     let mut bundle = Vec::new();
     for path in LUA_SOURCES {
         println!("cargo:rerun-if-changed={path}");
-        let raw = std::fs::read(path)?;
+        let raw = normalize_line_endings(&std::fs::read(path)?);
         // `re.lua` is loaded without a chunk name, so Lua's error prefix quotes its
         // first line (`[string "--..."]`); keep line 1 intact when a file starts with `--`.
         let mut source = minify_lua(&raw);
@@ -186,7 +208,7 @@ fn compress_lua_sources() -> std::io::Result<()> {
         bundle.extend_from_slice(&source);
     }
     println!("cargo:rerun-if-changed=src/meta_tables.txt");
-    let meta_tables = std::fs::read("src/meta_tables.txt")?;
+    let meta_tables = normalize_line_endings(&std::fs::read("src/meta_tables.txt")?);
     let len = u32::try_from(meta_tables.len()).map_err(std::io::Error::other)?;
     bundle.extend_from_slice(&len.to_le_bytes());
     bundle.extend_from_slice(&meta_tables);
