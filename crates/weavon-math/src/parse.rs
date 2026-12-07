@@ -406,8 +406,20 @@ impl Parser {
                 Some('\\') if self.at_word("allowbreak") => self.pos += 11,
                 Some('\\') if self.at_word("label") || self.at_word("tag") => {
                     let start = self.pos;
-                    self.pos += if self.at_word("tag") { 4 } else { 6 };
-                    if self.raw_group().is_err() {
+                    let is_tag = self.at_word("tag");
+                    self.pos += if is_tag { 4 } else { 6 };
+                    let starred = if is_tag {
+                        self.skip_plain_space();
+                        if self.peek() == Some('*') {
+                            self.pos += 1;
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if (starred && self.peek() != Some('{')) || self.raw_group().is_err() {
                         self.pos = start;
                         return;
                     }

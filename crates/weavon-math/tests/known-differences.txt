@@ -225,8 +225,6 @@ inline	D	\\sum_{\\operatorname{\\mathrm{a\\sin}}}f(x)
 inline	D	\\sum_{\\operatorname{\\text{a b}}}f(x)
 inline	D	\\sum_{\\operatorname{a\\hat{x}}}f(x)
 inline	D	\\sum_{\\operatorname{a_b}}f(x)
-inline	D	\\tag*{1}x
-inline	D	\\tag*{a}
 inline	D	\\textbf{a\\  %c\nb}
 inline	D	\\textbf{a\\! %c\nb}
 inline	D	\\textbf{a\\"o  b}
@@ -299,8 +297,6 @@ inline	D	\\text{$\\mathop{\\mathbf{s{up}}}_x$}
 inline	D	\\text{$\\mathop{\\mathrm{su p}}_x$}
 inline	D	\\text{$\\mathop{\\mathrm{s{up}}}_x$}
 inline	D	\\text{$\\mathop{\\text{s{up}}}_x$}
-inline	D	\\text{$x \\tag*{1} y$}
-inline	D	\\text{$x\\tag*{1}$}
 inline	D	\\text{a $\\operatorname{\\mathrm{a\\sin}}$ b}
 inline	D	\\text{a $\\operatorname{\\text{a b}}$ b}
 inline	D	\\text{a $\\operatorname{a\\hat{x}}$ b}
@@ -455,7 +451,6 @@ inline	D	x = 1\ny = 2\n\\mathop{\\sqrt{x}}
 inline	D	x = 1\ny = 2\n\\mathop{\\sqrt{x}}\nz
 inline	D	x = 1\ny = 2\n\\operatorname{a_b}
 inline	D	x = 1\ny = 2\n\\operatorname{a_b}\nz
-inline	D	x \\tag*{1} y
 inline	D	x^{\\left(,;\\quad y}
 inline	D	x^{\\left(,x}
 inline	D	x^{\\left(\\colon\\quad y}
@@ -818,8 +813,6 @@ inline	I	\\sum_{\\operatorname{a\\hat{x}}}f(x)
 inline	I	\\sum_{\\operatorname{a_b}}f(x)
 inline	I	\\sum_{i}​ a_i
 inline	I	\\sum_{i}​a_i
-inline	I	\\tag*{1}x
-inline	I	\\tag*{a}
 inline	I	\\textbf{$$}
 inline	I	\\textbf{a %c\nb}
 inline	I	\\textbf{a\\  %c\nb}
@@ -903,8 +896,6 @@ inline	I	\\text{$\\mathop{\\mathbf{s{up}}}_x$}
 inline	I	\\text{$\\mathop{\\mathrm{su p}}_x$}
 inline	I	\\text{$\\mathop{\\mathrm{s{up}}}_x$}
 inline	I	\\text{$\\mathop{\\text{s{up}}}_x$}
-inline	I	\\text{$x \\tag*{1} y$}
-inline	I	\\text{$x\\tag*{1}$}
 inline	I	\\text{a $\\operatorname{\\mathrm{a\\sin}}$ b}
 inline	I	\\text{a $\\operatorname{\\text{a b}}$ b}
 inline	I	\\text{a $\\operatorname{a\\hat{x}}$ b}
@@ -1103,7 +1094,6 @@ inline	I	x = 1\ny = 2\n\\mathop{\\sqrt{x}}\nz
 inline	I	x = 1\ny = 2\n\\operatorname{a_b}
 inline	I	x = 1\ny = 2\n\\operatorname{a_b}\nz
 inline	I	x = \\num{5}
-inline	I	x \\tag*{1} y
 inline	I	x''^a' '
 inline	I	x''^{c}' '
 inline	I	x'^a'' '
@@ -2890,8 +2880,6 @@ mathml	D	\\sum_{\\operatorname{\\mathrm{a\\sin}}}f(x)
 mathml	D	\\sum_{\\operatorname{\\text{a b}}}f(x)
 mathml	D	\\sum_{\\operatorname{a\\hat{x}}}f(x)
 mathml	D	\\sum_{\\operatorname{a_b}}f(x)
-mathml	D	\\tag*{1}x
-mathml	D	\\tag*{a}
 mathml	D	\\textbf{a\\  %c\nb}
 mathml	D	\\textbf{a\\! %c\nb}
 mathml	D	\\textbf{a\\"o  b}
@@ -2964,8 +2952,6 @@ mathml	D	\\text{$\\mathop{\\mathbf{s{up}}}_x$}
 mathml	D	\\text{$\\mathop{\\mathrm{su p}}_x$}
 mathml	D	\\text{$\\mathop{\\mathrm{s{up}}}_x$}
 mathml	D	\\text{$\\mathop{\\text{s{up}}}_x$}
-mathml	D	\\text{$x \\tag*{1} y$}
-mathml	D	\\text{$x\\tag*{1}$}
 mathml	D	\\text{a $\\operatorname{\\mathrm{a\\sin}}$ b}
 mathml	D	\\text{a $\\operatorname{\\text{a b}}$ b}
 mathml	D	\\text{a $\\operatorname{a\\hat{x}}$ b}
@@ -3119,7 +3105,6 @@ mathml	D	x = 1\ny = 2\n\\mathop{\\sqrt{x}}
 mathml	D	x = 1\ny = 2\n\\mathop{\\sqrt{x}}\nz
 mathml	D	x = 1\ny = 2\n\\operatorname{a_b}
 mathml	D	x = 1\ny = 2\n\\operatorname{a_b}\nz
-mathml	D	x \\tag*{1} y
 mathml	D	x^{\\left(,;\\quad y}
 mathml	D	x^{\\left(,x}
 mathml	D	x^{\\left(\\colon\\quad y}
@@ -3631,8 +3616,6 @@ mathml	I	\\sum_{\\operatorname{a\\hat{x}}}f(x)
 mathml	I	\\sum_{\\operatorname{a_b}}f(x)
 mathml	I	\\sum_{i}​ a_i
 mathml	I	\\sum_{i}​a_i
-mathml	I	\\tag*{1}x
-mathml	I	\\tag*{a}
 mathml	I	\\textbf{$$}
 mathml	I	\\textbf{a %c\nb}
 mathml	I	\\textbf{a\\  %c\nb}
@@ -3716,8 +3699,6 @@ mathml	I	\\text{$\\mathop{\\mathbf{s{up}}}_x$}
 mathml	I	\\text{$\\mathop{\\mathrm{su p}}_x$}
 mathml	I	\\text{$\\mathop{\\mathrm{s{up}}}_x$}
 mathml	I	\\text{$\\mathop{\\text{s{up}}}_x$}
-mathml	I	\\text{$x \\tag*{1} y$}
-mathml	I	\\text{$x\\tag*{1}$}
 mathml	I	\\text{a $\\operatorname{\\mathrm{a\\sin}}$ b}
 mathml	I	\\text{a $\\operatorname{\\text{a b}}$ b}
 mathml	I	\\text{a $\\operatorname{a\\hat{x}}$ b}
@@ -3929,7 +3910,6 @@ mathml	I	x = 1\ny = 2\n\\mathop{\\sqrt{x}}\nz
 mathml	I	x = 1\ny = 2\n\\operatorname{a_b}
 mathml	I	x = 1\ny = 2\n\\operatorname{a_b}\nz
 mathml	I	x = \\num{5}
-mathml	I	x \\tag*{1} y
 mathml	I	x''^a '^{c}
 mathml	I	x''^a' '
 mathml	I	x''^a'^a

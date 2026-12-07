@@ -139,7 +139,19 @@ impl<'doc> Renderer<'_, 'doc> {
                     {
                         out.push(cr());
                     } else if self.format == Format::Man
-                        && matches!(iter.peek(), Some(Inline::RawInline(b)) if (&b.0) != "man")
+                        && out.is_empty()
+                        && level == 0
+                        && iter.clone().any(|next| !renders_empty(next, Format::Man))
+                    {
+                        out.push(literal("\\ "));
+                    } else if self.format == Format::Man
+                        && matches!(
+                            iter.peek(),
+                            Some(next)
+                                if matches!(next, Inline::Space | Inline::SoftBreak)
+                                    || renders_empty(next, Format::Man)
+                        )
+                        && iter.clone().any(|next| !renders_empty(next, Format::Man))
                     {
                         out.push(literal(" "));
                     } else {
@@ -457,6 +469,16 @@ fn sentence(text: &str) -> bool {
             text,
             "Mr." | "Mrs." | "Dr." | "Ms." | "e.g." | "i.e." | "vs."
         )
+}
+
+fn renders_empty(inline: &Inline, format: Format) -> bool {
+    match inline {
+        Inline::RawInline(b) => b.0 != format.name() || b.1.is_empty(),
+        Inline::Span(b) => b.1.iter().all(|i| renders_empty(i, format)),
+        Inline::Cite(b) => b.1.iter().all(|i| renders_empty(i, format)),
+        Inline::Str(s) => s.is_empty(),
+        _ => false,
+    }
 }
 
 fn script(format: Format, sup: bool) -> (&'static str, &'static str) {

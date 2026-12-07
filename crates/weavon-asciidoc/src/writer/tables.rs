@@ -78,8 +78,9 @@ impl Renderer<'_> {
             .collect::<Vec<_>>()
             .join(",");
         let mut attributes = String::new();
-        if width > 0.0 {
-            attributes.push_str(&format!("width=\"{:.0}%\",", (width * 100.0).round()));
+        let width_percent = (width * 100.0).floor() as i64;
+        if width_percent > 0 {
+            attributes.push_str(&weavon_data::wrap_i64("width=\"", width_percent, "%\","));
         }
         attributes.push_str(&weavon_data::concat3("cols=\"", &columns, "\","));
         let header = !table.head.rows.is_empty();

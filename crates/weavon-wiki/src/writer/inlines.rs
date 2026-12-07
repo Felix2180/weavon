@@ -27,6 +27,15 @@ impl Writer<'_> {
                     items.get(index + 1),
                     Some(Inline::Space | Inline::SoftBreak)
                 );
+            if self.wiki == Wiki::Media
+                && matches!(item, Inline::Space | Inline::SoftBreak)
+                && !(matches!(item, Inline::SoftBreak)
+                    && self.options.wrap_text == WrapOption::WrapPreserve
+                    && !self.in_list)
+                && ((depth == 0 && out.is_empty()) || out.ends_with([' ', '\n']))
+            {
+                continue;
+            }
             out.push_str(&self.inline(item, adjacent, isolated, depth)?);
         }
         Ok(out)

@@ -19,6 +19,7 @@ struct Writer<'a> {
     image_ids: Vec<(String, Image)>,
     raw_tex: bool,
     in_citation: bool,
+    in_style: bool,
 }
 
 #[derive(PartialEq)]
@@ -83,6 +84,7 @@ pub(super) fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context
         image_ids: Vec::new(),
         raw_tex: false,
         in_citation: false,
+        in_style: false,
     };
     if options.template.is_some() {
         writer.standalone(doc).map(Text::from)

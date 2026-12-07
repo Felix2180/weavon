@@ -717,3 +717,64 @@ fn footnote_ends_after_begin_end_block_followed_by_blank_line() -> Result<()> {
     assert!(matches!(&doc.blocks[1], Block::Para(inlines) if stringify(inlines) == "after para"));
     Ok(())
 }
+
+#[test]
+fn org_table_with_empty_header_row_omits_header_and_rule() -> weavon_core::Result<()> {
+    use weavon_ast::{
+        Alignment, Attr, Caption, Cell, ColSpec, ColWidth, Meta, Row, Table, TableBody, TableFoot,
+        TableHead,
+    };
+
+    let empty_cell = || Cell {
+        attr: Attr::default(),
+        align: Alignment::AlignDefault,
+        row_span: 1,
+        col_span: 1,
+        content: Vec::new(),
+    };
+    let text_cell = |t: &str| Cell {
+        attr: Attr::default(),
+        align: Alignment::AlignDefault,
+        row_span: 1,
+        col_span: 1,
+        content: vec![Block::Plain(vec![Inline::Str(t.into())])],
+    };
+    let table = Table {
+        attr: Attr::default(),
+        caption: Caption::default(),
+        col_specs: vec![
+            ColSpec {
+                align: Alignment::AlignDefault,
+                width: ColWidth::ColWidthDefault,
+            },
+            ColSpec {
+                align: Alignment::AlignDefault,
+                width: ColWidth::ColWidthDefault,
+            },
+        ],
+        head: TableHead {
+            attr: Attr::default(),
+            rows: vec![Row {
+                attr: Attr::default(),
+                cells: vec![empty_cell(), empty_cell()],
+            }],
+        },
+        bodies: vec![TableBody {
+            attr: Attr::default(),
+            row_head_columns: 0,
+            head: Vec::new(),
+            body: vec![Row {
+                attr: Attr::default(),
+                cells: vec![text_cell("1"), text_cell("2")],
+            }],
+        }],
+        foot: TableFoot::default(),
+    };
+    let doc = Pandoc {
+        meta: Meta::default(),
+        blocks: vec![Block::Table(Box::new(table))],
+    };
+    let out = crate::writer::write(&doc, &WriterOptions::default(), &mut Context::pure())?;
+    assert_eq!(out, "| 1 | 2 |");
+    Ok(())
+}

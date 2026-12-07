@@ -257,7 +257,7 @@ impl Renderer<'_> {
                 ListNumberStyle::UpperAlpha => "upperalpha",
                 ListNumberStyle::LowerRoman => "lowerroman",
                 ListNumberStyle::UpperRoman => "upperroman",
-                ListNumberStyle::DefaultStyle => {
+                ListNumberStyle::DefaultStyle | ListNumberStyle::Example => {
                     return if options.start == 1 {
                         empty()
                     } else {

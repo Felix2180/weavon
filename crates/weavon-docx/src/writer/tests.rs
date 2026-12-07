@@ -1960,3 +1960,59 @@ fn native_round_trip_keeps_code_blocks_inside_blockquotes_and_list_items() {
         "compat mode must not emit BlockQuoteSourceCode: {xml}"
     );
 }
+
+#[test]
+fn compat_docx_japanese_kana_run_splitting_matches_pandoc() {
+    use weavon_ast::{Block, Inline, Meta, Pandoc};
+    use weavon_core::CompatMode;
+
+    // Pandoc 3.14 only emits `w:hint="eastAsia"` for CJK Unified Ideographs /
+    // Fullwidth / Compatibility ranges, not Hiragana, Katakana, or CJK punctuation.
+    let doc = Pandoc {
+        meta: Meta::default(),
+        blocks: vec![Block::Para(vec![
+            Inline::Str("これはテストです。This".into()),
+            Inline::Space,
+            Inline::Str("is".into()),
+            Inline::Space,
+            Inline::Str("a".into()),
+            Inline::Space,
+            Inline::Str("test.".into()),
+            Inline::Space,
+            Inline::Str("日本語".into()),
+        ])],
+    };
+
+    let bytes = super::DocxWriter
+        .write(
+            &doc,
+            &WriterOptions::default(),
+            &mut Context::pure().with_compat(CompatMode::Pandoc3_14),
+        )
+        .unwrap();
+    let mut archive =
+        weavon_archive::zip::Archive::open(&bytes, weavon_archive::zip::ArchiveLimits::default())
+            .unwrap();
+    let xml = String::from_utf8(archive.read("word/document.xml").unwrap().unwrap()).unwrap();
+    assert!(
+        xml.contains(r#"<w:t xml:space="preserve">これはテストです。This is a test. </w:t>"#),
+        "compat mode must keep Hiragana/Katakana + Latin in one run like Pandoc: {xml}"
+    );
+    assert!(
+        xml.contains(
+            r#"<w:rPr><w:rFonts w:hint="eastAsia" /></w:rPr><w:t xml:space="preserve">日本語</w:t>"#
+        ),
+        "compat mode must emit eastAsia hint for Kanji run: {xml}"
+    );
+
+    // `split_equation_number` handles both `\tag{1}` (with parens) and `\tag*{1}` (without).
+    use super::inlines::split_equation_number;
+    assert_eq!(
+        split_equation_number(r"a = b \tag{1}"),
+        Some(("a = b", std::borrow::Cow::Owned("(1)".into())))
+    );
+    assert_eq!(
+        split_equation_number(r"a = b \tag*{*}"),
+        Some(("a = b", std::borrow::Cow::Borrowed("*")))
+    );
+}

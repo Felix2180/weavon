@@ -1169,4 +1169,59 @@ mod tests {
         assert!(to_mathml(MathType::InlineMath, r"\big\less", DEFAULT_DEPTH).is_err());
         Ok(())
     }
+
+    #[test]
+    fn tag_star_matches_pandoc_across_renderers() -> Result<(), MathError> {
+        // Pandoc 3.14 treats both `\tag{...}` and `\tag*{...}` as ignored whitespace
+        // in MathML, OMML, and inline HTML output.
+        for expr in [
+            r"a = b \tag{1}",
+            r"a = b \tag*{1}",
+            r"a = b \tag *{1}",
+            r"a = b \tag*{*}",
+            r"a = b \tag*{foo}",
+            r"\tag*{1} a = b",
+            r"a = b \tag*{\text{foo}}",
+        ] {
+            let mml = to_mathml(MathType::DisplayMath, expr, DEFAULT_DEPTH)?;
+            assert!(
+                mml.contains("<mrow><mi>a</mi><mo>=</mo><mi>b</mi></mrow>"),
+                "unexpected MathML for {expr}: {mml}"
+            );
+            assert_eq!(
+                to_omml(MathType::DisplayMath, expr, DEFAULT_DEPTH)?,
+                to_omml(MathType::DisplayMath, "a = b", DEFAULT_DEPTH)?,
+                "OMML mismatch for {expr}"
+            );
+            assert_eq!(
+                to_inlines(MathType::DisplayMath, expr, DEFAULT_DEPTH)?,
+                to_inlines(MathType::DisplayMath, "a = b", DEFAULT_DEPTH)?,
+                "inlines mismatch for {expr}"
+            );
+        }
+
+        // Empty body after `\tag*{...}` yields empty `<mrow></mrow>` and empty inlines.
+        assert_eq!(
+            to_mathml(MathType::InlineMath, r"\tag*{1}", DEFAULT_DEPTH)?,
+            r#"<math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow></mrow><annotation encoding="application/x-tex">\tag*{1}</annotation></semantics></math>"#
+        );
+        assert!(to_inlines(MathType::InlineMath, r"\tag*{1}", DEFAULT_DEPTH)?.is_empty());
+
+        // Inside `\text{$...$}`, `\tag*{...}` is allowed after math content,
+        // while leading `\tag*{...}` immediately after `$` fails like `\tag{...}`.
+        assert_eq!(
+            to_mathml(
+                MathType::InlineMath,
+                r"\text{$x \tag*{1} y$}",
+                DEFAULT_DEPTH
+            )?,
+            r#"<math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>x</mi><mi>y</mi></mrow><annotation encoding="application/x-tex">\text{$x \tag*{1} y$}</annotation></semantics></math>"#
+        );
+        assert!(to_mathml(MathType::InlineMath, r"\text{$\tag*{1} x$}", DEFAULT_DEPTH).is_err());
+
+        // Whitespace between `*` and `{`, or missing `{`, is rejected like Pandoc 3.14.
+        assert!(to_mathml(MathType::DisplayMath, r"a = b \tag* {1}", DEFAULT_DEPTH).is_err());
+        assert!(to_mathml(MathType::DisplayMath, r"a = b \tag*1", DEFAULT_DEPTH).is_err());
+        Ok(())
+    }
 }

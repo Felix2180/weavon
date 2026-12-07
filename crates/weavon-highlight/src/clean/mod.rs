@@ -1032,4 +1032,80 @@ mod tests {
         let huge_ctxs = [0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0x0f];
         assert!(decode(&huge_ctxs).is_none());
     }
+
+    #[test]
+    fn haskell_functions_and_js_ts_builtins_match_pandoc() {
+        use crate::token::TokenType::{BuiltIn, Constant, Function, Preprocessor};
+
+        let registry = Registry::embedded();
+
+        // Haskell standard library functions highlight as Function (`fu`).
+        let hs = registry.lookup("haskell").expect("haskell syntax");
+        for name in [
+            "approxRational",
+            "inRange",
+            "isAlphaNum",
+            "isAscii",
+            "isControl",
+            "isHexDigit",
+            "isOctDigit",
+            "isPrint",
+            "lexDigits",
+            "lexLitChar",
+            "rangeSize",
+            "readDec",
+            "readFloat",
+            "readHex",
+            "readInt",
+            "readLitChar",
+            "readOct",
+            "readSigned",
+            "showInt",
+            "showLitChar",
+            "showSigned",
+        ] {
+            let lines = tokenize(registry, hs, name, 128).expect("tokenize haskell");
+            assert_eq!(lines, vec![vec![(Function, name.to_owned())]], "{name}");
+        }
+
+        // JavaScript builtins, constant-vs-call disambiguation, and uneval().
+        let js = registry.lookup("javascript").expect("javascript syntax");
+        for builtin in ["InternalError", "SIMD", "EventEmitter", "Stream", "Socket"] {
+            let lines = tokenize(registry, js, builtin, 128).expect("tokenize js");
+            assert_eq!(
+                lines,
+                vec![vec![(BuiltIn, builtin.to_owned())]],
+                "{builtin}"
+            );
+        }
+        let pi_const = tokenize(registry, js, "PI", 128).expect("tokenize js PI");
+        assert_eq!(pi_const, vec![vec![(Constant, "PI".to_owned())]]);
+        let pi_call = tokenize(registry, js, "PI()", 128).expect("tokenize js PI()");
+        assert_eq!(
+            pi_call,
+            vec![vec![(Function, "PI".to_owned()), (Normal, "()".to_owned()),]]
+        );
+        let uneval_call = tokenize(registry, js, "uneval(x)", 128).expect("tokenize js uneval");
+        assert_eq!(uneval_call[0][0], (Preprocessor, "uneval".to_owned()));
+
+        // TypeScript inherits `functions##JavaScript` and Node/ES builtins.
+        let ts = registry.lookup("typescript").expect("typescript syntax");
+        for func in ["parseInt", "setTimeout", "eval", "require", "uneval"] {
+            let code = format!("{func}(x)");
+            let lines = tokenize(registry, ts, &code, 128).expect("tokenize ts");
+            assert_eq!(
+                lines[0][0],
+                (Preprocessor, func.to_owned()),
+                "typescript {func}"
+            );
+        }
+        for builtin in ["EventEmitter", "InternalError", "Stream"] {
+            let lines = tokenize(registry, ts, builtin, 128).expect("tokenize ts");
+            assert_eq!(
+                lines,
+                vec![vec![(BuiltIn, builtin.to_owned())]],
+                "typescript {builtin}"
+            );
+        }
+    }
 }

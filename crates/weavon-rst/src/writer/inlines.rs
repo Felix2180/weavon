@@ -89,6 +89,11 @@ fn starts(inline: &Inline) -> Option<char> {
     match inline {
         Inline::Str(text) => text.chars().next(),
         Inline::Space | Inline::SoftBreak | Inline::LineBreak => Some(' '),
+        Inline::Emph(ils) | Inline::Strong(ils) | Inline::Underline(ils)
+            if matches!(ils.first(), Some(Inline::Space)) =>
+        {
+            Some(' ')
+        }
         _ => None,
     }
 }
@@ -97,8 +102,29 @@ fn ends(inline: &Inline) -> Option<char> {
     match inline {
         Inline::Str(text) => text.chars().next_back(),
         Inline::Space | Inline::SoftBreak | Inline::LineBreak => Some(' '),
+        Inline::Emph(ils) | Inline::Strong(ils) | Inline::Underline(ils)
+            if matches!(ils.last(), Some(Inline::Space)) =>
+        {
+            Some(' ')
+        }
         _ => None,
     }
+}
+
+fn starts_with_space(inline: &Inline) -> bool {
+    matches!(
+        inline,
+        Inline::Emph(ils) | Inline::Strong(ils) | Inline::Underline(ils)
+            if matches!(ils.first(), Some(Inline::Space))
+    )
+}
+
+fn ends_with_space(inline: &Inline) -> bool {
+    matches!(
+        inline,
+        Inline::Emph(ils) | Inline::Strong(ils) | Inline::Underline(ils)
+            if matches!(ils.last(), Some(Inline::Space))
+    )
 }
 
 impl Writer<'_> {
@@ -127,10 +153,12 @@ impl Writer<'_> {
         for inline in ils {
             if let Some(before) = previous {
                 let left = markup(inline)
-                    && (markup(before)
+                    && !starts_with_space(inline)
+                    && (markup(before) && !ends_with_space(before)
                         || ends(before)
                             .is_none_or(|c| !(c.is_whitespace() || "-:/<([{\"'".contains(c))));
                 let right = markup(before)
+                    && !ends_with_space(before)
                     && starts(inline)
                         .is_none_or(|c| !(c.is_whitespace() || "-:/>)]}.,;!?\"'".contains(c)));
                 let note = markup(before) && matches!(inline, Inline::Note(_));
@@ -164,12 +192,13 @@ impl Writer<'_> {
             | Inline::Strikeout(ils)
             | Inline::Subscript(ils)
             | Inline::Superscript(ils)
-                if self.in_citation =>
+                if self.in_citation || self.in_style =>
             {
                 self.inlines(ils, depth)?
             }
-            Inline::Emph(ils) | Inline::Underline(ils) => self.styled(ils, depth, "*")?,
-            Inline::Strong(ils) => self.styled(ils, depth, "**")?,
+            Inline::Emph(ils) => self.styled(ils, depth, "*", true)?,
+            Inline::Underline(ils) => self.styled(ils, depth, "*", false)?,
+            Inline::Strong(ils) => self.styled(ils, depth, "**", false)?,
             Inline::Strikeout(ils) => wrap("[STRIKEOUT:", literal(escape(&stringify(ils))), "]"),
             Inline::Subscript(ils) => wrap(":sub:`", literal(escape(&stringify(ils))), "`"),
             Inline::Superscript(ils) => wrap(":sup:`", literal(escape(&stringify(ils))), "`"),
@@ -179,7 +208,10 @@ impl Writer<'_> {
             Inline::SmallCaps(ils) => self.inlines(ils, depth)?,
             Inline::Span(b) => {
                 let (_, ils) = &**b;
-                self.inlines(ils, depth)?
+                let was_in_style = std::mem::replace(&mut self.in_style, false);
+                let body = self.inlines(ils, depth);
+                self.in_style = was_in_style;
+                body?
             }
             Inline::Cite(b) => {
                 let (_, ils) = &**b;
@@ -196,7 +228,10 @@ impl Writer<'_> {
                     (QuoteType::SingleQuote, false) => ("‘", "’"),
                     (QuoteType::DoubleQuote, false) => ("“", "”"),
                 };
-                wrap(start, self.inlines(ils, depth)?, end)
+                let was_in_style = std::mem::replace(&mut self.in_style, false);
+                let body = self.inlines(ils, depth);
+                self.in_style = was_in_style;
+                wrap(start, body?, end)
             }
             Inline::Code(b) => {
                 let (attr, text) = &**b;
@@ -248,6 +283,10 @@ impl Writer<'_> {
                     self.link(label, target, depth)?
                 }
             }
+            Inline::Image(b) if self.in_style => {
+                let (_, label, _) = &**b;
+                self.inlines(label, depth)?
+            }
             Inline::Image(b) => {
                 let (a, label, target) = &**b;
                 self.image(a, label, target, None)
@@ -265,73 +304,131 @@ impl Writer<'_> {
         })
     }
 
-    fn styled(&mut self, ils: &[Inline], depth: usize, mark: &str) -> Result<Doc> {
-        if let [Inline::Link(..) | Inline::Image(..)] = ils {
-            return self.inlines(ils, depth);
+    fn styled(
+        &mut self,
+        ils: &[Inline],
+        depth: usize,
+        mark: &str,
+        split_strong: bool,
+    ) -> Result<Doc> {
+        let mut lead = 0;
+        let mut outer_lead_space = false;
+        while let Some(Inline::Space | Inline::SoftBreak) = ils.get(lead) {
+            outer_lead_space |= matches!(ils.get(lead), Some(Inline::Space));
+            lead += 1;
         }
-        let mut strong = mark == "**";
-        let mut plain = Vec::new();
-        let mut stack = vec![(ils.iter(), depth)];
-        while let Some((iter, depth)) = stack.last_mut() {
-            let Some(inline) = iter.next() else {
-                stack.pop();
-                continue;
-            };
-            match inline {
-                Inline::Emph(inner) | Inline::Underline(inner) | Inline::Strong(inner) => {
-                    self.check_depth(*depth)?;
-                    let next = *depth + 1;
-                    strong |= matches!(inline, Inline::Strong(_));
-                    stack.push((inner.iter(), next));
-                }
-                _ => plain.push(inline),
-            }
+        let mut tail = ils.len();
+        let mut outer_tail_space = false;
+        while tail > lead && matches!(ils.get(tail - 1), Some(Inline::Space | Inline::SoftBreak)) {
+            outer_tail_space |= matches!(ils.get(tail - 1), Some(Inline::Space));
+            tail -= 1;
         }
-        let mark = if strong { "**" } else { "*" };
+        let trimmed = &ils[lead..tail];
+        if trimmed.is_empty() {
+            return Ok(Doc::default());
+        }
+
+        let is_breakout = |inline: &Inline| {
+            matches!(inline, Inline::Link(..))
+                || (split_strong && matches!(inline, Inline::Strong(_)))
+        };
+
         let mut docs = Vec::new();
-        let mut start = 0;
-        for (index, inline) in plain.iter().enumerate() {
-            if matches!(inline, Inline::Link(..) | Inline::Image(..)) {
-                if start < index {
-                    let run = plain.get(start..index).unwrap_or_default();
-                    let first = usize::from(matches!(run.first(), Some(Inline::Space)));
-                    let end = run.len() - usize::from(matches!(run.last(), Some(Inline::Space)));
-                    if first > 0 {
-                        docs.push(space());
-                    }
-                    if first < end {
-                        docs.push(wrap(
-                            mark,
-                            self.inline_sequence(
-                                run.get(first..end).unwrap_or_default().iter().copied(),
-                                depth,
-                            )?,
-                            mark,
-                        ));
-                    }
-                    if end > 0 && end < run.len() {
-                        docs.push(space());
+        if outer_lead_space {
+            docs.push(space());
+        }
+
+        let mut seg_start = 0;
+        let mut prev_breakout = false;
+        let mut index = 0;
+        while index <= trimmed.len() {
+            let at_end = index == trimmed.len();
+            let at_breakout = !at_end && is_breakout(&trimmed[index]);
+            if at_end || at_breakout {
+                let seg = &trimmed[seg_start..index];
+                let mut s = 0;
+                let mut lead_space = false;
+                let mut lead_soft = false;
+                while let Some(item) = seg.get(s) {
+                    match item {
+                        Inline::Space => {
+                            lead_space = true;
+                            s += 1;
+                        }
+                        Inline::SoftBreak => {
+                            lead_soft = true;
+                            s += 1;
+                        }
+                        _ => break,
                     }
                 }
-                docs.push(self.inline(inline, depth)?);
-                start = index + 1;
+                let mut e = seg.len();
+                let mut trail_space = false;
+                let mut trail_soft = false;
+                while e > s {
+                    match seg.get(e - 1) {
+                        Some(Inline::Space) => {
+                            trail_space = true;
+                            e -= 1;
+                        }
+                        Some(Inline::SoftBreak) => {
+                            trail_soft = true;
+                            e -= 1;
+                        }
+                        _ => break,
+                    }
+                }
+                let body_slice = &seg[s..e];
+                if !body_slice.is_empty() {
+                    if prev_breakout {
+                        docs.push(if lead_space { space() } else { literal("\\ ") });
+                    }
+                    let inner_lead_esc = prev_breakout
+                        && !lead_space
+                        && !lead_soft
+                        && starts(&body_slice[0])
+                            .is_none_or(|c| !(c.is_whitespace() || "-:/>)]}.,;!?\"'".contains(c)));
+                    let inner_trail_esc = at_breakout
+                        && !trail_space
+                        && !trail_soft
+                        && ends(&body_slice[body_slice.len() - 1])
+                            .is_none_or(|c| !(c.is_whitespace() || "-:/<([{\"'".contains(c)));
+                    let was_in_style = std::mem::replace(&mut self.in_style, true);
+                    let rendered = self.inlines(body_slice, depth);
+                    self.in_style = was_in_style;
+                    let mut inner = rendered?;
+                    if inner_lead_esc {
+                        inner = literal("\\ ") + inner;
+                    }
+                    if inner_trail_esc {
+                        inner += literal("\\ ");
+                    }
+                    docs.push(wrap(mark, inner, mark));
+                    if at_breakout {
+                        docs.push(if trail_space { space() } else { literal("\\ ") });
+                    }
+                } else if prev_breakout && at_breakout {
+                    if lead_space || trail_space {
+                        docs.push(space());
+                    } else if lead_soft || trail_soft {
+                        docs.push(literal("\\ "));
+                    } else {
+                        docs.push(literal("\\ "));
+                        docs.push(wrap(mark, literal("\\ "), mark));
+                        docs.push(literal("\\ "));
+                    }
+                }
+                if at_breakout {
+                    docs.push(self.inline(&trimmed[index], depth + 1)?);
+                    prev_breakout = true;
+                    seg_start = index + 1;
+                }
             }
+            index += 1;
         }
-        if start == 0 {
-            return Ok(wrap(mark, self.inline_sequence(plain, depth)?, mark));
-        }
-        if start < plain.len() {
-            if matches!(plain[start], Inline::Space) {
-                docs.push(space());
-                start += 1;
-            }
-            if start < plain.len() {
-                docs.push(wrap(
-                    mark,
-                    self.inline_sequence(plain[start..].iter().copied(), depth)?,
-                    mark,
-                ));
-            }
+
+        if outer_tail_space {
+            docs.push(space());
         }
         Ok(hcat(docs))
     }

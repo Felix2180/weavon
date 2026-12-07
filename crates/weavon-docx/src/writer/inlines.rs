@@ -926,18 +926,27 @@ fn is_strongly_ltr_char(ch: char) -> bool {
 }
 
 fn is_east_asian(ch: char, native: bool) -> bool {
-    matches!(
+    // Matches Pandoc 3.14's East Asian font-hint ranges so Hiragana, Katakana,
+    // CJK punctuation, and Hangul runs are not split differently from Pandoc
+    // when using an identical `--reference-doc`.
+    let pandoc_east_asian = matches!(
         ch,
-        '\u{2E80}'..='\u{A4CF}'
-            | '\u{AC00}'..='\u{D7AF}'
+        '\u{4E00}'..='\u{A4CF}'
             | '\u{F900}'..='\u{FAFF}'
+            | '\u{FE10}'..='\u{FE1F}'
+            | '\u{FE30}'..='\u{FE6F}'
             | '\u{FF00}'..='\u{FFEE}'
-            | '\u{20000}'..='\u{323AF}'
-    ) || (native
-        && matches!(
-            ch,
-            '\u{1100}'..='\u{11FF}' | '\u{A960}'..='\u{A97F}' | '\u{D7B0}'..='\u{D7FF}'
-        ))
+            | '\u{1B000}'..='\u{1B16F}'
+            | '\u{20000}'..='\u{2EBEF}'
+            | '\u{2F800}'..='\u{2FA1F}'
+            | '\u{30000}'..='\u{3134F}'
+    );
+    pandoc_east_asian
+        || (native
+            && matches!(
+                ch,
+                '\u{1100}'..='\u{11FF}' | '\u{A960}'..='\u{A97F}' | '\u{D7B0}'..='\u{D7FF}'
+            ))
 }
 
 fn is_parenthesized_equation_label(tag: &str) -> bool {
@@ -972,6 +981,15 @@ pub(super) fn split_equation_number(tex: &str) -> Option<(&str, std::borrow::Cow
             if !body.is_empty() && is_parenthesized_equation_label(tag) {
                 return Some((body, std::borrow::Cow::Borrowed(tag)));
             }
+        }
+    }
+    if let Some((body, rest)) = tex.rsplit_once("\\tag*{")
+        && let Some(inner) = rest.trim_end().strip_suffix('}')
+    {
+        let body = body.trim_end();
+        let inner = inner.trim();
+        if !body.is_empty() && !inner.is_empty() {
+            return Some((body, std::borrow::Cow::Borrowed(inner)));
         }
     }
     if let Some((body, rest)) = tex.rsplit_once("\\tag{")

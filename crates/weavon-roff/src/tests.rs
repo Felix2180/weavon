@@ -638,3 +638,40 @@ fn man_writer_links_images_only_for_known_schemes() {
     );
     assert_eq!(man(link), ".PP\na");
 }
+
+#[test]
+fn man_preserves_spaces_across_empty_inlines_and_escapes_leading_space() {
+    let man = |inlines: Vec<Inline>| {
+        let doc = Pandoc {
+            blocks: vec![Block::Para(inlines)],
+            ..Pandoc::default()
+        };
+        render("man", &doc, &WriterOptions::default(), &mut Context::pure()).unwrap()
+    };
+    assert_eq!(
+        man(vec![
+            Inline::Str("A".into()),
+            Inline::Space,
+            Inline::span(Attr::default(), Vec::new()),
+            Inline::Space,
+            Inline::Str("B".into()),
+        ]),
+        ".PP\nA  B"
+    );
+    assert_eq!(
+        man(vec![
+            Inline::raw_inline(weavon_ast::Format::new("latex"), "\\foo".into()),
+            Inline::Space,
+            Inline::Str("B".into()),
+        ]),
+        ".PP\n\\ B"
+    );
+    assert_eq!(
+        man(vec![
+            Inline::Str("A".into()),
+            Inline::Space,
+            Inline::raw_inline(weavon_ast::Format::new("latex"), "\\foo".into()),
+        ]),
+        ".PP\nA"
+    );
+}

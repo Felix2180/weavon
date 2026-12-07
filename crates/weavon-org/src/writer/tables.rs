@@ -10,9 +10,17 @@ impl Render<'_> {
     pub(super) fn table(&mut self, table: &Table, depth: usize) -> Result<Doc> {
         let caption = self.caption(&table.caption, depth)?;
         let cols = table.col_specs.len();
-        let rows = table
+        let has_header = table
             .head
             .rows
+            .first()
+            .is_some_and(|row| row.cells.iter().any(|cell| !cell.content.is_empty()));
+        let head_rows = if has_header {
+            table.head.rows.as_slice()
+        } else {
+            table.head.rows.get(1..).unwrap_or_default()
+        };
+        let rows = head_rows
             .iter()
             .chain(
                 table
@@ -59,7 +67,7 @@ impl Render<'_> {
                     .ok_or_else(size_error)?;
             }
         }
-        if !table.head.rows.is_empty() {
+        if has_header {
             let rule_width = if cols > 0 { line_width } else { 3 };
             size = size.checked_add(rule_width).ok_or_else(size_error)?;
         }
@@ -86,7 +94,7 @@ impl Render<'_> {
                 }
                 output.push('\n');
             }
-            if i == 0 && !table.head.rows.is_empty() {
+            if i == 0 && has_header {
                 output.push('|');
                 for (column, width) in widths.iter().enumerate() {
                     if column > 0 {

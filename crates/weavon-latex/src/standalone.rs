@@ -394,13 +394,22 @@ impl LatexWriter<'_> {
                 .0
                 .entry("babel-lang".to_owned())
                 .or_insert(Val::text(name));
+            if crate::lang::babel_needs_provide(name) {
+                fields
+                    .0
+                    .entry("babeloptions".to_owned())
+                    .or_insert(Val::List(vec![Val::text("provide=*")]));
+            }
         }
         let mut others: Vec<&str> = Vec::new();
         for name in languages
             .iter()
             .filter_map(|tag| crate::lang::babel_name(tag))
         {
-            if Some(name) != main && !others.contains(&name) {
+            if Some(name) != main
+                && !crate::lang::babel_needs_provide(name)
+                && !others.contains(&name)
+            {
                 others.push(name);
             }
         }
@@ -983,6 +992,46 @@ mod tests {
             })
             .map(|h| h.join().is_ok());
         assert_eq!(done.ok(), Some(true));
+    }
+
+    #[test]
+    fn babel_provide_options_match_pandoc_for_main_and_other_languages() {
+        let tpl = "$babel-lang$|$for(babeloptions)$$it$$sep$,$endfor$|$for(babel-otherlangs)$$it$$sep$,$endfor$";
+        for (lang, expected_babel, expected_provide) in [
+            ("ja", "japanese", "provide=*"),
+            ("zh", "chinese", "provide=*"),
+            ("zh-Hans", "chinese-hans", "provide=*"),
+            ("zh-Hant", "chinese-hant", "provide=*"),
+            ("ko", "korean", "provide=*"),
+            ("ar", "arabic", "provide=*"),
+            ("he", "hebrew", "provide=*"),
+            ("ru", "russian", "provide=*"),
+            ("de", "ngerman", ""),
+            ("fr", "french", ""),
+            ("en", "english", ""),
+        ] {
+            let json = format!(
+                r#"{{"pandoc-api-version":[1,23,1,2],"meta":{{"lang":{{"t":"MetaInlines","c":[{{"t":"Str","c":"{lang}"}}]}}}},"blocks":[]}}"#
+            );
+            assert_eq!(
+                render(&json, tpl, WriterOptions::default(), None),
+                format!("{expected_babel}|{expected_provide}|"),
+                "lang={lang}"
+            );
+        }
+
+        // Explicit `babeloptions` variable overrides the default `provide=*`.
+        let ja_json = r#"{"pandoc-api-version":[1,23,1,2],"meta":{"lang":{"t":"MetaInlines","c":[{"t":"Str","c":"ja"}]}},"blocks":[]}"#;
+        let mut opts = WriterOptions::default();
+        opts.variables.insert("babeloptions", Val::text("foo"));
+        assert_eq!(render(ja_json, tpl, opts, None), "japanese|foo|");
+
+        // A `provide=*` span language does not enter `babel-otherlangs`, while `de` does.
+        let mixed = r#"{"pandoc-api-version":[1,23,1,2],"meta":{"lang":{"t":"MetaInlines","c":[{"t":"Str","c":"en"}]}},"blocks":[{"t":"Para","c":[{"t":"Span","c":[["",[],[["lang","ja"]]],[{"t":"Str","c":"a"}]]},{"t":"Span","c":[["",[],[["lang","de"]]],[{"t":"Str","c":"b"}]]}]}]}"#;
+        assert_eq!(
+            render(mixed, tpl, WriterOptions::default(), None),
+            "english||ngerman"
+        );
     }
 
     #[test]

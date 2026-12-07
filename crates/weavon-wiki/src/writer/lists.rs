@@ -230,6 +230,7 @@ impl Writer<'_> {
             }
             let style = match attr.style {
                 weavon_ast::ListNumberStyle::Decimal => Some("decimal"),
+                weavon_ast::ListNumberStyle::Example => Some("example"),
                 weavon_ast::ListNumberStyle::LowerRoman => Some("lower-roman"),
                 weavon_ast::ListNumberStyle::UpperRoman => Some("upper-roman"),
                 weavon_ast::ListNumberStyle::LowerAlpha => Some("lower-alpha"),

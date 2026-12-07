@@ -705,3 +705,45 @@ fn jira_code_macros_end_at_the_first_literal_closer() {
     assert!(literal_attr.is_empty());
     assert_eq!(literal, "{noformat:x}\n");
 }
+
+#[test]
+fn mediawiki_example_list_and_dropped_raw_inline_spacing_match_pandoc() {
+    use weavon_ast::{Format, ListAttributes, ListNumberDelim, ListNumberStyle};
+
+    let doc = Pandoc {
+        blocks: vec![
+            Block::ordered_list(
+                ListAttributes {
+                    start: 1,
+                    style: ListNumberStyle::Example,
+                    delim: ListNumberDelim::TwoParens,
+                },
+                vec![vec![Block::Plain(vec![Inline::Str("ex".into())])]],
+            ),
+            Block::Para(vec![
+                Inline::Str("Before".into()),
+                Inline::Space,
+                Inline::raw_inline(Format::new("latex"), "\\foo{x}".into()),
+                Inline::Space,
+                Inline::Str("after.".into()),
+            ]),
+            Block::Para(vec![
+                Inline::raw_inline(Format::new("latex"), "\\foo{x}".into()),
+                Inline::Space,
+                Inline::Str("Start.".into()),
+            ]),
+        ],
+        ..Pandoc::default()
+    };
+    let out = crate::writer::write(
+        crate::Wiki::Media,
+        &doc,
+        &WriterOptions::default(),
+        &mut Context::pure(),
+    )
+    .expect("mediawiki output");
+    assert_eq!(
+        out,
+        "<ol style=\"list-style-type: example;\">\n<li>ex</li></ol>\n\nBefore after.\n\nStart.\n"
+    );
+}

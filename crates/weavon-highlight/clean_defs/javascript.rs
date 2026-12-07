@@ -64,7 +64,7 @@ pub(crate) fn syntax() -> Syntax {
         // names, so no word is known to belong to them.
         .list("dom_property", &[])
         .list("eventhandler_property", &[])
-        .list("functions", &[])
+        .list("functions", FUNCTION_COMMON)
         .list("process_property", &[])
         .list("variable_property", &[])
         // Only the first line can hold a `#!` line.
@@ -89,6 +89,7 @@ pub(crate) fn syntax() -> Syntax {
             c.include("JSBaseSomeSymboles")
                 .include("FindKeywords")
                 .include("FindObjectMembersAndFunctions")
+                .rule(M::Kw("constants"), Constant, Push("NoRegExp"))
                 .rule(M::Re(IDENT), Normal, Push("NoRegExp"))
                 .rule(M::Char('{'), Normal, Push("Object"))
                 .include("FindSomeSymbols")
@@ -246,11 +247,7 @@ pub(crate) fn syntax() -> Syntax {
                 .rule(M::Kw("reserved"), Keyword, Stay)
         })
         .context("FindBuiltins", Normal, |c| {
-            c.rule(M::Kw("builtins"), BuiltIn, Push("NoRegExp")).rule(
-                M::Kw("constants"),
-                Constant,
-                Push("NoRegExp"),
-            )
+            c.rule(M::Kw("builtins"), BuiltIn, Push("NoRegExp"))
         })
         .context("FindObjectMembersAndFunctions", Normal, |c| {
             c.rule(M::Re(GLOBAL_CALL), Preprocessor, Stay)
@@ -376,7 +373,7 @@ const DOM_OBJECT: &str = r"(?:document|event|navigator|performance|screen|window
 const GLOBAL_CALL: &str = concat!(
     r"(?:clearInterval|clearTimeout|decodeURI|decodeURIComponent|encodeURI",
     r"|encodeURIComponent|escape|eval|isFinite|isNaN|parseFloat|parseInt|require",
-    r"|setInterval|setTimeout|unescape)(?=\s*\()"
+    r"|setInterval|setTimeout|unescape|uneval)(?=\s*\()"
 );
 
 /// A decimal number with a fraction or an exponent, also `.5` after a word

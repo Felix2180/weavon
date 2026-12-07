@@ -20,6 +20,7 @@ pub(super) const CLASS_BUILTIN: &[&str] = &[
     "Int16Array",
     "Int32Array",
     "Int8Array",
+    "InternalError",
     "JSON",
     "Map",
     "Math",
@@ -30,6 +31,7 @@ pub(super) const CLASS_BUILTIN: &[&str] = &[
     "RangeError",
     "ReferenceError",
     "RegExp",
+    "SIMD",
     "Set",
     "SharedArrayBuffer",
     "String",
@@ -410,7 +412,16 @@ pub(super) const CLASS_DOM: &[&str] = &[
     "XSLTProcessor",
 ];
 
-pub(super) const CLASS_NODE: &[&str] = &["Buffer"];
+pub(super) const CLASS_NODE: &[&str] = &[
+    "Buffer",
+    "EventEmitter",
+    "REPLServer",
+    "ReadStream",
+    "Server",
+    "Socket",
+    "Stream",
+    "WriteStream",
+];
 
 pub(super) const CONSOLE_FUNCTIONS: &[&str] = &[
     "assert",
@@ -683,6 +694,7 @@ pub(super) const FUNCTION_COMMON: &[&str] = &[
     "setInterval",
     "setTimeout",
     "unescape",
+    "uneval",
 ];
 
 pub(super) const JSON_FUNCTIONS: &[&str] = &["parse", "stringify"];

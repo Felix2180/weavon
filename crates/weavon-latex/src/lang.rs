@@ -141,6 +141,56 @@ fn base_name(language: &str) -> Option<&'static str> {
     Some(name)
 }
 
+/// Reports whether Pandoc 3.14 loads this Babel language via `provide=*`
+/// (setting `babeloptions` to `provide=*` when it is the main document
+/// language and omitting it from `babel-otherlangs`).
+pub fn babel_needs_provide(babel_name: &str) -> bool {
+    matches!(
+        babel_name,
+        "amharic"
+            | "ancientgreek"
+            | "arabic"
+            | "assamese"
+            | "asturian"
+            | "bengali"
+            | "chinese"
+            | "chinese-hans"
+            | "chinese-hant"
+            | "coptic"
+            | "divehi"
+            | "ethiopic"
+            | "gujarati"
+            | "hebrew"
+            | "indonesian"
+            | "japanese"
+            | "kannada"
+            | "khmer"
+            | "korean"
+            | "kurmanji"
+            | "lao"
+            | "lowersorbian"
+            | "malayalam"
+            | "marathi"
+            | "mongolian"
+            | "nko"
+            | "oriya"
+            | "persian"
+            | "polytonicgreek"
+            | "punjabi"
+            | "russian"
+            | "sanskrit"
+            | "syriac"
+            | "tamil"
+            | "telugu"
+            | "thai"
+            | "tibetan"
+            | "turkmen"
+            | "ukrainian"
+            | "uppersorbian"
+            | "urdu"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

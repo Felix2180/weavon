@@ -669,3 +669,91 @@ fn image_alt_text_keeps_commas_and_inline_markup() -> weavon_core::Result<()> {
     assert_eq!(output, "image:x.png[a, _b_] link:u[image:x.png[c&#44; d]]");
     Ok(())
 }
+
+#[test]
+fn table_width_floors_and_example_list_omits_arabic() -> weavon_core::Result<()> {
+    use weavon_ast::{
+        Alignment, Caption, Cell, ColSpec, ColWidth, ListAttributes, ListNumberDelim,
+        ListNumberStyle, Row, Table, TableBody, TableFoot, TableHead,
+    };
+
+    let cell = |t: &str| Cell {
+        attr: Attr::default(),
+        align: Alignment::AlignDefault,
+        row_span: 1,
+        col_span: 1,
+        content: vec![Block::Plain(vec![Inline::Str(t.into())])],
+    };
+    let table = Table {
+        attr: Attr::default(),
+        caption: Caption::default(),
+        col_specs: vec![
+            ColSpec {
+                align: Alignment::AlignLeft,
+                width: ColWidth::ColWidth(0.138_888_888_888_888_9),
+            },
+            ColSpec {
+                align: Alignment::AlignLeft,
+                width: ColWidth::ColWidth(0.208_333_333_333_333_34),
+            },
+            ColSpec {
+                align: Alignment::AlignLeft,
+                width: ColWidth::ColWidth(0.361_111_111_111_111_1),
+            },
+        ],
+        head: TableHead {
+            attr: Attr::default(),
+            rows: vec![Row {
+                attr: Attr::default(),
+                cells: vec![cell("A"), cell("B"), cell("C")],
+            }],
+        },
+        bodies: vec![TableBody {
+            attr: Attr::default(),
+            row_head_columns: 0,
+            head: Vec::new(),
+            body: vec![Row {
+                attr: Attr::default(),
+                cells: vec![cell("1"), cell("2"), cell("3")],
+            }],
+        }],
+        foot: TableFoot::default(),
+    };
+
+    let example_1 = Block::ordered_list(
+        ListAttributes {
+            start: 1,
+            style: ListNumberStyle::Example,
+            delim: ListNumberDelim::TwoParens,
+        },
+        vec![vec![Block::Plain(vec![Inline::Str("first".into())])]],
+    );
+    let example_2 = Block::ordered_list(
+        ListAttributes {
+            start: 2,
+            style: ListNumberStyle::Example,
+            delim: ListNumberDelim::TwoParens,
+        },
+        vec![vec![Block::Plain(vec![Inline::Str("second".into())])]],
+    );
+
+    let doc = Pandoc {
+        meta: weavon_ast::Meta::default(),
+        blocks: vec![Block::Table(Box::new(table)), example_1, example_2],
+    };
+    let output = writer::write(
+        &doc,
+        &WriterOptions::default(),
+        &mut Context::pure(),
+        writer::Dialect::Modern,
+    )?;
+    assert!(
+        output.starts_with(r#"[width="70%",cols="<21%,<29%,<50%",options="header",]"#),
+        "expected floored 70% width: {output}"
+    );
+    assert!(
+        output.contains("\n\n. first\n\n[start=2]\n. second"),
+        "example list must omit [arabic]: {output}"
+    );
+    Ok(())
+}

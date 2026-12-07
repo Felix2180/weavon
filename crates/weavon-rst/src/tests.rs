@@ -975,3 +975,128 @@ fn consecutive_hard_breaks_do_not_emit_extra_empty_line_block_bar() {
     );
     assert_eq!(with_space, "| A\n| \n| B\n");
 }
+
+#[test]
+fn nested_emphasis_and_strong_match_pandoc_rst() {
+    let opts = WriterOptions::default();
+    let s = |t: &str| Inline::Str(t.into());
+    let render = |inlines: Vec<Inline>| write(vec![Block::Para(inlines)], &opts);
+
+    // `*a **b** c*` splits emphasis around strong.
+    assert_eq!(
+        render(vec![Inline::Emph(vec![
+            s("a"),
+            Inline::Space,
+            Inline::Strong(vec![s("b")]),
+            Inline::Space,
+            s("c"),
+        ])]),
+        "*a* **b** *c*\n"
+    );
+
+    // Adjacent `*a**b**c*` inserts escaped spaces matching Pandoc.
+    assert_eq!(
+        render(vec![Inline::Emph(vec![
+            s("a"),
+            Inline::Strong(vec![s("b")]),
+            s("c"),
+        ])]),
+        "*a\\ *\\ **b**\\ *\\ c*\n"
+    );
+
+    // `**a *b* c**` drops nested emphasis inside strong.
+    assert_eq!(
+        render(vec![Inline::Strong(vec![
+            s("a"),
+            Inline::Space,
+            Inline::Emph(vec![s("b")]),
+            Inline::Space,
+            s("c"),
+        ])]),
+        "**a b c**\n"
+    );
+
+    // `*a **b *c* d** e*` splits around strong and flattens nested emph inside strong.
+    assert_eq!(
+        render(vec![Inline::Emph(vec![
+            s("a"),
+            Inline::Space,
+            Inline::Strong(vec![
+                s("b"),
+                Inline::Space,
+                Inline::Emph(vec![s("c")]),
+                Inline::Space,
+                s("d"),
+            ]),
+            Inline::Space,
+            s("e"),
+        ])]),
+        "*a* **b c d** *e*\n"
+    );
+
+    // `***a***` renders as strong only; `***a** b*` splits cleanly.
+    assert_eq!(
+        render(vec![Inline::Emph(vec![Inline::Strong(vec![s("a")])])]),
+        "**a**\n"
+    );
+    assert_eq!(
+        render(vec![Inline::Emph(vec![
+            Inline::Strong(vec![s("a")]),
+            Inline::Space,
+            s("b"),
+        ])]),
+        "**a** *b*\n"
+    );
+
+    // Punctuation boundaries inside split emphasis.
+    assert_eq!(
+        render(vec![Inline::Emph(vec![
+            s("a"),
+            Inline::Space,
+            s("("),
+            Inline::Strong(vec![s("b")]),
+            s(")"),
+            Inline::Space,
+            s("c"),
+        ])]),
+        "*a (*\\ **b**\\ *) c*\n"
+    );
+    assert_eq!(
+        render(vec![Inline::Emph(vec![
+            s("a"),
+            Inline::Space,
+            Inline::Strong(vec![s("b")]),
+            s(","),
+            Inline::Space,
+            s("c"),
+        ])]),
+        "*a* **b**\\ *, c*\n"
+    );
+
+    // Underline flattens nested strong; nested sub/sup/strikeout drop inner markup.
+    assert_eq!(
+        render(vec![Inline::Underline(vec![
+            s("a"),
+            Inline::Space,
+            Inline::Strong(vec![s("b")]),
+            Inline::Space,
+            s("c"),
+        ])]),
+        "*a b c*\n"
+    );
+    assert_eq!(
+        render(vec![Inline::Emph(vec![
+            s("a"),
+            Inline::Space,
+            Inline::Subscript(vec![s("2")]),
+            Inline::Space,
+            Inline::Strikeout(vec![s("x")]),
+        ])]),
+        "*a 2 x*\n"
+    );
+
+    // Empty or whitespace-only emphasis/strong renders empty.
+    assert_eq!(render(vec![Inline::Emph(vec![])]), "");
+    assert_eq!(render(vec![Inline::Strong(vec![])]), "");
+    assert_eq!(render(vec![Inline::Emph(vec![Inline::Space])]), "");
+}
