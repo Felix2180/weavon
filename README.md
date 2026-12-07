@@ -28,10 +28,10 @@ native mode it reads 56 formats and writes 83 (52 and 77 in Pandoc 3.14
 compatibility mode).
 
 Version `v0.3.0` is live today. It matches 66,073 of 66,119 baseline test units
-of Pandoc 3.14 (99.93%, with 65,958 byte-identical and 0 regressions). Every
+of Pandoc 3.14 (99.93%, with 65,958 byte-identical and 0 regressions). **Every
 one of the remaining 46 units (the other 0.07%) is an intentional difference
 where Weavon leaves out GPL-licensed Pandoc files or returns a clean result
-instead of reproducing an upstream Haskell crash or stack trace. Run the binary
+instead of reproducing an upstream Haskell crash or stack trace.** Run the binary
 as `pandoc` (or pass `--compat=pandoc-3.14`) to mirror Pandoc 3.14, or run it
 as `weavon` to unlock native features like a built-in PDF engine with no TeX,
 HTML books, RAG chunking, semantic diff and Word redlines, redaction, mail
@@ -277,11 +277,11 @@ We compare Weavon with Pandoc 3.14. The table gives the v0.3.0 results.
 | Lua 5.4 API names | 468 of 468 equal (100%) | [`PROGRESS.md`](PROGRESS.md) |
 
 A unit is equal when its output, its warnings and its exit code are equal to
-those of Pandoc. None of the remaining gaps in the table are unintended bugs.
+those of Pandoc. **None of the remaining gaps in the table are unintended bugs.
 All 46 non-matching units in the 66,119-unit baseline (the remaining 0.07%),
 all 3 failures in the external Pandoc test suite, and all 15 non-matching
 server units are intentional differences explained in
-[Differences from Pandoc](#differences-from-pandoc).
+[Differences from Pandoc](#differences-from-pandoc).**
 
 ## PDF without TeX
 
@@ -593,9 +593,9 @@ weavon fmt --check docs/*.md
 
 ## Differences from Pandoc
 
-Weavon does not report 100% on the Pandoc conformance suites because it refuses
+**Weavon does not report 100% on the Pandoc conformance suites because it refuses
 to copy GPL-licensed assets and refuses to reproduce upstream Haskell crashes
-or stack traces just to match byte-for-byte. Every one of the 46 remaining
+or stack traces just to match byte-for-byte.** Every one of the 46 remaining
 units in the 66,119-unit Pandoc 3.14 conformance baseline (the 0.07% gap) falls
 into four intentional categories.
 

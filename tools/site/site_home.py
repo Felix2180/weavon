@@ -289,7 +289,7 @@ def v03_section(facts: dict, cases: dict[str, dict]) -> str:
 {sec_head("v03", "v0.3", side)}
 <div class="v03-intro rv">
 <p class="v03-lead">Weavon is a single-binary document converter and publishing tool in Rust. Version {D.WEAVON_VERSION} is live, matching {facts["units_pass"]} of {facts["units_total"]} Pandoc {D.PANDOC_VERSION} test units ({facts["units_pct"]}).</p>
-<p class="v03-sub">Every one of the remaining 46 units is an intentional GPL exclusion or an upstream Haskell crash. Native mode adds built-in PDF typesetting and reading, HTML books, diff, verified redaction, RAG chunking, mail merge, MCP, and an HTTP server.</p>
+<p class="v03-sub"><strong>Every one of the remaining 46 units is an intentional GPL exclusion or an upstream Haskell crash.</strong> Native mode adds built-in PDF typesetting and reading, HTML books, diff, verified redaction, RAG chunking, mail merge, MCP, and an HTTP server.</p>
 </div>
 <dl class="v03-stats rv">{deltas}</dl>
 <div class="v03-split rv">
