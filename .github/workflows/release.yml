@@ -133,7 +133,9 @@ jobs:
             export CC_aarch64_unknown_linux_musl=musl-gcc
             export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
             # 16 KiB ELF LOAD alignment also allows direct execution on Android arm64-v8a.
-            export RUSTFLAGS="-C target-feature=+crt-static -C link-arg=-Wl,-z,max-page-size=16384 $lld_flags"
+            # Pass --no-dynamic-linker so bundled ld.lld drops the PT_INTERP header
+            # that musl-gcc.specs injects on non-PIE aarch64 static links.
+            export RUSTFLAGS="-C target-feature=+crt-static -C link-arg=-Wl,--no-dynamic-linker -C link-arg=-Wl,-z,max-page-size=16384 $lld_flags"
           fi
           if [[ "$TARGET" == aarch64-* ]]; then
             RUSTFLAGS="${RUSTFLAGS:-} -Cllvm-args=-homogeneous-prolog-epilog -Cllvm-args=-machine-outliner-reruns=1"
