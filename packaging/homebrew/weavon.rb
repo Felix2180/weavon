@@ -37,8 +37,10 @@ class Weavon < Formula
   def caveats
     <<~EOS
       Weavon runs in Pandoc 3.14 mode when you start it with the name pandoc.
-      Make a pandoc command with this line.
-        ln -s "#{opt_bin}/weavon" "$HOME/.local/bin/pandoc"
+      Turn on drop-in mode by running
+        weavon setup --as-pandoc
+      Remove the pandoc link later by running
+        weavon setup --unlink
     EOS
   end
 

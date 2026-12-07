@@ -1,0 +1,18 @@
+# Created using winget manifest schema 1.6.0
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+
+PackageIdentifier: Weavon.Weavon
+PackageVersion: 0.3.0
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: weavon-v0.3.0-x86_64-pc-windows-msvc\weavon.exe
+    PortableCommandAlias: weavon
+UpgradeBehavior: install
+ReleaseDate: 2026-12-07
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/weavon/weavon/releases/download/v0.3.0/weavon-v0.3.0-x86_64-pc-windows-msvc.zip
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+ManifestType: installer
+ManifestVersion: 1.6.0
