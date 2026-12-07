@@ -5,8 +5,8 @@
   "pandocVersion": "3.14",
   "siteCommit": "97ca2ee",
   "measuredRelease": "v0.3.0",
-  "measuredDate": "2026-12-06",
-  "generatedDate": "2026-12-06",
+  "measuredDate": "2026-12-07",
+  "generatedDate": "2026-12-07",
   "sources": [
     "spec/capabilities.json",
     "spec/baseline.json",

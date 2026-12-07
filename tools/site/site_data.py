@@ -7,7 +7,7 @@ Each number here comes from a receipt in the repository:
 - `PROGRESS.md` (server matrix, Lua inventory, highlighting),
 - `docs/BENCHMARKS.md` (all benchmark tables and raw release JSON),
 - `README.md` (install, features, differences from Pandoc),
-- the quiet Apple M1 run for v0.3.0 on 2026-12-06 (`WALL_ROWS`, `COLD_START`,
+- the quiet Apple M1 run for v0.3.0 on 2026-12-07 (`WALL_ROWS`, `COLD_START`,
   `BINARY_SIZES`, `WASM_BUNDLES`, `PDF_ENGINES_*`), which ran the stripped
   `dist` Weavon v0.3.0 binary against Pandoc 3.14,
 - the quiet Apple Silicon run for v0.2.0 on 2026-12-04 (`COMPETITOR_*`,
@@ -32,13 +32,13 @@ ISSUES_URL = f"{REPO_URL}/issues"
 # stays reproducible across commits and CI runners. It names the site source,
 # not the build that the benchmarks measured.
 SITE_COMMIT = "97ca2ee"
-SITE_DATE = "2026-12-06"
+SITE_DATE = "2026-12-07"
 WEAVON_VERSION = "0.3.0"
 PANDOC_VERSION = "3.14"
 
 # The release and the date of the conformance measurement.
 MEASURED_RELEASE = f"v{WEAVON_VERSION}"
-MEASURED_DATE = "2026-12-06"
+MEASURED_DATE = "2026-12-07"
 
 CONFORMANCE = {
     "passing": 66073,
@@ -84,15 +84,15 @@ CRATES_FORBID_UNSAFE = 58
 CRATES_UNSAFE_BOUNDARY = ("weavon-c", "weavon-lua", "weavon-wasm")
 DYNAMIC_LIBS_MACOS = ("/usr/lib/libSystem.B.dylib",)
 
-# Cold start (`--version`) in the v0.3.0 run on 2026-12-06 (21 runs each).
+# Cold start (`--version`) in the v0.3.0 run on 2026-12-07 (21 runs each).
 COLD_START = {
-    "date": "2026-12-06",
+    "date": "2026-12-07",
     "weavonVersion": "0.3.0",
     "pandocVersion": "3.14",
-    "weavonMs": 4.60,
-    "weavonRssMiB": 2.6,
-    "pandocMs": 32.66,
-    "pandocRssMiB": 36.7,
+    "weavonMs": 5.04,
+    "weavonRssMiB": 2.8,
+    "pandocMs": 34.28,
+    "pandocRssMiB": 36.8,
 }
 
 # The differences that a user can see (README "Differences from Pandoc").
@@ -112,30 +112,30 @@ DIFFERENCES = [
 
 # Quiet Apple M1 medians for v0.3.0 against Pandoc 3.14 (1 MB inputs, 106 KB DOCX).
 WALL_METHOD = {
-    "date": "2026-12-06",
-    "machine": "Apple M1 (Darwin 27.0.0, arm64), with a 1-minute load average of 5.33 at the start and 4.17 at the end",
+    "date": "2026-12-07",
+    "machine": "Apple M1 (Darwin 27.0.0, arm64), with a 1-minute load average of 5.12 at the start and 4.09 at the end",
     "os": "macOS (arm64)",
-    "weavonBuild": "Weavon v0.3.0 stripped dist profile (8,680,800 bytes, 8.68 MB, 8.28 MiB, 575,984 bytes or 6.2% smaller than v0.2.0, linking only `/usr/lib/libSystem.B.dylib`) with opt-level z by default, fat LTO, one codegen unit, and panic abort (exit code 62 on internal error). The dist-lib profile keeps panic unwind for the C ABI, Python bindings, and source-built containers.",
+    "weavonBuild": "Weavon v0.3.0 stripped dist profile (8,927,168 bytes, 8.93 MB, 8.51 MiB, 329,616 bytes or 3.6% smaller than v0.2.0, linking only `/usr/lib/libSystem.B.dylib`) with opt-level z by default, fat LTO, one codegen unit, and panic abort (exit code 62 on internal error). The dist-lib profile keeps panic unwind for the C ABI, Python bindings, and source-built containers.",
     "pandoc": "pandoc 3.14, the official arm64 macOS release binary (196,964,448 bytes), run without GHCRTS",
     "runs": "Each of the 11 workloads has 21 timed Weavon runs and 7 interleaved Pandoc 3.14 runs after 2 warm-up runs. Peak RSS is the median of 3 `/usr/bin/time -l` runs.",
-    "recheck": "The `md-html-plain` row comes from a second quiet check right after the main run, with 21 Weavon runs and 7 Pandoc runs at a 1-minute load average of 4.16 to 3.84. The main run gave a noisy Pandoc median of 2,660.07 ms for this row. The check gives 21.29 ms for Weavon and 2,229.93 ms for Pandoc 3.14, in line with `md-html` at 23.17 ms and 2,421.90 ms.",
+    "recheck": "All 11 workloads ran sequentially in one quiet session with 11 of 11 outputs verified byte-identical to Pandoc 3.14.",
     "binaryLocation": "Each stripped binary ran locally with identical staged inputs.",
     "output": "The `--compat=pandoc-3.14` output is byte-equal to Pandoc 3.14 in all 11 conversion cases.",
 }
 
 # Verified v0.3.0 quiet 11-workload medians: (name, weavon_ms, pandoc_ms, weavon_rss_mib, pandoc_rss_mib).
 WALL_ROWS = [
-    ("CommonMark to JSON", 17.89, 662.56, 22.8, 229.0),
-    ("HTML to JSON", 10.53, 747.39, 18.8, 370.9),
-    ("JSON to JSON", 5.15, 120.22, 5.0, 141.1),
-    ("JSON to HTML", 7.87, 253.35, 9.3, 154.8),
-    ("JSON to HTML, no highlighting", 6.93, 205.69, 8.4, 149.1),
-    ("JSON to LaTeX", 8.32, 234.11, 9.1, 153.4),
-    ("JSON to LaTeX, no highlighting", 7.19, 193.66, 8.2, 151.7),
-    ("Markdown to HTML", 23.17, 2421.90, 29.4, 261.1),
-    ("Markdown to HTML, no highlighting", 21.29, 2229.93, 28.3, 249.4),
-    ("LaTeX to JSON", 17.26, 584.84, 21.9, 152.2),
-    ("DOCX (106 KB) to JSON", 22.76, 1833.91, 22.9, 463.1),
+    ("CommonMark to JSON", 16.25, 1005.89, 23.6, 238.0),
+    ("HTML to JSON", 10.81, 741.71, 19.7, 351.1),
+    ("JSON to JSON", 4.98, 119.32, 5.1, 138.2),
+    ("JSON to HTML", 8.39, 242.75, 9.4, 141.8),
+    ("JSON to HTML, no highlighting", 6.21, 192.17, 8.7, 144.2),
+    ("JSON to LaTeX", 8.53, 207.33, 9.0, 141.4),
+    ("JSON to LaTeX, no highlighting", 6.77, 181.72, 8.3, 144.7),
+    ("Markdown to HTML", 23.07, 2643.17, 32.3, 291.1),
+    ("Markdown to HTML, no highlighting", 20.37, 2423.74, 31.3, 259.4),
+    ("LaTeX to JSON", 23.59, 823.11, 19.7, 180.4),
+    ("DOCX (106 KB) to JSON", 22.19, 1336.57, 15.2, 360.3),
 ]
 # The workload key of each `WALL_ROWS` entry, in the same order.
 WALL_SLUGS = ["cm-json", "html-json", "json-json", "json-html", "json-html-plain", "json-latex", "json-latex-plain", "md-html", "md-html-plain", "latex-json", "docx-json"]
@@ -176,14 +176,14 @@ V010_WALL_BY_SLUG = {
 # Tuple: (area, v0.2.0, v0.3.0).
 V02_VS_V03_ROWS = [
     ("Pandoc target", "Pandoc 3.13 (65,891 of 65,937 units, 99.93%)", "Pandoc 3.14 (66,073 of 66,119 units, 99.93%, 0 regressions) with `--compat=pandoc-3.13` kept as an alias"),
-    ("Embedded PDF engine", "Croscore fonts, presets, SVG vectors, basic layout", "CSS Paged Media, Knuth-Plass line breaking, hyphenation, microtypography, `.ttc` font collections, CID CFF CJK fonts, prepend and append, watermarks, Bates numbers, and built-in PDF/A-2u and PDF/UA-1 checks"),
-    ("PDF reading and redaction", "Tagged PDF and basic tables, basic redaction", "Layout-aware academic multi-column PDF reader and `weavon redact --verify`"),
-    ("Document workflows", "Batch build, watch, diff, chunk, MCP, LSP, HTML books", "Persistent `.weavon-cache`, `weavon merge` mail merge, live Word citation fields, CriticMarkup round-trips, Notion, Confluence, and Google Docs HTML import, `x_charts`, expanded Mermaid diagrams, `weavon audit` loss reports, and bidirectional preview scroll sync"),
+    ("Embedded PDF engine", "Croscore fonts, presets, SVG vectors, basic layout", "CSS Paged Media, Knuth-Plass line breaking, hyphenation, microtypography, colored code highlighting, SVG `<text>` and `<tspan>` hardening, `.ttc` font collections, CID CFF CJK fonts, prepend and append, watermarks, Bates numbers, and built-in PDF/A-2u and PDF/UA-1 checks"),
+    ("PDF reading and redaction", "Tagged PDF and basic tables, basic redaction", "Layout-aware academic multi-column PDF reader with PDF/UA `/WritingMode` RTL and LTR fidelity and `weavon redact --verify`"),
+    ("Document workflows", "Batch build, watch, diff, chunk, MCP, LSP, HTML books", "Persistent `.weavon-cache`, `weavon merge` mail merge, live Word citation fields, CriticMarkup round-trips, Notion, Confluence, and Google Docs HTML import, `x_charts`, expanded Mermaid diagrams, `weavon audit` loss reports, book `syntax-definitions` and `.columns` CSS, cross-chapter `weavon lint`, grid-table code formatting in `weavon fmt`, and bidirectional preview scroll sync"),
     ("Filters and source spans", "Lua 5.4, JSON 1.23, sandboxed WebAssembly filters", "Bidirectional 1.22 JSON filter support (`--filter-api=1.22`) and exact source spans for lint and LSP"),
-    ("CLI, multilingual, and fixes", "Flat help output, baseline script handling", "Grouped `weavon --help` with typo hints, `weavon build` `dist/` defaults, proxy and `--from DIR` font setup, CJK, RTL, Thai, Devanagari, and emoji ZWJ hardening, stricter `--sandbox` for Typst and Org includes, LSP, MCP, and RST crash fixes, and macOS APFS `ENOATTR` resilience"),
-    ("Bindings, releases, and Rust", "5 release targets, Rust 1.99, Python ctypes, Node.js WASM", "7 release targets with static Linux musl, Rust 1.88 MSRV, crates.io publishing, C ABI cancel and timeouts, Python and Node.js timeouts, and `weavon/ast`"),
-    ("Speed vs Pandoc", "15.3x to 49.7x faster across 11 workloads", "23.3x to 104.7x faster across 11 workloads, and up to 2.7x faster than v0.2.0"),
-    ("Stripped ARM64 binary", "9.26 MB (9,256,784 B)", "8.68 MB (8,680,800 B), 6.2% smaller with 10 hot and cold split crates"),
+    ("CLI, multilingual, and fixes", "Flat help output, baseline script handling", "Grouped `weavon --help` with typo hints, `weavon build` `dist/` defaults, proxy and `--from DIR` font setup, CJK, RTL, Thai, Devanagari, and emoji ZWJ hardening, `\tag*` math, 41-language LaTeX `babel`, chained abbreviations, stricter `--sandbox` for Typst and Org includes, LSP, MCP, and RST crash fixes, and macOS APFS `ENOATTR` resilience"),
+    ("Bindings, releases, and Rust", "5 release targets, Rust 1.99, Python ctypes, Node.js WASM", "7 release targets with static Linux musl, Rust 1.88 MSRV, crates.io publishing, `manylinux_2_28` and `sdist` PyPI packages, C ABI cancel and timeouts, WASM `convertWithLog` and Pandoc options, Python and Node.js timeouts, and `weavon/ast`"),
+    ("Speed vs Pandoc", "15.3x to 49.7x faster across 11 workloads", "24.0x to 119.0x faster across 11 workloads, and up to 2.71x faster than v0.2.0"),
+    ("Stripped ARM64 binary", "9.26 MB (9,256,784 B)", "8.93 MB (8,927,168 B), 3.6% smaller with 10 hot and cold split crates"),
 ]
 
 # Short feature highlights for v0.3.0 cards on the homepage and release summaries.
@@ -191,16 +191,16 @@ V02_VS_V03_ROWS = [
 # Tuple: (icon, title, summary).
 V03_HIGHLIGHTS = [
     ("equal-ok", "Pandoc 3.14 parity at 99.93%", "Matches 66,073 of 66,119 test units with 0 regressions. Every remaining difference is an intentional GPL exclusion or an upstream Haskell crash."),
-    ("pdf", "Print-grade embedded PDF and reading", "Adds CSS Paged Media, Knuth-Plass line breaking, hyphenation, `.ttc` font collections, CJK and RTL hardening, PDF merge, watermarks, Bates numbers, PDF/A and PDF/UA checks, and academic multi-column PDF reading."),
-    ("layers", "Books, mail merge, charts, and audits", "Adds persistent incremental builds, `weavon merge`, live Word citation fields, Notion and Confluence import, `x_charts`, `weavon audit` loss reports, and verified PDF redaction."),
-    ("filter", "Legacy 1.22 filters, fixes, and Rust 1.88", "Adds bidirectional 1.22 JSON filters, exact LSP and lint spans, stricter `--sandbox` checks, LSP, MCP, and RST crash fixes, Rust 1.88 support, crates.io installs, C, Python, and Node.js timeouts, and static musl binaries."),
-    ("gauge", "Up to 2.7x faster than v0.2", "Markdown to HTML drops from 62.61 ms to 23.17 ms, and DOCX to JSON drops from 54.65 ms to 22.76 ms, reaching 23.3x to 104.7x faster than Pandoc 3.14."),
-    ("size", "Smaller 8.68 MB single binary", "Hot and cold crate splitting and compact tables shrink the stripped macOS ARM64 program by 576 KB from 9.26 MB while keeping all formats and engines built in."),
+    ("pdf", "Print-grade embedded PDF and reading", "Adds CSS Paged Media, Knuth-Plass line breaking, colored code highlighting, SVG `<text>` hardening, `.ttc` font collections, CJK and RTL fixes, PDF merge, watermarks, Bates numbers, PDF/A and PDF/UA checks, and academic multi-column PDF reading."),
+    ("layers", "Books, mail merge, charts, and audits", "Adds persistent incremental builds, book `syntax-definitions` and flexbox columns, cross-chapter `weavon lint`, `weavon fmt` grid-table code blocks, `weavon merge`, live Word citation fields, Notion and Confluence import, `x_charts`, `weavon audit`, and verified PDF redaction."),
+    ("filter", "Legacy 1.22 filters, WASM logs, and Rust 1.88", "Adds bidirectional 1.22 JSON filters, WASM `convertWithLog` and Pandoc options, exact LSP and lint spans, `manylinux_2_28` PyPI wheels, Rust 1.88 support, crates.io installs, C, Python, and Node.js timeouts, and static musl binaries."),
+    ("gauge", "Up to 2.71x faster than v0.2", "Markdown to HTML drops from 62.61 ms to 23.07 ms, and DOCX to JSON drops from 54.65 ms to 22.19 ms, reaching 24.0x to 119.0x faster than Pandoc 3.14."),
+    ("size", "Smaller 8.93 MB single binary", "Hot and cold crate splitting and compact tables shrink the stripped macOS ARM64 program by 330 KB from 9.26 MB while keeping all formats, syntax highlighting, and PDF engines built in."),
 ]
 
 # Tuple: (key, name, bytes). The first row is the current release.
 BINARY_SIZES = [
-    ("weavon", "Weavon v0.3.0 (dist, stripped ARM64)", 8680800),
+    ("weavon", "Weavon v0.3.0 (dist, stripped ARM64)", 8927168),
     ("weavon-0.2.0", "Weavon v0.2.0 (dist, stripped ARM64)", 9256784),
     ("weavon-0.1.0", "Weavon v0.1.0 (dist, stripped ARM64)", 9377520),
     ("carta", "Carta 0.0.16 (binary only)", 11523152),
@@ -227,32 +227,32 @@ RELEASE_BINARY_SIZES = [
 # Typst was not installed on this host, so the Typst rows come from the earlier
 # five-engine run in `PDF_ENGINES_EARLIER`.
 PDF_ENGINES_METHOD = {
-    "date": "2026-12-06",
-    "machine": "Apple M1, Darwin 27.0.0, arm64, 1-minute load average 4.17 to 3.47",
+    "date": "2026-12-07",
+    "machine": "Apple M1, Darwin 27.0.0, arm64, 1-minute load average 4.34 to 3.83",
     "runs": "2 warm-up runs followed by 11 interleaved timed rounds per workload. Max single-process RSS is the median of 3 `/usr/bin/time -l` runs (largest individual process peak, not simultaneous parent plus child memory).",
-    "inputs": "Short note (934 B Markdown, 1,216 B LaTeX) and 8-section technical report (13,043 B Markdown, 14,221 B LaTeX) with tables, code blocks, footnotes, and display math.",
-    "note": "Direct Tectonic runs compile native LaTeX source files while Weavon and Pandoc convert Markdown end to end. The stripped Weavon v0.3.0 `dist` binary (8,680,800 B) was measured alongside Homebrew Tectonic 0.17.0 with a warm TeX bundle cache and Pandoc 3.14. Typst was not installed on this host.",
+    "inputs": "Short note (934 B Markdown, 1,216 B LaTeX) and 8-section technical report (13,043 B Markdown, 14,221 B LaTeX) with tables, syntax-highlighted code blocks, footnotes, and display math.",
+    "note": "Direct Tectonic runs compile native LaTeX source files while Weavon and Pandoc convert Markdown end to end. The stripped Weavon v0.3.0 `dist` binary (8,927,168 B) was measured alongside Homebrew Tectonic 0.17.0 with a warm TeX bundle cache and Pandoc 3.14. Typst was not installed on this host.",
     "command": "python3 tools/bench/pdf_engines.py --runs 11 --warmup 2",
 }
 
 # Tuple: (key, label, version, input_kind, binary_bytes, external_note).
 PDF_ENGINES_FOOTPRINT = [
-    ("weavon-embedded", "Weavon embedded PDF", "weavon 0.3.0", "markdown", 8680800, "0 external engines, 1 shared lib"),
+    ("weavon-embedded", "Weavon embedded PDF", "weavon 0.3.0", "markdown", 8927168, "0 external engines, 1 shared lib"),
     ("tectonic", "Tectonic native", "Tectonic 0.17.0", "latex", 19792672, "TeX bundle cache, 17 shared libs"),
     ("pandoc-tectonic", "Pandoc with Tectonic", "pandoc 3.14 + Tectonic 0.17.0", "markdown", 216757120, "1 external engine (tectonic) and TeX bundle, 19 shared libs"),
 ]
 
 # Tuple: (workload_key, workload_label, engine_key, engine_label, median_ms, p95_ms, rss_mib, output_text).
 PDF_ENGINES_ROWS = [
-    ("cold-start", "Cold start (--version)", "weavon-embedded", "Weavon embedded PDF", 4.55, 5.51, 2.6, "weavon --version"),
-    ("cold-start", "Cold start (--version)", "tectonic", "Tectonic native", 10.90, 13.92, 8.5, "tectonic --version"),
-    ("cold-start", "Cold start (--version)", "pandoc-tectonic", "Pandoc with Tectonic", 33.26, 36.16, 36.6, "pandoc --version"),
-    ("short-note", "Short note (1 page)", "weavon-embedded", "Weavon embedded PDF", 29.72, 32.51, 11.5, "30,034 B, 1p"),
-    ("short-note", "Short note (1 page)", "tectonic", "Tectonic native", 233.52, 243.65, 228.2, "27,164 B, 1p"),
-    ("short-note", "Short note (1 page)", "pandoc-tectonic", "Pandoc with Tectonic", 1267.32, 1313.59, 251.5, "28,307 B, 1p"),
-    ("tech-report", "Technical report (8 sections)", "weavon-embedded", "Weavon embedded PDF", 40.92, 44.31, 12.5, "130,312 B, 10p"),
-    ("tech-report", "Technical report (8 sections)", "tectonic", "Tectonic native", 275.45, 283.71, 229.6, "64,485 B, 9p"),
-    ("tech-report", "Technical report (8 sections)", "pandoc-tectonic", "Pandoc with Tectonic", 1433.46, 1468.15, 252.8, "71,407 B, 10p"),
+    ("cold-start", "Cold start (--version)", "weavon-embedded", "Weavon embedded PDF", 9.78, 20.91, 2.8, "weavon --version"),
+    ("cold-start", "Cold start (--version)", "tectonic", "Tectonic native", 20.25, 32.42, 8.5, "tectonic --version"),
+    ("cold-start", "Cold start (--version)", "pandoc-tectonic", "Pandoc with Tectonic", 57.82, 130.99, 36.7, "pandoc --version"),
+    ("short-note", "Short note (1 page)", "weavon-embedded", "Weavon embedded PDF", 37.07, 55.72, 12.7, "31,144 B, 1p"),
+    ("short-note", "Short note (1 page)", "tectonic", "Tectonic native", 257.45, 788.37, 228.1, "27,164 B, 1p"),
+    ("short-note", "Short note (1 page)", "pandoc-tectonic", "Pandoc with Tectonic", 1387.37, 1769.76, 252.5, "28,301 B, 1p"),
+    ("tech-report", "Technical report (8 sections)", "weavon-embedded", "Weavon embedded PDF", 54.83, 56.83, 14.4, "134,560 B, 10p"),
+    ("tech-report", "Technical report (8 sections)", "tectonic", "Tectonic native", 288.30, 322.64, 229.4, "64,485 B, 9p"),
+    ("tech-report", "Technical report (8 sections)", "pandoc-tectonic", "Pandoc with Tectonic", 1485.97, 1597.41, 252.7, "71,407 B, 10p"),
 ]
 
 # The earlier five-engine PDF run with Typst, measured on 2026-12-05 with the
@@ -292,11 +292,11 @@ IN_PROCESS_ROWS = [
     ("JSON to LaTeX", 11.7, 20.6),
 ]
 
-# Weavon v0.3.0 WebAssembly builds (wasm32-unknown-unknown), measured on 2026-12-06.
+# Weavon v0.3.0 WebAssembly builds (wasm32-unknown-unknown), measured on 2026-12-07.
 WASM_BUNDLES = [
-    ("Core (Markdown and HTML, dist)", 4550959, 1909962),
-    ("Core plus PDF (dist, --features pdf)", 5798975, 2528564),
-    ("Core (Markdown and HTML, dist-wasm)", 4297284, 1824734),
+    ("Core (Markdown and HTML, dist)", 4734985, 1929970),
+    ("Core plus PDF (dist-wasm, --features pdf)", 5961058, 2571066),
+    ("Core (Markdown and HTML, dist-wasm)", 4457616, 1838643),
 ]
 
 # Node.js conversion speed of the dist core bundle, measured for v0.2.0.

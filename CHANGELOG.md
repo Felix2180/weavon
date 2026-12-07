@@ -3,7 +3,7 @@
 This file records each notable change to Weavon. The version numbers follow
 [Semantic Versioning](https://semver.org/).
 
-## [0.3.0] - 2026-12-06
+## [0.3.0] - 2026-12-07
 
 This release moves compatibility mode to Pandoc 3.14, adds major embedded PDF,
 PDF reading, document workflow, and legacy filter features, hardens
@@ -212,7 +212,9 @@ Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weavon-v030).
   the DOCX reader. JSON input that is already canonical passes through with
   one validation pass.
 - Reduce the stripped macOS ARM64 `dist` binary from 9,256,784 bytes
-  (9.26 MB) in v0.2.0 to 8,680,800 bytes (8.68 MB), a 6.2% drop.
+  (9.26 MB) in v0.2.0 to 8,927,168 bytes (8.93 MB), a 3.6% drop even after
+  adding embedded PDF syntax highlighting, SVG text hardening, and WebAssembly
+  log support.
 - Split hot code and cold code into 10 internal crates, so that the hot code
   compiles for speed and the cold code compiles for size. The
   [architecture decision record](docs/ARCHITECTURE.md#adr-hot-and-cold-split-crates)

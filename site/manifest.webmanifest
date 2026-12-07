@@ -1,7 +1,7 @@
 {
   "name": "Weavon",
   "short_name": "Weavon",
-  "description": "Weavon 0.3.0 is a Pandoc 3.14 compatible document converter in Rust. 23.3x to 104.7x faster, 8.68 MB binary, 99.93% parity, embedded PDF, MCP, and LSP.",
+  "description": "Weavon 0.3.0 is a Pandoc 3.14 compatible document converter in Rust. 24.0x to 119.0x faster, 8.93 MB binary, 99.93% parity, embedded PDF, MCP, and LSP.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

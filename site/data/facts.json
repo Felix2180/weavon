@@ -10,7 +10,7 @@
   "license": "MIT OR Apache-2.0",
   "affiliation": "Independent project. Not affiliated with or endorsed by John MacFarlane or the Pandoc project.",
   "siteCommit": "97ca2ee",
-  "updated": "2026-12-06",
+  "updated": "2026-12-07",
   "ideas": "https://github.com/weavon/weavon/discussions/new?category=ideas",
   "issues": "https://github.com/weavon/weavon/issues",
   "facts": [
@@ -47,15 +47,15 @@
       "source": "PROGRESS.md"
     },
     {
-      "claim": "On quiet Apple M1 medians across 11 workloads (1 MB inputs, 106 KB DOCX) on 2026-12-06, Weavon 0.3.0 is 23.3 to 104.7 times faster than Pandoc 3.14, uses 6.9 to 28.2 times lower peak RSS, and writes byte-identical output in all 11 cases.",
+      "claim": "On quiet Apple M1 medians across 11 workloads (1 MB inputs, 106 KB DOCX) on 2026-12-07, Weavon 0.3.0 is 24.0 to 119.0 times faster than Pandoc 3.14, uses 8.3 to 27.1 times lower peak RSS, and writes byte-identical output in all 11 cases.",
       "source": "docs/BENCHMARKS.md"
     },
     {
-      "claim": "The stripped macOS ARM64 dist binary of Weavon 0.3.0 is 8,680,800 bytes (8.68 MB, 8.28 MiB), 575,984 bytes (6.2%) smaller than v0.2.0, 22.7 times smaller than Pandoc 3.14 (196.96 MB), and links only /usr/lib/libSystem.B.dylib on macOS.",
+      "claim": "The stripped macOS ARM64 dist binary of Weavon 0.3.0 is 8,927,168 bytes (8.93 MB, 8.51 MiB), 329,616 bytes (3.6%) smaller than v0.2.0, 22.1 times smaller than Pandoc 3.14 (196.96 MB), and links only /usr/lib/libSystem.B.dylib on macOS.",
       "source": "docs/BENCHMARKS.md"
     },
     {
-      "claim": "On cold start (--version), Weavon 0.3.0 takes 4.60 ms and 2.6 MiB RSS, and Pandoc 3.14 takes 32.66 ms and 36.7 MiB.",
+      "claim": "On cold start (--version), Weavon 0.3.0 takes 5.04 ms and 2.6 MiB RSS, and Pandoc 3.14 takes 34.28 ms and 36.7 MiB.",
       "source": "docs/BENCHMARKS.md"
     },
     {

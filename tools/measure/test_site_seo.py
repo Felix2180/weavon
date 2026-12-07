@@ -1118,7 +1118,7 @@ class SiteSeoTests(unittest.TestCase):
             self.assertLess(row["weavonPeakRssMiB"], row["pandocPeakRssMiB"])
         speedups = [row["pandocMs"] / row["weavonMs"] for row in bench["wallTime"]["rows"]]
         span = f"{min(speedups):.1f} to {max(speedups):.1f} times"
-        self.assertEqual(span, "23.3 to 104.7 times")
+        self.assertEqual(span, "24.0 to 119.0 times")
         for name in ("faster-pandoc.html", "pandoc-vs-weavon.html", "llms.txt", "llms-full.txt"):
             self.assertIn(span, (SITE / name).read_text(encoding="utf-8"), name)
         for name in ("benchmarks.html", "faster-pandoc.html", "weavon-vs-carta.html"):
