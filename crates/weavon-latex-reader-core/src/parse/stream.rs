@@ -526,19 +526,12 @@ pub fn advance_line_cursor(
         const NL: u64 = 0x0A0A_0A0A_0A0A_0A0A;
         let slice = &input.as_bytes()[*cur_off..clamped];
         let mut nl_count = 0u32;
-        let mut last_nl: Option<usize> = None;
-        let mut i = 0usize;
-        while i + 8 <= slice.len() {
-            let word = u64::from_ne_bytes([
-                slice[i],
-                slice[i + 1],
-                slice[i + 2],
-                slice[i + 3],
-                slice[i + 4],
-                slice[i + 5],
-                slice[i + 6],
-                slice[i + 7],
-            ]);
+        let mut last_nl = 0usize;
+        let mut has_nl = false;
+        let (chunks, remainder) = slice.as_chunks::<8>();
+        let mut base = 0usize;
+        for chunk in chunks {
+            let word = u64::from_ne_bytes(*chunk);
             let x = word ^ NL;
             let mask = !(((x & MASK7F) + MASK7F) | x) & HI;
             if mask != 0 {
@@ -547,20 +540,21 @@ pub fn advance_line_cursor(
                 let last_in_word = 7 - (mask.leading_zeros() as usize >> 3);
                 #[cfg(target_endian = "big")]
                 let last_in_word = 7 - (mask.trailing_zeros() as usize >> 3);
-                last_nl = Some(i + last_in_word);
+                last_nl = base + last_in_word;
+                has_nl = true;
             }
-            i += 8;
+            base += 8;
         }
-        while i < slice.len() {
-            if slice[i] == b'\n' {
+        for (j, &b) in remainder.iter().enumerate() {
+            if b == b'\n' {
                 nl_count = nl_count.saturating_add(1);
-                last_nl = Some(i);
+                last_nl = base + j;
+                has_nl = true;
             }
-            i += 1;
         }
-        if let Some(rel) = last_nl {
+        if has_nl {
             *line = line.saturating_add(nl_count);
-            *line_start = *cur_off + rel + 1;
+            *line_start = *cur_off + last_nl + 1;
         }
         *cur_off = clamped;
         let col = if input_is_ascii {

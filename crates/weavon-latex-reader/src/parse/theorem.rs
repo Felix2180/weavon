@@ -70,7 +70,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         };
         let number = numbered(chapter, count);
         if !label.is_empty() {
-            self.section_numbers.insert(label.clone(), number.clone());
+            self.section_numbers.push((label.clone(), number.clone()));
         }
         let mut title = self.inlines_of(definition.title.to_vec())?;
         title.extend([Inline::Space, Inline::Str(number)]);

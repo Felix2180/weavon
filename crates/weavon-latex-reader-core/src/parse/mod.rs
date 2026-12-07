@@ -350,7 +350,7 @@ pub struct Parser<'a, 'c> {
     pub level_offset: i64,
     pub identifiers: IdentifierSet,
     pub sections: [u64; 6],
-    pub section_numbers: HashMap<Text, Text>,
+    pub section_numbers: Vec<(Text, Text)>,
     pub has_section_refs: bool,
     pub theorems: Theorems,
     pub float_counts: [u64; 2],
@@ -462,7 +462,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             level_offset,
             identifiers: IdentifierSet::new(),
             sections: [0; 6],
-            section_numbers: HashMap::new(),
+            section_numbers: Vec::new(),
             has_section_refs: false,
             theorems: Theorems::default(),
             float_counts: [0; 2],
@@ -627,6 +627,21 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     pub fn environment_name_ahead_cow(&self) -> Option<std::borrow::Cow<'a, str>> {
+        if !self.finished
+            && self.pending.is_empty()
+            && self.skips.is_empty()
+            && let Some([open, letters, close]) =
+                self.tokens.get(self.position + 1..self.position + 4)
+            && open.tag() == KindTag::Open
+            && letters.tag() == KindTag::Letters
+            && letters.span.is_source()
+            && close.tag() == KindTag::Close
+        {
+            let s = letters.span.byte_start();
+            return Some(std::borrow::Cow::Borrowed(
+                &self.input[s..s + letters.span.len()],
+            ));
+        }
         name_in_cow(self.ahead().skip(1).take(64), self.input, &self.pool)
     }
 

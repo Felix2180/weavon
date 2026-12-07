@@ -432,7 +432,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             attr.id = self.argument_text()?;
             self.identifiers.register(&attr.id);
             if let Some(number) = number {
-                self.section_numbers.insert(attr.id.clone(), number);
+                self.section_numbers.push((attr.id.clone(), number));
             }
         }
         if attr.id.is_empty() && self.extensions.contains(Extension::AutoIdentifiers) {

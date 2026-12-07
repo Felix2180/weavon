@@ -130,6 +130,29 @@ impl LatexSink {
         self.sink.text_parts(parts);
     }
 
+    /// Writes printable single-line ASCII `text` (width == byte length) without
+    /// rescanning for newlines or non-ASCII characters.
+    #[inline]
+    pub fn ascii(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.flush_pending();
+        self.sink.text_sized(text, text.len());
+    }
+
+    /// Writes printable single-line ASCII `parts` (width == total byte length)
+    /// without rescanning for newlines or non-ASCII characters.
+    #[inline]
+    pub fn ascii_parts(&mut self, parts: &[&str]) {
+        let total: usize = parts.iter().map(|p| p.len()).sum();
+        if total == 0 {
+            return;
+        }
+        self.flush_pending();
+        self.sink.text_parts_sized(parts, total, total);
+    }
+
     /// Writes `text` with known display `width`.
     #[inline]
     pub fn text_sized(&mut self, text: &str, width: usize) {

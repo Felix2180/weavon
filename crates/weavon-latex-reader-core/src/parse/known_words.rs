@@ -278,6 +278,8 @@ const KNOWN_WORDS: &[&str] = &[
     "textdegree",
     "textasciitilde",
     "textasciicircum",
+    "textquotesingle",
+    "textasciigrave",
     "textless",
     "textgreater",
     "textquoteleft",
@@ -365,7 +367,14 @@ const KNOWN_WORD_FILTER: [u64; 32] = {
 /// without `spaces_after_option`.
 #[inline(always)]
 pub fn is_maybe_known_word(bytes: &[u8]) -> bool {
-    if bytes.len() > 4 && bytes.starts_with(b"text") {
+    is_maybe_known_word_for(bytes, true)
+}
+
+/// Like [`is_maybe_known_word`], scoped to whether native polyglossia/babel
+/// `text<language>` commands are active.
+#[inline(always)]
+pub fn is_maybe_known_word_for(bytes: &[u8], native_features: bool) -> bool {
+    if native_features && bytes.len() > 4 && bytes.starts_with(b"text") && bytes != b"textbar" {
         return true;
     }
     let h = fnv1a_64(bytes);
@@ -386,6 +395,14 @@ mod filter_tests {
                 is_maybe_known_word(word.as_bytes()),
                 "known word {word:?} missed Bloom filter"
             );
+            assert!(
+                is_maybe_known_word_for(word.as_bytes(), false),
+                "known word {word:?} missed non-native Bloom filter"
+            );
         }
+        assert!(!is_maybe_known_word_for(b"textbar", false));
+        assert!(!is_maybe_known_word_for(b"textbar", true));
+        assert!(!is_maybe_known_word_for(b"tightlist", false));
+        assert!(!is_maybe_known_word_for(b"NormalTok", false));
     }
 }

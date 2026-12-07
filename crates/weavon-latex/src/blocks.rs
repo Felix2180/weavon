@@ -570,7 +570,7 @@ impl LatexWriter<'_> {
                 result
             }
             Block::BlockQuote(blocks) => {
-                self.out.text("\\begin{quote}");
+                self.out.ascii("\\begin{quote}");
                 self.out.cr();
                 let was_in_quote = self.in_quote;
                 self.in_quote = true;
@@ -578,7 +578,7 @@ impl LatexWriter<'_> {
                 self.in_quote = was_in_quote;
                 result?;
                 self.out.cr();
-                self.out.text("\\end{quote}");
+                self.out.ascii("\\end{quote}");
                 Ok(())
             }
             Block::BulletList(items) => self.write_bullet_list(items),
@@ -593,7 +593,7 @@ impl LatexWriter<'_> {
             }
             Block::HorizontalRule => {
                 self.out
-                    .text("\\begin{center}\\rule{0.5\\linewidth}{0.5pt}\\end{center}");
+                    .ascii("\\begin{center}\\rule{0.5\\linewidth}{0.5pt}\\end{center}");
                 Ok(())
             }
             Block::Table(table) => self.write_table(table),
@@ -610,9 +610,14 @@ impl LatexWriter<'_> {
 
     pub(crate) fn write_block_anchor(&mut self, identifier: &str) {
         if !identifier.is_empty() {
-            let label = to_label(identifier);
-            self.out
-                .text_parts(&["\\protect\\phantomsection\\label{", &label, "}"]);
+            let label = crate::escape::to_label_cow(identifier);
+            if label.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+                self.out
+                    .ascii_parts(&["\\protect\\phantomsection\\label{", &label, "}"]);
+            } else {
+                self.out
+                    .text_parts(&["\\protect\\phantomsection\\label{", &label, "}"]);
+            }
         }
     }
 
@@ -642,7 +647,7 @@ impl LatexWriter<'_> {
         self.out.open_flush();
         if !attr.id.is_empty() && !self.options.listings {
             self.write_block_anchor(&attr.id);
-            self.out.text("%");
+            self.out.ascii("%");
             self.out.cr();
         }
         if literate {
@@ -732,11 +737,11 @@ impl LatexWriter<'_> {
             self.out.text("\\end{Shaded}");
         } else {
             inner_line_end = false;
-            self.out.text_parts(&["\\begin{", verbatim, "}"]);
+            self.out.ascii_parts(&["\\begin{", verbatim, "}"]);
             self.out.cr();
             self.write_raw_code_body(code);
             self.out.cr();
-            self.out.text_parts(&["\\end{", verbatim, "}"]);
+            self.out.ascii_parts(&["\\end{", verbatim, "}"]);
         }
         if inner_line_end {
             self.out.cr();
@@ -808,7 +813,19 @@ impl LatexWriter<'_> {
         } else {
             "\\item"
         };
-        self.out.text(label);
+        self.out.ascii(label);
+        let guaranteed_non_empty = matches!(
+            blocks.first(),
+            Some(Block::Plain(inlines) | Block::Para(inlines))
+                if matches!(inlines.first(), Some(Inline::Str(s)) if !s.is_empty())
+        );
+        if guaranteed_non_empty {
+            self.out.cr();
+            self.out.open_nest(2);
+            let result = self.write_blocks(blocks);
+            self.out.close();
+            return result;
+        }
         let deferred = self.out.defer_cr();
         self.out.open_nest(2);
         let result = self.write_blocks(blocks);
@@ -826,17 +843,17 @@ impl LatexWriter<'_> {
         } else {
             "\\begin{itemize}"
         };
-        self.out.text(begin);
+        self.out.ascii(begin);
         if is_tight(items, self.max_depth) {
             self.out.cr();
-            self.out.text("\\tightlist");
+            self.out.ascii("\\tightlist");
         }
         for item in items {
             self.out.cr();
             self.write_list_item(item, true)?;
         }
         self.out.cr();
-        self.out.text("\\end{itemize}");
+        self.out.ascii("\\end{itemize}");
         Ok(())
     }
 
@@ -850,7 +867,13 @@ impl LatexWriter<'_> {
         }
         self.enum_level += 1;
         let level = self.enum_level;
-        let counter = format!("enum{}", roman(level));
+        let counter: std::borrow::Cow<'static, str> = match level {
+            1 => std::borrow::Cow::Borrowed("enumi"),
+            2 => std::borrow::Cow::Borrowed("enumii"),
+            3 => std::borrow::Cow::Borrowed("enumiii"),
+            4 => std::borrow::Cow::Borrowed("enumiv"),
+            _ => std::borrow::Cow::Owned(format!("enum{}", roman(level))),
+        };
         let style = attributes.style;
         let delim = attributes.delim;
         let begin = if self.beamer && self.incremental {
@@ -858,7 +881,7 @@ impl LatexWriter<'_> {
         } else {
             "\\begin{enumerate}"
         };
-        self.out.text(begin);
+        self.out.ascii(begin);
         if !((style == ListNumberStyle::DefaultStyle && delim == ListNumberDelim::DefaultDelim)
             || (self.beamer
                 && style == ListNumberStyle::Decimal
@@ -876,10 +899,10 @@ impl LatexWriter<'_> {
                     | ListNumberStyle::Decimal => "1",
                 };
                 match delim {
-                    ListNumberDelim::OneParen => self.out.text_parts(&["[", number, ")]"]),
-                    ListNumberDelim::TwoParens => self.out.text_parts(&["[(", number, ")]"]),
+                    ListNumberDelim::OneParen => self.out.ascii_parts(&["[", number, ")]"]),
+                    ListNumberDelim::TwoParens => self.out.ascii_parts(&["[(", number, ")]"]),
                     ListNumberDelim::Period | ListNumberDelim::DefaultDelim => {
-                        self.out.text_parts(&["[", number, ".]"]);
+                        self.out.ascii_parts(&["[", number, ".]"]);
                     }
                 }
             } else {
@@ -894,7 +917,7 @@ impl LatexWriter<'_> {
                 };
                 match delim {
                     ListNumberDelim::OneParen => {
-                        self.out.text_parts(&[
+                        self.out.ascii_parts(&[
                             "\\def\\label",
                             &counter,
                             "{",
@@ -905,7 +928,7 @@ impl LatexWriter<'_> {
                         ]);
                     }
                     ListNumberDelim::TwoParens => {
-                        self.out.text_parts(&[
+                        self.out.ascii_parts(&[
                             "\\def\\label",
                             &counter,
                             "{(",
@@ -916,7 +939,7 @@ impl LatexWriter<'_> {
                         ]);
                     }
                     ListNumberDelim::Period | ListNumberDelim::DefaultDelim => {
-                        self.out.text_parts(&[
+                        self.out.ascii_parts(&[
                             "\\def\\label",
                             &counter,
                             "{",
@@ -938,7 +961,7 @@ impl LatexWriter<'_> {
         }
         if is_tight(items, self.max_depth) {
             self.out.cr();
-            self.out.text("\\tightlist");
+            self.out.ascii("\\tightlist");
         }
         let mut failure = None;
         for item in items {
@@ -953,7 +976,7 @@ impl LatexWriter<'_> {
             return Err(error);
         }
         self.out.cr();
-        self.out.text("\\end{enumerate}");
+        self.out.ascii("\\end{enumerate}");
         Ok(())
     }
 
@@ -971,10 +994,10 @@ impl LatexWriter<'_> {
         } else {
             "\\begin{description}"
         };
-        self.out.text(begin);
+        self.out.ascii(begin);
         if tight {
             self.out.cr();
-            self.out.text("\\tightlist");
+            self.out.ascii("\\tightlist");
         }
         let mut notes: Vec<Vec<(usize, Tape)>> = Vec::new();
         for (term, definitions) in items {
@@ -983,11 +1006,11 @@ impl LatexWriter<'_> {
             self.out.cr();
             if plain_term {
                 let was_in_term = std::mem::replace(&mut self.in_term, true);
-                self.out.text("\\item[");
+                self.out.ascii("\\item[");
                 let res = self.write_inlines(term);
                 self.in_term = was_in_term;
                 res?;
-                self.out.text("]");
+                self.out.ascii("]");
             } else {
                 let has_equals = term
                     .iter()
@@ -1036,7 +1059,7 @@ impl LatexWriter<'_> {
             self.out.end_deferred_cr(deferred);
         }
         self.out.cr();
-        self.out.text("\\end{description}");
+        self.out.ascii("\\end{description}");
         for term_notes in notes {
             self.out.cr();
             self.write_footnote_texts(term_notes);
@@ -1108,22 +1131,36 @@ impl LatexWriter<'_> {
             && is_plain_heading_inlines(inlines)
         {
             if self.in_quote {
-                self.out.text("\\mbox{}%");
+                self.out.ascii("\\mbox{}%");
                 self.out.cr();
             }
-            self.out.text_parts(&["\\", section, star, "{"]);
-            self.write_inlines(inlines)?;
-            self.out.text("}");
-            if !attr.id.is_empty() {
-                let label = crate::escape::to_label_cow(&attr.id);
-                self.out.text_parts(&["\\label{", &label, "}"]);
+            let wraps = self.options.wrap_text == weavon_core::WrapOption::WrapAuto;
+            let label = (!attr.id.is_empty()).then(|| crate::escape::to_label_cow(&attr.id));
+            let label_ascii = label
+                .as_deref()
+                .filter(|lbl| lbl.bytes().all(|b| (0x20..=0x7e).contains(&b)));
+            weavon_latex_core::write_plain_heading_fast(
+                self.out.flush_and_sink_mut(),
+                section,
+                star,
+                inlines,
+                label_ascii,
+                wraps,
+            );
+            if !inlines.is_empty() {
+                self.empty_line = false;
+            }
+            if let Some(lbl) = label.as_deref()
+                && label_ascii.is_none()
+            {
+                self.out.text_parts(&["\\label{", lbl, "}"]);
             }
             if unnumbered && !unlisted {
                 self.out.cr();
                 self.out
-                    .text_parts(&["\\addcontentsline{toc}{", section, "}{"]);
+                    .ascii_parts(&["\\addcontentsline{toc}{", section, "}{"]);
                 self.write_inlines(inlines)?;
-                self.out.text("}");
+                self.out.ascii("}");
             }
             return Ok(());
         }

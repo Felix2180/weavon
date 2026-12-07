@@ -745,6 +745,24 @@ impl Engine {
         }
     }
 
+    #[inline]
+    fn wrap_in_place(&mut self, space_pos: usize, new_following: isize) {
+        let prefix_len = if self.use_prefix {
+            self.prefix.len()
+        } else {
+            0
+        };
+        if prefix_len != 0 {
+            self.out.replace_range(space_pos..space_pos + 1, "\n");
+            self.out.insert_str(space_pos + 1, &self.prefix);
+            self.written += prefix_len;
+            self.column = self.prefix_width.wrapping_add(new_following);
+        } else {
+            self.out.replace_range(space_pos..space_pos + 1, "\n");
+            self.column = new_following;
+        }
+    }
+
     #[inline(always)]
     fn commit_in_place(&mut self) {
         if let Some((_, following)) = self.in_place.take() {
@@ -815,20 +833,25 @@ impl Engine {
                 payload.feed_ev(self, width);
                 return;
             }
-            if !self.fits(total_len) {
+            let new_following = following.wrapping_add(width);
+            let will_wrap = self.line_length.is_some_and(|limit| {
+                width >= 0
+                    && new_following >= 0
+                    && self.column.wrapping_add(1).wrapping_add(new_following) > limit
+            });
+            let extra = if will_wrap && self.use_prefix {
+                self.prefix.len()
+            } else {
+                0
+            };
+            if !self.fits(total_len.saturating_add(extra)) {
                 self.in_place = None;
                 return;
             }
             payload.push_to(&mut self.out);
             self.written += total_len;
-            let new_following = following.wrapping_add(width);
-            if let Some(limit) = self.line_length
-                && width >= 0
-                && new_following >= 0
-                && self.column.wrapping_add(1).wrapping_add(new_following) > limit
-            {
-                self.out.replace_range(space_pos..space_pos + 1, "\n");
-                self.column = new_following;
+            if will_wrap {
+                self.wrap_in_place(space_pos, new_following);
                 self.newlines = 0;
                 self.in_place = None;
             } else {
@@ -852,7 +875,10 @@ impl Engine {
         if run.space {
             run.space = false;
             if let Some(limit) = self.line_length {
-                if self.prefix.is_empty() && self.column > 0 && (0..=1_000_000).contains(&width) {
+                if (!self.use_prefix || self.prefix.len() <= 64)
+                    && self.column > 0
+                    && (0..=1_000_000).contains(&width)
+                {
                     if self.column.wrapping_add(1).wrapping_add(width) > limit {
                         self.newline();
                         if !self.exceeded {
@@ -935,17 +961,22 @@ impl Engine {
             && self.look.is_none()
         {
             if let Some((space_pos, following)) = self.in_place.take() {
-                if !self.fits(text.len()) {
+                let new_following = following.wrapping_add(width);
+                let will_wrap = self.line_length.is_some_and(|limit| {
+                    self.column.wrapping_add(1).wrapping_add(new_following) > limit
+                });
+                let extra = if will_wrap && self.use_prefix {
+                    self.prefix.len()
+                } else {
+                    0
+                };
+                if !self.fits(text.len().saturating_add(extra)) {
                     return;
                 }
                 self.out.push_str(text);
                 self.written += text.len();
-                let new_following = following.wrapping_add(width);
-                if self.line_length.is_some_and(|limit| {
-                    self.column.wrapping_add(1).wrapping_add(new_following) > limit
-                }) {
-                    self.out.replace_range(space_pos..space_pos + 1, "\n");
-                    self.column = new_following;
+                if will_wrap {
+                    self.wrap_in_place(space_pos, new_following);
                 } else {
                     self.column = self.column.wrapping_add(1).wrapping_add(new_following);
                 }
@@ -1539,6 +1570,7 @@ enum Base {
 #[derive(Debug, Clone)]
 enum Deferred {
     Cr(u64),
+    Indent(usize),
     Prefix(String),
     Flush,
 }
@@ -1663,6 +1695,9 @@ impl Sink {
         for item in deferred.drain(..) {
             match item {
                 Deferred::Cr(_) => self.emit_raw(Ev::Break(Break::Cr)),
+                Deferred::Indent(indent) => {
+                    spaces(indent, |prefix| self.emit_raw(Ev::Prefix(prefix)))
+                }
                 Deferred::Prefix(prefix) => self.emit_raw(Ev::Prefix(&prefix)),
                 Deferred::Flush => self.emit_raw(Ev::Flush),
             }
@@ -1684,10 +1719,12 @@ impl Sink {
                 }
                 Ev::Close => {
                     let deferred = self.current_deferred_mut();
-                    if let Some(pos) = deferred
-                        .iter()
-                        .rposition(|item| matches!(item, Deferred::Prefix(_) | Deferred::Flush))
-                    {
+                    if let Some(pos) = deferred.iter().rposition(|item| {
+                        matches!(
+                            item,
+                            Deferred::Prefix(_) | Deferred::Indent(_) | Deferred::Flush
+                        )
+                    }) {
                         deferred.remove(pos);
                         return;
                     }
@@ -1796,10 +1833,13 @@ impl Sink {
             && !engine.exceeded
             && engine.deadline.is_none()
             && !engine.count_only
-            && engine.pending.is_empty()
             && engine.look.is_none()
             && engine.in_place.is_none()
-            && engine.prefix.is_empty()
+            && engine
+                .pending
+                .iter()
+                .all(|p| matches!(p, Pending::Flush(_)))
+            && (engine.prefix.is_empty() || !engine.use_prefix || !engine.pending.is_empty())
             && engine.runs.last().is_some_and(|r| !r.space)
         {
             if let Some(run) = engine.runs.last_mut()
@@ -1808,6 +1848,15 @@ impl Sink {
                 let mut taken = std::mem::take(run);
                 if !engine.flush_simple_run(&mut taken) {
                     return;
+                }
+            }
+            if !engine.pending.is_empty() {
+                let count = engine.pending.len();
+                engine.pending.clear();
+                for _ in 0..count {
+                    engine.restores.push(Restore::UsePrefix(engine.use_prefix));
+                    engine.use_prefix = false;
+                    engine.runs.push(Run::default());
                 }
             }
             if !engine.exceeded && engine.written.saturating_add(text.len()) <= engine.limit {
@@ -1823,8 +1872,8 @@ impl Sink {
     }
 
     /// Opens a register-local fast writer for runs of plain printable ASCII
-    /// words and breakable spaces when the sink has no active prefix,
-    /// look-ahead buffer, deferred breaks, or deadline.
+    /// words and breakable spaces when the sink has no look-ahead buffer,
+    /// deferred breaks, or deadline (including under short ASCII prefixes).
     #[inline]
     pub fn try_fast_line(&mut self) -> Option<FastLine<'_>> {
         if !self.stack.is_empty() || !self.base_deferred.is_empty() {
@@ -1841,14 +1890,22 @@ impl Sink {
             || engine
                 .in_place
                 .is_some_and(|(_, following)| !(0..=1_000_000).contains(&following))
-            || !engine.prefix.is_empty()
-            || engine.runs.len() != 1
             || engine.column < 0
             || engine.column > 1_000_000
         {
             return None;
         }
-        let run = engine.runs[0];
+        let prefix_len = if engine.use_prefix && !engine.prefix.is_empty() {
+            if engine.prefix.len() > 64
+                || !engine.prefix.bytes().all(|b| (0x20..=0x7e).contains(&b))
+            {
+                return None;
+            }
+            engine.prefix.len()
+        } else {
+            0
+        };
+        let &run = engine.runs.last()?;
         if run.cr || run.nl != 0 || run.blank.is_some() {
             return None;
         }
@@ -1861,6 +1918,7 @@ impl Sink {
             count: &mut self.count,
             col,
             limit,
+            prefix_len,
             pending_space: run.space,
             orig_pending_space: run.space,
             in_place,
@@ -1973,13 +2031,15 @@ impl Sink {
     #[inline]
     pub fn text_sized_space(&mut self, text: &str, width: usize) {
         let width = to_isize(width);
-        if self.stack.is_empty()
-            && self.base_deferred.is_empty()
-            && let Base::Layout(engine) = &mut self.base
-        {
-            self.count += 2;
-            engine.feed_word_space(text, width);
-            return;
+        if self.stack.is_empty() && matches!(self.base, Base::Layout(_)) {
+            if !self.base_deferred.is_empty() {
+                self.flush_deferred();
+            }
+            if let Base::Layout(engine) = &mut self.base {
+                self.count += 2;
+                engine.feed_word_space(text, width);
+                return;
+            }
         }
         if let Some((tape, _, deferred)) = self.stack.last_mut()
             && deferred.is_empty()
@@ -2077,7 +2137,11 @@ impl Sink {
     /// Opens an indent of `indent` spaces, as `nest` does, up to
     /// the matching [`Sink::close`].
     pub fn open_nest(&mut self, indent: usize) {
-        spaces(indent, |prefix| self.ev(Ev::Prefix(prefix)));
+        if self.has_deferred() {
+            self.current_deferred_mut().push(Deferred::Indent(indent));
+            return;
+        }
+        spaces(indent, |prefix| self.emit_raw(Ev::Prefix(prefix)));
     }
 
     /// Opens a prefix for each line, as `prefixed` does, up to the
@@ -2295,6 +2359,7 @@ pub struct FastLine<'a> {
     count: &'a mut usize,
     col: isize,
     limit: isize,
+    prefix_len: usize,
     pending_space: bool,
     orig_pending_space: bool,
     in_place: Option<(usize, isize)>,
@@ -2332,13 +2397,15 @@ impl FastLine<'_> {
     #[cold]
     #[inline(never)]
     pub fn rollback(&mut self, cp: FastLineCheckpoint) {
-        self.engine.out.truncate(cp.out_len);
         if let Some((space_pos, _)) = cp.in_place
             && self.in_place.is_none()
-            && space_pos < self.engine.out.len()
+            && space_pos + 1 + self.prefix_len <= self.engine.out.len()
         {
-            self.engine.out.replace_range(space_pos..space_pos + 1, " ");
+            self.engine
+                .out
+                .replace_range(space_pos..space_pos + 1 + self.prefix_len, " ");
         }
+        self.engine.out.truncate(cp.out_len);
         self.col = cp.col;
         self.pending_space = cp.pending_space;
         self.in_place = cp.in_place;
@@ -2361,54 +2428,118 @@ impl FastLine<'_> {
         self.pending_space = true;
     }
 
+    /// Emits a conditional line break (`\n` if `col > 0`), resolving any
+    /// pending in-place wrap slot. Returns `false` without modifying state if
+    /// a prefix is active or the byte limit would be exceeded.
+    #[inline]
+    pub fn cr(&mut self) -> bool {
+        if self.prefix_len != 0 {
+            return false;
+        }
+        if self.col == 0 {
+            self.pending_space = false;
+            return true;
+        }
+        if self.max_left == 0 {
+            return false;
+        }
+        self.in_place = None;
+        self.engine.out.push('\n');
+        self.col = 0;
+        self.pending_space = false;
+        self.max_left -= 1;
+        self.written_delta += 1;
+        true
+    }
+
     /// Writes a non-empty printable ASCII word (`width == word.len()`) that is
     /// immediately followed by a breakable space. Returns `false` without
     /// modifying state if the byte limit or column guard would be exceeded.
-    #[inline]
+    #[inline(always)]
     pub fn write_word_space(&mut self, word: &str) -> bool {
         let len = word.len();
         if (len | self.col as usize) > 1_000_000 {
             return false;
         }
         let w = len as isize;
+        if self.in_place.is_none()
+            && self.pending_space
+            && self.col > 0
+            && self.col + 1 + w <= self.limit
+        {
+            let need = 1 + len;
+            if need > self.max_left {
+                return false;
+            }
+            self.engine.out.push(' ');
+            self.engine.out.push_str(word);
+            self.col = self.col + 1 + w;
+            self.max_left -= need;
+            self.written_delta += need;
+            return true;
+        }
+        self.write_word_space_slow(word, w)
+    }
+
+    #[inline]
+    fn write_word_space_slow(&mut self, word: &str, w: isize) -> bool {
+        let len = word.len();
         if let Some((space_pos, following)) = self.in_place {
-            if following > 1_000_000 || len > self.max_left {
+            if following > 1_000_000 {
+                return false;
+            }
+            let new_following = following + w;
+            let wraps_now = self.col + 1 + new_following > self.limit;
+            let need = len + if wraps_now { self.prefix_len } else { 0 };
+            if need > self.max_left {
                 return false;
             }
             self.engine.out.push_str(word);
-            let new_following = following + w;
-            if self.col + 1 + new_following > self.limit {
+            if wraps_now {
                 self.engine
                     .out
                     .replace_range(space_pos..space_pos + 1, "\n");
-                self.col = new_following;
+                if self.prefix_len != 0 {
+                    self.engine
+                        .out
+                        .insert_str(space_pos + 1, &self.engine.prefix);
+                }
+                self.col = self.prefix_len as isize + new_following;
             } else {
                 self.col = self.col + 1 + new_following;
             }
             self.in_place = None;
-            self.max_left -= len;
-            self.written_delta += len;
+            self.max_left -= need;
+            self.written_delta += need;
             self.pending_space = true;
             return true;
         }
-        let (sep, next_col) = if self.pending_space && self.col > 0 {
-            if self.col + 1 + w > self.limit {
-                (b'\n', w)
-            } else {
-                (b' ', self.col + 1 + w)
+        if self.pending_space && self.col > 0 {
+            let need = 1 + self.prefix_len + len;
+            if need > self.max_left {
+                return false;
             }
-        } else {
-            (0, self.col + w)
-        };
-        let need = usize::from(sep != 0) + len;
+            self.engine.out.push('\n');
+            if self.prefix_len != 0 {
+                self.engine.out.push_str(&self.engine.prefix);
+            }
+            self.engine.out.push_str(word);
+            self.col = self.prefix_len as isize + w;
+            self.max_left -= need;
+            self.written_delta += need;
+            self.pending_space = true;
+            return true;
+        }
+        let p = if self.col == 0 { self.prefix_len } else { 0 };
+        let need = p + len;
         if need > self.max_left {
             return false;
         }
-        if sep != 0 {
-            self.engine.out.push(sep as char);
+        if p != 0 {
+            self.engine.out.push_str(&self.engine.prefix);
         }
         self.engine.out.push_str(word);
-        self.col = next_col;
+        self.col = if p != 0 { p as isize + w } else { self.col + w };
         self.max_left -= need;
         self.written_delta += need;
         self.pending_space = true;
@@ -2435,68 +2566,104 @@ impl FastLine<'_> {
         }
         let w = len as isize;
         if let Some((space_pos, following)) = self.in_place {
-            if following > 1_000_000 || len > self.max_left {
+            if following > 1_000_000 {
+                return false;
+            }
+            let new_following = following + w;
+            let wraps_now = self.limit < isize::MAX && self.col + 1 + new_following > self.limit;
+            let need = len + if wraps_now { self.prefix_len } else { 0 };
+            if need > self.max_left {
                 return false;
             }
             payload.push_to(&mut self.engine.out);
-            let new_following = following + w;
-            if self.limit < isize::MAX && self.col + 1 + new_following > self.limit {
+            if wraps_now {
                 self.engine
                     .out
                     .replace_range(space_pos..space_pos + 1, "\n");
-                self.col = new_following;
+                if self.prefix_len != 0 {
+                    self.engine
+                        .out
+                        .insert_str(space_pos + 1, &self.engine.prefix);
+                }
+                self.col = self.prefix_len as isize + new_following;
                 self.in_place = None;
             } else {
                 self.in_place = Some((space_pos, new_following));
             }
-            self.max_left -= len;
-            self.written_delta += len;
+            self.max_left -= need;
+            self.written_delta += need;
             return true;
         }
         if self.pending_space {
             if self.col > 0 {
+                if self.limit < isize::MAX {
+                    if self.col + 1 + w > self.limit {
+                        let need = 1 + self.prefix_len + len;
+                        if need > self.max_left {
+                            return false;
+                        }
+                        self.engine.out.push('\n');
+                        if self.prefix_len != 0 {
+                            self.engine.out.push_str(&self.engine.prefix);
+                        }
+                        payload.push_to(&mut self.engine.out);
+                        self.col = self.prefix_len as isize + w;
+                        self.pending_space = false;
+                        self.max_left -= need;
+                        self.written_delta += need;
+                        return true;
+                    }
+                    let need = 1 + len;
+                    if need > self.max_left {
+                        return false;
+                    }
+                    let space_pos = self.engine.out.len();
+                    self.engine.out.push(' ');
+                    payload.push_to(&mut self.engine.out);
+                    self.in_place = Some((space_pos, w));
+                    self.pending_space = false;
+                    self.max_left -= need;
+                    self.written_delta += need;
+                    return true;
+                }
                 let need = 1 + len;
                 if need > self.max_left {
                     return false;
                 }
-                if self.limit < isize::MAX {
-                    if self.col + 1 + w > self.limit {
-                        self.engine.out.push('\n');
-                        payload.push_to(&mut self.engine.out);
-                        self.col = w;
-                    } else {
-                        let space_pos = self.engine.out.len();
-                        self.engine.out.push(' ');
-                        payload.push_to(&mut self.engine.out);
-                        self.in_place = Some((space_pos, w));
-                    }
-                } else {
-                    self.engine.out.push(' ');
-                    payload.push_to(&mut self.engine.out);
-                    self.col += 1 + w;
-                }
+                self.engine.out.push(' ');
+                payload.push_to(&mut self.engine.out);
+                self.col += 1 + w;
                 self.pending_space = false;
                 self.max_left -= need;
                 self.written_delta += need;
                 return true;
             }
-            if len > self.max_left {
+            let need = self.prefix_len + len;
+            if need > self.max_left {
                 return false;
             }
+            if self.prefix_len != 0 {
+                self.engine.out.push_str(&self.engine.prefix);
+            }
             payload.push_to(&mut self.engine.out);
-            self.col = w;
+            self.col = self.prefix_len as isize + w;
             self.pending_space = false;
-            self.max_left -= len;
-            self.written_delta += len;
+            self.max_left -= need;
+            self.written_delta += need;
             return true;
         }
-        if len > self.max_left {
+        let p = if self.col == 0 { self.prefix_len } else { 0 };
+        let need = p + len;
+        if need > self.max_left {
             return false;
         }
+        if p != 0 {
+            self.engine.out.push_str(&self.engine.prefix);
+        }
         payload.push_to(&mut self.engine.out);
-        self.col += w;
-        self.max_left -= len;
-        self.written_delta += len;
+        self.col = if p != 0 { p as isize + w } else { self.col + w };
+        self.max_left -= need;
+        self.written_delta += need;
         true
     }
 }
@@ -2508,7 +2675,8 @@ impl Drop for FastLine<'_> {
         self.engine.in_place = self.in_place;
         if self.written_delta != 0 {
             self.engine.written += self.written_delta;
-            self.engine.newlines = 0;
+            self.engine.newlines =
+                usize::from(self.col == 0 && self.engine.out.as_bytes().last() == Some(&b'\n'));
             *self.count += 1;
         } else if self.pending_space != self.orig_pending_space {
             *self.count += 1;

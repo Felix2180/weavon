@@ -4,7 +4,7 @@ use weavon_ast::Attr;
 use weavon_core::{Error, LogMessage, Result, WriterOptions};
 use weavon_highlight::{FormatOptions, Registry, SliceSession, format_latex_block};
 pub(super) use weavon_latex_core::highlight::highlight_escape;
-use weavon_latex_core::highlight::stream_latex_highlight;
+use weavon_latex_core::highlight::stream_latex_highlight_ascii;
 
 use crate::{LatexWriter, blocks::has_number_lines};
 
@@ -51,7 +51,21 @@ impl LatexWriter<'_> {
         }
         self.options.highlight_style.as_ref()?;
         let embedded_syntax = if self.registry.is_none() {
-            Registry::embedded().lookup_classes(&attr.classes)
+            match attr.classes.as_slice() {
+                [] => None,
+                [single] => {
+                    if let Some((cached, syntax)) = &self.last_embedded_syntax
+                        && cached == single
+                    {
+                        *syntax
+                    } else {
+                        let found = Registry::embedded().lookup_classes(&attr.classes);
+                        self.last_embedded_syntax = Some((single.clone(), found));
+                        found
+                    }
+                }
+                _ => Registry::embedded().lookup_classes(&attr.classes),
+            }
         } else {
             None
         };
@@ -67,6 +81,7 @@ impl LatexWriter<'_> {
         const BLOCK_END: &str = "\n\\end{Highlighting}\n\\end{Shaded}";
         let mut output = std::mem::take(&mut self.highlight_buf);
         output.clear();
+        let mut header_ascii = true;
         if inline {
             output.reserve(code.len().saturating_mul(2) + 16);
             output.push_str("\\VERB|");
@@ -85,14 +100,18 @@ impl LatexWriter<'_> {
             );
             opts.number_lines = true;
             let header = format_latex_block(&opts, &[]);
+            let prefix = &header[..header.len() - BLOCK_END.len()];
+            header_ascii = prefix
+                .bytes()
+                .all(|b| (0x20..=0x7e).contains(&b) || b == b'\n');
             output.reserve(header.len() + code.len().saturating_mul(2));
-            output.push_str(&header[..header.len() - BLOCK_END.len()]);
+            output.push_str(prefix);
         }
         let result = if let Some(syntax) = embedded_syntax {
             let session = self
                 .highlight_session
                 .get_or_insert_with(|| SliceSession::new(Registry::embedded()));
-            stream_latex_highlight(
+            stream_latex_highlight_ascii(
                 &mut output,
                 inline,
                 code,
@@ -102,7 +121,7 @@ impl LatexWriter<'_> {
                 Some(session),
             )
         } else if let (Some(registry), Some(syntax)) = (self.registry.as_ref(), custom_syntax) {
-            stream_latex_highlight(
+            stream_latex_highlight_ascii(
                 &mut output,
                 inline,
                 code,
@@ -112,7 +131,7 @@ impl LatexWriter<'_> {
                 None,
             )
         } else {
-            stream_latex_highlight(
+            stream_latex_highlight_ascii(
                 &mut output,
                 inline,
                 code,
@@ -122,18 +141,23 @@ impl LatexWriter<'_> {
                 None,
             )
         };
-        if let Err(error) = result {
-            self.highlight_buf = output;
-            self.warnings
-                .push(LogMessage::CouldNotHighlight(error.into()));
-            return Some(HighlightOutcome::Failed);
-        }
+        let body_ascii = match result {
+            Ok(all_ascii) => all_ascii,
+            Err(error) => {
+                self.highlight_buf = output;
+                self.highlight_ascii = false;
+                self.warnings
+                    .push(LogMessage::CouldNotHighlight(error.into()));
+                return Some(HighlightOutcome::Failed);
+            }
+        };
         if inline {
             output.push('|');
         } else {
             output.push_str(BLOCK_END);
         }
         self.highlight_buf = output;
+        self.highlight_ascii = header_ascii && body_ascii;
         Some(HighlightOutcome::Written)
     }
 
@@ -141,10 +165,7 @@ impl LatexWriter<'_> {
     /// ASCII multiline sink fast path when possible.
     pub(super) fn emit_highlighted_block(&mut self) {
         let formatted = &self.highlight_buf;
-        let all_ascii = formatted
-            .bytes()
-            .all(|b| (0x20..=0x7e).contains(&b) || b == b'\n');
-        if all_ascii {
+        if self.highlight_ascii {
             // `formatted` always ends with "\n\\end{Shaded}" (12 bytes).
             self.out.text_ascii_multiline(formatted, 12);
         } else {

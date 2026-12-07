@@ -228,6 +228,9 @@ impl<V> Scoped<V> {
         }
         if popped {
             self.has_entries = !self.values.is_empty();
+            if !self.has_entries {
+                self.first_bytes = 0;
+            }
         }
     }
 }

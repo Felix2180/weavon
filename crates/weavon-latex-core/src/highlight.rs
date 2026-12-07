@@ -30,11 +30,31 @@ pub fn stream_latex_highlight<'s>(
     syntax: Option<&'s Syntax>,
     session: Option<&mut SliceSession<'s>>,
 ) -> Result<(), String> {
+    stream_latex_highlight_ascii(output, inline, code, max_depth, registry, syntax, session)
+        .map(|_| ())
+}
+
+/// Streams highlighted LaTeX tokens into `output`, returning `true` when every
+/// emitted byte is printable ASCII (`0x20..=0x7e`) or `'\n'`.
+///
+/// # Errors
+///
+/// Returns any highlighter error encountered while tokenizing `code`.
+pub fn stream_latex_highlight_ascii<'s>(
+    output: &mut String,
+    inline: bool,
+    code: &str,
+    max_depth: usize,
+    registry: &'s Registry,
+    syntax: Option<&'s Syntax>,
+    session: Option<&mut SliceSession<'s>>,
+) -> Result<bool, String> {
     let mut renderer = CodeLatex {
         output,
         inline,
         line: 0,
         token: None,
+        all_ascii: true,
     };
     let lines = code.split_terminator('\n');
     if let Some(syntax) = syntax {
@@ -54,7 +74,7 @@ pub fn stream_latex_highlight<'s>(
         }
     }
     renderer.close_token();
-    Ok(())
+    Ok(renderer.all_ascii)
 }
 
 struct CodeLatex<'a> {
@@ -62,6 +82,7 @@ struct CodeLatex<'a> {
     inline: bool,
     line: usize,
     token: Option<(TokenType, Option<usize>)>,
+    all_ascii: bool,
 }
 
 impl CodeLatex<'_> {
@@ -112,7 +133,9 @@ impl CodeLatex<'_> {
                 self.token = Some((kind, None));
             }
         }
-        escape_into(self.output, text, self.inline);
+        if !escape_into(self.output, text, self.inline) {
+            self.all_ascii = false;
+        }
     }
 
     #[inline]
@@ -126,19 +149,23 @@ impl CodeLatex<'_> {
 /// Escapes code for the `Highlighting` environment.
 pub fn highlight_escape(code: &str) -> String {
     let mut output = String::with_capacity(code.len());
-    escape_into(&mut output, code, false);
+    let _ = escape_into(&mut output, code, false);
     output
 }
 
 #[inline]
-fn escape_into(output: &mut String, code: &str, inline: bool) {
+fn escape_into(output: &mut String, code: &str, inline: bool) -> bool {
     let mask = if inline { 3u8 } else { 1u8 };
     let bytes = code.as_bytes();
     let mut start = 0;
     let mut index = 0;
+    let mut all_ascii = true;
     while index < bytes.len() {
         let byte = bytes[index];
         if (ESCAPE_FLAG[usize::from(byte)] & mask) == 0 {
+            if !(0x20..=0x7e).contains(&byte) {
+                all_ascii = false;
+            }
             index += 1;
             continue;
         }
@@ -170,4 +197,5 @@ fn escape_into(output: &mut String, code: &str, inline: bool) {
     if start < bytes.len() {
         output.push_str(&code[start..]);
     }
+    all_ascii
 }

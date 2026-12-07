@@ -138,14 +138,14 @@ fn write(
         };
         if beamer {
             let blocks = body_blocks(&doc.blocks, options.cite_method);
-            writer.out.reserve(blocks.len().saturating_mul(64));
+            writer.out.reserve(blocks.len().saturating_mul(192));
             writer.write_slides(&blocks)?;
         } else if options.cite_method == CiteMethod::Citeproc {
-            writer.out.reserve(doc.blocks.len().saturating_mul(64));
+            writer.out.reserve(doc.blocks.len().saturating_mul(192));
             writer.write_blocks(&doc.blocks)?;
         } else {
             let blocks = body_blocks(&doc.blocks, options.cite_method);
-            writer.out.reserve(blocks.len().saturating_mul(64));
+            writer.out.reserve(blocks.len().saturating_mul(192));
             writer.write_blocks_iter(blocks)?;
         }
         Ok(fields)
@@ -237,6 +237,10 @@ pub(crate) struct LatexWriter<'a> {
     pub(crate) escape_buf: String,
     /// Reusable scratch buffer for highlighted code blocks and inline code.
     pub(crate) highlight_buf: String,
+    /// Whether the current `highlight_buf` contains only printable ASCII and `'\n'`.
+    pub(crate) highlight_ascii: bool,
+    /// Single-class cache for embedded syntax lookups (`class -> syntax`).
+    pub(crate) last_embedded_syntax: Option<(Text, Option<&'static weavon_highlight::Syntax>)>,
     /// The language of the BibLaTeX page labels.
     citation_lang: Option<String>,
     pub(crate) max_depth: usize,
@@ -339,6 +343,8 @@ impl<'a> LatexWriter<'a> {
             out: LatexSink::recorder(),
             escape_buf: String::new(),
             highlight_buf: String::new(),
+            highlight_ascii: false,
+            last_embedded_syntax: None,
             citation_lang: None,
             max_depth,
             depth: 0,

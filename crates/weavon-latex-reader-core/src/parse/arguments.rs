@@ -687,7 +687,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 | "tightlist"
                 | "protect"
                 | "phantomsection"
-        ) || !known_words::is_maybe_known_word(name.as_bytes())
+        ) || !known_words::is_maybe_known_word_for(name.as_bytes(), self.native_features)
         {
             return Ok(());
         }

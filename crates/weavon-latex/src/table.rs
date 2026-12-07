@@ -4,7 +4,6 @@ use weavon_ast::{Alignment, Block, Cell, ColWidth, Inline, Row, Table};
 use weavon_core::{CaptionPosition, Result};
 
 use crate::LatexWriter;
-use crate::shared::blocks_any;
 
 /// The nesting levels that one table counts.
 const TABLE_LEVELS: usize = 3;
@@ -90,19 +89,19 @@ impl LatexWriter<'_> {
             }
             return Ok(());
         }
-        self.out.text_parts(&["\\begin{longtable}[]", &spec]);
+        self.out.ascii_parts(&["\\begin{longtable}[]", &spec]);
         if has_caption && caption_above {
             self.out.cr();
             self.write_caption(&table.caption, &table.attr.id)?;
-            self.out.text("\\tabularnewline");
+            self.out.ascii("\\tabularnewline");
             self.out.cr();
             self.write_table_head(table, columns, has_head)?;
             self.out.cr();
-            self.out.text("\\endfirsthead");
+            self.out.ascii("\\endfirsthead");
             if repeat_caption {
                 self.out.cr();
                 self.write_repeated_caption(&table.caption)?;
-                self.out.text("\\tabularnewline");
+                self.out.ascii("\\tabularnewline");
             }
             if has_head || repeat_caption {
                 // The repeated head gives no second note mark.
@@ -113,12 +112,12 @@ impl LatexWriter<'_> {
                 res?;
             }
             self.out.cr();
-            self.out.text("\\endhead");
+            self.out.ascii("\\endhead");
         } else {
             self.out.cr();
             self.write_table_head(table, columns, has_head)?;
             self.out.cr();
-            self.out.text("\\endhead");
+            self.out.ascii("\\endhead");
         }
         if self.beamer {
             // Beamer has no foot that repeats on each page, but Pandoc evaluates
@@ -132,39 +131,39 @@ impl LatexWriter<'_> {
             self.write_table_body_rows(table, columns)?;
             self.out.cr();
             if let Some(foot) = foot_rows {
-                self.out.text("\\midrule\\noalign{}");
+                self.out.ascii("\\midrule\\noalign{}");
                 self.out.cr();
                 self.emit(foot);
                 self.out.cr();
             }
-            self.out.text("\\bottomrule\\noalign{}");
+            self.out.ascii("\\bottomrule\\noalign{}");
             if let Some(caption) = deferred_caption {
                 self.out.cr();
-                self.out.text("\\tabularnewline");
+                self.out.ascii("\\tabularnewline");
                 self.out.cr();
                 self.emit(caption);
             }
             self.out.cr();
-            self.out.text("\\end{longtable}");
+            self.out.ascii("\\end{longtable}");
         } else {
             self.out.cr();
             self.write_table_foot(&table.foot.rows, columns)?;
             if let Some(caption) = deferred_caption {
                 self.out.cr();
-                self.out.text("\\tabularnewline");
+                self.out.ascii("\\tabularnewline");
                 self.out.cr();
                 self.emit(caption);
             }
             self.out.cr();
-            self.out.text("\\endlastfoot");
+            self.out.ascii("\\endlastfoot");
             self.out.cr();
             self.write_table_body_rows(table, columns)?;
             self.out.cr();
-            self.out.text("\\end{longtable}");
+            self.out.ascii("\\end{longtable}");
         }
         if uncaptioned {
             self.out.cr();
-            self.out.text("}");
+            self.out.ascii("}");
         }
         Ok(())
     }
@@ -175,24 +174,24 @@ impl LatexWriter<'_> {
         columns: &[Column],
         has_head: bool,
     ) -> Result<()> {
-        self.out.text("\\toprule\\noalign{}");
+        self.out.ascii("\\toprule\\noalign{}");
         if has_head {
             self.out.cr();
             self.write_rows(&table.head.rows, columns, true)?;
             self.out.cr();
-            self.out.text("\\midrule\\noalign{}");
+            self.out.ascii("\\midrule\\noalign{}");
         }
         Ok(())
     }
 
     fn write_table_foot(&mut self, rows: &[Row], columns: &[Column]) -> Result<()> {
         if !rows.is_empty() {
-            self.out.text("\\midrule\\noalign{}");
+            self.out.ascii("\\midrule\\noalign{}");
             self.out.cr();
             self.write_rows(rows, columns, false)?;
             self.out.cr();
         }
-        self.out.text("\\bottomrule\\noalign{}");
+        self.out.ascii("\\bottomrule\\noalign{}");
         Ok(())
     }
 
@@ -218,54 +217,54 @@ impl LatexWriter<'_> {
     }
 
     fn write_rows(&mut self, rows: &[Row], columns: &[Column], header: bool) -> Result<()> {
+        let any_sized = columns
+            .iter()
+            .any(|c| c.explicit && c.width.is_some_and(|w| w > 0.0));
+        if !any_sized
+            && !self.beamer
+            && !self.options.prefer_ascii
+            && !self
+                .options
+                .extensions
+                .contains(weavon_core::Extension::EmptyParagraphs)
+            && !self.skip_invalid
+            && !self.in_soul
+            && !self.in_caption
+            && !self.links_as_groups
+            && !self.options.listings
+            && self.depth + 3 < self.max_depth
+        {
+            let cfg = weavon_latex_core::FastLatexConfig {
+                wraps: self.options.wrap_text == weavon_core::WrapOption::WrapAuto,
+                smart: self.smart,
+                can_nest: true,
+                plain_code_ok: true,
+                plain_math_ok: true,
+                plain_link_ok: true,
+            };
+            if let Some(res) = weavon_latex_core::try_write_simple_table_rows_fast(
+                &mut self.out,
+                &mut self.escape_buf,
+                rows,
+                columns.len(),
+                cfg,
+            ) {
+                if res.saw_non_empty {
+                    self.empty_line = false;
+                }
+                if res.saw_code {
+                    self.saw_code = true;
+                }
+                if res.saw_url {
+                    self.usage.url = true;
+                }
+                return Ok(());
+            }
+        }
         let simple_grid = rows
             .iter()
             .all(|row| row.cells.iter().all(|c| c.row_span <= 1 && c.col_span <= 1));
         if simple_grid {
-            let any_sized = columns
-                .iter()
-                .any(|c| c.explicit && c.width.is_some_and(|w| w > 0.0));
-            if !any_sized
-                && !self.beamer
-                && !self.options.prefer_ascii
-                && !self
-                    .options
-                    .extensions
-                    .contains(weavon_core::Extension::EmptyParagraphs)
-                && !self.skip_invalid
-                && !self.in_soul
-                && !self.in_caption
-                && !self.links_as_groups
-                && !self.options.listings
-                && self.depth + 3 < self.max_depth
-            {
-                let cfg = weavon_latex_core::FastLatexConfig {
-                    wraps: self.options.wrap_text == weavon_core::WrapOption::WrapAuto,
-                    smart: self.smart,
-                    can_nest: true,
-                    plain_code_ok: true,
-                    plain_math_ok: true,
-                    plain_link_ok: true,
-                };
-                if let Some(res) = weavon_latex_core::try_write_simple_table_rows_fast(
-                    &mut self.out,
-                    &mut self.escape_buf,
-                    rows,
-                    columns.len(),
-                    cfg,
-                ) {
-                    if res.saw_non_empty {
-                        self.empty_line = false;
-                    }
-                    if res.saw_code {
-                        self.saw_code = true;
-                    }
-                    if res.saw_url {
-                        self.usage.url = true;
-                    }
-                    return Ok(());
-                }
-            }
             let count = columns.len();
             for (row_index, row) in rows.iter().enumerate() {
                 if row_index > 0 {
@@ -480,39 +479,189 @@ fn columns(table: &Table) -> Vec<Column> {
 /// The nesting depth that the search for a line break looks into.
 const MAX_SCAN_DEPTH: usize = 64;
 
+/// Returns `true` when inlines hold a line break, also in notes.
+fn inlines_have_line_break(inlines: &[Inline], depth: usize) -> bool {
+    let Some(next) = depth.checked_sub(1) else {
+        return false;
+    };
+    for inline in inlines {
+        match inline {
+            Inline::LineBreak => return true,
+            Inline::Str(_)
+            | Inline::Space
+            | Inline::SoftBreak
+            | Inline::Code(_)
+            | Inline::Math(..)
+            | Inline::RawInline(_) => {}
+            Inline::Emph(inner)
+            | Inline::Underline(inner)
+            | Inline::Strong(inner)
+            | Inline::Strikeout(inner)
+            | Inline::Superscript(inner)
+            | Inline::Subscript(inner)
+            | Inline::SmallCaps(inner)
+            | Inline::Quoted(_, inner) => {
+                if inlines_have_line_break(inner, next) {
+                    return true;
+                }
+            }
+            Inline::Cite(b) => {
+                if inlines_have_line_break(&b.1, next) {
+                    return true;
+                }
+            }
+            Inline::Link(b) | Inline::Image(b) => {
+                if inlines_have_line_break(&b.1, next) {
+                    return true;
+                }
+            }
+            Inline::Span(b) => {
+                if inlines_have_line_break(&b.1, next) {
+                    return true;
+                }
+            }
+            Inline::Note(blocks) => {
+                if blocks_have_line_break(blocks, next) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Returns `true` when blocks hold a line break, also in notes.
 fn blocks_have_line_break(blocks: &[Block], depth: usize) -> bool {
-    blocks_any(
-        blocks,
-        depth,
-        &|inline| matches!(inline, Inline::LineBreak),
-        &|_| false,
-    )
+    let Some(next) = depth.checked_sub(1) else {
+        return false;
+    };
+    for block in blocks {
+        match block {
+            Block::Plain(inlines) | Block::Para(inlines) => {
+                if inlines_have_line_break(inlines, next) {
+                    return true;
+                }
+            }
+            Block::LineBlock(lines) => {
+                if lines.iter().any(|l| inlines_have_line_break(l, next)) {
+                    return true;
+                }
+            }
+            Block::Header(b) => {
+                if inlines_have_line_break(&b.2, next) {
+                    return true;
+                }
+            }
+            Block::BlockQuote(inner) => {
+                if blocks_have_line_break(inner, next) {
+                    return true;
+                }
+            }
+            Block::Div(b) => {
+                if blocks_have_line_break(&b.1, next) {
+                    return true;
+                }
+            }
+            Block::Figure(b) => {
+                if blocks_have_line_break(&b.2, next)
+                    || blocks_have_line_break(&b.1.long, next)
+                    || b.1
+                        .short
+                        .as_deref()
+                        .is_some_and(|s| inlines_have_line_break(s, next))
+                {
+                    return true;
+                }
+            }
+            Block::BulletList(items) => {
+                if items.iter().any(|item| blocks_have_line_break(item, next)) {
+                    return true;
+                }
+            }
+            Block::OrderedList(b) => {
+                if b.1.iter().any(|item| blocks_have_line_break(item, next)) {
+                    return true;
+                }
+            }
+            Block::DefinitionList(items) => {
+                if items.iter().any(|(term, defs)| {
+                    inlines_have_line_break(term, next)
+                        || defs.iter().any(|d| blocks_have_line_break(d, next))
+                }) {
+                    return true;
+                }
+            }
+            Block::Table(table) => {
+                let row_has = |rows: &[Row]| {
+                    rows.iter().any(|r| {
+                        r.cells
+                            .iter()
+                            .any(|c| blocks_have_line_break(&c.content, next))
+                    })
+                };
+                if blocks_have_line_break(&table.caption.long, next)
+                    || table
+                        .caption
+                        .short
+                        .as_deref()
+                        .is_some_and(|s| inlines_have_line_break(s, next))
+                    || row_has(&table.head.rows)
+                    || row_has(&table.foot.rows)
+                    || table
+                        .bodies
+                        .iter()
+                        .any(|b| row_has(&b.head) || row_has(&b.body))
+                {
+                    return true;
+                }
+            }
+            Block::CodeBlock(_) | Block::RawBlock(_) | Block::HorizontalRule => {}
+        }
+    }
+    false
 }
 
 fn all_cells_simple(table: &Table) -> bool {
     let simple = |cell: &Cell| match cell.content.as_slice() {
         [] => true,
-        [block @ (Block::Plain(_) | Block::Para(_))] => {
-            !blocks_have_line_break(std::slice::from_ref(block), MAX_SCAN_DEPTH)
+        [Block::Plain(inlines) | Block::Para(inlines)] => {
+            for inline in inlines {
+                match inline {
+                    Inline::Str(_)
+                    | Inline::Space
+                    | Inline::SoftBreak
+                    | Inline::Code(_)
+                    | Inline::Math(..)
+                    | Inline::RawInline(_) => {}
+                    Inline::LineBreak => return false,
+                    _ => {
+                        if inlines_have_line_break(std::slice::from_ref(inline), MAX_SCAN_DEPTH) {
+                            return false;
+                        }
+                    }
+                }
+            }
+            true
         }
         _ => false,
     };
     let count = table.col_specs.len();
     let check_rows = |rows: &[Row]| {
-        if rows
-            .iter()
-            .all(|row| row.cells.iter().all(|c| c.row_span <= 1 && c.col_span <= 1))
-        {
-            rows.iter()
-                .all(|row| row.cells.iter().take(count).all(simple))
-        } else {
-            layout(rows, count)
-                .iter()
-                .flatten()
-                .flatten()
-                .all(|slot| simple(slot.cell))
+        for row in rows {
+            for (idx, cell) in row.cells.iter().enumerate() {
+                if cell.row_span > 1 || cell.col_span > 1 {
+                    return layout(rows, count)
+                        .iter()
+                        .flatten()
+                        .flatten()
+                        .all(|slot| simple(slot.cell));
+                }
+                if idx < count && !simple(cell) {
+                    return false;
+                }
+            }
         }
+        true
     };
     check_rows(&table.head.rows)
         && check_rows(&table.foot.rows)

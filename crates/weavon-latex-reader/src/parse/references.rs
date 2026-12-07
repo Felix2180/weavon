@@ -78,7 +78,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                     if let Some(number) = self.active_note {
                         let mut num = Text::default();
                         let _ = std::fmt::Write::write_fmt(&mut num, format_args!("{number}"));
-                        self.section_numbers.insert(label.clone(), num);
+                        self.section_numbers.push((label.clone(), num));
                     }
                     out.push(Inline::span(
                         Attr::new(label.clone(), vec![], vec![("label".into(), label)]),

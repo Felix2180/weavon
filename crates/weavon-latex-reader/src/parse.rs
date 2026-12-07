@@ -213,10 +213,10 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             }
         }
         if self.has_section_refs && !self.section_numbers.is_empty() {
-            let numbers = &self.section_numbers;
+            let numbers: HashMap<Text, Text> = self.section_numbers.iter().cloned().collect();
             walk_inlines_mut(&mut blocks, |inline| {
                 if let Inline::Link(b) = inline
-                    && let Some(number) = section_reference(&b.0, numbers)
+                    && let Some(number) = section_reference(&b.0, &numbers)
                 {
                     b.1 = vec![Inline::Str(number)];
                 }

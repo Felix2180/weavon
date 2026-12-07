@@ -98,7 +98,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             let count = self.float_counts[kind];
             let sec0 = self.sections[0];
             self.section_numbers
-                .insert(label.into(), theorem::numbered(sec0, count));
+                .push((label.into(), theorem::numbered(sec0, count)));
         }
     }
 
