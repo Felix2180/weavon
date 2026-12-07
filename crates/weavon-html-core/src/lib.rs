@@ -862,15 +862,15 @@ pub fn try_render_simple_list_fast(
     limit: usize,
     allow_nested: bool,
 ) -> bool {
-    if items.is_empty() {
+    if items.is_empty() || !open_tag.is_ascii() {
         return false;
     }
-    if wraps && open_tag.len() > limit {
-        return false;
-    }
+    let wrap_open_tag = wraps && open_tag.contains(' ');
     buf.clear();
-    buf.push_str(open_tag);
-    buf.push('\n');
+    if !wrap_open_tag {
+        buf.push_str(open_tag);
+        buf.push('\n');
+    }
     for item in items {
         match item.as_slice() {
             [Block::Plain(inlines)] => {
@@ -913,6 +913,17 @@ pub fn try_render_simple_list_fast(
         }
     }
     buf.push_str(close_tag);
+    if wrap_open_tag {
+        let mut parts = open_tag.split(' ');
+        if let Some(first) = parts.next() {
+            out.text_sized(first, first.len());
+            for part in parts {
+                out.space();
+                out.text_sized(part, part.len());
+            }
+        }
+        out.newline();
+    }
     out.text_ascii_multiline(buf, close_tag.len());
     true
 }
@@ -1209,24 +1220,27 @@ pub fn write_plain_code_block_fast(
     class: Option<&str>,
     code: &str,
     wraps: bool,
-    limit: usize,
+    _limit: usize,
 ) {
-    let open_ok = match class {
-        Some(c) => is_plain_attr_val(c) && (!wraps || 20 + c.len() <= limit),
-        None => !wraps || 11 <= limit,
+    let buffered_open = match class {
+        Some(c) => !wraps && is_plain_attr_val(c),
+        None => true,
     };
-    if open_ok && !code.is_empty() {
+    if !code.is_empty() {
         code_buf.clear();
         code_buf.reserve(code.len() + 48);
-        match class {
-            Some(c) => {
-                code_buf.push_str("<pre class=\"");
-                code_buf.push_str(c);
-                code_buf.push_str("\"><code>");
+        if buffered_open {
+            match class {
+                Some(c) => {
+                    code_buf.push_str("<pre class=\"");
+                    code_buf.push_str(c);
+                    code_buf.push_str("\"><code>");
+                }
+                None => code_buf.push_str("<pre><code>"),
             }
-            None => code_buf.push_str("<pre><code>"),
         }
         let mut all_ascii = true;
+        let mut has_nl = false;
         let mut last_nl = 0usize;
         let bytes = code.as_bytes();
         let mut start = 0usize;
@@ -1238,6 +1252,7 @@ pub fn write_plain_code_block_fast(
             match b {
                 b'\n' => {
                     code_buf.push_str(&code[start..=idx]);
+                    has_nl = true;
                     last_nl = code_buf.len();
                     start = idx + 1;
                 }
@@ -1260,9 +1275,33 @@ pub fn write_plain_code_block_fast(
         }
         code_buf.push_str(&code[start..]);
         code_buf.push_str("</code></pre>");
-        if all_ascii {
-            let last_line_len = code_buf.len() - last_nl;
-            out.text_ascii_multiline(code_buf, last_line_len);
+        if buffered_open {
+            if all_ascii {
+                if has_nl {
+                    out.text_ascii_multiline(code_buf, code_buf.len() - last_nl);
+                } else {
+                    out.text_sized(code_buf, code_buf.len());
+                }
+                return;
+            }
+        } else {
+            if let Some(c) = class {
+                write_tag_attrs_str(out, "pre", &[("class", c)], "\">");
+            } else {
+                out.text_sized("<pre>", 5);
+            }
+            out.text_sized("<code>", 6);
+            out.open_flush();
+            if all_ascii {
+                if has_nl {
+                    out.text_ascii_multiline(code_buf, code_buf.len() - last_nl);
+                } else {
+                    out.text_sized(code_buf, code_buf.len());
+                }
+            } else {
+                out.text(code_buf);
+            }
+            out.close();
             return;
         }
     }

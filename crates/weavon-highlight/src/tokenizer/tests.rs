@@ -543,3 +543,76 @@ fn dynamic_string_detect_highlights_long_lines_past_loop_limit() {
     let input = "x".repeat(1_100);
     assert_eq!(run(contexts, &input), Ok(vec![line(&[(Kw, &input)])]));
 }
+
+#[test]
+fn fortran_unicode_case_fold_highlights_dotted_i_data_types() {
+    let reg = Registry::embedded();
+    let fortran = reg.lookup("fortran").expect("fortran syntax");
+    let got = tokenize(reg, fortran, "İNTEGER*4\nDİMENSION(a)\n", 64).unwrap();
+    assert_eq!(
+        got,
+        vec![
+            line(&[(TokenType::DataType, "İNTEGER*4")]),
+            line(&[(TokenType::DataType, "DİMENSION(a)")]),
+        ]
+    );
+}
+
+#[test]
+fn indexed_case_insensitive_regex_matches_unicode_wide_folds_in_first_and_second_byte() {
+    // 2+ rules so FirstCharIndex and SecondFilter are active.
+    // Literals (`IsFold`) use simple_lower (İ->i, K->k); bracket classes (`Set{fold:true}`)
+    // also use simple_upper (ı->I, ſ->S).
+    let contexts = r##"
+      <context name="Normal" attribute="Normal Text" lineEndContext="#stay">
+        <RegExpr String="in|di|ka|dk|[I]n|d[I]|[S]a|d[S]" insensitive="true" attribute="Keyword" context="#stay"/>
+        <DetectChar char="!" attribute="Comment" context="#stay"/>
+      </context>"##;
+    assert_eq!(
+        run(contexts, "İn Dİ Ka dK ın dı ſa dſ"),
+        Ok(vec![line(&[
+            (Kw, "İn"),
+            (TokenType::Normal, " "),
+            (Kw, "Dİ"),
+            (TokenType::Normal, " "),
+            (Kw, "Ka"),
+            (TokenType::Normal, " "),
+            (Kw, "dK"),
+            (TokenType::Normal, " "),
+            (Kw, "ın"),
+            (TokenType::Normal, " "),
+            (Kw, "dı"),
+            (TokenType::Normal, " "),
+            (Kw, "ſa"),
+            (TokenType::Normal, " "),
+            (Kw, "dſ"),
+        ])])
+    );
+}
+
+#[test]
+fn indexed_regex_backreference_with_escaped_braces_matches() {
+    let contexts = r##"
+      <context name="Normal" attribute="Normal Text" lineEndContext="#stay">
+        <RegExpr String="(a)\{1}" attribute="Keyword" context="#stay"/>
+        <DetectChar char="z" attribute="Comment" context="#stay"/>
+      </context>"##;
+    assert_eq!(run(contexts, "aa"), Ok(vec![line(&[(Kw, "aa")])]));
+}
+
+#[test]
+fn indexed_invalid_regex_bounds_reports_compile_error() {
+    let contexts = r##"
+      <context name="Normal" attribute="Normal Text" lineEndContext="#stay">
+        <RegExpr String="a{3,2}" attribute="Keyword" context="#stay"/>
+        <DetectChar char="z" attribute="Comment" context="#stay"/>
+      </context>"##;
+    assert!(
+        run(contexts, "b").is_err(),
+        "invalid regex a{{3,2}} must report its compile error even on non-matching input"
+    );
+    assert!(
+        run(contexts, "ax").is_err(),
+        "invalid regex a{{3,2}} must report its compile error on partial-prefix input"
+    );
+}

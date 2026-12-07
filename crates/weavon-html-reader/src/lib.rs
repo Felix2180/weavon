@@ -207,24 +207,21 @@ fn read_document(
 
 use weavon_html_reader_cold::post::{canonicalize_compact, heading_owners, main_content};
 
-/// Fast hot-crate note resolver compiled at `opt-level = "s"`. Uses `FxHasher`,
-/// skips walking notes that contain no nested note references, moves single-use
-/// notes instead of deep-cloning them, and stops walking once all references
-/// have been resolved.
+/// Fast hot-crate note resolver compiled at `opt-level = "s"`. Skips walking
+/// notes that contain no nested note references, moves single-use notes instead
+/// of deep-cloning them, and stops walking once all references have been
+/// resolved. Uses randomized `HashMap` because note IDs come from untrusted HTML.
 fn resolve_notes_fast(
     blocks: &mut [Block],
     notes: Vec<(Text, Vec<Block>, std::ops::Range<usize>, bool)>,
-    ref_counts: &std::collections::HashMap<Text, u32, std::hash::BuildHasherDefault<FxHasher>>,
+    ref_counts: &std::collections::HashMap<Text, u32>,
     note_ref_blocks: &[usize],
     total_refs: usize,
     position: &dyn Fn(usize) -> SourcePos,
     missing: &mut Vec<(usize, LogMessage)>,
 ) {
-    let mut table: std::collections::HashMap<
-        Text,
-        (Vec<Block>, bool),
-        std::hash::BuildHasherDefault<FxHasher>,
-    > = std::collections::HashMap::with_capacity_and_hasher(notes.len(), Default::default());
+    let mut table: std::collections::HashMap<Text, (Vec<Block>, bool)> =
+        std::collections::HashMap::with_capacity(notes.len());
     for (id, mut content, _, has_refs) in notes {
         if has_refs {
             // A note is not read a second time, so a reference inside a note is empty.
@@ -257,11 +254,7 @@ fn resolve_notes_fast(
 
 fn replace_note_refs_in_blocks(
     blocks: &mut [Block],
-    table: &mut std::collections::HashMap<
-        Text,
-        (Vec<Block>, bool),
-        std::hash::BuildHasherDefault<FxHasher>,
-    >,
+    table: &mut std::collections::HashMap<Text, (Vec<Block>, bool)>,
     remaining: &mut usize,
     position: &dyn Fn(usize) -> SourcePos,
     missing: &mut Vec<(usize, LogMessage)>,
@@ -367,11 +360,7 @@ fn replace_note_refs_in_blocks(
 
 fn replace_note_refs_in_inlines(
     inlines: &mut [Inline],
-    table: &mut std::collections::HashMap<
-        Text,
-        (Vec<Block>, bool),
-        std::hash::BuildHasherDefault<FxHasher>,
-    >,
+    table: &mut std::collections::HashMap<Text, (Vec<Block>, bool)>,
     remaining: &mut usize,
     position: &dyn Fn(usize) -> SourcePos,
     missing: &mut Vec<(usize, LogMessage)>,
@@ -391,7 +380,7 @@ fn replace_note_refs_in_inlines(
                 *remaining -= 1;
                 let reference = &b.1;
                 let (id, index) = reference
-                    .split_once('\u{0}')
+                    .rsplit_once('\u{0}')
                     .unwrap_or((reference.as_str(), ""));
                 let content = match table.get_mut(id) {
                     Some((blocks, single_use)) if *single_use => std::mem::take(blocks),
@@ -514,7 +503,7 @@ fn walk_blocks_only(blocks: &mut [Block], f: &mut impl FnMut(&mut Block)) {
 use weavon_html_reader_cold::post::OWNER_STEPS;
 
 #[derive(Default)]
-pub(crate) struct FxHasher(u64);
+struct FxHasher(u64);
 
 impl std::hash::Hasher for FxHasher {
     #[inline(always)]
@@ -1919,5 +1908,50 @@ mod gdocs_integration_tests {
         let mut compat_ctx = Context::pure().with_compat(CompatMode::Pandoc3_14);
         let compat_doc = read_html(html, "", &opts, &mut compat_ctx).unwrap();
         assert!(!compat_doc.meta.0.contains_key("dir"));
+    }
+
+    #[test]
+    fn note_ref_with_null_byte_warns_and_preserves_later_valid_note() {
+        let html = concat!(
+            r##"<p><a href="#n&#0;x" role="doc-noteref">1</a> "##,
+            r##"<a href="#n" role="doc-noteref">2</a></p>"##,
+            r#"<section class="footnotes" role="doc-endnotes"><ol>"#,
+            r#"<li id="n" role="doc-endnote"><p>Real note</p></li>"#,
+            r#"</ol></section>"#,
+        );
+        let mut ctx = Context::pure();
+        let doc = read_html(html, "", &ReaderOptions::default(), &mut ctx).unwrap();
+        let out = json::value_to_json(&doc.blocks);
+        assert_eq!(
+            out,
+            r#"[{"t":"Para","c":[{"t":"Note","c":[]},{"t":"Space"},{"t":"Note","c":[{"t":"Para","c":[{"t":"Str","c":"Real"},{"t":"Space"},{"t":"Str","c":"note"}]}]}]}]"#
+        );
+        let logs: String = ctx.log().iter().map(|m| m.render()).collect();
+        assert!(
+            logs.contains("Reference not found for 'n\0x'"),
+            "expected ReferenceNotFound for 'n\\0x', got: {logs:?}"
+        );
+    }
+
+    #[test]
+    fn ragged_table_with_wide_row_and_empty_rows_stops_at_cell_budget() {
+        let mut html = String::from("<table><tbody><tr>");
+        for _ in 0..5_000 {
+            html.push_str("<td></td>");
+        }
+        html.push_str("</tr>");
+        for _ in 0..5_000 {
+            html.push_str("<tr></tr>");
+        }
+        html.push_str("</tbody></table>");
+
+        let mut context = Context::pure();
+        context.limits.max_table_cells = 10_000;
+        let options = ReaderOptions::default();
+        let err = read_html(&html, "", &options, &mut context).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "the tables need more than 10000 cells that the input does not write"
+        );
     }
 }

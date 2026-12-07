@@ -48,6 +48,45 @@ fn skip_blank(parser: &mut Parser<'_>) {
     let _ = skip_blank_peek(parser);
 }
 
+/// Cap on per-row `Vec::with_capacity` hints so ragged tables cannot reserve
+/// quadratic memory before the cell budget fires.
+const MAX_ROW_COL_HINT: usize = 32;
+
+/// Incremental lower-bound tracker for the generated-cell cost of a table while
+/// its rows are still being parsed. Never mutates `CellBudget`; it only stops
+/// early with `Stop::TooLarge` once the final table cost is guaranteed to
+/// exceed `budget.max`.
+struct TableBudgetTracker {
+    max_cols: usize,
+    generated: usize,
+}
+
+impl TableBudgetTracker {
+    fn new() -> Self {
+        Self {
+            max_cols: 0,
+            generated: 0,
+        }
+    }
+
+    fn record_row(&mut self, row: &ReadRow, budget: CellBudget) -> Parse<()> {
+        let width_i64 = row
+            .1
+            .iter()
+            .fold(0i64, |sum, cell| sum.wrapping_add(cell.cell.col_span));
+        let width = usize::try_from(width_i64).unwrap_or(0);
+        self.max_cols = self.max_cols.max(width);
+        self.generated = self
+            .generated
+            .saturating_add(self.max_cols.saturating_sub(row.1.len()));
+        let lower_bound = self.max_cols.saturating_add(self.generated);
+        if budget.used.saturating_add(lower_bound) > budget.max {
+            return Err(Stop::TooLarge);
+        }
+        Ok(())
+    }
+}
+
 /// Reads the `table` element at the current token.
 pub(crate) fn table(parser: &mut Parser<'_>, out: &mut Vec<Block>) -> Parse<()> {
     let attr = open_attr(parser);
@@ -62,10 +101,11 @@ pub(crate) fn table(parser: &mut Parser<'_>, out: &mut Vec<Block>) -> Parse<()> 
         skip_blank(parser);
         let widths = columns(parser)?;
         skip_blank(parser);
+        let mut tracker = TableBudgetTracker::new();
         let mut head = (Attr::default(), Vec::new());
         let mut pending: Option<ReadRow> = None;
         if at_open(parser, "thead") {
-            head = section(parser, "thead")?;
+            head = section(parser, "thead", &mut tracker)?;
         } else {
             while at_open(parser, "tr") {
                 let first = row(parser, 4)?;
@@ -73,6 +113,7 @@ pub(crate) fn table(parser: &mut Parser<'_>, out: &mut Vec<Block>) -> Parse<()> 
                 if first.1.is_empty() {
                     continue;
                 }
+                tracker.record_row(&first, parser.cell_budget)?;
                 if first.1.iter().all(|cell| cell.is_header) {
                     head.1.push(first);
                 } else {
@@ -84,25 +125,26 @@ pub(crate) fn table(parser: &mut Parser<'_>, out: &mut Vec<Block>) -> Parse<()> 
         skip_blank(parser);
         let mut foot: Option<(Attr, Vec<ReadRow>)> = None;
         if pending.is_none() && at_open(parser, "tfoot") {
-            foot = Some(section(parser, "tfoot")?);
+            foot = Some(section(parser, "tfoot", &mut tracker)?);
             skip_blank(parser);
         }
         let mut bodies: Vec<(Attr, Vec<ReadRow>)> = Vec::with_capacity(1);
         loop {
             parser.step()?;
             if pending.is_none() && at_open(parser, "tbody") {
-                bodies.push(section(parser, "tbody")?);
+                bodies.push(section(parser, "tbody", &mut tracker)?);
             } else if pending.is_some() || at_open(parser, "tr") {
                 let mut rows: Vec<ReadRow> = Vec::with_capacity(4);
                 let mut col_hint = 4usize;
                 if let Some(first) = pending.take() {
-                    col_hint = first.1.len().max(4);
+                    col_hint = first.1.len().min(MAX_ROW_COL_HINT);
                     rows.push(first);
                 }
                 skip_blank(parser);
                 while at_open(parser, "tr") {
                     let r = row(parser, col_hint)?;
-                    col_hint = r.1.len().max(col_hint);
+                    tracker.record_row(&r, parser.cell_budget)?;
+                    col_hint = r.1.len().min(MAX_ROW_COL_HINT);
                     rows.push(r);
                     skip_blank(parser);
                 }
@@ -117,7 +159,7 @@ pub(crate) fn table(parser: &mut Parser<'_>, out: &mut Vec<Block>) -> Parse<()> 
             skip_blank(parser);
         }
         if foot.is_none() && at_open(parser, "tfoot") {
-            foot = Some(section(parser, "tfoot")?);
+            foot = Some(section(parser, "tfoot", &mut tracker)?);
             skip_blank(parser);
         }
         // A table needs its close tag.
@@ -310,9 +352,13 @@ fn column(parser: &mut Parser<'_>, widths: &mut Vec<Width>) {
 }
 
 /// Reads `thead`, `tbody` or `tfoot`: the attributes and the rows.
-fn section(parser: &mut Parser<'_>, tag: &str) -> Parse<(Attr, Vec<ReadRow>)> {
+fn section(
+    parser: &mut Parser<'_>,
+    tag: &str,
+    tracker: &mut TableBudgetTracker,
+) -> Parse<(Attr, Vec<ReadRow>)> {
     let attr = open_attr(parser);
-    let mut rows = section_rows(parser, tag)?;
+    let mut rows = section_rows(parser, tag, tracker)?;
     let last_cell_is_implicit = rows
         .last()
         .and_then(|(_, cells)| cells.last())
@@ -331,9 +377,13 @@ fn section(parser: &mut Parser<'_>, tag: &str) -> Parse<(Attr, Vec<ReadRow>)> {
             skip_blank(parser);
             match parser.peek() {
                 Some(CompactTokenView::Open(name @ ("tbody" | "tfoot"), _)) => {
-                    rows.extend(section_rows(parser, name)?);
+                    rows.extend(section_rows(parser, name, tracker)?);
                 }
-                Some(CompactTokenView::Open("tr", _)) => rows.push(row(parser, 4)?),
+                Some(CompactTokenView::Open("tr", _)) => {
+                    let r = row(parser, 4)?;
+                    tracker.record_row(&r, parser.cell_budget)?;
+                    rows.push(r);
+                }
                 _ => break,
             }
         }
@@ -341,7 +391,11 @@ fn section(parser: &mut Parser<'_>, tag: &str) -> Parse<(Attr, Vec<ReadRow>)> {
     Ok((attr, rows))
 }
 
-fn section_rows(parser: &mut Parser<'_>, tag: &str) -> Parse<Vec<ReadRow>> {
+fn section_rows(
+    parser: &mut Parser<'_>,
+    tag: &str,
+    tracker: &mut TableBudgetTracker,
+) -> Parse<Vec<ReadRow>> {
     parser.nested(|parser| {
         parser.advance();
         let mut rows = Vec::with_capacity(if tag == "thead" { 1 } else { 4 });
@@ -351,7 +405,8 @@ fn section_rows(parser: &mut Parser<'_>, tag: &str) -> Parse<Vec<ReadRow>> {
             match skip_blank_peek(parser) {
                 Some(CompactTokenView::Open("tr", _)) => {
                     let r = row(parser, col_hint)?;
-                    col_hint = r.1.len().max(col_hint);
+                    tracker.record_row(&r, parser.cell_budget)?;
+                    col_hint = r.1.len().min(MAX_ROW_COL_HINT);
                     rows.push(r);
                 }
                 _ => {
@@ -370,7 +425,7 @@ fn row(parser: &mut Parser<'_>, col_hint: usize) -> Parse<ReadRow> {
     let attr = open_attr(parser);
     let cells = parser.nested(|parser| {
         parser.advance();
-        let mut cells = Vec::with_capacity(col_hint);
+        let mut cells = Vec::with_capacity(col_hint.min(MAX_ROW_COL_HINT));
         loop {
             parser.step()?;
             match skip_blank_peek(parser) {

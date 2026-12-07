@@ -508,9 +508,14 @@ const ASCII_IDENT_MASK: u128 =
     (0x03ff_ffffu128 << b'A') | (0x03ff_ffffu128 << b'a') | (1u128 << b'_');
 const ASCII_WORD_MASK: u128 = ASCII_IDENT_MASK | ASCII_DIGITS_MASK;
 /// ASCII letters whose Unicode case-folding includes non-ASCII code points
-/// (`k`/`K` <-> U+212A Kelvin sign, `s`/`S` <-> U+017F long s).
-const ASCII_WIDE_FOLD_MASK: u128 =
-    (1u128 << b'k') | (1u128 << b'K') | (1u128 << b's') | (1u128 << b'S');
+/// (`i`/`I` <-> U+0130 `İ` / U+0131 `ı`, `k`/`K` <-> U+212A Kelvin sign,
+/// `s`/`S` <-> U+017F long s).
+const ASCII_WIDE_FOLD_MASK: u128 = (1u128 << b'i')
+    | (1u128 << b'I')
+    | (1u128 << b'k')
+    | (1u128 << b'K')
+    | (1u128 << b's')
+    | (1u128 << b'S');
 const CSTRING_ESC_MASK: u128 = (1u128 << b'x')
     | (1u128 << b'X')
     | (1u128 << b'0')
@@ -648,7 +653,12 @@ impl<'a> StaticRegexParser<'a> {
 
     fn parse_alts(&mut self) -> Option<Prefix2> {
         let mut acc = self.parse_seq()?;
+        let mut branches = 1usize;
         while self.peek() == Some(b'|') {
+            branches += 1;
+            if branches >= 64 {
+                return None;
+            }
             self.pos += 1;
             acc = acc.alt(self.parse_seq()?);
         }
@@ -696,11 +706,16 @@ impl<'a> StaticRegexParser<'a> {
             }
             b'{' => {
                 let save = self.pos;
-                if let Some((min, max)) = self.parse_brace_bounds() {
-                    if min > 64 || max.is_some_and(|m| m > 64) {
+                if let Some((min_opt, max_opt)) = self.parse_brace_shape() {
+                    let min = min_opt.unwrap_or(0);
+                    if max_opt.is_some_and(|m| min > m) {
                         return None;
                     }
-                    match (min, max) {
+                    let cap = if self.depth == 0 { 64 } else { 8 };
+                    if min > cap || max_opt.is_some_and(|m| m > cap) {
+                        return None;
+                    }
+                    match (min, max_opt) {
                         (0, Some(0)) => Prefix2::EPS,
                         (0, Some(1)) => Prefix2::EPS.alt(atom),
                         (0, _) => Prefix2::EPS.alt(atom).alt(atom.concat(atom)),
@@ -721,12 +736,16 @@ impl<'a> StaticRegexParser<'a> {
         Some(out)
     }
 
-    fn parse_brace_bounds(&mut self) -> Option<(usize, Option<usize>)> {
+    /// Parses a `{m}`, `{m,}`, `{m,n}`, or `{,n}` quantifier shape, matching
+    /// `compile.rs::p_quantifier_shape` even when `min > max` or counts are huge,
+    /// so invalid quantifiers like `a{3,2}` fall back to full compilation.
+    fn parse_brace_shape(&mut self) -> Option<(Option<usize>, Option<usize>)> {
         if self.next() != Some(b'{') {
             return None;
         }
         let min = self.parse_digits();
-        let max = if self.peek() == Some(b',') {
+        let has_comma = self.peek() == Some(b',');
+        let max = if has_comma {
             self.pos += 1;
             self.parse_digits()
         } else {
@@ -735,13 +754,10 @@ impl<'a> StaticRegexParser<'a> {
         if self.next() != Some(b'}') {
             return None;
         }
-        match (min, max) {
-            (None, None) => None,
-            (Some(m), None) => Some((m, None)),
-            (None, Some(n)) => Some((0, Some(n))),
-            (Some(m), Some(n)) if m <= n => Some((m, Some(n))),
-            _ => None,
+        if min.is_none() && (!has_comma || max.is_none()) {
+            return None;
         }
+        Some((min, max))
     }
 
     fn parse_digits(&mut self) -> Option<usize> {
@@ -783,7 +799,7 @@ impl<'a> StaticRegexParser<'a> {
             b'{' => {
                 let save = self.pos;
                 self.pos -= 1;
-                if self.parse_brace_bounds().is_some() {
+                if self.parse_brace_shape().is_some() {
                     return None;
                 }
                 self.pos = save;
@@ -835,7 +851,10 @@ impl<'a> StaticRegexParser<'a> {
             b'r' => Some((self.literal(0x0d), false)),
             b't' => Some((self.literal(0x09), false)),
             b'v' => Some((self.literal(0x0b), false)),
-            _ if (!c.is_ascii_alphanumeric() && c >= 0x20) || (9..=13).contains(&c) => {
+            b'{' => None,
+            _ if (!c.is_ascii_alphanumeric() && (0x20..0x7f).contains(&c))
+                || (9..=13).contains(&c) =>
+            {
                 Some((self.literal(c), false))
             }
             _ => None,
@@ -859,7 +878,11 @@ impl<'a> StaticRegexParser<'a> {
                 b'r' => Some(0x0d),
                 b't' => Some(0x09),
                 b'v' => Some(0x0b),
-                _ if (!c.is_ascii_alphanumeric() && c >= 0x20) || (9..=13).contains(&c) => Some(c),
+                _ if (!c.is_ascii_alphanumeric() && (0x20..0x7f).contains(&c))
+                    || (9..=13).contains(&c) =>
+                {
+                    Some(c)
+                }
                 _ => None,
             };
         }
@@ -979,7 +1002,7 @@ impl<'a> StaticRegexParser<'a> {
 /// without compiling the regex AST. Returns `None` for non-ASCII or complex
 /// syntax so the caller falls back to full compilation.
 fn static_regex_prefix(source: &str, case_sensitive: bool) -> Option<(u128, SecondFilter)> {
-    if !source.is_ascii() {
+    if !source.is_ascii() || source.len() > 8192 {
         return None;
     }
     let mut parser = StaticRegexParser {

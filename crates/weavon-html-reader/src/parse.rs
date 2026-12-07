@@ -404,8 +404,7 @@ pub(crate) struct Parser<'a> {
     pub(crate) note_refs: usize,
     /// Conservative upper-bound reference count per note id (may overcount if
     /// a speculative rule rolled back, never undercounts).
-    pub(crate) note_ref_counts:
-        std::collections::HashMap<Text, u32, std::hash::BuildHasherDefault<crate::FxHasher>>,
+    pub(crate) note_ref_counts: std::collections::HashMap<Text, u32>,
     /// Top-level block indices produced by `document()` that may contain note references.
     pub(crate) note_ref_blocks: Vec<usize>,
     /// The metadata of the `head` element, in source order.
@@ -487,7 +486,7 @@ impl<'a> Parser<'a> {
             logs: Vec::new(),
             notes: Vec::new(),
             note_refs: 0,
-            note_ref_counts: std::collections::HashMap::default(),
+            note_ref_counts: std::collections::HashMap::new(),
             note_ref_blocks: Vec::new(),
             meta: Vec::new(),
             meta_index: std::collections::HashMap::new(),
