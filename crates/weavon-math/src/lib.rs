@@ -397,6 +397,9 @@ pub fn layout_tex(
 }
 
 #[cfg(test)]
+mod script_and_symbol_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -421,8 +424,8 @@ mod tests {
             assert_eq!(symbols::symbol(name), Some((class, mathml)));
             assert_eq!(symbols::symbol(&format!("{name}\0")), None);
         }
-        assert_eq!(value, 0xC107_8928_2894_75E1);
-        assert_eq!(symbols::symbols().count(), 533);
+        assert_eq!(value, 0x7d0e_e26e_6ac9_8811);
+        assert_eq!(symbols::symbols().count(), 593);
         assert_eq!(symbols::symbol(""), None);
     }
 
@@ -440,8 +443,8 @@ mod tests {
         ("\\mathbf{", "x", "}"),
         ("\\binom{", "x", "}{y}"),
         ("{x \\over ", "x", "}"),
-        ("x^", "x", ""),
-        ("x_", "x", ""),
+        ("^", "x", ""),
+        ("_", "x", ""),
         ("\\text{$", "x", "$}"),
         ("\\begin{matrix}", "x", "\\end{matrix}"),
         ("\\begin{cases}a&", "x", "\\end{cases}"),
@@ -618,6 +621,8 @@ mod tests {
         ("", "\\alpha ", ""),
         ("", "{x}", ""),
         ("", "x^2", ""),
+        ("x", "^x", ""),
+        ("x", "_x", ""),
         ("", "x'", ""),
         ("", "\\frac{a}{b}", ""),
         ("", "\\dfrac{a}{b}", ""),

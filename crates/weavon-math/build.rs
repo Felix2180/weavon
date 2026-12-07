@@ -87,7 +87,7 @@ fn main() -> io::Result<()> {
     write_usize(&mut raw, table::SYMBOL_TEXT.len())?;
     raw.write_all(table::SYMBOL_TEXT.as_bytes())?;
 
-    // 2. SYMBOLS: bit 7 of class byte marks `inline == mathml` (530 of 533 rows).
+    // 2. SYMBOLS: bit 7 of class byte marks `inline == mathml`.
     write_usize(&mut raw, table::SYMBOLS.len())?;
     let mut sym_names = Vec::with_capacity(table::SYMBOLS.len());
     let mut sym_mathml = Vec::with_capacity(table::SYMBOLS.len());

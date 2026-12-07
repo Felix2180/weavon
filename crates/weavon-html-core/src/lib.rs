@@ -11,7 +11,7 @@ use weavon_layout::{FastLine, Sink};
 
 /// Per-byte classification table for HTML text emission:
 /// - bit 0 (1): `&`, `<`, `>` (needs HTML text escaping)
-/// - bit 1 (2): `0xE2` (leading byte of U+21A9 presentation selector hook)
+/// - bit 1 (2): `0xE2` (first byte of the arrows that need a text presentation selector)
 /// - bit 2 (4): ` ` (breakable space when `--wrap=auto`)
 /// - bit 3 (8): `< 0x20` or `>= 0x7F` (non-printable ASCII or non-ASCII)
 /// - bit 4 (16): `"`, `'` (needs HTML attribute/code escaping)
@@ -213,9 +213,25 @@ fn escape_attribute_borrowed(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// Writes non-obfuscated text to `out` when no U+21A9 presentation selector
-/// hook is needed. Returns `false` if `text` contains U+21A9 and the caller
-/// must apply its version-specific hook.
+const TEXT_PRESENTATION_ARROWS: [char; 2] = ['↔', '↩'];
+
+/// Adds the text presentation selector after each arrow that requires it.
+pub fn with_text_presentation(text: Cow<'_, str>) -> Cow<'_, str> {
+    if !text.contains(TEXT_PRESENTATION_ARROWS) {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len() + 3);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        if TEXT_PRESENTATION_ARROWS.contains(&c) && chars.peek() != Some(&'\u{fe0e}') {
+            out.push('\u{fe0e}');
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Writes text when the caller can omit the presentation selector check.
 #[inline]
 pub fn write_text_fast(out: &mut Sink, text: &str, wraps: bool) -> bool {
     if text.is_empty() {
@@ -226,7 +242,7 @@ pub fn write_text_fast(out: &mut Sink, text: &str, wraps: bool) -> bool {
         out.text_sized(text, text.len());
         return true;
     }
-    if flags & 2 != 0 && text.contains('\u{21A9}') {
+    if flags & 2 != 0 && text.contains(TEXT_PRESENTATION_ARROWS) {
         return false;
     }
     let escaped = if flags & 1 != 0 {
@@ -366,7 +382,7 @@ fn step_without_fast_line<'a>(
 /// simple `Emph`/`Strong`/`Underline`/`Strikeout`/`Superscript`/`Subscript`/
 /// `Code`/`Link`/`Cite` nodes.
 ///
-/// Returns `Some(text)` only if a `Str` contains U+21A9 and requires the
+/// Returns `Some(text)` only if a `Str` contains an arrow that requires the
 /// caller's version-specific hook (with `*i` still pointing at that `Str`).
 pub fn fast_plain_inlines_loop<'a>(
     out: &mut Sink,
@@ -379,7 +395,7 @@ pub fn fast_plain_inlines_loop<'a>(
 
 /// Runs the hot inline fast loop over `inlines[*i..]`, optionally emitting
 /// `close_tag` directly on the active `FastLine` when all inlines finish.
-/// Returns `(u21a9_hook_text, closed_in_fast_line)`.
+/// Returns `(arrow_text, closed_in_fast_line)`.
 fn fast_plain_inlines_loop_with_close<'a>(
     out: &mut Sink,
     inlines: &'a [Inline],
@@ -702,7 +718,7 @@ fn is_fast_renderable_slice(inlines: &[Inline], cfg: FastInlineConfig) -> bool {
     for inline in inlines {
         match inline {
             Inline::Str(text) => {
-                if (text_flags(text) & 2) != 0 && text.contains('\u{21A9}') {
+                if (text_flags(text) & 2) != 0 && text.contains(TEXT_PRESENTATION_ARROWS) {
                     return false;
                 }
             }

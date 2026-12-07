@@ -214,7 +214,6 @@ inline	D	\\operatorname{a_b}\na\t
 inline	D	\\operatorname{a_b}\nx = 1\ny = 2\n
 inline	D	\\sum '^a ' '
 inline	D	\\sum '^{c}'' '
-inline	D	\\sum'' '''''
 inline	D	\\sum''^a ' '
 inline	D	\\sum''^{c} ' '
 inline	D	\\sum_i\\nolimits + b
@@ -540,7 +539,6 @@ inline	I	\\left(<\\right)
 inline	I	\\left(\\mathbf{)}\\right)_{\\operatorname{y_{+}}}
 inline	I	\\left(\\operatorname{\\mathrm{\\infty x (}}\\right)
 inline	I	\\left(\\operatorname{\\text{x )}}\\right)
-inline	I	\\left(x\\right) ' '''''
 inline	I	\\left(x\\right) '^{c} ' '
 inline	I	\\left(x\\right)
 inline	I	\\left(᠎x\\right)
@@ -798,7 +796,6 @@ inline	I	\\renewcommand\\f[2][x]{#1+#2}\\f \n [{]}]{z}
 inline	I	\\renewcommand\\f[2][x]{#1+#2}\\f\n[{]}]{z}
 inline	I	\\sum '^a'' '
 inline	I	\\sum '^{c}' '
-inline	I	\\sum' '''''
 inline	I	\\sum''^a'' '
 inline	I	\\sum''^{c}'' '
 inline	I	\\sum'^a ' '
@@ -2864,14 +2861,9 @@ mathml	D	\\substack{\\operatorname{\\text{a b}}\\\\y}
 mathml	D	\\substack{\\operatorname{a\\hat{x}}\\\\y}
 mathml	D	\\substack{\\operatorname{a_b}\\\\y}
 mathml	D	\\sum '^a ' '
-mathml	D	\\sum '^{c} '^a
 mathml	D	\\sum '^{c}'' '
-mathml	D	\\sum '^{c}''^a
-mathml	D	\\sum'' '''''
 mathml	D	\\sum''^a ' '
 mathml	D	\\sum''^{c} ' '
-mathml	D	\\sum'^a'^{c}
-mathml	D	\\sum'^{c}'^{c}
 mathml	D	\\sum_i\\nolimits + b
 mathml	D	\\sum_{\\left(,\\quad y}f(x)
 mathml	D	\\sum_{\\left(;\\,x}f(x)
@@ -3272,13 +3264,7 @@ mathml	I	\\left(\\mathbf{)}\\right)_{\\operatorname{y_{+}}}
 mathml	I	\\left(\\operatorname{\\mathrm{\\infty x (}}\\right)
 mathml	I	\\left(\\operatorname{\\text{x )}}\\right)
 mathml	I	\\left(\\sqrt[3]{x}\\right)
-mathml	I	\\left(x\\right) ' '''''
-mathml	I	\\left(x\\right) '^a'^{c}
 mathml	I	\\left(x\\right) '^{c} ' '
-mathml	I	\\left(x\\right)''^a'^{c}
-mathml	I	\\left(x\\right)''^{c}'^{c}
-mathml	I	\\left(x\\right)'^a''^{c}
-mathml	I	\\left(x\\right)'^{c}''^{c}
 mathml	I	\\left(x\\right)
 mathml	I	\\left(᠎x\\right)
 mathml	I	\\left(​1{,}5\\right)
@@ -3591,19 +3577,10 @@ mathml	I	\\substack{\\operatorname{\\mathrm{a\\sin}}\\\\y}
 mathml	I	\\substack{\\operatorname{\\text{a b}}\\\\y}
 mathml	I	\\substack{\\operatorname{a\\hat{x}}\\\\y}
 mathml	I	\\substack{\\operatorname{a_b}\\\\y}
-mathml	I	\\sum '^a '^a
 mathml	I	\\sum '^a'' '
-mathml	I	\\sum '^a''^a
-mathml	I	\\sum '^{c} '^{c}
 mathml	I	\\sum '^{c}' '
-mathml	I	\\sum '^{c}'^a
-mathml	I	\\sum' '''''
-mathml	I	\\sum''^a '^a
 mathml	I	\\sum''^a'' '
-mathml	I	\\sum''^a''^a
-mathml	I	\\sum''^{c} '^a
 mathml	I	\\sum''^{c}'' '
-mathml	I	\\sum''^{c}''^a
 mathml	I	\\sum'^a ' '
 mathml	I	\\sum'^{c} ' '
 mathml	I	\\sum_i\\nolimits + b
@@ -3901,27 +3878,16 @@ mathml	I	a󠄀b
 mathml	I	a󠇰b
 mathml	I	a󯿿b
 mathml	I	a􏿽b
-mathml	I	x '^a '^{c}
 mathml	I	x '^a' '
-mathml	I	x '^a'^a
-mathml	I	x '^{c}''^{c}
 mathml	I	x = 1\ny = 2\n\\mathop{\\sqrt{x}}
 mathml	I	x = 1\ny = 2\n\\mathop{\\sqrt{x}}\nz
 mathml	I	x = 1\ny = 2\n\\operatorname{a_b}
 mathml	I	x = 1\ny = 2\n\\operatorname{a_b}\nz
 mathml	I	x = \\num{5}
-mathml	I	x''^a '^{c}
 mathml	I	x''^a' '
-mathml	I	x''^a'^a
-mathml	I	x''^{c} '^{c}
 mathml	I	x''^{c}' '
-mathml	I	x''^{c}'^a
-mathml	I	x'^a '^a
 mathml	I	x'^a'' '
-mathml	I	x'^a''^a
-mathml	I	x'^{c} '^a
 mathml	I	x'^{c}'' '
-mathml	I	x'^{c}''^a
 mathml	I	x^2​+​y
 mathml	I	x^{ ​}
 mathml	I	x^{[a]}

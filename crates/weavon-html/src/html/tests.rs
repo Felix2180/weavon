@@ -10,6 +10,24 @@ fn render(blocks: Vec<Block>, options: &WriterOptions) -> Result<Text> {
 }
 
 #[test]
+fn text_presentation_arrows_match_pandoc() {
+    let input = "↔ ↕ ↖ ↩ ↪ ™ ℹ © ® ‼ ⁉ ⌚ ▶ ◀ ☀ ☎ ✔ ✳ ❤ ⤴ ⬆ 〰 〽";
+    let expected = "↔\u{fe0e} ↕ ↖ ↩\u{fe0e} ↪ ™ ℹ © ® ‼ ⁉ ⌚ ▶ ◀ ☀ ☎ ✔ ✳ ❤ ⤴ ⬆ 〰 〽";
+    let blocks = vec![
+        Block::Para(vec![Inline::Str("Page ↔ Instagram".into())]),
+        Block::Para(vec![Inline::Str(input.into())]),
+        Block::Para(vec![Inline::Emph(vec![Inline::Str("↔\u{fe0e}".into())])]),
+        Block::Para(vec![Inline::code(Attr::default(), "↔\u{fe0f}".into())]),
+    ];
+    assert_eq!(
+        render(blocks, &WriterOptions::default()).unwrap(),
+        format!(
+            "<p>Page ↔\u{fe0e} Instagram</p>\n<p>{expected}</p>\n<p><em>↔\u{fe0e}</em></p>\n<p><code>↔\u{fe0e}\u{fe0f}</code></p>"
+        )
+    );
+}
+
+#[test]
 fn literate_haskell_blocks_keep_bird_tracks_with_or_without_highlighting() {
     let code = |classes: [&str; 2], text: &str| {
         Block::code_block(

@@ -623,18 +623,17 @@ impl Parser {
 
     fn scripted(&mut self) -> Parsed<Exp> {
         self.enter()?;
-        let empty = matches!(self.peek(), Some('^' | '_'));
-        let base = if empty {
-            sym(Class::Ord, "")
+        let base = if matches!(self.peek(), Some('^' | '_')) {
+            self.scripts_on(sym(Class::Ord, ""))?
         } else {
             self.atom()?
         };
-        let result = self.scripts_on(base, empty);
+        let result = self.scripts_on(base);
         self.depth -= 1;
         result
     }
 
-    fn scripts_on(&mut self, base: Exp, empty: bool) -> Parsed<Exp> {
+    fn scripts_on(&mut self, base: Exp) -> Parsed<Exp> {
         let mut limits = None;
         self.skip_space();
         if self.peek() == Some('\\') && (self.at_word("limits") || self.at_word("nolimits")) {
@@ -649,39 +648,7 @@ impl Parser {
         let arg = self.read_script(marker)?;
         self.skip_space();
         let other = self.other_script(marker.side())?;
-        self.attach_scripts(base, empty, limits, marker, (arg, other))
-    }
-
-    /// Attaches the first script and the script on the other side to `base`,
-    /// and reads the scripts after them.
-    /// It is separate from [`Parser::scripts_on`], which is on the stack
-    /// once for each nested script.
-    fn attach_scripts(
-        &mut self,
-        base: Exp,
-        empty: bool,
-        limits: Option<bool>,
-        marker: ScriptMarker,
-        (arg, other): (Exp, Option<Exp>),
-    ) -> Parsed<Exp> {
-        let side = marker.side();
-        let pair = other.is_some();
-        let arg = if !pair && matches!(marker, ScriptMarker::Argument(_)) {
-            self.nested_script(arg, side)?
-        } else {
-            arg
-        };
-        let scripted = side.apply(base, arg, other, limits);
-        if empty && pair {
-            self.skip_space();
-            if self.script_marker().is_some() {
-                self.enter()?;
-                let result = self.scripts_on(scripted, false);
-                self.depth -= 1;
-                return result;
-            }
-        }
-        Ok(scripted)
+        Ok(marker.side().apply(base, arg, other, limits))
     }
 
     fn script_marker(&self) -> Option<ScriptMarker> {
@@ -712,45 +679,19 @@ impl Parser {
         Exp::Sym(Class::Op, primes(self.pos - start))
     }
 
-    /// The argument of a script character: a group, a number, one atom with
-    /// its own arguments, or scripts with no base.
+    /// A script takes one argument. Braces keep a sequence of tokens together.
     fn script_argument(&mut self) -> Parsed<Exp> {
         self.skip_space();
-        if self.peek().is_none() {
-            return self.fail_expect("unexpected eof", Expect::Script);
-        }
-        let decimal =
-            self.peek() == Some('.') && self.peek_at(1).is_some_and(|c| c.is_ascii_digit());
         match self.peek() {
-            Some(c) if c.is_ascii_digit() || decimal => Ok(self.number()),
-            Some('^' | '_') => self.scripted(),
+            None => self.fail_expect("unexpected eof", Expect::Script),
+            Some('^' | '_') => {
+                self.enter()?;
+                let result = self.scripts_on(sym(Class::Ord, ""));
+                self.depth -= 1;
+                result
+            }
             _ => self.expression(),
         }
-    }
-
-    fn nested_script(&mut self, arg: Exp, side: ScriptSide) -> Parsed<Exp> {
-        self.enter()?;
-        self.skip_space();
-        let scripts = if let Some(marker) = self.script_marker().filter(|m| m.side() == side) {
-            let next = self.read_script(marker)?;
-            self.skip_space();
-            // The other script belongs to the innermost level. For example,
-            // `x_a_b^2` is `x_{a_b^2}`.
-            if matches!(marker, ScriptMarker::Argument(_))
-                && self.script_marker().is_some_and(|m| m.side() == side)
-            {
-                Some((self.nested_script(next, side)?, None))
-            } else {
-                Some((next, self.other_script(side)?))
-            }
-        } else {
-            None
-        };
-        self.depth -= 1;
-        Ok(match scripts {
-            Some((inner, other)) => side.apply(arg, inner, other, None),
-            None => arg,
-        })
     }
 
     fn other_script(&mut self, side: ScriptSide) -> Parsed<Option<Exp>> {

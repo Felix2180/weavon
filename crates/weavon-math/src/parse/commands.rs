@@ -22,9 +22,11 @@ pub(super) const TEXT_EDGE: Space = space("0.333em", "");
 fn lookup_space(name: &str) -> Option<Space> {
     Some(match name {
         "\n" | " " | ":" | ">" => MEDIUM,
-        "!" => NEGATIVE,
-        "," => THIN,
-        ";" => THICK,
+        "!" | "negthinspace" => NEGATIVE,
+        "," | "thinspace" => THIN,
+        ";" | "thickspace" => THICK,
+        "negmedspace" => space("-0.222em", "\u{200a}"),
+        "negthickspace" => space("-0.278em", "\u{200a}"),
         "enspace" => space("0.5em", "\u{2000}"),
         "qquad" => space("2.0em", "\u{200a}\u{2001}\u{2001}"),
         "quad" => space("1.0em", "\u{200a}\u{2001}"),
@@ -198,7 +200,7 @@ impl Parser {
         }
         if c == '\'' {
             let start = self.pos;
-            while self.peek() == Some('\'') {
+            while self.pos - start < 4 && self.peek() == Some('\'') {
                 self.pos += 1;
             }
             return Ok(Exp::Sym(Class::Ord, primes(self.pos - start)));

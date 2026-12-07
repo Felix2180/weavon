@@ -119,7 +119,7 @@ const LARGE_OPS: &[char] = &[
 ];
 const INTEGRALS: &[char] = &[
     '\u{222b}', '\u{222c}', '\u{222d}', '\u{222e}', '\u{222f}', '\u{2230}', '\u{2231}', '\u{2232}',
-    '\u{2233}', '\u{2a0c}',
+    '\u{2233}', '\u{2a0c}', '\u{2a0f}',
 ];
 
 fn single(text: &str) -> Option<char> {
@@ -183,6 +183,7 @@ fn width(c: char) -> f64 {
         '\u{2004}' => Some(0.333),
         '\u{2006}' => Some(0.167),
         '\u{2009}' => Some(0.2),
+        '\u{205f}' => Some(0.222),
         '\u{200a}' => Some(0.1),
         'i' | 'j' | 'l' | '\u{131}' | '\u{237}' => Some(0.32),
         '!' | '\'' | '|' | '.' | ',' | ':' | ';' => Some(0.28),
@@ -232,7 +233,7 @@ fn width(c: char) -> f64 {
 /// The extent of `c` above and below the baseline at font size 1.
 fn extent(c: char) -> (f64, f64) {
     let special = match c {
-        ' ' | '\u{a0}' => Some((0.0, 0.0)),
+        ' ' | '\u{a0}' | '\u{205f}' => Some((0.0, 0.0)),
         'g' | 'p' | 'q' | 'y' => Some((0.46, 0.22)),
         'j' => Some((0.66, 0.22)),
         'a' | 'c' | 'e' | 'm' | 'n' | 'o' | 'r' | 's' | 'u' | 'v' | 'w' | 'x' | 'z' => {

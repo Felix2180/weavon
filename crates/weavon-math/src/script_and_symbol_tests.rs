@@ -1,0 +1,117 @@
+use super::{MathError, to_mathml, to_omml};
+use weavon_ast::MathType::{DisplayMath, InlineMath};
+
+#[test]
+fn unbraced_scripts_take_one_token() -> Result<(), MathError> {
+    for (tex, body) in [
+        (
+            "x^23",
+            "<mrow><msup><mi>x</mi><mn>2</mn></msup><mn>3</mn></mrow>",
+        ),
+        (
+            "2^10",
+            "<mrow><msup><mn>2</mn><mn>1</mn></msup><mn>0</mn></mrow>",
+        ),
+        (
+            "a_110^1",
+            "<mrow><msub><mi>a</mi><mn>1</mn></msub><msup><mn>10</mn><mn>1</mn></msup></mrow>",
+        ),
+        (
+            "x_12",
+            "<mrow><msub><mi>x</mi><mn>1</mn></msub><mn>2</mn></mrow>",
+        ),
+        ("x^{23}", "<msup><mi>x</mi><mn>23</mn></msup>"),
+        (
+            "10^12",
+            "<mrow><msup><mn>10</mn><mn>1</mn></msup><mn>2</mn></mrow>",
+        ),
+        (
+            "x^1.2",
+            "<mrow><msup><mi>x</mi><mn>1</mn></msup><mn>.2</mn></mrow>",
+        ),
+        (
+            "x^.23",
+            "<mrow><msup><mi>x</mi><mi>.</mi></msup><mn>23</mn></mrow>",
+        ),
+        (
+            "x^-12",
+            "<mrow><msup><mi>x</mi><mo>−</mo></msup><mn>12</mn></mrow>",
+        ),
+        (
+            "x^2'",
+            "<mrow><msup><mi>x</mi><mn>2</mn></msup><mi>′</mi></mrow>",
+        ),
+        ("x_2'", "<msubsup><mi>x</mi><mn>2</mn><mo>′</mo></msubsup>"),
+    ] {
+        let mathml = to_mathml(InlineMath, tex, 128)?;
+        assert!(
+            mathml.contains(&format!("<semantics>{body}<annotation")),
+            "{tex}: {mathml}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn upgreek_and_fint_match_pandoc() -> Result<(), MathError> {
+    for (tex, body) in [
+        (r"\upbeta", "<mi>β</mi>"),
+        (r"\upgamma", "<mi>γ</mi>"),
+        (r"\upGamma", r#"<mi mathvariant="normal">Γ</mi>"#),
+        (r"\upepsilon", "<mi>ε</mi>"),
+        (r"\upvarepsilon", "<mi>ϵ</mi>"),
+        (
+            r"\fint_0^1 f",
+            "<mrow><msubsup><mo>⨏</mo><mn>0</mn><mn>1</mn></msubsup><mi>f</mi></mrow>",
+        ),
+        (
+            r"\fint\limits_0^1 f",
+            "<mrow><munderover><mo>⨏</mo><mn>0</mn><mn>1</mn></munderover><mi>f</mi></mrow>",
+        ),
+    ] {
+        for kind in [InlineMath, DisplayMath] {
+            let mathml = to_mathml(kind, tex, 128)?;
+            assert!(
+                mathml.contains(&format!("<semantics>{body}<annotation")),
+                "{tex}: {mathml}"
+            );
+        }
+    }
+    assert!(to_mathml(InlineMath, r"\Upgamma", 128).is_err());
+    Ok(())
+}
+
+#[test]
+fn amsmath_spaces_match_mathml_and_office_math() -> Result<(), MathError> {
+    for (name, width, office_text) in [
+        ("thinspace", "0.167em", "\u{2009}"),
+        ("negthinspace", "-0.167em", "\u{200b}"),
+        ("medspace", "", "\u{205f}"),
+        ("negmedspace", "-0.222em", "\u{200b}"),
+        ("thickspace", "0.278em", "\u{2004}"),
+        ("negthickspace", "-0.278em", "\u{200b}"),
+    ] {
+        let tex = format!("a\\{name} b");
+        let (space, properties) = if name == "medspace" {
+            (
+                "<mi>\u{205f}</mi>".to_owned(),
+                r#"<m:rPr><m:sty m:val="p" /></m:rPr>"#,
+            )
+        } else {
+            (format!(r#"<mspace width="{width}"></mspace>"#), "")
+        };
+        let mathml = to_mathml(InlineMath, &tex, 128)?;
+        assert!(
+            mathml.contains(&format!("<mrow><mi>a</mi>{space}<mi>b</mi></mrow>")),
+            "{tex}: {mathml}"
+        );
+        assert_eq!(
+            to_omml(InlineMath, &tex, 128)?,
+            format!(
+                "<m:oMath><m:r><m:t>a</m:t></m:r><m:r>{properties}<m:t>{office_text}</m:t></m:r><m:r><m:t>b</m:t></m:r></m:oMath>"
+            ),
+            "{tex}"
+        );
+    }
+    Ok(())
+}

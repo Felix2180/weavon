@@ -19,12 +19,11 @@ use crate::shared::is_html5_attribute;
 use crate::slides::{self, SlideFormat, Slides};
 use crate::standalone::{TocEntry, without_links_and_notes};
 use crate::{EpubChapter, Version};
+use weavon_html_core::with_text_presentation;
 use weavon_layout::{Doc, Sink, Tape};
 
 use crate::shared::write_words;
-use crate::shared::{
-    Dimension, escape_attribute, escape_attribute_borrowed, escape_text, escape_text_borrowed,
-};
+use crate::shared::{Dimension, escape_attribute, escape_attribute_borrowed, escape_text_borrowed};
 use weavon_core::shared::{stringify, stringify_blocks};
 
 mod blocks;
@@ -750,7 +749,7 @@ impl Html<'_> {
 
     fn text(&mut self, text: &str) {
         if self.obfuscating {
-            let text = obfuscate(&self.escape_hook(text));
+            let text = obfuscate(&with_text_presentation(Cow::Borrowed(text)));
             self.out.text(&text);
             return;
         }
@@ -758,7 +757,7 @@ impl Html<'_> {
         if weavon_html_core::write_text_fast(&mut self.out, text, wraps) {
             return;
         }
-        let escaped = self.escape_hook(&escape_text(text, false));
+        let escaped = self.escape_borrowed(text);
         if wraps {
             weavon_html_core::write_words(&mut self.out, &escaped);
         } else {
@@ -768,16 +767,11 @@ impl Html<'_> {
 
     /// Escapes text for inline code or titles without allocating when clean.
     pub(crate) fn escape_borrowed<'b>(&self, text: &'b str) -> Cow<'b, str> {
-        let escaped = escape_text_borrowed(text);
-        if escaped.contains('\u{21A9}') {
-            Cow::Owned(self.escape_hook(&escaped))
-        } else {
-            escaped
-        }
+        with_text_presentation(escape_text_borrowed(text))
     }
 
     /// The TeX source for MathJax and KaTeX: escaped as an attribute value
-    /// (also `"` and `'`), without the presentation selector of U+21A9, and
+    /// (also `"` and `'`), without arrow presentation selectors, and
     /// obfuscated in an e-mail link.
     fn quoted_text(&mut self, text: &str) {
         if self.obfuscating {
@@ -798,28 +792,7 @@ impl Html<'_> {
     }
 
     fn escape(&self, text: &str) -> String {
-        let escaped = escape_text(text, false);
-        if escaped.contains('\u{21A9}') {
-            self.escape_hook(&escaped)
-        } else {
-            escaped
-        }
-    }
-
-    /// Adds the text presentation selector U+FE0E after each U+21A9, as Pandoc does.
-    fn escape_hook(&self, text: &str) -> String {
-        if !text.contains('\u{21A9}') {
-            return text.to_owned();
-        }
-        let mut out = String::with_capacity(text.len() + 3);
-        let mut chars = text.chars().peekable();
-        while let Some(c) = chars.next() {
-            out.push(c);
-            if c == '\u{21A9}' && chars.peek() != Some(&'\u{FE0E}') {
-                out.push('\u{FE0E}');
-            }
-        }
-        out
+        self.escape_borrowed(text).into_owned()
     }
 }
 

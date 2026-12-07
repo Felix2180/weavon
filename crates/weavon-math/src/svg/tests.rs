@@ -400,6 +400,23 @@ fn boxes_phantoms_and_spaces_take_their_room() {
 }
 
 #[test]
+fn amsmath_spacing_aliases_set_the_svg_advance() {
+    let width = |tex| em(attr(&svg(InlineMath, tex), "width").unwrap());
+    let base = width("ab");
+    for (tex, expected) in [
+        (r"a\thinspace b", 0.167),
+        (r"a\negthinspace b", -0.167),
+        (r"a\medspace b", 0.222),
+        (r"a\negmedspace b", -0.222),
+        (r"a\thickspace b", 0.278),
+        (r"a\negthickspace b", -0.278),
+    ] {
+        let advance = width(tex) - base;
+        assert!((advance - expected).abs() < 0.001, "{tex}: {advance}");
+    }
+}
+
+#[test]
 fn macros_symbols_and_alphabets_render() {
     let macro_ = svg(InlineMath, r"\newcommand{\f}[1]{#1^2}\f{z}");
     assert_eq!(glyph(&macro_, "2").2, 700.0);

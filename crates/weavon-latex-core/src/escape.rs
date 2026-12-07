@@ -126,7 +126,7 @@ pub fn escape_into(
             }
             '-' => {
                 out.push('-');
-                if next == Some('-') {
+                if next == Some('-') || ligatures && !code && matches!(next, Some('–' | '—')) {
                     out.push_str("\\/");
                 }
             }
@@ -531,6 +531,22 @@ mod tests {
         assert_eq!(text("!`e?`f!x"), "!{\\kern0pt}`e?{\\kern0pt}`f!x");
         assert_eq!(string_to_latex(StringContext::Text, "!`", false), "!`");
         assert_eq!(string_to_latex(StringContext::Text, "“x”—", false), "“x”—");
+    }
+
+    #[test]
+    fn literal_hyphens_before_smart_dashes_stay_separate() {
+        for (input, expected) in [
+            ("--", r"-\/-"),
+            ("-–", r"-\/--"),
+            ("-—", r"-\/---"),
+            ("a -– b", r"a -\/-- b"),
+            ("---", r"-\/-\/-"),
+            ("–-", "---"),
+        ] {
+            assert_eq!(text(input), expected);
+        }
+        assert_eq!(string_to_latex(StringContext::Text, "-–", false), "-–");
+        assert_eq!(string_to_latex(StringContext::Code, "-—", true), "-—");
     }
 
     #[test]

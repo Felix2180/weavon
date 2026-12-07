@@ -61,7 +61,7 @@ SYMBOLS = ("pm mp times div cdot ast star circ bullet cap cup uplus sqcap sqcup 
            "rVert land lor coloneqq lessgtr leqslant geqslant nleq ngeq subsetneq supsetneq "
            "therefore because square blacksquare checkmark circledast complement mho eth "
            "lll ggg ldotp cdotp vartriangle intercal lt gt less greater").split()
-BIGOPS = ("sum prod coprod int iint iiint oint bigcap bigcup bigsqcup bigvee bigwedge bigodot "
+BIGOPS = ("sum prod coprod int fint iint iiint oint bigcap bigcup bigsqcup bigvee bigwedge bigodot "
           "bigotimes bigoplus biguplus").split()
 FUNCS = ("arccos arcsin arctan arg cos cosh cot coth csc deg det dim exp gcd hom inf ker lg lim "
          "liminf limsup ln log max min Pr sec sin sinh sup tan tanh").split()
@@ -73,7 +73,7 @@ ONEARG = ("sqrt mathrm mathbf mathit mathsf mathtt mathcal mathbb mathfrak maths
           "pmb emph mathopen mathclose").split()
 TWOARG = ("frac dfrac tfrac binom dbinom tbinom cfrac stackrel overset underset genfrac "
           "xrightarrow xleftarrow color textcolor").split()
-SPACES = "! , : ; > quad qquad enspace thinspace medspace thickspace negthinspace".split()
+SPACES = "! , : ; > quad qquad enspace thinspace medspace thickspace negthinspace negmedspace negthickspace".split()
 SIZES = "big Big bigg Bigg bigl bigr Bigl Bigr left right middle".split()
 ENVS = ("matrix pmatrix bmatrix Bmatrix vmatrix Vmatrix smallmatrix cases aligned align "
         "align* gathered gather array subarray split eqnarray multline equation alignat").split()
@@ -374,7 +374,11 @@ def formulas():
     def add(t, kind="I"):
         out.append((kind, t))
 
-    for c in GREEK + SYMBOLS + BIGOPS + FUNCS:
+    greek_letters = ("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi "
+                     "omicron pi rho sigma tau upsilon phi chi psi omega").split()
+    upgreek = ["up" + name for name in greek_letters + [g.capitalize() for g in greek_letters]
+               + "varepsilon vartheta varpi varrho varsigma varphi varkappa varbeta varTheta digamma Digamma".split()]
+    for c in GREEK + upgreek + SYMBOLS + BIGOPS + FUNCS:
         add("\\" + c)
         add("a \\" + c + " b")
     for c in BIGOPS + FUNCS:
