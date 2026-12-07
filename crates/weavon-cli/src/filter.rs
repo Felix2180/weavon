@@ -262,7 +262,20 @@ pub fn run(
 /// Returns `true` when filter stderr hints at a Pandoc JSON API version mismatch.
 fn stderr_mentions_api_version(stderr: &[u8]) -> bool {
     let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
-    text.contains("pandoc-api-version") || text.contains("1.22") || text.contains("1.23")
+    text.contains("pandoc-api-version")
+        || text.contains("1.22")
+        || text.contains("1.23")
+        || (text.contains("figure")
+            && [
+                "unknown",
+                "unexpected",
+                "keyerror",
+                "invalid",
+                "unsupported",
+                "parse",
+            ]
+            .iter()
+            .any(|needle| text.contains(needle)))
 }
 
 /// The help of an API version error.

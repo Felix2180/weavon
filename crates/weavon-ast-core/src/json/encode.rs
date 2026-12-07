@@ -350,6 +350,7 @@ enum Task<'a> {
     StrPart(&'a str, usize),
     Attr(&'a Attr),
     Target(&'a Target),
+    PrefixedTarget(&'a Target),
     StrList(&'a [Text]),
     StrListFrom(&'a [Text], usize),
     KeyValues(&'a [(Text, Text)]),
@@ -389,7 +390,7 @@ enum Task<'a> {
 }
 
 /// Maximum direct call-stack recursion depth before falling back to the heap `Task` stack.
-const DIRECT_DEPTH: usize = 16;
+const DIRECT_DEPTH: usize = 4;
 
 /// Pushes the steps of a JSON array or a constructor: `items` separated by
 /// commas, then `close`. The caller writes the opening text.
@@ -490,25 +491,21 @@ fn attr_has_long_text(attr: &Attr) -> bool {
     false
 }
 
-/// Returns `true` for an inline whose string goes in parts.
-fn has_long_text(inline: &Inline) -> bool {
-    match inline {
-        Inline::Str(text) | Inline::Math(_, text) => text.len() > STRING_PART,
-        Inline::Code(b) => b.1.len() > STRING_PART || attr_has_long_text(&b.0),
-        Inline::RawInline(b) => b.0.0.len() > STRING_PART || b.1.len() > STRING_PART,
-        _ => false,
-    }
-}
-
 /// Runs the encoder from one step until no step is left.
 fn run(first: Task<'_>, out: &mut Vec<u8>) {
     let mut stack = vec![first];
     while let Some(task) = stack.pop() {
-        step(task, &mut stack, out, usize::MAX);
+        step(task, &mut stack, out, usize::MAX, false);
     }
 }
 
-fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut Vec<u8>, flush_limit: usize) {
+fn step<'a>(
+    task: Task<'a>,
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    flush_limit: usize,
+    legacy_1_22: bool,
+) {
     use Task as T;
     match task {
         T::Lit(text) => out.extend_from_slice(text),
@@ -548,6 +545,13 @@ fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut Vec<u8>, flush_
                 out.push(b'[');
                 push_seq(stack, b"]", &[T::Str(&target.url), T::Str(&target.title)]);
             }
+        }
+        T::PrefixedTarget(target) => {
+            out.push(b'[');
+            write_string_bytes(out, &target.url);
+            out.extend_from_slice(b",\"fig:");
+            write_escaped_bytes(out, &target.title);
+            out.extend_from_slice(b"\"]");
         }
         T::StrList(items) => {
             out.push(b'[');
@@ -612,8 +616,8 @@ fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut Vec<u8>, flush_
             push_seq(stack, b"]", &[T::Str(&kv.0), T::Str(&kv.1)]);
         }
         T::Leaf(value) => value.encode(out),
-        T::Block(block) => block_step(block, stack, out),
-        T::Inline(inline) => inline_step(inline, stack, out),
+        T::Block(block) => block_step(block, stack, out, flush_limit, legacy_1_22),
+        T::Inline(inline) => inline_step(inline, stack, out, flush_limit),
         T::Meta(meta) => match meta {
             MetaValue::MetaMap(map) => with_content(stack, out, "MetaMap", T::MetaMap(map)),
             MetaValue::MetaList(items) => with_content(stack, out, "MetaList", T::Metas(items)),
@@ -633,7 +637,7 @@ fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut Vec<u8>, flush_
         T::Blocks(items) => {
             out.push(b'[');
             let base = stack.len();
-            blocks_from(items, 0, stack, out, flush_limit, 0);
+            blocks_from(items, 0, stack, out, flush_limit, 0, legacy_1_22);
             if stack.len() == base {
                 out.push(b']');
             } else {
@@ -650,12 +654,14 @@ fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut Vec<u8>, flush_
                 stack.insert(base, T::Lit(b"]"));
             }
         }
-        T::BlocksFrom(items, index) => blocks_from(items, index, stack, out, flush_limit, 0),
+        T::BlocksFrom(items, index) => {
+            blocks_from(items, index, stack, out, flush_limit, 0, legacy_1_22);
+        }
         T::InlinesFrom(items, index) => inlines_from(items, index, stack, out, flush_limit, 0),
         T::BlockLists(items) => {
             out.push(b'[');
             let base = stack.len();
-            block_lists_from(items, 0, stack, out, flush_limit, 0);
+            block_lists_from(items, 0, stack, out, flush_limit, 0, legacy_1_22);
             if stack.len() == base {
                 out.push(b']');
             } else {
@@ -663,7 +669,7 @@ fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut Vec<u8>, flush_
             }
         }
         T::BlockListsFrom(items, index) => {
-            block_lists_from(items, index, stack, out, flush_limit, 0);
+            block_lists_from(items, index, stack, out, flush_limit, 0, legacy_1_22);
         }
         T::InlineLists(items) => push_list(stack, out, items, |item| T::Inlines(item)),
         T::Metas(items) => push_list(stack, out, items, T::Meta),
@@ -671,14 +677,14 @@ fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut Vec<u8>, flush_
         T::Rows(rows) => {
             out.push(b'[');
             let base = stack.len();
-            rows_from(rows, 0, stack, out, flush_limit, 0);
+            rows_from(rows, 0, stack, out, flush_limit);
             if stack.len() == base {
                 out.push(b']');
             } else {
                 stack.insert(base, T::Lit(b"]"));
             }
         }
-        T::RowsFrom(rows, index) => rows_from(rows, index, stack, out, flush_limit, 0),
+        T::RowsFrom(rows, index) => rows_from(rows, index, stack, out, flush_limit),
         T::Row(row) => {
             out.push(b'[');
             push_seq(stack, b"]", &[T::Attr(&row.attr), T::Cells(&row.cells)]);
@@ -686,16 +692,18 @@ fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut Vec<u8>, flush_
         T::Cells(cells) => {
             out.push(b'[');
             let base = stack.len();
-            cells_from(cells, 0, stack, out, flush_limit, 0);
+            cells_from(cells, 0, stack, out, flush_limit);
             if stack.len() == base {
                 out.push(b']');
             } else {
                 stack.insert(base, T::Lit(b"]"));
             }
         }
-        T::CellsFrom(cells, index) => cells_from(cells, index, stack, out, flush_limit, 0),
+        T::CellsFrom(cells, index) => cells_from(cells, index, stack, out, flush_limit),
         T::Cell(cell) => {
-            if !attr_has_long_text(&cell.attr) {
+            if (flush_limit == usize::MAX || cell.attr.is_empty())
+                && !attr_has_long_text(&cell.attr)
+            {
                 out.push(b'[');
                 cell.attr.encode(out);
                 out.push(b',');
@@ -705,12 +713,25 @@ fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut Vec<u8>, flush_
                 out.push(b',');
                 cell.col_span.encode(out);
                 out.extend_from_slice(b",[");
-                let base = stack.len();
-                blocks_from(&cell.content, 0, stack, out, flush_limit, 1);
-                if stack.len() == base {
+                if cell.content.is_empty() {
                     out.extend_from_slice(b"]]");
+                } else if let [block @ (Block::Plain(inlines) | Block::Para(inlines))] =
+                    cell.content.as_slice()
+                {
+                    out.extend_from_slice(if matches!(block, Block::Plain(_)) {
+                        b"{\"t\":\"Plain\",\"c\":["
+                    } else {
+                        b"{\"t\":\"Para\",\"c\":["
+                    });
+                    if let Some(next) = inlines_fast(inlines, 0, out, flush_limit) {
+                        stack.push(Task::Lit(b"]}]]"));
+                        stack.push(Task::InlinesFrom(inlines, next));
+                    } else {
+                        out.extend_from_slice(b"]}]]");
+                    }
                 } else {
-                    stack.insert(base, Task::Lit(b"]]"));
+                    stack.push(Task::Lit(b"]]"));
+                    stack.push(Task::BlocksFrom(&cell.content, 0));
                 }
             } else {
                 out.push(b'[');
@@ -1005,7 +1026,8 @@ fn inlines_from<'a>(
                     return;
                 }
                 Inline::Link(b) | Inline::Image(b)
-                    if !attr_has_long_text(&b.0)
+                    if flush_limit == usize::MAX
+                        && !attr_has_long_text(&b.0)
                         && b.2.url.len() <= STRING_PART
                         && b.2.title.len() <= STRING_PART =>
                 {
@@ -1047,7 +1069,10 @@ fn inlines_from<'a>(
                     }
                     return;
                 }
-                Inline::Span(b) if !attr_has_long_text(&b.0) => {
+                Inline::Span(b)
+                    if (flush_limit == usize::MAX || b.0.is_empty())
+                        && !attr_has_long_text(&b.0) =>
+                {
                     out.extend_from_slice(b"{\"t\":\"Span\",\"c\":[");
                     b.0.encode(out);
                     out.extend_from_slice(b",[");
@@ -1088,7 +1113,12 @@ fn inlines_from<'a>(
                     }
                     continue;
                 }
-                Inline::RawInline(b) if b.0.0.len() <= STRING_PART && b.1.len() <= STRING_PART => {
+                Inline::RawInline(b)
+                    if b.0.0.len() <= STRING_PART
+                        && b.1.len() <= STRING_PART
+                        && (flush_limit == usize::MAX
+                            || b.0.0.len().saturating_add(b.1.len()) <= STRING_PART) =>
+                {
                     out.extend_from_slice(b"{\"t\":\"RawInline\",\"c\":[");
                     write_string_bytes(out, &b.0.0);
                     out.push(b',');
@@ -1102,9 +1132,10 @@ fn inlines_from<'a>(
                     continue;
                 }
                 Inline::Cite(b)
-                    if b.0.iter().all(|c| {
-                        c.id.len() <= STRING_PART && c.prefix.is_empty() && c.suffix.is_empty()
-                    }) =>
+                    if flush_limit == usize::MAX
+                        && b.0.iter().all(|c| {
+                            c.id.len() <= STRING_PART && c.prefix.is_empty() && c.suffix.is_empty()
+                        }) =>
                 {
                     out.extend_from_slice(b"{\"t\":\"Cite\",\"c\":[[");
                     for (ci, cit) in b.0.iter().enumerate() {
@@ -1145,12 +1176,22 @@ fn inlines_from<'a>(
                     }
                     return;
                 }
-                Inline::Note(blocks) => {
-                    out.extend_from_slice(b"{\"t\":\"Note\",\"c\":[");
-                    let base = stack.len();
-                    blocks_from(blocks, 0, stack, out, flush_limit, depth + 1);
-                    if stack.len() == base {
-                        out.extend_from_slice(b"]}");
+                Inline::Note(blocks) if depth <= 1 => {
+                    if let [block @ (Block::Para(xs) | Block::Plain(xs))] = blocks.as_slice() {
+                        out.extend_from_slice(if matches!(block, Block::Para(_)) {
+                            b"{\"t\":\"Note\",\"c\":[{\"t\":\"Para\",\"c\":["
+                        } else {
+                            b"{\"t\":\"Note\",\"c\":[{\"t\":\"Plain\",\"c\":["
+                        });
+                        if let Some(next) = inlines_fast(xs, 0, out, flush_limit) {
+                            if offset + 1 < items.len() {
+                                stack.push(Task::InlinesFrom(items, offset + 1));
+                            }
+                            stack.push(Task::Lit(b"]}]}"));
+                            stack.push(Task::InlinesFrom(xs, next));
+                            return;
+                        }
+                        out.extend_from_slice(b"]}]}");
                         offset += 1;
                         if out.len() >= flush_limit && offset < items.len() {
                             stack.push(Task::InlinesFrom(items, offset));
@@ -1158,27 +1199,29 @@ fn inlines_from<'a>(
                         }
                         continue;
                     }
-                    if offset + 1 < items.len() {
-                        stack.splice(
-                            base..base,
-                            [Task::InlinesFrom(items, offset + 1), Task::Lit(b"]}")],
-                        );
-                    } else {
-                        stack.insert(base, Task::Lit(b"]}"));
-                    }
-                    return;
                 }
                 _ => {}
             }
         }
-        let leaf = matches!(
-            item,
-            Inline::Str(_) | Inline::Code(..) | Inline::Math(..) | Inline::RawInline(..)
-        ) && !has_long_text(item);
+        let leaf = match item {
+            Inline::Str(text) | Inline::Math(_, text) => text.len() <= STRING_PART,
+            Inline::Code(b) => {
+                (flush_limit == usize::MAX || b.0.is_empty())
+                    && !attr_has_long_text(&b.0)
+                    && b.1.len() <= STRING_PART
+            }
+            Inline::RawInline(b) => {
+                b.0.0.len() <= STRING_PART
+                    && b.1.len() <= STRING_PART
+                    && (flush_limit == usize::MAX
+                        || b.0.0.len().saturating_add(b.1.len()) <= STRING_PART)
+            }
+            _ => false,
+        };
         if !leaf && offset + 1 < items.len() {
             stack.push(Task::InlinesFrom(items, offset + 1));
         }
-        inline_step(item, stack, out);
+        inline_step(item, stack, out, flush_limit);
         if !leaf {
             return;
         }
@@ -1196,13 +1239,12 @@ fn cells_from<'a>(
     stack: &mut Vec<Task<'a>>,
     out: &mut Vec<u8>,
     flush_limit: usize,
-    depth: usize,
 ) {
     for (offset, cell) in cells.iter().enumerate().skip(index) {
         if offset > 0 {
             out.push(b',');
         }
-        if attr_has_long_text(&cell.attr) {
+        if (flush_limit != usize::MAX && !cell.attr.is_empty()) || attr_has_long_text(&cell.attr) {
             if offset + 1 < cells.len() {
                 stack.push(Task::CellsFrom(cells, offset + 1));
             }
@@ -1226,48 +1268,41 @@ fn cells_from<'a>(
             cell.col_span.encode(out);
             out.extend_from_slice(b",[");
         }
-        let base = stack.len();
-        if depth < DIRECT_DEPTH
-            && let [Block::Plain(inlines)] = cell.content.as_slice()
-        {
-            out.extend_from_slice(b"{\"t\":\"Plain\",\"c\":[");
-            inlines_from(inlines, 0, stack, out, flush_limit, depth + 1);
-            if stack.len() == base {
-                out.extend_from_slice(b"]}]]");
-                if out.len() >= flush_limit && offset + 1 < cells.len() {
-                    stack.push(Task::CellsFrom(cells, offset + 1));
-                    return;
-                }
-                continue;
-            }
-            if offset + 1 < cells.len() {
-                stack.splice(
-                    base..base,
-                    [Task::CellsFrom(cells, offset + 1), Task::Lit(b"]}]]")],
-                );
-            } else {
-                stack.insert(base, Task::Lit(b"]}]]"));
-            }
-            return;
-        }
-        blocks_from(&cell.content, 0, stack, out, flush_limit, depth + 1);
-        if stack.len() == base {
+        if cell.content.is_empty() {
             out.extend_from_slice(b"]]");
             if out.len() >= flush_limit && offset + 1 < cells.len() {
                 stack.push(Task::CellsFrom(cells, offset + 1));
                 return;
             }
-        } else {
-            if offset + 1 < cells.len() {
-                stack.splice(
-                    base..base,
-                    [Task::CellsFrom(cells, offset + 1), Task::Lit(b"]]")],
-                );
-            } else {
-                stack.insert(base, Task::Lit(b"]]"));
-            }
-            return;
+            continue;
         }
+        if let [block @ (Block::Plain(inlines) | Block::Para(inlines))] = cell.content.as_slice() {
+            out.extend_from_slice(if matches!(block, Block::Plain(_)) {
+                b"{\"t\":\"Plain\",\"c\":["
+            } else {
+                b"{\"t\":\"Para\",\"c\":["
+            });
+            if let Some(next) = inlines_fast(inlines, 0, out, flush_limit) {
+                if offset + 1 < cells.len() {
+                    stack.push(Task::CellsFrom(cells, offset + 1));
+                }
+                stack.push(Task::Lit(b"]}]]"));
+                stack.push(Task::InlinesFrom(inlines, next));
+                return;
+            }
+            out.extend_from_slice(b"]}]]");
+            if out.len() >= flush_limit && offset + 1 < cells.len() {
+                stack.push(Task::CellsFrom(cells, offset + 1));
+                return;
+            }
+            continue;
+        }
+        if offset + 1 < cells.len() {
+            stack.push(Task::CellsFrom(cells, offset + 1));
+        }
+        stack.push(Task::Lit(b"]]"));
+        stack.push(Task::BlocksFrom(&cell.content, 0));
+        return;
     }
 }
 
@@ -1277,13 +1312,12 @@ fn rows_from<'a>(
     stack: &mut Vec<Task<'a>>,
     out: &mut Vec<u8>,
     flush_limit: usize,
-    depth: usize,
 ) {
     for (offset, row) in rows.iter().enumerate().skip(index) {
         if offset > 0 {
             out.push(b',');
         }
-        if attr_has_long_text(&row.attr) {
+        if (flush_limit != usize::MAX && !row.attr.is_empty()) || attr_has_long_text(&row.attr) {
             if offset + 1 < rows.len() {
                 stack.push(Task::RowsFrom(rows, offset + 1));
             }
@@ -1298,7 +1332,7 @@ fn rows_from<'a>(
             out.extend_from_slice(b",[");
         }
         let base = stack.len();
-        cells_from(&row.cells, 0, stack, out, flush_limit, depth + 1);
+        cells_from(&row.cells, 0, stack, out, flush_limit);
         if stack.len() == base {
             out.extend_from_slice(b"]]");
             if out.len() >= flush_limit && offset + 1 < rows.len() {
@@ -1326,6 +1360,7 @@ fn block_lists_from<'a>(
     out: &mut Vec<u8>,
     flush_limit: usize,
     depth: usize,
+    legacy_1_22: bool,
 ) {
     for (offset, blocks) in items.iter().enumerate().skip(index) {
         if offset > 0 {
@@ -1333,7 +1368,7 @@ fn block_lists_from<'a>(
         }
         out.push(b'[');
         let base = stack.len();
-        blocks_from(blocks, 0, stack, out, flush_limit, depth + 1);
+        blocks_from(blocks, 0, stack, out, flush_limit, depth + 1, legacy_1_22);
         if stack.len() == base {
             out.push(b']');
             if out.len() >= flush_limit && offset + 1 < items.len() {
@@ -1361,6 +1396,7 @@ fn blocks_from<'a>(
     out: &mut Vec<u8>,
     flush_limit: usize,
     depth: usize,
+    legacy_1_22: bool,
 ) {
     for (offset, item) in items.iter().enumerate().skip(index) {
         let sep = offset > 0;
@@ -1410,7 +1446,9 @@ fn blocks_from<'a>(
                 }
                 continue;
             }
-            Block::Header(b) if !attr_has_long_text(&b.1) => {
+            Block::Header(b)
+                if (flush_limit == usize::MAX || b.1.is_empty()) && !attr_has_long_text(&b.1) =>
+            {
                 if sep {
                     out.extend_from_slice(b",{\"t\":\"Header\",\"c\":[");
                 } else {
@@ -1463,7 +1501,15 @@ fn blocks_from<'a>(
                     out.extend_from_slice(b"{\"t\":\"BulletList\",\"c\":[");
                 }
                 let base = stack.len();
-                block_lists_from(list_items, 0, stack, out, flush_limit, depth + 1);
+                block_lists_from(
+                    list_items,
+                    0,
+                    stack,
+                    out,
+                    flush_limit,
+                    depth + 1,
+                    legacy_1_22,
+                );
                 if stack.len() == base {
                     out.extend_from_slice(b"]}");
                     if out.len() >= flush_limit && offset + 1 < items.len() {
@@ -1491,7 +1537,7 @@ fn blocks_from<'a>(
                 b.0.encode(out);
                 out.extend_from_slice(b",[");
                 let base = stack.len();
-                block_lists_from(&b.1, 0, stack, out, flush_limit, depth + 1);
+                block_lists_from(&b.1, 0, stack, out, flush_limit, depth + 1, legacy_1_22);
                 if stack.len() == base {
                     out.extend_from_slice(b"]]}");
                     if out.len() >= flush_limit && offset + 1 < items.len() {
@@ -1517,7 +1563,7 @@ fn blocks_from<'a>(
                     out.extend_from_slice(b"{\"t\":\"BlockQuote\",\"c\":[");
                 }
                 let base = stack.len();
-                blocks_from(inner, 0, stack, out, flush_limit, depth + 1);
+                blocks_from(inner, 0, stack, out, flush_limit, depth + 1, legacy_1_22);
                 if stack.len() == base {
                     out.extend_from_slice(b"]}");
                     if out.len() >= flush_limit && offset + 1 < items.len() {
@@ -1536,7 +1582,11 @@ fn blocks_from<'a>(
                 }
                 return;
             }
-            Block::Div(b) if depth < DIRECT_DEPTH && !attr_has_long_text(&b.0) => {
+            Block::Div(b)
+                if depth < DIRECT_DEPTH
+                    && (flush_limit == usize::MAX || b.0.is_empty())
+                    && !attr_has_long_text(&b.0) =>
+            {
                 if sep {
                     out.extend_from_slice(b",{\"t\":\"Div\",\"c\":[");
                 } else {
@@ -1545,7 +1595,7 @@ fn blocks_from<'a>(
                 b.0.encode(out);
                 out.extend_from_slice(b",[");
                 let base = stack.len();
-                blocks_from(&b.1, 0, stack, out, flush_limit, depth + 1);
+                blocks_from(&b.1, 0, stack, out, flush_limit, depth + 1, legacy_1_22);
                 if stack.len() == base {
                     out.extend_from_slice(b"]]}");
                     if out.len() >= flush_limit && offset + 1 < items.len() {
@@ -1564,7 +1614,11 @@ fn blocks_from<'a>(
                 }
                 return;
             }
-            Block::CodeBlock(b) if b.1.len() <= STRING_PART && !attr_has_long_text(&b.0) => {
+            Block::CodeBlock(b)
+                if (flush_limit == usize::MAX || b.0.is_empty())
+                    && b.1.len() <= STRING_PART
+                    && !attr_has_long_text(&b.0) =>
+            {
                 if sep {
                     out.extend_from_slice(b",{\"t\":\"CodeBlock\",\"c\":[");
                 } else {
@@ -1580,7 +1634,12 @@ fn blocks_from<'a>(
                 }
                 continue;
             }
-            Block::RawBlock(b) if b.0.0.len() <= STRING_PART && b.1.len() <= STRING_PART => {
+            Block::RawBlock(b)
+                if b.0.0.len() <= STRING_PART
+                    && b.1.len() <= STRING_PART
+                    && (flush_limit == usize::MAX
+                        || b.0.0.len().saturating_add(b.1.len()) <= STRING_PART) =>
+            {
                 if sep {
                     out.extend_from_slice(b",{\"t\":\"RawBlock\",\"c\":[");
                 } else {
@@ -1609,7 +1668,7 @@ fn blocks_from<'a>(
                 continue;
             }
             Block::Table(table)
-                if depth < DIRECT_DEPTH
+                if depth == 0
                     && !attr_has_long_text(&table.attr)
                     && table.caption.short.is_none()
                     && table.caption.long.is_empty()
@@ -1618,7 +1677,12 @@ fn blocks_from<'a>(
                     && !attr_has_long_text(&table.bodies[0].attr)
                     && table.bodies[0].head.is_empty()
                     && !attr_has_long_text(&table.foot.attr)
-                    && table.foot.rows.is_empty() =>
+                    && table.foot.rows.is_empty()
+                    && (flush_limit == usize::MAX
+                        || (table.attr.is_empty()
+                            && table.head.attr.is_empty()
+                            && table.bodies[0].attr.is_empty()
+                            && table.foot.attr.is_empty())) =>
             {
                 let body = &table.bodies[0];
                 if sep {
@@ -1633,7 +1697,7 @@ fn blocks_from<'a>(
                 table.head.attr.encode(out);
                 out.extend_from_slice(b",[");
                 let base = stack.len();
-                rows_from(&table.head.rows, 0, stack, out, flush_limit, depth + 1);
+                rows_from(&table.head.rows, 0, stack, out, flush_limit);
                 if stack.len() != base {
                     if offset + 1 < items.len() {
                         stack.splice(
@@ -1666,7 +1730,7 @@ fn blocks_from<'a>(
                 out.push(b',');
                 body.row_head_columns.encode(out);
                 out.extend_from_slice(b",[],[");
-                rows_from(&body.body, 0, stack, out, flush_limit, depth + 1);
+                rows_from(&body.body, 0, stack, out, flush_limit);
                 if stack.len() != base {
                     if offset + 1 < items.len() {
                         stack.splice(
@@ -1706,14 +1770,23 @@ fn blocks_from<'a>(
         }
         let leaf = match item {
             Block::HorizontalRule => true,
-            Block::CodeBlock(b) => b.1.len() <= STRING_PART && !attr_has_long_text(&b.0),
-            Block::RawBlock(b) => b.0.0.len() <= STRING_PART && b.1.len() <= STRING_PART,
+            Block::CodeBlock(b) => {
+                (flush_limit == usize::MAX || b.0.is_empty())
+                    && !attr_has_long_text(&b.0)
+                    && b.1.len() <= STRING_PART
+            }
+            Block::RawBlock(b) => {
+                b.0.0.len() <= STRING_PART
+                    && b.1.len() <= STRING_PART
+                    && (flush_limit == usize::MAX
+                        || b.0.0.len().saturating_add(b.1.len()) <= STRING_PART)
+            }
             _ => false,
         };
         if !leaf && offset + 1 < items.len() {
             stack.push(Task::BlocksFrom(items, offset + 1));
         }
-        block_step(item, stack, out);
+        block_step(item, stack, out, flush_limit, legacy_1_22);
         if !leaf {
             return;
         }
@@ -1724,21 +1797,223 @@ fn blocks_from<'a>(
     }
 }
 
-fn block_step<'a>(block: &'a Block, stack: &mut Vec<Task<'a>>, out: &mut Vec<u8>) {
+enum AltMode {
+    Omit,
+    Empty,
+    Text(String),
+}
+
+struct SimpleFigure<'a> {
+    img_attr: &'a Attr,
+    target: &'a Target,
+    caption: &'a [Inline],
+    alt: AltMode,
+}
+
+/// Converts `inlines` to a plain `alt` string only when `words(&alt)` in the
+/// 1.22 compat upgrader reconstructs `inlines` losslessly.
+fn lossless_alt_text(inlines: &[Inline]) -> Option<String> {
+    let mut out = String::new();
+    let mut prev_was_space = false;
+    let mut prev_was_str = false;
+    for inline in inlines {
+        match inline {
+            Inline::Space => {
+                if prev_was_space {
+                    return None;
+                }
+                out.push(' ');
+                prev_was_space = true;
+                prev_was_str = false;
+            }
+            Inline::Str(text) => {
+                if prev_was_str || text.is_empty() || text.contains([' ', '\t', '\n', '\r']) {
+                    return None;
+                }
+                out.push_str(text);
+                prev_was_space = false;
+                prev_was_str = true;
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// Checks whether a `Block::Figure` qualifies for a 100% lossless Pandoc 2
+/// implicit-figure downgrade.
+fn simple_figure_v1_22<'a>(
+    fig_attr: &'a Attr,
+    caption: &'a Caption,
+    body: &'a [Block],
+) -> Option<SimpleFigure<'a>> {
+    if !fig_attr.classes.is_empty() {
+        return None;
+    }
+    match fig_attr.attributes.as_slice() {
+        [] => {}
+        [(k, _)] if k == "latex-placement" => {}
+        _ => return None,
+    }
+    if caption.short.is_some() {
+        return None;
+    }
+    let cap_inlines: &'a [Inline] = match caption.long.as_slice() {
+        [] => &[],
+        [Block::Plain(inlines) | Block::Para(inlines)] => inlines.as_slice(),
+        _ => return None,
+    };
+    let [Block::Plain(inlines) | Block::Para(inlines)] = body else {
+        return None;
+    };
+    let [Inline::Image(image)] = inlines.as_slice() else {
+        return None;
+    };
+    let img_attr = &image.0;
+    if !img_attr.id.is_empty()
+        || img_attr
+            .attributes
+            .iter()
+            .any(|(k, _)| k == "alt" || k == "latex-placement")
+    {
+        return None;
+    }
+    let description = image.1.as_slice();
+    let alt = if description == cap_inlines {
+        AltMode::Omit
+    } else if description.is_empty() {
+        AltMode::Empty
+    } else {
+        AltMode::Text(lossless_alt_text(description)?)
+    };
+    Some(SimpleFigure {
+        img_attr,
+        target: &image.2,
+        caption: cap_inlines,
+        alt,
+    })
+}
+
+/// Encodes a `Block::Figure` as Pandoc 1.22 JSON (either a lossless implicit
+/// figure `Para([Image(...)])` or a `Div` with class `figure`).
+fn encode_figure_v1_22<'a>(
+    fig_attr: &'a Attr,
+    caption: &'a Caption,
+    body: &'a [Block],
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+) {
+    if let Some(simple) = simple_figure_v1_22(fig_attr, caption, body) {
+        out.extend_from_slice(b"{\"t\":\"Para\",\"c\":[{\"t\":\"Image\",\"c\":[[");
+        write_string_bytes(out, &fig_attr.id);
+        out.push(b',');
+        simple.img_attr.classes.encode(out);
+        out.extend_from_slice(b",[");
+        let mut first_kv = true;
+        for (k, v) in &simple.img_attr.attributes {
+            if !first_kv {
+                out.push(b',');
+            }
+            first_kv = false;
+            out.push(b'[');
+            write_string_bytes(out, k);
+            out.push(b',');
+            write_string_bytes(out, v);
+            out.push(b']');
+        }
+        if let Some((_, placement)) = fig_attr.attributes.first() {
+            if !first_kv {
+                out.push(b',');
+            }
+            first_kv = false;
+            out.extend_from_slice(b"[\"latex-placement\",");
+            write_string_bytes(out, placement);
+            out.push(b']');
+        }
+        match &simple.alt {
+            AltMode::Omit => {}
+            AltMode::Empty => {
+                if !first_kv {
+                    out.push(b',');
+                }
+                out.extend_from_slice(b"[\"alt\",\"\"]");
+            }
+            AltMode::Text(alt) => {
+                if !first_kv {
+                    out.push(b',');
+                }
+                out.extend_from_slice(b"[\"alt\",");
+                write_string_bytes(out, alt);
+                out.push(b']');
+            }
+        }
+        out.extend_from_slice(b"]],");
+        stack.push(Task::Lit(b"]}]}"));
+        stack.push(Task::PrefixedTarget(simple.target));
+        stack.push(Task::Lit(b","));
+        stack.push(Task::Inlines(simple.caption));
+    } else {
+        out.extend_from_slice(b"{\"t\":\"Div\",\"c\":[[");
+        write_string_bytes(out, &fig_attr.id);
+        out.extend_from_slice(b",[");
+        let mut has_figure_class = false;
+        for (i, class) in fig_attr.classes.iter().enumerate() {
+            if i > 0 {
+                out.push(b',');
+            }
+            if class == "figure" {
+                has_figure_class = true;
+            }
+            write_string_bytes(out, class);
+        }
+        if !has_figure_class {
+            if !fig_attr.classes.is_empty() {
+                out.push(b',');
+            }
+            out.extend_from_slice(b"\"figure\"");
+        }
+        out.extend_from_slice(b"],");
+        fig_attr.attributes.encode(out);
+        out.extend_from_slice(b"],[");
+        let has_body = !body.is_empty();
+        let has_long = !caption.long.is_empty();
+        stack.push(Task::Lit(b"]]}"));
+        if has_long {
+            stack.push(Task::BlocksFrom(&caption.long, 0));
+            if has_body {
+                stack.push(Task::Lit(b","));
+            }
+        }
+        if has_body {
+            stack.push(Task::BlocksFrom(body, 0));
+        }
+    }
+}
+
+fn block_step<'a>(
+    block: &'a Block,
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    flush_limit: usize,
+    legacy_1_22: bool,
+) {
     use Task as T;
     match block {
         Block::Plain(inlines) => with_content(stack, out, "Plain", T::Inlines(inlines)),
         Block::Para(inlines) => with_content(stack, out, "Para", T::Inlines(inlines)),
         Block::LineBlock(lines) => with_content(stack, out, "LineBlock", T::InlineLists(lines)),
         Block::CodeBlock(b) => {
-            if !attr_has_long_text(&b.0) {
+            if (flush_limit == usize::MAX || b.0.is_empty()) && !attr_has_long_text(&b.0) {
                 leaf_pair(stack, out, "CodeBlock", &b.0, &b.1);
             } else {
                 constructor(stack, out, "CodeBlock", &[T::Attr(&b.0), T::Str(&b.1)]);
             }
         }
         Block::RawBlock(b) => {
-            if b.0.0.len() <= STRING_PART {
+            if b.0.0.len() <= STRING_PART
+                && (flush_limit == usize::MAX
+                    || b.0.0.len().saturating_add(b.1.len()) <= STRING_PART)
+            {
                 leaf_pair(stack, out, "RawBlock", &b.0, &b.1);
             } else {
                 constructor(stack, out, "RawBlock", &[T::Str(&b.0.0), T::Str(&b.1)]);
@@ -1763,17 +2038,28 @@ fn block_step<'a>(block: &'a Block, stack: &mut Vec<Task<'a>>, out: &mut Vec<u8>
         ),
         Block::HorizontalRule => tag_only(out, "HorizontalRule"),
         Block::Table(table) => with_content(stack, out, "Table", T::Table(table)),
-        Block::Figure(b) => constructor(
-            stack,
-            out,
-            "Figure",
-            &[T::Attr(&b.0), T::Caption(&b.1), T::Blocks(&b.2)],
-        ),
+        Block::Figure(b) => {
+            if legacy_1_22 {
+                encode_figure_v1_22(&b.0, &b.1, &b.2, stack, out);
+            } else {
+                constructor(
+                    stack,
+                    out,
+                    "Figure",
+                    &[T::Attr(&b.0), T::Caption(&b.1), T::Blocks(&b.2)],
+                );
+            }
+        }
         Block::Div(b) => constructor(stack, out, "Div", &[T::Attr(&b.0), T::Blocks(&b.1)]),
     }
 }
 
-fn inline_step<'a>(inline: &'a Inline, stack: &mut Vec<Task<'a>>, out: &mut Vec<u8>) {
+fn inline_step<'a>(
+    inline: &'a Inline,
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    flush_limit: usize,
+) {
     use Task as T;
     match inline {
         Inline::Str(text) => {
@@ -1794,7 +2080,7 @@ fn inline_step<'a>(inline: &'a Inline, stack: &mut Vec<Task<'a>>, out: &mut Vec<
         }
         Inline::Cite(b) => constructor(stack, out, "Cite", &[T::Citations(&b.0), T::Inlines(&b.1)]),
         Inline::Code(b) => {
-            if !attr_has_long_text(&b.0) {
+            if (flush_limit == usize::MAX || b.0.is_empty()) && !attr_has_long_text(&b.0) {
                 leaf_pair(stack, out, "Code", &b.0, &b.1);
             } else {
                 constructor(stack, out, "Code", &[T::Attr(&b.0), T::Str(&b.1)]);
@@ -1805,7 +2091,10 @@ fn inline_step<'a>(inline: &'a Inline, stack: &mut Vec<Task<'a>>, out: &mut Vec<
         Inline::LineBreak => out.extend_from_slice(b"{\"t\":\"LineBreak\"}"),
         Inline::Math(kind, text) => leaf_pair(stack, out, "Math", kind, text),
         Inline::RawInline(b) => {
-            if b.0.0.len() <= STRING_PART {
+            if b.0.0.len() <= STRING_PART
+                && (flush_limit == usize::MAX
+                    || b.0.0.len().saturating_add(b.1.len()) <= STRING_PART)
+            {
                 leaf_pair(stack, out, "RawInline", &b.0, &b.1);
             } else {
                 constructor(stack, out, "RawInline", &[T::Str(&b.0.0), T::Str(&b.1)]);
@@ -1865,8 +2154,14 @@ impl Encode for Meta {
 impl Encode for Pandoc {
     fn encode(&self, out: &mut Vec<u8>) {
         // The callback never fails, so the result is always `Ok`.
-        let _ = encode_pandoc(self, out, usize::MAX, |_| Ok(()));
+        let _ = encode_pandoc(self, out, usize::MAX, false, |_| Ok(()));
     }
+}
+
+/// Appends the Pandoc 1.22.2.1 JSON bytes of `doc` to `out`, downgrading every
+/// `Block::Figure` across the entire document tree.
+pub fn encode_pandoc_v1_22(doc: &Pandoc, out: &mut Vec<u8>) {
+    let _ = encode_pandoc(doc, out, usize::MAX, true, |_| Ok(()));
 }
 
 /// The buffer size from which [`encode_pandoc_to`] writes to its sink.
@@ -1880,7 +2175,7 @@ pub fn encode_pandoc_to<W: std::io::Write + ?Sized>(
     writer: &mut W,
 ) -> std::io::Result<()> {
     let mut out = Vec::with_capacity(FLUSH_SIZE + STRING_PART + 1024);
-    encode_pandoc(doc, &mut out, FLUSH_SIZE, |out| {
+    encode_pandoc(doc, &mut out, FLUSH_SIZE, false, |out| {
         if out.len() >= FLUSH_SIZE {
             writer.write_all(out)?;
             out.clear();
@@ -1900,13 +2195,22 @@ fn encode_pandoc(
     doc: &Pandoc,
     out: &mut Vec<u8>,
     flush_limit: usize,
+    legacy_1_22: bool,
     mut flush: impl FnMut(&mut Vec<u8>) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let mut stack = if doc.meta.0.is_empty() {
-        out.extend_from_slice(b"{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":");
+        if legacy_1_22 {
+            out.extend_from_slice(b"{\"pandoc-api-version\":[1,22,2,1],\"meta\":{},\"blocks\":");
+        } else {
+            out.extend_from_slice(b"{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":");
+        }
         vec![Task::Lit(b"}"), Task::Blocks(&doc.blocks)]
     } else {
-        out.extend_from_slice(b"{\"pandoc-api-version\":[1,23,1,2],\"meta\":");
+        if legacy_1_22 {
+            out.extend_from_slice(b"{\"pandoc-api-version\":[1,22,2,1],\"meta\":");
+        } else {
+            out.extend_from_slice(b"{\"pandoc-api-version\":[1,23,1,2],\"meta\":");
+        }
         vec![
             Task::Lit(b"}"),
             Task::Blocks(&doc.blocks),
@@ -1915,7 +2219,7 @@ fn encode_pandoc(
         ]
     };
     while let Some(task) = stack.pop() {
-        step(task, &mut stack, out, flush_limit);
+        step(task, &mut stack, out, flush_limit, legacy_1_22);
         flush(out)?;
     }
     Ok(())
@@ -2019,5 +2323,129 @@ mod tests {
             )),
             "\"a\\u0001\\u001f\u{7f}\\u0008\\u000c\\n\\t<>&\u{e9}/\\\\\\\"\\r\""
         );
+    }
+
+    #[test]
+    fn streaming_table_with_four_escaped_8k_attrs_respects_buffer_bound() {
+        let escaped_8k = Text::from("\u{1}".repeat(STRING_PART));
+        let big_attr = || Attr::new(escaped_8k.clone(), Vec::new(), Vec::new());
+        let doc = Pandoc {
+            meta: Meta::default(),
+            blocks: vec![Block::Table(Box::new(Table {
+                attr: big_attr(),
+                caption: Caption::default(),
+                col_specs: vec![],
+                head: TableHead {
+                    attr: big_attr(),
+                    rows: vec![Row {
+                        attr: big_attr(),
+                        cells: vec![Cell {
+                            attr: big_attr(),
+                            content: vec![Block::Plain(vec![Inline::Str(escaped_8k.clone())])],
+                            ..Default::default()
+                        }],
+                    }],
+                },
+                bodies: vec![TableBody {
+                    attr: big_attr(),
+                    row_head_columns: 0,
+                    head: vec![],
+                    body: vec![Row {
+                        attr: big_attr(),
+                        cells: vec![Cell {
+                            attr: big_attr(),
+                            content: vec![Block::Plain(vec![Inline::Str(escaped_8k.clone())])],
+                            ..Default::default()
+                        }],
+                    }],
+                }],
+                foot: TableFoot {
+                    attr: big_attr(),
+                    rows: vec![],
+                },
+            }))],
+        };
+        let mut sizes = Sizes::default();
+        encode_pandoc_to(&doc, &mut sizes).unwrap();
+        assert_eq!(sizes.bytes, json(&doc).into_bytes());
+        assert!(
+            sizes.largest < FLUSH_SIZE + 6 * STRING_PART + 64,
+            "streaming write {} exceeded bound {}",
+            sizes.largest,
+            FLUSH_SIZE + 6 * STRING_PART + 64
+        );
+    }
+
+    #[test]
+    fn nested_tables_and_notes_encode_on_64kib_stack() {
+        let handle = std::thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(|| {
+                // 10 nested tables.
+                let mut block = Block::Plain(vec![Inline::Str(Text::from("leaf"))]);
+                for _ in 0..10 {
+                    block = Block::Table(Box::new(Table {
+                        attr: Attr::default(),
+                        caption: Caption::default(),
+                        col_specs: vec![],
+                        head: TableHead::default(),
+                        bodies: vec![TableBody {
+                            attr: Attr::default(),
+                            row_head_columns: 0,
+                            head: vec![],
+                            body: vec![Row {
+                                attr: Attr::default(),
+                                cells: vec![Cell {
+                                    content: vec![block],
+                                    ..Default::default()
+                                }],
+                            }],
+                        }],
+                        foot: TableFoot::default(),
+                    }));
+                }
+                let table_doc = Pandoc {
+                    meta: Meta::default(),
+                    blocks: vec![block],
+                };
+                let table_json = json(&table_doc);
+                assert!(table_json.contains("\"leaf\""));
+
+                // 10 nested notes.
+                let mut note_block = Block::Para(vec![Inline::Str(Text::from("deep"))]);
+                for _ in 0..10 {
+                    note_block = Block::Para(vec![Inline::Note(vec![note_block])]);
+                }
+                let note_doc = Pandoc {
+                    meta: Meta::default(),
+                    blocks: vec![note_block],
+                };
+                let note_json = json(&note_doc);
+                assert!(note_json.contains("\"deep\""));
+
+                // Also verify deep BlockQuote / BulletList / Emph nesting on 64 KiB stack.
+                let mut bq = Block::Para(vec![Inline::Str(Text::from("q"))]);
+                for _ in 0..32 {
+                    bq = Block::BlockQuote(vec![bq]);
+                }
+                let mut list = Block::Para(vec![Inline::Str(Text::from("l"))]);
+                for _ in 0..32 {
+                    list = Block::BulletList(vec![vec![list]]);
+                }
+                let mut emph = Inline::Str(Text::from("e"));
+                for _ in 0..32 {
+                    emph = Inline::Emph(vec![emph]);
+                }
+                let misc_doc = Pandoc {
+                    meta: Meta::default(),
+                    blocks: vec![bq, list, Block::Para(vec![emph])],
+                };
+                let misc_json = json(&misc_doc);
+                assert!(misc_json.contains("\"q\""));
+                assert!(misc_json.contains("\"l\""));
+                assert!(misc_json.contains("\"e\""));
+            })
+            .expect("spawn 64 KiB stack thread");
+        handle.join().expect("64 KiB stack encoding succeeded");
     }
 }

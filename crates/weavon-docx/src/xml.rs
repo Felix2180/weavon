@@ -1708,19 +1708,14 @@ impl ParserState {
                                     r_bound,
                                     m_bound,
                                     self.limits.max_attr_bytes,
+                                    self.limits.max_nodes.saturating_sub(self.dom_nodes),
+                                    self.limits.max_dom_bytes.saturating_sub(self.dom_bytes),
                                     &mut fast_runs,
                                     &mut fast_links,
                                     &mut fast_decoded,
                                 )
-                            {
-                                if self.dom_nodes.saturating_add(fp.add_nodes)
-                                    > self.limits.max_nodes
-                                    || self.dom_bytes.saturating_add(fp.add_bytes)
-                                        > self.limits.max_dom_bytes
-                                {
-                                    return Err(StreamError::Xml(XmlError::DomBudget));
-                                }
-                                if on_fast_para(
+                                .map_err(StreamError::Xml)?
+                                && on_fast_para(
                                     &fp,
                                     &fast_runs,
                                     &fast_links,
@@ -1729,12 +1724,11 @@ impl ParserState {
                                     st,
                                 )
                                 .map_err(StreamError::App)?
-                                {
-                                    self.dom_nodes += fp.add_nodes;
-                                    self.dom_bytes += fp.add_bytes;
-                                    self.pos = fp.raw_end;
-                                    continue;
-                                }
+                            {
+                                self.dom_nodes += fp.add_nodes;
+                                self.dom_bytes += fp.add_bytes;
+                                self.pos = fp.raw_end;
+                                continue;
                             }
                             // Direct zero-arena fast path for simple `<w:tbl>...</w:tbl>` direct body children.
                             if depth_before == 2
@@ -1750,6 +1744,8 @@ impl ParserState {
                                     r_bound,
                                     m_bound,
                                     self.limits.max_attr_bytes,
+                                    self.limits.max_nodes.saturating_sub(self.dom_nodes),
+                                    self.limits.max_dom_bytes.saturating_sub(self.dom_bytes),
                                     &mut fast_grid_widths,
                                     &mut fast_tbl_rows,
                                     &mut fast_tbl_cells,
@@ -1757,14 +1753,8 @@ impl ParserState {
                                     &mut fast_links,
                                     &mut fast_decoded,
                                 )
+                                .map_err(StreamError::Xml)?
                             {
-                                if self.dom_nodes.saturating_add(ft.add_nodes)
-                                    > self.limits.max_nodes
-                                    || self.dom_bytes.saturating_add(ft.add_bytes)
-                                        > self.limits.max_dom_bytes
-                                {
-                                    return Err(StreamError::Xml(XmlError::DomBudget));
-                                }
                                 if !sect_pr_resolved {
                                     let saved_pos = self.pos;
                                     self.pos = ft.raw_end;
@@ -3536,9 +3526,23 @@ fn scan_fast_omath(
     None
 }
 
+#[inline(always)]
+fn check_fast_budget(
+    add_nodes: usize,
+    add_bytes: usize,
+    rem_nodes: usize,
+    rem_bytes: usize,
+) -> Result<(), XmlError> {
+    if add_nodes > rem_nodes || add_bytes > rem_bytes {
+        return Err(XmlError::DomBudget);
+    }
+    Ok(())
+}
+
 /// Scans a common `<w:p>...</w:p>` paragraph directly from validated XML bytes
-/// into `runs` without allocating `Arena` nodes. Returns `None` on any uncommon
-/// construct so the caller falls back cleanly to the general DOM path.
+/// into `runs` without allocating `Arena` nodes. Returns `Ok(None)` on any uncommon
+/// construct so the caller falls back cleanly to the general DOM path, or
+/// `Err(XmlError::DomBudget)` immediately if the XML budget is exceeded.
 #[allow(clippy::too_many_arguments)]
 fn scan_fast_para(
     bytes: &[u8],
@@ -3547,16 +3551,19 @@ fn scan_fast_para(
     r_bound: bool,
     m_bound: bool,
     max_attr_bytes: usize,
+    rem_nodes: usize,
+    rem_bytes: usize,
     runs: &mut Vec<FastRun>,
     links: &mut Vec<FastLink>,
     decoded: &mut String,
-) -> Option<FastPara> {
+) -> Result<Option<FastPara>, XmlError> {
     runs.clear();
     links.clear();
     decoded.clear();
     let mut p = tag_start + 5; // after `<w:p>`
     let mut add_nodes = 1usize; // `<w:p>`
     let mut add_bytes = ELEMENT_OVERHEAD_BYTES + 1;
+    check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
 
     let mut style_start = 0u32;
     let mut style_len = 0u32;
@@ -3586,12 +3593,19 @@ fn scan_fast_para(
             if let Some((vs, vl, next)) =
                 scan_w_val_tag(bytes, p, b"<w:ilvl w:val=\"", max_attr_bytes)
             {
-                ilvl = parse_fast_i64(&bytes[vs..vs + vl])?;
+                let Some(parsed) = parse_fast_i64(&bytes[vs..vs + vl]) else {
+                    return Ok(None);
+                };
+                ilvl = parsed;
                 add_nodes += 2;
                 add_bytes += ELEMENT_OVERHEAD_BYTES + 4 + 5 + vl;
                 p = next;
             }
-            let (ns, nl, next) = scan_w_val_tag(bytes, p, b"<w:numId w:val=\"", max_attr_bytes)?;
+            let Some((ns, nl, next)) =
+                scan_w_val_tag(bytes, p, b"<w:numId w:val=\"", max_attr_bytes)
+            else {
+                return Ok(None);
+            };
             num_id_start = ns as u32;
             num_id_len = nl as u32;
             has_num_pr = true;
@@ -3599,29 +3613,35 @@ fn scan_fast_para(
             add_bytes += ELEMENT_OVERHEAD_BYTES + 5 + 5 + nl;
             p = next;
             if !(eq8(bytes, p, b"</w:numP") && bytes.get(p + 8..p + 10) == Some(b"r>")) {
-                return None;
+                return Ok(None);
             }
             p += 10;
         }
         if !eq8(bytes, p, b"</w:pPr>") {
-            return None;
+            return Ok(None);
         }
         p += 8;
+        check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
     }
 
     // Scan child runs and hyperlinks up to `</w:p>`.
-    let (end_pos, run_nodes, run_bytes) = scan_fast_para_runs(
+    let Some((end_pos, run_nodes, run_bytes)) = scan_fast_para_runs(
         bytes,
         source,
         p,
         r_bound,
         m_bound,
         max_attr_bytes,
+        rem_nodes - add_nodes,
+        rem_bytes - add_bytes,
         runs,
         links,
         decoded,
-    )?;
-    Some(FastPara {
+    )?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(FastPara {
         raw_start: tag_start,
         raw_end: end_pos,
         style_start,
@@ -3632,7 +3652,7 @@ fn scan_fast_para(
         has_num_pr,
         add_nodes: add_nodes + run_nodes,
         add_bytes: add_bytes + run_bytes,
-    })
+    }))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3643,23 +3663,27 @@ fn scan_fast_para_runs(
     r_bound: bool,
     m_bound: bool,
     max_attr_bytes: usize,
+    rem_nodes: usize,
+    rem_bytes: usize,
     runs: &mut Vec<FastRun>,
     links: &mut Vec<FastLink>,
     decoded: &mut String,
-) -> Option<(usize, usize, usize)> {
+) -> Result<Option<(usize, usize, usize)>, XmlError> {
     let len = bytes.len();
     let mut add_nodes = 0usize;
     let mut add_bytes = 0usize;
     while p < len {
         if bytes[p] != b'<' {
-            return None;
+            return Ok(None);
         }
-        let next_b = *bytes.get(p + 1)?;
+        let Some(&next_b) = bytes.get(p + 1) else {
+            return Ok(None);
+        };
         if next_b == b'/' {
             if eq6(bytes, p, b"</w:p>") {
-                return Some((p + 6, add_nodes, add_bytes));
+                return Ok(Some((p + 6, add_nodes, add_bytes)));
             }
-            return None;
+            return Ok(None);
         }
         if eq5(bytes, p, b"<w:r>") {
             p += 5;
@@ -3676,6 +3700,7 @@ fn scan_fast_para_runs(
                     if is_wt_space_run(bytes, p) {
                         add_nodes += 3;
                         add_bytes += ELEMENT_OVERHEAD_BYTES + 1 + 9 + 8 + 1;
+                        check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
                         runs.push(FastRun::Space);
                         p += 39;
                         continue;
@@ -3688,15 +3713,21 @@ fn scan_fast_para_runs(
                     add_bytes += ELEMENT_OVERHEAD_BYTES + 3;
                     let k = match bytes.get(p + 3) {
                         Some(&b'r') => {
-                            let (vs, vl, next) =
-                                scan_w_val_tag(bytes, p, b"<w:rStyle w:val=\"", max_attr_bytes)?;
+                            let Some((vs, vl, next)) =
+                                scan_w_val_tag(bytes, p, b"<w:rStyle w:val=\"", max_attr_bytes)
+                            else {
+                                return Ok(None);
+                            };
                             add_nodes += 2;
                             add_bytes += ELEMENT_OVERHEAD_BYTES + 6 + 5 + vl;
                             p = next;
                             RKind::Styled(vs as u32, vl as u32)
                         }
                         Some(&b'b') => {
-                            p = scan_empty_tag(bytes, p, b"<w:b")?;
+                            let Some(next) = scan_empty_tag(bytes, p, b"<w:b") else {
+                                return Ok(None);
+                            };
+                            p = next;
                             add_nodes += 1;
                             add_bytes += ELEMENT_OVERHEAD_BYTES + 1;
                             if let Some(next2) = scan_empty_tag(bytes, p, b"<w:bCs") {
@@ -3707,7 +3738,10 @@ fn scan_fast_para_runs(
                             RKind::Text(FastTextKind::Bold)
                         }
                         Some(&b'i') => {
-                            p = scan_empty_tag(bytes, p, b"<w:i")?;
+                            let Some(next) = scan_empty_tag(bytes, p, b"<w:i") else {
+                                return Ok(None);
+                            };
+                            p = next;
                             add_nodes += 1;
                             add_bytes += ELEMENT_OVERHEAD_BYTES + 1;
                             if let Some(next2) = scan_empty_tag(bytes, p, b"<w:iCs") {
@@ -3717,33 +3751,40 @@ fn scan_fast_para_runs(
                             }
                             RKind::Text(FastTextKind::Italic)
                         }
-                        _ => return None,
+                        _ => return Ok(None),
                     };
                     if !eq8(bytes, p, b"</w:rPr>") {
-                        return None;
+                        return Ok(None);
                     }
                     p += 8;
                     k
                 }
                 Some(w) if w == u32::from_ne_bytes(*b"<w:b") => {
-                    let after_br = scan_empty_tag(bytes, p, b"<w:br")?;
+                    let Some(after_br) = scan_empty_tag(bytes, p, b"<w:br") else {
+                        return Ok(None);
+                    };
                     if !eq6(bytes, after_br, b"</w:r>") {
-                        return None;
+                        return Ok(None);
                     }
                     add_nodes += 1;
                     add_bytes += ELEMENT_OVERHEAD_BYTES + 2;
+                    check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
                     runs.push(FastRun::LineBreak);
                     p = after_br + 6;
                     continue;
                 }
                 Some(w) if w == u32::from_ne_bytes(*b"<w:f") => {
-                    let (id_start, id_len, after_ref) =
-                        scan_w_val_tag(bytes, p, b"<w:footnoteReference w:id=\"", max_attr_bytes)?;
+                    let Some((id_start, id_len, after_ref)) =
+                        scan_w_val_tag(bytes, p, b"<w:footnoteReference w:id=\"", max_attr_bytes)
+                    else {
+                        return Ok(None);
+                    };
                     if !eq6(bytes, after_ref, b"</w:r>") {
-                        return None;
+                        return Ok(None);
                     }
                     add_nodes += 2;
                     add_bytes += ELEMENT_OVERHEAD_BYTES + 17 + 4 + id_len;
+                    check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
                     runs.push(FastRun::FootnoteRef {
                         id_start: id_start as u32,
                         id_len: id_len as u32,
@@ -3752,13 +3793,17 @@ fn scan_fast_para_runs(
                     continue;
                 }
                 Some(w) if w == u32::from_ne_bytes(*b"<w:e") => {
-                    let (id_start, id_len, after_ref) =
-                        scan_w_val_tag(bytes, p, b"<w:endnoteReference w:id=\"", max_attr_bytes)?;
+                    let Some((id_start, id_len, after_ref)) =
+                        scan_w_val_tag(bytes, p, b"<w:endnoteReference w:id=\"", max_attr_bytes)
+                    else {
+                        return Ok(None);
+                    };
                     if !eq6(bytes, after_ref, b"</w:r>") {
-                        return None;
+                        return Ok(None);
                     }
                     add_nodes += 2;
                     add_bytes += ELEMENT_OVERHEAD_BYTES + 16 + 4 + id_len;
+                    check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
                     runs.push(FastRun::EndnoteRef {
                         id_start: id_start as u32,
                         id_len: id_len as u32,
@@ -3766,18 +3811,22 @@ fn scan_fast_para_runs(
                     p = after_ref + 6;
                     continue;
                 }
-                _ => return None,
+                _ => return Ok(None),
             };
             // After `<w:rPr>...</w:rPr>`, a run may hold `<w:footnoteReference/>` or `<w:endnoteReference/>`
             // instead of `<w:t>`.
             if bytes.get(p..p + 4) == Some(b"<w:f") {
-                let (id_start, id_len, after_ref) =
-                    scan_w_val_tag(bytes, p, b"<w:footnoteReference w:id=\"", max_attr_bytes)?;
+                let Some((id_start, id_len, after_ref)) =
+                    scan_w_val_tag(bytes, p, b"<w:footnoteReference w:id=\"", max_attr_bytes)
+                else {
+                    return Ok(None);
+                };
                 if !eq6(bytes, after_ref, b"</w:r>") {
-                    return None;
+                    return Ok(None);
                 }
                 add_nodes += 2;
                 add_bytes += ELEMENT_OVERHEAD_BYTES + 17 + 4 + id_len;
+                check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
                 runs.push(FastRun::FootnoteRef {
                     id_start: id_start as u32,
                     id_len: id_len as u32,
@@ -3786,13 +3835,17 @@ fn scan_fast_para_runs(
                 continue;
             }
             if bytes.get(p..p + 4) == Some(b"<w:e") {
-                let (id_start, id_len, after_ref) =
-                    scan_w_val_tag(bytes, p, b"<w:endnoteReference w:id=\"", max_attr_bytes)?;
+                let Some((id_start, id_len, after_ref)) =
+                    scan_w_val_tag(bytes, p, b"<w:endnoteReference w:id=\"", max_attr_bytes)
+                else {
+                    return Ok(None);
+                };
                 if !eq6(bytes, after_ref, b"</w:r>") {
-                    return None;
+                    return Ok(None);
                 }
                 add_nodes += 2;
                 add_bytes += ELEMENT_OVERHEAD_BYTES + 16 + 4 + id_len;
+                check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
                 runs.push(FastRun::EndnoteRef {
                     id_start: id_start as u32,
                     id_len: id_len as u32,
@@ -3800,10 +3853,14 @@ fn scan_fast_para_runs(
                 p = after_ref + 6;
                 continue;
             }
-            let (ts, tl, len_flags, has_space, after_r) =
-                scan_wt_run_close(bytes, source, p, decoded)?;
+            let Some((ts, tl, len_flags, has_space, after_r)) =
+                scan_wt_run_close(bytes, source, p, decoded)
+            else {
+                return Ok(None);
+            };
             add_nodes += 1 + usize::from(has_space) + usize::from(tl > 0);
             add_bytes += ELEMENT_OVERHEAD_BYTES + 1 + if has_space { 9 + 8 } else { 0 } + tl;
+            check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
             let run = match kind {
                 RKind::Text(tk) => FastRun::Text {
                     kind: tk,
@@ -3845,7 +3902,10 @@ fn scan_fast_para_runs(
                         if seen_id {
                             break None;
                         }
-                        let (vl, next) = scan_quoted_plain(bytes, bp + 6, max_attr_bytes)?;
+                        let Some((vl, next)) = scan_quoted_plain(bytes, bp + 6, max_attr_bytes)
+                        else {
+                            return Ok(None);
+                        };
                         seen_id = true;
                         attr_count += 1;
                         attrs_bytes += 4 + vl;
@@ -3855,7 +3915,9 @@ fn scan_fast_para_runs(
                             break None;
                         }
                         let ns = bp + 8;
-                        let (vl, next) = scan_quoted_plain(bytes, ns, max_attr_bytes)?;
+                        let Some((vl, next)) = scan_quoted_plain(bytes, ns, max_attr_bytes) else {
+                            return Ok(None);
+                        };
                         seen_name = true;
                         name_start = ns;
                         name_len = vl;
@@ -3866,9 +3928,12 @@ fn scan_fast_para_runs(
                         break None;
                     }
                 };
-                let after = closed_at?;
+                let Some(after) = closed_at else {
+                    return Ok(None);
+                };
                 add_nodes += 1 + attr_count;
                 add_bytes += ELEMENT_OVERHEAD_BYTES + 13 + attrs_bytes;
+                check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
                 if seen_name && name_len > 0 {
                     runs.push(FastRun::Bookmark {
                         name_start: name_start as u32,
@@ -3879,20 +3944,27 @@ fn scan_fast_para_runs(
                 continue;
             }
             if eq8(bytes, p + 8, b"arkEnd w") {
-                let (_, vl, after) =
-                    scan_w_val_tag(bytes, p, b"<w:bookmarkEnd w:id=\"", max_attr_bytes)?;
+                let Some((_, vl, after)) =
+                    scan_w_val_tag(bytes, p, b"<w:bookmarkEnd w:id=\"", max_attr_bytes)
+                else {
+                    return Ok(None);
+                };
                 add_nodes += 2;
                 add_bytes += ELEMENT_OVERHEAD_BYTES + 11 + 4 + vl;
+                check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
                 p = after;
                 continue;
             }
-            return None;
+            return Ok(None);
         }
         // Simple `<m:oMath>...</m:oMath>`
         if m_bound && eq8(bytes, p, b"<m:oMath") {
-            let (bs, be, after, mn, mb) = scan_fast_omath(bytes, p, max_attr_bytes)?;
+            let Some((bs, be, after, mn, mb)) = scan_fast_omath(bytes, p, max_attr_bytes) else {
+                return Ok(None);
+            };
             add_nodes += mn;
             add_bytes += mb;
+            check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
             runs.push(FastRun::OMath {
                 start: bs as u32,
                 end: be as u32,
@@ -3907,26 +3979,32 @@ fn scan_fast_para_runs(
             && bytes.get(p + 16..p + 19) == Some(b"d=\"")
         {
             let rid_start = p + 19;
-            let (rid_len, mut hp) = scan_quoted_plain(bytes, rid_start, max_attr_bytes)?;
+            let Some((rid_len, mut hp)) = scan_quoted_plain(bytes, rid_start, max_attr_bytes)
+            else {
+                return Ok(None);
+            };
             let mut tip_start = 0usize;
             let mut tip_len = 0usize;
             let mut has_tip = false;
             if eq12(bytes, hp, b" w:tooltip=\"") {
                 tip_start = hp + 12;
-                let (tl, after_tip) = scan_quoted_plain(bytes, tip_start, max_attr_bytes)?;
+                let Some((tl, after_tip)) = scan_quoted_plain(bytes, tip_start, max_attr_bytes)
+                else {
+                    return Ok(None);
+                };
                 tip_len = tl;
                 has_tip = true;
                 hp = after_tip;
             }
-            if *bytes.get(hp)? != b'>' {
-                return None;
+            if bytes.get(hp) != Some(&b'>') {
+                return Ok(None);
             }
             hp += 1;
             add_nodes += 2 + usize::from(has_tip);
             add_bytes +=
                 ELEMENT_OVERHEAD_BYTES + 9 + 4 + rid_len + if has_tip { 9 + tip_len } else { 0 };
             if !eq5(bytes, hp, b"<w:r>") {
-                return None;
+                return Ok(None);
             }
             hp += 5;
             add_nodes += 1;
@@ -3937,10 +4015,13 @@ fn scan_fast_para_runs(
                 hp += 7;
                 add_nodes += 1;
                 add_bytes += ELEMENT_OVERHEAD_BYTES + 3;
-                let (vs, vl, next) =
-                    scan_w_val_tag(bytes, hp, b"<w:rStyle w:val=\"", max_attr_bytes)?;
+                let Some((vs, vl, next)) =
+                    scan_w_val_tag(bytes, hp, b"<w:rStyle w:val=\"", max_attr_bytes)
+                else {
+                    return Ok(None);
+                };
                 if !eq8(bytes, next, b"</w:rPr>") {
-                    return None;
+                    return Ok(None);
                 }
                 h_style_start = vs as u32;
                 h_style_len = vl as u32;
@@ -3948,13 +4029,17 @@ fn scan_fast_para_runs(
                 add_bytes += ELEMENT_OVERHEAD_BYTES + 6 + 5 + vl;
                 hp = next + 8;
             }
-            let (ts, tl, len_flags, has_space, after_r) =
-                scan_wt_run_close(bytes, source, hp, decoded)?;
+            let Some((ts, tl, len_flags, has_space, after_r)) =
+                scan_wt_run_close(bytes, source, hp, decoded)
+            else {
+                return Ok(None);
+            };
             if !(eq8(bytes, after_r, b"</w:hype") && eq6(bytes, after_r + 8, b"rlink>")) {
-                return None;
+                return Ok(None);
             }
             add_nodes += 1 + usize::from(has_space) + usize::from(tl > 0);
             add_bytes += ELEMENT_OVERHEAD_BYTES + 1 + if has_space { 9 + 8 } else { 0 } + tl;
+            check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
             let link_idx = links.len() as u32;
             links.push(FastLink {
                 rid_start: rid_start as u32,
@@ -3970,33 +4055,36 @@ fn scan_fast_para_runs(
             p = after_r + 14;
             continue;
         }
-        return None;
+        return Ok(None);
     }
-    None
+    Ok(None)
 }
 
 /// Scans `<w:tblPr>...</w:tblPr>` containing only simple empty `w:*` property tags
 /// (e.g. `tblStyle`, `tblW`, `tblLook`, `tblInd`, `tblLayout`, `jc`).
-/// Returns `(tbl_look_first_row, after_tbl_pr, add_nodes, add_bytes)`.
+/// Returns `Ok(Some((tbl_look_first_row, after_tbl_pr, add_nodes, add_bytes)))`.
 fn scan_fast_tbl_pr(
     bytes: &[u8],
     source: &str,
     mut p: usize,
     max_attr_bytes: usize,
-) -> Option<(bool, usize, usize, usize)> {
+    rem_nodes: usize,
+    rem_bytes: usize,
+) -> Result<Option<(bool, usize, usize, usize)>, XmlError> {
     let len = bytes.len();
     let mut add_nodes = 1usize; // `<w:tblPr>`
     let mut add_bytes = ELEMENT_OVERHEAD_BYTES + 5;
+    check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
     let mut tbl_look_first_row = false;
     let mut seen_tbl_look = false;
     let mut attr_names: [(usize, usize); 12] = [(0, 0); 12];
 
     while p < len {
         if eq8(bytes, p, b"</w:tblP") && bytes.get(p + 8..p + 10) == Some(b"r>") {
-            return Some((tbl_look_first_row, p + 10, add_nodes, add_bytes));
+            return Ok(Some((tbl_look_first_row, p + 10, add_nodes, add_bytes)));
         }
         if bytes.get(p..p + 3) != Some(b"<w:") {
-            return None;
+            return Ok(None);
         }
         let ns = p + 3;
         let mut np = ns;
@@ -4005,7 +4093,7 @@ fn scan_fast_tbl_pr(
         }
         let tag_local = &bytes[ns..np];
         if tag_local.is_empty() {
-            return None;
+            return Ok(None);
         }
         let is_tbl_look = tag_local == b"tblLook";
         if !is_tbl_look
@@ -4014,7 +4102,7 @@ fn scan_fast_tbl_pr(
                 b"tblStyle" | b"tblW" | b"tblInd" | b"tblLayout" | b"jc"
             )
         {
-            return None;
+            return Ok(None);
         }
         add_nodes += 1;
         add_bytes += ELEMENT_OVERHEAD_BYTES + tag_local.len();
@@ -4033,11 +4121,11 @@ fn scan_fast_tbl_pr(
                 break;
             }
             if bytes.get(p) != Some(&b' ') {
-                return None;
+                return Ok(None);
             }
             p += 1;
             if bytes.get(p..p + 2) != Some(b"w:") {
-                return None;
+                return Ok(None);
             }
             let as_ = p + 2;
             let mut ap = as_;
@@ -4045,22 +4133,24 @@ fn scan_fast_tbl_pr(
                 ap += 1;
             }
             if ap == as_ || bytes.get(ap..ap + 2) != Some(b"=\"") {
-                return None;
+                return Ok(None);
             }
             let a_local = &bytes[as_..ap];
             // Reject duplicate attributes on the same element.
             if attr_count >= attr_names.len() {
-                return None;
+                return Ok(None);
             }
             for &(prev_s, prev_e) in &attr_names[..attr_count] {
                 if &bytes[prev_s..prev_e] == a_local {
-                    return None;
+                    return Ok(None);
                 }
             }
             attr_names[attr_count] = (as_, ap);
             attr_count += 1;
             let vs = ap + 2;
-            let (vl, next) = scan_quoted_plain(bytes, vs, max_attr_bytes)?;
+            let Some((vl, next)) = scan_quoted_plain(bytes, vs, max_attr_bytes) else {
+                return Ok(None);
+            };
             add_nodes += 1;
             add_bytes += (ap - as_ + 2) + vl;
             if is_tbl_look && !seen_tbl_look {
@@ -4072,6 +4162,7 @@ fn scan_fast_tbl_pr(
             }
             p = next;
         }
+        check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
         if is_tbl_look && !seen_tbl_look {
             seen_tbl_look = true;
             tbl_look_first_row = if let Some(fr) = first_row_attr {
@@ -4085,12 +4176,13 @@ fn scan_fast_tbl_pr(
             };
         }
     }
-    None
+    Ok(None)
 }
 
 /// Scans a simple direct `<w:tbl>...</w:tbl>` into reusable scratch slices without
-/// materializing Arena nodes. Returns `None` on any uncommon construct so the caller
-/// falls back cleanly to the general DOM path.
+/// materializing Arena nodes. Returns `Ok(None)` on any uncommon construct so the caller
+/// falls back cleanly to the general DOM path, or `Err(XmlError::DomBudget)` immediately
+/// as soon as incremental XML node or byte limits are exceeded.
 #[allow(clippy::too_many_arguments)]
 fn scan_fast_table(
     bytes: &[u8],
@@ -4099,13 +4191,15 @@ fn scan_fast_table(
     r_bound: bool,
     m_bound: bool,
     max_attr_bytes: usize,
+    rem_nodes: usize,
+    rem_bytes: usize,
     grid_widths: &mut Vec<f64>,
     rows: &mut Vec<FastTableRow>,
     cells: &mut Vec<FastTableCell>,
     runs: &mut Vec<FastRun>,
     links: &mut Vec<FastLink>,
     decoded: &mut String,
-) -> Option<FastTable> {
+) -> Result<Option<FastTable>, XmlError> {
     grid_widths.clear();
     rows.clear();
     cells.clear();
@@ -4117,12 +4211,23 @@ fn scan_fast_table(
     let mut p = tag_start + 7; // after `<w:tbl>`
     let mut add_nodes = 1usize; // `<w:tbl>`
     let mut add_bytes = ELEMENT_OVERHEAD_BYTES + 3;
+    check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
     let mut tbl_look_first_row = false;
     let mut grid_widths_valid = true;
 
     // Optional `<w:tblPr>...</w:tblPr>`
     if eq8(bytes, p, b"<w:tblPr") && bytes.get(p + 8) == Some(&b'>') {
-        let (fl, next, n, b) = scan_fast_tbl_pr(bytes, source, p + 9, max_attr_bytes)?;
+        let Some((fl, next, n, b)) = scan_fast_tbl_pr(
+            bytes,
+            source,
+            p + 9,
+            max_attr_bytes,
+            rem_nodes - add_nodes,
+            rem_bytes - add_bytes,
+        )?
+        else {
+            return Ok(None);
+        };
         tbl_look_first_row = fl;
         add_nodes += n;
         add_bytes += b;
@@ -4134,12 +4239,20 @@ fn scan_fast_table(
         p += 11;
         add_nodes += 1;
         add_bytes += ELEMENT_OVERHEAD_BYTES + 7;
+        check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
         while p < len {
             if eq12(bytes, p, b"</w:tblGrid>") {
                 p += 12;
                 break;
             }
-            let (vs, vl, next) = scan_w_val_tag(bytes, p, b"<w:gridCol w:w=\"", max_attr_bytes)?;
+            let Some((vs, vl, next)) =
+                scan_w_val_tag(bytes, p, b"<w:gridCol w:w=\"", max_attr_bytes)
+            else {
+                return Ok(None);
+            };
+            add_nodes += 2;
+            add_bytes += ELEMENT_OVERHEAD_BYTES + 7 + 3 + vl;
+            check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
             let raw = source[vs..vs + vl].trim();
             let digits = raw.strip_prefix('-').unwrap_or(raw);
             let parsed = if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -4149,8 +4262,6 @@ fn scan_fast_table(
             };
             grid_widths_valid &= parsed.is_some();
             grid_widths.push(parsed.unwrap_or(0.0));
-            add_nodes += 2;
-            add_bytes += ELEMENT_OVERHEAD_BYTES + 7 + 3 + vl;
             p = next;
         }
     }
@@ -4158,20 +4269,21 @@ fn scan_fast_table(
     // Scan `<w:tr>...</w:tr>` rows up to `</w:tbl>`
     while p < len {
         if eq8(bytes, p, b"</w:tbl>") {
-            return Some(FastTable {
+            return Ok(Some(FastTable {
                 raw_end: p + 8,
                 tbl_look_first_row,
                 grid_widths_valid,
                 add_nodes,
                 add_bytes,
-            });
+            }));
         }
         if !eq6(bytes, p, b"<w:tr>") {
-            return None;
+            return Ok(None);
         }
         p += 6;
         add_nodes += 1;
         add_bytes += ELEMENT_OVERHEAD_BYTES + 2;
+        check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
 
         let mut is_header = false;
         if eq8(bytes, p, b"<w:trPr>") {
@@ -4187,16 +4299,19 @@ fn scan_fast_table(
                 scan_w_val_tag(bytes, p, b"<w:tblHeader w:val=\"", max_attr_bytes)
             {
                 let v = &source[vs..vs + vl];
-                is_header =
-                    !(v == "0" || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off"));
+                is_header = !(v == "0"
+                    || v.eq_ignore_ascii_case("false")
+                    || v.eq_ignore_ascii_case("off")
+                    || v.eq_ignore_ascii_case("none"));
                 add_nodes += 2;
                 add_bytes += ELEMENT_OVERHEAD_BYTES + 9 + 5 + vl;
                 p = next;
             }
             if !(eq8(bytes, p, b"</w:trPr") && bytes.get(p + 8) == Some(&b'>')) {
-                return None;
+                return Ok(None);
             }
             p += 9;
+            check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
         }
 
         let cell_start = cells.len() as u32;
@@ -4206,7 +4321,7 @@ fn scan_fast_table(
                 break;
             }
             if !eq6(bytes, p, b"<w:tc>") {
-                return None;
+                return Ok(None);
             }
             p += 6;
             add_nodes += 1;
@@ -4228,7 +4343,7 @@ fn scan_fast_table(
 
             // Single `<w:p>...</w:p>` inside `<w:tc>`
             if !eq5(bytes, p, b"<w:p>") {
-                return None;
+                return Ok(None);
             }
             p += 5;
             add_nodes += 1;
@@ -4265,30 +4380,36 @@ fn scan_fast_table(
                     p = next;
                 }
                 if !eq8(bytes, p, b"</w:pPr>") {
-                    return None;
+                    return Ok(None);
                 }
                 p += 8;
             }
+            check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
 
             let run_start = runs.len() as u32;
-            let (after_p, rn, rb) = scan_fast_para_runs(
+            let Some((after_p, rn, rb)) = scan_fast_para_runs(
                 bytes,
                 source,
                 p,
                 r_bound,
                 m_bound,
                 max_attr_bytes,
+                rem_nodes - add_nodes,
+                rem_bytes - add_bytes,
                 runs,
                 links,
                 decoded,
-            )?;
+            )?
+            else {
+                return Ok(None);
+            };
             let run_end = runs.len() as u32;
             add_nodes += rn;
             add_bytes += rb;
             p = after_p;
 
             if !eq7(bytes, p, b"</w:tc>") {
-                return None;
+                return Ok(None);
             }
             p += 7;
 
@@ -4307,7 +4428,7 @@ fn scan_fast_table(
             cell_end,
         });
     }
-    None
+    Ok(None)
 }
 
 #[cold]
@@ -4572,5 +4693,49 @@ mod tests {
         let doc = CompactDoc::parse_bytes(br#"<t xml:space="preserve"/>"#.to_vec(), &limits)
             .expect("exact 8-byte xml:space=preserve fits");
         assert_eq!(doc.root().attr_ns_id(XML_NS_ID, "space"), Some("preserve"));
+    }
+
+    #[test]
+    fn fast_table_scanner_aborts_immediately_when_xml_budget_exceeded() {
+        // Build a large table (50,000 cells) and scan with a 50-node XML budget;
+        // `scan_fast_table` must abort incrementally before allocating cells/runs.
+        let mut tbl = String::from("<w:tbl>");
+        for _ in 0..5_000 {
+            tbl.push_str("<w:tr>");
+            for _ in 0..10 {
+                tbl.push_str("<w:tc><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc>");
+            }
+            tbl.push_str("</w:tr>");
+        }
+        tbl.push_str("</w:tbl>");
+        let mut grid_widths = Vec::new();
+        let mut rows = Vec::new();
+        let mut cells = Vec::new();
+        let mut runs = Vec::new();
+        let mut links = Vec::new();
+        let mut decoded = String::new();
+        let err = scan_fast_table(
+            tbl.as_bytes(),
+            &tbl,
+            0,
+            false,
+            false,
+            1024,
+            50,
+            1024 * 1024,
+            &mut grid_widths,
+            &mut rows,
+            &mut cells,
+            &mut runs,
+            &mut links,
+            &mut decoded,
+        );
+        assert!(matches!(err, Err(XmlError::DomBudget)));
+        assert!(
+            cells.len() <= 20 && runs.len() <= 20,
+            "scanner allocated too eagerly before budget abort: cells={}, runs={}",
+            cells.len(),
+            runs.len()
+        );
     }
 }

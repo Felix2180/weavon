@@ -441,6 +441,45 @@ printf '{"pandoc-api-version":[1,22,2,1],"meta":{},"blocks":[{"t":"Para","c":[{"
             text(&cfg.stdout)
         );
     }
+
+    #[test]
+    fn filter_failing_with_unknown_tag_figure_suggests_filter_api_1_22() {
+        let work = Work::new("filter-unknown-tag-figure");
+        let script = r#"#!/bin/sh
+echo "Unknown tag: Figure" >&2
+exit 1
+"#;
+        let filter = work.filter("panflute223.sh", "");
+        std::fs::write(&filter, script).expect("write panflute 2.2.3 failure filter");
+
+        let out = run(
+            &work,
+            &["--filter", &filter, "-t", "plain"],
+            "![Alt](a.png)\n",
+        );
+        assert!(!out.status.success());
+        let stderr = text(&out.stderr);
+        assert!(
+            stderr.contains("Unknown tag: Figure"),
+            "expected filter stderr to be preserved: {stderr}"
+        );
+        assert!(
+            stderr.contains("--filter-api=1.22"),
+            "expected --filter-api=1.22 hint on Unknown tag: Figure failure: {stderr}"
+        );
+
+        let compat = run(
+            &work,
+            &["--compat=pandoc-3.14", "--filter", &filter, "-t", "plain"],
+            "![Alt](a.png)\n",
+        );
+        assert!(!compat.status.success());
+        let compat_stderr = text(&compat.stderr);
+        assert!(
+            !compat_stderr.contains("--filter-api=1.22"),
+            "compat mode must not emit native --filter-api hint: {compat_stderr}"
+        );
+    }
 }
 
 #[test]

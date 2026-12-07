@@ -1026,6 +1026,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             || self.empty_paragraphs()
             || self.shadow.is_some()
             || self.depth + 2 > self.context.limits.max_nesting_depth
+            || self.loose_comments.as_ref().is_some_and(|l| !l.is_empty())
         {
             return Ok(None);
         }

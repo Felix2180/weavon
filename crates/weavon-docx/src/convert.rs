@@ -227,7 +227,8 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
          decoded,
          (_main_ns, page_width, conv, raw_items, streamed_blocks, list_counters, raw_xml)| {
             conv.page_width = *page_width;
-            let handled = conv.try_fast_paragraph(
+            conv.depth = 1;
+            let res = conv.try_fast_paragraph(
                 fp,
                 runs,
                 links,
@@ -240,7 +241,9 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
                 } else {
                     None
                 },
-            )?;
+            );
+            conv.depth = 0;
+            let handled = res?;
             if handled && let Some(raw) = raw_xml.as_mut() {
                 raw.push(Some(Arc::<str>::from(&source[fp.raw_start..fp.raw_end])));
             }
@@ -259,7 +262,8 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
                 return Ok(false);
             }
             conv.page_width = *page_width;
-            conv.try_fast_table(
+            conv.depth = 1;
+            let res = conv.try_fast_table(
                 ft,
                 grid_widths,
                 rows,
@@ -270,7 +274,9 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
                 decoded,
                 &doc_rels,
                 raw_items,
-            )
+            );
+            conv.depth = 0;
+            res
         },
         |child, (main_ns, page_width, conv, raw_items, _, _, raw_xml)| {
             conv.page_width = *page_width;
@@ -904,6 +910,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         let mut has_non_ws = false;
         let mut prev_is_fmt = false;
         let mut bailed = false;
+        let mut str_merge_floor = 0usize;
 
         for (run_idx, &run) in runs.iter().enumerate() {
             match run {
@@ -928,7 +935,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                         continue;
                     }
                     if kind == FastTextKind::Plain {
-                        has_non_ws |= push_text_tokens(text, &mut scratch, 0);
+                        has_non_ws |= push_text_tokens(text, &mut scratch, str_merge_floor);
                         prev_is_fmt = false;
                     } else {
                         if prev_is_fmt || has_edge_ws(text) {
@@ -973,7 +980,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                             prev_is_fmt = false;
                         }
                         FastRunStyle::Plain => {
-                            has_non_ws |= push_text_tokens(text, &mut scratch, 0);
+                            has_non_ws |= push_text_tokens(text, &mut scratch, str_merge_floor);
                             prev_is_fmt = false;
                         }
                         FastRunStyle::Other => {
@@ -1055,6 +1062,9 @@ impl<'a, 'b> Converter<'a, 'b> {
                         matches!(scratch.last(), Some(Inline::Space | Inline::SoftBreak));
                     if defer_heading_bm && !prev_is_space && !next_is_space {
                         deferred_heading_bms.push(name);
+                        // Preserve inline boundary separation at the bookmark so adjacent
+                        // plain text runs do not coalesce into a single `Str`.
+                        str_merge_floor = scratch.len();
                     } else {
                         if prev_is_fmt {
                             bailed = true;
@@ -1132,6 +1142,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             || self.context.limits.max_nesting_depth < 4
             || rows.is_empty()
             || grid_widths.len() >= self.context.limits.max_table_cells
+            || self.loose_comments.as_ref().is_some_and(|l| !l.is_empty())
         {
             return Ok(false);
         }
@@ -1338,7 +1349,9 @@ impl<'a, 'b> Converter<'a, 'b> {
         direct: Option<(&mut Vec<Block>, &mut ListCounters)>,
     ) -> Result<bool> {
         self.context.check_deadline()?;
-        if self.context.limits.max_nesting_depth < 1 {
+        if self.context.limits.max_nesting_depth < 1
+            || self.loose_comments.as_ref().is_some_and(|l| !l.is_empty())
+        {
             return Ok(false);
         }
         let style_id = (fp.style_len > 0).then(|| {
@@ -1422,6 +1435,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         let saved_has_anchors = self.has_anchors;
         let saved_has_hash_links = self.has_hash_links;
         let saved_has_notes = self.has_notes;
+        let saved_has_comments = self.has_comments;
         let saved_expanded_nodes = self.expanded_nodes_used;
         let saved_expanded_bytes = self.expanded_text_bytes_used;
         let mut deferred_heading_bms: Vec<&str> = Vec::new();
@@ -1434,6 +1448,10 @@ impl<'a, 'b> Converter<'a, 'b> {
                 self.has_anchors = saved_has_anchors;
                 self.has_hash_links = saved_has_hash_links;
                 self.has_notes = saved_has_notes;
+                self.has_comments = saved_has_comments;
+                if let Some(loose) = self.loose_comments.as_mut() {
+                    loose.clear();
+                }
                 self.expanded_nodes_used = saved_expanded_nodes;
                 self.expanded_text_bytes_used = saved_expanded_bytes;
                 return Ok(false);
@@ -1494,6 +1512,11 @@ impl<'a, 'b> Converter<'a, 'b> {
                 bail_fast!();
             };
             has_non_ws = non_ws;
+            if self.loose_comments.as_ref().is_some_and(|l| !l.is_empty()) {
+                // A note expanded inside this paragraph left pending loose comments;
+                // fall back to the general path so attachment matches exact scope.
+                bail_fast!();
+            }
             if !deferred_heading_bms.is_empty() && !has_non_ws {
                 // Empty heading with bookmark: bail to general path so bookmark semantics match.
                 bail_fast!();

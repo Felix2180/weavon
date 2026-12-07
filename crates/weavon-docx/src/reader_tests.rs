@@ -1680,3 +1680,216 @@ fn list_item_preserves_continuation_code_blocks_blockquotes_and_paragraphs() {
         ])]
     );
 }
+
+#[test]
+fn fast_paragraph_enforces_exact_footnote_nesting_depth_limit() {
+    // Chain of 12 footnotes: fn1 -> fn2 -> ... -> fn12.
+    let mut footnotes = String::new();
+    for id in 1..12 {
+        footnotes.push_str(&format!(
+            r#"<w:footnote w:id="{id}"><w:p><w:r><w:footnoteReference w:id="{}"/></w:r></w:p></w:footnote>"#,
+            id + 1
+        ));
+    }
+    footnotes
+        .push_str(r#"<w:footnote w:id="12"><w:p><w:r><w:t>leaf</w:t></w:r></w:p></w:footnote>"#);
+    // Direct `<w:p>` takes the fast paragraph path; `<w:p >` takes the fallback path.
+    let fast_bytes = docx(
+        r#"<w:p><w:r><w:footnoteReference w:id="1"/></w:r></w:p>"#,
+        &Parts {
+            footnotes: &footnotes,
+            ..Parts::default()
+        },
+    );
+    let fallback_bytes = docx(
+        r#"<w:p ><w:r><w:footnoteReference w:id="1"/></w:r></w:p>"#,
+        &Parts {
+            footnotes: &footnotes,
+            ..Parts::default()
+        },
+    );
+
+    let mut ctx_fast = Context::pure();
+    ctx_fast.limits.max_nesting_depth = 12;
+    let fast_res = crate::convert::read_docx(&fast_bytes, &ReaderOptions::default(), &mut ctx_fast);
+
+    let mut ctx_fallback = Context::pure();
+    ctx_fallback.limits.max_nesting_depth = 12;
+    let fallback_res = crate::convert::read_docx(
+        &fallback_bytes,
+        &ReaderOptions::default(),
+        &mut ctx_fallback,
+    );
+
+    assert!(
+        fast_res.is_err(),
+        "fast paragraph must reject 12 nested footnotes at depth limit 12"
+    );
+    assert!(
+        fallback_res.is_err(),
+        "fallback paragraph must reject 12 nested footnotes at depth limit 12"
+    );
+}
+
+#[test]
+fn native_mode_comments_match_fallback_across_notes_bailouts_and_fast_tables() {
+    let comments =
+        r#"<w:comment w:id="1" w:author="Ada"><w:p><w:r><w:t>note</w:t></w:r></w:p></w:comment>"#;
+    let footnotes = concat!(
+        r#"<w:footnote w:id="1"><w:p><w:r><w:t>simple</w:t></w:r></w:p></w:footnote>"#,
+        r#"<w:footnote w:id="2"><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>complex</w:t></w:r></w:p><w:p><w:r><w:t>two</w:t></w:r></w:p></w:footnote>"#,
+    );
+    let parts = Parts {
+        comments,
+        footnotes,
+        ..Parts::default()
+    };
+    let mut options = ReaderOptions::default();
+    options.track_changes = TrackChanges::AllChanges;
+    let read_native = |body: &str| {
+        let mut ctx = Context::pure().with_compat(weavon_core::CompatMode::Native);
+        crate::convert::read_docx(&docx(body, &parts), &options, &mut ctx)
+            .unwrap()
+            .blocks
+    };
+
+    // Case 1: speculative fast paragraph with complex note whose later run triggers bailout.
+    let fast_bail_body = concat!(
+        r#"<w:commentRangeStart w:id="1"/>"#,
+        r#"<w:p><w:r><w:footnoteReference w:id="2"/></w:r><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve"> edge </w:t></w:r></w:p>"#,
+        r#"<w:commentRangeEnd w:id="1"/>"#,
+    );
+    let fallback_bail_body = fast_bail_body.replacen("<w:p>", "<w:p >", 1);
+    let fast_bail = read_native(fast_bail_body);
+    let fallback_bail = read_native(&fallback_bail_body);
+    assert_eq!(fast_bail, fallback_bail);
+    assert!(
+        weavon_ast::json::to_json(&Pandoc {
+            blocks: fast_bail,
+            ..Pandoc::default()
+        })
+        .contains("comment-start")
+    );
+
+    // Case 2: pending comment before paragraph containing a simple note.
+    let fast_simple_note_body = concat!(
+        r#"<w:commentRangeStart w:id="1"/>"#,
+        r#"<w:p><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:t>after</w:t></w:r></w:p>"#,
+        r#"<w:commentRangeEnd w:id="1"/>"#,
+    );
+    let fallback_simple_note_body = fast_simple_note_body.replacen("<w:p>", "<w:p >", 1);
+    let fast_simple = read_native(fast_simple_note_body);
+    let fallback_simple = read_native(&fallback_simple_note_body);
+    assert_eq!(fast_simple, fallback_simple);
+    let Block::Para(outer_inlines) = &fast_simple[0] else {
+        panic!("expected paragraph, got {:?}", fast_simple[0]);
+    };
+    assert!(
+        matches!(outer_inlines.first(), Some(Inline::Note(_))),
+        "pending comment must attach inside the simple note (matching fallback), not shift onto the enclosing paragraph: {outer_inlines:?}"
+    );
+
+    // Case 3: pending comment immediately before a fast table must stay at exact same scope
+    // as the fallback table (inside the first table cell, not moved to the following paragraph).
+    let fast_table_body = concat!(
+        r#"<w:commentRangeStart w:id="1"/>"#,
+        r#"<w:tbl><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+        r#"<w:p><w:r><w:t>next</w:t></w:r></w:p>"#,
+    );
+    let fallback_table_body = fast_table_body.replacen("<w:tbl>", "<w:tbl >", 1);
+    let fast_table = read_native(fast_table_body);
+    let fallback_table = read_native(&fallback_table_body);
+    assert_eq!(fast_table, fallback_table);
+    assert_eq!(
+        fast_table[1],
+        Block::Para(vec![Inline::Str("next".into())]),
+        "comment before table must not shift to the following paragraph"
+    );
+}
+
+#[test]
+fn deferred_heading_bookmarks_preserve_str_boundaries_and_duplicate_precedence() {
+    let styles =
+        r#"<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style>"#;
+    let parts = Parts {
+        styles,
+        ..Parts::default()
+    };
+    let read_compat = |body: &str| {
+        let mut ctx = Context::pure().with_compat(weavon_core::CompatMode::Pandoc3_14);
+        crate::convert::read_docx(&docx(body, &parts), &ReaderOptions::default(), &mut ctx)
+            .unwrap()
+            .blocks
+    };
+
+    // 1. Bookmark between `Foo` and `Bar` must NOT merge into `Str("FooBar")`.
+    let split_fast = concat!(
+        r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>"#,
+        r#"<w:r><w:t>Foo</w:t></w:r><w:bookmarkStart w:id="0" w:name="mid"/><w:bookmarkEnd w:id="0"/><w:r><w:t>Bar</w:t></w:r></w:p>"#,
+    );
+    let split_fallback = split_fast.replacen("<w:p>", "<w:p >", 1);
+    let fast_blocks = read_compat(split_fast);
+    let fallback_blocks = read_compat(&split_fallback);
+    assert_eq!(fast_blocks, fallback_blocks);
+    let [Block::Header(h)] = fast_blocks.as_slice() else {
+        panic!("expected header, got {fast_blocks:?}");
+    };
+    assert_eq!(
+        h.2,
+        vec![Inline::Str("Foo".into()), Inline::Str("Bar".into())]
+    );
+
+    // 2. Duplicate bookmark name across fast heading (`#first`) and fallback heading (`#second`)
+    // must keep document-order precedence (`#second`), matching the fallback path.
+    let dup_fast = concat!(
+        r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:bookmarkStart w:id="1" w:name="dup"/><w:r><w:t>First</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>"#,
+        r#"<w:p ><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:bookmarkStart w:id="2" w:name="dup"/><w:r><w:t>Second</w:t></w:r><w:bookmarkEnd w:id="2"/></w:p>"#,
+        r#"<w:p><w:hyperlink w:anchor="dup"><w:r><w:t>go</w:t></w:r></w:hyperlink></w:p>"#,
+    );
+    let dup_fallback = dup_fast.replacen("<w:p>", "<w:p >", 1);
+    let dup_fast_blocks = read_compat(dup_fast);
+    let dup_fallback_blocks = read_compat(&dup_fallback);
+    assert_eq!(dup_fast_blocks, dup_fallback_blocks);
+    let Block::Para(link_inlines) = &dup_fast_blocks[2] else {
+        panic!("expected link paragraph, got {:?}", dup_fast_blocks[2]);
+    };
+    assert!(
+        matches!(link_inlines.as_slice(), [Inline::Link(b)] if b.2.url == "#second"),
+        "expected duplicate bookmark link to target #second, got {link_inlines:?}"
+    );
+}
+
+#[test]
+fn fast_table_low_cell_budget_rejects_cleanly() {
+    let mut body = String::from("<w:tbl>");
+    for _ in 0..200 {
+        body.push_str("<w:tr>");
+        for _ in 0..10 {
+            body.push_str("<w:tc><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc>");
+        }
+        body.push_str("</w:tr>");
+    }
+    body.push_str("</w:tbl>");
+    let bytes = docx(&body, &Parts::default());
+    let mut ctx = Context::pure();
+    ctx.limits.max_table_cells = 10;
+    let res = crate::convert::read_docx(&bytes, &ReaderOptions::default(), &mut ctx);
+    assert!(
+        res.is_err(),
+        "expected budget rejection for 2000-cell table"
+    );
+}
+
+#[test]
+fn table_header_val_none_is_invariant_to_xml_whitespace() {
+    let compact = concat!(
+        r#"<w:tbl><w:tr><w:trPr><w:tblHeader w:val="none"/></w:trPr>"#,
+        r#"<w:tc><w:p><w:r><w:t>H</w:t></w:r></w:p></w:tc></w:tr>"#,
+        r#"<w:tr><w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+    );
+    let spaced = compact.replacen("<w:tbl>", "<w:tbl> ", 1);
+    assert_eq!(
+        read(compact, &Parts::default()),
+        read(&spaced, &Parts::default())
+    );
+}

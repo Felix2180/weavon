@@ -224,23 +224,13 @@ pub(super) fn apply_identifiers_and_bookmarks(
         options,
         auto_ids,
         has_anchors && !native,
-        has_hash_links,
+        has_hash_links && !native,
         has_nested_headings,
+        heading_bookmarks,
+        meta_blocks,
         &mut id_set,
         &mut retarget,
     );
-
-    if has_hash_links && !native && !heading_bookmarks.is_empty() {
-        for (raw_idx, bm) in heading_bookmarks {
-            if *raw_idx >= meta_blocks
-                && let Some(Block::Header(b)) = blocks.get(*raw_idx - meta_blocks)
-                && !b.1.id.is_empty()
-                && *bm != b.1.id
-            {
-                retarget.insert(bm.clone(), b.1.id.clone());
-            }
-        }
-    }
 
     if native {
         if has_anchors {
@@ -453,14 +443,36 @@ fn assign_heading_ids(
     has_anchors: bool,
     record_retarget: bool,
     has_nested_headings: bool,
+    heading_bookmarks: &[(usize, Text)],
+    meta_blocks: usize,
     id_set: &mut DocxIdSet,
     retarget: &mut HashMap<Text, Text>,
 ) -> usize {
     let mut scratch = Text::default();
     let mut stripped = 0usize;
+    let mut hb_cursor = 0usize;
+    let register_deferred = |idx: usize,
+                             block: &Block,
+                             hb_cursor: &mut usize,
+                             retarget: &mut HashMap<Text, Text>| {
+        let raw_idx = idx + meta_blocks;
+        while *hb_cursor < heading_bookmarks.len() && heading_bookmarks[*hb_cursor].0 < raw_idx {
+            *hb_cursor += 1;
+        }
+        while *hb_cursor < heading_bookmarks.len() && heading_bookmarks[*hb_cursor].0 == raw_idx {
+            if record_retarget
+                && let Block::Header(b) = block
+                && !b.1.id.is_empty()
+                && heading_bookmarks[*hb_cursor].1 != b.1.id
+            {
+                retarget.insert(heading_bookmarks[*hb_cursor].1.clone(), b.1.id.clone());
+            }
+            *hb_cursor += 1;
+        }
+    };
     if !has_nested_headings {
         if !has_anchors && auto_ids {
-            for block in blocks.iter_mut() {
+            for (idx, block) in blocks.iter_mut().enumerate() {
                 if let Block::Header(b) = block {
                     let (_, attr, inlines) = &mut **b;
                     if attr.id.is_empty() {
@@ -471,11 +483,14 @@ fn assign_heading_ids(
                             attr.id = id_set.unique(&base);
                         }
                     }
+                    if !heading_bookmarks.is_empty() {
+                        register_deferred(idx, block, &mut hb_cursor, retarget);
+                    }
                 }
             }
             return 0;
         }
-        for block in blocks.iter_mut() {
+        for (idx, block) in blocks.iter_mut().enumerate() {
             if matches!(block, Block::Header(_)) {
                 assign_heading_ids_block(
                     block,
@@ -489,11 +504,14 @@ fn assign_heading_ids(
                     &mut scratch,
                     &mut stripped,
                 );
+                if !heading_bookmarks.is_empty() {
+                    register_deferred(idx, block, &mut hb_cursor, retarget);
+                }
             }
         }
         return stripped;
     }
-    for block in blocks.iter_mut() {
+    for (idx, block) in blocks.iter_mut().enumerate() {
         assign_heading_ids_block(
             block,
             options,
@@ -506,6 +524,9 @@ fn assign_heading_ids(
             &mut scratch,
             &mut stripped,
         );
+        if !heading_bookmarks.is_empty() {
+            register_deferred(idx, block, &mut hb_cursor, retarget);
+        }
     }
     stripped
 }
