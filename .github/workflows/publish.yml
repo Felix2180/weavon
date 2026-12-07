@@ -193,14 +193,6 @@ jobs:
             runner: macos-15-intel
             lib_name: libweavon_c.dylib
             platform_tag: macosx_13_0_x86_64
-          - target: x86_64-unknown-linux-gnu
-            runner: ubuntu-22.04
-            lib_name: libweavon_c.so
-            platform_tag: manylinux_2_35_x86_64
-          - target: aarch64-unknown-linux-gnu
-            runner: ubuntu-22.04-arm
-            lib_name: libweavon_c.so
-            platform_tag: manylinux_2_35_aarch64
           - target: x86_64-pc-windows-msvc
             runner: windows-latest
             lib_name: weavon_c.dll
@@ -253,43 +245,10 @@ jobs:
           mkdir -p bindings/python/third_party/licences bindings/python/weavon/third_party/licences
           cp third_party/licences/*.txt bindings/python/third_party/licences/
           cp third_party/licences/*.txt bindings/python/weavon/third_party/licences/
-      - name: Verify Linux PEP 600 shared libraries and build platform wheel
+      - name: Build and verify platform wheel
         shell: bash
         run: |
           platform_tag="$PLATFORM_TAG"
-          if [[ "$TARGET" == *-unknown-linux-gnu ]]; then
-            glibc_ver="$(ldd --version | head -n 1 | grep -oE '[0-9]+\.[0-9]+$' || true)"
-            if [[ -z "$glibc_ver" ]]; then
-              echo "Could not determine glibc version from ldd --version."
-              exit 1
-            fi
-            glibc_major="${glibc_ver%%.*}"
-            glibc_minor="${glibc_ver#*.}"
-            arch="${TARGET%%-*}"
-            platform_tag="manylinux_${glibc_major}_${glibc_minor}_${arch}"
-            echo "Detected glibc ${glibc_ver}; tagging wheel as ${platform_tag}"
-            python - "bindings/python/weavon/$LIB_NAME" <<'PY'
-          import os, re, subprocess, sys
-
-          lib_path = sys.argv[1]
-          out = subprocess.check_output(["ldd", lib_path], text=True)
-          print(out)
-          allowed = re.compile(
-              r"^(libc|libm|libdl|libpthread|librt|libgcc_s|linux-vdso|linux-gate)\.so\.[0-9]+$"
-              r"|^ld-linux(-[a-z0-9_-]+)?\.so\.[0-9]+$"
-          )
-          for raw_line in out.splitlines():
-              line = raw_line.strip()
-              if not line:
-                  continue
-              if "not found" in line:
-                  sys.exit(f"Missing shared library dependency: {line}")
-              token = line.split()[0]
-              name = os.path.basename(token)
-              if not allowed.match(name):
-                  sys.exit(f"Non-PEP-600 shared library dependency in {lib_path}: {line}")
-          PY
-          fi
           python - <<'PY'
           from pathlib import Path
 
@@ -358,8 +317,166 @@ jobs:
           path: dist/*.whl
           if-no-files-found: error
 
+  build-python-wheels-linux:
+    needs: [verify-version]
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.pypi) ||
+      (github.event_name == 'push' && github.ref_type == 'tag' && !contains(github.ref_name, '-') && vars.PUBLISH_PYPI == 'true')
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+            container: quay.io/pypa/manylinux_2_28_x86_64
+            lib_name: libweavon_c.so
+            platform_tag: manylinux_2_28_x86_64
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
+            container: quay.io/pypa/manylinux_2_28_aarch64
+            lib_name: libweavon_c.so
+            platform_tag: manylinux_2_28_aarch64
+    env:
+      TARGET: ${{ matrix.target }}
+      LIB_NAME: ${{ matrix.lib_name }}
+      PLATFORM_TAG: ${{ matrix.platform_tag }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.verify-version.outputs.sha }}
+          persist-credentials: false
+      - name: Configure Python 3.12 and install the Rust toolchain
+        shell: bash
+        run: |
+          echo "/opt/python/cp312-cp312/bin" >> "$GITHUB_PATH"
+          export PATH="/opt/python/cp312-cp312/bin:$PATH"
+          python --version
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup show
+          rustup target add "$TARGET"
+      - name: Build libweavon_c with unwind support
+        shell: bash
+        run: |
+          if [[ "$TARGET" == aarch64-* ]]; then
+            RUSTFLAGS="${RUSTFLAGS:-} -Cllvm-args=-homogeneous-prolog-epilog -Cllvm-args=-machine-outliner-reruns=1"
+          fi
+          export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src/= --remap-path-prefix=${GITHUB_WORKSPACE:-$(pwd)}=w"
+          cargo build --locked --profile dist-lib --target "$TARGET" -p weavon-c
+          cp "target/$TARGET/dist-lib/$LIB_NAME" "bindings/python/weavon/$LIB_NAME"
+          cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md bindings/python/
+          cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md bindings/python/weavon/
+          mkdir -p bindings/python/third_party/licences bindings/python/weavon/third_party/licences
+          cp third_party/licences/*.txt bindings/python/third_party/licences/
+          cp third_party/licences/*.txt bindings/python/weavon/third_party/licences/
+      - name: Verify Linux PEP 600 shared libraries and build manylinux_2_28 wheel
+        shell: bash
+        run: |
+          glibc_ver="$(ldd --version | head -n 1 | grep -oE '[0-9]+\.[0-9]+$' || true)"
+          if [[ -z "$glibc_ver" ]]; then
+            echo "Could not determine glibc version from ldd --version."
+            exit 1
+          fi
+          glibc_major="${glibc_ver%%.*}"
+          glibc_minor="${glibc_ver#*.}"
+          arch="${TARGET%%-*}"
+          platform_tag="manylinux_${glibc_major}_${glibc_minor}_${arch}"
+          echo "Detected glibc ${glibc_ver}; tagging wheel as ${platform_tag}"
+          if [[ "$platform_tag" != "$PLATFORM_TAG" ]]; then
+            echo "Expected platform tag ${PLATFORM_TAG}, detected ${platform_tag}"
+            exit 1
+          fi
+          python - "bindings/python/weavon/$LIB_NAME" <<'PY'
+          import os, re, subprocess, sys
+
+          lib_path = sys.argv[1]
+          out = subprocess.check_output(["ldd", lib_path], text=True)
+          print(out)
+          allowed = re.compile(
+              r"^(libc|libm|libdl|libpthread|librt|libgcc_s|linux-vdso|linux-gate)\.so\.[0-9]+$"
+              r"|^ld-linux(-[a-z0-9_-]+)?\.so\.[0-9]+$"
+          )
+          for raw_line in out.splitlines():
+              line = raw_line.strip()
+              if not line:
+                  continue
+              if "not found" in line:
+                  sys.exit(f"Missing shared library dependency: {line}")
+              token = line.split()[0]
+              name = os.path.basename(token)
+              if not allowed.match(name):
+                  sys.exit(f"Non-PEP-600 shared library dependency in {lib_path}: {line}")
+          PY
+          python - <<'PY'
+          from pathlib import Path
+
+          pyproject = Path("bindings/python/pyproject.toml")
+          text = pyproject.read_text(encoding="utf-8")
+          marker = 'license = "MIT OR Apache-2.0"\n'
+          addition = 'license-files = ["LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY_NOTICES.md", "third_party/licences/*.txt"]\n'
+          assert marker in text, "expected license line in pyproject.toml"
+          if addition not in text:
+              pyproject.write_text(text.replace(marker, marker + addition, 1), encoding="utf-8")
+          PY
+          python -m pip install --upgrade build "wheel<0.46" twine
+          python -m build --wheel bindings/python --outdir dist
+          python -m wheel tags --remove --platform-tag "$platform_tag" dist/*.whl
+          ls -la dist/
+          if ls dist/*none-any.whl >/dev/null 2>&1; then
+            echo "Refusing to ship a py3-none-any wheel containing native binaries."
+            exit 1
+          fi
+          python - "$LIB_NAME" <<'PY'
+          import glob, sys, zipfile
+          from pathlib import Path
+
+          lib_name = sys.argv[1]
+          wheels = glob.glob("dist/*.whl")
+          assert len(wheels) == 1, f"expected 1 wheel, found {wheels}"
+          with zipfile.ZipFile(wheels[0]) as zf:
+              names = zf.namelist()
+          licence_files = sorted(p.name for p in Path("third_party/licences").glob("*.txt"))
+          assert licence_files, "expected third_party/licences/*.txt files in repository"
+          required = [
+              f"weavon/{lib_name}",
+              "LICENSE-MIT",
+              "LICENSE-APACHE",
+              "THIRD_PARTY_NOTICES.md",
+          ]
+          for fname in licence_files:
+              required.append(f"third_party/licences/{fname}")
+              required.append(f"weavon/third_party/licences/{fname}")
+          for req in required:
+              if not any(name == req or name.endswith(f"/{req}") for name in names):
+                  sys.exit(f"Built wheel {wheels[0]} is missing {req}")
+          print(f"Verified native library and {len(licence_files)} third-party license files inside {wheels[0]}")
+          PY
+          python -m twine check --strict dist/*.whl
+      - name: Smoke-test the built wheel in a clean environment
+        shell: bash
+        run: |
+          tmp_root="${RUNNER_TEMP:-/tmp}"
+          venv="$tmp_root/wheel-test"
+          rm -rf "$venv"
+          python -m venv "$venv"
+          venv_python="$venv/bin/python"
+          "$venv_python" -m pip install --no-index --find-links dist weavon
+          (
+            cd "$tmp_root"
+            unset WEAVON_LIB_PATH
+            "$venv_python" -c 'import weavon; from weavon import compat; assert weavon.__version__ == weavon.version(); html = weavon.convert("**hello**", "html", "markdown"); assert html.strip() == "<p><strong>hello</strong></p>", repr(html); full = compat.convert_text("# Hi", "html", extra_args=["--standalone"]); assert "<!DOCTYPE html>" in full; print(weavon.version(), html.strip())'
+          )
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: python-wheel-${{ matrix.target }}
+          path: dist/*.whl
+          if-no-files-found: error
+
   publish-pypi:
-    needs: [verify-version, build-python-wheels]
+    needs: [verify-version, build-python-wheels, build-python-wheels-linux]
     if: >-
       (github.event_name == 'workflow_dispatch' && inputs.pypi) ||
       (github.event_name == 'push' && github.ref_type == 'tag' && !contains(github.ref_name, '-') && vars.PUBLISH_PYPI == 'true')
@@ -381,14 +498,27 @@ jobs:
           pattern: python-wheel-*
           path: dist
           merge-multiple: true
-      - name: Validate all platform wheels
+      - name: Build source distribution and validate all PyPI artifacts
         run: |
-          python -m pip install --upgrade twine
+          cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md bindings/python/
+          cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md bindings/python/weavon/
+          mkdir -p bindings/python/third_party/licences bindings/python/weavon/third_party/licences
+          cp third_party/licences/*.txt bindings/python/third_party/licences/
+          cp third_party/licences/*.txt bindings/python/weavon/third_party/licences/
+          python - <<'PY'
+          from pathlib import Path
+
+          pyproject = Path("bindings/python/pyproject.toml")
+          text = pyproject.read_text(encoding="utf-8")
+          marker = 'license = "MIT OR Apache-2.0"\n'
+          addition = 'license-files = ["LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY_NOTICES.md", "third_party/licences/*.txt"]\n'
+          assert marker in text, "expected license line in pyproject.toml"
+          if addition not in text:
+              pyproject.write_text(text.replace(marker, marker + addition, 1), encoding="utf-8")
+          PY
+          python -m pip install --upgrade build twine
+          python -m build --sdist bindings/python --outdir dist
           ls -la dist/
-          if ls dist/*.tar.gz >/dev/null 2>&1; then
-            echo "Refusing to publish an sdist without native libweavon_c."
-            exit 1
-          fi
           if ls dist/*none-any.whl >/dev/null 2>&1; then
             echo "Refusing to publish an untagged py3-none-any wheel."
             exit 1
@@ -399,11 +529,42 @@ jobs:
             echo "Expected 5 platform wheels in dist/, found ${#wheels[@]}."
             exit 1
           fi
-          python -m twine check --strict dist/*.whl
+          sdists=(dist/*.tar.gz)
+          if (( ${#sdists[@]} != 1 )); then
+            echo "Expected 1 source distribution in dist/, found ${#sdists[@]}."
+            exit 1
+          fi
+          python - "${sdists[0]}" <<'PY'
+          import sys, tarfile
+          from pathlib import Path
+
+          sdist_path = sys.argv[1]
+          with tarfile.open(sdist_path, "r:gz") as tf:
+              names = tf.getnames()
+          licence_files = sorted(p.name for p in Path("third_party/licences").glob("*.txt"))
+          assert licence_files, "expected third_party/licences/*.txt files in repository"
+          required = [
+              "pyproject.toml",
+              "README.md",
+              "weavon/__init__.py",
+              "weavon/_ffi.py",
+              "LICENSE-MIT",
+              "LICENSE-APACHE",
+              "THIRD_PARTY_NOTICES.md",
+          ]
+          for fname in licence_files:
+              required.append(f"third_party/licences/{fname}")
+              required.append(f"weavon/third_party/licences/{fname}")
+          for req in required:
+              if not any(name == req or name.endswith(f"/{req}") for name in names):
+                  sys.exit(f"Built sdist {sdist_path} is missing {req}")
+          print(f"Verified sources and {len(licence_files)} third-party license files inside {sdist_path}")
+          PY
+          python -m twine check --strict dist/*.whl dist/*.tar.gz
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: python-dist
-          path: dist/*.whl
+          path: dist/*
           if-no-files-found: error
       - name: Publish to PyPI with Trusted Publishing
         if: env.DRY_RUN != 'true'

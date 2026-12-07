@@ -346,7 +346,20 @@ pub(super) fn read_syntax_definitions(
     settings: &Settings,
     context: &mut Context,
 ) -> Result<Vec<weavon::LoadedFile>> {
-    if settings.syntax_definitions.len() > weavon_highlight::MAX_DEFINITION_FILES {
+    read_syntax_definition_paths(
+        settings.syntax_definitions.iter().map(String::as_str),
+        context,
+    )
+}
+
+/// Reads and validates custom KDE XML syntax definition files from `paths`.
+#[cold]
+#[inline(never)]
+pub(crate) fn read_syntax_definition_paths<'a>(
+    paths: impl ExactSizeIterator<Item = &'a str>,
+    context: &mut Context,
+) -> Result<Vec<weavon::LoadedFile>> {
+    if paths.len() > weavon_highlight::MAX_DEFINITION_FILES {
         return Err(Error::SyntaxMap(
             weavon_data::wrap_u64(
                 "more than ",
@@ -356,9 +369,9 @@ pub(super) fn read_syntax_definitions(
             .into(),
         ));
     }
-    let mut files = Vec::with_capacity(settings.syntax_definitions.len());
+    let mut files = Vec::with_capacity(paths.len());
     let mut total_bytes: usize = 0;
-    for path in &settings.syntax_definitions {
+    for path in paths {
         let remaining = weavon_highlight::MAX_TOTAL_DEFINITION_BYTES.saturating_sub(total_bytes);
         let limit = weavon_highlight::MAX_DEFINITION_BYTES.min(remaining);
         let bytes = context
@@ -398,13 +411,15 @@ pub(super) fn read_syntax_definitions(
             ));
         }
         files.push(weavon::LoadedFile {
-            path: path.as_str().into(),
+            path: path.into(),
             bytes: bytes.into(),
         });
     }
-    weavon_highlight::Registry::new()
-        .add_definitions(files.iter().map(|file| (file.path.as_str(), &*file.bytes)))
-        .map_err(|e| Error::SyntaxMap(e.into()))?;
+    if !files.is_empty() {
+        weavon_highlight::Registry::new()
+            .add_definitions(files.iter().map(|file| (file.path.as_str(), &*file.bytes)))
+            .map_err(|e| Error::SyntaxMap(e.into()))?;
+    }
     Ok(files)
 }
 

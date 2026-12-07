@@ -423,3 +423,179 @@ fn preserves_nested_grid_tables_inside_containers_across_column_widths() {
         }
     }
 }
+
+#[test]
+fn formats_grid_tables_containing_code_blocks_and_multi_block_cells_idempotently() {
+    let cases = [
+        (
+            "fenced-c-code-blocks",
+            "\
++------------------+------------------+
+| Thread 1         | Thread 2         |
++==================+==================+
+| ```c             | ```c             |
+| int x = 1;       | int y = 2;       |
+| ```              | ```              |
++------------------+------------------+
+",
+        ),
+        (
+            "indented-code-blocks",
+            "\
++------------------+------------------+
+|     int x = 1;   |     int y = 2;   |
+|     return x;    |     return y;    |
++------------------+------------------+
+",
+        ),
+        (
+            "multi-block-para-and-code",
+            "\
++--------------------------+--------------------------+
+| Thread 1                 | Thread 2                 |
++==========================+==========================+
+| Write values:            | Read values:             |
+|                          |                          |
+| ```c                     | ```c                     |
+| atomic_store(&x, 1);     | r1 = atomic_load(&y);    |
+| atomic_store(&y, 1);     | r2 = atomic_load(&x);    |
+| ```                      | ```                      |
++--------------------------+--------------------------+
+",
+        ),
+        (
+            "wide-code-with-reference-link",
+            "\
++----------------------------------------------+----------------------------------------------+
+| ```c                                         | See [docs][ref].                             |
+| int very_long_variable_name = compute(a, b); |                                              |
+| ```                                          |                                              |
++----------------------------------------------+----------------------------------------------+
+
+[ref]: https://example.com
+",
+        ),
+        (
+            "narrow-code-with-reference-link",
+            "\
++-------------------+-------------------+
+| Thread 1          | Thread 2          |
++===================+===================+
+| ```c              | See [C11][c11].   |
+| int x = 1;        |                   |
+| ```               |                   |
++-------------------+-------------------+
+
+[c11]: https://en.cppreference.com/w/c
+",
+        ),
+        (
+            "wide-code-with-footnote-in-cell",
+            "\
++----------------------------------------------+----------------------------------------------+
+| ```c                                         | Thread 2[^fn1]                               |
+| int very_long_variable_name = compute(a, b); |                                              |
+| ```                                          |                                              |
++----------------------------------------------+----------------------------------------------+
+
+[^fn1]: Explained later.
+",
+        ),
+        (
+            "wide-code-with-footnote-in-caption",
+            "\
++----------------------------------------------+----------------------------------------------+
+| ```c                                         | ```c                                         |
+| int very_long_variable_name = compute(a, b); | int another_long_variable = compute(c, d);   |
+| ```                                          | ```                                          |
++----------------------------------------------+----------------------------------------------+
+
+: Caption with note[^1]
+
+[^1]: The note.
+",
+        ),
+        (
+            "wide-code-with-citation-locator",
+            "\
++----------------------------------------------+----------------------------------------------+
+| ```c                                         | As shown in [@smith2020, p. 3].              |
+| int very_long_variable_name = compute(a, b); |                                              |
+| ```                                          |                                              |
++----------------------------------------------+----------------------------------------------+
+",
+        ),
+        (
+            "wide-code-with-empty-span",
+            "\
++----------------------------------------------+----------------------------------------------+
+| ```c                                         | <span>hi</span>                              |
+| int very_long_variable_name = compute(a, b); |                                              |
+| ```                                          |                                              |
++----------------------------------------------+----------------------------------------------+
+",
+        ),
+        (
+            "grid-code-in-div-with-footnote",
+            "\
+::: {.columns}
++----------------------------------------------+----------------------------------------------+
+| ```c                                         | Note[^1]                                     |
+| int very_long_variable_name = compute(a, b); |                                              |
+| ```                                          |                                              |
++----------------------------------------------+----------------------------------------------+
+:::
+
+[^1]: Footnote inside div.
+",
+        ),
+        (
+            "grid-code-with-multiline-softbreak-and-reflink",
+            "\
++----------------------+----------------------+
+| ```c                 | See [the memory      |
+| int x = 1;           | model][mm] for more. |
+| ```                  |                      |
++----------------------+----------------------+
+
+[mm]: https://example.com
+",
+        ),
+        (
+            "grid-code-in-blockquote-with-reflink",
+            "\
+> +----------------------------------------------+----------------------------------------------+
+> | ```c                                         | See [docs][ref].                             |
+> | int very_long_variable_name = compute(a, b); |                                              |
+> | ```                                          |                                              |
+> +----------------------------------------------+----------------------------------------------+
+>
+> [ref]: https://example.com
+",
+        ),
+    ];
+
+    for wrap in [
+        WrapOption::WrapPreserve,
+        WrapOption::WrapAuto,
+        WrapOption::WrapNone,
+    ] {
+        let options = FmtOptions {
+            columns: 80,
+            wrap,
+            verify_ast: true,
+        };
+        for (name, sample) in cases {
+            let first = format_markdown(sample, &options, &mut native())
+                .unwrap_or_else(|e| panic!("{name} ({wrap:?}) failed: {e}"));
+            let second = format_markdown(&first.formatted, &options, &mut native())
+                .unwrap_or_else(|e| panic!("{name} ({wrap:?}) second pass failed: {e}"));
+            assert!(
+                !second.changed,
+                "{name} ({wrap:?}) not idempotent:\n--- first ---\n{}\n--- second ---\n{}",
+                first.formatted, second.formatted
+            );
+            assert_eq!(second.formatted, first.formatted, "{name} ({wrap:?})");
+        }
+    }
+}

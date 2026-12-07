@@ -51,6 +51,7 @@ pub const UNSAFE_KEYS: &[&str] = &[
     "template",
     "css",
     "include-in-header",
+    "syntax-definitions",
 ];
 
 /// The template variables that put raw text in the output, for example a
@@ -72,7 +73,7 @@ pub const EMBEDDED_PDF_ENGINE: &str = "embedded";
 
 /// The top-level keys of a project file for the "did you mean?" warning.
 /// The list has the native keys and the keys of a Pandoc defaults file.
-const KNOWN_KEYS: &str = "from reader to writer standalone output-file output-dir title author chapters targets search pdf-preset pdf-standard pdf-fallback docx-live-fields columns wrap clean main-content base-url diagnostics filter-api jobs keep-going emit-llms-txt optimize-assets optimize_assets max-image-width max_image_width csl reference-doc bibliography filters lua-filters metadata variables profiles input-file input-files template toc table-of-contents toc-depth number-sections number-offset citeproc cite-method data-dir metadata-file metadata-files file-scope sandbox shift-heading-level-by indented-code-classes default-image-extension preserve-tabs tab-stop track-changes extract-media resource-path abbreviations include-in-header include-before-body include-after-body highlight-style syntax-highlighting syntax-definitions html-math-method top-level-division eol dpi ascii self-contained embed-resources pdf-engine pdf-engine-opts verbosity log-file fail-if-warnings reference-links reference-location markdown-headings list-tables epub-cover-image epub-metadata epub-fonts epub-chapter-level epub-subdirectory ipynb-output request-headers no-check-certificate strip-comments split-level chunk-template email-obfuscation identifier-prefix title-prefix section-divs html-q-tags css incremental slide-level";
+const KNOWN_KEYS: &str = "from reader to writer standalone output-file output-dir title author chapters targets search pdf-preset pdf-standard pdf-fallback docx-live-fields columns wrap clean main-content base-url diagnostics filter-api jobs keep-going emit-llms-txt optimize-assets optimize_assets max-image-width max_image_width csl reference-doc bibliography filters lua-filters metadata variables profiles input-file input-files template toc table-of-contents toc-depth number-sections number-offset citeproc cite-method data-dir metadata-file metadata-files file-scope sandbox shift-heading-level-by indented-code-classes default-image-extension preserve-tabs tab-stop track-changes extract-media resource-path abbreviations include-in-header include-before-body include-after-body highlight-style syntax-highlighting syntax-definition syntax-definitions syntax_definitions html-math-method top-level-division eol dpi ascii self-contained embed-resources pdf-engine pdf-engine-opts verbosity log-file fail-if-warnings reference-links reference-location markdown-headings list-tables epub-cover-image epub-metadata epub-fonts epub-chapter-level epub-subdirectory ipynb-output request-headers no-check-certificate strip-comments split-level chunk-template email-obfuscation identifier-prefix title-prefix section-divs html-q-tags css incremental slide-level";
 
 /// The source of one setting.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +127,8 @@ pub struct TargetConfig {
     pub toc: Option<bool>,
     /// Optional section numbering toggle for this target.
     pub number_sections: Option<bool>,
+    /// Custom KDE XML syntax definition files for this target (`syntax-definitions`).
+    pub syntax_definitions: Vec<String>,
 }
 
 /// The effective settings of a project file and a profile.
@@ -169,6 +172,8 @@ pub struct ResolvedConfig {
     pub css: Vec<String>,
     /// Project-level custom template (`template`).
     pub template: Option<String>,
+    /// Custom KDE XML syntax definition files (`syntax-definitions` / `syntax_definitions`).
+    pub syntax_definitions: Vec<String>,
     /// The line width (`columns`).
     pub columns: Option<usize>,
     /// The line wrapping: `auto`, `none` or `preserve` (`wrap`).
@@ -268,6 +273,14 @@ impl ResolvedConfig {
             ),
             ("include-in-header", !self.include_in_header.is_empty()),
             (
+                "syntax-definitions",
+                !self.syntax_definitions.is_empty()
+                    || self
+                        .targets
+                        .iter()
+                        .any(|target| !target.syntax_definitions.is_empty()),
+            ),
+            (
                 "pdf-engine",
                 self.pdf_engine
                     .as_deref()
@@ -300,9 +313,10 @@ impl ResolvedConfig {
     pub fn restrict_book_targets(&mut self) {
         self.template = None;
         self.css.clear();
+        self.syntax_definitions.clear();
         let mut origins = BTreeMap::new();
         for (k, v) in std::mem::take(&mut self.origins) {
-            if k != "template" && k != "css" {
+            if k != "template" && k != "css" && k != "syntax-definitions" {
                 origins.insert(k, v);
             }
         }
@@ -312,6 +326,7 @@ impl ResolvedConfig {
             target.css.clear();
             target.template = None;
             target.reference_doc = None;
+            target.syntax_definitions.clear();
         }
     }
 }
@@ -562,6 +577,7 @@ fn resolve_paths(config: &mut ResolvedConfig, dir: &str) {
         .bibliography
         .iter_mut()
         .chain(config.include_in_header.iter_mut())
+        .chain(config.syntax_definitions.iter_mut())
         .chain(config.lua_filters.iter_mut())
         .chain(config.chapters.iter_mut())
         .for_each(resolve);
@@ -574,6 +590,7 @@ fn resolve_paths(config: &mut ResolvedConfig, dir: &str) {
             resolve(ref_doc);
         }
         target.css.iter_mut().for_each(resolve_css);
+        target.syntax_definitions.iter_mut().for_each(resolve);
     }
     config
         .filters
@@ -709,6 +726,7 @@ const TARGET_KEYS: &[&str] = &[
     "reference-doc",
     "toc",
     "number-sections",
+    "syntax-definitions",
 ];
 
 /// Parses `targets` as either a list (`[pdf, epub, docx, html]`) or a map
@@ -806,6 +824,9 @@ fn parse_target_body(
             "reference-doc" => cfg.reference_doc = Some(text(path, &full_key, v_node)?),
             "toc" | "table-of-contents" => cfg.toc = Some(flag(path, &full_key, v_node)?),
             "number-sections" => cfg.number_sections = Some(flag(path, &full_key, v_node)?),
+            "syntax-definitions" | "syntax_definitions" | "syntax-definition" => {
+                cfg.syntax_definitions = texts(path, &full_key, v_node)?;
+            }
             _ => {
                 let mut warning = format!(
                     "{path}: line {}: unknown key `{full_key}`",
@@ -898,6 +919,10 @@ fn apply(
         "template" => {
             config.template = Some(text(path, key, node)?);
             key
+        }
+        "syntax-definitions" | "syntax_definitions" | "syntax-definition" => {
+            config.syntax_definitions = texts(path, key, node)?;
+            "syntax-definitions"
         }
         "columns" => {
             config.columns = Some(count(path, key, node)?);
@@ -1086,6 +1111,7 @@ pub fn format_resolved_config(cfg: &ResolvedConfig) -> String {
         ("chapters", &cfg.chapters),
         ("bibliography", &cfg.bibliography),
         ("include-in-header", &cfg.include_in_header),
+        ("syntax-definitions", &cfg.syntax_definitions),
         ("filters", &cfg.filters),
         ("lua-filters", &cfg.lua_filters),
     ] {

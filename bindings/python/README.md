@@ -12,7 +12,7 @@ Install the prebuilt wheel from PyPI. Wheels bundle `libweavon_c` for macOS, Lin
 pip install weavon
 ```
 
-The Linux wheels are `manylinux_2_35` wheels. They need glibc 2.35 or newer, for example Ubuntu 22.04 or Debian 12 and newer. On an older Linux system, build the C library from source as the next section shows.
+The Linux wheels are `manylinux_2_28` wheels. They work on glibc 2.28 or newer, including Debian 10+, Ubuntu 20.04+, and RHEL 8+ / AlmaLinux 8+. On other Linux systems (such as Alpine/musl) or unsupported platforms, PyPI also provides a source distribution (`sdist`) that pairs with a locally built `libweavon_c` library as the next section shows.
 
 ### Build from source
 

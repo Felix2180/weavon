@@ -22,7 +22,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use weavon_ast::SortCold as _;
 use weavon_ast::source::{NodeKind, NodeRef, SourceSpan, for_each_node};
-use weavon_ast::{Attr, Block, Inline, Pandoc};
+use weavon_ast::{Attr, Block, Caption, Inline, MathType, Pandoc};
 use weavon_core::diagnostics::SARIF_SCHEMA;
 use weavon_core::{
     ByteSpan, Context, Diagnostic, FileId, PathKind, ProgressEvent, SourceMap, SpanTable, Stage,
@@ -275,8 +275,108 @@ pub struct LintOptions {
     pub check_local_files: bool,
     /// The known citation keys (`W009`). `None` turns the rule off.
     pub known_citations: Option<BTreeSet<String>>,
+    /// Additional element identifiers defined in sibling documents or book
+    /// chapters, accepted by fragment links (`W005`) and cross-references
+    /// (`W008`).
+    pub known_targets: BTreeSet<String>,
     /// The rule codes to skip, for example `W007`.
     pub disabled_rules: BTreeSet<String>,
+}
+
+/// Collects all element identifiers defined in `doc`, including explicit and
+/// auto-generated `Attr.id` values, `{#tbl:...}` table caption labels, and
+/// `{#eq:...}` display equation labels.
+pub fn collect_document_ids(doc: &Pandoc) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
+    for_each_node(&doc.blocks, &mut |_, node| {
+        match node {
+            NodeRef::Block(block) => match block {
+                Block::CodeBlock(b) if !b.0.id.is_empty() => {
+                    ids.insert(b.0.id.to_string());
+                }
+                Block::Header(b) if !b.1.id.is_empty() => {
+                    ids.insert(b.1.id.to_string());
+                }
+                Block::Table(table) => {
+                    if !table.attr.id.is_empty() {
+                        ids.insert(table.attr.id.to_string());
+                    } else if let Some(cap_id) = caption_label(&table.caption, "tbl:") {
+                        ids.insert(cap_id.to_owned());
+                    }
+                }
+                Block::Figure(b) if !b.0.id.is_empty() => {
+                    ids.insert(b.0.id.to_string());
+                }
+                Block::Div(b) if !b.0.id.is_empty() => {
+                    ids.insert(b.0.id.to_string());
+                }
+                Block::Para(inlines) | Block::Plain(inlines) => {
+                    ids.extend(equation_labels(inlines));
+                }
+                _ => {}
+            },
+            NodeRef::Inline(inline) => match inline {
+                Inline::Span(b) if !b.0.id.is_empty() => {
+                    ids.insert(b.0.id.to_string());
+                }
+                Inline::Link(b) if !b.0.id.is_empty() => {
+                    ids.insert(b.0.id.to_string());
+                }
+                Inline::Image(b) if !b.0.id.is_empty() => {
+                    ids.insert(b.0.id.to_string());
+                }
+                Inline::Code(b) if !b.0.id.is_empty() => {
+                    ids.insert(b.0.id.to_string());
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        true
+    });
+    ids
+}
+
+/// Extracts a trailing `{#prefix...}` label from a table caption.
+fn caption_label<'a>(caption: &'a Caption, prefix: &str) -> Option<&'a str> {
+    let (Block::Plain(inlines) | Block::Para(inlines)) = caption.long.last()? else {
+        return None;
+    };
+    let Inline::Str(last) = inlines.last()? else {
+        return None;
+    };
+    last.strip_prefix("{#")
+        .and_then(|rest| rest.strip_suffix('}'))
+        .filter(|id| id.starts_with(prefix) && !id.contains(char::is_whitespace))
+}
+
+/// Extracts `{#eq:...}` labels trailing display equations in `inlines`.
+fn equation_labels(inlines: &[Inline]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (idx, inline) in inlines.iter().enumerate() {
+        if !matches!(inline, Inline::Math(MathType::DisplayMath, _)) {
+            continue;
+        }
+        let mut cursor = idx + 1;
+        while matches!(inlines.get(cursor), Some(Inline::Space | Inline::SoftBreak)) {
+            cursor += 1;
+        }
+        let mut text = String::new();
+        while let Some(Inline::Str(part)) = inlines.get(cursor) {
+            text.push_str(part);
+            cursor += 1;
+            if text.ends_with('}') {
+                break;
+            }
+        }
+        if let Some(id) = text.strip_prefix("{#").and_then(|s| s.strip_suffix('}'))
+            && id.starts_with("eq:")
+            && !id.contains(char::is_whitespace)
+        {
+            out.push(id.to_owned());
+        }
+    }
+    out
 }
 
 /// Checks a document and returns the diagnostics in rule order and then
@@ -393,6 +493,11 @@ fn collect(
                 }
                 Block::Table(table) => {
                     id(&mut facts, &table.attr, "table");
+                    if table.attr.id.is_empty()
+                        && let Some(cap_id) = caption_label(&table.caption, "tbl:")
+                    {
+                        facts.ids.push((cap_id.to_owned(), "table", span()));
+                    }
                     facts.tables += 1;
                     if table.head.rows.is_empty() {
                         facts.headless_tables.push((facts.tables, span()));
@@ -400,6 +505,11 @@ fn collect(
                 }
                 Block::Figure(b) => id(&mut facts, &b.0, "figure"),
                 Block::Div(b) => id(&mut facts, &b.0, "div"),
+                Block::Para(inlines) | Block::Plain(inlines) => {
+                    for eq_id in equation_labels(inlines) {
+                        facts.ids.push((eq_id, "equation", span()));
+                    }
+                }
                 _ => {}
             },
             NodeRef::Inline(inline) => match inline {
@@ -662,7 +772,8 @@ impl Linter<'_> {
         if !self.enabled("W005") {
             return;
         }
-        let ids: HashSet<&str> = facts.ids.iter().map(|(id, _, _)| id.as_str()).collect();
+        let mut ids: HashSet<&str> = facts.ids.iter().map(|(id, _, _)| id.as_str()).collect();
+        ids.extend(self.options.known_targets.iter().map(String::as_str));
         for (_, _, url, exact) in &facts.links {
             let Some(fragment) = url.strip_prefix('#') else {
                 continue;
@@ -766,7 +877,8 @@ impl Linter<'_> {
         if !self.enabled("W008") {
             return;
         }
-        let ids: HashSet<&str> = facts.ids.iter().map(|(id, _, _)| id.as_str()).collect();
+        let mut ids: HashSet<&str> = facts.ids.iter().map(|(id, _, _)| id.as_str()).collect();
+        ids.extend(self.options.known_targets.iter().map(String::as_str));
         let mut reported = HashSet::new();
         for (id, exact) in &facts.citations {
             let Some((_, target)) = crossref_target(id) else {

@@ -1,23 +1,31 @@
 //! `weavon lint`: document checks (ADR 34 item 9).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
 use weavon::ast::SortCold as _;
 
 use weavon::lint::{
-    LintOptions, is_known_rule, lint_document, parse_error_line_col, render_lint_sarif,
+    LintOptions, collect_document_ids, is_known_rule, lint_document, parse_error_line_col,
+    render_lint_sarif,
 };
 use weavon::{
-    ByteSpan, Diagnostic, DiagnosticFormat, FileId, Result, Severity, SourceMap, WEAVON_VERSION,
-    render_human, render_json,
+    ByteSpan, Context, Diagnostic, DiagnosticFormat, FileId, Host as _, Result, Severity,
+    SourceMap, WEAVON_VERSION, render_human, render_json,
 };
 
 use super::args::{Arg, Args};
 use super::document::{
-    LoadOptions, is_stdin, load_bytes, native_context, read_bytes, write_output,
+    LoadOptions, Loaded, is_stdin, load_bytes, native_context, read_bytes, write_output,
 };
 
-const KNOWN: &str = "from diagnostics disable no-check-files fail-on help";
+const KNOWN: &str = "from diagnostics disable no-check-files fail-on config no-config help";
+
+/// Maximum sibling book chapters scanned for cross-chapter target resolution.
+const MAX_BOOK_CHAPTERS: usize = 256;
+
+/// Maximum cumulative bytes read from sibling book chapters during lint.
+const MAX_SIBLING_CHAPTER_BYTES: usize = 32 << 20;
 
 /// The lowest severity that gives exit code 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,11 +53,18 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let mut disabled = BTreeSet::new();
     let mut check_files = true;
     let mut fail_on = FailOn::Warning;
+    let mut config_path = None;
+    let mut no_config = false;
     let mut inputs = Vec::new();
     while let Some(arg) = args.next_arg() {
         match arg {
             Arg::Option(name, value) => match name.as_str() {
                 "-f" | "--from" => from = Some(args.value(&name, value)?),
+                "--config" => config_path = Some(args.value(&name, value)?),
+                "--no-config" => {
+                    args.flag(&name, value)?;
+                    no_config = true;
+                }
                 "--diagnostics" => {
                     let value = args.value(&name, value)?;
                     format = DiagnosticFormat::parse(&value).ok_or_else(|| {
@@ -99,8 +114,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     if inputs.is_empty() {
         inputs.push("-".to_owned());
     }
-    let mut sources = SourceMap::new();
-    let mut findings = Vec::new();
+    let mut prepared = Vec::with_capacity(inputs.len());
     for input in &inputs {
         let mut context = native_context();
         // Suppress raw reader warnings (such as Duplicate identifier) on stderr
@@ -121,14 +135,59 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         };
         match load_bytes(&bytes, file_name, &load_options, &mut context) {
             Ok(loaded) => {
+                let ids = collect_document_ids(&loaded.doc);
+                prepared.push(PreparedInput::Loaded {
+                    input: input.clone(),
+                    loaded: Box::new(loaded),
+                    context: Box::new(context),
+                    ids,
+                });
+            }
+            Err(err @ weavon::Error::Parse(_)) => {
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                prepared.push(PreparedInput::ParseError {
+                    input: input.clone(),
+                    text,
+                    message: err.to_string(),
+                });
+            }
+            Err(err) => return Err(err),
+        }
+    }
+
+    let book_targets = if no_config {
+        BTreeSet::new()
+    } else {
+        collect_book_chapter_targets(config_path.as_deref(), from.as_deref(), &inputs)?
+    };
+
+    let mut sources = SourceMap::new();
+    let mut findings = Vec::new();
+    for idx in 0..prepared.len() {
+        let mut known_targets = book_targets.clone();
+        for (other_idx, item) in prepared.iter().enumerate() {
+            if other_idx != idx
+                && let PreparedInput::Loaded { ids, .. } = item
+            {
+                known_targets.extend(ids.iter().cloned());
+            }
+        }
+        match &mut prepared[idx] {
+            PreparedInput::Loaded {
+                input,
+                loaded,
+                context,
+                ..
+            } => {
                 let options = LintOptions {
                     base_dir: parent_dir(input),
                     check_local_files: check_files,
                     known_citations: None,
+                    known_targets,
                     disabled_rules: disabled.clone(),
                 };
                 let diagnostics =
-                    lint_document(&loaded.doc, loaded.text.as_deref(), &options, &mut context);
+                    lint_document(&loaded.doc, loaded.text.as_deref(), &options, context);
                 let file = loaded.text.as_ref().map(|text| {
                     let name = if input == "-" { "<stdin>" } else { input };
                     sources.add_file(name, text.as_str())
@@ -138,18 +197,19 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                     diagnostic
                 }));
             }
-            Err(err @ weavon::Error::Parse(_)) => {
-                let text = String::from_utf8_lossy(&bytes).into_owned();
+            PreparedInput::ParseError {
+                input,
+                text,
+                message,
+            } => {
                 let name = if input == "-" { "<stdin>" } else { input };
-                let file = sources.add_file(name, &text);
-                let message = err.to_string();
+                let file = sources.add_file(name, text.as_str());
                 let mut diagnostic = Diagnostic::error("E_PARSE", message.clone());
-                if let Some(span) = span_from_error_message(&message, &text, file) {
+                if let Some(span) = span_from_error_message(message, text, file) {
                     diagnostic = diagnostic.with_span(span);
                 }
                 findings.push(diagnostic);
             }
-            Err(err) => return Err(err),
         }
     }
     // Sort findings deterministically by (file, start byte / line+col, end byte, code).
@@ -233,4 +293,123 @@ fn parent_dir(input: &str) -> Option<String> {
         Some(end) => input[..end].to_owned(),
         None => ".".to_owned(),
     })
+}
+
+enum PreparedInput {
+    Loaded {
+        input: String,
+        loaded: Box<Loaded>,
+        context: Box<Context>,
+        ids: BTreeSet<String>,
+    },
+    ParseError {
+        input: String,
+        text: String,
+        message: String,
+    },
+}
+
+/// Strips extensions that read external files or rewrite cross-references so
+/// sibling chapter target discovery stays bounded and side-effect free.
+fn safe_sibling_format(spec: &str) -> String {
+    let stripped = weavon::config::strip_charts(&weavon::config::strip_include(spec));
+    let start = stripped.find(['+', '-']).unwrap_or(stripped.len());
+    let mut out = stripped[..start].to_owned();
+    let mut rest = &stripped[start..];
+    while let Some(sign) = rest.chars().next() {
+        let tail = &rest[1..];
+        let end = tail.find(['+', '-']).unwrap_or(tail.len());
+        let (name, next) = tail.split_at(end);
+        rest = next;
+        if !(sign == '+' && name.eq_ignore_ascii_case("x_crossref")) {
+            out.push(sign);
+            out.push_str(name);
+        }
+    }
+    out
+}
+
+/// Discovers sibling book chapters declared in `weavon.yaml` (or `--config`)
+/// and collects their element identifiers for cross-chapter reference checks.
+///
+/// Strictly confines reads to regular files inside the project root and bounds
+/// both chapter count and cumulative bytes read.
+fn collect_book_chapter_targets(
+    explicit_config: Option<&str>,
+    from: Option<&str>,
+    inputs: &[String],
+) -> Result<BTreeSet<String>> {
+    let file_inputs: Vec<String> = inputs
+        .iter()
+        .filter(|path| !is_stdin(Some(path.as_str())))
+        .cloned()
+        .collect();
+    if file_inputs.is_empty() && explicit_config.is_none() {
+        return Ok(BTreeSet::new());
+    }
+    let native = crate::native::NativeSettings {
+        config: explicit_config.map(str::to_owned),
+        ..Default::default()
+    };
+    let mut host = weavon::NativeHost;
+    let loaded_config = match crate::native::config::load(&native, false, &file_inputs, &mut host) {
+        Ok(cfg) => cfg,
+        Err(err) if explicit_config.is_some() => return Err(err),
+        Err(_) => return Ok(BTreeSet::new()),
+    };
+    let Some((config, _trusted)) = loaded_config else {
+        return Ok(BTreeSet::new());
+    };
+    if config.chapters.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let project_dir = config
+        .config_path
+        .as_deref()
+        .map(crate::native::config::parent_folder)
+        .unwrap_or_else(|| ".".to_owned());
+    let Ok(canonical_project_root) = std::fs::canonicalize(&project_dir) else {
+        return Ok(BTreeSet::new());
+    };
+
+    let mut seen_canonical: HashSet<PathBuf> = file_inputs
+        .iter()
+        .filter_map(|path| std::fs::canonicalize(path).ok())
+        .collect();
+
+    let sibling_load = LoadOptions {
+        from: from.map(safe_sibling_format),
+        ..LoadOptions::default()
+    };
+    let mut targets = BTreeSet::new();
+    let mut remaining_bytes = MAX_SIBLING_CHAPTER_BYTES;
+
+    for chapter in config.chapters.iter().take(MAX_BOOK_CHAPTERS) {
+        if remaining_bytes == 0 {
+            break;
+        }
+        let Ok(canonical) = std::fs::canonicalize(Path::new(chapter)) else {
+            continue;
+        };
+        if !canonical.starts_with(&canonical_project_root) {
+            continue;
+        }
+        if !seen_canonical.insert(canonical.clone()) {
+            continue;
+        }
+        let mut context = native_context();
+        context.set_show_messages(false);
+        let per_file_limit = usize::try_from(context.limits.max_input_size)
+            .unwrap_or(remaining_bytes)
+            .min(remaining_bytes);
+        let canonical_str = canonical.to_string_lossy();
+        let Ok(bytes) = host.read_regular_file(&canonical_str, Some(per_file_limit)) else {
+            continue;
+        };
+        remaining_bytes = remaining_bytes.saturating_sub(bytes.len());
+        if let Ok(loaded) = load_bytes(&bytes, chapter, &sibling_load, &mut context) {
+            targets.extend(collect_document_ids(&loaded.doc));
+        }
+    }
+    Ok(targets)
 }

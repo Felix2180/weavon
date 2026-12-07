@@ -18,6 +18,7 @@ pub use input::{decode, expand_tabs, format_from_extension};
 pub(crate) use metadata::yaml_references;
 #[cfg(feature = "lua")]
 pub(crate) use metadata::{run_lua_citeproc, with_lua_citation_hooks};
+pub(crate) use resources::read_syntax_definition_paths;
 pub use resources::{
     SandboxHost, check_highlight_style, data_file, data_path, print_highlight_style,
     resource_candidates,

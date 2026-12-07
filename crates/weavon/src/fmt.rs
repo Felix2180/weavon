@@ -109,7 +109,7 @@ pub fn format_markdown(
         blocks: body.blocks,
     };
     let has_alerts = text.contains("[!");
-    prepare_blocks_for_round_trip(
+    let rebalanced_tables = prepare_blocks_for_round_trip(
         &mut body,
         &parts.body,
         &body_spans,
@@ -141,6 +141,10 @@ pub fn format_markdown(
         let mut actual = normalized(again, normalize_breaks);
         normalize_pipe_table_widths(&mut expected, &doc_spans, &text);
         normalize_pipe_table_widths(&mut actual, &again_spans, &formatted);
+        if !rebalanced_tables.is_empty() {
+            normalize_rebalanced_table_widths(&mut expected, &rebalanced_tables);
+            normalize_rebalanced_table_widths(&mut actual, &rebalanced_tables);
+        }
         if expected != actual {
             let detail = describe_ast_mismatch(&expected, &actual, &text, &reader_options, context);
             let message = format!(
@@ -169,25 +173,27 @@ fn prepare_blocks_for_round_trip(
     writer_options: &WriterOptions,
     reader_options: &ReaderOptions,
     context: &Context,
-) -> Result<()> {
+) -> Result<Vec<usize>> {
+    let original_tables = collect_tables_in_order(&doc.blocks);
     preserve_empty_spans(doc);
     restore_citation_spaces(doc);
-    prefer_pipe_tables(
+    fence_plain_code_blocks(doc);
+    let rebalanced = prefer_pipe_tables(
         doc,
+        &original_tables,
         body_source,
         body_spans,
         writer_options,
         reader_options,
         context,
     )?;
-    fence_plain_code_blocks(doc);
     preserve_example_lists(doc, writer_options, context)?;
     fence_raw_blocks(doc, writer_options, reader_options, context)?;
     if preserve_alerts {
         preserve_callouts(doc, writer_options, context)?;
     }
     separate_adjacent_raw_blocks(&mut doc.blocks);
-    Ok(())
+    Ok(rebalanced)
 }
 
 fn preserve_empty_spans(doc: &mut Pandoc) {
@@ -429,15 +435,77 @@ fn strip_grid_table_prefixes(raw: &str, quote_depth: usize) -> String {
     lines.join("\n")
 }
 
+fn collect_tables_in_order(blocks: &[Block]) -> Vec<Block> {
+    fn visit(blocks: &[Block], out: &mut Vec<Block>) {
+        for block in blocks {
+            match block {
+                Block::Table(_) => out.push(block.clone()),
+                Block::BlockQuote(children) => visit(children, out),
+                Block::Div(b) => visit(&b.1, out),
+                Block::BulletList(items) => {
+                    for item in items {
+                        visit(item, out);
+                    }
+                }
+                Block::OrderedList(b) => {
+                    for item in &b.1 {
+                        visit(item, out);
+                    }
+                }
+                Block::DefinitionList(items) => {
+                    for (_, defs) in items {
+                        for def in defs {
+                            visit(def, out);
+                        }
+                    }
+                }
+                Block::Figure(b) => visit(&b.2, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    visit(blocks, &mut out);
+    out
+}
+
+fn clear_doc_table_widths(mut doc: Pandoc) -> Pandoc {
+    walk_blocks_mut(&mut doc, |block| {
+        if let Block::Table(table) = block {
+            for spec in &mut table.col_specs {
+                spec.width = ColWidth::ColWidthDefault;
+            }
+        }
+    });
+    doc
+}
+
+fn block_has_note(block: &Block) -> bool {
+    let mut found = false;
+    let mut doc = Pandoc {
+        meta: Meta::default(),
+        blocks: vec![block.clone()],
+    };
+    walk_inlines_mut(&mut doc, |inline| {
+        if matches!(inline, Inline::Note(_)) {
+            found = true;
+        }
+    });
+    found
+}
+
 fn prefer_pipe_tables(
     doc: &mut Pandoc,
+    original_tables: &[Block],
     body_source: &str,
     body_spans: &weavon_core::SpanTable,
     writer_options: &WriterOptions,
     reader_options: &ReaderOptions,
     context: &Context,
-) -> Result<()> {
+) -> Result<Vec<usize>> {
     let mut failure = None;
+    let mut rebalanced = Vec::new();
+    let mut table_ordinal = 0usize;
     let mut path = Vec::new();
     walk_blocks_with_paths(
         &mut doc.blocks,
@@ -450,6 +518,8 @@ fn prefer_pipe_tables(
             let Block::Table(table) = block else {
                 return;
             };
+            let current_ordinal = table_ordinal;
+            table_ordinal += 1;
             let slice = body_spans
                 .get(node_path)
                 .and_then(|span| span.slice(body_source));
@@ -462,6 +532,10 @@ fn prefer_pipe_tables(
             // Preserve explicit grid tables verbatim when the writer's column width
             // or wrapping would alter their explicit column widths or soft breaks.
             if let Some(raw) = slice.filter(|s| is_grid_table_source(s)) {
+                let orig_block = original_tables
+                    .get(current_ordinal)
+                    .cloned()
+                    .unwrap_or_else(|| block.clone());
                 let sub = Pandoc {
                     meta: Meta::default(),
                     blocks: vec![block.clone()],
@@ -482,7 +556,13 @@ fn prefer_pipe_tables(
                 let round_tripped =
                     weavon_markdown::read_markdown(&written, "", reader_options, &mut re_read_ctx);
                 let normalize_breaks = writer_options.wrap_text != WrapOption::WrapPreserve;
-                let expected = normalized(sub, normalize_breaks);
+                let expected = normalized(
+                    Pandoc {
+                        meta: Meta::default(),
+                        blocks: vec![orig_block],
+                    },
+                    normalize_breaks,
+                );
                 let matches = match round_tripped {
                     Ok(parsed) => normalized(parsed, normalize_breaks) == expected,
                     Err(err @ (Error::Cancelled | Error::Timeout)) => {
@@ -509,12 +589,113 @@ fn prefer_pipe_tables(
                     };
                     if preserved_ok {
                         *block = Block::raw_block(Format::new("markdown"), preserved.into());
+                    } else {
+                        // Raw preservation failed (for example, the table contains
+                        // footnotes or reference links defined outside the table).
+                        // Rebalance column widths to natural widths so code blocks
+                        // and expanded inline links format without spurious line
+                        // wrapping, and verify exact AST equivalence modulo widths.
+                        let mut default_block = block.clone();
+                        if let Block::Table(default_table) = &mut default_block {
+                            for spec in &mut default_table.col_specs {
+                                spec.width = ColWidth::ColWidthDefault;
+                            }
+                        }
+                        let default_sub = Pandoc {
+                            meta: Meta::default(),
+                            blocks: vec![default_block],
+                        };
+                        let mut default_trial = child_context(context);
+                        let default_written =
+                            match weavon_markdown_writer::write_round_trip_markdown(
+                                &default_sub,
+                                writer_options,
+                                &mut default_trial,
+                            ) {
+                                Ok(text) => text,
+                                Err(err) => {
+                                    failure = Some(err);
+                                    return;
+                                }
+                            };
+                        let expected_no_widths = clear_doc_table_widths(expected);
+                        let mut default_read_ctx = child_context(context);
+                        let default_ok = match weavon_markdown::read_markdown(
+                            &default_written,
+                            "",
+                            reader_options,
+                            &mut default_read_ctx,
+                        ) {
+                            Ok(parsed) => {
+                                clear_doc_table_widths(normalized(parsed, normalize_breaks))
+                                    == expected_no_widths
+                            }
+                            Err(err @ (Error::Cancelled | Error::Timeout)) => {
+                                failure = Some(err);
+                                return;
+                            }
+                            Err(_) => false,
+                        };
+                        if default_ok {
+                            if let Block::Table(table) = block {
+                                for spec in &mut table.col_specs {
+                                    spec.width = ColWidth::ColWidthDefault;
+                                }
+                            }
+                            rebalanced.push(current_ordinal);
+                        } else if !block_has_note(block) {
+                            // Under `wrap=preserve`, widening the column budget for
+                            // this grid table prevents spurious line wrapping of
+                            // expanded inline links alongside wide code blocks.
+                            let mut wide_opts = writer_options.clone();
+                            wide_opts.columns = wide_opts.columns.max(10_000);
+                            let mut wide_trial = child_context(context);
+                            let wide_written =
+                                match weavon_markdown_writer::write_round_trip_markdown(
+                                    &default_sub,
+                                    &wide_opts,
+                                    &mut wide_trial,
+                                ) {
+                                    Ok(text) => text,
+                                    Err(err) => {
+                                        failure = Some(err);
+                                        return;
+                                    }
+                                };
+                            let mut wide_read_ctx = child_context(context);
+                            let wide_ok = match weavon_markdown::read_markdown(
+                                &wide_written,
+                                "",
+                                reader_options,
+                                &mut wide_read_ctx,
+                            ) {
+                                Ok(parsed) => {
+                                    clear_doc_table_widths(normalized(parsed, normalize_breaks))
+                                        == expected_no_widths
+                                }
+                                Err(err @ (Error::Cancelled | Error::Timeout)) => {
+                                    failure = Some(err);
+                                    return;
+                                }
+                                Err(_) => false,
+                            };
+                            if wide_ok {
+                                *block = Block::raw_block(
+                                    Format::new("markdown"),
+                                    wide_written.trim_end_matches('\n').into(),
+                                );
+                                rebalanced.push(current_ordinal);
+                            }
+                        }
                     }
                 }
             }
         },
     );
-    failure.map_or(Ok(()), Err)
+    match failure {
+        Some(err) => Err(err),
+        None => Ok(rebalanced),
+    }
 }
 
 fn fence_plain_code_blocks(doc: &mut Pandoc) {
@@ -1015,6 +1196,23 @@ fn normalize_pipe_table_widths(doc: &mut Pandoc, spans: &weavon_core::SpanTable,
             for spec in &mut table.col_specs {
                 spec.width = ColWidth::ColWidthDefault;
             }
+        }
+    });
+}
+
+/// Normalizes column widths on grid tables whose widths were explicitly
+/// rebalanced to fit code blocks, footnotes, or expanded reference links.
+fn normalize_rebalanced_table_widths(doc: &mut Pandoc, rebalanced: &[usize]) {
+    let mut table_ordinal = 0usize;
+    let mut path = Vec::new();
+    walk_blocks_with_paths(&mut doc.blocks, &mut path, 0, &mut |_, _, block| {
+        if let Block::Table(table) = block {
+            if rebalanced.contains(&table_ordinal) {
+                for spec in &mut table.col_specs {
+                    spec.width = ColWidth::ColWidthDefault;
+                }
+            }
+            table_ordinal += 1;
         }
     });
 }

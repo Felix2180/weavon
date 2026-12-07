@@ -135,6 +135,7 @@ struct BookCli {
     bibliography: Vec<String>,
     reference_doc: Option<String>,
     css: Vec<String>,
+    syntax_definitions: Vec<String>,
     toc: Option<bool>,
     number_sections: Option<bool>,
     positionals: Vec<String>,
@@ -269,6 +270,13 @@ fn scan_build_args(arguments: &[String]) -> Result<BookCli> {
                 }
                 "css" => {
                     cli.css.push(next_val("--css", inline, &mut iter)?);
+                }
+                "syntax-definition" | "syntax-definitions" => {
+                    cli.syntax_definitions.push(next_val(
+                        &weavon_data::concat2("--", name),
+                        inline,
+                        &mut iter,
+                    )?);
                 }
                 "toc" | "table-of-contents" => {
                     cli.toc = Some(parse_inline_bool(
@@ -458,6 +466,7 @@ fn apply_book_trust_policy(config: ResolvedConfig, trusted: bool) -> Result<Reso
             t.template.is_some()
                 || t.reference_doc.is_some()
                 || !t.css.is_empty()
+                || !t.syntax_definitions.is_empty()
                 || t.output_file.is_some()
         });
     let mut restricted = crate::native::config::restrict(config);
@@ -515,6 +524,11 @@ fn apply_book_cli_overrides(config: &mut ResolvedConfig, cli: &BookCli) {
                 target.css.extend(cli.css.iter().cloned());
             }
         }
+    }
+    if !cli.syntax_definitions.is_empty() {
+        config
+            .syntax_definitions
+            .extend(cli.syntax_definitions.iter().cloned());
     }
     if let Some(toc) = cli.toc {
         config.toc = Some(toc);
@@ -982,6 +996,9 @@ fn build_dep_hash_for_book(
             hash_dep_path(builder, "css", css)
         };
     }
+    for syntax_def in &config.syntax_definitions {
+        builder = hash_dep_path(builder, "syntax_def", syntax_def);
+    }
     for target in targets {
         builder = builder.field_str("target_fmt", &target.format);
         if let Some(tpl) = &target.template {
@@ -996,6 +1013,9 @@ fn build_dep_hash_for_book(
             } else {
                 hash_dep_path(builder, "target_css", css)
             };
+        }
+        for syntax_def in &target.syntax_definitions {
+            builder = hash_dep_path(builder, "target_syntax_def", syntax_def);
         }
     }
     builder.finish()
@@ -1035,6 +1055,9 @@ fn build_dep_hash_for_batch(settings: &Settings) -> String {
     }
     for css in &settings.css {
         builder = hash_dep_path(builder, "css", css);
+    }
+    for syntax_def in &settings.syntax_definitions {
+        builder = hash_dep_path(builder, "syntax_def", syntax_def);
     }
     for meta_file in &settings.metadata_files {
         builder = hash_dep_path(builder, "metadata_file", meta_file);
@@ -1413,6 +1436,14 @@ fn validate_book_input_paths(
             )?);
         }
     }
+    for syntax_def in &config.syntax_definitions {
+        canonical_inputs.push(ensure_within_root(
+            canonical_project_root,
+            Path::new(syntax_def),
+            "syntax-definitions",
+            syntax_def,
+        )?);
+    }
     for (src_label, value) in [
         ("metadata.pdf-css", config.metadata.get("pdf-css")),
         ("variables.pdf-css", config.variables.get("pdf-css")),
@@ -1458,6 +1489,14 @@ fn validate_book_input_paths(
                     css,
                 )?);
             }
+        }
+        for syntax_def in &target.syntax_definitions {
+            canonical_inputs.push(ensure_within_root(
+                canonical_project_root,
+                Path::new(syntax_def),
+                &weavon_data::concat3("targets.", &(target.format), ".syntax-definitions"),
+                syntax_def,
+            )?);
         }
     }
     Ok(canonical_inputs)
@@ -2315,11 +2354,14 @@ fn emit_book_target(
         })?;
     }
 
+    let syntax_definitions = load_book_syntax_definitions(target, config, &mut ctx)?;
+
     match format {
         "pdf" => {
             let mut opts = WriterOptions::default();
             opts.native_features = true;
             opts.extensions = default_extensions("latex");
+            opts.syntax_definitions = syntax_definitions;
             opts.number_sections = target
                 .number_sections
                 .or(config.number_sections)
@@ -2385,7 +2427,7 @@ fn emit_book_target(
                     reservations,
                 )?;
             }
-            render_html_book(&mut doc, config, plan, cache, &mut ctx)?;
+            render_html_book(&mut doc, config, plan, cache, syntax_definitions, &mut ctx)?;
         }
         "epub" | "epub3" | "epub2" => {
             let epub_fmt = if format == "epub2" { "epub2" } else { "epub3" };
@@ -2394,6 +2436,7 @@ fn emit_book_target(
             let mut opts = WriterOptions::default();
             opts.native_features = true;
             opts.extensions = default_extensions(epub_fmt);
+            opts.syntax_definitions = syntax_definitions;
             opts.table_of_contents = target.toc.or(config.toc).unwrap_or(true);
             opts.number_sections = target
                 .number_sections
@@ -2416,6 +2459,7 @@ fn emit_book_target(
             let mut opts = WriterOptions::default();
             opts.native_features = true;
             opts.extensions = default_extensions(other);
+            opts.syntax_definitions = syntax_definitions;
             opts.table_of_contents = target.toc.or(config.toc).unwrap_or(false);
             opts.number_sections = target
                 .number_sections
@@ -2512,11 +2556,38 @@ fn apply_writer_css(opts: &mut WriterOptions, target: &TargetConfig, config: &Re
     }
 }
 
+const BOOK_COLUMNS_CSS: &str = "\
+.columns{display:flex;gap:1.5rem;align-items:flex-start}\n\
+.column{flex:1 1 0;min-width:0}\n\
+@media(max-width:800px){.columns{flex-direction:column}.column{width:100%!important}}\n";
+
+fn load_book_syntax_definitions(
+    target: &TargetConfig,
+    config: &ResolvedConfig,
+    ctx: &mut Context,
+) -> Result<Vec<weavon::LoadedFile>> {
+    let mut paths: Vec<&str> = Vec::new();
+    for path in config
+        .syntax_definitions
+        .iter()
+        .chain(target.syntax_definitions.iter())
+    {
+        if !paths.contains(&path.as_str()) {
+            paths.push(path.as_str());
+        }
+    }
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    crate::convert::read_syntax_definition_paths(paths.into_iter(), ctx)
+}
+
 fn render_html_book(
     doc: &mut Pandoc,
     config: &ResolvedConfig,
     plan: &TargetPlan,
     cache: &Arc<BatchCache>,
+    syntax_definitions: Vec<weavon::LoadedFile>,
     ctx: &mut Context,
 ) -> Result<()> {
     let target = &plan.target;
@@ -2549,6 +2620,7 @@ fn render_html_book(
     opts.native_features = true;
     opts.extensions = default_extensions(html_format);
     opts.extensions.enable(Extension::RawHtml);
+    opts.syntax_definitions = syntax_definitions;
     opts.number_sections = target
         .number_sections
         .or(config.number_sections)
@@ -2603,6 +2675,15 @@ fn render_html_book(
     };
 
     let custom_css = escape_css_for_style_tag(&load_inline_css(target, config, ctx));
+    let highlighting_css = if body_html.contains("class=\"sourceCode")
+        && let Some(style_name) = opts.highlight_style.as_deref()
+    {
+        weavon_highlight::Style::builtin(style_name)
+            .map(|style| escape_css_for_style_tag(&weavon_highlight::style_css(&style)))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let title = doc
         .meta
         .get("title")
@@ -2666,7 +2747,33 @@ fn render_html_book(
             weavon_templates::Val::text(escape_js_single_quoted(fetch_name)),
         );
     }
-    vars.insert("custom-css", weavon_templates::Val::text(custom_css));
+    let is_custom_template = target.template.is_some() || config.template.is_some();
+    if !highlighting_css.is_empty() {
+        vars.insert(
+            "highlighting-css",
+            weavon_templates::Val::text(highlighting_css.clone()),
+        );
+    }
+    let effective_custom_css = if is_custom_template {
+        custom_css
+    } else {
+        let mut combined = String::with_capacity(
+            BOOK_COLUMNS_CSS.len() + highlighting_css.len() + custom_css.len() + 2,
+        );
+        combined.push_str(BOOK_COLUMNS_CSS);
+        if !highlighting_css.is_empty() {
+            combined.push_str(&highlighting_css);
+            if !combined.ends_with('\n') {
+                combined.push('\n');
+            }
+        }
+        combined.push_str(&custom_css);
+        combined
+    };
+    vars.insert(
+        "custom-css",
+        weavon_templates::Val::text(effective_custom_css),
+    );
 
     let rendered = ctx.render_template(&tpl, &vars, None)?;
     if let (Some(search_path), Some(json)) = (&plan.search_path, &search_json) {
@@ -4550,7 +4657,7 @@ mod tests {
             search_path: None,
             search_fetch_name: None,
         };
-        render_html_book(&mut doc, &cfg, &plan5, &cache, &mut ctx).unwrap();
+        render_html_book(&mut doc, &cfg, &plan5, &cache, Vec::new(), &mut ctx).unwrap();
         let html5 = std::fs::read_to_string(&out_html5).unwrap();
         assert_eq!(html5.matches("id=\"fnref1\"").count(), 1, "{html5}");
         assert_eq!(html5.matches("id=\"fnref2\"").count(), 1, "{html5}");
@@ -4573,7 +4680,7 @@ mod tests {
             search_path: None,
             search_fetch_name: None,
         };
-        render_html_book(&mut doc, &cfg, &plan4, &cache, &mut ctx).unwrap();
+        render_html_book(&mut doc, &cfg, &plan4, &cache, Vec::new(), &mut ctx).unwrap();
         let html4 = std::fs::read_to_string(&out_html4).unwrap();
         assert!(
             html4.contains("<div class=\"footnotes"),
@@ -4584,7 +4691,8 @@ mod tests {
         // Small max_output_size rejects oversized HTML book template rendering
         let mut small_ctx = native_context();
         small_ctx.limits.max_output_size = 64;
-        let err = render_html_book(&mut doc, &cfg, &plan5, &cache, &mut small_ctx).unwrap_err();
+        let err = render_html_book(&mut doc, &cfg, &plan5, &cache, Vec::new(), &mut small_ctx)
+            .unwrap_err();
         assert!(
             err.to_string().contains("output limit") || err.to_string().contains("limit"),
             "expected output limit error, got: {err}"

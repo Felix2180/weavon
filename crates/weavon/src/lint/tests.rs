@@ -351,3 +351,45 @@ fn lint_sarif_populates_rule_descriptions_and_known_rules_reject_unknown() {
         );
     }
 }
+
+#[test]
+fn known_targets_resolve_cross_chapter_refs_and_fragments_while_flagging_missing() {
+    let ch2 = "\
+# Introduction {#sec:intro}
+
+## Memory Ordering
+
+| Metric | Score |
+|:---|---:|
+| Throughput | 98 |
+
+: Metrics {#tbl:metrics}
+
+$$E = mc^2$$ {#eq:energy}
+";
+    let mut ctx = native(&[]);
+    let ch2_doc = read(ch2, &mut ctx);
+    let sibling_ids = collect_document_ids(&ch2_doc);
+    assert!(sibling_ids.contains("sec:intro"), "{sibling_ids:?}");
+    assert!(sibling_ids.contains("memory-ordering"), "{sibling_ids:?}");
+    assert!(sibling_ids.contains("tbl:metrics"), "{sibling_ids:?}");
+    assert!(sibling_ids.contains("eq:energy"), "{sibling_ids:?}");
+
+    let ch1 = "\
+# Chapter One
+
+See @sec:intro, @tbl:metrics, @eq:energy, [ordering](#memory-ordering), and @sec:nonexistent.
+";
+    // Without known_targets, all sibling refs fail.
+    let (standalone, _) = lint(ch1, &LintOptions::default());
+    assert_eq!(codes(&standalone), ["W005", "W008", "W008", "W008", "W008"]);
+
+    // With sibling_ids as known_targets, only @sec:nonexistent is reported.
+    let opts = LintOptions {
+        known_targets: sibling_ids,
+        ..LintOptions::default()
+    };
+    let (resolved, _) = lint(ch1, &opts);
+    assert_eq!(codes(&resolved), ["W008"]);
+    assert!(resolved[0].message.contains("@sec:nonexistent"));
+}

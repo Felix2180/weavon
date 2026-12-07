@@ -274,6 +274,7 @@ pub fn restrict(mut config: ResolvedConfig) -> ResolvedConfig {
     config.csl = None;
     config.bibliography.clear();
     config.include_in_header.clear();
+    config.syntax_definitions.clear();
     if config
         .pdf_engine
         .as_deref()
@@ -376,6 +377,9 @@ pub fn apply(config: &ResolvedConfig, settings: &mut Settings) {
     settings
         .include_in_header
         .extend(config.include_in_header.iter().cloned());
+    settings
+        .syntax_definitions
+        .extend(config.syntax_definitions.iter().cloned());
     if let Some(columns) = config.columns {
         settings.columns = i64::try_from(columns).unwrap_or(i64::MAX);
     }
@@ -483,6 +487,7 @@ pub fn print(config: Option<ResolvedConfig>, parsed: &Parsed, settings: &Setting
         (Opt::NumberSections, "number-sections"),
         (Opt::PdfEngine, "pdf-engine"),
         (Opt::IncludeInHeader, "include-in-header"),
+        (Opt::SyntaxDefinition, "syntax-definitions"),
     ];
     for (opt, key) in pandoc_keys {
         if typed.contains(&opt) {
@@ -569,6 +574,7 @@ pub fn print(config: Option<ResolvedConfig>, parsed: &Parsed, settings: &Setting
     config
         .include_in_header
         .clone_from(&settings.include_in_header);
+    config.syntax_definitions = settings.syntax_definitions.iter().cloned().collect();
     if changed.contains(&"columns") {
         config.columns = usize::try_from(settings.columns).ok();
     }

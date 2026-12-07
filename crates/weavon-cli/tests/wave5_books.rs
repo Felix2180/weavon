@@ -1056,3 +1056,278 @@ fn book_html_numbers_chapters_in_sequence() {
     }
     assert!(!html.contains(r#"data-number="1" id="sec:metrics""#));
 }
+
+const CUSTOM_SYNTAX_XML: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
+<language name="MyCustomLang" section="Sources" extensions="*.mcl" version="1" kateversion="5.0">
+  <highlighting>
+    <list name="keywords">
+      <item>atomic_magic</item>
+    </list>
+    <contexts>
+      <context name="Normal" attribute="Normal Text" lineEndContext="#stay">
+        <keyword attribute="Keyword" context="#stay" String="keywords"/>
+      </context>
+    </contexts>
+    <itemDatas>
+      <itemData name="Normal Text" defStyleNum="dsNormal"/>
+      <itemData name="Keyword" defStyleNum="dsKeyword"/>
+    </itemDatas>
+  </highlighting>
+</language>
+"##;
+
+#[test]
+fn book_build_supports_custom_syntax_definitions_and_html_columns_highlighting_css() {
+    let work = Work::new("book-syntax-columns");
+    work.write("syntax/mycustom.xml", CUSTOM_SYNTAX_XML);
+    work.write(
+        "weavon.yaml",
+        "\
+title: Concurrency Book
+chapters:
+  - ch01.md
+syntax-definitions:
+  - syntax/mycustom.xml
+targets:
+  html: {}
+  pdf:
+    preset: book
+",
+    );
+    work.write(
+        "ch01.md",
+        "\
+# Side by Side
+
+::: {.columns}
+::: {.column width=\"50%\"}
+```mycustomlang
+atomic_magic x = 1;
+```
+:::
+::: {.column width=\"50%\"}
+```c
+int y = 2;
+```
+:::
+:::
+",
+    );
+
+    let built = run_in(&work.0, &["build", "--trust-config"]);
+    assert_eq!(built.code, 0, "stderr: {}", built.stderr);
+
+    let html = std::fs::read_to_string(work.path("dist/index.html")).expect("read index.html");
+    // Custom syntax definition highlighted `atomic_magic` as a keyword token (`<span class="kw">`).
+    assert!(
+        html.contains(r#"<span class="kw">atomic_magic</span>"#),
+        "custom syntax-definitions must highlight custom language in HTML book: {html}"
+    );
+    // Built-in syntax highlighting CSS must be emitted in the default book HTML stylesheet.
+    assert!(
+        html.contains("code span.kw") && html.contains("pre > code.sourceCode"),
+        "default HTML book must include syntax-highlighting CSS: {html}"
+    );
+    // Flexbox `.columns` / `.column` CSS must be emitted for side-by-side layouts.
+    assert!(
+        html.contains(".columns{display:flex") && html.contains(".column{flex:1 1 0;min-width:0}"),
+        "default HTML book must include .columns/.column flexbox CSS: {html}"
+    );
+    // Embedded PDF target must also build cleanly with custom syntax-definitions.
+    let pdf = std::fs::read(work.path("dist/ch01.pdf")).expect("read ch01.pdf");
+    assert!(pdf.starts_with(b"%PDF-"), "expected valid PDF output");
+
+    // Verify custom HTML template receives `$highlighting-css$` and per-target `syntax_definitions` works.
+    work.write(
+        "custom.html",
+        "<!DOCTYPE html><html><head><style>$highlighting-css$</style></head><body>$body$</body></html>",
+    );
+    work.write(
+        "weavon-target.yaml",
+        "\
+title: Per Target Syntax
+chapters:
+  - ch01.md
+targets:
+  html:
+    template: custom.html
+    syntax_definitions: [syntax/mycustom.xml]
+",
+    );
+    let custom_built = run_in(
+        &work.0,
+        &[
+            "build",
+            "--config",
+            "weavon-target.yaml",
+            "--output-dir",
+            "dist-custom",
+        ],
+    );
+    assert_eq!(custom_built.code, 0, "stderr: {}", custom_built.stderr);
+    let custom_html = std::fs::read_to_string(work.path("dist-custom/index.html"))
+        .expect("read dist-custom/index.html");
+    assert!(
+        custom_html.contains(r#"<span class="kw">atomic_magic</span>"#),
+        "per-target syntax_definitions must highlight custom language: {custom_html}"
+    );
+    assert!(
+        custom_html.contains("code span.kw"),
+        "custom book HTML template must receive $highlighting-css$: {custom_html}"
+    );
+}
+
+#[test]
+fn lint_resolves_cross_chapter_targets_in_multi_file_and_book_projects() {
+    // 1. Standalone file with broken @sec:missing MUST still report W008.
+    let standalone = Work::new("lint-standalone");
+    standalone.write(
+        "solo.md",
+        "# Solo\n\nSee @sec:missing and [bad](#missing).\n",
+    );
+    let res = run_in(&standalone.0, &["lint", "solo.md"]);
+    assert_eq!(res.code, 1, "expected lint failure, stdout: {}", res.stdout);
+    assert!(
+        res.stdout.contains("W008") && res.stdout.contains("@sec:missing"),
+        "standalone broken @sec:missing must emit W008: {}",
+        res.stdout
+    );
+    assert!(
+        res.stdout.contains("W005") && res.stdout.contains("#missing"),
+        "standalone broken #missing must emit W005: {}",
+        res.stdout
+    );
+
+    // 2. Multi-file `weavon lint ch1.md ch2.md` resolves cross-file targets cleanly.
+    let multi = Work::new("lint-multi");
+    multi.write(
+        "ch1.md",
+        "# Chapter 1\n\nSee @sec:intro, @tbl:perf, @eq:rate, and [overview](#overview).\n",
+    );
+    multi.write(
+        "ch2.md",
+        "\
+# Introduction {#sec:intro}
+
+## Overview
+
+| Metric | Value |
+| ------ | ----- |
+| Speed  | Fast  |
+
+: Performance {#tbl:perf}
+
+$$R = n / t$$ {#eq:rate}
+",
+    );
+    let multi_res = run_in(&multi.0, &["lint", "ch1.md", "ch2.md"]);
+    assert_eq!(
+        multi_res.code, 0,
+        "multi-file cross-references must pass cleanly, stdout: {}, stderr: {}",
+        multi_res.stdout, multi_res.stderr
+    );
+    assert!(
+        multi_res.stdout.trim().is_empty(),
+        "expected zero diagnostics: {}",
+        multi_res.stdout
+    );
+
+    // 3. Single chapter inside a `weavon.yaml` book project resolves sibling chapter targets
+    //    while still flagging genuinely nonexistent targets.
+    let book = Work::new("lint-book");
+    book.write(
+        "weavon.yaml",
+        "\
+title: Concurrency Primer
+chapters:
+  - ch1.md
+  - ch2.md
+targets:
+  html: {}
+",
+    );
+    book.write(
+        "ch1.md",
+        "# Chapter 1\n\nSee @sec:intro and [overview](#overview).\n",
+    );
+    book.write(
+        "ch2.md",
+        "# Introduction {#sec:intro}\n\n## Overview\n\nBody text.\n",
+    );
+    let clean_book = run_in(&book.0, &["lint", "ch1.md"]);
+    assert_eq!(
+        clean_book.code, 0,
+        "single chapter in book project must resolve sibling targets, stdout: {}, stderr: {}",
+        clean_book.stdout, clean_book.stderr
+    );
+
+    // Adding a genuinely nonexistent reference must STILL be flagged.
+    book.write(
+        "ch1.md",
+        "# Chapter 1\n\nSee @sec:intro, [overview](#overview), and @sec:nonexistent.\n",
+    );
+    let broken_book = run_in(&book.0, &["lint", "ch1.md"]);
+    assert_eq!(
+        broken_book.code, 1,
+        "nonexistent @sec:nonexistent must fail lint: {}",
+        broken_book.stdout
+    );
+    assert!(
+        broken_book.stdout.contains("W008")
+            && broken_book.stdout.contains("@sec:nonexistent")
+            && !broken_book.stdout.contains("W005")
+            && broken_book.stdout.matches("warning[").count() == 1,
+        "must flag only @sec:nonexistent: {}",
+        broken_book.stdout
+    );
+
+    // `--no-config` disables book-chapter discovery so sibling @sec:intro is flagged again.
+    let no_cfg = run_in(&book.0, &["lint", "--no-config", "ch1.md"]);
+    assert_eq!(no_cfg.code, 1);
+    assert!(
+        no_cfg.stdout.contains("@sec:intro") && no_cfg.stdout.contains("#overview"),
+        "--no-config must disable sibling chapter lookup: {}",
+        no_cfg.stdout
+    );
+}
+
+#[test]
+fn fmt_and_fmt_check_handle_grid_tables_with_code_blocks() {
+    let work = Work::new("fmt-grid-code");
+    work.write(
+        "chapter.md",
+        "\
+# Concurrency Examples
+
++----------------------------------------------+----------------------------------------------+
+| ```c                                         | See [docs][ref] and [@smith2020, p. 3].      |
+| int very_long_variable_name = compute(a, b); |                                              |
+| ```                                          |                                              |
++----------------------------------------------+----------------------------------------------+
+
+[ref]: https://example.com
+",
+    );
+
+    let write_res = run_in(&work.0, &["fmt", "--write", "chapter.md"]);
+    assert_eq!(
+        write_res.code, 0,
+        "weavon fmt --write failed: stdout={} stderr={}",
+        write_res.stdout, write_res.stderr
+    );
+    let check_res = run_in(&work.0, &["fmt", "--check", "chapter.md"]);
+    assert_eq!(
+        check_res.code, 0,
+        "weavon fmt --check must succeed after formatting: stdout={} stderr={}",
+        check_res.stdout, check_res.stderr
+    );
+    let formatted = std::fs::read_to_string(work.path("chapter.md")).expect("read formatted");
+    assert!(
+        formatted.contains("int very_long_variable_name = compute(a, b);"),
+        "code block content must be preserved: {formatted}"
+    );
+    assert!(
+        formatted.contains("[docs](https://example.com)"),
+        "reference link must be resolved cleanly: {formatted}"
+    );
+}

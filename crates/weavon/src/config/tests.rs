@@ -482,3 +482,41 @@ fn raw_template_keys_include_in_header_and_program_engines_need_trust() {
         cfg.unknown_key_warnings
     );
 }
+
+#[test]
+fn syntax_definitions_resolve_top_level_and_per_target_and_require_trust() {
+    let yaml = "\
+syntax-definitions:
+  - syntax/custom.xml
+targets:
+  html:
+    syntax_definitions: [syntax/extra.xml]
+  pdf: {}
+";
+    let mut h = host(&[("book/weavon.yaml", yaml)]);
+    let mut cfg = load_project_config("book/weavon.yaml", None, &mut h).unwrap();
+    assert_eq!(cfg.syntax_definitions, ["book/syntax/custom.xml"]);
+    assert_eq!(cfg.targets[0].syntax_definitions, ["book/syntax/extra.xml"]);
+    assert!(
+        cfg.unknown_key_warnings.is_empty(),
+        "{:?}",
+        cfg.unknown_key_warnings
+    );
+    assert_eq!(cfg.unsafe_keys_present(), ["syntax-definitions"]);
+    let printed = format_resolved_config(&cfg);
+    assert!(
+        printed.contains("syntax-definitions:  # book/weavon.yaml\n  - book/syntax/custom.xml\n"),
+        "{printed}"
+    );
+    cfg.restrict_book_targets();
+    assert!(cfg.syntax_definitions.is_empty());
+    assert!(cfg.targets[0].syntax_definitions.is_empty());
+    assert!(cfg.unsafe_keys_present().is_empty());
+
+    // Underscore alias at top level works too.
+    let underscore_yaml = "syntax_definitions: syntax/single.xml\n";
+    let mut h2 = host(&[("proj/weavon.yaml", underscore_yaml)]);
+    let cfg2 = load_project_config("proj/weavon.yaml", None, &mut h2).unwrap();
+    assert_eq!(cfg2.syntax_definitions, ["proj/syntax/single.xml"]);
+    assert!(cfg2.unknown_key_warnings.is_empty());
+}
