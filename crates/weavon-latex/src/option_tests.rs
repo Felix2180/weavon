@@ -628,3 +628,118 @@ text
 \end{frame}"###
     );
 }
+
+#[test]
+fn multilingual_table_inside_list_does_not_panic() {
+    let doc = from_json(
+        r###"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"BulletList","c":[[{"t":"Table","c":[["",[],[]],[null,[]],[[{"t":"AlignDefault"},{"t":"ColWidthDefault"}],[{"t":"AlignDefault"},{"t":"ColWidthDefault"}]],[["",[],[]],[]],[[["",[],[]],0,[],[[["",[],[]],[[["",[],[]],{"t":"AlignDefault"},1,1,[{"t":"Plain","c":[{"t":"Str","c":"A"},{"t":"Space"},{"t":"Str","c":"漢"}]}]],[["",[],[]],{"t":"AlignDefault"},1,1,[{"t":"Plain","c":[{"t":"Str","c":"字"}]}]]]]]]],[["",[],[]],[]]]}]]}]}"###,
+    )
+    .unwrap();
+    let text = crate::write_latex(&doc, &options(), &mut Context::pure()).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.first().copied(), Some("\\begin{itemize}"));
+    assert_eq!(lines.get(1).copied(), Some("\\item"));
+    assert!(
+        lines.contains(&"  A 漢 & 字 \\\\"),
+        "unexpected output:\n{text}"
+    );
+    assert_eq!(lines.last().copied(), Some("\\end{itemize}"));
+}
+
+#[test]
+fn heading_with_soft_break_matches_pandoc_across_wrap_modes() {
+    let doc = from_json(
+        r###"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"Header","c":[1,["",[],[]],[{"t":"Str","c":"alpha"},{"t":"SoftBreak"},{"t":"Str","c":"beta"}]]}]}"###,
+    )
+    .unwrap();
+
+    let mut auto = options();
+    auto.wrap_text = WrapOption::WrapAuto;
+    assert_eq!(
+        crate::write_latex(&doc, &auto, &mut Context::pure()).unwrap(),
+        "\\section{alpha beta}"
+    );
+
+    let mut none = options();
+    none.wrap_text = WrapOption::WrapNone;
+    assert_eq!(
+        crate::write_latex(&doc, &none, &mut Context::pure()).unwrap(),
+        "\\section{alpha beta}"
+    );
+
+    let mut preserve = options();
+    preserve.wrap_text = WrapOption::WrapPreserve;
+    assert_eq!(
+        crate::write_latex(&doc, &preserve, &mut Context::pure()).unwrap(),
+        "\\section{\\texorpdfstring{alpha\nbeta}{alpha beta}}"
+    );
+}
+
+#[test]
+fn heading_adjacent_str_hyphens_escape_bookmark() {
+    let doc = from_json(
+        r###"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"Header","c":[1,["",[],[]],[{"t":"Str","c":"a-"},{"t":"Str","c":"-b"}]]}]}"###,
+    )
+    .unwrap();
+    let text = crate::write_latex(&doc, &options(), &mut Context::pure()).unwrap();
+    assert_eq!(text, r"\section{\texorpdfstring{a--b}{a-\/-b}}");
+}
+
+#[test]
+fn list_item_leading_soft_break_and_unwrapped_spaces_match_pandoc() {
+    let overwidth = from_json(
+        r###"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"BulletList","c":[[{"t":"Plain","c":[{"t":"SoftBreak"},{"t":"Str","c":"supercalifragilisticexpialidocious"}]}]]}]}"###,
+    )
+    .unwrap();
+    let mut narrow = options();
+    narrow.wrap_text = WrapOption::WrapAuto;
+    narrow.columns = 20;
+    assert_eq!(
+        crate::write_latex(&overwidth, &narrow, &mut Context::pure()).unwrap(),
+        "\\begin{itemize}\n\\tightlist\n\\item\n\n  supercalifragilisticexpialidocious\n\\end{itemize}"
+    );
+
+    let code_trailing_space = from_json(
+        r###"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"BulletList","c":[[{"t":"Plain","c":[{"t":"Code","c":[["",[],[]],"foo"]},{"t":"Space"}]}]]}]}"###,
+    )
+    .unwrap();
+    for wrap in [WrapOption::WrapNone, WrapOption::WrapPreserve] {
+        let mut opts = options();
+        opts.wrap_text = wrap;
+        assert_eq!(
+            crate::write_latex(&code_trailing_space, &opts, &mut Context::pure()).unwrap(),
+            "\\begin{itemize}\n\\tightlist\n\\item\n  \\texttt{foo}\n\\end{itemize}"
+        );
+    }
+
+    let extra_spaces = from_json(
+        r###"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"BulletList","c":[[{"t":"Plain","c":[{"t":"Space"},{"t":"Str","c":"a"},{"t":"Space"},{"t":"Space"},{"t":"Str","c":"b"},{"t":"Space"}]}]]}]}"###,
+    )
+    .unwrap();
+    let mut none = options();
+    none.wrap_text = WrapOption::WrapNone;
+    assert_eq!(
+        crate::write_latex(&extra_spaces, &none, &mut Context::pure()).unwrap(),
+        "\\begin{itemize}\n\\tightlist\n\\item\n  a b\n\\end{itemize}"
+    );
+}
+
+#[test]
+fn table_cite_prefix_and_suffix_line_break_uses_paragraph_column() {
+    for cite_json in [
+        r###"{"t":"Cite","c":[[{"citationId":"k","citationPrefix":[{"t":"Str","c":"see"},{"t":"LineBreak"},{"t":"Str","c":"here"}],"citationSuffix":[],"citationMode":{"t":"NormalCitation"},"citationNoteNum":1,"citationHash":0}],[{"t":"Str","c":"[see here @k]"}]]}"###,
+        r###"{"t":"Cite","c":[[{"citationId":"k","citationPrefix":[],"citationSuffix":[{"t":"Str","c":"p."},{"t":"LineBreak"},{"t":"Str","c":"1"}],"citationMode":{"t":"NormalCitation"},"citationNoteNum":1,"citationHash":0}],[{"t":"Str","c":"[@k, p. 1]"}]]}"###,
+    ] {
+        let doc_json = format!(
+            r###"{{"pandoc-api-version":[1,23,1,2],"meta":{{}},"blocks":[{{"t":"Table","c":[["",[],[]],[null,[]],[[{{"t":"AlignDefault"}},{{"t":"ColWidthDefault"}}]],[["",[],[]],[]],[[["",[],[]],0,[],[[["",[],[]],[[["",[],[]],{{"t":"AlignDefault"}},1,1,[{{"t":"Plain","c":[{cite_json}]}}]]]]]]],[["",[],[]],[]]]}}]}}"###
+        );
+        let doc = from_json(&doc_json).unwrap();
+        let mut opts = options();
+        opts.cite_method = CiteMethod::Natbib;
+        let text = crate::write_latex(&doc, &opts, &mut Context::pure()).unwrap();
+        assert!(
+            text.contains(r"\raggedright\arraybackslash}p{"),
+            "expected paragraph column for Cite with LineBreak, got:\n{text}"
+        );
+    }
+}

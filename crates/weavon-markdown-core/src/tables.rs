@@ -700,22 +700,28 @@ pub fn pipe_separator<P: CellParser>(
 ) -> Option<SmallBuf<(Alignment, usize)>> {
     let bytes = line.as_bytes();
     let len = bytes.len();
-    // Reject lines without a pipe before allocating any column entries.
-    let mut found_pipe = false;
-    for chunk in bytes.chunks(1024) {
+    // Pre-scan in 256-byte chunks: reject any invalid byte immediately and
+    // require both `|` and `-` before allocating any column entries.
+    let mut has_pipe = false;
+    let mut has_dash = false;
+    for chunk in bytes.chunks(256) {
         if !parser.can_read() {
             return None;
         }
-        if chunk.contains(&b'|') {
-            found_pipe = true;
-            break;
+        for &b in chunk {
+            match b {
+                b'|' => has_pipe = true,
+                b'-' => has_dash = true,
+                b' ' | b'+' | b':' => {}
+                _ => return None,
+            }
         }
     }
-    if !found_pipe {
+    if !has_pipe || !has_dash {
         return None;
     }
     let mut out = SmallBuf::new((Alignment::AlignDefault, 0));
-    let mut has_pipe = false;
+    has_pipe = false;
     let mut i = 0usize;
     let mut next_check = 256usize;
     // Skip leading spaces, then an optional leading `|` or `+`.
@@ -1126,5 +1132,59 @@ impl CellParser for Parser {
 
     fn mark_phase2(&mut self) {
         self.phase2_extra += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct CountingParser {
+        can_read_calls: usize,
+    }
+
+    impl CellParser for CountingParser {
+        fn inlines(&mut self, _text: &str) -> Vec<Inline> {
+            Vec::new()
+        }
+
+        fn blocks(&mut self, _text: &str) -> Vec<Block> {
+            Vec::new()
+        }
+
+        fn attributes(&mut self, _text: &str) -> Option<Attr> {
+            None
+        }
+
+        fn can_read(&mut self) -> bool {
+            self.can_read_calls += 1;
+            true
+        }
+    }
+
+    #[test]
+    fn pipe_separator_rejects_invalid_byte_on_first_chunk() {
+        let mut line = String::with_capacity(1024 * 1024 + 2);
+        line.push_str("+x");
+        line.extend(std::iter::repeat_n('-', 1024 * 1024));
+        let mut parser = CountingParser { can_read_calls: 0 };
+        assert!(pipe_separator(&line, &mut parser).is_none());
+        assert_eq!(parser.can_read_calls, 1);
+    }
+
+    #[test]
+    fn pipe_separator_requires_pipe_and_dash_and_parses_valid_line() {
+        let mut parser = CountingParser { can_read_calls: 0 };
+        assert!(pipe_separator("|   |   |", &mut parser).is_none());
+        assert!(pipe_separator("---+---", &mut parser).is_none());
+        let cols = pipe_separator("|:---|:---:|---:|", &mut parser).expect("valid pipe separator");
+        assert_eq!(
+            cols.as_slice(),
+            &[
+                (Alignment::AlignLeft, 4),
+                (Alignment::AlignCenter, 5),
+                (Alignment::AlignRight, 4),
+            ]
+        );
     }
 }

@@ -506,7 +506,11 @@ fn inlines_have_line_break(inlines: &[Inline], depth: usize) -> bool {
                 }
             }
             Inline::Cite(b) => {
-                if inlines_have_line_break(&b.1, next) {
+                if b.0.iter().any(|c| {
+                    inlines_have_line_break(&c.prefix, next)
+                        || inlines_have_line_break(&c.suffix, next)
+                }) || inlines_have_line_break(&b.1, next)
+                {
                     return true;
                 }
             }

@@ -119,7 +119,12 @@ fn is_plain_latex_slice(inlines: &[Inline], wraps: bool) -> bool {
 }
 
 #[inline]
-fn write_plain_slice_on(fast: &mut FastLine<'_>, inlines: &[Inline], wraps: bool) -> bool {
+fn write_plain_slice_on(
+    fast: &mut FastLine<'_>,
+    inlines: &[Inline],
+    wraps: bool,
+    soft_break_as_space: bool,
+) -> bool {
     let len = inlines.len();
     let mut j = 0;
     while j < len {
@@ -127,8 +132,9 @@ fn write_plain_slice_on(fast: &mut FastLine<'_>, inlines: &[Inline], wraps: bool
             Inline::Str(text) => {
                 if !text.is_empty() {
                     if wraps {
-                        let followed =
-                            matches!(inlines.get(j + 1), Some(Inline::Space | Inline::SoftBreak));
+                        let followed = matches!(inlines.get(j + 1), Some(Inline::Space))
+                            || (soft_break_as_space
+                                && matches!(inlines.get(j + 1), Some(Inline::SoftBreak)));
                         if followed {
                             if !fast.write_word_space(text) {
                                 return false;
@@ -146,14 +152,10 @@ fn write_plain_slice_on(fast: &mut FastLine<'_>, inlines: &[Inline], wraps: bool
                 j += 1;
             }
             Inline::Space => {
-                if wraps {
-                    fast.push_space();
-                } else if !fast.write_word_no_space(" ") {
-                    return false;
-                }
+                fast.push_space();
                 j += 1;
             }
-            Inline::SoftBreak if wraps => {
+            Inline::SoftBreak if soft_break_as_space => {
                 fast.push_space();
                 j += 1;
             }
@@ -164,7 +166,7 @@ fn write_plain_slice_on(fast: &mut FastLine<'_>, inlines: &[Inline], wraps: bool
 }
 
 #[inline]
-fn write_plain_slice_sink(sink: &mut Sink, inlines: &[Inline], wraps: bool) {
+fn write_plain_slice_sink(sink: &mut Sink, inlines: &[Inline], soft_break_as_space: bool) {
     let len = inlines.len();
     let mut j = 0;
     while j < len {
@@ -172,7 +174,7 @@ fn write_plain_slice_sink(sink: &mut Sink, inlines: &[Inline], wraps: bool) {
             Inline::Str(text) => {
                 if !text.is_empty() {
                     if let Some(next @ (Inline::Space | Inline::SoftBreak)) = inlines.get(j + 1)
-                        && (matches!(next, Inline::Space) || wraps)
+                        && (matches!(next, Inline::Space) || soft_break_as_space)
                     {
                         sink.text_sized_space(text, text.len());
                         j += 2;
@@ -186,7 +188,7 @@ fn write_plain_slice_sink(sink: &mut Sink, inlines: &[Inline], wraps: bool) {
                 sink.space();
                 j += 1;
             }
-            Inline::SoftBreak if wraps => {
+            Inline::SoftBreak if soft_break_as_space => {
                 sink.space();
                 j += 1;
             }
@@ -225,6 +227,8 @@ pub struct FastLatexResult {
 
 /// Writes a pre-validated plain heading command (`\section*{...}\label{...}`)
 /// in a single layout pass without rescanning each word with [`is_plain_text`].
+/// Callers must exclude `WrapPreserve`, as `Inline::SoftBreak` is emitted as a
+/// space for both `WrapAuto` (`wraps = true`) and `WrapNone` (`wraps = false`).
 pub fn write_plain_heading_fast(
     sink: &mut Sink,
     section: &str,
@@ -238,7 +242,7 @@ pub fn write_plain_heading_fast(
     if !inlines.is_empty() {
         if let Some(mut fast) = sink.try_fast_line() {
             let cp = fast.checkpoint();
-            if write_plain_slice_on(&mut fast, inlines, wraps)
+            if write_plain_slice_on(&mut fast, inlines, wraps, true)
                 && fast.write_word_no_space("}")
                 && match ascii_label {
                     Some(lbl) => fast.write_parts_no_space(&["\\label{", lbl, "}"], 8 + lbl.len()),
@@ -249,7 +253,7 @@ pub fn write_plain_heading_fast(
             }
             fast.rollback(cp);
         }
-        write_plain_slice_sink(sink, inlines, wraps);
+        write_plain_slice_sink(sink, inlines, true);
     }
     sink.text_sized("}", 1);
     if let Some(lbl) = ascii_label {
@@ -349,20 +353,11 @@ pub fn fast_plain_latex_run<'a>(
                         break;
                     }
                     Inline::Space => {
-                        if wraps {
-                            fast.push_space();
-                            prev = Some(&inlines[idx]);
-                            after_brk = false;
-                            idx += 1;
-                            continue;
-                        }
-                        if fast.write_word_no_space(" ") {
-                            prev = Some(&inlines[idx]);
-                            after_brk = false;
-                            idx += 1;
-                            continue;
-                        }
-                        break;
+                        fast.push_space();
+                        prev = Some(&inlines[idx]);
+                        after_brk = false;
+                        idx += 1;
+                        continue;
                     }
                     Inline::SoftBreak if wraps => {
                         fast.push_space();
@@ -381,7 +376,7 @@ pub fn fast_plain_latex_run<'a>(
                         };
                         let cp = fast.checkpoint();
                         if !fast.write_word_no_space(open)
-                            || !write_plain_slice_on(&mut fast, inner, wraps)
+                            || !write_plain_slice_on(&mut fast, inner, wraps, wraps)
                             || !fast.write_word_no_space("}")
                         {
                             fast.rollback(cp);
@@ -440,7 +435,7 @@ pub fn fast_plain_latex_run<'a>(
                         } else {
                             let cp = fast.checkpoint();
                             if !fast.write_parts_no_space(&["\\href{", url, "}{"], 8 + url.len())
-                                || !write_plain_slice_on(&mut fast, &b.1, wraps)
+                                || !write_plain_slice_on(&mut fast, &b.1, wraps, wraps)
                                 || !fast.write_word_no_space("}")
                             {
                                 fast.rollback(cp);
@@ -690,11 +685,7 @@ fn write_cell_inlines_on(
                 idx += 1;
             }
             Inline::Space => {
-                if wraps {
-                    fast.push_space();
-                } else if !fast.write_word_no_space(" ") {
-                    return false;
-                }
+                fast.push_space();
                 idx += 1;
             }
             Inline::SoftBreak if wraps => {
@@ -708,7 +699,7 @@ fn write_cell_inlines_on(
                     "\\textbf{"
                 };
                 if !fast.write_word_no_space(open)
-                    || !write_plain_slice_on(fast, inner, wraps)
+                    || !write_plain_slice_on(fast, inner, wraps, wraps)
                     || !fast.write_word_no_space("}")
                 {
                     return false;
@@ -743,7 +734,7 @@ fn write_cell_inlines_on(
                     res.saw_url = true;
                 } else {
                     if !fast.write_parts_no_space(&["\\href{", url, "}{"], 8 + url.len())
-                        || !write_plain_slice_on(fast, &b.1, wraps)
+                        || !write_plain_slice_on(fast, &b.1, wraps, wraps)
                         || !fast.write_word_no_space("}")
                     {
                         return false;

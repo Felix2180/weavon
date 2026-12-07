@@ -1646,7 +1646,8 @@ fn is_plain_heading_inlines(inlines: &[Inline]) -> bool {
     for inline in inlines {
         match inline {
             Inline::Str(text) => {
-                if text.is_empty()
+                if !prev_space
+                    || text.is_empty()
                     || !is_plain_text(text)
                     || text.starts_with(' ')
                     || text.ends_with(' ')

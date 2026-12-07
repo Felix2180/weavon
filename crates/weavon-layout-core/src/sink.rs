@@ -2398,8 +2398,13 @@ impl FastLine<'_> {
     #[inline(never)]
     pub fn rollback(&mut self, cp: FastLineCheckpoint) {
         if let Some((space_pos, _)) = cp.in_place
-            && self.in_place.is_none()
-            && space_pos + 1 + self.prefix_len <= self.engine.out.len()
+            && self.engine.out.as_bytes().get(space_pos) == Some(&b'\n')
+            && self
+                .engine
+                .out
+                .as_bytes()
+                .get(space_pos + 1..space_pos + 1 + self.prefix_len)
+                == Some(&self.engine.prefix.as_bytes()[..self.prefix_len])
         {
             self.engine
                 .out
@@ -2530,6 +2535,9 @@ impl FastLine<'_> {
             self.pending_space = true;
             return true;
         }
+        if self.pending_space && self.col == 0 && self.limit < isize::MAX && 1 + w > self.limit {
+            return false;
+        }
         let p = if self.col == 0 { self.prefix_len } else { 0 };
         let need = p + len;
         if need > self.max_left {
@@ -2638,6 +2646,9 @@ impl FastLine<'_> {
                 self.written_delta += need;
                 return true;
             }
+            if self.limit < isize::MAX {
+                return false;
+            }
             let need = self.prefix_len + len;
             if need > self.max_left {
                 return false;
@@ -2684,5 +2695,64 @@ impl Drop for FastLine<'_> {
         if let Some(run) = self.engine.runs.last_mut() {
             run.space = self.pending_space;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_line_rollback_after_push_space_with_utf8_and_prefix_does_not_panic() {
+        let mut sink = Sink::new(Some(72), 1024);
+        sink.open_prefix("  ");
+        sink.text("A");
+        sink.space();
+        sink.text("漢");
+        {
+            let mut fast = sink.try_fast_line().expect("fast line active");
+            let cp = fast.checkpoint();
+            fast.push_space();
+            assert!(fast.write_word_no_space("&"));
+            fast.push_space();
+            fast.rollback(cp);
+        }
+        sink.close();
+        assert_eq!(sink.finish().as_deref(), Some("  A 漢"));
+    }
+
+    #[test]
+    fn fast_line_rollback_restores_wrapped_space_even_after_later_in_place() {
+        let mut sink = Sink::new(Some(10), 1024);
+        sink.open_prefix("  ");
+        sink.text("abcd");
+        sink.space();
+        sink.text("ef");
+        {
+            let mut fast = sink.try_fast_line().expect("fast line active");
+            let cp = fast.checkpoint();
+            // Triggers wrapping the checkpoint's in_place space to "\n  ".
+            assert!(fast.write_word_no_space("ghijk"));
+            // Opens a brand new in_place slot after the wrapped word.
+            fast.push_space();
+            assert!(fast.write_word_no_space("x"));
+            fast.rollback(cp);
+        }
+        sink.close();
+        assert_eq!(sink.finish().as_deref(), Some("  abcd ef"));
+    }
+
+    #[test]
+    fn fast_line_col_zero_pending_space_defers_to_engine_when_wrapped() {
+        let mut sink = Sink::new(Some(10), 1024);
+        sink.space();
+        {
+            let mut fast = sink.try_fast_line().expect("fast line active");
+            assert!(!fast.write_word_no_space("short"));
+            assert!(!fast.write_word_space("01234567890"));
+            // Fitting word + trailing space is safe at col 0.
+            assert!(fast.write_word_space("ok"));
+        }
+        assert_eq!(sink.finish().as_deref(), Some("ok"));
     }
 }

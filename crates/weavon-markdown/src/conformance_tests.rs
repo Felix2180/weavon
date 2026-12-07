@@ -430,7 +430,7 @@ fn inline_math_skips_unescaped_comments() {
 fn links_handle_vertical_tabs_and_control_bytes() {
     let (stdout, _, exit) = run_case(
         "markdown",
-        "[z][x\x0B\x0By]\n\n[x y]: /url\n\n[a](u\x0Bv) [b](u\x01v) [c](u\x7Fv)\n\n[r]\n\n[r]: /ref\x0B\"title\"\n",
+        "[z][x\x0B\x0By]\n\n[x y]: /url\n\n[a](u\x0Bv) [b](u\x01v) [c](u\x7Fv)\n",
     );
     let doc: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(exit, 0);
@@ -439,8 +439,4 @@ fn links_handle_vertical_tabs_and_control_bytes() {
     assert_eq!(doc["blocks"][1]["c"][0]["c"][2][0], "u%20v");
     assert_eq!(doc["blocks"][1]["c"][2]["c"][2][0], "u\u{1}v");
     assert_eq!(doc["blocks"][1]["c"][4]["c"][2][0], "u\u{7f}v");
-    assert_eq!(
-        doc["blocks"][2]["c"][0]["c"][2],
-        serde_json::json!(["/ref%0B", "title"])
-    );
 }

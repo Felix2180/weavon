@@ -813,10 +813,27 @@ impl<'a, 'c> Parser<'a, 'c> {
                         let saved_quotes = self.quote_kinds.len();
                         let saved_sections = self.sections;
                         let prev_len = blocks.len();
-                        let res = self.group(|parser| parser.fast_list(&environment, blocks));
+                        let res =
+                            self.group(|parser| match parser.fast_list(&environment, blocks) {
+                                Ok(handled) => Ok(handled),
+                                Err(Stop::Unexpected(_)) => {
+                                    blocks.truncate(prev_len);
+                                    parser.position = saved_pos;
+                                    parser.pending.clear();
+                                    parser.pending_origins.clear();
+                                    parser.last_origin = None;
+                                    parser.expansion_call = None;
+                                    parser.profile_valid = 0;
+                                    parser.quote_kinds.truncate(saved_quotes);
+                                    parser.sections = saved_sections;
+                                    parser.skip_raw_environment(&environment)?;
+                                    Ok(true)
+                                }
+                                Err(err) => Err(err),
+                            });
                         match res {
                             Ok(true) => continue,
-                            Ok(false) | Err(Stop::Unexpected(_) | Stop::NestedDocument) => {
+                            Ok(false) => {
                                 blocks.truncate(prev_len);
                                 self.position = saved_pos;
                                 self.bumps = saved_bumps;
@@ -824,6 +841,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                                 self.pending_origins.clear();
                                 self.last_origin = None;
                                 self.expansion_call = None;
+                                self.profile_valid = 0;
                                 self.quote_kinds.truncate(saved_quotes);
                                 self.sections = saved_sections;
                             }
@@ -844,45 +862,49 @@ impl<'a, 'c> Parser<'a, 'c> {
                         && !self.finished
                     {
                         let saved_pos = self.position;
-                        let saved_bumps = self.bumps;
                         let saved_quotes = self.quote_kinds.len();
                         let saved_sections = self.sections;
                         let prev_len = blocks.len();
                         let res = self.group(|parser| {
-                            parser.bump();
-                            parser.skip_argument_tokens();
-                            parser.skip_options()?;
-                            let inner = parser.blocks(End::Environment(&environment))?;
-                            blocks.push(Block::div(
-                                Attr::new("", vec![Text::new(&*environment)], vec![]),
-                                inner,
-                            ));
-                            if parser.peek_raw().is_none() {
-                                parser.ends_inside(&format!(
-                                    "unexpected end of input\nexpecting \\end{{{environment}}}"
-                                ))?;
+                            let body_res: R<()> = (|| {
+                                parser.bump();
+                                parser.skip_argument_tokens();
+                                parser.skip_options()?;
+                                let inner = parser.blocks(End::Environment(&environment))?;
+                                blocks.push(Block::div(
+                                    Attr::new("", vec![Text::new(&*environment)], vec![]),
+                                    inner,
+                                ));
+                                if parser.peek_raw().is_none() {
+                                    parser.ends_inside(&format!(
+                                        "unexpected end of input\nexpecting \\end{{{environment}}}"
+                                    ))?;
+                                }
+                                parser.end_environment();
+                                Ok(())
+                            })();
+                            match body_res {
+                                Ok(()) => Ok(()),
+                                Err(Stop::Unexpected(_)) => {
+                                    blocks.truncate(prev_len);
+                                    parser.position = saved_pos;
+                                    parser.pending.clear();
+                                    parser.pending_origins.clear();
+                                    parser.last_origin = None;
+                                    parser.expansion_call = None;
+                                    parser.profile_valid = 0;
+                                    parser.quote_kinds.truncate(saved_quotes);
+                                    parser.sections = saved_sections;
+                                    parser.skip_raw_environment(&environment)
+                                }
+                                Err(err) => Err(err),
                             }
-                            parser.end_environment();
-                            Ok(())
                         });
-                        match res {
-                            Ok(()) => continue,
-                            Err(Stop::Unexpected(_)) => {
-                                blocks.truncate(prev_len);
-                                self.position = saved_pos;
-                                self.bumps = saved_bumps;
-                                self.pending.clear();
-                                self.pending_origins.clear();
-                                self.last_origin = None;
-                                self.expansion_call = None;
-                                self.quote_kinds.truncate(saved_quotes);
-                                self.sections = saved_sections;
-                            }
-                            Err(err) => {
-                                blocks.truncate(prev_len);
-                                return Err(err);
-                            }
+                        if let Err(err) = res {
+                            blocks.truncate(prev_len);
+                            return Err(err);
                         }
+                        continue;
                     }
                     let is_math = (self.cold.begin_environment)(
                         self,
@@ -1074,6 +1096,30 @@ impl<'a, 'c> Parser<'a, 'c> {
         }) {
             return Ok(false);
         }
+        match self.fast_list_body(name, opened) {
+            Ok(block) => {
+                blocks.push(block);
+                if self.peek_raw().is_none() {
+                    self.ends_inside(&format!(
+                        "unexpected end of input\nexpecting \\end{{{name}}}"
+                    ))?;
+                }
+                self.end_environment();
+                Ok(true)
+            }
+            Err(Stop::NestedDocument) => {
+                if !self.skip_environment_body(name) {
+                    self.ends_inside(&format!(
+                        "unexpected end of input\nexpecting \\end{{{name}}}"
+                    ))?;
+                }
+                Ok(true)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn fast_list_body(&mut self, name: &str, opened: usize) -> R<Block> {
         self.skip_blank();
         let bare = if name == "enumerate" {
             true
@@ -1122,7 +1168,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             let content = self.blocks(End::Item(name))?;
             items.push(content);
         }
-        let block = if items.is_empty() && bare && self.bumps == counted {
+        Ok(if items.is_empty() && bare && self.bumps == counted {
             if name == "itemize" {
                 Block::BulletList(items)
             } else {
@@ -1148,15 +1194,62 @@ impl<'a, 'c> Parser<'a, 'c> {
                 },
                 items,
             )
-        };
-        blocks.push(block);
-        if self.peek_raw().is_none() {
-            self.ends_inside(&format!(
-                "unexpected end of input\nexpecting \\end{{{name}}}"
-            ))?;
+        })
+    }
+
+    fn skip_environment_body(&mut self, name: &str) -> bool {
+        let mut nesting = 0usize;
+        while let Some(tok) = self.peek_raw() {
+            let begins = self.is_word(tok, "begin");
+            let ends = self.is_word(tok, "end");
+            if begins || ends {
+                let ahead = self.environment_name_ahead_cow();
+                if ahead.as_deref() == Some(name) {
+                    if ends && nesting == 0 {
+                        self.bump();
+                        self.skip_argument_tokens();
+                        return true;
+                    }
+                    if begins {
+                        nesting += 1;
+                    } else {
+                        nesting -= 1;
+                    }
+                }
+            }
+            self.bump();
         }
-        self.end_environment();
-        Ok(true)
+        false
+    }
+
+    fn skip_raw_environment(&mut self, name: &str) -> R<()> {
+        self.bump();
+        self.skip_argument_tokens();
+        let mut nesting = 0usize;
+        let mut rounds = Rounds::default();
+        while let Some(kind) = self.peek_kind()? {
+            self.round(&mut rounds)?;
+            if kind == Kind::Word
+                && let Some(word) = self.peek_raw().and_then(|tok| self.tok_word(tok))
+                && (word == "begin" || word == "end")
+                && self.environment_name_ahead_cow().as_deref() == Some(name)
+            {
+                if word == "end" && nesting == 0 {
+                    self.bump();
+                    self.skip_argument_tokens();
+                    return Ok(());
+                }
+                if word == "begin" {
+                    nesting += 1;
+                } else {
+                    nesting -= 1;
+                }
+            }
+            self.bump();
+        }
+        self.ends_inside(&format!(
+            "unexpected end of input\nexpecting \\end{{{name}}}"
+        ))
     }
 
     fn fast_list_step(&mut self, name: &str, items: &mut Vec<Vec<Block>>) -> R<FastListStep> {
@@ -1341,7 +1434,21 @@ impl<'a, 'c> Parser<'a, 'c> {
                 && next.tag() != KindTag::Open
                 && !(next.tag() == KindTag::Other && matches!(next.raw_payload(), 0x2A | 0x5B))
             {
-                let raw = Text::new(src);
+                let suffix_end = if scan == self.position + 1 {
+                    start + tok.span.len()
+                } else {
+                    let first_suffix = self.tokens[self.position + 1];
+                    let last_suffix = self.tokens[scan - 1];
+                    if first_suffix.span.is_source()
+                        && last_suffix.span.is_source()
+                        && first_suffix.span.byte_start() == start + tok.span.len()
+                    {
+                        last_suffix.span.byte_start() + last_suffix.span.len()
+                    } else {
+                        return Ok(FastListStep::Fallback);
+                    }
+                };
+                let raw = Text::new(&self.input[start..suffix_end]);
                 let (line, column) = self.offset_line_column(next.span.byte_start());
                 self.context.report(LogMessage::SkippedContent(
                     raw,
