@@ -34,13 +34,24 @@ impl<'a> Evaluator<'a, '_> {
             };
             match result {
                 Ok(next) => index = next,
-                Err(interrupt) => match interrupt.into_control() {
-                    Ok((control, value, pos)) => {
-                        out.append(self.content(value, depth, pos)?);
-                        let value = self.new_content(out, pos)?;
-                        return Err(Interrupt::control(control, value, pos));
+                Err(interrupt) => match interrupt {
+                    Interrupt::ControlEmpty(control, pos)
+                    | Interrupt::ControlEmptyContent(control, pos)
+                        if out.is_empty() =>
+                    {
+                        return Err(Interrupt::ControlEmptyContent(control, pos));
                     }
-                    Err(other) => return Err(other),
+                    other => match other.into_control() {
+                        Ok((control, value, pos)) => {
+                            out.append(self.content(value, depth, pos)?);
+                            if out.is_empty() {
+                                return Err(Interrupt::ControlEmptyContent(control, pos));
+                            }
+                            let value = self.new_content(out, pos)?;
+                            return Err(Interrupt::control(control, value, pos));
+                        }
+                        Err(other) => return Err(other),
+                    },
                 },
             }
         }

@@ -462,12 +462,22 @@ impl<'a> Evaluator<'a, '_> {
         for expr in exprs {
             match self.eval(expr, depth) {
                 Ok(next) => result = self.join(result, next, depth, pos)?,
-                Err(interrupt) => match interrupt.into_control() {
-                    Ok((control, value, at)) => {
-                        let value = self.join(result, value, depth, pos)?;
-                        return Err(Interrupt::control(control, value, at));
+                Err(interrupt) => match interrupt {
+                    Interrupt::ControlEmpty(control, at) if matches!(result, Value::None) => {
+                        return Err(Interrupt::ControlEmpty(control, at));
                     }
-                    Err(other) => return Err(other),
+                    Interrupt::ControlEmptyContent(control, at)
+                        if matches!(result, Value::None) =>
+                    {
+                        return Err(Interrupt::ControlEmptyContent(control, at));
+                    }
+                    other => match other.into_control() {
+                        Ok((control, value, at)) => {
+                            let value = self.join(result, value, depth, pos)?;
+                            return Err(Interrupt::control(control, value, at));
+                        }
+                        Err(other) => return Err(other),
+                    },
                 },
             }
         }
@@ -483,15 +493,30 @@ impl<'a> Evaluator<'a, '_> {
     ) -> EvalResult<'a, bool> {
         let (value, keep_going) = match self.eval(body, depth) {
             Ok(value) => (value, true),
-            Err(interrupt) => match interrupt.into_control() {
-                Ok((Control::Continue, value, _)) => (value, true),
-                Ok((Control::Break, value, _)) => (value, false),
-                Ok((Control::Return, value, at)) => {
-                    out.append(self.content(value, depth, pos)?);
-                    let value = self.new_content(std::mem::take(out), pos)?;
-                    return Err(Interrupt::control(Control::Return, value, at));
+            Err(interrupt) => match interrupt {
+                Interrupt::ControlEmpty(Control::Continue, _)
+                | Interrupt::ControlEmptyContent(Control::Continue, _) => return Ok(true),
+                Interrupt::ControlEmpty(Control::Break, _)
+                | Interrupt::ControlEmptyContent(Control::Break, _) => return Ok(false),
+                Interrupt::ControlEmpty(Control::Return, at)
+                | Interrupt::ControlEmptyContent(Control::Return, at)
+                    if out.is_empty() =>
+                {
+                    return Err(Interrupt::ControlEmptyContent(Control::Return, at));
                 }
-                Err(other) => return Err(other),
+                other => match other.into_control() {
+                    Ok((Control::Continue, value, _)) => (value, true),
+                    Ok((Control::Break, value, _)) => (value, false),
+                    Ok((Control::Return, value, at)) => {
+                        out.append(self.content(value, depth, pos)?);
+                        if out.is_empty() {
+                            return Err(Interrupt::ControlEmptyContent(Control::Return, at));
+                        }
+                        let value = self.new_content(std::mem::take(out), pos)?;
+                        return Err(Interrupt::control(Control::Return, value, at));
+                    }
+                    Err(other) => return Err(other),
+                },
             },
         };
         out.append(self.content(value, depth, pos)?);
@@ -704,11 +729,16 @@ impl<'a> Evaluator<'a, '_> {
                 match result {
                     Ok(value) => Ok(value),
                     Err(Interrupt::ControlEmpty(Control::Return, _)) => Ok(Value::None),
+                    Err(Interrupt::ControlEmptyContent(Control::Return, _)) => {
+                        Ok(Value::Content(Rc::new(Flow::default())))
+                    }
                     Err(Interrupt::ReturnValue(boxed)) => Ok(boxed.0),
                     Err(Interrupt::ControlValue(boxed)) if matches!(boxed.0, Control::Return) => {
                         Ok(boxed.1)
                     }
-                    Err(Interrupt::ControlEmpty(_, pos)) => Err(self
+                    Err(
+                        Interrupt::ControlEmpty(_, pos) | Interrupt::ControlEmptyContent(_, pos),
+                    ) => Err(self
                         .fail(pos, "Unexpected Typst loop control statement.")
                         .into()),
                     Err(Interrupt::ControlValue(boxed)) => Err(self

@@ -134,6 +134,7 @@ type EvalResult<'a, T> = std::result::Result<T, Interrupt<'a>>;
 enum Interrupt<'a> {
     Error(crate::BoxError),
     ControlEmpty(Control, usize),
+    ControlEmptyContent(Control, usize),
     ControlValue(Box<(Control, Value<'a>, usize)>),
     ReturnValue(Box<(Value<'a>, usize)>),
 }
@@ -163,6 +164,9 @@ impl<'a> Interrupt<'a> {
     fn into_control(self) -> std::result::Result<(Control, Value<'a>, usize), Self> {
         match self {
             Self::ControlEmpty(control, pos) => Ok((control, Value::None, pos)),
+            Self::ControlEmptyContent(control, pos) => {
+                Ok((control, Value::Content(Rc::new(Flow::default())), pos))
+            }
             Self::ControlValue(boxed) => Ok(*boxed),
             other => Err(other),
         }
@@ -423,7 +427,7 @@ fn evaluate_file<'a>(
         .markup(marks, depth)
         .map_err(|interrupt| match interrupt {
             Interrupt::Error(error) => error,
-            Interrupt::ControlEmpty(_, pos) => {
+            Interrupt::ControlEmpty(_, pos) | Interrupt::ControlEmptyContent(_, pos) => {
                 crate::BoxError::from(eval.fail(pos, "Unexpected Typst control statement."))
             }
             Interrupt::ControlValue(boxed) => {
