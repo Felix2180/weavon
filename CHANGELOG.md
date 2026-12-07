@@ -202,6 +202,10 @@ Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weavon-v030).
   files.
 - Validate the arguments of `weavon mcp` tools strictly, and log the root
   folder and the authentication state of `weavon mcp --http`.
+- Detect short lossless `VP8L` WebP images under 30 bytes in `weavon-archive`
+  (#23), update cached PPTX media entries when native mode rasterizes reused
+  SVG slides to PNG (#24), and project PDF linear gradient bands in gradient
+  space under non-conformal transforms (#25).
 - Close gaps in `weavon redact`, configuration trust, server binding,
   diagnostics, and `weavon merge` that a security review found.
 
@@ -224,9 +228,9 @@ Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weavon-v030).
 
 ### Contributors
 
-Thanks to @MedicV2 (PRs #9 to #19), @Felix2180 (PR #20), and @tomscytale
-(PR #1) for their pull requests in this release, and thanks to everyone who
-reported issues.
+Thanks to @MedicV2 (PRs #9 to #19), @Felix2180 (PR #20), @OnurrUgur
+(PRs #23 to #25), and @tomscytale (PR #1) for their pull requests in this
+release, and thanks to everyone who reported issues.
 
 ## [0.2.0] - 2026-12-04
 
