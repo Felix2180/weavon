@@ -10,15 +10,137 @@ pub(crate) use weavon_commonmark_cold::leaves::Align;
 pub(crate) use weavon_commonmark_cold::lists::{NumStyle, alert_title};
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 
 use weavon_ast::{Attr, Text};
 
 use crate::inlines::LinkDef;
 use crate::scan::is_space_or_tab;
 use crate::sourcepos::{Anchor, BlockPos, CellPos, Point};
-use crate::{Config, attrs};
-use leaves::{accepts_lines, html_block_ends, maybe_special};
+use crate::{Config, FastHashMap, attrs};
+use leaves::{accepts_lines, html_block_ends};
+
+/// Raw block text stored either as a zero-copy byte range into `Tree::source`
+/// or as owned text when lines are non-contiguous, tab-expanded, or synthetic.
+#[derive(Debug, Default)]
+pub(crate) enum Content {
+    #[default]
+    Empty,
+    Slice(u32, u32),
+    Owned(Text),
+}
+
+impl Content {
+    #[inline]
+    pub(crate) fn as_str<'a>(&'a self, full: &'a str) -> &'a str {
+        match self {
+            Self::Empty => "",
+            Self::Slice(s, e) => full.get(*s as usize..*e as usize).unwrap_or(""),
+            Self::Owned(t) => t.as_str(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::Slice(s, e) => (*e - *s) as usize,
+            Self::Owned(t) => t.len(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn clear(&mut self) {
+        *self = Self::Empty;
+    }
+
+    pub(crate) fn advance_start(&mut self, n: usize) {
+        if n == 0 {
+            return;
+        }
+        match self {
+            Self::Empty => {}
+            Self::Slice(s, e) => {
+                let ns = (*s as usize).saturating_add(n);
+                if ns >= *e as usize {
+                    *self = Self::Empty;
+                } else {
+                    *s = ns as u32;
+                }
+            }
+            Self::Owned(t) => {
+                if n >= t.len() {
+                    *self = Self::Empty;
+                } else {
+                    *t = Text::new(&t[n..]);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn from_slice(start: usize, end: usize, full: &str) -> Self {
+        if start >= end {
+            Self::Empty
+        } else if end <= u32::MAX as usize {
+            Self::Slice(start as u32, end as u32)
+        } else {
+            Self::Owned(Text::new(full.get(start..end).unwrap_or("")))
+        }
+    }
+
+    fn push_line(&mut self, full: &str, start: usize, rest: &str, to_tab: usize, want_nl: bool) {
+        let rest_end = start + rest.len();
+        let sliceable = to_tab == 0
+            && (!want_nl || full.as_bytes().get(rest_end) == Some(&b'\n'))
+            && rest_end + usize::from(want_nl) <= u32::MAX as usize;
+        if sliceable {
+            let piece_end = (rest_end + usize::from(want_nl)) as u32;
+            match self {
+                Self::Empty => {
+                    *self = Self::Slice(start as u32, piece_end);
+                    return;
+                }
+                Self::Slice(_, e) if *e as usize == start => {
+                    *e = piece_end;
+                    return;
+                }
+                _ => {}
+            }
+        }
+        let needed = rest.len() + to_tab + usize::from(want_nl);
+        let text = match self {
+            Self::Empty => {
+                let mut t = Text::default();
+                if needed > 24 {
+                    t.reserve(needed);
+                }
+                *self = Self::Owned(t);
+                match self {
+                    Self::Owned(t) => t,
+                    _ => unreachable!(),
+                }
+            }
+            Self::Slice(s, e) => {
+                let existing = full.get(*s as usize..*e as usize).unwrap_or("");
+                let mut t = Text::with_capacity(existing.len() + needed);
+                t.push_str(existing);
+                *self = Self::Owned(t);
+                match self {
+                    Self::Owned(t) => t,
+                    _ => unreachable!(),
+                }
+            }
+            Self::Owned(t) => t,
+        };
+        if to_tab > 0 {
+            text.extend(std::iter::repeat_n(' ', to_tab));
+        }
+        text.push_str(rest);
+        if want_nl {
+            text.push('\n');
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ListKind {
@@ -59,7 +181,8 @@ pub(crate) enum Kind {
         setext: bool,
     },
     ThematicBreak,
-    CodeBlock(Box<CodeBlockData>),
+    /// A fenced or indented code block. The index points into `Tree::code_blocks`.
+    CodeBlock(usize),
     HtmlBlock(u8),
     /// A pipe table. The index points into `Tree::tables`.
     Table(usize),
@@ -89,7 +212,7 @@ pub(crate) struct Node {
     /// Bytes of link definitions removed from the start of the inline text.
     pub(crate) content_origin: usize,
     pub(crate) depth: usize,
-    pub(crate) content: Text,
+    pub(crate) content: Content,
     pub(crate) attr: Option<Box<Attr>>,
     /// Attributes from attribute lines before the block.
     pub(crate) block_attrs: Option<Box<attrs::Pairs>>,
@@ -124,7 +247,7 @@ impl Node {
             source: None,
             content_origin: 0,
             depth,
-            content: Text::default(),
+            content: Content::Empty,
             attr: None,
             block_attrs: None,
             keep: false,
@@ -171,10 +294,12 @@ pub(crate) struct TableData {
 }
 
 /// The result of block parsing.
-pub(crate) struct Tree {
+pub(crate) struct Tree<'a> {
+    pub(crate) source: Cow<'a, str>,
     pub(crate) nodes: Vec<Node>,
-    pub(crate) refs: HashMap<String, LinkDef>,
+    pub(crate) refs: FastHashMap<Text, LinkDef>,
     pub(crate) tables: Vec<TableData>,
+    pub(crate) code_blocks: Vec<CodeBlockData>,
     /// The footnote definitions, in the order in which they closed. A closed
     /// definition is not a child of a block, as in `Commonmark/Extensions/Footnote.hs`.
     pub(crate) notes: Vec<usize>,
@@ -186,12 +311,13 @@ struct Parser<'c> {
     at_end: bool,
     nodes: Vec<Node>,
     tables: Vec<TableData>,
+    code_blocks: Vec<CodeBlockData>,
     /// The open fenced divs, outermost first, with their fence lengths.
     /// Each entry has the node, the fence length and the index of the nearest
     /// entry below with a shorter fence, so that a search skips longer fences.
     open_divs: Vec<(usize, usize, Option<usize>)>,
     /// For each div that starts a chain of nested divs, the deepest open div of the chain.
-    div_chain_end: HashMap<usize, usize>,
+    div_chain_end: FastHashMap<usize, usize>,
     /// The line number and the div that the closing fence of that line closes.
     div_close: Option<(usize, usize, Option<usize>)>,
     /// A run of spaces of the line that is known: start offset and end offset.
@@ -201,6 +327,8 @@ struct Parser<'c> {
     /// The whole text and the byte offset of each line, for attribute groups that span lines.
     full: &'c str,
     line_starts: Vec<usize>,
+    /// Byte offset of `self.line` within `self.full`.
+    line_start: usize,
     /// Lines that an attribute group of an earlier line holds.
     skip_lines: usize,
     /// A task item with no text after its box takes the next line when that
@@ -208,7 +336,7 @@ struct Parser<'c> {
     /// line is no blank line of any container.
     skip_blank_line: bool,
     is_last_line: bool,
-    refs: HashMap<String, LinkDef>,
+    refs: FastHashMap<Text, LinkDef>,
     notes: Vec<usize>,
     tip: usize,
     oldtip: usize,
@@ -256,90 +384,117 @@ enum Continue {
 /// Parses blocks. With `open_last_line`, the last line of a text without a
 /// final line ending has no line ending, as in a metadata value: block starts
 /// that need a line ending do not match on it.
-pub(crate) fn parse_with(text: &str, config: &Config, open_last_line: bool) -> Tree {
-    parse_with_extra_newline(text, config, open_last_line, false)
+pub(crate) fn parse_with<'a>(text: &'a str, config: &Config, open_last_line: bool) -> Tree<'a> {
+    parse_with_flags(text, config, open_last_line, false, true)
 }
 
 /// Parses blocks, optionally behaving as if one trailing `\n` were appended to
-/// `text` without copying the input buffer.
-pub(crate) fn parse_with_extra_newline(
-    text: &str,
+/// `text` without copying the input buffer. When `may_have_nul` is false, the
+/// caller has already verified `text` contains no NUL bytes.
+pub(crate) fn parse_with_flags<'a>(
+    text: &'a str,
     config: &Config,
     open_last_line: bool,
     extra_newline: bool,
-) -> Tree {
-    let text = if text.contains('\0') {
+    may_have_nul: bool,
+) -> Tree<'a> {
+    let source = if may_have_nul && text.contains('\0') {
         Cow::Owned(text.replace('\0', "\u{FFFD}"))
     } else {
         Cow::Borrowed(text)
     };
-    let mut nodes = Vec::with_capacity((text.len() / 128).clamp(16, 32_768));
-    nodes.push(Node::new(Kind::Document, 0, 1, 0));
-    let mut parser = Parser {
-        config,
-        tables: Vec::new(),
-        open_divs: Vec::new(),
-        div_chain_end: HashMap::new(),
-        div_close: None,
-        spaces: None,
-        open_last_line: open_last_line && !extra_newline && !text.ends_with('\n'),
-        full: &text,
-        line_starts: Vec::new(),
-        skip_lines: 0,
-        skip_blank_line: false,
-        is_last_line: false,
-        nodes,
-        refs: HashMap::new(),
-        notes: Vec::new(),
-        tip: 0,
-        oldtip: 0,
-        line: "",
-        line_columns: Vec::new(),
-        line_number: 0,
-        offset: 0,
-        column: 0,
-        next_nonspace: 0,
-        next_nonspace_column: 0,
-        indent: 0,
-        indented: false,
-        blank: false,
-        partially_consumed_tab: false,
-        all_closed: true,
-        last_matched_container: 0,
-        pending_attrs: None,
-        attr_block: None,
-        last_other: None,
-        pending_table_row: None,
-        at_end: false,
-    };
-    if config.attributes {
-        let mut start = 0;
-        for line in text.split('\n') {
-            parser.line_starts.push(start);
-            start += line.len() + 1;
+    let (nodes, refs, tables, code_blocks, notes) = {
+        let full: &str = &source;
+        let mut nodes = Vec::with_capacity((full.len() / 128).clamp(16, 32_768));
+        nodes.push(Node::new(Kind::Document, 0, 1, 0));
+        let mut parser = Parser {
+            config,
+            tables: Vec::new(),
+            code_blocks: Vec::new(),
+            open_divs: Vec::new(),
+            div_chain_end: FastHashMap::default(),
+            div_close: None,
+            spaces: None,
+            open_last_line: open_last_line && !extra_newline && !full.ends_with('\n'),
+            full,
+            line_starts: Vec::new(),
+            line_start: 0,
+            skip_lines: 0,
+            skip_blank_line: false,
+            is_last_line: false,
+            nodes,
+            refs: FastHashMap::default(),
+            notes: Vec::new(),
+            tip: 0,
+            oldtip: 0,
+            line: "",
+            line_columns: Vec::new(),
+            line_number: 0,
+            offset: 0,
+            column: 0,
+            next_nonspace: 0,
+            next_nonspace_column: 0,
+            indent: 0,
+            indented: false,
+            blank: false,
+            partially_consumed_tab: false,
+            all_closed: true,
+            last_matched_container: 0,
+            pending_attrs: None,
+            attr_block: None,
+            last_other: None,
+            pending_table_row: None,
+            at_end: false,
+        };
+        if config.attributes {
+            let mut start = 0;
+            for line in full.split('\n') {
+                parser.line_starts.push(start);
+                start += line.len() + 1;
+            }
         }
-    }
-    let body = if extra_newline {
-        text.as_ref()
-    } else {
-        text.strip_suffix('\n').unwrap_or(&text)
+        let body = if extra_newline {
+            full
+        } else {
+            full.strip_suffix('\n').unwrap_or(full)
+        };
+        let mut line_start = 0usize;
+        if parser.open_last_line {
+            let mut iter = body.split('\n').peekable();
+            while let Some(line) = iter.next() {
+                parser.is_last_line = iter.peek().is_none();
+                parser.line_start = line_start;
+                parser.incorporate_line(line);
+                line_start += line.len() + 1;
+            }
+        } else {
+            for line in body.split('\n') {
+                parser.line_start = line_start;
+                parser.incorporate_line(line);
+                line_start += line.len() + 1;
+            }
+        }
+        parser.at_end = true;
+        while parser.tip != 0 {
+            let tip = parser.tip;
+            parser.finalize(tip);
+        }
+        parser.finalize(0);
+        (
+            parser.nodes,
+            parser.refs,
+            parser.tables,
+            parser.code_blocks,
+            parser.notes,
+        )
     };
-    let mut iter = body.split('\n').peekable();
-    while let Some(line) = iter.next() {
-        parser.is_last_line = parser.open_last_line && iter.peek().is_none();
-        parser.incorporate_line(line);
-    }
-    parser.at_end = true;
-    while parser.tip != 0 {
-        let tip = parser.tip;
-        parser.finalize(tip);
-    }
-    parser.finalize(0);
     Tree {
-        nodes: parser.nodes,
-        refs: parser.refs,
-        tables: parser.tables,
-        notes: parser.notes,
+        source,
+        nodes,
+        refs,
+        tables,
+        code_blocks,
+        notes,
     }
 }
 
@@ -381,24 +536,45 @@ impl<'c> Parser<'c> {
         self.nodes.get(index).map_or(0, |n| n.parent)
     }
 
+    #[inline]
     fn find_next_nonspace(&mut self) {
+        let bytes = self.line.as_bytes();
+        let mut i = self.offset;
+        if i >= bytes.len() {
+            crate::steps::add(1);
+            self.blank = true;
+            self.next_nonspace = i;
+            self.next_nonspace_column = self.column;
+            self.indent = 0;
+            self.indented = false;
+            return;
+        }
+        let first = bytes[i];
+        if first != b' ' && first != b'\t' {
+            crate::steps::add(1);
+            self.blank = false;
+            self.next_nonspace = i;
+            self.next_nonspace_column = self.column;
+            self.indent = 0;
+            self.indented = false;
+            return;
+        }
         if let Some((start, end)) = self.spaces
-            && start <= self.offset
-            && self.offset <= end
+            && start <= i
+            && i <= end
         {
-            self.blank = end >= self.line.len();
+            self.blank = end >= bytes.len();
             self.next_nonspace = end;
-            self.next_nonspace_column = self.column + (end - self.offset);
-            self.indent = end - self.offset;
+            self.next_nonspace_column = self.column + (end - i);
+            self.indent = end - i;
             self.indented = self.indent >= 4;
             return;
         }
-        let mut i = self.offset;
         let mut cols = self.column;
         let mut tab = false;
-        loop {
+        while i < bytes.len() {
             crate::steps::add(1);
-            match self.byte(i) {
+            match bytes[i] {
                 b' ' => {
                     i += 1;
                     cols += 1;
@@ -414,7 +590,7 @@ impl<'c> Parser<'c> {
         if !tab && !self.partially_consumed_tab {
             self.spaces = Some((self.offset, i));
         }
-        self.blank = i >= self.line.len();
+        self.blank = i >= bytes.len();
         self.next_nonspace = i;
         self.next_nonspace_column = cols;
         self.indent = cols - self.column;
@@ -497,23 +673,16 @@ impl<'c> Parser<'c> {
             to_tab = 4 - self.column % 4;
         }
         let tip = self.tip;
-        if matches!(self.kind(tip), Kind::Paragraph) {
+        if self.config.positions && matches!(self.kind(tip), Kind::Paragraph) {
             self.record_line(tip, self.offset);
             self.anchor_content(tip, self.offset);
         }
         let rest = self.line.get(self.offset..).unwrap_or("");
+        let start = self.line_start + self.offset;
+        let want_nl = !self.is_last_line;
         if let Some(node) = self.nodes.get_mut(tip) {
-            let needed = rest.len() + to_tab + 1;
-            if node.content.is_empty() && needed > 24 {
-                node.content.reserve(needed);
-            }
-            if to_tab > 0 {
-                node.content.extend(std::iter::repeat_n(' ', to_tab));
-            }
-            node.content.push_str(rest);
-            if !self.is_last_line {
-                node.content.push('\n');
-            }
+            node.content
+                .push_line(self.full, start, rest, to_tab, want_nl);
         }
     }
 
@@ -552,7 +721,7 @@ impl<'c> Parser<'c> {
         }
         self.tip = index;
         let start = match self.kind(index) {
-            Kind::CodeBlock(code) if !code.fenced => self.offset,
+            Kind::CodeBlock(ci) if !self.code_blocks[*ci].fenced => self.offset,
             Kind::HtmlBlock(_) => self.offset,
             _ => self.next_nonspace,
         };
@@ -663,11 +832,29 @@ impl<'c> Parser<'c> {
         }
         self.all_closed = container == self.oldtip;
         self.last_matched_container = container;
+        // Fast path: continuing an open paragraph with an unindented non-special line.
+        if self.all_closed
+            && !self.blank
+            && !self.indented
+            && matches!(self.kind(container), Kind::Paragraph)
+            && !self.config.block_special[usize::from(self.byte(self.next_nonspace))]
+        {
+            self.advance_next_nonspace();
+            let line = self.line_number;
+            if let Some(node) = self.nodes.get_mut(container) {
+                node.last_line_blank = false;
+                node.blank_line = line;
+            }
+            self.add_line();
+            return;
+        }
         let mut matched_leaf =
             !matches!(self.kind(container), Kind::Paragraph) && accepts_lines(self.kind(container));
         while !matched_leaf {
             self.find_next_nonspace();
-            if !self.indented && !maybe_special(self.byte(self.next_nonspace)) {
+            if !self.indented
+                && !self.config.block_special[usize::from(self.byte(self.next_nonspace))]
+            {
                 self.advance_next_nonspace();
                 break;
             }
@@ -715,9 +902,10 @@ impl<'c> Parser<'c> {
                 _ => (false, false, false, false, None),
             };
             // A block start on the line makes it no blank line (`maybeBlank` upstream).
+            // Only `Item` and `List` containers ever inspect `blanks`.
             if self.blank
                 && container == self.last_matched_container
-                && !container_accepts_lines
+                && (is_item || matches!(self.kind(container), Kind::List(_)))
                 && let Some(node) = self.nodes.get_mut(container)
             {
                 node.push_blank(line);

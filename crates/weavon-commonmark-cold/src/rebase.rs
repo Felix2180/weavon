@@ -12,6 +12,18 @@ pub fn rebase_path(dir: Option<&str>, path: String) -> String {
     }
 }
 
+/// Zero-copy variant of [`rebase_path`] that borrows `path` when `dir` is `None`
+/// or `path` is not relative.
+pub fn rebase_path_cow<'a>(
+    dir: Option<&str>,
+    path: std::borrow::Cow<'a, str>,
+) -> std::borrow::Cow<'a, str> {
+    match dir {
+        Some(dir) if is_relative(&path) => std::borrow::Cow::Owned(format!("{dir}/{path}")),
+        _ => path,
+    }
+}
+
 fn is_relative(path: &str) -> bool {
     !(path.is_empty()
         || path.starts_with('#')

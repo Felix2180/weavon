@@ -9,34 +9,32 @@ mod scanning;
 
 pub(crate) use links::is_word_char;
 
-use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::HashMap;
 
-use weavon_ast::{Attr, Block, Inline, QuoteType};
+use weavon_ast::{Attr, Block, Inline, QuoteType, Text};
 
-use crate::Config;
 use crate::builder::Inlines;
 use crate::scan::HtmlMemo;
 use crate::sourcepos::{InlinePos, InlineSource};
+use crate::{Config, FastHashMap};
 use links::Runs;
 
 /// A link reference definition.
 #[derive(Debug, Clone)]
 pub(crate) struct LinkDef {
-    pub(crate) url: String,
-    pub(crate) title: String,
+    pub(crate) url: Text,
+    pub(crate) title: Text,
     pub(crate) attr: Attr,
 }
 
 /// What the inline parser needs from the document.
 pub(crate) struct Env<'a> {
     pub(crate) config: &'a Config,
-    pub(crate) refs: &'a HashMap<String, LinkDef>,
+    pub(crate) refs: &'a FastHashMap<Text, LinkDef>,
     /// Implicit heading references added after first-pass heading ID assignment.
-    pub(crate) implicit_refs: &'a HashMap<String, LinkDef>,
+    pub(crate) implicit_refs: &'a FastHashMap<Text, LinkDef>,
     /// The footnotes: label to converted blocks.
-    pub(crate) notes: &'a HashMap<String, Vec<Block>>,
+    pub(crate) notes: &'a FastHashMap<String, Vec<Block>>,
     /// The label of the footnote body that is parsed. In a body, a reference
     /// to this label stays text, and a reference to another note becomes an empty `Str`.
     pub(crate) current_note: Option<&'a str>,
@@ -56,24 +54,29 @@ pub(crate) struct Env<'a> {
 #[derive(Default)]
 pub(crate) struct Buffers {
     /// The empty node vector of the last parse.
-    nodes: Cell<Vec<Node<'static>>>,
+    nodes: Cell<Vec<Node>>,
     /// The empty bracket stack of the last parse.
     brackets: Cell<Vec<Bracket>>,
+    /// Reusable word-span buffer for the single-pass plain-text fast path.
+    plain_spans: Cell<Vec<(u32, u32)>>,
 }
 
 impl Buffers {
     /// Returns an empty node vector.
-    fn take_nodes<'a>(&self) -> Vec<Node<'a>> {
-        recycle(self.nodes.take())
+    fn take_nodes(&self) -> Vec<Node> {
+        let mut nodes = self.nodes.take();
+        nodes.clear();
+        nodes
     }
 
     /// Keeps the memory of a node vector for the next parse.
-    fn keep_nodes(&self, nodes: Vec<Node<'_>>) {
+    fn keep_nodes(&self, mut nodes: Vec<Node>) {
+        nodes.clear();
         let kept = self.nodes.take();
         self.nodes.set(if kept.capacity() >= nodes.capacity() {
             kept
         } else {
-            recycle(nodes)
+            nodes
         });
     }
 
@@ -93,13 +96,23 @@ impl Buffers {
                 brackets
             });
     }
-}
 
-/// Empties a node vector and gives it another lifetime. The collect of an
-/// iterator over a vector into a vector of the same layout keeps the memory.
-fn recycle<'b>(mut nodes: Vec<Node<'_>>) -> Vec<Node<'b>> {
-    nodes.clear();
-    nodes.into_iter().map_while(|_| None).collect()
+    fn take_plain_spans(&self) -> Vec<(u32, u32)> {
+        let mut spans = self.plain_spans.take();
+        spans.clear();
+        spans
+    }
+
+    fn keep_plain_spans(&self, mut spans: Vec<(u32, u32)>) {
+        spans.clear();
+        let kept = self.plain_spans.take();
+        self.plain_spans
+            .set(if kept.capacity() >= spans.capacity() {
+                kept
+            } else {
+                spans
+            });
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,25 +184,27 @@ fn delim_spec(config: &Config, ch: u8) -> Option<DelimSpec> {
 }
 
 #[derive(Debug)]
-enum Kind<'a> {
-    /// Text. A run of the source stays borrowed until other text joins it.
-    Text(Cow<'a, str>),
+enum Kind {
+    /// Borrowed byte slice `start..end` into `Parser::text`. Zero allocation, zero drop glue.
+    Slice(usize, usize),
+    /// Owned text (computed or non-adjacent runs).
+    OwnedText(Text),
     /// An opening bracket. It never joins with the text after it.
     Bracket(&'static str),
     /// Text of one token, which attributes take as a whole. It never joins with other text.
-    Token(String),
+    Token(Text),
     Inline(Inline, usize),
     /// Several inlines, from a delimiter pair without a constructor.
     Many(Vec<Inline>, usize),
     /// Attributes for the node before this one.
-    Attrs(crate::attrs::Pairs),
+    Attrs(Box<crate::attrs::Pairs>),
     Delim(Run),
     Removed,
 }
 
 #[derive(Debug)]
-struct Node<'a> {
-    kind: Kind<'a>,
+struct Node {
+    kind: Kind,
     prev: Option<usize>,
     next: Option<usize>,
     /// The place of the node in the source order. An element has the place of its opener,
@@ -227,7 +242,7 @@ struct Parser<'a, 'e> {
     text: &'a str,
     pos: usize,
     env: &'e Env<'e>,
-    nodes: Vec<Node<'a>>,
+    nodes: Vec<Node>,
     head: Option<usize>,
     tail: Option<usize>,
     brackets: Vec<Bracket>,
@@ -239,7 +254,7 @@ struct Parser<'a, 'e> {
     /// The brackets below this index are no link openers any more, because a link was made.
     link_floor: usize,
     /// For a position after a domain part: the end of the domain and the number of parts after it.
-    domain_chain: HashMap<usize, (usize, usize)>,
+    domain_chain: Option<FastHashMap<usize, (usize, usize)>>,
     /// The nesting limit stopped an element. Later brackets and delimiters stay text.
     exhausted: bool,
     /// The position after the last bracket pair or link suffix that `processBs` in
@@ -254,6 +269,10 @@ struct Parser<'a, 'e> {
     backtick_runs: Option<Vec<(usize, usize)>>,
     /// Whether any `Kind::Delim` node was appended.
     has_delims: bool,
+    /// When `config.autolink` is on, whether `s` contains `@` (for email autolinks).
+    has_at: bool,
+    /// When `config.autolink` is on, whether `s` contains `.` (required by `valid_domain`).
+    has_dot: bool,
 }
 
 #[inline]
@@ -280,114 +299,47 @@ pub(crate) fn parse_inlines(
     if trimmed.is_empty() {
         return Vec::new();
     }
-    if source.is_none() && !env.config.autolink && !env.config.hard_line_breaks {
-        let bytes = trimmed.as_bytes();
-        let tbl = &env.config.plain_fast;
-        let len = bytes.len();
-        let mut plain = true;
-        let mut ws_runs = 0usize;
-        let mut i = 0usize;
-        while i < len {
-            let cls = tbl[usize::from(bytes[i])];
-            if cls == 0 {
-                i += 1;
-                continue;
-            }
-            match cls {
-                1 => {
-                    // Space run: plain unless 2+ spaces precede `\n`.
-                    let sp_start = i;
-                    i += 1;
-                    while i < len && bytes[i] == b' ' {
-                        i += 1;
-                    }
-                    if i < len && bytes[i] == b'\n' {
-                        if i - sp_start >= 2 {
-                            plain = false;
-                            break;
-                        }
-                        i += 1;
-                        while i < len && matches!(bytes[i], b' ' | b'\t' | b'\n') {
-                            i += 1;
-                        }
-                    } else {
-                        while i < len && matches!(bytes[i], b' ' | b'\t' | b'\n') {
-                            if bytes[i] == b'\n'
-                                && i >= 2
-                                && bytes[i - 1] == b' '
-                                && bytes[i - 2] == b' '
-                            {
-                                plain = false;
-                                break;
-                            }
-                            i += 1;
-                        }
-                        if !plain {
-                            break;
-                        }
-                    }
-                    ws_runs += 1;
-                }
-                2 | 5 => {
-                    // `\n` or `\t` whitespace run.
-                    i += 1;
-                    while i < len && matches!(bytes[i], b' ' | b'\t' | b'\n') {
-                        if bytes[i] == b'\n'
-                            && i >= 2
-                            && bytes[i - 1] == b' '
-                            && bytes[i - 2] == b' '
-                        {
-                            plain = false;
-                            break;
-                        }
-                        i += 1;
-                    }
-                    if !plain {
-                        break;
-                    }
-                    ws_runs += 1;
-                }
-                3 => {
-                    // Under `smart`, only `...` triggers ellipsis replacement.
-                    if i + 2 < len && bytes[i + 1] == b'.' && bytes[i + 2] == b'.' {
-                        plain = false;
-                        break;
-                    }
-                    i += 1;
-                }
-                4 => {
-                    // Under `smart`, only `--` or longer triggers en/em-dash replacement.
-                    if i + 1 < len && bytes[i + 1] == b'-' {
-                        plain = false;
-                        break;
-                    }
-                    i += 1;
-                }
-                _ => {
-                    plain = false;
-                    break;
+    let mut start_pos = 0usize;
+    if source.is_none() && !env.config.hard_line_breaks && trimmed.len() <= (u32::MAX >> 1) as usize
+    {
+        match try_parse_plain_inlines(
+            trimmed,
+            &env.config.plain_fast,
+            env.config.autolink,
+            env.buffers,
+        ) {
+            Ok(fast) => return fast,
+            Err(plain_prefix) => {
+                if env.spans.is_none() && !env.config.autolink {
+                    start_pos = plain_prefix;
                 }
             }
-        }
-        if plain {
-            if ws_runs == 0 {
-                return vec![Inline::Str(weavon_ast::Text::new(trimmed))];
-            }
-            let mut out = Inlines(Vec::with_capacity(ws_runs * 2 + 1));
-            out.text(trimmed);
-            return out.into_vec();
         }
     }
     let positions = source.map(|source| {
         let leading = text.len() - text.trim_start_matches([' ', '\t', '\n', '\r']).len();
         InlinePos::new(text, source, leading)
     });
+    let (has_at, has_dot) = if env.config.autolink {
+        let mut at = false;
+        let mut dot = false;
+        for &b in trimmed.as_bytes() {
+            if b == b'@' {
+                at = true;
+            } else if b == b'.' {
+                dot = true;
+            }
+        }
+        (at, dot)
+    } else {
+        (false, false)
+    };
     let mut parser = Parser {
         positions,
         token_start: 0,
         s: trimmed.as_bytes(),
         text: trimmed,
-        pos: 0,
+        pos: start_pos,
         env,
         nodes: env.buffers.take_nodes(),
         head: None,
@@ -397,13 +349,18 @@ pub(crate) fn parse_inlines(
         runs: None,
         close_memo: None,
         link_floor: 0,
-        domain_chain: HashMap::new(),
+        domain_chain: None,
         exhausted: false,
         bracket_end: None,
         bracket_bottom: None,
         backtick_runs: None,
         has_delims: false,
+        has_at,
+        has_dot,
     };
+    if start_pos > 0 {
+        parser.append(Kind::Slice(0, start_pos));
+    }
     parser.run();
     if parser.has_delims {
         parser.process_emphasis(None);
@@ -415,17 +372,140 @@ pub(crate) fn parse_inlines(
     out
 }
 
-/// Returns the run of `all` that is `run` and then `next`, when both are
-/// slices of `all` and `next` starts where `run` ends.
-fn adjacent_run<'a>(all: &'a str, run: &str, next: &str) -> Option<&'a str> {
-    let base = all.as_ptr() as usize;
-    let start = (run.as_ptr() as usize).checked_sub(base)?;
-    let end = start + run.len();
-    let next_start = (next.as_ptr() as usize).checked_sub(base)?;
-    if next_start != end || end + next.len() > all.len() {
-        return None;
+/// Single-pass plain-text inline fast path: validates that `trimmed` contains
+/// no inline markup and collects word spans in one pass, then emits exact-sized
+/// `Vec<Inline>`. On bail, returns `Err(plain_prefix)` where `0..plain_prefix`
+/// is guaranteed to contain only plain words and single-space/soft-break separators.
+fn try_parse_plain_inlines(
+    trimmed: &str,
+    tbl: &[u8; 256],
+    autolink: bool,
+    buffers: &Buffers,
+) -> Result<Vec<Inline>, usize> {
+    let bytes = trimmed.as_bytes();
+    let len = bytes.len();
+    let mut spans: Option<Vec<(u32, u32)>> = None;
+    let mut i = 0usize;
+    let mut plain_prefix = 0usize;
+    while i < len {
+        let word_start = i;
+        loop {
+            while i < len && tbl[usize::from(bytes[i])] == 0 {
+                i += 1;
+            }
+            if i >= len {
+                break;
+            }
+            let cls = tbl[usize::from(bytes[i])];
+            match cls {
+                1 | 2 | 5 => break,
+                3 => {
+                    if (autolink && i + 1 < len && bytes[i + 1] > b' ')
+                        || (i + 2 < len && bytes[i + 1] == b'.' && bytes[i + 2] == b'.')
+                    {
+                        if let Some(s) = spans {
+                            buffers.keep_plain_spans(s);
+                        }
+                        return Err(plain_prefix);
+                    }
+                    i += 1;
+                }
+                4 => {
+                    if i + 1 < len && bytes[i + 1] == b'-' {
+                        if let Some(s) = spans {
+                            buffers.keep_plain_spans(s);
+                        }
+                        return Err(plain_prefix);
+                    }
+                    i += 1;
+                }
+                _ => {
+                    if let Some(s) = spans {
+                        buffers.keep_plain_spans(s);
+                    }
+                    return Err(plain_prefix);
+                }
+            }
+        }
+        let word_end = i;
+        if i >= len {
+            let Some(mut s) = spans else {
+                return Ok(vec![Inline::Str(Text::new(trimmed))]);
+            };
+            s.push((word_start as u32, (word_end as u32) << 1));
+            let word_count = s.len();
+            let mut out = Vec::with_capacity(word_count * 2 - 1);
+            for (idx, &(ws, we_nl)) in s.iter().enumerate() {
+                let start = ws as usize;
+                let end = (we_nl >> 1) as usize;
+                out.push(Inline::Str(Text::new(&trimmed[start..end])));
+                if idx + 1 < word_count {
+                    out.push(if (we_nl & 1) != 0 {
+                        Inline::SoftBreak
+                    } else {
+                        Inline::Space
+                    });
+                }
+            }
+            buffers.keep_plain_spans(s);
+            return Ok(out);
+        }
+        // Whitespace run after word. Fast-path single space or single newline.
+        let b = bytes[i];
+        let has_nl = if b == b' ' && i + 1 < len && bytes[i + 1] > b' ' {
+            i += 1;
+            false
+        } else if b == b'\n' && i + 1 < len && bytes[i + 1] > b' ' {
+            i += 1;
+            true
+        } else {
+            let mut nl = false;
+            let mut spaces = 0usize;
+            while i < len {
+                match bytes[i] {
+                    b' ' => {
+                        spaces += 1;
+                        i += 1;
+                    }
+                    b'\t' => {
+                        spaces = 0;
+                        i += 1;
+                    }
+                    b'\n' => {
+                        if spaces >= 2 {
+                            if let Some(s) = spans {
+                                buffers.keep_plain_spans(s);
+                            }
+                            return Err(plain_prefix);
+                        }
+                        nl = true;
+                        spaces = 0;
+                        i += 1;
+                    }
+                    b'\r' => {
+                        if let Some(s) = spans {
+                            buffers.keep_plain_spans(s);
+                        }
+                        return Err(plain_prefix);
+                    }
+                    _ => break,
+                }
+            }
+            nl
+        };
+        if !has_nl {
+            plain_prefix = i;
+        }
+        let s = spans.get_or_insert_with(|| buffers.take_plain_spans());
+        s.push((
+            word_start as u32,
+            ((word_end as u32) << 1) | u32::from(has_nl),
+        ));
     }
-    all.get(start..end + next.len())
+    if let Some(s) = spans {
+        buffers.keep_plain_spans(s);
+    }
+    Ok(Vec::new())
 }
 
 use weavon_commonmark_cold::cold_helpers::add_inline_attrs;
@@ -455,7 +535,7 @@ impl<'a, 'e> Parser<'a, 'e> {
         self.text.get(pos..).and_then(|t| t.chars().next())
     }
 
-    fn append(&mut self, kind: Kind<'a>) -> usize {
+    fn append(&mut self, kind: Kind) -> usize {
         let index = self.nodes.len();
         self.nodes.push(Node {
             kind,
@@ -476,42 +556,59 @@ impl<'a, 'e> Parser<'a, 'e> {
         index
     }
 
-    fn append_text(&mut self, text: &'a str) {
+    fn append_slice(&mut self, start: usize, end: usize) {
         if self.positions.is_none()
             && let Some(tail) = self.tail
-            && let Some(Node {
-                kind: Kind::Text(existing),
-                ..
-            }) = self.nodes.get_mut(tail)
+            && let Some(node) = self.nodes.get_mut(tail)
         {
-            // Text that continues a borrowed run of the source makes the run longer.
-            let all = self.text;
-            let joined = match existing {
-                Cow::Borrowed(run) => adjacent_run(all, run, text),
-                Cow::Owned(_) => None,
-            };
-            match joined {
-                Some(run) => *existing = Cow::Borrowed(run),
-                None => existing.to_mut().push_str(text),
+            match &mut node.kind {
+                Kind::Slice(_, prev_end) if *prev_end == start => {
+                    *prev_end = end;
+                    return;
+                }
+                Kind::Slice(prev_start, prev_end) => {
+                    let mut owned = Text::with_capacity((*prev_end - *prev_start) + (end - start));
+                    owned.push_str(self.text.get(*prev_start..*prev_end).unwrap_or(""));
+                    owned.push_str(self.text.get(start..end).unwrap_or(""));
+                    node.kind = Kind::OwnedText(owned);
+                    return;
+                }
+                Kind::OwnedText(existing) => {
+                    existing.push_str(self.text.get(start..end).unwrap_or(""));
+                    return;
+                }
+                _ => {}
             }
-            return;
         }
-        self.append(Kind::Text(Cow::Borrowed(text)));
+        self.append(Kind::Slice(start, end));
+    }
+
+    fn append_text(&mut self, text: &str) {
+        if self.positions.is_none()
+            && let Some(tail) = self.tail
+            && let Some(node) = self.nodes.get_mut(tail)
+        {
+            match &mut node.kind {
+                Kind::Slice(prev_start, prev_end) => {
+                    let mut owned = Text::with_capacity((*prev_end - *prev_start) + text.len());
+                    owned.push_str(self.text.get(*prev_start..*prev_end).unwrap_or(""));
+                    owned.push_str(text);
+                    node.kind = Kind::OwnedText(owned);
+                    return;
+                }
+                Kind::OwnedText(existing) => {
+                    existing.push_str(text);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.append(Kind::OwnedText(Text::new(text)));
     }
 
     /// Appends computed text, as `append_text` does.
     fn append_owned_text(&mut self, text: String) {
-        if self.positions.is_none()
-            && let Some(tail) = self.tail
-            && let Some(Node {
-                kind: Kind::Text(existing),
-                ..
-            }) = self.nodes.get_mut(tail)
-        {
-            existing.to_mut().push_str(&text);
-            return;
-        }
-        self.append(Kind::Text(Cow::Owned(text)));
+        self.append_text(&text);
     }
 
     fn append_inline(&mut self, inline: Inline) {
@@ -546,7 +643,7 @@ impl<'a, 'e> Parser<'a, 'e> {
         }
     }
 
-    fn insert_after(&mut self, after: usize, kind: Kind<'a>) -> usize {
+    fn insert_after(&mut self, after: usize, kind: Kind) -> usize {
         let index = self.nodes.len();
         let (next, pos) = self
             .nodes
@@ -587,8 +684,8 @@ impl<'a, 'e> Parser<'a, 'e> {
         until: Option<usize>,
         unlink: bool,
     ) -> (Vec<Inline>, usize) {
-        // The list gets its final length at the start, so it never grows.
         let mut out = Inlines(Vec::with_capacity(self.count_up_to(first, until)));
+        let check_attrs = self.env.config.attributes;
         let mut depth = 0;
         let mut cursor = first;
         while let Some(index) = cursor {
@@ -598,20 +695,19 @@ impl<'a, 'e> Parser<'a, 'e> {
             }
             cursor = self.nodes.get(index).and_then(|n| n.next);
             depth = depth.max(self.node_depth(index));
-            let attrs = match cursor.and_then(|c| self.nodes.get(c)) {
-                Some(Node {
+            if check_attrs
+                && cursor != until
+                && let Some(Node {
                     kind: Kind::Attrs(pairs),
                     ..
-                }) if cursor != until => Some(pairs.clone()),
-                _ => None,
-            };
-            let bang = matches!(
-                self.nodes.get(index).map(|n| &n.kind),
-                Some(Kind::Bracket("!["))
-            );
-            match attrs {
-                // An image opener that stays text is the token `!` and the token `[`.
-                Some(pairs) if bang && self.positions.is_some() => {
+                }) = cursor.and_then(|c| self.nodes.get(c))
+            {
+                let pairs = (**pairs).clone();
+                let bang = matches!(
+                    self.nodes.get(index).map(|n| &n.kind),
+                    Some(Kind::Bracket("!["))
+                );
+                if bang && self.positions.is_some() {
                     let node = &mut self.nodes[index];
                     node.kind = Kind::Removed;
                     let start = node.source.start;
@@ -628,22 +724,21 @@ impl<'a, 'e> Parser<'a, 'e> {
                             add_inline_attrs(&pairs, inline)
                         });
                     }
-                }
-                Some(pairs) if bang => {
+                } else if bang {
                     if let Some(node) = self.nodes.get_mut(index) {
                         node.kind = Kind::Removed;
                     }
                     out.text("!");
                     out.push(add_inline_attrs(&pairs, Inline::Str("[".into())));
-                }
-                Some(pairs) => {
+                } else {
                     let mut one = Inlines::new();
                     self.emit(index, &mut one);
                     for inline in one.into_vec() {
                         out.push(add_inline_attrs(&pairs, inline));
                     }
                 }
-                None => self.emit(index, &mut out),
+            } else {
+                self.emit(index, &mut out);
             }
             if unlink {
                 self.unlink(index);
@@ -665,8 +760,8 @@ impl<'a, 'e> Parser<'a, 'e> {
                 break;
             };
             count += match &node.kind {
-                Kind::Text(text) => text.len() / 3 + 2,
-                Kind::Token(text) => text.len() / 3 + 2,
+                Kind::Slice(s, e) => (e - s) / 3 + 2,
+                Kind::OwnedText(text) | Kind::Token(text) => text.len() / 3 + 2,
                 // An image opener that stays text can be two inlines.
                 Kind::Bracket(_) => 2,
                 Kind::Many(inlines, _) => inlines.len(),
@@ -684,35 +779,48 @@ impl<'a, 'e> Parser<'a, 'e> {
             return;
         }
         let Some(tail) = self.tail else { return };
-        let Some(Node {
-            kind: Kind::Text(text),
-            ..
-        }) = self.nodes.get_mut(tail)
-        else {
-            return;
-        };
-        let Some(last) = text.chars().next_back() else {
-            return;
-        };
-        let split = if last == ' ' {
-            text.trim_end_matches(' ').len()
-        } else if is_word_char(last) {
-            text.trim_end_matches(is_word_char).len()
-        } else {
-            text.len() - last.len_utf8()
-        };
-        if split == 0 {
-            return;
-        }
-        let suffix = match text {
-            Cow::Borrowed(run) => {
-                let (head, tail) = run.split_at_checked(split).unwrap_or((run, ""));
-                *run = head;
-                Cow::Borrowed(tail)
+        let split_kind = match self.nodes.get_mut(tail).map(|n| &mut n.kind) {
+            Some(Kind::Slice(s, e)) => {
+                let text = self.text.get(*s..*e).unwrap_or("");
+                let Some(last) = text.chars().next_back() else {
+                    return;
+                };
+                let split = if last == ' ' {
+                    text.trim_end_matches(' ').len()
+                } else if is_word_char(last) {
+                    text.trim_end_matches(is_word_char).len()
+                } else {
+                    text.len() - last.len_utf8()
+                };
+                if split == 0 {
+                    return;
+                }
+                let mid = *s + split;
+                let end = *e;
+                *e = mid;
+                Kind::Slice(mid, end)
             }
-            Cow::Owned(owned) => Cow::Owned(owned.split_off(split)),
+            Some(Kind::OwnedText(owned)) => {
+                let Some(last) = owned.chars().next_back() else {
+                    return;
+                };
+                let split = if last == ' ' {
+                    owned.trim_end_matches(' ').len()
+                } else if is_word_char(last) {
+                    owned.trim_end_matches(is_word_char).len()
+                } else {
+                    owned.len() - last.len_utf8()
+                };
+                if split == 0 {
+                    return;
+                }
+                let suffix = Text::new(owned.get(split..).unwrap_or(""));
+                owned.truncate(split);
+                Kind::OwnedText(suffix)
+            }
+            _ => return,
         };
-        self.append(Kind::Text(suffix));
+        self.append(split_kind);
     }
 
     fn emit(&mut self, index: usize, out: &mut Inlines) {
@@ -728,6 +836,7 @@ impl<'a, 'e> Parser<'a, 'e> {
                 node.source.clone(),
             ));
         }
+        let all_text = self.text;
         if let Some(positions) = &self.positions {
             let mut range = node.source.clone();
             if matches!(kind, Kind::Inline(Inline::LineBreak | Inline::SoftBreak, _))
@@ -747,11 +856,11 @@ impl<'a, 'e> Parser<'a, 'e> {
                 Kind::Inline(Inline::Link(b) | Inline::Image(b), _) => {
                     b.0.attributes
                         .push(("data-pos".into(), weavon_ast::Text::new(&position.1)));
-                    Self::emit_kind(kind, out);
+                    Self::emit_kind(all_text, kind, out);
                 }
                 _ => {
                     let mut inlines = Inlines::new();
-                    Self::emit_kind(kind, &mut inlines);
+                    Self::emit_kind(all_text, kind, &mut inlines);
                     let pairs = vec![position];
                     for inline in inlines.0 {
                         out.push(add_inline_attrs(&pairs, inline));
@@ -759,13 +868,14 @@ impl<'a, 'e> Parser<'a, 'e> {
                 }
             }
         } else {
-            Self::emit_kind(kind, out);
+            Self::emit_kind(all_text, kind, out);
         }
     }
 
-    fn emit_kind(kind: Kind<'_>, out: &mut Inlines) {
+    fn emit_kind(all_text: &str, kind: Kind, out: &mut Inlines) {
         match kind {
-            Kind::Text(text) => out.text(&text),
+            Kind::Slice(s, e) => out.text(all_text.get(s..e).unwrap_or("")),
+            Kind::OwnedText(text) => out.text(&text),
             Kind::Bracket(text) => out.text(text),
             Kind::Token(text) => out.text(&text),
             Kind::Inline(inline, _) => out.push(inline),
@@ -824,16 +934,16 @@ impl<'a, 'e> Parser<'a, 'e> {
             right = self.next_node(r);
         }
         // For each kind of closer, the place of the last closer that found no opener
-        // (`stackBottoms`). The length in the key is the length that is left.
-        let mut bottoms: HashMap<(u8, bool, usize), usize> = HashMap::new();
+        // (`stackBottoms`). 6 delimiter chars x 2 `can_open` x 3 `count % 3` = 36 fixed slots.
+        let mut bottoms = [usize::MAX; 36];
         while let Some(r) = right {
             crate::steps::add(1);
             let Some(close) = self.run_at(r).filter(|run| run.can_close) else {
                 right = self.next_node(r);
                 continue;
             };
-            let key = (close.ch, close.can_open, close.count % 3);
-            let bottom = bottoms.get(&key).copied();
+            let slot = delim_bottom_slot(close.ch, close.can_open, close.count % 3);
+            let bottom = bottoms[slot];
             let mut found = None;
             let mut left = self.nodes.get(r).and_then(|n| n.prev);
             while let Some(l) = left {
@@ -848,7 +958,7 @@ impl<'a, 'e> Parser<'a, 'e> {
                     found = Some((l, *open));
                     break;
                 }
-                if bottom.is_some_and(|b| node.pos <= b) {
+                if bottom != usize::MAX && node.pos <= bottom {
                     break;
                 }
                 left = node.prev;
@@ -871,7 +981,7 @@ impl<'a, 'e> Parser<'a, 'e> {
             });
             let Some((l, open)) = matched else {
                 if let Some(node) = self.nodes.get(r) {
-                    bottoms.insert(key, node.pos);
+                    bottoms[slot] = node.pos;
                 }
                 right = self.next_node(r);
                 continue;
@@ -913,6 +1023,19 @@ impl<'a, 'e> Parser<'a, 'e> {
             }
         }
     }
+}
+
+#[inline]
+fn delim_bottom_slot(ch: u8, can_open: bool, rem: usize) -> usize {
+    let ch_idx = match ch {
+        b'*' => 0,
+        b'_' => 1,
+        b'~' => 2,
+        b'^' => 3,
+        b'\'' => 4,
+        _ => 5,
+    };
+    ch_idx * 6 + usize::from(can_open) * 3 + rem
 }
 
 /// The rule of `delimsMatch` in `Commonmark/Inlines.hs`. It uses the lengths of the runs

@@ -1,11 +1,11 @@
 use weavon_ast::{Attr, Text};
 
-use super::{CodeBlockData, Kind, Parser, Start, TableData};
+use super::{CodeBlockData, Content, Kind, Parser, Start, TableData};
 use crate::attrs;
 use crate::inlines::LinkDef;
 use crate::scan::{
-    is_space_or_tab, normalize_label, scan_closing_tag, scan_link_destination, scan_link_label,
-    scan_link_title, scan_open_tag, skip_spnl, unescape, unescape_destination,
+    is_space_or_tab, normalize_label_cow, scan_closing_tag, scan_link_destination, scan_link_label,
+    scan_link_title, scan_open_tag, skip_spnl, unescape, unescape_destination_str, unescape_str,
 };
 use crate::sourcepos::{BlockPos, Point};
 pub(super) use weavon_commonmark_cold::leaves::{
@@ -37,12 +37,14 @@ impl Parser<'_> {
                 if !inner.trim().is_empty() {
                     attr = attrs::merge(pairs, Attr::default());
                 }
-                Text::new(inner)
+                Content::Owned(Text::new(inner))
             } else {
-                Text::new(stripped)
+                let start = self.line_start + self.offset;
+                Content::from_slice(start, start + stripped.len(), self.full)
             }
         } else {
-            Text::new(stripped)
+            let start = self.line_start + self.offset;
+            Content::from_slice(start, start + stripped.len(), self.full)
         };
         let index = self.add_child(Kind::Heading {
             level: level as i64,
@@ -82,13 +84,15 @@ impl Parser<'_> {
         let info = Text::new(info.trim_matches([' ', '\t']));
         self.close_unmatched_blocks();
         let fence_offset = self.indent;
-        self.add_child(Kind::CodeBlock(Box::new(CodeBlockData {
+        let ci = self.code_blocks.len();
+        self.code_blocks.push(CodeBlockData {
             fenced: true,
             fence_char,
             fence_len,
             fence_offset,
             info,
-        })));
+        });
+        self.add_child(Kind::CodeBlock(ci));
         Start::Consumed
     }
 
@@ -96,8 +100,7 @@ impl Parser<'_> {
         if self.indented || self.byte(self.next_nonspace) != b'<' {
             return Start::None;
         }
-        let rest = self.rest().to_owned();
-        let Some(kind) = html_block_start(&rest) else {
+        let Some(kind) = html_block_start(self.rest()) else {
             return Start::None;
         };
         if kind == 7 && matches!(self.kind(container), Kind::Paragraph) {
@@ -129,17 +132,17 @@ impl Parser<'_> {
         self.close_unmatched_blocks();
         let content = self
             .nodes
-            .get(container)
-            .map(|n| n.content.clone())
+            .get_mut(container)
+            .map(|n| std::mem::take(&mut n.content))
             .unwrap_or_default();
         let original_len = content.len();
-        let content = self.extract_refs(container, &content);
+        let content = self.extract_refs(container, content.as_str(self.full));
         if let Some(node) = self.nodes.get_mut(container) {
             node.content_origin += original_len - content.len();
         }
         if content.trim().is_empty() {
             if let Some(node) = self.nodes.get_mut(container) {
-                node.content = Text::from(content);
+                node.content = Content::Owned(Text::from(content));
             }
             return Start::None;
         }
@@ -168,7 +171,7 @@ impl Parser<'_> {
                 level,
                 setext: true,
             };
-            node.content = Text::from(content);
+            node.content = Content::Owned(Text::from(content));
             node.set_attr(attr);
         }
         self.offset = self.line.len();
@@ -204,7 +207,7 @@ impl Parser<'_> {
         let Some(node) = self.nodes.get(container) else {
             return Start::None;
         };
-        let header_line = node.content.trim_end_matches('\n');
+        let header_line = node.content.as_str(self.full).trim_end_matches('\n');
         if header_line.contains('\n') {
             return Start::None;
         }
@@ -297,13 +300,15 @@ impl Parser<'_> {
         }
         self.advance_offset(4, true);
         self.close_unmatched_blocks();
-        self.add_child(Kind::CodeBlock(Box::new(CodeBlockData {
+        let ci = self.code_blocks.len();
+        self.code_blocks.push(CodeBlockData {
             fenced: false,
             fence_char: 0,
             fence_len: 0,
             fence_offset: 0,
             info: Text::default(),
-        })));
+        });
+        self.add_child(Kind::CodeBlock(ci));
         Start::Leaf
     }
 }
@@ -313,28 +318,6 @@ pub(super) fn accepts_lines(kind: &Kind) -> bool {
         kind,
         Kind::Paragraph | Kind::CodeBlock { .. } | Kind::HtmlBlock(_) | Kind::Table(_)
     )
-}
-
-pub(super) fn maybe_special(b: u8) -> bool {
-    matches!(
-        b,
-        b'#' | b'`'
-            | b'~'
-            | b'*'
-            | b'+'
-            | b'_'
-            | b'='
-            | b'<'
-            | b'>'
-            | b'-'
-            | b':'
-            | b'|'
-            | b'['
-            | b'('
-            | b'{'
-    ) || b.is_ascii_alphanumeric()
-        // A letter beyond ASCII can start a fancy list item.
-        || b >= 0x80
 }
 
 fn atx_level(rest: &str) -> Option<usize> {
@@ -387,13 +370,13 @@ fn html_block_start(rest: &str) -> Option<u8> {
 }
 
 /// Parses a link reference definition at the start of `s`.
-pub(super) fn parse_reference(text: &str, attributes: bool) -> Option<(usize, String, LinkDef)> {
+pub(super) fn parse_reference(text: &str, attributes: bool) -> Option<(usize, Text, LinkDef)> {
     let s = text.as_bytes();
     let label_end = scan_link_label(s, 0)?;
     if s.get(label_end) != Some(&b':') {
         return None;
     }
-    let raw_label = String::from_utf8_lossy(s.get(1..label_end - 1)?).into_owned();
+    let raw_label = text.get(1..label_end - 1)?;
     let p = skip_spnl(s, label_end + 1);
     let (dest_end, dest) = scan_link_destination(s, p)?;
     if dest_end == p && s.get(p) != Some(&b'<') {
@@ -426,28 +409,35 @@ pub(super) fn parse_reference(text: &str, attributes: bool) -> Option<(usize, St
         let (attr_end, pairs) = attrs::parse_attributes(text, p)?;
         at_line_end(attr_end).map(|e| (e, pairs))
     };
-    let mut title = String::new();
+    let mut title = Text::default();
     let mut found = None;
     if q != before_title
         && let Some((title_end, raw)) = scan_link_title(s, q)
         && let Some(e) = with_attrs(title_end)
     {
-        title = unescape(raw);
+        title = match std::str::from_utf8(raw) {
+            Ok(raw_str) => Text::from(unescape_str(raw_str).as_ref()),
+            Err(_) => Text::from(unescape(raw)),
+        };
         found = Some(e);
     }
     let (end, pairs) = match found {
         Some(e) => e,
         None => with_attrs(before_title)?,
     };
-    let label = normalize_label(&raw_label);
+    let label = Text::from(normalize_label_cow(raw_label).as_ref());
     if label.is_empty() {
         return None;
     }
+    let url = match std::str::from_utf8(dest) {
+        Ok(dest_str) => Text::from(unescape_destination_str(dest_str).as_ref()),
+        Err(_) => Text::from(crate::scan::unescape_destination(dest)),
+    };
     Some((
         end,
         label,
         LinkDef {
-            url: unescape_destination(dest),
+            url,
             title,
             attr: attrs::merge(pairs, Attr::default()),
         },

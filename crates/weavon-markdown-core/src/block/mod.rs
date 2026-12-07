@@ -225,7 +225,7 @@ fn contiguous_lines_span(lines: &[Ln]) -> Option<(&Rc<str>, usize, usize)> {
 /// possibly begin an ordered list item (digits, `(`, `#`, `@`, or single
 /// ASCII letter / Roman numeral followed by `.` or `)`).
 #[inline]
-fn may_start_ordered_list(bytes: &[u8], ind: usize, first_byte: u8) -> bool {
+pub fn may_start_ordered_list(bytes: &[u8], ind: usize, first_byte: u8) -> bool {
     if first_byte.is_ascii_digit() || matches!(first_byte, b'(' | b'#' | b'@') {
         return true;
     }
@@ -275,6 +275,7 @@ pub struct PendingHeader {
     pub line: u32,
     pub raw_text: HeaderRaw,
     pub label: Option<Text>,
+    pub has_lbracket: bool,
 }
 
 /// The parser state of both phases.
@@ -284,6 +285,12 @@ pub struct Parser {
     pub has_spans: bool,
     pub inline_sink: Option<InlineSink>,
     pub exts: Extensions,
+    /// Precomputed byte-class table for `try_parse_plain_inlines`, specialized
+    /// for `exts`.
+    pub plain_table: [u8; 256],
+    /// Precomputed byte-class table for `seq_into_tracked`, specialized for
+    /// `exts`.
+    pub seq_table: [u8; 256],
     pub abbreviations: Abbreviations,
     /// The last characters of `abbreviations`.
     pub abbreviation_ends: crate::inline::AbbreviationEnds,
@@ -440,6 +447,23 @@ pub struct Parser {
     pub track_spans: bool,
 }
 
+/// Lookup table for eager-blocker bytes (`[@\$<^{`).
+const EAGER_BLOCKER: [bool; 256] = {
+    let mut t = [false; 256];
+    let bytes = b"[@\\$<^{";
+    let mut i = 0;
+    while i < bytes.len() {
+        t[bytes[i] as usize] = true;
+        i += 1;
+    }
+    t
+};
+
+#[inline]
+fn has_eager_blocker(bytes: &[u8]) -> bool {
+    bytes.iter().any(|&b| EAGER_BLOCKER[usize::from(b)])
+}
+
 /// The characters that Pandoc trims as white space in Markdown. Other
 /// Unicode spaces, such as U+00A0, are text.
 pub const SPACE: [char; 4] = [' ', '\t', '\n', '\r'];
@@ -485,6 +509,8 @@ impl Parser {
             has_spans: false,
             inline_sink: None,
             exts: options.extensions,
+            plain_table: crate::inline::build_plain_table(options.extensions),
+            seq_table: crate::inline::build_seq_table(options.extensions),
             abbreviation_ends: crate::inline::AbbreviationEnds::new(&abbreviations),
             abbreviations,
             columns: usize::try_from(options.columns).unwrap_or(72),
@@ -688,15 +714,22 @@ impl Parser {
         may_block_eager: bool,
     ) -> Vec<Inline> {
         if self.depth + 8 < self.max_depth && !self.ext(Extension::RebaseRelativePaths) {
+            // When the line-scanner already flagged a potential eager blocker
+            // (`[@\$<^{`) on a contiguous paragraph slice, check for it first
+            // to skip a doomed `try_parse_plain_inlines` scan.
+            if may_block_eager && let Some((src, start, end)) = shared {
+                if has_eager_blocker(text.as_bytes()) {
+                    return vec![self.placeholder_shared(Rc::clone(src), start, end, true)];
+                }
+                if let Some(fast) = self.try_parse_plain_inlines(text) {
+                    return fast;
+                }
+                return self.parse_inlines_skip_plain(text);
+            }
             if let Some(fast) = self.try_parse_plain_inlines(text) {
                 return fast;
             }
-            if !may_block_eager
-                || !text
-                    .as_bytes()
-                    .iter()
-                    .any(|&b| matches!(b, b'[' | b'@' | b'\\' | b'$' | b'<' | b'^' | b'{'))
-            {
+            if !may_block_eager || !has_eager_blocker(text.as_bytes()) {
                 return self.parse_inlines_skip_plain(text);
             }
             return vec![match shared {
@@ -977,7 +1010,9 @@ impl Parser {
         // Most nested containers (list items, quotes, definitions, notes) hold
         // a single block; starting at capacity 1 avoids allocating 4 * 144 = 576
         // bytes for every 1-block container.
-        let mut out = if lines.len() <= 4 {
+        let mut out = if self.depth == 1 && self.tracking_top {
+            Vec::with_capacity((lines.len() / 5).max(16))
+        } else if lines.len() <= 4 {
             Vec::with_capacity(1)
         } else {
             Vec::new()
@@ -1058,6 +1093,10 @@ impl Parser {
         let s = line.t();
         let ind = line.indent();
         let first_byte = s.as_bytes().get(ind).copied().unwrap_or(0);
+        let b1 = rest
+            .get(1)
+            .and_then(|l| l.t().as_bytes().get(l.indent()).copied())
+            .unwrap_or(0);
         if self.no_final_newline && i + 1 == lines.len() && self.needs_line_end(s) {
             return self.paragraph(lines, i, fences, out);
         }
@@ -1110,15 +1149,15 @@ impl Parser {
         {
             return Ok(n);
         }
-        if (first_byte == b'#'
-            || lines
-                .get(i + 1)
-                .is_some_and(|l| matches!(l.t().as_bytes().get(l.indent()), Some(b'=' | b'-'))))
+        if (first_byte == b'#' || matches!(b1, b'=' | b'-'))
             && let Some(n) = self.header(lines, i, fences, out)
         {
             return Ok(n);
         }
-        if let Some(n) = self.table(rest, out) {
+        if (matches!(first_byte, b'+' | b'-' | b':' | b'T' | b't')
+            || matches!(b1, b'-' | b'|' | b':' | b'+'))
+            && let Some(n) = self.table(rest, out)
+        {
             return Ok(n);
         }
         if first_byte == b'|'
@@ -1149,13 +1188,12 @@ impl Parser {
             return Ok(n);
         }
         if self.ext(Extension::DefinitionLists)
-            && let Some(def_line) = rest
-                .get(1)
-                .and_then(|l| if l.is_blank() { rest.get(2) } else { Some(l) })
-            && matches!(
-                def_line.t().as_bytes().get(def_line.indent()),
-                Some(b':' | b'~')
-            )
+            && (matches!(b1, b':' | b'~')
+                || (b1 == 0
+                    && rest.get(1).is_some_and(Ln::is_blank)
+                    && rest.get(2).is_some_and(|l| {
+                        matches!(l.t().as_bytes().get(l.indent()), Some(b':' | b'~'))
+                    })))
             && let Some(n) = (self.cold.definition_list)(self, rest, out)?
         {
             return Ok(n);
@@ -1359,10 +1397,15 @@ impl Parser {
         let mut boundary = ParagraphBoundary::Continue;
         // The paragraph text ends at the first line with a block tag after
         // text, so that the text after the tag is not read again.
-        let has_tag = |p: &Self, line: &Ln| {
-            (line.has_lt() || line.has_bslash()) && (p.cold.inline_block_tag)(p, line.t()).is_some()
+        let find_tag = |p: &Self, line: &Ln| -> Option<usize> {
+            if line.has_lt() || line.has_bslash() {
+                (p.cold.inline_block_tag)(p, line.t())
+            } else {
+                None
+            }
         };
-        let mut tagged = lines.first().is_some_and(|l| has_tag(self, l));
+        let first_tag = lines.first().and_then(|l| find_tag(self, l));
+        let mut tagged = first_tag.is_some();
         // The first line of the text that has no open comment yet.
         let mut scan_from = 0;
         let rules = self.token_rules(false);
@@ -1376,6 +1419,8 @@ impl Parser {
         let mut saw_bracket = lines.first().is_some_and(Ln::has_lbracket);
         let mut para_flags = lines.first().map_or(0, Ln::flags);
         let mut bracket_cursor: Option<(usize, usize)> = None;
+        let mut any_line_tagged = tagged;
+        let mut ever_inside = false;
         // A tag in a bracket that closes on a later line does not end the
         // text: the tag search of the whole text skips the bracket.
         tagged = tagged
@@ -1384,6 +1429,7 @@ impl Parser {
         while let Some(line) = lines.get(j).filter(|_| !tagged) {
             crate::step(1);
             let inside = j <= covered;
+            ever_inside |= inside;
             if line.is_blank() && !inside {
                 // A comment or a processing instruction that is open at the
                 // blank line continues the paragraph to the line of its end.
@@ -1392,7 +1438,8 @@ impl Parser {
                 {
                     scan_from = m;
                     para_flags |= LN_HAS_LT | LN_HAS_BSLASH | LN_HAS_EAGER_BLOCKER;
-                    tagged = lines.get(m).is_some_and(|l| has_tag(self, l));
+                    tagged = lines.get(m).is_some_and(|l| find_tag(self, l).is_some());
+                    any_line_tagged |= tagged;
                     j = m + 1;
                     continue;
                 }
@@ -1447,8 +1494,9 @@ impl Parser {
             }
             para_flags |= line.flags();
             saw_bracket |= line.has_lbracket();
-            tagged = !inside
-                && has_tag(self, line)
+            let line_has_tag = !inside && find_tag(self, line).is_some();
+            any_line_tagged |= line_has_tag;
+            tagged = line_has_tag
                 && !(saw_bracket
                     && self.bracket_spans_at(all, at, j + 1, rules, fences, &mut bracket_cursor));
             if !inside && line.has_token_start() {
@@ -1465,10 +1513,38 @@ impl Parser {
         }
         let may_have_tag = (para_flags & (LN_HAS_LT | LN_HAS_BSLASH)) != 0;
         let may_block_eager = (para_flags & LN_HAS_EAGER_BLOCKER) != 0;
+        // Skip redundant whole-paragraph `inline_block_tag` call when single-line
+        // already checked `first_tag`, or multi-line has no `\`, was never inside
+        // a multiline token, had no line tag, no continuation line starting with `<`,
+        // and no line with an unclosed `<`.
+        let skip_whole_tag = !may_have_tag
+            || (para_lines.len() == 1 && first_tag.is_none())
+            || (!any_line_tagged
+                && !ever_inside
+                && (para_flags & LN_HAS_BSLASH) == 0
+                && !para_lines[1..]
+                    .iter()
+                    .any(|l| l.t().as_bytes().get(l.indent()) == Some(&b'<'))
+                && para_lines.iter().all(|l| {
+                    if !l.has_lt() {
+                        return true;
+                    }
+                    let b = l.t().as_bytes();
+                    match b.iter().rposition(|&c| c == b'<') {
+                        Some(lt) => b[lt + 1..].contains(&b'>'),
+                        None => true,
+                    }
+                }));
         let inlines = if let Some((src, raw_start, raw_end)) = contiguous_lines_span(para_lines) {
             let text = src.get(raw_start..raw_end).unwrap_or("");
-            if may_have_tag
-                && let Some(k) = (self.cold.inline_block_tag)(self, text)
+            let tag_pos = if skip_whole_tag {
+                None
+            } else if para_lines.len() == 1 {
+                first_tag
+            } else {
+                (self.cold.inline_block_tag)(self, text)
+            };
+            if let Some(k) = tag_pos
                 && let Some(n) = (self.cold.paragraph_before_tag)(self, lines, text, k, out)?
             {
                 return Ok(n);
@@ -1494,7 +1570,7 @@ impl Parser {
                 }
                 scratch.push_str(line.t());
             }
-            if may_have_tag && let Some(k) = (self.cold.inline_block_tag)(self, &scratch) {
+            if !skip_whole_tag && let Some(k) = (self.cold.inline_block_tag)(self, &scratch) {
                 let owned = scratch.clone();
                 self.scratch = scratch;
                 if let Some(n) = (self.cold.paragraph_before_tag)(self, lines, &owned, k, out)? {

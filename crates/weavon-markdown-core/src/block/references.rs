@@ -78,36 +78,44 @@ impl Parser {
                 // attributes start after white space.
                 // A title ends at the end of the text, so only an opening mark
                 // that pairs with the last character can start it.
-                let last = t.trim_end_matches(SPACE).chars().last();
-                let pairs_fn = move |c: char| {
-                    last == Some('}')
-                        || match c {
-                            '"' => last == Some('"'),
-                            '\'' => last == Some('\''),
-                            '(' => last == Some(')'),
+                let trimmed_t = t.trim_end_matches(SPACE);
+                let last_b = trimmed_t.as_bytes().last().copied().unwrap_or(0);
+                let t_bytes = t.as_bytes();
+                let mut end = t.len();
+                for (i, &b) in t_bytes.iter().enumerate() {
+                    if i == 0 || !matches!(b, b'"' | b'\'' | b'(' | b'{') {
+                        continue;
+                    }
+                    let pairs_ok = last_b == b'}'
+                        || match b {
+                            b'"' => last_b == b'"',
+                            b'\'' => last_b == b'\'',
+                            b'(' => last_b == b')',
                             _ => false,
-                        }
-                };
-                let end = t
-                    .char_indices()
-                    .filter(|(i, c)| {
-                        *i > 0
-                            && matches!(c, '"' | '\'' | '(' | '{')
-                            && pairs_fn(*c)
-                            && t.get(..*i)
-                                .is_some_and(|b| b.ends_with(char::is_whitespace))
-                    })
-                    .map(|(i, _)| i)
-                    .find(|&i| {
-                        let tail = t.get(i..).unwrap_or("");
-                        title_of_cow(tail).is_some_and(|(_, r)| {
-                            let r = r.trim_matches(SPACE);
-                            r.is_empty() || r.starts_with('{')
-                        }) || (has_attributes
-                            && tail.starts_with('{')
-                            && self.parse_attr(tail.trim_matches(SPACE)).is_some())
-                    })
-                    .unwrap_or(t.len());
+                        };
+                    if !pairs_ok {
+                        continue;
+                    }
+                    let prev_ws = if t_bytes[i - 1] < 0x80 {
+                        t_bytes[i - 1].is_ascii_whitespace()
+                    } else {
+                        t.get(..i).is_some_and(|b| b.ends_with(char::is_whitespace))
+                    };
+                    if !prev_ws {
+                        continue;
+                    }
+                    let tail = t.get(i..).unwrap_or("");
+                    if title_of_cow(tail).is_some_and(|(_, r)| {
+                        let r = r.trim_matches(SPACE);
+                        r.is_empty() || r.starts_with('{')
+                    }) || (has_attributes
+                        && b == b'{'
+                        && self.parse_attr(tail.trim_matches(SPACE)).is_some())
+                    {
+                        end = i;
+                        break;
+                    }
+                }
                 let destination = t.get(..end)?.trim_end_matches(SPACE);
                 // A closed title or attribute group in the middle of the
                 // destination makes the line no definition.
@@ -170,15 +178,42 @@ impl Parser {
             return None;
         };
         let key = normalize_key(label);
-        let unescaped_url = crate::inline::unescape_cow(url_str);
-        let decoded_url = crate::inline::decode_entities_cow(&unescaped_url);
-        let url = escape_uri(&decoded_url);
+        let url_fast = url_str.as_bytes().iter().all(|&b| {
+            b > b' '
+                && b < 0x80
+                && !matches!(
+                    b,
+                    b'\\'
+                        | b'&'
+                        | b'<'
+                        | b'>'
+                        | b'|'
+                        | b'"'
+                        | b'{'
+                        | b'}'
+                        | b'['
+                        | b']'
+                        | b'^'
+                        | b'`'
+                )
+        });
+        let url = if url_fast {
+            Text::new(url_str)
+        } else {
+            let unescaped_url = crate::inline::unescape_cow(url_str);
+            let decoded_url = crate::inline::decode_entities_cow(&unescaped_url);
+            escape_uri(&decoded_url)
+        };
         let url = if self.ext(Extension::RebaseRelativePaths) {
             rebase_target(url, self.source_directory())
         } else {
             url
         };
-        let title = crate::inline::decode_entities_cow(&title);
+        let title = if title.as_bytes().contains(&b'&') {
+            crate::inline::decode_entities_cow(&title)
+        } else {
+            title
+        };
         let target = Target::new(url, title.as_ref());
         if self
             .refs
@@ -200,61 +235,101 @@ impl Parser {
     /// start after white space in `text`, not after `end`, and more text
     /// follows them. Such a line is no reference definition.
     fn has_inner_title(&self, text: &str, end: usize) -> bool {
-        let prefix_len = end.saturating_add(1).min(text.len());
-        let prefix = text.as_bytes().get(..prefix_len).unwrap_or(text.as_bytes());
-        if !prefix
+        let bytes = text.as_bytes();
+        let before_end = &bytes[..end.min(bytes.len())];
+        let has_in_prefix = before_end
             .iter()
-            .any(|&b| matches!(b, b'"' | b'\'' | b'(' | b'{'))
-        {
-            return false;
+            .any(|&b| matches!(b, b'"' | b'\'' | b'(' | b'{'));
+        if !has_in_prefix {
+            let Some(&open) = bytes.get(end) else {
+                return false;
+            };
+            let close = match open {
+                b'"' => b'"',
+                b'\'' => b'\'',
+                b'(' => b')',
+                b'{' => b'}',
+                _ => return false,
+            };
+            if end == 0 {
+                return false;
+            }
+            let prev_ws = if bytes[end - 1] < 0x80 {
+                bytes[end - 1].is_ascii_whitespace()
+            } else {
+                text.get(..end)
+                    .is_some_and(|b| b.ends_with(char::is_whitespace))
+            };
+            if !prev_ws {
+                return false;
+            }
+            let Some(rel) = bytes[end + 1..].iter().position(|&b| b == close) else {
+                return false;
+            };
+            let group_end = end + 1 + rel + 1;
+            let after = text.get(group_end..).unwrap_or("");
+            return after.starts_with(char::is_whitespace)
+                && !after.trim_matches(SPACE).is_empty()
+                && !after.trim_start_matches(SPACE).starts_with('{')
+                && (open != b'{'
+                    || self
+                        .parse_attr(text.get(end..group_end).unwrap_or(""))
+                        .is_some());
         }
         // For each closing character: the start of the last search and the
         // closer that it found. A later search finds the same closer while
         // it does not start past it.
         let mut searches: [Option<(usize, Option<usize>)>; 4] = [None; 4];
-        text.char_indices()
-            .take_while(|(i, _)| *i <= end)
-            .any(|(i, open)| {
-                let (close, slot) = match open {
-                    '"' => ('"', 0),
-                    '\'' => ('\'', 1),
-                    '(' => (')', 2),
-                    '{' => ('}', 3),
-                    _ => return false,
-                };
-                if !text
-                    .get(..i)
+        let limit = end.saturating_add(1).min(bytes.len());
+        for (i, &open) in bytes[..limit].iter().enumerate() {
+            let (close, slot) = match open {
+                b'"' => (b'"', 0),
+                b'\'' => (b'\'', 1),
+                b'(' => (b')', 2),
+                b'{' => (b'}', 3),
+                _ => continue,
+            };
+            if i == 0 {
+                continue;
+            }
+            let prev_ws = if bytes[i - 1] < 0x80 {
+                bytes[i - 1].is_ascii_whitespace()
+            } else {
+                text.get(..i)
                     .is_some_and(|b| b.ends_with(char::is_whitespace))
-                {
-                    return false;
+            };
+            if !prev_ws {
+                continue;
+            }
+            let from = i + 1;
+            let found = match searches[slot] {
+                Some((start, found)) if from >= start && found.is_none_or(|k| k >= from) => found,
+                _ => {
+                    let found = bytes
+                        .get(from..)
+                        .and_then(|rest| rest.iter().position(|&b| b == close))
+                        .map(|k| from + k);
+                    searches[slot] = Some((from, found));
+                    found
                 }
-                let from = i + 1;
-                let found = match searches[slot] {
-                    Some((start, found)) if from >= start && found.is_none_or(|k| k >= from) => {
-                        found
-                    }
-                    _ => {
-                        let found = text
-                            .get(from..)
-                            .and_then(|rest| rest.find(close))
-                            .map(|k| from + k);
-                        searches[slot] = Some((from, found));
-                        found
-                    }
-                };
-                let Some(k) = found else {
-                    return false;
-                };
-                let group_end = k + 1;
-                let after = text.get(group_end..).unwrap_or("");
-                after.starts_with(char::is_whitespace)
-                    && !after.trim_matches(SPACE).is_empty()
-                    && !after.trim_start_matches(SPACE).starts_with('{')
-                    && (open != '{'
-                        || self
-                            .parse_attr(text.get(i..group_end).unwrap_or(""))
-                            .is_some())
-            })
+            };
+            let Some(k) = found else {
+                continue;
+            };
+            let group_end = k + 1;
+            let after = text.get(group_end..).unwrap_or("");
+            if after.starts_with(char::is_whitespace)
+                && !after.trim_matches(SPACE).is_empty()
+                && !after.trim_start_matches(SPACE).starts_with('{')
+                && (open != b'{'
+                    || self
+                        .parse_attr(text.get(i..group_end).unwrap_or(""))
+                        .is_some())
+            {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn note_definition(&mut self, lines: &[Ln]) -> Result<Option<usize>> {
@@ -385,17 +460,19 @@ impl Parser {
             return;
         }
         let mut unused: Vec<(Text, SourcePos)> = Vec::new();
-        let mut seen = crate::inline::FastHashSet::default();
-        seen.reserve(self.note_pos.len());
         let mut used = crate::inline::FastHashSet::default();
         used.reserve(self.used_notes.len());
         for s in &self.used_notes {
             used.insert(s.as_ref());
         }
+        let mut seen = crate::inline::FastHashSet::default();
         for (key, pos) in self.note_pos.iter().rev() {
-            if seen.insert(key.as_ref()) && !used.contains(key.as_ref()) {
+            if !used.contains(key.as_ref()) && seen.insert(key.as_ref()) {
                 unused.push((Text::new(key.as_ref()), pos.clone()));
             }
+        }
+        if unused.is_empty() && self.log.is_empty() {
+            return;
         }
         unused.reverse();
         let mut messages: Vec<LogMessage> = unused
@@ -913,19 +990,27 @@ pub fn mmd_label(s: &str) -> Option<(&str, &str)> {
 /// Returns the label inside `[...]` at the start of `s` and the text after `]`.
 fn bracket_label(s: &str) -> Option<(&str, &str)> {
     let inner = s.strip_prefix('[')?;
+    let bytes = inner.as_bytes();
     let mut depth = 0usize;
-    let mut escaped = false;
-    for (i, c) in inner.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match c {
-            '\\' => escaped = true,
-            '[' => depth += 1,
-            ']' if depth == 0 => return Some((inner.get(..i)?, inner.get(i + 1..)?)),
-            ']' => depth -= 1,
-            _ => {}
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => {
+                i += 1;
+                if i < bytes.len() {
+                    i += inner[i..].chars().next().map_or(1, char::len_utf8);
+                }
+            }
+            b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b']' if depth == 0 => return Some((&inner[..i], &inner[i + 1..])),
+            b']' => {
+                depth -= 1;
+                i += 1;
+            }
+            _ => i += 1,
         }
     }
     None
@@ -933,33 +1018,37 @@ fn bracket_label(s: &str) -> Option<(&str, &str)> {
 
 /// Parses a link title at the start of `s`, borrowing when no backslash escapes appear.
 fn title_of_cow(s: &str) -> Option<(Cow<'_, str>, &str)> {
-    let open = s.chars().next()?;
-    let close = match open {
-        '"' => '"',
-        '\'' => '\'',
-        '(' => ')',
+    let bytes = s.as_bytes();
+    let close = match *bytes.first()? {
+        b'"' => b'"',
+        b'\'' => b'\'',
+        b'(' => b')',
         _ => return None,
     };
-    let inner = s.get(1..)?;
-    let mut escaped = false;
+    let inner = &s[1..];
+    let ib = inner.as_bytes();
     let mut last = None;
-    for (i, c) in inner.char_indices() {
-        if escaped {
-            escaped = false;
+    let mut i = 0usize;
+    while i < ib.len() {
+        let b = ib[i];
+        if b == b'\\' {
+            i += 1;
+            if i < ib.len() {
+                i += inner[i..].chars().next().map_or(1, char::len_utf8);
+            }
             continue;
         }
-        if c == '\\' {
-            escaped = true;
-        } else if c == close {
-            let after = inner.get(i + 1..)?;
+        if b == close {
+            let after = &inner[i + 1..];
             if blank(after) || after.trim_start_matches(SPACE).starts_with('{') {
                 last = Some(i);
             }
         }
+        i += 1;
     }
     let end = last?;
-    let title = crate::inline::unescape_cow(inner.get(..end)?);
-    Some((title, inner.get(end + 1..)?))
+    let title = crate::inline::unescape_cow(&inner[..end]);
+    Some((title, &inner[end + 1..]))
 }
 
 /// Parses a link title at the start of `s` and returns it with the text after it.

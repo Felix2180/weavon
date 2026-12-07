@@ -1,14 +1,15 @@
-use weavon_ast::{Attr, Inline, Target};
+use weavon_ast::{Attr, Inline, Target, Text};
 
-use super::{Bracket, Kind, Parser};
+use super::{Bracket, Kind, LinkDef, Parser};
+use crate::FastHashMap;
 use crate::scan::{
-    normalize_label, scan_link_destination, scan_link_label, scan_link_title, skip_spnl, unescape,
-    unescape_destination,
+    normalize_label_cow, scan_link_destination, scan_link_label, scan_link_title, skip_spnl,
+    unescape_destination_str, unescape_str,
 };
 
 impl<'a, 'e> Parser<'a, 'e> {
     pub(super) fn parse_bare_autolink(&mut self) -> bool {
-        if !self.config().autolink {
+        if !self.has_dot {
             return false;
         }
         let Some(first) = self.char_at(self.pos) else {
@@ -43,7 +44,7 @@ impl<'a, 'e> Parser<'a, 'e> {
                 end = Some(self.link_path(p));
             }
         }
-        if end.is_none() {
+        if end.is_none() && self.has_at {
             let p = self.runs().email_end.get(start).copied().unwrap_or(start);
             if p > start
                 && self.byte(p) == b'@'
@@ -99,7 +100,9 @@ impl<'a, 'e> Parser<'a, 'e> {
         let mut p = first;
         let (mut end, mut parts) = loop {
             crate::steps::add(1);
-            if let Some(&known) = self.domain_chain.get(&p) {
+            if let Some(chain) = &self.domain_chain
+                && let Some(&known) = chain.get(&p)
+            {
                 break known;
             }
             if self.byte(p) == b'.'
@@ -111,10 +114,11 @@ impl<'a, 'e> Parser<'a, 'e> {
                 break (p, 0);
             }
         };
-        self.domain_chain.insert(p, (end, parts));
+        let chain = self.domain_chain.get_or_insert_with(FastHashMap::default);
+        chain.insert(p, (end, parts));
         while let Some(position) = path.pop() {
             parts += 1;
-            self.domain_chain.insert(position, (end, parts));
+            chain.insert(position, (end, parts));
         }
         if parts == 0 {
             end = first;
@@ -251,8 +255,8 @@ impl<'a, 'e> Parser<'a, 'e> {
             Some((a, b)) if self.config().wiki_before => (a, b),
             Some((a, b)) => (b, a),
         };
-        let title = unescape(title.as_bytes());
-        let url = unescape(url.as_bytes());
+        let title = unescape_str(title);
+        let url = unescape_str(url);
         fn trim(s: &str) -> &str {
             s.trim_matches([' ', '\t', '\n', '\r'])
         }
@@ -272,11 +276,14 @@ impl<'a, 'e> Parser<'a, 'e> {
             return None;
         }
         let end = crate::scan::scan_note_label(self.s, pos)?;
-        let label = normalize_label(self.slice(pos + 2, end - 1));
-        if label.is_empty() || self.env.current_note == Some(label.as_str()) {
+        let label = normalize_label_cow(self.slice(pos + 2, end - 1));
+        if label.is_empty() || self.env.current_note == Some(label.as_ref()) {
             return None;
         }
-        self.env.notes.contains_key(&label).then_some((end, label))
+        self.env
+            .notes
+            .contains_key(label.as_ref())
+            .then(|| (end, label.into_owned()))
     }
 
     fn parse_note_ref(&mut self) -> bool {
@@ -322,22 +329,25 @@ impl<'a, 'e> Parser<'a, 'e> {
             self.append_text("]");
             return;
         }
-        let mut found: Option<(String, String, Attr)> = None;
+        let mut found: Option<(Target, Attr)> = None;
         if self.peek() == b'(' {
             let p = skip_spnl(self.s, self.pos + 1);
             if let Some((dest_end, dest)) = scan_link_destination(self.s, p) {
                 let mut q = skip_spnl(self.s, dest_end);
-                let mut title = String::new();
+                let mut title = Text::default();
                 let space_before = q > dest_end;
                 let mut has_title = false;
                 if space_before && let Some((title_end, raw)) = scan_link_title(self.s, q) {
-                    title = unescape(raw);
+                    let raw_str = std::str::from_utf8(raw).unwrap_or("");
+                    title = Text::new(unescape_str(raw_str).as_ref());
                     q = skip_spnl(self.s, title_end);
                     has_title = true;
                 }
                 if self.byte(q) == b')' && (has_title || !space_before) {
-                    let url = crate::rebase::rebase_path(self.env.dir, unescape_destination(dest));
-                    found = Some((url, title, Attr::default()));
+                    let dest_str = std::str::from_utf8(dest).unwrap_or("");
+                    let unescaped = unescape_destination_str(dest_str);
+                    let rebased = crate::rebase::rebase_path_cow(self.env.dir, unescaped);
+                    found = Some((Target::new(rebased.as_ref(), title), Attr::default()));
                     self.pos = q + 1;
                 }
             }
@@ -352,17 +362,18 @@ impl<'a, 'e> Parser<'a, 'e> {
             if let Some(label) = label
                 && let Some(def) = self.lookup(label)
             {
-                found = Some(def);
+                found = Some((
+                    Target::new(def.url.clone(), def.title.clone()),
+                    def.attr.clone(),
+                ));
                 if let Some(end) = label_end {
                     self.pos = end;
                 }
             }
         }
         match found {
-            Some((url, title, attr)) => {
+            Some((target, mut attr)) => {
                 self.bracket_end = Some(self.pos);
-                let target = Target::new(url.as_str(), title.as_str());
-                let mut attr = attr;
                 if self.config().attributes
                     && let Some((end, extra)) = crate::attrs::parse_attributes(self.text, self.pos)
                 {
@@ -460,16 +471,15 @@ impl<'a, 'e> Parser<'a, 'e> {
         true
     }
 
-    fn lookup(&self, label: &str) -> Option<(String, String, Attr)> {
-        let key = normalize_label(label);
+    fn lookup(&self, label: &str) -> Option<&'e LinkDef> {
+        let key = normalize_label_cow(label);
         if key.is_empty() {
             return None;
         }
         self.env
             .refs
-            .get(&key)
-            .or_else(|| self.env.implicit_refs.get(&key))
-            .map(|def| (def.url.clone(), def.title.clone(), def.attr.clone()))
+            .get(key.as_ref())
+            .or_else(|| self.env.implicit_refs.get(key.as_ref()))
     }
 }
 

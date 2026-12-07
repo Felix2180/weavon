@@ -1,7 +1,9 @@
+use std::borrow::Cow;
+
 use weavon_ast::{Attr, Text};
 
 use super::leaves::parse_reference;
-use super::{Continue, Kind, Parser, Start, alert_title};
+use super::{Content, Continue, Kind, Parser, Start, alert_title};
 use crate::attrs;
 use crate::scan::is_space_or_tab;
 
@@ -29,7 +31,8 @@ impl Parser<'_> {
             Kind::FootnoteDef(_) => Cont::FootnoteDef,
             Kind::Div { .. } => Cont::Div,
             Kind::Definition { indent } => Cont::Definition(*indent),
-            Kind::CodeBlock(code) if code.fenced => {
+            Kind::CodeBlock(ci) if self.code_blocks[*ci].fenced => {
+                let code = &self.code_blocks[*ci];
                 Cont::FencedCode(code.fence_char, code.fence_len, code.fence_offset)
             }
             Kind::CodeBlock(_) => Cont::IndentedCode,
@@ -357,7 +360,7 @@ impl Parser<'_> {
                 && alert_title(name).is_some()
             {
                 if let Some(node) = self.nodes.get_mut(index) {
-                    node.content = Text::from(name.to_uppercase());
+                    node.content = Content::Owned(Text::from(name.to_uppercase()));
                 }
                 self.add_empty_paragraph();
                 return Start::Consumed;
@@ -424,6 +427,9 @@ impl Parser<'_> {
     /// Reads the link reference definitions at the start of the text of the
     /// paragraph `index`, as `extract_refs` does, and returns their length in bytes.
     fn ref_definitions_len(&mut self, index: usize, content: &str) -> usize {
+        if !content.starts_with('[') {
+            return 0;
+        }
         let line = self.nodes.get(index).map_or(1, |n| n.start_line);
         let dir = self.config.source_dir(line);
         let mut rest = content;
@@ -431,7 +437,13 @@ impl Parser<'_> {
             crate::steps::add(1);
             match parse_reference(rest, self.config.attributes) {
                 Some((len, label, mut def)) => {
-                    def.url = crate::rebase::rebase_path(dir, def.url);
+                    if dir.is_some() {
+                        let rebased =
+                            crate::rebase::rebase_path_cow(dir, Cow::Borrowed(def.url.as_str()));
+                        if let Cow::Owned(s) = rebased {
+                            def.url = Text::from(s);
+                        }
+                    }
                     self.refs.entry(label).or_insert(def);
                     rest = rest.get(len..).unwrap_or("");
                 }
@@ -480,7 +492,7 @@ impl Parser<'_> {
             Kind::Div { .. } => Fin::Div,
             Kind::DefList => Fin::DefList,
             Kind::Paragraph => Fin::Paragraph,
-            Kind::CodeBlock(code) if !code.fenced => Fin::IndentedCode,
+            Kind::CodeBlock(ci) if !self.code_blocks[*ci].fenced => Fin::IndentedCode,
             Kind::Item(_) => Fin::Item,
             Kind::List(data) => Fin::List(*data),
             Kind::FootnoteDef(_) => Fin::FootnoteDef,
@@ -523,13 +535,18 @@ impl Parser<'_> {
                     .get_mut(index)
                     .map(|n| std::mem::take(&mut n.content))
                     .unwrap_or_default();
-                let refs_len = self.ref_definitions_len(index, &content);
+                let refs_len = self.ref_definitions_len(index, content.as_str(self.full));
                 if refs_len > 0 {
-                    content = Text::new(&content[refs_len..]);
-                } else if content.capacity() > content.len().saturating_mul(2).saturating_add(256) {
-                    content = Text::new(&content);
+                    content.advance_start(refs_len);
+                } else if let Content::Owned(ref text) = content
+                    && text.capacity() > text.len().saturating_mul(2).saturating_add(256)
+                {
+                    content = Content::Owned(Text::new(text));
                 }
-                let empty = content.trim_matches([' ', '\t', '\n']).is_empty()
+                let empty = content
+                    .as_str(self.full)
+                    .trim_matches([' ', '\t', '\n'])
+                    .is_empty()
                     && !self.nodes.get(index).is_some_and(|n| n.keep);
                 if let Some(node) = self.nodes.get_mut(index) {
                     node.content_origin += refs_len;
@@ -546,7 +563,8 @@ impl Parser<'_> {
             Fin::IndentedCode => {
                 if let Some(node) = self.nodes.get_mut(index) {
                     let content = std::mem::take(&mut node.content);
-                    let mut lines: Vec<&str> = content.split_terminator('\n').collect();
+                    let raw = content.as_str(self.full);
+                    let mut lines: Vec<&str> = raw.split_terminator('\n').collect();
                     while lines.last().is_some_and(|l| l.bytes().all(|b| b == b' ')) {
                         lines.pop();
                     }
@@ -557,7 +575,7 @@ impl Parser<'_> {
                     }
                     let mut text = lines.join("\n");
                     text.push('\n');
-                    node.content = Text::from(text);
+                    node.content = Content::Owned(Text::from(text));
                 }
             }
             Fin::Item => self.finalize_item_blanks(index),

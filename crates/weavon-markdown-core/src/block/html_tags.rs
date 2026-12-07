@@ -131,16 +131,100 @@ fn html_tag_name_inner(s: &str) -> Option<(Text, bool)> {
         Some(rest) => (true, rest),
         None => (false, t),
     };
-    let name: Text = t
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '-' || *c == ':' || *c == '_')
-        .collect();
-    if name.is_empty() || !name.starts_with(char::is_alphabetic) || name.ends_with(':') {
+    let bytes = t.as_bytes();
+    let &first = bytes.first()?;
+    let len = if first.is_ascii() {
+        if !first.is_ascii_alphabetic() {
+            return None;
+        }
+        let mut i = 1;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b':' | b'_') {
+                i += 1;
+            } else if b >= 0x80 {
+                // Non-ASCII continuation; fall back to char iteration.
+                let extra: usize = t[i..]
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '-' || *c == ':' || *c == '_')
+                    .map(char::len_utf8)
+                    .sum();
+                i += extra;
+                break;
+            } else {
+                break;
+            }
+        }
+        i
+    } else {
+        let mut chars = t.chars();
+        let c0 = chars.next()?;
+        if !c0.is_alphabetic() {
+            return None;
+        }
+        c0.len_utf8()
+            + chars
+                .take_while(|c| c.is_alphanumeric() || *c == '-' || *c == ':' || *c == '_')
+                .map(char::len_utf8)
+                .sum::<usize>()
+    };
+    if len == 0 || bytes[len - 1] == b':' {
         return None;
     }
-    let after = t.get(name.len()..)?.chars().next();
-    match after {
-        None | Some(' ' | '>' | '/' | '\n') => Some((name.to_ascii_lowercase(), closing)),
+    match bytes.get(len) {
+        None | Some(b' ' | b'>' | b'/' | b'\n') => {
+            let raw = &t[..len];
+            let lower = if raw.bytes().all(|b| !b.is_ascii_uppercase()) {
+                Text::new(raw)
+            } else {
+                Text::new(raw).to_ascii_lowercase()
+            };
+            Some((lower, closing))
+        }
+        _ => None,
+    }
+}
+
+/// Zero-allocation ASCII tag name extraction for block-tag checks.
+/// All HTML block tag names are pure ASCII of length <= 10.
+#[inline]
+fn ascii_tag_name_lower<'a>(s: &str, buf: &'a mut [u8; 16]) -> Option<(&'a str, bool)> {
+    let bytes = s.as_bytes();
+    if bytes.first() != Some(&b'<') {
+        return None;
+    }
+    let (closing, start) = if bytes.get(1) == Some(&b'/') {
+        (true, 2)
+    } else {
+        (false, 1)
+    };
+    let &first = bytes.get(start)?;
+    if !first.is_ascii_alphabetic() {
+        return None;
+    }
+    buf[0] = first.to_ascii_lowercase();
+    let mut len = 1usize;
+    let mut i = start + 1;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b':' | b'_') {
+            if len >= buf.len() {
+                return None;
+            }
+            buf[len] = b.to_ascii_lowercase();
+            len += 1;
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    if buf[len - 1] == b':' {
+        return None;
+    }
+    match bytes.get(i) {
+        None | Some(b' ' | b'>' | b'/' | b'\n') => {
+            std::str::from_utf8(&buf[..len]).ok().map(|n| (n, closing))
+        }
         _ => None,
     }
 }
@@ -171,16 +255,20 @@ pub fn html_comment_or_pi_len(s: &str) -> Option<usize> {
 
 /// Tells whether `s` starts with the name of a block tag that ends a paragraph.
 pub fn is_block_tag_name(s: &str) -> bool {
-    html_tag_name(s).is_some_and(|(name, _)| {
-        BLOCK_TAGS.contains(&name.as_str()) && !NON_INTERRUPTING_TAGS.contains(&name.as_str())
+    let mut buf = [0u8; 16];
+    ascii_tag_name_lower(s, &mut buf).is_some_and(|(name, _)| {
+        BLOCK_TAGS.contains(&name) && !NON_INTERRUPTING_TAGS.contains(&name)
     })
 }
 
 /// Tells whether `s` starts with the name of a block tag that ends a
 /// paragraph after text on the same line.
 pub fn is_mid_line_block_tag_name(s: &str) -> bool {
-    is_block_tag_name(s)
-        && html_tag_name(s).is_some_and(|(name, closing)| {
-            !MID_LINE_INLINE_TAGS.contains(&name.as_str()) && !(closing && name == "script")
-        })
+    let mut buf = [0u8; 16];
+    ascii_tag_name_lower(s, &mut buf).is_some_and(|(name, closing)| {
+        BLOCK_TAGS.contains(&name)
+            && !NON_INTERRUPTING_TAGS.contains(&name)
+            && !MID_LINE_INLINE_TAGS.contains(&name)
+            && !(closing && name == "script")
+    })
 }

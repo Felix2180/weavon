@@ -82,57 +82,100 @@ fn ascii_auto_identifier_into(inlines: &[Inline], exts: Extensions, out: &mut St
         }
 
         #[inline]
-        fn start_word(&mut self) {
-            if !self.in_word {
-                if self.pending_dash && self.seen_letter {
-                    self.push_byte(b'-');
-                }
-                self.pending_dash = false;
-                self.in_word = true;
-            }
-        }
-
-        #[inline]
         fn push_str(&mut self, s: &str) -> bool {
             let bytes = s.as_bytes();
+            let mut buf = [0u8; 128];
+            let mut n = 0usize;
             if self.gfm {
                 for &b in bytes {
                     if b >= 0x80 {
                         return false;
                     }
-                    match b {
-                        b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' => self.push_byte(b),
-                        b'A'..=b'Z' => self.push_byte(b | 0x20),
-                        b' ' | b'\t'..=b'\r' => self.push_byte(b'-'),
-                        _ => {}
+                    let out_b = match b {
+                        b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' => b,
+                        b'A'..=b'Z' => b | 0x20,
+                        b' ' | b'\t'..=b'\r' => b'-',
+                        _ => continue,
+                    };
+                    if n == buf.len() {
+                        if let Ok(chunk) = std::str::from_utf8(&buf[..n]) {
+                            self.out.push_str(chunk);
+                        }
+                        n = 0;
                     }
+                    buf[n] = out_b;
+                    n += 1;
                 }
             } else {
+                let mut in_word = self.in_word;
+                let mut pending_dash = self.pending_dash;
+                let mut seen_letter = self.seen_letter;
                 for &b in bytes {
                     if b >= 0x80 {
                         return false;
                     }
-                    match b {
-                        b'a'..=b'z' => {
-                            self.start_word();
-                            self.seen_letter = true;
-                            self.push_byte(b);
-                        }
-                        b'A'..=b'Z' => {
-                            self.start_word();
-                            self.seen_letter = true;
-                            self.push_byte(b | 0x20);
-                        }
-                        b'0'..=b'9' | b'_' | b'-' | b'.' => {
-                            self.start_word();
-                            if self.seen_letter {
-                                self.push_byte(b);
+                    if b.is_ascii_alphabetic() {
+                        if !in_word {
+                            if pending_dash && seen_letter {
+                                if n == buf.len() {
+                                    if let Ok(chunk) = std::str::from_utf8(&buf[..n]) {
+                                        self.out.push_str(chunk);
+                                    }
+                                    n = 0;
+                                }
+                                buf[n] = b'-';
+                                n += 1;
                             }
+                            pending_dash = false;
+                            in_word = true;
                         }
-                        b' ' | b'\t'..=b'\r' => self.push_space(),
-                        _ => {}
+                        seen_letter = true;
+                        if n == buf.len() {
+                            if let Ok(chunk) = std::str::from_utf8(&buf[..n]) {
+                                self.out.push_str(chunk);
+                            }
+                            n = 0;
+                        }
+                        buf[n] = b | 0x20;
+                        n += 1;
+                    } else if matches!(b, b'0'..=b'9' | b'_' | b'-' | b'.') {
+                        if !in_word {
+                            if pending_dash && seen_letter {
+                                if n == buf.len() {
+                                    if let Ok(chunk) = std::str::from_utf8(&buf[..n]) {
+                                        self.out.push_str(chunk);
+                                    }
+                                    n = 0;
+                                }
+                                buf[n] = b'-';
+                                n += 1;
+                            }
+                            pending_dash = false;
+                            in_word = true;
+                        }
+                        if seen_letter {
+                            if n == buf.len() {
+                                if let Ok(chunk) = std::str::from_utf8(&buf[..n]) {
+                                    self.out.push_str(chunk);
+                                }
+                                n = 0;
+                            }
+                            buf[n] = b;
+                            n += 1;
+                        }
+                    } else if matches!(b, b' ' | b'\t'..=b'\r') && in_word {
+                        in_word = false;
+                        pending_dash = true;
                     }
                 }
+                self.in_word = in_word;
+                self.pending_dash = pending_dash;
+                self.seen_letter = seen_letter;
+            }
+            if n > 0
+                && let Ok(chunk) = std::str::from_utf8(&buf[..n])
+            {
+                self.out.push_str(chunk);
             }
             true
         }
@@ -336,12 +379,18 @@ impl Parser {
             (self.cold.span_expect_slice)(self, text);
         }
         let inlines = self.inline_or_placeholder(text);
+        let has_lbracket = if used == 1 {
+            first.has_lbracket()
+        } else {
+            text.as_bytes().contains(&b'[')
+        };
         let pending_idx = self.pending_headers.len();
         self.pending_headers.push(PendingHeader {
             level,
             line: next_line,
             raw_text,
             label,
+            has_lbracket,
         });
         let encoded_level = -(i64::try_from(pending_idx).unwrap_or(0) + 1);
         out.push(Block::header(encoded_level, attr, inlines));
@@ -426,7 +475,7 @@ impl Parser {
         };
         *level = pending.level;
         let line = pending.line;
-        let has_bracket = pending.raw_text.as_str().contains('[');
+        let has_bracket = pending.has_lbracket && pending.raw_text.as_str().contains('[');
         if attr.id.is_empty() {
             if self.ext(Extension::AutoIdentifiers) {
                 let mut id_buf = std::mem::take(&mut self.id_buf);

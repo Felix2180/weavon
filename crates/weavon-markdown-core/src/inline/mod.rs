@@ -532,12 +532,15 @@ pub fn is_space(c: Option<char>) -> bool {
     matches!(c, Some(' ' | '\t' | '\n') | None)
 }
 
-/// Byte classification for the fast-path ASCII plain-text inline parser:
-/// 0 = plain ASCII word byte (no special checks),
-/// 1 = whitespace separator (` `, `\t`, `\n`),
-/// 2 = conditional check (`-`, `.`, `:`, `#`),
-/// 3 = bail to full inline parser.
-const PLAIN_CLASS: [u8; 256] = {
+/// Builds the extension-specialized byte classification table for
+/// `Parser::try_parse_plain_inlines`:
+/// 0 = ordinary ASCII word byte,
+/// 1 = `' '`,
+/// 2 = `'\t'` or `'\n'`,
+/// 3 = bail to full inline parser,
+/// 4 = `'-'` (only when `Smart` is enabled),
+/// 5 = `'.'` (only when `Smart` is enabled).
+pub fn build_plain_table(exts: weavon_core::Extensions) -> [u8; 256] {
     let mut t = [3u8; 256];
     let mut b = 0x21usize;
     while b < 0x7f {
@@ -545,20 +548,60 @@ const PLAIN_CLASS: [u8; 256] = {
         b += 1;
     }
     t[b' ' as usize] = 1;
-    t[b'\t' as usize] = 1;
-    t[b'\n' as usize] = 1;
-    let special = b"*_`\\[]!^~<$&@\"'={";
-    let mut i = 0;
-    while i < special.len() {
-        t[special[i] as usize] = 3;
-        i += 1;
+    t[b'\t' as usize] = 2;
+    t[b'\n' as usize] = 2;
+    for &c in b"*_`\\[]!^~<$&@\"'={" {
+        t[usize::from(c)] = 3;
     }
-    t[b'-' as usize] = 2;
-    t[b'.' as usize] = 2;
-    t[b':' as usize] = 2;
-    t[b'#' as usize] = 2;
+    if exts.contains(Extension::Emoji) || exts.contains(Extension::AutolinkBareUris) {
+        t[b':' as usize] = 3;
+    }
+    if exts.contains(Extension::XTags) {
+        t[b'#' as usize] = 3;
+    }
+    if exts.contains(Extension::Smart) {
+        t[b'-' as usize] = 4;
+        t[b'.' as usize] = 5;
+    }
     t
-};
+}
+
+/// Builds the extension-specialized byte classification table for
+/// `Inl::seq_into_tracked`:
+/// 0 = unconditionally plain ASCII literal byte,
+/// 1 = needs 1-2 byte lookahead (`!`, `.` if Smart, `-` if Smart/Citations, `=` if Mark),
+/// 2 = delimiter / whitespace / non-ASCII (stop plain run).
+pub fn build_seq_table(exts: weavon_core::Extensions) -> [u8; 256] {
+    let mut t = [0u8; 256];
+    let mut b = 0x80usize;
+    while b < 256 {
+        t[b] = 2;
+        b += 1;
+    }
+    for &c in b" \t\n\\*_`[]^~<$&@\"'" {
+        t[usize::from(c)] = 2;
+    }
+    t[b'!' as usize] = 1;
+    if exts.contains(Extension::Smart) {
+        t[b'.' as usize] = 1;
+        t[b'-' as usize] = 1;
+    } else if exts.contains(Extension::Citations) {
+        t[b'-' as usize] = 1;
+    }
+    if exts.contains(Extension::Emoji) {
+        t[b':' as usize] = 2;
+    }
+    if exts.contains(Extension::Mark) {
+        t[b'=' as usize] = 1;
+    }
+    if exts.contains(Extension::XTags) {
+        t[b'#' as usize] = 2;
+    }
+    if exts.contains(Extension::XCriticmarkup) {
+        t[b'{' as usize] = 2;
+    }
+    t
+}
 
 /// Bytes that may start a non-`Str` inline construct in `inline()` / `inline_inner()`.
 /// Non-ASCII bytes (`>= 0x80`) are also marked `true` so fast word scanning stays ASCII-only.
@@ -630,12 +673,27 @@ impl Parser {
             return Some(Vec::new());
         }
         let trimmed = text.get(lo..hi)?;
-        let bytes = trimmed.as_bytes();
-        if bytes.first() == Some(&b'\n') || bytes.last() == Some(&b'\n') {
+        self.try_parse_plain_trimmed(trimmed, text.len())
+    }
+
+    /// Like [`Parser::try_parse_plain_inlines`], for text already trimmed of
+    /// leading/trailing ASCII whitespace (e.g. pipe table cells).
+    pub fn try_parse_plain_trimmed(
+        &mut self,
+        trimmed: &str,
+        raw_len: usize,
+    ) -> Option<Vec<Inline>> {
+        if self.abbreviation_ends.has_empty() {
             return None;
         }
-        let allow_colon = !self.ext(Extension::Emoji) && !self.ext(Extension::AutolinkBareUris);
-        let allow_hash = !self.ext(Extension::XTags);
+        let bytes = trimmed.as_bytes();
+        if bytes.is_empty() {
+            crate::step(raw_len);
+            return Some(Vec::new());
+        }
+        if bytes[0] == b'\n' || bytes[bytes.len() - 1] == b'\n' {
+            return None;
+        }
         let allow_newline = !self.ext(Extension::HardLineBreaks)
             && !self.ext(Extension::IgnoreLineBreaks)
             && !self.ext(Extension::EastAsianLineBreaks);
@@ -648,8 +706,9 @@ impl Parser {
             return None;
         }
         // Single-pass validation with direct disjoint borrow of `self.plain_spans`
-        // (zero stack memset, zero take/restore on bail, single-word fast path).
+        // (zero allocation on bail, exact `Vec` capacity on hit, single-word fast path).
         let spans = &mut self.plain_spans;
+        let plain_table = &self.plain_table;
         let abbrev_ends = &self.abbreviation_ends;
         let mut i = 0usize;
         let mut inline_count = 0usize;
@@ -657,44 +716,38 @@ impl Parser {
         while i < len {
             let word_start = i;
             loop {
-                while i < len && PLAIN_CLASS[usize::from(bytes[i])] == 0 {
+                while i < len && plain_table[usize::from(bytes[i])] == 0 {
                     i += 1;
                 }
                 if i >= len {
                     break;
                 }
-                let b = bytes[i];
-                let cls = PLAIN_CLASS[usize::from(b)];
-                if cls == 1 {
+                let cls = plain_table[usize::from(bytes[i])];
+                if cls <= 2 {
                     break;
                 }
                 if cls == 3 {
                     return None;
                 }
-                match b {
-                    b':' if !allow_colon => return None,
-                    b'#' if !allow_hash => return None,
-                    b'-' if smart => {
-                        if bytes.get(i + 1) == Some(&b'-')
-                            || (old_dashes && bytes.get(i + 1).is_some_and(u8::is_ascii_digit))
-                        {
-                            return None;
-                        }
-                    }
-                    b'.' if smart
-                        && bytes.get(i + 1) == Some(&b'.')
-                        && bytes.get(i + 2) == Some(&b'.') =>
+                if cls == 4 {
+                    // `'-'` with `Smart` enabled.
+                    if bytes.get(i + 1) == Some(&b'-')
+                        || (old_dashes && bytes.get(i + 1).is_some_and(u8::is_ascii_digit))
                     {
                         return None;
                     }
-                    _ => {}
+                } else {
+                    // `'.'` with `Smart` enabled.
+                    if bytes.get(i + 1) == Some(&b'.') && bytes.get(i + 2) == Some(&b'.') {
+                        return None;
+                    }
                 }
                 i += 1;
             }
             let word_end = i;
             if i == len {
                 if !spans_ready {
-                    crate::step(text.len());
+                    crate::step(raw_len);
                     return Some(vec![Inline::Str(Text::new(trimmed))]);
                 }
                 inline_count += 1;
@@ -761,7 +814,7 @@ impl Parser {
             inline_count += 2;
         }
 
-        crate::step(text.len());
+        crate::step(raw_len);
         let mut out = Vec::with_capacity(inline_count);
         let word_count = spans.len();
         for (idx, &(ws, we_nl)) in spans.iter().enumerate() {
@@ -850,7 +903,8 @@ impl Parser {
         kind: Window,
         depth: usize,
     ) -> Vec<Inline> {
-        let cap = ((slice.hi - slice.lo) / 4).max(4);
+        let len = slice.hi - slice.lo;
+        let cap = ((len * 2) / 5 + 4).max(4);
         let mut inl = Inl::new(self, slice, ix, in_link, depth);
         inl.window = kind;
         let (mut out, needs_join, maybe_abbrev) = inl.seq_into_tracked(Vec::with_capacity(cap));
@@ -1358,36 +1412,23 @@ impl<'s> Inl<'_, 's> {
         self.seq_into_tracked(Vec::new()).0
     }
 
-    /// Checks whether byte `bytes[k]` is an ordinary literal character inside
-    /// `seq_into_tracked` / `inline_into_buffer` (when `AutolinkBareUris` is off).
-    #[inline(always)]
-    fn is_plain_seq_byte(bytes: &[u8], k: usize, hi: usize, flags: u8) -> bool {
+    /// Lookahead check for a class-1 byte (`!`, `.`, `-`, `=`) in `seq_into_tracked`.
+    #[inline]
+    fn is_plain_lookahead(bytes: &[u8], k: usize, hi: usize, flags: u8) -> bool {
         const SMART: u8 = 1 << 0;
         const OLD_DASHES: u8 = 1 << 1;
         const CITATIONS: u8 = 1 << 2;
-        const EMOJI: u8 = 1 << 3;
-        const MARK: u8 = 1 << 4;
-        const XTAGS: u8 = 1 << 5;
-        const CRITIC: u8 = 1 << 6;
-        let b = bytes[k];
-        if !SEQ_FAST_STOP[usize::from(b)] {
-            return true;
-        }
-        match b {
-            b'.' => {
-                (flags & SMART) == 0 || k + 2 >= hi || bytes[k + 1] != b'.' || bytes[k + 2] != b'.'
-            }
+        const MARK: u8 = 1 << 3;
+        match bytes[k] {
+            b'.' => k + 2 >= hi || bytes[k + 1] != b'.' || bytes[k + 2] != b'.',
             b'-' => {
                 let next = if k + 1 < hi { bytes[k + 1] } else { 0 };
                 ((flags & CITATIONS) == 0 || next != b'@')
                     && ((flags & SMART) == 0
                         || (next != b'-' && ((flags & OLD_DASHES) == 0 || !next.is_ascii_digit())))
             }
-            b':' => (flags & EMOJI) == 0,
-            b'=' => (flags & MARK) == 0 || k + 1 >= hi || bytes[k + 1] != b'=',
             b'!' => k + 1 >= hi || bytes[k + 1] != b'[',
-            b'#' => (flags & XTAGS) == 0,
-            b'{' => (flags & CRITIC) == 0,
+            b'=' => (flags & MARK) == 0 || k + 1 >= hi || bytes[k + 1] != b'=',
             _ => false,
         }
     }
@@ -1399,13 +1440,10 @@ impl<'s> Inl<'_, 's> {
         let allow_fast = !self.at_limit() && !self.ext(Extension::AutolinkBareUris);
         let smart = self.ext(Extension::Smart);
         let only_dot = self.p.abbreviation_ends.is_only_dot();
-        let seq_flags = u8::from(smart)
+        let look_flags = u8::from(smart)
             | (u8::from(smart && self.ext(Extension::OldDashes)) << 1)
             | (u8::from(self.ext(Extension::Citations)) << 2)
-            | (u8::from(self.ext(Extension::Emoji)) << 3)
-            | (u8::from(self.ext(Extension::Mark)) << 4)
-            | (u8::from(self.ext(Extension::XTags)) << 5)
-            | (u8::from(self.ext(Extension::XCriticmarkup)) << 6);
+            | (u8::from(self.ext(Extension::Mark)) << 3);
         let simple_nl = !self.ext(Extension::HardLineBreaks)
             && !self.ext(Extension::IgnoreLineBreaks)
             && !self.ext(Extension::EastAsianLineBreaks);
@@ -1415,12 +1453,25 @@ impl<'s> Inl<'_, 's> {
         while self.i < self.s.hi && self.p.can_read() {
             let hi = self.s.hi;
             if allow_fast {
+                let seq_table = &self.p.seq_table;
                 let b = bytes[self.i];
-                if Self::is_plain_seq_byte(bytes, self.i, hi, seq_flags) {
+                let cls = seq_table[usize::from(b)];
+                if cls == 0 || (cls == 1 && Self::is_plain_lookahead(bytes, self.i, hi, look_flags))
+                {
                     let start = self.i;
                     let mut k = start + 1;
-                    while k < hi && Self::is_plain_seq_byte(bytes, k, hi, seq_flags) {
-                        k += 1;
+                    loop {
+                        while k < hi && seq_table[usize::from(bytes[k])] == 0 {
+                            k += 1;
+                        }
+                        if k < hi
+                            && seq_table[usize::from(bytes[k])] == 1
+                            && Self::is_plain_lookahead(bytes, k, hi, look_flags)
+                        {
+                            k += 1;
+                            continue;
+                        }
+                        break;
                     }
                     self.i = k;
                     crate::step(1 + (k - start));

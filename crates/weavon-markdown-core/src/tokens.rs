@@ -152,6 +152,18 @@ fn slot(mark: Mark) -> Option<usize> {
     })
 }
 
+/// Lookup table of bytes that may start a literal token in `same_line_tokens_stay_on_line`.
+const SAME_LINE_TOKEN_STOP: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let bytes = b"`$\\<]{";
+    let mut i = 0;
+    while i < bytes.len() {
+        t[bytes[i] as usize] = 1;
+        i += 1;
+    }
+    t
+};
+
 /// Conservative same-line check for `TokenIndex::reach`: returns `true` only
 /// when every literal token starting on `t` is proven to close on `t` itself
 /// (or not open a token at all), so `reach` can return `j` without populating
@@ -161,11 +173,22 @@ fn same_line_tokens_stay_on_line(t: &str, rules: TokenRules) -> bool {
     let len = bytes.len();
     let mut i = 0usize;
     while i < len {
-        let b = bytes[i];
-        if !matches!(b, b'`' | b'$' | b'\\' | b'<' | b']' | b'{') {
-            i += 1;
-            continue;
+        while i + 4 <= len
+            && (SAME_LINE_TOKEN_STOP[usize::from(bytes[i])]
+                | SAME_LINE_TOKEN_STOP[usize::from(bytes[i + 1])]
+                | SAME_LINE_TOKEN_STOP[usize::from(bytes[i + 2])]
+                | SAME_LINE_TOKEN_STOP[usize::from(bytes[i + 3])])
+                == 0
+        {
+            i += 4;
         }
+        while i < len && SAME_LINE_TOKEN_STOP[usize::from(bytes[i])] == 0 {
+            i += 1;
+        }
+        if i >= len {
+            break;
+        }
+        let b = bytes[i];
         match b {
             b'\\' => {
                 if rules.raw_tex && t.get(i..).is_some_and(|r| r.starts_with("\\begin{")) {

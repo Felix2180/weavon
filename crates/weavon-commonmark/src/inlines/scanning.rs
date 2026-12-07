@@ -1,4 +1,4 @@
-use weavon_ast::{Attr, Format, Inline, Target};
+use weavon_ast::{Attr, Format, Inline, Target, Text};
 
 use super::links::{CharClass, classify};
 use super::{Kind, Node, Parser, Run, delim_spec, is_word_char};
@@ -21,13 +21,22 @@ impl<'a, 'e> Parser<'a, 'e> {
     }
 
     pub(super) fn run(&mut self) {
+        let fast_plain = self.positions.is_none() && !self.has_dot;
+        let special = &self.env.config.special;
         while self.pos < self.s.len() {
             crate::steps::add(1);
             self.token_start = self.pos;
+            if fast_plain && !special[usize::from(self.s[self.pos])] {
+                let start = self.pos;
+                self.pos += 1;
+                self.plain_run();
+                self.append_slice(start, self.pos);
+                continue;
+            }
             if !self.parse_one() {
                 let start = self.pos;
                 self.pos += self.char_at(self.pos).map_or(1, char::len_utf8);
-                if self.positions.is_none() && !self.config().autolink {
+                if fast_plain {
                     self.plain_run();
                 } else {
                     let word = self.char_at(start).is_some_and(is_word_char);
@@ -40,8 +49,7 @@ impl<'a, 'e> Parser<'a, 'e> {
                         self.pos += self.char_at(self.pos).map_or(1, char::len_utf8);
                     }
                 }
-                let text = self.slice(start, self.pos);
-                self.append_text(text);
+                self.append_slice(start, self.pos);
             }
         }
     }
@@ -53,19 +61,25 @@ impl<'a, 'e> Parser<'a, 'e> {
     fn plain_run(&mut self) {
         let s = self.s;
         let len = s.len();
-        let special = &self.config().special;
+        let special = &self.env.config.special;
         let mut pos = self.pos;
         loop {
+            let run_start = pos;
             while pos < len && !special[usize::from(s[pos])] {
-                crate::steps::add(1);
                 pos += 1;
             }
+            crate::steps::add((pos - run_start) as u64);
             if pos >= len {
                 self.pos = pos;
                 return;
             }
             match s[pos] {
                 b' ' => {
+                    if pos + 1 < len && s[pos + 1] != b' ' && s[pos + 1] != b'\n' {
+                        crate::steps::add(1);
+                        pos += 1;
+                        continue;
+                    }
                     let sp_start = pos;
                     while pos < len && s[pos] == b' ' {
                         pos += 1;
@@ -128,7 +142,7 @@ impl<'a, 'e> Parser<'a, 'e> {
                         Inline::SoftBreak
                     });
                 } else {
-                    self.append_text(self.slice(start, self.pos));
+                    self.append_slice(start, self.pos);
                 }
                 true
             }
@@ -169,7 +183,7 @@ impl<'a, 'e> Parser<'a, 'e> {
                     Some((end, text)) => {
                         self.pos = end;
                         // An entity is one token for attributes.
-                        self.append(Kind::Token(text));
+                        self.append(Kind::Token(Text::from(text)));
                     }
                     None => {
                         self.pos += 1;
@@ -199,7 +213,7 @@ impl<'a, 'e> Parser<'a, 'e> {
                 self.pos = end;
                 self.split_last_token();
                 if self.tail.is_some() {
-                    self.append(Kind::Attrs(pairs));
+                    self.append(Kind::Attrs(Box::new(pairs)));
                 }
                 true
             }
@@ -236,23 +250,47 @@ impl<'a, 'e> Parser<'a, 'e> {
 
     fn backtick_closer(&mut self, len: usize, after: usize) -> Option<usize> {
         if self.backtick_runs.is_none() {
+            // Fast bounded scan for common short code spans before allocating
+            // and sorting the full paragraph backtick-run index.
+            let s = self.s;
+            let limit = (after + 128).min(s.len());
+            let mut k = after;
+            while k < limit {
+                let Some(rel) = s[k..limit].iter().position(|&b| b == b'`') else {
+                    crate::steps::add((limit - k) as u64);
+                    break;
+                };
+                let start = k + rel;
+                let mut end = start + 1;
+                while end < s.len() && s[end] == b'`' {
+                    end += 1;
+                }
+                crate::steps::add((end - k) as u64);
+                if end - start == len {
+                    return Some(start);
+                }
+                k = end;
+            }
+            if limit == s.len() {
+                return None;
+            }
             // The runs as (length, start), sorted: the runs of one length are
             // next to each other, in source order.
             let mut runs: Vec<(usize, usize)> = Vec::new();
             let mut p = 0;
             while p < self.s.len() {
-                crate::steps::add(1);
-                if self.byte(p) == b'`' {
-                    let start = p;
-                    while self.byte(p) == b'`' {
-                        p += 1;
-                    }
-                    let escaped = start > 0 && self.byte(start - 1) == b'\\';
-                    let _ = escaped;
-                    runs.push((p - start, start));
-                } else {
-                    p += 1;
+                let Some(rel) = self.s[p..].iter().position(|&b| b == b'`') else {
+                    crate::steps::add((self.s.len() - p) as u64);
+                    break;
+                };
+                let start = p + rel;
+                let mut end = start + 1;
+                while end < self.s.len() && self.s[end] == b'`' {
+                    end += 1;
                 }
+                crate::steps::add((end - p) as u64);
+                runs.push((end - start, start));
+                p = end;
             }
             weavon_ast::SortCold::sort_cold(runs.as_mut_slice());
             self.backtick_runs = Some(runs);
@@ -286,7 +324,7 @@ impl<'a, 'e> Parser<'a, 'e> {
                 self.append_inline(Inline::code(Attr::default(), code));
             }
             None => {
-                let ticks = self.slice(start, self.pos).to_owned();
+                let ticks = Text::new(self.slice(start, self.pos));
                 self.append(Kind::Token(ticks));
             }
         }
@@ -296,19 +334,28 @@ impl<'a, 'e> Parser<'a, 'e> {
         let start = self.pos;
         if let Some(end) = scan_uri_autolink(self.s, start + 1) {
             let url = self.slice(start + 1, end);
-            let text = crate::builder::text(url);
-            let target = Target::new(url, "");
+            let url_text = Text::new(url);
+            let target = Target::new(url_text.clone(), "");
             self.pos = end + 1;
-            self.append_inline(Inline::link(Attr::default(), text, target));
+            self.append_inline(Inline::link(
+                Attr::default(),
+                vec![Inline::Str(url_text)],
+                target,
+            ));
             return;
         }
         if let Some(end) = scan_email_autolink(self.s, start + 1) {
             let email = self.slice(start + 1, end);
-            let text = crate::builder::text(email);
-            let mut url = weavon_ast::Text::new("mailto:");
+            let email_text = Text::new(email);
+            let mut url = Text::with_capacity(7 + email.len());
+            url.push_str("mailto:");
             url.push_str(email);
             self.pos = end + 1;
-            self.append_inline(Inline::link(Attr::default(), text, Target::new(url, "")));
+            self.append_inline(Inline::link(
+                Attr::default(),
+                vec![Inline::Str(email_text)],
+                Target::new(url, ""),
+            ));
             return;
         }
         if let Some(end) = scan_html_tag(self.s, start, &mut self.memo) {

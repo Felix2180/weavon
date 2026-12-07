@@ -190,47 +190,65 @@ impl Inl<'_, '_> {
             k += c.len_utf8();
         }
         let url_start = k;
-        let mut url_scratch = std::mem::take(&mut self.p.scratch);
-        url_scratch.clear();
+        let mut url_scratch: Option<Text> = None;
+        let mut borrowed_url: &str = "";
+        let mut url_needs_slow = false;
         if self.s.byte(k) == Some(b'<') {
             let mut j = k + 1;
             let bytes = self.s.bytes();
             let hi = self.s.hi;
             while j < hi && !matches!(bytes[j], b'>' | b'\n') {
+                let b = bytes[j];
+                if b >= 0x80
+                    || b <= b' '
+                    || matches!(
+                        b,
+                        b'\\' | b'&' | b'<' | b'|' | b'"' | b'{' | b'}' | b'[' | b']' | b'^' | b'`'
+                    )
+                {
+                    url_needs_slow = true;
+                }
                 j += 1;
             }
             if self.s.byte(j) != Some(b'>') {
-                self.p.scratch = url_scratch;
                 return false;
             }
-            url_scratch.push_str(self.slice(url_start + 1, j));
+            borrowed_url = self.slice(url_start + 1, j);
             k = j + 1;
         } else {
+            let bytes = self.s.bytes();
+            let hi = self.s.hi;
             let mut depth = 0usize;
             let mut part_start = k;
             loop {
-                match self.s.byte(k) {
-                    None => {
-                        self.p.scratch = url_scratch;
-                        return false;
+                if k >= hi {
+                    if let Some(s) = url_scratch {
+                        self.p.scratch = s;
                     }
-                    Some(b'\\') => {
-                        if k + 1 >= self.s.hi {
-                            self.p.scratch = url_scratch;
+                    return false;
+                }
+                let b = bytes[k];
+                match b {
+                    b'\\' => {
+                        if k + 1 >= hi {
+                            if let Some(s) = url_scratch {
+                                self.p.scratch = s;
+                            }
                             return false;
                         }
+                        url_needs_slow = true;
                         k = self.s.next_pos(k + 1);
                     }
-                    Some(b'(') => {
+                    b'(' => {
                         depth += 1;
                         k += 1;
                     }
-                    Some(b')') if depth == 0 => break,
-                    Some(b')') => {
+                    b')' if depth == 0 => break,
+                    b')' => {
                         depth -= 1;
                         k += 1;
                     }
-                    Some(b) if b < 0x80 => {
+                    b if b < 0x80 => {
                         if b.is_ascii_whitespace() {
                             let mut m = k + 1;
                             while let Some(ch) = self.s.char_at(m) {
@@ -243,21 +261,47 @@ impl Inl<'_, '_> {
                                 break;
                             }
                             let Some(slice) = self.s.slice(part_start..k) else {
-                                self.p.scratch = url_scratch;
+                                if let Some(s) = url_scratch {
+                                    self.p.scratch = s;
+                                }
                                 return false;
                             };
                             crate::step(slice.len());
-                            url_scratch.push_str(slice);
-                            url_scratch.push(' ');
+                            let buf = url_scratch.get_or_insert_with(|| {
+                                let mut s = std::mem::take(&mut self.p.scratch);
+                                s.clear();
+                                s
+                            });
+                            buf.push_str(slice);
+                            buf.push(' ');
+                            url_needs_slow = true;
                             part_start = m;
                             k = m;
                         } else {
+                            if matches!(
+                                b,
+                                b'&' | b'<'
+                                    | b'>'
+                                    | b'|'
+                                    | b'"'
+                                    | b'{'
+                                    | b'}'
+                                    | b'['
+                                    | b']'
+                                    | b'^'
+                                    | b'`'
+                            ) {
+                                url_needs_slow = true;
+                            }
                             k += 1;
                         }
                     }
-                    Some(_) => {
+                    _ => {
+                        url_needs_slow = true;
                         let Some(ch) = self.s.char_at(k) else {
-                            self.p.scratch = url_scratch;
+                            if let Some(s) = url_scratch {
+                                self.p.scratch = s;
+                            }
                             return false;
                         };
                         if ch.is_whitespace() {
@@ -272,12 +316,19 @@ impl Inl<'_, '_> {
                                 break;
                             }
                             let Some(slice) = self.s.slice(part_start..k) else {
-                                self.p.scratch = url_scratch;
+                                if let Some(s) = url_scratch {
+                                    self.p.scratch = s;
+                                }
                                 return false;
                             };
                             crate::step(slice.len());
-                            url_scratch.push_str(slice);
-                            url_scratch.push(' ');
+                            let buf = url_scratch.get_or_insert_with(|| {
+                                let mut s = std::mem::take(&mut self.p.scratch);
+                                s.clear();
+                                s
+                            });
+                            buf.push_str(slice);
+                            buf.push(' ');
                             part_start = m;
                             k = m;
                         } else {
@@ -287,11 +338,17 @@ impl Inl<'_, '_> {
                 }
             }
             let Some(slice) = self.s.slice(part_start..k) else {
-                self.p.scratch = url_scratch;
+                if let Some(s) = url_scratch {
+                    self.p.scratch = s;
+                }
                 return false;
             };
             crate::step(slice.len());
-            url_scratch.push_str(slice);
+            if let Some(buf) = url_scratch.as_mut() {
+                buf.push_str(slice);
+            } else {
+                borrowed_url = slice;
+            }
         }
         while let Some(c) = self.s.char_at(k) {
             if !c.is_whitespace() {
@@ -306,12 +363,14 @@ impl Inl<'_, '_> {
             let mut found = None;
             let bytes = self.s.bytes();
             let hi = self.s.hi;
+            let mut title_needs_slow = false;
             while j < hi {
                 let b = bytes[j];
                 if b == b'\\' {
                     if j + 1 >= hi {
                         break;
                     }
+                    title_needs_slow = true;
                     j = self.s.next_pos(j + 1);
                     continue;
                 }
@@ -325,10 +384,15 @@ impl Inl<'_, '_> {
                         break;
                     }
                 }
+                if b == b'\n' || b == b'&' || b >= 0x80 {
+                    title_needs_slow = true;
+                }
                 j += 1;
             }
             let Some((end, paren)) = found else {
-                self.p.scratch = url_scratch;
+                if let Some(s) = url_scratch {
+                    self.p.scratch = s;
+                }
                 return false;
             };
             let slice = self.slice(k + 1, end);
@@ -338,11 +402,12 @@ impl Inl<'_, '_> {
                     .next_back()
                     .is_some_and(|c| c != '\n' && c.is_whitespace())
             {
-                self.p.scratch = url_scratch;
+                if let Some(s) = url_scratch {
+                    self.p.scratch = s;
+                }
                 return false;
             }
-            let needs_slow_title = slice.contains(['\u{a0}', '\n', '\\', '&']);
-            if !needs_slow_title {
+            if !title_needs_slow {
                 title = Text::new(slice);
             } else {
                 let replaced: Cow<'_, str> = if slice.contains('\u{a0}') {
@@ -351,7 +416,9 @@ impl Inl<'_, '_> {
                     Cow::Borrowed(slice)
                 };
                 let Some(lines_title) = title_lines(&replaced) else {
-                    self.p.scratch = url_scratch;
+                    if let Some(s) = url_scratch {
+                        self.p.scratch = s;
+                    }
                     return false;
                 };
                 let unescaped = unescape_cow(&lines_title);
@@ -360,19 +427,31 @@ impl Inl<'_, '_> {
             k = paren;
         }
         if self.s.byte(k) != Some(b')') {
-            self.p.scratch = url_scratch;
+            if let Some(s) = url_scratch {
+                self.p.scratch = s;
+            }
             return false;
         }
         self.i = k + 1;
-        let url_clean: Cow<'_, str> = if url_scratch.contains(['\n', '\u{a0}']) {
-            Cow::Owned(url_scratch.replace(['\n', '\u{a0}'], " "))
-        } else {
-            Cow::Borrowed(&url_scratch)
+        let url_raw: &str = match &url_scratch {
+            Some(buf) => buf.as_str(),
+            None => borrowed_url,
         };
-        let unescaped = unescape_cow(&url_clean);
-        let decoded = decode_entities_cow(&unescaped);
-        let url = Text::new(escape_uri_cow(&decoded).as_ref());
-        self.p.scratch = url_scratch;
+        let url = if !url_needs_slow {
+            Text::new(url_raw)
+        } else {
+            let url_clean: Cow<'_, str> = if url_raw.contains(['\n', '\u{a0}']) {
+                Cow::Owned(url_raw.replace(['\n', '\u{a0}'], " "))
+            } else {
+                Cow::Borrowed(url_raw)
+            };
+            let unescaped = unescape_cow(&url_clean);
+            let decoded = decode_entities_cow(&unescaped);
+            Text::new(escape_uri_cow(&decoded).as_ref())
+        };
+        if let Some(s) = url_scratch {
+            self.p.scratch = s;
+        }
         let attr = self
             .trailing_attr(Extension::LinkAttributes)
             .unwrap_or_default();
@@ -413,33 +492,52 @@ impl Inl<'_, '_> {
         if !explicit && !self.ext(Extension::ShortcutReferenceLinks) {
             return false;
         }
-        // Each level of nested brackets would copy its label otherwise.
-        if !self.may_be_key(key_range.clone()) {
-            return false;
-        }
-        let slice = self.slice(key_range.start, key_range.end);
+        // Single-pass length + ASCII normalization check (avoids double scan
+        // and prevents nested brackets from copying oversized labels).
+        let longest = self.p.longest_key;
+        let slice = self.s.slice(key_range.clone()).unwrap_or("");
         let bytes = slice.as_bytes();
-        let already_normal =
-            !bytes.is_empty() && bytes[0] > b' ' && bytes[bytes.len() - 1] > b' ' && {
-                let mut ok = true;
-                let mut prev_space = false;
-                for &b in bytes {
-                    if b >= 0x80 || b.is_ascii_uppercase() || (b < b' ') {
-                        ok = false;
-                        break;
-                    }
-                    if b == b' ' {
-                        if prev_space {
-                            ok = false;
-                            break;
-                        }
-                        prev_space = true;
-                    } else {
-                        prev_space = false;
+        let mut already_normal =
+            !bytes.is_empty() && bytes[0] > b' ' && bytes[bytes.len() - 1] > b' ';
+        let mut non_ws = 0usize;
+        let mut prev_space = false;
+        let mut saw_non_ascii = false;
+        for &b in bytes {
+            crate::step(1);
+            if b >= 0x80 {
+                saw_non_ascii = true;
+                already_normal = false;
+                break;
+            }
+            if b > b' ' {
+                non_ws += 1;
+                if non_ws > longest {
+                    return false;
+                }
+                if b.is_ascii_uppercase() {
+                    already_normal = false;
+                }
+                prev_space = false;
+            } else if b == b' ' {
+                if prev_space {
+                    already_normal = false;
+                }
+                prev_space = true;
+            } else {
+                already_normal = false;
+                if !b.is_ascii_whitespace() {
+                    non_ws += 1;
+                    if non_ws > longest {
+                        return false;
                     }
                 }
-                ok
-            };
+                prev_space = false;
+            }
+        }
+        if saw_non_ascii && !self.may_be_key(key_range.clone()) {
+            return false;
+        }
+        crate::step(bytes.len());
         let mut key_buf = if already_normal {
             None
         } else {
@@ -452,7 +550,8 @@ impl Inl<'_, '_> {
             None => slice,
         };
         let found = if let Some((target, attr)) = self.p.refs.get(key_str) {
-            Some((target.clone(), Some(attr.clone())))
+            let attr_opt = (!attr.is_empty()).then(|| attr.clone());
+            Some((target.clone(), attr_opt))
         } else {
             self.p
                 .lookup_header_ref(key_str)
@@ -538,7 +637,14 @@ impl Inl<'_, '_> {
         if self.s.byte(k) != Some(b'[') {
             return None;
         }
-        Some((k, self.matching_bracket(k)?))
+        let end = if !self.ix.tables.borrow().brackets_ready
+            && let Some(c) = self.fast_simple_bracket_close(k)
+        {
+            c
+        } else {
+            self.matching_bracket(k)?
+        };
+        Some((k, end))
     }
 
     pub fn cite_note_num(&mut self) -> i64 {
@@ -758,38 +864,84 @@ fn title_lines(raw: &str) -> Option<String> {
     Some(out)
 }
 
-/// Returns the byte length of an automatic link `<...>` at the start of `s`.
-pub fn autolink_len(s: &str, html_tag_len: fn(&str) -> Option<usize>) -> Option<usize> {
+/// Returns `(byte_len, is_email)` for an automatic link `<...>` at the start of `s`.
+pub fn autolink_info(s: &str, html_tag_len: fn(&str) -> Option<usize>) -> Option<(usize, bool)> {
     let inner = s.strip_prefix('<')?;
-    let end = inner.find(|c: char| c == '>' || c == '<' || c.is_whitespace())?;
-    if !inner.get(end..)?.starts_with('>') {
-        return None;
+    let bytes = inner.as_bytes();
+    let mut end = None;
+    let mut has_at = false;
+    let mut has_amp = false;
+    let mut colon = None;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 0x80 {
+            if b == b'>' {
+                end = Some(i);
+                break;
+            }
+            if b == b'<' || b.is_ascii_whitespace() {
+                return None;
+            }
+            if b == b'@' {
+                has_at = true;
+            } else if b == b'&' {
+                has_amp = true;
+            } else if b == b':' && colon.is_none() {
+                colon = Some(i);
+            }
+            i += 1;
+        } else {
+            let ch = inner[i..].chars().next()?;
+            if ch.is_whitespace() {
+                return None;
+            }
+            i += ch.len_utf8();
+        }
     }
-    let body = inner.get(..end)?;
-    let email = if body.contains('&') {
-        is_email(&decode_entities(body))
-    } else {
-        is_email(body)
-    };
-    if email {
-        return Some(end + 2);
+    let end = end?;
+    let body = &inner[..end];
+    if has_at {
+        let email = if has_amp {
+            is_email(&decode_entities(body))
+        } else {
+            is_email(body)
+        };
+        if email {
+            return Some((end + 2, true));
+        }
+    } else if has_amp && is_email(&decode_entities(body)) {
+        return Some((end + 2, true));
     }
-    let colon = body.find(':')?;
-    let scheme = body.get(..colon)?;
+    let colon = colon?;
+    let scheme = &body[..colon];
+    let known_scheme = scheme.eq_ignore_ascii_case("https")
+        || scheme.eq_ignore_ascii_case("http")
+        || scheme.eq_ignore_ascii_case("mailto")
+        || scheme.eq_ignore_ascii_case("ftp")
+        || scheme.eq_ignore_ascii_case("file")
+        || scheme.eq_ignore_ascii_case("data")
+        || scheme.eq_ignore_ascii_case("irc")
+        || scheme.eq_ignore_ascii_case("tel")
+        || scheme.eq_ignore_ascii_case("doi")
+        || scheme.eq_ignore_ascii_case("urn");
     if scheme.len() < 2
-        || !scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !scheme.as_bytes()[0].is_ascii_alphabetic()
         || !scheme
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+            .as_bytes()
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
         || body.len() == colon + 1
-        || (!matches!(
-            scheme.to_ascii_lowercase().as_str(),
-            "http" | "https" | "ftp" | "mailto" | "file" | "data" | "irc" | "tel" | "doi" | "urn"
-        ) && html_tag_len(s).is_some())
+        || (!known_scheme && html_tag_len(s).is_some())
     {
         return None;
     }
-    Some(end + 2)
+    Some((end + 2, false))
+}
+
+/// Returns the byte length of an automatic link `<...>` at the start of `s`.
+pub fn autolink_len(s: &str, html_tag_len: fn(&str) -> Option<usize>) -> Option<usize> {
+    autolink_info(s, html_tag_len).map(|(len, _)| len)
 }
 
 /// Returns the citation key at the start of `s` (which starts with `@`) and the byte length used.
@@ -803,6 +955,64 @@ pub fn cite_key(s: &str) -> Option<(Text, usize)> {
         }
         return Some((Text::new(key), close + 3));
     }
+    let bytes = rest.as_bytes();
+    let &b0 = bytes.first()?;
+    if b0 < 0x80 {
+        if !(b0.is_ascii_alphanumeric() || b0 == b'_' || b0 == b'*') {
+            return None;
+        }
+        let mut len = 1usize;
+        let mut i = 1usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b >= 0x80 {
+                // Non-ASCII continuation; fall back to full char iterator.
+                return cite_key_unicode(rest);
+            }
+            if b.is_ascii_alphanumeric() || b == b'_' {
+                len = i + 1;
+                i += 1;
+            } else if matches!(
+                b,
+                b':' | b'.'
+                    | b'#'
+                    | b'$'
+                    | b'%'
+                    | b'&'
+                    | b'-'
+                    | b'+'
+                    | b'?'
+                    | b'<'
+                    | b'>'
+                    | b'~'
+                    | b'/'
+            ) {
+                let Some(&nb) = bytes.get(i + 1) else {
+                    break;
+                };
+                if nb >= 0x80 {
+                    return cite_key_unicode(rest);
+                }
+                if nb.is_ascii_alphanumeric()
+                    || nb == b'_'
+                    || (nb == b'/' && matches!(b, b':' | b'/'))
+                {
+                    len = i + 1;
+                    i += 1;
+                } else {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        return Some((rest.get(..len)?.into(), len + 1));
+    }
+    cite_key_unicode(rest)
+}
+
+#[cold]
+fn cite_key_unicode(rest: &str) -> Option<(Text, usize)> {
     let mut chars = rest.char_indices().peekable();
     let (_, first) = chars.next()?;
     // `*` starts a key too, for the `nocite: '@*'` of all references
@@ -812,10 +1022,12 @@ pub fn cite_key(s: &str) -> Option<(Text, usize)> {
     }
     let mut len = first.len_utf8();
     while let Some((offset, c)) = chars.next() {
-        let inner_punct = ":.#$%&-+?<>~/".contains(c)
-            && chars.peek().is_some_and(|&(_, next)| {
-                next.is_alphanumeric() || next == '_' || (next == '/' && matches!(c, ':' | '/'))
-            });
+        let inner_punct = matches!(
+            c,
+            ':' | '.' | '#' | '$' | '%' | '&' | '-' | '+' | '?' | '<' | '>' | '~' | '/'
+        ) && chars.peek().is_some_and(|&(_, next)| {
+            next.is_alphanumeric() || next == '_' || (next == '/' && matches!(c, ':' | '/'))
+        });
         if c.is_alphanumeric() || c == '_' || inner_punct {
             len = offset + c.len_utf8();
         } else {

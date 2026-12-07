@@ -121,13 +121,23 @@ impl Parser {
             return None;
         }
         let body_end = j - 1;
-        let mut text = Text::with_capacity(total_len);
-        for (idx, line) in lines.get(1..body_end).unwrap_or(&[]).iter().enumerate() {
-            if idx > 0 {
-                text.push('\n');
+        let body_lines = lines.get(1..body_end).unwrap_or(&[]);
+        let text = if ind == 0
+            && !body_lines.is_empty()
+            && body_lines.iter().all(|l| l.raw.is_none())
+            && let Some((src, start, end)) = contiguous_lines_span(body_lines)
+        {
+            Text::new(src.get(start..end).unwrap_or(""))
+        } else {
+            let mut text = Text::with_capacity(total_len);
+            for (idx, line) in body_lines.iter().enumerate() {
+                if idx > 0 {
+                    text.push('\n');
+                }
+                text.push_str(&line.code_text(ind, self.tab_stop, false));
             }
-            text.push_str(&line.code_text(ind, self.tab_stop, false));
-        }
+            text
+        };
         match raw_format {
             Some(format) => {
                 if format.as_str() == "tex" {
@@ -189,7 +199,17 @@ impl Parser {
 }
 
 pub fn language_id(word: &str) -> Text {
-    let lower: Text = word.chars().flat_map(char::to_lowercase).collect();
+    if word
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return Text::new(word);
+    }
+    let lower: Text = if word.is_ascii() {
+        Text::new(word).to_ascii_lowercase()
+    } else {
+        word.chars().flat_map(char::to_lowercase).collect()
+    };
     match lower.as_str() {
         "c++" => Text::new("cpp"),
         "objective-c" => Text::new("objectivec"),

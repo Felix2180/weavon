@@ -1,4 +1,4 @@
-use super::{Kind, ListData, ListKind, Node, NumStyle, Parser, Start};
+use super::{Content, Kind, ListData, ListKind, Node, NumStyle, Parser, Start};
 use crate::scan::{is_space_or_tab, normalize_label};
 
 impl Parser<'_> {
@@ -155,8 +155,9 @@ impl Parser<'_> {
             self.next_nonspace = marker;
             self.anchor_content(index, text_start);
             if let Some(node) = self.nodes.get_mut(index) {
-                node.content = weavon_ast::Text::from(text);
-                node.content.push('\n');
+                let mut content = weavon_ast::Text::from(text);
+                content.push('\n');
+                node.content = Content::Owned(content);
             }
             return Start::Consumed;
         }

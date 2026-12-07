@@ -76,57 +76,111 @@ impl Inlines {
         // it. After it, words and runs of white space alternate and do not join.
         let bytes = text.as_bytes();
         let len = bytes.len();
+        if len == 0 {
+            return;
+        }
         let mut i = 0;
-        while i < len {
-            let b = bytes[i];
-            if b <= b' ' && matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
-                if b == b' ' && i > 0 && i + 1 < len && bytes[i + 1] > b' ' {
-                    self.0.push(Inline::Space);
-                    i += 1;
-                    continue;
+        let mut first = !self.0.is_empty();
+        // Leading whitespace run (if any).
+        let b0 = bytes[0];
+        if b0 <= b' ' && matches!(b0, b' ' | b'\t' | b'\n' | b'\r') {
+            let mut has_nl = b0 == b'\n' || b0 == b'\r';
+            i = 1;
+            while i < len {
+                let c = bytes[i];
+                if c > b' ' {
+                    break;
                 }
-                let start = i;
-                let mut has_nl = b == b'\n' || b == b'\r';
+                if c == b'\n' || c == b'\r' {
+                    has_nl = true;
+                } else if c != b' ' && c != b'\t' {
+                    break;
+                }
                 i += 1;
-                while i < len {
-                    let c = bytes[i];
-                    if c > b' ' {
+            }
+            let inline = break_inline(has_nl);
+            if first {
+                self.push(inline);
+                first = false;
+            } else {
+                self.0.push(inline);
+            }
+        }
+        while i < len {
+            let start = i;
+            loop {
+                // 8-byte SWAR scan for bytes > b' ': a byte has b > 0x20 iff
+                // b >= 0x80 or ((b & 0x7f) + 0x5f) >= 0x80.
+                const HI: u64 = 0x8080_8080_8080_8080;
+                const LO7: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+                const ADD: u64 = 0x5f5f_5f5f_5f5f_5f5f;
+                while i + 8 <= len {
+                    let w = u64::from_le_bytes([
+                        bytes[i],
+                        bytes[i + 1],
+                        bytes[i + 2],
+                        bytes[i + 3],
+                        bytes[i + 4],
+                        bytes[i + 5],
+                        bytes[i + 6],
+                        bytes[i + 7],
+                    ]);
+                    let mask = (w | ((w & LO7) + ADD)) & HI;
+                    if mask == HI {
+                        i += 8;
+                    } else {
+                        i += ((!mask & HI).trailing_zeros() >> 3) as usize;
                         break;
                     }
-                    if c == b'\n' || c == b'\r' {
-                        has_nl = true;
-                    } else if c != b' ' && c != b'\t' {
-                        break;
-                    }
+                }
+                while i < len && bytes[i] > b' ' {
                     i += 1;
                 }
-                let inline = break_inline(has_nl);
-                if start == 0 {
-                    self.push(inline);
+                if i >= len || matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r') {
+                    break;
+                }
+                i += 1;
+            }
+            let word = &text[start..i];
+            if first {
+                first = false;
+                if let Some(Inline::Str(a)) = self.0.last_mut() {
+                    a.push_str(word);
                 } else {
-                    self.0.push(inline);
+                    self.0.push(Inline::Str(weavon_ast::Text::new(word)));
                 }
             } else {
-                let start = i;
-                i += 1;
-                while i < len {
-                    let c = bytes[i];
-                    if c <= b' ' && matches!(c, b' ' | b'\t' | b'\n' | b'\r') {
-                        break;
-                    }
-                    i += 1;
-                }
-                let word = &text[start..i];
-                if start == 0 {
-                    if let Some(Inline::Str(a)) = self.0.last_mut() {
-                        a.push_str(word);
-                    } else {
-                        self.0.push(Inline::Str(word.into()));
-                    }
-                } else {
-                    self.0.push(Inline::Str(word.into()));
-                }
+                self.0.push(Inline::Str(weavon_ast::Text::new(word)));
             }
+            if i >= len {
+                break;
+            }
+            let ws = bytes[i];
+            if ws == b' ' && i + 1 < len && bytes[i + 1] > b' ' {
+                self.0.push(Inline::Space);
+                i += 1;
+                continue;
+            }
+            if ws == b'\n' && i + 1 < len && bytes[i + 1] > b' ' {
+                self.0.push(Inline::SoftBreak);
+                i += 1;
+                continue;
+            }
+            let mut has_nl = ws == b'\n' || ws == b'\r';
+            i += 1;
+            while i < len {
+                let c = bytes[i];
+                if c > b' ' {
+                    break;
+                }
+                if c == b'\n' || c == b'\r' {
+                    has_nl = true;
+                } else if c != b' ' && c != b'\t' {
+                    break;
+                }
+                i += 1;
+            }
+            self.0.push(break_inline(has_nl));
         }
     }
 }

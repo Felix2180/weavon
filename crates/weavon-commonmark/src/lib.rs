@@ -18,10 +18,70 @@ mod span_tests;
 use weavon_commonmark_cold::{marks, meta, rebase, sourcepos, spans, steps};
 
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 
 use weavon_ast::{Meta, Pandoc};
 use weavon_core::{Context, Extension, Limits, Reader, ReaderOptions, Result, Sources};
+
+/// Fast deterministic hasher for parser maps, avoiding per-parse `RandomState`
+/// TLS initialization and SipHash overhead.
+#[derive(Default)]
+pub(crate) struct FxHasher(u64);
+
+impl FxHasher {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+
+    #[inline]
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(Self::K);
+    }
+}
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        while let Some((chunk, rest)) = bytes.split_first_chunk::<8>() {
+            self.add(u64::from_ne_bytes(*chunk));
+            bytes = rest;
+        }
+        if let Some((chunk, rest)) = bytes.split_first_chunk::<4>() {
+            self.add(u64::from(u32::from_ne_bytes(*chunk)));
+            bytes = rest;
+        }
+        for &b in bytes {
+            self.add(u64::from(b));
+        }
+    }
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.add(u64::from(i));
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.add(u64::from(i));
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.add(i);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.add(i as u64);
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+pub(crate) type FastHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
 
 /// Returns the bytes that end a run of plain text in the inline parse. With
 /// `autolink`, the start of a word ends a run too.
@@ -101,6 +161,8 @@ pub(crate) struct Config {
     /// `0` = plain word byte, `1` = `' '`, `2` = `'\n'`, `3` = `'.'`,
     /// `4` = `'-'`, `5` = `'\t'`, `6` = special / `'\r'` (fall back to parser).
     pub(crate) plain_fast: [u8; 256],
+    /// Bytes that can start a block construct under the active extensions.
+    pub(crate) block_special: [bool; 256],
 }
 
 impl Config {
@@ -171,15 +233,84 @@ impl Config {
             max_added_cells: limits.max_table_cells,
             special: [false; 256],
             plain_fast: [0; 256],
+            block_special: [false; 256],
         };
         config.special = special_bytes(&config);
-        config.plain_fast = plain_fast_table(&config.special);
+        config.plain_fast = plain_fast_table(&config.special, config.autolink);
+        config.block_special = block_special_table(&config);
         config
     }
 }
 
+/// Builds the lookup table of first non-space bytes that can start a block
+/// construct under `config`.
+fn block_special_table(config: &Config) -> [bool; 256] {
+    let mut t = [false; 256];
+    for &b in b">#`~<=-*_+0123456789" {
+        t[usize::from(b)] = true;
+    }
+    if config.attributes {
+        t[usize::from(b'{')] = true;
+    }
+    if config.fenced_divs || config.definition_lists || config.pipe_tables {
+        t[usize::from(b':')] = true;
+    }
+    if config.footnotes {
+        t[usize::from(b'[')] = true;
+    }
+    if config.pipe_tables {
+        t[usize::from(b'|')] = true;
+    }
+    if config.fancy_lists {
+        for b in b'a'..=b'z' {
+            t[usize::from(b)] = true;
+        }
+        for b in b'A'..=b'Z' {
+            t[usize::from(b)] = true;
+        }
+        t[usize::from(b'(')] = true;
+        for b in 0x80..=0xFFu8 {
+            t[usize::from(b)] = true;
+        }
+    }
+    t
+}
+
+/// Scans `bytes` once in 8-byte SWAR chunks, reporting `(has_non_ascii, has_tab, has_cr, has_nul)`.
+fn scan_input_flags(bytes: &[u8]) -> (bool, bool, bool, bool) {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    const TAB: u64 = 0x0909_0909_0909_0909;
+    const CR: u64 = 0x0D0D_0D0D_0D0D_0D0D;
+    let mut non_ascii = 0u64;
+    let mut tab = 0u64;
+    let mut cr = 0u64;
+    let mut nul = 0u64;
+    let (chunks, rem) = bytes.as_chunks::<8>();
+    for chunk in chunks {
+        let w = u64::from_ne_bytes(*chunk);
+        non_ascii |= w & HI;
+        let xt = w ^ TAB;
+        tab |= xt.wrapping_sub(LO) & !xt & HI;
+        let xc = w ^ CR;
+        cr |= xc.wrapping_sub(LO) & !xc & HI;
+        nul |= w.wrapping_sub(LO) & !w & HI;
+    }
+    let mut has_non_ascii = non_ascii != 0;
+    let mut has_tab = tab != 0;
+    let mut has_cr = cr != 0;
+    let mut has_nul = nul != 0;
+    for &b in rem {
+        has_non_ascii |= b >= 0x80;
+        has_tab |= b == b'\t';
+        has_cr |= b == b'\r';
+        has_nul |= b == 0;
+    }
+    (has_non_ascii, has_tab, has_cr, has_nul)
+}
+
 /// Builds the byte-class table used by the plain-text inline fast path.
-fn plain_fast_table(special: &[bool; 256]) -> [u8; 256] {
+fn plain_fast_table(special: &[bool; 256], autolink: bool) -> [u8; 256] {
     let mut table = [0u8; 256];
     let mut i = 0usize;
     while i < 256 {
@@ -193,6 +324,12 @@ fn plain_fast_table(special: &[bool; 256]) -> [u8; 256] {
             };
         }
         i += 1;
+    }
+    if autolink {
+        // Bare autolinks always require a `.` followed by a non-space character
+        // (for `valid_domain`). Marking `.` as class 3 lets dot-free and
+        // sentence-final-period text stay on the plain fast path.
+        table[b'.' as usize] = 3;
     }
     table[b'\t' as usize] = 5;
     table[b'\r' as usize] = 6;
@@ -223,16 +360,22 @@ fn read(sources: &Sources, options: &ReaderOptions, context: &mut Context) -> Re
         map: spans::SpanMap::new(joined.to_string(), options.tab_stop),
         recorder: std::cell::RefCell::new(recorder),
     });
-    if config.sourcepos && joined.contains('\r') {
+    let (has_non_ascii, has_tab, has_cr, mut has_nul) = scan_input_flags(joined.as_bytes());
+    if config.sourcepos && has_cr {
         joined = joined.replace("\r\n", "\n").replace('\r', "\n").into();
     }
-    // ASCII text is in NFC already; the check of the bytes is faster than the check of `nfc`.
-    let normal = if joined.is_ascii() {
+    // ASCII text is in NFC already; the single pre-scan checks ASCII, tabs, CR, and NUL at once.
+    let normal = if !has_non_ascii {
         Cow::Borrowed(joined.as_ref())
     } else {
+        has_nul = true; // NFC could theoretically keep NUL; let block parser check if non-ASCII
         weavon_core::shared::nfc(&joined)
     };
-    let text = expand_tabs(&normal, options.tab_stop);
+    let text = if has_tab && options.tab_stop > 0 {
+        expand_tabs(&normal, options.tab_stop)
+    } else {
+        Cow::Borrowed(normal.as_ref())
+    };
     let mut meta = Meta::default();
     let mut body: &str = &text;
     if options.extensions.contains(Extension::YamlMetadataBlock)
@@ -264,11 +407,12 @@ fn read(sources: &Sources, options: &ReaderOptions, context: &mut Context) -> Re
         body = rest;
     }
     // Pandoc parses the input with one more line ending, which an open block at the end keeps.
-    let mut tree = blocks::parse_with_extra_newline(body, &config, false, true);
+    let mut tree = blocks::parse_with_flags(body, &config, false, true, has_nul);
     let doc = Pandoc {
         meta,
         blocks: convert::convert(&mut tree, &config, spans.as_ref()),
     };
+    drop(tree);
     drop(text);
     drop(normal);
     drop(joined);

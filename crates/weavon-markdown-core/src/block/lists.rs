@@ -300,7 +300,9 @@ impl Parser {
         if self.in_list && matches!(marker.kind, ListKind::Ordered(..)) && marker.start != 1 {
             return Ok(None);
         }
-        if let Some(n) = self.nested_list_line(lines, out)? {
+        if lines.get(1).is_none_or(|l| l.is_blank())
+            && let Some(n) = self.nested_list_line(lines, out)?
+        {
             return Ok(Some(n));
         }
         let kind = marker.kind;
@@ -413,15 +415,33 @@ impl Parser {
                     j += 1;
                     continue;
                 }
-                if ind <= 3 && !is_hrule(line.t()) {
-                    if let Some(next_m) = self.marker(line.t(), Some(kind)) {
-                        if !(self.no_final_newline && j + 1 == lines.len()) {
-                            current = Some(next_m);
+                if ind <= 3 {
+                    let lt = line.t();
+                    let fb = lt.as_bytes().get(ind).copied().unwrap_or(0);
+                    let is_bullet_char = matches!(fb, b'*' | b'+' | b'-');
+                    let maybe_ordered =
+                        !is_bullet_char && may_start_ordered_list(lt.as_bytes(), ind, fb);
+                    if (is_bullet_char || maybe_ordered) && !is_hrule(lt) {
+                        if (kind == ListKind::Bullet) == is_bullet_char
+                            && let Some(next_m) = self.marker(lt, Some(kind))
+                        {
+                            if !(self.no_final_newline && j + 1 == lines.len()) {
+                                current = Some(next_m);
+                            }
+                            break;
                         }
-                        break;
-                    }
-                    if self.marker(line.t(), None).is_some() {
-                        break;
+                        if kind != ListKind::Bullet
+                            && (is_bullet_char || maybe_ordered)
+                            && self.marker(lt, None).is_some()
+                        {
+                            break;
+                        }
+                        if kind == ListKind::Bullet
+                            && maybe_ordered
+                            && self.marker(lt, None).is_some()
+                        {
+                            break;
+                        }
                     }
                 }
                 if prev_blank {
@@ -443,7 +463,12 @@ impl Parser {
                 {
                     break;
                 }
-                if self.def_marker(line.t()).is_some() || self.foreign_marker(line.t()) {
+                if matches!(
+                    line.t().as_bytes().get(ind).copied().unwrap_or(0),
+                    b':' | b'~'
+                ) && self.def_marker(line.t()).is_some()
+                    || self.foreign_marker(line.t())
+                {
                     break;
                 }
                 // A lazy line keeps its spaces, so it is not a setext underline.
@@ -464,14 +489,14 @@ impl Parser {
                 && !only.is_blank()
                 && only.indent() < 4
                 && (only.flags() & (LN_HAS_LT | LN_HAS_BSLASH | LN_HAS_EAGER_BLOCKER)) == 0
-                && only
-                    .t()
-                    .as_bytes()
-                    .get(only.indent())
-                    .is_some_and(u8::is_ascii_alphabetic)
-                && self.marker(only.t(), None).is_none()
+                && let only_t = only.t()
+                && let only_ind = only.indent()
+                && let Some(&b0) = only_t.as_bytes().get(only_ind)
+                && b0.is_ascii_alphabetic()
+                && (!may_start_ordered_list(only_t.as_bytes(), only_ind, b0)
+                    || self.marker(only_t, None).is_none())
             {
-                let trimmed = Self::trim_start_space(only.t());
+                let trimmed = Self::trim_start_space(only_t);
                 let inlines = self
                     .try_parse_plain_inlines(trimmed)
                     .unwrap_or_else(|| self.parse_inlines_skip_plain(trimmed));

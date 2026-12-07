@@ -257,7 +257,7 @@ impl<'s> Inl<'_, 's> {
 
     /// Fast bounded scan for a simple `[...]` starting at `open` (known to be
     /// outside code/math/HTML) before materializing the full bracket table.
-    fn fast_simple_bracket_close(&self, open: usize) -> Option<usize> {
+    pub(super) fn fast_simple_bracket_close(&self, open: usize) -> Option<usize> {
         let bytes = self.s.bytes();
         let limit = (open + 1 + 96).min(self.s.hi);
         let mut k = open + 1;
@@ -565,7 +565,7 @@ impl<'s> Inl<'_, 's> {
     pub fn angle(&mut self, out: &mut Vec<Inline>) -> bool {
         let win_end = self.tag_window_end(self.i);
         let rest = self.slice(self.i, win_end);
-        if let Some(len) = autolink_len(rest, self.p.cold.html_tag_len) {
+        if let Some((len, email)) = links::autolink_info(rest, self.p.cold.html_tag_len) {
             let Some(raw) = rest.get(..len) else {
                 return false;
             };
@@ -577,8 +577,12 @@ impl<'s> Inl<'_, 's> {
             let Some(body) = raw.get(1..len - 1) else {
                 return false;
             };
-            let inner = Text::new(decode_entities_cow(body).as_ref());
-            let (class, url) = if inner.contains(':') && !is_email(&inner) {
+            let inner = if body.as_bytes().contains(&b'&') {
+                Text::new(decode_entities_cow(body).as_ref())
+            } else {
+                Text::new(body)
+            };
+            let (class, url) = if !email {
                 ("uri", Text::new(escape_uri_cow(&inner).as_ref()))
             } else {
                 let esc = escape_uri_cow(&inner);

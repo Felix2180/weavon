@@ -12,6 +12,10 @@ use weavon_ast::{
 pub trait CellParser {
     /// Parses the inline content of a cell or a caption. The text is raw Markdown and can contain newlines.
     fn inlines(&mut self, text: &str) -> Vec<Inline>;
+    /// Parses already-trimmed cell text, optionally known to contain no backslashes.
+    fn plain_trimmed_inlines(&mut self, trimmed: &str, _no_backslash: bool) -> Vec<Inline> {
+        self.inlines(trimmed)
+    }
     /// Parses the block content of a grid table cell. The text is raw Markdown with the cell indentation removed.
     fn blocks(&mut self, text: &str) -> Vec<Block>;
     /// Parses an attribute text such as `{#id .class key=value}` (with the braces). Returns None when the text is not valid attributes.
@@ -688,59 +692,83 @@ fn chunked_rsplit_once_pi<'a>(
     Ok(None)
 }
 
-/// Parses the separator line of a pipe table. Returns the alignment and the width (dashes and colons) of each column.
+/// Parses the separator line of a pipe table in a single byte pass.
+/// Returns the alignment and the width (dashes and colons) of each column.
 pub fn pipe_separator<P: CellParser>(
     line: &str,
     parser: &mut P,
 ) -> Option<SmallBuf<(Alignment, usize)>> {
     let bytes = line.as_bytes();
-    let (mut has_pipe, mut has_dash) = (false, false);
-    for chunk in bytes.chunks(256) {
-        if !parser.can_read() {
-            return None;
-        }
-        for &b in chunk {
-            match b {
-                b'|' => has_pipe = true,
-                b'-' => has_dash = true,
-                b' ' | b'+' | b':' => {}
-                _ => return None,
-            }
-        }
-    }
-    if !has_pipe || !has_dash {
+    let len = bytes.len();
+    let mut out = SmallBuf::new((Alignment::AlignDefault, 0));
+    let mut has_pipe = false;
+    let mut i = 0usize;
+    let mut next_check = 256usize;
+    if !parser.can_read() {
         return None;
     }
-    let mut parts = line.split(['|', '+']).peekable();
-    if parts.peek().is_some_and(|part| is_blank(part)) {
-        parts.next();
-    }
-    let mut out = SmallBuf::new((Alignment::AlignDefault, 0));
-    let mut budget_bytes = 0usize;
-    while let Some(part) = parts.next() {
-        budget_bytes += part.len().max(1);
-        if budget_bytes >= 256 {
+    // Skip leading spaces, then an optional leading `|` or `+`.
+    while i < len && bytes[i] == b' ' {
+        i += 1;
+        if i >= next_check {
             if !parser.can_read() {
                 return None;
             }
-            budget_bytes = 0;
+            next_check = i + 256;
         }
-        if parts.peek().is_none() && is_blank(part) {
+    }
+    if i >= len {
+        return None;
+    }
+    if bytes[i] == b'|' {
+        has_pipe = true;
+        i += 1;
+    } else if bytes[i] == b'+' {
+        i += 1;
+    }
+    loop {
+        while i < len && bytes[i] == b' ' {
+            i += 1;
+            if i >= next_check {
+                if !parser.can_read() {
+                    return None;
+                }
+                next_check = i + 256;
+            }
+        }
+        if i >= len {
             break;
         }
-        let part = part.trim_matches(SPACE);
-        let left = part.starts_with(':');
-        let right = part.ends_with(':') && part.len() > 1;
-        let dashes = part.trim_matches(':');
-        if dashes.is_empty() {
+        let cell_start = i;
+        let left = bytes[i] == b':';
+        if left {
+            i += 1;
+        }
+        let dash_start = i;
+        while i < len && bytes[i] == b'-' {
+            i += 1;
+            if i >= next_check {
+                if !parser.can_read() {
+                    return None;
+                }
+                next_check = i + 256;
+            }
+        }
+        if i == dash_start {
             return None;
         }
-        for (chunk_idx, chunk) in dashes.as_bytes().chunks(256).enumerate() {
-            if chunk_idx > 0 && !parser.can_read() {
-                return None;
-            }
-            if !chunk.iter().all(|&b| b == b'-') {
-                return None;
+        let right = i < len && bytes[i] == b':';
+        if right {
+            i += 1;
+        }
+        let width = i - cell_start;
+        while i < len && bytes[i] == b' ' {
+            i += 1;
+            if i >= next_check {
+                if !parser.can_read() {
+                    return None;
+                }
+                next_check = i + 256;
             }
         }
         let align = match (left, right) {
@@ -749,7 +777,23 @@ pub fn pipe_separator<P: CellParser>(
             (false, true) => Alignment::AlignRight,
             (false, false) => Alignment::AlignDefault,
         };
-        out.push((align, part.len()));
+        out.push((align, width));
+        if i >= len {
+            break;
+        }
+        match bytes[i] {
+            b'|' => {
+                has_pipe = true;
+                i += 1;
+            }
+            b'+' => {
+                i += 1;
+            }
+            _ => return None,
+        }
+    }
+    if !has_pipe || out.as_slice().is_empty() {
+        return None;
     }
     Some(out)
 }
@@ -759,6 +803,7 @@ fn pipe_row<P: CellParser>(
     line: &str,
     cells: &[(usize, usize)],
     count: usize,
+    no_backslash: bool,
     parser: &mut P,
 ) -> Row {
     let mut row_cells = Vec::with_capacity(count);
@@ -771,7 +816,9 @@ fn pipe_row<P: CellParser>(
         let content = if trimmed.is_empty() {
             Vec::new()
         } else {
-            vec![Block::Plain(parser.inlines(trimmed))]
+            vec![Block::Plain(
+                parser.plain_trimmed_inlines(trimmed, no_backslash),
+            )]
         };
         row_cells.push(Cell {
             attr: Attr::default(),
@@ -804,10 +851,23 @@ pub fn pipe_table<L: AsRef<str>, P: CellParser>(
     let raw_html = options.extensions.contains(Extension::RawHtml);
     let count = sep.len();
     let mut cells_buf = SmallBuf::new((0usize, 0usize));
-    if !split_pipes(header_line, raw_html, parser, &mut cells_buf) {
-        return None;
-    }
-    let head = vec![pipe_row(header_line, cells_buf.as_slice(), count, parser)];
+    let header_plain = match split_pipes_plain(header_line, raw_html, &mut cells_buf) {
+        Some(true) => true,
+        Some(false) => return None,
+        None => {
+            if !split_pipes(header_line, raw_html, parser, &mut cells_buf) {
+                return None;
+            }
+            false
+        }
+    };
+    let head = vec![pipe_row(
+        header_line,
+        cells_buf.as_slice(),
+        count,
+        header_plain,
+        parser,
+    )];
     let mut body: Vec<Row> = Vec::with_capacity(lines.len().saturating_sub(2).min(8));
     let mut pos = 2;
     let mut scanned_pi_end = false;
@@ -823,7 +883,7 @@ pub fn pipe_table<L: AsRef<str>, P: CellParser>(
             if !found {
                 break;
             }
-            body.push(pipe_row(line, cells_buf.as_slice(), count, parser));
+            body.push(pipe_row(line, cells_buf.as_slice(), count, true, parser));
             pos += 1;
             continue;
         }
@@ -878,7 +938,7 @@ pub fn pipe_table<L: AsRef<str>, P: CellParser>(
         if !split_pipes(row, raw_html, parser, &mut cells_buf) {
             break;
         }
-        body.push(pipe_row(row, cells_buf.as_slice(), count, parser));
+        body.push(pipe_row(row, cells_buf.as_slice(), count, false, parser));
         pos = end + 1;
     }
     let used = lines.get(..pos).unwrap_or(&[]);
@@ -920,13 +980,14 @@ impl Parser {
             .get(1)
             .and_then(|l| l.t().as_bytes().get(l.indent()).copied())
             .unwrap_or(0);
+        let is_table_caption_prefix = matches!(b0, b'T' | b't')
+            && first
+                .t()
+                .get(first.indent()..)
+                .is_some_and(|s| s.starts_with("Table:") || s.starts_with("table:"));
         if !matches!(b0, b'+' | b'-' | b':')
             && !matches!(b1, b'-' | b'|' | b':' | b'+')
-            && !(matches!(b0, b'T' | b't')
-                && first
-                    .t()
-                    .get(first.indent()..)
-                    .is_some_and(|s| s.starts_with("Table:") || s.starts_with("table:")))
+            && !is_table_caption_prefix
         {
             return None;
         }
@@ -939,6 +1000,52 @@ impl Parser {
             && lines.get(1).is_some_and(|l| l.is_blank())
         {
             return None;
+        }
+        // Direct pipe-table fast path when neither Grid, Multiline, Simple, nor
+        // a leading caption can match (b1 is `|`, `:`, or `+`, and b0 cannot start
+        // any other table form or caption).
+        if self.ext(Extension::PipeTables)
+            && matches!(b1, b'|' | b':' | b'+')
+            && !matches!(b0, b'+' | b'-' | b':')
+            && !is_table_caption_prefix
+        {
+            let (parts, used) = pipe_table(lines, &options, self)?;
+            let mut pos = used + count_blank(rest(lines, used));
+            let mut caption_text = None;
+            if self.ext(Extension::TableCaptions)
+                && let Some((text, cap_used)) = caption_at(rest(lines, pos))
+            {
+                caption_text = Some(text);
+                pos += cap_used;
+                pos += count_blank(rest(lines, pos));
+            }
+            let (attr, caption) = build_caption(caption_text.as_deref(), &options, self);
+            let empty_head = parts
+                .head
+                .iter()
+                .all(|row| row.cells.iter().all(|cell| cell.content.is_empty()));
+            let head_rows = if empty_head { Vec::new() } else { parts.head };
+            let table = Table {
+                attr,
+                caption,
+                col_specs: parts.col_specs,
+                head: TableHead {
+                    attr: Attr::default(),
+                    rows: head_rows,
+                },
+                bodies: vec![TableBody {
+                    attr: Attr::default(),
+                    row_head_columns: 0,
+                    head: Vec::new(),
+                    body: parts.body,
+                }],
+                foot: TableFoot {
+                    attr: Attr::default(),
+                    rows: parts.foot,
+                },
+            };
+            out.push(Block::Table(Box::new(table)));
+            return Some(pos.max(1));
         }
         let (block, used) = parse_table_with(lines, &options, self, |form, body, opts, p| {
             (p.cold.try_cold_table)(form, body, opts, p)
@@ -959,6 +1066,28 @@ impl CellParser for Parser {
             vec![self.placeholder(&format!("{t}\\"))]
         } else {
             self.inline_or_placeholder(t)
+        }
+    }
+
+    fn plain_trimmed_inlines(&mut self, trimmed: &str, no_backslash: bool) -> Vec<Inline> {
+        if trimmed.is_empty() {
+            Vec::new()
+        } else if !no_backslash && ends_with_escape(trimmed) {
+            vec![self.placeholder(&format!("{trimmed}\\"))]
+        } else if self.depth + 8 < self.max_depth && !self.ext(Extension::RebaseRelativePaths) {
+            if let Some(fast) = self.try_parse_plain_trimmed(trimmed, trimmed.len()) {
+                return fast;
+            }
+            if !trimmed
+                .as_bytes()
+                .iter()
+                .any(|&b| matches!(b, b'[' | b'@' | b'\\' | b'$' | b'<' | b'^' | b'{'))
+            {
+                return self.parse_inlines_skip_plain(trimmed);
+            }
+            vec![self.placeholder_non_plain(trimmed)]
+        } else {
+            vec![self.placeholder(trimmed)]
         }
     }
 

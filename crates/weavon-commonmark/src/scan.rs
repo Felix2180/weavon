@@ -4,6 +4,8 @@
 //! Each scanner takes a byte slice and a start position, and returns the end
 //! position of the match. Positions are byte offsets on character boundaries.
 
+use std::borrow::Cow;
+
 use weavon_core::shared::{named_entity, numeric_entity};
 
 /// Returns `true` for an ASCII punctuation character, which a backslash can escape.
@@ -386,13 +388,47 @@ pub(crate) fn scan_entity(s: &[u8], pos: usize) -> Option<(usize, String)> {
 
 /// Resolves backslash escapes and entities, as in link titles and info strings.
 pub(crate) fn unescape(s: &[u8]) -> String {
+    if !has_escape_or_entity(s) {
+        return match std::str::from_utf8(s) {
+            Ok(valid) => valid.to_owned(),
+            Err(_) => String::from_utf8_lossy(s).into_owned(),
+        };
+    }
     unescape_with(s, false)
+}
+
+/// Zero-copy variant of [`unescape`] for valid UTF-8 slices.
+pub(crate) fn unescape_str(s: &str) -> Cow<'_, str> {
+    if !has_escape_or_entity(s.as_bytes()) {
+        return Cow::Borrowed(s);
+    }
+    Cow::Owned(unescape_with(s.as_bytes(), false))
+}
+
+/// Zero-copy variant of [`unescape_destination`] for valid UTF-8 slices.
+pub(crate) fn unescape_destination_str(s: &str) -> Cow<'_, str> {
+    if !has_escape_or_entity(s.as_bytes()) {
+        return Cow::Borrowed(s);
+    }
+    Cow::Owned(unescape_with(s.as_bytes(), true))
+}
+
+#[inline]
+fn has_escape_or_entity(s: &[u8]) -> bool {
+    s.iter().any(|&b| b == b'\\' || b == b'&')
 }
 
 /// Resolves the escapes of a link destination. A backslash before a line
 /// ending (possible only between `<` and `>`) escapes it, as `pEscaped` of
 /// `Commonmark/Inlines.hs` reads it.
+#[allow(dead_code)]
 pub(crate) fn unescape_destination(s: &[u8]) -> String {
+    if !has_escape_or_entity(s) {
+        return match std::str::from_utf8(s) {
+            Ok(valid) => valid.to_owned(),
+            Err(_) => String::from_utf8_lossy(s).into_owned(),
+        };
+    }
     unescape_with(s, true)
 }
 
@@ -429,26 +465,70 @@ fn unescape_with(s: &[u8], line_end: bool) -> String {
         .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
 }
 
+/// Normalizes a link label, borrowing directly when `label` is already
+/// normalized lowercase single-spaced ASCII.
+pub(crate) fn normalize_label_cow(label: &str) -> Cow<'_, str> {
+    let bytes = label.as_bytes();
+    if bytes.is_empty() {
+        return Cow::Borrowed("");
+    }
+    let mut is_ascii = true;
+    let mut already_normal = bytes[0] > b' ' && bytes[bytes.len() - 1] > b' ';
+    let mut prev_space = false;
+    for &b in bytes {
+        if b >= 0x80 {
+            is_ascii = false;
+            already_normal = false;
+            break;
+        }
+        if already_normal {
+            if b.is_ascii_uppercase() || b < b' ' {
+                already_normal = false;
+            } else if b == b' ' {
+                if prev_space {
+                    already_normal = false;
+                } else {
+                    prev_space = true;
+                }
+            } else {
+                prev_space = false;
+            }
+        }
+    }
+    if already_normal {
+        return Cow::Borrowed(label);
+    }
+    if is_ascii {
+        return Cow::Owned(normalize_ascii_label(bytes));
+    }
+    Cow::Owned(normalize_unicode_label(label))
+}
+
+fn normalize_ascii_label(bytes: &[u8]) -> String {
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut need_space = false;
+    for &b in bytes {
+        if b <= b' ' && matches!(b, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r') {
+            if !out.is_empty() {
+                need_space = true;
+            }
+        } else {
+            if need_space {
+                out.push(b' ');
+                need_space = false;
+            }
+            out.push(b.to_ascii_lowercase());
+        }
+    }
+    // Every byte came from ASCII input lowercased or ASCII space.
+    String::from_utf8(out).unwrap_or_default()
+}
+
 /// Normalizes a link label: Unicode case folding and one space for each run
 /// of white space. White space is `isSpace` of Haskell: the Unicode
 /// property without U+0085, U+2028 and U+2029.
 pub(crate) fn normalize_label(label: &str) -> String {
-    if label.is_ascii() {
-        // The same steps for ASCII text, in one string: the white space of
-        // `char::is_whitespace` and the case mapping of ASCII letters.
-        let mut out = String::with_capacity(label.len());
-        for word in label
-            .split([' ', '\t', '\n', '\x0b', '\x0c', '\r'])
-            .filter(|w| !w.is_empty())
-        {
-            if !out.is_empty() {
-                out.push(' ');
-            }
-            out.extend(word.chars().map(|c| c.to_ascii_lowercase()));
-        }
-        return out;
-    }
-    normalize_unicode_label(label)
+    normalize_label_cow(label).into_owned()
 }
 
 /// The label normalization of `normalize_label` for any text.

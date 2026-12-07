@@ -104,7 +104,8 @@ impl Cold<'_> {
             if loose {
                 k += 1;
             }
-            if lines.get(k).and_then(|l| self.def_marker(l.t())).is_none() {
+            let mut first_def = lines.get(k).and_then(|l| self.def_marker(l.t()));
+            if first_def.is_none() {
                 break;
             }
             // The first definition after a blank line is the caption of a
@@ -122,7 +123,7 @@ impl Cold<'_> {
                 return Ok(None);
             }
             let mut defs = Vec::new();
-            while let Some(first) = lines.get(k).and_then(|l| self.def_marker(l.t())) {
+            while let Some(first) = first_def.take() {
                 let first_ln = lines.get(k);
                 let n = first_ln.map_or(0, |l| l.n);
                 let col = first_ln.map_or(4, |l| {
@@ -152,7 +153,8 @@ impl Cold<'_> {
                         k += 1;
                         continue;
                     }
-                    if line.indent() >= col {
+                    let ind = line.indent();
+                    if ind >= col {
                         inner.push(line.dedent(col));
                         prev_blank = false;
                         k += 1;
@@ -161,11 +163,28 @@ impl Cold<'_> {
                     // A list marker or a code fence with less indentation
                     // than the content ends the definition list, as in a
                     // list item.
-                    if prev_blank
-                        || self.def_marker(line.t()).is_some()
-                        || !is_hrule(line.t()) && self.marker(line.t(), None).is_some()
+                    let lt = line.t();
+                    let fb = lt.as_bytes().get(ind).copied().unwrap_or(0);
+                    if prev_blank {
+                        break;
+                    }
+                    if matches!(fb, b':' | b'~')
+                        && let Some(next_def) = self.def_marker(lt)
+                    {
+                        first_def = Some(next_def);
+                        break;
+                    }
+                    if ((matches!(fb, b'*' | b'+' | b'-')
+                        || weavon_markdown_core::block::may_start_ordered_list(
+                            lt.as_bytes(),
+                            ind,
+                            fb,
+                        ))
+                        && !is_hrule(lt)
+                        && self.marker(lt, None).is_some())
                         || !had_blank
-                            && fence_open(line.t()).is_some()
+                            && matches!(fb, b'`' | b'~')
+                            && fence_open(lt).is_some()
                             && self
                                 .fenced_code(
                                     lines.get(k..).unwrap_or(&[]),
@@ -177,7 +196,7 @@ impl Cold<'_> {
                     {
                         break;
                     }
-                    inner.push(line.tail(line.t().trim_start_matches(SPACE), line.n));
+                    inner.push(line.tail(lt.trim_start_matches(SPACE), line.n));
                     k += 1;
                 }
                 while inner.last().is_some_and(|l| l.is_blank()) && !loose {
@@ -198,14 +217,17 @@ impl Cold<'_> {
                     && !only.is_blank()
                     && only.indent() < 4
                     && (only.flags() & (LN_HAS_LT | LN_HAS_BSLASH | LN_HAS_EAGER_BLOCKER)) == 0
-                    && only
-                        .t()
-                        .as_bytes()
-                        .get(only.indent())
-                        .is_some_and(u8::is_ascii_alphabetic)
-                    && self.marker(only.t(), None).is_none()
+                    && let only_t = only.t()
+                    && let only_ind = only.indent()
+                    && let Some(&b0) = only_t.as_bytes().get(only_ind)
+                    && b0.is_ascii_alphabetic()
+                    && (!weavon_markdown_core::block::may_start_ordered_list(
+                        only_t.as_bytes(),
+                        only_ind,
+                        b0,
+                    ) || self.marker(only_t, None).is_none())
                 {
-                    let trimmed = Parser::trim_start_space(only.t());
+                    let trimmed = Parser::trim_start_space(only_t);
                     let inlines = self
                         .try_parse_plain_inlines(trimmed)
                         .unwrap_or_else(|| self.parse_inlines_skip_plain(trimmed));
@@ -229,17 +251,17 @@ impl Cold<'_> {
                     blocks
                 };
                 defs.push(blocks);
-                if lines.get(k).and_then(|l| self.def_marker(l.t())).is_none() {
-                    k = k_back.max(k_back);
-                    let mut b = k;
-                    while lines.get(b).is_some_and(|l| l.is_blank()) {
-                        b += 1;
-                    }
-                    if lines.get(b).and_then(|l| self.def_marker(l.t())).is_some() {
-                        k = b;
+                if first_def.is_none() {
+                    let next_def = lines.get(k).and_then(|l| self.def_marker(l.t()));
+                    if next_def.is_some() {
+                        first_def = next_def;
                     } else {
+                        let mut b = k_back;
+                        while lines.get(b).is_some_and(|l| l.is_blank()) {
+                            b += 1;
+                        }
                         k = b;
-                        break;
+                        first_def = lines.get(b).and_then(|l| self.def_marker(l.t()));
                     }
                 }
             }
