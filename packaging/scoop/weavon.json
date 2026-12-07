@@ -6,7 +6,7 @@
     "architecture": {
         "64bit": {
             "url": "https://github.com/weavon/weavon/releases/download/v0.3.0/weavon-v0.3.0-x86_64-pc-windows-msvc.zip",
-            "hash": "0000000000000000000000000000000000000000000000000000000000000000",
+            "hash": "489b347f1c4f491e0e9ed57233ed7da7e370b9ecca9f497ec75b83f7fedd6361",
             "extract_dir": "weavon-v0.3.0-x86_64-pc-windows-msvc"
         }
     },
