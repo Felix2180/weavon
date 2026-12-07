@@ -816,6 +816,9 @@ struct ContextPrivate {
     held: Vec<MessageHold>,
     /// `false` keeps each new message out of the display of the host.
     show_messages: bool,
+    /// `false` skips recording [`Verbosity::Info`] messages when verbosity is
+    /// below [`Verbosity::Info`] and no hold is active.
+    record_info: bool,
     missing_translation: Option<(Text, Text)>,
     /// The loader of [`Context::set_lazy_translations`], until the first term lookup.
     pending_translations: Option<TranslationLoader>,
@@ -1035,6 +1038,7 @@ impl Context {
                 log: Vec::new(),
                 held: Vec::new(),
                 show_messages: true,
+                record_info: true,
                 missing_translation: None,
                 pending_translations: None,
                 compat: CompatMode::default(),
@@ -1273,11 +1277,30 @@ impl Context {
         self.inner.show_messages
     }
 
+    /// Sets whether [`Context::report`] records [`Verbosity::Info`] messages
+    /// when [`CommonState::verbosity`] is below [`Verbosity::Info`] and no
+    /// [`Context::hold_messages`] hold is active.
+    pub fn set_record_info(&mut self, record: bool) {
+        self.inner.record_info = record;
+    }
+
+    /// Returns `true` when [`Context::report`] records or shows
+    /// [`Verbosity::Info`] messages.
+    #[inline]
+    pub fn records_info(&self) -> bool {
+        !self.inner.held.is_empty()
+            || self.inner.record_info
+            || self.state.verbosity >= Verbosity::Info
+    }
+
     /// Records a message and shows it when the verbosity level permits.
     /// During a hold, adds the message to the innermost hold only.
     pub fn report(&mut self, message: LogMessage) {
         if let Some(hold) = self.inner.held.last_mut() {
             hold.messages.push(message);
+            return;
+        }
+        if !self.records_info() && message.level() == Verbosity::Info {
             return;
         }
         if self.inner.show_messages && message.level() <= self.state.verbosity {

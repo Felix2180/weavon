@@ -34,7 +34,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             };
             if zero_copy_ok {
                 let end_pos = self.position;
-                if raw_tex || self.field.is_none() {
+                if raw_tex || (self.field.is_none() && self.context.records_info()) {
                     let raw = if end_pos == start_pos {
                         Text::new(source)
                     } else if self.tokens[start_pos].span.is_source()
@@ -95,19 +95,24 @@ impl<'a, 'c> Parser<'a, 'c> {
             self.position = start_pos;
             self.bumps = start_bumps;
         }
-        self.start_record_with(source);
+        let need_raw = self.raw_tex() || (self.field.is_none() && self.context.records_info());
+        if need_raw {
+            self.start_record_with(source);
+        }
         if skip_spaces {
             self.skip_word_spaces();
         }
         self.star();
         let result = (self.cold.raw_inline_suffix)(self, spaces_after_option);
-        let raw = self.stop_record();
+        let raw = need_raw.then(|| self.stop_record());
         result?;
-        if self.raw_tex() {
-            out.push(Inline::raw_inline(Format::new("latex"), raw));
-        } else if self.field.is_none() {
-            let pos = self.position_of_next();
-            self.context.report(LogMessage::SkippedContent(raw, pos));
+        if let Some(raw) = raw {
+            if self.raw_tex() {
+                out.push(Inline::raw_inline(Format::new("latex"), raw));
+            } else if self.field.is_none() && self.context.records_info() {
+                let pos = self.position_of_next();
+                self.context.report(LogMessage::SkippedContent(raw, pos));
+            }
         }
         Ok(())
     }

@@ -1132,3 +1132,126 @@ fn create_parent_dirs_normalizes_dot_slash_prefix() {
     assert!(deep_error.starts_with(&expected), "{deep_error}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn latex_skipped_content_logs_preserved_for_verbose_and_log_and_byte_identical_default() {
+    use super::{RunHooks, run_with};
+    use std::sync::{Arc, Mutex};
+
+    struct CapturingHost {
+        inner: weavon::NativeHost,
+        shown: Arc<Mutex<Vec<LogMessage>>>,
+    }
+    impl weavon::Host for CapturingHost {
+        fn read_file(&mut self, path: &str) -> std::io::Result<Vec<u8>> {
+            self.inner.read_file(path)
+        }
+        fn read_file_limited(&mut self, path: &str, max_bytes: usize) -> std::io::Result<Vec<u8>> {
+            self.inner.read_file_limited(path, max_bytes)
+        }
+        fn read_regular_file(
+            &mut self,
+            path: &str,
+            max_bytes: Option<usize>,
+        ) -> std::io::Result<Vec<u8>> {
+            self.inner.read_regular_file(path, max_bytes)
+        }
+        fn file_exists(&mut self, path: &str) -> bool {
+            self.inner.file_exists(path)
+        }
+        fn show_log_message(&mut self, message: &LogMessage) {
+            self.shown.lock().unwrap().push(message.clone());
+        }
+    }
+
+    let dir = out_path("latex-skip-info");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = format!("{dir}/in.tex");
+    let tex = concat!(
+        "Hello \\myunknowncmd{} and \\myothercmd[opt]{arg} world.\n\n",
+        "\\begin{itemize}\n",
+        "\\item \\itemunknown First item\n",
+        "\\end{itemize}\n",
+    );
+    std::fs::write(&input, tex).unwrap();
+
+    // Default mode (record_info disabled): byte-identical output, no Info shown,
+    // and --fail-if-warnings is not triggered by SkippedContent (Info).
+    let default_shown = Arc::new(Mutex::new(Vec::new()));
+    let mut default_out = None;
+    let default_settings = Settings {
+        from: Some("latex".to_owned()),
+        to: Some("json".to_owned()),
+        fail_if_warnings: true,
+        ..Settings::default()
+    };
+    run_with(
+        default_settings,
+        vec![input.clone()],
+        RunHooks {
+            output: Some(&mut default_out),
+            host: Some(Box::new(CapturingHost {
+                inner: weavon::NativeHost,
+                shown: Arc::clone(&default_shown),
+            })),
+            ..RunHooks::default()
+        },
+    )
+    .unwrap();
+    assert!(default_shown.lock().unwrap().is_empty());
+
+    // --log mode (verbosity Warning, log_file Some): records every SkippedContent.
+    let log_path = format!("{dir}/run.log.json");
+    let mut log_out = None;
+    let log_settings = Settings {
+        from: Some("latex".to_owned()),
+        to: Some("json".to_owned()),
+        log_file: Some(log_path.clone()),
+        ..Settings::default()
+    };
+    run_with(
+        log_settings,
+        vec![input.clone()],
+        RunHooks {
+            output: Some(&mut log_out),
+            ..RunHooks::default()
+        },
+    )
+    .unwrap();
+    let log_json = std::fs::read_to_string(&log_path).unwrap();
+    assert!(log_json.contains("\\myunknowncmd{}"), "{log_json}");
+    assert!(log_json.contains("\\myothercmd[opt]{arg}"), "{log_json}");
+    assert!(log_json.contains("\\itemunknown"), "{log_json}");
+
+    // --verbose mode (verbosity Info): shows every SkippedContent identically.
+    let verbose_shown = Arc::new(Mutex::new(Vec::new()));
+    let mut verbose_out = None;
+    let verbose_settings = Settings {
+        from: Some("latex".to_owned()),
+        to: Some("json".to_owned()),
+        verbosity: Verbosity::Info,
+        ..Settings::default()
+    };
+    run_with(
+        verbose_settings,
+        vec![input.clone()],
+        RunHooks {
+            output: Some(&mut verbose_out),
+            host: Some(Box::new(CapturingHost {
+                inner: weavon::NativeHost,
+                shown: Arc::clone(&verbose_shown),
+            })),
+            ..RunHooks::default()
+        },
+    )
+    .unwrap();
+    let verbose_log_json = super::log_text(&verbose_shown.lock().unwrap());
+    assert_eq!(verbose_log_json, log_json);
+
+    let default_bytes = default_out.unwrap();
+    assert_eq!(default_bytes, log_out.unwrap());
+    assert_eq!(default_bytes, verbose_out.unwrap());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

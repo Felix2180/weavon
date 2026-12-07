@@ -409,6 +409,59 @@ fn report_keeps_each_message_and_shows_only_the_permitted_levels() {
 }
 
 #[test]
+fn record_info_controls_info_messages_without_dropping_warnings_or_holds() {
+    let default_ctx = Context::pure();
+    assert!(default_ctx.records_info());
+
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    let mut context = Context::new(Box::new(RecordingHost {
+        shown: Arc::clone(&shown),
+    }));
+    let info = LogMessage::SkippedContent("\\foo{}".into(), SourcePos::new("a.tex", 1, 7));
+    let warning = LogMessage::DuplicateIdentifier("x".into(), SourcePos::new("a.tex", 2, 1));
+
+    // Default records Info even at Warning verbosity.
+    context.report(info.clone());
+    assert_eq!(context.log(), std::slice::from_ref(&info));
+    assert!(shown.lock().unwrap().is_empty());
+
+    // Disabling record_info at Warning/Error verbosity skips Info but keeps Warning.
+    context.set_record_info(false);
+    assert!(!context.records_info());
+    context.report(info.clone());
+    assert_eq!(context.log(), std::slice::from_ref(&info));
+    context.report(warning.clone());
+    assert_eq!(context.log(), [info.clone(), warning.clone()]);
+    assert_eq!(*shown.lock().unwrap(), [warning.render()]);
+
+    context.state.verbosity = Verbosity::Error;
+    assert!(!context.records_info());
+    context.report(info.clone());
+    context.report(warning.clone());
+    assert_eq!(
+        context.log(),
+        [info.clone(), warning.clone(), warning.clone()]
+    );
+    assert_eq!(shown.lock().unwrap().len(), 1);
+
+    // hold_messages() always captures Info even when record_info is false.
+    context.state.verbosity = Verbosity::Warning;
+    context.hold_messages();
+    assert!(context.records_info());
+    context.report(info.clone());
+    assert_eq!(context.release_messages(), std::slice::from_ref(&info));
+    assert!(!context.records_info());
+    assert_eq!(context.log().len(), 3);
+
+    // Verbosity::Info still records and shows Info even when record_info is false.
+    context.state.verbosity = Verbosity::Info;
+    assert!(context.records_info());
+    context.report(info.clone());
+    assert_eq!(context.log().len(), 4);
+    assert_eq!(shown.lock().unwrap().len(), 2);
+}
+
+#[test]
 fn pure_host_reads_only_its_own_files() {
     let mut host = PureHost::default();
     host.files.insert("a.txt".into(), b"hello".to_vec());

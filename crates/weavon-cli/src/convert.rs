@@ -771,6 +771,25 @@ pub(crate) fn run_with(
         .native
         .loss_report
         .filter(|_| settings.native.mode.is_native());
+    let has_lua_script = settings
+        .filters
+        .iter()
+        .any(|filter| matches!(filter, Filter::Lua(_)))
+        || settings
+            .from
+            .as_deref()
+            .is_some_and(|from| from.contains(".lua"))
+        || settings.to.as_deref().is_some_and(|to| to.contains(".lua"));
+    let needs_info_log = settings.verbosity >= Verbosity::Info
+        || settings.log_file.is_some()
+        || settings.trace
+        || loss_format.is_some()
+        || loss_report.is_some()
+        || has_lua_script
+        || (settings.native.mode.is_native() && settings.native.diagnostics.is_some());
+    if !needs_info_log {
+        context.set_record_info(false);
+    }
     if loss_format.is_some()
         && loss_report.is_none()
         && let Some(report) = &settings.native.loss_report_file

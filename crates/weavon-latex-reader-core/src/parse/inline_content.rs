@@ -63,6 +63,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 let last_line_idx = &self.last_line_idx;
                 let source_name = &self.source_name;
                 let context = &mut *self.context;
+                let records_info = context.records_info();
                 let mut pos = self.position;
                 let mut extra_bumps = 0usize;
                 let mut last_kind: u8 = match out.0.last() {
@@ -104,21 +105,23 @@ impl<'a, 'c> Parser<'a, 'c> {
                                         && !(next.tag() == KindTag::Other
                                             && next.raw_payload() == u32::from(b'['))
                                     {
-                                        let suffix_end = t2.span.byte_start() + t2.span.len();
-                                        let raw = Text::new(&input[word_start..suffix_end]);
-                                        let (line, column) = stream::advance_line_cursor(
-                                            input,
-                                            input_is_ascii,
-                                            &mut lc,
-                                            line_offsets,
-                                            last_line_idx,
-                                            next.span.byte_start(),
-                                        );
-                                        lc_dirty = true;
-                                        context.report(LogMessage::SkippedContent(
-                                            raw,
-                                            SourcePos::new(source_name.clone(), line, column),
-                                        ));
+                                        if records_info {
+                                            let suffix_end = t2.span.byte_start() + t2.span.len();
+                                            let raw = Text::new(&input[word_start..suffix_end]);
+                                            let (line, column) = stream::advance_line_cursor(
+                                                input,
+                                                input_is_ascii,
+                                                &mut lc,
+                                                line_offsets,
+                                                last_line_idx,
+                                                next.span.byte_start(),
+                                            );
+                                            lc_dirty = true;
+                                            context.report(LogMessage::SkippedContent(
+                                                raw,
+                                                SourcePos::new(source_name.clone(), line, column),
+                                            ));
+                                        }
                                         pos += 3;
                                         continue;
                                     }
@@ -218,20 +221,22 @@ impl<'a, 'c> Parser<'a, 'c> {
                                                 break;
                                             }
                                         };
-                                        let raw = Text::new(&input[word_start..suffix_end]);
-                                        let (line, column) = stream::advance_line_cursor(
-                                            input,
-                                            input_is_ascii,
-                                            &mut lc,
-                                            line_offsets,
-                                            last_line_idx,
-                                            next.span.byte_start(),
-                                        );
-                                        lc_dirty = true;
-                                        context.report(LogMessage::SkippedContent(
-                                            raw,
-                                            SourcePos::new(source_name.clone(), line, column),
-                                        ));
+                                        if records_info {
+                                            let raw = Text::new(&input[word_start..suffix_end]);
+                                            let (line, column) = stream::advance_line_cursor(
+                                                input,
+                                                input_is_ascii,
+                                                &mut lc,
+                                                line_offsets,
+                                                last_line_idx,
+                                                next.span.byte_start(),
+                                            );
+                                            lc_dirty = true;
+                                            context.report(LogMessage::SkippedContent(
+                                                raw,
+                                                SourcePos::new(source_name.clone(), line, column),
+                                            ));
+                                        }
                                         extra_bumps += suffix_extra;
                                         pos = scan;
                                         continue;
@@ -1453,12 +1458,14 @@ impl<'a, 'c> Parser<'a, 'c> {
                         return Ok(FastListStep::Fallback);
                     }
                 };
-                let raw = Text::new(&self.input[start..suffix_end]);
-                let (line, column) = self.offset_line_column(next.span.byte_start());
-                self.context.report(LogMessage::SkippedContent(
-                    raw,
-                    SourcePos::new(self.source_name.clone(), line, column),
-                ));
+                if self.context.records_info() {
+                    let raw = Text::new(&self.input[start..suffix_end]);
+                    let (line, column) = self.offset_line_column(next.span.byte_start());
+                    self.context.report(LogMessage::SkippedContent(
+                        raw,
+                        SourcePos::new(self.source_name.clone(), line, column),
+                    ));
+                }
                 self.bumps += scan - self.position;
                 self.position = scan;
                 self.expansion_call = None;
