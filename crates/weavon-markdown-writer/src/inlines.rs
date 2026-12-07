@@ -480,10 +480,10 @@ impl W<'_> {
     fn delimited(&mut self, content: &[Inline], open: &str, close: &str) -> Result<Doc> {
         // The results that this element stores are for lists inside its
         // content, so they stay valid only while the content is written.
-        let mark = self.edge_keys.len();
+        let mark = self.edge_memo.len();
         let result = self.delimited_content(content, open, close);
-        self.edge_keys.truncate(mark);
         self.edge_memo.truncate(mark);
+        self.edge_index.truncate(mark);
         result
     }
 
@@ -575,14 +575,15 @@ impl W<'_> {
         let mut list = start;
         let result = loop {
             let key = (list.as_ptr() as usize, list.len(), first);
-            if let Some(&(_, known)) = self.edge_memo.iter().find(|&&(k, _)| k == key) {
-                break known;
+            let hash = self.hash_value(key);
+            if let Some(idx) = self.edge_index.find(hash, |i| self.edge_memo[i].0 == key) {
+                break self.edge_memo[idx].1;
             }
             // A chain deeper than the nesting limit fails later.
             if walked.len() > self.max_depth {
                 break false;
             }
-            walked.push(key);
+            walked.push((key, hash));
             #[cfg(test)]
             {
                 self.edge_steps += 1;
@@ -599,12 +600,12 @@ impl W<'_> {
                 None => break false,
             }
         };
-        for key in walked {
-            if let Some((_, val)) = self.edge_memo.iter_mut().find(|(k, _)| *k == key) {
-                *val = result;
+        for (key, hash) in walked {
+            if let Some(idx) = self.edge_index.find(hash, |i| self.edge_memo[i].0 == key) {
+                self.edge_memo[idx].1 = result;
             } else {
                 self.edge_memo.push((key, result));
-                self.edge_keys.push(key);
+                self.edge_index.push(hash);
             }
         }
         result
@@ -1141,45 +1142,53 @@ impl W<'_> {
             attr_text(attr)
         };
         let key = (target.url.clone(), target.title.clone(), attr_key);
-        if let Some((_, label)) = self.pending_targets.iter().find(|(k, _)| k == &key) {
-            return label.clone();
+        let key_hash = self.hash_value((key.0.as_str(), key.1.as_str(), key.2.as_str()));
+        if let Some(idx) = self
+            .pending_target_index
+            .find(key_hash, |i| self.pending_targets[i].0 == key)
+        {
+            return self.pending_targets[idx].1.clone();
         }
         let normalized = reference_key(text);
         // A label with a bracket would not read back as a label.
         let text_label = !numbered && valid_label(text);
-        let known = if text_label {
-            self.ref_index
-                .iter()
-                .find(|(k, _)| k == normalized)
-                .map(|(_, targets)| targets.iter().find(|(k, _)| k == &key).map(|&(_, n)| n))
+        let (norm_hash, target_hash, known) = if text_label {
+            let norm_hash = self.hash_value(normalized.as_str());
+            let target_hash = self.hash_value((
+                normalized.as_str(),
+                key.0.as_str(),
+                key.1.as_str(),
+                key.2.as_str(),
+            ));
+            let known = self
+                .ref_label_index
+                .find(norm_hash, |i| self.ref_labels[i] == normalized)
+                .map(|_| {
+                    self.ref_target_index
+                        .find(target_hash, |i| {
+                            let (l, k, _) = &self.ref_targets[i];
+                            l == normalized && k == &key
+                        })
+                        .map(|i| self.ref_targets[i].2)
+                });
+            (norm_hash, target_hash, known)
         } else {
-            None
+            (0, 0, None)
         };
         let label: Text = match known {
             Some(Some(0)) => Text::new(text),
             Some(Some(number)) => format!("{text}{number}").into(),
             Some(None) => {
                 let number = self.next_free_number();
-                if let Some((_, targets)) = self.ref_index.iter_mut().find(|(k, _)| k == normalized)
-                {
-                    targets.push((key.clone(), number));
-                } else {
-                    self.ref_index
-                        .push((normalized, vec![(key.clone(), number)]));
-                }
+                self.ref_targets.push((normalized, key.clone(), number));
+                self.ref_target_index.push(target_hash);
                 number.to_string().into()
             }
             None if text_label => {
-                if let Some((_, targets)) = self.ref_index.iter_mut().find(|(k, _)| k == normalized)
-                {
-                    if let Some((_, slot)) = targets.iter_mut().find(|(k, _)| k == &key) {
-                        *slot = 0;
-                    } else {
-                        targets.push((key.clone(), 0));
-                    }
-                } else {
-                    self.ref_index.push((normalized, vec![(key.clone(), 0)]));
-                }
+                self.ref_labels.push(normalized.clone());
+                self.ref_label_index.push(norm_hash);
+                self.ref_targets.push((normalized, key.clone(), 0));
+                self.ref_target_index.push(target_hash);
                 Text::new(text)
             }
             // Numbered labels are not in the index: Pandoc can give a later
@@ -1191,10 +1200,14 @@ impl W<'_> {
             target: target.clone(),
             attrs: Text::new(attrs),
         });
-        if let Some((_, slot)) = self.pending_targets.iter_mut().find(|(k, _)| k == &key) {
-            *slot = label.clone();
+        if let Some(idx) = self
+            .pending_target_index
+            .find(key_hash, |i| self.pending_targets[i].0 == key)
+        {
+            self.pending_targets[idx].1 = label.clone();
         } else {
             self.pending_targets.push((key, label.clone()));
+            self.pending_target_index.push(key_hash);
         }
         label
     }
@@ -1203,7 +1216,12 @@ impl W<'_> {
     fn next_free_number(&mut self) -> u64 {
         loop {
             let s = self.next_ref_number.to_string();
-            if !self.ref_index.iter().any(|(k, _)| k.as_str() == s.as_str()) {
+            let hash = self.hash_value(s.as_str());
+            if self
+                .ref_label_index
+                .find(hash, |i| self.ref_labels[i].as_str() == s.as_str())
+                .is_none()
+            {
                 break;
             }
             self.next_ref_number += 1;
@@ -1711,7 +1729,7 @@ mod tests {
                     );
                     // Each list of the chain is walked once for each side.
                     assert!(w.edge_steps <= 2 * n + 2, "{n}: {} steps", w.edge_steps);
-                    assert!(w.edge_memo.is_empty() && w.edge_keys.is_empty());
+                    assert!(w.edge_memo.is_empty() && w.edge_index.is_empty());
                     std::mem::forget(list);
                 }
             })
@@ -1799,5 +1817,112 @@ mod tests {
         let deep = quotes(60, alone);
         let result = W::new(&options, Variant::Markdown, 128).document(&deep);
         assert!(result.is_err_and(|e| e.to_string().contains("nested too deeply")));
+    }
+
+    #[test]
+    fn deeply_nested_strong_edge_memo_lookup_is_linear() {
+        std::thread::Builder::new()
+            .stack_size(1 << 28)
+            .spawn(|| {
+                let mut counts = Vec::new();
+                for n in [1_000usize, 4_000usize] {
+                    let mut inner = vec![Inline::Space, Inline::Str("x".into()), Inline::Space];
+                    for _ in 0..n {
+                        inner = vec![Inline::Strong(inner)];
+                    }
+                    let options = options("markdown");
+                    let mut w = W::new(&options, Variant::Markdown, 2 * n + 10);
+                    let text = w.inline_list(&inner, true).expect("render").render(None);
+                    assert!(text.trim().starts_with("**") && text.contains('x'), "{n}");
+                    let probes = w.edge_index.probes.get();
+                    assert!(
+                        probes <= 12 * n + 64,
+                        "expected linear probes for n={n}, got {probes}"
+                    );
+                    assert!(w.edge_memo.is_empty() && w.edge_index.is_empty());
+                    counts.push(probes);
+                    std::mem::forget(inner);
+                }
+                // 4x input must scale linearly, nowhere near 16x quadratic.
+                assert!(
+                    counts[1] <= counts[0].max(1) * 6,
+                    "edge_memo probes grew super-linearly: {} -> {}",
+                    counts[0],
+                    counts[1]
+                );
+            })
+            .map(|thread| thread.join().is_ok())
+            .map_or_else(|_| unreachable!("the thread starts"), |ok| assert!(ok));
+    }
+
+    #[test]
+    fn reference_links_lookup_is_linear_at_scale() {
+        use weavon_ast::Target;
+        let mut opts = options("markdown");
+        opts.reference_links = true;
+
+        // 1. Many distinct links + repeated targets in one document.
+        let n = 4_000usize;
+        let mut inlines = Vec::with_capacity(n * 2);
+        for i in 0..n {
+            if i > 0 {
+                inlines.push(Inline::Space);
+            }
+            inlines.push(Inline::link(
+                Attr::default(),
+                vec![Inline::Str(format!("link-{i}").into())],
+                Target::new(format!("https://example.com/{i}"), ""),
+            ));
+        }
+        let blocks = vec![Block::Para(inlines)];
+        let mut w = W::new(&opts, Variant::Markdown, 128);
+        let rendered = w.document(&blocks).expect("render").render(None);
+        assert!(rendered.contains("[link-0]"));
+        assert!(rendered.contains(&format!("[link-{}]: https://example.com/{}", n - 1, n - 1)));
+        let pending_probes = w.pending_target_index.probes.get();
+        let label_probes = w.ref_label_index.probes.get();
+        let target_probes = w.ref_target_index.probes.get();
+        assert!(
+            pending_probes <= 4 * n && label_probes <= 4 * n && target_probes <= 4 * n,
+            "expected O(1) lookups per reference link for n={n}: pending={pending_probes}, label={label_probes}, target={target_probes}"
+        );
+
+        // 2. Many colliding text labels plus pre-claimed numeric labels to exercise
+        //    both `ref_targets` and `next_free_number`.
+        let m = 2_000usize;
+        let mut colliding = Vec::with_capacity(m * 3);
+        for i in 1..=500usize {
+            colliding.push(Inline::link(
+                Attr::default(),
+                vec![Inline::Str(i.to_string().into())],
+                Target::new(format!("https://num.example/{i}"), ""),
+            ));
+            colliding.push(Inline::Space);
+        }
+        for i in 0..m {
+            if i > 0 {
+                colliding.push(Inline::Space);
+            }
+            colliding.push(Inline::link(
+                Attr::default(),
+                vec![Inline::Str("same".into())],
+                Target::new(format!("https://same.example/{i}"), ""),
+            ));
+        }
+        let blocks2 = vec![Block::Para(colliding)];
+        let mut w2 = W::new(&opts, Variant::Markdown, 128);
+        let rendered2 = w2.document(&blocks2).expect("render").render(None);
+        assert!(rendered2.contains("[500]: https://num.example/500"));
+        assert!(rendered2.contains("[501]: https://same.example/1"));
+        let total = 500 + m;
+        assert!(
+            w2.ref_label_index.probes.get() <= 6 * total
+                && w2.ref_target_index.probes.get() <= 6 * total
+                && w2.pending_target_index.probes.get() <= 6 * total,
+            "expected linear probes under colliding labels: label={}, target={}, pending={}",
+            w2.ref_label_index.probes.get(),
+            w2.ref_target_index.probes.get(),
+            w2.pending_target_index.probes.get()
+        );
     }
 }

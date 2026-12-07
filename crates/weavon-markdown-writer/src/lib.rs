@@ -209,6 +209,101 @@ pub(crate) struct NoteState {
     pub breaks_as_spaces: bool,
 }
 
+/// Non-generic collision-safe hash bucket index over a parallel `Vec` of entries.
+/// Preserves O(1) expected lookup, insert, and LIFO truncate without
+/// monomorphizing `HashMap` for each key/value type.
+pub(crate) struct HashIndex {
+    heads: Vec<usize>,
+    next: Vec<usize>,
+    hashes: Vec<u64>,
+    #[cfg(test)]
+    pub(crate) probes: std::cell::Cell<usize>,
+}
+
+const EMPTY_SLOT: usize = usize::MAX;
+
+impl HashIndex {
+    pub(crate) const fn new() -> Self {
+        Self {
+            heads: Vec::new(),
+            next: Vec::new(),
+            hashes: Vec::new(),
+            #[cfg(test)]
+            probes: std::cell::Cell::new(0),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.next.is_empty()
+    }
+
+    pub(crate) fn find(&self, hash: u64, mut matches: impl FnMut(usize) -> bool) -> Option<usize> {
+        let len = self.heads.len();
+        if len == 0 {
+            return None;
+        }
+        let mut idx = self.heads[(hash as usize) & (len - 1)];
+        while idx != EMPTY_SLOT {
+            #[cfg(test)]
+            self.probes.set(self.probes.get() + 1);
+            if self.hashes[idx] == hash && matches(idx) {
+                return Some(idx);
+            }
+            idx = self.next[idx];
+        }
+        None
+    }
+
+    pub(crate) fn push(&mut self, hash: u64) {
+        let id = self.next.len();
+        if (id + 1) * 2 > self.heads.len() {
+            let new_cap = (self.heads.len() * 2).max(16);
+            self.rehash(new_cap);
+        }
+        let bucket = (hash as usize) & (self.heads.len() - 1);
+        let prev_head = self.heads[bucket];
+        self.next.push(prev_head);
+        self.hashes.push(hash);
+        self.heads[bucket] = id;
+    }
+
+    fn rehash(&mut self, new_cap: usize) {
+        self.heads.clear();
+        self.heads.resize(new_cap, EMPTY_SLOT);
+        let mask = new_cap - 1;
+        for (id, &hash) in self.hashes.iter().enumerate() {
+            let bucket = (hash as usize) & mask;
+            self.next[id] = self.heads[bucket];
+            self.heads[bucket] = id;
+        }
+    }
+
+    pub(crate) fn truncate(&mut self, len: usize) {
+        if len >= self.next.len() {
+            return;
+        }
+        if len == 0 {
+            self.clear();
+            return;
+        }
+        let mask = self.heads.len() - 1;
+        for id in (len..self.next.len()).rev() {
+            let bucket = (self.hashes[id] as usize) & mask;
+            debug_assert_eq!(self.heads[bucket], id);
+            self.heads[bucket] = self.next[id];
+        }
+        self.next.truncate(len);
+        self.hashes.truncate(len);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.heads.clear();
+        self.next.clear();
+        self.hashes.clear();
+    }
+}
+
 /// The state of one run of the writer.
 pub(crate) struct W<'a> {
     pub opts: &'a WriterOptions,
@@ -254,12 +349,21 @@ pub(crate) struct W<'a> {
     pub in_script: bool,
     /// `true` in a note of a heading, whose line breaks are spaces.
     pub breaks_as_spaces: bool,
-    /// The text labels of the link references, as [`reference_key`] gives
-    /// them, with each target of the label and its number: 0 for the
+    /// Lazy per-document random hash state shared by all [`HashIndex`] tables.
+    pub hash_state: Option<std::collections::hash_map::RandomState>,
+    /// The text labels of the link references, as [`reference_key`] gives them.
+    pub ref_labels: Vec<Text>,
+    /// Hash index over [`Self::ref_labels`].
+    pub ref_label_index: HashIndex,
+    /// Each `(normalized_label, target_key)` pair and its number: 0 for the
     /// target of the text label, else the number of its numbered label.
-    pub ref_index: Vec<(Text, Vec<(RefKey, u64)>)>,
+    pub ref_targets: Vec<(Text, RefKey, u64)>,
+    /// Hash index over [`Self::ref_targets`].
+    pub ref_target_index: HashIndex,
     /// The label of each target in `refs`.
     pub pending_targets: Vec<(RefKey, Text)>,
+    /// Hash index over [`Self::pending_targets`].
+    pub pending_target_index: HashIndex,
     /// The first number that can be free for a numbered reference label.
     pub next_ref_number: u64,
     /// The number of enclosing list items.
@@ -272,11 +376,12 @@ pub(crate) struct W<'a> {
     /// The automatic identifiers of the headings written so far.
     pub heading_ids: weavon_core::shared::IdentifierSet,
     /// The edge-space results of lists inside the delimited elements that
-    /// are being written, by address, length and side of the list.
+    /// are being written, by address, length and side of the list, stored in
+    /// insertion order so that each delimited element removes its own entries
+    /// via LIFO `truncate`.
     pub edge_memo: Vec<((usize, usize, bool), bool)>,
-    /// The keys of `edge_memo` in the order of insertion, so that each
-    /// delimited element removes its own keys at its end.
-    pub edge_keys: Vec<(usize, usize, bool)>,
+    /// Hash index over [`Self::edge_memo`].
+    pub edge_index: HashIndex,
     /// True while rendering the body of a CriticMarkup `{==…==}` comment
     /// highlight, so an inner partial `.mark` span stays `[…]{.mark}` instead
     /// of emitting nested `{==…==}` delimiters.
@@ -318,14 +423,19 @@ impl<'a> W<'a> {
             upper: false,
             in_script: false,
             breaks_as_spaces: false,
-            ref_index: Vec::new(),
+            hash_state: None,
+            ref_labels: Vec::new(),
+            ref_label_index: HashIndex::new(),
+            ref_targets: Vec::new(),
+            ref_target_index: HashIndex::new(),
             pending_targets: Vec::new(),
+            pending_target_index: HashIndex::new(),
             next_ref_number: 1,
             cut_list: (false, false),
             cut_edges: (false, false),
             heading_ids: weavon_core::shared::IdentifierSet::new(),
             edge_memo: Vec::new(),
-            edge_keys: Vec::new(),
+            edge_index: HashIndex::new(),
             in_critic_highlight: false,
             round_trip: false,
             #[cfg(test)]
@@ -337,6 +447,13 @@ impl<'a> W<'a> {
 
     pub(crate) fn has(&self, extension: Extension) -> bool {
         self.ext.contains(extension)
+    }
+
+    pub(crate) fn hash_value(&mut self, value: impl std::hash::Hash) -> u64 {
+        use std::hash::BuildHasher;
+        self.hash_state
+            .get_or_insert_with(std::collections::hash_map::RandomState::new)
+            .hash_one(value)
     }
 
     /// The empty comment that separates two elements. MDX has no HTML
@@ -429,6 +546,7 @@ impl<'a> W<'a> {
         self.note_generation(&[], first, &mut notes_doc)?;
         let refs = std::mem::take(&mut self.refs);
         self.pending_targets.clear();
+        self.pending_target_index.clear();
         let mut refs_doc = empty();
         for reference in refs {
             refs_doc = refs_doc.above(self.reference_line(&reference));
