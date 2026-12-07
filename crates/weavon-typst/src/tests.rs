@@ -1258,6 +1258,15 @@ fn typst_content_blocks_preserve_leading_and_trailing_spaces() -> Result<()> {
         vec![Block::Para(vec![Inline::Emph(vec![Inline::Space])])]
     );
     assert_eq!(parse("#emph[\n]")?, Vec::<Block>::new());
+    assert_eq!(parse("#emph[\n ]")?, Vec::<Block>::new());
+    assert_eq!(
+        parse("#emph[ \n ]")?,
+        vec![Block::Para(vec![Inline::Emph(vec![Inline::Space])])]
+    );
+    assert_eq!(
+        parse("#emph[ \n]")?,
+        vec![Block::Para(vec![Inline::Emph(vec![Inline::Space])])]
+    );
     assert_eq!(
         parse("a#strong[ ]b")?,
         vec![Block::Para(vec![

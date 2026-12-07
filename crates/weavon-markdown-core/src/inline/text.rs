@@ -319,7 +319,8 @@ impl Inl<'_, '_> {
         let bytes = self.s.bytes();
         let hi = self.s.hi;
         let mut t = tables.borrow_mut();
-        t.math_boundaries.clear();
+        t.next_math_boundary.clear();
+        t.next_math_boundary.resize(hi, u32::MAX);
         let mut k = 0usize;
         let mut backslashes = 0usize;
         while k < hi {
@@ -329,7 +330,7 @@ impl Inl<'_, '_> {
                     if (backslashes & 1) == 0
                         && let Ok(pos) = u32::try_from(k)
                     {
-                        t.math_boundaries.push(pos);
+                        t.next_math_boundary[k] = pos;
                     }
                     backslashes = 0;
                 }
@@ -337,18 +338,25 @@ impl Inl<'_, '_> {
             }
             k += 1;
         }
-        crate::step(hi);
+        let mut next = u32::MAX;
+        for slot in t.next_math_boundary.iter_mut().rev() {
+            if *slot != u32::MAX {
+                next = *slot;
+            } else {
+                *slot = next;
+            }
+        }
+        crate::step(hi.saturating_mul(2));
         t.math_boundaries_ready = true;
     }
 
     fn next_math_boundary(&mut self, tables: &Rc<TablesCell>, from: usize) -> Option<usize> {
         let ready = tables.borrow().math_boundaries_ready;
         if ready {
+            crate::step(1);
             let t = tables.borrow();
-            let idx = t
-                .math_boundaries
-                .partition_point(|&pos| (pos as usize) < from);
-            return t.math_boundaries.get(idx).map(|&pos| pos as usize);
+            let pos = *t.next_math_boundary.get(from)?;
+            return (pos != u32::MAX).then_some(pos as usize);
         }
         self.find_in_buffer(Find::MathBoundary, from)
     }

@@ -771,6 +771,28 @@ mod tests {
             ]]
         );
 
+        // TeX `%` comments out the rest of a single-line braced group, while `%` in an
+        // earlier plain cell does not affect valid braced math in a later cell.
+        let comment_in_brace = read_fmt(
+            "| A | B | C |\n|---|---|---|\n| ${oops | $x{a%|b}$ | good |\n| 50% | $x{a|b}$ | good |\n",
+            "markdown",
+        );
+        assert_eq!(
+            body_rows(comment_in_brace),
+            vec![
+                vec![
+                    vec![Inline::Str("${oops".into())],
+                    vec![Inline::Str("$x{a%".into())],
+                    vec![Inline::Str("b}$".into())],
+                ],
+                vec![
+                    vec![Inline::Str("50%".into())],
+                    vec![Inline::Math(MathType::InlineMath, "x{a|b}".into())],
+                    vec![Inline::Str("good".into())],
+                ],
+            ]
+        );
+
         // Currency / unclosed `$` must still split at `|`, while closed spans stay intact.
         let edge_doc = read_fmt(
             concat!(

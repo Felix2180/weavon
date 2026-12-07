@@ -432,8 +432,9 @@ pub struct Tables {
     math_comments: FastHashMap<usize, Option<MathEnd>>,
     /// The closing brace of each TeX group, if present.
     math_braces: FastHashMap<usize, Option<usize>>,
-    /// Sorted byte offsets of unescaped `$`, `%`, `{` built lazily on first `{`/`%`.
-    math_boundaries: Vec<u32>,
+    /// For each byte offset `p`, the next unescaped `$`, `%`, or `{` at or after `p`
+    /// (`u32::MAX` when none), built lazily in O(N) on the first `{` or `%` for O(1) lookup.
+    next_math_boundary: Vec<u32>,
     math_boundaries_ready: bool,
     /// The positions of each `\end{name}`, by name.
     pub env_ends: Option<FastHashMap<Text, Vec<EnvEnd>>>,

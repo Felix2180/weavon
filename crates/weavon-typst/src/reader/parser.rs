@@ -282,6 +282,7 @@ impl<'a> Parser<'a> {
         }
         let mut marks = Vec::new();
         let mut line_start = end.is_none() || end == Some(']');
+        let mut had_leading_space = false;
         let mut indent = 0;
         while let Some(c) = self.peek() {
             if Some(c) == end || c == '\n' && end == Some('\r') || c == ']' && end == Some('\r') {
@@ -290,6 +291,13 @@ impl<'a> Parser<'a> {
                 }
                 if c == ']' && end == Some('\r') && matches!(marks.last(), Some(Mark::Space)) {
                     marks.pop();
+                }
+                if c == ']'
+                    && end == Some(']')
+                    && had_leading_space
+                    && matches!(marks.as_slice(), [Mark::Break(_)])
+                {
+                    marks[0] = Mark::Space;
                 }
                 return Ok(marks);
             }
@@ -319,6 +327,7 @@ impl<'a> Parser<'a> {
                 if line_start {
                     indent += n;
                     if end == Some(']') && marks.is_empty() {
+                        had_leading_space = true;
                         marks.push(Mark::Space);
                     }
                 } else {

@@ -759,6 +759,13 @@ impl InlineDollarCache {
                         p += ch.len_utf8();
                     }
                 }
+                b'%' => {
+                    // A TeX comment runs to end-of-line (even inside `{...}`), so any
+                    // currently open `{` is unclosed on this single-line pipe-table row;
+                    // cells later on the row can still have balanced `{...}` of their own.
+                    stack.clear();
+                    p += 1;
+                }
                 b'{' => {
                     stack.push(p);
                     p += 1;
