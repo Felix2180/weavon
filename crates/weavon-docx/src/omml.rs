@@ -464,6 +464,28 @@ impl<'a> OmmlCtx<'a> {
             .and_then(|c| self.ns.m_attr(c, "val"))
             .unwrap_or("|");
 
+        let mut e_children = el.elements().filter(|&c| self.ns.is_m(c, "e"));
+        if beg == "("
+            && end == ")"
+            && let Some(only_e) = e_children.next()
+            && e_children.next().is_none()
+        {
+            let mut math_children = only_e.elements().filter(|&c| self.is_math_el(c));
+            if let Some(frac) = math_children.next()
+                && math_children.next().is_none()
+                && frac.local() == "f"
+                && self
+                    .ns
+                    .m_child(frac, "fPr")
+                    .and_then(|p| self.ns.m_child(p, "type"))
+                    .and_then(|t| self.ns.m_attr(t, "val"))
+                    == Some("noBar")
+            {
+                self.parse_frac(frac, depth + 1, out);
+                return;
+            }
+        }
+
         let parts: Vec<String> = el
             .elements()
             .filter(|&c| self.ns.is_m(c, "e"))
@@ -668,8 +690,7 @@ fn math_style_command(scr: Option<&str>, sty: Option<&str>) -> Option<&'static s
         (Some("sans-serif"), Some("b")) => Some("\\mathsfbf"),
         (Some("sans-serif"), _) => Some("\\mathsf"),
         (Some("monospace"), _) => Some("\\mathtt"),
-        (_, Some("b")) => Some("\\mathbf"),
-        (_, Some("bi")) => Some("\\mathbfit"),
+        (_, Some("b" | "bi")) => Some("\\mathbf"),
         (_, Some("p")) => Some("\\mathrm"),
         _ => None,
     }
@@ -799,6 +820,13 @@ fn tokenize_math_text(text: &str, out: &mut Vec<Tok>) {
             '⇐' => out.push(Tok::Rel("\\Leftarrow".to_owned())),
             '⇔' => out.push(Tok::Rel("\\Leftrightarrow".to_owned())),
             '↦' => out.push(Tok::Rel("\\mapsto".to_owned())),
+            '\u{2009}' | '\u{200A}' => out.push(Tok::Raw("\\,".to_owned())),
+            '\u{200B}' => {}
+            '\u{2005}' | '\u{00A0}' => out.push(Tok::Raw("\\ ".to_owned())),
+            '\u{2004}' => out.push(Tok::Raw("\\;".to_owned())),
+            '\u{205F}' => out.push(Tok::Raw("\\:".to_owned())),
+            '\u{2001}' | '\u{2003}' => out.push(Tok::Raw("\\quad".to_owned())),
+            '\u{2000}' | '\u{2002}' => out.push(Tok::Raw("\\enspace".to_owned())),
             ',' | ';' | ':' => out.push(Tok::Punct(ch.to_string())),
             '(' | '[' => out.push(Tok::Open(ch.to_string())),
             '{' => out.push(Tok::Open("\\{".to_owned())),
@@ -857,6 +885,21 @@ fn unicode_to_tex_symbol(ch: char) -> Option<&'static str> {
         'Φ' => Some("\\Phi"),
         'Ψ' => Some("\\Psi"),
         'Ω' => Some("\\Omega"),
+        '∫' => Some("\\int"),
+        '∬' => Some("\\iint"),
+        '∭' => Some("\\iiint"),
+        '∮' => Some("\\oint"),
+        '∯' => Some("\\oiint"),
+        '∰' => Some("\\oiiint"),
+        '∑' => Some("\\sum"),
+        '∏' => Some("\\prod"),
+        '∐' => Some("\\coprod"),
+        '⋃' => Some("\\bigcup"),
+        '⋂' => Some("\\bigcap"),
+        '⋁' => Some("\\bigvee"),
+        '⋀' => Some("\\bigwedge"),
+        '⨁' => Some("\\bigoplus"),
+        '⨂' => Some("\\bigotimes"),
         '∞' => Some("\\infty"),
         '∂' => Some("\\partial"),
         '∇' => Some("\\nabla"),
@@ -935,4 +978,48 @@ fn render_tokens(tokens: &[Tok]) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tex(inner: &str) -> String {
+        let xml = format!(
+            "<m:oMath xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\">{inner}</m:oMath>"
+        );
+        omml_xml_to_tex(&xml, &XmlLimits::default(), 64)
+            .expect("parse omml")
+            .into_string()
+    }
+
+    #[test]
+    fn omml_reads_binom_bold_spaces_and_integrals_cleanly() {
+        let binom = tex(
+            "<m:d><m:dPr><m:begChr m:val=\"(\"/><m:sepChr m:val=\"\"/><m:endChr m:val=\")\"/></m:dPr>\
+             <m:e><m:f><m:fPr><m:type m:val=\"noBar\"/></m:fPr>\
+             <m:num><m:r><m:t>n</m:t></m:r></m:num><m:den><m:r><m:t>k</m:t></m:r></m:den></m:f></m:e></m:d>",
+        );
+        assert_eq!(binom, "\\binom{n}{k}");
+
+        let bold = tex("<m:r><m:rPr><m:sty m:val=\"bi\"/></m:rPr><m:t>v</m:t></m:r>");
+        assert_eq!(bold, "\\mathbf{v}");
+
+        let spaces = tex(
+            "<m:r><m:t>a</m:t></m:r><m:r><m:t>\u{2009}</m:t></m:r><m:r><m:t>b</m:t></m:r>\
+             <m:r><m:t>\u{200B}</m:t></m:r><m:r><m:t>c</m:t></m:r><m:r><m:t>\u{2005}</m:t></m:r><m:r><m:t>d</m:t></m:r>",
+        );
+        assert_eq!(spaces, "a\\,bc\\ d");
+        assert!(!spaces.contains(['\u{2009}', '\u{200B}', '\u{2005}']));
+
+        let oint = tex(
+            "<m:r><m:rPr><m:sty m:val=\"p\"/></m:rPr><m:t>∮</m:t></m:r><m:r><m:t>f</m:t></m:r>",
+        );
+        assert_eq!(oint, "\\oint f");
+
+        let iiint = tex(
+            "<m:r><m:rPr><m:sty m:val=\"p\"/></m:rPr><m:t>∭</m:t></m:r><m:r><m:t>f</m:t></m:r>",
+        );
+        assert_eq!(iiint, "\\iiint f");
+    }
 }
