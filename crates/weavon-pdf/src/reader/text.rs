@@ -75,7 +75,14 @@ pub(crate) fn separator(first: &TextRun, second: &TextRun) -> Separator {
     if same_line(first, second) {
         let size = first.font_size.max(second.font_size).max(0.1);
         let gap = second.x - first.end_x;
-        if !boundary_space && (gap > 0.18 * size || second.x + size < first.x) {
+        let rtl_gap = if second.end_x <= first.x + 0.01 {
+            first.x - second.end_x
+        } else {
+            0.0
+        };
+        if !boundary_space
+            && (gap > 0.18 * size || rtl_gap > 0.18 * size || second.x + size < first.x)
+        {
             return Separator::Space;
         }
         return Separator::None;
@@ -397,6 +404,7 @@ mod tests {
             monospace: false,
             mcid: None,
             is_artifact: false,
+            rtl_ordered: false,
         }
     }
 

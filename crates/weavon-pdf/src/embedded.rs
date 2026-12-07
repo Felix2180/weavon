@@ -1347,7 +1347,7 @@ fn render(
             effective_info.title = Some(heading_title);
         }
     }
-    pdf::assemble(
+    let bytes = pdf::assemble(
         &rendered,
         &effective_info,
         &stamp,
@@ -1355,7 +1355,85 @@ fn render(
         &attachments,
         &stamps,
         context,
-    )
+    )?;
+
+    let mut next_profile = profile;
+    if profile.ua {
+        let report =
+            crate::compliance::check_pdf_compliance(&bytes, crate::ComplianceStandard::PdfUa1);
+        if !report.passed {
+            next_profile.ua = false;
+            if explicit_standards {
+                let reasons: Vec<String> = report
+                    .checks
+                    .iter()
+                    .filter(|c| !c.passed)
+                    .map(|c| format!("{}: {}", c.id, c.message))
+                    .collect();
+                warn_help(
+                    context,
+                    "W_PDF_UA_NONCOMPLIANT",
+                    format!(
+                        "The document does not satisfy PDF/UA-1 checks ({}); omitting the PDF/UA-1 claim from XMP metadata.",
+                        reasons.join("; ")
+                    ),
+                    "Start headings at H1 without skipping levels, provide alt text for figures, and verify with --pdf-check=ua-1.",
+                );
+            }
+        }
+    }
+    if has_attachments && let Some(level) = profile.archive {
+        let std = if level == 'B' {
+            crate::ComplianceStandard::PdfA2b
+        } else {
+            crate::ComplianceStandard::PdfA2u
+        };
+        let report = crate::compliance::check_pdf_compliance(&bytes, std);
+        if !report.passed {
+            let reasons: Vec<String> = report
+                .checks
+                .iter()
+                .filter(|c| !c.passed)
+                .map(|c| format!("{}: {}", c.id, c.message))
+                .collect();
+            let detail = reasons.join("; ");
+            if explicit_standards {
+                let message = format!(
+                    "Cannot claim {} on assembled PDF (--pdf-prepend/--pdf-append): imported pages fail compliance checks ({detail}).",
+                    std.as_str()
+                );
+                context.emit_diagnostic(Diagnostic::error(
+                    "E_PDF_PDFA_ATTACHMENT_NONCOMPLIANT",
+                    message.clone(),
+                ));
+                return Err(pdf_err(message));
+            }
+            next_profile.archive = None;
+            warn_help(
+                context,
+                "W_PDF_ASSEMBLY_NON_PDFA",
+                format!(
+                    "Omitting the {} compliance claim on assembled PDF because imported pages fail PDF/A checks ({detail}).",
+                    std.as_str()
+                ),
+                "Use PDF/A-2u compliant input PDFs or pass --pdf-standard=none.",
+            );
+        }
+    }
+    if next_profile != profile {
+        let mut scratch = Context::pure();
+        scratch.limits = context.limits;
+        return pdf::assemble(
+            &rendered,
+            &effective_info,
+            &stamp,
+            next_profile,
+            &attachments,
+            &stamps,
+            &mut scratch,
+        );
+    }
+    Ok(bytes)
 }
 
 /// Measures stamp text at size 1 using direction-aware BiDi shaping.

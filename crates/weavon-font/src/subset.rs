@@ -649,7 +649,7 @@ pub fn to_unicode_cmap(entries: &[(u16, String)]) -> Vec<u8> {
 /// Returns an error if the font has CFF outlines, if a used glyph is out of
 /// range, if a kept glyph is damaged, or if composite glyphs nest too deeply.
 pub fn subset_truetype(face: &Face<'_>, used: &GlyphSet) -> Result<SubsetFont, FontError> {
-    if face.outline_format() != OutlineFormat::TrueType {
+    if face.outline_format() != OutlineFormat::TrueType || face.is_bitmap_only() {
         return Err(FontError::UnsupportedOutline);
     }
     let keep = closure(face, used)?;

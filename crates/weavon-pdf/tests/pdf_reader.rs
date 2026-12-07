@@ -2923,3 +2923,109 @@ fn dehyphenation_preserves_anti_inflammatory_and_user_owned_compounds() {
         "user- + name must still rejoin into username; got {flat:?}"
     );
 }
+
+#[test]
+fn round_trip_preserves_mixed_rtl_and_ltr_logical_order() {
+    let round_trip =
+        |lang: Option<&str>, dir: Option<&str>, text: &str, untagged: bool| -> String {
+            let mut meta = Meta::default();
+            if let Some(l) = lang {
+                meta.0
+                    .insert("lang".into(), MetaValue::MetaString(l.into()));
+            }
+            if let Some(d) = dir {
+                meta.0.insert("dir".into(), MetaValue::MetaString(d.into()));
+            }
+            let doc = Pandoc {
+                meta,
+                blocks: vec![Block::Para(words(text))],
+            };
+            let opts = EmbeddedPdfOptions {
+                standards: if untagged { Some(Vec::new()) } else { None },
+                ..EmbeddedPdfOptions::default()
+            };
+            let mut ctx = Context::pure();
+            let pdf = write_embedded_pdf(&doc, &opts, &mut ctx).unwrap();
+            let (parsed, _) = read(&pdf);
+            weavon_core::shared::stringify_blocks(&parsed.blocks).into_string()
+        };
+
+    // 1. Exact repro: Hebrew + number + English with `lang: he` & `dir: rtl` (tagged & untagged).
+    assert_eq!(
+        round_trip(Some("he"), Some("rtl"), "עברית 42 English", false),
+        "עברית 42 English"
+    );
+    assert_eq!(
+        round_trip(Some("he"), Some("rtl"), "עברית 42 English", true),
+        "עברית 42 English"
+    );
+    // 2. Auto-detected RTL paragraph without explicit frontmatter.
+    assert_eq!(
+        round_trip(None, None, "עברית 42 English", false),
+        "עברית 42 English"
+    );
+    // 3. RTL sentence with multi-word English phrase keeps English words forward.
+    assert_eq!(
+        round_trip(Some("he"), Some("rtl"), "עברית Hello world", false),
+        "עברית Hello world"
+    );
+    // 4. Pure Hebrew, pure English, and LTR sentence with embedded Hebrew word.
+    assert_eq!(
+        round_trip(Some("he"), Some("rtl"), "שלום עולם", false),
+        "שלום עולם"
+    );
+    assert_eq!(
+        round_trip(Some("en"), None, "Hello 42 world", false),
+        "Hello 42 world"
+    );
+    assert_eq!(
+        round_trip(Some("en"), None, "Hello עברית world", false),
+        "Hello עברית world"
+    );
+
+    // 5. Synthetic untagged PDF with out-of-order visual runs on an RTL mixed line
+    // (`English`, `42`, `עברית`) verifies `reader/layout.rs` span reordering too.
+    let to_unicode = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+        1 begincodespacerange <0001> <0020> endcodespacerange \
+        12 beginbfchar \
+        <0001> <05E2> \
+        <0002> <05D1> \
+        <0003> <05E8> \
+        <0004> <05D9> \
+        <0005> <05EA> \
+        <0006> <0034> \
+        <0007> <0032> \
+        <0008> <0045> \
+        <0009> <006E> \
+        <000A> <0067> \
+        <000B> <006C> \
+        <000C> <0069> \
+        endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
+    // Visual left-to-right x coordinates on right side of page:
+    // "Engli" at x=450, "42" at x=495, "תירבע" at x=515.
+    // Emit "תירבע" first, then an unrelated line below, then "Engli" and "42",
+    // so content-stream grouping cannot merge them and layout.rs must reorder the line.
+    let stream_body = b"\
+        BT /F1 11 Tf 515 700 Td <00050004000300020001> Tj ET\n\
+        BT /F1 11 Tf 72 640 Td <00080009> Tj ET\n\
+        BT /F1 11 Tf 450 700 Td <00080009000A000B000C> Tj ET\n\
+        BT /F1 11 Tf 495 700 Td <00060007> Tj ET";
+    let objects = vec![
+        b"<< /Type /Catalog /Lang (he) /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 7 0 R >>"
+            .to_vec(),
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+TestRTL /Encoding /Identity-H /DescendantFonts [5 0 R] /ToUnicode 6 0 R >>".to_vec(),
+        b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+TestRTL /DW 500 >>".to_vec(),
+        stream("", to_unicode),
+        stream("", stream_body),
+    ];
+    let (split_doc, _) = read(&classic_pdf(&objects, "/Root 1 0 R"));
+    let first_para = weavon_core::shared::stringify_blocks(&split_doc.blocks[..1]);
+    assert_eq!(
+        first_para.trim(),
+        "עברית 42 Engli",
+        "out-of-order visual runs reassembled by layout.rs must preserve RTL logical order: {:?}",
+        split_doc.blocks
+    );
+}

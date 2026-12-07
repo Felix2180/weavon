@@ -87,6 +87,9 @@ pub(crate) struct TextRun {
     pub(crate) mcid: Option<i64>,
     /// `true` inside a `/Artifact` sequence.
     pub(crate) is_artifact: bool,
+    /// `true` once RTL visual-to-logical normalization has ordered this run
+    /// within its baseline segment, preventing double reversal in layout.
+    pub(crate) rtl_ordered: bool,
 }
 
 /// A horizontal or vertical vector rule in page space.
@@ -229,6 +232,18 @@ pub(crate) fn interpret(
     budget: &mut Budget,
     page: &Page,
 ) -> Result<PageContent> {
+    interpret_with_dir(document, cache, budget, page, false)
+}
+
+/// Runs the content streams of a page, using `doc_is_rtl` (from catalog
+/// `/Lang`) when resolving mixed RTL + LTR lines.
+pub(crate) fn interpret_with_dir(
+    document: &mut Document<'_>,
+    cache: &mut ResourceCache,
+    budget: &mut Budget,
+    page: &Page,
+    doc_is_rtl: bool,
+) -> Result<PageContent> {
     let mut interpreter = Interpreter {
         document,
         cache,
@@ -267,7 +282,12 @@ pub(crate) fn interpret(
         }
     }
     interpreter.run(&data, &page.resources, 0)?;
-    normalize_rtl_runs(&mut interpreter.out.runs, &interpreter.run_actual_ranges);
+    normalize_rtl_runs(
+        &mut interpreter.out.runs,
+        &interpreter.run_actual_ranges,
+        page.media_box,
+        doc_is_rtl,
+    );
     Ok(interpreter.out)
 }
 
@@ -675,6 +695,7 @@ impl Interpreter<'_, '_> {
             monospace: false,
             mcid: frame.mcid.or_else(|| self.mcid()),
             is_artifact: frame.artifact || self.is_artifact(),
+            rtl_ordered: false,
         };
         self.push_run(run, true);
     }
@@ -827,6 +848,7 @@ impl Interpreter<'_, '_> {
             monospace: font.monospace,
             mcid: self.mcid(),
             is_artifact: self.is_artifact(),
+            rtl_ordered: false,
         };
         self.push_run(run, from_actual_text);
     }
@@ -1185,7 +1207,34 @@ fn is_combining_mark(c: char) -> bool {
     )
 }
 
-fn is_strong_rtl(c: char) -> bool {
+/// Returns `true` when a BCP 47 language tag names a right-to-left language.
+pub(crate) fn is_rtl_lang(lang: &str) -> bool {
+    let primary = lang
+        .trim()
+        .split(['-', '_'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        primary.as_str(),
+        "ar" | "he"
+            | "iw"
+            | "fa"
+            | "ur"
+            | "yi"
+            | "ji"
+            | "ps"
+            | "sd"
+            | "ug"
+            | "dv"
+            | "syr"
+            | "ckb"
+            | "azb"
+            | "pnb"
+    )
+}
+
+pub(crate) fn is_strong_rtl(c: char) -> bool {
     if is_combining_mark(c)
         || matches!(
             c,
@@ -1209,11 +1258,11 @@ fn is_strong_rtl(c: char) -> bool {
     )
 }
 
-fn is_digit_char(c: char) -> bool {
+pub(crate) fn is_digit_char(c: char) -> bool {
     c.is_ascii_digit() || matches!(c, '\u{0660}'..='\u{0669}' | '\u{06F0}'..='\u{06F9}')
 }
 
-fn is_strong_ltr(c: char) -> bool {
+pub(crate) fn is_strong_ltr(c: char) -> bool {
     c.is_alphabetic() && !is_strong_rtl(c) && !is_combining_mark(c)
 }
 
@@ -1269,12 +1318,20 @@ enum BidiClass {
 /// their base characters and preserving embedded LTR words and numbers.
 #[cfg(test)]
 fn visual_rtl_to_logical(text: &str) -> String {
-    visual_rtl_to_logical_with_actual(text, &[])
+    visual_rtl_to_logical_with_base(text, &[], false)
 }
 
 fn visual_rtl_to_logical_with_actual(
     text: &str,
     actual_ranges: &[std::ops::Range<usize>],
+) -> String {
+    visual_rtl_to_logical_with_base(text, actual_ranges, false)
+}
+
+fn visual_rtl_to_logical_with_base(
+    text: &str,
+    actual_ranges: &[std::ops::Range<usize>],
+    rtl_base: bool,
 ) -> String {
     if !text.chars().any(is_strong_rtl) {
         return text.to_owned();
@@ -1393,37 +1450,75 @@ fn visual_rtl_to_logical_with_actual(
 
     let has_ltr = tokens.iter().any(|(c, _)| *c == BidiClass::Ltr);
     let mut out = String::with_capacity(text.len());
-    let mut i = 0usize;
-    while i < tokens.len() {
-        // Pure-RTL run (no strong LTR anywhere): keep outer whitespace in place
-        // and reverse the full interior span (including outer punctuation like `.`).
-        if !has_ltr && i == 0 {
-            let leading_ws = text.bytes().take_while(|b| b.is_ascii_whitespace()).count();
-            let trailing_ws = text
-                .get(leading_ws..)
-                .unwrap_or("")
-                .bytes()
-                .rev()
-                .take_while(|b| b.is_ascii_whitespace())
-                .count();
-            let core_end = text.len().saturating_sub(trailing_ws);
-            if leading_ws > 0 || trailing_ws > 0 {
-                out.push_str(text.get(..leading_ws).unwrap_or(""));
-                if leading_ws < core_end {
-                    let core = text.get(leading_ws..core_end).unwrap_or("");
-                    if actual_ranges.is_empty() {
-                        out.push_str(&visual_rtl_to_logical_with_actual(core, &[]));
-                    } else {
-                        let shifted = slice_actual_ranges(actual_ranges, leading_ws, core_end);
-                        out.push_str(&visual_rtl_to_logical_with_actual(core, &shifted));
-                    }
+    if rtl_base || !has_ltr {
+        let leading_ws = text.bytes().take_while(|b| b.is_ascii_whitespace()).count();
+        let trailing_ws = text
+            .get(leading_ws..)
+            .unwrap_or("")
+            .bytes()
+            .rev()
+            .take_while(|b| b.is_ascii_whitespace())
+            .count();
+        let core_end = text.len().saturating_sub(trailing_ws);
+        if leading_ws > 0 || trailing_ws > 0 {
+            out.push_str(text.get(..leading_ws).unwrap_or(""));
+            if leading_ws < core_end {
+                let core = text.get(leading_ws..core_end).unwrap_or("");
+                if actual_ranges.is_empty() {
+                    out.push_str(&visual_rtl_to_logical_with_base(core, &[], rtl_base));
+                } else {
+                    let shifted = slice_actual_ranges(actual_ranges, leading_ws, core_end);
+                    out.push_str(&visual_rtl_to_logical_with_base(core, &shifted, rtl_base));
                 }
-                out.push_str(text.get(core_end..).unwrap_or(""));
-                return out;
             }
+            out.push_str(text.get(core_end..).unwrap_or(""));
+            return out;
+        }
+        if !has_ltr {
             emit_reversed_rtl_span(&tokens, &mut out);
             return out;
         }
+        // Mixed RTL + LTR in an RTL-base visual line: group contiguous LTR
+        // tokens (including numbers/neutrals strictly between two LTR tokens),
+        // then reverse the groups so RTL comes first while LTR sub-sequences
+        // stay forward.
+        let mut groups: Vec<(bool, std::ops::Range<usize>)> = Vec::new();
+        let mut idx = 0usize;
+        while idx < tokens.len() {
+            if tokens[idx].0 == BidiClass::Ltr {
+                let mut end = idx + 1;
+                let mut scan = idx + 1;
+                while let Some((cls, _)) = tokens.get(scan) {
+                    if *cls == BidiClass::Rtl {
+                        break;
+                    }
+                    if *cls == BidiClass::Ltr {
+                        end = scan + 1;
+                    }
+                    scan += 1;
+                }
+                groups.push((true, idx..end));
+                idx = end;
+            } else {
+                groups.push((false, idx..idx + 1));
+                idx += 1;
+            }
+        }
+        for (is_ltr_group, range) in groups.into_iter().rev() {
+            if is_ltr_group {
+                for (_, list) in tokens.get(range).unwrap_or_default() {
+                    for (cluster, _) in list {
+                        out.push_str(cluster);
+                    }
+                }
+            } else {
+                emit_reversed_rtl_span(tokens.get(range).unwrap_or_default(), &mut out);
+            }
+        }
+        return out;
+    }
+    let mut i = 0usize;
+    while i < tokens.len() {
         if tokens.get(i).is_some_and(|t| t.0 == BidiClass::Rtl) {
             // Extend through neutral/digit tokens as long as another Rtl token follows
             // without any intervening Ltr token.
@@ -1480,10 +1575,149 @@ fn emit_reversed_rtl_span(tokens: &[(BidiClass, Vec<(String, bool)>)], out: &mut
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StrongDir {
+    Ltr,
+    Rtl,
+}
+
+/// Decides whether a visual left-to-right horizontal segment containing strong
+/// RTL text has an RTL paragraph base direction (as opposed to an LTR line
+/// with an embedded RTL phrase such as `"Hello עברית world"`).
+pub(crate) fn segment_is_rtl_base(runs: &[&TextRun], page_box: [f64; 4], doc_is_rtl: bool) -> bool {
+    let mut first_strong: Option<StrongDir> = None;
+    let mut last_strong: Option<StrongDir> = None;
+    let mut rtl_chars = 0usize;
+    let mut ltr_chars = 0usize;
+    let mut seen_ltr = false;
+    let mut seen_digit_after_ltr = false;
+    let mut has_middle_num = false;
+
+    for run in runs {
+        for c in run.text.chars() {
+            if is_strong_rtl(c) {
+                rtl_chars += 1;
+                if first_strong.is_none() {
+                    first_strong = Some(StrongDir::Rtl);
+                }
+                last_strong = Some(StrongDir::Rtl);
+                if seen_digit_after_ltr {
+                    has_middle_num = true;
+                }
+            } else if is_strong_ltr(c) {
+                ltr_chars += 1;
+                if first_strong.is_none() {
+                    first_strong = Some(StrongDir::Ltr);
+                }
+                last_strong = Some(StrongDir::Ltr);
+                seen_ltr = true;
+            } else if is_digit_char(c) && seen_ltr && !has_middle_num {
+                seen_digit_after_ltr = true;
+            }
+        }
+    }
+    if rtl_chars == 0 {
+        return false;
+    }
+    match (first_strong, last_strong) {
+        (Some(StrongDir::Rtl), Some(StrongDir::Rtl)) => true,
+        (Some(StrongDir::Ltr), Some(StrongDir::Ltr)) => false,
+        _ => {
+            if doc_is_rtl {
+                return true;
+            }
+            let size = runs
+                .iter()
+                .map(|r| r.font_size)
+                .fold(0.0f64, f64::max)
+                .max(1.0);
+            let page_w = (page_box[2] - page_box[0]).max(0.0);
+            if page_w > 0.0 {
+                let seg_x0 = runs.first().map_or(0.0, |r| r.x);
+                let seg_x1 = runs.last().map_or(0.0, |r| r.end_x.max(r.x));
+                let seg_w = (seg_x1 - seg_x0).max(0.0);
+                let left_gap = (seg_x0 - page_box[0]).max(0.0);
+                let right_gap = (page_box[2] - seg_x1).max(0.0);
+                if seg_w < page_w * 0.78 {
+                    if right_gap + 2.0 * size < left_gap {
+                        return true;
+                    }
+                    if left_gap + 2.0 * size < right_gap {
+                        return false;
+                    }
+                }
+            }
+            if first_strong == Some(StrongDir::Ltr)
+                && last_strong == Some(StrongDir::Rtl)
+                && has_middle_num
+            {
+                return true;
+            }
+            rtl_chars >= ltr_chars
+        }
+    }
+}
+
+/// Partitions a visual left-to-right slice of runs on an RTL-base line into
+/// logical reordering groups: contiguous strong-LTR runs (including neutral or
+/// numeric runs strictly between two strong-LTR runs) form one forward group,
+/// while every other run is a singleton group.
+pub(crate) fn rtl_visual_groups(runs: &[&TextRun]) -> Vec<std::ops::Range<usize>> {
+    let mut groups = Vec::with_capacity(runs.len());
+    let mut idx = 0usize;
+    while idx < runs.len() {
+        let is_ltr_only =
+            |r: &TextRun| r.text.chars().any(is_strong_ltr) && !r.text.chars().any(is_strong_rtl);
+        if is_ltr_only(runs[idx]) {
+            let mut end = idx + 1;
+            let mut scan = idx + 1;
+            while let Some(curr) = runs.get(scan) {
+                if curr.text.chars().any(is_strong_rtl) {
+                    break;
+                }
+                if curr.text.chars().any(is_strong_ltr) {
+                    end = scan + 1;
+                }
+                scan += 1;
+            }
+            groups.push(idx..end);
+            idx = end;
+        } else {
+            groups.push(idx..idx + 1);
+            idx += 1;
+        }
+    }
+    groups
+}
+
+/// Swaps outer leading/trailing ASCII whitespace around `core` when reversing
+/// an RTL-level run between visual and logical order.
+fn rebuild_with_swapped_ws(raw: &str, core: &str) -> String {
+    let lead = raw.starts_with(char::is_whitespace);
+    let trail = raw.ends_with(char::is_whitespace);
+    let mut rebuilt = String::with_capacity(raw.len());
+    if trail && !core.is_empty() {
+        rebuilt.push(' ');
+    }
+    rebuilt.push_str(core);
+    if lead && !core.is_empty() {
+        rebuilt.push(' ');
+    }
+    if core.is_empty() && (lead || trail) {
+        rebuilt.push(' ');
+    }
+    rebuilt
+}
+
 /// Reorders visual-order RTL text runs extracted from PDF content streams back
-/// into logical Unicode order (both within each run and across adjacent RTL
-/// runs on the same baseline with the same marked-content context).
-fn normalize_rtl_runs(runs: &mut [TextRun], actual_ranges: &[Vec<std::ops::Range<usize>>]) {
+/// into logical Unicode order (both within each run and across adjacent runs
+/// on the same baseline with the same marked-content context).
+fn normalize_rtl_runs(
+    runs: &mut [TextRun],
+    actual_ranges: &[Vec<std::ops::Range<usize>>],
+    page_box: [f64; 4],
+    doc_is_rtl: bool,
+) {
     if !runs.iter().any(|run| run.text.chars().any(is_strong_rtl)) {
         return;
     }
@@ -1503,116 +1737,223 @@ fn normalize_rtl_runs(runs: &mut [TextRun], actual_ranges: &[Vec<std::ops::Range
                 break;
             }
         }
-        let Some(line) = runs.get_mut(line_start..line_end) else {
-            break;
-        };
-        let line_actual = actual_ranges.get(line_start..line_end);
-        let mut idx = 0usize;
-        while idx < line.len() {
-            if !line
-                .get(idx)
-                .is_some_and(|r| r.text.chars().any(is_strong_rtl))
-            {
-                idx += 1;
+        // Split each baseline into contiguous horizontal segments so wide
+        // column/table gaps are never reordered across cells.
+        let mut seg_start = line_start;
+        while seg_start < line_end {
+            let mut seg_end = seg_start + 1;
+            while seg_end < line_end {
+                let prev = &runs[seg_end - 1];
+                let curr = &runs[seg_end];
+                let size = prev.font_size.max(curr.font_size).max(0.1);
+                if curr.x + 0.5 < prev.x || curr.x - prev.end_x >= 2.5 * size {
+                    break;
+                }
+                seg_end += 1;
+            }
+            let has_rtl = runs[seg_start..seg_end]
+                .iter()
+                .any(|r| r.text.chars().any(is_strong_rtl));
+            if !has_rtl {
+                seg_start = seg_end;
                 continue;
             }
-            // Find maximal contiguous slice of RTL runs (with optional whitespace-only
-            // separator runs between them) in non-decreasing visual x order.
-            let mut end = idx + 1;
-            let mut scan = idx + 1;
-            while let (Some(prev), Some(curr)) = (line.get(scan - 1), line.get(scan)) {
-                if curr.x + 0.5 < prev.x {
-                    break;
-                }
-                let has_rtl = curr.text.chars().any(is_strong_rtl);
-                let has_ltr = curr.text.chars().any(is_strong_ltr);
-                let is_ws = curr.text.trim().is_empty();
-                if has_rtl && !has_ltr {
-                    end = scan + 1;
-                    scan += 1;
-                } else if is_ws {
-                    scan += 1;
+            let rtl_base = {
+                let refs: Vec<&TextRun> = runs[seg_start..seg_end].iter().collect();
+                segment_is_rtl_base(&refs, page_box, doc_is_rtl)
+            };
+            let seg = &mut runs[seg_start..seg_end];
+            let seg_actual = actual_ranges.get(seg_start..seg_end);
+            if rtl_base {
+                if seg.len() == 1 {
+                    let ranges = seg_actual
+                        .and_then(|sa| sa.first())
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    seg[0].text = visual_rtl_to_logical_with_base(&seg[0].text, ranges, true);
+                    seg[0].rtl_ordered = true;
                 } else {
-                    break;
-                }
-            }
-            if end - idx >= 2
-                && !line
-                    .get(idx)
-                    .is_some_and(|r| r.text.chars().any(is_strong_ltr))
-            {
-                // Capture original visual widths and inter-run gaps so logical
-                // ordering preserves the bounding box and exact run spacing.
-                if let Some(slice) = line.get_mut(idx..end) {
-                    let start_x = slice.first().map_or(0.0, |r| r.x);
-                    let widths: Vec<f64> = slice.iter().map(|r| (r.end_x - r.x).max(0.0)).collect();
-                    let gaps: Vec<f64> = slice
+                    let groups = {
+                        let refs: Vec<&TextRun> = seg.iter().collect();
+                        rtl_visual_groups(&refs)
+                    };
+                    let start_x = seg.first().map_or(0.0, |r| r.x);
+                    let widths: Vec<f64> = seg.iter().map(|r| (r.end_x - r.x).max(0.0)).collect();
+                    let gaps: Vec<f64> = seg
                         .windows(2)
                         .filter_map(|pair| match pair {
                             [a, b] => Some((b.x - a.end_x).max(0.0)),
                             _ => None,
                         })
                         .collect();
-                    for (offset, run) in slice.iter_mut().enumerate() {
-                        let ranges = line_actual
-                            .and_then(|la| la.get(idx + offset))
-                            .map(Vec::as_slice)
-                            .unwrap_or(&[]);
-                        let lead = run.text.starts_with(char::is_whitespace);
-                        let trail = run.text.ends_with(char::is_whitespace);
-                        let trimmed_start = run.text.trim_start();
-                        let trim_left = run.text.len() - trimmed_start.len();
-                        let trimmed = trimmed_start.trim_end();
-                        let trim_right = trim_left + trimmed.len();
-                        let core = if ranges.is_empty() {
-                            visual_rtl_to_logical_with_actual(trimmed, &[])
+
+                    for group in &groups {
+                        if group.len() == 1 {
+                            let i = group.start;
+                            let run = &mut seg[i];
+                            let ranges = seg_actual
+                                .and_then(|sa| sa.get(i))
+                                .map(Vec::as_slice)
+                                .unwrap_or(&[]);
+                            let trimmed_start = run.text.trim_start();
+                            let trim_left = run.text.len() - trimmed_start.len();
+                            let trimmed = trimmed_start.trim_end();
+                            let trim_right = trim_left + trimmed.len();
+                            let core = if trimmed.chars().any(is_strong_rtl) {
+                                if ranges.is_empty() {
+                                    visual_rtl_to_logical_with_base(trimmed, &[], true)
+                                } else {
+                                    let shifted =
+                                        slice_actual_ranges(ranges, trim_left, trim_right);
+                                    visual_rtl_to_logical_with_base(trimmed, &shifted, true)
+                                }
+                            } else {
+                                trimmed.to_owned()
+                            };
+                            run.text = rebuild_with_swapped_ws(&run.text, &core);
                         } else {
-                            let shifted = slice_actual_ranges(ranges, trim_left, trim_right);
-                            visual_rtl_to_logical_with_actual(trimmed, &shifted)
-                        };
-                        let mut rebuilt = String::with_capacity(run.text.len());
-                        if trail && !core.is_empty() {
-                            rebuilt.push(' ');
+                            // Keep multi-run LTR phrase order intact; swap only outer
+                            // leading/trailing spaces of the whole group.
+                            let first_lead = seg[group.start].text.starts_with(char::is_whitespace);
+                            let last_trail = seg[group.end - 1].text.ends_with(char::is_whitespace);
+                            if first_lead != last_trail {
+                                if first_lead {
+                                    let trimmed = seg[group.start].text.trim_start().to_owned();
+                                    seg[group.start].text = trimmed;
+                                } else {
+                                    seg[group.start].text.insert(0, ' ');
+                                }
+                                if last_trail {
+                                    let trimmed = seg[group.end - 1].text.trim_end().to_owned();
+                                    seg[group.end - 1].text = trimmed;
+                                } else {
+                                    seg[group.end - 1].text.push(' ');
+                                }
+                            }
                         }
-                        rebuilt.push_str(&core);
-                        if lead && !core.is_empty() {
-                            rebuilt.push(' ');
-                        }
-                        if core.is_empty() && (lead || trail) {
-                            rebuilt.push(' ');
-                        }
-                        run.text = rebuilt;
                     }
-                    slice.reverse();
+
+                    // Build logical index order by reversing the groups while keeping
+                    // each group's internal order intact.
+                    let mut order: Vec<usize> = Vec::with_capacity(seg.len());
+                    for group in groups.into_iter().rev() {
+                        order.extend(group);
+                    }
+                    let orig_runs: Vec<TextRun> = seg.to_vec();
                     let mut cursor = start_x;
-                    for (k, run) in slice.iter_mut().enumerate() {
-                        let w = widths
-                            .len()
-                            .checked_sub(1 + k)
-                            .and_then(|j| widths.get(j).copied())
-                            .unwrap_or(0.0);
-                        run.x = cursor;
-                        run.end_x = cursor + w;
-                        cursor = run.end_x;
-                        if let Some(g) = gaps
-                            .len()
-                            .checked_sub(1 + k)
-                            .and_then(|j| gaps.get(j).copied())
-                        {
-                            cursor += g;
+                    for (pos, &orig_idx) in order.iter().enumerate() {
+                        let mut r = orig_runs[orig_idx].clone();
+                        let w = widths[orig_idx];
+                        r.x = cursor;
+                        r.end_x = cursor + w;
+                        r.rtl_ordered = true;
+                        cursor = r.end_x;
+                        if let Some(&next_orig) = order.get(pos + 1) {
+                            let lo = orig_idx.min(next_orig);
+                            if let Some(&g) = gaps.get(lo) {
+                                cursor += g;
+                            }
                         }
+                        seg[pos] = r;
                     }
                 }
-            } else if let Some(slice) = line.get_mut(idx..end) {
-                for (offset, run) in slice.iter_mut().enumerate() {
-                    let ranges = line_actual
-                        .and_then(|la| la.get(idx + offset))
-                        .map(Vec::as_slice)
-                        .unwrap_or(&[]);
-                    run.text = visual_rtl_to_logical_with_actual(&run.text, ranges);
+            } else {
+                // LTR-base line with embedded RTL span(s): reverse only contiguous
+                // pure-RTL run slices and convert individual RTL runs in place.
+                let mut idx = 0usize;
+                while idx < seg.len() {
+                    if !seg
+                        .get(idx)
+                        .is_some_and(|r| r.text.chars().any(is_strong_rtl))
+                    {
+                        idx += 1;
+                        continue;
+                    }
+                    let mut end = idx + 1;
+                    let mut scan = idx + 1;
+                    while let Some(curr) = seg.get(scan) {
+                        let run_has_rtl = curr.text.chars().any(is_strong_rtl);
+                        let run_has_ltr = curr.text.chars().any(is_strong_ltr);
+                        let is_ws = curr.text.trim().is_empty();
+                        if run_has_rtl && !run_has_ltr {
+                            end = scan + 1;
+                            scan += 1;
+                        } else if is_ws {
+                            scan += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if end - idx >= 2
+                        && !seg
+                            .get(idx)
+                            .is_some_and(|r| r.text.chars().any(is_strong_ltr))
+                    {
+                        if let Some(slice) = seg.get_mut(idx..end) {
+                            let start_x = slice.first().map_or(0.0, |r| r.x);
+                            let widths: Vec<f64> =
+                                slice.iter().map(|r| (r.end_x - r.x).max(0.0)).collect();
+                            let gaps: Vec<f64> = slice
+                                .windows(2)
+                                .filter_map(|pair| match pair {
+                                    [a, b] => Some((b.x - a.end_x).max(0.0)),
+                                    _ => None,
+                                })
+                                .collect();
+                            for (offset, run) in slice.iter_mut().enumerate() {
+                                let ranges = seg_actual
+                                    .and_then(|la| la.get(idx + offset))
+                                    .map(Vec::as_slice)
+                                    .unwrap_or(&[]);
+                                let trimmed_start = run.text.trim_start();
+                                let trim_left = run.text.len() - trimmed_start.len();
+                                let trimmed = trimmed_start.trim_end();
+                                let trim_right = trim_left + trimmed.len();
+                                let core = if ranges.is_empty() {
+                                    visual_rtl_to_logical_with_actual(trimmed, &[])
+                                } else {
+                                    let shifted =
+                                        slice_actual_ranges(ranges, trim_left, trim_right);
+                                    visual_rtl_to_logical_with_actual(trimmed, &shifted)
+                                };
+                                run.text = rebuild_with_swapped_ws(&run.text, &core);
+                            }
+                            slice.reverse();
+                            let mut cursor = start_x;
+                            for (k, run) in slice.iter_mut().enumerate() {
+                                let w = widths
+                                    .len()
+                                    .checked_sub(1 + k)
+                                    .and_then(|j| widths.get(j).copied())
+                                    .unwrap_or(0.0);
+                                run.x = cursor;
+                                run.end_x = cursor + w;
+                                cursor = run.end_x;
+                                if let Some(g) = gaps
+                                    .len()
+                                    .checked_sub(1 + k)
+                                    .and_then(|j| gaps.get(j).copied())
+                                {
+                                    cursor += g;
+                                }
+                            }
+                        }
+                    } else if let Some(slice) = seg.get_mut(idx..end) {
+                        for (offset, run) in slice.iter_mut().enumerate() {
+                            let ranges = seg_actual
+                                .and_then(|la| la.get(idx + offset))
+                                .map(Vec::as_slice)
+                                .unwrap_or(&[]);
+                            run.text = visual_rtl_to_logical_with_actual(&run.text, ranges);
+                        }
+                    }
+                    idx = end;
+                }
+                for run in seg.iter_mut() {
+                    run.rtl_ordered = true;
                 }
             }
-            idx = end;
+            seg_start = seg_end;
         }
         line_start = line_end;
     }
@@ -1803,6 +2144,7 @@ mod tests {
                 monospace: false,
                 mcid: Some(0),
                 is_artifact: false,
+                rtl_ordered: false,
             },
             TextRun {
                 text: "ابحرم".into(),
@@ -1815,9 +2157,10 @@ mod tests {
                 monospace: false,
                 mcid: Some(0),
                 is_artifact: false,
+                rtl_ordered: false,
             },
         ];
-        normalize_rtl_runs(&mut runs, &[]);
+        normalize_rtl_runs(&mut runs, &[], [0.0, 0.0, 612.0, 792.0], false);
         assert_eq!(runs[0].text, "مرحبا");
         assert!(runs[0].bold);
         assert_eq!(runs[1].text, "بالعالم");
@@ -1854,8 +2197,14 @@ mod tests {
             monospace: false,
             mcid: Some(0),
             is_artifact: false,
+            rtl_ordered: false,
         }];
-        normalize_rtl_runs(&mut raw_runs, &[Vec::new()]);
+        normalize_rtl_runs(
+            &mut raw_runs,
+            &[Vec::new()],
+            [0.0, 0.0, 612.0, 792.0],
+            false,
+        );
         assert_eq!(raw_runs[0].text, "(نص بين قوسين)");
 
         let actual_text = ")نيسوق نيب صن(";
@@ -1871,8 +2220,14 @@ mod tests {
             monospace: false,
             mcid: Some(0),
             is_artifact: false,
+            rtl_ordered: false,
         }];
-        normalize_rtl_runs(&mut actual_runs, &actual_ranges);
+        normalize_rtl_runs(
+            &mut actual_runs,
+            &actual_ranges,
+            [0.0, 0.0, 612.0, 792.0],
+            false,
+        );
         assert_eq!(actual_runs[0].text, "(نص بين قوسين)");
     }
 }

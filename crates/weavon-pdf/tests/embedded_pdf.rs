@@ -524,18 +524,28 @@ fn an_untitled_pdf_ua_document_gets_a_title() {
     };
     let cases = [
         (
+            vec![para("Body first."), header(1, "a", "First heading")],
+            "First heading",
+            true,
+        ),
+        (
             vec![para("Body first."), header(2, "a", "First heading")],
             "First heading",
+            false,
         ),
-        (vec![para("No heading at all.")], "Untitled"),
+        (vec![para("No heading at all.")], "Untitled", true),
     ];
-    for (blocks, expected) in cases {
+    for (blocks, expected, expect_ua) in cases {
         let pdf = render(&doc(&[], blocks));
         check_structure(&pdf);
         let body = text(&pdf);
         assert_eq!(info_title(&body), Some(utf16_hex(expected)), "{expected}");
         assert_eq!(dc_title(&body).as_deref(), Some(expected));
-        assert!(body.contains("<pdfuaid:part>1</pdfuaid:part>"));
+        assert_eq!(
+            body.contains("<pdfuaid:part>1</pdfuaid:part>"),
+            expect_ua,
+            "PDF/UA-1 claim mismatch for {expected}"
+        );
     }
     // Without PDF/UA-1 the engine does not invent a title.
     let options = EmbeddedPdfOptions {
@@ -5144,7 +5154,7 @@ fn column_anchors_land_on_final_page_and_emit_column_x_in_xyz() {
             column_div(&[], vec![para("LeftSideAnchor")]),
             column_div(
                 &[],
-                vec![header(2, "right-col-head", "Right Column Target")],
+                vec![header(1, "right-col-head", "Right Column Target")],
             ),
         ],
     ));
@@ -5278,7 +5288,7 @@ fn columns_row_keeps_siblings_on_same_page_for_tall_image_and_wrapped_heading() 
                 &[("width", "40%")],
                 vec![
                     header(
-                        2,
+                        1,
                         "wrapped-col-h2",
                         "Long Multi Line Wrapped Column Heading Title",
                     ),
@@ -5706,7 +5716,7 @@ fn link_to_columns_wrapper_targets_the_page_where_columns_start() {
             column_div(
                 &[("width", "40%")],
                 vec![header(
-                    2,
+                    1,
                     "left-h",
                     "LeftTitle long wrapped heading words more lots of words another line",
                 )],
@@ -10237,4 +10247,433 @@ fn rtl_paragraph_preserves_base_dir_across_page_width_rewrap() {
         last_line_min_x > 100.0,
         "expected short final line on page 2 to stay right-aligned (RTL base_dir), got min_x={last_line_min_x}, tds={page2_body_tds:?}"
     );
+}
+
+#[test]
+fn flex_display_none_omits_hidden_items_in_row_and_column_layouts() {
+    // 1. Row flex (default align-items: stretch + nowrap) and wrap + flex-start:
+    // `.hide` must produce zero text, zero box/fill, and consume zero width or gap.
+    let css = "\
+        .row { display: flex; gap: 24pt; } \
+        .row-start { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 24pt; } \
+        .col { display: flex; flex-direction: column; row-gap: 40pt; } \
+        .hide { display: none; width: 200pt; border: 2pt solid #ff0000; background: #eeeeee; padding: 12pt; }";
+    let hidden_div = || {
+        Block::div(
+            Attr::new("", vec!["hide".into()], vec![]),
+            vec![para("Hidden")],
+        )
+    };
+    let visible_div = |label: &str| Block::div(Attr::default(), vec![para(label)]);
+
+    let document = doc(
+        &[("pdf-css", meta_text(css))],
+        vec![
+            Block::div(
+                Attr::new("", vec!["row".into()], vec![]),
+                vec![hidden_div(), visible_div("VisibleRowStretch")],
+            ),
+            Block::div(
+                Attr::new("", vec!["row-start".into()], vec![]),
+                vec![hidden_div(), visible_div("VisibleRowWrap")],
+            ),
+            Block::div(
+                Attr::new("", vec!["col".into()], vec![]),
+                vec![hidden_div(), visible_div("VisibleCol")],
+            ),
+        ],
+    );
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+    check_structure(&pdf);
+
+    let parsed = weavon_pdf::read_pdf(
+        &pdf,
+        &weavon_core::ReaderOptions::default(),
+        &mut Context::pure(),
+    )
+    .unwrap();
+    let flat = weavon_core::shared::stringify_blocks(&parsed.blocks);
+    assert!(
+        !flat.contains("Hidden"),
+        "display:none flex item text must not appear: {flat:?}"
+    );
+    assert!(flat.contains("VisibleRowStretch"), "{flat:?}");
+    assert!(flat.contains("VisibleRowWrap"), "{flat:?}");
+    assert!(flat.contains("VisibleCol"), "{flat:?}");
+
+    // Verify `VisibleRowStretch` starts at the left margin (~72pt), proving the
+    // hidden 200pt flex sibling consumed neither width nor column gap, and no
+    // red stroke color from `.hide` was painted.
+    let streams = content_streams(&pdf);
+    let page1 = &streams[0];
+    assert!(
+        !page1.contains("1 0 0 RG"),
+        "hidden flex item border must not be drawn:\n{page1}"
+    );
+    let (row_x, row_y) =
+        page_space_text_xy(page1, "(VisibleRowStretch) Tj").expect("VisibleRowStretch position");
+    assert!(
+        (row_x - 72.0).abs() < 4.0,
+        "VisibleRowStretch should start at left margin ~72pt, got x={row_x}"
+    );
+    let (wrap_x, wrap_y) =
+        page_space_text_xy(page1, "(VisibleRowWrap) Tj").expect("VisibleRowWrap position");
+    assert!(
+        (wrap_x - 72.0).abs() < 4.0,
+        "VisibleRowWrap should start at left margin ~72pt, got x={wrap_x}"
+    );
+    let (col_x, col_y) = page_space_text_xy(page1, "(VisibleCol) Tj").expect("VisibleCol position");
+    assert!(
+        (col_x - 72.0).abs() < 4.0,
+        "VisibleCol should start at left margin ~72pt, got x={col_x}"
+    );
+    // In column flex, a hidden first child must not insert the 40pt row-gap
+    // before the first visible child.
+    let row_to_wrap = row_y - wrap_y;
+    let wrap_to_col = wrap_y - col_y;
+    assert!(
+        (wrap_to_col - row_to_wrap).abs() < 8.0,
+        "hidden column flex child must not add 40pt row-gap: row_to_wrap={row_to_wrap}, wrap_to_col={wrap_to_col}"
+    );
+}
+
+/// Builds a minimal synthetic `sbix`-only SFNT font file (no `glyf`/`loca`)
+/// mapping U+1F469 to glyph 1, portable across macOS, Linux, and Windows CI.
+fn synthetic_sbix_only_font() -> Vec<u8> {
+    let mut head = vec![0u8; 54];
+    head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+    head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+    head[50..52].copy_from_slice(&1u16.to_be_bytes());
+
+    let mut hhea = vec![0u8; 36];
+    hhea[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    hhea[4..6].copy_from_slice(&800i16.to_be_bytes());
+    hhea[6..8].copy_from_slice(&(-200i16).to_be_bytes());
+    hhea[34..36].copy_from_slice(&2u16.to_be_bytes());
+
+    let mut maxp = vec![0u8; 32];
+    maxp[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    maxp[4..6].copy_from_slice(&2u16.to_be_bytes());
+
+    let mut hmtx = Vec::new();
+    for adv in [800u16, 1000u16] {
+        hmtx.extend_from_slice(&adv.to_be_bytes());
+        hmtx.extend_from_slice(&0i16.to_be_bytes());
+    }
+
+    // Minimal cmap format 12 mapping U+1F469..=U+1F469 -> glyph 1.
+    let mut cmap = Vec::new();
+    cmap.extend_from_slice(&0u16.to_be_bytes()); // version
+    cmap.extend_from_slice(&1u16.to_be_bytes()); // numTables
+    cmap.extend_from_slice(&0u16.to_be_bytes()); // platformID = Unicode
+    cmap.extend_from_slice(&4u16.to_be_bytes()); // encodingID = full repertoire
+    cmap.extend_from_slice(&12u32.to_be_bytes()); // offset
+    cmap.extend_from_slice(&12u16.to_be_bytes()); // format 12
+    cmap.extend_from_slice(&0u16.to_be_bytes()); // reserved
+    cmap.extend_from_slice(&28u32.to_be_bytes()); // length
+    cmap.extend_from_slice(&0u32.to_be_bytes()); // language
+    cmap.extend_from_slice(&1u32.to_be_bytes()); // numGroups
+    cmap.extend_from_slice(&0x1F469u32.to_be_bytes()); // startCharCode
+    cmap.extend_from_slice(&0x1F469u32.to_be_bytes()); // endCharCode
+    cmap.extend_from_slice(&1u32.to_be_bytes()); // startGlyphID
+
+    let tables: Vec<([u8; 4], Vec<u8>)> = vec![
+        (*b"cmap", cmap),
+        (*b"head", head),
+        (*b"hhea", hhea),
+        (*b"hmtx", hmtx),
+        (*b"maxp", maxp),
+        (*b"sbix", vec![0u8; 16]),
+    ];
+    let n = tables.len() as u16;
+    let mut out = Vec::new();
+    out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    out.extend_from_slice(&n.to_be_bytes());
+    out.extend_from_slice(&64u16.to_be_bytes());
+    out.extend_from_slice(&2u16.to_be_bytes());
+    out.extend_from_slice(&32u16.to_be_bytes());
+    let mut offset = 12usize + 16 * tables.len();
+    for (tag, data) in &tables {
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(&(offset as u32).to_be_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        offset += (data.len() + 3) & !3;
+    }
+    for (_, data) in &tables {
+        out.extend_from_slice(data);
+        while out.len() % 4 != 0 {
+            out.push(0);
+        }
+    }
+    out
+}
+
+#[test]
+fn explicit_bitmap_only_sbix_font_errors_instead_of_emitting_blank_pdf() {
+    let sbix_font = synthetic_sbix_only_font();
+    for field in ["pdf-font", "mainfont"] {
+        let mut ctx = context_with_files(&[("/fonts/emoji-sbix.ttf", sbix_font.clone())]);
+        let err = write_embedded_pdf(
+            &doc(
+                &[(field, meta_text("/fonts/emoji-sbix.ttf"))],
+                vec![para("\u{1F469}")],
+            ),
+            &EmbeddedPdfOptions::default(),
+            &mut ctx,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("bitmap-only") && err.contains("vector outlines"),
+            "expected actionable bitmap-only error for {field}, got: {err}"
+        );
+        assert!(
+            ctx.diagnostics()
+                .iter()
+                .any(|d| d.code == "E_PDF_FONT_BITMAP_ONLY"),
+            "expected E_PDF_FONT_BITMAP_ONLY for {field}, got: {:?}",
+            codes(&ctx)
+        );
+    }
+
+    // As an automatic font-pack fallback, a bitmap-only font is skipped with
+    // W_PDF_FONT_BITMAP_ONLY rather than silently drawing invisible glyphs.
+    let pack_paths = weavon_pdf::embedded_font_pack_paths("/user-data");
+    let pack_path = pack_paths.first().expect("at least one font pack path");
+    let mut fb_ctx = context_with_files(&[(pack_path.as_str(), sbix_font)]);
+    fb_ctx.state.user_data_dir = Some("/user-data".into());
+    let pdf = write_embedded_pdf(
+        &doc(&[], vec![para("\u{1F469}")]),
+        &EmbeddedPdfOptions::default(),
+        &mut fb_ctx,
+    )
+    .unwrap();
+    check_structure(&pdf);
+    let diag_codes = codes(&fb_ctx);
+    assert!(
+        diag_codes.contains(&"W_PDF_FONT_BITMAP_ONLY".to_owned()),
+        "expected W_PDF_FONT_BITMAP_ONLY on bitmap-only font pack, got: {diag_codes:?}"
+    );
+    assert!(
+        diag_codes.contains(&"W_PDF_GLYPH_MISSING".to_owned()),
+        "skipped bitmap-only pack must fall back to missing-glyph warning rather than silent blank text: {diag_codes:?}"
+    );
+}
+
+#[test]
+fn default_pdf_omits_false_pdfua1_claim_when_ua_checks_fail() {
+    let png_bytes = png(
+        2,
+        2,
+        8,
+        2,
+        &[0, 255, 0, 0, 0, 255, 0, 0, 0, 0, 255, 255, 255, 0],
+        &[],
+    );
+    let bad_ua_doc = doc(
+        &[],
+        vec![
+            header(1, "doc", "Doc"),
+            Block::Para(vec![image("ok.png", "", &[])]),
+            header(4, "skip", "Skip"),
+        ],
+    );
+
+    // 1. Implicit default preset: succeeds cleanly, claims PDF/A-2u, and MUST NOT
+    // stamp `<pdfuaid:part>1</pdfuaid:part>` because figure alt & heading hierarchy fail.
+    let mut default_ctx = media_context(&[("ok.png", &png_bytes)]);
+    let default_pdf = write_embedded_pdf(
+        &bad_ua_doc,
+        &EmbeddedPdfOptions::default(),
+        &mut default_ctx,
+    )
+    .unwrap();
+    check_structure(&default_pdf);
+    let default_body = text(&default_pdf);
+    assert!(
+        default_body.contains("<pdfaid:part>2</pdfaid:part>"),
+        "default PDF should still claim PDF/A-2u"
+    );
+    assert!(
+        !default_body.contains("<pdfuaid:part>1</pdfuaid:part>"),
+        "default PDF must NOT stamp false pdfuaid:part=1 when UA-1 checks fail"
+    );
+    let pdfa_rep =
+        weavon_pdf::check_pdf_compliance(&default_pdf, weavon_pdf::ComplianceStandard::PdfA2u);
+    assert!(pdfa_rep.passed, "{}", pdfa_rep.format_human());
+    let ua_rep =
+        weavon_pdf::check_pdf_compliance(&default_pdf, weavon_pdf::ComplianceStandard::PdfUa1);
+    assert!(!ua_rep.passed);
+
+    // 2. Explicit `--pdf-standard=ua-1`: emits W_PDF_UA_NONCOMPLIANT describing the
+    // failing checks and omits the false `<pdfuaid:part>1</pdfuaid:part>` claim.
+    let mut explicit_ctx = media_context(&[("ok.png", &png_bytes)]);
+    let explicit_opts = EmbeddedPdfOptions {
+        standards: Some(vec![PdfStandard::Ua1]),
+        ..EmbeddedPdfOptions::default()
+    };
+    let explicit_pdf = write_embedded_pdf(&bad_ua_doc, &explicit_opts, &mut explicit_ctx).unwrap();
+    check_structure(&explicit_pdf);
+    assert!(
+        !text(&explicit_pdf).contains("<pdfuaid:part>1</pdfuaid:part>"),
+        "explicit UA-1 must not stamp false pdfuaid:part=1 when checks fail"
+    );
+    let ua_warn = explicit_ctx
+        .diagnostics()
+        .iter()
+        .find(|d| d.code == "W_PDF_UA_NONCOMPLIANT")
+        .expect("expected W_PDF_UA_NONCOMPLIANT diagnostic");
+    assert!(
+        ua_warn.message.contains("pdfua.figure_alt"),
+        "{}",
+        ua_warn.message
+    );
+    assert!(
+        ua_warn.message.contains("pdfua.heading_hierarchy"),
+        "{}",
+        ua_warn.message
+    );
+
+    // 3. Valid UA-1 document still automatically claims PDF/UA-1 and passes all checks.
+    let good_ua_doc = doc(
+        &[],
+        vec![
+            header(1, "doc", "Doc"),
+            Block::Para(vec![image("ok.png", "Red and green test swatch", &[])]),
+            header(2, "sub", "Sub"),
+        ],
+    );
+    let mut good_ctx = media_context(&[("ok.png", &png_bytes)]);
+    let good_pdf =
+        write_embedded_pdf(&good_ua_doc, &EmbeddedPdfOptions::default(), &mut good_ctx).unwrap();
+    assert!(text(&good_pdf).contains("<pdfuaid:part>1</pdfuaid:part>"));
+    let all_rep = weavon_pdf::check_pdf_compliance(&good_pdf, weavon_pdf::ComplianceStandard::All);
+    assert!(all_rep.passed, "{}", all_rep.format_human());
+}
+
+#[test]
+fn assembled_pdf_strips_or_rejects_pdfa_when_imported_pages_violate_pdfa() {
+    // External PDF with unembedded standard Type1 Helvetica AND a `/S /JavaScript`
+    // link annotation on page 1.
+    let stream_body = "BT /F1 12 Tf 72 700 Td (External) Tj ET";
+    let obj4 = format!(
+        "<< /Length {} >>\nstream\n{stream_body}\nendstream",
+        stream_body.len()
+    );
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] /Contents 4 0 R >>",
+        &obj4,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        "<< /Type /Annot /Subtype /Link /Rect [72 690 150 715] /A << /S /JavaScript /JS (app.alert(1)) >> >>",
+    ];
+    let mut ext_pdf = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (idx, obj) in objs.iter().enumerate() {
+        offs.push(ext_pdf.len());
+        ext_pdf.extend_from_slice(format!("{} 0 obj\n{obj}\nendobj\n", idx + 1).as_bytes());
+    }
+    let xref = ext_pdf.len();
+    ext_pdf
+        .extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for off in offs {
+        ext_pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    ext_pdf.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+
+    let body_doc = doc(
+        &[("title", MetaValue::MetaString("Report".into()))],
+        vec![para("Main body.")],
+    );
+
+    // 1. Implicit default preset: strips false PDF/A-2u claim (`pdfaid` and
+    // `GTS_PDFA1`) and emits W_PDF_ASSEMBLY_NON_PDFA.
+    let mut default_ctx = Context::pure();
+    let default_opts = EmbeddedPdfOptions {
+        prepend_pdfs: vec![ext_pdf.clone()],
+        ..EmbeddedPdfOptions::default()
+    };
+    let assembled = write_embedded_pdf(&body_doc, &default_opts, &mut default_ctx).unwrap();
+    check_structure(&assembled);
+    let assembled_text = text(&assembled);
+    assert!(
+        !assembled_text.contains("<pdfaid:part>"),
+        "non-compliant assembled PDF must not claim pdfaid:part"
+    );
+    assert!(
+        !assembled_text.contains("/GTS_PDFA1"),
+        "non-compliant assembled PDF must not stamp /GTS_PDFA1 OutputIntent"
+    );
+    assert!(
+        !assembled_text.contains("<pdfuaid:part>"),
+        "assembled PDF must not claim pdfuaid:part"
+    );
+    let non_pdfa_warn = default_ctx
+        .diagnostics()
+        .iter()
+        .find(|d| d.code == "W_PDF_ASSEMBLY_NON_PDFA")
+        .expect("expected W_PDF_ASSEMBLY_NON_PDFA");
+    assert!(
+        non_pdfa_warn.message.contains("pdfa.fonts_embedded")
+            || non_pdfa_warn.message.contains("pdfa.no_forbidden_actions"),
+        "{}",
+        non_pdfa_warn.message
+    );
+
+    // 2. Explicit `--pdf-standard=a-2u` / `a-2b`: rejects with error and
+    // E_PDF_PDFA_ATTACHMENT_NONCOMPLIANT instead of stamping a false claim.
+    for standard in [PdfStandard::A2u, PdfStandard::A2b] {
+        let mut exp_ctx = Context::pure();
+        let exp_opts = EmbeddedPdfOptions {
+            standards: Some(vec![standard]),
+            append_pdfs: vec![ext_pdf.clone()],
+            ..EmbeddedPdfOptions::default()
+        };
+        let err = write_embedded_pdf(&body_doc, &exp_opts, &mut exp_ctx)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("pdfa.fonts_embedded") || err.contains("pdfa.no_forbidden_actions"),
+            "unexpected error for {standard:?}: {err}"
+        );
+        assert!(
+            exp_ctx
+                .diagnostics()
+                .iter()
+                .any(|d| d.code == "E_PDF_PDFA_ATTACHMENT_NONCOMPLIANT"),
+            "expected E_PDF_PDFA_ATTACHMENT_NONCOMPLIANT for {standard:?}"
+        );
+    }
+
+    // 3. Assembling a PDF/A-2u compliant external PDF keeps the PDF/A-2u claim
+    // and passes `check_pdf_compliance(..., PdfA2u)`.
+    let clean_ext = write_embedded_pdf(
+        &body_doc,
+        &EmbeddedPdfOptions::default(),
+        &mut Context::pure(),
+    )
+    .unwrap();
+    let mut clean_ctx = Context::pure();
+    let clean_opts = EmbeddedPdfOptions {
+        standards: Some(vec![PdfStandard::A2u]),
+        prepend_pdfs: vec![clean_ext],
+        ..EmbeddedPdfOptions::default()
+    };
+    let clean_assembled = write_embedded_pdf(&body_doc, &clean_opts, &mut clean_ctx).unwrap();
+    let clean_body = text(&clean_assembled);
+    assert!(clean_body.contains("<pdfaid:part>2</pdfaid:part>"));
+    assert!(clean_body.contains("/GTS_PDFA1"));
+    let rep =
+        weavon_pdf::check_pdf_compliance(&clean_assembled, weavon_pdf::ComplianceStandard::PdfA2u);
+    assert!(rep.passed, "{}", rep.format_human());
 }

@@ -5610,7 +5610,11 @@ impl<'d> Layout<'d, '_> {
 
         let result = self.tagged("Div", |layout| match direction {
             FlexDirection::Column => {
-                for (idx, child) in children.iter().enumerate() {
+                let visible: Vec<&Block> = children
+                    .iter()
+                    .filter(|child| !layout.is_hidden_block(child))
+                    .collect();
+                for (idx, child) in visible.iter().enumerate() {
                     layout.ctx.check_deadline()?;
                     if idx > 0 {
                         layout.pending_gap = 0.0;
@@ -5637,7 +5641,7 @@ impl<'d> Layout<'d, '_> {
                     }
                     layout.block(child, item_x, item_w, depth + 1)?;
                     if br_after == Some(BreakAfter::Page)
-                        && idx + 1 < children.len()
+                        && idx + 1 < visible.len()
                         && !layout.at_physical_page_top()
                     {
                         layout.new_physical_page()?;
@@ -5734,13 +5738,23 @@ impl<'d> Layout<'d, '_> {
             return Ok(Vec::new());
         }
         if wrap == FlexWrap::Nowrap {
-            return Ok(vec![(0..children.len()).collect()]);
+            let visible: Vec<usize> = (0..children.len())
+                .filter(|&idx| !self.is_hidden_block(&children[idx]))
+                .collect();
+            return Ok(if visible.is_empty() {
+                Vec::new()
+            } else {
+                vec![visible]
+            });
         }
         let mut rows: Vec<Vec<usize>> = Vec::new();
         let mut current: Vec<usize> = Vec::new();
         let mut used_w = 0.0f64;
         for (idx, child) in children.iter().enumerate() {
             self.ctx.check_deadline()?;
+            if self.is_hidden_block(child) {
+                continue;
+            }
             let style = self.flex_item_style(child);
             let explicit_basis = style
                 .flex_basis
@@ -5962,6 +5976,9 @@ impl<'d> Layout<'d, '_> {
             let Some(child) = children.get(idx) else {
                 continue;
             };
+            if self.is_hidden_block(child) {
+                continue;
+            }
             match child {
                 Block::Div(b)
                     if stretch
@@ -5971,6 +5988,9 @@ impl<'d> Layout<'d, '_> {
                 {
                     let (item_attr, item_children) = &**b;
                     let item_style = self.resolve_div_style(item_attr);
+                    if item_style.display == Some(Display::None) {
+                        continue;
+                    }
                     if item_style.display == Some(Display::Flex) {
                         self.tagged("Div", |layout| layout.block(child, item_x, item_w, depth))?;
                     } else {
@@ -6207,10 +6227,15 @@ impl<'d> Layout<'d, '_> {
                         match style.flex_direction {
                             FlexDirection::Column => {
                                 let mut ch = 0.0f64;
-                                for (i, child) in children.iter().enumerate() {
-                                    if i > 0 {
+                                let mut visible_idx = 0usize;
+                                for child in children {
+                                    if self.is_hidden_block(child) {
+                                        continue;
+                                    }
+                                    if visible_idx > 0 {
                                         ch += row_gap;
                                     }
+                                    visible_idx += 1;
                                     let cs = self.flex_item_style(child);
                                     let iw = cs
                                         .width

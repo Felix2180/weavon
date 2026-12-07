@@ -55,6 +55,9 @@ pub enum OutlineFormat {
     TrueType,
     /// Cubic outlines in the `CFF ` or `CFF2` table.
     Cff,
+    /// Bitmap-only glyphs (`sbix`, `CBDT`/`CBLC`, or `EBDT`/`EBLC`) without
+    /// vector `glyf` or `CFF`/`CFF2` outline tables.
+    Bitmap,
 }
 
 /// Receives the segments of a glyph outline, in font units.
@@ -88,6 +91,11 @@ pub(crate) mod tag {
     pub(crate) const NAME: [u8; 4] = *b"name";
     pub(crate) const CFF: [u8; 4] = *b"CFF ";
     pub(crate) const CFF2: [u8; 4] = *b"CFF2";
+    pub(crate) const SBIX: [u8; 4] = *b"sbix";
+    pub(crate) const CBDT: [u8; 4] = *b"CBDT";
+    pub(crate) const CBLC: [u8; 4] = *b"CBLC";
+    pub(crate) const EBDT: [u8; 4] = *b"EBDT";
+    pub(crate) const EBLC: [u8; 4] = *b"EBLC";
     pub(crate) const SFNT: [u8; 4] = *b"sfnt";
     pub(crate) const DSIG: [u8; 4] = *b"DSIG";
 }
@@ -139,6 +147,14 @@ pub(crate) struct FaceIndex {
     pub(crate) max_depth: u8,
     /// The `CFF ` table is CID-keyed: its Top DICT has the `ROS` operator.
     pub(crate) cid_keyed: bool,
+    /// True when the font contains bitmap glyph tables (`sbix`, `CBDT`/`CBLC`,
+    /// or `EBDT`/`EBLC`).
+    pub(crate) has_bitmap: bool,
+    /// True when the font has no usable vector outlines (`glyf`/`CFF`/`CFF2`)
+    /// and relies on bitmap strikes (for example `sbix` or `CBDT`/`CBLC` emoji
+    /// fonts, including `sbix` fonts whose `glyf` table holds only empty or
+    /// degenerate dummy contours).
+    pub(crate) bitmap_only: bool,
 }
 
 /// A parsed font that borrows its bytes.
@@ -554,6 +570,72 @@ fn cmap_lookup(sub: &[u8], format: u16, code: u32) -> Option<u16> {
     }
 }
 
+/// Returns `true` when `gid` in a TrueType `glyf` table has a real vector
+/// outline (a composite glyph, or a simple glyph with at least one contour of
+/// three or more points). Color bitmap fonts such as Apple Color Emoji store
+/// 1-point dummy contours in `glyf` solely to provide bounding boxes for
+/// `sbix` strikes; those return `false`.
+fn glyf_has_vector_outline(data: &[u8], loca: Span, glyf: Span, loca_long: bool, gid: u16) -> bool {
+    let loca_bytes = data
+        .get(loca.off..loca.off.saturating_add(loca.len))
+        .unwrap_or_default();
+    let glyf_bytes = data
+        .get(glyf.off..glyf.off.saturating_add(glyf.len))
+        .unwrap_or_default();
+    let i = usize::from(gid);
+    let (start, end) = if loca_long {
+        (
+            u32_at(loca_bytes, 4 * i).and_then(|v| usize::try_from(v).ok()),
+            u32_at(loca_bytes, 4 * i + 4).and_then(|v| usize::try_from(v).ok()),
+        )
+    } else {
+        (
+            u16_at(loca_bytes, 2 * i).map(|v| 2 * usize::from(v)),
+            u16_at(loca_bytes, 2 * i + 2).map(|v| 2 * usize::from(v)),
+        )
+    };
+    let (Some(start), Some(end)) = (start, end) else {
+        return false;
+    };
+    if start >= end {
+        return false;
+    }
+    let Some(glyph) = glyf_bytes.get(start..end) else {
+        return false;
+    };
+    if glyph.len() < 10 {
+        return false;
+    }
+    let Some(n_contours) = i16_at(glyph, 0) else {
+        return false;
+    };
+    if n_contours < 0 {
+        return true;
+    }
+    let Ok(n_contours) = usize::try_from(n_contours) else {
+        return false;
+    };
+    if n_contours == 0 {
+        return false;
+    }
+    let mut prev: Option<u16> = None;
+    for k in 0..n_contours {
+        let Some(end_pt) = u16_at(glyph, 10 + 2 * k) else {
+            return false;
+        };
+        let count = match prev {
+            None => usize::from(end_pt) + 1,
+            Some(p) if end_pt > p => usize::from(end_pt - p),
+            Some(_) => return false,
+        };
+        if count >= 3 {
+            return true;
+        }
+        prev = Some(end_pt);
+    }
+    false
+}
+
 /// Reads the table records of the directory at `dir`. The offsets in the
 /// records count from the start of the file, also in a collection.
 fn table_records(
@@ -666,13 +748,23 @@ impl<'a> Face<'a> {
         if hmtx.len < 4 * usize::from(num_h_metrics) {
             return Err(FontError::Truncated(tag::HMTX));
         }
-        let outline = if find(tag::CFF).is_some() || find(tag::CFF2).is_some() {
+        let has_cff = find(tag::CFF).is_some() || find(tag::CFF2).is_some();
+        let has_glyf = find(tag::GLYF).is_some() && find(tag::LOCA).is_some();
+        let has_color_bitmap =
+            find(tag::SBIX).is_some() || find(tag::CBDT).is_some() || find(tag::CBLC).is_some();
+        let has_bitmap = has_color_bitmap || find(tag::EBDT).is_some() || find(tag::EBLC).is_some();
+        let outline = if has_cff {
             OutlineFormat::Cff
+        } else if has_glyf {
+            OutlineFormat::TrueType
+        } else if has_bitmap {
+            OutlineFormat::Bitmap
         } else {
             OutlineFormat::TrueType
         };
         let (loca, glyf) = match outline {
             OutlineFormat::Cff => (find(tag::LOCA), find(tag::GLYF)),
+            OutlineFormat::Bitmap => (None, None),
             OutlineFormat::TrueType => {
                 let loca = need(tag::LOCA)?;
                 let glyf = need(tag::GLYF)?;
@@ -681,6 +773,27 @@ impl<'a> Face<'a> {
                     return Err(FontError::Truncated(tag::LOCA));
                 }
                 (Some(loca), Some(glyf))
+            }
+        };
+        let bitmap_only = match outline {
+            OutlineFormat::Bitmap => true,
+            OutlineFormat::Cff => false,
+            OutlineFormat::TrueType => {
+                if !has_color_bitmap {
+                    false
+                } else if let (Some(loca_span), Some(glyf_span)) = (loca, glyf) {
+                    let start_gid = if num_glyphs > 1 { 1 } else { 0 };
+                    let total = usize::from(num_glyphs - start_gid).max(1);
+                    let mut vector = 0usize;
+                    for gid in start_gid..num_glyphs {
+                        if glyf_has_vector_outline(data, loca_span, glyf_span, loca_long, gid) {
+                            vector += 1;
+                        }
+                    }
+                    vector == 0 || vector * 2 < total
+                } else {
+                    true
+                }
             }
         };
         let cmap = find(tag::CMAP).and_then(|s| {
@@ -715,6 +828,8 @@ impl<'a> Face<'a> {
                 outline,
                 max_depth: limits.max_composite_depth,
                 cid_keyed: find(tag::CFF).is_some_and(|span| cff_is_cid_keyed(get(span))),
+                has_bitmap,
+                bitmap_only,
             },
         })
     }
@@ -852,6 +967,41 @@ impl<'a> Face<'a> {
     /// Returns the kind of outlines of the font.
     pub fn outline_format(&self) -> OutlineFormat {
         self.idx.outline
+    }
+
+    /// Returns `true` when the font has no usable vector outlines (`glyf`,
+    /// `CFF `, or `CFF2`) and relies on bitmap tables (`sbix`, `CBDT`/`CBLC`,
+    /// or `EBDT`/`EBLC`).
+    pub fn is_bitmap_only(&self) -> bool {
+        self.idx.bitmap_only
+    }
+
+    /// Returns `true` when the font carries embeddable vector outlines.
+    pub fn has_vector_outlines(&self) -> bool {
+        !self.idx.bitmap_only
+    }
+
+    /// Returns `true` when the font contains any bitmap glyph table (`sbix`,
+    /// `CBDT`, `CBLC`, `EBDT`, or `EBLC`).
+    pub fn has_bitmap_tables(&self) -> bool {
+        self.idx.has_bitmap
+    }
+
+    /// Returns `true` when glyph `g` has a non-degenerate vector outline.
+    pub fn has_glyph_outline(&self, g: GlyphId) -> bool {
+        if g.0 >= self.idx.num_glyphs {
+            return false;
+        }
+        match self.idx.outline {
+            OutlineFormat::Bitmap => false,
+            OutlineFormat::Cff => true,
+            OutlineFormat::TrueType => {
+                let (Some(loca), Some(glyf)) = (self.idx.loca, self.idx.glyf) else {
+                    return false;
+                };
+                glyf_has_vector_outline(self.data, loca, glyf, self.idx.loca_long, g.0)
+            }
+        }
     }
 
     /// Returns `true` when the `CFF ` table is CID-keyed. The glyphs of

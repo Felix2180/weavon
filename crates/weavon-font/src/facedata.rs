@@ -156,4 +156,15 @@ impl FaceData {
     pub fn is_cid_keyed_cff(&self) -> bool {
         self.idx.cid_keyed
     }
+
+    /// Returns true when the font has no usable vector outlines and relies on
+    /// bitmap tables (`sbix`, `CBDT`/`CBLC`, or `EBDT`/`EBLC`).
+    pub fn is_bitmap_only(&self) -> bool {
+        self.idx.bitmap_only
+    }
+
+    /// Returns true when the font carries embeddable vector outlines.
+    pub fn has_vector_outlines(&self) -> bool {
+        !self.idx.bitmap_only
+    }
 }

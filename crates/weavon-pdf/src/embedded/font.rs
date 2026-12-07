@@ -301,8 +301,17 @@ impl Fonts {
             return Self::core();
         }
         for (role, file) in explicit {
-            match read_faces(context, *role, file) {
+            match read_faces(context, *role, file, true) {
                 Ok(faces) => extras.extend(faces),
+                Err(error) if error.bitmap_only => {
+                    context.emit_diagnostic(
+                        Diagnostic::error("E_PDF_FONT_BITMAP_ONLY", error.reason.clone())
+                            .with_help(
+                                "Use a TrueType (`glyf`) or OpenType (`CFF`) vector font, or render with an external engine such as `--pdf-engine=lualatex` or `--pdf-engine=weasyprint`.",
+                            ),
+                    );
+                    return Err(pdf_err(error.reason));
+                }
                 Err(error) => {
                     let help = if error.missing && context.host().is_sandboxed() {
                         "With --sandbox, only the font files that the command line names with -V or -M load, for example `-V mainfont=/path/font.ttc`."
@@ -328,7 +337,7 @@ impl Fonts {
             // parse emits `W_PDF_FONT_UNAVAILABLE`.
             for path in font_pack_paths_for_lang(&dir, lang) {
                 let file = FontFile { path, index: None };
-                match read_faces(context, Role::Fallback, &file) {
+                match read_faces(context, Role::Fallback, &file, false) {
                     Ok(faces) => extras.extend(faces),
                     Err(error) if error.missing => {}
                     Err(error) => {
@@ -372,6 +381,15 @@ impl Fonts {
         let mut mono = None;
         let mut fallbacks = Vec::new();
         for (role, data) in extras {
+            if data.is_bitmap_only() {
+                let label = data
+                    .postscript_name()
+                    .or_else(|| data.family_name())
+                    .unwrap_or("font");
+                return Err(pdf_err(format!(
+                    "The font '{label}' is bitmap-only (sbix/CBDT/CBLC) without embeddable vector outlines (glyf/CFF) and cannot be embedded in PDF."
+                )));
+            }
             let name = data.postscript_name().unwrap_or("").to_ascii_lowercase();
             let fixed = data.face().metrics().is_fixed_pitch;
             let bold = data.face().style().is_bold() || name.contains("bold");
@@ -1316,6 +1334,9 @@ struct FontLoadError {
     reason: String,
     /// True when the host does not find or does not permit the file.
     missing: bool,
+    /// True when an explicitly requested font is bitmap-only (`sbix`/`CBDT`/`CBLC`)
+    /// without usable vector outlines.
+    bitmap_only: bool,
 }
 
 impl From<FontError> for FontLoadError {
@@ -1323,6 +1344,7 @@ impl From<FontError> for FontLoadError {
         Self {
             reason: error.to_string(),
             missing: false,
+            bitmap_only: false,
         }
     }
 }
@@ -1337,6 +1359,7 @@ fn read_faces(
     context: &mut Context,
     role: Role,
     file: &FontFile,
+    explicit: bool,
 ) -> std::result::Result<Vec<(Role, Arc<FaceData>)>, FontLoadError> {
     // A collection can hold many faces, so the read limit is the collection
     // limit. The parser applies the smaller limit of a single font.
@@ -1352,6 +1375,7 @@ fn read_faces(
                 _ => error.to_string(),
             },
             missing: error.kind() == std::io::ErrorKind::NotFound,
+            bitmap_only: false,
         })?;
     let bytes = Arc::new(bytes);
     let collection = Collection::parse(bytes.as_slice(), &limits)?;
@@ -1391,6 +1415,27 @@ fn read_faces(
         } else {
             file.path.clone()
         };
+        if face.is_bitmap_only() {
+            let reason = format!(
+                "The font file {name} is a bitmap-only color/bitmap font (sbix/CBDT/CBLC) without embeddable vector outlines (glyf/CFF) and cannot be embedded in PDF."
+            );
+            if explicit {
+                return Err(FontLoadError {
+                    reason,
+                    missing: false,
+                    bitmap_only: true,
+                });
+            }
+            context.emit_diagnostic(
+                Diagnostic::warning("W_PDF_FONT_BITMAP_ONLY", reason).with_help(
+                    "Use a TrueType (`glyf`) or OpenType (`CFF`) vector font for PDF embedding.",
+                ),
+            );
+            if role == Role::Main {
+                break;
+            }
+            continue;
+        }
         if let Some(face) = usable_face(context, &name, face) {
             out.push((role, face));
         } else if role == Role::Main {

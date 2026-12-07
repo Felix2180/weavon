@@ -504,6 +504,26 @@ pub(crate) fn lines_of_refs<'r>(runs: &[&'r TextRun]) -> Vec<Line<'r>> {
             }
         }
         line.spans.push(start..line.runs.len());
+        // Reorder any un-normalized visual-order RTL spans (for example runs
+        // emitted out of stream order on an untagged page) into logical order
+        // while keeping contiguous LTR sub-sequences forward.
+        for span in &line.spans {
+            if let Some(slice) = line.runs.get_mut(span.clone())
+                && slice.len() >= 2
+                && slice
+                    .iter()
+                    .any(|r| r.text.chars().any(super::content::is_strong_rtl))
+                && !slice.iter().all(|r| r.rtl_ordered)
+                && super::content::segment_is_rtl_base(slice, [0.0; 4], false)
+            {
+                let groups = super::content::rtl_visual_groups(slice);
+                let mut reordered = Vec::with_capacity(slice.len());
+                for group in groups.into_iter().rev() {
+                    reordered.extend_from_slice(&slice[group]);
+                }
+                slice.copy_from_slice(&reordered);
+            }
+        }
     }
     merged
 }
@@ -1834,6 +1854,7 @@ mod tests {
             monospace: false,
             mcid: None,
             is_artifact: false,
+            rtl_ordered: false,
         }
     }
 

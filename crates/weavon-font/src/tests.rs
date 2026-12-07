@@ -893,3 +893,123 @@ fn nfc_clusters_covers_full_source_span_across_non_adjacent_composition() {
     let max_end = run.glyphs.iter().map(|g| g.cluster.end).max();
     assert_eq!((min_start, max_end), (Some(0), Some(text.len())));
 }
+
+/// Builds a minimal SFNT font with bitmap tables (`sbix` or `CBDT`/`CBLC`) and
+/// no `glyf`/`loca` vector outline tables.
+fn bitmap_only_sfnt(cmap: Vec<u8>, extra: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
+    let n = 2u16;
+    let mut head = vec![0u8; 54];
+    head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+    head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+    head[50..52].copy_from_slice(&1u16.to_be_bytes());
+    let mut hhea = vec![0u8; 36];
+    hhea[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    hhea[4..6].copy_from_slice(&800i16.to_be_bytes());
+    hhea[6..8].copy_from_slice(&(-200i16).to_be_bytes());
+    hhea[34..36].copy_from_slice(&n.to_be_bytes());
+    let mut maxp = vec![0u8; 32];
+    maxp[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    maxp[4..6].copy_from_slice(&n.to_be_bytes());
+    let mut hmtx = Vec::new();
+    for g in 0..n {
+        hmtx.extend(u16s(&[800 + 10 * g, 0]));
+    }
+    let mut tables = vec![
+        (*b"head", head),
+        (*b"hhea", hhea),
+        (*b"maxp", maxp),
+        (*b"hmtx", hmtx),
+        (*b"cmap", cmap),
+    ];
+    tables.extend(extra);
+    build_sfnt(tables).unwrap_or_default()
+}
+
+/// A 2-contour, 1-point-per-contour dummy `glyf` record matching Apple Color
+/// Emoji's bounding-box placeholder glyphs (zero enclosed area).
+fn dummy_sbix_bbox_glyph() -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend(i16b(2)); // 2 contours
+    out.extend(i16b(1)); // xMin
+    out.extend(i16b(0)); // yMin
+    out.extend(i16b(801)); // xMax
+    out.extend(i16b(800)); // yMax
+    out.extend(u16s(&[0, 1])); // endPtsOfContours: 1 point in each contour
+    out.extend(u16s(&[0])); // instructionLength = 0
+    out.extend([0x01, 0x01]); // 2 on-curve flags
+    out.extend(i16b(1));
+    out.extend(i16b(800));
+    out.extend(i16b(0));
+    out.extend(i16b(800));
+    out
+}
+
+#[test]
+fn detects_bitmap_only_sbix_and_cbdt_fonts_and_rejects_subsetting() {
+    let emoji_cp = 0x1F469u32;
+    let cmap = build_cmap(&[(emoji_cp, 1)]).unwrap_or_default();
+    let minimal_sbix = vec![0u8; 16];
+
+    // 1. Pure `sbix`-only SFNT (no `glyf`/`loca`).
+    let sbix_bytes = bitmap_only_sfnt(cmap.clone(), vec![(*b"sbix", minimal_sbix.clone())]);
+    let sbix_data = FaceData::new(sbix_bytes, &FontLimits::default()).expect("parse sbix");
+    let sbix_face = sbix_data.face();
+    assert_eq!(sbix_face.outline_format(), OutlineFormat::Bitmap);
+    assert!(sbix_data.is_bitmap_only());
+    assert!(!sbix_data.has_vector_outlines());
+    assert!(sbix_face.is_bitmap_only());
+    assert!(!sbix_face.has_vector_outlines());
+    assert!(sbix_face.has_bitmap_tables());
+    assert!(!sbix_face.has_glyph_outline(GlyphId(1)));
+    let mut used = GlyphSet::new();
+    used.insert(GlyphId(1), vec!['\u{1F469}']);
+    assert_eq!(
+        subset_truetype(&sbix_face, &used).unwrap_err(),
+        FontError::UnsupportedOutline
+    );
+
+    // 2. Pure `CBDT`/`CBLC`-only SFNT (no `glyf`/`loca`).
+    let cbdt_bytes = bitmap_only_sfnt(
+        cmap.clone(),
+        vec![(*b"CBDT", vec![0u8; 16]), (*b"CBLC", vec![0u8; 16])],
+    );
+    let cbdt_data = FaceData::new(cbdt_bytes, &FontLimits::default()).expect("parse cbdt");
+    assert_eq!(cbdt_data.face().outline_format(), OutlineFormat::Bitmap);
+    assert!(cbdt_data.is_bitmap_only());
+    assert!(!cbdt_data.has_vector_outlines());
+
+    // 3. `sbix` paired with degenerate 1-point-per-contour `glyf` bbox placeholders
+    // (as shipped in macOS Apple Color Emoji).
+    let dummy_glyf_bytes = font(
+        &[square(), dummy_sbix_bbox_glyph(), dummy_sbix_bbox_glyph()],
+        cmap.clone(),
+        vec![(*b"sbix", minimal_sbix)],
+    );
+    let dummy_data =
+        FaceData::new(dummy_glyf_bytes, &FontLimits::default()).expect("parse sbix+dummy glyf");
+    assert_eq!(dummy_data.face().outline_format(), OutlineFormat::TrueType);
+    assert!(dummy_data.is_bitmap_only());
+    assert!(!dummy_data.has_vector_outlines());
+    assert!(dummy_data.face().has_glyph_outline(GlyphId(0)));
+    assert!(!dummy_data.face().has_glyph_outline(GlyphId(1)));
+    assert_eq!(
+        subset_truetype(&dummy_data.face(), &used).unwrap_err(),
+        FontError::UnsupportedOutline
+    );
+
+    // 4. Normal TrueType font with `EBDT`/`EBLC` small-size embedded bitmaps AND
+    // real vector `glyf` outlines must remain usable as a vector font.
+    let ebdt_vector_bytes = font(
+        &[square(), square()],
+        cmap,
+        vec![(*b"EBDT", vec![0u8; 16]), (*b"EBLC", vec![0u8; 16])],
+    );
+    let ebdt_data =
+        FaceData::new(ebdt_vector_bytes, &FontLimits::default()).expect("parse ebdt+glyf");
+    assert!(!ebdt_data.is_bitmap_only());
+    assert!(ebdt_data.has_vector_outlines());
+    assert!(ebdt_data.face().has_bitmap_tables());
+    assert!(ebdt_data.face().has_glyph_outline(GlyphId(1)));
+    assert!(subset_truetype(&ebdt_data.face(), &used).is_ok());
+}

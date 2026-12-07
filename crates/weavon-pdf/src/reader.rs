@@ -111,13 +111,19 @@ pub fn read_pdf_with_fallback(
     let mut document = Document::open(bytes, shared)?;
     let meta = metadata(&mut document)?;
     let catalog = document.catalog()?;
+    let doc_is_rtl = catalog
+        .get("Lang")
+        .and_then(parser::Object::as_bytes)
+        .map(text::text_string)
+        .is_some_and(|lang| content::is_rtl_lang(&lang));
     let pages = document.pages()?;
     let mut cache = ResourceCache::default();
     let mut budget = Budget::new(shared);
     let mut contents = Vec::new();
     for (index, page) in pages.iter().enumerate() {
         shared.check_deadline()?;
-        let content = content::interpret(&mut document, &mut cache, &mut budget, page)?;
+        let content =
+            content::interpret_with_dir(&mut document, &mut cache, &mut budget, page, doc_is_rtl)?;
         if content.skipped_streams > 0 {
             diagnostics.push(Diagnostic::warning(
                 STREAM_SKIPPED_DIAGNOSTIC_CODE,
