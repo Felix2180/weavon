@@ -118,6 +118,57 @@ check("convert writes SVG math in native mode", () => {
   assert.ok(html.includes("<svg"), html);
 });
 
+check("convertWithLog returns output and structured Pandoc warnings", () => {
+  const clean = weavon.convertWithLog({ input: "*hi*", to: "html" });
+  assert.equal(clean.output, "<p><em>hi</em></p>\n");
+  assert.deepEqual(clean.log, []);
+
+  const warned = weavon.convertWithLog({
+    input: "[dup]: https://a.example\n[dup]: https://b.example\n\n[dup]\n",
+    from: "markdown",
+    to: "html",
+  });
+  assert.ok(warned.output.includes("https://b.example"), warned.output);
+  assert.ok(Array.isArray(warned.log) && warned.log.length >= 1);
+  assert.equal(warned.log[0].type, "DuplicateLinkReference");
+  assert.equal(warned.log[0].verbosity, "WARNING");
+  assert.equal(warned.log[0].contents, "[dup]");
+  assert.match(warned.log[0].pretty, /Duplicate link reference/);
+
+  const asBytes = weavon.convertBytesWithLog({ input: "*hi*", to: "html" });
+  assert.ok(asBytes.output instanceof Uint8Array);
+  assert.equal(new TextDecoder().decode(asBytes.output), "<p><em>hi</em></p>\n");
+  assert.deepEqual(asBytes.log, []);
+});
+
+check("convert supports extended Pandoc options", () => {
+  const html = weavon.convert({
+    input: "# One\n\n## Two\n\n<!-- hidden -->\n\ncafé $x^2$\n",
+    to: "html",
+    standalone: true,
+    toc: true,
+    tocDepth: 1,
+    numberSections: true,
+    sectionDivs: true,
+    idPrefix: "p-",
+    stripComments: true,
+    ascii: true,
+    htmlMathMethod: "katex",
+    metadata: { title: "Custom" },
+    variables: { lang: "de" },
+    titlePrefix: "Site",
+  });
+  assert.ok(html.includes('id="p-TOC"'), html);
+  assert.ok(html.includes('href="#p-one"'), html);
+  assert.ok(!html.includes('href="#p-two"'), html);
+  assert.ok(html.includes('data-number="1"'), html);
+  assert.ok(html.includes('<section id="p-one"'), html);
+  assert.ok(!html.includes("hidden"), html);
+  assert.ok(!html.includes("café"), html);
+  assert.ok(html.includes('lang="de"'), html);
+  assert.ok(html.includes("<title>Site &#x2013; Custom</title>"), html);
+});
+
 check("convert in compat mode matches Pandoc 3.13", () => {
   const html = weavon.convert({ input: "*hi* $x$", to: "html", compat: "pandoc-3.13" });
   // Pandoc 3.13 wraps the line before the MathML element.
@@ -257,6 +308,10 @@ if (withPdf) {
       assert.ok(includes(pdf, marker), marker);
     }
     assert.deepEqual(weavon.convertBytes(options), pdf);
+    const withLog = weavon.convertWithLog(options);
+    assert.ok(withLog.output instanceof Uint8Array);
+    assert.deepEqual(withLog.output, pdf);
+    assert.ok(Array.isArray(withLog.log));
     rejects(() => weavon.convert(options), ResultCode.INVALID_ARG, /binary/);
   });
 

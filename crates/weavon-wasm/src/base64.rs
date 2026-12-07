@@ -1,4 +1,4 @@
-//! A small base64 decoder for binary inputs and media files.
+//! A small base64 codec for binary inputs, outputs and media files.
 //!
 //! The decoder accepts the standard alphabet (`+` and `/`) and the URL-safe
 //! alphabet (`-` and `_`), with or without `=` padding. It skips ASCII
@@ -108,9 +108,45 @@ fn push(out: &mut Vec<u8>, group: &[u8; 4], count: usize, limit: usize) -> Resul
     Ok(())
 }
 
+/// Encodes bytes using the standard base64 alphabet with `=` padding.
+pub(crate) fn encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = chunk.get(1).copied().map_or(0, u32::from);
+        let b2 = chunk.get(2).copied().map_or(0, u32::from);
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(char::from(ALPHABET[((triple >> 18) & 63) as usize]));
+        out.push(char::from(ALPHABET[((triple >> 12) & 63) as usize]));
+        if chunk.len() > 1 {
+            out.push(char::from(ALPHABET[((triple >> 6) & 63) as usize]));
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(char::from(ALPHABET[(triple & 63) as usize]));
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encodes_and_round_trips_each_tail_length() {
+        assert_eq!(encode(b""), "");
+        assert_eq!(encode(b"M"), "TQ==");
+        assert_eq!(encode(b"Ma"), "TWE=");
+        assert_eq!(encode(b"Man"), "TWFu");
+        let bytes: Vec<u8> = (0u8..=255).collect();
+        let encoded = encode(&bytes);
+        assert_eq!(decode(&encoded, bytes.len()), Ok(bytes));
+    }
 
     #[test]
     fn decodes_each_tail_length_with_and_without_padding() {

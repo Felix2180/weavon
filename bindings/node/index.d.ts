@@ -2,11 +2,15 @@
 
 import type {
   BinaryInput,
+  BinaryOutputFormat,
   ChunkOptions,
   ConvertOptions,
+  ConvertWithLogResult,
   DiffOptions,
+  HtmlMathMethod,
   LintFinding,
   LintOptions,
+  LogEntry,
   WeavonChunk,
   WeavonVersion,
   WasmSource,
@@ -16,14 +20,28 @@ import type { Block, Document as AstDoc, Inline, VisitResult, WalkVisitors } fro
 export { MAX_INPUT_BYTES, MAX_REQUEST_BYTES, WeavonError, ResultCode } from "./core.js";
 export type {
   BinaryInput,
+  BinaryOutputFormat,
+  CaptionPosition,
   ChunkOptions,
+  CiteMethod,
   ConvertOptions,
+  ConvertWithLogResult,
   DiffOptions,
+  EmailObfuscation,
+  HighlightStyle,
+  HtmlMathMethod,
   LintFinding,
   LintLocation,
   LintOptions,
+  LogEntry,
+  LogSourcePos,
+  LogVerbosity,
+  ReferenceLocation,
+  TopLevelDivision,
+  TrackChanges,
   WeavonChunk,
   WeavonVersion,
+  WrapMode,
   ResultCodeValue,
   WasmSource,
 } from "./core.js";
@@ -145,7 +163,7 @@ export interface NativeParseOptions extends ParseOptions {
 export interface ToFormatOptions {
   compat?: "native" | "pandoc-3.14" | "pandoc-3.13";
   standalone?: boolean;
-  math?: "mathml" | "plain" | "svg";
+  math?: HtmlMathMethod;
   sourceDateEpoch?: number;
   media?: Record<string, string | BinaryInput>;
   cancelToken?: CancelToken;
@@ -224,6 +242,13 @@ export declare const Document: NativeDocumentConstructor;
 export declare function version(): WeavonVersion;
 export declare function convert(input: string | BinaryInput, options?: NativeConvertOptions): string | Buffer;
 export declare function convert(options: ConvertOptions & { cancelToken?: CancelToken; progress?: (event: ProgressEvent) => void }): string | Buffer;
+export declare function convertWithLog(
+  input: string | BinaryInput,
+  options?: NativeConvertOptions,
+): ConvertWithLogResult<string | Buffer>;
+export declare function convertWithLog(
+  options: ConvertOptions & { cancelToken?: CancelToken; progress?: (event: ProgressEvent) => void },
+): ConvertWithLogResult<string | Buffer>;
 /**
  * Asynchronously converts a document. On the native N-API addon this runs on
  * the libuv thread pool off the JS event loop so `CancelToken.cancel()` can
@@ -291,6 +316,9 @@ export declare class WeavonClient {
   sniffFormat(input: string | BinaryInput): string | null;
   convert(options: ConvertOptions & { cancelToken?: CancelToken }): string;
   convertBytes(options: ConvertOptions & { cancelToken?: CancelToken }): Uint8Array;
+  convertWithLog(options: ConvertOptions & { to: BinaryOutputFormat; cancelToken?: CancelToken }): ConvertWithLogResult<Uint8Array>;
+  convertWithLog(options: ConvertOptions & { cancelToken?: CancelToken }): ConvertWithLogResult<string | Uint8Array>;
+  convertBytesWithLog(options: ConvertOptions & { cancelToken?: CancelToken }): ConvertWithLogResult<Uint8Array>;
   diff(options: DiffOptions & { to: "pdf" | "docx"; cancelToken?: CancelToken }): Uint8Array;
   diff(options: DiffOptions & { cancelToken?: CancelToken }): string;
   chunk(options: ChunkOptions & { cancelToken?: CancelToken }): WeavonChunk[];

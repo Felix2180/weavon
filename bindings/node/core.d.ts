@@ -51,7 +51,113 @@ export interface WeavonVersion {
   features: Array<"markdown" | "html" | "pdf" | "latex" | "office" | "epub" | "academic" | "all-formats">;
 }
 
-/** The options of `WeavonWasm.convert` and `WeavonWasm.convertBytes`. */
+/** The HTML math rendering method. `svg`/`mathsvg` require native mode. */
+export type HtmlMathMethod =
+  | "plain"
+  | "mathml"
+  | "mathjax"
+  | `mathjax:${string}`
+  | "katex"
+  | `katex:${string}`
+  | "webtex"
+  | `webtex:${string}`
+  | "gladtex"
+  | "svg"
+  | "mathsvg";
+
+/** Text wrapping mode for writers. */
+export type WrapMode = "auto" | "none" | "preserve";
+
+/** E-mail obfuscation mode for HTML writers. */
+export type EmailObfuscation = "none" | "references" | "javascript";
+
+/** Top-level heading division type. */
+export type TopLevelDivision = "default" | "section" | "chapter" | "part";
+
+/** Placement of footnotes and reference links. */
+export type ReferenceLocation = "block" | "section" | "document";
+
+/** Handling of tracked changes in DOCX/ODT readers. */
+export type TrackChanges = "accept" | "reject" | "all";
+
+/** Citation output method for LaTeX/ConTeXt writers. */
+export type CiteMethod = "citeproc" | "natbib" | "biblatex";
+
+/** Caption placement for figures and tables. */
+export type CaptionPosition = "above" | "below";
+
+/** Built-in syntax highlighting modes and themes. */
+export type HighlightStyle =
+  | "breezedark"
+  | "default"
+  | "espresso"
+  | "haddock"
+  | "idiomatic"
+  | "kate"
+  | "monochrome"
+  | "none"
+  | "pygments"
+  | "tango"
+  | "zenburn";
+
+/** Binary output format names. */
+export type BinaryOutputFormat =
+  | "pdf"
+  | "docx"
+  | "odt"
+  | "epub"
+  | "epub2"
+  | "epub3"
+  | "pptx"
+  | "xlsx"
+  | "chunkedhtml";
+
+/** Verbosity level of a Pandoc-compatible log entry. */
+export type LogVerbosity = "ERROR" | "WARNING" | "INFO";
+
+/** Source location inside a structured log entry (e.g. `UnclosedDiv`). */
+export interface LogSourcePos {
+  source: string;
+  line: number;
+  column: number;
+}
+
+/**
+ * One Pandoc-compatible structured log entry (matching `weavon --log` /
+ * `pandoc --log`).
+ */
+export interface LogEntry {
+  /** The Pandoc log message type, e.g. `"DuplicateLinkReference"` or `"CouldNotConvertTeXMath"`. */
+  type: string;
+  /** The severity level: `"ERROR"`, `"WARNING"`, or `"INFO"`. */
+  verbosity: LogVerbosity;
+  /** The human-readable formatted message text. */
+  pretty: string;
+  /** Variant-specific detail message, when present. */
+  message?: string;
+  /** Variant-specific content text, when present. */
+  contents?: string;
+  /** File or resource path, when present. */
+  path?: string;
+  /** Input source name, when present. */
+  source?: string;
+  /** 1-based line number, when present. */
+  line?: number;
+  /** 1-based column number, when present. */
+  column?: number;
+  /** Additional Pandoc log fields specific to the message type. */
+  [key: string]: unknown;
+}
+
+/** Result of `convertWithLog` / `convertBytesWithLog`. */
+export interface ConvertWithLogResult<TOutput = string | Uint8Array> {
+  /** The converted document (`string` for text formats, `Uint8Array` for binary formats). */
+  output: TOutput;
+  /** The Pandoc-compatible structured warning/info log entries recorded during conversion. */
+  log: LogEntry[];
+}
+
+/** The options of `WeavonWasm.convert`, `convertBytes`, `convertWithLog`, and `convertBytesWithLog`. */
 export interface ConvertOptions {
   /**
    * The document: text, or bytes for a binary format such as PDF (or DOCX/EPUB
@@ -73,8 +179,12 @@ export interface ConvertOptions {
   standalone?: boolean;
   /** `native` (the default) or `pandoc-3.14` (alias `pandoc-3.13`) for output that is the same as Pandoc 3.14. */
   compat?: "native" | "pandoc-3.14" | "pandoc-3.13";
-  /** The HTML math method. `svg` needs native mode. The default is `mathml`. */
-  math?: "mathml" | "plain" | "svg";
+  /** Alias for `compat`. Give `compat` or `compatMode`, not both. */
+  compatMode?: "native" | "pandoc-3.14" | "pandoc-3.13";
+  /** The HTML math method. `svg`/`mathsvg` need native mode. The default is `mathml`. */
+  math?: HtmlMathMethod;
+  /** Alias for `math`. Give `math` or `htmlMathMethod`, not both. */
+  htmlMathMethod?: HtmlMathMethod;
   /** The time for reproducible output, in seconds since 1970-01-01 00:00:00 UTC. */
   sourceDateEpoch?: number;
   /** The PDF engine. Only `embedded` exists, and it needs the `pdf` feature and native mode. */
@@ -90,6 +200,84 @@ export interface ConvertOptions {
   clean?: boolean;
   /** The base URL for relative links and images. */
   baseUrl?: string;
+  /** Include a table of contents. The default is `false`. */
+  toc?: boolean;
+  /** Alias for `toc`. Give `toc` or `tableOfContents`, not both. */
+  tableOfContents?: boolean;
+  /** Maximum heading depth shown in the generated table of contents (1 to 6). */
+  tocDepth?: number;
+  /** Prefix headings with hierarchical numbers (defaults to `false`, or `true` with `numberOffset`). */
+  numberSections?: boolean;
+  /** Initial numbering offsets for each heading depth. */
+  numberOffset?: number[];
+  /** Adjust every heading level up or down by this delta. */
+  shiftHeadingLevelBy?: number;
+  /** Line-wrapping policy (`auto`, `none`, or `preserve`). */
+  wrap?: WrapMode;
+  /** Target line width in characters for wrapped text and tables. */
+  columns?: number;
+  /** Tab expansion width in spaces (defaults to 4). */
+  tabStop?: number;
+  /** Omit raw HTML comments while reading (defaults to `false`). */
+  stripComments?: boolean;
+  /** Keep literal tab characters rather than expanding them to spaces (defaults to `false`). */
+  preserveTabs?: boolean;
+  /** Restrict writer output to ASCII characters where possible (defaults to `false`). */
+  ascii?: boolean;
+  /** Metadata key/value overrides (equivalent to Pandoc `-M`). */
+  metadata?: Record<string, unknown>;
+  /** Template variable key/value overrides (equivalent to Pandoc `-V` / `--variable-json`). */
+  variables?: Record<string, unknown>;
+  /** Syntax highlighting style or mode (`none`, `default`, `idiomatic`, or a built-in theme name). */
+  highlightStyle?: HighlightStyle;
+  /** Alias for `highlightStyle`. Give `highlightStyle` or `syntaxHighlighting`, not both. */
+  syntaxHighlighting?: HighlightStyle;
+  /** Emit LaTeX code blocks with the `listings` package (defaults to `false`). */
+  listings?: boolean;
+  /** Resolution in dots per inch used for image sizing (defaults to 96). */
+  dpi?: number;
+  /** Fallback file extension appended to extensionless image paths. */
+  defaultImageExtension?: string;
+  /** Group HTML sections inside `<section>` containers (defaults to `false`). */
+  sectionDivs?: boolean;
+  /** HTML email address masking strategy (`none`, `references`, or `javascript`). */
+  emailObfuscation?: EmailObfuscation;
+  /** String prepended to generated anchor identifiers. */
+  idPrefix?: string;
+  /** Alias for `idPrefix`. Give `idPrefix` or `identifierPrefix`, not both. */
+  identifierPrefix?: string;
+  /** Leading text prepended to the HTML `<title>` tag; implies `standalone: true`. */
+  titlePrefix?: string;
+  /** LaTeX/DocBook container for top-level headings (`default`, `section`, `chapter`, or `part`). */
+  topLevelDivision?: TopLevelDivision;
+  /** Emit Markdown/reST links as reference definitions rather than inline URLs. */
+  referenceLinks?: boolean;
+  /** Where reference definitions and footnotes appear (`block`, `section`, or `document`). */
+  referenceLocation?: ReferenceLocation;
+  /** Render level 1 and 2 Markdown headings with underlines instead of `#`. */
+  setextHeaders?: boolean;
+  /** Emit HTML `<q>` tags for quoted inlines. */
+  htmlQTags?: boolean;
+  /** Reveal slide list items one by one. */
+  incremental?: boolean;
+  /** Heading depth that begins a new slide (0 to 6). */
+  slideLevel?: number;
+  /** Emit a figure index when supported by the output format. */
+  listOfFigures?: boolean;
+  /** Emit a table index when supported by the output format. */
+  listOfTables?: boolean;
+  /** Policy for DOCX/ODT tracked revisions (`accept`, `reject`, or `all`). */
+  trackChanges?: TrackChanges;
+  /** Default classes attached to indented Markdown code blocks. */
+  indentedCodeClasses?: string[];
+  /** LaTeX/ConTeXt citation output mode (`citeproc`, `natbib`, or `biblatex`). */
+  citeMethod?: CiteMethod;
+  /** Render reStructuredText tables with the `list-table` directive. */
+  listTables?: boolean;
+  /** Figure caption placement (`above` or `below`). */
+  figureCaptionPosition?: CaptionPosition;
+  /** Table caption placement (`above` or `below`). */
+  tableCaptionPosition?: CaptionPosition;
 }
 
 /** The options of `WeavonWasm.diff`. */
@@ -202,6 +390,16 @@ export declare class WeavonWasm {
   convert(options: ConvertOptions): string;
   /** Converts a document and returns the output bytes. */
   convertBytes(options: ConvertOptions): Uint8Array;
+  /** Converts a document to a binary format and returns `{ output, log }`. */
+  convertWithLog(options: ConvertOptions & { to: BinaryOutputFormat }): ConvertWithLogResult<Uint8Array>;
+  /**
+   * Converts a document and returns `{ output, log }`, where `output` is a
+   * string for text formats or a `Uint8Array` for binary formats, and `log` is
+   * the Pandoc-compatible structured warning/info log array.
+   */
+  convertWithLog(options: ConvertOptions): ConvertWithLogResult<string | Uint8Array>;
+  /** Converts a document and returns `{ output, log }` with `output` always as `Uint8Array`. */
+  convertBytesWithLog(options: ConvertOptions): ConvertWithLogResult<Uint8Array>;
   /** Compares two documents and returns the PDF or DOCX bytes. */
   diff(options: DiffOptions & { to: "pdf" | "docx" }): Uint8Array;
   /** Compares two documents and returns the output text. */

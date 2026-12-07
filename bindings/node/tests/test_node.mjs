@@ -20,6 +20,7 @@ import {
   blockQuote,
   bulletList,
   code,
+  convertWithLog,
   createWeavon,
   doc,
   emph,
@@ -412,4 +413,90 @@ test("WASM limits, standalone HTML generator metadata, and 80-deep HTML nesting"
   const deepHtml = `${"<div>".repeat(80)}<p>nested</p>${"</div>".repeat(80)}`;
   const md = weavon.convert({ input: deepHtml, from: "html", to: "markdown" });
   assert.ok(md.includes("nested"), md);
+});
+
+test("convertWithLog and convertBytesWithLog return Pandoc-compatible warnings and binary output", () => {
+  const clean = weavon.convertWithLog({ input: "*hi*", to: "html" });
+  assert.equal(clean.output, "<p><em>hi</em></p>\n");
+  assert.deepEqual(clean.log, []);
+
+  const warned = weavon.convertWithLog({
+    input: "[dup]: https://a.example\n[dup]: https://b.example\n\n[dup]\n",
+    from: "markdown",
+    to: "html",
+  });
+  assert.ok(warned.output.includes("https://b.example"), warned.output);
+  assert.equal(warned.log.length, 1);
+  assert.equal(warned.log[0].type, "DuplicateLinkReference");
+  assert.equal(warned.log[0].verbosity, "WARNING");
+  assert.equal(warned.log[0].contents, "[dup]");
+  assert.equal(warned.log[0].line, 2);
+  assert.equal(warned.log[0].column, 1);
+  assert.match(warned.log[0].pretty, /Duplicate link reference/);
+
+  const topLevel = convertWithLog("[dup]: https://a.example\n[dup]: https://b.example\n", {
+    from: "markdown",
+    to: "html",
+  });
+  assert.equal(topLevel.log[0].type, "DuplicateLinkReference");
+
+  const pdfWithLog = weavon.convertWithLog({
+    input: "[dup]: https://a.example\n[dup]: https://b.example\n\n# PDF\n",
+    to: "pdf",
+    sourceDateEpoch: 0,
+  });
+  assert.ok(pdfWithLog.output instanceof Uint8Array);
+  assert.equal(latin1(pdfWithLog.output.subarray(0, 8)), "%PDF-1.7");
+  assert.ok(pdfWithLog.log.some((entry) => entry.type === "DuplicateLinkReference"));
+
+  const asBytes = weavon.convertBytesWithLog({ input: "*hi*", to: "html" });
+  assert.ok(asBytes.output instanceof Uint8Array);
+  assert.equal(new TextDecoder().decode(asBytes.output), "<p><em>hi</em></p>\n");
+  assert.deepEqual(asBytes.log, []);
+
+  const cancelled = new CancelToken();
+  cancelled.cancel();
+  assert.throws(
+    () => weavon.convertWithLog({ input: "*hi*", to: "html", cancelToken: cancelled }),
+    (err) => err instanceof WeavonError && err.code === ResultCode.CANCELLED,
+  );
+});
+
+test("extended Pandoc ConvertOptions work through WeavonClient", () => {
+  const html = weavon.convert({
+    input: "# One\n\n## Two\n\n<!-- secret -->\n\ncafé $x^2$\n",
+    to: "html",
+    standalone: true,
+    toc: true,
+    tocDepth: 2,
+    numberSections: true,
+    shiftHeadingLevelBy: 1,
+    sectionDivs: true,
+    idPrefix: "sec-",
+    stripComments: true,
+    ascii: true,
+    htmlMathMethod: "mathjax",
+    metadata: { title: "Injected" },
+    variables: { lang: "es" },
+    titlePrefix: "Docs",
+  });
+  assert.ok(html.includes('id="sec-TOC"'), html);
+  assert.ok(html.includes('<section id="sec-one"'), html);
+  assert.ok(html.includes("<h2"), html);
+  assert.ok(!html.includes("secret"), html);
+  assert.ok(!html.includes("café"), html);
+  assert.ok(html.includes("\\(x^2\\)"), html);
+  assert.ok(html.includes('lang="es"'), html);
+  assert.ok(html.includes("<title>Docs &#x2013; Injected</title>"), html);
+
+  const md = weavon.convert({
+    input: "# Title\n\nVisit [site](https://example.com).\n",
+    from: "markdown",
+    to: "markdown",
+    referenceLinks: true,
+    setextHeaders: true,
+    wrap: "none",
+  });
+  assert.ok(md.includes("Title\n====="), md);
+  assert.ok(md.includes("[site]: https://example.com"), md);
 });

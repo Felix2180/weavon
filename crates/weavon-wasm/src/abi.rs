@@ -188,6 +188,25 @@ pub unsafe extern "C" fn weavon_wasm_convert(ptr: *const u8, len: usize) -> *mut
     unsafe { call(ptr, len, api::convert) }
 }
 
+/// Converts a document and returns the output together with the Pandoc-compatible
+/// structured log as JSON. See [`api::convert_with_log`].
+///
+/// # Safety
+///
+/// `ptr` is null with `len` 0, or points to `len` readable bytes that do not
+/// change during the call.
+#[allow(unsafe_code)]
+// SAFETY: the symbol name is unique, and the signature matches the import
+// in `js/weavon.mjs`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn weavon_wasm_convert_with_log(
+    ptr: *const u8,
+    len: usize,
+) -> *mut WasmResult {
+    // SAFETY: the caller keeps the contract of `request_bytes`.
+    unsafe { call(ptr, len, api::convert_with_log) }
+}
+
 /// Compares two documents. See [`api::diff`].
 ///
 /// # Safety
@@ -404,6 +423,17 @@ mod tests {
         let (code, bytes) = run(weavon_wasm_convert, br#"{"input":"*hi*","to":"html"}"#);
         assert_eq!(code, CODE_OK);
         assert_eq!(bytes, b"<p><em>hi</em></p>\n");
+        let (code, bytes) = run(
+            weavon_wasm_convert_with_log,
+            br#"{"input":"[x]: https://a.example\n[x]: https://b.example\n","to":"html"}"#,
+        );
+        assert_eq!(code, CODE_OK);
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["output"], "");
+        let log = value["log"].as_array().unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0]["type"], "DuplicateLinkReference");
+        assert_eq!(log[0]["verbosity"], "WARNING");
         let (code, bytes) = take(weavon_wasm_version());
         assert_eq!(code, CODE_OK);
         assert!(

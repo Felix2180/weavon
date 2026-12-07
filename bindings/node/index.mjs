@@ -639,6 +639,39 @@ export function convert(input, options) {
   }
 }
 
+/**
+ * Synchronously converts a document and returns `{ output, log }`, where
+ * `output` is a `string` for text formats or a `Buffer` (or `Uint8Array` in
+ * browsers) for binary formats, and `log` is the Pandoc-compatible structured
+ * warning/info log array.
+ */
+export function convertWithLog(input, options) {
+  const [data, opts] = splitInputAndOptions(input, options);
+  if (nativeAddon !== null) {
+    if (typeof nativeAddon.convertWithLog !== "function") {
+      throw new WeavonError(
+        "the loaded native addon does not support convertWithLog.",
+        ResultCode.INVALID_ARG,
+      );
+    }
+    return callNative(() =>
+      nativeAddon.convertWithLog(normalizeNativeInput(data), normalizeNativeMedia(opts)),
+    );
+  }
+  checkNotCancelled(opts.cancelToken);
+  emitProgress(opts.progress, "read");
+  const { cancelToken, progress, ...wasmOpts } = opts;
+  void cancelToken;
+  void progress;
+  const { output, log } = getSyncWasmClient().convertWithLog({ ...wasmOpts, input: data });
+  emitProgress(opts.progress, "write");
+  checkNotCancelled(opts.cancelToken);
+  return {
+    output: typeof output === "string" ? output : toBuffer(output),
+    log,
+  };
+}
+
 let defaultAsyncClientKey = null;
 let defaultAsyncClientPromise = null;
 
@@ -801,6 +834,23 @@ function createNativeCoreAdapter(addon) {
         );
       }
     },
+    convertWithLog(options) {
+      if (typeof addon.convertWithLog !== "function") {
+        throw new WeavonError(
+          "the loaded native addon does not support convertWithLog.",
+          ResultCode.INVALID_ARG,
+        );
+      }
+      const [data, opts] = extractConvert(options);
+      return callNative(() => addon.convertWithLog(data, opts));
+    },
+    convertBytesWithLog(options) {
+      const { output, log } = this.convertWithLog(options);
+      return {
+        output: typeof output === "string" ? new TextEncoder().encode(output) : output,
+        log,
+      };
+    },
     diff(options) {
       if (options === null || typeof options !== "object" || Array.isArray(options)) {
         throw new WeavonError("the options must be an object.", ResultCode.INVALID_ARG);
@@ -873,6 +923,26 @@ export class WeavonClient {
     return out;
   }
 
+  /**
+   * Converts a document and returns `{ output, log }`, where `output` is a
+   * string for text formats or a `Uint8Array` for binary formats, and `log` is
+   * the Pandoc-compatible structured warning/info log array.
+   */
+  convertWithLog(options) {
+    const [clean, cancelToken] = this.#prepareWasmOptions(options);
+    const out = this.#core.convertWithLog(clean);
+    checkNotCancelled(cancelToken);
+    return out;
+  }
+
+  /** Converts a document and returns `{ output, log }` with `output` always as `Uint8Array`. */
+  convertBytesWithLog(options) {
+    const [clean, cancelToken] = this.#prepareWasmOptions(options);
+    const out = this.#core.convertBytesWithLog(clean);
+    checkNotCancelled(cancelToken);
+    return out;
+  }
+
   /** Compares two documents. A PDF or DOCX diff gives bytes, other formats give text. */
   diff(options) {
     const [clean, cancelToken] = this.#prepareWasmOptions(options);
@@ -930,12 +1000,38 @@ export class WeavonClient {
    * `convert`. The other options go to `render`.
    */
   transform(input, options) {
-    const { from, filter, mainContent, clean, baseUrl, cancelToken, ...renderOptions } = options ?? {};
+    const {
+      from,
+      filter,
+      mainContent,
+      clean,
+      baseUrl,
+      stripComments,
+      preserveTabs,
+      defaultImageExtension,
+      trackChanges,
+      indentedCodeClasses,
+      cancelToken,
+      ...renderOptions
+    } = options ?? {};
     checkNotCancelled(cancelToken);
     const parseOptions = Object.fromEntries(
-      Object.entries({ from, compat: renderOptions.compat, mainContent, clean, baseUrl, cancelToken }).filter(
-        ([, value]) => value !== undefined,
-      ),
+      Object.entries({
+        from,
+        compat: renderOptions.compat,
+        compatMode: renderOptions.compatMode,
+        mainContent,
+        clean,
+        baseUrl,
+        stripComments,
+        preserveTabs,
+        defaultImageExtension,
+        trackChanges,
+        indentedCodeClasses,
+        tabStop: renderOptions.tabStop,
+        columns: renderOptions.columns,
+        cancelToken,
+      }).filter(([, value]) => value !== undefined),
     );
     let doc = this.parse(input, parseOptions);
     for (const visitors of filter === undefined ? [] : [filter].flat()) {

@@ -23,23 +23,32 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use weavon::charts::{ChartOptions, expand_charts};
+use weavon::crossref::{CrossrefOptions, chapters_from_meta, resolve_crossrefs};
+use weavon::diagrams::{DiagramOptions, DiagramOutput, expand_diagrams};
 use weavon::formats;
+use weavon::include::{IncludeOptions, expand_includes};
 use weavon::lint::{LintOptions, lint_document};
-use weavon::pipeline::{PipelineOptions, PipelineResult, ReadDocument, convert_bytes, read_bytes};
+use weavon::pipeline::{ReadDocument, read_bytes};
 use weavon::rag::{
     ChunkOptions, chunk_document, chunks_to_jsonl, clean_ast_for_llm, resolve_relative_urls,
 };
 use weavon::templates::{CompileError, Template};
-use weavon_ast::Pandoc;
 use weavon_ast::diff::{DiffOptions, diff_documents, render_criticmarkup_diff};
-use weavon_ast::drop_deep;
+use weavon_ast::json::JsonWriter;
+use weavon_ast::walk::{walk_blocks_mut, walk_inlines_mut};
+use weavon_ast::{Block, Inline, MetaValue, Pandoc, Text, drop_deep};
 use weavon_core::{
-    CompatMode, Context, DiagnosticFormat, Error, Extension, HtmlMathMethod, Limits, MediaItem,
-    Output, PureHost, SniffConfidence, WriterOptions, default_extensions, is_safe_media_segment,
-    render_human, render_json, render_sarif, templates::Val,
+    CaptionPosition, CiteMethod, CompatMode, Context, DiagnosticFormat, Error, Extension,
+    HighlightMethod, HtmlMathMethod, Limits, MediaItem, ObfuscationMethod, Output, ProgressEvent,
+    PureHost, Reader, ReaderOptions, ReferenceLocation, SniffConfidence, Source, SourceMap,
+    Sources, Stage, TopLevelDivision, TrackChanges, WrapOption, WriterOptions, default_extensions,
+    is_safe_media_segment, render_human, render_json, render_sarif,
+    templates::{Context as TemplateContext, Val},
 };
 
 use crate::base64;
+use crate::log;
 
 /// The call succeeded.
 pub const CODE_OK: i32 = 0;
@@ -143,10 +152,14 @@ fn invalid(message: impl Into<String>) -> Failure {
 /// Makes the result of an operation. An output larger than
 /// [`MAX_OUTPUT_BYTES`] is a conversion error.
 fn finish(result: Result<Vec<u8>, Failure>) -> WasmOutput {
+    finish_with_limit(result, MAX_OUTPUT_BYTES)
+}
+
+fn finish_with_limit(result: Result<Vec<u8>, Failure>, max_bytes: usize) -> WasmOutput {
     match result {
-        Ok(bytes) if bytes.len() > MAX_OUTPUT_BYTES => WasmOutput::error(
+        Ok(bytes) if bytes.len() > max_bytes => WasmOutput::error(
             CODE_CONVERT,
-            &format!("the output is larger than the limit of {MAX_OUTPUT_BYTES} bytes."),
+            &format!("the output is larger than the limit of {max_bytes} bytes."),
         ),
         Ok(bytes) => WasmOutput::ok(bytes),
         Err(Failure::InvalidArg(message)) => WasmOutput::error(CODE_INVALID_ARG, &message),
@@ -258,7 +271,19 @@ pub fn sniff_format(bytes: &[u8]) -> WasmOutput {
 // ---------------------------------------------------------------------------
 // convert
 
-/// The request of [`convert`].
+/// Built-in syntax highlighting style names matching Pandoc / `weavon-cli`.
+const HIGHLIGHT_STYLES: [&str; 8] = [
+    "pygments",
+    "tango",
+    "espresso",
+    "zenburn",
+    "kate",
+    "monochrome",
+    "breezedark",
+    "haddock",
+];
+
+/// The request of [`convert`] and [`convert_with_log`].
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ConvertRequest {
@@ -269,7 +294,9 @@ struct ConvertRequest {
     #[serde(default)]
     standalone: bool,
     compat: Option<String>,
+    compat_mode: Option<String>,
     math: Option<String>,
+    html_math_method: Option<String>,
     source_date_epoch: Option<i64>,
     pdf_engine: Option<String>,
     #[serde(default)]
@@ -279,88 +306,753 @@ struct ConvertRequest {
     #[serde(default)]
     clean: bool,
     base_url: Option<String>,
+    toc: Option<bool>,
+    table_of_contents: Option<bool>,
+    toc_depth: Option<i64>,
+    number_sections: Option<bool>,
+    number_offset: Option<Vec<i64>>,
+    shift_heading_level_by: Option<i64>,
+    wrap: Option<String>,
+    columns: Option<i64>,
+    tab_stop: Option<i64>,
+    #[serde(default)]
+    strip_comments: bool,
+    #[serde(default)]
+    preserve_tabs: bool,
+    #[serde(default)]
+    ascii: bool,
+    #[serde(default)]
+    metadata: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    variables: BTreeMap<String, serde_json::Value>,
+    highlight_style: Option<String>,
+    syntax_highlighting: Option<String>,
+    #[serde(default)]
+    listings: bool,
+    dpi: Option<i64>,
+    default_image_extension: Option<String>,
+    #[serde(default)]
+    section_divs: bool,
+    email_obfuscation: Option<String>,
+    id_prefix: Option<String>,
+    identifier_prefix: Option<String>,
+    title_prefix: Option<String>,
+    top_level_division: Option<String>,
+    #[serde(default)]
+    reference_links: bool,
+    reference_location: Option<String>,
+    #[serde(default)]
+    setext_headers: bool,
+    #[serde(default)]
+    html_q_tags: bool,
+    #[serde(default)]
+    incremental: bool,
+    slide_level: Option<i64>,
+    #[serde(default)]
+    list_of_figures: bool,
+    #[serde(default)]
+    list_of_tables: bool,
+    track_changes: Option<String>,
+    indented_code_classes: Option<Vec<String>>,
+    cite_method: Option<String>,
+    #[serde(default)]
+    list_tables: bool,
+    figure_caption_position: Option<String>,
+    table_caption_position: Option<String>,
+}
+
+/// Converted output before wire framing.
+enum ConvertedOutput {
+    Text(String),
+    Binary(Vec<u8>),
+}
+
+impl ConvertedOutput {
+    fn byte_len(&self) -> usize {
+        match self {
+            ConvertedOutput::Text(text) => text.len(),
+            ConvertedOutput::Binary(bytes) => bytes.len(),
+        }
+    }
+
+    fn into_bytes(self) -> Vec<u8> {
+        match self {
+            ConvertedOutput::Text(text) => text.into_bytes(),
+            ConvertedOutput::Binary(bytes) => bytes,
+        }
+    }
 }
 
 /// Converts a document.
 ///
-/// The request fields are: `input` (text) or `input_base64` (bytes), `from`
+/// Returns the raw output bytes on success. For the same conversion together
+/// with the Pandoc-compatible structured warning log, see [`convert_with_log`].
+///
+/// The request fields include `input` (text) or `input_base64` (bytes), `from`
 /// (`None` sniffs the bytes in native mode and uses `markdown` in compat
-/// mode), `to`, `standalone`, `compat` (`native` or `pandoc-3.14`), `math`
-/// (`mathml`, `plain` or `svg`), `source_date_epoch`, `pdf_engine`
-/// (`embedded`), `media` (a map from relative path to base64 bytes),
-/// `main_content`, `clean` and `base_url`. Compat mode refuses `math` `svg`,
-/// PDF output, `main_content`, `clean` and `base_url`, as they are native
-/// features.
+/// mode), `to`, `standalone`, `compat`/`compat_mode` (`native` or
+/// `pandoc-3.14`), `math`/`html_math_method` (`plain`, `mathml`, `mathjax`,
+/// `katex`, `webtex`, `gladtex`, or `svg`/`mathsvg` in native mode),
+/// `source_date_epoch`, `pdf_engine` (`embedded`), `media`, `main_content`,
+/// `clean`, `base_url`, and common Pandoc reader/writer options (`toc`,
+/// `toc_depth`, `number_sections`, `number_offset`, `shift_heading_level_by`,
+/// `wrap`, `columns`, `tab_stop`, `strip_comments`, `preserve_tabs`, `ascii`,
+/// `metadata`, `variables`, `highlight_style`/`syntax_highlighting`,
+/// `listings`, `dpi`, `default_image_extension`, `section_divs`,
+/// `email_obfuscation`, `id_prefix`/`identifier_prefix`, `title_prefix`,
+/// `top_level_division`, `reference_links`, `reference_location`,
+/// `setext_headers`, `html_q_tags`, `incremental`, `slide_level`,
+/// `list_of_figures`, `list_of_tables`, `track_changes`,
+/// `indented_code_classes`, `cite_method`, `list_tables`,
+/// `figure_caption_position`, `table_caption_position`).
 pub fn convert(request: &[u8]) -> WasmOutput {
-    finish(parse(request).and_then(convert_request))
+    finish(
+        parse(request)
+            .and_then(convert_request_with_context)
+            .map(|(output, _)| output.into_bytes()),
+    )
 }
 
-fn convert_request(request: ConvertRequest) -> Result<Vec<u8>, Failure> {
-    let mode = compat_mode(request.compat.as_deref())?;
-    let math = math_method(request.math.as_deref(), mode)?;
+/// Converts a document and returns a JSON object containing the converted
+/// output and the Pandoc-compatible structured log (`context.log`).
+///
+/// For text output formats, the JSON payload is `{"output": "...", "log": [...]}`.
+/// For binary output formats (such as `pdf`, `docx`, or `epub`), the JSON
+/// payload is `{"output_base64": "...", "log": [...]}`.
+pub fn convert_with_log(request: &[u8]) -> WasmOutput {
+    let result = parse(request)
+        .and_then(convert_request_with_context)
+        .and_then(|(output, context)| {
+            if output.byte_len() > MAX_OUTPUT_BYTES {
+                return Err(Failure::Convert(format!(
+                    "the output is larger than the limit of {MAX_OUTPUT_BYTES} bytes."
+                )));
+            }
+            let capacity = match &output {
+                ConvertedOutput::Text(text) => text.len() + 64,
+                ConvertedOutput::Binary(bytes) => bytes.len().div_ceil(3) * 4 + 64,
+            };
+            let mut writer = JsonWriter::with_capacity(capacity);
+            writer.object(|w| {
+                match &output {
+                    ConvertedOutput::Text(text) => {
+                        w.field_str("output", text);
+                    }
+                    ConvertedOutput::Binary(bytes) => {
+                        let encoded = base64::encode(bytes);
+                        w.field_str("output_base64", &encoded);
+                    }
+                }
+                w.field("log", |w| log::write_log_array(w, context.log()));
+            });
+            Ok(writer.into_string().into_bytes())
+        });
+    // Allow base64 + JSON framing overhead above the raw `MAX_OUTPUT_BYTES` check.
+    finish_with_limit(result, MAX_OUTPUT_BYTES * 2)
+}
+
+fn exclusive_option<T>(
+    first: Option<T>,
+    first_name: &str,
+    second: Option<T>,
+    second_name: &str,
+) -> Result<Option<T>, Failure> {
+    match (first, second) {
+        (Some(_), Some(_)) => Err(invalid(format!(
+            "give {first_name} or {second_name}, not both."
+        ))),
+        (Some(v), None) | (None, Some(v)) => Ok(Some(v)),
+        (None, None) => Ok(None),
+    }
+}
+
+fn convert_request_with_context(
+    request: ConvertRequest,
+) -> Result<(ConvertedOutput, Context), Failure> {
+    let compat_raw =
+        exclusive_option(request.compat, "compat", request.compat_mode, "compat_mode")?;
+    let mode = compat_mode(compat_raw.as_deref())?;
+    let math_raw = exclusive_option(
+        request.math,
+        "math",
+        request.html_math_method,
+        "html_math_method",
+    )?;
+    let math = math_method(math_raw.as_deref(), mode)?;
     if !mode.is_native() && (request.main_content || request.clean || request.base_url.is_some()) {
         return Err(invalid(
             "main_content, clean and base_url need native mode. Remove compat or set it to \"native\".",
         ));
     }
+    let toc = exclusive_option(
+        request.toc,
+        "toc",
+        request.table_of_contents,
+        "table_of_contents",
+    )?
+    .unwrap_or(false);
+    let toc_depth = match request.toc_depth {
+        Some(depth) if !(1..=6).contains(&depth) => {
+            return Err(invalid("toc_depth must be between 1 and 6."));
+        }
+        other => other,
+    };
+    let columns = positive_option("columns", request.columns)?;
+    let tab_stop = positive_option("tab_stop", request.tab_stop)?;
+    let dpi = positive_option("dpi", request.dpi)?;
+    let slide_level = match request.slide_level {
+        Some(level) if !(0..=6).contains(&level) => {
+            return Err(invalid("slide_level must be between 0 and 6."));
+        }
+        other => other,
+    };
+    let wrap = wrap_option(request.wrap.as_deref())?;
+    let email_obfuscation = email_obfuscation_option(request.email_obfuscation.as_deref())?;
+    let top_level_division = top_level_division_option(request.top_level_division.as_deref())?;
+    let reference_location = reference_location_option(request.reference_location.as_deref())?;
+    let track_changes = track_changes_option(request.track_changes.as_deref())?;
+    let cite_method = cite_method_option(request.cite_method.as_deref())?;
+    let figure_caption_position = caption_position_option(
+        "figure_caption_position",
+        request.figure_caption_position.as_deref(),
+    )?;
+    let table_caption_position = caption_position_option(
+        "table_caption_position",
+        request.table_caption_position.as_deref(),
+    )?;
+    let id_prefix = exclusive_option(
+        request.id_prefix,
+        "id_prefix",
+        request.identifier_prefix,
+        "identifier_prefix",
+    )?;
+    let highlight_raw = exclusive_option(
+        request.highlight_style,
+        "highlight_style",
+        request.syntax_highlighting,
+        "syntax_highlighting",
+    )?;
+    let (highlight_method, highlight_style, listings) =
+        highlight_options(highlight_raw.as_deref(), request.listings)?;
+
+    let metadata_overrides = convert_metadata_map(&request.metadata)?;
+    let variable_overrides = convert_variables_map(&request.variables)?;
+
+    let standalone = request.standalone || request.title_prefix.is_some();
     let pdf = formats::format_spec_with_mode(&request.to, CompatMode::Native).name == "pdf";
     check_pdf_request(pdf, mode, request.pdf_engine.as_deref())?;
     let input = input_bytes(request.input, request.input_base64.as_deref())?;
     let budget = MAX_INPUT_BYTES - input.len();
     let mut context = sandboxed_context(mode, request.source_date_epoch);
     add_media(&request.media, budget, &mut context)?;
-    let from = format_name(request.from.as_deref());
-    if pdf {
-        let urls = Urls {
-            clean: request.clean,
-            base_url: request.base_url.as_deref(),
-        };
-        let document = Document {
-            input: &input,
-            from,
-        };
-        return convert_pdf(&document, request.main_content, urls, &mut context);
+
+    let from_text = match format_name(request.from.as_deref()) {
+        Some(from) => from.to_owned(),
+        None if mode.is_native() => weavon_core::sniff_format(&input).format.to_owned(),
+        None => "markdown".to_owned(),
+    };
+    let from_spec = formats::format_spec_with_mode(&from_text, mode);
+    let to_spec = formats::format_spec_with_mode(&request.to, mode);
+
+    let mut reader_options = ReaderOptions::default();
+    reader_options.extensions = from_spec.extensions_with_mode(mode)?;
+    reader_options.standalone = standalone;
+    reader_options.native_features = mode.is_native();
+    reader_options.preserve_yaml_types &= mode.is_native();
+    if let Some(cols) = columns {
+        reader_options.columns = cols;
     }
-    let mut options = PipelineOptions::new(mode, request.to.as_str());
-    options.from = from.map(str::to_owned);
-    options.writer_options.html_math_method = math;
-    options.main_content = request.main_content;
-    options.clean = request.clean;
-    options.base_url = request.base_url;
-    if request.standalone {
-        options.reader_options.standalone = true;
-        let writer_name = formats::format_spec_with_mode(&request.to, mode).name;
-        let renders = formats::writer_with_mode(&writer_name, mode)
+    if let Some(stop) = tab_stop {
+        reader_options.tab_stop = stop;
+    }
+    reader_options.strip_comments = request.strip_comments;
+    if let Some(ext) = request.default_image_extension {
+        reader_options.default_image_extension = ext.into();
+    }
+    if let Some(changes) = track_changes {
+        reader_options.track_changes = changes;
+    }
+    if let Some(classes) = request.indented_code_classes {
+        reader_options.indented_code_classes = classes.into_iter().map(Into::into).collect();
+    }
+
+    let mut writer_options = WriterOptions::default();
+    if !pdf {
+        writer_options.extensions = to_spec.extensions_with_mode(mode)?;
+    }
+    writer_options.native_features = mode.is_native();
+    writer_options.html_math_method = math;
+    writer_options.table_of_contents = toc;
+    if let Some(depth) = toc_depth {
+        writer_options.toc_depth = depth;
+    }
+    let number_sections = request
+        .number_sections
+        .unwrap_or(request.number_offset.is_some());
+    writer_options.number_sections = number_sections;
+    if let Some(offset) = request.number_offset {
+        writer_options.number_offset = offset;
+    }
+    if let Some(wrap) = wrap {
+        writer_options.wrap_text = wrap;
+    }
+    if let Some(cols) = columns {
+        writer_options.columns = cols;
+    }
+    if let Some(stop) = tab_stop {
+        writer_options.tab_stop = stop;
+    }
+    writer_options.prefer_ascii = request.ascii;
+    writer_options.highlight_method = highlight_method;
+    writer_options.highlight_style = highlight_style;
+    writer_options.listings = listings;
+    if let Some(dpi) = dpi {
+        writer_options.dpi = dpi;
+    }
+    writer_options.section_divs = request.section_divs;
+    if let Some(obfuscation) = email_obfuscation {
+        writer_options.email_obfuscation = obfuscation;
+    }
+    if let Some(prefix) = id_prefix {
+        writer_options.identifier_prefix = prefix.into();
+    }
+    if let Some(division) = top_level_division {
+        writer_options.top_level_division = division;
+    }
+    writer_options.reference_links = request.reference_links;
+    if let Some(location) = reference_location {
+        writer_options.reference_location = location;
+    }
+    writer_options.setext_headers = request.setext_headers;
+    writer_options.html_q_tags = request.html_q_tags;
+    writer_options.incremental = request.incremental;
+    writer_options.slide_level = slide_level;
+    writer_options.list_of_figures = request.list_of_figures;
+    writer_options.list_of_tables = request.list_of_tables;
+    if let Some(method) = cite_method {
+        writer_options.cite_method = method;
+    }
+    writer_options.list_tables = request.list_tables;
+    if let Some(pos) = figure_caption_position {
+        writer_options.figure_caption_position = pos;
+    }
+    if let Some(pos) = table_caption_position {
+        writer_options.table_caption_position = pos;
+    }
+    for (key, value) in variable_overrides {
+        writer_options.variables.insert(key, value);
+    }
+    if let Some(title_prefix) = request.title_prefix {
+        writer_options
+            .variables
+            .insert("title-prefix", Val::text(title_prefix));
+    }
+    if !pdf && standalone {
+        let renders = formats::writer_with_mode(&to_spec.name, mode)
             .is_some_and(|writer| writer.renders_template());
         if renders {
-            options.writer_options.template = default_template(&writer_name, mode, &context)?;
-            if options
-                .writer_options
-                .variables
-                .get("pandoc-version")
-                .is_none()
-            {
-                options
-                    .writer_options
+            writer_options.template = default_template(&to_spec.name, mode, &context)?;
+            if writer_options.variables.get("pandoc-version").is_none() {
+                writer_options
                     .variables
                     .insert("pandoc-version", Val::text(weavon::PANDOC_VERSION));
             }
         }
     }
-    let PipelineResult {
-        output, document, ..
-    } = convert_bytes(&input, None, &options, &mut context)?;
-    drop_deep(document);
-    Ok(match output {
-        Output::Binary(bytes) => bytes,
+
+    let previous_shadow = context.preserve_office_shadow();
+    if mode.is_native() {
+        context.set_preserve_office_shadow(
+            matches!(from_spec.name.as_str(), "docx" | "pptx") && from_spec.name == to_spec.name,
+        );
+    }
+
+    let result = run_conversion_pipeline(
+        &input,
+        mode,
+        &from_spec,
+        &to_spec,
+        &request.to,
+        pdf,
+        standalone,
+        request.preserve_tabs,
+        request.main_content,
+        request.clean,
+        request.base_url.as_deref(),
+        request.shift_heading_level_by.unwrap_or(0),
+        metadata_overrides,
+        reader_options,
+        &writer_options,
+        &mut context,
+    );
+
+    context.office_shadow = None;
+    if mode.is_native() {
+        context.set_preserve_office_shadow(previous_shadow);
+    }
+
+    result.map(|output| (output, context))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_conversion_pipeline(
+    input: &[u8],
+    mode: CompatMode,
+    from_spec: &weavon_core::FormatSpec,
+    to_spec: &weavon_core::FormatSpec,
+    raw_to: &str,
+    pdf: bool,
+    standalone: bool,
+    preserve_tabs: bool,
+    main_content: bool,
+    clean: bool,
+    base_url: Option<&str>,
+    shift_heading_level_by: i64,
+    metadata_overrides: Vec<(String, MetaValue)>,
+    mut reader_options: ReaderOptions,
+    writer_options: &WriterOptions,
+    context: &mut Context,
+) -> Result<ConvertedOutput, Failure> {
+    let from = from_spec.name.as_str();
+    context.report_progress(&ProgressEvent::new(Stage::Read));
+    context.check_deadline()?;
+    let reader =
+        formats::reader_with_mode(from, mode).ok_or_else(|| Error::UnknownReader(from.into()))?;
+
+    let mut doc = match reader {
+        Reader::Binary(reader) => reader.read(input, &reader_options, context)?,
+        Reader::Text(reader) => {
+            let mut text = decode_utf8_input(input)?;
+            let is_commonmark = matches!(from, "commonmark" | "gfm" | "commonmark_x");
+            if preserve_tabs && is_commonmark {
+                reader_options.tab_stop = 0;
+            } else if !preserve_tabs && !is_commonmark && !keeps_tabs(from) && from != "json" {
+                let stop = usize::try_from(reader_options.tab_stop).unwrap_or(4);
+                text = expand_tabs_owned(text, stop, MAX_INPUT_BYTES).ok_or_else(|| {
+                    invalid(format!(
+                        "expanding tabs makes the input larger than the limit of {MAX_INPUT_BYTES} bytes."
+                    ))
+                })?;
+            }
+            let sources = Sources(vec![Source {
+                name: Text::default(),
+                text: text.into(),
+            }]);
+            if mode.is_native() && context.source_map().is_empty() {
+                *context.source_map_mut() = SourceMap::from_sources(&sources);
+            }
+            if mode.is_native() && main_content && from == "html" {
+                formats::read_html_main_content(&sources, &reader_options, context)?
+            } else {
+                reader.read(&sources, &reader_options, context)?
+            }
+        }
+    };
+
+    let transform_and_write = || -> Result<Output, Failure> {
+        if !reader_options.default_image_extension.is_empty() && is_markdown_reader(from) {
+            apply_default_image_extension(&mut doc, &reader_options.default_image_extension);
+        }
+        for (key, value) in metadata_overrides {
+            doc.meta.insert(key, value);
+        }
+        shift_headings(&mut doc, shift_heading_level_by);
+        if mode.is_native() {
+            let extensions = reader_options.extensions;
+            if extensions.contains(Extension::XInclude) {
+                context.check_deadline()?;
+                let include = IncludeOptions {
+                    reader_options: reader_options.clone(),
+                    ..IncludeOptions::default()
+                };
+                expand_includes(&mut doc, &include, context)?;
+            }
+            if extensions.contains(Extension::XDiagrams)
+                && let Some(output) = DiagramOutput::for_writer(&to_spec.name)
+            {
+                context.check_deadline()?;
+                let diagrams = DiagramOptions {
+                    output,
+                    ..DiagramOptions::default()
+                };
+                expand_diagrams(&mut doc, &diagrams, context)?;
+            }
+            if extensions.contains(Extension::XCharts)
+                && let Some(output) = DiagramOutput::for_writer(&to_spec.name)
+            {
+                context.check_deadline()?;
+                let charts = ChartOptions {
+                    output,
+                    ..ChartOptions::default()
+                };
+                expand_charts(&mut doc, &charts, context)?;
+            }
+            if extensions.contains(Extension::XCrossref) {
+                context.check_deadline()?;
+                let crossref = CrossrefOptions {
+                    chapters: chapters_from_meta(&doc.meta),
+                    number_sections: writer_options.number_sections,
+                };
+                resolve_crossrefs(&mut doc, &crossref, context)?;
+            }
+            if clean || to_spec.name == "llm-markdown" {
+                clean_ast_for_llm(&mut doc, base_url);
+            } else if let Some(base) = base_url {
+                resolve_relative_urls(&mut doc, base);
+            }
+        }
+        context.report_progress(&ProgressEvent::new(Stage::Write));
+        context.check_deadline()?;
+        if pdf {
+            return write_pdf(&doc, writer_options, context).map(Output::Binary);
+        }
+        let writer = formats::writer_with_mode(&to_spec.name, mode)
+            .ok_or_else(|| Error::UnknownWriter(raw_to.into()))?;
+        Ok(writer.write(&doc, writer_options, context)?)
+    };
+
+    let output = transform_and_write();
+    drop_deep(doc);
+    Ok(match output? {
+        Output::Binary(bytes) => ConvertedOutput::Binary(bytes),
         Output::Text(mut text) => {
             // The program ends a fragment with a line break, as Pandoc does.
-            if !request.standalone && !text.is_empty() && !text.ends_with('\n') {
+            if !standalone && !text.is_empty() && !text.ends_with('\n') {
                 text.push('\n');
             }
-            text.into_string().into_bytes()
+            ConvertedOutput::Text(text.into_string())
         }
     })
+}
+
+fn decode_utf8_input(bytes: &[u8]) -> Result<String, Failure> {
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Ok(normalize_line_endings(text)),
+        Err(error) => {
+            let offset = error.valid_up_to();
+            Err(Failure::from(Error::Utf8Decoding {
+                source: Text::default(),
+                offset: offset as u64,
+                byte: bytes.get(offset).copied().unwrap_or_default(),
+            }))
+        }
+    }
+}
+
+fn normalize_line_endings(text: &str) -> String {
+    if !text.contains('\r') {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            out.push('\n');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn keeps_tabs(reader: &str) -> bool {
+    matches!(reader, "t2t" | "man" | "tsv" | "mdoc")
+}
+
+fn is_markdown_reader(reader: &str) -> bool {
+    matches!(
+        reader,
+        "markdown"
+            | "markdown_strict"
+            | "markdown_phpextra"
+            | "markdown_github"
+            | "markdown_mmd"
+            | "commonmark"
+            | "commonmark_x"
+            | "gfm"
+    )
+}
+
+fn apply_default_image_extension(doc: &mut Pandoc, extension: &str) {
+    if extension.is_empty() {
+        return;
+    }
+    walk_inlines_mut(doc, |inline| {
+        if let Inline::Image(b) = inline
+            && !b.2.url.starts_with("data:")
+            && !b
+                .2
+                .url
+                .rsplit('/')
+                .next()
+                .is_some_and(|name| name.contains('.'))
+        {
+            let (_, _, target) = &mut **b;
+            if !extension.starts_with('.') {
+                target.url.push('.');
+            }
+            target.url.push_str(extension);
+        }
+    });
+}
+
+fn expand_tabs_owned(text: String, tab_stop: usize, max_len: usize) -> Option<String> {
+    if tab_stop == 0 || !text.contains('\t') {
+        return Some(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut column = 0;
+    for ch in text.chars() {
+        match ch {
+            '\t' => {
+                let spaces = tab_stop - column % tab_stop;
+                if out
+                    .len()
+                    .checked_add(spaces)
+                    .is_none_or(|len| len > max_len)
+                {
+                    return None;
+                }
+                out.extend(std::iter::repeat_n(' ', spaces));
+                column += spaces;
+            }
+            '\n' => {
+                out.push(ch);
+                column = 0;
+            }
+            _ => {
+                out.push(ch);
+                column += 1;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Shifts heading levels on the document tree, matching Pandoc's
+/// `--shift-heading-level-by` (leading headings that shift to level 0 become
+/// document `title` metadata, and headings below level 1 become paragraphs).
+fn shift_headings(doc: &mut Pandoc, by: i64) {
+    if by == 0 {
+        return;
+    }
+    if let Some(title) = take_leading_title(&mut doc.blocks, by) {
+        doc.meta.insert("title", title);
+    }
+    if let Some(Block::Div(b)) = doc.blocks.first_mut()
+        && b.0.classes.first().is_some_and(|class| class == "section")
+        && let Some(title) = take_leading_title(&mut b.1, by)
+    {
+        doc.meta.insert("title", title);
+    }
+    walk_blocks_mut(doc, |block| {
+        if let Block::Header(b) = block {
+            let (level, _, inlines) = &mut **b;
+            let new_level = level.wrapping_add(by);
+            if new_level < 1 {
+                *block = Block::Para(std::mem::take(inlines));
+            } else {
+                *level = new_level;
+            }
+        }
+    });
+}
+
+fn take_leading_title(blocks: &mut Vec<Block>, by: i64) -> Option<MetaValue> {
+    let leading = blocks
+        .iter()
+        .take_while(|block| matches!(block, Block::Header(b) if b.0.wrapping_add(by) == 0))
+        .count();
+    match blocks.drain(..leading).next_back() {
+        Some(Block::Header(b)) => {
+            let (_, _, inlines) = *b;
+            Some(MetaValue::MetaInlines(inlines))
+        }
+        _ => None,
+    }
+}
+
+fn convert_metadata_map(
+    map: &BTreeMap<String, serde_json::Value>,
+) -> Result<Vec<(String, MetaValue)>, Failure> {
+    let mut out = Vec::with_capacity(map.len());
+    for (key, value) in map {
+        out.push((key.clone(), json_to_meta(value, 0)?));
+    }
+    Ok(out)
+}
+
+fn json_to_meta(value: &serde_json::Value, depth: usize) -> Result<MetaValue, Failure> {
+    if depth > MAX_NESTING_DEPTH {
+        return Err(invalid("metadata nesting is too deep."));
+    }
+    Ok(match value {
+        serde_json::Value::Null => MetaValue::MetaString(Text::default()),
+        serde_json::Value::Bool(b) => MetaValue::MetaBool(*b),
+        serde_json::Value::Number(n) => MetaValue::MetaString(n.to_string().into()),
+        serde_json::Value::String(s) => MetaValue::MetaString(s.as_str().into()),
+        serde_json::Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(json_to_meta(item, depth + 1)?);
+            }
+            MetaValue::MetaList(out)
+        }
+        serde_json::Value::Object(map) => {
+            let mut out = BTreeMap::new();
+            for (k, v) in map {
+                out.insert(Text::from(k.as_str()), json_to_meta(v, depth + 1)?);
+            }
+            MetaValue::MetaMap(out)
+        }
+    })
+}
+
+fn convert_variables_map(
+    map: &BTreeMap<String, serde_json::Value>,
+) -> Result<Vec<(String, Val)>, Failure> {
+    let mut out = Vec::with_capacity(map.len());
+    for (key, value) in map {
+        out.push((key.clone(), json_to_val(value, 0)?));
+    }
+    Ok(out)
+}
+
+fn json_to_val(value: &serde_json::Value, depth: usize) -> Result<Val, Failure> {
+    if depth > MAX_NESTING_DEPTH {
+        return Err(invalid("variables nesting is too deep."));
+    }
+    Ok(match value {
+        serde_json::Value::Null => Val::Null,
+        serde_json::Value::Bool(b) => Val::Bool(*b),
+        serde_json::Value::Number(n) => Val::text(n.to_string()),
+        serde_json::Value::String(s) => Val::text(s.clone()),
+        serde_json::Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(json_to_val(item, depth + 1)?);
+            }
+            Val::List(out)
+        }
+        serde_json::Value::Object(map) => {
+            let mut out = BTreeMap::new();
+            for (k, v) in map {
+                out.insert(k.clone(), json_to_val(v, depth + 1)?);
+            }
+            Val::Map(TemplateContext(out))
+        }
+    })
+}
+
+fn positive_option(name: &str, value: Option<i64>) -> Result<Option<i64>, Failure> {
+    match value {
+        Some(n) if n < 1 => Err(invalid(format!("{name} must be a positive integer."))),
+        other => Ok(other),
+    }
 }
 
 fn compat_mode(value: Option<&str>) -> Result<CompatMode, Failure> {
@@ -371,17 +1063,155 @@ fn compat_mode(value: Option<&str>) -> Result<CompatMode, Failure> {
     }
 }
 
-/// Decodes `math`. SVG math is a native feature, so compat mode refuses
-/// `svg`.
+/// Decodes `math` / `html_math_method`. SVG math is a native feature, so
+/// compat mode refuses `svg` / `mathsvg`.
 fn math_method(value: Option<&str>, mode: CompatMode) -> Result<HtmlMathMethod, Failure> {
-    match value {
-        None | Some("mathml") => Ok(HtmlMathMethod::MathMl),
-        Some("plain") => Ok(HtmlMathMethod::PlainMath),
-        Some("svg") if mode.is_native() => Ok(HtmlMathMethod::MathSvg),
-        Some("svg") => Err(invalid(
+    let Some(raw) = value else {
+        return Ok(HtmlMathMethod::MathMl);
+    };
+    let (name, custom_url) = match raw.split_once(':') {
+        Some((name, url)) => (name, Some(url)),
+        None => (raw, None),
+    };
+    match (name, custom_url) {
+        ("mathml", None) => Ok(HtmlMathMethod::MathMl),
+        ("plain", None) => Ok(HtmlMathMethod::PlainMath),
+        ("gladtex", None) => Ok(HtmlMathMethod::GladTex),
+        ("mathjax", url) => Ok(HtmlMathMethod::MathJax(
+            url.unwrap_or(HtmlMathMethod::DEFAULT_MATHJAX_URL).into(),
+        )),
+        ("katex", url) => Ok(HtmlMathMethod::KaTex(
+            url.unwrap_or(HtmlMathMethod::DEFAULT_KATEX_URL).into(),
+        )),
+        ("webtex", url) => Ok(HtmlMathMethod::WebTex(
+            url.unwrap_or(HtmlMathMethod::DEFAULT_WEBTEX_URL).into(),
+        )),
+        ("svg" | "mathsvg", None) if mode.is_native() => Ok(HtmlMathMethod::MathSvg),
+        ("svg" | "mathsvg", None) => Err(invalid(
             "math \"svg\" needs native mode. Remove compat or set it to \"native\".",
         )),
-        Some(_) => Err(invalid("math must be \"mathml\", \"plain\" or \"svg\".")),
+        _ => Err(invalid(
+            "math must be \"plain\", \"mathml\", \"mathjax\", \"katex\", \"webtex\", \"gladtex\", or \"svg\".",
+        )),
+    }
+}
+
+fn wrap_option(value: Option<&str>) -> Result<Option<WrapOption>, Failure> {
+    match value {
+        None => Ok(None),
+        Some("auto") => Ok(Some(WrapOption::WrapAuto)),
+        Some("none") => Ok(Some(WrapOption::WrapNone)),
+        Some("preserve") => Ok(Some(WrapOption::WrapPreserve)),
+        Some(_) => Err(invalid("wrap must be \"auto\", \"none\" or \"preserve\".")),
+    }
+}
+
+fn email_obfuscation_option(value: Option<&str>) -> Result<Option<ObfuscationMethod>, Failure> {
+    match value {
+        None => Ok(None),
+        Some("none") => Ok(Some(ObfuscationMethod::NoObfuscation)),
+        Some("references") => Ok(Some(ObfuscationMethod::ReferenceObfuscation)),
+        Some("javascript") => Ok(Some(ObfuscationMethod::JavascriptObfuscation)),
+        Some(_) => Err(invalid(
+            "email_obfuscation must be \"none\", \"references\" or \"javascript\".",
+        )),
+    }
+}
+
+fn top_level_division_option(value: Option<&str>) -> Result<Option<TopLevelDivision>, Failure> {
+    match value {
+        None => Ok(None),
+        Some("default") => Ok(Some(TopLevelDivision::TopLevelDefault)),
+        Some("section") => Ok(Some(TopLevelDivision::TopLevelSection)),
+        Some("chapter") => Ok(Some(TopLevelDivision::TopLevelChapter)),
+        Some("part") => Ok(Some(TopLevelDivision::TopLevelPart)),
+        Some(_) => Err(invalid(
+            "top_level_division must be \"default\", \"section\", \"chapter\" or \"part\".",
+        )),
+    }
+}
+
+fn reference_location_option(value: Option<&str>) -> Result<Option<ReferenceLocation>, Failure> {
+    match value {
+        None => Ok(None),
+        Some("block") => Ok(Some(ReferenceLocation::EndOfBlock)),
+        Some("section") => Ok(Some(ReferenceLocation::EndOfSection)),
+        Some("document") => Ok(Some(ReferenceLocation::EndOfDocument)),
+        Some(_) => Err(invalid(
+            "reference_location must be \"block\", \"section\" or \"document\".",
+        )),
+    }
+}
+
+fn track_changes_option(value: Option<&str>) -> Result<Option<TrackChanges>, Failure> {
+    match value {
+        None => Ok(None),
+        Some("accept") => Ok(Some(TrackChanges::AcceptChanges)),
+        Some("reject") => Ok(Some(TrackChanges::RejectChanges)),
+        Some("all") => Ok(Some(TrackChanges::AllChanges)),
+        Some(_) => Err(invalid(
+            "track_changes must be \"accept\", \"reject\" or \"all\".",
+        )),
+    }
+}
+
+fn cite_method_option(value: Option<&str>) -> Result<Option<CiteMethod>, Failure> {
+    match value {
+        None => Ok(None),
+        Some("citeproc") => Ok(Some(CiteMethod::Citeproc)),
+        Some("natbib") => Ok(Some(CiteMethod::Natbib)),
+        Some("biblatex") => Ok(Some(CiteMethod::Biblatex)),
+        Some(_) => Err(invalid(
+            "cite_method must be \"citeproc\", \"natbib\" or \"biblatex\".",
+        )),
+    }
+}
+
+fn caption_position_option(
+    name: &str,
+    value: Option<&str>,
+) -> Result<Option<CaptionPosition>, Failure> {
+    match value {
+        None => Ok(None),
+        Some("above") => Ok(Some(CaptionPosition::CaptionAbove)),
+        Some("below") => Ok(Some(CaptionPosition::CaptionBelow)),
+        Some(_) => Err(invalid(format!("{name} must be \"above\" or \"below\"."))),
+    }
+}
+
+fn highlight_options(
+    style: Option<&str>,
+    listings: bool,
+) -> Result<(HighlightMethod, Option<Text>, bool), Failure> {
+    match style {
+        None if listings => Ok((HighlightMethod::Idiomatic, None, true)),
+        None => Ok((
+            HighlightMethod::Default,
+            Some(Text::from("pygments")),
+            false,
+        )),
+        Some("none") => Ok((HighlightMethod::None, None, listings)),
+        Some("default") => Ok((
+            HighlightMethod::Default,
+            Some(Text::from("pygments")),
+            listings,
+        )),
+        Some("idiomatic") => Ok((HighlightMethod::Idiomatic, None, true)),
+        Some(name) => {
+            let lower = name.to_ascii_lowercase();
+            if HIGHLIGHT_STYLES.contains(&lower.as_str()) {
+                Ok((
+                    HighlightMethod::Style(lower.as_str().into()),
+                    Some(lower.into()),
+                    listings,
+                ))
+            } else {
+                Err(invalid(format!(
+                    "unknown highlight style \"{name}\". Expected \"none\", \"default\", \"idiomatic\", or a built-in style ({}).",
+                    HIGHLIGHT_STYLES.join(", ")
+                )))
+            }
+        }
     }
 }
 
@@ -529,44 +1359,24 @@ fn default_template(
         })
 }
 
-/// The URL settings of a read: `clean` cleans the tree for a language
-/// model, and `base_url` resolves relative links and images.
-#[derive(Clone, Copy)]
-struct Urls<'a> {
-    clean: bool,
-    base_url: Option<&'a str>,
-}
-
-/// Reads the input in native mode and writes PDF with the embedded engine.
-fn convert_pdf(
-    document: &Document<'_>,
-    main_content: bool,
-    urls: Urls<'_>,
-    context: &mut Context,
-) -> Result<Vec<u8>, Failure> {
-    let mut tree = read(document, main_content, false, context)?.document;
-    if urls.clean {
-        clean_ast_for_llm(&mut tree, urls.base_url);
-    } else if let Some(base) = urls.base_url {
-        resolve_relative_urls(&mut tree, base);
-    }
-    let pdf = write_pdf(&tree, context);
-    drop_deep(tree);
-    pdf
-}
-
 /// Writes PDF 1.7 with the embedded engine. It runs no program.
 #[cfg(feature = "pdf")]
-fn write_pdf(doc: &Pandoc, context: &mut Context) -> Result<Vec<u8>, Failure> {
-    let mut options = WriterOptions::default();
-    options.native_features = true;
+fn write_pdf(
+    doc: &Pandoc,
+    options: &WriterOptions,
+    context: &mut Context,
+) -> Result<Vec<u8>, Failure> {
     Ok(weavon_pdf::write_embedded_pdf_from_writer_options(
-        doc, &options, context,
+        doc, options, context,
     )?)
 }
 
 #[cfg(not(feature = "pdf"))]
-fn write_pdf(_doc: &Pandoc, _context: &mut Context) -> Result<Vec<u8>, Failure> {
+fn write_pdf(
+    _doc: &Pandoc,
+    _options: &WriterOptions,
+    _context: &mut Context,
+) -> Result<Vec<u8>, Failure> {
     pdf_available().map(|()| Vec::new())
 }
 
@@ -675,7 +1485,11 @@ fn diff_request(request: DiffRequest) -> Result<Vec<u8>, Failure> {
     // colored, underlined and struck-through text.
     let output = match writer {
         None => Ok(Output::Text(render_criticmarkup_diff(&document).into())),
-        Some("pdf") => write_pdf(&document, &mut context).map(Output::Binary),
+        Some("pdf") => {
+            let mut options = WriterOptions::default();
+            options.native_features = true;
+            write_pdf(&document, &options, &mut context).map(Output::Binary)
+        }
         Some(name) => write_native(&document, name, extra, &mut context),
     };
     drop_deep(document);

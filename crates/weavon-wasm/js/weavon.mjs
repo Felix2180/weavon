@@ -64,10 +64,42 @@ const REQUIRED_EXPORTS = [
 const FIELD_NAMES = Object.freeze(
   Object.assign(Object.create(null), {
     inputBase64: "input_base64",
+    compatMode: "compat_mode",
+    htmlMathMethod: "html_math_method",
     sourceDateEpoch: "source_date_epoch",
     pdfEngine: "pdf_engine",
     mainContent: "main_content",
     baseUrl: "base_url",
+    tableOfContents: "table_of_contents",
+    tocDepth: "toc_depth",
+    numberSections: "number_sections",
+    numberOffset: "number_offset",
+    shiftHeadingLevelBy: "shift_heading_level_by",
+    tabStop: "tab_stop",
+    stripComments: "strip_comments",
+    preserveTabs: "preserve_tabs",
+    highlightStyle: "highlight_style",
+    syntaxHighlighting: "syntax_highlighting",
+    defaultImageExtension: "default_image_extension",
+    sectionDivs: "section_divs",
+    emailObfuscation: "email_obfuscation",
+    idPrefix: "id_prefix",
+    identifierPrefix: "identifier_prefix",
+    titlePrefix: "title_prefix",
+    topLevelDivision: "top_level_division",
+    referenceLinks: "reference_links",
+    referenceLocation: "reference_location",
+    setextHeaders: "setext_headers",
+    htmlQTags: "html_q_tags",
+    slideLevel: "slide_level",
+    listOfFigures: "list_of_figures",
+    listOfTables: "list_of_tables",
+    trackChanges: "track_changes",
+    indentedCodeClasses: "indented_code_classes",
+    citeMethod: "cite_method",
+    listTables: "list_tables",
+    figureCaptionPosition: "figure_caption_position",
+    tableCaptionPosition: "table_caption_position",
     maxTokens: "max_tokens",
     overlapTokens: "overlap_tokens",
   }),
@@ -178,6 +210,20 @@ function base64(value) {
   return btoa(binary);
 }
 
+/** Decodes standard base64 text into a `Uint8Array`. */
+function decodeBase64(text) {
+  if (typeof globalThis.Buffer === "function") {
+    const buf = globalThis.Buffer.from(text, "base64");
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
 /**
  * Makes the JSON request of an operation. Binary `input` becomes
  * `input_base64`, and binary `media` values become base64 text. Two options
@@ -274,6 +320,28 @@ export class WeavonWasm {
     return this.#call("weavon_wasm_convert", requestBytes(options));
   }
 
+  /**
+   * Converts a document and returns `{ output, log }`, where `output` is a
+   * string for text formats or a `Uint8Array` for binary formats, and `log` is
+   * the Pandoc-compatible structured warning/info log array.
+   */
+  convertWithLog(options) {
+    const text = textDecoder.decode(this.#call("weavon_wasm_convert_with_log", requestBytes(options)));
+    const parsed = JSON.parse(text);
+    const output =
+      typeof parsed.output_base64 === "string" ? decodeBase64(parsed.output_base64) : parsed.output;
+    return { output, log: parsed.log };
+  }
+
+  /**
+   * Converts a document and returns `{ output, log }`, where `output` is always
+   * a `Uint8Array` and `log` is the Pandoc-compatible structured log array.
+   */
+  convertBytesWithLog(options) {
+    const { output, log } = this.convertWithLog(options);
+    return { output: typeof output === "string" ? encoder.encode(output) : output, log };
+  }
+
   /** Compares two documents. A PDF or DOCX diff gives bytes, other formats give text. */
   diff(options) {
     const bytes = this.#call("weavon_wasm_diff", requestBytes(options));
@@ -309,6 +377,9 @@ export class WeavonWasm {
       );
     }
     const exports = this.#exports;
+    if (!(name in exports)) {
+      throw new WeavonError(`the module has no export ${name}.`, ResultCode.INVALID_ARG);
+    }
     if (request !== undefined && request.length > MAX_REQUEST_BYTES) {
       throw new WeavonError(
         `the request is larger than the limit of ${MAX_REQUEST_BYTES} bytes.`,
