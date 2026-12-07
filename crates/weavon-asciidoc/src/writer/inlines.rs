@@ -92,7 +92,7 @@ impl Renderer<'_> {
                 // does see `^a<U+00A0>b^`. Pandoc 3.13 keeps the plain
                 // spaces, so the substitution is native-only.
                 let body = if self.options.native_features {
-                    body.replace(' ', "\u{a0}")
+                    non_breaking(&body)
                 } else {
                     body
                 };
@@ -285,6 +285,16 @@ fn dimension(key: &str, value: &str, dpi: i64) -> Option<String> {
         "=",
         &weavon_data::i64_str(pixels as i64),
     ))
+}
+
+/// Replaces spaces with U+00A0, except the space of a ` +` hard break,
+/// which Asciidoctor needs to see the break.
+fn non_breaking(text: &str) -> String {
+    let lines = text.split('\n').map(|line| match line.strip_suffix(" +") {
+        Some(words) => weavon_data::concat2(&words.replace(' ', "\u{a0}"), " +"),
+        None => line.replace(' ', "\u{a0}"),
+    });
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 /// Pandoc's rule: neighbours pair up from left to right. A pair whose left
