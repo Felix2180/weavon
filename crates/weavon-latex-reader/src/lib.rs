@@ -1561,4 +1561,232 @@ mod tests {
         assert_eq!(command_class("LR"), CommandClass::Unknown);
         assert_eq!(command_class("textarabic"), CommandClass::Unknown);
     }
+
+    #[test]
+    fn unicode_macro_names_and_unknown_unicode_control_words() {
+        let doc = convert(r"Hello \newcommand{\café}{OK}\café.", "latex").expect("parse");
+        assert_eq!(
+            doc.blocks,
+            vec![Block::Para(vec![
+                Inline::Str("Hello".into()),
+                Inline::Space,
+                Inline::Str("OK.".into()),
+            ])]
+        );
+
+        let alpha = convert(r"Hello \newcommand{\α}{OK}\α.", "latex").expect("parse");
+        assert_eq!(
+            alpha.blocks,
+            vec![Block::Para(vec![
+                Inline::Str("Hello".into()),
+                Inline::Space,
+                Inline::Str("OK.".into()),
+            ])]
+        );
+
+        let eats_space = convert(r"\newcommand{\café}{OK}\café world", "latex").expect("parse");
+        assert_eq!(
+            eats_space.blocks,
+            vec![Block::Para(vec![Inline::Str("OKworld".into())])]
+        );
+
+        let unknown_alpha = convert(r"a\α b", "latex").expect("parse");
+        assert_eq!(
+            unknown_alpha.blocks,
+            vec![Block::Para(vec![Inline::Str("ab".into())])]
+        );
+
+        let unknown_sym = convert(r"a\§ b", "latex").expect("parse");
+        assert_eq!(
+            unknown_sym.blocks,
+            vec![Block::Para(vec![
+                Inline::Str("a".into()),
+                Inline::Space,
+                Inline::Str("b".into()),
+            ])]
+        );
+
+        let symbols = convert(r"a\'e b\_c d\%e", "latex").expect("parse");
+        assert_eq!(
+            symbols.blocks,
+            vec![Block::Para(vec![
+                Inline::Str("aé".into()),
+                Inline::Space,
+                Inline::Str("b_c".into()),
+                Inline::Space,
+                Inline::Str("d%e".into()),
+            ])]
+        );
+
+        assert!(convert(r"\newcommand{\foo1}{OK}\foo1", "latex").is_err());
+    }
+
+    #[test]
+    fn multirow_row_spans_and_covered_cell_elision() {
+        let table_rows = |input: &str| {
+            let doc = convert(input, "latex").expect("parse");
+            let Some(Block::Table(table)) = doc.blocks.into_iter().next() else {
+                panic!("expected table for {input}");
+            };
+            (table.head.rows, table.bodies[0].body.clone())
+        };
+
+        // Basic multirow: row 1 emits rowspan=2, row 2 elides covered placeholder cell.
+        let (head, body) =
+            table_rows(r"\begin{tabular}{ll}\multirow{2}{*}{A} & 1 \\ & 2 \end{tabular}");
+        assert!(head.is_empty());
+        assert_eq!(body.len(), 2);
+        assert_eq!(body[0].cells.len(), 2);
+        assert_eq!(body[0].cells[0].row_span, 2);
+        assert_eq!(
+            body[0].cells[0].content,
+            vec![Block::Plain(vec![Inline::Str("A".into())])]
+        );
+        assert_eq!(body[1].cells.len(), 1);
+        assert_eq!(
+            body[1].cells[0].content,
+            vec![Block::Plain(vec![Inline::Str("2".into())])]
+        );
+
+        // Optional arguments [vpos], [bigstruts], [vmove].
+        let (_, opt_body) = table_rows(
+            r"\begin{tabular}{ll}\multirow[t]{2}[3]{*}[1pt]{A} & 1 \\ & 2 \end{tabular}",
+        );
+        assert_eq!(opt_body[0].cells[0].row_span, 2);
+        assert_eq!(
+            opt_body[0].cells[0].content,
+            vec![Block::Plain(vec![Inline::Str("A".into())])]
+        );
+        assert_eq!(opt_body[1].cells.len(), 1);
+
+        // Clamping when nrows > remaining rows.
+        let (_, clamped) =
+            table_rows(r"\begin{tabular}{ll}\multirow{5}{*}{A} & 1 \\ & 2 \end{tabular}");
+        assert_eq!(clamped[0].cells[0].row_span, 2);
+        assert_eq!(clamped[1].cells.len(), 1);
+
+        // Non-positive nrows clamp to 1 without eliding following rows.
+        for input in [
+            r"\begin{tabular}{ll}\multirow{0}{*}{A} & 1 \\ & 2 \end{tabular}",
+            r"\begin{tabular}{ll}\multirow{-2}{*}{A} & 1 \\ & 2 \end{tabular}",
+        ] {
+            let (_, rows) = table_rows(input);
+            assert_eq!(rows[0].cells[0].row_span, 1, "{input}");
+            assert_eq!(rows[1].cells.len(), 2, "{input}");
+        }
+
+        // Combined \multicolumn + \multirow elides both covered columns on row 2.
+        for input in [
+            r"\begin{tabular}{lll}\multicolumn{2}{c}{\multirow{2}{*}{AB}} & 1 \\ & & 2 \end{tabular}",
+            r"\begin{tabular}{lll}\multicolumn{2}{c}{\multirow{2}{*}{AB}} & 1 \\ \multicolumn{2}{c}{} & 2 \end{tabular}",
+        ] {
+            let (_, rows) = table_rows(input);
+            assert_eq!(rows[0].cells[0].col_span, 2, "{input}");
+            assert_eq!(rows[0].cells[0].row_span, 2, "{input}");
+            assert_eq!(
+                rows[0].cells[0].align,
+                weavon_ast::Alignment::AlignCenter,
+                "{input}"
+            );
+            assert_eq!(
+                rows[0].cells[0].content,
+                vec![Block::Plain(vec![Inline::Str("AB".into())])],
+                "{input}"
+            );
+            assert_eq!(rows[1].cells.len(), 1, "{input}");
+            assert_eq!(
+                rows[1].cells[0].content,
+                vec![Block::Plain(vec![Inline::Str("2".into())])],
+                "{input}"
+            );
+        }
+
+        // A header row separated by \hline clamps its rowspan to the header section.
+        let (hdr, bdy) =
+            table_rows(r"\begin{tabular}{ll}\multirow{2}{*}{A} & 1 \\ \hline & 2 \end{tabular}");
+        assert_eq!(hdr.len(), 1);
+        assert_eq!(hdr[0].cells[0].row_span, 1);
+        assert_eq!(bdy.len(), 1);
+        assert_eq!(bdy[0].cells.len(), 2);
+
+        // Nested multirows across three rows.
+        let (_, nested) = table_rows(
+            r"\begin{tabular}{lll}\multirow{3}{*}{A} & \multirow{2}{*}{B} & 1 \\ & & 2 \\ & C & 3 \end{tabular}",
+        );
+        assert_eq!(nested[0].cells.len(), 3);
+        assert_eq!(nested[0].cells[0].row_span, 3);
+        assert_eq!(nested[0].cells[1].row_span, 2);
+        assert_eq!(nested[1].cells.len(), 1);
+        assert_eq!(
+            nested[1].cells[0].content,
+            vec![Block::Plain(vec![Inline::Str("2".into())])]
+        );
+        assert_eq!(nested[2].cells.len(), 2);
+        assert_eq!(
+            nested[2].cells[0].content,
+            vec![Block::Plain(vec![Inline::Str("C".into())])]
+        );
+        assert_eq!(
+            nested[2].cells[1].content,
+            vec![Block::Plain(vec![Inline::Str("3".into())])]
+        );
+    }
+
+    #[test]
+    fn emph_and_textbf_space_extraction_parity() {
+        assert_eq!(
+            convert(r"\emph{ }\emph{c}", "latex").expect("parse").blocks,
+            vec![Block::Para(vec![
+                Inline::Emph(vec![]),
+                Inline::Space,
+                Inline::Emph(vec![Inline::Str("c".into())]),
+            ])]
+        );
+        assert_eq!(
+            convert(r"x\emph{ }\emph{c}", "latex")
+                .expect("parse")
+                .blocks,
+            vec![Block::Para(vec![
+                Inline::Str("x".into()),
+                Inline::Space,
+                Inline::Emph(vec![]),
+                Inline::Space,
+                Inline::Emph(vec![Inline::Str("c".into())]),
+            ])]
+        );
+        assert_eq!(
+            convert(r"\emph{ }\emph{ }", "latex").expect("parse").blocks,
+            vec![Block::Para(vec![
+                Inline::Emph(vec![]),
+                Inline::Space,
+                Inline::Emph(vec![]),
+            ])]
+        );
+        assert_eq!(
+            convert("\\emph{\n}\\emph{c}", "latex")
+                .expect("parse")
+                .blocks,
+            vec![Block::Para(vec![
+                Inline::Emph(vec![]),
+                Inline::SoftBreak,
+                Inline::Emph(vec![Inline::Str("c".into())]),
+            ])]
+        );
+        assert_eq!(
+            convert(r"\textbf{ }\textbf{c}", "latex")
+                .expect("parse")
+                .blocks,
+            vec![Block::Para(vec![
+                Inline::Strong(vec![]),
+                Inline::Space,
+                Inline::Strong(vec![Inline::Str("c".into())]),
+            ])]
+        );
+        assert_eq!(
+            convert(r"\emph{}\emph{c}", "latex").expect("parse").blocks,
+            vec![Block::Para(vec![Inline::Emph(vec![Inline::Str(
+                "c".into()
+            )])])]
+        );
+    }
 }

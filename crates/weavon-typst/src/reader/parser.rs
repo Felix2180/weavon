@@ -288,7 +288,7 @@ impl<'a> Parser<'a> {
                 if end != Some('\r') {
                     self.step();
                 }
-                if c == ']' && matches!(marks.last(), Some(Mark::Space)) {
+                if c == ']' && end == Some('\r') && matches!(marks.last(), Some(Mark::Space)) {
                     marks.pop();
                 }
                 return Ok(marks);
@@ -318,6 +318,9 @@ impl<'a> Parser<'a> {
                 let n = self.scan(|c| c == ' ' || c == '\t').len();
                 if line_start {
                     indent += n;
+                    if end == Some(']') && marks.is_empty() {
+                        marks.push(Mark::Space);
+                    }
                 } else {
                     marks.push(Mark::Space);
                 }
@@ -349,6 +352,9 @@ impl<'a> Parser<'a> {
                             }
                         }
                     }
+                    if matches!(marks.as_slice(), [Mark::Space]) {
+                        marks.pop();
+                    }
                     marks.push(Mark::Heading(level as i64, title, id));
                     if let Some(label) = separate {
                         marks.push(Mark::Label(label, false));
@@ -372,6 +378,9 @@ impl<'a> Parser<'a> {
                     weavon_core::shared::str_range(self.source, start, self.pos)
                 };
                 if !marker.is_empty() && self.take(" ") {
+                    if matches!(marks.as_slice(), [Mark::Space]) {
+                        marks.pop();
+                    }
                     if marker == "/" {
                         let term = self.markup(Some(':'), depth - 1)?;
                         self.scan(|c| c == ' ' || c == '\t');

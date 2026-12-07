@@ -127,7 +127,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                                     }
                                     let mut scan = pos + 1;
                                     let mut suffix_extra = 0usize;
-                                    if b0.is_ascii_alphabetic() || b0 == b'@' {
+                                    if b0.is_ascii_alphabetic() || b0 == b'@' || b0 >= 0x80 {
                                         while tokens
                                             .get(scan)
                                             .is_some_and(|t| t.tag() == KindTag::Space)
@@ -1429,7 +1429,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             let mut scan = self.position + 1;
             if w.as_bytes()
                 .first()
-                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'@')
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'@' || *b >= 0x80)
             {
                 while self
                     .tokens
@@ -2567,7 +2567,6 @@ pub fn push_extracting_spaces_from(
     wrap: impl FnOnce(Vec<Inline>) -> Inline,
 ) {
     let is_space = |inline: &Inline| matches!(inline, Inline::Space | Inline::SoftBreak);
-    let len = content.0.len();
     let has_lead = content.0.first().is_some_and(is_space);
     let lead = if has_lead {
         Some(content.0[0].clone())
@@ -2575,7 +2574,7 @@ pub fn push_extracting_spaces_from(
         None
     };
     let start = usize::from(has_lead);
-    let trail = if len > start && content.0.last().is_some_and(is_space) {
+    let trail = if content.0.last().is_some_and(is_space) {
         content.0.pop()
     } else {
         None

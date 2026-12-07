@@ -179,18 +179,13 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             .iter()
             .flatten()
             .all(|cell| matches!(cell.content.as_slice(), [] | [Block::Para(_)]));
-        let mut rows: Vec<Row> = rows
-            .into_iter()
-            .map(|cells| Row {
-                attr: Attr::default(),
-                cells: fit_row(cells, columns, simple),
-            })
-            .collect();
         // Pandoc makes a head only of one row before the first rule.
-        let head = match head_rows {
+        let head_cells = match head_rows {
             Some(1) => rows.drain(..1).collect(),
             _ => Vec::new(),
         };
+        let head = fit_section(head_cells, columns, simple);
+        let rows = fit_section(rows, columns, simple);
         Ok(Block::Table(Box::new(Table {
             col_specs: specifications.into_iter().map(|(spec, _)| spec).collect(),
             head: TableHead {
@@ -314,13 +309,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                     float.label = Some(label);
                 }
             } else if word == "multirow" {
-                self.bump();
-                self.skip_options()?;
-                self.argument_tokens();
-                self.argument_tokens();
-                self.skip_options()?;
-                let content = self.argument_tokens().unwrap_or_default();
-                self.unread(content);
+                self.parse_multirow(&mut cell)?;
             } else if word == "tabularnewline" {
                 self.bump();
             } else if word == "multicolumn" {
@@ -339,12 +328,31 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 .map_or(Alignment::AlignDefault, |(spec, _)| spec.align);
                 let content = self.argument_tokens().unwrap_or_default();
                 self.unread(content);
+                self.skip_spaces();
+                if self.peek_kind()? == Some(Kind::Word)
+                    && self.peek_raw().and_then(|tok| self.tok_word(tok)) == Some("multirow")
+                {
+                    self.parse_multirow(&mut cell)?;
+                }
             }
         }
         match self.blocks_into(&mut cell.content, End::Input) {
             Ok(()) | Err(Stop::Unexpected(_)) => Ok(cell),
             Err(other) => Err(other),
         }
+    }
+
+    fn parse_multirow(&mut self, cell: &mut Cell) -> R<()> {
+        self.bump();
+        self.skip_options()?;
+        let span = self.argument_text()?;
+        cell.row_span = span.trim().parse::<i64>().unwrap_or(1).max(1);
+        self.skip_options()?;
+        self.argument_tokens();
+        self.skip_options()?;
+        let content = self.argument_tokens().unwrap_or_default();
+        self.unread(content);
+        Ok(())
     }
 
     /// Skips the spaces and the rules between rows. Returns true when a
@@ -376,29 +384,68 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
     }
 }
 
-/// The cells of a row with the column count of the table: Pandoc drops
-/// the cells after the last column and adds empty cells to a short row.
-/// In a table where each cell holds one paragraph at most, the paragraphs
-/// are plain.
-fn fit_row(cells: Vec<Cell>, columns: usize, simple: bool) -> Vec<Cell> {
-    let mut used = 0usize;
-    let mut fitted = Vec::with_capacity(columns);
-    for mut cell in cells {
-        if used >= columns {
-            break;
+/// Fits all rows of a table section (`head` or `body`) to the column count:
+/// clamps `row_span` to the remaining rows in the section, elides placeholder
+/// cells covered by an earlier row's `\multirow`, drops cells past the last
+/// column, and pads short rows with empty cells. In a table where each cell
+/// holds one paragraph at most, the paragraphs are plain.
+fn fit_section(rows: Vec<Vec<Cell>>, columns: usize, simple: bool) -> Vec<Row> {
+    let total_rows = rows.len();
+    let mut occupied = vec![0usize; columns];
+    let mut out = Vec::with_capacity(total_rows);
+    for (row_idx, cells) in rows.into_iter().enumerate() {
+        let remaining_rows = total_rows - row_idx;
+        let mut next_occupied = vec![0usize; columns];
+        for (slot, &rem) in next_occupied.iter_mut().zip(&occupied) {
+            *slot = rem.saturating_sub(1);
         }
-        let span = usize::try_from(cell.col_span.max(1))
-            .unwrap_or(1)
-            .min(columns - used);
-        cell.col_span = i64::try_from(span).unwrap_or(1);
-        used += span;
-        if simple && let [Block::Para(inlines)] = cell.content.as_mut_slice() {
-            cell.content = vec![Block::Plain(std::mem::take(inlines))];
+        let mut col = 0usize;
+        let mut fitted = Vec::with_capacity(columns);
+        let mut emitted_cols = 0usize;
+        let free_cols = occupied.iter().filter(|&&rem| rem == 0).count();
+        for mut cell in cells {
+            if col >= columns {
+                break;
+            }
+            let raw_span = usize::try_from(cell.col_span.max(1))
+                .unwrap_or(1)
+                .min(columns - col);
+            if occupied[col] > 0 {
+                col += raw_span;
+                continue;
+            }
+            let mut span = 1usize;
+            while span < raw_span && occupied[col + span] == 0 {
+                span += 1;
+            }
+            let row_span = usize::try_from(cell.row_span.max(1))
+                .unwrap_or(1)
+                .min(remaining_rows);
+            cell.col_span = i64::try_from(span).unwrap_or(1);
+            cell.row_span = i64::try_from(row_span).unwrap_or(1);
+            if row_span > 1 {
+                for slot in &mut next_occupied[col..col + span] {
+                    *slot = (*slot).max(row_span - 1);
+                }
+            }
+            if simple && let [Block::Para(inlines)] = cell.content.as_mut_slice() {
+                cell.content = vec![Block::Plain(std::mem::take(inlines))];
+            }
+            fitted.push(cell);
+            emitted_cols += span;
+            col += raw_span;
         }
-        fitted.push(cell);
+        while emitted_cols < free_cols {
+            fitted.push(Cell::default());
+            emitted_cols += 1;
+        }
+        occupied = next_occupied;
+        out.push(Row {
+            attr: Attr::default(),
+            cells: fitted,
+        });
     }
-    fitted.resize_with(fitted.len() + columns.saturating_sub(used), Cell::default);
-    fitted
+    out
 }
 
 fn column_specifications(

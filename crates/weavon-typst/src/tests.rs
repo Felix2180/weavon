@@ -1084,3 +1084,166 @@ fn writer_propagates_dir_rtl_in_native_mode_and_preserves_compat_mode() -> Resul
     assert!(!compat_frag.contains("dir: rtl"), "{compat_frag}");
     Ok(())
 }
+
+#[test]
+fn typst_symbol_default_direction_modifiers() -> Result<()> {
+    for (input, expected) in [
+        ("#sym.arrow.long", "⟶"),
+        ("#sym.arrow.double.long", "⟹"),
+        ("#sym.arrow.bar", "↦"),
+        ("#sym.arrow.hook", "↪"),
+        ("#sym.triangle.filled", "▲"),
+    ] {
+        let doc = read(input, &options(), &mut Context::pure())?;
+        assert_eq!(
+            doc.blocks,
+            vec![Block::Para(vec![Inline::Str(expected.into())])],
+            "{input}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn typst_merges_adjacent_inline_wrappers() -> Result<()> {
+    let parse = |input: &str| read(input, &options(), &mut Context::pure()).map(|doc| doc.blocks);
+
+    assert_eq!(
+        parse("#strong[a]#strong[b]")?,
+        vec![Block::Para(vec![Inline::Strong(vec![
+            Inline::Str("a".into()),
+            Inline::Str("b".into()),
+        ])])]
+    );
+    assert_eq!(
+        parse("#emph[a]#emph[b]")?,
+        vec![Block::Para(vec![Inline::Emph(vec![
+            Inline::Str("a".into()),
+            Inline::Str("b".into()),
+        ])])]
+    );
+    assert_eq!(
+        parse("#underline[a]#underline[b]")?,
+        vec![Block::Para(vec![Inline::Underline(vec![
+            Inline::Str("a".into()),
+            Inline::Str("b".into()),
+        ])])]
+    );
+    assert_eq!(
+        parse("#strike[a]#strike[b]")?,
+        vec![Block::Para(vec![Inline::Strikeout(vec![
+            Inline::Str("a".into()),
+            Inline::Str("b".into()),
+        ])])]
+    );
+    assert_eq!(
+        parse("#sub[a]#sub[b]")?,
+        vec![Block::Para(vec![Inline::Subscript(vec![
+            Inline::Str("a".into()),
+            Inline::Str("b".into()),
+        ])])]
+    );
+    assert_eq!(
+        parse("#super[a]#super[b]")?,
+        vec![Block::Para(vec![Inline::Superscript(vec![
+            Inline::Str("a".into()),
+            Inline::Str("b".into()),
+        ])])]
+    );
+    assert_eq!(
+        parse("#smallcaps[a]#smallcaps[b]")?,
+        vec![Block::Para(vec![
+            Inline::SmallCaps(vec![Inline::Str("a".into())]),
+            Inline::SmallCaps(vec![Inline::Str("b".into())]),
+        ])]
+    );
+    assert_eq!(
+        parse("#strong[a ]#strong[b]")?,
+        vec![Block::Para(vec![Inline::Strong(vec![
+            Inline::Str("a".into()),
+            Inline::Space,
+            Inline::Str("b".into()),
+        ])])]
+    );
+    Ok(())
+}
+
+#[test]
+fn typst_content_blocks_preserve_leading_and_trailing_spaces() -> Result<()> {
+    let parse = |input: &str| read(input, &options(), &mut Context::pure()).map(|doc| doc.blocks);
+
+    assert_eq!(
+        parse("#let a = [foo ]\n#let b = [ bar]\n#(a + b)\n\n#for i in range(3) { [#i ] }\n")?,
+        vec![
+            Block::Para(vec![
+                Inline::Str("foo".into()),
+                Inline::Space,
+                Inline::Str("bar".into()),
+            ]),
+            Block::Para(vec![
+                Inline::Str("0".into()),
+                Inline::Space,
+                Inline::Str("1".into()),
+                Inline::Space,
+                Inline::Str("2".into()),
+            ]),
+        ]
+    );
+    assert_eq!(
+        parse("a#[ ]b")?,
+        vec![Block::Para(vec![
+            Inline::Str("a".into()),
+            Inline::Space,
+            Inline::Str("b".into()),
+        ])]
+    );
+    assert_eq!(
+        parse("a#[ x ]b")?,
+        vec![Block::Para(vec![
+            Inline::Str("a".into()),
+            Inline::Space,
+            Inline::Str("x".into()),
+            Inline::Space,
+            Inline::Str("b".into()),
+        ])]
+    );
+    assert_eq!(
+        parse("#emph[ foo ]")?,
+        vec![Block::Para(vec![Inline::Emph(vec![
+            Inline::Space,
+            Inline::Str("foo".into()),
+            Inline::Space,
+        ])])]
+    );
+    assert_eq!(
+        parse("#[\n  foo\n]")?,
+        vec![Block::Para(vec![Inline::Str("foo".into())])]
+    );
+    assert_eq!(
+        parse("#[ \n  foo\n]")?,
+        vec![Block::Para(vec![Inline::Str("foo".into())])]
+    );
+    assert_eq!(
+        parse("#[ = Heading]")?,
+        vec![Block::header(
+            1,
+            Attr::default(),
+            vec![Inline::Str("Heading".into())],
+        )]
+    );
+    assert_eq!(
+        parse("#[  - item\n  - item2\n]")?,
+        vec![Block::BulletList(vec![
+            vec![Block::Para(vec![Inline::Str("item".into())])],
+            vec![Block::Para(vec![Inline::Str("item2".into())])],
+        ])]
+    );
+    assert_eq!(
+        parse("#quote[ foo ]")?,
+        vec![Block::Para(vec![Inline::Quoted(
+            weavon_ast::QuoteType::DoubleQuote,
+            vec![Inline::Str("foo".into())],
+        )])]
+    );
+    Ok(())
+}

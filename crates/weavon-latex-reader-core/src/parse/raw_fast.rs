@@ -6,9 +6,9 @@ use weavon_ast::Block;
 impl<'a, 'c> Parser<'a, 'c> {
     pub fn unknown_inline(&mut self, source: &str, out: &mut Inlines) -> R<()> {
         let skip_spaces = source
-            .as_bytes()
-            .get(1)
-            .is_some_and(|ch| ch.is_ascii_alphabetic() || *ch == b'@');
+            .get(1..)
+            .and_then(|rest| rest.chars().next())
+            .is_some_and(|ch| ch.is_alphabetic() || ch == '@');
         let spaces_after_option = matches!(
             source,
             "\\linebreak" | "\\nolinebreak" | "\\pagebreak" | "\\nopagebreak"

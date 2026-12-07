@@ -981,38 +981,40 @@ impl<'a> Tokenizer<'a, '_> {
                         while end < len && IS_ASCII_ALPHA[usize::from(bytes[end])] {
                             end += 1;
                         }
-                        let word_len = end - (start + 1);
-                        if word_len == 0 {
-                            if end < len {
-                                let next_b = bytes[end];
-                                if next_b < 0x80 && next_b != b'\n' {
-                                    prev_escaped_nl = false;
-                                    out.push(Tok::from_raw(
-                                        KindTag::Symbol,
-                                        u32::from(next_b),
-                                        TextSpan {
-                                            start: base_start + start as u32,
-                                            len: 2,
-                                        },
-                                    ));
-                                    pos = start + 2;
-                                    continue;
+                        if end == len || bytes[end] < 0x80 {
+                            let word_len = end - (start + 1);
+                            if word_len == 0 {
+                                if end < len {
+                                    let next_b = bytes[end];
+                                    if next_b != b'\n' {
+                                        prev_escaped_nl = false;
+                                        out.push(Tok::from_raw(
+                                            KindTag::Symbol,
+                                            u32::from(next_b),
+                                            TextSpan {
+                                                start: base_start + start as u32,
+                                                len: 2,
+                                            },
+                                        ));
+                                        pos = start + 2;
+                                        continue;
+                                    }
                                 }
+                            } else if word_len < 3
+                                || !is_tokenizer_special_word(bytes[start + 1], bytes[start + 2])
+                            {
+                                prev_escaped_nl = false;
+                                out.push(Tok::from_raw(
+                                    KindTag::Word,
+                                    0,
+                                    TextSpan {
+                                        start: base_start + start as u32,
+                                        len: (end - start) as u32,
+                                    },
+                                ));
+                                pos = end;
+                                continue;
                             }
-                        } else if word_len < 3
-                            || !is_tokenizer_special_word(bytes[start + 1], bytes[start + 2])
-                        {
-                            prev_escaped_nl = false;
-                            out.push(Tok::from_raw(
-                                KindTag::Word,
-                                0,
-                                TextSpan {
-                                    start: base_start + start as u32,
-                                    len: (end - start) as u32,
-                                },
-                            ));
-                            pos = end;
-                            continue;
                         }
                     }
                     self.out = out;
@@ -1266,6 +1268,14 @@ impl<'a> Tokenizer<'a, '_> {
                 || (self.expl_syntax && matches!(b, b':' | b'_'))
             {
                 end += 1;
+            } else if b >= 0x80 {
+                if let Some(ch) = self.input[end..].chars().next()
+                    && ch.is_alphabetic()
+                {
+                    end += ch.len_utf8();
+                } else {
+                    break;
+                }
             } else {
                 break;
             }
@@ -1311,7 +1321,7 @@ impl<'a> Tokenizer<'a, '_> {
             self.pos = len;
             return;
         }
-        self.push_ascii(Kind::Word, end - start);
+        self.take_to(Kind::Word, end);
         match name {
             "part" => self.has_part = true,
             "chapter" => self.has_chapter = true,
@@ -1703,5 +1713,30 @@ mod tests {
         other.push_str("6789").expect("fits other");
         assert_eq!(pool.merge_from(other), Err(SpanLimit));
         assert_eq!(pool.arena_len(), 5);
+    }
+
+    #[test]
+    fn unicode_control_words_and_non_letter_symbols() {
+        let input = r"\café\α\foo1\'e\_\%\§";
+        let mut pool = TextPool::default();
+        let tokens = tokenize(input, &mut pool, false).expect("tokenize").tokens;
+        let summary: Vec<(Kind, &str)> = tokens
+            .iter()
+            .map(|tok| (tok.kind(), tok.text(input, &pool)))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (Kind::Word, r"\café"),
+                (Kind::Word, r"\α"),
+                (Kind::Word, r"\foo"),
+                (Kind::Letters, "1"),
+                (Kind::Symbol('\''), r"\'"),
+                (Kind::Letters, "e"),
+                (Kind::Symbol('_'), r"\_"),
+                (Kind::Symbol('%'), r"\%"),
+                (Kind::Symbol('§'), r"\§"),
+            ]
+        );
     }
 }

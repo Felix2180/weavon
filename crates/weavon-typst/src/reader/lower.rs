@@ -374,6 +374,12 @@ fn normalize(inlines: Vec<Inline>, trim: bool) -> Vec<Inline> {
             (Some(Inline::Str(last)), Inline::Str(text)) => last.push_str(&text),
             (Some(Inline::Space), Inline::Space) => {}
             (None, Inline::Space | Inline::SoftBreak) if trim => {}
+            (Some(Inline::Emph(last)), Inline::Emph(more))
+            | (Some(Inline::Underline(last)), Inline::Underline(more))
+            | (Some(Inline::Strong(last)), Inline::Strong(more))
+            | (Some(Inline::Subscript(last)), Inline::Subscript(more))
+            | (Some(Inline::Superscript(last)), Inline::Superscript(more))
+            | (Some(Inline::Strikeout(last)), Inline::Strikeout(more)) => last.extend(more),
             (_, i) => out.push(i),
         }
     }
@@ -803,7 +809,9 @@ impl<'a> Evaluator<'a, '_> {
                     }
                     block(Block::BlockQuote(blocks))
                 } else {
-                    wrap(text, |xs| Inline::Quoted(QuoteType::DoubleQuote, xs))
+                    wrap(text, |xs| {
+                        Inline::Quoted(QuoteType::DoubleQuote, normalize(xs, true))
+                    })
                 }
             }
             "footnote" => inline(Inline::Note(finish(self.content(body(), depth, pos)?))),

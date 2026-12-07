@@ -10,21 +10,28 @@ pub(super) fn lookup(path: &str) -> Option<&'static str> {
     let mut parts = path.splitn(3, '.');
     let module = parts.next()?;
     let name = parts.next()?;
-    let normalized;
-    let key = if let Some(modifiers) = parts.next() {
-        let mut modifiers: Vec<_> = modifiers.split('.').collect();
-        modifiers.sort_cold();
-        normalized = weavon_data::concat5(module, ".", name, ".", &(modifiers.join(".")));
-        normalized.as_str()
-    } else {
-        path
-    };
     let table = table();
-    let index = table
-        .rows
-        .binary_search_by(|&(name, _)| table.text(name).cmp(key))
-        .ok()?;
-    table.rows.get(index).map(|&(_, symbol)| table.text(symbol))
+    let Some(modifiers) = parts.next() else {
+        return table.exact(path);
+    };
+    let mut requested: Vec<_> = modifiers.split('.').collect();
+    if requested.iter().any(|modifier| modifier.is_empty()) {
+        return None;
+    }
+    requested.sort_cold();
+    let key = weavon_data::concat5(module, ".", name, ".", &(requested.join(".")));
+    if let Some(symbol) = table.exact(&key) {
+        return Some(symbol);
+    }
+    let before = requested.len();
+    requested.dedup();
+    if requested.len() != before {
+        let dedup_key = weavon_data::concat5(module, ".", name, ".", &(requested.join(".")));
+        if let Some(symbol) = table.exact(&dedup_key) {
+            return Some(symbol);
+        }
+    }
+    table.resolve_modifiers(module, name, &requested)
 }
 
 /// Start and end byte offsets in the packed text.
@@ -104,6 +111,69 @@ impl Table {
             .get(usize::from(start)..usize::from(end))
             .unwrap_or_default()
     }
+
+    fn exact(&self, key: &str) -> Option<&str> {
+        let index = self
+            .rows
+            .binary_search_by(|&(name, _)| self.text(name).cmp(key))
+            .ok()?;
+        self.rows.get(index).map(|&(_, symbol)| self.text(symbol))
+    }
+
+    fn resolve_modifiers(&self, module: &str, name: &str, requested: &[&str]) -> Option<&str> {
+        let base = weavon_data::concat3(module, ".", name);
+        let prefix = weavon_data::concat2(&base, ".");
+        let start = self
+            .rows
+            .partition_point(|&(row_name, _)| self.text(row_name) < prefix.as_str());
+        let variants_end = self.rows[start..]
+            .partition_point(|&(row_name, _)| self.text(row_name).starts_with(prefix.as_str()))
+            + start;
+        let variants = &self.rows[start..variants_end];
+        if variants.is_empty() {
+            return None;
+        }
+        let default_mods: Vec<&str> = self
+            .exact(&base)
+            .and_then(|base_sym| {
+                variants
+                    .iter()
+                    .filter(|&&(_, sym)| self.text(sym) == base_sym)
+                    .filter_map(|&(row_name, _)| {
+                        self.text(row_name)
+                            .strip_prefix(prefix.as_str())
+                            .map(|suffix| suffix.split('.').collect::<Vec<_>>())
+                    })
+                    .min_by_key(Vec::len)
+            })
+            .unwrap_or_default();
+
+        let mut best: Option<((usize, usize), &str)> = None;
+        for &(row_name, sym) in variants {
+            let Some(suffix) = self.text(row_name).strip_prefix(prefix.as_str()) else {
+                continue;
+            };
+            if !requested
+                .iter()
+                .all(|req| suffix.split('.').any(|m| m == *req))
+            {
+                continue;
+            }
+            let mut total = 0usize;
+            let mut extra_non_default = 0usize;
+            for m in suffix.split('.') {
+                total += 1;
+                if !requested.contains(&m) && !default_mods.contains(&m) {
+                    extra_non_default += 1;
+                }
+            }
+            let score = (extra_non_default, total);
+            if best.is_none_or(|(best_score, _)| score < best_score) {
+                best = Some((score, self.text(sym)));
+            }
+        }
+        best.map(|(_, sym)| sym)
+    }
 }
 
 #[cfg(test)]
@@ -153,5 +223,31 @@ mod tests {
         assert_eq!(lookup("sym.arrow.r.long"), lookup("sym.arrow.long.r"));
         assert_eq!(lookup("sym"), None);
         assert_eq!(lookup(""), None);
+    }
+
+    #[test]
+    fn modifier_subset_and_default_variant_lookup() {
+        assert_eq!(lookup("sym.arrow.long"), Some("⟶"));
+        assert_eq!(lookup("sym.arrow.double.long"), Some("⟹"));
+        assert_eq!(lookup("sym.arrow.bar"), Some("↦"));
+        assert_eq!(lookup("sym.arrow.bar.long"), Some("⟼"));
+        assert_eq!(lookup("sym.arrow.hook"), Some("↪"));
+        assert_eq!(lookup("sym.arrow.double"), Some("⇒"));
+        assert_eq!(lookup("sym.arrow.twohead"), Some("↠"));
+        assert_eq!(lookup("sym.arrow.tail"), Some("↣"));
+        assert_eq!(lookup("sym.arrow.dashed"), Some("⇢"));
+        assert_eq!(lookup("sym.arrow.dotted"), Some("⤑"));
+        assert_eq!(lookup("sym.arrow.wave"), Some("↝"));
+        assert_eq!(lookup("sym.arrow.squiggly"), Some("⇝"));
+        assert_eq!(lookup("sym.arrow.stroked"), Some("⇨"));
+        assert_eq!(lookup("sym.arrow.long.long"), Some("⟶"));
+        assert_eq!(lookup("sym.triangle.stroked"), Some("△"));
+        assert_eq!(lookup("sym.triangle.filled"), Some("▲"));
+        assert_eq!(lookup("sym.triangle.small"), Some("▵"));
+        assert_eq!(lookup("sym.square.big"), Some("⬜"));
+        assert_eq!(lookup("sym.circle.big"), Some("◯"));
+        assert_eq!(lookup("emoji.handholding.woman.woman"), Some("👭"));
+        assert_eq!(lookup("sym.arrow.bogus"), None);
+        assert_eq!(lookup("sym.arrow.long.bogus"), None);
     }
 }
