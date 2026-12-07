@@ -5,6 +5,29 @@ This file records each notable change to Weavon. The version numbers follow
 
 ## [Unreleased]
 
+### Pandoc 3.14 compatibility
+
+- Match Pandoc 3.14 in TeX math scripts and symbols. Unbraced superscripts
+  and subscripts now consume one token (`x^23` sets `2` as the exponent), and
+  `upgreek` letters, `\fint`, and amsmath spacing aliases such as `\thinspace`,
+  `\medspace`, `\thickspace`, `\negthinspace`, `\negmedspace`, and
+  `\negthickspace` now convert in MathML, OMML, and HTML (`#29`, `#36`).
+- Match Pandoc 3.14 in the HTML and LaTeX writers. The HTML writer now adds the
+  `U+FE0E` text presentation selector after `↔` (`#35`), and the LaTeX writer
+  separates a literal hyphen from a following dash so `\---` writes `-\/--`
+  (`#31`).
+- Match Pandoc 3.14 in the Markdown reader. Raw TeX commands validate Beamer
+  overlay syntax before consuming `<...>` (`#30`), unindented code fences after
+  a nested list item stay in the outer item when not preceded by a blank line
+  (`#32`), smart quotes track the innermost open quote type and accept quotes
+  after `|| ` (`#33`, `#34`), and a lone trailing backslash line after a list
+  item emits `LineBreak` without an extra `SoftBreak` (`#41`).
+- Match Pandoc 3.14 syntax highlighting in `bash`, `sh`, `haskell`, and `lua`.
+  Shell bracket expressions handle hyphens and option names keep punctuation
+  such as colons (`#37`, `#38`), Haskell matches known function names ahead of
+  type signatures (`#39`), and Lua highlights bare library methods after `:`
+  (`#40`).
+
 ### Embedded PDF
 
 - Find installed system CJK fonts in native mode when the font pack for the
