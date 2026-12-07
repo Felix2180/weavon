@@ -197,7 +197,7 @@ fn font_dirs(context: &mut Context) -> Vec<(String, usize)> {
     }
     #[cfg(not(any(unix, target_os = "windows")))]
     {
-        let _ = variable;
+        let _ = (context, variable);
         Vec::new()
     }
 }
